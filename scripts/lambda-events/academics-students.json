@@ -1,6 +1,6 @@
 {
-  "resource": "/academics/schools/${SCHOOL_ID}/students",
-  "path": "/academics/schools/${SCHOOL_ID}/students",
+  "resource": "/academics/students",
+  "path": "/academics/students",
   "httpMethod": "GET",
   "headers": {
     "Accept": "application/json",
@@ -23,20 +23,20 @@
     ]
   },
   "queryStringParameters": {
-    "limit": "5"
+    "schoolId": "${SCHOOL_ID}"
   },
   "multiValueQueryStringParameters": {
-    "limit": [
-      "5"
+    "schoolId": [
+      "${SCHOOL_ID}"
     ]
   },
   "pathParameters": null,
   "stageVariables": null,
   "requestContext": {
     "resourceId": "abc123",
-    "resourcePath": "/academics/schools/${SCHOOL_ID}/students",
+    "resourcePath": "/academics/students",
     "httpMethod": "GET",
-    "path": "/prod/academics/schools/${SCHOOL_ID}/students",
+    "path": "/prod/academics/students",
     "stage": "prod",
     "requestId": "00000000-0000-4000-8000-000000000000",
     "protocol": "HTTP/1.1",
