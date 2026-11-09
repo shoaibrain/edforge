@@ -18,7 +18,20 @@ import {
 import { LedgerEntryEntity, createLedgerEntryEntity } from '../common/entities/ledger-entry.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import { billingAccountEntityToDto } from '../common/mappers/billing-account.mapper';
-import type { BillingAccount, StudentLedgerEntry, LedgerEntryType } from '@aibrains/shared-types';
+import type {
+  BillingAccount,
+  StudentAccountSummary,
+  StudentLedgerEntry,
+  LedgerEntryType,
+} from '@aibrains/shared-types';
+
+/**
+ * Page size and ceiling for the school-wide account summary scan.
+ * 40 pages x 250 = 10,000 accounts, comfortably above any single
+ * school's roll; past that the response is flagged `truncated`.
+ */
+const SUMMARY_SCAN_PAGE_SIZE = 250;
+const SUMMARY_SCAN_MAX_PAGES = 40;
 
 @Injectable()
 export class StudentAccountsService {
@@ -135,10 +148,44 @@ export class StudentAccountsService {
     return entity;
   }
 
+  /**
+   * Read-time enrichment from academics.
+   *
+   * `studentName` on the row is a snapshot written as
+   * `firstName + ' ' + lastName` at account creation — it drops middle names
+   * and never follows a later edit of the student record — and the entity
+   * carries no grade at all. One directory call resolves both.
+   *
+   * Fail-soft: an empty directory (academics unreachable) leaves the
+   * snapshots untouched rather than blanking names out of the list.
+   */
+  private async enrichWithStudentDirectory(
+    items: BillingAccount[],
+    schoolId: string,
+    context: RequestContext,
+  ): Promise<BillingAccount[]> {
+    if (items.length === 0) return items;
+    const directory = await this.identityClient.getStudentDirectoryBySchool(
+      schoolId,
+      context,
+    );
+    if (directory.size === 0) return items;
+    return items.map(account => {
+      const entry = directory.get(account.studentId);
+      if (!entry) return account;
+      return {
+        ...account,
+        studentFullName: entry.fullName ?? account.studentFullName,
+        gradeLevel: entry.gradeLevel ?? account.gradeLevel,
+      };
+    });
+  }
+
   async list(
     schoolId: string,
     context: RequestContext,
     options: {
+      studentId?: string;
       searchTerm?: string;
       hasOutstandingBalance?: boolean;
       limit?: number;
@@ -146,6 +193,31 @@ export class StudentAccountsService {
     } = {},
   ): Promise<{ items: BillingAccount[]; lastEvaluatedKey?: string; hasMore: boolean }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+
+    // A caller that knows the student wants THAT student's account, not a
+    // page of the school. The canonical key is (schoolId, studentId), so
+    // this is one GetItem — the same read `getOrCreate` does.
+    //
+    // Resolving it by paging the list and matching on name instead is what
+    // hid the opening-balance editor for every student outside the
+    // alphabetically-first page: `searchTerm` below filters only the rows
+    // already fetched, so a late-alphabet student came back empty and the
+    // caller concluded the account did not exist. Keyed lookup removes that
+    // failure mode entirely — independent of roll size, page size,
+    // alphabetical position, and how the name happens to be spelled.
+    if (options.studentId) {
+      const entity = await this.dynamoDBClient.getItem<BillingAccountEntity>(
+        client,
+        context.tenantId,
+        EntityKeyBuilder.billingAccount(schoolId, options.studentId),
+      );
+      const items = entity ? [billingAccountEntityToDto(entity)] : [];
+      return {
+        items: await this.enrichWithStudentDirectory(items, schoolId, context),
+        hasMore: false,
+      };
+    }
+
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
 
     const filterParts: string[] = [];
@@ -172,16 +244,118 @@ export class StudentAccountsService {
 
     let items = result.items.map(billingAccountEntityToDto);
 
-    // Client-side search filter (DynamoDB doesn't support LIKE)
+    items = await this.enrichWithStudentDirectory(items, schoolId, context);
+
+    // Client-side search filter (DynamoDB doesn't support LIKE).
+    //
+    // NOTE: this runs AFTER the page query, so it only matches within the
+    // rows already fetched — a student past the current page is invisible
+    // to it. Making this a real server-side filter is tracked separately;
+    // enrichment is applied first so a search for a middle name ("KUMAR")
+    // matches the authoritative name rather than only the stale snapshot.
     if (options.searchTerm) {
       const term = options.searchTerm.toLowerCase();
-      items = items.filter(a => a.studentName.toLowerCase().includes(term));
+      items = items.filter(
+        a =>
+          a.studentName.toLowerCase().includes(term) ||
+          (a.studentFullName?.toLowerCase().includes(term) ?? false),
+      );
     }
 
     return {
       items,
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
+    };
+  }
+
+  /**
+   * School-wide account aggregates for the Student Accounts header.
+   *
+   * Exhaustive paginated walk of the school's BILLING_ACCOUNT partition on
+   * GSI1. DynamoDB can't aggregate server-side, and the list endpoint is
+   * cursor-paginated with no count, so the header previously counted
+   * whatever rows happened to be loaded — reading "50+ students" and
+   * climbing as the operator paged.
+   *
+   * `balance` already carries any opening balance, so students carried over
+   * from paper with no invoice are included. That is deliberately NOT the
+   * same figure as the finance dashboard's `outstanding`, which is derived
+   * from invoices only.
+   *
+   * Bounded by SUMMARY_SCAN_MAX_PAGES. Hitting the ceiling sets
+   * `truncated: true` rather than silently under-reporting.
+   */
+  async getSummary(
+    schoolId: string,
+    context: RequestContext,
+  ): Promise<StudentAccountSummary> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+
+    let totalAccounts = 0;
+    let accountsWithBalance = 0;
+    let accountsFullyPaid = 0;
+    let totalOutstanding = 0;
+    let totalPaid = 0;
+    let truncated = true;
+    let exclusiveStartKey: Record<string, any> | undefined;
+
+    for (let page = 0; page < SUMMARY_SCAN_MAX_PAGES; page++) {
+      const result = await this.dynamoDBClient.queryGSI<BillingAccountEntity>(
+        client,
+        'GSI1',
+        gsi1pk,
+        'BILLING_ACCOUNT',
+        'begins_with',
+        undefined,
+        undefined,
+        undefined,
+        SUMMARY_SCAN_PAGE_SIZE,
+        true,
+        exclusiveStartKey,
+      );
+
+      for (const entity of result.items) {
+        totalAccounts++;
+        const paid = entity.totalPaid ?? 0;
+        totalPaid += paid;
+        const balance = entity.balance ?? 0;
+        if (balance > 0) {
+          accountsWithBalance++;
+          totalOutstanding += balance;
+        } else if (paid > 0) {
+          // "Fully paid" means settled AFTER paying something. A student
+          // who was never invoiced also has balance 0, but counting them
+          // as fully paid would report the whole roll as settled on day
+          // one — so a zero balance with no payment is neither bucket.
+          accountsFullyPaid++;
+        }
+      }
+
+      if (!result.lastEvaluatedKey) {
+        truncated = false;
+        break;
+      }
+      exclusiveStartKey = decodeCursor(result.lastEvaluatedKey);
+    }
+
+    if (truncated) {
+      this.logger.warn(
+        `getSummary: schoolId=${schoolId} hit the ${SUMMARY_SCAN_MAX_PAGES}-page ` +
+          `ceiling after ${totalAccounts} accounts — totals are partial.`,
+      );
+    }
+
+    const roundMoney = (n: number) => Math.round(n * 100) / 100;
+
+    return {
+      totalAccounts,
+      accountsWithBalance,
+      accountsFullyPaid,
+      totalOutstanding: roundMoney(totalOutstanding),
+      totalPaid: roundMoney(totalPaid),
+      truncated,
     };
   }
 
