@@ -1,0 +1,104 @@
+/**
+ * `IdentityClientService.getStudentDirectoryBySchool` — D3.
+ *
+ * Finance denormalizes `studentName` onto its rows at write time as
+ * `firstName + ' ' + lastName`, so it drops middle names and goes stale when
+ * the student record is edited; it carries no grade at all. Read paths that
+ * need the authoritative name or the CURRENT grade resolve both here.
+ *
+ * Pins three things that make it safe to call from a list endpoint:
+ *   - it prefers academics' own `fullName`, falling back to assembling the
+ *     parts (so a middle name survives either way)
+ *   - the result is TTL-cached per tenant+school, because otherwise every
+ *     accounts-list page load re-fetched the entire roster
+ *   - a FAILED fetch is not cached, so a transport blip cannot suppress
+ *     enrichment for the whole TTL
+ */
+
+import { HttpClientService } from '@app/http-client';
+import { Logger } from '@nestjs/common';
+import { IdentityClientService } from './identity-client.service';
+import type { RequestContext } from '../entities/base.entity';
+
+const SCHOOL_ID = 'school-1';
+
+const ctx = (tenantId = 'tenant-a'): RequestContext =>
+  ({ tenantId, userId: 'u1', jwtToken: 'jwt', role: 'TenantAdmin', schoolId: SCHOOL_ID }) as unknown as RequestContext;
+
+describe('IdentityClientService.getStudentDirectoryBySchool', () => {
+  let service: IdentityClientService;
+  let httpClient: { get: jest.Mock };
+  let warnSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    httpClient = { get: jest.fn() };
+    service = new IdentityClientService(httpClient as unknown as HttpClientService);
+    warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => warnSpy.mockRestore());
+
+  it('prefers academics fullName, and assembles the parts when it is absent', async () => {
+    httpClient.get.mockResolvedValue({
+      data: {
+        items: [
+          { studentId: 's1', fullName: 'ABISHEK KUMAR THAKUR', currentGradeLevel: '9' },
+          { studentId: 's2', firstName: 'AAKASH', middleName: 'THAPA', lastName: 'KSHETRI', gradeLevel: '4' },
+        ],
+      },
+    });
+
+    const dir = await service.getStudentDirectoryBySchool(SCHOOL_ID, ctx());
+
+    expect(dir.get('s1')).toEqual({ fullName: 'ABISHEK KUMAR THAKUR', gradeLevel: '9' });
+    // The middle name must survive the fallback path too — that is the whole
+    // reason finance stopped trusting its own snapshot.
+    expect(dir.get('s2')).toEqual({ fullName: 'AAKASH THAPA KSHETRI', gradeLevel: '4' });
+  });
+
+  it('caches per tenant+school — a second call issues no new request', async () => {
+    httpClient.get.mockResolvedValue({ data: { items: [{ studentId: 's1', fullName: 'A B', currentGradeLevel: '1' }] } });
+
+    await service.getStudentDirectoryBySchool(SCHOOL_ID, ctx());
+    await service.getStudentDirectoryBySchool(SCHOOL_ID, ctx());
+
+    expect(httpClient.get).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not leak across tenants', async () => {
+    httpClient.get.mockResolvedValue({ data: { items: [{ studentId: 's1', fullName: 'A B' }] } });
+
+    await service.getStudentDirectoryBySchool(SCHOOL_ID, ctx('tenant-a'));
+    await service.getStudentDirectoryBySchool(SCHOOL_ID, ctx('tenant-b'));
+
+    expect(httpClient.get).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns an empty map on failure and does NOT cache it', async () => {
+    httpClient.get.mockRejectedValueOnce(new Error('academics unreachable'));
+
+    const first = await service.getStudentDirectoryBySchool(SCHOOL_ID, ctx());
+    expect(first.size).toBe(0);
+
+    // A blip must not suppress enrichment for the rest of the TTL.
+    httpClient.get.mockResolvedValue({ data: { items: [{ studentId: 's1', fullName: 'A B', currentGradeLevel: '2' }] } });
+    const second = await service.getStudentDirectoryBySchool(SCHOOL_ID, ctx());
+
+    expect(httpClient.get).toHaveBeenCalledTimes(2);
+    expect(second.get('s1')).toEqual({ fullName: 'A B', gradeLevel: '2' });
+  });
+
+  it('getStudentGradesBySchool delegates to the same cached directory', async () => {
+    httpClient.get.mockResolvedValue({
+      data: { items: [{ studentId: 's1', fullName: 'A B', currentGradeLevel: '9' }, { studentId: 's2', fullName: 'C D' }] },
+    });
+
+    await service.getStudentDirectoryBySchool(SCHOOL_ID, ctx());
+    const grades = await service.getStudentGradesBySchool(SCHOOL_ID, ctx());
+
+    expect(httpClient.get).toHaveBeenCalledTimes(1);
+    expect(grades.get('s1')).toBe('9');
+    // A student with no grade is simply absent, not mapped to ''.
+    expect(grades.has('s2')).toBe(false);
+  });
+});

@@ -30,6 +30,13 @@ export class StudentAccountsController {
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   async list(
     @Param('schoolId') schoolId: string,
+    /**
+     * Resolves THIS student's account by key — one GetItem, independent of
+     * page size and alphabetical position. Callers that hold a studentId
+     * should use it rather than `searchTerm`, which only filters the rows
+     * already fetched for the current page.
+     */
+    @Query('studentId') studentId: string,
     @Query('searchTerm') searchTerm: string,
     @Query('hasOutstandingBalance') hasOutstandingBalance: string,
     @Query('limit') limit: string,
@@ -39,6 +46,7 @@ export class StudentAccountsController {
   ): Promise<{ items: BillingAccount[]; lastEvaluatedKey?: string; hasMore: boolean }> {
     const context = buildRequestContext(tenant, req, schoolId);
     return this.studentAccountsService.list(schoolId, context, {
+      studentId: studentId || undefined,
       searchTerm,
       hasOutstandingBalance: hasOutstandingBalance === 'true' ? true : undefined,
       limit: limit ? parseInt(limit, 10) : 50,
