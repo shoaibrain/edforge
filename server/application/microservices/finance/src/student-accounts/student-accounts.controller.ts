@@ -161,7 +161,7 @@ export class StudentAccountsController {
     const account = await this.studentAccountsService.getByAccountId(schoolId, accountId, context);
     await this.identityClient.enforceStudentOwnership(account.studentId, schoolId, context);
 
-    return this.studentAccountsService.getLedger(accountId, context, {
+    return this.studentAccountsService.getLedger(accountId, account.studentId, context, {
       limit: limit ? parseInt(limit, 10) : 50,
       cursor,
     });
