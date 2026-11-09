@@ -1,0 +1,271 @@
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { StudentAccountsService } from '../student-accounts/student-accounts.service';
+import { IdentityClientService } from '../common/services/identity-client.service';
+import { GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
+import type { LedgerEntryEntity } from '../common/entities/ledger-entry.entity';
+import type { AccountStatement, StatementLine } from '@aibrains/shared-types';
+
+const STATEMENT_PAGE_SIZE = 250;
+const STATEMENT_MAX_PAGES = 20;
+
+/** Sorts strictly after every `LEDGER#{date}#{uuid}` for the same date. */
+function afterDateKey(date: string): string {
+  return `LEDGER#${date}~`;
+}
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+function todayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function firstOfMonth(date: string): string {
+  return `${date.slice(0, 7)}-01`;
+}
+
+/**
+ * Statement of account — "what does this family owe in total?"
+ *
+ * A statement **restates**; it never re-charges. EdForge bills open-item:
+ * issuing an invoice posts a ledger debit and moves `account.balance`,
+ * payments are allocated to a named invoice, and the duplicate guard is
+ * scoped per (student, period, fee). Folding arrears into a new invoice
+ * would post a second debit for money already debited, and leave two
+ * documents demanding the same rupees. So the arrears live here, on a
+ * document that reports — while the original invoices remain the things
+ * that are actually owed and actually get paid.
+ */
+@Injectable()
+export class StatementsService {
+  private readonly logger = new Logger(StatementsService.name);
+
+  constructor(
+    private readonly dynamoDBClient: DynamoDBClientService,
+    private readonly studentAccountsService: StudentAccountsService,
+    private readonly identityClient: IdentityClientService,
+  ) {}
+
+  /**
+   * Build a statement for `[from, to]` (inclusive).
+   *
+   * **Where the numbers come from.** `account.balance` is the authoritative
+   * receivable — it is moved atomically in the same `TransactWriteItems` as
+   * every ledger entry. So rather than trusting any single entry's stored
+   * running balance, the statement works backwards from that one number:
+   *
+   *     closingBalance  = account.balance − (activity dated after `to`)
+   *     previousBalance = closingBalance  − (activity within the period)
+   *
+   * Each line's displayed balance is then recomputed forward from
+   * `previousBalance`. That matters because the ledger's sort key is
+   * `LEDGER#{date}#{uuid}`: entries sharing a date come back in uuid order,
+   * which need not be the order they were written, so their *stored*
+   * running balances can read out of sequence within a day. Recomputing
+   * makes the column monotonic and the statement internally consistent.
+   */
+  async getStatement(
+    schoolId: string,
+    accountId: string,
+    context: RequestContext,
+    options: { from?: string; to?: string } = {},
+  ): Promise<AccountStatement> {
+    const account = await this.studentAccountsService.getByAccountId(
+      schoolId,
+      accountId,
+      context,
+    );
+
+    const to = options.to ?? todayIso();
+    const from = options.from ?? firstOfMonth(to);
+    if (from > to) {
+      throw new BadRequestException({
+        errorCode: 'STATEMENT_INVALID_PERIOD',
+        message: `Statement period start (${from}) must be on or before its end (${to}).`,
+      });
+    }
+
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const partition = GSIKeyBuilder.studentScope(context.tenantId, account.studentId);
+
+    const { entries, truncated } = await this.entriesFrom(
+      client,
+      partition,
+      accountId,
+      from,
+      to,
+    );
+
+    // Entries dated after the period only exist for a historical statement;
+    // for the common "up to today" case there is nothing to subtract and the
+    // query is skipped entirely.
+    const afterDelta =
+      to >= todayIso() ? 0 : await this.deltaAfter(client, partition, accountId, to);
+
+    const periodCharges = round2(entries.reduce((s, e) => s + e.debit, 0));
+    const periodPayments = round2(entries.reduce((s, e) => s + e.credit, 0));
+
+    const closingBalance = round2(account.balance - afterDelta);
+    const previousBalance = round2(closingBalance - (periodCharges - periodPayments));
+
+    let running = previousBalance;
+    const lines: StatementLine[] = entries.map((e) => {
+      running = round2(running + e.debit - e.credit);
+      return {
+        date: e.date,
+        entryType: e.entryType,
+        referenceId: e.referenceId,
+        description: e.description,
+        debit: e.debit,
+        credit: e.credit,
+        balance: running,
+      };
+    });
+
+    const enrichment = await this.resolveStudent(schoolId, account.studentId, context);
+
+    return {
+      accountId: account.id,
+      studentId: account.studentId,
+      schoolId: account.schoolId,
+      studentName: account.studentName,
+      ...(enrichment.fullName ? { studentFullName: enrichment.fullName } : {}),
+      ...(enrichment.gradeLevel ? { gradeLevel: enrichment.gradeLevel } : {}),
+      periodFrom: from,
+      periodTo: to,
+      previousBalance,
+      lines,
+      periodCharges,
+      periodPayments,
+      closingBalance,
+      ...(account.openingBalanceRemaining != null
+        ? { openingBalanceRemaining: account.openingBalanceRemaining }
+        : {}),
+      truncated,
+      generatedAt: new Date().toISOString(),
+    };
+  }
+
+  /**
+   * Ledger entries within `[from, to]`, oldest first.
+   *
+   * GSI2 is date-ordered, so the walk starts at `from` with a `>=` key
+   * condition and stops at the first entry past `to` — no upper key bound
+   * needed, and nothing beyond the period is read. (`queryGSI`'s `'between'`
+   * operator is declared but not implemented — it falls through to an
+   * equality condition — so it is deliberately not used here.)
+   */
+  private async entriesFrom(
+    client: DynamoDBDocumentClient,
+    partition: string,
+    accountId: string,
+    from: string,
+    to: string,
+  ): Promise<{ entries: LedgerEntryEntity[]; truncated: boolean }> {
+    const entries: LedgerEntryEntity[] = [];
+    let cursor: Record<string, any> | undefined;
+
+    for (let page = 0; page < STATEMENT_MAX_PAGES; page++) {
+      const result = await this.dynamoDBClient.queryGSI<LedgerEntryEntity>(
+        client,
+        'GSI2',
+        partition,
+        `LEDGER#${from}`,
+        'gte',
+        'studentAccountId = :accountId',
+        { ':accountId': accountId },
+        undefined,
+        STATEMENT_PAGE_SIZE,
+        true,
+        cursor,
+      );
+
+      for (const entry of result.items) {
+        if (entry.date > to) {
+          return { entries, truncated: false };
+        }
+        entries.push(entry);
+      }
+
+      if (!result.lastEvaluatedKey) {
+        return { entries, truncated: false };
+      }
+      cursor = JSON.parse(
+        Buffer.from(result.lastEvaluatedKey, 'base64').toString('utf8'),
+      );
+    }
+
+    this.logger.warn(
+      `getStatement: period activity exceeded ${STATEMENT_MAX_PAGES} pages for account=${accountId} ` +
+        `from=${from} to=${to} — statement marked truncated`,
+    );
+    return { entries, truncated: true };
+  }
+
+  /** Net (debit − credit) of everything dated after `to`. */
+  private async deltaAfter(
+    client: DynamoDBDocumentClient,
+    partition: string,
+    accountId: string,
+    to: string,
+  ): Promise<number> {
+    let delta = 0;
+    let cursor: Record<string, any> | undefined;
+
+    for (let page = 0; page < STATEMENT_MAX_PAGES; page++) {
+      const result = await this.dynamoDBClient.queryGSI<LedgerEntryEntity>(
+        client,
+        'GSI2',
+        partition,
+        afterDateKey(to),
+        'gte',
+        'studentAccountId = :accountId',
+        { ':accountId': accountId },
+        undefined,
+        STATEMENT_PAGE_SIZE,
+        true,
+        cursor,
+      );
+
+      for (const entry of result.items) {
+        delta += entry.debit - entry.credit;
+      }
+
+      if (!result.lastEvaluatedKey) break;
+      cursor = JSON.parse(
+        Buffer.from(result.lastEvaluatedKey, 'base64').toString('utf8'),
+      );
+    }
+
+    return round2(delta);
+  }
+
+  /**
+   * Authoritative name + grade from academics. The directory read is
+   * TTL-cached per (tenant, school); a failure degrades to the account's
+   * denormalized `studentName` rather than failing the statement.
+   */
+  private async resolveStudent(
+    schoolId: string,
+    studentId: string,
+    context: RequestContext,
+  ): Promise<{ fullName?: string; gradeLevel?: string }> {
+    try {
+      const directory = await this.identityClient.getStudentDirectoryBySchool(
+        schoolId,
+        context,
+      );
+      return directory.get(studentId) ?? {};
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(
+        `getStatement: student directory lookup failed schoolId=${schoolId}: ` +
+          `${message.slice(0, 200)} — rendering with the account's stored name`,
+      );
+      return {};
+    }
+  }
+}
