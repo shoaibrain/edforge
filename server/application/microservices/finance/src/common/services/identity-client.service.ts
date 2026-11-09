@@ -43,6 +43,14 @@ const TEMPLATE_CACHE_TTL_MS = 60_000;
 /** Cap on cached template entries; LRU-evict oldest on overflow. */
 const TEMPLATE_CACHE_MAX_ENTRIES = 100;
 
+/**
+ * Page size for the one-call student directory used to enrich finance
+ * read paths. The academics student list is fetched unpaginated, so a
+ * school with more students than this loses the tail — the fetch logs a
+ * WARN at the cap so the truncation is visible rather than silent.
+ */
+const DIRECTORY_PAGE_LIMIT = 1000;
+
 interface RoleCacheEntry {
   data: { role: string; staffId?: string } | null;
   cachedAt: number;
@@ -812,29 +820,82 @@ export class IdentityClientService {
    *
    * Failure returns an empty map: callers degrade to per-student lookups.
    */
+  /**
+   * One-call student directory for a school: `studentId → { fullName,
+   * gradeLevel }`.
+   *
+   * Finance denormalizes `studentName` onto BillingAccount/Invoice/Payment
+   * at write time as `firstName + ' ' + lastName`, which drops middle names
+   * and goes stale when the student record is edited. Read paths that need
+   * the authoritative name or the CURRENT grade resolve them here instead
+   * of trusting the snapshot.
+   *
+   * Fail-soft by design: a transport failure yields an EMPTY map rather
+   * than throwing, so a finance list still renders from its own snapshots
+   * when academics is unavailable. Callers MUST treat a miss as "unknown"
+   * and fall back, never as "no name" / "no grade".
+   */
+  async getStudentDirectoryBySchool(
+    schoolId: string,
+    context: RequestContext,
+  ): Promise<Map<string, { fullName?: string; gradeLevel?: string }>> {
+    const directory = new Map<string, { fullName?: string; gradeLevel?: string }>();
+    try {
+      const academicsUrl = process.env.ACADEMICS_SERVICE_URL || 'http://academics-api.default.sc:3010';
+      const response = await this.httpClient.get<{
+        items: Array<{
+          studentId: string;
+          fullName?: string;
+          firstName?: string;
+          middleName?: string;
+          lastName?: string;
+          currentGradeLevel?: string;
+          gradeLevel?: string;
+        }>;
+      }>(
+        `${academicsUrl}/academics/students`,
+        { params: { schoolId, limit: DIRECTORY_PAGE_LIMIT } },
+        { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
+      );
+      const items = response.data?.items ?? [];
+      if (items.length >= DIRECTORY_PAGE_LIMIT) {
+        // Single unpaginated page. A school at or above the cap silently
+        // loses the tail, so surface it rather than shipping partial
+        // enrichment that looks complete.
+        this.logger.warn(
+          `getStudentDirectoryBySchool: schoolId=${schoolId} returned ` +
+            `${items.length} students at the ${DIRECTORY_PAGE_LIMIT} cap — ` +
+            `enrichment is truncated; paginate this call.`,
+        );
+      }
+      for (const s of items) {
+        if (!s.studentId) continue;
+        const fullName =
+          s.fullName?.trim() ||
+          [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' ').trim() ||
+          undefined;
+        directory.set(s.studentId, {
+          fullName,
+          gradeLevel: s.currentGradeLevel || s.gradeLevel || undefined,
+        });
+      }
+    } catch (error) {
+      this.logger.warn(
+        `getStudentDirectoryBySchool: failed schoolId=${schoolId}; callers ` +
+          `fall back to their denormalized snapshots. ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    return directory;
+  }
+
   async getStudentGradesBySchool(
     schoolId: string,
     context: RequestContext,
   ): Promise<Map<string, string>> {
+    const directory = await this.getStudentDirectoryBySchool(schoolId, context);
     const grades = new Map<string, string>();
-    try {
-      const academicsUrl = process.env.ACADEMICS_SERVICE_URL || 'http://academics-api.default.sc:3010';
-      const response = await this.httpClient.get<{
-        items: Array<{ studentId: string; currentGradeLevel?: string; gradeLevel?: string }>;
-      }>(
-        `${academicsUrl}/academics/students`,
-        { params: { schoolId, limit: 1000 } },
-        { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
-      );
-      for (const s of response.data?.items ?? []) {
-        const grade = s.currentGradeLevel || s.gradeLevel;
-        if (s.studentId && grade) grades.set(s.studentId, grade);
-      }
-    } catch (error) {
-      this.logger.warn(
-        `getStudentGradesBySchool: failed schoolId=${schoolId}; callers will ` +
-          `resolve grades per student. ${error instanceof Error ? error.message : String(error)}`,
-      );
+    for (const [studentId, entry] of directory) {
+      if (entry.gradeLevel) grades.set(studentId, entry.gradeLevel);
     }
     return grades;
   }

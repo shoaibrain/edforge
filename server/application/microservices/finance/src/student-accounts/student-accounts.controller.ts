@@ -15,7 +15,7 @@ import { Idempotent } from '../common/interceptors/idempotent.interceptor';
 import { SetOpeningBalanceDtoZ } from '../common/dto/zod-dtos';
 import { buildRequestContext } from '../common/entities/base.entity';
 import { billingAccountEntityToDto } from '../common/mappers/billing-account.mapper';
-import type { BillingAccount, StudentLedgerEntry } from '@aibrains/shared-types';
+import type { StudentAccountSummary, BillingAccount, StudentLedgerEntry } from '@aibrains/shared-types';
 
 @Controller('finance/schools/:schoolId/student-accounts')
 @UseGuards(JwtAuthGuard)
@@ -44,6 +44,24 @@ export class StudentAccountsController {
       limit: limit ? parseInt(limit, 10) : 50,
       cursor,
     });
+  }
+
+  /**
+   * School-wide account aggregates for the Student Accounts header.
+   *
+   * MUST stay above `@Get(':accountId')` — Nest matches in declaration
+   * order, so a later registration would see "summary" as an accountId.
+   */
+  @Get('summary')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
+  async summary(
+    @Param('schoolId') schoolId: string,
+    @TenantCredentials() tenant: any,
+    @Req() req: Request,
+  ): Promise<StudentAccountSummary> {
+    const context = buildRequestContext(tenant, req, schoolId);
+    return this.studentAccountsService.getSummary(schoolId, context);
   }
 
   @Get(':accountId')

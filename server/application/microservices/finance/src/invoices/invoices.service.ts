@@ -1240,6 +1240,43 @@ export class InvoicesService {
       ? feeStructures.filter(fs => !suppressedIdSet.has(fs.feeStructureId))
       : feeStructures;
 
+    // 1e. Prevent re-billing the SAME billing period with the same fees.
+    //
+    // 1c only covers `frequency === 'one_time'` fees, so recurring tuition
+    // had no protection on this path: an operator billing students one at a
+    // time could issue a second "Kartik" invoice for the same student and
+    // never be told. The bulk worker has always run this check (it skips
+    // duplicates silently, which is right for a cohort run); here the
+    // operator asked for one named invoice, so a duplicate is refused loudly.
+    //
+    // Runs AFTER the agreement guard above so the more specific
+    // AGREEMENT_ACTIVE conflict still wins for agreement-priced students.
+    //
+    // Scoped by billingPeriod, so `hasDuplicateInvoice` is a no-op when the
+    // field is blank — the single-invoice form leaves it optional, and
+    // leaving it empty forfeits this protection.
+    //
+    // `overrideAgreement` skips it entirely, matching the established
+    // contract for that flag: it is the operator's explicit "bill this
+    // anyway" escape hatch, and FB-3.4 already specifies that it bypasses
+    // the duplicate guard without even issuing the scan.
+    if (!dto.enrollmentId && dto.billingPeriod && !dto.overrideAgreement) {
+      const isDuplicate = await this.hasDuplicateInvoice(
+        schoolId,
+        dto.studentId,
+        dto.feeStructureIds,
+        dto.billingPeriod,
+        context,
+      );
+      if (isDuplicate) {
+        throw new ConflictException(
+          `An active invoice already covers these fees for billing period `
+            + `"${dto.billingPeriod}". Cancel it first, or bill a different `
+            + `period or fee selection.`,
+        );
+      }
+    }
+
     // 2. Build discount map
     const discountMap = new Map<string, { amount: number; reason?: string }>();
     if (dto.discounts) {
@@ -4296,8 +4333,10 @@ export class InvoicesService {
     return invoices.some(inv => {
       if (!activeStatuses.has(inv.status)) return false;
       if (inv.billingPeriod !== billingPeriod) return false;
-      // Check if invoice covers the same fee structures
-      const invFeeIds = new Set(inv.lineItems.map(li => li.feeStructureId));
+      // Check if invoice covers the same fee structures. `lineItems` is
+      // defensive-defaulted (same as the one-time-fee guard in `generate`):
+      // a row without line items covers no fee, so it can never duplicate.
+      const invFeeIds = new Set((inv.lineItems ?? []).map(li => li.feeStructureId));
       return feeStructureIds.every(id => invFeeIds.has(id));
     });
   }

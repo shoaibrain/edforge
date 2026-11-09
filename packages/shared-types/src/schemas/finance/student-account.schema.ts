@@ -46,9 +46,72 @@ export const billingAccountResponseSchema = z.object({
   openingBalanceNote: z.string().max(500).optional(),
   /** Server-computed: openingBalance − settledAgainstOpening. */
   openingBalanceRemaining: z.number().nonnegative().optional(),
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // Read-time enrichment from academics — NOT stored on the entity
+  // ──────────────────────────────────────────────────────────────────────────
+  // `studentName` above is a denormalized snapshot written at account
+  // creation as `firstName + ' ' + lastName`, so it drops middle names,
+  // and it never changes when the student record is edited. It also backs
+  // the GSI1 sort key, so it cannot be corrected without a write.
+  //
+  // These two are resolved per request from the academics student list and
+  // are therefore always current. Both are sparse: they are omitted when
+  // academics is unreachable, so consumers must fall back to `studentName`
+  // and render grade as unknown rather than assuming presence.
+  /** Authoritative full name incl. middle name (academics `fullName`). */
+  studentFullName: z.string().optional(),
+  /** Student's current grade level (academics `currentGradeLevel`). */
+  gradeLevel: z.string().optional(),
 });
 
 export type BillingAccount = z.infer<typeof billingAccountResponseSchema>;
+
+// ============================================================================
+// STUDENT ACCOUNT SUMMARY — school-wide aggregates
+// ============================================================================
+
+/**
+ * School-wide totals for the Student Accounts page header.
+ *
+ * The list endpoint is cursor-paginated and returns `{ items, hasMore,
+ * lastEvaluatedKey }` with no count, so a client that counts rows can only
+ * ever report the page it has loaded — which is why the header used to read
+ * "50+ students" and climb as the operator paged. These aggregates are
+ * computed server-side over every account in the school so the figures are
+ * stable on first paint.
+ *
+ * `totalOutstanding` sums `max(0, balance)`. Account `balance` already
+ * includes any opening balance (previous dues), so a student carried over
+ * from paper with no invoice still counts — unlike the invoice-derived
+ * figure on the finance dashboard.
+ */
+export const studentAccountSummarySchema = z.object({
+  /** Every billing account at the school. */
+  totalAccounts: z.number().int().nonnegative(),
+  /** Accounts owing money (`balance > 0`). */
+  accountsWithBalance: z.number().int().nonnegative(),
+  /**
+   * Accounts that settled AFTER paying something (`balance <= 0` AND
+   * `totalPaid > 0`). A never-invoiced student also has a zero balance,
+   * so this deliberately excludes them — otherwise an onboarding school
+   * would read as fully collected on day one. `totalAccounts` is
+   * therefore NOT `accountsWithBalance + accountsFullyPaid`.
+   */
+  accountsFullyPaid: z.number().int().nonnegative(),
+  /** Σ max(0, balance) across the school. */
+  totalOutstanding: z.number().nonnegative(),
+  /** Σ totalPaid across the school. */
+  totalPaid: z.number().nonnegative(),
+  /**
+   * True when the scan hit its page ceiling and the figures above cover
+   * only part of the school. Clients should mark the numbers as partial
+   * rather than presenting them as exact.
+   */
+  truncated: z.boolean(),
+});
+
+export type StudentAccountSummary = z.infer<typeof studentAccountSummarySchema>;
 
 // ============================================================================
 // SET OPENING BALANCE — PUT request DTO (PD.1.5)
