@@ -15,7 +15,7 @@ import { Idempotent } from '../common/interceptors/idempotent.interceptor';
 import { SetOpeningBalanceDtoZ } from '../common/dto/zod-dtos';
 import { buildRequestContext } from '../common/entities/base.entity';
 import { billingAccountEntityToDto } from '../common/mappers/billing-account.mapper';
-import type { BillingAccount, StudentLedgerEntry } from '@aibrains/shared-types';
+import type { StudentAccountSummary, BillingAccount, StudentLedgerEntry } from '@aibrains/shared-types';
 
 @Controller('finance/schools/:schoolId/student-accounts')
 @UseGuards(JwtAuthGuard)
@@ -30,6 +30,13 @@ export class StudentAccountsController {
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   async list(
     @Param('schoolId') schoolId: string,
+    /**
+     * Resolves THIS student's account by key — one GetItem, independent of
+     * page size and alphabetical position. Callers that hold a studentId
+     * should use it rather than `searchTerm`, which only filters the rows
+     * already fetched for the current page.
+     */
+    @Query('studentId') studentId: string,
     @Query('searchTerm') searchTerm: string,
     @Query('hasOutstandingBalance') hasOutstandingBalance: string,
     @Query('limit') limit: string,
@@ -39,11 +46,30 @@ export class StudentAccountsController {
   ): Promise<{ items: BillingAccount[]; lastEvaluatedKey?: string; hasMore: boolean }> {
     const context = buildRequestContext(tenant, req, schoolId);
     return this.studentAccountsService.list(schoolId, context, {
+      studentId: studentId || undefined,
       searchTerm,
       hasOutstandingBalance: hasOutstandingBalance === 'true' ? true : undefined,
       limit: limit ? parseInt(limit, 10) : 50,
       cursor,
     });
+  }
+
+  /**
+   * School-wide account aggregates for the Student Accounts header.
+   *
+   * MUST stay above `@Get(':accountId')` — Nest matches in declaration
+   * order, so a later registration would see "summary" as an accountId.
+   */
+  @Get('summary')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
+  async summary(
+    @Param('schoolId') schoolId: string,
+    @TenantCredentials() tenant: any,
+    @Req() req: Request,
+  ): Promise<StudentAccountSummary> {
+    const context = buildRequestContext(tenant, req, schoolId);
+    return this.studentAccountsService.getSummary(schoolId, context);
   }
 
   @Get(':accountId')
