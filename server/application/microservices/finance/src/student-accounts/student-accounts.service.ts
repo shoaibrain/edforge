@@ -148,10 +148,44 @@ export class StudentAccountsService {
     return entity;
   }
 
+  /**
+   * Read-time enrichment from academics.
+   *
+   * `studentName` on the row is a snapshot written as
+   * `firstName + ' ' + lastName` at account creation — it drops middle names
+   * and never follows a later edit of the student record — and the entity
+   * carries no grade at all. One directory call resolves both.
+   *
+   * Fail-soft: an empty directory (academics unreachable) leaves the
+   * snapshots untouched rather than blanking names out of the list.
+   */
+  private async enrichWithStudentDirectory(
+    items: BillingAccount[],
+    schoolId: string,
+    context: RequestContext,
+  ): Promise<BillingAccount[]> {
+    if (items.length === 0) return items;
+    const directory = await this.identityClient.getStudentDirectoryBySchool(
+      schoolId,
+      context,
+    );
+    if (directory.size === 0) return items;
+    return items.map(account => {
+      const entry = directory.get(account.studentId);
+      if (!entry) return account;
+      return {
+        ...account,
+        studentFullName: entry.fullName ?? account.studentFullName,
+        gradeLevel: entry.gradeLevel ?? account.gradeLevel,
+      };
+    });
+  }
+
   async list(
     schoolId: string,
     context: RequestContext,
     options: {
+      studentId?: string;
       searchTerm?: string;
       hasOutstandingBalance?: boolean;
       limit?: number;
@@ -159,6 +193,31 @@ export class StudentAccountsService {
     } = {},
   ): Promise<{ items: BillingAccount[]; lastEvaluatedKey?: string; hasMore: boolean }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+
+    // A caller that knows the student wants THAT student's account, not a
+    // page of the school. The canonical key is (schoolId, studentId), so
+    // this is one GetItem — the same read `getOrCreate` does.
+    //
+    // Resolving it by paging the list and matching on name instead is what
+    // hid the opening-balance editor for every student outside the
+    // alphabetically-first page: `searchTerm` below filters only the rows
+    // already fetched, so a late-alphabet student came back empty and the
+    // caller concluded the account did not exist. Keyed lookup removes that
+    // failure mode entirely — independent of roll size, page size,
+    // alphabetical position, and how the name happens to be spelled.
+    if (options.studentId) {
+      const entity = await this.dynamoDBClient.getItem<BillingAccountEntity>(
+        client,
+        context.tenantId,
+        EntityKeyBuilder.billingAccount(schoolId, options.studentId),
+      );
+      const items = entity ? [billingAccountEntityToDto(entity)] : [];
+      return {
+        items: await this.enrichWithStudentDirectory(items, schoolId, context),
+        hasMore: false,
+      };
+    }
+
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
 
     const filterParts: string[] = [];
@@ -185,27 +244,7 @@ export class StudentAccountsService {
 
     let items = result.items.map(billingAccountEntityToDto);
 
-    // Read-time enrichment. `studentName` on the row is a snapshot written
-    // as `firstName + ' ' + lastName` at account creation — it drops middle
-    // names and never follows a later edit of the student record — and the
-    // entity carries no grade at all. One directory call per page resolves
-    // both from academics. Fail-soft: an empty map leaves the snapshot in
-    // place rather than blanking the list.
-    const directory = await this.identityClient.getStudentDirectoryBySchool(
-      schoolId,
-      context,
-    );
-    if (directory.size > 0) {
-      items = items.map(account => {
-        const entry = directory.get(account.studentId);
-        if (!entry) return account;
-        return {
-          ...account,
-          studentFullName: entry.fullName ?? account.studentFullName,
-          gradeLevel: entry.gradeLevel ?? account.gradeLevel,
-        };
-      });
-    }
+    items = await this.enrichWithStudentDirectory(items, schoolId, context);
 
     // Client-side search filter (DynamoDB doesn't support LIKE).
     //

@@ -51,6 +51,14 @@ const TEMPLATE_CACHE_MAX_ENTRIES = 100;
  */
 const DIRECTORY_PAGE_LIMIT = 1000;
 
+/**
+ * TTL for the student-directory cache. Mirrors the sibling caches in this
+ * service (roles, linked students, school name, academic years). A name or
+ * grade edit surfacing within five minutes is acceptable; re-fetching the
+ * whole roster on every finance list request is not.
+ */
+const STUDENT_DIRECTORY_CACHE_TTL_MS = 5 * 60 * 1000;
+
 interface RoleCacheEntry {
   data: { role: string; staffId?: string } | null;
   cachedAt: number;
@@ -159,6 +167,10 @@ export class IdentityClientService {
    * (60s TTL, 100-entry LRU). Sprint C.1.4 — see `getCurrentTemplate`.
    */
   private readonly templateCache = new Map<string, TemplateCacheEntry>();
+  private readonly studentDirectoryCache = new Map<
+    string,
+    { directory: Map<string, { fullName?: string; gradeLevel?: string }>; cachedAt: number }
+  >();
   /**
    * Single-flight dedup for in-flight `getCurrentTemplate` fetches.
    * Sprint C.1.4 (CodeRabbit catch) — see academics-side JSDoc for the
@@ -839,6 +851,12 @@ export class IdentityClientService {
     schoolId: string,
     context: RequestContext,
   ): Promise<Map<string, { fullName?: string; gradeLevel?: string }>> {
+    const cacheKey = `${context.tenantId}:${schoolId}`;
+    const cached = this.studentDirectoryCache.get(cacheKey);
+    if (cached && Date.now() - cached.cachedAt < STUDENT_DIRECTORY_CACHE_TTL_MS) {
+      return cached.directory;
+    }
+
     const directory = new Map<string, { fullName?: string; gradeLevel?: string }>();
     try {
       const academicsUrl = process.env.ACADEMICS_SERVICE_URL || 'http://academics-api.default.sc:3010';
@@ -884,7 +902,11 @@ export class IdentityClientService {
         `getStudentDirectoryBySchool: failed schoolId=${schoolId}; callers ` +
           `fall back to their denormalized snapshots. ${error instanceof Error ? error.message : String(error)}`,
       );
+      // Deliberately NOT cached — a transport blip must not suppress
+      // enrichment for the next five minutes.
+      return directory;
     }
+    this.studentDirectoryCache.set(cacheKey, { directory, cachedAt: Date.now() });
     return directory;
   }
 
