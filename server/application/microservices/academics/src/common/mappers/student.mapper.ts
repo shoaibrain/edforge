@@ -459,7 +459,7 @@ function mapAddressDtoToEntity(dto: any): EntityAddress {
 // Helpers
 // ============================================
 
-function buildFullName(entity: Student): string {
+export function buildFullName(entity: Pick<Student, 'firstName' | 'middleName' | 'lastName'>): string {
   const parts = [entity.firstName];
   if (entity.middleName) parts.push(entity.middleName);
   parts.push(entity.lastName);
