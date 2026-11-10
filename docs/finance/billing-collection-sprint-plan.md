@@ -158,7 +158,18 @@ credit-note apply returns a clear refusal instead of corrupting an invoice.
 - **Done when:** nothing in the system can lower an invoice's `amountDue`
   without a matching ledger row.
 
-### S0.3 — Seeded demo fixture *(was S0.5)*
+### S0.3 — Seeded demo fixture ✅ *done — `scripts/operations/finance-seed-demo-family.ts`*
+- **Built through the API, not DynamoDB.** A seed that wrote rows directly
+  would have to reproduce the ledger/account invariants by hand, and a subtly
+  wrong one would fail the reconciliation the demo depends on. The prior
+  invoice is issued via `POST …/:id/issue` (one transaction), not `autoIssue`.
+- **Tag-gated per `docs/dev-tenant-system/SPRINT-PLAN.md` §5:** reads
+  `tenantTag` from identity METADATA for the tenant in the JWT — where the
+  writes land — and refuses anything but `internal-dev*`, in dry-run too.
+  `--apply` needs `--confirm <tenant name>`. No tenant id is in the code.
+- Caught before it shipped: the opening-balance route is `@Idempotent()` and
+  **requires** a UUID `Idempotency-Key`; without one, `--apply` would have
+  400'd after creating the prior invoice. 36 tests.
 - **Files:** `scripts/operations/finance-seed-demo-family.ts` + spec
 - **Change:** on `dev-pabson-primary` only, create a student with 22,550
   opening balance, one unpaid prior invoice and one current draft — the exact
@@ -517,6 +528,15 @@ shows exactly one debit of 4,100.
   - **Acceptance:** S0.1's `CREDIT_NOT_REFLECTED` and `INVOICE_IDENTITY` pass on
     a credited, part-paid, then cancelled invoice. The reconciliation already
     encodes this target state (its specs include the post-fix shape).
+
+- **`autoIssue` is not atomic** *(found while writing S0.3)*. Generating with
+  `autoIssue: true` saves the invoice with `putItem`, then posts its ledger
+  debit in a **separate** `recordLedgerEntry` call
+  (`invoices.service.ts:1608-1625`). A failure between the two leaves an issued
+  invoice with no debit — the balance silently omits it. `POST …/:id/issue`
+  does the same work in one `TransactWriteItems` and should be the only way an
+  invoice becomes issued. The reconciliation's `INVOICE_NOT_POSTED` already
+  detects the outcome; the fix is to route `autoIssue` through `issue()`.
 
 - **Credit balance / advance.** Overpayment beyond invoice + opening is
   rejected; a parent cannot pay ahead. Credit notes are a waiver, not an
