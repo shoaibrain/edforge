@@ -4,6 +4,7 @@ import { FinanceEventsService } from '../common/services/finance-events.service'
 import { CreditNoteEntity, createCreditNoteEntity } from '../common/entities/credit-note.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import { creditNoteEntityToDto } from '../common/mappers/credit-note.mapper';
+import { FinanceErrors } from '../common/errors/finance-errors';
 import { AuditLoggerService, AuditAction } from '@app/logger';
 import type { CreditNote, CreateCreditNoteDto, ApplyCreditNoteDto } from '@aibrains/shared-types';
 
@@ -160,118 +161,42 @@ export class CreditNotesService {
     };
   }
 
+  /**
+   * Disabled — owner decision 2026-11-10
+   * (docs/finance/billing-collection-sprint-plan.md, S0.2).
+   *
+   * The previous implementation lowered `invoice.amountDue` and wrote nothing
+   * else: no ledger entry, no account update, and no version or non-negativity
+   * condition on the invoice. Worse, every payment recomputes
+   * `amountDue = grandTotal − amountPaid`, so the next payment on a credited
+   * invoice erased the credit and re-billed the family what was waived.
+   *
+   * Apply has no UI and no internal caller, so it is refused outright rather
+   * than half-fixed. The replacement — an `amountCredited` the payment and
+   * refund paths respect — is specified in the same plan's parking lot.
+   * Create, list, get and cancel are unaffected.
+   *
+   * The route stays registered on purpose: removing it would turn this
+   * refusal into API Gateway's opaque `403 Missing Authentication Token`.
+   */
   async apply(
     schoolId: string,
     creditNoteId: string,
     dto: ApplyCreditNoteDto,
     context: RequestContext,
   ): Promise<CreditNote> {
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const entityKey = EntityKeyBuilder.creditNote(schoolId, creditNoteId);
-
-    const entity = await this.dynamoDBClient.getItem<CreditNoteEntity>(
-      client,
-      context.tenantId,
-      entityKey,
+    // An attempt is worth seeing in the logs: it means someone is relying on a
+    // capability that is switched off.
+    this.logger.warn(
+      `apply refused (disabled): creditNote=${creditNoteId} invoice=${dto.invoiceId} ` +
+        `school=${schoolId} user=${context.userId}`,
     );
-
-    if (!entity) {
-      throw new NotFoundException(`Credit note ${creditNoteId} not found`);
-    }
-
-    if (entity.status !== 'active') {
-      throw new BadRequestException(`Credit note is not active (current status: ${entity.status})`);
-    }
-
-    // Check expiry date
-    if (entity.expiryDate && new Date(entity.expiryDate) < new Date()) {
-      throw new BadRequestException(`Credit note has expired (expiry: ${entity.expiryDate})`);
-    }
-
-    if (entity.remainingAmount < dto.amount) {
-      throw new BadRequestException(
-        `Insufficient credit: remaining ${entity.remainingAmount}, requested ${dto.amount}`,
-      );
-    }
-
-    // Verify the target invoice exists
-    const invoiceKey = EntityKeyBuilder.invoice(schoolId, dto.invoiceId);
-    const invoice = await this.dynamoDBClient.getItem(
-      client,
-      context.tenantId,
-      invoiceKey,
-    );
-    if (!invoice) {
-      throw new NotFoundException(`Invoice ${dto.invoiceId} not found`);
-    }
-
-    const newRemainingAmount = entity.remainingAmount - dto.amount;
-    const newStatus = newRemainingAmount === 0 ? 'applied' : 'active';
-    const now = new Date().toISOString();
-
-    const application = {
-      invoiceId: dto.invoiceId,
-      amount: dto.amount,
-      appliedAt: now,
-    };
-
-    const updatedAppliedToInvoices = [...entity.appliedToInvoices, application];
-
-    // Atomic transaction: update credit note AND reduce invoice amountDue
-    const tableName = this.dynamoDBClient.getTableName();
-    await this.dynamoDBClient.transactWrite(client, [
-      {
-        Update: {
-          TableName: tableName,
-          Key: { tenantId: context.tenantId, entityKey },
-          UpdateExpression:
-            'SET remainingAmount = :remaining, #st = :status, appliedToInvoices = :applied, ' +
-            'gsi1sk = :gsi1sk, updatedAt = :now, updatedBy = :userId, #v = #v + :one',
-          ConditionExpression: '#v = :currentVersion AND remainingAmount >= :applyAmount AND #st = :expectedStatus',
-          ExpressionAttributeNames: { '#v': 'version', '#st': 'status' },
-          ExpressionAttributeValues: {
-            ':remaining': newRemainingAmount,
-            ':status': newStatus,
-            ':applied': updatedAppliedToInvoices,
-            ':gsi1sk': `CREDIT_NOTE#${newStatus}#${entity.effectiveDate}`,
-            ':now': now,
-            ':userId': context.userId,
-            ':one': 1,
-            ':currentVersion': entity.version,
-            ':applyAmount': dto.amount,
-            ':expectedStatus': 'active',
-          },
-        },
-      },
-      {
-        Update: {
-          TableName: tableName,
-          Key: { tenantId: context.tenantId, entityKey: invoiceKey },
-          UpdateExpression: 'SET amountDue = amountDue - :creditAmount, updatedAt = :now',
-          ExpressionAttributeValues: {
-            ':creditAmount': dto.amount,
-            ':now': now,
-          },
-        },
-      },
-    ]);
-
-    this.auditLogger.log(
-      AuditAction.CREDIT_NOTE_APPLIED,
-      { tenantId: context.tenantId, userId: context.userId, userEmail: context.email, userRole: context.role },
-      { type: 'CREDIT_NOTE', id: creditNoteId },
-      { schoolId, invoiceId: dto.invoiceId, amount: dto.amount, newStatus, remainingAmount: newRemainingAmount },
-    );
-
-    return creditNoteEntityToDto({
-      ...entity,
-      remainingAmount: newRemainingAmount,
-      status: newStatus as any,
-      appliedToInvoices: updatedAppliedToInvoices,
-      gsi1sk: `CREDIT_NOTE#${newStatus}#${entity.effectiveDate}`,
-      updatedAt: now,
-      updatedBy: context.userId,
-      version: entity.version + 1,
+    throw new BadRequestException({
+      code: FinanceErrors.CREDIT_NOTE_APPLY_DISABLED,
+      message:
+        'Applying a credit note to an invoice is temporarily disabled: the ' +
+        'credit would be lost the next time a payment is recorded on that ' +
+        'invoice. Credit notes can still be created, viewed and cancelled.',
     });
   }
 

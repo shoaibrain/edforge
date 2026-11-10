@@ -1,0 +1,477 @@
+/**
+ * Balance reconciliation — the invariants, and why there are six of them.
+ *
+ * Each scenario below is built the way the service actually writes it: an
+ * issued invoice posts an 'invoice' debit; a payment posts a credit and moves
+ * `amountPaid`/`amountDue`; a cancel posts a NEGATIVE debit of the
+ * outstanding `amountDue`; an opening balance posts an 'opening_balance'
+ * debit; and credit-note apply lowers `amountDue` and touches nothing else.
+ *
+ * The cases that matter most are the ones where a single check is blind:
+ *   - a credit note leaves LEDGER_VS_BALANCE clean (both sides unaware);
+ *   - a payment after a credit leaves EVERY balance check clean (the credit
+ *     is erased and the books agree again) — only CREDIT_NOT_REFLECTED sees it.
+ *
+ * Run via: `npm run test:scripts`
+ */
+
+import {
+  reconcile,
+  expectedAmountDue,
+  parseArgs,
+  csvRow,
+  violationToCsv,
+  countAppliedCreditNotes,
+  loadRows,
+  round2,
+  type AccountRow,
+  type InvoiceRow,
+  type LedgerRow,
+  type CreditNoteRow,
+  type Check,
+} from './finance-balance-reconciliation';
+
+const T = 'tenant-1';
+const SCHOOL = 'school-1';
+const STUDENT = 'student-1';
+const ACC = 'acc-1';
+
+function account(over: Partial<AccountRow> = {}): AccountRow {
+  return { tenantId: T, accountId: ACC, schoolId: SCHOOL, studentId: STUDENT, balance: 0, ...over };
+}
+
+function invoice(over: Partial<InvoiceRow> = {}): InvoiceRow {
+  return {
+    tenantId: T,
+    invoiceId: 'inv-1',
+    invoiceNumber: 'INV-0001',
+    schoolId: SCHOOL,
+    studentId: STUDENT,
+    status: 'issued',
+    grandTotal: 4100,
+    amountPaid: 0,
+    amountDue: 4100,
+    ...over,
+  };
+}
+
+function entry(entryType: string, debit: number, credit = 0, referenceId?: string): LedgerRow {
+  return { tenantId: T, studentAccountId: ACC, entryType, referenceId, debit, credit };
+}
+
+function checks(v: { check: Check }[]): Check[] {
+  return v.map((x) => x.check).sort();
+}
+
+// ============================================================================
+// A healthy account passes every check
+// ============================================================================
+
+describe('reconcile — consistent books', () => {
+  it('passes the pilot scenario: paper arrears + a part-paid Kartik invoice', () => {
+    // Opening 22,550 set; Kartik 4,100 issued; 3,000 paid against the invoice.
+    const v = reconcile(
+      [account({ balance: 23650, openingBalance: 22550, openingBalanceSettled: 0 })],
+      [invoice({ status: 'partially_paid', amountPaid: 3000, amountDue: 1100 })],
+      [
+        entry('opening_balance', 22550),
+        entry('invoice', 4100, 0, 'inv-1'),
+        entry('payment', 0, 3000, 'pay-1'),
+      ],
+    );
+    expect(v).toEqual([]);
+  });
+
+  it('passes when a payment overflows into the opening balance (the PD waterfall)', () => {
+    // 4,100 invoice paid in full + 5,000 of a 22,550 carry-forward settled.
+    const v = reconcile(
+      [account({ balance: 17550, openingBalance: 22550, openingBalanceSettled: 5000 })],
+      [invoice({ status: 'paid', amountPaid: 4100, amountDue: 0 })],
+      [
+        entry('opening_balance', 22550),
+        entry('invoice', 4100, 0, 'inv-1'),
+        entry('payment', 0, 4100, 'pay-1'),
+        entry('payment', 0, 5000, 'pay-1'),
+      ],
+    );
+    expect(v).toEqual([]);
+  });
+
+  it('passes an opening-balance revision (an adjustment row carries the delta)', () => {
+    // Set at 6,500, revised to 5,000: opening 6,500 debit + −1,500 adjustment.
+    const v = reconcile(
+      [account({ balance: 5000, openingBalance: 5000, openingBalanceSettled: 0 })],
+      [],
+      [entry('opening_balance', 6500), entry('adjustment', -1500)],
+    );
+    expect(v).toEqual([]);
+  });
+
+  it('passes a cancelled issued invoice (negative debit of the outstanding amount)', () => {
+    const v = reconcile(
+      [account({ balance: 0 })],
+      [invoice({ status: 'cancelled', amountDue: 0 })],
+      [entry('invoice', 4100, 0, 'inv-1'), entry('adjustment', -4100, 0, 'inv-1')],
+    );
+    expect(v).toEqual([]);
+  });
+
+  it('passes an account that has never been touched', () => {
+    expect(reconcile([account()], [], [])).toEqual([]);
+  });
+
+  it('passes empty input', () => {
+    expect(reconcile([], [], [])).toEqual([]);
+  });
+
+  it('ignores drafts entirely — they post nothing and owe nothing yet', () => {
+    const v = reconcile([account()], [invoice({ status: 'draft' })], []);
+    expect(v).toEqual([]);
+  });
+
+  it('does not report float noise as drift', () => {
+    // 0.3 − 0.1 − 0.2 is 5.55e-17 in binary floating point, and 0.1 + 0.2 is
+    // 0.30000000000000004. A real two-part payment of a 0.30 invoice must not
+    // read as a paisa of drift in either the ledger sum or the identity.
+    expect(0.3 - 0.1 - 0.2).not.toBe(0);
+    const v = reconcile(
+      [account({ balance: 0 })],
+      [invoice({ status: 'paid', grandTotal: 0.3, amountPaid: 0.1 + 0.2, amountDue: 0 })],
+      [
+        entry('invoice', 0.3, 0, 'inv-1'),
+        entry('payment', 0, 0.1, 'pay-1'),
+        entry('payment', 0, 0.2, 'pay-2'),
+      ],
+    );
+    expect(v).toEqual([]);
+  });
+});
+
+// ============================================================================
+// Each check catches its own failure
+// ============================================================================
+
+describe('reconcile — LEDGER_VS_BALANCE', () => {
+  it('fires when the balance moved without a matching ledger row', () => {
+    const v = reconcile(
+      [account({ balance: 4100 })],
+      [invoice({ status: 'issued', amountDue: 3600 })],
+      [entry('invoice', 3600, 0, 'inv-1')],
+    );
+    const hit = v.find((x) => x.check === 'LEDGER_VS_BALANCE')!;
+    expect(hit).toMatchObject({ expected: 3600, actual: 4100, accountId: ACC });
+  });
+
+  it('only sums ledger rows belonging to this account', () => {
+    const other = { ...entry('invoice', 9999, 0, 'inv-x'), studentAccountId: 'acc-other' };
+    const v = reconcile(
+      [account({ balance: 4100 })],
+      [invoice()],
+      [entry('invoice', 4100, 0, 'inv-1'), other],
+    );
+    expect(v.filter((x) => x.check === 'LEDGER_VS_BALANCE')).toEqual([]);
+  });
+});
+
+describe('reconcile — OPENING_COUNTER', () => {
+  it('fires when more has been settled than was ever owed', () => {
+    const v = reconcile(
+      [account({ balance: 0, openingBalance: 5000, openingBalanceSettled: 6000 })],
+      [],
+      [entry('opening_balance', 5000), entry('payment', 0, 5000)],
+    );
+    expect(checks(v)).toContain('OPENING_COUNTER');
+  });
+
+  it('fires on a negative settled counter', () => {
+    const v = reconcile(
+      [account({ balance: 5000, openingBalance: 5000, openingBalanceSettled: -1 })],
+      [],
+      [entry('opening_balance', 5000)],
+    );
+    expect(checks(v)).toContain('OPENING_COUNTER');
+  });
+
+  it('fires when a settled counter exists with no opening balance', () => {
+    const v = reconcile([account({ openingBalanceSettled: 100 })], [], []);
+    expect(checks(v)).toContain('OPENING_COUNTER');
+  });
+
+  it('accepts a fully settled carry-forward', () => {
+    const v = reconcile(
+      [account({ balance: 0, openingBalance: 5000, openingBalanceSettled: 5000 })],
+      [],
+      [entry('opening_balance', 5000), entry('payment', 0, 5000)],
+    );
+    expect(v).toEqual([]);
+  });
+});
+
+describe('reconcile — INVOICE_NOT_POSTED', () => {
+  it('fires for an invoice issued while the student had no billing account', () => {
+    // issue()'s no-account branch writes the invoice with no ledger debit.
+    const v = reconcile([], [invoice()], []);
+    expect(v).toEqual([
+      expect.objectContaining({ check: 'INVOICE_NOT_POSTED', invoiceId: 'inv-1', expected: 4100 }),
+    ]);
+  });
+
+  it('is reported once, not double-counted as balance drift', () => {
+    // Account exists but this invoice never posted: the balance (0) correctly
+    // excludes it, so DOCUMENTS_VS_BALANCE must not fire as well.
+    const v = reconcile([account({ balance: 0 })], [invoice()], []);
+    expect(checks(v)).toEqual(['INVOICE_NOT_POSTED']);
+  });
+});
+
+describe('expectedAmountDue', () => {
+  it('is grandTotal − amountPaid for a live invoice', () => {
+    expect(expectedAmountDue(invoice({ amountPaid: 1000 }))).toBe(3100);
+  });
+
+  it('is zero for cancelled and written-off invoices', () => {
+    expect(expectedAmountDue(invoice({ status: 'cancelled' }))).toBe(0);
+    expect(expectedAmountDue(invoice({ status: 'written_off' }))).toBe(0);
+  });
+
+  it('never goes negative', () => {
+    expect(expectedAmountDue(invoice({ amountPaid: 5000 }))).toBe(0);
+  });
+
+  it('subtracts a recorded credit, so the check survives the fix', () => {
+    expect(expectedAmountDue(invoice({ amountCredited: 1000 }))).toBe(3100);
+  });
+});
+
+// ============================================================================
+// The credit-note defect, at each stage of its life
+// ============================================================================
+
+describe('reconcile — credit notes', () => {
+  const note = (amount: number): CreditNoteRow => ({
+    tenantId: T,
+    creditNoteId: 'cn-1',
+    appliedToInvoices: [{ invoiceId: 'inv-1', amount }],
+  });
+
+  /**
+   * Stage 1 — credit applied. amountDue 4,100 → 3,100; ledger and balance
+   * untouched at 4,100. The LEDGER check is BLIND here: both sides are equally
+   * unaware of the credit. This is the reason the documents check exists.
+   */
+  it('is invisible to LEDGER_VS_BALANCE alone', () => {
+    const v = reconcile(
+      [account({ balance: 4100 })],
+      [invoice({ amountDue: 3100 })],
+      [entry('invoice', 4100, 0, 'inv-1')],
+      [note(1000)],
+    );
+    expect(checks(v)).toEqual(['CREDIT_NOT_REFLECTED', 'DOCUMENTS_VS_BALANCE', 'INVOICE_IDENTITY']);
+    expect(v.map((x) => x.check)).not.toContain('LEDGER_VS_BALANCE');
+  });
+
+  /**
+   * Stage 2 — the parent pays the 3,100 the invoice showed. The payment path
+   * recomputes amountDue = 4,100 − 3,100 = 1,000: the credit is ERASED and the
+   * family is re-billed what was waived. Ledger, balance and documents now
+   * agree again — consistently wrong — so every balance check passes. Only the
+   * credit note's own record still knows.
+   */
+  it('stays detectable after a payment erases it', () => {
+    const v = reconcile(
+      [account({ balance: 1000 })],
+      [invoice({ status: 'partially_paid', amountPaid: 3100, amountDue: 1000 })],
+      [entry('invoice', 4100, 0, 'inv-1'), entry('payment', 0, 3100, 'pay-1')],
+      [note(1000)],
+    );
+    expect(checks(v)).toEqual(['CREDIT_NOT_REFLECTED']);
+    expect(v[0]).toMatchObject({ expected: 1000, actual: 0, invoiceId: 'inv-1' });
+  });
+
+  /**
+   * Stage 3 — instead of paying, the invoice is cancelled. Cancel reverses only
+   * the post-credit amountDue (3,100), so 1,000 stays on the account for an
+   * invoice that no longer exists.
+   */
+  it('strands money on the account when a credited invoice is cancelled', () => {
+    const v = reconcile(
+      [account({ balance: 1000 })],
+      [invoice({ status: 'cancelled', amountDue: 0 })],
+      [entry('invoice', 4100, 0, 'inv-1'), entry('adjustment', -3100, 0, 'inv-1')],
+      [note(1000)],
+    );
+    expect(checks(v)).toEqual(['CREDIT_NOT_REFLECTED', 'DOCUMENTS_VS_BALANCE']);
+    expect(v.find((x) => x.check === 'DOCUMENTS_VS_BALANCE')).toMatchObject({ expected: 0, actual: 1000 });
+  });
+
+  it('passes once the invoice records the credit (the shape S0.2 introduces)', () => {
+    // Post-fix: amountCredited recorded, ledger credit posted, balance lowered.
+    const v = reconcile(
+      [account({ balance: 3100 })],
+      [invoice({ amountDue: 3100, amountCredited: 1000 })],
+      [entry('invoice', 4100, 0, 'inv-1'), entry('credit_note', 0, 1000, 'cn-1')],
+      [note(1000)],
+    );
+    expect(v).toEqual([]);
+  });
+
+  it('sums several credit notes applied to one invoice', () => {
+    const v = reconcile(
+      [account({ balance: 3600 })],
+      [invoice({ amountDue: 3600, amountCredited: 500 })],
+      [entry('invoice', 4100, 0, 'inv-1'), entry('credit_note', 0, 500, 'cn-1')],
+      [
+        { tenantId: T, appliedToInvoices: [{ invoiceId: 'inv-1', amount: 200 }] },
+        { tenantId: T, appliedToInvoices: [{ invoiceId: 'inv-1', amount: 300 }] },
+      ],
+    );
+    expect(v).toEqual([]);
+  });
+
+  it('flags a credit applied to an invoice that does not exist', () => {
+    const v = reconcile([], [], [], [{ tenantId: T, appliedToInvoices: [{ invoiceId: 'ghost', amount: 50 }] }]);
+    expect(v).toEqual([
+      expect.objectContaining({ check: 'CREDIT_NOT_REFLECTED', invoiceId: 'ghost', tenantId: T }),
+    ]);
+  });
+
+  it('counts only credit notes that have been applied', () => {
+    expect(
+      countAppliedCreditNotes([note(100), { tenantId: T, appliedToInvoices: [] }, { tenantId: T }]),
+    ).toBe(1);
+  });
+});
+
+// ============================================================================
+// CLI surface
+// ============================================================================
+
+describe('parseArgs', () => {
+  const base = ['--table', 'edforge-finance-basic', '--region', 'ap-south-1'];
+
+  it('accepts a single tenant', () => {
+    expect(parseArgs([...base, '--tenant', 't-1'])).toEqual({
+      table: 'edforge-finance-basic',
+      region: 'ap-south-1',
+      tenant: 't-1',
+      allTenants: false,
+    });
+  });
+
+  it('accepts a deliberate all-tenants scan', () => {
+    expect(parseArgs([...base, '--all-tenants'])).toMatchObject({ allTenants: true, tenant: undefined });
+  });
+
+  it('refuses to default to scanning the whole pooled table', () => {
+    expect(() => parseArgs(base)).toThrow(/--tenant <id>, or --all-tenants/);
+  });
+
+  it('refuses both scopes at once', () => {
+    expect(() => parseArgs([...base, '--tenant', 't-1', '--all-tenants'])).toThrow(/not both/);
+  });
+
+  it('requires table and region', () => {
+    expect(() => parseArgs(['--region', 'x', '--tenant', 't'])).toThrow(/--table/);
+    expect(() => parseArgs(['--table', 'x', '--tenant', 't'])).toThrow(/--region/);
+  });
+
+  it('rejects a flag with no value', () => {
+    expect(() => parseArgs([...base, '--tenant'])).toThrow(/Missing value for --tenant/);
+    expect(() => parseArgs([...base, '--tenant', '--all-tenants'])).toThrow(/Missing value/);
+  });
+});
+
+describe('CSV output', () => {
+  it('quotes fields containing commas or quotes', () => {
+    expect(csvRow(['a', 'b,c', 'say "hi"', undefined, 3])).toBe('a,"b,c","say ""hi""",,3');
+  });
+
+  it('reports the delta as actual − expected', () => {
+    const line = violationToCsv({
+      check: 'LEDGER_VS_BALANCE',
+      tenantId: T,
+      accountId: ACC,
+      expected: 3600,
+      actual: 4100,
+      detail: 'x',
+    });
+    expect(line.split(',')[8]).toBe('500');
+  });
+});
+
+describe('round2', () => {
+  it('rounds to paisa without float residue', () => {
+    expect(round2(0.1 + 0.2)).toBe(0.3);
+    expect(round2(1.005 * 1000) / 1000).toBeCloseTo(1.005, 2);
+  });
+});
+
+// ============================================================================
+// Loading — a reconciliation that reads one page reports clean on a fraction
+// ============================================================================
+
+
+describe('loadRows', () => {
+  function fakeDoc(pages: Array<{ Items: Record<string, unknown>[]; LastEvaluatedKey?: Record<string, unknown> }>) {
+    const sent: any[] = [];
+    let i = 0;
+    return {
+      sent,
+      doc: { send: jest.fn(async (cmd: any) => { sent.push(cmd); return pages[i++]; }) } as any,
+    };
+  }
+
+  const args = { table: 'tbl', region: 'r', allTenants: false, tenant: 't-1' };
+
+  it('follows LastEvaluatedKey to exhaustion', async () => {
+    const { doc, sent } = fakeDoc([
+      { Items: [{ entityType: 'BILLING_ACCOUNT', accountId: 'a1' }], LastEvaluatedKey: { k: 1 } },
+      { Items: [{ entityType: 'INVOICE', invoiceId: 'i1' }], LastEvaluatedKey: { k: 2 } },
+      { Items: [{ entityType: 'LEDGER_ENTRY', referenceId: 'i1' }] },
+    ]);
+    const rows = await loadRows(doc, args);
+    expect(sent).toHaveLength(3);
+    expect(sent[1].input.ExclusiveStartKey).toEqual({ k: 1 });
+    expect(sent[2].input.ExclusiveStartKey).toEqual({ k: 2 });
+    expect(rows.BILLING_ACCOUNT).toHaveLength(1);
+    expect(rows.INVOICE).toHaveLength(1);
+    expect(rows.LEDGER_ENTRY).toHaveLength(1);
+  });
+
+  it('keeps paging through empty pages — DynamoDB applies the filter after Limit', async () => {
+    const { doc } = fakeDoc([
+      { Items: [], LastEvaluatedKey: { k: 1 } },
+      { Items: [], LastEvaluatedKey: { k: 2 } },
+      { Items: [{ entityType: 'INVOICE', invoiceId: 'late' }] },
+    ]);
+    const rows = await loadRows(doc, args);
+    expect(rows.INVOICE).toEqual([{ entityType: 'INVOICE', invoiceId: 'late' }]);
+  });
+
+  it('queries one tenant partition when scoped', async () => {
+    const { doc, sent } = fakeDoc([{ Items: [] }]);
+    await loadRows(doc, args);
+    expect(sent[0].constructor.name).toBe('QueryCommand');
+    expect(sent[0].input.KeyConditionExpression).toBe('tenantId = :tenant');
+    expect(sent[0].input.ExpressionAttributeValues[':tenant']).toBe('t-1');
+  });
+
+  it('scans only when all tenants were asked for explicitly', async () => {
+    const { doc, sent } = fakeDoc([{ Items: [] }]);
+    await loadRows(doc, { ...args, tenant: undefined, allTenants: true });
+    expect(sent[0].constructor.name).toBe('ScanCommand');
+  });
+
+  it('filters on exact entityType, so lookup rows are never mistaken for accounts', async () => {
+    const { doc, sent } = fakeDoc([{ Items: [] }]);
+    await loadRows(doc, args);
+    expect(sent[0].input.FilterExpression).toMatch(/^entityType IN \(/);
+    expect(Object.values(sent[0].input.ExpressionAttributeValues)).not.toContain('BILLING_ACCOUNT_LOOKUP');
+  });
+
+  it('ignores an unexpected entity type rather than crashing', async () => {
+    const { doc } = fakeDoc([{ Items: [{ entityType: 'SOMETHING_ELSE' }, { entityType: 'CREDIT_NOTE' }] }]);
+    const rows = await loadRows(doc, args);
+    expect(rows.CREDIT_NOTE).toHaveLength(1);
+  });
+});

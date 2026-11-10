@@ -78,6 +78,11 @@ export const FinanceErrors = {
   // Account errors
   ACCOUNT_NOT_FOUND: 'ACCOUNT_NOT_FOUND',
 
+  // Credit note errors
+  // Applying a credit note is refused until the invoice carries an
+  // `amountCredited` that payments respect — see `CreditNotesService.apply`.
+  CREDIT_NOTE_APPLY_DISABLED: 'CREDIT_NOTE_APPLY_DISABLED',
+
   // Billing agreement errors — EPIC-FB Sprint FB-2/FB-3
   AGREEMENT_NOT_FOUND: 'AGREEMENT_NOT_FOUND',
   AGREEMENT_INVALID_TRANSITION: 'AGREEMENT_INVALID_TRANSITION',
