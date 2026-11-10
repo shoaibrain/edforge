@@ -107,49 +107,77 @@ first. If stacking, retarget after each parent merges
 
 Everything downstream reads `account.balance`. One code path corrupts it today.
 
-**Demo:** run the reconciliation script against the dev tenant; it reports every
-account balanced, and names any that are not.
+**Demo:** run the reconciliation against the dev tenant; it reports every
+account balanced across six invariants and names any that are not. Calling
+credit-note apply returns a clear refusal instead of corrupting an invoice.
 
-### S0.1 — Reconciliation script
-- **Files:** `scripts/finance/reconcile-balances.ts`
-- **Change:** for each account, assert `Σ(ledger debit − credit) === balance`
-  and `openingBalanceSettled <= openingBalance`. Non-zero exit naming each
-  offending account.
-- **Tests:** fixture with seeded drift exits non-zero and names the account;
-  balanced fixture exits zero; an account with no ledger rows and zero balance
-  passes. *(The live run is the demo, not the test.)*
-- **Done when:** drift is detectable in CI, not by eye.
+### S0.1 — Reconciliation script ✅ *done — `scripts/operations/finance-balance-reconciliation.ts`*
+- **Re-scoped during execution.** The planned check (ledger vs balance only) was
+  blind to the defect Sprint 0 exists for: ledger and balance are written in
+  one transaction, so they pass whenever both are *equally* wrong — which is
+  exactly what credit-note apply produces. Shipped six invariants instead:
+  `LEDGER_VS_BALANCE`, `DOCUMENTS_VS_BALANCE`, `OPENING_COUNTER`,
+  `INVOICE_IDENTITY`, `INVOICE_NOT_POSTED`, `CREDIT_NOT_REFLECTED`.
+- **Defect found worse than planned:** the payment path recomputes
+  `amountDue = grandTotal − amountPaid` (`invoices.service.ts:2874`, refund
+  `:3043`), so the next payment on a credited invoice **erases the credit** and
+  re-bills the family what was waived. After that every balance check passes —
+  only `CREDIT_NOT_REFLECTED` (reading the credit note's own
+  `appliedToInvoices`) still sees it. Cancelling a credited invoice strands the
+  credit on the account instead.
+- 42 tests; strict tsc, eslint, `lint:deploy-evidence` clean. `--tenant`
+  required, `--all-tenants` explicit; CLI contract mirrors
+  `finance-ledger-integrity-check.ts` (exit 0/2/1).
 
-### S0.2 — Credit-note apply writes a ledger entry
-- **Files:** `microservices/finance/src/credit-notes/credit-notes.service.ts:222-257`
-- **Change:** today it writes `SET amountDue = amountDue - :creditAmount` with
-  **no ledger entry**, so `account.balance` overstates by every credit applied.
-  Post a ledger credit in the same `TransactWriteItems`.
-- **Tests:** applying writes exactly one ledger credit; `account.balance` falls
-  by the credit; S0.1 passes on an account that has had one applied.
-- **Done when:** credit notes stop breaking the invariant.
+### S0.2 — Disable credit-note apply *(owner decision 2026-11-10; replaces old S0.2–S0.4)*
+- **Why disable rather than fix:** apply has no UI surface and no internal
+  caller — only raw API calls reach it — and a correct fix touches the payment
+  path every payment runs through. Closing the hole now and doing the full model
+  properly later is cheaper and safer than rushing it into Sprint 0.
+- **Files:**
+  `microservices/finance/src/credit-notes/credit-notes.service.ts` (`apply`),
+  `common/errors/finance-errors.ts`, new
+  `credit-notes/credit-notes.service.spec.ts` (no spec exists today).
+- **Change:**
+  - Add `CREDIT_NOTE_APPLY_DISABLED` to `FinanceErrors`.
+  - `apply()` throws `BadRequestException({ code: CREDIT_NOTE_APPLY_DISABLED,
+    message })` **before any read or write**. The message says why (applying a
+    credit would be erased by the next payment and re-bill the family) and that
+    create / list / get / cancel are unaffected.
+  - Guard lives in the **service**, not the controller, so any future internal
+    caller hits it too.
+  - **Route stays registered** — removing it would turn the refusal into API
+    Gateway's opaque `403 Missing Authentication Token`, and would churn the
+    three-file route contract. No `tenant-api-prod.json` / OpenAPI change.
+  - Delete the now-unreachable apply body and any imports it alone used (house
+    rule: unused code is deleted, not left behind a throw). Git history keeps
+    it; the parking-lot item below specifies the replacement.
+- **Tests:** apply rejects with the code; **no DynamoDB read or write happens**
+  (`getItem` and `transactWrite` never called); create, list, get and cancel
+  still behave (one test each, so the disable is provably surgical).
+- **Done when:** nothing in the system can lower an invoice's `amountDue`
+  without a matching ledger row.
 
-### S0.3 — Credit-note apply is concurrency-safe
-- **Change:** add the version condition on the invoice `Update`.
-- **Tests:** two concurrent applies — one wins, one fails with a conflict;
-  neither double-applies.
+### S0.3 — Seeded demo fixture *(was S0.5)*
+- **Files:** `scripts/operations/finance-seed-demo-family.ts` + spec
+- **Change:** on `dev-pabson-primary` only, create a student with 22,550
+  opening balance, one unpaid prior invoice and one current draft — the exact
+  scenario every later sprint demos. Refuses to run without an explicit tenant,
+  and refuses the pilot tenant by id.
+- **Tests:** pure planning helpers are unit-tested (what would be written, given
+  what already exists); idempotent — a second run plans zero writes.
+- **Runs on the Mac:** writing it needs no credentials; *running* it does.
 
-### S0.4 — Credit-note apply cannot drive `amountDue` negative
-- **Change:** non-negativity condition.
-- **Tests:** over-application is rejected; exact-to-zero succeeds; the
-  `amountDue === grandTotal − amountPaid` identity holds after.
-
-### S0.5 — Seeded demo fixture
-- **Files:** `scripts/finance/seed-demo-family.ts`
-- **Change:** create, on `dev-pabson-primary`, a student with 22,550 opening
-  balance, one unpaid prior invoice, and one current draft — the exact scenario
-  every later sprint demos.
-- **Validation:** script is idempotent; re-running does not duplicate.
-- **Done when:** demos are reproducible rather than hand-built.
-
-### S0.6 — Deploy + reconcile
-- Deploy `tenant-template-stack-basic`; run S0.1 against dev; record the result.
-- **Human gate.**
+### S0.4 — Close-out: deploy, baseline, **human gate** *(was S0.6)*
+- Deploy `tenant-template-stack-basic` (ships S0.2).
+- Run the S0.1 reconciliation against `dev-pabson-primary`. Record the
+  sanitized summary (counts per invariant, `creditNotesApplied`) — never raw
+  output, which carries tenant/account ids.
+- Confirm `POST …/credit-notes/:id/apply` returns `CREDIT_NOTE_APPLY_DISABLED`.
+- Both need AWS credentials, so they run in the Mac session; this cloud sandbox
+  has none.
+- If the baseline shows **any** violation, stop and triage before Sprint 1 —
+  every later sprint builds on these numbers.
 
 ---
 
@@ -469,6 +497,27 @@ shows exactly one debit of 4,100.
 
 # Sprint 4 — Parking lot (design first, not scheduled)
 
+- **Credit notes: the `amountCredited` model** *(re-enables apply; must land
+  before any scholarship/waiver/discount UI ships)*. The correct fix, deferred
+  by owner decision in favour of S0.2:
+  - Add `amountCredited` to the invoice entity, response schema and mapper.
+  - Every `amountDue` recomputation becomes
+    `max(0, grandTotal − amountPaid − amountCredited)`: credit apply, payment
+    apply (`invoices.service.ts:2874`), refund (`:3043`). Without this, the
+    next payment erases the credit — the defect S0.1 found.
+  - Apply posts the credit to the ledger as a **negative debit** (the pattern
+    cancel already uses, `invoices.service.ts:2611-2640`), not a credit — a
+    credit would inflate `totalPaid` and stamp `lastPaymentDate` when no money
+    changed hands.
+  - Conditions on the invoice update: version, payable status, and
+    `amountDue >= :credit`; the credit note must belong to the same student as
+    the invoice.
+  - Cancel of a credited invoice reverses only the remaining `amountDue`, which
+    is then correct because the credit already left the balance.
+  - **Acceptance:** S0.1's `CREDIT_NOT_REFLECTED` and `INVOICE_IDENTITY` pass on
+    a credited, part-paid, then cancelled invoice. The reconciliation already
+    encodes this target state (its specs include the post-fix shape).
+
 - **Credit balance / advance.** Overpayment beyond invoice + opening is
   rejected; a parent cannot pay ahead. Credit notes are a waiver, not an
   advance. Needs its own design.
@@ -478,6 +527,13 @@ shows exactly one debit of 4,100.
   by the owner.
 
 ---
+
+## Keeping the repo copy in sync
+
+`docs/finance/billing-collection-sprint-plan.md` is the committed copy of this
+plan. Any scope change made during execution — like the Sprint 0 revision
+above — is mirrored there in the same commit as the code it describes, so the
+PR reviewer reads the plan that was actually executed.
 
 ## Open risks carried into execution
 
