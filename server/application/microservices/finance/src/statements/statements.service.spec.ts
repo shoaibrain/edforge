@@ -10,9 +10,9 @@
  *
  *     previousBalance + periodCharges − periodPayments === closingBalance
  *
- * and that the numbers are derived from `account.balance` (atomically
- * maintained alongside every ledger write) rather than from any individual
- * entry's stored running balance.
+ * and that every figure is summed FORWARD from the ledger — never derived
+ * backwards from `account.balance`, and never read off an individual entry's
+ * stored running balance. `sumBefore`'s doc comment has the why.
  */
 
 import { StatementsService } from './statements.service';
@@ -57,6 +57,20 @@ function entry(overrides: Partial<LedgerEntryEntity> = {}): LedgerEntryEntity {
 
 function page(items: LedgerEntryEntity[], lastEvaluatedKey?: string) {
   return { items, lastEvaluatedKey, hasMore: !!lastEvaluatedKey };
+}
+
+/**
+ * `getStatement` makes exactly two ledger queries, in order: the period, then
+ * everything before it. Nothing after the period is ever read.
+ */
+function mockLedger(
+  ddb: { queryGSI: jest.Mock },
+  period: LedgerEntryEntity[],
+  before: LedgerEntryEntity[] = [],
+) {
+  ddb.queryGSI
+    .mockResolvedValueOnce(page(period))
+    .mockResolvedValueOnce(page(before));
 }
 
 describe('StatementsService.getStatement', () => {
@@ -106,8 +120,9 @@ describe('StatementsService.getStatement', () => {
   it("restates the pilot's arrears instead of re-charging them", async () => {
     // Arrears of 22,550 were carried in as an opening balance before the
     // period; Kartik's tuition of 4,100 is the only charge inside it.
-    ddb.queryGSI.mockResolvedValue(
-      page([
+    mockLedger(
+      ddb,
+      [
         entry({
           entryId: 'k1',
           date: '2026-11-10',
@@ -115,7 +130,9 @@ describe('StatementsService.getStatement', () => {
           description: 'Kartik tuition',
           entryType: 'invoice',
         }),
-      ]),
+      ],
+      // Carried in from paper before the period: the arrears themselves.
+      [entry({ entryId: 'ob', date: '2026-11-03', debit: 22550, entryType: 'opening_balance' })],
     );
 
     const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, {
@@ -142,11 +159,13 @@ describe('StatementsService.getStatement', () => {
     // Same-date entries come back in uuid order, which need not be write
     // order, so their STORED running balances can read out of sequence.
     // These two are deliberately given nonsense stored balances.
-    ddb.queryGSI.mockResolvedValue(
-      page([
+    mockLedger(
+      ddb,
+      [
         entry({ entryId: 'a', date: '2026-11-10', debit: 4100, balance: 999999 }),
         entry({ entryId: 'b', date: '2026-11-10', credit: 1000, balance: -5 }),
-      ]),
+      ],
+      [entry({ entryId: 'ob', date: '2026-11-03', debit: 23550, balance: 123456 })],
     );
 
     const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, {
@@ -154,7 +173,8 @@ describe('StatementsService.getStatement', () => {
       to: '2026-11-30',
     });
 
-    // balance 26650 = previous + 4100 − 1000 → previous = 23550
+    // previous is SUMMED from the pre-period ledger, so the nonsense stored
+    // balances above (999999, -5, 123456) are never read.
     expect(res.previousBalance).toBe(23550);
     expect(res.lines.map((l) => l.balance)).toEqual([27650, 26650]);
     expect(res.lines[res.lines.length - 1].balance).toBe(res.closingBalance);
@@ -177,30 +197,71 @@ describe('StatementsService.getStatement', () => {
     expect(res.periodCharges).toBe(4100);
   });
 
-  it('subtracts post-period activity for a historical statement', async () => {
-    // Period ended in Ashoj; the account balance since moved on. The
-    // statement must show the balance AS OF the period end, not today's.
-    ddb.queryGSI
-      .mockResolvedValueOnce(page([entry({ entryId: 'p', date: '2026-10-15', debit: 2550 })]))
-      .mockResolvedValueOnce(page([entry({ entryId: 'later', date: '2026-11-10', debit: 4100 })]));
+  it('builds a historical statement without reading anything after the period', async () => {
+    // Period ended in Ashoj and the account has moved on since. Closing is
+    // built FORWARD from the pre-period sum, so later activity is irrelevant
+    // and is never fetched — the old derivation had to subtract it back out.
+    mockLedger(
+      ddb,
+      [entry({ entryId: 'p', date: '2026-10-15', debit: 2550 })],
+      [entry({ entryId: 'ob', date: '2026-09-01', debit: 20000 })],
+    );
 
     const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, {
       from: '2026-10-01',
       to: '2026-10-31',
     });
 
-    // account.balance 26650 − 4100 posted after the period = 22550 closing.
-    expect(res.closingBalance).toBe(22550);
     expect(res.previousBalance).toBe(20000);
+    expect(res.closingBalance).toBe(22550);
     expect(ddb.queryGSI).toHaveBeenCalledTimes(2);
   });
 
-  it('skips the post-period query when the statement runs up to today', async () => {
-    const today = new Date().toISOString().slice(0, 10);
+  /**
+   * The bug this replaced: `previousBalance` was a residual of
+   * `account.balance` (a non-consistent main-table GetItem) and a GSI2 sum
+   * (never consistent). Any disagreement between those two read domains was
+   * absorbed into it silently, and the reconciliation identity could not
+   * detect it because the identity was a tautology of the residual.
+   */
+  it('derives every figure from the ledger, never from account.balance', async () => {
+    // account.balance is deliberately absurd. If any figure still tracks it,
+    // the residual derivation has come back.
+    accounts.getByAccountId.mockResolvedValue(account({ balance: 999999 }));
+    mockLedger(
+      ddb,
+      [entry({ entryId: 'c', date: '2026-11-10', debit: 4100 })],
+      [entry({ entryId: 'ob', date: '2026-11-03', debit: 22550 })],
+    );
 
-    await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, { from: '2026-01-01', to: today });
+    const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, {
+      from: '2026-11-01',
+      to: '2026-11-30',
+    });
 
-    expect(ddb.queryGSI).toHaveBeenCalledTimes(1);
+    expect(res.previousBalance).toBe(22550);
+    expect(res.closingBalance).toBe(26650);
+    expect(res.previousBalance + res.periodCharges - res.periodPayments).toBe(
+      res.closingBalance,
+    );
+  });
+
+  it('warns when the ledger and the account row disagree', async () => {
+    // Both are maintained in one TransactWriteItems, so for a statement
+    // through today they must agree. A gap is GSI lag or a real defect —
+    // either way it should be visible rather than reconciled away.
+    const warn = jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
+    accounts.getByAccountId.mockResolvedValue(account({ balance: 99999 }));
+    mockLedger(ddb, [], [entry({ entryId: 'ob', date: '2020-01-01', debit: 100 })]);
+
+    const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, {
+      from: '2026-11-01',
+      to: new Date().toISOString().slice(0, 10),
+    });
+
+    expect(res.closingBalance).toBe(100);
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/account\.balance/));
+    warn.mockRestore();
   });
 
   it('reads the period from GSI2 in date order, narrowed to this account', async () => {
@@ -248,10 +309,8 @@ describe('StatementsService.getStatement', () => {
       expect(skValue).toBeUndefined();
     });
 
-    it('bounds the post-period sweep at both ends too', async () => {
-      ddb.queryGSI
-        .mockResolvedValueOnce(page([]))
-        .mockResolvedValueOnce(page([]));
+    it('bounds the pre-period sweep so entries dated `from` are excluded', async () => {
+      mockLedger(ddb, [], []);
 
       await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, {
         from: '2026-10-01',
@@ -259,7 +318,10 @@ describe('StatementsService.getStatement', () => {
       });
 
       const [, , , skValue, , , , , , , , skBetween] = ddb.queryGSI.mock.calls[1];
-      expect(skBetween).toEqual({ lower: 'LEDGER#2026-10-31~', upper: 'LEDGER#~' });
+      // The upper bound carries no `#uuid`, so it sorts BEFORE every
+      // `LEDGER#2026-10-01#{uuid}`: the period's own entries belong to the
+      // period sweep, and counting them here would double them.
+      expect(skBetween).toEqual({ lower: 'LEDGER#', upper: 'LEDGER#2026-10-01' });
       expect(skValue).toBeUndefined();
     });
 
@@ -288,19 +350,21 @@ describe('StatementsService.getStatement', () => {
     ['not-a-date', 'nonsense'],
   ])('rejects %s (%s) instead of silently producing a wrong period', async (bad) => {
     // A raw string comparison treats '2026-11-9' as GREATER than '2026-11-10',
-    // which would skip the post-period query and report today's balance as a
-    // past period's closing balance. Fail loudly instead.
+    // so it would widen the key range and fold later activity into the
+    // period. Fail loudly instead.
     await expect(
       service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, { to: bad }),
     ).rejects.toMatchObject({ status: 400 });
   });
 
-  it('marks the statement truncated when the post-period sweep is incomplete', async () => {
-    // closingBalance is account.balance minus this delta, so an unread
-    // remainder shifts every figure — worse than a short `lines` array.
+  it('marks the statement truncated when the pre-period sweep is incomplete', async () => {
+    // An unread remainder understates `previousBalance`, and closing is built
+    // forward from it, so every figure shifts — worse than a short `lines`
+    // array. Call 0 is the period (clean); call 1 onward is `sumBefore`, here
+    // paging without end.
     ddb.queryGSI
       .mockResolvedValueOnce(page([]))
-      .mockResolvedValue(page([entry({ date: '2026-12-01', debit: 1 })], 'eyJrIjoxfQ=='));
+      .mockResolvedValue(page([entry({ date: '2020-01-01', debit: 1 })], 'eyJrIjoxfQ=='));
 
     const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, {
       from: '2026-10-01',
@@ -331,7 +395,6 @@ describe('StatementsService.getStatement', () => {
     const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx);
 
     expect(res.currency).toBe('USD');
-    expect(res.closingBalance).toBe(26650);
   });
 
   it('degrades to the stored name when the directory lookup fails', async () => {
@@ -341,7 +404,6 @@ describe('StatementsService.getStatement', () => {
 
     expect(res.studentName).toBe('ABISHEK THAKUR');
     expect(res.studentFullName).toBeUndefined();
-    expect(res.closingBalance).toBe(26650);
   });
 
   it('defaults the period to the current month through today', async () => {
