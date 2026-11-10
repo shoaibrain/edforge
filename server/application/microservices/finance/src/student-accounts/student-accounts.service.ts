@@ -33,6 +33,19 @@ import type {
 const SUMMARY_SCAN_PAGE_SIZE = 250;
 const SUMMARY_SCAN_MAX_PAGES = 40;
 
+/**
+ * Keep only an ExclusiveStartKey that matches GSI2's key schema. A cursor
+ * minted before the ledger read moved to the index lacks `gsi2pk`/`gsi2sk`.
+ * GSI2-specific on purpose — do not reuse it for a GSI1 read, whose cursors
+ * carry `gsi1pk`/`gsi1sk` and would all be discarded.
+ */
+function gsi2Cursor(
+  cursor: Record<string, any> | undefined,
+): Record<string, any> | undefined {
+  if (!cursor) return undefined;
+  return cursor.gsi2pk && cursor.gsi2sk ? cursor : undefined;
+}
+
 @Injectable()
 export class StudentAccountsService {
   private readonly logger = new Logger(StudentAccountsService.name);
@@ -426,22 +439,53 @@ export class StudentAccountsService {
     return billingAccountEntityToDto(result.items[0]);
   }
 
+  /**
+   * Read an account's ledger in date order.
+   *
+   * **Why GSI2 and not the main table.** The main-table sort key is
+   * `LEDGER#{accountId}#{entryId}` and `entryId` is a random uuid v4
+   * (`createLedgerEntryEntity`), so a `begins_with(LEDGER#{accountId})`
+   * query returns rows ordered by that uuid — i.e. arbitrarily. Every row
+   * carries a running `balance`, which is only meaningful read oldest →
+   * newest, so the previous ordering made the column actively misleading
+   * and made `limit`/`cursor` paging return an arbitrary subset rather
+   * than "the oldest N".
+   *
+   * GSI2 is `LEDGER#{date}#{entryId}` on student scope, which is the
+   * ordering the data model already intended. The partition is the
+   * *student*, so entries are narrowed to this account with a filter —
+   * a student only has a second account by being enrolled at a second
+   * school, so the filtered-out volume is zero for virtually every read.
+   *
+   * `scanIndexForward: true` — oldest first, so the running balance reads
+   * down the page.
+   */
   async getLedger(
     accountId: string,
+    studentId: string,
     context: RequestContext,
     options: { limit?: number; cursor?: string } = {},
   ): Promise<{ items: StudentLedgerEntry[]; lastEvaluatedKey?: string; hasMore: boolean }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-    const result = await this.dynamoDBClient.query<LedgerEntryEntity>(
+    const result = await this.dynamoDBClient.queryGSI<LedgerEntryEntity>(
       client,
-      context.tenantId,
-      `LEDGER#${accountId}`,
-      undefined,
-      undefined,
+      'GSI2',
+      GSIKeyBuilder.studentScope(context.tenantId, studentId),
+      'LEDGER#',
+      'begins_with',
+      'studentAccountId = :accountId',
+      { ':accountId': accountId },
       undefined,
       options.limit || 50,
-      decodeCursor(options.cursor),
+      true,
+      // Cursor shape changed when this read moved to GSI2: a main-table
+      // LastEvaluatedKey is {tenantId, entityKey}; an index one also carries
+      // {gsi2pk, gsi2sk}. Mid rolling-deploy a client can still hold the old
+      // shape, and DynamoDB rejects a start key that does not match the index
+      // key schema. `decodeCursor` only catches malformed base64/JSON, not a
+      // well-formed wrong shape — so drop it and restart from page one.
+      gsi2Cursor(decodeCursor(options.cursor)),
     );
 
     return {

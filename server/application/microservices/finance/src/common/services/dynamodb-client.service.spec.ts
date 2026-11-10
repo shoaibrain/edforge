@@ -168,3 +168,121 @@ describe('DynamoDBClientService.query — pagination semantics (Codex round-3 ha
     );
   });
 });
+
+/**
+ * `DynamoDBClientService.queryGSI` — index key conditions.
+ *
+ * The statement of account reads GSI2 twice with a BETWEEN range: once for the
+ * period, once for everything before it. Every figure on the document is a sum
+ * over those two reads, so if this helper ever dropped `skBetween` the sweeps
+ * would run unbounded across an OVERLOADED partition — GSI2 holds LEDGER,
+ * PAYMENT, INVOICE, CREDIT_NOTE, BILLING_ACCOUNT and AGREEMENT rows for the
+ * same student, and `PAYMENT#…` sorts after `LEDGER#…` — and the totals would
+ * be garbage.
+ *
+ * `StatementsService`' own specs cannot catch that: they mock this client, so
+ * they can only assert the argument was PASSED, not that it was HONORED. These
+ * cases close that gap by asserting against the emitted `QueryCommand`.
+ */
+describe('DynamoDBClientService.queryGSI — index key conditions', () => {
+  let service: DynamoDBClientService;
+  let mockClient: { send: jest.Mock };
+
+  beforeEach(() => {
+    service = Object.create(DynamoDBClientService.prototype) as DynamoDBClientService;
+    (service as any).tableName = 'edforge-finance-test';
+    (service as any).logger = { warn: jest.fn(), log: jest.fn() };
+    mockClient = { send: jest.fn().mockResolvedValue({ Items: [], LastEvaluatedKey: undefined }) };
+  });
+
+  it('emits a BETWEEN key condition on the index sort key when skBetween is supplied', async () => {
+    await service.queryGSI(
+      mockClient as any,
+      'GSI2',
+      'TENANT#t1#STUDENT#s1',
+      undefined,
+      'eq',
+      undefined, undefined, undefined, undefined, true, undefined,
+      { lower: 'LEDGER#2026-11-01', upper: 'LEDGER#2026-11-30~' },
+    );
+
+    const sent = sentInputOf(mockClient.send.mock.calls[0][0]);
+    expect(sent.IndexName).toBe('GSI2');
+    expect(sent.KeyConditionExpression).toBe(
+      'gsi2pk = :pkValue AND gsi2sk BETWEEN :_skLower AND :_skUpper',
+    );
+    expect(sent.ExpressionAttributeValues).toMatchObject({
+      ':pkValue': 'TENANT#t1#STUDENT#s1',
+      ':_skLower': 'LEDGER#2026-11-01',
+      ':_skUpper': 'LEDGER#2026-11-30~',
+    });
+  });
+
+  it('prefers skBetween over skValue, and says so', async () => {
+    await service.queryGSI(
+      mockClient as any,
+      'GSI2',
+      'TENANT#t1#STUDENT#s1',
+      'LEDGER#',
+      'begins_with',
+      undefined, undefined, undefined, undefined, true, undefined,
+      { lower: 'LEDGER#', upper: 'LEDGER#2026-11-01' },
+    );
+
+    const sent = sentInputOf(mockClient.send.mock.calls[0][0]);
+    expect(sent.KeyConditionExpression).toContain('BETWEEN');
+    expect(sent.KeyConditionExpression).not.toContain('begins_with');
+    expect(sent.ExpressionAttributeValues[':skValue']).toBeUndefined();
+    expect((service as any).logger.warn).toHaveBeenCalledWith(
+      expect.stringMatching(/both skValue and skBetween/),
+    );
+  });
+
+  it('keeps the caller’s own filter values alongside the range values', async () => {
+    // The statement passes `studentAccountId` + `entityType` as a filter while
+    // the range bounds the key. A collision would drop one or the other.
+    await service.queryGSI(
+      mockClient as any,
+      'GSI2',
+      'TENANT#t1#STUDENT#s1',
+      undefined,
+      'eq',
+      'studentAccountId = :accountId AND entityType = :entityType',
+      { ':accountId': 'acc-1', ':entityType': 'LEDGER_ENTRY' },
+      undefined, 250, true, undefined,
+      { lower: 'LEDGER#', upper: 'LEDGER#2026-11-01' },
+    );
+
+    const sent = sentInputOf(mockClient.send.mock.calls[0][0]);
+    expect(sent.FilterExpression).toBe(
+      'studentAccountId = :accountId AND entityType = :entityType',
+    );
+    expect(sent.ExpressionAttributeValues).toEqual({
+      ':pkValue': 'TENANT#t1#STUDENT#s1',
+      ':_skLower': 'LEDGER#',
+      ':_skUpper': 'LEDGER#2026-11-01',
+      ':accountId': 'acc-1',
+      ':entityType': 'LEDGER_ENTRY',
+    });
+    expect(sent.Limit).toBe(250);
+    expect(sent.ScanIndexForward).toBe(true);
+  });
+
+  it.each([
+    ['begins_with', 'begins_with(gsi2sk, :skValue)'],
+    ['gte', 'gsi2sk >= :skValue'],
+    ['eq', 'gsi2sk = :skValue'],
+  ])('still emits %s when only skValue is supplied', async (op, expected) => {
+    await service.queryGSI(
+      mockClient as any,
+      'GSI2',
+      'TENANT#t1#STUDENT#s1',
+      'LEDGER#',
+      op as 'begins_with' | 'gte' | 'eq',
+    );
+
+    const sent = sentInputOf(mockClient.send.mock.calls[0][0]);
+    expect(sent.KeyConditionExpression).toBe(`gsi2pk = :pkValue AND ${expected}`);
+    expect(sent.ExpressionAttributeValues[':skValue']).toBe('LEDGER#');
+  });
+});

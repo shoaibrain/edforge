@@ -3,10 +3,11 @@ import {
   Controller,
   Get,
   Param, Put, Query,
-  UseGuards, Req,
+  UseGuards, Req, Res,
 } from '@nestjs/common';
-import { Request } from 'express';
+import { Request, Response } from 'express';
 import { StudentAccountsService } from './student-accounts.service';
+import { StatementsService } from '../statements/statements.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
@@ -15,13 +16,19 @@ import { Idempotent } from '../common/interceptors/idempotent.interceptor';
 import { SetOpeningBalanceDtoZ } from '../common/dto/zod-dtos';
 import { buildRequestContext } from '../common/entities/base.entity';
 import { billingAccountEntityToDto } from '../common/mappers/billing-account.mapper';
-import type { StudentAccountSummary, BillingAccount, StudentLedgerEntry } from '@aibrains/shared-types';
+import type {
+  StudentAccountSummary,
+  BillingAccount,
+  StudentLedgerEntry,
+  AccountStatement,
+} from '@aibrains/shared-types';
 
 @Controller('finance/schools/:schoolId/student-accounts')
 @UseGuards(JwtAuthGuard)
 export class StudentAccountsController {
   constructor(
     private readonly studentAccountsService: StudentAccountsService,
+    private readonly statementsService: StatementsService,
     private readonly identityClient: IdentityClientService,
   ) {}
 
@@ -161,9 +168,79 @@ export class StudentAccountsController {
     const account = await this.studentAccountsService.getByAccountId(schoolId, accountId, context);
     await this.identityClient.enforceStudentOwnership(account.studentId, schoolId, context);
 
-    return this.studentAccountsService.getLedger(accountId, context, {
+    return this.studentAccountsService.getLedger(accountId, account.studentId, context, {
       limit: limit ? parseInt(limit, 10) : 50,
       cursor,
     });
+  }
+
+  /**
+   * Statement of account for `[from, to]` (inclusive). Both default when
+   * omitted: `to` to today, `from` to the first of that month.
+   *
+   * This is the document that carries a previous balance — an invoice never
+   * does. EdForge bills open-item, so restating arrears here keeps the
+   * original invoices as the things actually owed; charging them again on a
+   * new invoice would debit the same money twice.
+   */
+  @Get(':accountId/statement')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
+  async getStatement(
+    @Param('schoolId') schoolId: string,
+    @Param('accountId') accountId: string,
+    @Query('from') from: string,
+    @Query('to') to: string,
+    @TenantCredentials() tenant: any,
+    @Req() req: Request,
+  ): Promise<AccountStatement> {
+    const context = buildRequestContext(tenant, req, schoolId);
+
+    const account = await this.studentAccountsService.getByAccountId(schoolId, accountId, context);
+    await this.identityClient.enforceStudentOwnership(account.studentId, schoolId, context);
+
+    return this.statementsService.getStatement(schoolId, accountId, context, { from, to });
+  }
+
+  /**
+   * The same statement as a PDF.
+   *
+   * `inline` so a browser renders it in-tab; `no-store` because the embedded
+   * logo arrives via a short-TTL presigned URL and these bytes carry a
+   * family's balance — neither belongs in a shared cache.
+   */
+  @Get(':accountId/statement/pdf')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
+  async getStatementPdf(
+    @Param('schoolId') schoolId: string,
+    @Param('accountId') accountId: string,
+    @Query('from') from: string,
+    @Query('to') to: string,
+    @TenantCredentials() tenant: any,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    const context = buildRequestContext(tenant, req, schoolId);
+
+    // Ownership check BEFORE the render, so a 403-bound request never spends
+    // render budget — mirrors the invoice PDF endpoint.
+    const account = await this.studentAccountsService.getByAccountId(schoolId, accountId, context);
+    await this.identityClient.enforceStudentOwnership(account.studentId, schoolId, context);
+
+    const { buffer, statement } = await this.statementsService.getStatementPdf(
+      schoolId,
+      accountId,
+      context,
+      { from, to },
+    );
+
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `inline; filename="statement-${accountId}-${statement.periodTo}.pdf"`,
+      'Content-Length': String(buffer.length),
+      'Cache-Control': 'private, no-store',
+    });
+    res.send(buffer);
   }
 }

@@ -181,3 +181,79 @@ export const studentLedgerEntrySchema = z.object({
 });
 
 export type StudentLedgerEntry = z.infer<typeof studentLedgerEntrySchema>;
+
+// ============================================================================
+// STATEMENT OF ACCOUNT
+// ============================================================================
+
+/**
+ * A statement of account is the document that answers "what does this
+ * family owe in total?" — previous balance, the period's activity, and
+ * the closing balance.
+ *
+ * **It restates; it does not re-charge.** EdForge bills open-item: every
+ * invoice is its own collectible, payments are allocated to a named
+ * invoice, and the duplicate guard is scoped per (student, period, fee).
+ * Folding arrears into a new *invoice* would post a second ledger debit
+ * for money already debited and leave two documents demanding the same
+ * rupees. The statement reports the balance; the underlying invoices stay
+ * the things that are actually owed.
+ *
+ * `previousBalance` is the ledger's running balance immediately before
+ * `periodFrom`, so `previousBalance + periodCharges − periodPayments`
+ * reconciles to `closingBalance` by construction.
+ */
+export const statementLineSchema = z.object({
+  date: z.string(),
+  entryType: ledgerEntryTypeEnum,
+  referenceId: z.string(),
+  description: z.string(),
+  debit: z.number().min(0),
+  credit: z.number().min(0),
+  /** Running account balance AFTER this entry. */
+  balance: z.number(),
+});
+
+export type StatementLine = z.infer<typeof statementLineSchema>;
+
+export const accountStatementResponseSchema = z.object({
+  accountId: uuidSchema,
+  studentId: uuidSchema,
+  schoolId: uuidSchema,
+  studentName: z.string(),
+  /** Authoritative full name from academics; absent when enrollment data is missing. */
+  studentFullName: z.string().optional(),
+  gradeLevel: z.string().optional(),
+
+  /** Tenant's default currency, from WorkspaceSettings. */
+  currency: z.string(),
+
+  periodFrom: z.string(),
+  periodTo: z.string(),
+
+  /** Ledger running balance immediately before `periodFrom`. */
+  previousBalance: z.number(),
+  lines: z.array(statementLineSchema),
+  periodCharges: z.number(),
+  periodPayments: z.number(),
+  closingBalance: z.number(),
+
+  /**
+   * How much of the pre-EdForge carry-forward is still unsettled. Sparse —
+   * absent on accounts that never had an opening balance set.
+   */
+  openingBalanceRemaining: z.number().optional(),
+
+  /**
+   * The server could not read all the activity it needed.
+   *
+   * Not merely "`lines` is short": the period walk and the post-period sweep
+   * share this flag, and an incomplete post-period sweep shifts
+   * `closingBalance` — and therefore `previousBalance` with it. When this is
+   * true, treat every figure as provisional, not just the line list.
+   */
+  truncated: z.boolean(),
+  generatedAt: z.string(),
+});
+
+export type AccountStatement = z.infer<typeof accountStatementResponseSchema>;

@@ -27,6 +27,8 @@ import enInvoice from '../i18n/en/invoice.json';
 import neInvoice from '../i18n/ne/invoice.json';
 import enReceipt from '../i18n/en/receipt.json';
 import neReceipt from '../i18n/ne/receipt.json';
+import enStatement from '../i18n/en/statement.json';
+import neStatement from '../i18n/ne/statement.json';
 
 /** Supported document languages in V1. */
 export type Lang = 'en' | 'ne';
@@ -35,14 +37,14 @@ export type Lang = 'en' | 'ne';
  * Supported translation namespaces in V1. New doc types append here AND
  * add a bundle entry to BUNDLES below; the loader is otherwise additive.
  */
-export type Namespace = 'common' | 'invoice' | 'receipt';
+export type Namespace = 'common' | 'invoice' | 'receipt' | 'statement';
 
 type Bundle = Record<string, string>;
 type LangBundles = Record<Namespace, Bundle>;
 
 const BUNDLES: Record<Lang, LangBundles> = {
-  en: { common: enCommon, invoice: enInvoice, receipt: enReceipt },
-  ne: { common: neCommon, invoice: neInvoice, receipt: neReceipt },
+  en: { common: enCommon, invoice: enInvoice, receipt: enReceipt, statement: enStatement },
+  ne: { common: neCommon, invoice: neInvoice, receipt: neReceipt, statement: neStatement },
 };
 
 /** Default fallback language when target language is missing a key. */

@@ -42,6 +42,7 @@ import { SiblingCountResolver } from '../discount-rules/sibling-count.resolver';
 import { BillingAgreementsFlagGuard } from '../agreements/billing-agreements-flag.guard';
 import { FeeStructuresModule } from '../fee-structures/fee-structures.module';
 import { StudentAccountsModule } from '../student-accounts/student-accounts.module';
+import { StatementsService } from '../statements/statements.service';
 import { InvoicesModule } from '../invoices/invoices.module';
 import { PaymentsModule } from '../payments/payments.module';
 import { FamilyBillingController } from '../family-billing/family-billing.controller';
@@ -821,12 +822,46 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: InvoicesModule, name: 'InvoicesModule', reason: 'InvoicesService.getPdf injects it' },
       { module: PaymentsModule, name: 'PaymentsModule', reason: 'PaymentsService.getReceiptPdf injects it' },
       { module: BulkOperationsModule, name: 'BulkOperationsModule', reason: 'both bulk workers inject it' },
+      {
+        module: StudentAccountsModule,
+        name: 'StudentAccountsModule',
+        reason: 'StatementsService.getStatementPdf injects it',
+      },
     ];
 
     for (const consumer of consumingModules) {
       it(`${consumer.name}.providers contains PdfLogoOptimizerService (${consumer.reason})`, () => {
         const providers = getModuleProviders(consumer.module);
         expect(providers).toContain(PdfLogoOptimizerService);
+      });
+    }
+  });
+
+  // ============================================================================
+  // StatementsService — statement of account.
+  //
+  // Provided by StudentAccountsModule rather than a module of its own: the
+  // routes hang off the student-accounts controller and the deps were already
+  // in that module's provider list. That is exactly the arrangement the
+  // wiring invariant exists to protect — root-module exports do NOT propagate
+  // to child modules, so each dep must be declared locally, and `nest build`
+  // passes even when DI is broken.
+  // ============================================================================
+  describe('StatementsService is wired with every constructor dependency', () => {
+    const STATEMENTS_DEPS = [
+      { dep: DynamoDBClientService, name: 'DynamoDBClientService' },
+      { dep: StudentAccountsService, name: 'StudentAccountsService' },
+      { dep: IdentityClientService, name: 'IdentityClientService' },
+      { dep: PdfLogoOptimizerService, name: 'PdfLogoOptimizerService' },
+    ];
+
+    it('StudentAccountsModule.providers contains StatementsService', () => {
+      expect(getModuleProviders(StudentAccountsModule)).toContain(StatementsService);
+    });
+
+    for (const { dep, name } of STATEMENTS_DEPS) {
+      it(`StudentAccountsModule.providers contains ${name}`, () => {
+        expect(getModuleProviders(StudentAccountsModule)).toContain(dep);
       });
     }
   });
