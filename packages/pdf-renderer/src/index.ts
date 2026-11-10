@@ -43,6 +43,19 @@ export { ReceiptPdf } from './documents/ReceiptPdf';
 export type { ReceiptTemplateConfig, ReceiptDocumentData } from './documents/ReceiptPdf';
 export { receiptDescriptor } from './descriptors/receipt';
 
+// Statement of account. Registers under the reserved `'FEE_STATEMENT'` docType
+// — the document that carries a previous balance. Arrears belong here, never on
+// an invoice: EdForge bills open-item, so re-charging them would debit the same
+// money twice. Same self-registration pattern as invoice + receipt.
+import './descriptors/statement';
+export { StatementPdf } from './documents/StatementPdf';
+export type {
+  StatementTemplateConfig,
+  StatementDocumentData,
+  StatementLineItem,
+} from './documents/StatementPdf';
+export { statementDescriptor } from './descriptors/statement';
+
 // Sprint H.1 — pdf-lib-based helper for concatenating rendered PDF buffers
 // into a single merged output. Consumed by the finance bulk-invoice-pdf-export
 // and bulk-receipt-pdf-export workers when the operator picks

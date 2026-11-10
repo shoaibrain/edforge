@@ -202,13 +202,32 @@ export class DynamoDBClientService implements OnApplicationShutdown {
     indexName: string,
     pkValue: string,
     skValue?: string,
-    skOperator: 'eq' | 'begins_with' | 'between' | 'gte' = 'eq',
+    skOperator: 'eq' | 'begins_with' | 'gte' = 'eq',
     filterExpression?: string,
     expressionAttributeValues?: Record<string, any>,
     expressionAttributeNames?: Record<string, string>,
     limit?: number,
     scanIndexForward: boolean = true,
-    exclusiveStartKey?: Record<string, any>
+    exclusiveStartKey?: Record<string, any>,
+    /**
+     * True SK range on the index, mirroring `query`'s `skBetween`.
+     *
+     * Needed because the finance GSIs are OVERLOADED: GSI2's sort key is
+     * `{entityType}#{date}`, so a student's partition holds LEDGER, PAYMENT,
+     * INVOICE, CREDIT_NOTE, BILLING_ACCOUNT and AGREEMENT rows together. A
+     * `gte` lower bound alone does not stay inside one entity type —
+     * `PAYMENT#…` sorts after `LEDGER#…` and lands inside any unbounded
+     * `>= 'LEDGER#…'` range. Only a BETWEEN (or a begins_with) confines the
+     * read to the intended entity.
+     *
+     * `skOperator` previously advertised a `'between'` value that was never
+     * implemented — it fell through to an equality condition and silently
+     * matched nothing. That value is removed; use this parameter instead.
+     *
+     * Mutually exclusive with `skValue`; if both arrive, this one wins and a
+     * warning is logged.
+     */
+    skBetween?: { lower: string; upper: string }
   ): Promise<PaginatedResult<T>> {
     // Sprint A.3 — generalize the indexName → pk/sk attribute mapping
     // so the helper supports any GSI slot declared on the table
@@ -222,7 +241,17 @@ export class DynamoDBClientService implements OnApplicationShutdown {
     let keyConditionExpression = `${pkName} = :pkValue`;
     const attrValues: Record<string, any> = { ':pkValue': pkValue };
 
-    if (skValue) {
+    if (skBetween) {
+      if (skValue) {
+        this.logger.warn(
+          'DynamoDBClientService.queryGSI received both skValue and skBetween; ' +
+            'using skBetween. Caller should pass only one.',
+        );
+      }
+      keyConditionExpression += ` AND ${skName} BETWEEN :_skLower AND :_skUpper`;
+      attrValues[':_skLower'] = skBetween.lower;
+      attrValues[':_skUpper'] = skBetween.upper;
+    } else if (skValue) {
       if (skOperator === 'begins_with') {
         keyConditionExpression += ` AND begins_with(${skName}, :skValue)`;
       } else if (skOperator === 'gte') {
