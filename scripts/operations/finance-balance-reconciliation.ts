@@ -1,0 +1,420 @@
+/// <reference types="node" />
+/**
+ * Finance balance reconciliation — is `account.balance` telling the truth?
+ *
+ * Every figure a parent sees (statement, invoice memo, "total due") derives
+ * from `BillingAccount.balance`. This checks that number from two independent
+ * directions, plus the document identities it rests on:
+ *
+ *   LEDGER_VS_BALANCE     Σ(ledger debit − credit) === account.balance
+ *   DOCUMENTS_VS_BALANCE  account.balance === Σ amountDue(posted invoices)
+ *                                           + (openingBalance − openingBalanceSettled)
+ *   OPENING_COUNTER       0 <= openingBalanceSettled <= openingBalance
+ *   INVOICE_IDENTITY      amountDue === max(0, grandTotal − amountPaid − amountCredited)
+ *                         (and 0 for cancelled / written_off)
+ *   INVOICE_NOT_POSTED    a non-draft invoice has an 'invoice' ledger debit
+ *   CREDIT_NOT_REFLECTED  every credit-note application is recorded on its
+ *                         target invoice as `amountCredited`
+ *
+ * Why two directions. Ledger and balance are written in one transaction, so
+ * LEDGER_VS_BALANCE alone passes whenever both sides are EQUALLY wrong.
+ * Credit-note apply is the live example: it lowers `invoice.amountDue` and
+ * touches neither the ledger nor the account, so the ledger check is clean
+ * while the family's real debt has diverged from `balance`. Only comparing
+ * the balance against the documents catches it.
+ *
+ * And even that is not enough on its own. The payment path recomputes
+ * `amountDue = grandTotal − amountPaid`, so the next payment on a credited
+ * invoice ERASES the credit — after which ledger, balance and documents all
+ * agree again, consistently wrong. CREDIT_NOT_REFLECTED reads the credit
+ * note's own record of where it was applied, which no later write touches.
+ *
+ * Usage (read-only — makes NO writes):
+ *   AWS_PROFILE=<profile> npx ts-node --compiler-options '{"module":"commonjs"}' \
+ *     scripts/operations/finance-balance-reconciliation.ts \
+ *     --table edforge-finance-basic --region ap-south-1 --tenant <tenantId>
+ *
+ * `--tenant` is required; pass `--all-tenants` instead to scan the whole
+ * pooled table deliberately. Output: CSV of violations on stdout, summary on
+ * stderr. Exit 0 clean, 2 violations found, 1 runtime error — the same
+ * contract as finance-ledger-integrity-check.ts. Tee raw output to a private
+ * path such as ${EDFORGE_DEPLOY_LOG_DIR:-/tmp/edforge-deploys}; it carries
+ * tenant and account identifiers and must not be committed.
+ */
+
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import {
+  DynamoDBDocumentClient,
+  QueryCommand,
+  ScanCommand,
+} from '@aws-sdk/lib-dynamodb';
+
+export type Check =
+  | 'LEDGER_VS_BALANCE'
+  | 'DOCUMENTS_VS_BALANCE'
+  | 'OPENING_COUNTER'
+  | 'INVOICE_IDENTITY'
+  | 'INVOICE_NOT_POSTED'
+  | 'CREDIT_NOT_REFLECTED';
+
+export interface Violation {
+  check: Check;
+  tenantId: string;
+  accountId?: string;
+  invoiceId?: string;
+  schoolId?: string;
+  studentId?: string;
+  expected: number;
+  actual: number;
+  detail: string;
+}
+
+export interface AccountRow {
+  tenantId: string;
+  accountId: string;
+  schoolId: string;
+  studentId: string;
+  balance: number;
+  openingBalance?: number;
+  openingBalanceSettled?: number;
+}
+
+export interface InvoiceRow {
+  tenantId: string;
+  invoiceId: string;
+  invoiceNumber?: string;
+  schoolId: string;
+  studentId: string;
+  status: string;
+  grandTotal: number;
+  amountPaid: number;
+  amountDue: number;
+  /** Not on the entity yet; read when present so the check survives the fix. */
+  amountCredited?: number;
+}
+
+export interface LedgerRow {
+  tenantId: string;
+  studentAccountId: string;
+  entryType: string;
+  referenceId?: string;
+  debit: number;
+  credit: number;
+}
+
+export interface CreditNoteRow {
+  tenantId: string;
+  creditNoteId?: string;
+  appliedToInvoices?: Array<{ invoiceId: string; amount: number }>;
+}
+
+const DEAD_STATUSES = new Set(['cancelled', 'written_off']);
+/** Sub-paisa float noise is not drift; a whole paisa is. */
+const TOLERANCE = 0.005;
+
+export function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+function differs(a: number, b: number): boolean {
+  return Math.abs(round2(a) - round2(b)) > TOLERANCE;
+}
+
+function accountKey(schoolId: string, studentId: string): string {
+  return `${schoolId}#${studentId}`;
+}
+
+/** What `amountDue` must be, given the rest of the invoice. */
+export function expectedAmountDue(inv: InvoiceRow): number {
+  if (DEAD_STATUSES.has(inv.status)) return 0;
+  return round2(Math.max(0, inv.grandTotal - inv.amountPaid - (inv.amountCredited ?? 0)));
+}
+
+export function reconcile(
+  accounts: AccountRow[],
+  invoices: InvoiceRow[],
+  ledger: LedgerRow[],
+  creditNotes: CreditNoteRow[] = [],
+): Violation[] {
+  const violations: Violation[] = [];
+
+  const creditedByInvoice = new Map<string, number>();
+  for (const note of creditNotes) {
+    for (const app of note.appliedToInvoices ?? []) {
+      creditedByInvoice.set(app.invoiceId, (creditedByInvoice.get(app.invoiceId) ?? 0) + app.amount);
+    }
+  }
+  const invoiceById = new Map(invoices.map((inv) => [inv.invoiceId, inv]));
+  for (const [invoiceId, applied] of creditedByInvoice) {
+    const inv = invoiceById.get(invoiceId);
+    const recorded = inv?.amountCredited ?? 0;
+    if (differs(recorded, applied)) {
+      violations.push({
+        check: 'CREDIT_NOT_REFLECTED',
+        tenantId: inv?.tenantId ?? creditNotes[0]?.tenantId ?? '',
+        invoiceId,
+        schoolId: inv?.schoolId,
+        studentId: inv?.studentId,
+        expected: round2(applied),
+        actual: round2(recorded),
+        detail: inv
+          ? `credit notes applied ${round2(applied)} to ${inv.invoiceNumber ?? invoiceId}, which records ` +
+            `${round2(recorded)} — a later payment recomputing amountDue would have erased the difference`
+          : `credit applied to invoice ${invoiceId}, which does not exist`,
+      });
+    }
+  }
+
+  const ledgerByAccount = new Map<string, LedgerRow[]>();
+  const postedInvoiceIds = new Set<string>();
+  for (const e of ledger) {
+    const list = ledgerByAccount.get(e.studentAccountId) ?? [];
+    list.push(e);
+    ledgerByAccount.set(e.studentAccountId, list);
+    if (e.entryType === 'invoice' && e.referenceId) postedInvoiceIds.add(e.referenceId);
+  }
+
+  const invoicesByAccount = new Map<string, InvoiceRow[]>();
+  for (const inv of invoices) {
+    if (inv.status === 'draft') continue;
+    const key = accountKey(inv.schoolId, inv.studentId);
+    const list = invoicesByAccount.get(key) ?? [];
+    list.push(inv);
+    invoicesByAccount.set(key, list);
+
+    const expected = expectedAmountDue(inv);
+    if (differs(inv.amountDue, expected)) {
+      violations.push({
+        check: 'INVOICE_IDENTITY',
+        tenantId: inv.tenantId,
+        invoiceId: inv.invoiceId,
+        schoolId: inv.schoolId,
+        studentId: inv.studentId,
+        expected,
+        actual: round2(inv.amountDue),
+        detail:
+          `${inv.invoiceNumber ?? inv.invoiceId} (${inv.status}): grandTotal ${inv.grandTotal} ` +
+          `− amountPaid ${inv.amountPaid}` +
+          (inv.amountCredited ? ` − amountCredited ${inv.amountCredited}` : '') +
+          ` ≠ amountDue — a credit applied without a recorded amountCredited reads this way`,
+      });
+    }
+
+    if (!postedInvoiceIds.has(inv.invoiceId)) {
+      violations.push({
+        check: 'INVOICE_NOT_POSTED',
+        tenantId: inv.tenantId,
+        invoiceId: inv.invoiceId,
+        schoolId: inv.schoolId,
+        studentId: inv.studentId,
+        expected: round2(inv.grandTotal),
+        actual: 0,
+        detail:
+          `${inv.invoiceNumber ?? inv.invoiceId} (${inv.status}) has no 'invoice' ledger debit — ` +
+          `issued while the student had no billing account, so no balance reflects it`,
+      });
+    }
+  }
+
+  for (const a of accounts) {
+    const entries = ledgerByAccount.get(a.accountId) ?? [];
+    const ledgerSum = round2(entries.reduce((s, e) => s + (e.debit ?? 0) - (e.credit ?? 0), 0));
+    if (differs(ledgerSum, a.balance)) {
+      violations.push({
+        check: 'LEDGER_VS_BALANCE',
+        tenantId: a.tenantId,
+        accountId: a.accountId,
+        schoolId: a.schoolId,
+        studentId: a.studentId,
+        expected: ledgerSum,
+        actual: round2(a.balance),
+        detail: `${entries.length} ledger entries sum to ${ledgerSum}; balance moved without a matching ledger row, or the reverse`,
+      });
+    }
+
+    const opening = a.openingBalance;
+    const settled = a.openingBalanceSettled;
+    if (settled !== undefined && opening === undefined) {
+      violations.push({
+        check: 'OPENING_COUNTER',
+        tenantId: a.tenantId,
+        accountId: a.accountId,
+        schoolId: a.schoolId,
+        studentId: a.studentId,
+        expected: 0,
+        actual: settled,
+        detail: 'openingBalanceSettled is set but the account has no openingBalance',
+      });
+    } else if (opening !== undefined && settled !== undefined && (settled < 0 || settled - opening > TOLERANCE)) {
+      violations.push({
+        check: 'OPENING_COUNTER',
+        tenantId: a.tenantId,
+        accountId: a.accountId,
+        schoolId: a.schoolId,
+        studentId: a.studentId,
+        expected: opening,
+        actual: settled,
+        detail: `openingBalanceSettled ${settled} is outside [0, openingBalance ${opening}]`,
+      });
+    }
+
+    // Only invoices whose debit actually reached the ledger are part of the
+    // balance; unposted ones are reported once, above, not double-counted here.
+    const posted = (invoicesByAccount.get(accountKey(a.schoolId, a.studentId)) ?? [])
+      .filter((inv) => postedInvoiceIds.has(inv.invoiceId));
+    const owedOnDocuments = round2(
+      posted.reduce((s, inv) => s + inv.amountDue, 0) + Math.max(0, (opening ?? 0) - (settled ?? 0)),
+    );
+    if (differs(owedOnDocuments, a.balance)) {
+      violations.push({
+        check: 'DOCUMENTS_VS_BALANCE',
+        tenantId: a.tenantId,
+        accountId: a.accountId,
+        schoolId: a.schoolId,
+        studentId: a.studentId,
+        expected: owedOnDocuments,
+        actual: round2(a.balance),
+        detail:
+          `${posted.length} posted invoices + remaining opening balance say ${owedOnDocuments}; ` +
+          `the account says ${round2(a.balance)}`,
+      });
+    }
+  }
+
+  return violations;
+}
+
+/** Count credit notes that have been applied to at least one invoice. */
+export function countAppliedCreditNotes(notes: CreditNoteRow[]): number {
+  return notes.filter((n) => Array.isArray(n.appliedToInvoices) && n.appliedToInvoices.length > 0).length;
+}
+
+export function csvRow(values: (string | number | undefined)[]): string {
+  return values
+    .map((v) => {
+      const s = v === undefined || v === null ? '' : String(v);
+      return s.includes(',') || s.includes('"') ? `"${s.replace(/"/g, '""')}"` : s;
+    })
+    .join(',');
+}
+
+export const CSV_HEADER = [
+  'check', 'tenantId', 'accountId', 'invoiceId', 'schoolId', 'studentId',
+  'expected', 'actual', 'delta', 'detail',
+];
+
+export function violationToCsv(v: Violation): string {
+  return csvRow([
+    v.check, v.tenantId, v.accountId, v.invoiceId, v.schoolId, v.studentId,
+    v.expected, v.actual, round2(v.actual - v.expected), v.detail,
+  ]);
+}
+
+interface Args {
+  table: string;
+  region: string;
+  tenant?: string;
+  allTenants: boolean;
+}
+
+export function parseArgs(argv: string[]): Args {
+  const get = (flag: string): string | undefined => {
+    const i = argv.indexOf(flag);
+    if (i === -1) return undefined;
+    const v = argv[i + 1];
+    if (!v || v.startsWith('--')) throw new Error(`Missing value for ${flag}`);
+    return v;
+  };
+  const table = get('--table');
+  const region = get('--region');
+  if (!table) throw new Error('Missing required arg: --table');
+  if (!region) throw new Error('Missing required arg: --region');
+  const tenant = get('--tenant');
+  const allTenants = argv.includes('--all-tenants');
+  // The table is pooled across tenants, so scanning all of it must be a
+  // deliberate choice rather than the default.
+  if (!tenant && !allTenants) throw new Error('Pass --tenant <id>, or --all-tenants to scan the whole table');
+  if (tenant && allTenants) throw new Error('Pass --tenant or --all-tenants, not both');
+  return { table, region, tenant, allTenants };
+}
+
+const ENTITY_TYPES = ['BILLING_ACCOUNT', 'INVOICE', 'LEDGER_ENTRY', 'CREDIT_NOTE'] as const;
+
+export async function loadRows(
+  doc: DynamoDBDocumentClient,
+  args: Args,
+): Promise<Record<(typeof ENTITY_TYPES)[number], Record<string, unknown>[]>> {
+  const buckets = Object.fromEntries(ENTITY_TYPES.map((t) => [t, [] as Record<string, unknown>[]])) as Record<
+    (typeof ENTITY_TYPES)[number],
+    Record<string, unknown>[]
+  >;
+  // Exact `entityType` match on purpose: BILLING_ACCOUNT_LOOKUP rows would be
+  // swept in by any prefix match on the sort key.
+  const filter = `entityType IN (${ENTITY_TYPES.map((_, i) => `:t${i}`).join(', ')})`;
+  const typeValues = Object.fromEntries(ENTITY_TYPES.map((t, i) => [`:t${i}`, t]));
+
+  let startKey: Record<string, unknown> | undefined;
+  do {
+    const page = args.tenant
+      ? await doc.send(new QueryCommand({
+          TableName: args.table,
+          KeyConditionExpression: 'tenantId = :tenant',
+          FilterExpression: filter,
+          ExpressionAttributeValues: { ':tenant': args.tenant, ...typeValues },
+          ExclusiveStartKey: startKey,
+        }))
+      : await doc.send(new ScanCommand({
+          TableName: args.table,
+          FilterExpression: filter,
+          ExpressionAttributeValues: typeValues,
+          ExclusiveStartKey: startKey,
+        }));
+    for (const item of page.Items ?? []) {
+      const t = item.entityType as (typeof ENTITY_TYPES)[number];
+      buckets[t]?.push(item);
+    }
+    startKey = page.LastEvaluatedKey;
+  } while (startKey);
+
+  return buckets;
+}
+
+async function main(): Promise<void> {
+  const args = parseArgs(process.argv.slice(2));
+  const ddb = new DynamoDBClient({ region: args.region });
+  const doc = DynamoDBDocumentClient.from(ddb, { marshallOptions: { removeUndefinedValues: true } });
+
+  process.stderr.write(
+    `[balance-reconciliation] table=${args.table} region=${args.region} ` +
+      `scope=${args.tenant ? 'tenant' : 'all-tenants'}\n`,
+  );
+
+  const rows = await loadRows(doc, args);
+  const accounts = rows.BILLING_ACCOUNT as unknown as AccountRow[];
+  const invoices = rows.INVOICE as unknown as InvoiceRow[];
+  const ledger = rows.LEDGER_ENTRY as unknown as LedgerRow[];
+  const creditNotes = rows.CREDIT_NOTE as unknown as CreditNoteRow[];
+
+  const violations = reconcile(accounts, invoices, ledger, creditNotes);
+
+  console.log(csvRow(CSV_HEADER));
+  for (const v of violations) console.log(violationToCsv(v));
+
+  const byCheck = new Map<Check, number>();
+  for (const v of violations) byCheck.set(v.check, (byCheck.get(v.check) ?? 0) + 1);
+  process.stderr.write(
+    `[balance-reconciliation] accounts=${accounts.length} invoices=${invoices.length} ` +
+      `ledgerEntries=${ledger.length} creditNotesApplied=${countAppliedCreditNotes(creditNotes)}\n` +
+      `[balance-reconciliation] violations=${violations.length}` +
+      (violations.length ? ` (${[...byCheck].map(([c, n]) => `${c}=${n}`).join(' ')})` : '') +
+      '\n',
+  );
+  process.exit(violations.length === 0 ? 0 : 2);
+}
+
+if (require.main === module) {
+  main().catch((e: unknown) => {
+    process.stderr.write(`[balance-reconciliation] FATAL: ${(e as Error)?.message ?? e}\n`);
+    process.exit(1);
+  });
+}
