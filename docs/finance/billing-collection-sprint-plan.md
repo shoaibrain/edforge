@@ -73,15 +73,16 @@ could collect it.
 
 ## Branching
 
-| Repo | Base (PR head) | New branch |
-|---|---|---|
-| `shoaibrain/edforge` | `claude/finance-invoice-receipt-pages-fvxqti` (#525) | `claude/finance-billing-collection` |
-| `shoaibrain/edforge-saas-frontend` | `claude/finance-invoice-receipt-pages-fvxqti` (#386) | `claude/finance-billing-fixes` |
+| Repo | Sprint | Base | Branch | PR |
+|---|---|---|---|---|
+| `shoaibrain/edforge` | 0 | #525 head | `claude/finance-billing-collection` | #526 |
+| `shoaibrain/edforge` | 0 follow-ups + 1 | `origin/main` (+ #526's validated head) | `claude/finance-billing-sprint1` | #527 |
+| `shoaibrain/edforge-saas-frontend` | 1 | `origin/main` (includes #386) | `claude/finance-invoice-receipt-pages-fvxqti` | #389 |
 
-**Stacked-branch risk:** opening with `--base main` means CI runs the parent's
-commits too, so a red parent turns the child red. Prefer merging #525/#386
-first. If stacking, retarget after each parent merges
-(`gh pr edit <n> --base main`).
+**No more stacking.** Sprint branches are cut from `main`. A branch that needs
+an unmerged parent's files merges the parent's *validated* head in, never an
+older one, and is never deployed before that parent merges (orchestration
+rule 5).
 
 ## Conventions (apply to every task)
 
@@ -189,121 +190,467 @@ credit-note apply returns a clear refusal instead of corrupting an invoice.
   has none.
 - If the baseline shows **any** violation, stop and triage before Sprint 1 —
   every later sprint builds on these numbers.
+- **Outcome (2026-11-10, #526 deployed from its PR head):**
+  - The deploy diff was finance function assets only.
+  - Credit-note apply is refused with `CREDIT_NOTE_APPLY_DISABLED`;
+    create/get/list/cancel are unaffected.
+  - Ledger drift is 0.
+  - **The baseline exited 2 with 18 violations, all pre-existing and all on
+    cancelled invoices:** `INVOICE_NOT_POSTED=9`, `INVOICE_IDENTITY=8`,
+    `DOCUMENTS_VS_BALANCE=1`. Triage is S0.5.
+  - The seeder's `--apply` is unexercised: dev has no clean student. Its
+    guards refused correctly.
+
+### S0.5 — Reconciliation names cancelled invoices still in the balance ✅ *coded (#527)*
+- **Why.** Before #502 (2026-09-24), cancel only flipped the status:
+  `amountDue` kept its value and a posted receivable stayed on the ledger, and
+  no backfill followed. Account-level checks agree with such an invoice,
+  because the document and the balance are equally stale.
+- **New `CANCELLED_STILL_OWED`.** A dead invoice that was posted, never
+  reversed, and has something outstanding. It reports the overstated amount.
+- **New `REVERSAL_WITHOUT_DEBIT`.** A dead invoice that was reversed but never
+  posted, so the balance is understated.
+- **`INVOICE_NOT_POSTED` no longer fires for dead invoices.** A cancelled
+  draft, or an invoice issued with no account and then cancelled, moved no
+  balance and owes nothing. Previously every bulk "cancel drafts" added a
+  false violation per draft.
+- **Gate.** Re-run on the dev tenant and report counts per check. Sprint 1
+  deploys once every remaining row is explained. Sprint 4's remediation item
+  fixes the data.
+
+### S0.6 — Domain error codes travel as `code` ✅ *coded (#527)*
+- Finance's convention (and the frontend's reader) puts the domain code in
+  `code`; the global filter keeps `errorCode` for the HTTP class.
+- `ARREARS_NOT_BILLABLE` (#525) and `STATEMENT_INVALID_PERIOD` set `errorCode`
+  instead. Both now throw `code` from `FinanceErrors`.
+
+### S0.7 — A credit note records the billing account's id ✅ *coded (#527)*
+- `create()` read a field billing accounts don't have, and fell back to the
+  storage key `BILLING_ACCOUNT#…`. It now records `accountId`.
+- Credit notes created before this keep the old value; nothing reads it.
 
 ---
 
 # Sprint 1 — Find the student, bill the right fees
 
-No money semantics change. `GET /academics/students` already accepts
-`gradeLevel`, `status`, `search`, `cursor`, `limit`
-(`students.controller.ts:99-129`) — the frontend ignores all of them.
+No money semantics change.
 
-> **Ordering trap.** S1.2 switches Step 1 to the server search, which matches
-> `firstName`/`lastName`/`studentNumber` but **not** the concatenated name,
-> while today's client filter matches `fullName`. So S1.1 is a *prerequisite*,
-> and it is a backend change requiring a deploy before S1.2 merges.
+### What the audits found, and what changed from the approved draft
 
-**Demo:** Bulk Generate header reads 607; Grade 9 shows 44; "ABISHEK" and
-"ABISHEK KUMAR" both find THAKUR. Generate Invoice for a Grade 9 student offers
-only current-year, active, grade-applicable fees.
+1. **The 500-row cap decides who gets billed, not just what is shown.** Submit
+   always sends the client's `studentIds` with `selectionMode: 'students'`
+   (`BulkGenerateWizard.tsx:235-250`), in "By grade" and "By student" mode
+   alike. Students past row 500 (sorted by surname) cannot be selected, so
+   "Select all" for Kartik silently bills about 500 of 607. Both reported
+   symptoms are this one bug: ABISHEK THAKUR (a late surname) is not found, and
+   Grade 9 shows 34 of 44.
+2. **Per-grade lazy loading would be worse, not better.** There is no grade
+   index. `gradeLevel` is a FilterExpression over the school's whole GSI1
+   partition (`academics students.service.ts:411`), so each per-grade fetch
+   reads all 607 rows to return 44, and expanding every grade reads the school
+   about 14 times. One cursor drain reads it once.
+   - **Collapsed:** the old S1.2a–d, S1.3 and S1.3b become "drain the roster"
+     (S1.2–S1.3).
+   - **Dropped:** with the full roster loaded, today's client-side search
+     (which matches `fullName`) is complete and instant. The server-search
+     switch, the selection `Map`, the enrollment-summary counts hook and the
+     two-source count reconciliation are no longer needed.
+3. **The bulk preview breaks above roughly 150 selected students. By the
+   arithmetic it already breaks at 500, though that hasn't been seen live.**
+   `bulk-preview` is a GET that puts every id into the
+   query string as CSV (frontend `invoices.service.ts:345-365`).
+   - API Gateway caps the request line plus headers at 10,240 bytes, and the
+     cap cannot be raised. Each id costs 37 bytes, and the JWT plus browser
+     headers take 2–3 KB, which leaves room for about 190 ids.
+   - An honest "Select all" makes this the main path, hence the new S1.4.
+   - Behind Vercel's `/api` rewrite, the proxy headers, `Referer` and cookies
+     cut the real headroom to roughly 130–150 ids. Chunks are therefore **50
+     ids**, held in a named constant, and the header bytes are measured at
+     S1.13.
+   - **Six of the preview's fields sum exactly across chunks:**
+     `studentCount`, `eligibleCount`, `duplicateCount`,
+     `noApplicableFeesCount`, `agreementBlockedCount` and `students[]`.
+   - **Three do not** (review). `studentsWithBalance` reads the school's
+     accounts with `limit: max(500, n)` applied before the balance filter
+     (`invoices.service.ts:3530`). `studentsNewAdmission` and
+     `studentsNotBilledThisPeriod` truncate a newest-first invoice read at
+     `n × 2` (`:3546`, `:1937`). When there is more than one chunk, those
+     three show "—". A backend fix is parked.
+4. **The modal will not send `gradeLevel` (the old S1.6 is dropped).**
+   `dto.gradeLevel` is the admin override that wins the stored snapshot
+   (`invoices.service.ts:1392-1416`: `dto.gradeLevel || studentInfo.gradeLevel`).
+   It is recorded as `resolved` either way, and it has no permission gate.
+   - Sending the student's own grade would usually store the same snapshot,
+     since both sides read academics `currentGradeLevel`.
+   - But routing validation through an override channel couples two concerns,
+     and a stale grade would win the snapshot.
+   - So the modal enforces applicability itself. The proper server fix
+     (validate against the resolved grade, and gate the override behind a
+     permission) is parked in Sprint 4.
+5. **Server-side grade mode is not a shortcut.** `getStudentIdsByGrade`
+   (finance `identity-client.service.ts:826`) has no `status` filter and reads
+   a single page of 1000. Sending `selectionMode: 'grades'` would bill withdrawn
+   students. Parked.
+6. **`generate()` checks neither `isActive` nor the academic year,** and the
+   wizard's Step 2 lists inactive fees and fees from other years. Once S1.5
+   loads every page, it would list every year's fees. The UI is the only guard
+   today, so **both** fee pickers filter on active status and year, using one
+   shared rule.
+   - The frontend `feeApplies` also disagrees with the server when a
+     student's grade is unknown. The client excludes grade-restricted fees
+     (`compute.ts:42`), but the server bills them
+     (`fee-applicability.ts:27`, `invoices.service.ts:3200`). Fixed in S1.9.
+7. **The wizard defaults to `academicYears[0]`** and ignores `isCurrent`
+   (`BulkGenerateWizard.tsx:120,160-162`). The modal already uses `isCurrent`.
+8. **Server search matches `firstName`, `lastName` and `studentNumber` one at a
+   time.**
+   - So "Abishek Kumar" or "Abishek Thakur" finds nothing in the single-invoice
+     and record-payment typeahead.
+   - It calls `.toLowerCase()` on fields that can be absent, so one record
+     without a `studentNumber` makes every search in that school fail with a
+     500.
+   - S1.1 stays, but **no frontend task depends on it any more**.
+9. **Plurals are confirmed broken.** In i18next 25.10.10, `t('a',{count:5})`
+   with an `a_plural` key returns "5 student": `_plural` is ignored. There are
+   129 such keys per locale across 5 namespaces, and no `compatibilityJSON` is
+   set.
 
-### S1.1 — Server search matches the full name *(backend; blocks S1.2)*
-- **Files:** `microservices/academics/src/students/students.service.ts:447-449`
-- **Change:** add a `${firstName} ${lastName}` match beside the existing three.
-- **Tests:** "ABISHEK KUMAR", "KUMAR THAKUR", bare surname, mixed case and a
-  `studentNumber` each match the intended record; a non-match returns none; the
-  cursor-drain loop still terminates on an all-filtered page.
-- **Deploy gate:** live before S1.2 merges.
+**Demo (on `dev-pabson-primary`):**
+- Bulk Generate's header equals the school's active-student count from an
+  independent drained API read, and every grade's count matches.
+- The student with the alphabetically last surname can be found and selected.
+- "Select all" leads to a Step 4 preview that loads with the full count, with
+  no 4xx.
+- **Proof of who gets billed:** an async "Select all" generate returns
+  `requested` (`invoices.controller.ts:361`) equal to that independent count.
+  This runs under a test-only billing period, and the drafts are cancelled
+  afterwards. Drafts post nothing to the ledger, so the reconciliation is
+  unaffected.
+  - If dev has fewer than 500 active students, the cap itself can't be
+    reproduced live. The unit tests in S1.3 are then the evidence, and the
+    report must say so.
+- Generate Invoice for a student shows only active fees for the selected year.
+  Fees for other grades appear disabled, labelled with their grades.
+- After S1.1 deploys, a first-name-plus-surname search finds the student in the
+  typeahead.
+- Counts read "1 student" and "607 students".
 
-### S1.2a — `listStudentsPage` exposes the paging envelope
-- **Files:** `packages/finance-services/src/services/students.service.ts`
-- **Change:** stop discarding `hasMore`/`lastEvaluatedKey`. Accept `status` and
-  `gradeLevel` (today `status: 'active'` is hardcoded). Keep `searchStudents`
-  as a wrapper so existing callers are untouched.
-- **Tests:** envelope passthrough; legacy bare-array response tolerated;
-  **an empty page with `hasMore: true`** is handled (`gradeLevel` is a DynamoDB
-  FilterExpression applied *after* `Limit`, so short and empty pages are normal).
+## Backend PR — `edforge` #527, branch `claude/finance-billing-sprint1`
 
-### S1.2b — Selection holds whole student records
-- **Files:** `components/billing/bulk/selection.ts`, `BulkGenerateWizard.tsx`,
-  `Step4Review.tsx`
-- **Why before lazy loading:** `computeBatch(students, …)` and Step 4 read one
-  global array. Once Step 1 stops pre-loading, a student chosen *via search* is
-  in no loaded grade bucket, so Step 4 would compute over a subset — wrong
-  invoice count, no error. Introduce `Map<studentId, StudentSearchResult>`.
-- **Tests:** search-selected student reaches Step 4; grade- and search-selected
-  union correctly; deselect evicts; selection survives step navigation and
-  grade switches.
+### S1.1 — Student search matches the full name and survives sparse records ✅ *coded*
+- **Files:**
+  - `microservices/academics/src/students/students.service.ts` (the search
+    predicate, around 446-449).
+  - `academics/src/common/mappers/student.mapper.ts`: export the existing
+    private `buildFullName` and reuse it, rather than writing a second one.
+  - New `students/students.service.search.spec.ts`.
+- **Change:**
+  - Normalise the search term **and every stored string it is compared
+    with**: trim, collapse whitespace, lowercase. `buildFullName` joins raw
+    parts, so `"ABISHEK "` + `"THAKUR"` gives a double space.
+  - Match against `firstName`, `lastName`, `studentNumber`,
+    `buildFullName(s)` (first + middle + last), and first + ' ' + last.
+  - Treat absent fields as `''`. They are typed as required, but imported rows
+    can lack them at runtime.
+  - No cursor or page-size change; those are parked.
+- **Tests.** Follow the positional-stub convention of
+  `students.service.emisIdUpdate.spec.ts`, stubbing `queryGSI`, `resolveScope`
+  and `filterByStudentScope`. Cases:
+  - "abishek kumar" where KUMAR is the middle name.
+  - First name plus surname when a middle name exists.
+  - A bare surname.
+  - Mixed case.
+  - A double space and a trailing space, in the term **and** in the stored
+    name.
+  - A `studentNumber`.
+  - A record without a `studentNumber` neither throws nor hides the other
+    records.
+  - A non-match returns nothing.
+  - An all-filtered first page continues to the next one, and the loop
+    terminates when the index ends.
+- **Gates:** `nest build academics`, `jest microservices/academics`, the full
+  suite (`--maxWorkers=4`), `lint`, `lint:routes`, `openapi:check`,
+  `archetype-invariants`, `typecheck:cdk`. No route or IAM change.
+- **Deploy:** `tenant-template-stack-basic`. The diff should show **only the
+  academics function asset**.
+  - It queues behind #525 and then #526 (orchestration rule 1).
+  - Merge `main` into the branch before deploying (rule 2).
+- **Also in this PR:** mirror this Sprint 1 revision into
+  `docs/finance/billing-collection-sprint-plan.md`. That file isn't on `main`
+  until #526 merges, so this lands after that.
 
-### S1.2c — Per-grade counts hook
-- **Change:** grade counts from `…/enrollments/summary` so collapsed grades show
-  a true count with no rows loaded.
-- **Tests:** counts render before expansion. **Reconcile the two sources** —
-  the summary counts ENROLLMENT rows with `status: 'enrolled'`, the picker lists
-  STUDENT rows with `status: 'active'`; assert the header states which it is and
-  test the case where they differ.
+## Frontend PR — `edforge-saas-frontend` #389, branch `claude/finance-invoice-receipt-pages-fvxqti`
 
-### S1.2d — Per-grade paged loading, 500-cap deleted
-- **Files:** `Step1Recipients.tsx`, `usePayments.ts`
-- **Change:** delete `useEnrolledStudents`'s 500-row pre-load; fetch per grade
-  on expand, cursor to exhaustion.
-- **Tests:** 44 students across short/empty pages yields 44; expanding twice
-  does not refetch; a failed grade fetch surfaces an error rather than 0.
+This PR is independent of every backend PR. It uses only parameters the API
+already honours (`status`, `limit`, `cursor`) and the existing GET preview. It
+can be validated on a Vercel preview while the backend queue drains.
 
-### S1.3 — Server-side search in Step 1
-- **Change:** replace the client-side `filtered` memo
-  (`Step1Recipients.tsx:78-89`) with the debounced server search.
-- **Tests:** a surname past the first page resolves; <2 chars does not fire;
-  results merge into selection without clobbering it.
+**Departures from CLAUDE.md, stated rather than skipped:**
+- **Branch.** The work happens in a fresh `git worktree` off `origin/main`,
+  for both repos. The frontend branch *name* is reused because the session's
+  branch rule requires it once its PR has merged, but its content restarts
+  from `main`.
+- **E2E smoke.** `PLAYWRIGHT_START_SERVER=1 pnpm test:e2e:smoke` OOMs in this
+  sandbox. It must be green in CI before the PR leaves draft.
+- **Visual check.** `pnpm dev:finance` with the MSW mock layer is attempted for
+  the wizard and the modal, with screenshots. If the sandbox can't run it, the
+  Vercel preview at S1.13 is the visual check, and the PR says so.
 
-### S1.3b — Select-all across pages
-- **Change:** "select all in grade" / "select all matching" must load every page
-  before claiming a count (server search defaults to `limit=20`).
-- **Tests:** select-all on a 44-student grade selects 44, not 20.
+Gate for every commit: `pnpm turbo typecheck && pnpm turbo lint && pnpm vitest run`.
 
-### S1.4 — Fee list query params
-- **Files:** `packages/finance-services/src/hooks/useFeeStructures.ts`
-- **Change:** pass `isActive: true` and the current `academicYear` (backend
-  honours both when supplied; today only `{ limit: 50 }` is sent).
-- **Tests:** MSW assertion on the emitted query params. *(Whether the duplicate
-  "Exam Fee 700/500" rows collapse is a data question, not a test outcome — two
-  active same-year rows would legitimately both show.)*
+### S1.2 — `drainPages` + `listAllStudents` ✅ *coded*
+- **Files:**
+  - New `packages/finance-services/src/utils/drain-pages.ts`.
+  - `services/students.service.ts`: add
+    `listAllStudents(schoolId, { status })`. `searchStudents` is untouched.
+- **Change:**
+  - `drainPages(fetchPage, { maxPages, keyOf })` follows `lastEvaluatedKey`
+    while `hasMore` is true.
+  - It **throws** when `hasMore` is true but there is no cursor. Student and
+    section scopes can return that shape (academics
+    `students.service.ts:378-390,490-513`), and following it would re-read
+    page 1 forever.
+  - Past an explicit `maxPages` it throws, rather than returning a silent
+    partial list.
+  - It dedupes by `keyOf`.
+  - Students drain at `limit=250`, `status=active`, `maxPages=40`, which covers
+    10,000 students.
+  - Finance's users (TenantAdmin, Principal, Accountant) get school scope
+    (`data-scope.service.ts:48,97`), where the cursor is DynamoDB's own and
+    exact.
+  - S1.5 is the second caller, which is why this is a shared helper.
+- **Tests:**
+  - Pages are concatenated from the envelope.
+  - A legacy bare-array response is handled.
+  - **An empty page with `hasMore: true` continues.**
+  - `hasMore` without a cursor throws.
+  - A row repeated across pages appears once.
+  - A failed page rejects the whole call; no partial list is returned.
+  - Exceeding `maxPages` throws.
+  - The request params are exactly `{schoolId, status, limit, cursor?}`.
 
-### S1.4b — Fee list pagination
-- **Change:** follow the cursor past the 50-row cap.
-- **Tests:** a school with 75 structures lists all 75.
+### S1.3 — The wizard loads the whole roster ✅ *coded*
+- **Files:**
+  - `packages/finance-services/src/hooks/usePayments.ts`: `useEnrolledStudents`
+    calls `listAllStudents`. Delete the 500 limit and its comment.
+  - New `apps/finance/src/components/billing/bulk/__tests__/Step1Recipients.test.tsx`
+    (Step 1 has no test today).
+- **Tests:**
+  - A 607-student roster spread over short pages shows "607" as the rail's
+    denominator.
+  - A grade bucket shows its true count.
+  - The last-surname student is found by full-name search and can be selected.
+  - "Select all" selects all 607.
+  - A failed roster load shows the error state, not a short list.
 
-### S1.5 — Modal filters and badges fees *(absorbs the old S1.6)*
-- **Files:** `StudentSearchInput.tsx` (+ consumers `invoices/index.tsx:1097`,
-  `payments/record.tsx:567`), `GenerateInvoiceModal`
-- **Change:** widen `onChange` to carry `currentGradeLevel` (already fetched and
-  rendered, then discarded), then filter/badge with the pure
-  `feeApplies(fee, student)` from `components/billing/bulk/compute.ts:40`.
-  Non-applicable fees disabled with a reason; reuse existing wizard i18n keys.
-- **Tests:** Grade 9 student → `Computer_Fee_8_to_10` selectable,
-  `Computer_Fee_4_to_7` disabled; `gradeLevels: []` selectable for all; the
-  payments consumer still compiles and behaves.
+### S1.4 — Bulk preview chunks large selections ✅ *coded*
+- **Files:**
+  - `packages/finance-services/src/services/invoices.service.ts`
+    (`getBulkPreview`), with a new pure `mergeBulkPreviews` beside it.
+  - `__tests__/bulk-preview-route.test.ts`.
+- **Change:**
+  - More than `PREVIEW_CHUNK_SIZE` (50) `studentIds` are split into chunks of
+    50, about 1.9 KB of query string each, with at most 3 requests in flight.
+  - Merging, for the six exact fields:
+    - `studentCount`, `eligibleCount`, `duplicateCount` and
+      `noApplicableFeesCount` are summed. `noApplicableFeesCount` is
+      `undefined` if any chunk lacks it.
+    - `students[]` and `agreementBlockedCount` are kept only when **every**
+      chunk returned `students`. The server sends both or neither
+      (`invoices.service.ts:3373`); otherwise **both** are dropped.
+    - `estimatedDurationSec` is recomputed from the merged `eligibleCount`
+      using the server's formula.
+  - With more than one chunk, `studentsWithBalance`, `studentsNewAdmission` and
+    `studentsNotBilledThisPeriod` are `undefined` and render as "—". They are
+    not additive (finding 3).
+  - Callers and the query key don't change.
+- **Tests:**
+  - 120 ids make 3 requests of at most 50 ids each, and together they cover
+    exactly the input.
+  - The six exact fields merge correctly, including the both-or-neither rule.
+  - The three inexact counters become `undefined` once there are 2 or more
+    chunks.
+  - One failed chunk fails the whole preview; it never returns partial counts.
+  - 50 ids or fewer make exactly one request, byte-identical to today's, with
+    every counter passed through.
 
-### S1.6 — Send `gradeLevel` on the generate DTO
-- **Change:** switches on the dormant server guard
-  (`invoices.service.ts:1296-1305`).
-- **Risk flagged in review:** `dto.gradeLevel` is *also* the admin-override
-  source for the stored gradeLevel snapshot (`invoices.service.ts:1486-1500`).
-  Sending a possibly stale `currentGradeLevel` would override the authoritative
-  `studentInfo.gradeLevel`.
-- **Tests:** a mismatched fee yields 400; **and** a test asserting the stored
-  invoice's gradeLevel snapshot is the authoritative one, not the client's.
-  If they conflict, send it as a separate validate-only field instead.
+### S1.5 — `useFeeStructures` returns every fee structure ✅ *coded*
+- **Files:** `packages/finance-services/src/hooks/useFeeStructures.ts`.
+- **Change:**
+  - Drain with `drainPages` (`limit=100`) instead of reading the first 50.
+  - The query key and the return shape stay the same, so all four callers (the
+    modal, the wizard, `useFinanceOverviewV2` and shell settings) simply get
+    complete data.
+  - Filtering stays with each caller.
+- **Tests:**
+  - 75 structures over two pages return 75.
+  - The query key is unchanged.
 
-### S1.7 — i18n plural keys
-- **Change:** `_plural` is i18next v3; the repo runs v25 (`_one`/`_other`), so
-  plurals never render ("500 student total").
-- **Tests:** 1 vs 2 render different strings in EN and NE.
+### S1.6 — Wizard defaults to the current academic year ✅ *coded*
+- **Files:** `BulkGenerateWizard.tsx:118-121,160-162`.
+- **Change:** `find(y => y.isCurrent) ?? academicYears[0]`, matching the modal.
+- **Tests:**
+  - When the first row is a planning year, the default is the `isCurrent` year.
+  - With no current year, the default is the first row.
 
-### S1.7b — Lint guard for plural keys
-- **Validation:** a script failing on any remaining `_plural` key.
+### S1.7 — Plurals render (`_plural` → `_other`) ✅ *coded*
+*Ahead of the tasks that add strings, so that no new `_plural` key can land.*
+- **Files:**
+  - Every `packages/i18n/src/locales/{en,ne}/*.json` (129 keys each).
+    - Every `_plural` key has a base key.
+    - None collides with an existing `_one` or `_other`.
+  - Call sites that name `_plural` literally become `t(base, { count })`:
+    - `BulkGenerateWizard.tsx:678,684`
+    - `Step4Review.tsx:169,175`
+    - `FeeStructureForm.tsx:504`
+    - `AgreementCoverageCard.tsx:106`
+    - `BillingHealthCard.tsx:163`
+    - `CollectionPerformanceCard.tsx:169`
+  - The dynamic fallback in `apps/academics/src/lib/i18n.ts:28-36` switches to
+    `_other`. It is the only code that builds a key dynamically.
+  - Test i18n mocks that name `_plural`.
+- **Change:**
+  - A one-shot codemod renames each `x_plural` to `x_other`.
+  - The base key stays as the `one` form. For a count of 1, i18next 25 tries
+    `x_one` and then falls back to `x`. English and Nepali both use the
+    `one`/`other` plural categories.
+- **Tests:**
+  - With real i18next (not a mock), counts 1 and 2 render differently for a
+    sample key from each namespace, in EN and NE.
+  - The existing parity and interpolation tests pass.
 
-### S1.8 — Deploy + smoke; **human gate**
+### S1.8 — Guard: no `_plural` key may return ✅ *coded*
+- **Files:** a new test in `packages/i18n/src/` that scans every locale file. It
+  runs in the existing `pnpm vitest run` gate, so no CI wiring is needed.
+- **Tests:**
+  - It fails on a fixture that contains a `_plural` key.
+  - It passes on the repo.
+
+### S1.9 — One fee rule, the same as the server's ✅ *coded*
+- **Files:** `apps/finance/src/components/billing/bulk/compute.ts` and its test.
+- **Change:**
+  - `feeApplies` takes `Pick<StudentSearchResult,'currentGradeLevel'>`.
+  - A **missing grade applies**, matching the server (`fee-applicability.ts:27`,
+    which bills every requested fee when the grade is unresolved,
+    `invoices.service.ts:3200`). This also corrects the Step 2 and Step 4
+    projection for those students.
+  - Add `feeInYear(fee, { id?, name })`, which matches `academicYearId === id`
+    or `academicYear === name`.
+    - The config form writes both fields
+      (`configuration/fee-structures.tsx:259-260`).
+    - `academicYearId` is optional on older rows.
+    - The modal stores only the year's name, so callers look the year up by
+      name.
+  - Add `isBillableFee(fee, year)`, which is `isActive !== false && feeInYear`.
+  - One rule, used by both pickers.
+- **Tests:**
+  - Table-driven:
+    - A grade 9 student: a fee for grades 8–10 applies; one for 4–7 does not.
+    - `gradeLevels: []` applies to everyone.
+    - An empty grade applies.
+    - Year matched by id, by name, and by neither.
+    - Inactive structures are not billable.
+  - Coverage, `computeBatch` and Step 4 counts for an unknown-grade student
+    now count the fee.
+
+### S1.10 — The wizard offers only this year's active fees ✅ *coded*
+- **Files:** `BulkGenerateWizard.tsx` (the `fees` passed to Steps 2 and 4),
+  `Step3InvoiceDetails.tsx` (the year select), tests.
+- **Change:**
+  - Steps 2 and 4 receive only `isBillableFee(fee, details.academicYear)`.
+    After S1.6, that is the current year when Step 2 first renders.
+  - Changing the year in Step 3 removes Step 2 selections that no longer
+    match, and Step 3 names how many were removed. Otherwise a fee hidden from
+    view would still be billed.
+- **Tests:**
+  - An inactive structure and an other-year structure are absent from Step 2.
+  - A year change in Step 3 prunes them and shows the notice.
+  - The submitted `feeStructureIds` never contain a structure that wasn't
+    billable for the submitted year.
+
+### S1.11 — `StudentSearchInput` carries the student's grade ✅ *coded*
+- **Files:** `apps/finance/src/components/billing/StudentSearchInput.tsx`.
+- **Change:**
+  - The payload becomes `{ studentId, studentName, currentGradeLevel? }`. The
+    grade is already fetched and rendered, then dropped in `handleSelect`.
+  - `payments/record.tsx` needs no change: its narrower handler type still
+    accepts the wider payload.
+- **Tests:**
+  - Selecting a student emits the grade.
+  - Clearing emits `null`.
+  - `pnpm turbo typecheck` covers the payments consumer.
+
+### S1.12 — Generate Invoice offers the fees that apply to this student ✅ *coded*
+- **Files:**
+  - `routes/billing/invoices/index.tsx` (`GenerateInvoiceModal`, about
+    L964-1248). It reuses S1.9's rules; no new helper module.
+  - i18n strings in EN and NE.
+- **Change:**
+  - The fee list waits until a student is chosen ("Choose a student to see the
+    fees that apply").
+  - It shows `isBillableFee` structures for the selected year. If none match,
+    the list says so and names the year.
+  - Applicable fees come first. The others are disabled and show their grades,
+    reusing `bulkGenerate.common.gradesList`.
+  - If the student's grade is unknown, nothing is disabled (S1.9), and a notice
+    says applicability wasn't checked.
+  - Changing the student or the year drops selections that no longer apply, so
+    the totals and the DTO never carry a hidden fee.
+  - `buildDto` is unchanged and sends **no `gradeLevel`** (finding 4).
+- **Tests.** A page test that mocks hooks the way
+  `index.settings-gate.test.tsx` does:
+  - The list is disabled until a student is chosen.
+  - A grade 9 student can select a fee for grades 8–10, and a fee for 4–7 is
+    disabled.
+  - Inactive and other-year fees are absent.
+  - Switching student, and switching year, each drop a selection that no
+    longer applies.
+  - The unknown-grade notice shows.
+  - The posted DTO has no `gradeLevel`.
+- **Route trace for the PR:** `/finance/invoices` → finance router →
+  `routes/billing/invoices/index.tsx` → `GenerateInvoiceModal` in its render.
+
+### S1.13 — Validate, merge, deploy; **human gate**
+- **Frontend:**
+  - Validate on the PR's Vercel preview against `dev-pabson-primary`: the demo
+    list above, plus the route→component traces.
+  - Compare counts with an independent drained
+    `GET /academics/students?status=active` on dev. Never use the pilot tenant.
+  - **Billing proof:** an async "Select all" generate. `requested` must equal
+    that count. Use a test-only billing period, and cancel the drafts
+    afterwards.
+  - **Header budget:** from one real chunked preview request on the preview,
+    record the request-line plus header bytes. Any total above 8 KB means the
+    chunk size must come down before merge.
+  - E2E smoke must be green in CI.
+  - Merge after the Sprint 0 gate passes.
+- **Backend:**
+  - S1.1 rides the Mac agent's ladder after #526 merges: `cdk diff` (academics
+    asset only), then deploy from the PR.
+  - Then test the typeahead's full-name search on dev, and run smoke and
+    regression.
+  - Then the owner merges.
+
+## Sprint 1 execution order and coordination
+
+1. ✅ Frontend S1.2 → S1.12 (#389) and backend S1.1 (#527), one commit each,
+   each with its tests and the full gate. The work was done in the session's
+   own checkouts, not worktrees, because no other agent shares that container.
+2. ✅ #525 merged, and its tree is identical to the validated commit. The Mac
+   agent merged `main` into #526 (`01267fc8`), and #526 is deployed and
+   validated.
+3. **Next, in order:**
+   1. The owner merges #526.
+   2. Re-run the reconciliation with S0.5 (from #527's branch; it's a script,
+      not a deploy) and explain every remaining row.
+   3. Validate #389 on its Vercel preview.
+   4. Deploy #527 (academics + finance assets) after #526 merges.
+4. **Rule 2, tightened.** A deployable branch contains current `origin/main`,
+   **and** `git log origin/main..HEAD` lists only commits that belong to this
+   PR. #526 once passed the ancestry check while still carrying #525's stale
+   head.
+5. **Never:** commit to a PR under validation; deploy or merge anything (the
+   Mac agent deploys and the owner merges); write to the pilot tenant.
 
 ---
 
@@ -548,12 +895,65 @@ shows exactly one debit of 4,100.
 
 ---
 
+*Found by the Sprint 1 audits (2026-11-10), not scheduled:*
+- **`dto.gradeLevel` overrides the grade snapshot with no permission gate, and
+  it is the only input grade applicability is checked against.**
+  - `generate()` runs the applicability check only when the client sends a
+    grade (`invoices.service.ts:1184-1193`). That same field then wins the
+    stored snapshot (`:1406`).
+  - Fix: validate against the resolved snapshot grade, and put the override
+    behind a permission.
+  - Before changing it, audit the callers that pass a grade today: bulk at
+    `:3706`, and the enrollment webhook.
+- **`generate()` accepts inactive and other-year fee structures.** Sprint 1
+  hides them in the UI only.
+- **The search cursor is lossy** (academics `students.service.ts:469-481`).
+  - `slice(0, limit)` drops the extra matches on the last page, and the next
+    page resumes after them.
+  - It can return `hasMore: true` with no cursor.
+  - No consumer pages through search results today.
+- **Grade-mode resolution is unusable for billing.** `getStudentIdsByGrade`
+  has no `status` filter and reads one page of 1000. Separately,
+  `getLinkedStudentIds` caps a parent's student scope at 500. That fails
+  closed, but it truncates.
+- **The roster drain scales linearly with school size.** Above about 2,000
+  students, consider a grade-keyed GSI.
+- **Three preview counters are inexact even unchunked:**
+  `studentsWithBalance`, `studentsNewAdmission` and
+  `studentsNotBilledThisPeriod`.
+  - They read the school's accounts or invoices under a `Limit` applied before
+    filtering (`invoices.service.ts:3530,3546,1937`).
+  - Fix: look each student up by key, then re-enable them for chunked
+    previews.
+- **The section-scope student list skips rows.** It fetches `limit × 3`, keeps
+  `slice(0, limit)`, and returns the larger read's cursor (academics
+  `students.service.ts:490-513`). That affects teachers, not finance.
+- **The sync threshold doesn't match the sync limit.** The controller's
+  `parseSyncThreshold` has no upper bound (`invoices.controller.ts:44-55`),
+  but the service hardcodes `SYNC_LIMIT = 25` (`invoices.service.ts:3595`).
+  Setting `BULK_SYNC_THRESHOLD` above 25 makes those batches fail with 413.
+
+*Found by the Sprint 0 close-out (2026-11-10):*
+- **Remediate invoices cancelled before #502** *(scheduled once S0.5's
+  re-run gives the counts; data fix, not a code fix)*.
+  - `CANCELLED_STILL_OWED`: post the missing reversal (a negative `adjustment`
+    or `write_off` debit of the outstanding `amountDue`) and zero `amountDue`,
+    in one transaction, exactly as today's cancel does.
+  - `REVERSAL_WITHOUT_DEBIT`: post a compensating positive adjustment.
+  - Stale `amountDue` on a dead invoice that never posted: zero it.
+  - The script is dry-run by default, idempotent, refuses anything the
+    reconciliation does not report, and re-runs the reconciliation after.
+    Pilot-tenant use needs the owner's explicit decision.
+
 ## Keeping the repo copy in sync
 
 `docs/finance/billing-collection-sprint-plan.md` is the committed copy of this
 plan. Any scope change made during execution — like the Sprint 0 revision
 above — is mirrored there in the same commit as the code it describes, so the
 PR reviewer reads the plan that was actually executed.
+
+Frontend commits cannot carry this file: it lives in the backend repo. The
+backend PR of the same sprint mirrors their scope changes.
 
 ## Open risks carried into execution
 
