@@ -6,7 +6,7 @@
  */
 
 import { z } from 'zod';
-import { invoiceStatusEnum, currencyEnum, amountOrZeroSchema, taxRateSchema } from './common';
+import { invoiceStatusEnum, currencyEnum, amountOrZeroSchema, taxRateSchema, feeTypeEnum } from './common';
 import { uuidSchema, dateSchema } from '../common';
 
 // ============================================================================
@@ -170,9 +170,34 @@ export type Invoice = z.infer<typeof invoiceResponseSchema>;
  * bounded + the operator UI scannable. Both per-student `generate` and
  * `bulkGenerate` accept this — service applies it identically.
  */
+/**
+ * The revenue types an ad-hoc invoice line may declare.
+ *
+ * `'custom'` is excluded deliberately: it is the value the service used to
+ * stamp on every ad-hoc line, and it classifies nothing. An operator adding a
+ * one-off charge must say what kind of revenue it is.
+ *
+ * There is no `'arrears'` member, and there must never be one. An invoice line
+ * credits REVENUE and debits receivables; arrears already sit in receivables
+ * from the invoice that raised them. Billing them again credits revenue a
+ * second time for the same economic event — it overstates the school's income
+ * for the period, not merely the amount owed. A previous balance is reported
+ * on a statement of account (`GET …/student-accounts/{id}/statement`), which
+ * restates without charging.
+ */
+export const adHocFeeTypeEnum = feeTypeEnum.exclude(['custom']);
+
+export type AdHocFeeType = z.infer<typeof adHocFeeTypeEnum>;
+
 export const customLineItemSchema = z.object({
   name: z.string().min(1).max(120),
   amount: z.number().min(0),
+  /**
+   * Required. Free text plus an arbitrary amount is how a receivable gets
+   * billed as revenue; forcing a declared type makes the illegitimate line
+   * inexpressible in the contract rather than merely discouraged.
+   */
+  feeType: adHocFeeTypeEnum,
 });
 
 export type CustomLineItem = z.infer<typeof customLineItemSchema>;

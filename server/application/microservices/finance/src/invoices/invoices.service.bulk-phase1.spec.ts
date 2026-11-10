@@ -151,8 +151,8 @@ describe('InvoicesService.generate — Sprint C Phase 1 customLineItems', () => 
         dueDate: '2026-08-15',
         enrollmentId: 'enr-1',
         customLineItems: [
-          { name: 'Annual picnic — voluntary', amount: 500 },
-          { name: 'Stationery kit', amount: 250 },
+          { name: 'Annual picnic — voluntary', amount: 500, feeType: 'miscellaneous' },
+          { name: 'Stationery kit', amount: 250, feeType: 'library' },
         ],
       } as any,
       ctx,
@@ -259,7 +259,7 @@ describe('InvoicesService.generateBulk — Sprint C Phase 1 skipZeroTotal', () =
         feeStructureIds: ['fs-1'],
         academicYear: '2025-2026',
         dueDate: '2026-08-15',
-        customLineItems: [{ name: 'Annual picnic', amount: 500 }],
+        customLineItems: [{ name: 'Annual picnic', amount: 500, feeType: 'miscellaneous' }],
         skipZeroTotal: true,
       },
       ctx,
@@ -268,7 +268,7 @@ describe('InvoicesService.generateBulk — Sprint C Phase 1 skipZeroTotal', () =
     // generate WAS called (customLines push the projection > 0)
     expect(generateSpy).toHaveBeenCalledTimes(1);
     expect(generateSpy.mock.calls[0][1]).toMatchObject({
-      customLineItems: [{ name: 'Annual picnic', amount: 500 }],
+      customLineItems: [{ name: 'Annual picnic', amount: 500, feeType: 'miscellaneous' }],
     });
     expect(result.generated).toBe(1);
   });
