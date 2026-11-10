@@ -12,9 +12,22 @@
  *   OPENING_COUNTER       0 <= openingBalanceSettled <= openingBalance
  *   INVOICE_IDENTITY      amountDue === max(0, grandTotal − amountPaid − amountCredited)
  *                         (and 0 for cancelled / written_off)
- *   INVOICE_NOT_POSTED    a non-draft invoice has an 'invoice' ledger debit
+ *   INVOICE_NOT_POSTED    a live (issued, unpaid or paid) invoice has an
+ *                         'invoice' ledger debit
+ *   CANCELLED_STILL_OWED  a cancelled / written-off invoice whose debit was
+ *                         posted has been reversed (a negative debit
+ *                         referencing it), so the balance no longer counts it
+ *   REVERSAL_WITHOUT_DEBIT  a cancel reversal exists only for an invoice that
+ *                         was posted
  *   CREDIT_NOT_REFLECTED  every credit-note application is recorded on its
  *                         target invoice as `amountCredited`
+ *
+ * Cancelled invoices are where history bites. Before the cancel-reversal fix
+ * of 2026-09-24 (#502), cancel neither zeroed `amountDue` nor reversed the
+ * receivable, and no backfill followed, so an invoice cancelled earlier can
+ * still sit in the family's balance. A cancelled invoice that never posted
+ * (a cancelled draft, or one issued before the student had a billing account)
+ * owes nothing and moved no balance, which is correct and is not reported.
  *
  * Why two directions. Ledger and balance are written in one transaction, so
  * LEDGER_VS_BALANCE alone passes whenever both sides are EQUALLY wrong.
@@ -55,6 +68,8 @@ export type Check =
   | 'OPENING_COUNTER'
   | 'INVOICE_IDENTITY'
   | 'INVOICE_NOT_POSTED'
+  | 'CANCELLED_STILL_OWED'
+  | 'REVERSAL_WITHOUT_DEBIT'
   | 'CREDIT_NOT_REFLECTED';
 
 export interface Violation {
@@ -109,6 +124,7 @@ export interface CreditNoteRow {
 }
 
 const DEAD_STATUSES = new Set(['cancelled', 'written_off']);
+const REVERSAL_ENTRY_TYPES = new Set(['adjustment', 'write_off']);
 /** Sub-paisa float noise is not drift; a whole paisa is. */
 const TOLERANCE = 0.005;
 
@@ -167,11 +183,17 @@ export function reconcile(
 
   const ledgerByAccount = new Map<string, LedgerRow[]>();
   const postedInvoiceIds = new Set<string>();
+  // Cancel and write-off reverse a posted invoice with a NEGATIVE debit that
+  // references it (invoices.service.ts update()).
+  const reversedByInvoice = new Map<string, number>();
   for (const e of ledger) {
     const list = ledgerByAccount.get(e.studentAccountId) ?? [];
     list.push(e);
     ledgerByAccount.set(e.studentAccountId, list);
     if (e.entryType === 'invoice' && e.referenceId) postedInvoiceIds.add(e.referenceId);
+    if (REVERSAL_ENTRY_TYPES.has(e.entryType) && e.referenceId && (e.debit ?? 0) < 0) {
+      reversedByInvoice.set(e.referenceId, (reversedByInvoice.get(e.referenceId) ?? 0) + e.debit);
+    }
   }
 
   const invoicesByAccount = new Map<string, InvoiceRow[]>();
@@ -182,8 +204,42 @@ export function reconcile(
     list.push(inv);
     invoicesByAccount.set(key, list);
 
+    const dead = DEAD_STATUSES.has(inv.status);
+    const posted = postedInvoiceIds.has(inv.invoiceId);
+    const reversal = reversedByInvoice.get(inv.invoiceId);
+
+    if (dead && posted && reversal === undefined && inv.amountDue > TOLERANCE) {
+      violations.push({
+        check: 'CANCELLED_STILL_OWED',
+        tenantId: inv.tenantId,
+        invoiceId: inv.invoiceId,
+        schoolId: inv.schoolId,
+        studentId: inv.studentId,
+        expected: 0,
+        actual: round2(inv.amountDue),
+        detail:
+          `${inv.invoiceNumber ?? inv.invoiceId} (${inv.status}) posted to the ledger and was never ` +
+          `reversed: the balance still counts its ${round2(inv.amountDue)} outstanding. Invoices ` +
+          `cancelled before the cancel-reversal fix (2026-09-24) read this way`,
+      });
+    } else if (dead && !posted && reversal !== undefined) {
+      violations.push({
+        check: 'REVERSAL_WITHOUT_DEBIT',
+        tenantId: inv.tenantId,
+        invoiceId: inv.invoiceId,
+        schoolId: inv.schoolId,
+        studentId: inv.studentId,
+        expected: 0,
+        actual: round2(reversal),
+        detail:
+          `${inv.invoiceNumber ?? inv.invoiceId} (${inv.status}) was reversed by ${round2(reversal)} ` +
+          `but never posted: the balance is lowered by money it never counted`,
+      });
+    }
+
     const expected = expectedAmountDue(inv);
-    if (differs(inv.amountDue, expected)) {
+    const stillOwed = dead && posted && reversal === undefined;
+    if (!stillOwed && differs(inv.amountDue, expected)) {
       violations.push({
         check: 'INVOICE_IDENTITY',
         tenantId: inv.tenantId,
@@ -200,7 +256,7 @@ export function reconcile(
       });
     }
 
-    if (!postedInvoiceIds.has(inv.invoiceId)) {
+    if (!dead && !posted) {
       violations.push({
         check: 'INVOICE_NOT_POSTED',
         tenantId: inv.tenantId,
