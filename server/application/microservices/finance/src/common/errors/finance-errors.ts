@@ -11,6 +11,10 @@ export const FinanceErrors = {
   INVOICE_ALREADY_PAID: 'INVOICE_ALREADY_PAID',
   INVOICE_CANCELLED: 'INVOICE_CANCELLED',
   INVOICE_STATUS_TRANSITION: 'INVOICE_STATUS_TRANSITION',
+  // An ad-hoc line named like a previous balance: arrears already sit in
+  // receivables from the invoice that raised them, so billing them again
+  // would charge them twice.
+  ARREARS_NOT_BILLABLE: 'ARREARS_NOT_BILLABLE',
 
   // Payment errors
   PAYMENT_NOT_FOUND: 'PAYMENT_NOT_FOUND',
@@ -77,6 +81,7 @@ export const FinanceErrors = {
 
   // Account errors
   ACCOUNT_NOT_FOUND: 'ACCOUNT_NOT_FOUND',
+  STATEMENT_INVALID_PERIOD: 'STATEMENT_INVALID_PERIOD',
 
   // Credit note errors
   // Applying a credit note is refused until the invoice carries an

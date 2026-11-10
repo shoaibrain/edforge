@@ -413,7 +413,7 @@ export function assertNoReceivableLines(
     const hit = RECEIVABLE_LINE_PATTERNS.find((re) => re.test(item.name));
     if (hit) {
       throw new BadRequestException({
-        errorCode: 'ARREARS_NOT_BILLABLE',
+        code: FinanceErrors.ARREARS_NOT_BILLABLE,
         message:
           `"${item.name}" looks like a previous balance, which an invoice ` +
           `cannot carry: the money is already owed on the invoice that ` +
