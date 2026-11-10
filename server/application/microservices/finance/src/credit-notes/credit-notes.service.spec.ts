@@ -133,7 +133,7 @@ describe('CreditNotesService.apply — disabled', () => {
 describe('CreditNotesService — the rest is untouched', () => {
   it('create still writes the credit note, against an existing billing account', async () => {
     const { service, ddb } = build();
-    ddb.getItem.mockResolvedValue({ studentAccountId: 'acc-1' });
+    ddb.getItem.mockResolvedValue({ accountId: 'acc-1', schoolId: SCHOOL, studentId: STUDENT, balance: 0 });
 
     const created = await service.create(
       SCHOOL,
@@ -150,6 +150,22 @@ describe('CreditNotesService — the rest is untouched', () => {
 
     expect(ddb.putItem).toHaveBeenCalledTimes(1);
     expect(created).toMatchObject({ amount: 1000, remainingAmount: 1000, status: 'active' });
+  });
+
+  it("records the billing account's id, not its storage key", async () => {
+    // BillingAccount carries `accountId`; reading a `studentAccountId` that
+    // does not exist fell back to the entity key BILLING_ACCOUNT#<school>#<student>.
+    const { service, ddb } = build();
+    ddb.getItem.mockResolvedValue({ accountId: 'acc-1', schoolId: SCHOOL, studentId: STUDENT, balance: 0 });
+
+    const created = await service.create(
+      SCHOOL,
+      { studentId: STUDENT, amount: 1000, type: 'scholarship', description: 'x', effectiveDate: '2026-11-01' } as any,
+      ctx,
+    );
+
+    expect(created.studentAccountId).toBe('acc-1');
+    expect(ddb.putItem.mock.calls[0][1]).toMatchObject({ studentAccountId: 'acc-1' });
   });
 
   it('create still refuses a student with no billing account', async () => {
