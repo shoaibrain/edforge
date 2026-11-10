@@ -297,7 +297,7 @@ export class InvoicesController {
     const context = buildRequestContext(tenant, req, schoolId);
 
     // Before resolving students: an ad-hoc line naming a previous balance is
-    // refused outright. See `assertNoReceivableLines`.
+    // refused outright. See `InvoicesService.assertAdHocLinesBillable`.
     this.invoicesService.assertAdHocLinesBillable(dto.customLineItems);
 
     // PR #341 review F6: threshold is now env-tunable via

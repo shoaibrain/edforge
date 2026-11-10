@@ -27,6 +27,17 @@ export const invoiceLineItemSchema = z.object({
   taxAmount: z.number().min(0),
   total: z.number(),
   /**
+   * The line's revenue type: the fee structure's `feeType` for catalogued
+   * lines, the operator's declared `adHocFeeTypeEnum` value for ad-hoc lines.
+   * This is what lets a report or document say what kind of income a line is.
+   *
+   * A plain optional string, not `feeTypeEnum`, on purpose: it is a read-side
+   * field over stored history. Ad-hoc lines written before the enum was
+   * required hold `'custom'`, and an agreement's lump-sum lines carry no
+   * `feeType` at all. A stricter type here would misdescribe real rows.
+   */
+  feeType: z.string().optional(),
+  /**
    * Sprint C Phase 1 — distinguishes operator-supplied ad-hoc lines (added
    * via the wizard's Step 2 "Custom line items" section) from fee-structure-
    * derived lines. Synthetic `feeStructureId` UUID is non-resolvable when
