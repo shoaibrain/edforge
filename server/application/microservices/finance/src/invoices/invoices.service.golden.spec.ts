@@ -24,6 +24,11 @@ jest.mock('uuid', () => {
   let n = 0;
   return {
     v4: jest.fn(() => `uuid-${++n}`),
+    // v5 is DETERMINISTIC by design — ad-hoc line ids are derived from
+    // (feeType, name) so identical charges collide and the duplicate guard
+    // can see them. Keep that property in the mock, or the golden output
+    // stops exercising it.
+    v5: jest.fn((name: string) => `v5-${name}`),
     __resetUuidCounter: () => {
       n = 0;
     },
@@ -80,7 +85,7 @@ function makeDto(overrides: Record<string, unknown> = {}) {
     issuedDate: '2026-07-04',
     notes: 'Golden fixture',
     discounts: [{ feeStructureId: 'fs-1', amount: 100, reason: 'Sibling discount' }],
-    customLineItems: [{ name: 'Annual picnic', amount: 250 }],
+    customLineItems: [{ name: 'Annual picnic', amount: 250, feeType: 'miscellaneous' }],
     ...overrides,
   } as any;
 }
@@ -88,9 +93,10 @@ function makeDto(overrides: Record<string, unknown> = {}) {
 /**
  * The pinned line items shared by both status variants. uuid consumption
  * order inside generate(): fee lines first (uuid-1, uuid-2), then the
- * custom line id + its synthetic feeStructureId (uuid-3, uuid-4), then the
- * invoiceId (uuid-5). Any new uuid consumed on the standard path breaks
- * this pin — that is the point.
+ * custom line's own id (uuid-3), then the invoiceId (uuid-4). The ad-hoc
+ * line's `feeStructureId` consumes NO v4 — it is derived from (feeType,
+ * name) via v5 so that identical charges share it. Any new uuid consumed on
+ * the standard path breaks this pin — that is the point.
  */
 const GOLDEN_LINE_ITEMS = [
   {
@@ -125,9 +131,12 @@ const GOLDEN_LINE_ITEMS = [
   },
   {
     id: 'uuid-3',
-    feeStructureId: 'uuid-4',
+    // Derived from (feeType, normalized name) — NOT a fresh v4. Two invoices
+    // carrying this same ad-hoc charge therefore share this id, which is what
+    // lets the duplicate guard compare them.
+    feeStructureId: 'v5-miscellaneous|annual picnic',
     feeStructureVersion: 1,
-    feeType: 'custom',
+    feeType: 'miscellaneous',
     description: 'Annual picnic',
     amount: 250,
     quantity: 1,
@@ -142,9 +151,11 @@ const GOLDEN_LINE_ITEMS = [
 ];
 
 /**
- * The response-DTO projection of the same lines. Pre-existing mapper
- * contract: `feeType` is entity-side only (not emitted on the DTO) —
- * pinned here exactly as the mapper produced it BEFORE FB-3.3.
+ * The response-DTO projection of the same lines. Until 2026-11 `feeType` was
+ * entity-side only: persisted, never emitted, so the revenue type an operator
+ * was required to declare on an ad-hoc line could not be read by any
+ * consumer. It is now part of the DTO; the rest of the projection is pinned
+ * exactly as before.
  */
 const GOLDEN_DTO_LINE_ITEMS = [
   {
@@ -160,6 +171,7 @@ const GOLDEN_DTO_LINE_ITEMS = [
     taxType: 'vat',
     taxAmount: 117,
     total: 1017,
+    feeType: 'tuition',
     isCustom: undefined,
   },
   {
@@ -175,11 +187,12 @@ const GOLDEN_DTO_LINE_ITEMS = [
     taxType: undefined,
     taxAmount: 0,
     total: 500,
+    feeType: 'transport',
     isCustom: undefined,
   },
   {
     id: 'uuid-3',
-    feeStructureId: 'uuid-4',
+    feeStructureId: 'v5-miscellaneous|annual picnic',
     feeStructureVersion: 1,
     description: 'Annual picnic',
     amount: 250,
@@ -190,6 +203,7 @@ const GOLDEN_DTO_LINE_ITEMS = [
     taxType: undefined,
     taxAmount: 0,
     total: 250,
+    feeType: 'miscellaneous',
     isCustom: true,
   },
 ];
@@ -201,9 +215,9 @@ const GOLDEN_TAX_SUMMARY = [
 
 const GOLDEN_ENTITY_DRAFT: Record<string, unknown> = {
   tenantId: 'tenant-uuid',
-  entityKey: 'INVOICE#school-uuid#uuid-5',
+  entityKey: 'INVOICE#school-uuid#uuid-4',
   entityType: 'INVOICE',
-  invoiceId: 'uuid-5',
+  invoiceId: 'uuid-4',
   invoiceNumber: 'INV-2026-0001',
   studentAccountId: 'account-uuid',
   studentId: 'student-uuid',
@@ -245,7 +259,7 @@ const GOLDEN_ENTITY_DRAFT: Record<string, unknown> = {
 };
 
 const GOLDEN_DTO_DRAFT: Record<string, unknown> = {
-  id: 'uuid-5',
+  id: 'uuid-4',
   invoiceNumber: 'INV-2026-0001',
   studentAccountId: 'account-uuid',
   studentId: 'student-uuid',
@@ -383,7 +397,7 @@ describe('InvoicesService.generate — GOLDEN no-agreement output (FB-3.3)', () 
     expect(studentAccountsService.recordLedgerEntry).toHaveBeenCalledWith(
       billingAccount,
       'invoice',
-      'uuid-5',
+      'uuid-4',
       'Invoice INV-2026-0001 auto-issued on enrollment',
       1767,
       0,

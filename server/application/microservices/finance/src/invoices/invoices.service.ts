@@ -1,6 +1,6 @@
 import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException, PayloadTooLargeException } from '@nestjs/common';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
-import { v4 as uuid } from 'uuid';
+import { v4 as uuid, v5 as uuidv5 } from 'uuid';
 import { AuditLoggerService, AuditAction } from '@app/logger';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { FinanceEventsService } from '../common/services/finance-events.service';
@@ -33,7 +33,7 @@ import type { BillingAccountEntity } from '../common/entities/billing-account.en
 import type { DiscountRuleEntity } from '../common/entities/discount-rule.entity';
 import type { BillingAgreementEntity } from '../common/entities/billing-agreement.entity';
 import { createAgreementTermLockEntity } from '../common/entities/billing-agreement.entity';
-import type { Invoice, GenerateInvoiceDto, UpdateInvoiceDto } from '@aibrains/shared-types';
+import type { Invoice, GenerateInvoiceDto, UpdateInvoiceDto, AdHocFeeType } from '@aibrains/shared-types';
 import { renderInvoiceToPdfBuffer } from './invoice-pdf.renderer';
 import type {
   InvoiceTemplateConfig,
@@ -117,6 +117,58 @@ function isBypassMarker(
 }
 
 /** Statuses that end an invoice's financial life for the duplicate-billing guard. */
+/**
+ * Fixed namespace for deriving an ad-hoc line's synthetic `feeStructureId`.
+ *
+ * Ad-hoc lines resolve to no fee structure, so the id is synthetic either way
+ * — but it used to be `uuid()`, freshly random per line. That made the SAME
+ * ad-hoc charge unrecognisable across invoices, so the duplicate guard could
+ * never see that "Lost library book — 500" had already been billed this
+ * period. Deriving it from (feeType, name) makes identical charges share an
+ * id, which is what lets the guard compare them.
+ */
+const AD_HOC_LINE_NAMESPACE = '9f3a1c54-2b7e-4d16-9c8a-7e5b2d4f6a81';
+
+/**
+ * Descriptions that name a RECEIVABLE rather than a sale.
+ *
+ * An invoice line credits revenue and debits receivables. A previous balance
+ * is already in receivables, so billing it again credits revenue twice for one
+ * economic event — it overstates the period's income. The statement of account
+ * is the document that reports a balance.
+ *
+ * This is a heuristic and it is bypassable ("P. dues", a misspelling). It is
+ * here to TEACH at the moment of the mistake, naming the right document; the
+ * structural protection is `adHocFeeTypeEnum`, which gives an ad-hoc line no
+ * receivable type to declare in the first place.
+ */
+const RECEIVABLE_LINE_PATTERNS: RegExp[] = [
+  /\barrears?\b/i,
+  /\bprevious\s+(dues?|balance|month|invoice)/i,
+  /\bpast\s+due/i,
+  /\bcarr(y|ied)[\s-]*forward/i,
+  /\bbrought\s+forward/i,
+  /\bb\/f\b/i,
+  /\bold\s+dues?\b/i,
+  /\boutstanding\s+(dues?|balance|amount)/i,
+  /\bopening\s+balance/i,
+  /\bunpaid\s+(dues?|balance|invoice)/i,
+  // Nepali: बक्यौता is the standard term for arrears; पुरानो/अघिल्लो + बाँकी/रकम
+  // is how an operator would write "old/previous outstanding".
+  /बक्यौता/,
+  /(पुरानो|अघिल्लो)\s*(बाँकी|रकम|महिना)/,
+];
+
+/** Lowercased, whitespace-collapsed — so "Lost  Book" and "lost book" match. */
+function normalizeLineName(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/** Stable synthetic id for an ad-hoc line: identical charges share it. */
+export function adHocLineId(feeType: string, name: string): string {
+  return uuidv5(`${feeType}|${normalizeLineName(name)}`, AD_HOC_LINE_NAMESPACE);
+}
+
 const AGREEMENT_GUARD_DEAD_STATUSES = new Set(['cancelled', 'written_off']);
 
 /**
@@ -345,6 +397,64 @@ export function agreementReplacementLines(
     });
   }
   return out;
+}
+
+/**
+ * Refuse ad-hoc lines that bill a receivable.
+ *
+ * Called at both entry points rather than inside the line builder so the
+ * operator is told before any work happens — in bulk the same lines apply to
+ * every student, so failing per-student would surface 607 identical errors.
+ */
+export function assertNoReceivableLines(
+  items: ReadonlyArray<{ name: string }> | undefined,
+): void {
+  for (const item of items ?? []) {
+    const hit = RECEIVABLE_LINE_PATTERNS.find((re) => re.test(item.name));
+    if (hit) {
+      throw new BadRequestException({
+        errorCode: 'ARREARS_NOT_BILLABLE',
+        message:
+          `"${item.name}" looks like a previous balance, which an invoice ` +
+          `cannot carry: the money is already owed on the invoice that ` +
+          `raised it, and billing it again would charge it twice and ` +
+          `overstate this period's income. To show a family what they owe ` +
+          `in total, generate a statement of account instead — it restates ` +
+          `the balance without charging it.`,
+      });
+    }
+  }
+}
+
+/**
+ * Ad-hoc ("custom") invoice lines, from the operator's own entries.
+ *
+ * Shared by `generate` and `generateForBulkWorker`; they each built this
+ * inline and identically, and a guard that lives in only one of them is a
+ * guard on only one of the two ways to raise an invoice.
+ */
+function buildCustomLineItems(
+  items: ReadonlyArray<{ name: string; amount: number; feeType: AdHocFeeType }>,
+): InvoiceLineItemData[] {
+  return items.map((cli) => {
+    const amt = Math.round(cli.amount * 100) / 100;
+    return {
+      id: uuid(),
+      feeStructureId: adHocLineId(cli.feeType, cli.name),
+      feeStructureVersion: 1,
+      feeType: cli.feeType,
+      description: cli.name,
+      amount: amt,
+      quantity: 1,
+      discount: 0,
+      discountReason: undefined,
+      taxRate: 0,
+      taxType: undefined,
+      taxAmount: 0,
+      total: amt,
+      isCustom: true,
+    } as InvoiceLineItemData;
+  });
 }
 
 @Injectable()
@@ -1166,6 +1276,8 @@ export class InvoicesService {
     agreementMemo?: AgreementResolutionMemo,
     siblingMemo?: SiblingDiscountMemo,
   ): Promise<Invoice> {
+    assertNoReceivableLines(dto.customLineItems);
+
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     // 1. Fetch fee structures
@@ -1267,6 +1379,7 @@ export class InvoicesService {
         dto.feeStructureIds,
         dto.billingPeriod,
         context,
+        dto.customLineItems,
       );
       if (isDuplicate) {
         throw new ConflictException(
@@ -1332,31 +1445,12 @@ export class InvoicesService {
       lineItems.push(...agreementPlan.agreementLines);
     }
 
-    // 3b. Sprint C Phase 1 — append operator-supplied ad-hoc line items
-    // (Step 2 "Custom line items" in the wizard). Synthetic feeStructureId
-    // is a fresh UUID — non-resolvable, marked `isCustom: true` so consumers
-    // skip the fee-structure lookup and render `description` verbatim. No
-    // tax, no discount; the operator types the gross amount.
+    // 3b. Operator-supplied ad-hoc lines (Step 2 "Custom line items" in the
+    // wizard). Marked `isCustom: true` so consumers skip the fee-structure
+    // lookup and render `description` verbatim. No tax, no discount; the
+    // operator types the gross amount.
     if (dto.customLineItems && dto.customLineItems.length > 0) {
-      for (const cli of dto.customLineItems) {
-        const amt = Math.round(cli.amount * 100) / 100;
-        lineItems.push({
-          id: uuid(),
-          feeStructureId: uuid(),
-          feeStructureVersion: 1,
-          feeType: 'custom',
-          description: cli.name,
-          amount: amt,
-          quantity: 1,
-          discount: 0,
-          discountReason: undefined,
-          taxRate: 0,
-          taxType: undefined,
-          taxAmount: 0,
-          total: amt,
-          isCustom: true,
-        });
-      }
+      lineItems.push(...buildCustomLineItems(dto.customLineItems));
     }
 
     // 4. Calculate totals
@@ -3251,6 +3345,12 @@ export class InvoicesService {
     if (dto.feeStructureIds.length > 0) {
       dupResults = await Promise.allSettled(
         studentIds.map(studentId =>
+          // No ad-hoc lines here: the preview contract deliberately omits
+          // `customLineItems` (pinned by bulk-preview-route.test.ts), so the
+          // preview counts duplicates on catalogued fees alone. It can
+          // therefore over-report — an invoice matching the fees but not the
+          // operator's ad-hoc lines is a duplicate to the preview and not to
+          // the run. Over-reporting is the safe direction for a dry run.
           this.hasDuplicateInvoice(
             schoolId,
             studentId,
@@ -3575,6 +3675,16 @@ export class InvoicesService {
     return out;
   }
 
+  /**
+   * Controller-facing guard for the bulk path. Called before student
+   * resolution so the operator is refused once, rather than after 607
+   * identity lookups — the ad-hoc lines are the same for every student, so a
+   * per-student failure would be the same error 607 times.
+   */
+  assertAdHocLinesBillable(items: ReadonlyArray<{ name: string }> | undefined): void {
+    assertNoReceivableLines(items);
+  }
+
   async generateBulk(
     schoolId: string,
     dto: {
@@ -3586,7 +3696,7 @@ export class InvoicesService {
       billingPeriod?: string;
       dueDate: string;
       notes?: string;
-      customLineItems?: Array<{ name: string; amount: number }>;
+      customLineItems?: Array<{ name: string; amount: number; feeType: AdHocFeeType }>;
       skipZeroTotal?: boolean;
     },
     context: RequestContext,
@@ -3672,6 +3782,7 @@ export class InvoicesService {
             dto.feeStructureIds,
             dto.billingPeriod,
             context,
+            dto.customLineItems,
           );
           if (isDuplicate) {
             return 'skipped';
@@ -3859,25 +3970,7 @@ export class InvoicesService {
       lineItems.push(...agreementPlan.agreementLines);
     }
     if (dto.customLineItems && dto.customLineItems.length > 0) {
-      for (const cli of dto.customLineItems) {
-        const amt = Math.round(cli.amount * 100) / 100;
-        lineItems.push({
-          id: uuid(),
-          feeStructureId: uuid(),
-          feeStructureVersion: 1,
-          feeType: 'custom',
-          description: cli.name,
-          amount: amt,
-          quantity: 1,
-          discount: 0,
-          discountReason: undefined,
-          taxRate: 0,
-          taxType: undefined,
-          taxAmount: 0,
-          total: amt,
-          isCustom: true,
-        });
-      }
+      lineItems.push(...buildCustomLineItems(dto.customLineItems));
     }
 
     // 3. Totals + tax summary (identical to generate()).
@@ -4020,8 +4113,16 @@ export class InvoicesService {
     feeStructureIds: string[],
     billingPeriod: string | undefined,
     context: RequestContext,
+    adHocLines?: ReadonlyArray<{ name: string; feeType: AdHocFeeType }>,
   ): Promise<boolean> {
-    return this.hasDuplicateInvoice(schoolId, studentId, feeStructureIds, billingPeriod, context);
+    return this.hasDuplicateInvoice(
+      schoolId,
+      studentId,
+      feeStructureIds,
+      billingPeriod,
+      context,
+      adHocLines,
+    );
   }
 
   /**
@@ -4313,6 +4414,7 @@ export class InvoicesService {
     feeStructureIds: string[],
     billingPeriod: string | undefined,
     context: RequestContext,
+    adHocLines?: ReadonlyArray<{ name: string; feeType: AdHocFeeType }>,
   ): Promise<boolean> {
     if (!billingPeriod) return false; // No billing period → no duplicate check
 
@@ -4330,6 +4432,12 @@ export class InvoicesService {
 
     const activeStatuses = new Set(['draft', 'issued', 'partially_paid', 'overdue']);
 
+    // Ad-hoc lines carry a DERIVED `feeStructureId` (see `adHocLineId`), so an
+    // identical ad-hoc charge has the same id on every invoice. Before it was
+    // derived it was random per line, so "Lost library book — 500" could be
+    // billed twice in one period and this guard saw two unrelated fees.
+    const adHocIds = (adHocLines ?? []).map(l => adHocLineId(l.feeType, l.name));
+
     return invoices.some(inv => {
       if (!activeStatuses.has(inv.status)) return false;
       if (inv.billingPeriod !== billingPeriod) return false;
@@ -4337,7 +4445,16 @@ export class InvoicesService {
       // defensive-defaulted (same as the one-time-fee guard in `generate`):
       // a row without line items covers no fee, so it can never duplicate.
       const invFeeIds = new Set((inv.lineItems ?? []).map(li => li.feeStructureId));
-      return feeStructureIds.every(id => invFeeIds.has(id));
+
+      // Two INDEPENDENT duplicate conditions, OR'd — not one combined set.
+      // Folding the ad-hoc ids into the `every(...)` would LOOSEN the guard:
+      // adding any new ad-hoc line would make `every` fail, so a second
+      // invoice for the same period could re-bill the tuition alongside it.
+      //   - catalogued: the original rule, unchanged.
+      //   - adHocOverlap: the same one-off charge billed twice in one period.
+      const catalogued = feeStructureIds.every(id => invFeeIds.has(id));
+      const adHocOverlap = adHocIds.some(id => invFeeIds.has(id));
+      return catalogued || adHocOverlap;
     });
   }
 

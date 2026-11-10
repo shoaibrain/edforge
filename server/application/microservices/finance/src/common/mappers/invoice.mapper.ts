@@ -61,6 +61,10 @@ export function invoiceEntityToDto(entity: InvoiceEntity, options?: InvoiceDtoOp
       taxType: li.taxType,
       taxAmount: li.taxAmount,
       total: li.total,
+      // Copied explicitly: this projection is field-by-field, so a field it
+      // omits never reaches any consumer — `feeType` was persisted but
+      // write-only until this line.
+      feeType: li.feeType,
       isCustom: li.isCustom,
       // EPIC-FB FB-3.2 — agreement provenance pass-through; absent on the
       // entity stays absent (undefined) on the DTO.
