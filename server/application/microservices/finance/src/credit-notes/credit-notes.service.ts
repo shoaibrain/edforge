@@ -2,6 +2,7 @@ import { Injectable, Logger, NotFoundException, BadRequestException } from '@nes
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { FinanceEventsService } from '../common/services/finance-events.service';
 import { CreditNoteEntity, createCreditNoteEntity } from '../common/entities/credit-note.entity';
+import type { BillingAccountEntity } from '../common/entities/billing-account.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import { creditNoteEntityToDto } from '../common/mappers/credit-note.mapper';
 import { FinanceErrors } from '../common/errors/finance-errors';
@@ -27,7 +28,7 @@ export class CreditNotesService {
 
     // Verify the student's billing account exists
     const billingAccountKey = EntityKeyBuilder.billingAccount(schoolId, dto.studentId);
-    const billingAccount = await this.dynamoDBClient.getItem(
+    const billingAccount = await this.dynamoDBClient.getItem<BillingAccountEntity>(
       client,
       context.tenantId,
       billingAccountKey,
@@ -40,7 +41,7 @@ export class CreditNotesService {
       context.tenantId,
       schoolId,
       {
-        studentAccountId: (billingAccount as any).studentAccountId || billingAccountKey,
+        studentAccountId: billingAccount.accountId,
         studentId: dto.studentId,
         amount: dto.amount,
         currency: dto.currency,
