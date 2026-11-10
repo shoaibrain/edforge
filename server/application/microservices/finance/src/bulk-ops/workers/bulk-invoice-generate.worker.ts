@@ -375,6 +375,7 @@ export class BulkInvoiceGenerateWorker {
                 input.feeStructureIds,
                 input.billingPeriod,
                 context,
+                input.customLineItems,
               ),
             );
             if (isDuplicate) {

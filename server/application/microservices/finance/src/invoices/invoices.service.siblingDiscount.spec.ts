@@ -344,7 +344,7 @@ describe('InvoicesService — sibling discount evaluator (FB-5.2)', () => {
 
     await service.generate(
       SCHOOL_ID,
-      makeDto({ customLineItems: [{ name: 'Annual picnic', amount: 250 }] }),
+      makeDto({ customLineItems: [{ name: 'Annual picnic', amount: 250, feeType: 'miscellaneous' }] }),
       ctx,
     );
 
