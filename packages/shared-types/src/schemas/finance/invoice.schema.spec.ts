@@ -156,39 +156,50 @@ describe('bulkGenerateInvoiceSchema — Sprint C Phase 1 refactor + new optional
     ).toThrow();
   });
 
-  it('accepts customLineItems[] (≤10), each with name+amount≥0', () => {
+  it('accepts customLineItems[] (≤10), each with name, amount≥0 and a revenue type', () => {
     const parsed = bulkGenerateInvoiceSchema.parse({
       ...BULK_BASE,
       studentIds: [STUDENT_ID],
       customLineItems: [
-        { name: 'Annual picnic', amount: 500 },
-        { name: 'Lab refurb', amount: 0 }, // amount 0 valid (operator surfaces it; service may filter via skipZeroTotal)
+        { name: 'Annual picnic', amount: 500, feeType: 'miscellaneous' },
+        { name: 'Lab refurb', amount: 0, feeType: 'lab' }, // amount 0 valid (operator surfaces it; service may filter via skipZeroTotal)
       ],
     });
     expect(parsed.customLineItems).toHaveLength(2);
   });
 
+  /**
+   * The rejection cases assert WHICH rule fired, not merely that parsing
+   * threw. When `feeType` became required, the cap and negative-amount cases
+   * kept passing only because every literal now lacked `feeType` — they would
+   * have stayed green with the cap or the `min(0)` deleted.
+   */
+  function issuesFor(customLineItems: unknown) {
+    const res = bulkGenerateInvoiceSchema.safeParse({ ...BULK_BASE, studentIds: [STUDENT_ID], customLineItems });
+    return res.success ? [] : res.error.issues.map((i) => ({ path: i.path.join('.'), code: i.code }));
+  }
+
   it('rejects customLineItems with >10 entries (cap)', () => {
-    expect(() =>
-      bulkGenerateInvoiceSchema.parse({
-        ...BULK_BASE,
-        studentIds: [STUDENT_ID],
-        customLineItems: Array.from({ length: 11 }, (_, i) => ({
-          name: `item-${i}`,
-          amount: 1,
-        })),
-      }),
-    ).toThrow();
+    const items = Array.from({ length: 11 }, (_, i) => ({ name: `item-${i}`, amount: 1, feeType: 'miscellaneous' }));
+    expect(issuesFor(items)).toEqual([{ path: 'customLineItems', code: 'too_big' }]);
   });
 
   it('rejects customLineItems with negative amount', () => {
-    expect(() =>
-      bulkGenerateInvoiceSchema.parse({
-        ...BULK_BASE,
-        studentIds: [STUDENT_ID],
-        customLineItems: [{ name: 'oops', amount: -50 }],
-      }),
-    ).toThrow();
+    expect(issuesFor([{ name: 'oops', amount: -50, feeType: 'miscellaneous' }])).toEqual([
+      { path: 'customLineItems.0.amount', code: 'too_small' },
+    ]);
+  });
+
+  it('rejects a custom line with no revenue type', () => {
+    expect(issuesFor([{ name: 'Lost library book', amount: 500 }])).toEqual([
+      { path: 'customLineItems.0.feeType', code: 'invalid_type' },
+    ]);
+  });
+
+  it("rejects 'custom' as a revenue type — it classifies nothing", () => {
+    expect(issuesFor([{ name: 'Lost library book', amount: 500, feeType: 'custom' }])).toEqual([
+      { path: 'customLineItems.0.feeType', code: 'invalid_enum_value' },
+    ]);
   });
 
   it('accepts skipZeroTotal flag', () => {

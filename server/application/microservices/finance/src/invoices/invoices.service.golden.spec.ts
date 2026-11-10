@@ -151,9 +151,11 @@ const GOLDEN_LINE_ITEMS = [
 ];
 
 /**
- * The response-DTO projection of the same lines. Pre-existing mapper
- * contract: `feeType` is entity-side only (not emitted on the DTO) —
- * pinned here exactly as the mapper produced it BEFORE FB-3.3.
+ * The response-DTO projection of the same lines. Until 2026-11 `feeType` was
+ * entity-side only: persisted, never emitted, so the revenue type an operator
+ * was required to declare on an ad-hoc line could not be read by any
+ * consumer. It is now part of the DTO; the rest of the projection is pinned
+ * exactly as before.
  */
 const GOLDEN_DTO_LINE_ITEMS = [
   {
@@ -169,6 +171,7 @@ const GOLDEN_DTO_LINE_ITEMS = [
     taxType: 'vat',
     taxAmount: 117,
     total: 1017,
+    feeType: 'tuition',
     isCustom: undefined,
   },
   {
@@ -184,6 +187,7 @@ const GOLDEN_DTO_LINE_ITEMS = [
     taxType: undefined,
     taxAmount: 0,
     total: 500,
+    feeType: 'transport',
     isCustom: undefined,
   },
   {
@@ -199,6 +203,7 @@ const GOLDEN_DTO_LINE_ITEMS = [
     taxType: undefined,
     taxAmount: 0,
     total: 250,
+    feeType: 'miscellaneous',
     isCustom: true,
   },
 ];
