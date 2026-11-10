@@ -434,7 +434,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       await service.generate(
         SCHOOL_ID,
         makeDto({
-          customLineItems: [{ name: 'Annual picnic', amount: 250 }],
+          customLineItems: [{ name: 'Annual picnic', amount: 250, feeType: 'miscellaneous' }],
           discounts: [
             { feeStructureId: 'fs-1', amount: 100, reason: 'suppressed — must vanish' },
             { feeStructureId: 'fs-2', amount: 50, reason: 'billable — applies' },

@@ -939,7 +939,7 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
         academicYear: '2026-2027',
         dueDate: '2026-08-15',
         skipZeroTotal: true,
-        customLineItems: [{ name: 'Picnic', amount: 500 }],
+        customLineItems: [{ name: 'Picnic', amount: 500, feeType: 'miscellaneous' }],
       } as any,
       ctx(),
     );
