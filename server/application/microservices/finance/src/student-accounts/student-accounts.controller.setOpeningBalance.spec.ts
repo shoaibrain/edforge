@@ -69,7 +69,12 @@ describe('StudentAccountsController.setOpeningBalance — PD.1.5', () => {
     identityClient = {
       enforceStudentOwnership: jest.fn().mockResolvedValue(undefined),
     };
-    controller = new StudentAccountsController(service, identityClient);
+    controller = new StudentAccountsController(
+      service,
+      // StatementsService — unused by the opening-balance routes under test.
+      {} as any,
+      identityClient,
+    );
   });
 
   it('happy path: dispatches DTO fields to the service and returns the mapped DTO with opening-balance fields', async () => {

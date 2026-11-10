@@ -232,6 +232,9 @@ export const accountStatementResponseSchema = z.object({
   studentFullName: z.string().optional(),
   gradeLevel: z.string().optional(),
 
+  /** Tenant's default currency, from WorkspaceSettings. */
+  currency: z.string(),
+
   periodFrom: z.string(),
   periodTo: z.string(),
 

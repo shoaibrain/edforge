@@ -3,8 +3,13 @@ import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { StudentAccountsService } from '../student-accounts/student-accounts.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
+import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.service';
+import { resolvePrimaryLocale } from '../common/services/pdf-locale.util';
+import { renderStatementToPdfBuffer } from './statement-pdf.renderer';
+import type { StatementTemplateConfig } from '@aibrains/pdf-renderer';
 import { GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
 import type { LedgerEntryEntity } from '../common/entities/ledger-entry.entity';
+import { FALLBACK_DEFAULTS } from '@aibrains/shared-types';
 import type { AccountStatement, StatementLine } from '@aibrains/shared-types';
 
 const STATEMENT_PAGE_SIZE = 250;
@@ -47,6 +52,7 @@ export class StatementsService {
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly studentAccountsService: StudentAccountsService,
     private readonly identityClient: IdentityClientService,
+    private readonly pdfLogoOptimizer: PdfLogoOptimizerService,
   ) {}
 
   /**
@@ -125,13 +131,17 @@ export class StatementsService {
       };
     });
 
-    const enrichment = await this.resolveStudent(schoolId, account.studentId, context);
+    const [enrichment, currency] = await Promise.all([
+      this.resolveStudent(schoolId, account.studentId, context),
+      this.resolveCurrency(context),
+    ]);
 
     return {
       accountId: account.id,
       studentId: account.studentId,
       schoolId: account.schoolId,
       studentName: account.studentName,
+      currency,
       ...(enrichment.fullName ? { studentFullName: enrichment.fullName } : {}),
       ...(enrichment.gradeLevel ? { gradeLevel: enrichment.gradeLevel } : {}),
       periodFrom: from,
@@ -147,6 +157,94 @@ export class StatementsService {
       truncated,
       generatedAt: new Date().toISOString(),
     };
+  }
+
+  /**
+   * Render the statement as a PDF.
+   *
+   * Mirrors `InvoicesService.getPdf`: branding and template are fetched in
+   * parallel, branding failures degrade to an unbranded render rather than
+   * failing the request, and the logo is optimized before embedding (an
+   * unoptimized 2000x2000 school logo turns a ~200 KB PDF into ~1.8 MB).
+   */
+  async getStatementPdf(
+    schoolId: string,
+    accountId: string,
+    context: RequestContext,
+    options: { from?: string; to?: string } = {},
+  ): Promise<{ buffer: Buffer; statement: AccountStatement }> {
+    const statement = await this.getStatement(schoolId, accountId, context, options);
+
+    const brandingPromise = this.identityClient
+      .getBranding(schoolId, context)
+      .catch((err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        this.logger.warn(
+          `getStatementPdf: branding fetch failed schoolId=${schoolId}: ` +
+            `${message.slice(0, 200)} — rendering without branding`,
+        );
+        return { branding: null, urls: undefined };
+      });
+
+    // DEPLOY COUPLING: identity validates this docType against the SAME
+    // descriptor registry in @aibrains/pdf-renderer, so identity's bundle must
+    // ship with finance's. If finance deploys alone, identity 400s on
+    // 'FEE_STATEMENT' — and `getCurrentTemplate` only falls back to descriptor
+    // defaults on 5xx, so a 400 is rethrown and every statement PDF 500s.
+    // `scripts/deploy.sh` builds all three bundles each run; a hotswap or a
+    // finance-only deploy does not.
+    const templatePromise = this.identityClient.getCurrentTemplate(
+      schoolId,
+      'FEE_STATEMENT',
+      context,
+      { fallbackArchetype: 'PABSON' },
+    );
+
+    const schoolNamePromise = this.identityClient
+      .getSchoolName(schoolId, context)
+      .catch(() => null);
+
+    const [brandingResult, templateResponse, schoolName] = await Promise.all([
+      brandingPromise,
+      templatePromise,
+      schoolNamePromise,
+    ]);
+
+    const templateConfig =
+      templateResponse.templateConfig as unknown as StatementTemplateConfig;
+
+    const optimizedLogoSrc = await this.pdfLogoOptimizer.optimize(
+      brandingResult.urls?.logo,
+    );
+    const urls = brandingResult.urls
+      ? { ...brandingResult.urls, logo: optimizedLogoSrc }
+      : undefined;
+
+    const buffer = await renderStatementToPdfBuffer({
+      statement,
+      schoolName: schoolName ?? '',
+      branding: brandingResult.branding,
+      urls,
+      templateConfig,
+      locale: resolvePrimaryLocale(templateConfig.labelLanguages),
+    });
+
+    this.logger.log(
+      JSON.stringify({
+        event: 'pdf_generated',
+        docType: 'FEE_STATEMENT',
+        schoolId,
+        accountId,
+        periodFrom: statement.periodFrom,
+        periodTo: statement.periodTo,
+        userId: context.userId,
+        tenantId: context.tenantId,
+        sizeBytes: buffer.length,
+        templateSource: templateResponse.source,
+      }),
+    );
+
+    return { buffer, statement };
   }
 
   /**
@@ -241,6 +339,17 @@ export class StatementsService {
     }
 
     return round2(delta);
+  }
+
+  /**
+   * The tenant's default currency. `getWorkspaceSettings` is already
+   * fail-soft (returns null rather than throwing), so an identity outage
+   * costs the correct currency code, not the statement. The fallback is the
+   * canonical one from shared-types — never a hardcoded country guess.
+   */
+  private async resolveCurrency(context: RequestContext): Promise<string> {
+    const settings = await this.identityClient.getWorkspaceSettings(context);
+    return settings?.regional?.defaultCurrency ?? FALLBACK_DEFAULTS.defaultCurrency;
   }
 
   /**

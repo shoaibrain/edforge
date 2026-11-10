@@ -90,8 +90,17 @@ describe('StatementsService.getStatement', () => {
         .mockResolvedValue(
           new Map([[STUDENT_ID, { fullName: 'ABISHEK KUMAR THAKUR', gradeLevel: '9' }]]),
         ),
+      getWorkspaceSettings: jest
+        .fn()
+        .mockResolvedValue({ regional: { defaultCurrency: 'NPR' } }),
     };
-    service = new StatementsService(ddb, accounts, identity);
+    service = new StatementsService(
+      ddb,
+      accounts,
+      identity,
+      // PdfLogoOptimizerService — only the PDF path uses it.
+      { optimize: jest.fn() } as any,
+    );
   });
 
   it("restates the pilot's arrears instead of re-charging them", async () => {
@@ -223,6 +232,23 @@ describe('StatementsService.getStatement', () => {
 
     expect(res.studentFullName).toBe('ABISHEK KUMAR THAKUR');
     expect(res.gradeLevel).toBe('9');
+  });
+
+  it("carries the tenant's configured currency", async () => {
+    const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx);
+    expect(res.currency).toBe('NPR');
+  });
+
+  it('falls back to the canonical default currency when settings are unavailable', async () => {
+    // `getWorkspaceSettings` is fail-soft and returns null on an identity
+    // outage. The fallback is shared-types' FALLBACK_DEFAULTS, never a
+    // hardcoded country guess.
+    identity.getWorkspaceSettings.mockResolvedValue(null);
+
+    const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx);
+
+    expect(res.currency).toBe('USD');
+    expect(res.closingBalance).toBe(26650);
   });
 
   it('degrades to the stored name when the directory lookup fails', async () => {
