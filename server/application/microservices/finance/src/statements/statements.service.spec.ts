@@ -211,11 +211,65 @@ describe('StatementsService.getStatement', () => {
 
     const call = ddb.queryGSI.mock.calls[0];
     expect(call[1]).toBe('GSI2');
-    expect(call[3]).toBe('LEDGER#2026-11-01');
-    expect(call[4]).toBe('gte');
-    expect(call[5]).toBe('studentAccountId = :accountId');
-    expect(call[6]).toEqual({ ':accountId': ACCOUNT_ID });
+    expect(call[5]).toContain('studentAccountId = :accountId');
+    expect(call[6]).toMatchObject({ ':accountId': ACCOUNT_ID });
     expect(call[9]).toBe(true); // ascending
+  });
+
+  /**
+   * GSI2 is an OVERLOADED index: a student's partition holds LEDGER, PAYMENT,
+   * INVOICE, CREDIT_NOTE, BILLING_ACCOUNT and AGREEMENT rows keyed
+   * `{entityType}#{date}`. `PAYMENT#…` sorts AFTER `LEDGER#…` (P > L), so a
+   * lower-bound-only key condition (`>= 'LEDGER#{from}'`) pulls in every
+   * payment the student has ever made, of any date — and those rows carry
+   * `studentAccountId` too, so they survive that filter. Arriving here as
+   * ledger entries with no `date`/`debit`/`credit`, they turn every total
+   * into NaN and make the PDF throw.
+   *
+   * These cases pin the two things that prevent it. They assert the QUERY,
+   * not the result, because the exclusion happens in DynamoDB — a spec that
+   * mocks `queryGSI` with hand-built ledger rows can never observe it.
+   */
+  describe('the GSI2 key range stays inside LEDGER rows', () => {
+    it('bounds the period sweep at BOTH ends', async () => {
+      await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, {
+        from: '2026-11-01',
+        to: '2026-11-30',
+      });
+
+      const [, , , skValue, , , , , , , , skBetween] = ddb.queryGSI.mock.calls[0];
+      expect(skBetween).toEqual({
+        lower: 'LEDGER#2026-11-01',
+        // `~` sorts after every LEDGER#2026-11-30#{uuid}, so same-day entries
+        // are included and PAYMENT#… is excluded.
+        upper: 'LEDGER#2026-11-30~',
+      });
+      // A lone lower bound is the bug; there must be no unbounded skValue.
+      expect(skValue).toBeUndefined();
+    });
+
+    it('bounds the post-period sweep at both ends too', async () => {
+      ddb.queryGSI
+        .mockResolvedValueOnce(page([]))
+        .mockResolvedValueOnce(page([]));
+
+      await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, {
+        from: '2026-10-01',
+        to: '2026-10-31',
+      });
+
+      const [, , , skValue, , , , , , , , skBetween] = ddb.queryGSI.mock.calls[1];
+      expect(skBetween).toEqual({ lower: 'LEDGER#2026-10-31~', upper: 'LEDGER#~' });
+      expect(skValue).toBeUndefined();
+    });
+
+    it('asserts the entity type in the filter as defence in depth', async () => {
+      await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx);
+
+      const call = ddb.queryGSI.mock.calls[0];
+      expect(call[5]).toContain('entityType = :entityType');
+      expect(call[6]).toMatchObject({ ':entityType': 'LEDGER_ENTRY' });
+    });
   });
 
   it('rejects an inverted period', async () => {
@@ -225,6 +279,35 @@ describe('StatementsService.getStatement', () => {
         to: '2026-11-01',
       }),
     ).rejects.toMatchObject({ status: 400 });
+  });
+
+  it.each([
+    ['2026-11-9', 'unpadded day'],
+    ['2026-9-05', 'unpadded month'],
+    ['11/09/2026', 'a different format entirely'],
+    ['not-a-date', 'nonsense'],
+  ])('rejects %s (%s) instead of silently producing a wrong period', async (bad) => {
+    // A raw string comparison treats '2026-11-9' as GREATER than '2026-11-10',
+    // which would skip the post-period query and report today's balance as a
+    // past period's closing balance. Fail loudly instead.
+    await expect(
+      service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, { to: bad }),
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('marks the statement truncated when the post-period sweep is incomplete', async () => {
+    // closingBalance is account.balance minus this delta, so an unread
+    // remainder shifts every figure — worse than a short `lines` array.
+    ddb.queryGSI
+      .mockResolvedValueOnce(page([]))
+      .mockResolvedValue(page([entry({ date: '2026-12-01', debit: 1 })], 'eyJrIjoxfQ=='));
+
+    const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, {
+      from: '2026-10-01',
+      to: '2026-10-31',
+    });
+
+    expect(res.truncated).toBe(true);
   });
 
   it('carries the authoritative full name and grade', async () => {

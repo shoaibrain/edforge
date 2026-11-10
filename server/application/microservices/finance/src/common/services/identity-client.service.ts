@@ -281,10 +281,38 @@ export class IdentityClientService {
       return await fetchPromise;
     } catch (error: any) {
       const status = error?.response?.status;
-      if (status === undefined || status >= 500) {
+      const errorCode = error?.response?.data?.errorCode;
+
+      // Degrade to the descriptor default whenever identity could not RESOLVE
+      // a template — not only when it fell over. Three cases, all of which
+      // used to surface as a 500 because the rethrown AxiosError is neither a
+      // BusinessException nor an HttpException, so the global filter maps it
+      // to INTERNAL_SERVER_ERROR:
+      //
+      //  - 5xx / network: identity is unwell.
+      //  - 400 PDF_TEMPLATE_UNKNOWN_DOC_TYPE: identity's bundle predates a
+      //    docType this service already knows. Real during the seconds-long
+      //    window in which CloudFormation updates the two functions of
+      //    tenant-template-stack-basic one after the other.
+      //  - 403: the caller lacks `pdf-templates:view`, which only Principal
+      //    holds by default. That permission governs template ADMINISTRATION;
+      //    it must not decide whether a parent may be handed their own
+      //    document. Authorization for the document itself is enforced by
+      //    finance's own PermissionGuard and enforceStudentOwnership.
+      //
+      // In every case the local descriptor is authoritative enough to render
+      // a correct, unbranded document, which beats a 500 for every caller.
+      const unresolvable =
+        status === undefined ||
+        status >= 500 ||
+        status === 403 ||
+        (status === 400 && errorCode === 'PDF_TEMPLATE_UNKNOWN_DOC_TYPE');
+
+      if (unresolvable) {
         this.logger.warn(
-          `getCurrentTemplate: identity ${status ?? 'NETWORK'} on schoolId=${schoolId} docType=${docType}; ` +
-            `returning descriptor default (fallbackArchetype=${options?.fallbackArchetype ?? 'GENERIC'})`,
+          `getCurrentTemplate: identity ${status ?? 'NETWORK'}${errorCode ? ` (${errorCode})` : ''} ` +
+            `on schoolId=${schoolId} docType=${docType}; returning descriptor default ` +
+            `(fallbackArchetype=${options?.fallbackArchetype ?? 'GENERIC'})`,
         );
         return this.synthesizeDescriptorDefault(docType, options?.fallbackArchetype);
       }
