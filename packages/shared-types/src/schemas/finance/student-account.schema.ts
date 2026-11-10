@@ -203,13 +203,6 @@ export type StudentLedgerEntry = z.infer<typeof studentLedgerEntrySchema>;
  * `periodFrom`, so `previousBalance + periodCharges − periodPayments`
  * reconciles to `closingBalance` by construction.
  */
-export const statementQuerySchema = z.object({
-  from: z.string().date().optional(),
-  to: z.string().date().optional(),
-});
-
-export type StatementQueryDto = z.infer<typeof statementQuerySchema>;
-
 export const statementLineSchema = z.object({
   date: z.string(),
   entryType: ledgerEntryTypeEnum,
@@ -251,7 +244,14 @@ export const accountStatementResponseSchema = z.object({
    */
   openingBalanceRemaining: z.number().optional(),
 
-  /** Period activity hit the page ceiling; `lines` is incomplete. */
+  /**
+   * The server could not read all the activity it needed.
+   *
+   * Not merely "`lines` is short": the period walk and the post-period sweep
+   * share this flag, and an incomplete post-period sweep shifts
+   * `closingBalance` — and therefore `previousBalance` with it. When this is
+   * true, treat every figure as provisional, not just the line list.
+   */
   truncated: z.boolean(),
   generatedAt: z.string(),
 });

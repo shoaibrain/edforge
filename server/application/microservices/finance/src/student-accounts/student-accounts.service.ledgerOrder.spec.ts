@@ -101,6 +101,37 @@ describe('StudentAccountsService.getLedger — date ordering', () => {
     expect(filterValues).toEqual({ ':accountId': ACCOUNT_ID });
   });
 
+  it('drops a pre-deploy cursor rather than 500ing mid-pagination', async () => {
+    // A main-table LastEvaluatedKey is {tenantId, entityKey}; an index one
+    // also carries {gsi2pk, gsi2sk}. During a rolling deploy a client can
+    // still hold the old shape, and DynamoDB rejects a start key that does
+    // not match the index key schema.
+    const staleCursor = Buffer.from(
+      JSON.stringify({ tenantId: 'tenant-x', entityKey: 'LEDGER#acc-1#e1' }),
+    ).toString('base64');
+
+    await service.getLedger(ACCOUNT_ID, STUDENT_ID, ctx, { cursor: staleCursor });
+
+    expect(ddb.queryGSI.mock.calls[0][10]).toBeUndefined();
+  });
+
+  it('keeps a cursor that already matches the index key schema', async () => {
+    const indexCursor = Buffer.from(
+      JSON.stringify({
+        tenantId: 'tenant-x',
+        entityKey: 'LEDGER#acc-1#e1',
+        gsi2pk: 'TENANT#tenant-x#STUDENT#stu-1',
+        gsi2sk: 'LEDGER#2026-11-03#e1',
+      }),
+    ).toString('base64');
+
+    await service.getLedger(ACCOUNT_ID, STUDENT_ID, ctx, { cursor: indexCursor });
+
+    expect(ddb.queryGSI.mock.calls[0][10]).toMatchObject({
+      gsi2pk: 'TENANT#tenant-x#STUDENT#stu-1',
+    });
+  });
+
   it('maps entries and forwards pagination unchanged', async () => {
     ddb.queryGSI.mockResolvedValue({
       items: [entry(), entry({ entryId: 'e2', date: '2026-11-04', balance: 26650 })],

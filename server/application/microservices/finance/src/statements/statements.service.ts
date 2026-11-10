@@ -13,12 +13,23 @@ import { FALLBACK_DEFAULTS } from '@aibrains/shared-types';
 import type { AccountStatement, StatementLine } from '@aibrains/shared-types';
 
 const STATEMENT_PAGE_SIZE = 250;
+/**
+ * Every date decision below is a raw string comparison, so a malformed date is
+ * not merely ugly — it silently produces a wrong statement. `?to=2026-11-9`
+ * (unpadded) compares GREATER than `2026-11-10`, which would skip the
+ * post-period query and report today's balance as a past period's closing
+ * balance. Validate at the boundary instead of trusting the caller.
+ */
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const STATEMENT_MAX_PAGES = 20;
 
 /** Sorts strictly after every `LEDGER#{date}#{uuid}` for the same date. */
 function afterDateKey(date: string): string {
   return `LEDGER#${date}~`;
 }
+
+/** Sorts after every `LEDGER#…` row and before the next entity type. */
+const LEDGER_RANGE_END = 'LEDGER#~';
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
@@ -85,6 +96,18 @@ export class StatementsService {
       context,
     );
 
+    for (const [field, value] of [
+      ['from', options.from],
+      ['to', options.to],
+    ] as const) {
+      if (value !== undefined && !ISO_DATE.test(value)) {
+        throw new BadRequestException({
+          errorCode: 'STATEMENT_INVALID_PERIOD',
+          message: `Statement '${field}' must be an ISO date (YYYY-MM-DD); got '${value}'.`,
+        });
+      }
+    }
+
     const to = options.to ?? todayIso();
     const from = options.from ?? firstOfMonth(to);
     if (from > to) {
@@ -108,8 +131,11 @@ export class StatementsService {
     // Entries dated after the period only exist for a historical statement;
     // for the common "up to today" case there is nothing to subtract and the
     // query is skipped entirely.
-    const afterDelta =
-      to >= todayIso() ? 0 : await this.deltaAfter(client, partition, accountId, to);
+    const after =
+      to >= todayIso()
+        ? { delta: 0, complete: true }
+        : await this.deltaAfter(client, partition, accountId, to);
+    const afterDelta = after.delta;
 
     const periodCharges = round2(entries.reduce((s, e) => s + e.debit, 0));
     const periodPayments = round2(entries.reduce((s, e) => s + e.credit, 0));
@@ -154,7 +180,10 @@ export class StatementsService {
       ...(account.openingBalanceRemaining != null
         ? { openingBalanceRemaining: account.openingBalanceRemaining }
         : {}),
-      truncated,
+      // An incomplete post-period sweep makes `closingBalance` — and so every
+      // other figure derived from it — wrong by the unread remainder. That is
+      // a worse lie than a short `lines` array, so it counts as truncated too.
+      truncated: truncated || !after.complete,
       generatedAt: new Date().toISOString(),
     };
   }
@@ -250,11 +279,20 @@ export class StatementsService {
   /**
    * Ledger entries within `[from, to]`, oldest first.
    *
-   * GSI2 is date-ordered, so the walk starts at `from` with a `>=` key
-   * condition and stops at the first entry past `to` — no upper key bound
-   * needed, and nothing beyond the period is read. (`queryGSI`'s `'between'`
-   * operator is declared but not implemented — it falls through to an
-   * equality condition — so it is deliberately not used here.)
+   * **The key range must be bounded at BOTH ends.** GSI2 is an overloaded
+   * index: a student's partition holds LEDGER, PAYMENT, INVOICE, CREDIT_NOTE,
+   * BILLING_ACCOUNT and AGREEMENT rows, keyed `{entityType}#{date}`. A lower
+   * bound alone does not stay inside one entity type — `PAYMENT#…` sorts
+   * after `LEDGER#…` (P > L), so an unbounded `>= 'LEDGER#{from}'` sweeps in
+   * every payment row the student has ever made, of any date. Those rows even
+   * pass a `studentAccountId` filter, because payments carry that attribute
+   * too; they then arrive here as ledger entries with no `date`, `debit` or
+   * `credit`, and the period totals become NaN.
+   *
+   * So the walk uses a BETWEEN over `LEDGER#{from}` … `LEDGER#{to}~`, with the
+   * entity type also asserted in the filter as defence in depth. The trailing
+   * `~` sorts after every `LEDGER#{to}#{uuid}`, so same-day entries are
+   * included.
    */
   private async entriesFrom(
     client: DynamoDBDocumentClient,
@@ -271,14 +309,15 @@ export class StatementsService {
         client,
         'GSI2',
         partition,
-        `LEDGER#${from}`,
-        'gte',
-        'studentAccountId = :accountId',
-        { ':accountId': accountId },
+        undefined,
+        'eq',
+        'studentAccountId = :accountId AND entityType = :entityType',
+        { ':accountId': accountId, ':entityType': 'LEDGER_ENTRY' },
         undefined,
         STATEMENT_PAGE_SIZE,
         true,
         cursor,
+        { lower: `LEDGER#${from}`, upper: afterDateKey(to) },
       );
 
       for (const entry of result.items) {
@@ -303,13 +342,20 @@ export class StatementsService {
     return { entries, truncated: true };
   }
 
-  /** Net (debit − credit) of everything dated after `to`. */
+  /**
+   * Net (debit − credit) of everything dated after `to`.
+   *
+   * Returns `complete: false` when the walk hits its page ceiling. The caller
+   * must not treat a partial delta as a number: `closingBalance` is derived by
+   * subtracting it from `account.balance`, so an unread remainder silently
+   * shifts every figure on the statement.
+   */
   private async deltaAfter(
     client: DynamoDBDocumentClient,
     partition: string,
     accountId: string,
     to: string,
-  ): Promise<number> {
+  ): Promise<{ delta: number; complete: boolean }> {
     let delta = 0;
     let cursor: Record<string, any> | undefined;
 
@@ -318,27 +364,35 @@ export class StatementsService {
         client,
         'GSI2',
         partition,
-        afterDateKey(to),
-        'gte',
-        'studentAccountId = :accountId',
-        { ':accountId': accountId },
+        undefined,
+        'eq',
+        'studentAccountId = :accountId AND entityType = :entityType',
+        { ':accountId': accountId, ':entityType': 'LEDGER_ENTRY' },
         undefined,
         STATEMENT_PAGE_SIZE,
         true,
         cursor,
+        // Upper bound keeps the sweep inside LEDGER rows; see entriesFrom.
+        { lower: afterDateKey(to), upper: LEDGER_RANGE_END },
       );
 
       for (const entry of result.items) {
         delta += entry.debit - entry.credit;
       }
 
-      if (!result.lastEvaluatedKey) break;
+      if (!result.lastEvaluatedKey) {
+        return { delta: round2(delta), complete: true };
+      }
       cursor = JSON.parse(
         Buffer.from(result.lastEvaluatedKey, 'base64').toString('utf8'),
       );
     }
 
-    return round2(delta);
+    this.logger.warn(
+      `getStatement: post-period activity exceeded ${STATEMENT_MAX_PAGES} pages for ` +
+        `account=${accountId} to=${to} — closing balance is incomplete; statement marked truncated`,
+    );
+    return { delta: round2(delta), complete: false };
   }
 
   /**

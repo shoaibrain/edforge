@@ -33,6 +33,19 @@ import type {
 const SUMMARY_SCAN_PAGE_SIZE = 250;
 const SUMMARY_SCAN_MAX_PAGES = 40;
 
+/**
+ * Keep only an ExclusiveStartKey that matches GSI2's key schema. A cursor
+ * minted before the ledger read moved to the index lacks `gsi2pk`/`gsi2sk`.
+ * GSI2-specific on purpose — do not reuse it for a GSI1 read, whose cursors
+ * carry `gsi1pk`/`gsi1sk` and would all be discarded.
+ */
+function gsi2Cursor(
+  cursor: Record<string, any> | undefined,
+): Record<string, any> | undefined {
+  if (!cursor) return undefined;
+  return cursor.gsi2pk && cursor.gsi2sk ? cursor : undefined;
+}
+
 @Injectable()
 export class StudentAccountsService {
   private readonly logger = new Logger(StudentAccountsService.name);
@@ -466,7 +479,13 @@ export class StudentAccountsService {
       undefined,
       options.limit || 50,
       true,
-      decodeCursor(options.cursor),
+      // Cursor shape changed when this read moved to GSI2: a main-table
+      // LastEvaluatedKey is {tenantId, entityKey}; an index one also carries
+      // {gsi2pk, gsi2sk}. Mid rolling-deploy a client can still hold the old
+      // shape, and DynamoDB rejects a start key that does not match the index
+      // key schema. `decodeCursor` only catches malformed base64/JSON, not a
+      // well-formed wrong shape — so drop it and restart from page one.
+      gsi2Cursor(decodeCursor(options.cursor)),
     );
 
     return {
