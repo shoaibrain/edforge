@@ -16,9 +16,9 @@ const STATEMENT_PAGE_SIZE = 250;
 /**
  * Every date decision below is a raw string comparison, so a malformed date is
  * not merely ugly — it silently produces a wrong statement. `?to=2026-11-9`
- * (unpadded) compares GREATER than `2026-11-10`, which would skip the
- * post-period query and report today's balance as a past period's closing
- * balance. Validate at the boundary instead of trusting the caller.
+ * (unpadded) compares GREATER than `2026-11-10`, so it would widen the key
+ * range and fold later activity into the period. Validate at the boundary
+ * instead of trusting the caller.
  */
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const STATEMENT_MAX_PAGES = 20;
@@ -28,8 +28,8 @@ function afterDateKey(date: string): string {
   return `LEDGER#${date}~`;
 }
 
-/** Sorts after every `LEDGER#…` row and before the next entity type. */
-const LEDGER_RANGE_END = 'LEDGER#~';
+/** Sorts at or before every `LEDGER#{date}#{uuid}`. */
+const LEDGER_RANGE_START = 'LEDGER#';
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
@@ -69,16 +69,18 @@ export class StatementsService {
   /**
    * Build a statement for `[from, to]` (inclusive).
    *
-   * **Where the numbers come from.** `account.balance` is the authoritative
-   * receivable — it is moved atomically in the same `TransactWriteItems` as
-   * every ledger entry. So rather than trusting any single entry's stored
-   * running balance, the statement works backwards from that one number:
+   * **Where the numbers come from.** Every figure is summed forward from the
+   * ledger, which is the one source:
    *
-   *     closingBalance  = account.balance − (activity dated after `to`)
-   *     previousBalance = closingBalance  − (activity within the period)
+   *     previousBalance = Σ(debit − credit) dated before `from`
+   *     closingBalance  = previousBalance + periodCharges − periodPayments
    *
-   * Each line's displayed balance is then recomputed forward from
-   * `previousBalance`. That matters because the ledger's sort key is
+   * `account.balance` is a cached projection of that same sum, so it is
+   * cross-checked below but is never an input — `sumBefore` has the why.
+   *
+   * Each line's displayed balance is recomputed forward from
+   * `previousBalance` rather than read off the entry. That matters because
+   * the ledger's sort key is
    * `LEDGER#{date}#{uuid}`: entries sharing a date come back in uuid order,
    * which need not be the order they were written, so their *stored*
    * running balances can read out of sequence within a day. Recomputing
@@ -128,20 +130,33 @@ export class StatementsService {
       to,
     );
 
-    // Entries dated after the period only exist for a historical statement;
-    // for the common "up to today" case there is nothing to subtract and the
-    // query is skipped entirely.
-    const after =
-      to >= todayIso()
-        ? { delta: 0, complete: true }
-        : await this.deltaAfter(client, partition, accountId, to);
-    const afterDelta = after.delta;
+    const before = await this.sumBefore(client, partition, accountId, from);
 
     const periodCharges = round2(entries.reduce((s, e) => s + e.debit, 0));
     const periodPayments = round2(entries.reduce((s, e) => s + e.credit, 0));
 
-    const closingBalance = round2(account.balance - afterDelta);
-    const previousBalance = round2(closingBalance - (periodCharges - periodPayments));
+    // Built FORWARD from the ledger, never backwards from `account.balance`.
+    const previousBalance = before.delta;
+    const closingBalance = round2(previousBalance + periodCharges - periodPayments);
+
+    const complete = !truncated && before.complete;
+
+    // The ledger and the account row are kept in lockstep by construction:
+    // every balance mutation is a TransactWriteItems that also writes its
+    // ledger entries, with `newBalance = balance + Σ(debit − credit)`. So for
+    // a statement running through today, the ledger-derived closing balance
+    // must equal `account.balance`. A mismatch is either GSI read lag (benign,
+    // and self-correcting within seconds) or a balance that moved without a
+    // matching ledger row — a real defect. Surface it instead of reconciling
+    // it: the statement is self-consistent either way, and quietly papering
+    // over the second case is exactly how it would stay hidden.
+    if (complete && to >= todayIso() && Math.abs(closingBalance - account.balance) > 0.01) {
+      this.logger.warn(
+        `getStatement: ledger-derived closing ${closingBalance} != account.balance ` +
+          `${account.balance} (account=${accountId}) — GSI read lag, or a balance ` +
+          `mutation with no matching ledger entry`,
+      );
+    }
 
     let running = previousBalance;
     const lines: StatementLine[] = entries.map((e) => {
@@ -180,10 +195,11 @@ export class StatementsService {
       ...(account.openingBalanceRemaining != null
         ? { openingBalanceRemaining: account.openingBalanceRemaining }
         : {}),
-      // An incomplete post-period sweep makes `closingBalance` — and so every
-      // other figure derived from it — wrong by the unread remainder. That is
-      // a worse lie than a short `lines` array, so it counts as truncated too.
-      truncated: truncated || !after.complete,
+      // An incomplete pre-period sweep understates `previousBalance`, and
+      // closing is built forward from it, so the unread remainder shifts every
+      // figure. That is a worse lie than a short `lines` array, so it counts
+      // as truncated too.
+      truncated: !complete,
       generatedAt: new Date().toISOString(),
     };
   }
@@ -343,18 +359,47 @@ export class StatementsService {
   }
 
   /**
-   * Net (debit − credit) of everything dated after `to`.
+   * Σ(debit − credit) over every entry dated strictly before `from` — i.e.
+   * `previousBalance`, summed from the ledger rather than derived from
+   * `account.balance`.
    *
-   * Returns `complete: false` when the walk hits its page ceiling. The caller
-   * must not treat a partial delta as a number: `closingBalance` is derived by
-   * subtracting it from `account.balance`, so an unread remainder silently
-   * shifts every figure on the statement.
+   * **Why not use `account.balance`.** The account row and GSI2 are two read
+   * domains with independent staleness: a non-consistent `GetItem` on the main
+   * table, and an index that can never be read consistently at all. Deriving
+   * `previousBalance` as a residual of the two
+   * (`account.balance − afterPeriod − period`) meant any disagreement between
+   * them was silently absorbed into it — and the
+   * `previous + charges − payments === closing` identity could not detect
+   * that, because it was a tautology of how the residual was computed. The
+   * common case is the worst one: printing a statement at the counter seconds
+   * after taking a payment, when one source has the credit and the other does
+   * not. The family is then handed a document that is wrong by exactly the
+   * amount they just paid.
+   *
+   * Summing from the ledger gives three things:
+   *   - **One read domain.** If the index lags, the whole document is simply
+   *     "as of" slightly earlier — self-consistent, not wrong.
+   *   - **Order independence.** Addition commutes, so the intra-day uuid
+   *     ordering of `LEDGER#{date}#{uuid}` stops mattering and no stored
+   *     per-entry running balance is trusted.
+   *   - **No post-period query.** The closing balance is built forward from
+   *     here, so entries after `to` are never read — one less query, and the
+   *     partial-sum hazard that walk carried is gone with it.
+   *
+   * This is sound because the ledger is complete by construction: both balance
+   * mutation sites write their ledger entries in the SAME `TransactWriteItems`
+   * as the account update, so `account.balance ≡ Σ(debit − credit)` always.
+   *
+   * Cost is the pre-period history — one bounded range on one partition, tens
+   * of rows per student per year at school volumes. If an account ever grows
+   * long enough for that to matter, the remedy is a periodic balance-snapshot
+   * entry to anchor from, not a return to mixing sources.
    */
-  private async deltaAfter(
+  private async sumBefore(
     client: DynamoDBDocumentClient,
     partition: string,
     accountId: string,
-    to: string,
+    from: string,
   ): Promise<{ delta: number; complete: boolean }> {
     let delta = 0;
     let cursor: Record<string, any> | undefined;
@@ -372,8 +417,9 @@ export class StatementsService {
         STATEMENT_PAGE_SIZE,
         true,
         cursor,
-        // Upper bound keeps the sweep inside LEDGER rows; see entriesFrom.
-        { lower: afterDateKey(to), upper: LEDGER_RANGE_END },
+        // Upper bound is `LEDGER#{from}` with no `#uuid`, so it sorts BEFORE
+        // every entry dated `from` and those are correctly excluded.
+        { lower: LEDGER_RANGE_START, upper: `LEDGER#${from}` },
       );
 
       for (const entry of result.items) {
@@ -389,8 +435,9 @@ export class StatementsService {
     }
 
     this.logger.warn(
-      `getStatement: post-period activity exceeded ${STATEMENT_MAX_PAGES} pages for ` +
-        `account=${accountId} to=${to} — closing balance is incomplete; statement marked truncated`,
+      `getStatement: pre-period history exceeded ${STATEMENT_MAX_PAGES} pages for ` +
+        `account=${accountId} from=${from} — previous balance is incomplete; ` +
+        `statement marked truncated`,
     );
     return { delta: round2(delta), complete: false };
   }
