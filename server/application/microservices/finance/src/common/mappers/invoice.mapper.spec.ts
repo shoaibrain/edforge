@@ -240,3 +240,47 @@ describe('invoiceEntityToDto — FB-3.2 agreement provenance', () => {
     expect(dto.lineItems[0].discountRuleId).toBe('rule-sibling');
   });
 });
+
+/**
+ * The revenue type of each line reaches the DTO.
+ *
+ * Found in the #525 deploy validation: the projection is built field by
+ * field and never copied `feeType`, so the type an operator must now declare
+ * on an ad-hoc line was persisted but unreadable — write-only classification.
+ */
+describe('invoiceEntityToDto — line feeType', () => {
+  const line = (over: Record<string, unknown> = {}) => ({
+    id: 'li-1',
+    feeStructureId: 'fs-1',
+    description: 'x',
+    amount: 100,
+    quantity: 1,
+    discount: 0,
+    taxRate: 0,
+    taxAmount: 0,
+    total: 100,
+    ...over,
+  });
+
+  it('emits the fee structure type on a catalogued line', () => {
+    const dto = invoiceEntityToDto(makeEntity({ lineItems: [line({ feeType: 'tuition' })] as any }));
+    expect(dto.lineItems[0].feeType).toBe('tuition');
+  });
+
+  it('emits the declared type on an ad-hoc line', () => {
+    const dto = invoiceEntityToDto(
+      makeEntity({ lineItems: [line({ feeType: 'library', isCustom: true })] as any }),
+    );
+    expect(dto.lineItems[0]).toMatchObject({ feeType: 'library', isCustom: true });
+  });
+
+  it("passes a legacy 'custom' type through unchanged rather than inventing one", () => {
+    const dto = invoiceEntityToDto(makeEntity({ lineItems: [line({ feeType: 'custom', isCustom: true })] as any }));
+    expect(dto.lineItems[0].feeType).toBe('custom');
+  });
+
+  it('leaves it absent on a line that has none, such as an agreement lump sum', () => {
+    const dto = invoiceEntityToDto(makeEntity({ lineItems: [line({ agreementId: 'agr-1' })] as any }));
+    expect(dto.lineItems[0].feeType).toBeUndefined();
+  });
+});

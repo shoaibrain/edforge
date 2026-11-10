@@ -128,6 +128,7 @@ function buildService(overrides: Record<string, any> = {}) {
   return { service, ...c };
 }
 
+
 function dto(overrides: Record<string, any> = {}) {
   return {
     studentId: STUDENT_ID,
@@ -342,6 +343,25 @@ describe('InvoicesService — arrears cannot reach an invoice', () => {
     expect(adHoc.feeType).toBe('library');
     expect(adHoc.feeStructureId).toBe(adHocLineId('library', 'Lost library book'));
     expect(entity.grandTotal).toBe(1500);
+  });
+
+  /**
+   * Persisting the type is not enough — it must come back out. This case
+   * asserted only the stored entity, which is how a write-only `feeType`
+   * passed review and was caught in deploy validation instead.
+   */
+  it('returns the declared revenue type in the response, not just in storage', async () => {
+    const { service } = buildService();
+
+    const invoice = await service.generate(
+      SCHOOL_ID,
+      dto({ customLineItems: [{ name: 'Lost library book', amount: 500, feeType: 'library' }] }),
+      ctx,
+    );
+
+    const adHoc = invoice.lineItems.find((li) => li.isCustom)!;
+    expect(adHoc.feeType).toBe('library');
+    expect(invoice.lineItems.find((li) => !li.isCustom)!.feeType).toBe('tuition');
   });
 });
 
