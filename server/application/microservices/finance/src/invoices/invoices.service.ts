@@ -134,8 +134,9 @@ const AD_HOC_LINE_NAMESPACE = '9f3a1c54-2b7e-4d16-9c8a-7e5b2d4f6a81';
  *
  * An invoice line credits revenue and debits receivables. A previous balance
  * is already in receivables, so billing it again credits revenue twice for one
- * economic event — it overstates the period's income. The statement of account
- * is the document that reports a balance.
+ * economic event — it overstates the period's income. An issued invoice
+ * states the balance brought forward on its own (a snapshot printed under the
+ * totals, never a line), and the statement of account gives the history.
  *
  * This is a heuristic and it is bypassable ("P. dues", a misspelling). It is
  * here to TEACH at the moment of the mistake, naming the right document; the
@@ -421,9 +422,9 @@ export function assertNoReceivableLines(
           `"${item.name}" looks like a previous balance, which an invoice ` +
           `cannot carry: the money is already owed on the invoice that ` +
           `raised it, and billing it again would charge it twice and ` +
-          `overstate this period's income. To show a family what they owe ` +
-          `in total, generate a statement of account instead — it restates ` +
-          `the balance without charging it.`,
+          `overstate this period's income. Remove the line: once issued, ` +
+          `the invoice already prints the balance brought forward and the ` +
+          `total due without charging it again.`,
       });
     }
   }

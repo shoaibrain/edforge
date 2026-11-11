@@ -184,7 +184,66 @@ Online gateway payments (eSewa, Khalti) still cannot settle a previous balance.
 
 ---
 
+### What the invoice prints: balance brought forward
+
+When an invoice is **issued**, it records what the student's account owed at
+that instant, before the invoice's own charge: earlier unpaid invoices plus
+any remaining previous balance. The printed invoice shows it under the totals:
+
+```
+This invoice                 4,100.00
+Balance brought forward     22,550.00   (as of the issue date)
+Total due                   26,650.00
+```
+
+- It is a **snapshot**. It is not a line item, it is not in the invoice's
+  grand total or amount due, and it posts nothing to the ledger. Collecting
+  it is done with one payment from Record Payment (the section above).
+- It is printed only while nothing has been paid on the invoice (issued or
+  overdue). After a part-payment the invoice shows its own figures only; use
+  the statement of account for the current position.
+- It is left off when nothing was owed, when the account was in credit, for
+  invoices issued before this existed, and when the invoice was generated
+  with `includeBalanceBroughtForward: false`.
+- A re-printed invoice always shows the figure stored at issue, never a new
+  reading. Payments received after the issue date are not reflected; the
+  printed note says so.
+- "Balance brought forward" (everything owed before this invoice) is wider
+  than "Previous balance" on Record Payment (the opening balance only).
+
 ## 5. Common failure modes + diagnosis
+
+### `400 GATEWAY_NOT_ENABLED`
+
+**Symptom:** Starting or verifying an online payment is refused.
+
+**Cause:** No payment gateway is connected. Until one is, nothing can confirm that money moved, so an online payment is never created or completed.
+
+**Recovery:** Record the payment manually (cash, cheque, bank transfer).
+
+### `400 INVOICE_STATUS_TRANSITION`
+
+**Symptom:** Editing an invoice's status to `issued`, `paid` or `partially_paid` is refused.
+
+**Cause:** Those changes move money. Issuing posts the charge to the account; paid and partially paid are set by recording a payment.
+
+**Recovery:** Use **Issue** on the invoice, or record a payment. Cancel, write-off and overdue are still plain edits.
+
+### `409 PAYMENT_IDEMPOTENCY_KEY_VOIDED`
+
+**Symptom:** Recording a payment is refused, naming an earlier payment.
+
+**Cause:** The request reused the retry key of a payment that has since been voided.
+
+**Recovery:** Submit again with a new key (the Record Payment page does this when the form is re-opened).
+
+### `400 REFUND_REQUEST_COMPLETE_DISABLED`
+
+**Symptom:** Completing a refund request is refused.
+
+**Cause:** Completing a request used to record the refund without returning the money on the payment, the invoice or the account.
+
+**Recovery:** Refund the payment itself.
 
 ### `409 CONCURRENT_UPDATE`
 
@@ -376,6 +435,7 @@ A void made today cannot leave drift. If an older split-payment void did (the `W
 | Deferred | Why | V1.5 Path |
 |---|---|---|
 | Partial refunds on split payments | Pro-rata math + audit complexity | New `paymentApplicationSchema` with refund tracking per application |
+| Refund-request completion | It recorded a refund without reversing the payment | Perform the payment refund from the request, once credit notes carry `amountCredited` |
 | Credit-memo flow for overpayment | No credit-memo flow exists today | Build credit-memo entity first; reroute overpayment-overflow there |
 | CloudWatch alarm on opening-balance failure rate (PD.4.2) | Out of PR-PD scope (analytics-stack CDK change) | Ship in PD.4 follow-up PR |
 | Frontend (registration wizard step, edit modal, ledger card) | Sprint PD.3 | Land after PR-PD merges |
