@@ -8,12 +8,10 @@
  * the cashier voids the payment that was on it, and the cancelled invoice
  * comes back to life billable at full value with nobody told.
  *
- * Both reversal entry points derived the new status from the payment totals
- * alone (`newAmountPaid <= 0 -> 'issued'`) with no regard for the invoice's
- * own lifecycle state. `reversePaymentOnInvoice` serves single-target
- * void/refund; `buildReversePaymentTransactItem` serves the multi-target
- * family-payment path — fixing only one would leave family payments broken,
- * so both are pinned here.
+ * The reversal derived the new status from the payment totals alone
+ * (`newAmountPaid <= 0 -> 'issued'`) with no regard for the invoice's own
+ * lifecycle state. Every void and refund now goes through
+ * `buildReversePaymentTransactItem`, pinned here.
  *
  * The resurrection happens BELOW `validateStatusTransition`, which already
  * forbids `cancelled -> anything` and is never called on the reversal path.
@@ -101,17 +99,6 @@ function makeService(invoice: InvoiceEntity) {
   return { service, dynamoDBClient };
 }
 
-/** updateItem(client, tenantId, entityKey, expr, values, condition, names) */
-function updateArgs(dynamoDBClient: { updateItem: jest.Mock }) {
-  const call = dynamoDBClient.updateItem.mock.calls[0];
-  return {
-    updateExpression: call[3] as string,
-    values: call[4] as Record<string, unknown>,
-    conditionExpression: call[5] as string,
-    names: call[6] as Record<string, string>,
-  };
-}
-
 const LIVE_UPDATE_EXPRESSION =
   'SET amountPaid = :amountPaid, amountDue = :amountDue, #status = :newStatus, updatedAt = :now, '
   + 'gsi1sk = :gsi1sk, #v = #v + :one, statusHistory = '
@@ -183,86 +170,7 @@ function assertNoUnusedExpressionOperands(
   }
 }
 
-describe('InvoicesService.reversePaymentOnInvoice — #502 A2 (single-target void/refund)', () => {
-  it.each(['cancelled', 'written_off'] as const)(
-    'does NOT resurrect a %s invoice — status, amountDue, gsi1sk and statusHistory stay out of the write',
-    async status => {
-      const invoice = makeInvoice({
-        status,
-        gsi1sk: `INVOICE#${status}#2026-06-01`,
-      });
-      const { service, dynamoDBClient } = makeService(invoice);
-
-      await service.reversePaymentOnInvoice(SCHOOL, 'inv-1', 100, ctx);
-
-      const { updateExpression, values, conditionExpression, names } = updateArgs(dynamoDBClient);
-
-      expect(updateExpression).toBe(DEAD_UPDATE_EXPRESSION);
-      expect(updateExpression).not.toContain('#status = :newStatus');
-      expect(updateExpression).not.toContain('gsi1sk');
-      expect(updateExpression).not.toContain('statusHistory');
-      expect(values).not.toHaveProperty(':newStatus');
-      expect(values).not.toHaveProperty(':amountDue');
-      expect(values).not.toHaveProperty(':gsi1sk');
-      expect(values).not.toHaveProperty(':historyEntry');
-
-      // The void still unwinds the money that never arrived.
-      expect(values[':amountPaid']).toBe(0);
-      expect(values[':currentVersion']).toBe(7);
-
-      assertNoUnusedExpressionOperands(updateExpression, conditionExpression, values, names);
-    },
-  );
-
-  it('preserves a pre-fix corrupted receivable as-is rather than recomputing it', async () => {
-    // Rows cancelled before #502 A1 landed still carry a non-zero amountDue.
-    // The reversal must not re-derive it to grandTotal (8,900) — remediating
-    // legacy rows is a separate, audited data fix.
-    const invoice = makeInvoice({ amountDue: 8800 });
-    const { service, dynamoDBClient } = makeService(invoice);
-
-    await service.reversePaymentOnInvoice(SCHOOL, 'inv-1', 100, ctx);
-
-    const { values } = updateArgs(dynamoDBClient);
-    expect(values).not.toHaveProperty(':amountDue');
-  });
-
-  it('guards the write on the status it read, so a concurrent cancel cannot be overwritten', async () => {
-    const { service, dynamoDBClient } = makeService(makeInvoice({ status: 'partially_paid' }));
-
-    await service.reversePaymentOnInvoice(SCHOOL, 'inv-1', 100, ctx);
-
-    const { conditionExpression, values, names } = updateArgs(dynamoDBClient);
-    expect(conditionExpression).toBe('#v = :currentVersion AND #status = :expectedStatus');
-    expect(values[':expectedStatus']).toBe('partially_paid');
-    expect(names['#status']).toBe('status');
-  });
-
-  it.each(LIVE_CASES)(
-    'keeps the pre-fix derivation for a live invoice: $status -> $expectedStatus',
-    async ({ status, amountPaid, amountDue, reversalAmount, expectedStatus, expectedDue, expectedPaid }) => {
-      const invoice = makeInvoice({ status, amountPaid, amountDue });
-      const { service, dynamoDBClient } = makeService(invoice);
-
-      await service.reversePaymentOnInvoice(SCHOOL, 'inv-1', reversalAmount, ctx);
-
-      const { updateExpression, values, conditionExpression, names } = updateArgs(dynamoDBClient);
-
-      expect(updateExpression).toBe(LIVE_UPDATE_EXPRESSION);
-      expect(values[':newStatus']).toBe(expectedStatus);
-      expect(values[':amountDue']).toBe(expectedDue);
-      expect(values[':amountPaid']).toBe(expectedPaid);
-      expect(values[':gsi1sk']).toBe(`INVOICE#${expectedStatus}#2026-06-01`);
-      expect(values[':historyEntry']).toEqual([
-        expect.objectContaining({ from: status, to: expectedStatus, changedBy: 'operator-9' }),
-      ]);
-
-      assertNoUnusedExpressionOperands(updateExpression, conditionExpression, values, names);
-    },
-  );
-});
-
-describe('InvoicesService.buildReversePaymentTransactItem — #502 A2 (multi-target family payment)', () => {
+describe('InvoicesService.buildReversePaymentTransactItem — #502 A2 (every void and refund)', () => {
   function buildFor(invoice: InvoiceEntity, reversalAmount: number) {
     const { service } = makeService(invoice);
     const built = service.buildReversePaymentTransactItem(invoice, reversalAmount, ctx);
@@ -270,7 +178,7 @@ describe('InvoicesService.buildReversePaymentTransactItem — #502 A2 (multi-tar
   }
 
   it.each(['cancelled', 'written_off'] as const)(
-    'does NOT resurrect a %s invoice in the folded family-payment transaction',
+    'does NOT resurrect a %s invoice',
     status => {
       const invoice = makeInvoice({ status, gsi1sk: `INVOICE#${status}#2026-06-01` });
       const { built, update } = buildFor(invoice, 100);
