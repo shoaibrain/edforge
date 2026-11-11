@@ -172,11 +172,11 @@ How such a payment appears afterwards:
 
 | Paid | `invoiceId` on the payment | Receipt |
 |---|---|---|
-| One invoice + that student's previous balance | that invoice | the invoice's receipt |
+| One invoice + that student's previous balance | that invoice | one line for the invoice and one "Previous balance" line |
 | Previous balance only, one student | none | one "Previous balance" line |
 | Several invoices and/or several students | none | one line per invoice and per previous balance |
 
-To correct one, **void** it: the void returns every invoice and every previous balance in one transaction. It cannot be refunded when it has no single invoice (see §5).
+To correct one, **void** it: the void returns every invoice and every previous balance in one transaction. A payment for one invoice plus that student's previous balance can also be refunded, in full only; the refund returns both in one transaction. A payment with no single invoice cannot be refunded (see §5).
 
 The family payment screen's data source, `GET /finance/schools/:schoolId/families/:familyId/open-invoices`, returns `previousBalanceRemaining` per student and `totalPreviousBalance`. Its `totalDue` and `suggestedAllocation` still cover invoices only.
 
@@ -261,9 +261,9 @@ With `applications[]` the same code has two more causes:
 
 **Symptom:** `openingBalanceRemaining` shows a value that doesn't match operator expectation.
 
-**Cause:** Two possibilities.
+**Cause:** A write made before voids and refunds became atomic.
 - **A void made before the atomic-void release.** Void used to be several writes; the last one, lowering the counter, could fail and was only logged at WARN (see §7). Voids are now ONE transaction: the payment, the invoice, the ledger reversal and the counter change together or not at all, and a refused void returns 409 `CONCURRENT_UPDATE` with nothing changed. A new void cannot cause drift.
-- **A full refund of a split payment.** Refund still lowers the counter in a separate write.
+- **A full refund of a split payment made before refunds of such payments became atomic.** It lowered the counter in a separate write that could fail with only a WARN. It is now one transaction, like the void.
 
 **Detect:** `scripts/operations/finance-balance-reconciliation.ts` reports the account under `OPENING_LEGS_VS_COUNTER`, with the settled amount its completed payments imply.
 

@@ -472,8 +472,9 @@ export const recordManualPaymentSchema = z.object({
       });
     }
 
-    // Over-allocation is always invalid. Under-allocation is left to the
-    // service (remainder → opening balance, or PAYMENT_EXCEEDS_ALLOCATABLE).
+    // Over-allocation is always invalid. Under-allocation is also refused,
+    // by the service (PAYMENT_EXCEEDS_ALLOCATABLE): the entries must add up to
+    // `amount`, and nothing is allocated implicitly.
     // Same ±0.01 tolerance as the response-side sum invariant (SPEC-14).
     const allocated = dto.applications.reduce((s, a) => s + a.amount, 0);
     if (allocated - dto.amount > 0.01) {

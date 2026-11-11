@@ -137,6 +137,7 @@ describe('invoice + previous balance payment against local DynamoDB', () => {
 
   let firstPaymentId: string;
   let directPaymentId: string;
+  let secondPaymentId: string;
 
   async function getRow(entityKey: string): Promise<Record<string, any> | undefined> {
     const res = await docClient.send(
@@ -328,7 +329,8 @@ describe('invoice + previous balance payment against local DynamoDB', () => {
       paymentsService.recordManualPayment(SCHOOL, { invoiceId: INVOICE_2, gateway: 'cash', amount: 5500.01 } as any, ctx),
     ).rejects.toMatchObject({ response: { code: 'PAYMENT_EXCEEDS_ALLOCATABLE' } });
 
-    await paymentsService.recordManualPayment(SCHOOL, { invoiceId: INVOICE_2, gateway: 'cash', amount: 5500 } as any, ctx);
+    const second = await paymentsService.recordManualPayment(SCHOOL, { invoiceId: INVOICE_2, gateway: 'cash', amount: 5500 } as any, ctx);
+    secondPaymentId = second.id;
 
     expect(await invoice(INVOICE_2)).toMatchObject({ status: 'paid', amountDue: 0 });
     expect(await account()).toMatchObject({ balance: 0, totalPaid: 8500, openingBalanceSettled: 5000, version: 3 });
@@ -396,5 +398,24 @@ describe('invoice + previous balance payment against local DynamoDB', () => {
   it('8. voiding it returns the previous balance', async () => {
     await paymentsService.voidPayment(SCHOOL, directPaymentId, 'wrong student', ctx);
     expect(await account()).toMatchObject({ balance: 3000, totalPaid: 5500, openingBalanceSettled: 4000, version: 6 });
+  });
+
+  it('9. a full refund of an invoice + previous balance payment returns both in one write', async () => {
+    // The second payment: 1,500 to its invoice and 4,000 to the previous balance.
+    const result = await paymentsService.refund(SCHOOL, secondPaymentId, { amount: 5500, reason: 'paid twice' } as any, ctx);
+    expect(result.status).toBe('refunded');
+
+    expect(await invoice(INVOICE_2)).toMatchObject({ amountPaid: 0, amountDue: 1500 });
+    expect(await account()).toMatchObject({ balance: 8500, totalPaid: 0, openingBalanceSettled: 0, version: 7 });
+    const refunds = (await ledger()).filter(e => e.entryType === 'refund');
+    expect(refunds.map(e => e.credit).sort()).toEqual([-1500, -4000].sort());
+  });
+
+  it('10. a second refund of the same payment is refused, and nothing changes', async () => {
+    const before = await account();
+    await expect(
+      paymentsService.refund(SCHOOL, secondPaymentId, { amount: 100, reason: 'again' } as any, ctx),
+    ).rejects.toMatchObject({ response: { code: 'PAYMENT_REFUND_NOT_ELIGIBLE' } });
+    expect(await account()).toEqual(before);
   });
 });

@@ -157,12 +157,12 @@ export class FamilyBillingService {
     // school-scoped in academics), and the invoice query below filters
     // schoolId again — a member's invoices at OTHER schools never leak
     // into this school-scoped view (spec-pinned).
-    const perStudent = await Promise.all(
-      members.map(m => this.invoicesService.listOpenInvoiceEntitiesForStudent(schoolId, m.studentId, context)),
-    );
-
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const students = await Promise.all(
+    const [perStudent, students] = await Promise.all([
+      Promise.all(
+        members.map(m => this.invoicesService.listOpenInvoiceEntitiesForStudent(schoolId, m.studentId, context)),
+      ),
+      Promise.all(
       members.map(async m => {
         const account = await this.dynamoDBClient.getItem<BillingAccountEntity>(
           client,
@@ -176,7 +176,8 @@ export class FamilyBillingService {
           previousBalanceRemaining: Math.max(0, Math.round(remaining * 100) / 100),
         };
       }),
-    );
+      ),
+    ]);
     const totalPreviousBalance =
       Math.round(students.reduce((s, m) => s + m.previousBalanceRemaining, 0) * 100) / 100;
 

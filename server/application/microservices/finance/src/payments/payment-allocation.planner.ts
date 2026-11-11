@@ -48,7 +48,7 @@ export const MAX_PAYMENT_TARGETS = 20;
 /** Same ±0.01 tolerance as the response-side sum invariant (SPEC-14). */
 const CENT_TOLERANCE = 0.01;
 
-const round2 = (n: number): number => Math.round(n * 100) / 100;
+export const round2 = (n: number): number => Math.round(n * 100) / 100;
 
 function sortByDueDateThenNumber(invoices: PlannerOpenInvoice[]): PlannerOpenInvoice[] {
   return [...invoices].sort((a, b) =>
