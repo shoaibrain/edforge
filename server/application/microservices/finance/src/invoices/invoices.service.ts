@@ -4458,21 +4458,36 @@ export class InvoicesService {
     });
   }
 
+  /**
+   * The status changes a plain edit may make. Issuing posts the debit and is
+   * `issue()`; paid and partially paid are set only by a payment. Allowing
+   * either here would change what a family owes with no ledger entry.
+   */
   private validateStatusTransition(current: string, target: string): void {
     const allowed: Record<string, string[]> = {
-      draft: ['issued', 'cancelled'],
-      issued: ['partially_paid', 'paid', 'overdue', 'cancelled'],
-      partially_paid: ['paid', 'overdue', 'cancelled'],
-      overdue: ['partially_paid', 'paid', 'written_off', 'cancelled'],
+      draft: ['cancelled'],
+      issued: ['overdue', 'cancelled'],
+      partially_paid: ['overdue', 'cancelled'],
+      overdue: ['written_off', 'cancelled'],
       paid: [],
       cancelled: [],
       written_off: [],
     };
 
     if (!allowed[current]?.includes(target)) {
-      throw new BadRequestException(
-        `Cannot transition invoice from '${current}' to '${target}'. Allowed: ${(allowed[current] || []).join(', ') || 'none'}`,
-      );
+      const hint =
+        target === 'issued'
+          ? ' Issue the invoice instead.'
+          : target === 'paid' || target === 'partially_paid'
+            ? ' Record a payment instead.'
+            : '';
+      throw new BadRequestException({
+        code: FinanceErrors.INVOICE_STATUS_TRANSITION,
+        message:
+          `Cannot change invoice status from '${current}' to '${target}'.${hint} ` +
+          `Allowed: ${(allowed[current] || []).join(', ') || 'none'}`,
+        params: { current, target, allowed: allowed[current] || [] },
+      });
     }
   }
 }
