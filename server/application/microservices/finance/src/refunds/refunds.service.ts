@@ -4,6 +4,7 @@ import { FinanceEventsService } from '../common/services/finance-events.service'
 import { RefundRequestEntity, RefundStatus, createRefundRequestEntity } from '../common/entities/refund-request.entity';
 import { PaymentEntity, PaymentApplication } from '../common/entities/payment.entity';
 import { FinanceErrors } from '../common/errors/finance-errors';
+import { refundWouldStrandMoney } from '../payments/payment-shape';
 import { createCreditNoteEntity } from '../common/entities/credit-note.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import { refundRequestEntityToDto } from '../common/mappers/refund-request.mapper';
@@ -63,6 +64,16 @@ export class RefundsService {
       throw new BadRequestException(
         `Refund amount (${dto.amount}) exceeds payment amount (${payment.amount})`,
       );
+    }
+    // Refused here, not when the request is later approved: the operator
+    // should learn at once that this payment is corrected by voiding it.
+    if (refundWouldStrandMoney(payment)) {
+      throw new BadRequestException({
+        code: FinanceErrors.PAYMENT_REFUND_PREVIOUS_BALANCE_UNSUPPORTED,
+        message:
+          'This payment settled a previous balance and has no invoice of its own, so it cannot be '
+          + 'refunded. Void it instead, and record a new payment for any amount that should stand.',
+      });
     }
 
     // EPIC-FB FB-4.5 — a multi-target family payment has studentId=null;
