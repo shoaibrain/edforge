@@ -52,6 +52,7 @@ import type {
 } from '@aibrains/shared-types';
 import { loadReceiptSources, previousBalanceLabel, type ReceiptSourceLoaders } from './receipt-sources';
 import { refundWouldStrandMoney } from './payment-shape';
+import { addOpeningSettlement } from './opening-settlement';
 import { FinanceErrors } from '../common/errors/finance-errors';
 
 /**
@@ -360,27 +361,7 @@ export class PaymentsService {
     // returned items array).
     if (toOpening > 0) {
       const accountUpdateItem: any = composite.items[composite.items.length - 1];
-      accountUpdateItem.Update.UpdateExpression +=
-        ', openingBalanceSettled = if_not_exists(openingBalanceSettled, :zero) + :toOpening';
-      accountUpdateItem.Update.ExpressionAttributeValues[':zero'] = 0;
-      accountUpdateItem.Update.ExpressionAttributeValues[':toOpening'] = toOpening;
-      // Pilot PD.2 Phase C CONC-3 fix — reference the LIVE
-      // `openingBalance` attribute (not a snapshot) in both the
-      // openingBalance match AND the over-settle ceiling. Pre-fix the
-      // condition compared against `:openingTotal` snapshotted from GET
-      // time; a concurrent setOpeningBalance that revised openingBalance
-      // DOWN between GET and TX would have left the condition unsound
-      // (allowing settlement against a smaller-than-snapshotted balance).
-      //
-      // The version check (`#v = :currentVersion`, set by the composite
-      // helper) already catches the race in practice — setOpeningBalance
-      // bumps the version — but referencing the live attribute makes the
-      // guard correct on its own terms, not just incidentally protected
-      // by a sibling clause.
-      accountUpdateItem.Update.ExpressionAttributeValues[':snapshotOpeningBalance'] = openingTotal;
-      accountUpdateItem.Update.ConditionExpression +=
-        ' AND openingBalance = :snapshotOpeningBalance'
-        + ' AND if_not_exists(openingBalanceSettled, :zero) + :toOpening <= openingBalance';
+      addOpeningSettlement(accountUpdateItem.Update, account, toOpening);
     }
 
     // LILI-BUG #501 — idempotency sentinel, appended LAST so its index in
