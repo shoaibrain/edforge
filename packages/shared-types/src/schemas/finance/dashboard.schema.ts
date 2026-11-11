@@ -48,6 +48,10 @@ export type MonthlyCollection = z.infer<typeof monthlyCollectionSchema>;
 export const dashboardSummarySchema = z.object({
   totalInvoiced: z.number(),
   totalCollected: z.number(),
+  // Money received against previous (opening) balances. Not part of
+  // `totalCollected` (invoice payments) or `collectionRate`. Optional: absent
+  // from a backend older than this field.
+  previousBalanceCollected: z.number().optional(),
   outstanding: z.number(),
   overdue: z.number(),
   collectionRate: z.number(),
