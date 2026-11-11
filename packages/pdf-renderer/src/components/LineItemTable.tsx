@@ -1,21 +1,22 @@
 /**
- * LineItemTable — configurable-column tabular block.
+ * LineItemTable — invoice and receipt line items, rendered by `LedgerTable`.
  *
  * The columns visible in any render are driven by template config. The full
  * set: description / quantity / amount / discount / taxRate / taxAmount / total.
  * Description, amount, and total are always shown (per design § 2.1 invariant);
- * the rest toggle.
- *
- * Used by Invoice, Receipt, and (post-V1) Fee Statement.
+ * the rest toggle. A toggled-on optional column that has no value in any row
+ * is left out, and when the page is short of width Tax % moves under the tax
+ * amount (see `ledger-layout.ts`).
  */
 
 import * as React from 'react';
-import { View, Text, StyleSheet } from '@react-pdf/renderer';
-import { DEFAULT_COLORS, DEFAULT_FONT_SIZE, DEFAULT_SPACING } from '../core/theme';
-import { pickFontFamily } from '../core/fonts';
+import { LedgerTable } from './LedgerTable';
+import type { LedgerColumn, LedgerColumnKind, LedgerRow } from './ledger-layout';
 
 export interface LineItem {
   description: string;
+  /** Optional second line under the description, printed smaller and muted. */
+  detail?: string;
   quantity?: number;
   amount: number;
   discount?: number;
@@ -57,6 +58,16 @@ const COLUMN_RENDER_ORDER: (keyof LineItemColumns)[] = [
 
 const REQUIRED_COLUMNS = new Set<keyof LineItemColumns>(['description', 'amount', 'total']);
 
+const COLUMN_KIND: Record<keyof LineItemColumns, LedgerColumnKind> = {
+  description: 'text',
+  quantity: 'quantity',
+  amount: 'money',
+  discount: 'money',
+  taxRate: 'percent',
+  taxAmount: 'money',
+  total: 'money',
+};
+
 export interface LineItemTableProps {
   items: LineItem[];
   columns: LineItemColumns;
@@ -70,122 +81,47 @@ export interface LineItemTableProps {
     taxAmount: string;
     total: string;
   };
-  /** Render numeric values. Caller passes `formatNumber` or `formatCurrency` bound function. */
-  renderNumber: (value: number | undefined) => string;
+  /**
+   * Formats every money column. Pass the formatter the totals use (without the
+   * currency symbol) so the rows add up to the totals printed under them.
+   */
+  renderMoney: (value: number) => string;
+  /** Width between the page margins, in points. See `contentWidthPt`. */
+  contentWidth: number;
+  /** Rendered after the last row and kept on the same page as it — the totals block. */
+  footer?: React.ReactNode;
 }
-
-const styles = StyleSheet.create({
-  table: {
-    flexDirection: 'column',
-    marginBottom: DEFAULT_SPACING.md,
-  },
-  headerRow: {
-    flexDirection: 'row',
-    backgroundColor: DEFAULT_COLORS.border,
-    paddingVertical: DEFAULT_SPACING.xs,
-    paddingHorizontal: DEFAULT_SPACING.sm,
-    borderBottomWidth: 1,
-    borderBottomColor: DEFAULT_COLORS.textMuted,
-  },
-  row: {
-    flexDirection: 'row',
-    paddingVertical: DEFAULT_SPACING.xs,
-    paddingHorizontal: DEFAULT_SPACING.sm,
-    borderBottomWidth: 1,
-    borderBottomColor: DEFAULT_COLORS.border,
-  },
-  headerCell: {
-    fontSize: DEFAULT_FONT_SIZE.sm,
-    fontWeight: 'bold',
-    color: DEFAULT_COLORS.text,
-  },
-  cell: {
-    fontSize: DEFAULT_FONT_SIZE.sm,
-    color: DEFAULT_COLORS.text,
-  },
-  numericCell: {
-    textAlign: 'right',
-  },
-});
-
-// Each column has a flex ratio when visible. Description gets the biggest share.
-const COLUMN_FLEX: Record<keyof LineItemColumns, number> = {
-  description: 4,
-  quantity: 1,
-  amount: 2,
-  discount: 1.5,
-  taxRate: 1,
-  taxAmount: 1.5,
-  total: 2,
-};
 
 export const LineItemTable: React.FC<LineItemTableProps> = ({
   items,
   columns,
   headers,
-  renderNumber,
+  renderMoney,
+  contentWidth,
+  footer,
 }) => {
-  // Deterministic render order: filter by COLUMN_RENDER_ORDER, force-include
-  // REQUIRED_COLUMNS regardless of the caller's columns[key] value.
-  const visibleKeys = COLUMN_RENDER_ORDER.filter(
+  const ledgerColumns: LedgerColumn[] = COLUMN_RENDER_ORDER.filter(
     (k) => REQUIRED_COLUMNS.has(k) || columns[k],
-  );
+  ).map((key) => ({
+    key,
+    header: headers[key],
+    kind: COLUMN_KIND[key],
+    optional: !REQUIRED_COLUMNS.has(key),
+    placeholder: REQUIRED_COLUMNS.has(key) ? undefined : '–',
+    foldInto: key === 'taxRate' ? 'taxAmount' : undefined,
+  }));
 
-  return (
-    <View style={styles.table}>
-      {/* Header row */}
-      <View style={styles.headerRow}>
-        {visibleKeys.map((key) => (
-          <Text
-            key={key}
-            style={[
-              styles.headerCell,
-              { flex: COLUMN_FLEX[key], fontFamily: pickFontFamily(headers[key]) },
-              key !== 'description' ? styles.numericCell : {},
-            ]}
-          >
-            {headers[key]}
-          </Text>
-        ))}
-      </View>
-      {/* Data rows */}
-      {items.map((item, idx) => (
-        <View key={idx} style={styles.row}>
-          {visibleKeys.map((key) => {
-            const flex = COLUMN_FLEX[key];
-            if (key === 'description') {
-              return (
-                <Text key={key} style={[styles.cell, { flex, fontFamily: pickFontFamily(item.description) }]}>
-                  {item.description}
-                </Text>
-              );
-            }
-            const rawValue =
-              key === 'quantity'
-                ? item.quantity
-                : key === 'amount'
-                  ? item.amount
-                  : key === 'discount'
-                    ? item.discount
-                    : key === 'taxRate'
-                      ? item.taxRate
-                      : key === 'taxAmount'
-                        ? item.taxAmount
-                        : item.total;
-            const display =
-              key === 'taxRate' && rawValue !== undefined
-                ? `${rawValue}%`
-                : renderNumber(rawValue);
-            // Numeric cells use Latin family for digits (Latin Arabic numerals
-            // render fine in either font, but Latin is the canonical home).
-            return (
-              <Text key={key} style={[styles.cell, styles.numericCell, { flex }]}>
-                {display}
-              </Text>
-            );
-          })}
-        </View>
-      ))}
-    </View>
-  );
+  const money = (v: number | undefined) => (v ? { primary: renderMoney(v) } : undefined);
+
+  const rows: LedgerRow[] = items.map((item) => ({
+    description: { primary: item.description, secondary: item.detail },
+    quantity: item.quantity === undefined ? undefined : { primary: String(item.quantity) },
+    amount: { primary: renderMoney(item.amount) },
+    discount: money(item.discount),
+    taxRate: item.taxRate ? { primary: `${item.taxRate}%` } : undefined,
+    taxAmount: money(item.taxAmount),
+    total: { primary: renderMoney(item.total) },
+  }));
+
+  return <LedgerTable columns={ledgerColumns} rows={rows} contentWidth={contentWidth} footer={footer} />;
 };

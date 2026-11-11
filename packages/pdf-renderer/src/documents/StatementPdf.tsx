@@ -12,14 +12,12 @@
  * `restatementNotice` says so in both languages, because a parent handed a
  * total has every reason to assume it is a new bill.
  *
- * **Why this document composes less than `<InvoicePdf>`.** The shared
- * `LineItemTable` is description/quantity/amount/tax-shaped and `TotalsBlock`'s
- * entries are `subtotal/taxTotal/discountTotal/…`. A statement's columns are
- * date/charges/payments/running-balance and its totals are previous/charges/
- * payments/due. Mapping one onto the other would mean field names that lie, so
- * the table and totals are local to this file — one caller each, no premature
- * abstraction. The header, footer, metadata table and signature line are the
- * shared primitives, exactly as the invoice uses them.
+ * **What it shares with `<InvoicePdf>`.** The activity table is the shared
+ * `LedgerTable`, with date/charges/payments/running-balance columns, so it
+ * wraps, aligns and paginates exactly like invoice and receipt line items.
+ * The totals stay local: `TotalsBlock`'s entries are `subtotal/taxTotal/…`,
+ * while a statement's are previous/charges/payments/due, and mapping one onto
+ * the other would mean field names that lie.
  */
 
 import * as React from 'react';
@@ -29,9 +27,12 @@ import { Page } from '../primitives/Page';
 import { BrandedHeader } from '../primitives/BrandedHeader';
 import { BrandedFooter } from '../primitives/BrandedFooter';
 import { KeyValueTable, type KeyValueEntry } from '../components/KeyValueTable';
+import { LedgerTable } from '../components/LedgerTable';
+import type { LedgerCell, LedgerColumn, LedgerRow } from '../components/ledger-layout';
 import { SignatureLine } from '../components/SignatureLine';
 import { t, type Lang } from '../core/i18n';
-import { formatDate, formatCurrency } from '../core/format';
+import { formatDate, formatCurrency, type DateFormat } from '../core/format';
+import { contentWidthPt } from '../core/measure';
 import { pickFontFamily } from '../core/fonts';
 import { DEFAULT_COLORS, DEFAULT_FONT_SIZE, DEFAULT_SPACING } from '../core/theme';
 import type { DocumentComponentProps, PdfTemplateConfig } from '../descriptors/types';
@@ -111,34 +112,6 @@ const styles = StyleSheet.create({
     color: DEFAULT_COLORS.text,
     marginBottom: DEFAULT_SPACING.xs,
   },
-  table: {
-    flexDirection: 'column',
-    marginBottom: DEFAULT_SPACING.md,
-  },
-  headerRow: {
-    flexDirection: 'row',
-    borderBottomWidth: 1,
-    borderBottomColor: DEFAULT_COLORS.text,
-    paddingBottom: 3,
-  },
-  row: {
-    flexDirection: 'row',
-    borderBottomWidth: 0.5,
-    borderBottomColor: DEFAULT_COLORS.border,
-    paddingVertical: 3,
-  },
-  cell: {
-    fontSize: DEFAULT_FONT_SIZE.sm,
-    color: DEFAULT_COLORS.text,
-  },
-  cellHeader: {
-    fontSize: DEFAULT_FONT_SIZE.sm,
-    fontWeight: 700,
-    color: DEFAULT_COLORS.text,
-  },
-  colDate: { width: '18%' },
-  colDescription: { flexGrow: 1 },
-  colAmount: { width: '18%', textAlign: 'right' },
   emptyNotice: {
     fontSize: DEFAULT_FONT_SIZE.sm,
     color: DEFAULT_COLORS.textMuted,
@@ -198,6 +171,18 @@ const styles = StyleSheet.create({
   },
 });
 
+/**
+ * A statement date cell. With a Bikram Sambat calendar the B.S. date comes
+ * first; in dual mode the A.D. date sits under it, muted. The "B.S." prefix the
+ * metadata block prints is dropped here so the column stays narrow — a year
+ * in the 2080s reads as B.S. on its own.
+ */
+function dateCell(isoDate: string, format: DateFormat): LedgerCell {
+  if (format === 'gregorian') return { primary: formatDate(isoDate, 'gregorian') };
+  const bs = formatDate(isoDate, 'bikram_sambat').replace(/^B\.S\. /, '');
+  return format === 'dual' ? { primary: bs, secondary: formatDate(isoDate, 'gregorian') } : { primary: bs };
+}
+
 function primary(key: string, langs: readonly Lang[]): string {
   return t('statement', key, langs[0]);
 }
@@ -217,6 +202,8 @@ export const StatementPdf: React.FC<
       locale: settings.defaultLocale,
       showSymbol: template.currencyDisplay === 'symbol',
     });
+  const renderMoney = (v: number): string =>
+    formatCurrency(v, data.currency, { locale: settings.defaultLocale, showSymbol: false });
 
   const headerConfig = {
     showLogo: template.header.showLogo,
@@ -260,6 +247,93 @@ export const StatementPdf: React.FC<
       }
     : template.margins;
 
+  const columns: LedgerColumn[] = [
+    { key: 'date', header: primary('date', langs), kind: 'date' },
+    { key: 'description', header: primary('description', langs), kind: 'text' },
+  ];
+  for (const key of ['charges', 'payments', 'balance'] as const) {
+    if (template.columns[key]) columns.push({ key, header: primary(key, langs), kind: 'money' });
+  }
+
+  // A ledger row is one-sided: the unused Charges or Payments cell stays blank.
+  const rows: LedgerRow[] = data.lines.map((line) => ({
+    date: dateCell(line.date, template.dateFormat),
+    description: { primary: line.description },
+    charges: line.debit ? { primary: renderMoney(line.debit) } : undefined,
+    payments: line.credit ? { primary: renderMoney(line.credit) } : undefined,
+    balance: { primary: renderMoney(line.balance) },
+  }));
+
+  const totals = (
+    <View style={styles.totals}>
+      {template.totalsSection.showPreviousBalance && (
+        <View style={styles.totalsRow}>
+          <Text
+            style={[
+              styles.totalsLabel,
+              { fontFamily: pickFontFamily(primary('previousBalance', langs)) },
+            ]}
+          >
+            {primary('previousBalance', langs)}
+          </Text>
+          <Text style={styles.totalsValue}>{renderCurrency(data.previousBalance)}</Text>
+        </View>
+      )}
+      {template.totalsSection.showPeriodCharges && (
+        <View style={styles.totalsRow}>
+          <Text
+            style={[
+              styles.totalsLabel,
+              { fontFamily: pickFontFamily(primary('periodCharges', langs)) },
+            ]}
+          >
+            {primary('periodCharges', langs)}
+          </Text>
+          <Text style={styles.totalsValue}>{renderCurrency(data.periodCharges)}</Text>
+        </View>
+      )}
+      {template.totalsSection.showPeriodPayments && (
+        <View style={styles.totalsRow}>
+          <Text
+            style={[
+              styles.totalsLabel,
+              { fontFamily: pickFontFamily(primary('periodPayments', langs)) },
+            ]}
+          >
+            {primary('periodPayments', langs)}
+          </Text>
+          <Text style={styles.totalsValue}>{renderCurrency(data.periodPayments)}</Text>
+        </View>
+      )}
+      <View style={styles.totalsRowDue}>
+        <Text
+          style={[
+            styles.totalsLabelDue,
+            { fontFamily: pickFontFamily(primary('totalDue', langs)) },
+          ]}
+        >
+          {primary('totalDue', langs)}
+        </Text>
+        <Text style={styles.totalsValueDue}>{renderCurrency(data.closingBalance)}</Text>
+      </View>
+      {data.openingBalanceRemaining != null && data.openingBalanceRemaining > 0 && (
+        <View style={styles.totalsRow}>
+          <Text
+            style={[
+              styles.totalsLabel,
+              { fontFamily: pickFontFamily(primary('openingBalanceRemaining', langs)) },
+            ]}
+          >
+            {primary('openingBalanceRemaining', langs)}
+          </Text>
+          <Text style={styles.totalsValue}>
+            {renderCurrency(data.openingBalanceRemaining)}
+          </Text>
+        </View>
+      )}
+    </View>
+  );
+
   return (
     <Document title={`Statement ${data.accountId}`} subject="Statement of Account">
       <Page
@@ -290,146 +364,35 @@ export const StatementPdf: React.FC<
         </View>
 
         <Text
+          minPresenceAhead={60}
           style={[styles.activityTitle, { fontFamily: pickFontFamily(primary('activity', langs)) }]}
         >
           {primary('activity', langs)}
         </Text>
 
         {data.lines.length === 0 ? (
-          <Text
-            style={[
-              styles.emptyNotice,
-              { fontFamily: pickFontFamily(primary('noActivity', langs)) },
-            ]}
-          >
-            {primary('noActivity', langs)}
-          </Text>
-        ) : (
-          <View style={styles.table}>
-            <View style={styles.headerRow}>
-              <Text style={[styles.cellHeader, styles.colDate]}>{primary('date', langs)}</Text>
-              <Text style={[styles.cellHeader, styles.colDescription]}>
-                {primary('description', langs)}
-              </Text>
-              {template.columns.charges && (
-                <Text style={[styles.cellHeader, styles.colAmount]}>
-                  {primary('charges', langs)}
-                </Text>
-              )}
-              {template.columns.payments && (
-                <Text style={[styles.cellHeader, styles.colAmount]}>
-                  {primary('payments', langs)}
-                </Text>
-              )}
-              {template.columns.balance && (
-                <Text style={[styles.cellHeader, styles.colAmount]}>
-                  {primary('balance', langs)}
-                </Text>
-              )}
-            </View>
-
-            {data.lines.map((line, i) => (
-              <View key={`${line.date}-${i}`} style={styles.row}>
-                <Text style={[styles.cell, styles.colDate]}>{fmt(line.date)}</Text>
-                <Text
-                  style={[
-                    styles.cell,
-                    styles.colDescription,
-                    { fontFamily: pickFontFamily(line.description) },
-                  ]}
-                >
-                  {line.description}
-                </Text>
-                {template.columns.charges && (
-                  <Text style={[styles.cell, styles.colAmount]}>
-                    {line.debit ? renderCurrency(line.debit) : ''}
-                  </Text>
-                )}
-                {template.columns.payments && (
-                  <Text style={[styles.cell, styles.colAmount]}>
-                    {line.credit ? renderCurrency(line.credit) : ''}
-                  </Text>
-                )}
-                {template.columns.balance && (
-                  <Text style={[styles.cell, styles.colAmount]}>
-                    {renderCurrency(line.balance)}
-                  </Text>
-                )}
-              </View>
-            ))}
-          </View>
-        )}
-
-        <View style={styles.totals}>
-          {template.totalsSection.showPreviousBalance && (
-            <View style={styles.totalsRow}>
-              <Text
-                style={[
-                  styles.totalsLabel,
-                  { fontFamily: pickFontFamily(primary('previousBalance', langs)) },
-                ]}
-              >
-                {primary('previousBalance', langs)}
-              </Text>
-              <Text style={styles.totalsValue}>{renderCurrency(data.previousBalance)}</Text>
-            </View>
-          )}
-          {template.totalsSection.showPeriodCharges && (
-            <View style={styles.totalsRow}>
-              <Text
-                style={[
-                  styles.totalsLabel,
-                  { fontFamily: pickFontFamily(primary('periodCharges', langs)) },
-                ]}
-              >
-                {primary('periodCharges', langs)}
-              </Text>
-              <Text style={styles.totalsValue}>{renderCurrency(data.periodCharges)}</Text>
-            </View>
-          )}
-          {template.totalsSection.showPeriodPayments && (
-            <View style={styles.totalsRow}>
-              <Text
-                style={[
-                  styles.totalsLabel,
-                  { fontFamily: pickFontFamily(primary('periodPayments', langs)) },
-                ]}
-              >
-                {primary('periodPayments', langs)}
-              </Text>
-              <Text style={styles.totalsValue}>{renderCurrency(data.periodPayments)}</Text>
-            </View>
-          )}
-          <View style={styles.totalsRowDue}>
+          <>
             <Text
               style={[
-                styles.totalsLabelDue,
-                { fontFamily: pickFontFamily(primary('totalDue', langs)) },
+                styles.emptyNotice,
+                { fontFamily: pickFontFamily(primary('noActivity', langs)) },
               ]}
             >
-              {primary('totalDue', langs)}
+              {primary('noActivity', langs)}
             </Text>
-            <Text style={styles.totalsValueDue}>{renderCurrency(data.closingBalance)}</Text>
-          </View>
-          {data.openingBalanceRemaining != null && data.openingBalanceRemaining > 0 && (
-            <View style={styles.totalsRow}>
-              <Text
-                style={[
-                  styles.totalsLabel,
-                  { fontFamily: pickFontFamily(primary('openingBalanceRemaining', langs)) },
-                ]}
-              >
-                {primary('openingBalanceRemaining', langs)}
-              </Text>
-              <Text style={styles.totalsValue}>
-                {renderCurrency(data.openingBalanceRemaining)}
-              </Text>
-            </View>
-          )}
-        </View>
+            {totals}
+          </>
+        ) : (
+          <LedgerTable
+            columns={columns}
+            rows={rows}
+            contentWidth={contentWidthPt(template.pageSize, template.orientation, margins)}
+            footer={totals}
+          />
+        )}
 
         {data.truncated && (
-          <View style={styles.notice}>
+          <View style={styles.notice} wrap={false}>
             <Text
               style={[
                 styles.noticeText,
@@ -442,7 +405,7 @@ export const StatementPdf: React.FC<
         )}
 
         {template.showRestatementNotice && (
-          <View style={styles.notice}>
+          <View style={styles.notice} wrap={false}>
             <Text
               style={[
                 styles.noticeText,

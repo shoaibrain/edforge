@@ -27,7 +27,8 @@ import { LineItemTable, type LineItem } from '../components/LineItemTable';
 import { TotalsBlock } from '../components/TotalsBlock';
 import { SignatureLine } from '../components/SignatureLine';
 import { t, type Lang } from '../core/i18n';
-import { formatDate, formatNumber, formatCurrency } from '../core/format';
+import { formatDate, formatCurrency } from '../core/format';
+import { contentWidthPt } from '../core/measure';
 import { pickFontFamily } from '../core/fonts';
 import { DEFAULT_COLORS, DEFAULT_FONT_SIZE, DEFAULT_SPACING } from '../core/theme';
 import type {
@@ -178,11 +179,6 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
 }) => {
   const langs = template.labelLanguages;
   const isDualLang = langs.length >= 2;
-  // Number + currency formatters bound once per render
-  const numberGrouping = template.numberFormat === 'auto-from-workspace'
-    ? 'western'
-    : template.numberFormat;
-  const renderNumber = (v: number | undefined): string => formatNumber(v ?? 0, numberGrouping);
   // Currency display: shared-types `formatCurrency` exposes `showSymbol` only;
   // map V1 `'symbol'` → showSymbol:true and `'iso-code'`/`'name'` → false (the
   // ISO code prefix is added by the shared-types implementation as the
@@ -192,6 +188,10 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
       locale: settings.defaultLocale,
       showSymbol: template.currencyDisplay === 'symbol',
     });
+  // Rows use the totals' formatter without the symbol, so they add up to the
+  // subtotal printed under them (and carry paisa, which formatNumber drops).
+  const renderMoney = (v: number): string =>
+    formatCurrency(v, data.currency, { locale: settings.defaultLocale, showSymbol: false });
 
   // Header label resolution — uses BrandedHeader's own config shape
   const headerConfig = {
@@ -306,38 +306,40 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
             taxAmount: buildPrimary('taxAmount', langs),
             total: buildPrimary('total', langs),
           }}
-          renderNumber={renderNumber}
-        />
-
-        <TotalsBlock
-          entries={{
-            subtotal: data.subtotal,
-            taxTotal: data.taxTotal,
-            discountTotal: data.discountTotal,
-            grandTotal: data.grandTotal,
-            amountPaid: data.amountPaid,
-            amountDue: data.amountDue,
-          }}
-          visibility={{
-            showSubtotal: template.totalsSection.showSubtotal,
-            showTaxTotal: template.totalsSection.showTaxTotal,
-            showDiscountTotal: template.totalsSection.showDiscountTotal,
-            showAmountPaid: template.totalsSection.showAmountPaid,
-            showAmountDue: template.totalsSection.showAmountDue,
-          }}
-          labels={{
-            subtotal: buildPrimary('subtotal', langs),
-            taxTotal: buildPrimary('totalTax', langs),
-            discountTotal: buildPrimary('totalDiscount', langs),
-            grandTotal: buildPrimary('grandTotal', langs),
-            amountPaid: buildPrimary('amountPaid', langs),
-            amountDue: buildPrimary('amountDue', langs),
-          }}
-          renderCurrency={renderCurrency}
+          renderMoney={renderMoney}
+          contentWidth={contentWidthPt(template.pageSize, template.orientation, margins)}
+          footer={
+            <TotalsBlock
+              entries={{
+                subtotal: data.subtotal,
+                taxTotal: data.taxTotal,
+                discountTotal: data.discountTotal,
+                grandTotal: data.grandTotal,
+                amountPaid: data.amountPaid,
+                amountDue: data.amountDue,
+              }}
+              visibility={{
+                showSubtotal: template.totalsSection.showSubtotal,
+                showTaxTotal: template.totalsSection.showTaxTotal,
+                showDiscountTotal: template.totalsSection.showDiscountTotal,
+                showAmountPaid: template.totalsSection.showAmountPaid,
+                showAmountDue: template.totalsSection.showAmountDue,
+              }}
+              labels={{
+                subtotal: buildPrimary('subtotal', langs),
+                taxTotal: buildPrimary('totalTax', langs),
+                discountTotal: buildPrimary('totalDiscount', langs),
+                grandTotal: buildPrimary('grandTotal', langs),
+                amountPaid: buildPrimary('amountPaid', langs),
+                amountDue: buildPrimary('amountDue', langs),
+              }}
+              renderCurrency={renderCurrency}
+            />
+          }
         />
 
         {data.notes && (
-          <View style={styles.notesBlock}>
+          <View style={styles.notesBlock} wrap={false}>
             <DualLabel
               primary={buildPrimary('notes', langs)}
               secondary={buildSecondary('notes', langs)}
