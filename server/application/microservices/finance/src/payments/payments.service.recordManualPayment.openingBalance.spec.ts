@@ -250,18 +250,14 @@ describe('PaymentsService.recordManualPayment — PD.2.3 opening-balance allocat
     expect(upd.ExpressionAttributeValues[':toOpening']).toBe(1000);
     expect(upd.ExpressionAttributeValues[':zero']).toBe(0);
 
-    // Phase C CONC-3 fix — ConditionExpression references the LIVE
-    // openingBalance attribute (not a stale snapshot) in both the
-    // openingBalance-equality check AND the over-settle ceiling.
-    // `:snapshotOpeningBalance` is the value AT GET time (used for
-    // the equality check); the over-settle ceiling references the
-    // live `openingBalance` attribute (no `:` prefix).
-    expect(upd.ConditionExpression).toMatch(
-      /openingBalance = :snapshotOpeningBalance/,
+    // The write is refused unless the opening balance is still the one that
+    // was read and the counter leaves room for this amount. DynamoDB rejects
+    // arithmetic in a condition, so the ceiling is a value, not an expression.
+    expect(upd.ConditionExpression).toBe(
+      '#v = :currentVersion AND openingBalance = :snapshotOpeningBalance'
+      + ' AND (attribute_not_exists(openingBalanceSettled) OR openingBalanceSettled <= :maxSettledBefore)',
     );
-    expect(upd.ConditionExpression).toMatch(
-      /if_not_exists\(openingBalanceSettled, :zero\) \+ :toOpening <= openingBalance/,
-    );
+    expect(upd.ExpressionAttributeValues[':maxSettledBefore']).toBe(4000);
     expect(upd.ExpressionAttributeValues[':snapshotOpeningBalance']).toBe(5000);
 
     // buildApplyPaymentTransactItem received the INVOICE-allocated amount,
@@ -380,7 +376,9 @@ describe('PaymentsService.recordManualPayment — PD.2.3 opening-balance allocat
     // `if_not_exists` covers the sparse case so the first settlement
     // initializes the counter from 0 instead of throwing on missing.
     expect(upd.UpdateExpression).toMatch(/if_not_exists\(openingBalanceSettled, :zero\)/);
-    expect(upd.ConditionExpression).toMatch(/if_not_exists\(openingBalanceSettled, :zero\)/);
+    // The condition cannot use if_not_exists (DynamoDB rejects it there), so
+    // the missing counter is admitted explicitly.
+    expect(upd.ConditionExpression).toContain('attribute_not_exists(openingBalanceSettled) OR');
   });
 
   it('case 9: TransactionCanceledException ⇒ 409 CONCURRENT_UPDATE with dynamic per-application labels', async () => {
