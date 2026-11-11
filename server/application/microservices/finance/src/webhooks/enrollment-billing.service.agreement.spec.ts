@@ -140,7 +140,10 @@ describe('EnrollmentBillingService — agreement pricing on the webhook path (FB
 
     const invoicesService = new InvoicesService(
       dynamoDBClient,
-      { publishInvoiceGenerated: jest.fn().mockResolvedValue(undefined) } as any,
+      {
+        publishInvoiceGenerated: jest.fn().mockResolvedValue(undefined),
+        publishInvoiceStatusChanged: jest.fn().mockResolvedValue(undefined),
+      } as any,
       identityClient as any,
       { getCurrency: jest.fn().mockResolvedValue('NPR') } as any,
       { nextInvoiceNumber: jest.fn().mockResolvedValue('INV-2026-0001') } as any,
@@ -173,8 +176,16 @@ describe('EnrollmentBillingService — agreement pricing on the webhook path (FB
     if (putCalls.length > 0) return putCalls[putCalls.length - 1][1] as InvoiceEntity;
     const transactCalls = dynamoDBClient.transactWrite.mock.calls;
     expect(transactCalls.length).toBeGreaterThan(0);
-    const items = transactCalls[transactCalls.length - 1][1] as any[];
+    const items = transactCalls.flatMap((call: any[]) => call[1] as any[]);
     return items.find((it) => it.Put?.Item?.entityType === 'INVOICE').Put.Item as InvoiceEntity;
+  }
+
+  /** The issuing transaction: the status flip guarded on the draft just saved. */
+  function expectIssued(): void {
+    const calls = dynamoDBClient.transactWrite.mock.calls;
+    const update = (calls[calls.length - 1][1] as any[])[0].Update;
+    expect(update.ExpressionAttributeValues[':issued']).toBe('issued');
+    expect(update.ConditionExpression).toBe('#status = :draft AND #v = :currentVersion');
   }
 
   it('covered student enrolls → auto-ISSUED invoice carries agreement lines + provenance; billing date = enrollment date', async () => {
@@ -195,7 +206,8 @@ describe('EnrollmentBillingService — agreement pricing on the webhook path (FB
     );
 
     const entity = putEntity();
-    expect(entity.status).toBe('issued'); // webhook auto-issues
+    expect(entity.status).toBe('draft'); // saved as a draft, then issued atomically
+    expectIssued();
     expect(entity.issuedDate).toBe('2026-07-10');
     expect(entity.enrollmentId).toBe('enr-1');
     expect(entity.billingPeriod).toBe('Enrollment');
@@ -234,7 +246,8 @@ describe('EnrollmentBillingService — agreement pricing on the webhook path (FB
     expect(entity.feeOverrideMode).toBeUndefined();
     expect(entity.agreementId).toBeUndefined();
     expect(entity.grandTotal).toBe(10800);
-    expect(entity.status).toBe('issued');
+    expect(entity.status).toBe('draft'); // saved as a draft, then issued atomically
+    expectIssued();
     expect(result.feeCount).toBe(2);
   });
 
