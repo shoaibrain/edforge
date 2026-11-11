@@ -92,6 +92,8 @@ export const FinanceErrors = {
   // Applying a credit note is refused until the invoice carries an
   // `amountCredited` that payments respect — see `CreditNotesService.apply`.
   CREDIT_NOTE_APPLY_DISABLED: 'CREDIT_NOTE_APPLY_DISABLED',
+  // Completing a refund request is refused: see `RefundsService.complete`.
+  REFUND_REQUEST_COMPLETE_DISABLED: 'REFUND_REQUEST_COMPLETE_DISABLED',
 
   // Billing agreement errors — EPIC-FB Sprint FB-2/FB-3
   AGREEMENT_NOT_FOUND: 'AGREEMENT_NOT_FOUND',
