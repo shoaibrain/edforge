@@ -30,7 +30,7 @@ interface LayoutLine {
 
 interface LayoutNode {
   type: string;
-  box?: { left: number; top: number; width: number };
+  box?: { left: number; top: number; width: number; height: number };
   lines?: LayoutLine[];
   children?: LayoutNode[];
 }
@@ -158,20 +158,24 @@ async function layoutOf(component: React.FC<never>, props: object): Promise<Layo
 
 interface PlacedText {
   page: number;
-  /** Absolute x of the text box's left edge. */
+  /** Absolute position of the text box's top-left corner. */
   x: number;
+  y: number;
+  pageHeight: number;
   node: LayoutNode;
 }
 
 function placedTexts(layout: LayoutNode): PlacedText[] {
   const out: PlacedText[] = [];
   (layout.children ?? []).forEach((page, pageIndex) => {
-    const walk = (node: LayoutNode, originX: number) => {
+    const pageHeight = page.box?.height ?? 0;
+    const walk = (node: LayoutNode, originX: number, originY: number) => {
       const x = originX + (node.box?.left ?? 0);
-      if (node.type === 'TEXT') out.push({ page: pageIndex, x, node });
-      for (const child of node.children ?? []) walk(child, x);
+      const y = originY + (node.box?.top ?? 0);
+      if (node.type === 'TEXT') out.push({ page: pageIndex, x, y, pageHeight, node });
+      for (const child of node.children ?? []) walk(child, x, y);
     };
-    walk(page, 0);
+    walk(page, 0, 0);
   });
   return out;
 }
@@ -185,7 +189,11 @@ function visibleWidth(line: LayoutLine): number {
 
 function overflows(layout: LayoutNode): string[] {
   const problems: string[] = [];
-  for (const { node } of placedTexts(layout)) {
+  for (const { node, y, pageHeight, page } of placedTexts(layout)) {
+    if (y + (node.box?.height ?? 0) > pageHeight + TOLERANCE_PT) {
+      const first = node.lines?.[0]?.string.trim() ?? '';
+      problems.push(`"${first.slice(0, 40)}…" runs off the bottom of page ${page + 1}`);
+    }
     const width = node.box?.width ?? 0;
     for (const line of node.lines ?? []) {
       const left = line.box.x;
@@ -269,7 +277,7 @@ describe('long statements across pages', () => {
   it('repeats the column header on every page the table reaches, and keeps the last row with the totals', async () => {
     const layout = await layoutOf(StatementPdf as React.FC<never>, {
       data: statementData(many),
-      template: { ...statementDescriptor.defaults('PABSON', 'ne-NP'), showRestatementNotice: false },
+      template: statementDescriptor.defaults('PABSON', 'ne-NP'),
       branding,
       settings,
     });
@@ -279,11 +287,49 @@ describe('long statements across pages', () => {
       if (/\d{4}-\d\d-\d\d/.test(text)) {
         expect(text).toContain('Description');
         expect(text).toContain('Balance');
+      } else {
+        // The repeating header belongs to the table; it must not follow the
+        // reader onto a page that only carries the notices after it.
+        expect(text).not.toContain('Description');
       }
     }
-    const last = pageCount(layout) - 1;
-    expect(textsOnPage(layout, last)).toContain('Closing adjustment');
-    expect(textsOnPage(layout, last)).toContain('Total due');
+    const totalsPage = [...Array(pageCount(layout)).keys()].find((p) => textsOnPage(layout, p).includes('Total due'));
+    expect(totalsPage).toBeDefined();
+    expect(textsOnPage(layout, totalsPage as number)).toContain('Closing adjustment');
+    expect(overflows(layout)).toEqual([]);
+  }, 60_000);
+
+  it('splits a row taller than a page rather than clipping it', async () => {
+    const huge = { date: '2026-11-11', description: `Adjustment note: ${'see attached reconciliation for the term '.repeat(130)}`, debit: 0, credit: 1 };
+    const layout = await layoutOf(StatementPdf as React.FC<never>, {
+      data: statementData([HOSTILE_LEDGER[0], huge, finalEntry]),
+      template: { ...statementDescriptor.defaults('PABSON', 'ne-NP'), pageSize: 'A5' },
+      branding,
+      settings,
+    });
+    expect(pageCount(layout)).toBeGreaterThan(1);
+    expect(overflows(layout)).toEqual([]);
+  }, 60_000);
+
+  it('lays out a long last row and the totals on a short page without clipping or looping', async () => {
+    const reason = 'Cheque returned by the bank, re-presented and cleared after the guardian confirmed funds. '.repeat(5);
+    const lastRow = { date: '2026-11-11', description: `Payment RCP-420-2611-0041 voided: ${reason}· invoice INV-420-2606-0005`, debit: 5000, credit: 0 };
+    const layout = await layoutOf(StatementPdf as React.FC<never>, {
+      data: statementData([...HOSTILE_LEDGER, ...HOSTILE_LEDGER, lastRow]),
+      // A5 with the margins a letterhead adds (+40 mm top, +20 mm bottom).
+      template: {
+        ...statementDescriptor.defaults('PABSON', 'ne-NP'),
+        pageSize: 'A5',
+        margins: { top: 55, right: 15, bottom: 35, left: 15 },
+      },
+      branding,
+      settings,
+    });
+    // Row and totals cannot share a page here, so they are not grouped; what
+    // matters is that the render finishes and nothing is cut off.
+    const allText = [...Array(pageCount(layout)).keys()].map((p) => textsOnPage(layout, p)).join(' ');
+    expect(allText).toContain('Total due');
+    expect(allText).toContain('re-presented');
     expect(overflows(layout)).toEqual([]);
   }, 60_000);
 });

@@ -70,6 +70,26 @@ export const COMPACT: LedgerDensity = {
 /** Largest share of the width the fixed columns may take before the plan starts making room. */
 export const NUMERIC_BUDGET = 0.6;
 
+export const BODY_LINE_HEIGHT = 1.35;
+export const META_LINE_HEIGHT = 1.3;
+
+/**
+ * Rows estimated taller than this may split across a page break. react-pdf
+ * places an unsplittable node that is taller than the page on the page anyway
+ * and clips it, so keeping a very tall row whole would lose text. 240 pt is
+ * about a third of an A4 page, and leaves roughly 100 pt of slack on the
+ * shortest supported page (A5 with letterhead margins, 340 pt of content) for
+ * the repeated header and for the estimate running low.
+ */
+export const UNSPLIT_ROW_MAX_PT = 240;
+
+/**
+ * A last row estimated at most this tall is kept in one unsplittable block
+ * with the table footer. Row plus totals then stays near 250 pt, which fits
+ * the shortest supported page with room to spare.
+ */
+export const KEEP_WITH_FOOTER_ROW_MAX_PT = 120;
+
 export interface PlannedColumn extends LedgerColumn {
   /** Points, padding included. Undefined for text columns, which share the remainder. */
   width?: number;
@@ -118,6 +138,29 @@ export function planLedger(
     density,
     textWidth,
   };
+}
+
+/**
+ * Estimate of a row's rendered height in points, from each cell's line count
+ * at the generous width estimate. It is not exact — word wrapping wastes space
+ * at line ends — which is why `UNSPLIT_ROW_MAX_PT` leaves slack below the
+ * shortest page's content height rather than sitting at it.
+ */
+export function estimateRowHeight(plan: LedgerPlan, row: LedgerRow): number {
+  const d = plan.density;
+  const lines = (text: string, size: number, width: number) =>
+    text
+      .split('\n')
+      .reduce((n, part) => n + Math.max(1, Math.ceil(textWidthPt(part, size) / Math.max(width, 1))), 0);
+  const cellHeights = plan.columns.map((c) => {
+    const cell = row[c.key];
+    if (!cell) return 0;
+    const width = c.width === undefined ? plan.textWidth : c.width - d.padX * 2;
+    const primary = lines(cell.primary, d.body, width) * d.body * BODY_LINE_HEIGHT;
+    const secondary = cell.secondary ? lines(cell.secondary, d.meta, width) * d.meta * META_LINE_HEIGHT + 1 : 0;
+    return primary + secondary;
+  });
+  return Math.max(0, ...cellHeights) + d.padY * 2;
 }
 
 function foldRow(row: LedgerRow, folding: readonly LedgerColumn[]): LedgerRow {
