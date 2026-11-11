@@ -59,7 +59,10 @@ export interface RefundData {
  */
 export type PaymentApplication =
   | { targetType: 'invoice'; invoiceId: string; amount: number }
-  | { targetType: 'opening_balance'; amount: number };
+  // `studentId` names whose opening balance the leg settled. Absent on rows
+  // written before multi-account payments could carry one, where the payment's
+  // own `studentId` identifies the account.
+  | { targetType: 'opening_balance'; amount: number; studentId?: string };
 
 export interface PaymentEntity extends BaseEntity {
   entityType: 'PAYMENT';

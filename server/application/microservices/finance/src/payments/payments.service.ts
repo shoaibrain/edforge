@@ -50,6 +50,9 @@ import type {
   InitiatePaymentResponse,
   VerifyPaymentResponse,
 } from '@aibrains/shared-types';
+import { loadReceiptSources, previousBalanceLabel, type ReceiptSourceLoaders } from './receipt-sources';
+import { refundWouldStrandMoney } from './payment-shape';
+import { addOpeningSettlement } from './opening-settlement';
 import { FinanceErrors } from '../common/errors/finance-errors';
 
 /**
@@ -61,6 +64,19 @@ import { FinanceErrors } from '../common/errors/finance-errors';
  */
 const PENDING_PAYMENT_SCAN_PAGE_SIZE = 100;
 const PENDING_PAYMENT_SCAN_MAX_PAGES = 20;
+
+type InvoiceLeg = Extract<PaymentApplication, { targetType: 'invoice' }>;
+/** `studentId` is null only on a row that never recorded whose balance it settled. */
+type OpeningLeg = { studentId: string | null; amount: number };
+
+/** Students whose previous balance this payment settled, without repeats. */
+function previousBalanceStudentIds(payment: Pick<PaymentEntity, 'applications' | 'studentId'>): string[] {
+  const ids = (payment.applications ?? [])
+    .filter(a => a.targetType === 'opening_balance')
+    .map(a => (a.targetType === 'opening_balance' ? a.studentId ?? payment.studentId : null))
+    .filter((id): id is string => !!id);
+  return [...new Set(ids)];
+}
 
 @Injectable()
 export class PaymentsService {
@@ -345,27 +361,7 @@ export class PaymentsService {
     // returned items array).
     if (toOpening > 0) {
       const accountUpdateItem: any = composite.items[composite.items.length - 1];
-      accountUpdateItem.Update.UpdateExpression +=
-        ', openingBalanceSettled = if_not_exists(openingBalanceSettled, :zero) + :toOpening';
-      accountUpdateItem.Update.ExpressionAttributeValues[':zero'] = 0;
-      accountUpdateItem.Update.ExpressionAttributeValues[':toOpening'] = toOpening;
-      // Pilot PD.2 Phase C CONC-3 fix — reference the LIVE
-      // `openingBalance` attribute (not a snapshot) in both the
-      // openingBalance match AND the over-settle ceiling. Pre-fix the
-      // condition compared against `:openingTotal` snapshotted from GET
-      // time; a concurrent setOpeningBalance that revised openingBalance
-      // DOWN between GET and TX would have left the condition unsound
-      // (allowing settlement against a smaller-than-snapshotted balance).
-      //
-      // The version check (`#v = :currentVersion`, set by the composite
-      // helper) already catches the race in practice — setOpeningBalance
-      // bumps the version — but referencing the live attribute makes the
-      // guard correct on its own terms, not just incidentally protected
-      // by a sibling clause.
-      accountUpdateItem.Update.ExpressionAttributeValues[':snapshotOpeningBalance'] = openingTotal;
-      accountUpdateItem.Update.ConditionExpression +=
-        ' AND openingBalance = :snapshotOpeningBalance'
-        + ' AND if_not_exists(openingBalanceSettled, :zero) + :toOpening <= openingBalance';
+      addOpeningSettlement(accountUpdateItem.Update, account, toOpening);
     }
 
     // LILI-BUG #501 — idempotency sentinel, appended LAST so its index in
@@ -912,7 +908,16 @@ export class PaymentsService {
         invoiceApps.map((a) => a.invoiceId),
         context,
       );
-      return { payment, ownershipStudentIds: [...new Set(targets.map((t) => t.studentId))] };
+      // A previous-balance leg belongs to a student too, who may have no
+      // invoice on this payment.
+      return {
+        payment,
+        ownershipStudentIds: [...new Set([...targets.map((t) => t.studentId), ...previousBalanceStudentIds(entity)])],
+      };
+    }
+    if (!entity.invoiceId) {
+      const students = previousBalanceStudentIds(entity);
+      if (students.length > 0) return { payment, ownershipStudentIds: students };
     }
 
     return { payment, ownershipStudentIds: [entity.studentId || ''] };
@@ -1193,15 +1198,11 @@ export class PaymentsService {
       throw new BadRequestException('Receipt is only available for completed payments');
     }
 
-    // EPIC-FB FB-4.5 — multi-target family payment: no single invoice to
-    // project line items from; the receipt renders one breakdown line per
-    // target invoice instead.
-    const multiInvoiceApps = (payment.applications ?? []).filter(
-      (a): a is Extract<NonNullable<Payment['applications']>[number], { targetType: 'invoice' }> =>
-        a.targetType === 'invoice',
-    );
-    if (!payment.invoiceId && multiInvoiceApps.length >= 2) {
-      return this.getMultiTargetReceipt(schoolId, payment, multiInvoiceApps, context);
+    // A payment with no top-level invoice (several invoices, a previous
+    // balance, or both) has no single invoice to project line items from: its
+    // receipt lists what the money was applied to.
+    if (!payment.invoiceId) {
+      return this.getAllocationReceipt(schoolId, payment, context);
     }
 
     // Fetch the invoice for line item details, then look up the student
@@ -1210,7 +1211,7 @@ export class PaymentsService {
     // the operator-facing receipt. Identity lookup is best-effort: on
     // failure it returns null and the receipt falls back to the legacy
     // shape (studentId-only) rather than 5xx-ing.
-    const invoice = await this.invoicesService.get(schoolId, payment.invoiceId!, context);
+    const invoice = await this.invoicesService.get(schoolId, payment.invoiceId, context);
     const student = await this.identityClient.getStudentInfo(invoice.studentId, context);
 
     // `payment.paidBy` is the *recorder* — the staff user who entered the
@@ -1253,62 +1254,65 @@ export class PaymentsService {
   }
 
   /**
-   * EPIC-FB FB-4.5 — receipt JSON for a multi-target family payment.
+   * Receipt JSON for a payment with no top-level invoice: a family payment
+   * across several invoices, a previous-balance payment, or both.
    *
-   * One breakdown line per target invoice (`Invoice {number} — {student}`,
-   * amount = that target's allocation). Tax/discount detail stays on the
-   * individual invoices — this is a PAYMENT receipt (money received), so
-   * its own tax columns are zero and `grandTotal === payment.amount`.
+   * One line per thing the money went to (`Invoice {number} — {student}`,
+   * `Previous balance — {student}`). Tax/discount detail stays on the
+   * individual invoices — this is a PAYMENT receipt (money received), so its
+   * own tax columns are zero and `grandTotal === payment.amount`.
    *
-   * `studentId`/`studentName`: the Receipt contract predates multi-target
-   * payments and requires a single studentId; we emit the FIRST target's
-   * student (canonical plan order) with all names joined in `studentName`.
-   * Review F3 (owner decision 2026-07-05): multi-target family receipts
-   * require ownership of ALL target students on the parent-facing path —
-   * the controller loops `enforceStudentOwnership` over the returned
-   * `ownershipStudentIds` (every distinct target student), so the
-   * first-target `studentId` is display plumbing only, never the
+   * `studentId`/`studentName`: the Receipt contract requires a single
+   * studentId; we emit the FIRST student touched, with all names joined in
+   * `studentName`. Review F3 (owner decision 2026-07-05): the parent-facing
+   * path requires ownership of EVERY student on the receipt — the controller
+   * loops `enforceStudentOwnership` over `ownershipStudentIds`, so the
+   * first-student `studentId` is display plumbing only, never the
    * access-control key.
-   *
-   * Invoice numbers are fetched with ONE BatchGetItems over the target
-   * keys, not N GetItems.
    */
-  private async getMultiTargetReceipt(
+  private async getAllocationReceipt(
     schoolId: string,
     payment: Payment,
-    invoiceApps: Array<{ targetType: 'invoice'; invoiceId: string; amount: number }>,
     context: RequestContext,
   ): Promise<{ receipt: Receipt; ownershipStudentIds: string[] }> {
-    const targets = await this.getTargetInvoiceEntities(schoolId, invoiceApps.map(a => a.invoiceId), context);
-    const first = targets[0];
-    const ownershipStudentIds = [...new Set(targets.map(t => t.studentId))];
-    const uniqueNames = [...new Set(targets.map(t => t.studentName))];
-    const recordedBy = await this.resolveRecordedBy(payment.paidBy, uniqueNames.join(', '), context);
-    const allocated = invoiceApps.reduce((s, a) => s + a.amount, 0);
-    const targetById = new Map(targets.map(t => [t.invoiceId, t]));
+    const sources = await loadReceiptSources(payment, this.receiptSourceLoaders(schoolId, context));
+    if (sources.kind !== 'allocation') {
+      throw new Error(`Payment ${payment.id} has an invoice; its receipt is the invoice's.`);
+    }
+    const studentNames = sources.studentNames.join(', ');
+    const [recordedBy, schoolName] = await Promise.all([
+      this.resolveRecordedBy(payment.paidBy, studentNames, context),
+      sources.invoice
+        ? Promise.resolve(sources.invoice.schoolName)
+        : this.identityClient.getSchoolName(schoolId, context).catch(() => null),
+    ]);
+    const lineItems = [
+      ...sources.invoiceRows.map(row => ({
+        description: `Invoice ${row.invoiceNumber} — ${row.studentName}`,
+        amount: row.amount,
+      })),
+      ...sources.previousBalanceRows.map(row => ({
+        description: [previousBalanceLabel('en'), row.studentName].filter(Boolean).join(' — '),
+        amount: row.amount,
+      })),
+    ];
+    const allocated = lineItems.reduce((sum, line) => sum + line.amount, 0);
 
     const receipt: Receipt = {
       receiptNumber: payment.receiptNumber || `RCP-${payment.id.substring(0, 8)}`,
       paymentId: payment.id,
-      invoiceNumber: `${invoiceApps.length} invoices`,
+      invoiceNumber:
+        sources.invoiceRows.length > 0 ? `${sources.invoiceRows.length} invoices` : previousBalanceLabel('en'),
       transactionId: payment.gatewayTransactionId || payment.id,
-      studentName: uniqueNames.join(', '),
-      studentId: first.studentId,
-      schoolName: first.schoolName,
+      studentName: studentNames,
+      studentId: sources.studentIds[0],
+      schoolName: schoolName ?? '',
       paidDate: payment.paidAt || payment.createdAt,
       amount: payment.amount,
       currency: payment.currency,
       gateway: payment.gateway,
       gatewayDisplayName: payment.gateway.charAt(0).toUpperCase() + payment.gateway.slice(1),
-      lineItems: invoiceApps.map(app => {
-        const target = targetById.get(app.invoiceId)!;
-        return {
-          description: `Invoice ${target.invoiceNumber} — ${target.studentName}`,
-          amount: app.amount,
-          taxAmount: 0,
-          total: app.amount,
-        };
-      }),
+      lineItems: lineItems.map(line => ({ ...line, taxAmount: 0, total: line.amount })),
       subtotal: allocated,
       taxTotal: 0,
       discountTotal: 0,
@@ -1319,7 +1323,26 @@ export class PaymentsService {
       },
       paidBy: recordedBy,
     };
-    return { receipt, ownershipStudentIds };
+    return { receipt, ownershipStudentIds: sources.studentIds };
+  }
+
+  /** How `loadReceiptSources` reads the rows a receipt is drawn from. */
+  private receiptSourceLoaders(schoolId: string, context: RequestContext): ReceiptSourceLoaders {
+    return {
+      getInvoices: (invoiceIds) =>
+        invoiceIds.length === 1
+          ? this.invoicesService.getEntity(schoolId, invoiceIds[0], context).then(inv => [inv])
+          : this.getTargetInvoiceEntities(schoolId, invoiceIds, context),
+      getAccountStudentName: async (studentId) => {
+        const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+        const account = await this.dynamoDBClient.getItem<BillingAccountEntity>(
+          client,
+          context.tenantId,
+          EntityKeyBuilder.billingAccount(schoolId, studentId),
+        );
+        return account?.studentName ?? null;
+      },
+    };
   }
 
   /**
@@ -1450,21 +1473,14 @@ export class PaymentsService {
     // invoice. All target entities load in one BatchGetItems; the FIRST
     // (canonical plan order) supplies the school-level context and the
     // renderer gets a per-invoice breakdown instead of line items.
-    const pdfInvoiceApps = (payment.applications ?? []).filter(
-      (a): a is Extract<PaymentApplication, { targetType: 'invoice' }> => a.targetType === 'invoice',
-    );
-    const isMultiTarget = !payment.invoiceId && pdfInvoiceApps.length >= 2;
 
     // Fan-out 1: invoice entity/entities (DDB) + branding (identity HTTP) +
     // template config (identity HTTP). Sprint 0.1 times each call
     // individually so the spike can isolate which call dominates
     // — not just the combined wall-clock of the Promise.all.
     const invoiceDdbStart = Date.now();
-    const invoicePromise = (
-      isMultiTarget
-        ? this.getTargetInvoiceEntities(schoolId, pdfInvoiceApps.map(a => a.invoiceId), context)
-        : this.invoicesService.getEntity(schoolId, payment.invoiceId!, context).then(inv => [inv])
-    ).then((result) => ({ result, ms: Date.now() - invoiceDdbStart }));
+    const invoicePromise = loadReceiptSources(payment, this.receiptSourceLoaders(schoolId, context))
+      .then((result) => ({ result, ms: Date.now() - invoiceDdbStart }));
 
     const brandingStart = Date.now();
     const brandingPromise = this.identityClient
@@ -1515,8 +1531,8 @@ export class PaymentsService {
       templatePromise,
       schoolNamePromise,
     ]);
-    const targetInvoices = invoiceTimed.result;
-    const invoice = targetInvoices[0];
+    const sources = invoiceTimed.result;
+    const invoice = sources.invoice;
     const brandingResult = brandingTimed.result;
     const templateResponse = templateTimed.result;
     const tAfterFanout1 = Date.now();
@@ -1527,18 +1543,20 @@ export class PaymentsService {
     // so the spike can attribute fan-out-2 cost. FB-4.5: a multi-target
     // payment has no single student — the roll-number/IEMIS block is
     // skipped and recordedBy falls back to the joined sibling names.
-    const multiStudentNames = [...new Set(targetInvoices.map(t => t.studentName))].join(', ');
+    const multiStudentNames = sources.kind === 'allocation' ? sources.studentNames.join(', ') : '';
     const studentInfoStart = Date.now();
     const studentInfoPromise = (
-      isMultiTarget
-        ? Promise.resolve(null)
-        : this.identityClient.getStudentInfo(invoice.studentId, context)
+      // Roll and IEMIS numbers identify ONE student; a receipt spanning
+      // several shows none.
+      sources.studentIds.length === 1
+        ? this.identityClient.getStudentInfo(sources.studentIds[0], context)
+        : Promise.resolve(null)
     ).then((result) => ({ result, ms: Date.now() - studentInfoStart }));
 
     const recordedByStart = Date.now();
     const recordedByPromise = this.resolveRecordedBy(
       payment.paidBy,
-      isMultiTarget ? multiStudentNames : invoice.studentName,
+      sources.kind === 'allocation' ? multiStudentNames : sources.invoice.studentName,
       context,
     ).then((result) => ({ result, ms: Date.now() - recordedByStart }));
 
@@ -1571,24 +1589,18 @@ export class PaymentsService {
     // fallback continues to work for callers that don't resolve.
     const buffer = await renderReceiptToPdfBuffer({
       payment: { ...payment, paidBy: recordedBy },
-      invoice: currentSchoolName ? { ...invoice, schoolName: currentSchoolName } : invoice,
+      invoice: invoice && currentSchoolName ? { ...invoice, schoolName: currentSchoolName } : invoice,
+      schoolName: currentSchoolName ?? undefined,
       branding: brandingResult.branding,
       urls: urlsWithOptimizedLogo,
       templateConfig,
       locale: resolvePrimaryLocale(templateConfig.labelLanguages),
       studentNumber: student?.studentNumber,
       emisStudentId: student?.emisStudentId,
-      ...(isMultiTarget
+      ...(sources.kind === 'allocation'
         ? {
-            multiTargetBreakdown: pdfInvoiceApps.map(app => {
-              const target = targetInvoices.find(t => t.invoiceId === app.invoiceId)!;
-              return {
-                invoiceId: app.invoiceId,
-                invoiceNumber: target.invoiceNumber,
-                studentName: target.studentName,
-                amount: app.amount,
-              };
-            }),
+            multiTargetBreakdown: sources.invoiceRows,
+            previousBalanceBreakdown: sources.previousBalanceRows,
           }
         : {}),
     });
@@ -2159,145 +2171,72 @@ export class PaymentsService {
       reason,
     });
 
-    // EPIC-FB FB-4.5 — multi-target family payment: void reverses EVERY
-    // application atomically (payment status + N invoice restores + per-
-    // account reversing ledger entries + M account updates in ONE
-    // transactWrite). The single-target path below keeps its pre-existing
-    // sequential structure untouched.
-    const voidInvoiceApps = (existing.applications ?? []).filter(
-      (a): a is Extract<PaymentApplication, { targetType: 'invoice' }> => a.targetType === 'invoice',
-    );
-    if (!existing.invoiceId && voidInvoiceApps.length >= 2) {
-      return this.voidMultiTargetPayment(schoolId, existing, voidInvoiceApps, reason, context);
-    }
+    // Every void is ONE transaction: the payment's status, each invoice it
+    // paid, the reversing ledger entries and the opening-balance counter move
+    // together or not at all. A payment written before `applications` existed
+    // paid exactly one invoice in full.
+    const invoiceLegs: InvoiceLeg[] = existing.applications
+      ? existing.applications.filter((a): a is InvoiceLeg => a.targetType === 'invoice')
+      : existing.invoiceId
+        ? [{ targetType: 'invoice', invoiceId: existing.invoiceId, amount: existing.amount }]
+        : [];
+    const openingLegs: OpeningLeg[] = (existing.applications ?? [])
+      .filter((a): a is Extract<PaymentApplication, { targetType: 'opening_balance' }> => a.targetType === 'opening_balance')
+      .map(a => ({ studentId: a.studentId ?? existing.studentId, amount: a.amount }));
 
-    const now = new Date().toISOString();
-    const updated = await this.dynamoDBClient.updateItem<PaymentEntity>(
-      client,
-      context.tenantId,
-      entityKey,
-      'SET #status = :newStatus, updatedAt = :now, metadata.voidReason = :reason, #v = #v + :one, gsi1sk = :newGsi1sk',
-      {
-        ':newStatus': 'cancelled',
-        ':now': now,
-        ':reason': reason,
-        ':one': 1,
-        ':currentVersion': existing.version,
-        ':newGsi1sk': GSIKeyBuilder.entitySort('PAYMENT', `cancelled#${now}`),
-      },
-      '#v = :currentVersion',
-      { '#status': 'status', '#v': 'version' },
-    );
-
-    // Pilot PD.2 hardening (Phase C SPEC-3 fix): for split payments,
-    // reverse the invoice by the INVOICE-allocated portion only, not
-    // the full payment.amount (over-credits the invoice by the
-    // opening-balance portion).
-    //
-    //   Legacy single-invoice payment (applications undefined OR
-    //   1 invoice entry) → reverse full existing.amount (unchanged).
-    //   Split payment (applications has invoice + opening entries) →
-    //   reverse only applications[invoice].amount.
-    const invoiceApp = existing.applications?.find(a => a.targetType === 'invoice');
-    const openingApp = existing.applications?.find(a => a.targetType === 'opening_balance');
-    const invoiceReversal = invoiceApp?.amount ?? existing.amount;
-
-    await this.invoicesService.reversePaymentOnInvoice(
-      schoolId,
-      existing.invoiceId,
-      invoiceReversal,
-      context,
-    );
-
-    // Post the void to the student account ledger as a NEGATIVE CREDIT
-    // rather than a positive debit. The account's `totalPaid` is defined
-    // as Σ(credit), so a debit restores `balance` while leaving
-    // `totalPaid` permanently inflated by every payment ever voided
-    // (#502 A3). The entry records the FULL payment amount; the
-    // openingBalanceSettled counter decrement (below) handles the
-    // opening-portion bookkeeping separately.
-    const accountKey = EntityKeyBuilder.billingAccount(schoolId, existing.studentId);
-    const account = await this.dynamoDBClient.getItem<BillingAccountEntity>(client, context.tenantId, accountKey);
-    if (account) {
-      await this.studentAccountsService.recordLedgerEntry(
-        account,
-        'adjustment',
-        paymentId,
-        `Payment ${existing.receiptNumber} voided: ${reason}`,
-        0,
-        -existing.amount,
-        context,
-      );
-    }
-
-    // Pilot PD.2 hardening (Phase C SPEC-1 fix): if the voided payment
-    // had an opening-balance allocation, decrement the
-    // openingBalanceSettled counter so openingBalanceRemaining returns
-    // to the pre-payment value. Sequential write (NOT in the same
-    // transaction as the invoice reversal) because voidPayment's
-    // existing structure already issues separate writes; the V1
-    // acceptable failure mode is a counter drift that operators
-    // recover via a manual setOpeningBalance revision (documented in
-    // PD.4.1 runbook).
-    if (openingApp && account) {
-      try {
-        await this.studentAccountsService.decrementOpeningBalanceSettled(
-          account.accountId,
-          openingApp.amount,
-          context,
-        );
-      } catch (err: any) {
-        // Defensive: if decrement fails, log + continue. The payment
-        // is already marked cancelled + ledger has the reversal entry;
-        // counter drift is operator-recoverable. Failure to surface
-        // would mask the bug; logging at WARN does.
-        this.logger.warn({
-          action: 'payment.void_opening_balance_decrement_failed',
-          paymentId,
-          schoolId,
-          accountId: account.accountId,
-          openingAmount: openingApp.amount,
-          error: err?.message ?? String(err),
-        });
-      }
-    }
-
-    return paymentEntityToDto(updated);
+    return this.voidAtomically(schoolId, existing, invoiceLegs, openingLegs, reason, context);
   }
 
   /**
-   * EPIC-FB FB-4.5 — atomic void of a multi-target family payment.
-   *
-   * ONE TransactWriteItems:
+   * Void a payment in ONE TransactWriteItems:
    *   [0]      payment Update → status 'cancelled' (version-conditioned)
-   *   [1..N]   per-target invoice restore (buildReversePaymentTransactItem)
-   *            in application order
-   *   [N+1..]  per affected account: reversing 'adjustment' ledger Puts
-   *            (credit = −that target's allocation, see the single-target
-   *            path for why the reversal is a negative credit) + the
-   *            account Update — the composite-helper shape, per account
+   *   [1..N]   per-invoice restore (buildReversePaymentTransactItem), in
+   *            application order
+   *   [N+1..]  per affected account: one reversing 'adjustment' ledger Put per
+   *            leg, then the account Update
    *
-   * No openingBalanceSettled handling: multi-target payments never touch
-   * opening balances (planner contract).
+   * The reversal is a NEGATIVE CREDIT, not a debit: `totalPaid` is Σ(credit),
+   * so a debit would restore `balance` while leaving `totalPaid` inflated by
+   * every payment ever voided (#502 A3).
+   *
+   * An opening-balance leg also lowers `openingBalanceSettled`, in the same
+   * account Update, so the remaining previous balance returns with the money.
    */
-  private async voidMultiTargetPayment(
+  private async voidAtomically(
     schoolId: string,
     existing: PaymentEntity,
-    invoiceApps: Array<{ targetType: 'invoice'; invoiceId: string; amount: number }>,
+    invoiceLegs: InvoiceLeg[],
+    openingLegs: OpeningLeg[],
     reason: string,
     context: RequestContext,
   ): Promise<Payment> {
+    if (invoiceLegs.length === 0 && openingLegs.length === 0) {
+      throw new BadRequestException({
+        code: FinanceErrors.NO_ALLOCATABLE_TARGETS,
+        message: `Payment ${existing.paymentId} records nothing it was applied to, so there is nothing to reverse.`,
+      });
+    }
+
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const now = new Date().toISOString();
 
-    const targets = await this.getTargetInvoiceEntities(
-      schoolId,
-      invoiceApps.map(a => a.invoiceId),
-      context,
-    );
+    const targets = invoiceLegs.length > 0
+      ? await this.getTargetInvoiceEntities(schoolId, invoiceLegs.map(a => a.invoiceId), context)
+      : [];
     const targetById = new Map(targets.map(t => [t.invoiceId, t]));
 
-    const orderedStudentIds = [...new Set(targets.map(t => t.studentId))];
+    const openingByStudentId = new Map<string, number>();
+    for (const leg of openingLegs) {
+      if (!leg.studentId) {
+        throw new ConflictException({
+          code: FinanceErrors.ACCOUNT_NOT_FOUND,
+          message: `Payment ${existing.paymentId} settled a previous balance but does not record whose.`,
+        });
+      }
+      openingByStudentId.set(leg.studentId, (openingByStudentId.get(leg.studentId) ?? 0) + leg.amount);
+    }
+
+    const orderedStudentIds = [...new Set([...targets.map(t => t.studentId), ...openingByStudentId.keys()])];
     const accountByStudentId = new Map<string, BillingAccountEntity>();
     for (const studentId of orderedStudentIds) {
       const account = await this.dynamoDBClient.getItem<BillingAccountEntity>(
@@ -2336,11 +2275,11 @@ export class PaymentsService {
       },
     ];
 
-    for (const app of invoiceApps) {
+    for (const leg of invoiceLegs) {
       transactItems.push(
         this.invoicesService.buildReversePaymentTransactItem(
-          targetById.get(app.invoiceId)!,
-          app.amount,
+          targetById.get(leg.invoiceId)!,
+          leg.amount,
           context,
         ).item,
       );
@@ -2348,10 +2287,10 @@ export class PaymentsService {
 
     for (const studentId of orderedStudentIds) {
       const account = accountByStudentId.get(studentId)!;
-      const accountApps = invoiceApps.filter(a => targetById.get(a.invoiceId)!.studentId === studentId);
-      const composite = this.studentAccountsService.buildCompositeLedgerTransactItems(
-        account,
-        accountApps.map(a => ({
+      const openingReversal = openingByStudentId.get(studentId) ?? 0;
+      const entries = invoiceLegs
+        .filter(a => targetById.get(a.invoiceId)!.studentId === studentId)
+        .map(a => ({
           entryType: 'adjustment' as const,
           referenceId: existing.paymentId,
           description:
@@ -2359,9 +2298,30 @@ export class PaymentsService {
             + `${targetById.get(a.invoiceId)!.invoiceNumber}`,
           debit: 0,
           credit: -a.amount,
-        })),
-        context,
-      );
+        }));
+      if (openingReversal > 0) {
+        entries.push({
+          entryType: 'adjustment' as const,
+          referenceId: existing.paymentId,
+          description: `Payment ${existing.receiptNumber} voided: ${reason} → opening balance`,
+          debit: 0,
+          credit: -openingReversal,
+        });
+      }
+      const composite = this.studentAccountsService.buildCompositeLedgerTransactItems(account, entries, context);
+
+      if (openingReversal > 0) {
+        const accountUpdate = composite.items[composite.items.length - 1].Update!;
+        accountUpdate.UpdateExpression += ', openingBalanceSettled = openingBalanceSettled - :openingReversal';
+        accountUpdate.ExpressionAttributeValues = {
+          ...accountUpdate.ExpressionAttributeValues,
+          ':openingReversal': openingReversal,
+        };
+        // Refuses rather than clamps: a counter already below this amount
+        // means a double void or a corrupted counter, and hiding that would
+        // understate what the family still owes.
+        accountUpdate.ConditionExpression += ' AND openingBalanceSettled >= :openingReversal';
+      }
       transactItems.push(...composite.items);
     }
 
@@ -2372,25 +2332,26 @@ export class PaymentsService {
         const reasons = (err?.CancellationReasons as { Code?: string }[] | undefined) ?? [];
         const detail = reasons.map((r, i) => `op_${i}=${r?.Code ?? 'OK'}`).join(', ');
         this.logger.warn({
-          action: 'payment.multi_target_void_cancelled',
+          action: 'payment.void_cancelled',
           paymentId: existing.paymentId,
           schoolId,
           detail,
         });
         throw new ConflictException({
           code: FinanceErrors.CONCURRENT_UPDATE,
-          message: `Void rolled back due to concurrent modification. Reasons: ${detail}. Please retry.`,
+          message: `Void rolled back: nothing was changed. Reasons: ${detail}. Please retry.`,
         });
       }
       throw err;
     }
 
     this.logger.log({
-      action: 'payment.multi_target_voided',
+      action: 'payment.voided',
       paymentId: existing.paymentId,
       schoolId,
       familyId: existing.familyId,
-      reversedInvoiceIds: invoiceApps.map(a => a.invoiceId),
+      reversedInvoiceIds: invoiceLegs.map(a => a.invoiceId),
+      openingBalanceReversed: openingLegs.reduce((sum, l) => sum + l.amount, 0),
       accounts: orderedStudentIds,
       amount: existing.amount,
     });
@@ -2422,6 +2383,15 @@ export class PaymentsService {
 
     if (existing.status !== 'completed' && existing.status !== 'partially_refunded') {
       throw new BadRequestException({ code: FinanceErrors.PAYMENT_REFUND_NOT_ELIGIBLE, message: `Cannot refund a ${existing.status} payment` });
+    }
+
+    if (refundWouldStrandMoney(existing)) {
+      throw new BadRequestException({
+        code: FinanceErrors.PAYMENT_REFUND_PREVIOUS_BALANCE_UNSUPPORTED,
+        message:
+          'This payment settled a previous balance and has no invoice of its own, so it cannot be '
+          + 'refunded. Void it instead, and record a new payment for any amount that should stand.',
+      });
     }
 
     const existingRefunds = existing.refunds ?? [];
@@ -2602,7 +2572,7 @@ export class PaymentsService {
 
   /**
    * EPIC-FB FB-4.5 — atomic FULL refund of a multi-target family payment.
-   * Same composition as `voidMultiTargetPayment` (payment Update + N
+   * Same composition as `voidAtomically` (payment Update + N
    * invoice restores + per-account 'refund' ledger entries + M account
    * updates in ONE transactWrite); the payment Update writes the refunds
    * array + terminal 'refunded' status instead of a void.
@@ -2839,9 +2809,13 @@ export class PaymentsService {
         const enrichment = entity.invoiceId ? invoiceMap.get(entity.invoiceId) : undefined;
         // FB-4.5 — multi-target family payments have no single invoice;
         // the CSV invoice column reads `multiple (N)`.
+        const invoiceCount = entity.applicationInvoiceIds?.length ?? 0;
+        const settledPreviousBalance = (entity.applications ?? []).some(a => a.targetType === 'opening_balance');
         const invoiceCell = enrichment?.invoiceNumber
           || entity.invoiceId?.slice(0, 8)
-          || `multiple (${entity.applicationInvoiceIds?.length ?? 0})`;
+          || (settledPreviousBalance
+            ? (invoiceCount > 0 ? `multiple (${invoiceCount}) + previous balance` : 'previous balance')
+            : `multiple (${invoiceCount})`);
         yield `${escapeCsv(entity.receiptNumber || entity.paymentId.slice(0, 8))},${escapeCsv(enrichment?.studentName || '')},${escapeCsv(invoiceCell)},${entity.amount},${escapeCsv(entity.gateway)},${escapeCsv(entity.status)},${escapeCsv(entity.paidAt || '')},${escapeCsv(entity.createdAt)}\n`;
         totalRows++;
       }

@@ -239,18 +239,66 @@ describe('paymentResponseSchema — PD.2.1 applications discriminated union', ()
       ).toThrow(/must reference distinct invoiceIds/);
     });
 
-    it("rejects more than ONE 'opening_balance' application", () => {
+    const STUDENT_A = '33333333-3333-4333-8333-333333333333';
+    const STUDENT_B = '44444444-4444-4444-8444-444444444444';
+
+    it("rejects several 'opening_balance' applications that do not each name a student", () => {
       expect(() =>
         paymentResponseSchema.parse({
           ...VALID_BASE,
           invoiceId: null,
+          studentAccountId: null,
           amount: 2000,
           applications: [
             { targetType: 'opening_balance', amount: 1000 },
-            { targetType: 'opening_balance', amount: 1000 },
+            { targetType: 'opening_balance', amount: 1000, studentId: STUDENT_A },
           ],
         }),
-      ).toThrow(/At most one 'opening_balance' application/);
+      ).toThrow(/each must name a distinct studentId/);
+    });
+
+    it("rejects two 'opening_balance' applications for the same student", () => {
+      expect(() =>
+        paymentResponseSchema.parse({
+          ...VALID_BASE,
+          invoiceId: null,
+          studentAccountId: null,
+          amount: 2000,
+          applications: [
+            { targetType: 'opening_balance', amount: 1000, studentId: STUDENT_A },
+            { targetType: 'opening_balance', amount: 1000, studentId: STUDENT_A },
+          ],
+        }),
+      ).toThrow(/each must name a distinct studentId/);
+    });
+
+    it('accepts one opening balance per sibling; the row then belongs to no single account', () => {
+      const row = {
+        ...VALID_BASE,
+        invoiceId: null,
+        studentAccountId: null,
+        amount: 1200,
+        applications: [
+          { targetType: 'opening_balance', amount: 500, studentId: STUDENT_A },
+          { targetType: 'opening_balance', amount: 700, studentId: STUDENT_B },
+        ],
+      };
+      expect(paymentResponseSchema.parse(row).applications).toHaveLength(2);
+      expect(() => paymentResponseSchema.parse({ ...row, studentAccountId: VALID_BASE.studentAccountId })).toThrow(
+        /top-level studentAccountId must be null/,
+      );
+    });
+
+    it('accepts a single opening balance that names its student, and a legacy one that does not', () => {
+      const one = (leg: Record<string, unknown>) =>
+        paymentResponseSchema.parse({
+          ...VALID_BASE,
+          invoiceId: null,
+          amount: 1000,
+          applications: [{ targetType: 'opening_balance', amount: 1000, ...leg }],
+        });
+      expect(one({ studentId: STUDENT_A }).applications![0]).toMatchObject({ studentId: STUDENT_A });
+      expect(one({}).applications![0]).not.toHaveProperty('studentId');
     });
 
     it('rejects when an invoice entry appears AFTER the opening_balance entry (generalized ledger ordering)', () => {
@@ -356,7 +404,7 @@ describe('paymentResponseSchema — PD.2.1 applications discriminated union', ()
       expect(thrown).toBeDefined();
       const messages = thrown.errors.map((e: any) => e.message).join(' | ');
       expect(messages).toMatch(/Sum of applications/);
-      expect(messages).toMatch(/At most one 'opening_balance'/);
+      expect(messages).toMatch(/each must name a distinct studentId/);
       expect(messages).toMatch(/must appear BEFORE the 'opening_balance'/);
       expect(messages).toMatch(/top-level invoiceId must be null\/undefined/);
     });

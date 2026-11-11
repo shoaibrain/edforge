@@ -67,6 +67,14 @@ export interface MonthlyCollection {
 export interface DashboardSummary {
   totalInvoiced: number;
   totalCollected: number;
+  /**
+   * Money received against previous (opening) balances in the period.
+   *
+   * `totalCollected` is what has been paid on INVOICES, so it never includes
+   * this, and neither does `collectionRate`: a previous balance was not
+   * invoiced here. Cash actually received is the two added together.
+   */
+  previousBalanceCollected: number;
   outstanding: number;
   /**
    * EPIC-FB FB-0.1(d) — overdue EXPOSURE: stored-`overdue` amountDue PLUS
@@ -350,7 +358,11 @@ export class DashboardService {
     // S3-T6: Monthly collection summary
     const monthlyMap = new Map<string, MonthlyCollection>();
 
+    let previousBalanceCollected = 0;
     for (const pay of completedPayments) {
+      for (const app of pay.applications ?? []) {
+        if (app.targetType === 'opening_balance') previousBalanceCollected += app.amount;
+      }
       const gateway = pay.gateway || 'unknown';
       paymentsByGateway[gateway] = (paymentsByGateway[gateway] || 0) + 1;
 
@@ -408,6 +420,7 @@ export class DashboardService {
     const summary: DashboardSummary = {
       totalInvoiced: roundMoney(totalInvoiced),
       totalCollected: roundMoney(totalCollected),
+      previousBalanceCollected: roundMoney(previousBalanceCollected),
       outstanding: roundMoney(outstanding),
       overdue: roundMoney(overdue),
       collectionRate,

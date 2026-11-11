@@ -233,6 +233,53 @@ describe('getReceipt — multi-target JSON breakdown (FB-4.5)', () => {
   });
 });
 
+describe('getReceipt — a payment with no invoice at all (previous balance only)', () => {
+  const STUDENT = '77777777-7777-4777-8777-777777777777';
+  const rows = () => new Map<string, any>([
+    [`PAYMENT#${SCHOOL_ID}#${PAYMENT_ID}`, {
+      ...multiPaymentEntity(),
+      amount: 1000,
+      studentAccountId: 'acct-1',
+      studentId: STUDENT,
+      applicationInvoiceIds: [],
+      applications: [{ targetType: 'opening_balance', amount: 1000, studentId: STUDENT }],
+    }],
+    [`BILLING_ACCOUNT#${SCHOOL_ID}#${STUDENT}`, { accountId: 'acct-1', studentId: STUDENT, studentName: 'Chandra Rai' }],
+  ]);
+
+  it('lists the previous balance as its one line, with the school name looked up', async () => {
+    const { service, dynamoDBClient, identityClient } = buildService(rows());
+    identityClient.getSchoolName = jest.fn().mockResolvedValue('Saraswati School');
+
+    const { receipt, ownershipStudentIds } = await service.getReceiptWithOwnershipTargets(SCHOOL_ID, PAYMENT_ID, ctx);
+
+    expect(dynamoDBClient.batchGetItems).not.toHaveBeenCalled();
+    expect(receipt).toMatchObject({
+      invoiceNumber: 'Previous balance',
+      studentName: 'Chandra Rai',
+      studentId: STUDENT,
+      schoolName: 'Saraswati School',
+      subtotal: 1000,
+      grandTotal: 1000,
+    });
+    expect(receipt.lineItems).toEqual([
+      { description: 'Previous balance — Chandra Rai', amount: 1000, taxAmount: 0, total: 1000 },
+    ]);
+    // A parent must own this student to see the receipt.
+    expect(ownershipStudentIds).toEqual([STUDENT]);
+  });
+
+  it('still produces the receipt when the school name lookup fails', async () => {
+    const { service, identityClient } = buildService(rows());
+    identityClient.getSchoolName = jest.fn().mockRejectedValue(new Error('identity down'));
+
+    const receipt = await service.getReceipt(SCHOOL_ID, PAYMENT_ID, ctx);
+
+    expect(receipt.schoolName).toBe('');
+    expect(receipt.lineItems).toHaveLength(1);
+  });
+});
+
 describe('list consumers — null-invoiceId tolerance (FB-4.5)', () => {
   it('listBySchool: multi rows list without single-invoice enrichment; batch keys exclude nulls', async () => {
     const single = singlePaymentEntity();
@@ -553,5 +600,87 @@ describe('listByInvoice — round-3 B2 parent-scope multi-target redaction', () 
 
     expect(items[0].applications).toBeUndefined();
     expect(items[0].familyId).toBeUndefined();
+  });
+});
+
+describe('a payment that settled a previous balance and has no invoice of its own', () => {
+  const STUDENT = '77777777-7777-4777-8777-777777777777';
+  const SIBLING = '88888888-8888-4888-8888-888888888888';
+  const previousBalanceOnly = (): PaymentEntity => ({
+    ...multiPaymentEntity(),
+    amount: 1000,
+    studentAccountId: 'acct-1',
+    studentId: STUDENT,
+    applicationInvoiceIds: [],
+    applications: [{ targetType: 'opening_balance', amount: 1000, studentId: STUDENT }],
+  });
+  const paymentRow = (p: PaymentEntity) => new Map<string, any>([[`PAYMENT#${SCHOOL_ID}#${PAYMENT_ID}`, p]]);
+
+  it('refund is refused before anything is written, and says to void instead', async () => {
+    const { service, dynamoDBClient } = buildService(paymentRow(previousBalanceOnly()));
+    dynamoDBClient.updateItem = jest.fn();
+    dynamoDBClient.transactWrite = jest.fn();
+
+    await expect(
+      service.refund(SCHOOL_ID, PAYMENT_ID, { amount: 1000, reason: 'x' } as any, ctx),
+    ).rejects.toMatchObject({
+      response: { code: 'PAYMENT_REFUND_PREVIOUS_BALANCE_UNSUPPORTED', message: expect.stringMatching(/Void it instead/) },
+    });
+    expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
+    expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('a refund request is refused when it is made, not when it is later approved', async () => {
+    const dynamoDBClient: any = {
+      getClient: jest.fn().mockResolvedValue({}),
+      getItem: jest.fn().mockResolvedValue(previousBalanceOnly()),
+      putItem: jest.fn(),
+      getTableName: jest.fn().mockReturnValue('edforge-finance-test'),
+    };
+    const refunds = new RefundsService(dynamoDBClient, {} as any);
+
+    await expect(
+      refunds.create(SCHOOL_ID, { paymentId: PAYMENT_ID, invoiceId: INVOICE_A, amount: 100, reason: 'x' } as any, ctx),
+    ).rejects.toMatchObject({ response: { code: 'PAYMENT_REFUND_PREVIOUS_BALANCE_UNSUPPORTED' } });
+    expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
+  });
+
+  it('a parent must own the student whose previous balance was settled, invoice or not', async () => {
+    const invoiceRows: Array<[string, any]> = [
+      [`INVOICE#${SCHOOL_ID}#${INVOICE_A}`, invoiceEntity(INVOICE_A, 'student-1-uuid', 'Sunita Rai', 'INV-2083-0041')],
+      [`INVOICE#${SCHOOL_ID}#${INVOICE_B}`, invoiceEntity(INVOICE_B, 'student-2-uuid', 'Bikash Rai', 'INV-2083-0042')],
+    ];
+    const family: PaymentEntity = {
+      ...multiPaymentEntity(),
+      applications: [
+        ...multiPaymentEntity().applications!,
+        { targetType: 'opening_balance', amount: 300, studentId: SIBLING },
+      ],
+    };
+    const mixed = buildService(new Map([...paymentRow(family), ...invoiceRows]));
+    const only = buildService(paymentRow({ ...previousBalanceOnly(), studentId: null }));
+
+    expect((await mixed.service.getWithOwnershipTargets(SCHOOL_ID, PAYMENT_ID, ctx)).ownershipStudentIds).toEqual([
+      'student-1-uuid',
+      'student-2-uuid',
+      SIBLING,
+    ]);
+    expect((await only.service.getWithOwnershipTargets(SCHOOL_ID, PAYMENT_ID, ctx)).ownershipStudentIds).toEqual([STUDENT]);
+  });
+
+  it('CSV export names it a previous balance rather than "multiple (0)"', async () => {
+    const family: PaymentEntity = {
+      ...multiPaymentEntity(),
+      paymentId: 'family-pay',
+      applications: [...multiPaymentEntity().applications!, { targetType: 'opening_balance', amount: 300, studentId: SIBLING }],
+    };
+    const { service } = buildService(new Map(), [previousBalanceOnly(), family]);
+
+    const csv: string[] = [];
+    for await (const row of service.streamPaymentsCsvRows(SCHOOL_ID, ctx)) csv.push(row);
+
+    expect(csv.join('')).toContain('"previous balance"');
+    expect(csv.join('')).toContain('"multiple (2) + previous balance"');
+    expect(csv.join('')).not.toContain('multiple (0)');
   });
 });

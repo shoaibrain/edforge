@@ -52,6 +52,8 @@ import type {
  * specific mapping ("Cash" not "cash"; "Bank transfer" not "bank_transfer")
  * is presentation-layer, not domain-layer.
  */
+import { previousBalanceLabel } from './receipt-sources';
+
 const GATEWAY_DISPLAY: Record<string, string> = {
   cash: 'Cash',
   bank_transfer: 'Bank Transfer',
@@ -69,8 +71,20 @@ function gatewayDisplayName(gateway: string): string {
 export interface RenderReceiptInput {
   /** Source-of-truth payment (status MUST be `'completed'` — caller enforces). */
   payment: PaymentEntity;
-  /** Invoice the payment satisfies — supplies line items + student metadata. */
-  invoice: InvoiceEntity;
+  /**
+   * Invoice the payment satisfies — supplies line items + student metadata.
+   * Absent only for a payment that went to no invoice at all (a previous
+   * balance); `schoolName` then supplies the letterhead name.
+   */
+  invoice?: InvoiceEntity;
+  /** Letterhead school name when there is no invoice to take it from. */
+  schoolName?: string;
+  /**
+   * Previous-balance (opening balance) legs of a payment with no top-level
+   * invoice, one row each. They render as line items beside
+   * `multiTargetBreakdown`'s invoice rows.
+   */
+  previousBalanceBreakdown?: Array<{ studentName: string; amount: number }>;
   /** Identity-side branding sub-document; `null` when school hasn't configured. */
   branding: SchoolBrandingResponse | null;
   /** Short-lived signed S3 URLs for branding assets (10-min TTL). */
@@ -143,9 +157,10 @@ export interface RenderReceiptInput {
  */
 function buildApplicationsNote(
   payment: PaymentEntity,
-  invoice: InvoiceEntity,
+  invoice: InvoiceEntity | undefined,
   formatAmount: (n: number) => string,
   multiTargetNumbersById?: Map<string, string>,
+  previousBalanceShownAsRows = false,
 ): string | undefined {
   if (!payment.applications || payment.applications.length === 0) return undefined;
 
@@ -171,7 +186,7 @@ function buildApplicationsNote(
     if (app.targetType !== 'invoice') continue;
     const known = multiTargetNumbersById
       ? multiTargetNumbersById.has(app.invoiceId)
-      : app.invoiceId === invoice.invoiceId;
+      : app.invoiceId === invoice?.invoiceId;
     if (!known) {
       throw new Error(
         `Receipt rendering integrity check failed: payment ${payment.paymentId} `
@@ -179,15 +194,18 @@ function buildApplicationsNote(
         + `but the renderer was supplied `
         + (multiTargetNumbersById
           ? `a breakdown covering [${[...multiTargetNumbersById.keys()].join(', ')}]. `
-          : `invoice=${invoice.invoiceId}. `)
+          : `invoice=${invoice?.invoiceId}. `)
         + `Refusing to render rather than silently mis-attribute the receipt.`,
       );
     }
   }
 
+  // The rows already itemise every leg; a note would repeat them.
+  if (previousBalanceShownAsRows) return undefined;
+
   const lines = payment.applications.map(app => {
     if (app.targetType === 'invoice') {
-      const invoiceNumber = multiTargetNumbersById?.get(app.invoiceId) ?? invoice.invoiceNumber;
+      const invoiceNumber = multiTargetNumbersById?.get(app.invoiceId) ?? invoice?.invoiceNumber;
       return `${formatAmount(app.amount)} → invoice ${invoiceNumber}`;
     }
     return `${formatAmount(app.amount)} → previous balance (carry-forward)`;
@@ -195,22 +213,47 @@ function buildApplicationsNote(
   return `Applied: ${lines.join('; ')}.`;
 }
 
-export async function renderReceiptToPdfBuffer(input: RenderReceiptInput): Promise<Buffer> {
-  const { payment, invoice, branding, urls, templateConfig, locale, studentNumber, emisStudentId, multiTargetBreakdown } = input;
+/** The receipt's content, before any drawing. Exported so the mapping can be tested directly. */
+export function buildReceiptDocumentData(input: RenderReceiptInput): ReceiptDocumentData {
+  const { payment, locale, studentNumber, emisStudentId } = input;
+  const multiTargetBreakdown = input.multiTargetBreakdown ?? [];
+  const previousBalanceBreakdown = input.previousBalanceBreakdown ?? [];
 
   // FB-4.5 — a multi-target family payment (≥2 invoice applications, null
   // top-level invoiceId) cannot render from a single invoice's line items;
   // the caller MUST supply the breakdown. Fail loud, not wrong.
   const invoiceAppCount = (payment.applications ?? []).filter(a => a.targetType === 'invoice').length;
-  if (invoiceAppCount >= 2 && (!multiTargetBreakdown || multiTargetBreakdown.length === 0)) {
+  if (invoiceAppCount >= 2 && multiTargetBreakdown.length === 0) {
     throw new Error(
       `Receipt rendering failed: payment ${payment.paymentId} targets ${invoiceAppCount} invoices `
       + `but no multiTargetBreakdown was supplied to the renderer.`,
     );
   }
-  const isMultiTarget = !!multiTargetBreakdown && multiTargetBreakdown.length > 0;
+  // A receipt of an ALLOCATION (one row per invoice or previous balance the
+  // money went to) rather than of one invoice's line items.
+  const isMultiTarget = multiTargetBreakdown.length > 0 || previousBalanceBreakdown.length > 0;
+  if (!isMultiTarget && !input.invoice) {
+    throw new Error(
+      `Receipt rendering failed: payment ${payment.paymentId} was given neither an invoice `
+      + `nor a breakdown of what it was applied to.`,
+    );
+  }
+  // Only read outside allocation mode, where the check above guarantees it.
+  const invoice = input.invoice as InvoiceEntity;
+  const allocationRows = [
+    ...multiTargetBreakdown.map(b => ({
+      description: `Invoice ${b.invoiceNumber} — ${b.studentName}`,
+      studentName: b.studentName,
+      amount: b.amount,
+    })),
+    ...previousBalanceBreakdown.map(b => ({
+      description: [previousBalanceLabel(locale), b.studentName].filter(Boolean).join(' — '),
+      studentName: b.studentName,
+      amount: b.amount,
+    })),
+  ];
 
-  const taxableAmount = invoice.subtotal - invoice.discountTotal;
+  const taxableAmount = isMultiTarget ? 0 : invoice.subtotal - invoice.discountTotal;
 
   // PD.2.4 — currency is the same across invoice + payment + opening
   // balance (validated at recordManualPayment). Format with a stable
@@ -229,25 +272,24 @@ export async function renderReceiptToPdfBuffer(input: RenderReceiptInput): Promi
     isMultiTarget
       ? new Map(multiTargetBreakdown.map(b => [b.invoiceId, b.invoiceNumber]))
       : undefined,
+    previousBalanceBreakdown.length > 0,
   );
 
   // FB-4.5 — multi-target projections. Line items become one breakdown
   // row per target ("Invoice {n} — {student}"); the payment-level totals
   // collapse to the allocated sum (a payment receipt reports money
   // received — per-invoice tax/discount detail stays on each invoice).
-  const multiAllocated = isMultiTarget
-    ? multiTargetBreakdown.reduce((s, b) => s + b.amount, 0)
-    : 0;
-  const multiStudentNames = isMultiTarget
-    ? [...new Set(multiTargetBreakdown.map(b => b.studentName))].join(', ')
-    : '';
+  const multiAllocated = allocationRows.reduce((s, b) => s + b.amount, 0);
+  const multiStudentNames = [...new Set(allocationRows.map(b => b.studentName))].filter(Boolean).join(', ');
 
   const data: ReceiptDocumentData = {
     receiptNumber: payment.receiptNumber ?? `RCP-${payment.paymentId.substring(0, 8)}`,
     paidDate: payment.paidAt ?? payment.createdAt,
-    invoiceNumber: isMultiTarget
-      ? `${multiTargetBreakdown.length} invoices`
-      : invoice.invoiceNumber,
+    invoiceNumber: !isMultiTarget
+      ? invoice.invoiceNumber
+      : multiTargetBreakdown.length > 0
+        ? `${multiTargetBreakdown.length} invoices`
+        : previousBalanceLabel(locale),
     transactionId: payment.gatewayTransactionId ?? payment.paymentId,
     paymentMethod: gatewayDisplayName(payment.gateway),
     // `paidBy` on a cash payment is often the operator who recorded the
@@ -260,11 +302,11 @@ export async function renderReceiptToPdfBuffer(input: RenderReceiptInput): Promi
     emisStudentId,
     // Multi-target payments span students/grades — no single grade to show.
     gradeLevel: isMultiTarget ? undefined : invoice.gradeLevel,
-    academicYear: invoice.academicYear,
+    academicYear: input.invoice?.academicYear,
     billingPeriod: isMultiTarget ? undefined : invoice.billingPeriod,
     lineItems: isMultiTarget
-      ? multiTargetBreakdown.map((b) => ({
-          description: `Invoice ${b.invoiceNumber} — ${b.studentName}`,
+      ? allocationRows.map((b) => ({
+          description: b.description,
           amount: b.amount,
           taxAmount: 0,
           total: b.amount,
@@ -304,8 +346,15 @@ export async function renderReceiptToPdfBuffer(input: RenderReceiptInput): Promi
     status: 'paid',
   };
 
+  return data;
+}
+
+export async function renderReceiptToPdfBuffer(input: RenderReceiptInput): Promise<Buffer> {
+  const { payment, branding, urls, templateConfig, locale } = input;
+  const data = buildReceiptDocumentData(input);
+
   const pdfBranding: PdfBranding = {
-    schoolName: invoice.schoolName,
+    schoolName: input.invoice?.schoolName ?? input.schoolName ?? '',
     formalName: branding?.formalName,
     addressLines: branding?.addressLines,
     phone: branding?.phone,
