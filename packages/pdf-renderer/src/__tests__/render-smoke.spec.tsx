@@ -27,8 +27,12 @@ import { KeyValueTable } from '../components/KeyValueTable';
 import { LineItemTable } from '../components/LineItemTable';
 import { TotalsBlock } from '../components/TotalsBlock';
 import { SignatureLine } from '../components/SignatureLine';
-import { formatNumber, formatCurrency } from '../core/format';
+import { formatCurrency } from '../core/format';
+import { contentWidthPt } from '../core/measure';
 import { pickFontFamily } from '../core/fonts';
+
+const A4_CONTENT_WIDTH = contentWidthPt('A4', 'portrait', { left: 15, right: 15 });
+const renderMoney = (v: number): string => formatCurrency(v, 'NPR', { showSymbol: false });
 
 const PDF_MAGIC = Buffer.from('%PDF-', 'utf-8');
 
@@ -215,7 +219,8 @@ describe('KeyValueTable / LineItemTable / TotalsBlock / SignatureLine', () => {
               taxAmount: 'Tax',
               total: 'Total',
             }}
-            renderNumber={(v) => (v === undefined ? '' : formatNumber(v, 'south-asian'))}
+            renderMoney={renderMoney}
+            contentWidth={A4_CONTENT_WIDTH}
           />
         </Page>
       </Document>,
@@ -247,7 +252,8 @@ describe('KeyValueTable / LineItemTable / TotalsBlock / SignatureLine', () => {
               taxAmount: 'कर',
               total: 'जम्मा',
             }}
-            renderNumber={(v) => (v === undefined ? '' : formatNumber(v, 'south-asian'))}
+            renderMoney={renderMoney}
+            contentWidth={A4_CONTENT_WIDTH}
           />
         </Page>
       </Document>,
@@ -338,7 +344,8 @@ describe('end-to-end composition — all primitives + components together', () =
               taxAmount: '',
               total: 'Total',
             }}
-            renderNumber={(v) => (v === undefined ? '' : formatNumber(v, 'south-asian'))}
+            renderMoney={renderMoney}
+            contentWidth={A4_CONTENT_WIDTH}
           />
           <TotalsBlock
             entries={{ subtotal: 10500, grandTotal: 10500, amountDue: 10500 }}
