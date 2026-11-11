@@ -1,11 +1,9 @@
 import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
-import { FinanceEventsService } from '../common/services/finance-events.service';
 import { RefundRequestEntity, RefundStatus, createRefundRequestEntity } from '../common/entities/refund-request.entity';
 import { PaymentEntity, PaymentApplication } from '../common/entities/payment.entity';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { refundWouldStrandMoney } from '../payments/payment-shape';
-import { createCreditNoteEntity } from '../common/entities/credit-note.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import { refundRequestEntityToDto } from '../common/mappers/refund-request.mapper';
 import { AuditLoggerService, AuditAction } from '@app/logger';
@@ -16,10 +14,7 @@ export class RefundsService {
   private readonly logger = new Logger(RefundsService.name);
   private readonly auditLogger = new AuditLoggerService('finance-service');
 
-  constructor(
-    private readonly dynamoDBClient: DynamoDBClientService,
-    private readonly eventsService: FinanceEventsService,
-  ) {}
+  constructor(private readonly dynamoDBClient: DynamoDBClientService) {}
 
   // ---------------------------------------------------------------------------
   // Status transition validation
@@ -335,56 +330,26 @@ export class RefundsService {
     return this.applyTransition(client, context, schoolId, existing, 'processing');
   }
 
+  /**
+   * Refused. Completing a request used to mark it done and write a credit
+   * note, while the payment, its invoice and the ledger stayed as they were:
+   * the books said nothing had been returned. The money is returned by
+   * refunding the payment itself (`PaymentsService.refund`), which reverses
+   * all three in one transaction.
+   */
   async complete(
     schoolId: string,
     refundId: string,
-    gatewayRefundId: string | undefined,
     context: RequestContext,
   ): Promise<RefundRequest> {
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const existing = await this.getExistingEntity(client, context.tenantId, schoolId, refundId);
-
-    const extraFields: Record<string, any> = {
-      processedAt: new Date().toISOString(),
-    };
-    if (gatewayRefundId) {
-      extraFields.gatewayRefundId = gatewayRefundId;
-    }
-
-    const result = await this.applyTransition(client, context, schoolId, existing, 'completed', extraFields);
-
-    // Create a credit note automatically for the refunded amount
-    const creditNoteEntity = createCreditNoteEntity(
-      context.tenantId,
-      schoolId,
-      {
-        studentAccountId: `${schoolId}#${existing.studentId}`,
-        studentId: existing.studentId,
-        amount: existing.amount,
-        currency: existing.currency,
-        type: 'refund',
-        description: `Refund for payment ${existing.paymentId} — ${existing.reason}`,
-        effectiveDate: new Date().toISOString(),
-      },
-      context.userId,
+    this.logger.warn(
+      `complete refused (disabled): refundRequest=${refundId} school=${schoolId} user=${context.userId}`,
     );
-    await this.dynamoDBClient.putItem(client, creditNoteEntity);
-
-    this.eventsService.publishRefundProcessed(
-      context.tenantId,
-      schoolId,
-      existing.paymentId,
-      existing.refundId,
-      existing.amount,
-    ).catch(err => this.logger.error(`Failed to publish RefundProcessed: ${err.message}`));
-
-    this.auditLogger.log(
-      AuditAction.REFUND_COMPLETED,
-      { tenantId: context.tenantId, userId: context.userId, userEmail: context.email, userRole: context.role },
-      { type: 'REFUND_REQUEST', id: refundId },
-      { schoolId, amount: existing.amount, gatewayRefundId, creditNoteId: creditNoteEntity.creditNoteId },
-    );
-
-    return result;
+    throw new BadRequestException({
+      code: FinanceErrors.REFUND_REQUEST_COMPLETE_DISABLED,
+      message:
+        'Completing a refund request is disabled: it recorded the refund without returning the '
+        + 'money on the payment, the invoice or the account. Refund the payment itself instead.',
+    });
   }
 }
