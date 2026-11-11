@@ -7,7 +7,11 @@
  * These specs render each financial document with hostile content (long fee
  * names, Devanagari, a 70-character reference, lakh amounts with paisa, an
  * A5 page) and read back the computed layout, so the whole class of bug
- * fails CI instead of reaching a parent.
+ * fails the `pdf-renderer` CI workflow instead of reaching a parent.
+ *
+ * A pagination loop in react-pdf does not throw either: the render never
+ * returns. The row-count sweep at the end covers the case that hung one
+ * multi-page statement in about 60 before the table lost its bottom margin.
  */
 
 import * as React from 'react';
@@ -161,6 +165,7 @@ interface PlacedText {
   /** Absolute position of the text box's top-left corner. */
   x: number;
   y: number;
+  pageWidth: number;
   pageHeight: number;
   node: LayoutNode;
 }
@@ -169,10 +174,11 @@ function placedTexts(layout: LayoutNode): PlacedText[] {
   const out: PlacedText[] = [];
   (layout.children ?? []).forEach((page, pageIndex) => {
     const pageHeight = page.box?.height ?? 0;
+    const pageWidth = page.box?.width ?? 0;
     const walk = (node: LayoutNode, originX: number, originY: number) => {
       const x = originX + (node.box?.left ?? 0);
       const y = originY + (node.box?.top ?? 0);
-      if (node.type === 'TEXT') out.push({ page: pageIndex, x, y, pageHeight, node });
+      if (node.type === 'TEXT') out.push({ page: pageIndex, x, y, pageWidth, pageHeight, node });
       for (const child of node.children ?? []) walk(child, x, y);
     };
     walk(page, 0, 0);
@@ -187,12 +193,23 @@ function visibleWidth(line: LayoutLine): number {
   return line.xAdvance - trailing * 0.26 * fontSize;
 }
 
+/** A figure: an amount, quantity, percentage, date or dash. */
+const NUMERIC = /^[-−–]?[\d,.]*\d[\d,.%-]*$|^[–-]$/;
+
 function overflows(layout: LayoutNode): string[] {
   const problems: string[] = [];
-  for (const { node, y, pageHeight, page } of placedTexts(layout)) {
+  for (const { node, x, y, pageWidth, pageHeight, page } of placedTexts(layout)) {
+    const lines = node.lines ?? [];
+    const first = lines[0]?.string.trim() ?? '';
     if (y + (node.box?.height ?? 0) > pageHeight + TOLERANCE_PT) {
-      const first = node.lines?.[0]?.string.trim() ?? '';
       problems.push(`"${first.slice(0, 40)}…" runs off the bottom of page ${page + 1}`);
+    }
+    if (x < -TOLERANCE_PT || x + (node.box?.width ?? 0) > pageWidth + TOLERANCE_PT) {
+      problems.push(`"${first.slice(0, 40)}…" sits outside the width of page ${page + 1}`);
+    }
+    const whole = lines.map((l) => l.string).join('').trim();
+    if (lines.length > 1 && NUMERIC.test(whole.replace(/\s/g, ''))) {
+      problems.push(`figure "${whole}" wrapped onto ${lines.length} lines`);
     }
     const width = node.box?.width ?? 0;
     for (const line of node.lines ?? []) {
@@ -332,4 +349,92 @@ describe('long statements across pages', () => {
     expect(allText).toContain('re-presented');
     expect(overflows(layout)).toEqual([]);
   }, 60_000);
+});
+
+describe('narrow and short pages', () => {
+  it('keeps crore amounts and the description on an A5 invoice with wide margins', async () => {
+    const crore: LineItem = {
+      description: 'Annual hostel, mess and transport package for the academic year',
+      quantity: 1,
+      amount: 1234567890,
+      discount: 123456789,
+      taxRate: 13,
+      taxAmount: 160493826,
+      total: 1271604927,
+    };
+    const layout = await layoutOf(InvoicePdf as React.FC<never>, {
+      data: { ...invoiceData(), lineItems: [crore, ...HOSTILE_ITEMS] },
+      template: {
+        ...invoiceDescriptor.defaults('PABSON', 'ne-NP'),
+        pageSize: 'A5',
+        margins: { top: 25, right: 25, bottom: 25, left: 25 },
+      },
+      branding,
+      settings,
+    });
+    expect(overflows(layout)).toEqual([]);
+  }, 30_000);
+
+  it('prints the totals on a page too short to keep them whole', async () => {
+    const layout = await layoutOf(StatementPdf as React.FC<never>, {
+      data: statementData(HOSTILE_LEDGER),
+      // A5 landscape with letterhead margins: 164 pt of content.
+      template: {
+        ...statementDescriptor.defaults('PABSON', 'ne-NP'),
+        pageSize: 'A5',
+        orientation: 'landscape',
+        margins: { top: 55, right: 15, bottom: 35, left: 15 },
+        showRestatementNotice: false,
+      },
+      branding,
+      settings,
+    });
+    const allText = [...Array(pageCount(layout)).keys()].map((p) => textsOnPage(layout, p)).join(' ');
+    expect(allText).toContain('Total due');
+    expect(overflows(layout)).toEqual([]);
+  }, 60_000);
+});
+
+describe('characters the font lacks', () => {
+  it('prints a receipt note that carries the ledger arrow', async () => {
+    const layout = await layoutOf(ReceiptPdf as React.FC<never>, {
+      data: { ...receiptData(), notes: 'Applied: 5,000.00 → invoice INV-420-2606-0005; 1,000.00 → previous balance.' },
+      template: receiptDescriptor.defaults('PABSON', 'ne-NP'),
+      branding,
+      settings,
+    });
+    const allText = [...Array(pageCount(layout)).keys()].map((p) => textsOnPage(layout, p)).join(' ');
+    expect(allText).toContain('5,000.00 › invoice INV-420-2606-0005');
+    expect(allText).not.toContain('→');
+  }, 30_000);
+});
+
+describe('pagination always finishes', () => {
+  // Each count is a separate render; a regression shows up as a test that never
+  // returns, which the CI job's timeout turns into a failure.
+  it('renders statements of every length from 20 to 60 plain rows', async () => {
+    const plain = { date: '2026-11-11', description: 'Monthly tuition fee', debit: 100, credit: 0 };
+    for (let rows = 20; rows <= 60; rows += 1) {
+      const layout = await layoutOf(StatementPdf as React.FC<never>, {
+        data: statementData(Array.from({ length: rows }, () => plain)),
+        template: statementDescriptor.defaults('PABSON', 'ne-NP'),
+        branding,
+        settings,
+      });
+      expect([rows, overflows(layout)]).toEqual([rows, []]);
+    }
+  }, 180_000);
+
+  it('renders invoices of every length from 1 to 40 rows', async () => {
+    for (let rows = 1; rows <= 40; rows += 1) {
+      const items = Array.from({ length: rows }, (_, i) => HOSTILE_ITEMS[i % HOSTILE_ITEMS.length]);
+      const layout = await layoutOf(InvoicePdf as React.FC<never>, {
+        data: { ...invoiceData(), lineItems: items },
+        template: invoiceDescriptor.defaults('PABSON', 'ne-NP'),
+        branding,
+        settings,
+      });
+      expect([rows, overflows(layout)]).toEqual([rows, []]);
+    }
+  }, 180_000);
 });

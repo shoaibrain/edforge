@@ -7,17 +7,24 @@
  *  - Text columns take the remaining width and wrap between words. Words are
  *    never hyphenated; a token wider than the column is pre-wrapped at its own
  *    separators.
- *  - A row is not split across pages unless it is estimated taller than
- *    `UNSPLIT_ROW_MAX_PT` (react-pdf clips an unsplittable node taller than
- *    the page; a split row loses nothing). The header row repeats on every
- *    page the table spans.
- *  - `footer` (the totals) is never split. When the last row is short
- *    (`KEEP_WITH_FOOTER_ROW_MAX_PT`) it and the footer form one unsplittable
- *    block, so a total never appears without a row above it. A longer last
- *    row is laid out on its own: an unsplittable block must fit a page.
- *    `minPresenceAhead` is not used for this — under the repeating header
- *    react-pdf always judges that moving the row helps, and loops forever
- *    when row and footer cannot share any page.
+ *  - A row is not split across pages unless it is estimated too tall to keep
+ *    whole on this page size (`pageBreakLimits`): react-pdf clips an
+ *    unsplittable node taller than the page, while a split row loses nothing.
+ *    The header row repeats on every page the table spans.
+ *  - `footer` (the totals) is not split, and when the last row is short it and
+ *    the footer form one unsplittable block, so a total never appears without
+ *    a row above it. A longer last row is laid out on its own, and on a page
+ *    too short to hold a totals block the footer may split: an unsplittable
+ *    block must always fit the page.
+ *
+ * Why the table has bottom padding and no bottom margin, and rows carry no
+ * `minPresenceAhead`: react-pdf moves a node to the next page when it fits
+ * but its bottom margin (or `minPresenceAhead`) crosses the page end and more
+ * content follows. Its guard against doing that to a node already at the top
+ * of a page never holds below page padding or a repeating header, so a node
+ * that still cannot satisfy the rule on a fresh page is moved forever and the
+ * render never returns. A table remainder ending in the last few points of a
+ * page did exactly that: about 1 multi-page statement in 60.
  *
  * Why the text column is `flexGrow: 1, flexBasis: 0`: with an automatic basis,
  * react-pdf measures the text at the whole row width on the first layout pass
@@ -35,10 +42,10 @@ import { pickFontFamily } from '../core/fonts';
 import { keepWordsWhole, toPrintable, wrapLongTokens } from '../core/text';
 import {
   BODY_LINE_HEIGHT,
-  KEEP_WITH_FOOTER_ROW_MAX_PT,
+  DEFAULT_CONTENT_HEIGHT_PT,
   META_LINE_HEIGHT,
-  UNSPLIT_ROW_MAX_PT,
   estimateRowHeight,
+  pageBreakLimits,
   planLedger,
   type LedgerColumn,
   type LedgerDensity,
@@ -51,6 +58,11 @@ export interface LedgerTableProps {
   rows: readonly LedgerRow[];
   /** Width between the page margins, in points. See `contentWidthPt`. */
   contentWidth: number;
+  /**
+   * Height between the page margins, in points (`contentHeightPt`). Sets how
+   * tall a block the table may keep unsplit. Defaults to A4 portrait at 15 mm.
+   */
+  contentHeight?: number;
   /** Rendered after the last row and never split. Shares a page with the last row when that row is short. */
   footer?: React.ReactNode;
 }
@@ -58,7 +70,7 @@ export interface LedgerTableProps {
 const styles = StyleSheet.create({
   table: {
     flexDirection: 'column',
-    marginBottom: DEFAULT_SPACING.md,
+    paddingBottom: DEFAULT_SPACING.md,
   },
   headerRow: {
     flexDirection: 'row',
@@ -98,16 +110,23 @@ const styles = StyleSheet.create({
 
 const isRightAligned = (c: PlannedColumn) => c.kind !== 'text' && c.kind !== 'date';
 
-function cellBox(c: PlannedColumn, d: LedgerDensity) {
-  const padding = { paddingHorizontal: d.padX, paddingVertical: d.padY };
+function cellBox(c: PlannedColumn, d: LedgerDensity, padY: number) {
+  const padding = { paddingHorizontal: d.padX, paddingVertical: padY };
   return c.width === undefined
     ? { ...padding, flexGrow: 1, flexBasis: 0, minWidth: 0 }
     : { ...padding, width: c.width, minWidth: c.width, flexGrow: 0 };
 }
 
-export const LedgerTable: React.FC<LedgerTableProps> = ({ columns, rows, contentWidth, footer }) => {
+export const LedgerTable: React.FC<LedgerTableProps> = ({
+  columns,
+  rows,
+  contentWidth,
+  contentHeight = DEFAULT_CONTENT_HEIGHT_PT,
+  footer,
+}) => {
   const plan = planLedger(columns, rows, contentWidth);
-  const d = plan.density;
+  const limits = pageBreakLimits(contentHeight);
+  const densityOf = (c: PlannedColumn) => (c.width === undefined ? plan.density : plan.numericDensity);
 
   const prepare = (c: PlannedColumn, text: string, size: number) => {
     const printable = toPrintable(text);
@@ -115,14 +134,15 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({ columns, rows, content
   };
 
   const renderRow = (row: LedgerRow, index: number) => (
-    <View key={index} style={styles.row} wrap={estimateRowHeight(plan, row) > UNSPLIT_ROW_MAX_PT}>
+    <View key={index} style={styles.row} wrap={estimateRowHeight(plan, row) > limits.unsplitRowMax}>
       {plan.columns.map((c) => {
+        const d = densityOf(c);
         const cell = row[c.key];
         const empty = !cell || cell.primary === '';
         const primary = cell && !empty ? prepare(c, cell.primary, d.body) : (c.placeholder ?? '');
         const align = isRightAligned(c) ? styles.right : {};
         return (
-          <View key={c.key} style={cellBox(c, d)}>
+          <View key={c.key} style={cellBox(c, d, plan.density.padY)}>
             <Text
               hyphenationCallback={keepWordsWhole}
               style={[
@@ -154,18 +174,18 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({ columns, rows, content
 
   const last = plan.rows.length - 1;
   const groupLastRow =
-    !!footer && last >= 0 && estimateRowHeight(plan, plan.rows[last]) <= KEEP_WITH_FOOTER_ROW_MAX_PT;
+    !!footer && last >= 0 && estimateRowHeight(plan, plan.rows[last]) <= limits.keepWithFooterMax;
 
   return (
     <View style={styles.table}>
       <View style={styles.headerRow} fixed>
         {plan.columns.map((c) => (
-          <View key={c.key} style={cellBox(c, d)}>
+          <View key={c.key} style={cellBox(c, densityOf(c), plan.density.padY)}>
             <Text
               hyphenationCallback={keepWordsWhole}
               style={[
                 styles.header,
-                { fontSize: d.header, fontFamily: pickFontFamily(c.header) },
+                { fontSize: densityOf(c).header, fontFamily: pickFontFamily(c.header) },
                 isRightAligned(c) ? styles.right : {},
               ]}
             >
@@ -176,7 +196,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({ columns, rows, content
       </View>
       {plan.rows.map((row, i) => (i === last && groupLastRow ? null : renderRow(row, i)))}
       {footer ? (
-        <View wrap={false}>
+        <View wrap={!limits.keepFooterWhole}>
           {groupLastRow ? renderRow(plan.rows[last], last) : null}
           <View style={styles.footer}>{footer}</View>
         </View>

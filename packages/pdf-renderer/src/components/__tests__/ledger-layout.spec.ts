@@ -1,12 +1,15 @@
-import { contentWidthPt } from '../../core/measure';
+import { contentHeightPt, contentWidthPt } from '../../core/measure';
 import {
   BODY_LINE_HEIGHT,
   COMFORTABLE,
   COMPACT,
   META_LINE_HEIGHT,
+  DEFAULT_CONTENT_HEIGHT_PT,
+  FLOOR_TEXT_WIDTH_PT,
+  MIN_TEXT_WIDTH_PT,
   NUMERIC_BUDGET,
-  UNSPLIT_ROW_MAX_PT,
   estimateRowHeight,
+  pageBreakLimits,
   planLedger,
   type LedgerColumn,
   type LedgerRow,
@@ -14,6 +17,7 @@ import {
 
 const A4 = contentWidthPt('A4', 'portrait', { left: 15, right: 15 });
 const A5 = contentWidthPt('A5', 'portrait', { left: 12, right: 12 });
+const UNSPLIT_ROW_MAX_PT = pageBreakLimits(DEFAULT_CONTENT_HEIGHT_PT).unsplitRowMax;
 
 const STATEMENT_COLUMNS: LedgerColumn[] = [
   { key: 'date', header: 'Date', kind: 'date' },
@@ -74,7 +78,9 @@ describe('planLedger widths', () => {
 
   it('never goes below the floor for short values', () => {
     const plan = planLedger(STATEMENT_COLUMNS, [statementRow('1.00', undefined, '1.00')], A4);
-    expect(widthOf(plan, 'charges')).toBe(COMFORTABLE.minWidth.money);
+    // The bold "Payments" header needs a point or two more than the floor.
+    expect(widthOf(plan, 'charges')).toBeGreaterThanOrEqual(COMFORTABLE.minWidth.money);
+    expect(widthOf(plan, 'charges')).toBeLessThanOrEqual(COMFORTABLE.minWidth.money + 2);
     expect(widthOf(plan, 'date')).toBe(COMFORTABLE.minWidth.date);
   });
 
@@ -120,6 +126,38 @@ describe('planLedger when the numbers need more room', () => {
     }
   });
 
+  const fitsOnPage = (plan: ReturnType<typeof planLedger>, width: number) => {
+    const fixed = plan.columns.reduce((sum, c) => sum + (c.width ?? 0), 0);
+    return fixed + plan.textWidth + plan.density.padX * 2 <= width + 0.01;
+  };
+
+  it('sets the numbers smaller rather than squeeze the description below its minimum', () => {
+    const lakhs = invoiceRow({ amount: '1,23,45,678.00', total: '1,23,45,678.00', discount: '1,00,000.00' });
+    const width = contentWidthPt('A5', 'portrait', { left: 15, right: 15 });
+    const plan = planLedger(INVOICE_COLUMNS, [lakhs], width);
+    expect(plan.textWidth).toBeGreaterThanOrEqual(MIN_TEXT_WIDTH_PT);
+    expect(plan.numericDensity.body).toBeLessThan(plan.density.body);
+    expect(fitsOnPage(plan, width)).toBe(true);
+  });
+
+  it('keeps every column on the page even when the minimum cannot be met', () => {
+    const crore = invoiceRow({
+      amount: '1,23,45,67,890.00',
+      discount: '12,34,56,789.00',
+      taxAmount: '16,04,93,826.00',
+      total: '1,27,16,04,927.00',
+    });
+    const width = contentWidthPt('A5', 'portrait', { left: 25, right: 25 });
+    const plan = planLedger(INVOICE_COLUMNS, [crore], width);
+    expect(plan.textWidth).toBeGreaterThanOrEqual(FLOOR_TEXT_WIDTH_PT);
+    expect(fitsOnPage(plan, width)).toBe(true);
+  });
+
+  it('leaves the numbers at full size when the description has room', () => {
+    const plan = planLedger(STATEMENT_COLUMNS, [statementRow('20,000.00')], A4);
+    expect(plan.numericDensity).toBe(plan.density);
+  });
+
   it('folds a rate into a tax cell that is otherwise empty', () => {
     const plan = planLedger(INVOICE_COLUMNS, [invoiceRow({ taxAmount: undefined }), invoiceRow()], A5);
     expect(plan.rows[0].taxAmount).toEqual({ primary: '', secondary: '13%' });
@@ -153,5 +191,32 @@ describe('estimateRowHeight', () => {
     const voided = `Payment RCP-420-2611-0041 voided: ${'x'.repeat(10).concat(' ').repeat(46)}· invoice INV-420-2606-0005`;
     const plan = planLedger(STATEMENT_COLUMNS, [{ ...statementRow('1.00'), description: { primary: voided } }], A4);
     expect(estimateRowHeight(plan, plan.rows[0])).toBeLessThan(UNSPLIT_ROW_MAX_PT);
+  });
+});
+
+describe('pageBreakLimits', () => {
+  it('uses the full limits on the production A4 page', () => {
+    expect(pageBreakLimits(DEFAULT_CONTENT_HEIGHT_PT)).toEqual({
+      unsplitRowMax: 240,
+      keepWithFooterMax: 120,
+      keepFooterWhole: true,
+    });
+  });
+
+  it('keeps a shorter last row with the totals on A5 with letterhead margins', () => {
+    const height = contentHeightPt('A5', 'portrait', { top: 55, bottom: 35 });
+    const limits = pageBreakLimits(height);
+    expect(limits.unsplitRowMax).toBe(240);
+    expect(limits.keepWithFooterMax).toBeGreaterThan(40);
+    expect(limits.keepWithFooterMax).toBeLessThan(120);
+    expect(limits.keepFooterWhole).toBe(true);
+  });
+
+  it('keeps nothing whole that a short page could not hold', () => {
+    const height = contentHeightPt('A5', 'landscape', { top: 55, bottom: 35 });
+    const limits = pageBreakLimits(height);
+    expect(limits.unsplitRowMax).toBeLessThan(height - 60);
+    expect(limits.keepWithFooterMax).toBeLessThan(0);
+    expect(limits.keepFooterWhole).toBe(false);
   });
 });

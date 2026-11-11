@@ -76,8 +76,15 @@ describe('wrapLongTokens', () => {
     for (const line of lines) expect(textWidthPt(line, 10)).toBeLessThanOrEqual(WIDTH);
   });
 
-  it('leaves Devanagari text to the engine', () => {
-    const text = 'वार्षिक परीक्षा शुल्क तथा प्रयोगात्मक परीक्षा शुल्क (कक्षा १२)';
-    expect(wrapLongTokens(text, 40, 10)).toBe(text);
+  it('breaks a long Devanagari token only at its own separators', () => {
+    const token = 'वार्षिक-परीक्षा-शुल्क/प्रयोगात्मक-परीक्षा-शुल्क';
+    const wrapped = wrapLongTokens(token, 60, 10);
+    expect(wrapped.replace(/\n/g, '')).toBe(token);
+    for (const line of wrapped.split('\n').slice(0, -1)) expect(line).toMatch(/[-/]$/);
+  });
+
+  it('never cuts inside a Devanagari word that has no separator', () => {
+    const word = 'प्रयोगात्मकपरीक्षाशुल्क';
+    expect(wrapLongTokens(word, 20, 10)).toBe(word);
   });
 });

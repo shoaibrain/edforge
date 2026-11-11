@@ -52,17 +52,23 @@ const DEVANAGARI = /[ऀ-ॿ]/;
 /**
  * Break any whitespace-delimited token wider than `maxWidthPt` onto several
  * lines, cutting after its own separators (- / _ . :) so no character is lost
- * and none is invented. A token with no usable separator is cut at the width.
- * Shorter tokens, and Devanagari text, are returned unchanged.
+ * and none is invented. A Latin token with no usable separator is cut at the
+ * width. A Devanagari token is only cut at separators: cutting between code
+ * points could split a conjunct or detach a vowel sign, which changes what the
+ * word says. Tokens that fit are returned unchanged.
  */
 export function wrapLongTokens(text: string, maxWidthPt: number, fontSize: number): string {
   return text
     .split(/( +)/)
     .map((token) => {
-      if (DEVANAGARI.test(token) || textWidthPt(token, fontSize) <= maxWidthPt) return token;
+      if (textWidthPt(token, fontSize) <= maxWidthPt) return token;
+      const devanagari = DEVANAGARI.test(token);
+      const pieces = token
+        .split(SEPARATOR_BOUNDARY)
+        .flatMap((p) => (devanagari ? [p] : cutToWidth(p, maxWidthPt, fontSize)));
       const lines: string[] = [];
       let line = '';
-      for (const piece of token.split(SEPARATOR_BOUNDARY).flatMap((p) => cutToWidth(p, maxWidthPt, fontSize))) {
+      for (const piece of pieces) {
         if (line && textWidthPt(line + piece, fontSize) > maxWidthPt) {
           lines.push(line);
           line = piece;
