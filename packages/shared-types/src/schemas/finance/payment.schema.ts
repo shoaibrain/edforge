@@ -344,16 +344,33 @@ export type InitiatePaymentResponse = z.infer<typeof initiatePaymentResponseSche
 // ============================================================================
 
 /**
- * Request-side allocation entry for a multi-target manual payment: pays
- * part (or all) of ONE invoice. Distinct from `paymentApplicationSchema`
- * (the response-side breakdown) — clients never target opening balance
- * directly; the service allocates any remainder there per the existing
- * single-target rule.
+ * Request-side allocation entry that pays part (or all) of ONE invoice.
+ * `targetType` may be omitted: an entry with an `invoiceId` is an invoice
+ * entry (the pre-existing shape).
  */
-export const manualPaymentApplicationInputSchema = z.object({
+export const manualPaymentInvoiceApplicationInputSchema = z.object({
+  targetType: z.literal('invoice').optional(),
   invoiceId: uuidSchema,
   amount: z.number().positive().max(10_000_000),
 });
+
+/**
+ * Request-side allocation entry that pays toward ONE student's previous
+ * (opening) balance. Strict, so an entry that names both an invoice and a
+ * previous balance is rejected rather than read as one of them.
+ */
+export const manualPaymentOpeningBalanceApplicationInputSchema = z
+  .object({
+    targetType: z.literal('opening_balance'),
+    studentId: uuidSchema,
+    amount: z.number().positive().max(10_000_000),
+  })
+  .strict();
+
+export const manualPaymentApplicationInputSchema = z.union([
+  manualPaymentOpeningBalanceApplicationInputSchema,
+  manualPaymentInvoiceApplicationInputSchema,
+]);
 
 export type ManualPaymentApplicationInput = z.infer<typeof manualPaymentApplicationInputSchema>;
 
@@ -365,12 +382,14 @@ export type ManualPaymentApplicationInput = z.infer<typeof manualPaymentApplicat
  *     the invoice and any remainder to the account's opening balance;
  *     unallocatable leftover rejected (`PAYMENT_EXCEEDS_ALLOCATABLE`).
  *
- *   - MULTI-TARGET (EPIC-FB FB-4.1 — one cheque settles several siblings'
- *     invoices): `applications` set (1..20 entries, DISTINCT invoices;
- *     same school + currency enforced service-side), `invoiceId` absent.
- *     `familyId` may stamp the family for reporting. Σ(applications)
- *     must not exceed `amount`; remainder handling follows the same
- *     no-credit-memo rule as single-target.
+ *   - EXPLICIT ALLOCATION: `applications` set, `invoiceId` absent. Each
+ *     entry pays an invoice or a student's previous (opening) balance, and
+ *     the amounts must add up to `amount` exactly (the service rejects a
+ *     difference: nothing is allocated implicitly). Up to 20 entries;
+ *     distinct invoices; one previous-balance entry per student. Valid
+ *     combinations: two or more invoices, or at least one previous-balance
+ *     entry with any number of invoices. `familyId` may stamp the family for
+ *     reporting.
  *
  * Exactly ONE of `invoiceId` / `applications` must be provided
  * (superRefine below).
@@ -379,13 +398,12 @@ export const recordManualPaymentSchema = z.object({
   /** Single-target shape. Mutually exclusive with `applications`. */
   invoiceId: uuidSchema.optional(),
   /**
-   * Multi-target shape (FB-4.1). Mutually exclusive with `invoiceId`.
-   * Min 2: a one-target payment MUST use the single `invoiceId` shape —
-   * a 1-entry multi row would violate the response representation matrix
-   * (1 invoice application => top-level scalars present) and every
-   * consumer's `length >= 2` multi discrimination (review P1-1).
+   * Explicit allocation. Mutually exclusive with `invoiceId`. ONE invoice on
+   * its own MUST use the single `invoiceId` shape (review P1-1); see the
+   * superRefine for the combinations allowed. The 20-entry cap keeps the
+   * write inside one DynamoDB transaction.
    */
-  applications: z.array(manualPaymentApplicationInputSchema).min(2).max(20).optional(),
+  applications: z.array(manualPaymentApplicationInputSchema).min(1).max(20).optional(),
   /** EPIC-FB FB-4.1 — optional family stamp for reporting/rollups. */
   familyId: uuidSchema.optional(),
   gateway: z.enum(['cash', 'bank_transfer', 'cheque']),
@@ -416,7 +434,7 @@ export const recordManualPaymentSchema = z.object({
   }
 
   if (dto.applications) {
-    const targetIds = dto.applications.map(a => a.invoiceId);
+    const targetIds = dto.applications.flatMap(a => ('invoiceId' in a ? [a.invoiceId] : []));
     if (new Set(targetIds).size !== targetIds.length) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -425,8 +443,38 @@ export const recordManualPaymentSchema = z.object({
       });
     }
 
-    // Over-allocation is always invalid. Under-allocation is left to the
-    // service (remainder → opening balance, or PAYMENT_EXCEEDS_ALLOCATABLE).
+    const openingStudentIds = dto.applications.flatMap(a => ('studentId' in a ? [a.studentId] : []));
+    if (new Set(openingStudentIds).size !== openingStudentIds.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['applications'],
+        message: `applications[] may carry at most one 'opening_balance' entry per student.`,
+      });
+    }
+
+    if (targetIds.length < 2 && openingStudentIds.length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['applications'],
+        message:
+          `applications[] needs at least two invoices, or an 'opening_balance' entry; `
+          + `use 'invoiceId' to pay a single invoice.`,
+      });
+    }
+
+    // A payment that settles a previous balance may have no invoice to anchor
+    // a duplicate check on, so a retried request must be recognisable by key.
+    if (openingStudentIds.length > 0 && dto.idempotencyKey === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['idempotencyKey'],
+        message: `idempotencyKey is required when applications[] includes an 'opening_balance' entry.`,
+      });
+    }
+
+    // Over-allocation is always invalid. Under-allocation is also refused,
+    // by the service (PAYMENT_EXCEEDS_ALLOCATABLE): the entries must add up to
+    // `amount`, and nothing is allocated implicitly.
     // Same ±0.01 tolerance as the response-side sum invariant (SPEC-14).
     const allocated = dto.applications.reduce((s, a) => s + a.amount, 0);
     if (allocated - dto.amount > 0.01) {

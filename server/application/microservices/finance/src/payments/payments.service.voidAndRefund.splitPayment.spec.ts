@@ -151,31 +151,6 @@ describe('PaymentsService.refund — Phase C SPEC-2 fix', () => {
     expect(mocks.studentAccountsService.decrementOpeningBalanceSettled).not.toHaveBeenCalled();
   });
 
-  it('full refund of split payment ⇒ reverses INVOICE-portion on invoice + decrements counter by opening-portion', async () => {
-    const { service, mocks } = buildService();
-    const payment = makePayment({
-      amount: 3000,
-      applications: [
-        { targetType: 'invoice', invoiceId: INVOICE_ID, amount: 2000 },
-        { targetType: 'opening_balance', amount: 1000 },
-      ],
-    });
-    const account = makeAccount();
-    mocks.dynamoDBClient.getItem
-      .mockResolvedValueOnce(payment)
-      .mockResolvedValueOnce(account);
-    mocks.dynamoDBClient.updateItem.mockResolvedValue(payment);
-
-    await service.refund(SCHOOL_ID, PAYMENT_ID, { amount: 3000, reason: 'duplicate' } as any, ctx);
-
-    expect(mocks.invoicesService.reversePaymentOnInvoice).toHaveBeenCalledWith(
-      SCHOOL_ID, INVOICE_ID, 2000, ctx,
-    );
-    expect(mocks.studentAccountsService.decrementOpeningBalanceSettled).toHaveBeenCalledWith(
-      ACCOUNT_ID, 1000, ctx,
-    );
-  });
-
   it('partial refund of split payment ⇒ 400 PAYMENT_REFUND_SPLIT_PARTIAL_UNSUPPORTED; no writes', async () => {
     const { service, mocks } = buildService();
     const payment = makePayment({

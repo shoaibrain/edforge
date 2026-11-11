@@ -25,7 +25,7 @@ function resolvePrimaryLocale(labelLanguages: unknown): string {
   }
   return labelLanguages[0] === 'ne' ? 'ne-NP' : 'en-US';
 }
-import { planPaymentAllocation } from './payment-allocation.planner';
+import { planPaymentAllocation, round2 } from './payment-allocation.planner';
 import { GatewayAdapterRegistryService } from '../payment-gateways/adapters/gateway-adapter-registry.service';
 import { PaymentGatewaysService } from '../payment-gateways/payment-gateways.service';
 import type { GatewayVerifyResult } from '../payment-gateways/adapters/gateway-adapter.interface';
@@ -50,7 +50,12 @@ import type {
   InitiatePaymentResponse,
   VerifyPaymentResponse,
 } from '@aibrains/shared-types';
-import { loadReceiptSources, previousBalanceLabel, type ReceiptSourceLoaders } from './receipt-sources';
+import {
+  loadReceiptSources,
+  previousBalanceLabel,
+  receiptIsAllocation,
+  type ReceiptSourceLoaders,
+} from './receipt-sources';
 import { refundWouldStrandMoney } from './payment-shape';
 import { addOpeningSettlement } from './opening-settlement';
 import { FinanceErrors } from '../common/errors/finance-errors';
@@ -107,8 +112,9 @@ export class PaymentsService {
    * Two input shapes (exactly one, schema-enforced):
    *   - `invoiceId` — legacy single-target path, byte-identical behavior
    *     (pinned by payments.service.recordManualPayment.golden.spec.ts).
-   *   - `applications[]` — EPIC-FB FB-4.4 multi-target family payment
-   *     (one cheque settles several siblings' invoices).
+   *   - `applications[]` — an explicit list of targets: several invoices,
+   *     students' previous balances, or both (one cheque settles several
+   *     siblings' invoices and what they owed from before).
    *
    * The idempotency check runs BEFORE the branch: one key covers the
    * whole payment regardless of shape.
@@ -463,29 +469,35 @@ export class PaymentsService {
   }
 
   /**
-   * EPIC-FB FB-4.4 — multi-target manual payment: one cheque settles
-   * 2..20 sibling invoices (possibly across multiple students' billing
-   * accounts) in ONE TransactWriteItems.
+   * A manual payment spread over an explicit list of targets: invoices,
+   * students' previous (opening) balances, or both. One cheque can settle
+   * several siblings' invoices and what each of them owed from before, in
+   * ONE TransactWriteItems.
    *
    * Transact composition (item order is the CancellationReasons contract):
    *   [0]              payment Put (attribute_not_exists)
-   *   [1..N]           invoice apply Update per target, in canonical plan
+   *   [1..N]           invoice apply Update per invoice, in canonical plan
    *                    order (dueDate asc, invoiceNumber asc)
-   *   [N+1..]          per affected ACCOUNT, grouped in first-appearance
-   *                    order of the plan: K ledger Puts (one per target on
-   *                    that account) followed by that account's single
-   *                    Update (version-conditioned) — the composite-helper
-   *                    shape, repeated M times
-   *   last             LILI-BUG #501 idempotency sentinel Put, present only
-   *                    when the caller supplied an idempotencyKey
+   *   [N+1..]          per affected ACCOUNT (invoice students first, in plan
+   *                    order, then students paying only a previous balance):
+   *                    one ledger Put per invoice of that student, one more
+   *                    when the student's previous balance is paid, then
+   *                    that account's single version-conditioned Update. The
+   *                    Update also raises `openingBalanceSettled`, guarded
+   *                    exactly as the single-invoice path guards it.
+   *   last             idempotency sentinel Put, when a key was supplied
    *
-   * Ceiling: 1 + N + (N + M) + 1 ≤ 1 + 20 + 40 + 1 = 62, far under DDB's
-   * 100-item transactWrite limit; asserted defensively anyway.
+   * Ceiling: 20 entries over at most 20 accounts is 1 + 20 + 20 + 20 + 1 = 62
+   * items, under DynamoDB's 100; asserted defensively anyway.
    *
-   * Deliberately NOT here (V1): opening-balance settlement (multi-target
-   * payments never touch opening balances — see payment-allocation.planner
-   * header), gradeLevel snapshot + GSI14 keys (a family payment spans
-   * grades; grade-scoped payment lists remain single-student views).
+   * How the stored row is shaped (the response schema's matrix):
+   *   - exactly one invoice: `invoiceId`, `studentId`, `studentAccountId` and
+   *     the grade snapshot are that invoice's, as on a single-invoice payment.
+   *     Any previous-balance entry must be that same student's, because the
+   *     refund path reverses such a row against the payment's own student.
+   *   - no invoice, one previous balance: `invoiceId` null; `studentId` and
+   *     `studentAccountId` are that student's.
+   *   - anything else: all three null.
    */
   private async recordMultiTargetManualPayment(
     schoolId: string,
@@ -493,13 +505,42 @@ export class PaymentsService {
     applicationsInput: NonNullable<RecordManualPaymentDto['applications']>,
     context: RequestContext,
   ): Promise<Payment> {
-    // Defense-in-depth behind the schema's min(2): a 1-entry multi row
-    // (null scalar ids) would fall into every consumer's single-target
-    // branch and break void/refund/receipts (review P1-1).
-    if (applicationsInput.length < 2) {
+    type Input = (typeof applicationsInput)[number];
+    const invoiceInputs = applicationsInput.filter(
+      (a): a is Extract<Input, { invoiceId: string }> => 'invoiceId' in a,
+    );
+    const openingInputs = applicationsInput.filter(
+      (a): a is Extract<Input, { studentId: string }> => 'studentId' in a,
+    );
+
+    // Defense-in-depth behind the request schema. A lone invoice here would
+    // store null scalar ids on what every reader treats as a single-invoice
+    // payment; two entries for one student would double-count the counter.
+    if (invoiceInputs.length < 2 && openingInputs.length === 0) {
       throw new BadRequestException({
         code: FinanceErrors.INVALID_PAYMENT_APPLICATIONS,
-        message: "applications[] requires at least 2 targets; use 'invoiceId' for a single-invoice payment",
+        message:
+          "applications[] needs at least two invoices, or a previous-balance entry; "
+          + "use 'invoiceId' to pay a single invoice",
+      });
+    }
+    if (new Set(openingInputs.map(o => o.studentId)).size !== openingInputs.length) {
+      throw new BadRequestException({
+        code: FinanceErrors.INVALID_PAYMENT_APPLICATIONS,
+        message: 'applications[] may carry at most one previous-balance entry per student',
+      });
+    }
+    const tooSmall = openingInputs.find(o => round2(o.amount) <= 0);
+    if (tooSmall) {
+      throw new BadRequestException({
+        code: FinanceErrors.INVALID_PAYMENT_APPLICATIONS,
+        message: `A previous-balance amount (${tooSmall.amount}) is below the smallest unit of the currency`,
+      });
+    }
+    if (openingInputs.length > 0 && !dto.idempotencyKey) {
+      throw new BadRequestException({
+        code: FinanceErrors.INVALID_PAYMENT_APPLICATIONS,
+        message: 'idempotencyKey is required when a payment settles a previous balance',
       });
     }
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -507,7 +548,7 @@ export class PaymentsService {
     // 1. Fetch every target invoice. getEntity is school-scoped, so a
     // wrong-school target 404s here — the "same school" rule for free.
     const invoiceEntities = await Promise.all(
-      applicationsInput.map(app => this.invoicesService.getEntity(schoolId, app.invoiceId, context)),
+      invoiceInputs.map(app => this.invoicesService.getEntity(schoolId, app.invoiceId, context)),
     );
     const invoiceById = new Map(invoiceEntities.map(inv => [inv.invoiceId, inv]));
 
@@ -537,19 +578,25 @@ export class PaymentsService {
         params: { currencies },
       });
     }
-    const currency = invoiceEntities[0].currency;
+    const currency = invoiceEntities.length > 0
+      ? invoiceEntities[0].currency
+      : await this.resolveCurrencyWithoutInvoice(dto, context);
     if (dto.currency && dto.currency !== currency) {
       throw new BadRequestException({
         code: FinanceErrors.PAYMENT_CURRENCY_MISMATCH,
-        message: `Payment currency (${dto.currency}) does not match invoice currency (${currency})`,
-        params: { paymentCurrency: dto.currency, invoiceCurrency: currency },
+        message: invoiceEntities.length > 0
+          ? `Payment currency (${dto.currency}) does not match invoice currency (${currency})`
+          : `Payment currency (${dto.currency}) does not match the school's currency (${currency})`,
+        params: invoiceEntities.length > 0
+          ? { paymentCurrency: dto.currency, invoiceCurrency: currency }
+          : { paymentCurrency: dto.currency, schoolCurrency: currency },
       });
     }
 
     // 4. amountDue coherence — a requested allocation above the CURRENT
     // amountDue means the operator acted on a stale view (a concurrent
     // payment landed): 409, not 400, so the client re-fetches and retries.
-    for (const app of applicationsInput) {
+    for (const app of invoiceInputs) {
       const invoice = invoiceById.get(app.invoiceId)!;
       if (app.amount - invoice.amountDue > 0.01) {
         throw new ConflictException({
@@ -568,34 +615,78 @@ export class PaymentsService {
       }
     }
 
-    // 5. Canonical plan via the FB-4.3 planner (explicit strategy):
-    // re-validates distinctness + Σ === amount, and emits entries in
-    // dueDate-asc / invoiceNumber-asc order regardless of caller order.
-    const plan = planPaymentAllocation(
-      dto.amount,
-      invoiceEntities.map(inv => ({
-        invoiceId: inv.invoiceId,
-        invoiceNumber: inv.invoiceNumber,
-        studentAccountId: inv.studentAccountId,
-        amountDue: inv.amountDue,
-        dueDate: inv.dueDate,
-      })),
-      'explicit',
-      applicationsInput,
-    );
+    // 5. The entries must account for the whole payment: there is no credit
+    // on account, so money with nowhere to go is refused.
+    const toInvoices = round2(invoiceInputs.reduce((s, a) => s + a.amount, 0));
+    const toPreviousBalances = round2(openingInputs.reduce((s, a) => s + a.amount, 0));
+    const allocated = round2(toInvoices + toPreviousBalances);
+    // Compared in whole paisa: these are amounts an operator entered, so a
+    // one-paisa difference is money attributed to nothing, not float noise.
+    if (Math.round(allocated * 100) !== Math.round(dto.amount * 100)) {
+      throw new BadRequestException({
+        code: FinanceErrors.PAYMENT_EXCEEDS_ALLOCATABLE,
+        message:
+          `Payment amount (${dto.amount}) must equal the total of its applications (${allocated}). `
+          + `Adjust the amount or the applications so they match.`,
+        params: { amount: dto.amount, allocatable: allocated },
+      });
+    }
+
+    // Canonical invoice plan via the planner (explicit strategy): emits
+    // entries in dueDate-asc / invoiceNumber-asc order regardless of caller
+    // order.
+    const plan = invoiceInputs.length > 0
+      ? planPaymentAllocation(
+          toInvoices,
+          invoiceEntities.map(inv => ({
+            invoiceId: inv.invoiceId,
+            invoiceNumber: inv.invoiceNumber,
+            studentAccountId: inv.studentAccountId,
+            amountDue: inv.amountDue,
+            dueDate: inv.dueDate,
+          })),
+          'explicit',
+          invoiceInputs,
+        )
+      : [];
     const orderedInvoices = plan.map(p => invoiceById.get(p.invoiceId)!);
 
-    // 6. Billing accounts — one per DISTINCT student, in first-appearance
-    // order of the plan (this fixes the per-account grouping order in the
+    // A one-invoice payment is stored as that student's payment, so it can
+    // only settle that student's previous balance.
+    const soleInvoice = orderedInvoices.length === 1 ? orderedInvoices[0] : null;
+    if (soleInvoice) {
+      const other = openingInputs.find(o => o.studentId !== soleInvoice.studentId);
+      if (other) {
+        throw new BadRequestException({
+          code: FinanceErrors.INVALID_PAYMENT_APPLICATIONS,
+          message:
+            `A payment for one invoice can settle only that student's previous balance. `
+            + `Invoice ${soleInvoice.invoiceNumber} belongs to another student than the `
+            + `previous-balance entry; record them as separate payments, or include a second invoice.`,
+          params: { invoiceId: soleInvoice.invoiceId, studentId: other.studentId },
+        });
+      }
+    }
+
+    // 6. Billing accounts — one per DISTINCT student: invoice students in
+    // first-appearance order of the plan, then students paying only a
+    // previous balance (this fixes the per-account grouping order in the
     // transaction and in the cancellation labels).
-    const orderedStudentIds = [...new Set(orderedInvoices.map(inv => inv.studentId))];
+    const orderedStudentIds = [
+      ...new Set([...orderedInvoices.map(inv => inv.studentId), ...openingInputs.map(o => o.studentId)]),
+    ];
+    const accounts = await Promise.all(
+      orderedStudentIds.map(studentId =>
+        this.dynamoDBClient.getItem<BillingAccountEntity>(
+          client,
+          context.tenantId,
+          EntityKeyBuilder.billingAccount(schoolId, studentId),
+        ),
+      ),
+    );
     const accountByStudentId = new Map<string, BillingAccountEntity>();
-    for (const studentId of orderedStudentIds) {
-      const account = await this.dynamoDBClient.getItem<BillingAccountEntity>(
-        client,
-        context.tenantId,
-        EntityKeyBuilder.billingAccount(schoolId, studentId),
-      );
+    for (const [i, studentId] of orderedStudentIds.entries()) {
+      const account = accounts[i];
       if (!account) {
         throw new NotFoundException({
           code: FinanceErrors.ACCOUNT_NOT_FOUND,
@@ -603,6 +694,26 @@ export class PaymentsService {
         });
       }
       accountByStudentId.set(studentId, account);
+    }
+
+    // 6a. A previous-balance entry cannot exceed what is left of it. Compared
+    // in whole paisa: the write's own guard is exact, so a tolerance here
+    // would admit a request that can never commit.
+    const openingAmountByStudentId = new Map(openingInputs.map(o => [o.studentId, round2(o.amount)]));
+    for (const [studentId, amount] of openingAmountByStudentId) {
+      const account = accountByStudentId.get(studentId)!;
+      const openingRemaining = round2(
+        Math.max(0, (account.openingBalance ?? 0) - (account.openingBalanceSettled ?? 0)),
+      );
+      if (amount > openingRemaining) {
+        throw new BadRequestException({
+          code: FinanceErrors.PAYMENT_EXCEEDS_ALLOCATABLE,
+          message:
+            `Previous-balance amount (${amount}) for ${account.studentName || `student ${studentId}`} `
+            + `exceeds what remains of it (${openingRemaining}). Reduce it to at most ${openingRemaining}.`,
+          params: { studentId, amount, openingRemaining, allocatable: openingRemaining },
+        });
+      }
     }
 
     // 7. Chronology guard per affected account (CONC-7, per-account): a
@@ -628,22 +739,36 @@ export class PaymentsService {
       }
     }
 
-    // 8. Payment entity — multi-target identity: null scalars, GSI2 keys
-    // absent (created conditionally by the factory), optional familyId.
+    // 8. Payment entity. Invoices first, then previous balances in account
+    // order; each previous-balance leg names whose it is.
+    const openingLegs = orderedStudentIds
+      .filter(studentId => openingAmountByStudentId.has(studentId))
+      .map(studentId => ({
+        targetType: 'opening_balance' as const,
+        studentId,
+        amount: openingAmountByStudentId.get(studentId)!,
+      }));
+    const applications: PaymentApplication[] = [...plan, ...openingLegs];
+    const soleOpeningAccount = orderedInvoices.length === 0 && openingLegs.length === 1
+      ? accountByStudentId.get(openingLegs[0].studentId)!
+      : null;
+
     const paymentEntity = createPaymentEntity(
       context.tenantId,
       schoolId,
       {
-        invoiceId: null,
-        studentAccountId: null,
-        studentId: null,
+        invoiceId: soleInvoice?.invoiceId ?? null,
+        studentAccountId: soleInvoice?.studentAccountId ?? soleOpeningAccount?.accountId ?? null,
+        studentId: soleInvoice?.studentId ?? soleOpeningAccount?.studentId ?? null,
         familyId: dto.familyId,
         amount: dto.amount,
         currency,
         gateway: dto.gateway,
         paidBy: context.userId,
         idempotencyKey: dto.idempotencyKey,
-        applications: plan,
+        gradeLevel: soleInvoice?.gradeLevel,
+        gradeLevelResolutionStatus: soleInvoice?.gradeLevelResolutionStatus,
+        applications,
       },
       context.userId,
     );
@@ -652,6 +777,9 @@ export class PaymentsService {
     paymentEntity.status = 'completed';
     paymentEntity.paidAt = dto.paidDate || now;
     paymentEntity.gsi1sk = GSIKeyBuilder.entitySort('PAYMENT', `completed#${paymentEntity.paidAt}`);
+    if (paymentEntity.gradeLevel) {
+      paymentEntity.gsi14sk = GSIKeyBuilder.entitySort('PAYMENT', paymentEntity.paidAt);
+    }
     paymentEntity.receiptNumber = await this.sequenceService.nextReceiptNumber(
       client,
       context.tenantId,
@@ -688,12 +816,10 @@ export class PaymentsService {
     const allLedgerEntryIds: string[] = [];
     for (const studentId of orderedStudentIds) {
       const account = accountByStudentId.get(studentId)!;
-      const accountPlanEntries = plan.filter(
-        p => invoiceById.get(p.invoiceId)!.studentId === studentId,
-      );
-      const composite = this.studentAccountsService.buildCompositeLedgerTransactItems(
-        account,
-        accountPlanEntries.map(p => ({
+      const toOpening = openingAmountByStudentId.get(studentId) ?? 0;
+      const ledgerInputs = plan
+        .filter(p => invoiceById.get(p.invoiceId)!.studentId === studentId)
+        .map(p => ({
           entryType: 'payment' as const,
           referenceId: paymentEntity.paymentId,
           description:
@@ -701,11 +827,27 @@ export class PaymentsService {
             + `${invoiceById.get(p.invoiceId)!.invoiceNumber}`,
           debit: 0,
           credit: p.amount,
-        })),
+        }));
+      if (toOpening > 0) {
+        ledgerInputs.push({
+          entryType: 'payment' as const,
+          referenceId: paymentEntity.paymentId,
+          description: `Payment ${paymentEntity.receiptNumber} via ${dto.gateway} → opening balance`,
+          debit: 0,
+          credit: toOpening,
+        });
+      }
+      const composite = this.studentAccountsService.buildCompositeLedgerTransactItems(
+        account,
+        ledgerInputs,
         context,
       );
+      if (toOpening > 0) {
+        const accountUpdateItem: any = composite.items[composite.items.length - 1];
+        addOpeningSettlement(accountUpdateItem.Update, account, toOpening);
+      }
       transactItems.push(...composite.items);
-      accountPlanEntries.forEach((_, k) => labels.push(`ledger_put_${studentId}_${k}`));
+      ledgerInputs.forEach((_, k) => labels.push(`ledger_put_${studentId}_${k}`));
       labels.push(`account_update_${studentId}`);
       allLedgerEntryIds.push(...composite.ledgerEntries.map(le => le.entryId));
     }
@@ -729,8 +871,8 @@ export class PaymentsService {
       labels.push('idempotency_sentinel');
     }
 
-    // DDB hard ceiling — schema cap 20 keeps us ≤ 62; assert anyway so a
-    // future widening can't silently split the atomicity guarantee.
+    // DDB hard ceiling — the schema's cap of 20 entries keeps us ≤ 62; assert
+    // anyway so a future widening can't silently split the atomicity guarantee.
     if (transactItems.length > 100) {
       throw new Error(
         `Multi-target payment produced ${transactItems.length} transact items; `
@@ -756,6 +898,7 @@ export class PaymentsService {
           paymentId: paymentEntity.paymentId,
           familyId: dto.familyId,
           targets: plan.map(p => p.invoiceId),
+          previousBalanceStudents: openingLegs.map(l => l.studentId),
           detail,
         });
         throw new ConflictException({
@@ -776,22 +919,47 @@ export class PaymentsService {
       amount: dto.amount,
       receiptNumber: paymentEntity.receiptNumber,
       applications: plan.map(p => ({ invoiceId: p.invoiceId, amount: p.amount })),
+      previousBalances: openingLegs.map(l => ({ studentId: l.studentId, amount: l.amount })),
       accounts: orderedStudentIds,
       ledgerEntryIds: allLedgerEntryIds,
     });
 
-    // Post-commit event — invoiceId is null by design (no single target);
-    // per-invoice movement is on the ledger entries.
+    // Post-commit event. `invoiceId` is the invoice only when there is
+    // exactly one; per-invoice movement is on the ledger entries.
     this.eventsService.publishPaymentCompleted(
       context.tenantId,
       schoolId,
       paymentEntity.paymentId,
-      null,
+      paymentEntity.invoiceId,
       dto.amount,
       dto.gateway,
     ).catch(err => this.logger.error(`Failed to publish PaymentCompleted: ${err.message}`));
 
     return paymentEntityToDto(paymentEntity);
+  }
+
+  /**
+   * The currency of a payment that names no invoice. A previous balance is
+   * held in the tenant's currency, so that is the answer; the caller's own
+   * declaration is used only when the workspace settings cannot be read.
+   * Refuses rather than guesses: a payment row with a wrong currency cannot
+   * be corrected afterwards.
+   */
+  private async resolveCurrencyWithoutInvoice(
+    dto: RecordManualPaymentDto,
+    context: RequestContext,
+  ): Promise<string> {
+    const settings = await this.identityClient.getWorkspaceSettings(context);
+    const currency = settings?.regional?.defaultCurrency ?? dto.currency;
+    if (!currency) {
+      throw new BadRequestException({
+        code: FinanceErrors.INVALID_PAYMENT_APPLICATIONS,
+        message:
+          'The school currency could not be read, and this payment names no invoice to take it from. '
+          + "Send 'currency' with the payment, or retry.",
+      });
+    }
+    return currency;
   }
 
   /**
@@ -1157,10 +1325,13 @@ export class PaymentsService {
     return entities.map((entity) => {
       const dto = paymentEntityToDto(entity);
       if (!isMultiTarget(entity)) return dto;
-      const ownsAll = entity.applicationInvoiceIds!.every((id) => {
-        const studentId = studentByInvoice.get(id);
-        return studentId !== undefined && linked.has(studentId);
-      });
+      const ownsAll =
+        entity.applicationInvoiceIds!.every((id) => {
+          const studentId = studentByInvoice.get(id);
+          return studentId !== undefined && linked.has(studentId);
+        })
+        // The breakdown also names whose previous balance was paid.
+        && previousBalanceStudentIds(entity).every((studentId) => linked.has(studentId));
       if (!ownsAll) {
         delete dto.applications;
         delete dto.familyId;
@@ -1198,10 +1369,10 @@ export class PaymentsService {
       throw new BadRequestException('Receipt is only available for completed payments');
     }
 
-    // A payment with no top-level invoice (several invoices, a previous
-    // balance, or both) has no single invoice to project line items from: its
-    // receipt lists what the money was applied to.
-    if (!payment.invoiceId) {
+    // A payment that did not go wholly to one invoice (several invoices, a
+    // previous balance, or both) has no single invoice to project line items
+    // from: its receipt lists what the money was applied to.
+    if (!payment.invoiceId || receiptIsAllocation(payment)) {
       return this.getAllocationReceipt(schoolId, payment, context);
     }
 
@@ -1302,7 +1473,11 @@ export class PaymentsService {
       receiptNumber: payment.receiptNumber || `RCP-${payment.id.substring(0, 8)}`,
       paymentId: payment.id,
       invoiceNumber:
-        sources.invoiceRows.length > 0 ? `${sources.invoiceRows.length} invoices` : previousBalanceLabel('en'),
+        sources.invoiceRows.length === 1
+          ? sources.invoiceRows[0].invoiceNumber
+          : sources.invoiceRows.length > 1
+            ? `${sources.invoiceRows.length} invoices`
+            : previousBalanceLabel('en'),
       transactionId: payment.gatewayTransactionId || payment.id,
       studentName: studentNames,
       studentId: sources.studentIds[0],
@@ -2325,6 +2500,15 @@ export class PaymentsService {
       transactItems.push(...composite.items);
     }
 
+    // A payment of 20 entries reverses in about 62 items. Asserted so a wider
+    // cap on entries cannot silently exceed what one transaction can hold.
+    if (transactItems.length > 100) {
+      throw new Error(
+        `Voiding payment ${existing.paymentId} produced ${transactItems.length} transact items; `
+        + `DDB TransactWriteItems supports at most 100.`,
+      );
+    }
+
     try {
       await this.dynamoDBClient.transactWrite(client, transactItems);
     } catch (err: any) {
@@ -2409,9 +2593,7 @@ export class PaymentsService {
     // allocations that is V1.5 scope. V1 supports FULL refunds only on
     // split payments. Operator workaround for partial: void the
     // payment + re-record at the desired amount.
-    const invoiceApp = existing.applications?.find(a => a.targetType === 'invoice');
-    const openingApp = existing.applications?.find(a => a.targetType === 'opening_balance');
-    const isSplitPayment = !!openingApp;
+    const isSplitPayment = (existing.applications ?? []).some(a => a.targetType === 'opening_balance');
     if (isSplitPayment && dto.amount < existing.amount - totalRefunded) {
       throw new BadRequestException({
         code: FinanceErrors.PAYMENT_REFUND_SPLIT_PARTIAL_UNSUPPORTED,
@@ -2473,11 +2655,17 @@ export class PaymentsService {
       newStatus,
     });
 
-    if (isMultiTargetRefund) {
+    // A payment that also settled a previous balance is refunded in full (the
+    // guard above) and in ONE transaction, like a family payment: the counter
+    // must come back with the money or not at all.
+    if (isMultiTargetRefund || isSplitPayment) {
       return this.refundMultiTargetPayment(
         schoolId,
         existing,
         refundInvoiceApps,
+        (existing.applications ?? [])
+          .filter((a): a is Extract<PaymentApplication, { targetType: 'opening_balance' }> => a.targetType === 'opening_balance')
+          .map(a => ({ studentId: a.studentId ?? existing.studentId, amount: a.amount })),
         refund,
         newRefunds,
         newStatus,
@@ -2501,26 +2689,16 @@ export class PaymentsService {
       { '#status': 'status', '#v': 'version' },
     );
 
-    // Pilot PD.2 hardening (Phase C SPEC-2 fix): for split payments,
-    // a full refund reverses (a) the invoice by the invoice-allocated
-    // portion only AND (b) the openingBalanceSettled counter by the
-    // opening-allocated portion. Legacy single-invoice payments
-    // continue to reverse the full dto.amount on the invoice with no
-    // counter touch.
-    const invoiceReversal = isSplitPayment ? (invoiceApp?.amount ?? 0) : dto.amount;
     await this.invoicesService.reversePaymentOnInvoice(
       schoolId,
       existing.invoiceId,
-      invoiceReversal,
+      dto.amount,
       context,
     );
 
     // Record refund ledger entry as a NEGATIVE CREDIT (see voidPayment:
     // `totalPaid` is Σ(credit), and refunded cash must come back out of
-    // the account's cumulative collections). The entry records the FULL
-    // refund amount (operator-facing total); the openingBalanceSettled
-    // decrement (below) handles the opening-portion bookkeeping
-    // separately on a split payment.
+    // the account's cumulative collections).
     const accountKey = EntityKeyBuilder.billingAccount(schoolId, existing.studentId);
     const account = await this.dynamoDBClient.getItem<BillingAccountEntity>(client, context.tenantId, accountKey);
     if (account) {
@@ -2535,30 +2713,6 @@ export class PaymentsService {
       );
     }
 
-    // Pilot PD.2 hardening (Phase C SPEC-2 fix): if the refunded
-    // payment had an opening-balance allocation, decrement the
-    // openingBalanceSettled counter by the opening portion (only
-    // applicable on FULL refunds — the V1 partial-refund-on-split
-    // guard above ensures we're at full reversal here).
-    if (isSplitPayment && openingApp && account) {
-      try {
-        await this.studentAccountsService.decrementOpeningBalanceSettled(
-          account.accountId,
-          openingApp.amount,
-          context,
-        );
-      } catch (err: any) {
-        this.logger.warn({
-          action: 'payment.refund_opening_balance_decrement_failed',
-          paymentId,
-          schoolId,
-          accountId: account.accountId,
-          openingAmount: openingApp.amount,
-          error: err?.message ?? String(err),
-        });
-      }
-    }
-
     this.eventsService.publishRefundProcessed(
       context.tenantId,
       schoolId,
@@ -2571,16 +2725,19 @@ export class PaymentsService {
   }
 
   /**
-   * EPIC-FB FB-4.5 — atomic FULL refund of a multi-target family payment.
-   * Same composition as `voidAtomically` (payment Update + N
-   * invoice restores + per-account 'refund' ledger entries + M account
-   * updates in ONE transactWrite); the payment Update writes the refunds
-   * array + terminal 'refunded' status instead of a void.
+   * Atomic FULL refund of a payment applied to several invoices, or to an
+   * invoice and a previous balance. Same composition as `voidAtomically`
+   * (payment Update + N invoice restores + per-account 'refund' ledger
+   * entries + M account updates in ONE transactWrite, each account update
+   * also returning what the payment settled of its previous balance); the
+   * payment Update writes the refunds array + terminal 'refunded' status
+   * instead of a void.
    */
   private async refundMultiTargetPayment(
     schoolId: string,
     existing: PaymentEntity,
     invoiceApps: Array<{ targetType: 'invoice'; invoiceId: string; amount: number }>,
+    openingLegs: OpeningLeg[],
     refund: RefundData,
     newRefunds: RefundData[],
     newStatus: string,
@@ -2596,7 +2753,20 @@ export class PaymentsService {
     );
     const targetById = new Map(targets.map(t => [t.invoiceId, t]));
 
-    const orderedStudentIds = [...new Set(targets.map(t => t.studentId))];
+    const openingByStudentId = new Map<string, number>();
+    for (const leg of openingLegs) {
+      if (!leg.studentId) {
+        throw new BadRequestException({
+          code: FinanceErrors.PAYMENT_REFUND_PREVIOUS_BALANCE_UNSUPPORTED,
+          message:
+            `Payment ${existing.paymentId} settled a previous balance but does not record whose, `
+            + 'so it cannot be refunded.',
+        });
+      }
+      openingByStudentId.set(leg.studentId, (openingByStudentId.get(leg.studentId) ?? 0) + leg.amount);
+    }
+
+    const orderedStudentIds = [...new Set([...targets.map(t => t.studentId), ...openingByStudentId.keys()])];
     const accountByStudentId = new Map<string, BillingAccountEntity>();
     for (const studentId of orderedStudentIds) {
       const account = await this.dynamoDBClient.getItem<BillingAccountEntity>(
@@ -2647,19 +2817,37 @@ export class PaymentsService {
     for (const studentId of orderedStudentIds) {
       const account = accountByStudentId.get(studentId)!;
       const accountApps = invoiceApps.filter(a => targetById.get(a.invoiceId)!.studentId === studentId);
-      const composite = this.studentAccountsService.buildCompositeLedgerTransactItems(
-        account,
-        accountApps.map(a => ({
+      const openingReversal = openingByStudentId.get(studentId) ?? 0;
+      const ledgerInputs = accountApps.map(a => ({
+        entryType: 'refund' as const,
+        referenceId: refund.id,
+        description:
+          `Refund for payment ${existing.receiptNumber}: ${refund.reason} → invoice `
+          + `${targetById.get(a.invoiceId)!.invoiceNumber}`,
+        debit: 0,
+        credit: -a.amount,
+      }));
+      if (openingReversal > 0) {
+        ledgerInputs.push({
           entryType: 'refund' as const,
           referenceId: refund.id,
-          description:
-            `Refund for payment ${existing.receiptNumber}: ${refund.reason} → invoice `
-            + `${targetById.get(a.invoiceId)!.invoiceNumber}`,
+          description: `Refund for payment ${existing.receiptNumber}: ${refund.reason} → opening balance`,
           debit: 0,
-          credit: -a.amount,
-        })),
+          credit: -openingReversal,
+        });
+      }
+      const composite = this.studentAccountsService.buildCompositeLedgerTransactItems(
+        account,
+        ledgerInputs,
         context,
       );
+      if (openingReversal > 0) {
+        // Same guard as the void: refuses rather than clamps.
+        const accountUpdate: any = (composite.items[composite.items.length - 1] as any).Update;
+        accountUpdate.UpdateExpression += ', openingBalanceSettled = openingBalanceSettled - :openingReversal';
+        accountUpdate.ExpressionAttributeValues[':openingReversal'] = openingReversal;
+        accountUpdate.ConditionExpression += ' AND openingBalanceSettled >= :openingReversal';
+      }
       transactItems.push(...composite.items);
     }
 

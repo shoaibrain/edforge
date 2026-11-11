@@ -453,7 +453,7 @@ describe('recordManualPayment — FB-4.4 multi-target validation matrix', () => 
     expect(mocks.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
   });
 
-  it('Σ(applications) < amount → 400 PAYMENT_EXCEEDS_ALLOCATABLE (no opening-balance leg for multi-target)', async () => {
+  it('Σ(applications) < amount → 400 PAYMENT_EXCEEDS_ALLOCATABLE (money with nowhere to go)', async () => {
     const { service } = buildService(threeInvoiceFixture());
     await expect(
       service.recordManualPayment(SCHOOL_ID, multiDto({ amount: 3500 }), ctx),

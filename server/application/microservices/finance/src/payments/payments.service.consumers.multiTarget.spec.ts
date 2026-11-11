@@ -590,6 +590,28 @@ describe('listByInvoice — round-3 B2 parent-scope multi-target redaction', () 
     }
   });
 
+  it('a previous-balance leg for a student the parent is not linked to redacts the row', async () => {
+    // Both invoices are student 1's; the payment also paid student 2's arrears.
+    const r = invoiceRows();
+    r.set(`INVOICE#${SCHOOL_ID}#${INVOICE_B}`, invoiceEntity(INVOICE_B, 'student-1-uuid', 'Sunita Rai', 'INV-2083-0042'));
+    const payment = multiPaymentEntity();
+    payment.applications = [
+      ...payment.applications!,
+      { targetType: 'opening_balance', studentId: 'student-2-uuid', amount: 700 },
+    ];
+    const { service, identityClient } = buildService(r, [payment]);
+    identityClient.getLinkedStudentIds.mockResolvedValue(['student-1-uuid']);
+
+    const items = await service.listByInvoice(SCHOOL_ID, INVOICE_A, ctx, { parentScoped: true });
+
+    expect(items[0].applications).toBeUndefined();
+    expect(items[0].familyId).toBeUndefined();
+
+    identityClient.getLinkedStudentIds.mockResolvedValue(['student-1-uuid', 'student-2-uuid']);
+    const whole = await service.listByInvoice(SCHOOL_ID, INVOICE_A, ctx, { parentScoped: true });
+    expect(whole[0].applications).toHaveLength(3);
+  });
+
   it('round-3 B2 — unresolvable target invoice fails CLOSED to redaction', async () => {
     const r = invoiceRows();
     r.delete(`INVOICE#${SCHOOL_ID}#${INVOICE_B}`);

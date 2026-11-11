@@ -1,12 +1,11 @@
 import type { BillingAccountEntity } from '../common/entities/billing-account.entity';
+import { round2 } from './payment-allocation.planner';
 
 interface AccountUpdate {
   UpdateExpression: string;
   ConditionExpression: string;
   ExpressionAttributeValues: Record<string, unknown>;
 }
-
-const round2 = (n: number): number => Math.round(n * 100) / 100;
 
 /**
  * Extends a billing account's Update so that it also records `toOpening` as

@@ -39,21 +39,43 @@ function loaders(accountNames: Record<string, string | null> = {}): jest.Mocked<
 }
 
 describe('loadReceiptSources', () => {
-  it('a payment with an invoice is a receipt for that invoice, whatever else it settled', async () => {
+  it('a payment that went wholly to one invoice is a receipt for that invoice', async () => {
+    const l = loaders();
+    const sources = await loadReceiptSources(
+      { invoiceId: 'inv-a', applications: [{ targetType: 'invoice', invoiceId: 'inv-a', amount: 2000 }] },
+      l,
+    );
+
+    expect(sources).toMatchObject({ kind: 'invoice', studentIds: ['stu-1'] });
+    expect(sources.invoice).toBe(INVOICES['inv-a']);
+  });
+
+  it('a payment written before applications existed is a receipt for its invoice', async () => {
+    const sources = await loadReceiptSources({ invoiceId: 'inv-a' }, loaders());
+    expect(sources.kind).toBe('invoice');
+  });
+
+  it('one invoice plus a previous balance is itemised: the invoice lines alone would hide the rest', async () => {
     const l = loaders();
     const sources = await loadReceiptSources(
       {
         invoiceId: 'inv-a',
         applications: [
           { targetType: 'invoice', invoiceId: 'inv-a', amount: 2000 },
+          // No studentId on the leg: how the single-invoice path stores it.
           { targetType: 'opening_balance', amount: 1000 },
         ],
       },
       l,
     );
 
-    expect(sources).toMatchObject({ kind: 'invoice', studentIds: ['stu-1'] });
-    expect(sources.invoice).toBe(INVOICES['inv-a']);
+    expect(sources).toMatchObject({
+      kind: 'allocation',
+      invoiceRows: [{ invoiceId: 'inv-a', invoiceNumber: 'INV-A', studentName: 'Asha Thakur', amount: 2000 }],
+      previousBalanceRows: [{ studentName: 'Asha Thakur', amount: 1000 }],
+      studentIds: ['stu-1'],
+    });
+    // The leg's student is the invoice's: no account read is needed to name them.
     expect(l.getAccountStudentName).not.toHaveBeenCalled();
   });
 
