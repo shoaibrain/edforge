@@ -787,7 +787,52 @@ new shapes.
 
 ---
 
-# Sprint 3 — The invoice states what is owed
+# Sprint 3 — as executed (2026-11-11)
+
+One backend PR (`claude/finance-billing-sprint3`) and one frontend PR, by
+owner decision. A review before the sprint found money-correctness holes
+that came first. The original Sprint 3 text below is kept for history; where
+the two differ, this section is what was built.
+
+**Access and correctness (before the memo)**
+- Online payment refuses when no gateway adapter is registered
+  (`GATEWAY_NOT_ENABLED`); verify can no longer complete a pending payment
+  with no confirmation.
+- A plain invoice edit cannot set `issued`, `paid` or `partially_paid`
+  (`INVOICE_STATUS_TRANSITION`).
+- Only staff can create invoices (Parent and Student hold `billing:create`).
+- A retry key whose payment was voided is refused
+  (`PAYMENT_IDEMPOTENCY_KEY_VOIDED`).
+- Every refund is one transaction; void and refund share
+  `buildPaymentReversalItems`. A reversal on a cancelled or written-off
+  invoice also posts a negative debit against that invoice, so collections
+  drop and the balance does not rise.
+- Auto-issue saves a draft and issues it through the same transaction as
+  `issue()`; an enrollment re-delivery finishes a leftover draft.
+- Completing a refund request no longer writes a credit note or claims a
+  refund: it closes the request only when the payment's refunds cover it
+  (`REFUND_REQUEST_PAYMENT_NOT_REFUNDED` otherwise).
+
+**The memo**
+- Field names: `balanceBroughtForward`, `balanceBroughtForwardAsOf`,
+  request flag `includeBalanceBroughtForward` (stored only when `false`).
+  "Previous balance" stays the name for the opening balance alone.
+- Captured in the issuing transaction from the account read the debit is
+  computed from; up to five attempts when the account moves.
+- Printed under the totals for `issued` and `overdue` invoices only.
+- Not built: a template toggle (the per-invoice flag is the control), a
+  family invoice (none exists), a backfill.
+- The as-of date prints as the UTC calendar date of issue, the same
+  convention receipts use for `paidAt`.
+
+**Still open after this sprint:** remediation tool for pre-fix cancelled
+invoices, fee-structure validation in `generate()`, grade-mode resolution,
+dashboard consistency, smoke scripts, the credit-note `amountCredited`
+model, real gateway integration.
+
+---
+
+# Sprint 3 — The invoice states what is owed (original text)
 
 Now safe: any figure printed is collectible in one payment.
 

@@ -27,6 +27,7 @@ const mockFeeStructuresService = {
 const mockInvoicesService = {
   generate: jest.fn(),
   listForStudents: jest.fn(),
+  issue: jest.fn(),
 };
 
 const mockStudentAccountsService = {
@@ -160,6 +161,32 @@ describe('EnrollmentBillingService', () => {
 
     expect(result.invoiceId).toBe('existing-invoice-001');
     expect(mockInvoicesService.generate).not.toHaveBeenCalled();
+  });
+
+  it('a re-delivery finishes an invoice left as a draft by a failed issue', async () => {
+    mockInvoicesService.issue.mockReset().mockResolvedValue({});
+    mockInvoicesService.listForStudents.mockResolvedValue({
+      items: [{ id: 'existing-invoice-001', enrollmentId: 'enrollment-001', status: 'draft', lineItems: [] }],
+      hasMore: false,
+    });
+
+    const result = await service.handleEnrollment(baseParams, mockContext);
+
+    expect(mockInvoicesService.issue).toHaveBeenCalledWith(baseParams.schoolId, 'existing-invoice-001', mockContext);
+    expect(result.invoiceId).toBe('existing-invoice-001');
+    expect(mockInvoicesService.generate).not.toHaveBeenCalled();
+  });
+
+  it('a re-delivery leaves an already issued invoice alone', async () => {
+    mockInvoicesService.issue.mockReset();
+    mockInvoicesService.listForStudents.mockResolvedValue({
+      items: [{ id: 'existing-invoice-001', enrollmentId: 'enrollment-001', status: 'issued', lineItems: [] }],
+      hasMore: false,
+    });
+
+    await service.handleEnrollment(baseParams, mockContext);
+
+    expect(mockInvoicesService.issue).not.toHaveBeenCalled();
   });
 
   // --------------------------------------------------------------------------

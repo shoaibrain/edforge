@@ -1,0 +1,110 @@
+/**
+ * Completing a refund request records that the money was returned; it never
+ * returns it. The refund is made on the payment, so completion is allowed
+ * only once the payment's completed refunds cover the request.
+ */
+
+import { Logger } from '@nestjs/common';
+import { RefundsService } from './refunds.service';
+import { FinanceErrors } from '../common/errors/finance-errors';
+import { EntityKeyBuilder } from '../common/entities/base.entity';
+
+const SCHOOL = 'school-1';
+const ctx = { tenantId: 't', userId: 'u', jwtToken: 'jwt', email: 'e', role: 'Accountant' } as any;
+
+function build(opts: { requestStatus?: string; payment?: Record<string, unknown> | null } = {}) {
+  const request = {
+    tenantId: 't',
+    entityKey: EntityKeyBuilder.refundRequest(SCHOOL, 'refund-1'),
+    refundId: 'refund-1',
+    paymentId: 'pay-1',
+    studentId: 'stu-1',
+    amount: 1000,
+    currency: 'NPR',
+    reason: 'overcharged',
+    status: opts.requestStatus ?? 'processing',
+    requestedAt: '2026-11-11T00:00:00Z',
+    version: 4,
+  };
+  const payment = opts.payment === undefined ? { paymentId: 'pay-1', amount: 4100, refunds: [] } : opts.payment;
+  const dynamoDBClient = {
+    getClient: jest.fn().mockResolvedValue({}),
+    getItem: jest.fn(async (_c: unknown, _t: string, key: string) =>
+      key === request.entityKey ? request : key === EntityKeyBuilder.payment(SCHOOL, 'pay-1') ? payment : null,
+    ),
+    updateItem: jest.fn(async (..._args: any[]) => ({ ...request, status: 'completed' })),
+    putItem: jest.fn(),
+    transactWrite: jest.fn(),
+  };
+  return { service: new RefundsService(dynamoDBClient as any), dynamoDBClient };
+}
+
+const refund = (amount: number, status = 'completed') => ({ id: `r-${amount}`, amount, status });
+
+beforeEach(() => {
+  jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+  jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+});
+afterEach(() => jest.restoreAllMocks());
+
+describe('RefundsService.complete', () => {
+  it('is refused while nothing has been refunded on the payment', async () => {
+    const { service, dynamoDBClient } = build();
+
+    await expect(service.complete(SCHOOL, 'refund-1', ctx)).rejects.toMatchObject({
+      response: {
+        code: FinanceErrors.REFUND_REQUEST_PAYMENT_NOT_REFUNDED,
+        params: { requested: 1000, refunded: 0 },
+      },
+    });
+    expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
+  });
+
+  it('is refused when the payment was refunded for less than the request', async () => {
+    const { service, dynamoDBClient } = build({ payment: { refunds: [refund(600), refund(900, 'failed')] } });
+
+    await expect(service.complete(SCHOOL, 'refund-1', ctx)).rejects.toMatchObject({
+      response: { params: { requested: 1000, refunded: 600 } },
+    });
+    expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['exactly the request', [refund(1000)]],
+    ['more than the request, over two refunds', [refund(600), refund(3500)]],
+  ])('closes the request when the payment was refunded for %s', async (_label, refunds) => {
+    const { service, dynamoDBClient } = build({ payment: { refunds } });
+
+    const result = await service.complete(SCHOOL, 'refund-1', ctx);
+
+    expect(result.status).toBe('completed');
+    expect(dynamoDBClient.updateItem).toHaveBeenCalledTimes(1);
+    const values = dynamoDBClient.updateItem.mock.calls[0][4] as Record<string, unknown>;
+    expect(values[':newStatus']).toBe('completed');
+    expect(values[':expectedStatus']).toBe('processing');
+  });
+
+  it('writes only the request: no credit note, no money moved', async () => {
+    const { service, dynamoDBClient } = build({ payment: { refunds: [refund(1000)] } });
+
+    await service.complete(SCHOOL, 'refund-1', ctx);
+
+    expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
+    expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('a request that is not being processed cannot be completed', async () => {
+    const { service, dynamoDBClient } = build({ requestStatus: 'approved', payment: { refunds: [refund(1000)] } });
+
+    await expect(service.complete(SCHOOL, 'refund-1', ctx)).rejects.toThrow(/Cannot transition/);
+    expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
+  });
+
+  it('a request whose payment is gone is a 404', async () => {
+    const { service } = build({ payment: null });
+
+    await expect(service.complete(SCHOOL, 'refund-1', ctx)).rejects.toMatchObject({
+      response: { code: FinanceErrors.PAYMENT_NOT_FOUND },
+    });
+  });
+});

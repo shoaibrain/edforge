@@ -134,8 +134,9 @@ const AD_HOC_LINE_NAMESPACE = '9f3a1c54-2b7e-4d16-9c8a-7e5b2d4f6a81';
  *
  * An invoice line credits revenue and debits receivables. A previous balance
  * is already in receivables, so billing it again credits revenue twice for one
- * economic event — it overstates the period's income. The statement of account
- * is the document that reports a balance.
+ * economic event — it overstates the period's income. An issued invoice
+ * states the balance brought forward on its own (a snapshot printed under the
+ * totals, never a line), and the statement of account gives the history.
  *
  * This is a heuristic and it is bypassable ("P. dues", a misspelling). It is
  * here to TEACH at the moment of the mistake, naming the right document; the
@@ -177,6 +178,9 @@ const AGREEMENT_GUARD_DEAD_STATUSES = new Set(['cancelled', 'written_off']);
  * out of `draft` must not (no debit was ever posted).
  */
 const LEDGER_POSTED_STATUSES = new Set(['issued', 'partially_paid', 'overdue']);
+
+/** Attempts at the issuing transaction when the student's account keeps moving. */
+const ISSUE_MAX_ATTEMPTS = 5;
 
 // Review F2 — per-student GSI2 invoice scans paginate to exhaustion with
 // this page size and a hard safety cap (2,500 rows) before aborting to
@@ -418,9 +422,9 @@ export function assertNoReceivableLines(
           `"${item.name}" looks like a previous balance, which an invoice ` +
           `cannot carry: the money is already owed on the invoice that ` +
           `raised it, and billing it again would charge it twice and ` +
-          `overstate this period's income. To show a family what they owe ` +
-          `in total, generate a statement of account instead — it restates ` +
-          `the balance without charging it.`,
+          `overstate this period's income. Remove the line: once issued, ` +
+          `the invoice already prints the balance brought forward and the ` +
+          `total due without charging it again.`,
       });
     }
   }
@@ -1534,7 +1538,6 @@ export class InvoicesService {
     const now = new Date().toISOString();
     const issuedDate = dto.issuedDate || now.split('T')[0];
     const shouldAutoIssue = dto.autoIssue === true;
-    const status = shouldAutoIssue ? 'issued' : 'draft';
 
     // 8a. Resolve tenant currency (Sprint C2.T1).
     // Cached per-tenant 5min in TenantSettingsService — bulk-generate paths
@@ -1560,12 +1563,13 @@ export class InvoicesService {
         grandTotal: Math.round(grandTotal * 100) / 100,
         dueDate: dto.dueDate,
         issuedDate,
-        status,
+        status: 'draft',
         notes: dto.notes,
         taxSummary,
         enrollmentId: dto.enrollmentId,
         gradeLevel: snapshotGradeLevel,
         gradeLevelResolutionStatus,
+        includeBalanceBroughtForward: dto.includeBalanceBroughtForward,
         ...(agreementPlan
           ? {
               feeOverrideMode: 'agreement' as const,
@@ -1574,9 +1578,7 @@ export class InvoicesService {
               agreementChainId: agreementPlan.agreementChainId,
             }
           : {}),
-        statusHistory: shouldAutoIssue
-          ? [{ from: 'draft', to: 'issued', changedAt: now, changedBy: context.userId }]
-          : [],
+        statusHistory: [],
         currency,
       },
       context.userId,
@@ -1608,23 +1610,6 @@ export class InvoicesService {
       await this.dynamoDBClient.putItem(client, entity);
     }
 
-    // If auto-issued, create ledger debit entry inline
-    if (shouldAutoIssue) {
-      const accountKey = EntityKeyBuilder.billingAccount(schoolId, account.studentId);
-      const billingAccount = await this.dynamoDBClient.getItem<any>(client, context.tenantId, accountKey);
-      if (billingAccount) {
-        await this.studentAccountsService.recordLedgerEntry(
-          billingAccount,
-          'invoice',
-          entity.invoiceId,
-          `Invoice ${invoiceNumber} auto-issued on enrollment`,
-          entity.grandTotal,
-          0,
-          context,
-        );
-      }
-    }
-
     this.eventsService.publishInvoiceGenerated(
       context.tenantId,
       schoolId,
@@ -1633,6 +1618,13 @@ export class InvoicesService {
       account.studentId,
       entity.grandTotal,
     ).catch(err => this.logger.error(`Failed to publish InvoiceGenerated: ${err.message}`));
+
+    // The invoice is always saved as a draft. Auto-issue then goes through
+    // `issue()`, whose status flip and ledger debit are one transaction: a
+    // failure leaves a draft, never an issued invoice the balance omits.
+    if (shouldAutoIssue) {
+      return this.issueDraft(entity, context);
+    }
 
     return invoiceEntityToDto(entity);
   }
@@ -2738,93 +2730,153 @@ export class InvoicesService {
       );
     }
 
+    return this.issueDraft(entity, context);
+  }
+
+  /**
+   * The issuing write for a draft the caller has already read (or just saved).
+   *
+   * The balance brought forward is the account balance read for THIS attempt,
+   * before the invoice's own debit: it is written by the same transaction
+   * whose account Update is conditioned on that read's version. If a payment
+   * or another invoice moves the account first, the transaction fails, the
+   * account is read again and the figure is taken again, so what is printed
+   * is always what the family owed at the instant of issue.
+   */
+  private async issueDraft(entity: InvoiceEntity, context: RequestContext): Promise<Invoice> {
+    const schoolId = entity.schoolId;
+    const invoiceId = entity.invoiceId;
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const accountKey = EntityKeyBuilder.billingAccount(schoolId, entity.studentId);
-    const account = await this.dynamoDBClient.getItem<any>(
-      client,
-      context.tenantId,
-      accountKey,
-    );
-
-    const now = new Date().toISOString();
     const newStatus: InvoiceEntity['status'] = 'issued';
-    const historyEntry = {
-      from: entity.status,
-      to: newStatus,
-      changedAt: now,
-      changedBy: context.userId,
-    };
 
-    // Item (1): Invoice status flip, version-guarded + status-guarded.
-    const invoiceUpdate: NonNullable<TransactWriteCommandInput['TransactItems']>[number] = {
-      Update: {
-        TableName: this.dynamoDBClient.getTableName(),
-        Key: { tenantId: entity.tenantId, entityKey: entity.entityKey },
-        UpdateExpression:
-          'SET #status = :issued, gsi1sk = :gsi1sk, updatedAt = :now, updatedBy = :by, ' +
-          'statusHistory = list_append(if_not_exists(statusHistory, :emptyList), :historyEntry), ' +
-          '#v = #v + :one',
-        ExpressionAttributeValues: {
-          ':issued': newStatus,
-          ':draft': 'draft',
-          ':gsi1sk': GSIKeyBuilder.entitySort('INVOICE', `${newStatus}#${entity.dueDate}`),
-          ':now': now,
-          ':by': context.userId,
-          ':one': 1,
-          ':currentVersion': entity.version,
-          ':emptyList': [],
-          ':historyEntry': [historyEntry],
-        },
-        ExpressionAttributeNames: { '#status': 'status', '#v': 'version' },
-        ConditionExpression: '#status = :draft AND #v = :currentVersion',
-      },
-    };
-
-    if (account) {
-      // Items (2) + (3): ledger Put + account Update via the canonical
-      // builder so the account-version check + balance math stay in
-      // one place.
-      const { items: ledgerItems } = this.studentAccountsService.buildLedgerEntryTransactItems(
-        account,
-        'invoice',
-        invoiceId,
-        `Invoice ${entity.invoiceNumber} issued`,
-        entity.grandTotal,
-        0,
-        context,
+    for (let attempt = 1; ; attempt++) {
+      const account = await this.dynamoDBClient.getItem<BillingAccountEntity>(
+        client,
+        context.tenantId,
+        accountKey,
       );
-      await this.dynamoDBClient.transactWrite(client, [invoiceUpdate, ...ledgerItems]);
-    } else {
-      // No billing account on file — issue the invoice without a ledger entry.
-      // (Today's pre-hardening behavior also skipped the ledger write in
-      // this branch; we preserve it transactionally for atomicity.)
-      await this.dynamoDBClient.transactWrite(client, [invoiceUpdate]);
-    }
 
+      const now = new Date().toISOString();
+      const historyEntry = {
+        from: entity.status,
+        to: newStatus,
+        changedAt: now,
+        changedBy: context.userId,
+      };
+      const broughtForward =
+        account && entity.includeBalanceBroughtForward !== false
+          ? Math.round(account.balance * 100) / 100
+          : 0;
+      const memo =
+        broughtForward > 0
+          ? { balanceBroughtForward: broughtForward, balanceBroughtForwardAsOf: now }
+          : {};
+
+      // Item (1): Invoice status flip, version-guarded + status-guarded.
+      const invoiceUpdate: NonNullable<TransactWriteCommandInput['TransactItems']>[number] = {
+        Update: {
+          TableName: this.dynamoDBClient.getTableName(),
+          Key: { tenantId: entity.tenantId, entityKey: entity.entityKey },
+          UpdateExpression:
+            'SET #status = :issued, gsi1sk = :gsi1sk, updatedAt = :now, updatedBy = :by, ' +
+            'statusHistory = list_append(if_not_exists(statusHistory, :emptyList), :historyEntry), ' +
+            '#v = #v + :one' +
+            (broughtForward > 0
+              ? ', balanceBroughtForward = :broughtForward, balanceBroughtForwardAsOf = :now'
+              : ''),
+          ExpressionAttributeValues: {
+            ':issued': newStatus,
+            ':draft': 'draft',
+            ':gsi1sk': GSIKeyBuilder.entitySort('INVOICE', `${newStatus}#${entity.dueDate}`),
+            ':now': now,
+            ':by': context.userId,
+            ':one': 1,
+            ':currentVersion': entity.version,
+            ':emptyList': [],
+            ':historyEntry': [historyEntry],
+            ...(broughtForward > 0 ? { ':broughtForward': broughtForward } : {}),
+          },
+          ExpressionAttributeNames: { '#status': 'status', '#v': 'version' },
+          ConditionExpression: '#status = :draft AND #v = :currentVersion',
+        },
+      };
+
+      // Items (2) + (3): ledger Put + account Update via the canonical
+      // builder so the account-version check + balance math stay in one
+      // place. With no billing account on file the invoice is issued without
+      // a ledger entry, as before.
+      const ledgerItems = account
+        ? this.studentAccountsService.buildLedgerEntryTransactItems(
+            account,
+            'invoice',
+            invoiceId,
+            `Invoice ${entity.invoiceNumber} issued`,
+            entity.grandTotal,
+            0,
+            context,
+          ).items
+        : [];
+
+      try {
+        await this.dynamoDBClient.transactWrite(client, [invoiceUpdate, ...ledgerItems]);
+      } catch (err: any) {
+        if (attempt < ISSUE_MAX_ATTEMPTS && this.onlyAccountMoved(err)) {
+          await new Promise(resolve => setTimeout(resolve, 20 * attempt + Math.random() * 30));
+          continue;
+        }
+        throw err;
+      }
+
+      this.publishIssued(context, schoolId, invoiceId, entity.status, newStatus);
+
+      // Return the post-transition entity shape. We avoid an extra GetItem
+      // by composing locally — the transactional write guarantees the
+      // values we project here are the committed ones.
+      return invoiceEntityToDto({
+        ...entity,
+        ...memo,
+        status: newStatus,
+        version: entity.version + 1,
+        updatedAt: now,
+        updatedBy: context.userId,
+        gsi1sk: GSIKeyBuilder.entitySort('INVOICE', `${newStatus}#${entity.dueDate}`),
+        statusHistory: [...(entity.statusHistory ?? []), historyEntry],
+      });
+    }
+  }
+
+  /**
+   * True when a cancelled issuing transaction failed on the account items
+   * and NOT on the invoice: another write moved the student's account between
+   * the read and the write. A failed invoice condition (no longer a draft, or
+   * edited meanwhile) is not retried.
+   */
+  private onlyAccountMoved(err: any): boolean {
+    if ((err?.name ?? '') !== 'TransactionCanceledException') return false;
+    const reasons = (err?.CancellationReasons as { Code?: string }[] | undefined) ?? [];
+    const failed = (i: number) => (reasons[i]?.Code ?? 'None') !== 'None';
+    return reasons.length > 1 && !failed(0) && reasons.slice(1).some((_, i) => failed(i + 1));
+  }
+
+  private publishIssued(
+    context: RequestContext,
+    schoolId: string,
+    invoiceId: string,
+    from: string,
+    to: string,
+  ): void {
     this.eventsService
       .publishInvoiceStatusChanged(
         context.tenantId,
         schoolId,
         invoiceId,
-        entity.status,
-        newStatus,
+        from,
+        to,
       )
       .catch((err) =>
         this.logger.error(`Failed to publish InvoiceStatusChanged: ${err.message}`),
       );
-
-    // Return the post-transition entity shape. We avoid an extra GetItem
-    // by composing locally — the transactional write guarantees the
-    // values we project here are the committed ones.
-    return invoiceEntityToDto({
-      ...entity,
-      status: newStatus,
-      version: entity.version + 1,
-      updatedAt: now,
-      updatedBy: context.userId,
-      gsi1sk: GSIKeyBuilder.entitySort('INVOICE', `${newStatus}#${entity.dueDate}`),
-      statusHistory: [...(entity.statusHistory ?? []), historyEntry],
-    });
   }
 
   /**
@@ -2953,70 +3005,6 @@ export class InvoicesService {
   }
 
   /**
-   * Reverse a payment on an invoice — reduces amountPaid, increases amountDue.
-   * Used when voiding or refunding a payment.
-   */
-  async reversePaymentOnInvoice(
-    schoolId: string,
-    invoiceId: string,
-    reversalAmount: number,
-    context: RequestContext,
-  ): Promise<InvoiceEntity> {
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const entityKey = EntityKeyBuilder.invoice(schoolId, invoiceId);
-
-    const invoice = await this.dynamoDBClient.getItem<InvoiceEntity>(
-      client,
-      context.tenantId,
-      entityKey,
-    );
-    if (!invoice) throw new NotFoundException(`Invoice ${invoiceId} not found`);
-
-    const newAmountPaid = Math.max(0, invoice.amountPaid - reversalAmount);
-    const { newStatus, newAmountDue, lifecycleEnded } = this.deriveReversalOutcome(
-      invoice,
-      newAmountPaid,
-    );
-
-    const now = new Date().toISOString();
-
-    const expressionValues: Record<string, unknown> = {
-      ':amountPaid': Math.round(newAmountPaid * 100) / 100,
-      ':now': now,
-      ':one': 1,
-      ':currentVersion': invoice.version,
-      ':expectedStatus': invoice.status,
-    };
-
-    if (!lifecycleEnded) {
-      expressionValues[':amountDue'] = Math.round(Math.max(0, newAmountDue) * 100) / 100;
-      expressionValues[':newStatus'] = newStatus;
-      expressionValues[':gsi1sk'] = GSIKeyBuilder.entitySort(
-        'INVOICE',
-        `${newStatus}#${invoice.dueDate}`,
-      );
-      expressionValues[':emptyList'] = [];
-      expressionValues[':historyEntry'] = [
-        { from: invoice.status, to: newStatus, changedAt: now, changedBy: context.userId },
-      ];
-    }
-
-    const updated = await this.dynamoDBClient.updateItem<InvoiceEntity>(
-      client,
-      context.tenantId,
-      entityKey,
-      lifecycleEnded
-        ? 'SET amountPaid = :amountPaid, updatedAt = :now, #v = #v + :one'
-        : 'SET amountPaid = :amountPaid, amountDue = :amountDue, #status = :newStatus, updatedAt = :now, gsi1sk = :gsi1sk, #v = #v + :one, statusHistory = list_append(if_not_exists(statusHistory, :emptyList), :historyEntry)',
-      expressionValues,
-      '#v = :currentVersion AND #status = :expectedStatus',
-      { '#status': 'status', '#v': 'version' },
-    );
-
-    return updated;
-  }
-
-  /**
    * #502 A2 — derive the post-reversal status + receivable for a void/refund.
    *
    * A cancelled / written_off invoice has ended its financial life, so a
@@ -3055,16 +3043,10 @@ export class InvoicesService {
   }
 
   /**
-   * EPIC-FB FB-4.5 — build the reverse-payment Update TransactItem WITHOUT
-   * executing it (transactional sibling of `reversePaymentOnInvoice`, same
-   * math + status derivation). Lets `PaymentsService.voidPayment` / `refund`
-   * fold N per-target invoice restores into ONE TransactWriteItems when
-   * reversing a multi-target family payment — a partial reversal (some
-   * invoices restored, others not) would be worse than the single-target
-   * path's documented sequential drift.
-   *
-   * NEW method by design: the executing `reversePaymentOnInvoice` is
-   * pre-existing behavior (single-target void/refund) and stays untouched.
+   * The Update that takes a reversed payment back off an invoice: lowers
+   * `amountPaid` and re-derives status and `amountDue`. Returned unexecuted
+   * so a void or refund writes it in the same transaction as the payment and
+   * the ledger.
    */
   buildReversePaymentTransactItem(
     invoice: InvoiceEntity,
@@ -3698,6 +3680,7 @@ export class InvoicesService {
       notes?: string;
       customLineItems?: Array<{ name: string; amount: number; feeType: AdHocFeeType }>;
       skipZeroTotal?: boolean;
+      includeBalanceBroughtForward?: boolean;
     },
     context: RequestContext,
   ): Promise<{ generated: number; skipped: number; errors: string[]; resolvedStudentCount?: number }> {
@@ -3815,6 +3798,7 @@ export class InvoicesService {
               notes: dto.notes,
               customLineItems: dto.customLineItems,
               gradeLevel: gradeMemo.get(studentId) ?? undefined,
+              includeBalanceBroughtForward: dto.includeBalanceBroughtForward,
             },
             context,
             agreementMemo,
@@ -4045,6 +4029,7 @@ export class InvoicesService {
         enrollmentId: dto.enrollmentId,
         gradeLevel: snapshotGradeLevel,
         gradeLevelResolutionStatus,
+        includeBalanceBroughtForward: dto.includeBalanceBroughtForward,
         ...(agreementPlan
           ? {
               feeOverrideMode: 'agreement' as const,
@@ -4458,21 +4443,36 @@ export class InvoicesService {
     });
   }
 
+  /**
+   * The status changes a plain edit may make. Issuing posts the debit and is
+   * `issue()`; paid and partially paid are set only by a payment. Allowing
+   * either here would change what a family owes with no ledger entry.
+   */
   private validateStatusTransition(current: string, target: string): void {
     const allowed: Record<string, string[]> = {
-      draft: ['issued', 'cancelled'],
-      issued: ['partially_paid', 'paid', 'overdue', 'cancelled'],
-      partially_paid: ['paid', 'overdue', 'cancelled'],
-      overdue: ['partially_paid', 'paid', 'written_off', 'cancelled'],
+      draft: ['cancelled'],
+      issued: ['overdue', 'cancelled'],
+      partially_paid: ['overdue', 'cancelled'],
+      overdue: ['written_off', 'cancelled'],
       paid: [],
       cancelled: [],
       written_off: [],
     };
 
     if (!allowed[current]?.includes(target)) {
-      throw new BadRequestException(
-        `Cannot transition invoice from '${current}' to '${target}'. Allowed: ${(allowed[current] || []).join(', ') || 'none'}`,
-      );
+      const hint =
+        target === 'issued'
+          ? ' Issue the invoice instead.'
+          : target === 'paid' || target === 'partially_paid'
+            ? ' Record a payment instead.'
+            : '';
+      throw new BadRequestException({
+        code: FinanceErrors.INVOICE_STATUS_TRANSITION,
+        message:
+          `Cannot change invoice status from '${current}' to '${target}'.${hint} ` +
+          `Allowed: ${(allowed[current] || []).join(', ') || 'none'}`,
+        params: { current, target, allowed: allowed[current] || [] },
+      });
     }
   }
 }

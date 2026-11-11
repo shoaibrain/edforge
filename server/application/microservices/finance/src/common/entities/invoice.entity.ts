@@ -139,6 +139,18 @@ export interface InvoiceEntity extends BaseEntity {
    */
   gradeLevelResolutionStatus?: 'resolved' | 'unresolved';
   /**
+   * Stored only as `false`: the operator asked for this invoice to state its
+   * own charges only. Chosen at generate, read at issue.
+   */
+  includeBalanceBroughtForward?: false;
+  /**
+   * The account balance read immediately before this invoice's debit posted,
+   * written by the issuing transaction. A printed snapshot: never part of
+   * the totals, never a ledger entry.
+   */
+  balanceBroughtForward?: number;
+  balanceBroughtForwardAsOf?: string;
+  /**
    * EPIC-FB FB-3.2 (PR-CA convention) — how this invoice was priced.
    * `'agreement'` when one or more lines were priced by a BillingAgreement.
    * The standard path NEVER stamps `'catalog'` — absence IS catalog
@@ -213,6 +225,7 @@ export function createInvoiceEntity(
     enrollmentId?: string;
     gradeLevel?: string;
     gradeLevelResolutionStatus?: 'resolved' | 'unresolved';
+    includeBalanceBroughtForward?: boolean;
     feeOverrideMode?: 'catalog' | 'agreement';
     agreementId?: string;
     agreementVersion?: number;
@@ -254,6 +267,9 @@ export function createInvoiceEntity(
     enrollmentId: data.enrollmentId,
     gradeLevel: data.gradeLevel,
     gradeLevelResolutionStatus: data.gradeLevelResolutionStatus,
+    ...(data.includeBalanceBroughtForward === false
+      ? { includeBalanceBroughtForward: false as const }
+      : {}),
     // EPIC-FB FB-3.2 — conditional spread (mirror of gsi14 below) so the
     // no-agreement entity carries not even undefined-valued keys; the
     // golden spec pins byte-identical standard output.
