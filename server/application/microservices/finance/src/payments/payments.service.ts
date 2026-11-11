@@ -821,18 +821,8 @@ export class PaymentsService {
         context,
       );
       if (toOpening > 0) {
-        // Same fragment and guards as the single-invoice path: the counter
-        // rises with the ledger credit, never past the live opening balance,
-        // and only if that balance is still the one that was read.
         const accountUpdateItem: any = composite.items[composite.items.length - 1];
-        accountUpdateItem.Update.UpdateExpression +=
-          ', openingBalanceSettled = if_not_exists(openingBalanceSettled, :zero) + :toOpening';
-        accountUpdateItem.Update.ExpressionAttributeValues[':zero'] = 0;
-        accountUpdateItem.Update.ExpressionAttributeValues[':toOpening'] = toOpening;
-        accountUpdateItem.Update.ExpressionAttributeValues[':snapshotOpeningBalance'] = account.openingBalance ?? 0;
-        accountUpdateItem.Update.ConditionExpression +=
-          ' AND openingBalance = :snapshotOpeningBalance'
-          + ' AND if_not_exists(openingBalanceSettled, :zero) + :toOpening <= openingBalance';
+        addOpeningSettlement(accountUpdateItem.Update, account, toOpening);
       }
       transactItems.push(...composite.items);
       ledgerInputs.forEach((_, k) => labels.push(`ledger_put_${studentId}_${k}`));
@@ -2479,6 +2469,15 @@ export class PaymentsService {
         accountUpdate.ConditionExpression += ' AND openingBalanceSettled >= :openingReversal';
       }
       transactItems.push(...composite.items);
+    }
+
+    // A payment of 20 entries reverses in about 62 items. Asserted so a wider
+    // cap on entries cannot silently exceed what one transaction can hold.
+    if (transactItems.length > 100) {
+      throw new Error(
+        `Voiding payment ${existing.paymentId} produced ${transactItems.length} transact items; `
+        + `DDB TransactWriteItems supports at most 100.`,
+      );
     }
 
     try {

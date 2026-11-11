@@ -8,7 +8,7 @@
  * every such payment failed with a ValidationException. Unit specs mock the
  * client and passed throughout. Only the real service validates an
  * expression, so this path is exercised here end to end: record, the guard
- * refusing, and void.
+ * refusing, and void; then the same for a previous balance paid directly.
  *
  * Run (see ./jest.config.js for starting a local DynamoDB):
  *   cd server/application
@@ -136,6 +136,7 @@ describe('invoice + previous balance payment against local DynamoDB', () => {
   let paymentsService: PaymentsService;
 
   let firstPaymentId: string;
+  let directPaymentId: string;
 
   async function getRow(entityKey: string): Promise<Record<string, any> | undefined> {
     const res = await docClient.send(
@@ -231,6 +232,7 @@ describe('invoice + previous balance payment against local DynamoDB', () => {
       getStudentInfo: jest.fn().mockResolvedValue(null),
       getUserDisplayName: jest.fn().mockResolvedValue('Operator One'),
       getSchoolName: jest.fn().mockResolvedValue(null),
+      getWorkspaceSettings: jest.fn().mockResolvedValue({ regional: { defaultCurrency: 'NPR' } }),
     } as any;
     // Post-commit events are not what this suite is about: any publish resolves.
     const eventsStub = new Proxy({}, { get: () => jest.fn().mockResolvedValue(undefined) }) as any;
@@ -357,5 +359,42 @@ describe('invoice + previous balance payment against local DynamoDB', () => {
       paymentsService.voidPayment(SCHOOL, firstPaymentId, 'again', ctx),
     ).rejects.toMatchObject({ response: { code: 'PAYMENT_VOID_NOT_COMPLETED' } });
     expect(await account()).toEqual(before);
+  });
+
+  // ── Paying the previous balance directly, through applications[] ──────
+
+  const DIRECT_KEY = 'd0000000-0000-4000-8000-00000000000d';
+  const direct = (amount: number): any => ({
+    gateway: 'cash',
+    amount,
+    idempotencyKey: DIRECT_KEY,
+    applications: [{ targetType: 'opening_balance', studentId: STUDENT, amount }],
+  });
+
+  it('6. a previous balance can be paid on its own, with no invoice', async () => {
+    // 1,000 of the 5,000 remains after test 4.
+    const result = await paymentsService.recordManualPayment(SCHOOL, direct(1000), ctx);
+    directPaymentId = result.id;
+
+    expect(result.invoiceId).toBeNull();
+    expect(result.applications).toEqual([{ targetType: 'opening_balance', studentId: STUDENT, amount: 1000 }]);
+    const row = await getRow(EntityKeyBuilder.payment(SCHOOL, result.id));
+    expect(row).toMatchObject({ studentId: STUDENT, studentAccountId: ACCOUNT_ID, currency: 'NPR' });
+    expect(row?.gsi2pk).toBeDefined();
+
+    expect(await account()).toMatchObject({ balance: 2000, totalPaid: 6500, openingBalanceSettled: 5000, version: 5 });
+    expect(await invoice(INVOICE_1)).toMatchObject({ amountPaid: 0, amountDue: 2000 });
+  });
+
+  it('7. a retry with the same key returns the same payment and writes nothing', async () => {
+    const before = await account();
+    const again = await paymentsService.recordManualPayment(SCHOOL, direct(1000), ctx);
+    expect(again.id).toBe(directPaymentId);
+    expect(await account()).toEqual(before);
+  });
+
+  it('8. voiding it returns the previous balance', async () => {
+    await paymentsService.voidPayment(SCHOOL, directPaymentId, 'wrong student', ctx);
+    expect(await account()).toMatchObject({ balance: 3000, totalPaid: 5500, openingBalanceSettled: 4000, version: 6 });
   });
 });

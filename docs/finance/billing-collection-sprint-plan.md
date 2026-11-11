@@ -752,6 +752,28 @@ Record Payment shows every open invoice (read to the end) plus a
 maps errors by `code`; payments list, receipt page and dashboard display the
 new shapes.
 
+## Found by #528's pre-deploy validation (2026-11-11)
+
+- **The invoice-plus-previous-balance payment had never worked in
+  production.** Its account update carried arithmetic in a
+  `ConditionExpression`, which DynamoDB rejects, so every such payment
+  returned 500 and wrote nothing. Fixed on #528 (`addOpeningSettlement`):
+  the ceiling is computed in the service and compared as a value. Earlier
+  statements in this plan that the pilot could already collect an invoice and
+  arrears in one payment were wrong.
+- **Mocked unit tests cannot catch an invalid DynamoDB expression.** The
+  integration spec `test/integration/finance-opening-balance-payment` runs
+  the record and void paths against a real local DynamoDB. It is not in CI;
+  it is a pre-deploy step for any PR that changes a finance expression.
+- **Any `shared-types` change rebuilds all three service bundles**
+  (identity, academics, finance), because the package is bundled whole. The
+  expected `cdk diff` for such a PR is six `Code.S3Key` changes, not the
+  finance asset alone.
+- **The one dev `DOCUMENTS_VS_BALANCE` row is cancelled-invoice fallout**
+  from before #502: the invoice's `amountDue` was zeroed but its ledger debit
+  was never reversed. The Sprint 4 remediation must reverse the ledger debit,
+  not only zero `amountDue`.
+
 ## Validation (Mac agent, `dev-pabson-primary` only)
 
 - **Gate wording:** "no new reconciliation rows against the recorded dev
