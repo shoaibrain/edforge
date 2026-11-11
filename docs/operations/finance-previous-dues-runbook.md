@@ -134,6 +134,54 @@ Ledger (chronological):
   Payment RCT-2026-1234 via cash → opening balance        | credit 1000
 ```
 
+### Paying a previous balance directly (`applications[]`)
+
+The waterfall above applies when the request names one `invoiceId`. A request can instead list its targets in `applications[]`, and a target can be a student's previous balance:
+
+```json
+{
+  "gateway": "cash",
+  "amount": 30750,
+  "idempotencyKey": "<uuid>",
+  "applications": [
+    { "invoiceId": "<prior invoice>", "amount": 4100 },
+    { "invoiceId": "<this month's invoice>", "amount": 4100 },
+    { "targetType": "opening_balance", "studentId": "<student>", "amount": 22550 }
+  ]
+}
+```
+
+This covers what the waterfall cannot:
+
+- **Several unpaid invoices plus the previous balance, in one payment.**
+- **A previous balance with no invoice at all** (a month in which nothing is billed): send only the `opening_balance` entry.
+- **Siblings:** one `opening_balance` entry per student, beside any of their invoices.
+
+Rules:
+
+- Valid lists: two or more invoices; or at least one `opening_balance` entry with any number of invoices. At most 20 entries, and one `opening_balance` entry per student. A single invoice on its own still uses `invoiceId`.
+- The entries must add up to `amount`. Nothing is allocated automatically in this shape: the amounts sent are the allocation.
+- `idempotencyKey` is required when an `opening_balance` entry is present. A retry with the same key returns the first payment and writes nothing.
+- An `opening_balance` amount cannot exceed `openingBalanceRemaining`.
+- With exactly one invoice, the `opening_balance` entry must be for that invoice's student.
+- With no invoice, the payment's currency is the workspace's default currency.
+
+Everything is written in one transaction: the payment, each invoice, one ledger credit per target, and one update per billing account, which also raises `openingBalanceSettled`. The ledger descriptions are the same two as above.
+
+How such a payment appears afterwards:
+
+| Paid | `invoiceId` on the payment | Receipt |
+|---|---|---|
+| One invoice + that student's previous balance | that invoice | the invoice's receipt |
+| Previous balance only, one student | none | one "Previous balance" line |
+| Several invoices and/or several students | none | one line per invoice and per previous balance |
+
+To correct one, **void** it: the void returns every invoice and every previous balance in one transaction. It cannot be refunded when it has no single invoice (see §5).
+
+The family payment screen's data source, `GET /finance/schools/:schoolId/families/:familyId/open-invoices`, returns `previousBalanceRemaining` per student and `totalPreviousBalance`. Its `totalDue` and `suggestedAllocation` still cover invoices only.
+
+Online gateway payments (eSewa, Khalti) still cannot settle a previous balance.
+
 ---
 
 ## 5. Common failure modes + diagnosis
@@ -155,6 +203,27 @@ Ledger (chronological):
 **Cause:** The total payable amount on this student is bounded by the current invoice debt + the carry-forward remaining. Overpayment beyond that is rejected — there is no credit-memo flow in V1.
 
 **Recovery:** Reduce the payment amount to ≤ `allocatable` (returned in the error params), OR record two smaller payments, OR (V1.5) issue a credit-note via the existing flow.
+
+With `applications[]` the same code has two more causes:
+
+- **The entries do not add up to `amount`.** `params.allocatable` is the entries' total. Make the two match.
+- **An `opening_balance` entry is larger than what remains.** `params.openingRemaining` is the most that student's previous balance can take; `params.studentId` says whose.
+
+### `400 INVALID_PAYMENT_APPLICATIONS`
+
+**Symptom:** An `applications[]` request is refused before anything is read or written.
+
+**Cause, by message:** a single invoice sent through `applications[]` (use `invoiceId`); two `opening_balance` entries for one student; an `opening_balance` entry without `idempotencyKey`; one invoice combined with a *different* student's previous balance; or no invoice and the workspace currency could not be read.
+
+**Recovery:** Fix the request as the message says. For the one-invoice case, record the sibling's previous balance as its own payment, or include a second invoice. For the currency case, retry, or send `currency`.
+
+### `400 PAYMENT_REFUND_PREVIOUS_BALANCE_UNSUPPORTED`
+
+**Symptom:** A refund is refused on a payment that has no single invoice and settled a previous balance.
+
+**Cause:** A refund reverses money against one invoice. This payment has none, so a refund would leave the previous balance marked as paid.
+
+**Recovery:** **Void** the payment and record the correct one.
 
 ### `400 PAYMENT_PAID_DATE_BEFORE_OPENING_AS_OF`
 
@@ -307,7 +376,6 @@ A void made today cannot leave drift. If an older split-payment void did (the `W
 | Deferred | Why | V1.5 Path |
 |---|---|---|
 | Partial refunds on split payments | Pro-rata math + audit complexity | New `paymentApplicationSchema` with refund tracking per application |
-| Opening-balance-only payments (no invoice) | Touches 27 `payment.invoiceId` read sites — high regression risk | Either dedicated endpoint OR refactor + migration |
 | Credit-memo flow for overpayment | No credit-memo flow exists today | Build credit-memo entity first; reroute overpayment-overflow there |
 | CloudWatch alarm on opening-balance failure rate (PD.4.2) | Out of PR-PD scope (analytics-stack CDK change) | Ship in PD.4 follow-up PR |
 | Frontend (registration wizard step, edit modal, ledger card) | Sprint PD.3 | Land after PR-PD merges |
