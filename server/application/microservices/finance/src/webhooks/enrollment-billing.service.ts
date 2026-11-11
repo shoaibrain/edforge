@@ -78,6 +78,11 @@ export class EnrollmentBillingService {
         (inv: any) => inv.enrollmentId === params.enrollmentId,
       );
       if (existingInvoice) {
+        // The webhook always auto-issues, so a draft carrying this enrollment
+        // is one whose issuing transaction failed. A re-delivery finishes it.
+        if (existingInvoice.status === 'draft') {
+          await this.invoicesService.issue(params.schoolId, existingInvoice.id, context);
+        }
         this.logger.log({
           action: 'enrollment_billing.idempotent_skip',
           enrollmentId: params.enrollmentId,

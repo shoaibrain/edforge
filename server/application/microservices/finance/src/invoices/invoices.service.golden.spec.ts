@@ -290,20 +290,6 @@ const GOLDEN_DTO_DRAFT: Record<string, unknown> = {
   updatedAt: '2026-07-04T10:00:00.000Z',
 };
 
-const GOLDEN_ENTITY_ISSUED: Record<string, unknown> = {
-  ...GOLDEN_ENTITY_DRAFT,
-  status: 'issued',
-  gsi1sk: 'INVOICE#issued#2026-08-15',
-  statusHistory: [
-    {
-      from: 'draft',
-      to: 'issued',
-      changedAt: '2026-07-04T10:00:00.000Z',
-      changedBy: 'user-1',
-    },
-  ],
-};
-
 describe('InvoicesService.generate — GOLDEN no-agreement output (FB-3.3)', () => {
   const ORIGINAL_FLAG = process.env.BILLING_AGREEMENTS_ENABLED;
   let service: InvoicesService;
@@ -375,13 +361,20 @@ describe('InvoicesService.generate — GOLDEN no-agreement output (FB-3.3)', () 
     expect(dto).toEqual(GOLDEN_DTO_DRAFT);
   });
 
-  it('autoIssue variant — issued entity + statusHistory + ledger debit match the pin', async () => {
-    const billingAccount = { accountId: 'account-uuid', studentId: 'student-uuid', balance: 0 };
+  it('autoIssue variant — saved as the SAME draft, then issued with its debit in one transaction', async () => {
+    const billingAccount = { accountId: 'account-uuid', studentId: 'student-uuid', balance: 0, version: 1 };
     dynamoDBClient.getItem.mockResolvedValue(billingAccount);
+    const ledgerItems = [{ Put: { Item: { entityType: 'LEDGER_ENTRY' } } }, { Update: { Key: 'account' } }];
+    studentAccountsService.buildLedgerEntryTransactItems = jest.fn().mockReturnValue({ items: ledgerItems });
+    dynamoDBClient.transactWrite = jest.fn().mockResolvedValue(undefined);
+    dynamoDBClient.getTableName = jest.fn().mockReturnValue('t');
+    (service as any).eventsService.publishInvoiceStatusChanged = jest.fn().mockResolvedValue(undefined);
 
     const dto = await service.generate('school-uuid', makeDto({ autoIssue: true }), ctx);
 
-    expect(putEntity()).toEqual(GOLDEN_ENTITY_ISSUED);
+    // What is saved first is byte-identical to a plain draft: a failure in
+    // the issuing transaction leaves a draft, never an unposted issued invoice.
+    expect(putEntity()).toEqual(GOLDEN_ENTITY_DRAFT);
     expect(dto).toEqual({
       ...GOLDEN_DTO_DRAFT,
       status: 'issued',
@@ -394,15 +387,21 @@ describe('InvoicesService.generate — GOLDEN no-agreement output (FB-3.3)', () 
         },
       ],
     });
-    expect(studentAccountsService.recordLedgerEntry).toHaveBeenCalledWith(
+    expect(studentAccountsService.recordLedgerEntry).not.toHaveBeenCalled();
+    expect(studentAccountsService.buildLedgerEntryTransactItems).toHaveBeenCalledWith(
       billingAccount,
       'invoice',
       'uuid-4',
-      'Invoice INV-2026-0001 auto-issued on enrollment',
+      'Invoice INV-2026-0001 issued',
       1767,
       0,
       ctx,
     );
+    expect(dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
+    const items = dynamoDBClient.transactWrite.mock.calls[0][1];
+    expect(items).toHaveLength(3);
+    expect(items[0].Update.ConditionExpression).toBe('#status = :draft AND #v = :currentVersion');
+    expect(items.slice(1)).toEqual(ledgerItems);
   });
 
   it('resolver wired and returning null → output identical to the pin (flag on)', async () => {

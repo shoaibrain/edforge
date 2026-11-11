@@ -197,6 +197,14 @@ export async function renderInvoiceToPdfBuffer(input: RenderInvoiceInput): Promi
     currency: invoice.currency,
     status: invoice.status,
     notes: invoice.notes,
+    // The stored snapshot, never a fresh read of the account: a re-printed
+    // invoice states what it stated when it was issued.
+    ...(invoice.balanceBroughtForward !== undefined
+      ? {
+          balanceBroughtForward: invoice.balanceBroughtForward,
+          balanceBroughtForwardAsOf: invoice.balanceBroughtForwardAsOf,
+        }
+      : {}),
   };
 
   // PdfBranding cascade — operator-customized branding fields override

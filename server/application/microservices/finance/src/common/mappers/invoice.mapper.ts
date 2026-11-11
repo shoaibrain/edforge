@@ -107,6 +107,14 @@ export function invoiceEntityToDto(entity: InvoiceEntity, options?: InvoiceDtoOp
     feeOverrideMode: entity.feeOverrideMode,
     agreementId: entity.agreementId,
     agreementVersion: entity.agreementVersion,
+    // Conditional so an invoice without the snapshot keeps the response
+    // shape it always had.
+    ...(entity.balanceBroughtForward !== undefined
+      ? {
+          balanceBroughtForward: entity.balanceBroughtForward,
+          balanceBroughtForwardAsOf: entity.balanceBroughtForwardAsOf,
+        }
+      : {}),
     statusHistory: entity.statusHistory,
     createdAt: entity.createdAt,
     updatedAt: entity.updatedAt,

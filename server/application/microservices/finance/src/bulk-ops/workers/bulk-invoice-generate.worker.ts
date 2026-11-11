@@ -423,6 +423,7 @@ export class BulkInvoiceGenerateWorker {
                       dueDate: input.dueDate,
                       notes: input.notes,
                       customLineItems: input.customLineItems,
+                      includeBalanceBroughtForward: input.includeBalanceBroughtForward,
                       preAllocatedInvoiceNumber,
                       cachedSchoolName,
                       cachedCurrency,
