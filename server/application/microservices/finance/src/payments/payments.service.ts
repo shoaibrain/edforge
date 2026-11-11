@@ -2392,12 +2392,6 @@ export class PaymentsService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const now = new Date().toISOString();
 
-    const targets = invoiceLegs.length > 0
-      ? await this.getTargetInvoiceEntities(schoolId, invoiceLegs.map(a => a.invoiceId), context)
-      : [];
-    const targetById = new Map(targets.map(t => [t.invoiceId, t]));
-
-    const openingByStudentId = new Map<string, number>();
     for (const leg of openingLegs) {
       if (!leg.studentId) {
         throw new ConflictException({
@@ -2405,31 +2399,26 @@ export class PaymentsService {
           message: `Payment ${existing.paymentId} settled a previous balance but does not record whose.`,
         });
       }
-      openingByStudentId.set(leg.studentId, (openingByStudentId.get(leg.studentId) ?? 0) + leg.amount);
     }
 
-    const orderedStudentIds = [...new Set([...targets.map(t => t.studentId), ...openingByStudentId.keys()])];
-    const accountByStudentId = new Map<string, BillingAccountEntity>();
-    for (const studentId of orderedStudentIds) {
-      const account = await this.dynamoDBClient.getItem<BillingAccountEntity>(
-        client,
-        context.tenantId,
-        EntityKeyBuilder.billingAccount(schoolId, studentId),
-      );
-      if (!account) {
-        throw new NotFoundException({
-          code: FinanceErrors.ACCOUNT_NOT_FOUND,
-          message: `Billing account for student ${studentId} at school ${schoolId} not found`,
-        });
-      }
-      accountByStudentId.set(studentId, account);
-    }
+    const reversal = await this.buildPaymentReversalItems(
+      schoolId,
+      existing,
+      invoiceLegs,
+      openingLegs,
+      {
+        entryType: 'adjustment',
+        referenceId: existing.paymentId,
+        describe: target => `Payment ${existing.receiptNumber} voided: ${reason} → ${target}`,
+      },
+      context,
+    );
+    const orderedStudentIds = reversal.studentIds;
 
-    const tableName = this.dynamoDBClient.getTableName();
     const transactItems: Parameters<DynamoDBClientService['transactWrite']>[1] = [
       {
         Update: {
-          TableName: tableName,
+          TableName: this.dynamoDBClient.getTableName(),
           Key: { tenantId: existing.tenantId, entityKey: existing.entityKey },
           UpdateExpression:
             'SET #status = :newStatus, updatedAt = :now, metadata.voidReason = :reason, #v = #v + :one, gsi1sk = :newGsi1sk',
@@ -2445,66 +2434,9 @@ export class PaymentsService {
           ConditionExpression: '#v = :currentVersion',
         },
       },
+      ...reversal.items,
     ];
-
-    for (const leg of invoiceLegs) {
-      transactItems.push(
-        this.invoicesService.buildReversePaymentTransactItem(
-          targetById.get(leg.invoiceId)!,
-          leg.amount,
-          context,
-        ).item,
-      );
-    }
-
-    for (const studentId of orderedStudentIds) {
-      const account = accountByStudentId.get(studentId)!;
-      const openingReversal = openingByStudentId.get(studentId) ?? 0;
-      const entries = invoiceLegs
-        .filter(a => targetById.get(a.invoiceId)!.studentId === studentId)
-        .map(a => ({
-          entryType: 'adjustment' as const,
-          referenceId: existing.paymentId,
-          description:
-            `Payment ${existing.receiptNumber} voided: ${reason} → invoice `
-            + `${targetById.get(a.invoiceId)!.invoiceNumber}`,
-          debit: 0,
-          credit: -a.amount,
-        }));
-      if (openingReversal > 0) {
-        entries.push({
-          entryType: 'adjustment' as const,
-          referenceId: existing.paymentId,
-          description: `Payment ${existing.receiptNumber} voided: ${reason} → opening balance`,
-          debit: 0,
-          credit: -openingReversal,
-        });
-      }
-      const composite = this.studentAccountsService.buildCompositeLedgerTransactItems(account, entries, context);
-
-      if (openingReversal > 0) {
-        const accountUpdate = composite.items[composite.items.length - 1].Update!;
-        accountUpdate.UpdateExpression += ', openingBalanceSettled = openingBalanceSettled - :openingReversal';
-        accountUpdate.ExpressionAttributeValues = {
-          ...accountUpdate.ExpressionAttributeValues,
-          ':openingReversal': openingReversal,
-        };
-        // Refuses rather than clamps: a counter already below this amount
-        // means a double void or a corrupted counter, and hiding that would
-        // understate what the family still owes.
-        accountUpdate.ConditionExpression += ' AND openingBalanceSettled >= :openingReversal';
-      }
-      transactItems.push(...composite.items);
-    }
-
-    // A payment of 20 entries reverses in about 62 items. Asserted so a wider
-    // cap on entries cannot silently exceed what one transaction can hold.
-    if (transactItems.length > 100) {
-      throw new Error(
-        `Voiding payment ${existing.paymentId} produced ${transactItems.length} transact items; `
-        + `DDB TransactWriteItems supports at most 100.`,
-      );
-    }
+    this.assertTransactItemLimit(transactItems.length, `Voiding payment ${existing.paymentId}`);
 
     try {
       await this.dynamoDBClient.transactWrite(client, transactItems);
@@ -2544,6 +2476,145 @@ export class PaymentsService {
       version: existing.version + 1,
       updatedAt: now,
     });
+  }
+
+  /**
+   * The items that give a payment's money back, shared by void and refund:
+   *   [0..N)   per-invoice restore (buildReversePaymentTransactItem), in leg
+   *            order
+   *   [N..]    per affected account: its ledger Puts, then the account Update
+   *
+   * Each leg is reversed with a NEGATIVE CREDIT, not a debit: `totalPaid` is
+   * Σ(credit), so a debit would restore `balance` while leaving `totalPaid`
+   * inflated by every payment ever reversed (#502 A3).
+   *
+   * A leg on a cancelled or written-off invoice also posts a NEGATIVE DEBIT
+   * for the same amount against that invoice. The restore leaves such an
+   * invoice closed (#502 A2), so without it the reversal would raise the
+   * family's balance for a charge no invoice shows any more.
+   *
+   * A previous-balance leg lowers `openingBalanceSettled` in the same account
+   * Update, so the remaining previous balance returns with the money.
+   */
+  private async buildPaymentReversalItems(
+    schoolId: string,
+    existing: PaymentEntity,
+    invoiceLegs: InvoiceLeg[],
+    openingLegs: OpeningLeg[],
+    ledger: {
+      entryType: 'adjustment' | 'refund';
+      referenceId: string;
+      describe: (target: string) => string;
+    },
+    context: RequestContext,
+  ): Promise<{
+    items: Parameters<DynamoDBClientService['transactWrite']>[1];
+    studentIds: string[];
+  }> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+
+    const targets = invoiceLegs.length > 0
+      ? await this.getTargetInvoiceEntities(schoolId, invoiceLegs.map(a => a.invoiceId), context)
+      : [];
+    const targetById = new Map(targets.map(t => [t.invoiceId, t]));
+
+    const openingByStudentId = new Map<string, number>();
+    for (const leg of openingLegs) {
+      const studentId = leg.studentId!;
+      openingByStudentId.set(studentId, (openingByStudentId.get(studentId) ?? 0) + leg.amount);
+    }
+
+    const studentIds = [...new Set([...targets.map(t => t.studentId), ...openingByStudentId.keys()])];
+    const accounts = await Promise.all(
+      studentIds.map(studentId =>
+        this.dynamoDBClient.getItem<BillingAccountEntity>(
+          client,
+          context.tenantId,
+          EntityKeyBuilder.billingAccount(schoolId, studentId),
+        ),
+      ),
+    );
+
+    const items: Parameters<DynamoDBClientService['transactWrite']>[1] = [];
+    for (const leg of invoiceLegs) {
+      items.push(
+        this.invoicesService.buildReversePaymentTransactItem(
+          targetById.get(leg.invoiceId)!,
+          leg.amount,
+          context,
+        ).item,
+      );
+    }
+
+    studentIds.forEach((studentId, index) => {
+      const account = accounts[index];
+      if (!account) {
+        throw new NotFoundException({
+          code: FinanceErrors.ACCOUNT_NOT_FOUND,
+          message: `Billing account for student ${studentId} at school ${schoolId} not found`,
+        });
+      }
+
+      const entries: Parameters<StudentAccountsService['buildCompositeLedgerTransactItems']>[1][number][] = [];
+      for (const leg of invoiceLegs) {
+        const invoice = targetById.get(leg.invoiceId)!;
+        if (invoice.studentId !== studentId) continue;
+        entries.push({
+          entryType: ledger.entryType,
+          referenceId: ledger.referenceId,
+          description: ledger.describe(`invoice ${invoice.invoiceNumber}`),
+          debit: 0,
+          credit: -leg.amount,
+        });
+        if (invoice.status === 'cancelled' || invoice.status === 'written_off') {
+          entries.push({
+            entryType: invoice.status === 'written_off' ? 'write_off' : 'adjustment',
+            referenceId: invoice.invoiceId,
+            description:
+              `Invoice ${invoice.invoiceNumber} is ${invoice.status === 'written_off' ? 'written off' : 'cancelled'}: `
+              + `the amount returned from payment ${existing.receiptNumber} is not owed again`,
+            debit: -leg.amount,
+            credit: 0,
+          });
+        }
+      }
+      const openingReversal = openingByStudentId.get(studentId) ?? 0;
+      if (openingReversal > 0) {
+        entries.push({
+          entryType: ledger.entryType,
+          referenceId: ledger.referenceId,
+          description: ledger.describe('opening balance'),
+          debit: 0,
+          credit: -openingReversal,
+        });
+      }
+
+      const composite = this.studentAccountsService.buildCompositeLedgerTransactItems(account, entries, context);
+      if (openingReversal > 0) {
+        const accountUpdate = composite.items[composite.items.length - 1].Update!;
+        accountUpdate.UpdateExpression += ', openingBalanceSettled = openingBalanceSettled - :openingReversal';
+        accountUpdate.ExpressionAttributeValues = {
+          ...accountUpdate.ExpressionAttributeValues,
+          ':openingReversal': openingReversal,
+        };
+        // Refuses rather than clamps: a counter already below this amount
+        // means a double reversal or a corrupted counter, and hiding that
+        // would understate what the family still owes.
+        accountUpdate.ConditionExpression += ' AND openingBalanceSettled >= :openingReversal';
+      }
+      items.push(...composite.items);
+    });
+
+    return { items, studentIds };
+  }
+
+  /** One transaction holds at most 100 items; a wider entry cap must not pass that silently. */
+  private assertTransactItemLimit(count: number, what: string): void {
+    if (count > 100) {
+      throw new Error(
+        `${what} produced ${count} transact items; DDB TransactWriteItems supports at most 100.`,
+      );
+    }
   }
 
   async refund(
@@ -2652,88 +2723,37 @@ export class PaymentsService {
       newStatus,
     });
 
-    // A payment that also settled a previous balance is refunded in full (the
-    // guard above) and in ONE transaction, like a family payment: the counter
-    // must come back with the money or not at all.
-    if (isMultiTargetRefund || isSplitPayment) {
-      return this.refundMultiTargetPayment(
-        schoolId,
-        existing,
-        refundInvoiceApps,
-        (existing.applications ?? [])
-          .filter((a): a is Extract<PaymentApplication, { targetType: 'opening_balance' }> => a.targetType === 'opening_balance')
-          .map(a => ({ studentId: a.studentId ?? existing.studentId, amount: a.amount })),
-        refund,
-        newRefunds,
-        newStatus,
-        context,
-      );
-    }
+    // Every refund is ONE transaction. A payment applied to several invoices
+    // or to a previous balance is refunded in full (the guards above), so its
+    // legs come back whole; a single-invoice payment returns what was asked.
+    const invoiceLegs: InvoiceLeg[] = isMultiTargetRefund || isSplitPayment
+      ? refundInvoiceApps
+      : [{ targetType: 'invoice', invoiceId: existing.invoiceId, amount: dto.amount }];
+    const openingLegs: OpeningLeg[] = (existing.applications ?? [])
+      .filter((a): a is Extract<PaymentApplication, { targetType: 'opening_balance' }> => a.targetType === 'opening_balance')
+      .map(a => ({ studentId: a.studentId ?? existing.studentId, amount: a.amount }));
 
-    const updated = await this.dynamoDBClient.updateItem<PaymentEntity>(
-      client,
-      context.tenantId,
-      entityKey,
-      'SET #status = :newStatus, refunds = :refunds, updatedAt = :now, #v = #v + :one',
-      {
-        ':newStatus': newStatus,
-        ':refunds': newRefunds,
-        ':now': new Date().toISOString(),
-        ':one': 1,
-        ':currentVersion': existing.version,
-      },
-      '#v = :currentVersion',
-      { '#status': 'status', '#v': 'version' },
-    );
-
-    await this.invoicesService.reversePaymentOnInvoice(
+    return this.refundAtomically(
       schoolId,
-      existing.invoiceId,
-      dto.amount,
+      existing,
+      invoiceLegs,
+      openingLegs,
+      refund,
+      newRefunds,
+      newStatus,
       context,
     );
-
-    // Record refund ledger entry as a NEGATIVE CREDIT (see voidPayment:
-    // `totalPaid` is Σ(credit), and refunded cash must come back out of
-    // the account's cumulative collections).
-    const accountKey = EntityKeyBuilder.billingAccount(schoolId, existing.studentId);
-    const account = await this.dynamoDBClient.getItem<BillingAccountEntity>(client, context.tenantId, accountKey);
-    if (account) {
-      await this.studentAccountsService.recordLedgerEntry(
-        account,
-        'refund',
-        refund.id,
-        `Refund for payment ${existing.receiptNumber}: ${dto.reason}`,
-        0,
-        -dto.amount,
-        context,
-      );
-    }
-
-    this.eventsService.publishRefundProcessed(
-      context.tenantId,
-      schoolId,
-      paymentId,
-      refund.id,
-      dto.amount,
-    ).catch(err => this.logger.error(`Failed to publish RefundProcessed: ${err.message}`));
-
-    return paymentEntityToDto(updated);
   }
 
   /**
-   * Atomic FULL refund of a payment applied to several invoices, or to an
-   * invoice and a previous balance. Same composition as `voidAtomically`
-   * (payment Update + N invoice restores + per-account 'refund' ledger
-   * entries + M account updates in ONE transactWrite, each account update
-   * also returning what the payment settled of its previous balance); the
-   * payment Update writes the refunds array + terminal 'refunded' status
-   * instead of a void.
+   * Refund in ONE TransactWriteItems: the payment Update (refunds array and
+   * status), then the same reversal items a void writes, under the 'refund'
+   * entry type.
    */
-  private async refundMultiTargetPayment(
+  private async refundAtomically(
     schoolId: string,
     existing: PaymentEntity,
-    invoiceApps: Array<{ targetType: 'invoice'; invoiceId: string; amount: number }>,
+    invoiceLegs: InvoiceLeg[],
     openingLegs: OpeningLeg[],
     refund: RefundData,
     newRefunds: RefundData[],
@@ -2743,14 +2763,6 @@ export class PaymentsService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const now = new Date().toISOString();
 
-    const targets = await this.getTargetInvoiceEntities(
-      schoolId,
-      invoiceApps.map(a => a.invoiceId),
-      context,
-    );
-    const targetById = new Map(targets.map(t => [t.invoiceId, t]));
-
-    const openingByStudentId = new Map<string, number>();
     for (const leg of openingLegs) {
       if (!leg.studentId) {
         throw new BadRequestException({
@@ -2760,31 +2772,25 @@ export class PaymentsService {
             + 'so it cannot be refunded.',
         });
       }
-      openingByStudentId.set(leg.studentId, (openingByStudentId.get(leg.studentId) ?? 0) + leg.amount);
     }
 
-    const orderedStudentIds = [...new Set([...targets.map(t => t.studentId), ...openingByStudentId.keys()])];
-    const accountByStudentId = new Map<string, BillingAccountEntity>();
-    for (const studentId of orderedStudentIds) {
-      const account = await this.dynamoDBClient.getItem<BillingAccountEntity>(
-        client,
-        context.tenantId,
-        EntityKeyBuilder.billingAccount(schoolId, studentId),
-      );
-      if (!account) {
-        throw new NotFoundException({
-          code: FinanceErrors.ACCOUNT_NOT_FOUND,
-          message: `Billing account for student ${studentId} at school ${schoolId} not found`,
-        });
-      }
-      accountByStudentId.set(studentId, account);
-    }
+    const reversal = await this.buildPaymentReversalItems(
+      schoolId,
+      existing,
+      invoiceLegs,
+      openingLegs,
+      {
+        entryType: 'refund',
+        referenceId: refund.id,
+        describe: target => `Refund for payment ${existing.receiptNumber}: ${refund.reason} → ${target}`,
+      },
+      context,
+    );
 
-    const tableName = this.dynamoDBClient.getTableName();
     const transactItems: Parameters<DynamoDBClientService['transactWrite']>[1] = [
       {
         Update: {
-          TableName: tableName,
+          TableName: this.dynamoDBClient.getTableName(),
           Key: { tenantId: existing.tenantId, entityKey: existing.entityKey },
           UpdateExpression:
             'SET #status = :newStatus, refunds = :refunds, updatedAt = :now, #v = #v + :one',
@@ -2799,54 +2805,9 @@ export class PaymentsService {
           ConditionExpression: '#v = :currentVersion',
         },
       },
+      ...reversal.items,
     ];
-
-    for (const app of invoiceApps) {
-      transactItems.push(
-        this.invoicesService.buildReversePaymentTransactItem(
-          targetById.get(app.invoiceId)!,
-          app.amount,
-          context,
-        ).item,
-      );
-    }
-
-    for (const studentId of orderedStudentIds) {
-      const account = accountByStudentId.get(studentId)!;
-      const accountApps = invoiceApps.filter(a => targetById.get(a.invoiceId)!.studentId === studentId);
-      const openingReversal = openingByStudentId.get(studentId) ?? 0;
-      const ledgerInputs = accountApps.map(a => ({
-        entryType: 'refund' as const,
-        referenceId: refund.id,
-        description:
-          `Refund for payment ${existing.receiptNumber}: ${refund.reason} → invoice `
-          + `${targetById.get(a.invoiceId)!.invoiceNumber}`,
-        debit: 0,
-        credit: -a.amount,
-      }));
-      if (openingReversal > 0) {
-        ledgerInputs.push({
-          entryType: 'refund' as const,
-          referenceId: refund.id,
-          description: `Refund for payment ${existing.receiptNumber}: ${refund.reason} → opening balance`,
-          debit: 0,
-          credit: -openingReversal,
-        });
-      }
-      const composite = this.studentAccountsService.buildCompositeLedgerTransactItems(
-        account,
-        ledgerInputs,
-        context,
-      );
-      if (openingReversal > 0) {
-        // Same guard as the void: refuses rather than clamps.
-        const accountUpdate: any = (composite.items[composite.items.length - 1] as any).Update;
-        accountUpdate.UpdateExpression += ', openingBalanceSettled = openingBalanceSettled - :openingReversal';
-        accountUpdate.ExpressionAttributeValues[':openingReversal'] = openingReversal;
-        accountUpdate.ConditionExpression += ' AND openingBalanceSettled >= :openingReversal';
-      }
-      transactItems.push(...composite.items);
-    }
+    this.assertTransactItemLimit(transactItems.length, `Refunding payment ${existing.paymentId}`);
 
     try {
       await this.dynamoDBClient.transactWrite(client, transactItems);
@@ -2855,14 +2816,14 @@ export class PaymentsService {
         const reasons = (err?.CancellationReasons as { Code?: string }[] | undefined) ?? [];
         const detail = reasons.map((r, i) => `op_${i}=${r?.Code ?? 'OK'}`).join(', ');
         this.logger.warn({
-          action: 'payment.multi_target_refund_cancelled',
+          action: 'payment.refund_cancelled',
           paymentId: existing.paymentId,
           schoolId,
           detail,
         });
         throw new ConflictException({
           code: FinanceErrors.CONCURRENT_UPDATE,
-          message: `Refund rolled back due to concurrent modification. Reasons: ${detail}. Please retry.`,
+          message: `Refund rolled back: nothing was changed. Reasons: ${detail}. Please retry.`,
         });
       }
       throw err;

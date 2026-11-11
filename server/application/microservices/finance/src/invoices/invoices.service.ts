@@ -2953,70 +2953,6 @@ export class InvoicesService {
   }
 
   /**
-   * Reverse a payment on an invoice — reduces amountPaid, increases amountDue.
-   * Used when voiding or refunding a payment.
-   */
-  async reversePaymentOnInvoice(
-    schoolId: string,
-    invoiceId: string,
-    reversalAmount: number,
-    context: RequestContext,
-  ): Promise<InvoiceEntity> {
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const entityKey = EntityKeyBuilder.invoice(schoolId, invoiceId);
-
-    const invoice = await this.dynamoDBClient.getItem<InvoiceEntity>(
-      client,
-      context.tenantId,
-      entityKey,
-    );
-    if (!invoice) throw new NotFoundException(`Invoice ${invoiceId} not found`);
-
-    const newAmountPaid = Math.max(0, invoice.amountPaid - reversalAmount);
-    const { newStatus, newAmountDue, lifecycleEnded } = this.deriveReversalOutcome(
-      invoice,
-      newAmountPaid,
-    );
-
-    const now = new Date().toISOString();
-
-    const expressionValues: Record<string, unknown> = {
-      ':amountPaid': Math.round(newAmountPaid * 100) / 100,
-      ':now': now,
-      ':one': 1,
-      ':currentVersion': invoice.version,
-      ':expectedStatus': invoice.status,
-    };
-
-    if (!lifecycleEnded) {
-      expressionValues[':amountDue'] = Math.round(Math.max(0, newAmountDue) * 100) / 100;
-      expressionValues[':newStatus'] = newStatus;
-      expressionValues[':gsi1sk'] = GSIKeyBuilder.entitySort(
-        'INVOICE',
-        `${newStatus}#${invoice.dueDate}`,
-      );
-      expressionValues[':emptyList'] = [];
-      expressionValues[':historyEntry'] = [
-        { from: invoice.status, to: newStatus, changedAt: now, changedBy: context.userId },
-      ];
-    }
-
-    const updated = await this.dynamoDBClient.updateItem<InvoiceEntity>(
-      client,
-      context.tenantId,
-      entityKey,
-      lifecycleEnded
-        ? 'SET amountPaid = :amountPaid, updatedAt = :now, #v = #v + :one'
-        : 'SET amountPaid = :amountPaid, amountDue = :amountDue, #status = :newStatus, updatedAt = :now, gsi1sk = :gsi1sk, #v = #v + :one, statusHistory = list_append(if_not_exists(statusHistory, :emptyList), :historyEntry)',
-      expressionValues,
-      '#v = :currentVersion AND #status = :expectedStatus',
-      { '#status': 'status', '#v': 'version' },
-    );
-
-    return updated;
-  }
-
-  /**
    * #502 A2 — derive the post-reversal status + receivable for a void/refund.
    *
    * A cancelled / written_off invoice has ended its financial life, so a
@@ -3055,16 +2991,10 @@ export class InvoicesService {
   }
 
   /**
-   * EPIC-FB FB-4.5 — build the reverse-payment Update TransactItem WITHOUT
-   * executing it (transactional sibling of `reversePaymentOnInvoice`, same
-   * math + status derivation). Lets `PaymentsService.voidPayment` / `refund`
-   * fold N per-target invoice restores into ONE TransactWriteItems when
-   * reversing a multi-target family payment — a partial reversal (some
-   * invoices restored, others not) would be worse than the single-target
-   * path's documented sequential drift.
-   *
-   * NEW method by design: the executing `reversePaymentOnInvoice` is
-   * pre-existing behavior (single-target void/refund) and stays untouched.
+   * The Update that takes a reversed payment back off an invoice: lowers
+   * `amountPaid` and re-derives status and `amountDue`. Returned unexecuted
+   * so a void or refund writes it in the same transaction as the payment and
+   * the ledger.
    */
   buildReversePaymentTransactItem(
     invoice: InvoiceEntity,

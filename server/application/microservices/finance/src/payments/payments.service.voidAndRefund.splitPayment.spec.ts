@@ -94,14 +94,13 @@ function buildService(): { service: PaymentsService; mocks: Mocks } {
     getClient: jest.fn().mockResolvedValue({}),
     getItem: jest.fn(),
     updateItem: jest.fn().mockResolvedValue({}),
+    transactWrite: jest.fn(),
     getTableName: jest.fn().mockReturnValue('edforge-finance-test'),
   };
   const invoicesService: any = {
-    reversePaymentOnInvoice: jest.fn().mockResolvedValue({}),
+    buildReversePaymentTransactItem: jest.fn(),
   };
   const studentAccountsService: any = {
-    recordLedgerEntry: jest.fn().mockResolvedValue({ entryId: 'led-uuid' }),
-    decrementOpeningBalanceSettled: jest.fn().mockResolvedValue({}),
   };
   const service = new PaymentsService(
     dynamoDBClient,
@@ -134,23 +133,6 @@ afterEach(() => {
 // split or not, is now one transaction.
 
 describe('PaymentsService.refund — Phase C SPEC-2 fix', () => {
-  it('full refund of legacy single-invoice payment ⇒ reverses full amount on invoice; no counter touch (back-compat)', async () => {
-    const { service, mocks } = buildService();
-    const payment = makePayment({ amount: 2000 }); // legacy, no applications
-    const account = makeAccount();
-    mocks.dynamoDBClient.getItem
-      .mockResolvedValueOnce(payment)
-      .mockResolvedValueOnce(account);
-    mocks.dynamoDBClient.updateItem.mockResolvedValue(payment);
-
-    await service.refund(SCHOOL_ID, PAYMENT_ID, { amount: 2000, reason: 'wrong gateway' } as any, ctx);
-
-    expect(mocks.invoicesService.reversePaymentOnInvoice).toHaveBeenCalledWith(
-      SCHOOL_ID, INVOICE_ID, 2000, ctx,
-    );
-    expect(mocks.studentAccountsService.decrementOpeningBalanceSettled).not.toHaveBeenCalled();
-  });
-
   it('partial refund of split payment ⇒ 400 PAYMENT_REFUND_SPLIT_PARTIAL_UNSUPPORTED; no writes', async () => {
     const { service, mocks } = buildService();
     const payment = makePayment({
@@ -178,25 +160,7 @@ describe('PaymentsService.refund — Phase C SPEC-2 fix', () => {
 
     // No mutations on rejection
     expect(mocks.dynamoDBClient.updateItem).not.toHaveBeenCalled();
-    expect(mocks.invoicesService.reversePaymentOnInvoice).not.toHaveBeenCalled();
-    expect(mocks.studentAccountsService.decrementOpeningBalanceSettled).not.toHaveBeenCalled();
-  });
-
-  it('partial refund of LEGACY single-invoice payment ⇒ allowed (existing behavior unchanged; not a split)', async () => {
-    const { service, mocks } = buildService();
-    const payment = makePayment({ amount: 2000 }); // legacy, no applications
-    const account = makeAccount();
-    mocks.dynamoDBClient.getItem
-      .mockResolvedValueOnce(payment)
-      .mockResolvedValueOnce(account);
-    mocks.dynamoDBClient.updateItem.mockResolvedValue(payment);
-
-    await service.refund(SCHOOL_ID, PAYMENT_ID, { amount: 500, reason: 'partial' } as any, ctx);
-
-    // Partial refund accepted (no SPLIT_PARTIAL rejection)
-    expect(mocks.invoicesService.reversePaymentOnInvoice).toHaveBeenCalledWith(
-      SCHOOL_ID, INVOICE_ID, 500, ctx,
-    );
-    expect(mocks.studentAccountsService.decrementOpeningBalanceSettled).not.toHaveBeenCalled();
+    expect(mocks.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+    expect(mocks.invoicesService.buildReversePaymentTransactItem).not.toHaveBeenCalled();
   });
 });
