@@ -11,6 +11,7 @@ import { GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
 import type { LedgerEntryEntity } from '../common/entities/ledger-entry.entity';
 import { FALLBACK_DEFAULTS } from '@aibrains/shared-types';
 import type { AccountStatement, StatementLine } from '@aibrains/shared-types';
+import { FinanceErrors } from '../common/errors/finance-errors';
 
 const STATEMENT_PAGE_SIZE = 250;
 /**
@@ -104,7 +105,7 @@ export class StatementsService {
     ] as const) {
       if (value !== undefined && !ISO_DATE.test(value)) {
         throw new BadRequestException({
-          errorCode: 'STATEMENT_INVALID_PERIOD',
+          code: FinanceErrors.STATEMENT_INVALID_PERIOD,
           message: `Statement '${field}' must be an ISO date (YYYY-MM-DD); got '${value}'.`,
         });
       }
@@ -114,7 +115,7 @@ export class StatementsService {
     const from = options.from ?? firstOfMonth(to);
     if (from > to) {
       throw new BadRequestException({
-        errorCode: 'STATEMENT_INVALID_PERIOD',
+        code: FinanceErrors.STATEMENT_INVALID_PERIOD,
         message: `Statement period start (${from}) must be on or before its end (${to}).`,
       });
     }
