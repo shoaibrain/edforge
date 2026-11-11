@@ -809,8 +809,9 @@ the two differ, this section is what was built.
   drop and the balance does not rise.
 - Auto-issue saves a draft and issues it through the same transaction as
   `issue()`; an enrollment re-delivery finishes a leftover draft.
-- Completing a refund request is refused
-  (`REFUND_REQUEST_COMPLETE_DISABLED`).
+- Completing a refund request no longer writes a credit note or claims a
+  refund: it closes the request only when the payment's refunds cover it
+  (`REFUND_REQUEST_PAYMENT_NOT_REFUNDED` otherwise).
 
 **The memo**
 - Field names: `balanceBroughtForward`, `balanceBroughtForwardAsOf`,
