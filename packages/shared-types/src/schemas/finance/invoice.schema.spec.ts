@@ -12,6 +12,7 @@ import {
   invoiceResponseSchema,
   Invoice,
   bulkGenerateInvoiceSchema,
+  generateInvoiceSchema,
 } from './invoice.schema';
 
 const VALID_BASE: Record<string, unknown> = {
@@ -350,5 +351,43 @@ describe('invoiceResponseSchema — EPIC-FB agreement provenance + derived isOve
     expect(
       invoiceResponseSchema.safeParse({ ...VALID_BASE, isOverdue: 'yes' }).success,
     ).toBe(false);
+  });
+});
+
+describe('balance brought forward', () => {
+  const single = {
+    studentId: '11111111-1111-4111-8111-111111111111',
+    academicYear: '2083',
+    feeStructureIds: ['22222222-2222-4222-8222-222222222222'],
+    dueDate: '2026-11-30',
+  };
+
+  it('generate accepts the opt-out, and omits it by default', () => {
+    expect(generateInvoiceSchema.parse(single)).not.toHaveProperty('includeBalanceBroughtForward');
+    expect(
+      generateInvoiceSchema.parse({ ...single, includeBalanceBroughtForward: false }).includeBalanceBroughtForward,
+    ).toBe(false);
+  });
+
+  it('bulk generate accepts the opt-out', () => {
+    const { studentId, ...rest } = single;
+    const parsed = bulkGenerateInvoiceSchema.parse({
+      ...rest,
+      studentIds: [studentId],
+      includeBalanceBroughtForward: false,
+    });
+    expect(parsed.includeBalanceBroughtForward).toBe(false);
+  });
+
+  it('generate refuses anything but a boolean', () => {
+    expect(generateInvoiceSchema.safeParse({ ...single, includeBalanceBroughtForward: 'no' }).success).toBe(false);
+  });
+
+  it('the response carries a positive figure only', () => {
+    const field = invoiceResponseSchema.shape.balanceBroughtForward;
+    expect(field.safeParse(22550).success).toBe(true);
+    expect(field.safeParse(undefined).success).toBe(true);
+    expect(field.safeParse(0).success).toBe(false);
+    expect(field.safeParse(-1).success).toBe(false);
   });
 });
