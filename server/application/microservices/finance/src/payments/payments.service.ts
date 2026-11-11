@@ -62,6 +62,10 @@ import { FinanceErrors } from '../common/errors/finance-errors';
 const PENDING_PAYMENT_SCAN_PAGE_SIZE = 100;
 const PENDING_PAYMENT_SCAN_MAX_PAGES = 20;
 
+type InvoiceLeg = Extract<PaymentApplication, { targetType: 'invoice' }>;
+/** `studentId` is null only on a row that never recorded whose balance it settled. */
+type OpeningLeg = { studentId: string | null; amount: number };
+
 @Injectable()
 export class PaymentsService {
   private readonly logger = new Logger(PaymentsService.name);
@@ -2159,145 +2163,72 @@ export class PaymentsService {
       reason,
     });
 
-    // EPIC-FB FB-4.5 — multi-target family payment: void reverses EVERY
-    // application atomically (payment status + N invoice restores + per-
-    // account reversing ledger entries + M account updates in ONE
-    // transactWrite). The single-target path below keeps its pre-existing
-    // sequential structure untouched.
-    const voidInvoiceApps = (existing.applications ?? []).filter(
-      (a): a is Extract<PaymentApplication, { targetType: 'invoice' }> => a.targetType === 'invoice',
-    );
-    if (!existing.invoiceId && voidInvoiceApps.length >= 2) {
-      return this.voidMultiTargetPayment(schoolId, existing, voidInvoiceApps, reason, context);
-    }
+    // Every void is ONE transaction: the payment's status, each invoice it
+    // paid, the reversing ledger entries and the opening-balance counter move
+    // together or not at all. A payment written before `applications` existed
+    // paid exactly one invoice in full.
+    const invoiceLegs: InvoiceLeg[] = existing.applications
+      ? existing.applications.filter((a): a is InvoiceLeg => a.targetType === 'invoice')
+      : existing.invoiceId
+        ? [{ targetType: 'invoice', invoiceId: existing.invoiceId, amount: existing.amount }]
+        : [];
+    const openingLegs: OpeningLeg[] = (existing.applications ?? [])
+      .filter((a): a is Extract<PaymentApplication, { targetType: 'opening_balance' }> => a.targetType === 'opening_balance')
+      .map(a => ({ studentId: a.studentId ?? existing.studentId, amount: a.amount }));
 
-    const now = new Date().toISOString();
-    const updated = await this.dynamoDBClient.updateItem<PaymentEntity>(
-      client,
-      context.tenantId,
-      entityKey,
-      'SET #status = :newStatus, updatedAt = :now, metadata.voidReason = :reason, #v = #v + :one, gsi1sk = :newGsi1sk',
-      {
-        ':newStatus': 'cancelled',
-        ':now': now,
-        ':reason': reason,
-        ':one': 1,
-        ':currentVersion': existing.version,
-        ':newGsi1sk': GSIKeyBuilder.entitySort('PAYMENT', `cancelled#${now}`),
-      },
-      '#v = :currentVersion',
-      { '#status': 'status', '#v': 'version' },
-    );
-
-    // Pilot PD.2 hardening (Phase C SPEC-3 fix): for split payments,
-    // reverse the invoice by the INVOICE-allocated portion only, not
-    // the full payment.amount (over-credits the invoice by the
-    // opening-balance portion).
-    //
-    //   Legacy single-invoice payment (applications undefined OR
-    //   1 invoice entry) → reverse full existing.amount (unchanged).
-    //   Split payment (applications has invoice + opening entries) →
-    //   reverse only applications[invoice].amount.
-    const invoiceApp = existing.applications?.find(a => a.targetType === 'invoice');
-    const openingApp = existing.applications?.find(a => a.targetType === 'opening_balance');
-    const invoiceReversal = invoiceApp?.amount ?? existing.amount;
-
-    await this.invoicesService.reversePaymentOnInvoice(
-      schoolId,
-      existing.invoiceId,
-      invoiceReversal,
-      context,
-    );
-
-    // Post the void to the student account ledger as a NEGATIVE CREDIT
-    // rather than a positive debit. The account's `totalPaid` is defined
-    // as Σ(credit), so a debit restores `balance` while leaving
-    // `totalPaid` permanently inflated by every payment ever voided
-    // (#502 A3). The entry records the FULL payment amount; the
-    // openingBalanceSettled counter decrement (below) handles the
-    // opening-portion bookkeeping separately.
-    const accountKey = EntityKeyBuilder.billingAccount(schoolId, existing.studentId);
-    const account = await this.dynamoDBClient.getItem<BillingAccountEntity>(client, context.tenantId, accountKey);
-    if (account) {
-      await this.studentAccountsService.recordLedgerEntry(
-        account,
-        'adjustment',
-        paymentId,
-        `Payment ${existing.receiptNumber} voided: ${reason}`,
-        0,
-        -existing.amount,
-        context,
-      );
-    }
-
-    // Pilot PD.2 hardening (Phase C SPEC-1 fix): if the voided payment
-    // had an opening-balance allocation, decrement the
-    // openingBalanceSettled counter so openingBalanceRemaining returns
-    // to the pre-payment value. Sequential write (NOT in the same
-    // transaction as the invoice reversal) because voidPayment's
-    // existing structure already issues separate writes; the V1
-    // acceptable failure mode is a counter drift that operators
-    // recover via a manual setOpeningBalance revision (documented in
-    // PD.4.1 runbook).
-    if (openingApp && account) {
-      try {
-        await this.studentAccountsService.decrementOpeningBalanceSettled(
-          account.accountId,
-          openingApp.amount,
-          context,
-        );
-      } catch (err: any) {
-        // Defensive: if decrement fails, log + continue. The payment
-        // is already marked cancelled + ledger has the reversal entry;
-        // counter drift is operator-recoverable. Failure to surface
-        // would mask the bug; logging at WARN does.
-        this.logger.warn({
-          action: 'payment.void_opening_balance_decrement_failed',
-          paymentId,
-          schoolId,
-          accountId: account.accountId,
-          openingAmount: openingApp.amount,
-          error: err?.message ?? String(err),
-        });
-      }
-    }
-
-    return paymentEntityToDto(updated);
+    return this.voidAtomically(schoolId, existing, invoiceLegs, openingLegs, reason, context);
   }
 
   /**
-   * EPIC-FB FB-4.5 — atomic void of a multi-target family payment.
-   *
-   * ONE TransactWriteItems:
+   * Void a payment in ONE TransactWriteItems:
    *   [0]      payment Update → status 'cancelled' (version-conditioned)
-   *   [1..N]   per-target invoice restore (buildReversePaymentTransactItem)
-   *            in application order
-   *   [N+1..]  per affected account: reversing 'adjustment' ledger Puts
-   *            (credit = −that target's allocation, see the single-target
-   *            path for why the reversal is a negative credit) + the
-   *            account Update — the composite-helper shape, per account
+   *   [1..N]   per-invoice restore (buildReversePaymentTransactItem), in
+   *            application order
+   *   [N+1..]  per affected account: one reversing 'adjustment' ledger Put per
+   *            leg, then the account Update
    *
-   * No openingBalanceSettled handling: multi-target payments never touch
-   * opening balances (planner contract).
+   * The reversal is a NEGATIVE CREDIT, not a debit: `totalPaid` is Σ(credit),
+   * so a debit would restore `balance` while leaving `totalPaid` inflated by
+   * every payment ever voided (#502 A3).
+   *
+   * An opening-balance leg also lowers `openingBalanceSettled`, in the same
+   * account Update, so the remaining previous balance returns with the money.
    */
-  private async voidMultiTargetPayment(
+  private async voidAtomically(
     schoolId: string,
     existing: PaymentEntity,
-    invoiceApps: Array<{ targetType: 'invoice'; invoiceId: string; amount: number }>,
+    invoiceLegs: InvoiceLeg[],
+    openingLegs: OpeningLeg[],
     reason: string,
     context: RequestContext,
   ): Promise<Payment> {
+    if (invoiceLegs.length === 0 && openingLegs.length === 0) {
+      throw new BadRequestException({
+        code: FinanceErrors.NO_ALLOCATABLE_TARGETS,
+        message: `Payment ${existing.paymentId} records nothing it was applied to, so there is nothing to reverse.`,
+      });
+    }
+
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const now = new Date().toISOString();
 
-    const targets = await this.getTargetInvoiceEntities(
-      schoolId,
-      invoiceApps.map(a => a.invoiceId),
-      context,
-    );
+    const targets = invoiceLegs.length > 0
+      ? await this.getTargetInvoiceEntities(schoolId, invoiceLegs.map(a => a.invoiceId), context)
+      : [];
     const targetById = new Map(targets.map(t => [t.invoiceId, t]));
 
-    const orderedStudentIds = [...new Set(targets.map(t => t.studentId))];
+    const openingByStudentId = new Map<string, number>();
+    for (const leg of openingLegs) {
+      if (!leg.studentId) {
+        throw new ConflictException({
+          code: FinanceErrors.ACCOUNT_NOT_FOUND,
+          message: `Payment ${existing.paymentId} settled a previous balance but does not record whose.`,
+        });
+      }
+      openingByStudentId.set(leg.studentId, (openingByStudentId.get(leg.studentId) ?? 0) + leg.amount);
+    }
+
+    const orderedStudentIds = [...new Set([...targets.map(t => t.studentId), ...openingByStudentId.keys()])];
     const accountByStudentId = new Map<string, BillingAccountEntity>();
     for (const studentId of orderedStudentIds) {
       const account = await this.dynamoDBClient.getItem<BillingAccountEntity>(
@@ -2336,11 +2267,11 @@ export class PaymentsService {
       },
     ];
 
-    for (const app of invoiceApps) {
+    for (const leg of invoiceLegs) {
       transactItems.push(
         this.invoicesService.buildReversePaymentTransactItem(
-          targetById.get(app.invoiceId)!,
-          app.amount,
+          targetById.get(leg.invoiceId)!,
+          leg.amount,
           context,
         ).item,
       );
@@ -2348,10 +2279,10 @@ export class PaymentsService {
 
     for (const studentId of orderedStudentIds) {
       const account = accountByStudentId.get(studentId)!;
-      const accountApps = invoiceApps.filter(a => targetById.get(a.invoiceId)!.studentId === studentId);
-      const composite = this.studentAccountsService.buildCompositeLedgerTransactItems(
-        account,
-        accountApps.map(a => ({
+      const openingReversal = openingByStudentId.get(studentId) ?? 0;
+      const entries = invoiceLegs
+        .filter(a => targetById.get(a.invoiceId)!.studentId === studentId)
+        .map(a => ({
           entryType: 'adjustment' as const,
           referenceId: existing.paymentId,
           description:
@@ -2359,9 +2290,30 @@ export class PaymentsService {
             + `${targetById.get(a.invoiceId)!.invoiceNumber}`,
           debit: 0,
           credit: -a.amount,
-        })),
-        context,
-      );
+        }));
+      if (openingReversal > 0) {
+        entries.push({
+          entryType: 'adjustment' as const,
+          referenceId: existing.paymentId,
+          description: `Payment ${existing.receiptNumber} voided: ${reason} → opening balance`,
+          debit: 0,
+          credit: -openingReversal,
+        });
+      }
+      const composite = this.studentAccountsService.buildCompositeLedgerTransactItems(account, entries, context);
+
+      if (openingReversal > 0) {
+        const accountUpdate = composite.items[composite.items.length - 1].Update!;
+        accountUpdate.UpdateExpression += ', openingBalanceSettled = openingBalanceSettled - :openingReversal';
+        accountUpdate.ExpressionAttributeValues = {
+          ...accountUpdate.ExpressionAttributeValues,
+          ':openingReversal': openingReversal,
+        };
+        // Refuses rather than clamps: a counter already below this amount
+        // means a double void or a corrupted counter, and hiding that would
+        // understate what the family still owes.
+        accountUpdate.ConditionExpression += ' AND openingBalanceSettled >= :openingReversal';
+      }
       transactItems.push(...composite.items);
     }
 
@@ -2372,25 +2324,26 @@ export class PaymentsService {
         const reasons = (err?.CancellationReasons as { Code?: string }[] | undefined) ?? [];
         const detail = reasons.map((r, i) => `op_${i}=${r?.Code ?? 'OK'}`).join(', ');
         this.logger.warn({
-          action: 'payment.multi_target_void_cancelled',
+          action: 'payment.void_cancelled',
           paymentId: existing.paymentId,
           schoolId,
           detail,
         });
         throw new ConflictException({
           code: FinanceErrors.CONCURRENT_UPDATE,
-          message: `Void rolled back due to concurrent modification. Reasons: ${detail}. Please retry.`,
+          message: `Void rolled back: nothing was changed. Reasons: ${detail}. Please retry.`,
         });
       }
       throw err;
     }
 
     this.logger.log({
-      action: 'payment.multi_target_voided',
+      action: 'payment.voided',
       paymentId: existing.paymentId,
       schoolId,
       familyId: existing.familyId,
-      reversedInvoiceIds: invoiceApps.map(a => a.invoiceId),
+      reversedInvoiceIds: invoiceLegs.map(a => a.invoiceId),
+      openingBalanceReversed: openingLegs.reduce((sum, l) => sum + l.amount, 0),
       accounts: orderedStudentIds,
       amount: existing.amount,
     });
@@ -2602,7 +2555,7 @@ export class PaymentsService {
 
   /**
    * EPIC-FB FB-4.5 — atomic FULL refund of a multi-target family payment.
-   * Same composition as `voidMultiTargetPayment` (payment Update + N
+   * Same composition as `voidAtomically` (payment Update + N
    * invoice restores + per-account 'refund' ledger entries + M account
    * updates in ONE transactWrite); the payment Update writes the refunds
    * array + terminal 'refunded' status instead of a void.

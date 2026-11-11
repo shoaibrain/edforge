@@ -12,7 +12,8 @@
  *   - Partial refunds on split payments lacked the pro-rata math
  *     (V1 rejects with PAYMENT_REFUND_SPLIT_PARTIAL_UNSUPPORTED)
  *
- * This spec pins all four behaviors.
+ * This spec pins the refund behaviors. Void moved to
+ * payments.service.void.atomic.spec.ts when it became one transaction.
  */
 
 import { Logger, BadRequestException } from '@nestjs/common';
@@ -129,115 +130,8 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-describe('PaymentsService.voidPayment — Phase C SPEC-1 + SPEC-3 fixes', () => {
-  it('legacy single-invoice payment (no applications) ⇒ reverse full amount on invoice; NO openingBalanceSettled decrement (back-compat)', async () => {
-    const { service, mocks } = buildService();
-    const payment = makePayment({ amount: 2000 }); // legacy, no applications
-    const account = makeAccount();
-    mocks.dynamoDBClient.getItem
-      .mockResolvedValueOnce(payment)            // payment lookup
-      .mockResolvedValueOnce(account);           // account lookup
-    mocks.dynamoDBClient.updateItem.mockResolvedValue(payment);
-
-    await service.voidPayment(SCHOOL_ID, PAYMENT_ID, 'operator error', ctx);
-
-    // Invoice reversed by full amount (legacy behavior preserved)
-    expect(mocks.invoicesService.reversePaymentOnInvoice).toHaveBeenCalledWith(
-      SCHOOL_ID,
-      INVOICE_ID,
-      2000,
-      ctx,
-    );
-    // openingBalanceSettled NOT touched on legacy
-    expect(mocks.studentAccountsService.decrementOpeningBalanceSettled).not.toHaveBeenCalled();
-    // Ledger reversal records the full amount as a negative credit (#502 A3)
-    expect(mocks.studentAccountsService.recordLedgerEntry).toHaveBeenCalledWith(
-      account, 'adjustment', PAYMENT_ID, expect.any(String), 0, -2000, ctx,
-    );
-  });
-
-  it('split payment (invoice + opening) ⇒ reverse INVOICE-portion only on invoice + decrement openingBalanceSettled by opening-portion', async () => {
-    const { service, mocks } = buildService();
-    const payment = makePayment({
-      amount: 3000,
-      applications: [
-        { targetType: 'invoice', invoiceId: INVOICE_ID, amount: 2000 },
-        { targetType: 'opening_balance', amount: 1000 },
-      ],
-    });
-    const account = makeAccount({ openingBalance: 5000, openingBalanceSettled: 1000 });
-    mocks.dynamoDBClient.getItem
-      .mockResolvedValueOnce(payment)
-      .mockResolvedValueOnce(account);
-    mocks.dynamoDBClient.updateItem.mockResolvedValue(payment);
-
-    await service.voidPayment(SCHOOL_ID, PAYMENT_ID, 'operator error', ctx);
-
-    // Invoice reversed by INVOICE PORTION ONLY (not full payment.amount)
-    expect(mocks.invoicesService.reversePaymentOnInvoice).toHaveBeenCalledWith(
-      SCHOOL_ID,
-      INVOICE_ID,
-      2000, // <-- NOT 3000
-      ctx,
-    );
-    // openingBalanceSettled decremented by opening portion
-    expect(mocks.studentAccountsService.decrementOpeningBalanceSettled).toHaveBeenCalledWith(
-      ACCOUNT_ID,
-      1000,
-      ctx,
-    );
-    // Ledger reversal still records the FULL amount (operator-facing void
-    // total), as a negative credit (#502 A3)
-    expect(mocks.studentAccountsService.recordLedgerEntry).toHaveBeenCalledWith(
-      account, 'adjustment', PAYMENT_ID, expect.any(String), 0, -3000, ctx,
-    );
-  });
-
-  it('pure-invoice split (applications=[invoice]) ⇒ reverse invoice portion; openingBalanceSettled NOT touched', async () => {
-    const { service, mocks } = buildService();
-    const payment = makePayment({
-      amount: 2000,
-      applications: [
-        { targetType: 'invoice', invoiceId: INVOICE_ID, amount: 2000 },
-      ],
-    });
-    const account = makeAccount();
-    mocks.dynamoDBClient.getItem
-      .mockResolvedValueOnce(payment)
-      .mockResolvedValueOnce(account);
-    mocks.dynamoDBClient.updateItem.mockResolvedValue(payment);
-
-    await service.voidPayment(SCHOOL_ID, PAYMENT_ID, 'reason', ctx);
-
-    expect(mocks.invoicesService.reversePaymentOnInvoice).toHaveBeenCalledWith(
-      SCHOOL_ID, INVOICE_ID, 2000, ctx,
-    );
-    expect(mocks.studentAccountsService.decrementOpeningBalanceSettled).not.toHaveBeenCalled();
-  });
-
-  it('decrementOpeningBalanceSettled failure ⇒ logged at WARN; void itself succeeds (counter drift acceptable; operator recovers via setOpeningBalance revision)', async () => {
-    const { service, mocks } = buildService();
-    const payment = makePayment({
-      amount: 3000,
-      applications: [
-        { targetType: 'invoice', invoiceId: INVOICE_ID, amount: 2000 },
-        { targetType: 'opening_balance', amount: 1000 },
-      ],
-    });
-    const account = makeAccount();
-    mocks.dynamoDBClient.getItem
-      .mockResolvedValueOnce(payment)
-      .mockResolvedValueOnce(account);
-    mocks.dynamoDBClient.updateItem.mockResolvedValue(payment);
-    mocks.studentAccountsService.decrementOpeningBalanceSettled.mockRejectedValueOnce(
-      new Error('counter underflow'),
-    );
-
-    // Void completes despite counter failure (logs WARN)
-    const result = await service.voidPayment(SCHOOL_ID, PAYMENT_ID, 'reason', ctx);
-    expect(result).toBeDefined();
-  });
-});
+// voidPayment is covered by payments.service.void.atomic.spec.ts: every void,
+// split or not, is now one transaction.
 
 describe('PaymentsService.refund — Phase C SPEC-2 fix', () => {
   it('full refund of legacy single-invoice payment ⇒ reverses full amount on invoice; no counter touch (back-compat)', async () => {
