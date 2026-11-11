@@ -18,6 +18,7 @@ import { EntityKeyBuilder } from '../common/entities/base.entity';
 import type { PaymentEntity } from '../common/entities/payment.entity';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import type { BillingAccountEntity } from '../common/entities/billing-account.entity';
+import { transactConditionProblems } from './dynamo-condition.spec-helper';
 import {
   reconcile,
   type LedgerRow,
@@ -116,6 +117,8 @@ function family() {
   const transactions: Item[][] = [];
   /** Applies a committed transaction to the rows, the way DynamoDB would. */
   const apply = (items: Item[]) => {
+    // Conditions DynamoDB would reject fail here, not in production.
+    expect(transactConditionProblems(items)).toEqual([]);
     transactions.push(items);
     for (const item of items) {
       if (item.Put) {
@@ -294,11 +297,12 @@ describe('the principal’s scenario: prior invoice + this month + arrears, one 
     );
     expect(update.ConditionExpression).toBe(
       '#v = :currentVersion AND openingBalance = :snapshotOpeningBalance'
-      + ' AND if_not_exists(openingBalanceSettled, :zero) + :toOpening <= openingBalance',
+      + ' AND (attribute_not_exists(openingBalanceSettled) OR openingBalanceSettled <= :maxSettledBefore)',
     );
     expect(update.ExpressionAttributeValues).toMatchObject({
       ':toOpening': 22550,
       ':snapshotOpeningBalance': 22550,
+      ':maxSettledBefore': 0,
       ':zero': 0,
     });
   });
