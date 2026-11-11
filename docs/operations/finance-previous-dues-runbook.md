@@ -237,13 +237,13 @@ Total due                   26,650.00
 
 **Recovery:** Submit again with a new key (the Record Payment page does this when the form is re-opened).
 
-### `400 REFUND_REQUEST_COMPLETE_DISABLED`
+### `400 REFUND_REQUEST_PAYMENT_NOT_REFUNDED`
 
 **Symptom:** Completing a refund request is refused.
 
-**Cause:** Completing a request used to record the refund without returning the money on the payment, the invoice or the account.
+**Cause:** Completing a request records that the money was returned; it does not return it. The payment's completed refunds do not yet cover the request.
 
-**Recovery:** Refund the payment itself.
+**Recovery:** Refund the payment itself, then complete the request.
 
 ### `409 CONCURRENT_UPDATE`
 
@@ -435,7 +435,7 @@ A void made today cannot leave drift. If an older split-payment void did (the `W
 | Deferred | Why | V1.5 Path |
 |---|---|---|
 | Partial refunds on split payments | Pro-rata math + audit complexity | New `paymentApplicationSchema` with refund tracking per application |
-| Refund-request completion | It recorded a refund without reversing the payment | Perform the payment refund from the request, once credit notes carry `amountCredited` |
+| Refund from the request screen | Completing a request only records a refund already made on the payment | Perform the payment refund from the request in one step |
 | Credit-memo flow for overpayment | No credit-memo flow exists today | Build credit-memo entity first; reroute overpayment-overflow there |
 | CloudWatch alarm on opening-balance failure rate (PD.4.2) | Out of PR-PD scope (analytics-stack CDK change) | Ship in PD.4 follow-up PR |
 | Frontend (registration wizard step, edit modal, ledger card) | Sprint PD.3 | Land after PR-PD merges |

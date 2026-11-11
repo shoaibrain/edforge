@@ -331,25 +331,61 @@ export class RefundsService {
   }
 
   /**
-   * Refused. Completing a request used to mark it done and write a credit
-   * note, while the payment, its invoice and the ledger stayed as they were:
-   * the books said nothing had been returned. The money is returned by
-   * refunding the payment itself (`PaymentsService.refund`), which reverses
-   * all three in one transaction.
+   * Closes a request whose money has actually been returned.
+   *
+   * Completing never moves money: the refund is made on the payment itself
+   * (`PaymentsService.refund`), which reverses the payment, its invoice and
+   * the ledger in one transaction. This records that it happened, and
+   * refuses when the payment's completed refunds do not cover the request.
+   * (It used to mark the request done and write a credit note while the
+   * payment stayed as it was.)
    */
   async complete(
     schoolId: string,
     refundId: string,
     context: RequestContext,
   ): Promise<RefundRequest> {
-    this.logger.warn(
-      `complete refused (disabled): refundRequest=${refundId} school=${schoolId} user=${context.userId}`,
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const existing = await this.getExistingEntity(client, context.tenantId, schoolId, refundId);
+    this.validateTransition(existing.status, 'completed');
+
+    const payment = await this.dynamoDBClient.getItem<PaymentEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.payment(schoolId, existing.paymentId),
     );
-    throw new BadRequestException({
-      code: FinanceErrors.REFUND_REQUEST_COMPLETE_DISABLED,
-      message:
-        'Completing a refund request is disabled: it recorded the refund without returning the '
-        + 'money on the payment, the invoice or the account. Refund the payment itself instead.',
+    if (!payment) {
+      throw new NotFoundException({
+        code: FinanceErrors.PAYMENT_NOT_FOUND,
+        message: `Payment ${existing.paymentId} not found`,
+      });
+    }
+
+    const refunded =
+      Math.round(
+        (payment.refunds ?? []).reduce((sum, r) => sum + (r.status === 'completed' ? r.amount : 0), 0) * 100,
+      ) / 100;
+    if (refunded < existing.amount) {
+      throw new BadRequestException({
+        code: FinanceErrors.REFUND_REQUEST_PAYMENT_NOT_REFUNDED,
+        message:
+          `This request is for ${existing.amount}, and ${refunded} has been refunded on the payment. `
+          + 'Refund the payment first, then complete the request.',
+        params: { requested: existing.amount, refunded },
+      });
+    }
+
+    const result = await this.applyTransition(client, context, schoolId, existing, 'completed', {
+      processedAt: new Date().toISOString(),
     });
+
+    this.auditLogger.log(
+      AuditAction.REFUND_COMPLETED,
+      { tenantId: context.tenantId, userId: context.userId, userEmail: context.email, userRole: context.role },
+      { type: 'REFUND_REQUEST', id: refundId },
+      { schoolId, amount: existing.amount, paymentId: existing.paymentId },
+    );
+
+    return result;
   }
 }
