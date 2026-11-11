@@ -398,6 +398,40 @@ describe('#501 — replay when the sentinel loses the race', () => {
   });
 });
 
+describe('a key whose payment was voided is not replayed as a success', () => {
+  it('pre-check: refuses with PAYMENT_IDEMPOTENCY_KEY_VOIDED and writes nothing', async () => {
+    const { service, ddb } = buildService();
+    sentinelHit(ddb, makePayment({ status: 'cancelled' }));
+
+    await expect(service.recordManualPayment(SCHOOL_ID, singleDto(), ctx)).rejects.toMatchObject({
+      status: 409,
+      response: { code: 'PAYMENT_IDEMPOTENCY_KEY_VOIDED', params: { paymentId: 'pay-prior' } },
+    });
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('sentinel race: the same refusal when the winner has been voided', async () => {
+    const { service, ddb } = buildService();
+    sentinelAppearsAfterPrecheck(ddb, makePayment({ status: 'cancelled' }));
+    ddb.transactWrite.mockImplementationOnce(async (_c: unknown, items: unknown[]) => {
+      throw cancelledAt(items.length - 1, items.length);
+    });
+
+    await expect(service.recordManualPayment(SCHOOL_ID, singleDto(), ctx)).rejects.toMatchObject({
+      response: { code: 'PAYMENT_IDEMPOTENCY_KEY_VOIDED' },
+    });
+  });
+
+  it('a refunded payment is still replayed: the money was recorded', async () => {
+    const { service, ddb } = buildService();
+    sentinelHit(ddb, makePayment({ status: 'refunded' }));
+
+    const result = await service.recordManualPayment(SCHOOL_ID, singleDto(), ctx);
+
+    expect(result.id).toBe('pay-prior');
+  });
+});
+
 describe('#501 — the duplicate pre-check is an O(1) GetItem', () => {
   it('short-circuits on a sentinel hit without touching the invoice or writing', async () => {
     const { service, ddb } = buildService();
