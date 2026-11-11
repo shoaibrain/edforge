@@ -51,6 +51,7 @@ import type {
   VerifyPaymentResponse,
 } from '@aibrains/shared-types';
 import { loadReceiptSources, previousBalanceLabel, type ReceiptSourceLoaders } from './receipt-sources';
+import { refundWouldStrandMoney } from './payment-shape';
 import { FinanceErrors } from '../common/errors/finance-errors';
 
 /**
@@ -66,6 +67,15 @@ const PENDING_PAYMENT_SCAN_MAX_PAGES = 20;
 type InvoiceLeg = Extract<PaymentApplication, { targetType: 'invoice' }>;
 /** `studentId` is null only on a row that never recorded whose balance it settled. */
 type OpeningLeg = { studentId: string | null; amount: number };
+
+/** Students whose previous balance this payment settled, without repeats. */
+function previousBalanceStudentIds(payment: Pick<PaymentEntity, 'applications' | 'studentId'>): string[] {
+  const ids = (payment.applications ?? [])
+    .filter(a => a.targetType === 'opening_balance')
+    .map(a => (a.targetType === 'opening_balance' ? a.studentId ?? payment.studentId : null))
+    .filter((id): id is string => !!id);
+  return [...new Set(ids)];
+}
 
 @Injectable()
 export class PaymentsService {
@@ -917,7 +927,16 @@ export class PaymentsService {
         invoiceApps.map((a) => a.invoiceId),
         context,
       );
-      return { payment, ownershipStudentIds: [...new Set(targets.map((t) => t.studentId))] };
+      // A previous-balance leg belongs to a student too, who may have no
+      // invoice on this payment.
+      return {
+        payment,
+        ownershipStudentIds: [...new Set([...targets.map((t) => t.studentId), ...previousBalanceStudentIds(entity)])],
+      };
+    }
+    if (!entity.invoiceId) {
+      const students = previousBalanceStudentIds(entity);
+      if (students.length > 0) return { payment, ownershipStudentIds: students };
     }
 
     return { payment, ownershipStudentIds: [entity.studentId || ''] };
@@ -2385,6 +2404,15 @@ export class PaymentsService {
       throw new BadRequestException({ code: FinanceErrors.PAYMENT_REFUND_NOT_ELIGIBLE, message: `Cannot refund a ${existing.status} payment` });
     }
 
+    if (refundWouldStrandMoney(existing)) {
+      throw new BadRequestException({
+        code: FinanceErrors.PAYMENT_REFUND_PREVIOUS_BALANCE_UNSUPPORTED,
+        message:
+          'This payment settled a previous balance and has no invoice of its own, so it cannot be '
+          + 'refunded. Void it instead, and record a new payment for any amount that should stand.',
+      });
+    }
+
     const existingRefunds = existing.refunds ?? [];
     const totalRefunded = existingRefunds.reduce((sum, r) => sum + (r.status === 'completed' ? r.amount : 0), 0);
     if (totalRefunded + dto.amount > existing.amount) {
@@ -2800,9 +2828,13 @@ export class PaymentsService {
         const enrichment = entity.invoiceId ? invoiceMap.get(entity.invoiceId) : undefined;
         // FB-4.5 — multi-target family payments have no single invoice;
         // the CSV invoice column reads `multiple (N)`.
+        const invoiceCount = entity.applicationInvoiceIds?.length ?? 0;
+        const settledPreviousBalance = (entity.applications ?? []).some(a => a.targetType === 'opening_balance');
         const invoiceCell = enrichment?.invoiceNumber
           || entity.invoiceId?.slice(0, 8)
-          || `multiple (${entity.applicationInvoiceIds?.length ?? 0})`;
+          || (settledPreviousBalance
+            ? (invoiceCount > 0 ? `multiple (${invoiceCount}) + previous balance` : 'previous balance')
+            : `multiple (${invoiceCount})`);
         yield `${escapeCsv(entity.receiptNumber || entity.paymentId.slice(0, 8))},${escapeCsv(enrichment?.studentName || '')},${escapeCsv(invoiceCell)},${entity.amount},${escapeCsv(entity.gateway)},${escapeCsv(entity.status)},${escapeCsv(entity.paidAt || '')},${escapeCsv(entity.createdAt)}\n`;
         totalRows++;
       }
