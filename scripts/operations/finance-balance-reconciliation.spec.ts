@@ -1,5 +1,5 @@
 /**
- * Balance reconciliation — the invariants, and why there are six of them.
+ * Balance reconciliation — the invariants, and why each one is needed.
  *
  * Each scenario below is built the way the service actually writes it: an
  * issued invoice posts an 'invoice' debit; a payment posts a credit and moves
@@ -221,6 +221,74 @@ describe('reconcile — INVOICE_NOT_POSTED', () => {
     // excludes it, so DOCUMENTS_VS_BALANCE must not fire as well.
     const v = reconcile([account({ balance: 0 })], [invoice()], []);
     expect(checks(v)).toEqual(['INVOICE_NOT_POSTED']);
+  });
+
+  it('does not fire for a cancelled draft: it never posted and owes nothing', () => {
+    // cancelDraftInvoice flips status to 'cancelled' and zeroes amountDue;
+    // no ledger row is ever written. Bulk "cancel drafts" produces these.
+    const v = reconcile([account({ balance: 0 })], [invoice({ status: 'cancelled', amountDue: 0 })], []);
+    expect(v).toEqual([]);
+  });
+
+  it('does not fire for an invoice issued without an account and then cancelled', () => {
+    const v = reconcile([], [invoice({ status: 'cancelled', amountDue: 0 })], []);
+    expect(v).toEqual([]);
+  });
+});
+
+/**
+ * Before #502 (2026-09-24) cancel flipped the status and touched nothing else:
+ * `amountDue` kept its value and the posted receivable stayed on the ledger.
+ * No backfill followed, so those invoices are still in the balance. Account
+ * level checks agree with them (the stale document and the stale balance say
+ * the same thing), so only a per-invoice check can name them.
+ */
+describe('reconcile — cancelled invoices', () => {
+  it('names a posted, never-reversed cancel as still owed, once', () => {
+    const v = reconcile(
+      [account({ balance: 4100 })],
+      [invoice({ status: 'cancelled', amountDue: 4100 })],
+      [entry('invoice', 4100, 0, 'inv-1')],
+    );
+    expect(v).toEqual([
+      expect.objectContaining({ check: 'CANCELLED_STILL_OWED', invoiceId: 'inv-1', expected: 0, actual: 4100 }),
+    ]);
+  });
+
+  it('reports the outstanding part of a part-paid cancel, not the invoice total', () => {
+    const v = reconcile(
+      [account({ balance: 3100 })],
+      [invoice({ status: 'written_off', amountPaid: 1000, amountDue: 3100 })],
+      [entry('invoice', 4100, 0, 'inv-1'), entry('payment', 0, 1000, 'pay-1')],
+    );
+    expect(v).toEqual([expect.objectContaining({ check: 'CANCELLED_STILL_OWED', actual: 3100 })]);
+  });
+
+  it('does not count a positive adjustment as the reversal', () => {
+    const v = reconcile(
+      [account({ balance: 4600 })],
+      [invoice({ status: 'cancelled', amountDue: 4100 })],
+      [entry('invoice', 4100, 0, 'inv-1'), entry('adjustment', 500, 0, 'inv-1')],
+    );
+    expect(checks(v)).toContain('CANCELLED_STILL_OWED');
+  });
+
+  it('flags a reversal of an invoice that never posted, which lowers the balance below the truth', () => {
+    // Issued with no account (no debit), account created later, then cancelled
+    // after #502: the cancel reverses money the balance never counted.
+    const v = reconcile(
+      [account({ balance: -4100 })],
+      [invoice({ status: 'cancelled', amountDue: 0 })],
+      [entry('adjustment', -4100, 0, 'inv-1')],
+    );
+    expect(checks(v)).toEqual(['DOCUMENTS_VS_BALANCE', 'REVERSAL_WITHOUT_DEBIT']);
+    expect(v.find((x) => x.check === 'REVERSAL_WITHOUT_DEBIT')).toMatchObject({ actual: -4100 });
+  });
+
+  it('reports only the stale document for a cancel that never posted', () => {
+    // A draft cancelled before #502 kept its amountDue; no balance moved.
+    const v = reconcile([account({ balance: 0 })], [invoice({ status: 'cancelled', amountDue: 4100 })], []);
+    expect(v).toEqual([expect.objectContaining({ check: 'INVOICE_IDENTITY', expected: 0, actual: 4100 })]);
   });
 });
 

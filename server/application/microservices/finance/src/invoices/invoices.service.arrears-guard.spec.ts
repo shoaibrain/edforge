@@ -251,7 +251,11 @@ describe('assertNoReceivableLines', () => {
       assertNoReceivableLines([{ name: 'Previous dues' }]);
       throw new Error('expected a refusal');
     } catch (err: any) {
-      expect(err.response?.errorCode ?? err.errorCode).toBe('ARREARS_NOT_BILLABLE');
+      // Finance's convention: the domain code travels as `code`; the global
+      // filter keeps `errorCode` for the HTTP class (BAD_REQUEST). Setting
+      // `errorCode` here would overwrite that class on the wire.
+      expect(err.response?.code).toBe('ARREARS_NOT_BILLABLE');
+      expect(err.response).not.toHaveProperty('errorCode');
       expect(err.response?.message ?? err.message).toMatch(/statement of account/i);
     }
   });

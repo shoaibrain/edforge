@@ -340,7 +340,7 @@ describe('StatementsService.getStatement', () => {
         from: '2026-11-30',
         to: '2026-11-01',
       }),
-    ).rejects.toMatchObject({ status: 400 });
+    ).rejects.toMatchObject({ status: 400, response: { code: 'STATEMENT_INVALID_PERIOD' } });
   });
 
   it.each([
@@ -354,7 +354,7 @@ describe('StatementsService.getStatement', () => {
     // period. Fail loudly instead.
     await expect(
       service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, { to: bad }),
-    ).rejects.toMatchObject({ status: 400 });
+    ).rejects.toMatchObject({ status: 400, response: { code: 'STATEMENT_INVALID_PERIOD' } });
   });
 
   it('marks the statement truncated when the pre-period sweep is incomplete', async () => {

@@ -43,6 +43,7 @@ import {
 } from '@aibrains/shared-types';
 import { IemisAuditLogger } from '../common/services/iemis-audit-logger.service';
 import {
+  buildFullName,
   studentEntityToDto,
   studentEntityToListItemDto,
   studentEntityToProfileDto,
@@ -421,8 +422,8 @@ export class StudentsService {
     // When search filter is active, we need to paginate through DynamoDB internally
     // because DynamoDB's Limit applies before our in-memory search filter, which can
     // return fewer items than requested while more matching items exist in later pages.
-    if (filters?.search) {
-      const searchLower = filters.search.toLowerCase();
+    const searchTerm = normalizeForSearch(filters?.search);
+    if (searchTerm) {
       const matched: Student[] = [];
       let currentStartKey = exclusiveStartKey;
       let lastKey: string | undefined;
@@ -443,11 +444,7 @@ export class StudentsService {
           currentStartKey
         );
 
-        const matches = page.items.filter(s =>
-          s.firstName.toLowerCase().includes(searchLower) ||
-          s.lastName.toLowerCase().includes(searchLower) ||
-          s.studentNumber.toLowerCase().includes(searchLower)
-        );
+        const matches = page.items.filter(s => studentMatchesSearch(s, searchTerm));
         matched.push(...matches);
 
         if (!page.hasMore) {
@@ -2025,3 +2022,28 @@ export class StudentsService {
   }
 }
 
+function normalizeForSearch(value: string | undefined): string {
+  return (value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/**
+ * Whether `student` matches an already-normalised search term.
+ *
+ * The term may be a full name ("abishek kumar", "abishek thakur"), so it is
+ * compared with the joined name as well as each part. Stored names are
+ * normalised the same way: imported rows carry padded parts, and a field typed
+ * as required can still be absent at runtime — which must not fail the whole
+ * school's search.
+ */
+export function studentMatchesSearch(
+  student: Pick<Student, 'firstName' | 'middleName' | 'lastName' | 'studentNumber'>,
+  term: string,
+): boolean {
+  return [
+    student.firstName,
+    student.lastName,
+    student.studentNumber,
+    buildFullName(student),
+    `${student.firstName ?? ''} ${student.lastName ?? ''}`,
+  ].some(candidate => normalizeForSearch(candidate).includes(term));
+}
