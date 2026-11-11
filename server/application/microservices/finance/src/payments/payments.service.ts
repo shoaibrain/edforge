@@ -1825,6 +1825,9 @@ export class PaymentsService {
     dto: InitiatePaymentRequest,
     context: RequestContext,
   ): Promise<InitiatePaymentResponse> {
+    // No adapter means no way to confirm money moved: refuse before writing.
+    this.assertGatewayAvailable(dto.gateway);
+
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     // 1. Validate invoice
@@ -1932,54 +1935,43 @@ export class PaymentsService {
       sessionId,
     });
 
-    // 3. Call gateway adapter if available
-    if (this.gatewayRegistry.hasAdapter(dto.gateway)) {
-      const gatewayConfig = await this.gatewayConfigService.getEntity(schoolId, dto.gateway, context);
+    // 3. Call the gateway adapter
+    const gatewayConfig = await this.gatewayConfigService.getEntity(schoolId, dto.gateway, context);
 
-      if (!gatewayConfig.isEnabled) {
-        throw new BadRequestException({ code: FinanceErrors.GATEWAY_NOT_ENABLED, message: `Gateway '${dto.gateway}' is not enabled for this school` });
-      }
-
-      const adapter = this.gatewayRegistry.getAdapter(dto.gateway);
-      const adapterResult = await adapter.initiatePayment(
-        {
-          transactionId: sessionId,
-          amount: dto.amount,
-          taxAmount: 0,
-          successUrl: dto.returnUrl,
-          failureUrl: dto.cancelUrl,
-          productName: `Invoice payment - ${dto.invoiceId.substring(0, 8)}`,
-        },
-        gatewayConfig,
-      );
-
-      // Store gateway-specific session ID if different from ours (e.g. Khalti pidx)
-      if (adapterResult.gatewaySessionId && adapterResult.gatewaySessionId !== sessionId) {
-        await this.dynamoDBClient.updateItem(
-          client,
-          context.tenantId,
-          paymentEntity.entityKey,
-          'SET metadata.gatewayPidx = :pidx',
-          { ':pidx': adapterResult.gatewaySessionId },
-        );
-      }
-
-      return {
-        paymentSessionId: sessionId,
-        redirectUrl: adapterResult.redirectUrl,
-        expiresAt: adapterResult.expiresAt || new Date(Date.now() + 30 * 60 * 1000).toISOString(),
-        method: adapterResult.method,
-        ...(adapterResult.formData ? { formData: adapterResult.formData } : {}),
-      };
+    if (!gatewayConfig.isEnabled) {
+      throw new BadRequestException({ code: FinanceErrors.GATEWAY_NOT_ENABLED, message: `Gateway '${dto.gateway}' is not enabled for this school` });
     }
 
-    // Fallback for gateways without adapters (e.g. future gateways)
-    const callbackBase = process.env.PAYMENT_CALLBACK_URL || dto.returnUrl;
+    const adapter = this.gatewayRegistry.getAdapter(dto.gateway);
+    const adapterResult = await adapter.initiatePayment(
+      {
+        transactionId: sessionId,
+        amount: dto.amount,
+        taxAmount: 0,
+        successUrl: dto.returnUrl,
+        failureUrl: dto.cancelUrl,
+        productName: `Invoice payment - ${dto.invoiceId.substring(0, 8)}`,
+      },
+      gatewayConfig,
+    );
+
+    // Store gateway-specific session ID if different from ours (e.g. Khalti pidx)
+    if (adapterResult.gatewaySessionId && adapterResult.gatewaySessionId !== sessionId) {
+      await this.dynamoDBClient.updateItem(
+        client,
+        context.tenantId,
+        paymentEntity.entityKey,
+        'SET metadata.gatewayPidx = :pidx',
+        { ':pidx': adapterResult.gatewaySessionId },
+      );
+    }
+
     return {
       paymentSessionId: sessionId,
-      redirectUrl: `${callbackBase}?sessionId=${sessionId}&gateway=${dto.gateway}&amount=${dto.amount}`,
-      expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
-      method: 'redirect' as const,
+      redirectUrl: adapterResult.redirectUrl,
+      expiresAt: adapterResult.expiresAt || new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+      method: adapterResult.method,
+      ...(adapterResult.formData ? { formData: adapterResult.formData } : {}),
     };
   }
 
@@ -2042,55 +2034,60 @@ export class PaymentsService {
       };
     }
 
-    // Call gateway adapter for real verification
-    if (this.gatewayRegistry.hasAdapter(payment.gateway)) {
-      const gatewayConfig = await this.gatewayConfigService.getEntity(
-        payment.schoolId,
-        payment.gateway,
-        context,
+    // A pending payment is completed only on the gateway's confirmation.
+    this.assertGatewayAvailable(payment.gateway);
+    const gatewayConfig = await this.gatewayConfigService.getEntity(
+      payment.schoolId,
+      payment.gateway,
+      context,
+    );
+    const adapter = this.gatewayRegistry.getAdapter(payment.gateway);
+
+    let verifyResult: GatewayVerifyResult;
+    try {
+      verifyResult = await adapter.verifyPayment(
+        { transactionId: sessionId, amount: payment.amount, callbackData },
+        gatewayConfig,
       );
-      const adapter = this.gatewayRegistry.getAdapter(payment.gateway);
-
-      let verifyResult: GatewayVerifyResult;
-      try {
-        verifyResult = await adapter.verifyPayment(
-          { transactionId: sessionId, amount: payment.amount, callbackData },
-          gatewayConfig,
-        );
-      } catch (error: any) {
-        this.logger.error(`Gateway verification error for ${sessionId}: ${error.message}`);
-        verifyResult = {
-          success: false,
-          status: 'failed',
-          failureReason: `Gateway error: ${error.message}`,
-        };
-      }
-
-      if (verifyResult.success) {
-        return this.completePayment(payment, verifyResult.gatewayTransactionId, context);
-      } else if (verifyResult.status === 'pending') {
-        // Still pending at gateway — return current state without updating
-        const paymentDto = paymentEntityToDto(payment);
-        const invoice = await this.invoicesService.get(payment.schoolId, payment.invoiceId, context);
-        return {
-          payment: paymentDto,
-          invoice: {
-            id: invoice.id,
-            invoiceNumber: invoice.invoiceNumber,
-            status: invoice.status,
-            amountDue: invoice.amountDue,
-            grandTotal: invoice.grandTotal,
-          },
-          receipt: null,
-          status: 'failed', // report as failed for now; frontend can retry
-        };
-      } else {
-        return this.failPayment(payment, verifyResult.failureReason, context);
-      }
+    } catch (error: any) {
+      this.logger.error(`Gateway verification error for ${sessionId}: ${error.message}`);
+      verifyResult = {
+        success: false,
+        status: 'failed',
+        failureReason: `Gateway error: ${error.message}`,
+      };
     }
 
-    // Fallback: auto-complete for gateways without adapters
-    return this.completePayment(payment, undefined, context);
+    if (verifyResult.success) {
+      return this.completePayment(payment, verifyResult.gatewayTransactionId, context);
+    } else if (verifyResult.status === 'pending') {
+      // Still pending at gateway — return current state without updating
+      const paymentDto = paymentEntityToDto(payment);
+      const invoice = await this.invoicesService.get(payment.schoolId, payment.invoiceId, context);
+      return {
+        payment: paymentDto,
+        invoice: {
+          id: invoice.id,
+          invoiceNumber: invoice.invoiceNumber,
+          status: invoice.status,
+          amountDue: invoice.amountDue,
+          grandTotal: invoice.grandTotal,
+        },
+        receipt: null,
+        status: 'failed', // report as failed for now; frontend can retry
+      };
+    } else {
+      return this.failPayment(payment, verifyResult.failureReason, context);
+    }
+  }
+
+  private assertGatewayAvailable(gateway: string): void {
+    if (!this.gatewayRegistry.hasAdapter(gateway)) {
+      throw new BadRequestException({
+        code: FinanceErrors.GATEWAY_NOT_ENABLED,
+        message: `Online payment through '${gateway}' is not available. Record the payment manually.`,
+      });
+    }
   }
 
   /**
