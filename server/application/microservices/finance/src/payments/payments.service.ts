@@ -50,6 +50,7 @@ import type {
   InitiatePaymentResponse,
   VerifyPaymentResponse,
 } from '@aibrains/shared-types';
+import { loadReceiptSources, previousBalanceLabel, type ReceiptSourceLoaders } from './receipt-sources';
 import { FinanceErrors } from '../common/errors/finance-errors';
 
 /**
@@ -1197,15 +1198,11 @@ export class PaymentsService {
       throw new BadRequestException('Receipt is only available for completed payments');
     }
 
-    // EPIC-FB FB-4.5 — multi-target family payment: no single invoice to
-    // project line items from; the receipt renders one breakdown line per
-    // target invoice instead.
-    const multiInvoiceApps = (payment.applications ?? []).filter(
-      (a): a is Extract<NonNullable<Payment['applications']>[number], { targetType: 'invoice' }> =>
-        a.targetType === 'invoice',
-    );
-    if (!payment.invoiceId && multiInvoiceApps.length >= 2) {
-      return this.getMultiTargetReceipt(schoolId, payment, multiInvoiceApps, context);
+    // A payment with no top-level invoice (several invoices, a previous
+    // balance, or both) has no single invoice to project line items from: its
+    // receipt lists what the money was applied to.
+    if (!payment.invoiceId) {
+      return this.getAllocationReceipt(schoolId, payment, context);
     }
 
     // Fetch the invoice for line item details, then look up the student
@@ -1214,7 +1211,7 @@ export class PaymentsService {
     // the operator-facing receipt. Identity lookup is best-effort: on
     // failure it returns null and the receipt falls back to the legacy
     // shape (studentId-only) rather than 5xx-ing.
-    const invoice = await this.invoicesService.get(schoolId, payment.invoiceId!, context);
+    const invoice = await this.invoicesService.get(schoolId, payment.invoiceId, context);
     const student = await this.identityClient.getStudentInfo(invoice.studentId, context);
 
     // `payment.paidBy` is the *recorder* — the staff user who entered the
@@ -1257,62 +1254,65 @@ export class PaymentsService {
   }
 
   /**
-   * EPIC-FB FB-4.5 — receipt JSON for a multi-target family payment.
+   * Receipt JSON for a payment with no top-level invoice: a family payment
+   * across several invoices, a previous-balance payment, or both.
    *
-   * One breakdown line per target invoice (`Invoice {number} — {student}`,
-   * amount = that target's allocation). Tax/discount detail stays on the
-   * individual invoices — this is a PAYMENT receipt (money received), so
-   * its own tax columns are zero and `grandTotal === payment.amount`.
+   * One line per thing the money went to (`Invoice {number} — {student}`,
+   * `Previous balance — {student}`). Tax/discount detail stays on the
+   * individual invoices — this is a PAYMENT receipt (money received), so its
+   * own tax columns are zero and `grandTotal === payment.amount`.
    *
-   * `studentId`/`studentName`: the Receipt contract predates multi-target
-   * payments and requires a single studentId; we emit the FIRST target's
-   * student (canonical plan order) with all names joined in `studentName`.
-   * Review F3 (owner decision 2026-07-05): multi-target family receipts
-   * require ownership of ALL target students on the parent-facing path —
-   * the controller loops `enforceStudentOwnership` over the returned
-   * `ownershipStudentIds` (every distinct target student), so the
-   * first-target `studentId` is display plumbing only, never the
+   * `studentId`/`studentName`: the Receipt contract requires a single
+   * studentId; we emit the FIRST student touched, with all names joined in
+   * `studentName`. Review F3 (owner decision 2026-07-05): the parent-facing
+   * path requires ownership of EVERY student on the receipt — the controller
+   * loops `enforceStudentOwnership` over `ownershipStudentIds`, so the
+   * first-student `studentId` is display plumbing only, never the
    * access-control key.
-   *
-   * Invoice numbers are fetched with ONE BatchGetItems over the target
-   * keys, not N GetItems.
    */
-  private async getMultiTargetReceipt(
+  private async getAllocationReceipt(
     schoolId: string,
     payment: Payment,
-    invoiceApps: Array<{ targetType: 'invoice'; invoiceId: string; amount: number }>,
     context: RequestContext,
   ): Promise<{ receipt: Receipt; ownershipStudentIds: string[] }> {
-    const targets = await this.getTargetInvoiceEntities(schoolId, invoiceApps.map(a => a.invoiceId), context);
-    const first = targets[0];
-    const ownershipStudentIds = [...new Set(targets.map(t => t.studentId))];
-    const uniqueNames = [...new Set(targets.map(t => t.studentName))];
-    const recordedBy = await this.resolveRecordedBy(payment.paidBy, uniqueNames.join(', '), context);
-    const allocated = invoiceApps.reduce((s, a) => s + a.amount, 0);
-    const targetById = new Map(targets.map(t => [t.invoiceId, t]));
+    const sources = await loadReceiptSources(payment, this.receiptSourceLoaders(schoolId, context));
+    if (sources.kind !== 'allocation') {
+      throw new Error(`Payment ${payment.id} has an invoice; its receipt is the invoice's.`);
+    }
+    const studentNames = sources.studentNames.join(', ');
+    const [recordedBy, schoolName] = await Promise.all([
+      this.resolveRecordedBy(payment.paidBy, studentNames, context),
+      sources.invoice
+        ? Promise.resolve(sources.invoice.schoolName)
+        : this.identityClient.getSchoolName(schoolId, context).catch(() => null),
+    ]);
+    const lineItems = [
+      ...sources.invoiceRows.map(row => ({
+        description: `Invoice ${row.invoiceNumber} — ${row.studentName}`,
+        amount: row.amount,
+      })),
+      ...sources.previousBalanceRows.map(row => ({
+        description: [previousBalanceLabel('en'), row.studentName].filter(Boolean).join(' — '),
+        amount: row.amount,
+      })),
+    ];
+    const allocated = lineItems.reduce((sum, line) => sum + line.amount, 0);
 
     const receipt: Receipt = {
       receiptNumber: payment.receiptNumber || `RCP-${payment.id.substring(0, 8)}`,
       paymentId: payment.id,
-      invoiceNumber: `${invoiceApps.length} invoices`,
+      invoiceNumber:
+        sources.invoiceRows.length > 0 ? `${sources.invoiceRows.length} invoices` : previousBalanceLabel('en'),
       transactionId: payment.gatewayTransactionId || payment.id,
-      studentName: uniqueNames.join(', '),
-      studentId: first.studentId,
-      schoolName: first.schoolName,
+      studentName: studentNames,
+      studentId: sources.studentIds[0],
+      schoolName: schoolName ?? '',
       paidDate: payment.paidAt || payment.createdAt,
       amount: payment.amount,
       currency: payment.currency,
       gateway: payment.gateway,
       gatewayDisplayName: payment.gateway.charAt(0).toUpperCase() + payment.gateway.slice(1),
-      lineItems: invoiceApps.map(app => {
-        const target = targetById.get(app.invoiceId)!;
-        return {
-          description: `Invoice ${target.invoiceNumber} — ${target.studentName}`,
-          amount: app.amount,
-          taxAmount: 0,
-          total: app.amount,
-        };
-      }),
+      lineItems: lineItems.map(line => ({ ...line, taxAmount: 0, total: line.amount })),
       subtotal: allocated,
       taxTotal: 0,
       discountTotal: 0,
@@ -1323,7 +1323,26 @@ export class PaymentsService {
       },
       paidBy: recordedBy,
     };
-    return { receipt, ownershipStudentIds };
+    return { receipt, ownershipStudentIds: sources.studentIds };
+  }
+
+  /** How `loadReceiptSources` reads the rows a receipt is drawn from. */
+  private receiptSourceLoaders(schoolId: string, context: RequestContext): ReceiptSourceLoaders {
+    return {
+      getInvoices: (invoiceIds) =>
+        invoiceIds.length === 1
+          ? this.invoicesService.getEntity(schoolId, invoiceIds[0], context).then(inv => [inv])
+          : this.getTargetInvoiceEntities(schoolId, invoiceIds, context),
+      getAccountStudentName: async (studentId) => {
+        const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+        const account = await this.dynamoDBClient.getItem<BillingAccountEntity>(
+          client,
+          context.tenantId,
+          EntityKeyBuilder.billingAccount(schoolId, studentId),
+        );
+        return account?.studentName ?? null;
+      },
+    };
   }
 
   /**
@@ -1454,21 +1473,14 @@ export class PaymentsService {
     // invoice. All target entities load in one BatchGetItems; the FIRST
     // (canonical plan order) supplies the school-level context and the
     // renderer gets a per-invoice breakdown instead of line items.
-    const pdfInvoiceApps = (payment.applications ?? []).filter(
-      (a): a is Extract<PaymentApplication, { targetType: 'invoice' }> => a.targetType === 'invoice',
-    );
-    const isMultiTarget = !payment.invoiceId && pdfInvoiceApps.length >= 2;
 
     // Fan-out 1: invoice entity/entities (DDB) + branding (identity HTTP) +
     // template config (identity HTTP). Sprint 0.1 times each call
     // individually so the spike can isolate which call dominates
     // — not just the combined wall-clock of the Promise.all.
     const invoiceDdbStart = Date.now();
-    const invoicePromise = (
-      isMultiTarget
-        ? this.getTargetInvoiceEntities(schoolId, pdfInvoiceApps.map(a => a.invoiceId), context)
-        : this.invoicesService.getEntity(schoolId, payment.invoiceId!, context).then(inv => [inv])
-    ).then((result) => ({ result, ms: Date.now() - invoiceDdbStart }));
+    const invoicePromise = loadReceiptSources(payment, this.receiptSourceLoaders(schoolId, context))
+      .then((result) => ({ result, ms: Date.now() - invoiceDdbStart }));
 
     const brandingStart = Date.now();
     const brandingPromise = this.identityClient
@@ -1519,8 +1531,8 @@ export class PaymentsService {
       templatePromise,
       schoolNamePromise,
     ]);
-    const targetInvoices = invoiceTimed.result;
-    const invoice = targetInvoices[0];
+    const sources = invoiceTimed.result;
+    const invoice = sources.invoice;
     const brandingResult = brandingTimed.result;
     const templateResponse = templateTimed.result;
     const tAfterFanout1 = Date.now();
@@ -1531,18 +1543,20 @@ export class PaymentsService {
     // so the spike can attribute fan-out-2 cost. FB-4.5: a multi-target
     // payment has no single student — the roll-number/IEMIS block is
     // skipped and recordedBy falls back to the joined sibling names.
-    const multiStudentNames = [...new Set(targetInvoices.map(t => t.studentName))].join(', ');
+    const multiStudentNames = sources.kind === 'allocation' ? sources.studentNames.join(', ') : '';
     const studentInfoStart = Date.now();
     const studentInfoPromise = (
-      isMultiTarget
-        ? Promise.resolve(null)
-        : this.identityClient.getStudentInfo(invoice.studentId, context)
+      // Roll and IEMIS numbers identify ONE student; a receipt spanning
+      // several shows none.
+      sources.studentIds.length === 1
+        ? this.identityClient.getStudentInfo(sources.studentIds[0], context)
+        : Promise.resolve(null)
     ).then((result) => ({ result, ms: Date.now() - studentInfoStart }));
 
     const recordedByStart = Date.now();
     const recordedByPromise = this.resolveRecordedBy(
       payment.paidBy,
-      isMultiTarget ? multiStudentNames : invoice.studentName,
+      sources.kind === 'allocation' ? multiStudentNames : sources.invoice.studentName,
       context,
     ).then((result) => ({ result, ms: Date.now() - recordedByStart }));
 
@@ -1575,24 +1589,18 @@ export class PaymentsService {
     // fallback continues to work for callers that don't resolve.
     const buffer = await renderReceiptToPdfBuffer({
       payment: { ...payment, paidBy: recordedBy },
-      invoice: currentSchoolName ? { ...invoice, schoolName: currentSchoolName } : invoice,
+      invoice: invoice && currentSchoolName ? { ...invoice, schoolName: currentSchoolName } : invoice,
+      schoolName: currentSchoolName ?? undefined,
       branding: brandingResult.branding,
       urls: urlsWithOptimizedLogo,
       templateConfig,
       locale: resolvePrimaryLocale(templateConfig.labelLanguages),
       studentNumber: student?.studentNumber,
       emisStudentId: student?.emisStudentId,
-      ...(isMultiTarget
+      ...(sources.kind === 'allocation'
         ? {
-            multiTargetBreakdown: pdfInvoiceApps.map(app => {
-              const target = targetInvoices.find(t => t.invoiceId === app.invoiceId)!;
-              return {
-                invoiceId: app.invoiceId,
-                invoiceNumber: target.invoiceNumber,
-                studentName: target.studentName,
-                amount: app.amount,
-              };
-            }),
+            multiTargetBreakdown: sources.invoiceRows,
+            previousBalanceBreakdown: sources.previousBalanceRows,
           }
         : {}),
     });

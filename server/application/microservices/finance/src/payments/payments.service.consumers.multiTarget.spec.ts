@@ -233,6 +233,53 @@ describe('getReceipt — multi-target JSON breakdown (FB-4.5)', () => {
   });
 });
 
+describe('getReceipt — a payment with no invoice at all (previous balance only)', () => {
+  const STUDENT = '77777777-7777-4777-8777-777777777777';
+  const rows = () => new Map<string, any>([
+    [`PAYMENT#${SCHOOL_ID}#${PAYMENT_ID}`, {
+      ...multiPaymentEntity(),
+      amount: 1000,
+      studentAccountId: 'acct-1',
+      studentId: STUDENT,
+      applicationInvoiceIds: [],
+      applications: [{ targetType: 'opening_balance', amount: 1000, studentId: STUDENT }],
+    }],
+    [`BILLING_ACCOUNT#${SCHOOL_ID}#${STUDENT}`, { accountId: 'acct-1', studentId: STUDENT, studentName: 'Chandra Rai' }],
+  ]);
+
+  it('lists the previous balance as its one line, with the school name looked up', async () => {
+    const { service, dynamoDBClient, identityClient } = buildService(rows());
+    identityClient.getSchoolName = jest.fn().mockResolvedValue('Saraswati School');
+
+    const { receipt, ownershipStudentIds } = await service.getReceiptWithOwnershipTargets(SCHOOL_ID, PAYMENT_ID, ctx);
+
+    expect(dynamoDBClient.batchGetItems).not.toHaveBeenCalled();
+    expect(receipt).toMatchObject({
+      invoiceNumber: 'Previous balance',
+      studentName: 'Chandra Rai',
+      studentId: STUDENT,
+      schoolName: 'Saraswati School',
+      subtotal: 1000,
+      grandTotal: 1000,
+    });
+    expect(receipt.lineItems).toEqual([
+      { description: 'Previous balance — Chandra Rai', amount: 1000, taxAmount: 0, total: 1000 },
+    ]);
+    // A parent must own this student to see the receipt.
+    expect(ownershipStudentIds).toEqual([STUDENT]);
+  });
+
+  it('still produces the receipt when the school name lookup fails', async () => {
+    const { service, identityClient } = buildService(rows());
+    identityClient.getSchoolName = jest.fn().mockRejectedValue(new Error('identity down'));
+
+    const receipt = await service.getReceipt(SCHOOL_ID, PAYMENT_ID, ctx);
+
+    expect(receipt.schoolName).toBe('');
+    expect(receipt.lineItems).toHaveLength(1);
+  });
+});
+
 describe('list consumers — null-invoiceId tolerance (FB-4.5)', () => {
   it('listBySchool: multi rows list without single-invoice enrichment; batch keys exclude nulls', async () => {
     const single = singlePaymentEntity();
