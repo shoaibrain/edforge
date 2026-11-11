@@ -189,7 +189,7 @@ describe('planPaymentAllocation — explicit strategy validation matrix', () => 
     expect(body.params.invoiceId).toBe(open[1].invoiceId);
   });
 
-  it('Σ(allocations) < amount → rejected (no opening-balance leg for multi-target in V1)', () => {
+  it('Σ(allocations) < amount → rejected (the amount must fit the invoices)', () => {
     const body = errBody(() =>
       planPaymentAllocation(1000, open, 'explicit', [{ invoiceId: open[0].invoiceId, amount: 400 }]),
     );

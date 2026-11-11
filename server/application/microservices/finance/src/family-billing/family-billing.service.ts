@@ -46,9 +46,21 @@ export interface FamilyOpenInvoiceDto {
 export interface FamilyOpenInvoicesResponseDto {
   familyId: string;
   familyName: string;
-  students: Array<{ studentId: string; studentName: string }>;
+  students: Array<{
+    studentId: string;
+    studentName: string;
+    /**
+     * What is left of the student's previous (opening) balance; 0 when the
+     * student has none or no billing account yet. Payable through an
+     * `opening_balance` entry in the payment's `applications[]`.
+     */
+    previousBalanceRemaining: number;
+  }>;
   openInvoices: FamilyOpenInvoiceDto[];
+  /** Sum of the open invoices' amounts due. Excludes previous balances. */
   totalDue: number;
+  /** Sum of the members' `previousBalanceRemaining`. */
+  totalPreviousBalance: number;
   /**
    * FB-4.3 planner output ('oldest_due_first', amount = totalDue): the
    * editable starting point for the FE's per-invoice amount fields.
@@ -145,9 +157,29 @@ export class FamilyBillingService {
     // school-scoped in academics), and the invoice query below filters
     // schoolId again — a member's invoices at OTHER schools never leak
     // into this school-scoped view (spec-pinned).
-    const perStudent = await Promise.all(
-      members.map(m => this.invoicesService.listOpenInvoiceEntitiesForStudent(schoolId, m.studentId, context)),
-    );
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const [perStudent, students] = await Promise.all([
+      Promise.all(
+        members.map(m => this.invoicesService.listOpenInvoiceEntitiesForStudent(schoolId, m.studentId, context)),
+      ),
+      Promise.all(
+      members.map(async m => {
+        const account = await this.dynamoDBClient.getItem<BillingAccountEntity>(
+          client,
+          context.tenantId,
+          EntityKeyBuilder.billingAccount(schoolId, m.studentId),
+        );
+        const remaining = (account?.openingBalance ?? 0) - (account?.openingBalanceSettled ?? 0);
+        return {
+          studentId: m.studentId,
+          studentName: m.studentName,
+          previousBalanceRemaining: Math.max(0, Math.round(remaining * 100) / 100),
+        };
+      }),
+      ),
+    ]);
+    const totalPreviousBalance =
+      Math.round(students.reduce((s, m) => s + m.previousBalanceRemaining, 0) * 100) / 100;
 
     const memberNameById = new Map(members.map(m => [m.studentId, m.studentName]));
     const openInvoices: FamilyOpenInvoiceDto[] = perStudent
@@ -196,15 +228,16 @@ export class FamilyBillingService {
 
     this.logger.log(
       `getFamilyOpenInvoices familyId=${familyId} schoolId=${schoolId} members=${members.length} `
-      + `openInvoices=${openInvoices.length} totalDue=${totalDue}`,
+      + `openInvoices=${openInvoices.length} totalDue=${totalDue} totalPreviousBalance=${totalPreviousBalance}`,
     );
 
     return {
       familyId: family.id,
       familyName: family.name,
-      students: members,
+      students,
       openInvoices,
       totalDue,
+      totalPreviousBalance,
       suggestedAllocation,
     };
   }

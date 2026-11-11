@@ -1,0 +1,656 @@
+/**
+ * recordManualPayment — paying a previous (opening) balance through
+ * `applications[]`, beside invoices or on its own.
+ *
+ * The invoice and ledger items are built by the REAL builders. Each
+ * transaction is applied to an in-memory copy of the rows, so a test can
+ * record a payment, void it, and ask the balance reconciliation whether the
+ * books still agree. That last step is the point: the independent tool must
+ * accept what these paths write.
+ */
+
+import { Logger } from '@nestjs/common';
+import { paymentResponseSchema } from '@aibrains/shared-types';
+import { PaymentsService } from './payments.service';
+import { InvoicesService } from '../invoices/invoices.service';
+import { StudentAccountsService } from '../student-accounts/student-accounts.service';
+import { EntityKeyBuilder } from '../common/entities/base.entity';
+import type { PaymentEntity } from '../common/entities/payment.entity';
+import type { InvoiceEntity } from '../common/entities/invoice.entity';
+import type { BillingAccountEntity } from '../common/entities/billing-account.entity';
+import { transactConditionProblems } from './dynamo-condition.spec-helper';
+import {
+  reconcile,
+  type LedgerRow,
+} from '../../../../../../scripts/operations/finance-balance-reconciliation';
+
+const TENANT = 'tenant-1';
+const SCHOOL = '44444444-4444-4444-8444-444444444444';
+const ELDER = '11111111-1111-4111-8111-111111111111';
+const YOUNGER = '22222222-2222-4222-8222-222222222222';
+const PRIOR = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const KARTIK = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const YOUNGER_INVOICE = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const KEY = '55555555-eeee-4eee-8eee-555555555555';
+/** Account ids are uuids of their own, as in the table. */
+const accountIdOf = (studentId: string) => studentId.replace(/^.{8}/, 'acc00000');
+const TABLE = 'edforge-finance-test';
+
+const ctx = { tenantId: TENANT, userId: 'user-1', jwtToken: 'jwt', role: 'TenantAdmin', schoolId: SCHOOL } as any;
+
+function invoice(invoiceId: string, studentId: string, grandTotal: number, dueDate: string): InvoiceEntity {
+  return {
+    tenantId: TENANT,
+    entityKey: EntityKeyBuilder.invoice(SCHOOL, invoiceId),
+    entityType: 'INVOICE',
+    invoiceId,
+    invoiceNumber: `INV-${invoiceId.slice(0, 4).toUpperCase()}`,
+    studentAccountId: accountIdOf(studentId),
+    studentId,
+    studentName: `Student ${studentId.slice(0, 1)}`,
+    schoolId: SCHOOL,
+    gradeLevel: '9',
+    gradeLevelResolutionStatus: 'resolved',
+    grandTotal,
+    amountPaid: 0,
+    amountDue: grandTotal,
+    currency: 'NPR',
+    dueDate,
+    status: 'issued',
+    version: 1,
+  } as InvoiceEntity;
+}
+
+function account(studentId: string, openingBalance: number, invoiced: number): BillingAccountEntity {
+  return {
+    tenantId: TENANT,
+    entityKey: EntityKeyBuilder.billingAccount(SCHOOL, studentId),
+    entityType: 'BILLING_ACCOUNT',
+    accountId: accountIdOf(studentId),
+    schoolId: SCHOOL,
+    studentId,
+    studentName: `Student ${studentId.slice(0, 1)}`,
+    balance: openingBalance + invoiced,
+    totalPaid: 0,
+    lastPaymentDate: null,
+    ...(openingBalance > 0
+      ? { openingBalance, openingBalanceSettled: 0, openingBalanceAsOf: '2026-04-14' }
+      : {}),
+    version: 1,
+  } as BillingAccountEntity;
+}
+
+const debit = (accountId: string, entryType: string, amount: number, referenceId: string): LedgerRow => ({
+  tenantId: TENANT,
+  studentAccountId: accountId,
+  entryType,
+  referenceId,
+  debit: amount,
+  credit: 0,
+});
+
+type Item = { Update?: any; Put?: any };
+
+/**
+ * The principal's family. The elder child owes 22,550 from before, an unpaid
+ * prior invoice of 4,100 and Kartik's 4,100. The younger owes 3,000 from
+ * before and one invoice of 2,500.
+ */
+function family() {
+  const rows = new Map<string, any>();
+  const ledger: LedgerRow[] = [];
+  const put = (row: { entityKey: string }) => rows.set(row.entityKey, row);
+
+  put(invoice(PRIOR, ELDER, 4100, '2026-09-15'));
+  put(invoice(KARTIK, ELDER, 4100, '2026-10-15'));
+  put(invoice(YOUNGER_INVOICE, YOUNGER, 2500, '2026-10-15'));
+  put(account(ELDER, 22550, 8200));
+  put(account(YOUNGER, 3000, 2500));
+  ledger.push(
+    debit(accountIdOf(ELDER), 'opening_balance', 22550, 'opening'),
+    debit(accountIdOf(ELDER), 'invoice', 4100, PRIOR),
+    debit(accountIdOf(ELDER), 'invoice', 4100, KARTIK),
+    debit(accountIdOf(YOUNGER), 'opening_balance', 3000, 'opening'),
+    debit(accountIdOf(YOUNGER), 'invoice', 2500, YOUNGER_INVOICE),
+  );
+
+  const transactions: Item[][] = [];
+  /** Applies a committed transaction to the rows, the way DynamoDB would. */
+  const apply = (items: Item[]) => {
+    // Conditions DynamoDB would reject fail here, not in production.
+    expect(transactConditionProblems(items)).toEqual([]);
+    transactions.push(items);
+    for (const item of items) {
+      if (item.Put) {
+        if (item.Put.Item.entityType === 'LEDGER_ENTRY') {
+          const e = item.Put.Item;
+          ledger.push({
+            tenantId: TENANT,
+            studentAccountId: e.studentAccountId,
+            entryType: e.entryType,
+            referenceId: e.referenceId,
+            debit: e.debit,
+            credit: e.credit,
+          });
+        } else {
+          put({ ...item.Put.Item });
+        }
+        continue;
+      }
+      const row = rows.get(item.Update.Key.entityKey);
+      const v = item.Update.ExpressionAttributeValues;
+      if (row.entityType === 'INVOICE') {
+        row.amountPaid = v[':amountPaid'];
+        if (':amountDue' in v) row.amountDue = v[':amountDue'];
+        if (':newStatus' in v) row.status = v[':newStatus'];
+      } else if (row.entityType === 'BILLING_ACCOUNT') {
+        row.balance = v[':newBalance'];
+        row.totalPaid = v[':newTotalPaid'];
+        if (':toOpening' in v) row.openingBalanceSettled = (row.openingBalanceSettled ?? 0) + v[':toOpening'];
+        if (':openingReversal' in v) row.openingBalanceSettled -= v[':openingReversal'];
+      } else {
+        row.status = v[':newStatus'];
+      }
+      row.version += 1;
+    }
+  };
+
+  const dynamoDBClient: any = {
+    getClient: jest.fn().mockResolvedValue({}),
+    getItem: jest.fn(async (_c: unknown, _t: string, key: string) => {
+      const row = rows.get(key);
+      return row ? { ...row } : null;
+    }),
+    batchGetItems: jest.fn(async (_c: unknown, keys: Array<{ entityKey: string }>) =>
+      keys.map(k => rows.get(k.entityKey)).filter(Boolean).map(r => ({ ...r })),
+    ),
+    transactWrite: jest.fn(async (_c: unknown, items: Item[]) => apply(items)),
+    updateItem: jest.fn(),
+    getTableName: jest.fn().mockReturnValue(TABLE),
+  };
+  const realInvoices = Object.assign(Object.create(InvoicesService.prototype), { dynamoDBClient });
+  const realAccounts = Object.assign(Object.create(StudentAccountsService.prototype), { dynamoDBClient });
+  const invoicesService: any = {
+    getEntity: jest.fn(async (_s: string, invoiceId: string) => ({ ...rows.get(EntityKeyBuilder.invoice(SCHOOL, invoiceId)) })),
+    buildApplyPaymentTransactItem: (...a: any[]) => realInvoices.buildApplyPaymentTransactItem(...a),
+    buildReversePaymentTransactItem: (...a: any[]) => realInvoices.buildReversePaymentTransactItem(...a),
+  };
+  const studentAccountsService: any = {
+    buildCompositeLedgerTransactItems: (...a: any[]) => realAccounts.buildCompositeLedgerTransactItems(...a),
+  };
+  const identityClient: any = {
+    getWorkspaceSettings: jest.fn().mockResolvedValue({ regional: { defaultCurrency: 'NPR' } }),
+  };
+  let receipt = 0;
+  const service = new PaymentsService(
+    dynamoDBClient,
+    {
+      publishPaymentCompleted: jest.fn().mockResolvedValue(undefined),
+      publishPaymentVoided: jest.fn().mockResolvedValue(undefined),
+      publishRefundProcessed: jest.fn().mockResolvedValue(undefined),
+    } as any,
+    { nextReceiptNumber: jest.fn(async () => `RCP-${String(++receipt).padStart(4, '0')}`) } as any,
+    invoicesService,
+    studentAccountsService,
+    {} as any,
+    {} as any,
+    identityClient,
+    { optimize: jest.fn(async (u: any) => u) } as any,
+  );
+
+  const get = <T>(key: string): T => rows.get(key);
+  const books = () => {
+    const all = [...rows.values()];
+    return reconcile(
+      all.filter(r => r.entityType === 'BILLING_ACCOUNT'),
+      all.filter(r => r.entityType === 'INVOICE'),
+      ledger,
+      [],
+      all.filter(r => r.entityType === 'PAYMENT'),
+    );
+  };
+  return {
+    service,
+    dynamoDBClient,
+    identityClient,
+    transactions,
+    ledger,
+    books,
+    elder: () => get<BillingAccountEntity>(EntityKeyBuilder.billingAccount(SCHOOL, ELDER)),
+    younger: () => get<BillingAccountEntity>(EntityKeyBuilder.billingAccount(SCHOOL, YOUNGER)),
+    invoiceRow: (id: string) => get<InvoiceEntity>(EntityKeyBuilder.invoice(SCHOOL, id)),
+    paymentRow: (id: string) => get<PaymentEntity>(EntityKeyBuilder.payment(SCHOOL, id)),
+  };
+}
+
+const opening = (studentId: string, amount: number) => ({ targetType: 'opening_balance' as const, studentId, amount });
+const request = (applications: Array<{ amount: number; invoiceId?: string; studentId?: string; targetType?: string }>, over: Record<string, unknown> = {}): any => ({
+  gateway: 'cash',
+  amount: applications.reduce((s, a) => s + a.amount, 0),
+  idempotencyKey: KEY,
+  applications,
+  ...over,
+});
+const accountUpdate = (items: Item[], studentId: string) =>
+  items.find(i => i.Update?.Key.entityKey === EntityKeyBuilder.billingAccount(SCHOOL, studentId))!.Update;
+const kinds = (items: Item[]) =>
+  items.map(i => (i.Put ? i.Put.Item.entityType : `update:${i.Update.Key.entityKey.split('#')[0]}`));
+
+beforeEach(() => {
+  jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+  jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+});
+afterEach(() => jest.restoreAllMocks());
+
+describe('the principal’s scenario: prior invoice + this month + arrears, one payment', () => {
+  const pay = (h: ReturnType<typeof family>) =>
+    h.service.recordManualPayment(
+      SCHOOL,
+      request([{ invoiceId: KARTIK, amount: 4100 }, { invoiceId: PRIOR, amount: 4100 }, opening(ELDER, 22550)]),
+      ctx,
+    );
+
+  it('is one transaction: payment, two invoices, three ledger credits, one account update, the key', async () => {
+    const h = family();
+    await pay(h);
+
+    expect(h.dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
+    expect(kinds(h.transactions[0])).toEqual([
+      'PAYMENT',
+      'update:INVOICE',
+      'update:INVOICE',
+      'LEDGER_ENTRY',
+      'LEDGER_ENTRY',
+      'LEDGER_ENTRY',
+      'update:BILLING_ACCOUNT',
+      'PAYMENT_IDEMPOTENCY',
+    ]);
+  });
+
+  it('clears everything the family owes', async () => {
+    const h = family();
+    const dto = await pay(h);
+
+    expect(h.invoiceRow(PRIOR)).toMatchObject({ status: 'paid', amountPaid: 4100, amountDue: 0 });
+    expect(h.invoiceRow(KARTIK)).toMatchObject({ status: 'paid', amountPaid: 4100, amountDue: 0 });
+    expect(h.elder()).toMatchObject({ balance: 0, totalPaid: 30750, openingBalanceSettled: 22550 });
+    expect(dto.amount).toBe(30750);
+    expect(h.books()).toEqual([]);
+  });
+
+  it('stores invoices oldest first, then the previous balance naming whose it is', async () => {
+    const h = family();
+    const dto = await pay(h);
+
+    expect(dto.applications).toEqual([
+      { targetType: 'invoice', invoiceId: PRIOR, amount: 4100 },
+      { targetType: 'invoice', invoiceId: KARTIK, amount: 4100 },
+      { targetType: 'opening_balance', studentId: ELDER, amount: 22550 },
+    ]);
+    expect(dto).toMatchObject({ invoiceId: null, studentAccountId: null });
+    expect(() => paymentResponseSchema.parse(dto)).not.toThrow();
+  });
+
+  it('guards the settled counter in the same update that moves the balance', async () => {
+    const h = family();
+    await pay(h);
+
+    const update = accountUpdate(h.transactions[0], ELDER);
+    expect(update.UpdateExpression).toContain(
+      'openingBalanceSettled = if_not_exists(openingBalanceSettled, :zero) + :toOpening',
+    );
+    expect(update.ConditionExpression).toBe(
+      '#v = :currentVersion AND openingBalance = :snapshotOpeningBalance'
+      + ' AND (attribute_not_exists(openingBalanceSettled) OR openingBalanceSettled <= :maxSettledBefore)',
+    );
+    expect(update.ExpressionAttributeValues).toMatchObject({
+      ':toOpening': 22550,
+      ':snapshotOpeningBalance': 22550,
+      ':maxSettledBefore': 0,
+      ':zero': 0,
+    });
+  });
+
+  it('void puts all of it back, in one transaction', async () => {
+    const h = family();
+    const dto = await pay(h);
+
+    await h.service.voidPayment(SCHOOL, dto.id, 'keyed against the wrong family', ctx);
+
+    expect(h.dynamoDBClient.transactWrite).toHaveBeenCalledTimes(2);
+    expect(h.dynamoDBClient.updateItem).not.toHaveBeenCalled();
+    expect(h.invoiceRow(PRIOR)).toMatchObject({ amountPaid: 0, amountDue: 4100 });
+    expect(h.invoiceRow(KARTIK)).toMatchObject({ amountPaid: 0, amountDue: 4100 });
+    expect(h.elder()).toMatchObject({ balance: 30750, totalPaid: 0, openingBalanceSettled: 0 });
+    expect(h.paymentRow(dto.id).status).toBe('cancelled');
+    expect(h.books()).toEqual([]);
+  });
+});
+
+describe('a previous balance on its own, with no invoice', () => {
+  const pay = (h: ReturnType<typeof family>, amount = 10000) =>
+    h.service.recordManualPayment(SCHOOL, request([opening(ELDER, amount)]), ctx);
+
+  it('writes the payment, one ledger credit, the account and the key; no invoice is touched', async () => {
+    const h = family();
+    await pay(h);
+
+    expect(kinds(h.transactions[0])).toEqual(['PAYMENT', 'LEDGER_ENTRY', 'update:BILLING_ACCOUNT', 'PAYMENT_IDEMPOTENCY']);
+    expect(h.elder()).toMatchObject({ balance: 20750, totalPaid: 10000, openingBalanceSettled: 10000 });
+    expect(h.invoiceRow(PRIOR)).toMatchObject({ amountPaid: 0, amountDue: 4100 });
+    expect(h.books()).toEqual([]);
+  });
+
+  it('is the student’s own payment: found by student, with no invoice', async () => {
+    const h = family();
+    const dto = await pay(h);
+
+    expect(dto).toMatchObject({ invoiceId: null, studentAccountId: accountIdOf(ELDER), currency: 'NPR' });
+    expect(h.paymentRow(dto.id).studentId).toBe(ELDER);
+    expect(h.paymentRow(dto.id).gsi2pk).toBeDefined();
+    expect(() => paymentResponseSchema.parse(dto)).not.toThrow();
+  });
+
+  it('takes the currency from the workspace, and refuses a different one', async () => {
+    const h = family();
+    await expect(
+      h.service.recordManualPayment(SCHOOL, request([opening(ELDER, 100)], { currency: 'USD' }), ctx),
+    ).rejects.toMatchObject({
+      response: {
+        code: 'PAYMENT_CURRENCY_MISMATCH',
+        message: "Payment currency (USD) does not match the school's currency (NPR)",
+        params: { paymentCurrency: 'USD', schoolCurrency: 'NPR' },
+      },
+    });
+    expect(h.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('refuses an amount below one paisa instead of rounding it to nothing', async () => {
+    const h = family();
+    await expect(pay(h, 0.004)).rejects.toMatchObject({ response: { code: 'INVALID_PAYMENT_APPLICATIONS' } });
+    expect(h.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('refuses when no currency can be established, rather than guessing one', async () => {
+    const h = family();
+    h.identityClient.getWorkspaceSettings.mockResolvedValue(null);
+    await expect(pay(h)).rejects.toMatchObject({ response: { code: 'INVALID_PAYMENT_APPLICATIONS' } });
+    expect(h.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('refuses more than what remains, naming the figure', async () => {
+    const h = family();
+    await expect(pay(h, 22550.01)).rejects.toMatchObject({
+      response: { code: 'PAYMENT_EXCEEDS_ALLOCATABLE', params: { studentId: ELDER, openingRemaining: 22550 } },
+    });
+    expect(h.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('counts earlier payments against what remains', async () => {
+    const h = family();
+    await pay(h, 20000);
+    await expect(
+      h.service.recordManualPayment(SCHOOL, request([opening(ELDER, 2550.01)], { idempotencyKey: KEY.replace('5', '6') }), ctx),
+    ).rejects.toMatchObject({ response: { code: 'PAYMENT_EXCEEDS_ALLOCATABLE', params: { openingRemaining: 2550 } } });
+  });
+
+  it('refuses a paid date before the previous balance existed', async () => {
+    const h = family();
+    await expect(
+      h.service.recordManualPayment(SCHOOL, request([opening(ELDER, 100)], { paidDate: '2026-04-01' }), ctx),
+    ).rejects.toMatchObject({ response: { code: 'PAYMENT_PAID_DATE_BEFORE_OPENING_AS_OF' } });
+    expect(h.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('refuses a student with no billing account at this school', async () => {
+    const h = family();
+    await expect(
+      h.service.recordManualPayment(SCHOOL, request([opening('99999999-9999-4999-8999-999999999999', 100)]), ctx),
+    ).rejects.toMatchObject({ response: { code: 'ACCOUNT_NOT_FOUND' } });
+  });
+
+  it('a retry with the same key returns the first payment and writes nothing', async () => {
+    const h = family();
+    const first = await pay(h);
+    const second = await pay(h);
+
+    expect(second.id).toBe(first.id);
+    expect(h.dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
+    expect(h.elder().openingBalanceSettled).toBe(10000);
+  });
+
+  it('losing a race is a 409 the operator can retry, with nothing written', async () => {
+    const h = family();
+    h.dynamoDBClient.transactWrite.mockRejectedValueOnce(
+      Object.assign(new Error('cancelled'), {
+        name: 'TransactionCanceledException',
+        CancellationReasons: [{ Code: 'None' }, { Code: 'None' }, { Code: 'ConditionalCheckFailed' }, { Code: 'None' }],
+      }),
+    );
+    await expect(pay(h)).rejects.toMatchObject({
+      response: { code: 'CONCURRENT_UPDATE', message: expect.stringContaining(`account_update_${ELDER}=ConditionalCheckFailed`) },
+    });
+    expect(h.elder().openingBalanceSettled).toBe(0);
+  });
+
+  it('void returns the previous balance', async () => {
+    const h = family();
+    const dto = await pay(h);
+
+    await h.service.voidPayment(SCHOOL, dto.id, 'wrong student', ctx);
+
+    expect(h.elder()).toMatchObject({ balance: 30750, totalPaid: 0, openingBalanceSettled: 0 });
+    expect(h.books()).toEqual([]);
+  });
+
+  it('cannot be refunded; it is voided instead', async () => {
+    const h = family();
+    const dto = await pay(h);
+
+    await expect(
+      h.service.refund(SCHOOL, dto.id, { amount: 10000, reason: 'parent asked' } as any, ctx),
+    ).rejects.toMatchObject({ response: { code: 'PAYMENT_REFUND_PREVIOUS_BALANCE_UNSUPPORTED' } });
+    expect(h.dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('two siblings’ previous balances in one payment', () => {
+  const pay = (h: ReturnType<typeof family>) =>
+    h.service.recordManualPayment(SCHOOL, request([opening(YOUNGER, 3000), opening(ELDER, 5000)]), ctx);
+
+  it('updates each account once, each with its own guard', async () => {
+    const h = family();
+    const dto = await pay(h);
+
+    expect(kinds(h.transactions[0])).toEqual([
+      'PAYMENT',
+      'LEDGER_ENTRY',
+      'update:BILLING_ACCOUNT',
+      'LEDGER_ENTRY',
+      'update:BILLING_ACCOUNT',
+      'PAYMENT_IDEMPOTENCY',
+    ]);
+    expect(accountUpdate(h.transactions[0], YOUNGER).ExpressionAttributeValues[':toOpening']).toBe(3000);
+    expect(accountUpdate(h.transactions[0], ELDER).ExpressionAttributeValues[':toOpening']).toBe(5000);
+    expect(dto).toMatchObject({ invoiceId: null, studentAccountId: null });
+    expect(h.paymentRow(dto.id).studentId).toBeNull();
+    expect(() => paymentResponseSchema.parse(dto)).not.toThrow();
+    expect(h.books()).toEqual([]);
+  });
+
+  it('void returns each sibling’s own amount', async () => {
+    const h = family();
+    const dto = await pay(h);
+
+    await h.service.voidPayment(SCHOOL, dto.id, 'cheque bounced', ctx);
+
+    expect(h.younger()).toMatchObject({ balance: 5500, openingBalanceSettled: 0 });
+    expect(h.elder()).toMatchObject({ balance: 30750, openingBalanceSettled: 0 });
+    expect(h.books()).toEqual([]);
+  });
+});
+
+describe('invoices and previous balances across siblings', () => {
+  it('settles each student’s invoice and previous balance on that student’s account', async () => {
+    const h = family();
+    const dto = await h.service.recordManualPayment(
+      SCHOOL,
+      request([
+        { invoiceId: KARTIK, amount: 4100 },
+        { invoiceId: YOUNGER_INVOICE, amount: 2500 },
+        opening(YOUNGER, 3000),
+        opening(ELDER, 1000),
+      ]),
+      ctx,
+    );
+
+    expect(h.elder()).toMatchObject({ balance: 25650, totalPaid: 5100, openingBalanceSettled: 1000 });
+    expect(h.younger()).toMatchObject({ balance: 0, totalPaid: 5500, openingBalanceSettled: 3000 });
+    expect(h.books()).toEqual([]);
+
+    await h.service.voidPayment(SCHOOL, dto.id, 'wrong amounts', ctx);
+    expect(h.elder()).toMatchObject({ balance: 30750, totalPaid: 0, openingBalanceSettled: 0 });
+    expect(h.younger()).toMatchObject({ balance: 5500, totalPaid: 0, openingBalanceSettled: 0 });
+    expect(h.books()).toEqual([]);
+  });
+
+  it('stays far below the 100-item transaction limit at the largest request', async () => {
+    const h = family();
+    await h.service.recordManualPayment(
+      SCHOOL,
+      request([
+        { invoiceId: PRIOR, amount: 4100 },
+        { invoiceId: KARTIK, amount: 4100 },
+        { invoiceId: YOUNGER_INVOICE, amount: 2500 },
+        opening(ELDER, 22550),
+        opening(YOUNGER, 3000),
+      ]),
+      ctx,
+    );
+    // payment + 3 invoices + 5 ledger entries + 2 accounts + key
+    expect(h.transactions[0]).toHaveLength(12);
+  });
+});
+
+describe('one invoice with a previous balance', () => {
+  it('is stored as that invoice’s payment, like a split payment recorded the old way', async () => {
+    const h = family();
+    const dto = await h.service.recordManualPayment(
+      SCHOOL,
+      request([{ invoiceId: KARTIK, amount: 4100 }, opening(ELDER, 22550)]),
+      ctx,
+    );
+
+    expect(dto).toMatchObject({ invoiceId: KARTIK, studentAccountId: accountIdOf(ELDER), gradeLevel: '9' });
+    expect(h.paymentRow(dto.id).studentId).toBe(ELDER);
+    expect(dto.applications).toEqual([
+      { targetType: 'invoice', invoiceId: KARTIK, amount: 4100 },
+      { targetType: 'opening_balance', studentId: ELDER, amount: 22550 },
+    ]);
+    expect(() => paymentResponseSchema.parse(dto)).not.toThrow();
+    expect(h.elder()).toMatchObject({ balance: 4100, openingBalanceSettled: 22550 });
+    expect(h.books()).toEqual([]);
+
+    await h.service.voidPayment(SCHOOL, dto.id, 'wrong invoice', ctx);
+    expect(h.elder()).toMatchObject({ balance: 30750, openingBalanceSettled: 0 });
+    expect(h.books()).toEqual([]);
+  });
+
+  it('a full refund returns the invoice and the previous balance in one transaction', async () => {
+    const h = family();
+    const dto = await h.service.recordManualPayment(
+      SCHOOL,
+      request([{ invoiceId: KARTIK, amount: 4100 }, opening(ELDER, 22550)]),
+      ctx,
+    );
+
+    const refunded = await h.service.refund(SCHOOL, dto.id, { amount: 26650, reason: 'paid twice' } as any, ctx);
+
+    expect(refunded.status).toBe('refunded');
+    expect(h.dynamoDBClient.transactWrite).toHaveBeenCalledTimes(2);
+    expect(h.dynamoDBClient.updateItem).not.toHaveBeenCalled();
+    expect(kinds(h.transactions[1])).toEqual([
+      'update:PAYMENT',
+      'update:INVOICE',
+      'LEDGER_ENTRY',
+      'LEDGER_ENTRY',
+      'update:BILLING_ACCOUNT',
+    ]);
+    expect(h.invoiceRow(KARTIK)).toMatchObject({ amountPaid: 0, amountDue: 4100 });
+    expect(h.elder()).toMatchObject({ balance: 30750, totalPaid: 0, openingBalanceSettled: 0 });
+    expect(h.books()).toEqual([]);
+  });
+
+  it('a partial refund is refused, with nothing written', async () => {
+    const h = family();
+    const dto = await h.service.recordManualPayment(
+      SCHOOL,
+      request([{ invoiceId: KARTIK, amount: 4100 }, opening(ELDER, 22550)]),
+      ctx,
+    );
+    await expect(
+      h.service.refund(SCHOOL, dto.id, { amount: 1000, reason: 'part' } as any, ctx),
+    ).rejects.toMatchObject({ response: { code: 'PAYMENT_REFUND_SPLIT_PARTIAL_UNSUPPORTED' } });
+    expect(h.dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
+  });
+
+  it('a split payment recorded the old way (invoiceId, amount above the due) refunds the same way', async () => {
+    const h = family();
+    // 4,100 to the invoice; the other 1,000 falls to the previous balance.
+    const dto = await h.service.recordManualPayment(SCHOOL, { invoiceId: KARTIK, gateway: 'cash', amount: 5100 } as any, ctx);
+    expect(h.elder()).toMatchObject({ openingBalanceSettled: 1000 });
+    expect(h.books()).toEqual([]);
+
+    await h.service.refund(SCHOOL, dto.id, { amount: 5100, reason: 'paid twice' } as any, ctx);
+
+    expect(h.dynamoDBClient.updateItem).not.toHaveBeenCalled();
+    expect(h.elder()).toMatchObject({ balance: 30750, totalPaid: 0, openingBalanceSettled: 0 });
+    expect(h.books()).toEqual([]);
+  });
+
+  it('refuses a sibling’s previous balance, which that stored shape could not reverse', async () => {
+    const h = family();
+    await expect(
+      h.service.recordManualPayment(SCHOOL, request([{ invoiceId: KARTIK, amount: 4100 }, opening(YOUNGER, 3000)]), ctx),
+    ).rejects.toMatchObject({ response: { code: 'INVALID_PAYMENT_APPLICATIONS' } });
+    expect(h.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+});
+
+describe('requests the schema already refuses are refused here too', () => {
+  it('entries that do not add up to the payment', async () => {
+    const h = family();
+    await expect(
+      h.service.recordManualPayment(SCHOOL, request([opening(ELDER, 500)], { amount: 600 }), ctx),
+    ).rejects.toMatchObject({ response: { code: 'PAYMENT_EXCEEDS_ALLOCATABLE', params: { amount: 600, allocatable: 500 } } });
+  });
+
+  it('entries one paisa short of the payment: every paisa received must go somewhere', async () => {
+    const h = family();
+    await expect(
+      h.service.recordManualPayment(SCHOOL, request([opening(ELDER, 999.99)], { amount: 1000 }), ctx),
+    ).rejects.toMatchObject({ response: { code: 'PAYMENT_EXCEEDS_ALLOCATABLE' } });
+    expect(h.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('two previous-balance entries for one student', async () => {
+    const h = family();
+    await expect(
+      h.service.recordManualPayment(SCHOOL, request([opening(ELDER, 500), opening(ELDER, 500)]), ctx),
+    ).rejects.toMatchObject({ response: { code: 'INVALID_PAYMENT_APPLICATIONS' } });
+  });
+
+  it('a previous-balance entry without an idempotency key', async () => {
+    const h = family();
+    await expect(
+      h.service.recordManualPayment(SCHOOL, request([opening(ELDER, 500)], { idempotencyKey: undefined }), ctx),
+    ).rejects.toMatchObject({ response: { code: 'INVALID_PAYMENT_APPLICATIONS' } });
+  });
+
+  it('a single invoice and nothing else', async () => {
+    const h = family();
+    await expect(
+      h.service.recordManualPayment(SCHOOL, request([{ invoiceId: KARTIK, amount: 4100 }]), ctx),
+    ).rejects.toMatchObject({ response: { code: 'INVALID_PAYMENT_APPLICATIONS' } });
+  });
+});

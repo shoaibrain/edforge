@@ -128,9 +128,10 @@ describe('FamilyBillingService.getFamilyOpenInvoices', () => {
     expect(result.familyId).toBe(FAMILY_ID);
     expect(result.familyName).toBe('Rai family');
     expect(result.students).toEqual([
-      { studentId: STUDENT_1, studentName: 'Sunita Rai' },
-      { studentId: STUDENT_2, studentName: 'Bikash Rai' },
+      { studentId: STUDENT_1, studentName: 'Sunita Rai', previousBalanceRemaining: 0 },
+      { studentId: STUDENT_2, studentName: 'Bikash Rai', previousBalanceRemaining: 0 },
     ]);
+    expect(result.totalPreviousBalance).toBe(0);
 
     // School-scoped query per member — cross-school invoices excluded at
     // the query, not post-hoc.
@@ -164,6 +165,32 @@ describe('FamilyBillingService.getFamilyOpenInvoices', () => {
     expect(result.openInvoices).toEqual([]);
     expect(result.totalDue).toBe(0);
     expect(result.suggestedAllocation).toEqual([]);
+  });
+
+  it('reports what is left of each member’s previous balance, apart from the invoices', async () => {
+    const { service } = buildService({
+      members: [
+        { studentId: STUDENT_1, studentName: 'Sunita Rai' },
+        { studentId: STUDENT_2, studentName: 'Bikash Rai' },
+        { studentId: 'student-3-uuid', studentName: 'Maya Rai' },
+      ],
+      invoicesByStudent: { [STUDENT_1]: [openInvoice('inv-a', STUDENT_1, 4100, '2026-07-01', 'INV-0001')] },
+      accountsByKey: {
+        // 22,550 owed from before, 2,550.25 of it already paid.
+        [`BILLING_ACCOUNT#${SCHOOL_ID}#${STUDENT_1}`]: { openingBalance: 22550, openingBalanceSettled: 2550.25 },
+        // An account that never had a previous balance.
+        [`BILLING_ACCOUNT#${SCHOOL_ID}#${STUDENT_2}`]: { balance: 500 },
+        // The third member has no billing account yet.
+      },
+    });
+
+    const result = await service.getFamilyOpenInvoices(SCHOOL_ID, FAMILY_ID, ctx);
+
+    expect(result.students.map(s => s.previousBalanceRemaining)).toEqual([19999.75, 0, 0]);
+    expect(result.totalPreviousBalance).toBe(19999.75);
+    // Invoice figures are untouched: a previous balance is never an invoice.
+    expect(result.totalDue).toBe(4100);
+    expect(result.suggestedAllocation).toEqual([{ invoiceId: 'inv-a', amount: 4100 }]);
   });
 
   it('family not found (or academics family-groups flag off) → 404 FAMILY_NOT_FOUND', async () => {

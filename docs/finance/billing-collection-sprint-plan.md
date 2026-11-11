@@ -656,84 +656,134 @@ Gate for every commit: `pnpm turbo typecheck && pnpm turbo lint && pnpm vitest r
 
 # Sprint 2 — Any balance is collectible in one payment
 
-Prerequisite for printing a total. Today: single-target settles
-invoice + opening balance; multi-target settles invoices but **never** opening
-balance; and arrears alone cannot be collected at all.
+*Revised after a design review (2026-11-11). This replaces the first outline
+(a shared allocation function, an account-targeted request shape, a
+pdf-renderer publish), none of which was needed.*
 
-**Demo:** the S0.5 family (paper arrears + unpaid invoice + current invoice) is
-cleared by **one** payment, and a second family pays down arrears with no
-invoice open.
+Prerequisite for printing a total. Before this sprint a payment could settle
+one invoice plus the previous balance, or several invoices with no previous
+balance, and a previous balance alone could not be collected at all.
 
-### S2.1 — Allocation arithmetic extracted as a pure function
-- **Files:** new helper in `packages/shared-types` (or a shared util) consumed
-  by both the service and the UI.
-- **Why:** S2.6's preview must not re-implement the waterfall. Review called a
-  "same fixture" test a weak drift guard — share the code instead.
-- **Tests:** table-driven over invoice-only, opening-only, both, exact, under
-  and over cases.
+**Demo:** the seeded family (paper arrears + unpaid prior invoice + current
+invoice) is cleared by **one** payment, and a second student pays down arrears
+with no invoice open. Each payment is then voided and the books return
+exactly.
 
-### S2.2 — Multi-target payments settle opening balance
-- **Files:** `payment-allocation.planner.ts:20-24`, `payments.service.ts`
-- **Change:** add opening balance as a final leg after invoices.
-- **Tests:** a payment covering invoices + arrears lands as one transaction;
-  the opening leg respects
-  `openingBalanceSettled + :toOpening <= openingBalance`; over-allocation still
-  rejects; existing invoice-only behaviour unchanged.
+## What the review changed
 
-### S2.3 — Account-targeted payment: contract + service together
-- **Files:** `packages/shared-types/src/schemas/finance/payment.schema.ts`,
-  `payments.service.ts`
-- **Change:** allow `studentAccountId` alone (neither `invoiceId` nor
-  `applications`). The response side already models
-  `targetType: 'opening_balance'`. **Merged into one task** — a schema that
-  accepts a shape the service rejects is a loaded gun.
-- **Tests:** settles and reduces `account.balance`; writes one `opening_balance`
-  ledger credit; rejects overpayment; honours
-  `PAYMENT_PAID_DATE_BEFORE_OPENING_AS_OF`; **idempotency key mandatory for this
-  shape** (no invoice anchors the sentinel) and replay is a no-op.
+1. **Safety before capability: two backend PRs, in sequence.** If a deploy
+   that can create invoice-less payments were rolled back, the old void would
+   cancel such a payment, fail on the missing invoice, and never reverse the
+   ledger. So PR A makes every reader and the void safe for every stored
+   shape and creates nothing new; PR B allows recording the new shapes.
+   Rolling back B lands on A.
+2. **Void is one transaction for every manual payment.** The everyday
+   single-invoice void was four separate writes, the last (the settled
+   counter) only logged on failure.
+3. **Smaller contract change.** Each previous-balance leg carries its own
+   `studentId`; the response's representation rules are otherwise unchanged.
+4. **Refund scope cut.** Void corrects a mis-keyed payment. A payment with no
+   single invoice that settled a previous balance cannot be refunded.
+5. **Collections reporting.** Money collected against previous balances is a
+   separate dashboard figure, never revenue.
+6. **An independent check from day one:** the reconciliation compares the
+   previous-balance legs of completed payments with the settled counter.
 
-### S2.4 — Ownership, snapshot and listings for invoice-less payments
-- **Change:** parent-scope ownership currently derives the student from the
-  invoice; derive it from `studentAccountId` instead. Decide where the
-  gradeLevel snapshot comes from. Audit-log the new shape.
-- **Tests:** a parent of another student is **rejected** (negative test);
-  gradeLevel snapshot is populated; the payment appears in listings, aging and
-  dashboards exactly once.
+**Considered and rejected:** turning arrears into a payable
+"balance brought forward" invoice (re-models the opening balance, needs a
+migration, and puts arrears into invoice totals); an env-var feature flag
+(needs an infra deploy; the two-PR split gives the same protection).
 
-### S2.5 — Void/refund an arrears-only payment
-- **Tests:** void restores `openingBalanceSettled` and writes a reversing ledger
-  entry; S0.1 passes afterwards.
+**Non-goals:** online gateway payments still cannot settle a previous
+balance; no advance or credit on account; partial refunds of split or
+multi-target payments stay unsupported.
 
-### S2.6 — Record Payment: arrears target + allocation preview
-- **Files:** `apps/finance/src/routes/billing/payments/record.tsx`
-- **Change:** offer "pay toward previous balance" when a remaining balance
-  exists; show the split using the S2.1 shared function.
-- **Tests:** option appears only when a remaining balance exists; posts the
-  account-targeted shape; preview matches the server split.
+## Design
 
-### S2.7 — Receipt shows the allocation *(ships with S2.3, not after)*
-- **Files:** `packages/pdf-renderer/src/documents/ReceiptPdf.tsx`,
-  `payments/receipt-pdf.renderer.ts`
-- **Change:** itemise the legs. Without this, the demo records a payment whose
-  receipt renders blank or crashes on a missing invoice.
-- **Tests:** split payment renders both lines, EN and NE.
+- **Request.** An `applications[]` entry is `{ invoiceId, amount }` or
+  `{ targetType: 'opening_balance', studentId, amount }`. Valid: two or more
+  invoices; or at least one previous-balance entry with any number of
+  invoices. At most 20 entries, one previous-balance entry per student.
+  `idempotencyKey` is required when a previous-balance entry is present. The
+  single-`invoiceId` shape is untouched (its golden spec passes unmodified).
+- **Stored.** The leg gains `studentId` (absent on older rows, where the
+  payment's own `studentId` identifies the account). One invoice: the row is
+  that invoice's payment. No invoice and one previous balance: `invoiceId`
+  null, the student's ids set. Otherwise all three null.
+- **Write.** One `TransactWriteItems`: payment, invoice applies, one ledger
+  credit per target, one Update per account carrying the settled-counter
+  increment under the existing guards.
+- **Reverse.** One transactional void for every manual payment.
+- **Errors.** Over the remaining previous balance, or entries that do not add
+  up → 400 `PAYMENT_EXCEEDS_ALLOCATABLE`; a lost race → 409
+  `CONCURRENT_UPDATE` (safe to retry with the same key).
 
-### S2.8 — pdf-renderer publish + consumer pin bump
-- **Human gate:** `npm publish` is manual. `^0.10.0` will not resolve 0.11.0 —
-  bump `server/application/package.json`, `server/package.json` and the lockfile
-  **in the same PR** (the exact trap that broke five CI gates in #524).
+## PR A — safe for every shape (#528, `claude/finance-payments-safety`) ✅ *coded*
 
-### S2.10 — Update the Previous Dues runbook
-- **Files:** `docs/operations/finance-previous-dues-runbook.md`
-- **Change:** §4 "Payment-allocation behavior" and §5 "Common failure modes"
-  both describe today's waterfall. S2.2 and S2.3 change it: multi-target now
-  settles opening balance, and an arrears-only payment becomes possible.
-  `PAYMENT_EXCEEDS_ALLOCATABLE` fires in fewer cases. **Same PR as the code** —
-  an operator runbook that describes the old allocation is worse than none.
-- **Validation:** the worked example in §4 is re-run against the new behaviour
-  and its numbers updated.
+- **A1** Atomic void for all manual payments, counter included.
+- **A2** Response schema and entity accept `studentId` on the leg, one leg
+  per student.
+- **A3** Receipts without an invoice (JSON, PDF, bulk export): one line per
+  invoice and per previous balance, EN and NE.
+- **A4** CSV export, `listByInvoice`, ownership targets; refunds refused with
+  `PAYMENT_REFUND_PREVIOUS_BALANCE_UNSUPPORTED` where they would strand money.
+- **A5** Dashboard `previousBalanceCollected`.
+- **A6** Reconciliation `OPENING_LEGS_VS_COUNTER`.
 
-### S2.9 — Deploy + smoke; **human gate**
+## PR B — record the new shapes (`claude/finance-payments-arrears`) ✅ *coded*
+
+Stacked on #528. **Not deployable until #528 is validated and merged.**
+
+- **B1** Request contract (schema union and rules above).
+- **B2** `recordMultiTargetManualPayment` records previous-balance legs.
+  A one-invoice payment may settle only that student's previous balance. With
+  no invoice the currency is the workspace's; the payment is refused if none
+  can be established.
+- **B3** Record → void for each shape, with the real invoice and ledger
+  builders, ending in a clean reconciliation.
+- **B4** Family `open-invoices` returns `previousBalanceRemaining` per student
+  and `totalPreviousBalance`. No new route.
+- **B5** Runbook §4, §5, §9.
+
+## Frontend (deferred by the owner; not started)
+
+Record Payment shows every open invoice (read to the end) plus a
+"Previous balance" row, in student and family mode; sends an idempotency key;
+maps errors by `code`; payments list, receipt page and dashboard display the
+new shapes.
+
+## Found by #528's pre-deploy validation (2026-11-11)
+
+- **The invoice-plus-previous-balance payment had never worked in
+  production.** Its account update carried arithmetic in a
+  `ConditionExpression`, which DynamoDB rejects, so every such payment
+  returned 500 and wrote nothing. Fixed on #528 (`addOpeningSettlement`):
+  the ceiling is computed in the service and compared as a value. Earlier
+  statements in this plan that the pilot could already collect an invoice and
+  arrears in one payment were wrong.
+- **Mocked unit tests cannot catch an invalid DynamoDB expression.** The
+  integration spec `test/integration/finance-opening-balance-payment` runs
+  the record and void paths against a real local DynamoDB. It is not in CI;
+  it is a pre-deploy step for any PR that changes a finance expression.
+- **Any `shared-types` change rebuilds all three service bundles**
+  (identity, academics, finance), because the package is bundled whole. The
+  expected `cdk diff` for such a PR is six `Code.S3Key` changes, not the
+  finance asset alone.
+- **The one dev `DOCUMENTS_VS_BALANCE` row is cancelled-invoice fallout**
+  from before #502: the invoice's `amountDue` was zeroed but its ledger debit
+  was never reversed. The Sprint 4 remediation must reverse the ledger debit,
+  not only zero `amountDue`.
+
+## Validation (Mac agent, `dev-pabson-primary` only)
+
+- **Gate wording:** "no new reconciliation rows against the recorded dev
+  baseline (9)", never "exit 0".
+- **PR A:** void a plain, a split and a family payment recorded *before* the
+  deploy; every figure returns exactly.
+- **PR B, after A merges:** the demo above; a retry with the same key returns
+  the same payment; void each.
+- **Rollback drill:** with a new-shape payment present, redeploy `main`
+  (which then contains A) and void it. It must reverse cleanly.
 
 ---
 
