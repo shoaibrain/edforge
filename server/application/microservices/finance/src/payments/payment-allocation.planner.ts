@@ -17,11 +17,10 @@
  * `openInvoices` is REJECTED with `PAYMENT_EXCEEDS_ALLOCATABLE` — the same
  * no-credit-memo rule the single-target path applies today (PD.2.3 case 5).
  *
- * Opening balance is deliberately NOT planned here: multi-target payments
- * do not touch opening balance in V1. The single-target path's
- * invoice-then-opening waterfall stays the only opening-balance settlement
- * route; a family cheque that should also clear a carry-forward is recorded
- * as two payments (documented operator workaround, epic §3.4).
+ * Opening (previous) balances are not planned here. This function orders and
+ * validates the INVOICE part of a payment; the caller passes it the amount
+ * meant for invoices and settles any previous-balance entries itself, in the
+ * same transaction (`PaymentsService.recordMultiTargetManualPayment`).
  */
 
 import { BadRequestException } from '@nestjs/common';
@@ -64,8 +63,8 @@ function throwExceedsAllocatable(amount: number, allocatable: number): never {
     code: FinanceErrors.PAYMENT_EXCEEDS_ALLOCATABLE,
     message:
       `Payment amount (${amount}) exceeds the total allocatable across the `
-      + `target invoices (${allocatable}). Multi-target payments do not settle `
-      + `opening balances in V1; reduce the payment to at most ${allocatable}.`,
+      + `target invoices (${allocatable}). Reduce the amount for invoices to at `
+      + `most ${allocatable}.`,
     params: { amount, allocatable },
   });
 }
@@ -146,9 +145,8 @@ export function planPaymentAllocation(
 
     const allocated = round2(explicitAllocations.reduce((s, a) => s + a.amount, 0));
     if (Math.abs(allocated - amount) > CENT_TOLERANCE) {
-      // Under-allocation has nowhere to go (no opening-balance leg in
-      // multi-target V1) and over-allocation is always invalid — both are
-      // the same "amount doesn't fit the targets" failure.
+      // Under-allocation has nowhere to go and over-allocation is always
+      // invalid — both are the same "amount doesn't fit the targets" failure.
       throwExceedsAllocatable(amount, allocated < amount ? allocated : round2(
         explicitAllocations.reduce((s, a) => {
           const due = byId.get(a.invoiceId)?.amountDue ?? 0;
