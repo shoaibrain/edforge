@@ -21,6 +21,13 @@
  *                         was posted
  *   CREDIT_NOT_REFLECTED  every credit-note application is recorded on its
  *                         target invoice as `amountCredited`
+ *   OPENING_LEGS_VS_COUNTER  openingBalanceSettled === Σ previous-balance legs
+ *                         of the account's completed payments
+ *
+ * The settled counter is the one figure here with no ledger behind it: it is
+ * moved by payments and by their reversal. OPENING_COUNTER only bounds it;
+ * OPENING_LEGS_VS_COUNTER rebuilds it from the payments themselves, so a void
+ * that returned the money but not the counter (or the reverse) is named.
  *
  * Cancelled invoices are where history bites. Before the cancel-reversal fix
  * of 2026-09-24 (#502), cancel neither zeroed `amountDue` nor reversed the
@@ -70,7 +77,8 @@ export type Check =
   | 'INVOICE_NOT_POSTED'
   | 'CANCELLED_STILL_OWED'
   | 'REVERSAL_WITHOUT_DEBIT'
-  | 'CREDIT_NOT_REFLECTED';
+  | 'CREDIT_NOT_REFLECTED'
+  | 'OPENING_LEGS_VS_COUNTER';
 
 export interface Violation {
   check: Check;
@@ -123,6 +131,15 @@ export interface CreditNoteRow {
   appliedToInvoices?: Array<{ invoiceId: string; amount: number }>;
 }
 
+export interface PaymentRow {
+  tenantId: string;
+  schoolId: string;
+  /** Null on a payment that spans students; each leg then names its own. */
+  studentId?: string | null;
+  status: string;
+  applications?: Array<{ targetType: string; amount: number; studentId?: string }>;
+}
+
 const DEAD_STATUSES = new Set(['cancelled', 'written_off']);
 const REVERSAL_ENTRY_TYPES = new Set(['adjustment', 'write_off']);
 /** Sub-paisa float noise is not drift; a whole paisa is. */
@@ -151,8 +168,24 @@ export function reconcile(
   invoices: InvoiceRow[],
   ledger: LedgerRow[],
   creditNotes: CreditNoteRow[] = [],
+  /** Omit to skip OPENING_LEGS_VS_COUNTER (the check needs every payment). */
+  payments?: PaymentRow[],
 ): Violation[] {
   const violations: Violation[] = [];
+
+  // Only a completed payment still holds its previous-balance legs: a void or
+  // a refund (full only, for such payments) returns them to the account.
+  const settledByAccount = new Map<string, number>();
+  for (const pay of payments ?? []) {
+    if (pay.status !== 'completed') continue;
+    for (const app of pay.applications ?? []) {
+      if (app.targetType !== 'opening_balance') continue;
+      const studentId = app.studentId ?? pay.studentId;
+      if (!studentId) continue;
+      const key = accountKey(pay.schoolId, studentId);
+      settledByAccount.set(key, (settledByAccount.get(key) ?? 0) + app.amount);
+    }
+  }
 
   const creditedByInvoice = new Map<string, number>();
   for (const note of creditNotes) {
@@ -314,6 +347,24 @@ export function reconcile(
       });
     }
 
+    if (payments) {
+      const fromPayments = round2(settledByAccount.get(accountKey(a.schoolId, a.studentId)) ?? 0);
+      if (differs(fromPayments, settled ?? 0)) {
+        violations.push({
+          check: 'OPENING_LEGS_VS_COUNTER',
+          tenantId: a.tenantId,
+          accountId: a.accountId,
+          schoolId: a.schoolId,
+          studentId: a.studentId,
+          expected: fromPayments,
+          actual: round2(settled ?? 0),
+          detail:
+            `completed payments settled ${fromPayments} of this account's previous balance; ` +
+            `the account's counter says ${round2(settled ?? 0)}, so the remaining balance is off by the difference`,
+        });
+      }
+    }
+
     // Only invoices whose debit actually reached the ledger are part of the
     // balance; unposted ones are reported once, above, not double-counted here.
     const posted = (invoicesByAccount.get(accountKey(a.schoolId, a.studentId)) ?? [])
@@ -394,7 +445,7 @@ export function parseArgs(argv: string[]): Args {
   return { table, region, tenant, allTenants };
 }
 
-const ENTITY_TYPES = ['BILLING_ACCOUNT', 'INVOICE', 'LEDGER_ENTRY', 'CREDIT_NOTE'] as const;
+const ENTITY_TYPES = ['BILLING_ACCOUNT', 'INVOICE', 'LEDGER_ENTRY', 'CREDIT_NOTE', 'PAYMENT'] as const;
 
 export async function loadRows(
   doc: DynamoDBDocumentClient,
@@ -451,7 +502,9 @@ async function main(): Promise<void> {
   const ledger = rows.LEDGER_ENTRY as unknown as LedgerRow[];
   const creditNotes = rows.CREDIT_NOTE as unknown as CreditNoteRow[];
 
-  const violations = reconcile(accounts, invoices, ledger, creditNotes);
+  const payments = rows.PAYMENT as unknown as PaymentRow[];
+
+  const violations = reconcile(accounts, invoices, ledger, creditNotes, payments);
 
   console.log(csvRow(CSV_HEADER));
   for (const v of violations) console.log(violationToCsv(v));
@@ -460,7 +513,8 @@ async function main(): Promise<void> {
   for (const v of violations) byCheck.set(v.check, (byCheck.get(v.check) ?? 0) + 1);
   process.stderr.write(
     `[balance-reconciliation] accounts=${accounts.length} invoices=${invoices.length} ` +
-      `ledgerEntries=${ledger.length} creditNotesApplied=${countAppliedCreditNotes(creditNotes)}\n` +
+      `ledgerEntries=${ledger.length} payments=${payments.length} ` +
+      `creditNotesApplied=${countAppliedCreditNotes(creditNotes)}\n` +
       `[balance-reconciliation] violations=${violations.length}` +
       (violations.length ? ` (${[...byCheck].map(([c, n]) => `${c}=${n}`).join(' ')})` : '') +
       '\n',

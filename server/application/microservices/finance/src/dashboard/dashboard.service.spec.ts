@@ -412,3 +412,54 @@ describe('DashboardService — FB-5.5 agreementCoverage', () => {
     expect(summary.agreementCoverage.invoicedViaAgreement).toEqual({ count: 1, amount: 1000 });
   });
 });
+
+describe('DashboardService — money collected against previous balances', () => {
+  const payment = (over: Record<string, unknown>) => ({
+    entityType: 'PAYMENT',
+    paymentId: `pay-${Math.random().toString(36).slice(2, 8)}`,
+    gateway: 'cash',
+    status: 'completed',
+    paidAt: '2026-06-10T00:00:00Z',
+    createdAt: '2026-06-10T00:00:00Z',
+    ...over,
+  });
+
+  it('reports it beside, never inside, what was collected on invoices', async () => {
+    const ddb = makeMockDdb();
+    const service = new DashboardService(ddb as never);
+    ddb.queryGSI.mockImplementation(async (...args: AnyArgs) => {
+      const prefix = args[3] as string;
+      if (prefix === 'INVOICE') {
+        return { items: [makeInvoiceItem({ status: 'paid', grandTotal: 2000, amountPaid: 2000, amountDue: 0 })], hasMore: false };
+      }
+      if (prefix === 'PAYMENT') {
+        return {
+          items: [
+            // 2,000 to the invoice and 1,000 to the family's previous balance
+            payment({
+              amount: 3000,
+              applications: [
+                { targetType: 'invoice', invoiceId: 'inv-1', amount: 2000 },
+                { targetType: 'opening_balance', amount: 1000 },
+              ],
+            }),
+            // a previous balance paid on its own
+            payment({ amount: 500, applications: [{ targetType: 'opening_balance', amount: 500, studentId: 'stu-2' }] }),
+            // voided: not money received
+            payment({ status: 'cancelled', amount: 700, applications: [{ targetType: 'opening_balance', amount: 700 }] }),
+            // recorded before applications existed
+            payment({ amount: 100 }),
+          ],
+          hasMore: false,
+        };
+      }
+      return { items: [], hasMore: false };
+    });
+
+    const summary = await service.getSummary(SCHOOL, CTX);
+
+    expect(summary.previousBalanceCollected).toBe(1500);
+    expect(summary.totalCollected).toBe(2000);
+    expect(summary.collectionRate).toBe(100);
+  });
+});

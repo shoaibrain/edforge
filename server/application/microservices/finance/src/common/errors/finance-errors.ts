@@ -36,6 +36,10 @@ export const FinanceErrors = {
   // (entire payment reversed; both portions returned). For partial,
   // operator workaround: void + re-record at the desired amount.
   PAYMENT_REFUND_SPLIT_PARTIAL_UNSUPPORTED: 'PAYMENT_REFUND_SPLIT_PARTIAL_UNSUPPORTED',
+  // A payment with no invoice of its own that settled a previous (opening)
+  // balance can be voided but not refunded: refund reverses invoices only,
+  // and would leave the balance marked settled.
+  PAYMENT_REFUND_PREVIOUS_BALANCE_UNSUPPORTED: 'PAYMENT_REFUND_PREVIOUS_BALANCE_UNSUPPORTED',
   // Pilot PD.2 Phase C CORR-2 — defensive guard for the impossible-today
   // case where allocation planning produces zero applications. Surfaces
   // as an early 400 instead of a generic runtime Error from the composite

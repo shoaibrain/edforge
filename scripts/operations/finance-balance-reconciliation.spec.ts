@@ -28,6 +28,7 @@ import {
   type InvoiceRow,
   type LedgerRow,
   type CreditNoteRow,
+  type PaymentRow,
   type Check,
 } from './finance-balance-reconciliation';
 
@@ -413,6 +414,77 @@ describe('reconcile — credit notes', () => {
 // ============================================================================
 // CLI surface
 // ============================================================================
+
+/**
+ * The settled counter has no ledger behind it. Until voids became one
+ * transaction, a void restored the money and then lowered the counter in a
+ * separate write whose failure was only logged — leaving a family's remaining
+ * previous balance understated with every other check still clean.
+ */
+describe('reconcile — OPENING_LEGS_VS_COUNTER', () => {
+  const pay = (over: Partial<PaymentRow>): PaymentRow => ({
+    tenantId: T,
+    schoolId: SCHOOL,
+    studentId: STUDENT,
+    status: 'completed',
+    ...over,
+  });
+  const opening = (amount: number, studentId?: string) => ({ targetType: 'opening_balance', amount, studentId });
+  // Arrears 5,000, of which 1,000 has been paid.
+  const books = (settled: number | undefined): [AccountRow[], InvoiceRow[], LedgerRow[], CreditNoteRow[]] => [
+    [account({ balance: 5000 - (settled ?? 0), openingBalance: 5000, openingBalanceSettled: settled })],
+    [],
+    [entry('opening_balance', 5000), ...(settled ? [entry('payment', 0, settled, 'pay-1')] : [])],
+    [],
+  ];
+
+  it('passes when the counter equals what completed payments settled', () => {
+    const v = reconcile(...books(1000), [
+      pay({ applications: [{ targetType: 'invoice', amount: 2000 }, opening(1000)] }),
+    ]);
+    expect(v).toEqual([]);
+  });
+
+  it('names a void that returned the money but left the counter raised', () => {
+    // The payment is cancelled and its ledger reversal posted, but the
+    // counter still says 1,000 settled: the family appears to owe 4,000 of
+    // arrears when they owe 5,000.
+    const v = reconcile(
+      [account({ balance: 5000, openingBalance: 5000, openingBalanceSettled: 1000 })],
+      [],
+      [entry('opening_balance', 5000), entry('payment', 0, 1000, 'pay-1'), entry('adjustment', 0, -1000, 'pay-1')],
+      [],
+      [pay({ status: 'cancelled', applications: [opening(1000)] })],
+    );
+    expect(v.find((x) => x.check === 'OPENING_LEGS_VS_COUNTER')).toMatchObject({ expected: 0, actual: 1000 });
+  });
+
+  it('names a counter that was never raised', () => {
+    const v = reconcile(...books(undefined), [pay({ applications: [opening(1000)] })]);
+    expect(checks(v)).toContain('OPENING_LEGS_VS_COUNTER');
+  });
+
+  it('credits a leg to the student it names, not the payment', () => {
+    const sibling = account({ accountId: 'acc-2', studentId: 'student-2', balance: 0, openingBalance: 700, openingBalanceSettled: 700 });
+    const v = reconcile(
+      [account({ balance: 0, openingBalance: 500, openingBalanceSettled: 500 }), sibling],
+      [],
+      [
+        entry('opening_balance', 500),
+        entry('payment', 0, 500, 'pay-1'),
+        { ...entry('opening_balance', 700), studentAccountId: 'acc-2' },
+        { ...entry('payment', 0, 700, 'pay-1'), studentAccountId: 'acc-2' },
+      ],
+      [],
+      [pay({ studentId: null, applications: [opening(500, STUDENT), opening(700, 'student-2')] })],
+    );
+    expect(v).toEqual([]);
+  });
+
+  it('is skipped when the payments were not loaded', () => {
+    expect(reconcile(...books(1000))).toEqual([]);
+  });
+});
 
 describe('parseArgs', () => {
   const base = ['--table', 'edforge-finance-basic', '--region', 'ap-south-1'];

@@ -190,9 +190,13 @@ Ledger (chronological):
 
 ### Counter drift (rare)
 
-**Symptom:** `openingBalanceRemaining` shows a value that doesn't match operator expectation. After voiding a split payment, the counter didn't decrement.
+**Symptom:** `openingBalanceRemaining` shows a value that doesn't match operator expectation.
 
-**Cause:** The void's `decrementOpeningBalanceSettled` call failed (logged at WARN — see §7). Sequential write semantics mean the void itself committed (payment status, invoice reverse, ledger entry) but the counter didn't go down.
+**Cause:** Two possibilities.
+- **A void made before the atomic-void release.** Void used to be several writes; the last one, lowering the counter, could fail and was only logged at WARN (see §7). Voids are now ONE transaction: the payment, the invoice, the ledger reversal and the counter change together or not at all, and a refused void returns 409 `CONCURRENT_UPDATE` with nothing changed. A new void cannot cause drift.
+- **A full refund of a split payment.** Refund still lowers the counter in a separate write.
+
+**Detect:** `scripts/operations/finance-balance-reconciliation.ts` reports the account under `OPENING_LEGS_VS_COUNTER`, with the settled amount its completed payments imply.
 
 **Recovery:** Issue a manual `setOpeningBalance` revision with the correct amount. The revision emits a `'finance.opening_balance.revised'` audit event + an `'adjustment'` ledger entry — both visible for future reconciliation.
 
@@ -268,9 +272,9 @@ If `openingBalanceSettled` is wrong (e.g., a void's decrement failed):
 
 Alternative (cleaner but requires DDB access): patch `openingBalanceSettled` directly via the AWS Console or a one-off script. Document the manual fix in the audit-event metadata via a follow-up `setOpeningBalance` revision with `note: "manual counter reset; see incident XYZ"`.
 
-### Voided split-payment recovery
+### Voided split-payment recovery (voids made before the atomic-void release)
 
-If a split-payment void left counter drift (the `WARN` log surfaced):
+A void made today cannot leave drift. If an older split-payment void did (the `WARN` log surfaced, or the reconciliation reports `OPENING_LEGS_VS_COUNTER`):
 
 ```
 { "action": "payment.void_opening_balance_decrement_failed",
