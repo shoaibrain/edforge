@@ -7,9 +7,17 @@
  *  - Text columns take the remaining width and wrap between words. Words are
  *    never hyphenated; a token wider than the column is pre-wrapped at its own
  *    separators.
- *  - A row is never split across pages. The header row repeats on every page
- *    the table spans. `footer` (the totals) is kept on the same page as the
- *    last row, so a total never appears without the rows above it.
+ *  - A row is not split across pages unless it is estimated taller than
+ *    `UNSPLIT_ROW_MAX_PT` (react-pdf clips an unsplittable node taller than
+ *    the page; a split row loses nothing). The header row repeats on every
+ *    page the table spans.
+ *  - `footer` (the totals) is never split. When the last row is short
+ *    (`KEEP_WITH_FOOTER_ROW_MAX_PT`) it and the footer form one unsplittable
+ *    block, so a total never appears without a row above it. A longer last
+ *    row is laid out on its own: an unsplittable block must fit a page.
+ *    `minPresenceAhead` is not used for this — under the repeating header
+ *    react-pdf always judges that moving the row helps, and loops forever
+ *    when row and footer cannot share any page.
  *
  * Why the text column is `flexGrow: 1, flexBasis: 0`: with an automatic basis,
  * react-pdf measures the text at the whole row width on the first layout pass
@@ -26,6 +34,11 @@ import { DEFAULT_COLORS, DEFAULT_SPACING } from '../core/theme';
 import { pickFontFamily } from '../core/fonts';
 import { keepWordsWhole, toPrintable, wrapLongTokens } from '../core/text';
 import {
+  BODY_LINE_HEIGHT,
+  KEEP_WITH_FOOTER_ROW_MAX_PT,
+  META_LINE_HEIGHT,
+  UNSPLIT_ROW_MAX_PT,
+  estimateRowHeight,
   planLedger,
   type LedgerColumn,
   type LedgerDensity,
@@ -38,7 +51,7 @@ export interface LedgerTableProps {
   rows: readonly LedgerRow[];
   /** Width between the page margins, in points. See `contentWidthPt`. */
   contentWidth: number;
-  /** Rendered after the last row and kept on the same page as it. */
+  /** Rendered after the last row and never split. Shares a page with the last row when that row is short. */
   footer?: React.ReactNode;
 }
 
@@ -65,11 +78,11 @@ const styles = StyleSheet.create({
   },
   body: {
     color: DEFAULT_COLORS.text,
-    lineHeight: 1.35,
+    lineHeight: BODY_LINE_HEIGHT,
   },
   meta: {
     color: DEFAULT_COLORS.textMuted,
-    lineHeight: 1.3,
+    lineHeight: META_LINE_HEIGHT,
     marginTop: 1,
   },
   muted: {
@@ -101,10 +114,8 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({ columns, rows, content
     return c.kind === 'text' ? wrapLongTokens(printable, plan.textWidth, size) : printable;
   };
 
-  const footerBlock = footer ? <View style={styles.footer}>{footer}</View> : null;
-
   const renderRow = (row: LedgerRow, index: number) => (
-    <View key={index} style={styles.row} wrap={false}>
+    <View key={index} style={styles.row} wrap={estimateRowHeight(plan, row) > UNSPLIT_ROW_MAX_PT}>
       {plan.columns.map((c) => {
         const cell = row[c.key];
         const empty = !cell || cell.primary === '';
@@ -142,6 +153,8 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({ columns, rows, content
   );
 
   const last = plan.rows.length - 1;
+  const groupLastRow =
+    !!footer && last >= 0 && estimateRowHeight(plan, plan.rows[last]) <= KEEP_WITH_FOOTER_ROW_MAX_PT;
 
   return (
     <View style={styles.table}>
@@ -161,17 +174,13 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({ columns, rows, content
           </View>
         ))}
       </View>
-      {plan.rows.map((row, i) =>
-        i === last && footerBlock ? (
-          <View key={i} wrap={false}>
-            {renderRow(row, i)}
-            {footerBlock}
-          </View>
-        ) : (
-          renderRow(row, i)
-        ),
-      )}
-      {plan.rows.length === 0 ? footerBlock : null}
+      {plan.rows.map((row, i) => (i === last && groupLastRow ? null : renderRow(row, i)))}
+      {footer ? (
+        <View wrap={false}>
+          {groupLastRow ? renderRow(plan.rows[last], last) : null}
+          <View style={styles.footer}>{footer}</View>
+        </View>
+      ) : null}
     </View>
   );
 };

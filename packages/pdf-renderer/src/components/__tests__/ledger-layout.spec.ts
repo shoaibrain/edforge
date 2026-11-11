@@ -1,8 +1,12 @@
 import { contentWidthPt } from '../../core/measure';
 import {
+  BODY_LINE_HEIGHT,
   COMFORTABLE,
   COMPACT,
+  META_LINE_HEIGHT,
   NUMERIC_BUDGET,
+  UNSPLIT_ROW_MAX_PT,
+  estimateRowHeight,
   planLedger,
   type LedgerColumn,
   type LedgerRow,
@@ -125,5 +129,29 @@ describe('planLedger when the numbers need more room', () => {
     const plan = planLedger(INVOICE_COLUMNS, [invoiceRow({ discount: undefined })], A4);
     const fixed = plan.columns.reduce((sum, c) => sum + (c.width ?? 0), 0);
     expect(fixed).toBeLessThanOrEqual(A4 * NUMERIC_BUDGET);
+  });
+});
+
+describe('estimateRowHeight', () => {
+  it('sizes a one-line row at one line plus padding', () => {
+    const plan = planLedger(STATEMENT_COLUMNS, [statementRow('20,000.00')], A4);
+    const oneLine = planLedger(STATEMENT_COLUMNS, [{ ...statementRow('1.00'), description: { primary: 'Tuition' } }], A4);
+    const h = estimateRowHeight(oneLine, oneLine.rows[0]);
+    // The dual date's second line makes the date cell the tallest.
+    expect(h).toBeCloseTo(COMFORTABLE.body * BODY_LINE_HEIGHT + COMFORTABLE.meta * META_LINE_HEIGHT + 1 + COMFORTABLE.padY * 2, 5);
+    expect(estimateRowHeight(plan, plan.rows[0])).toBeGreaterThanOrEqual(h);
+  });
+
+  it('grows with the description and flags rows too tall to keep whole', () => {
+    const long = { ...statementRow('1.00'), description: { primary: 'word '.repeat(2000) } };
+    const plan = planLedger(STATEMENT_COLUMNS, [long], A4);
+    expect(estimateRowHeight(plan, plan.rows[0])).toBeGreaterThan(UNSPLIT_ROW_MAX_PT);
+  });
+
+  it('keeps every row the finance service can write today well under the limit', () => {
+    // Longest ledger text: a 500-character void reason inside its sentence.
+    const voided = `Payment RCP-420-2611-0041 voided: ${'x'.repeat(10).concat(' ').repeat(46)}· invoice INV-420-2606-0005`;
+    const plan = planLedger(STATEMENT_COLUMNS, [{ ...statementRow('1.00'), description: { primary: voided } }], A4);
+    expect(estimateRowHeight(plan, plan.rows[0])).toBeLessThan(UNSPLIT_ROW_MAX_PT);
   });
 });
