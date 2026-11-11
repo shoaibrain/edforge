@@ -1825,8 +1825,14 @@ export class PaymentsService {
     dto: InitiatePaymentRequest,
     context: RequestContext,
   ): Promise<InitiatePaymentResponse> {
-    // No adapter means no way to confirm money moved: refuse before writing.
+    // No adapter means no way to confirm money moved, and a gateway the
+    // school has switched off takes no payments: refuse before writing, so a
+    // refusal never leaves a pending payment behind.
     this.assertGatewayAvailable(dto.gateway);
+    const gatewayConfig = await this.gatewayConfigService.getEntity(schoolId, dto.gateway, context);
+    if (!gatewayConfig.isEnabled) {
+      throw new BadRequestException({ code: FinanceErrors.GATEWAY_NOT_ENABLED, message: `Gateway '${dto.gateway}' is not enabled for this school` });
+    }
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
@@ -1936,12 +1942,6 @@ export class PaymentsService {
     });
 
     // 3. Call the gateway adapter
-    const gatewayConfig = await this.gatewayConfigService.getEntity(schoolId, dto.gateway, context);
-
-    if (!gatewayConfig.isEnabled) {
-      throw new BadRequestException({ code: FinanceErrors.GATEWAY_NOT_ENABLED, message: `Gateway '${dto.gateway}' is not enabled for this school` });
-    }
-
     const adapter = this.gatewayRegistry.getAdapter(dto.gateway);
     const adapterResult = await adapter.initiatePayment(
       {
@@ -3013,17 +3013,19 @@ export class PaymentsService {
 
   /**
    * The response for a request whose idempotency key already recorded a
-   * payment. A voided payment is not replayed: the caller would be told the
-   * money was recorded when it is no longer on the books.
+   * payment. A voided or fully refunded payment is not replayed: the caller
+   * would be told the money was recorded when none of it is on the books. A
+   * partly refunded payment still holds money, so it is replayed.
    */
   private replayPayment(prior: PaymentEntity): Payment {
-    if (prior.status === 'cancelled') {
+    if (prior.status === 'cancelled' || prior.status === 'refunded') {
       throw new ConflictException({
         code: FinanceErrors.PAYMENT_IDEMPOTENCY_KEY_VOIDED,
         message:
           `This request already recorded payment ${prior.receiptNumber ?? prior.paymentId}, ` +
-          'which has since been voided. Send a new idempotency key to record the payment again.',
-        params: { paymentId: prior.paymentId },
+          `which has since been ${prior.status === 'refunded' ? 'refunded in full' : 'voided'}. ` +
+          'Send a new idempotency key to record the payment again.',
+        params: { paymentId: prior.paymentId, status: prior.status },
       });
     }
     return paymentEntityToDto(prior);

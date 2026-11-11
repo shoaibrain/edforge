@@ -405,7 +405,7 @@ describe('a key whose payment was voided is not replayed as a success', () => {
 
     await expect(service.recordManualPayment(SCHOOL_ID, singleDto(), ctx)).rejects.toMatchObject({
       status: 409,
-      response: { code: 'PAYMENT_IDEMPOTENCY_KEY_VOIDED', params: { paymentId: 'pay-prior' } },
+      response: { code: 'PAYMENT_IDEMPOTENCY_KEY_VOIDED', params: { paymentId: 'pay-prior', status: 'cancelled' } },
     });
     expect(ddb.transactWrite).not.toHaveBeenCalled();
   });
@@ -422,9 +422,19 @@ describe('a key whose payment was voided is not replayed as a success', () => {
     });
   });
 
-  it('a refunded payment is still replayed: the money was recorded', async () => {
+  it('a fully refunded payment is refused the same way: none of it is on the books', async () => {
     const { service, ddb } = buildService();
     sentinelHit(ddb, makePayment({ status: 'refunded' }));
+
+    await expect(service.recordManualPayment(SCHOOL_ID, singleDto(), ctx)).rejects.toMatchObject({
+      response: { code: 'PAYMENT_IDEMPOTENCY_KEY_VOIDED', params: { status: 'refunded' } },
+    });
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('a partly refunded payment is still replayed: it still holds money', async () => {
+    const { service, ddb } = buildService();
+    sentinelHit(ddb, makePayment({ status: 'partially_refunded' }));
 
     const result = await service.recordManualPayment(SCHOOL_ID, singleDto(), ctx);
 
