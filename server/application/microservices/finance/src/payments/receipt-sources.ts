@@ -17,10 +17,11 @@ export interface ReceiptPreviousBalanceRow {
 /**
  * What a receipt is drawn from.
  *
- * A payment with a top-level `invoiceId` is a receipt FOR that invoice: its
+ * A payment that went wholly to ONE invoice is a receipt FOR that invoice: its
  * line items and totals are the invoice's. Any other payment (several
  * invoices, a previous balance, or both) is a receipt of an ALLOCATION: one
- * row per thing the money went to.
+ * row per thing the money went to. That includes one invoice plus a previous
+ * balance: the invoice's own lines would say nothing about the rest.
  */
 export type ReceiptSources =
   | { kind: 'invoice'; invoice: InvoiceEntity; studentIds: string[] }
@@ -53,8 +54,8 @@ export async function loadReceiptSources(
   payment: PaymentForReceipt,
   loaders: ReceiptSourceLoaders,
 ): Promise<ReceiptSources> {
-  if (payment.invoiceId) {
-    const [invoice] = await loaders.getInvoices([payment.invoiceId]);
+  if (!receiptIsAllocation(payment)) {
+    const [invoice] = await loaders.getInvoices([payment.invoiceId!]);
     return { kind: 'invoice', invoice, studentIds: [invoice.studentId] };
   }
 
@@ -75,7 +76,10 @@ export async function loadReceiptSources(
   const previousBalanceRows: ReceiptPreviousBalanceRow[] = [];
   for (const app of applications) {
     if (app.targetType !== 'opening_balance') continue;
-    const studentId = app.studentId ?? payment.studentId ?? undefined;
+    // A leg with no student of its own belongs to the payment's student,
+    // which for a one-invoice payment is that invoice's student.
+    const studentId =
+      app.studentId ?? payment.studentId ?? (targets.length === 1 ? targets[0].studentId : undefined);
     let studentName = '';
     if (studentId) {
       previousBalanceStudentIds.push(studentId);
@@ -95,6 +99,14 @@ export async function loadReceiptSources(
   ].filter(Boolean);
 
   return { kind: 'allocation', invoice: targets[0], invoiceRows, previousBalanceRows, studentIds, studentNames };
+}
+
+/**
+ * True when the receipt must list what the money went to, because the
+ * payment's single invoice (if it has one) does not account for all of it.
+ */
+export function receiptIsAllocation(payment: Pick<PaymentForReceipt, 'invoiceId' | 'applications'>): boolean {
+  return !payment.invoiceId || (payment.applications ?? []).some(a => a.targetType === 'opening_balance');
 }
 
 /** The receipt's line description for a previous-balance row, in the receipt's primary language. */

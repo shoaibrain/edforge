@@ -184,7 +184,11 @@ function family() {
   let receipt = 0;
   const service = new PaymentsService(
     dynamoDBClient,
-    { publishPaymentCompleted: jest.fn().mockResolvedValue(undefined), publishPaymentVoided: jest.fn().mockResolvedValue(undefined) } as any,
+    {
+      publishPaymentCompleted: jest.fn().mockResolvedValue(undefined),
+      publishPaymentVoided: jest.fn().mockResolvedValue(undefined),
+      publishRefundProcessed: jest.fn().mockResolvedValue(undefined),
+    } as any,
     { nextReceiptNumber: jest.fn(async () => `RCP-${String(++receipt).padStart(4, '0')}`) } as any,
     invoicesService,
     studentAccountsService,
@@ -351,7 +355,19 @@ describe('a previous balance on its own, with no invoice', () => {
     const h = family();
     await expect(
       h.service.recordManualPayment(SCHOOL, request([opening(ELDER, 100)], { currency: 'USD' }), ctx),
-    ).rejects.toMatchObject({ response: { code: 'PAYMENT_CURRENCY_MISMATCH' } });
+    ).rejects.toMatchObject({
+      response: {
+        code: 'PAYMENT_CURRENCY_MISMATCH',
+        message: "Payment currency (USD) does not match the school's currency (NPR)",
+        params: { paymentCurrency: 'USD', schoolCurrency: 'NPR' },
+      },
+    });
+    expect(h.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('refuses an amount below one paisa instead of rounding it to nothing', async () => {
+    const h = family();
+    await expect(pay(h, 0.004)).rejects.toMatchObject({ response: { code: 'INVALID_PAYMENT_APPLICATIONS' } });
     expect(h.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
   });
 
@@ -540,6 +556,58 @@ describe('one invoice with a previous balance', () => {
     expect(h.books()).toEqual([]);
   });
 
+  it('a full refund returns the invoice and the previous balance in one transaction', async () => {
+    const h = family();
+    const dto = await h.service.recordManualPayment(
+      SCHOOL,
+      request([{ invoiceId: KARTIK, amount: 4100 }, opening(ELDER, 22550)]),
+      ctx,
+    );
+
+    const refunded = await h.service.refund(SCHOOL, dto.id, { amount: 26650, reason: 'paid twice' } as any, ctx);
+
+    expect(refunded.status).toBe('refunded');
+    expect(h.dynamoDBClient.transactWrite).toHaveBeenCalledTimes(2);
+    expect(h.dynamoDBClient.updateItem).not.toHaveBeenCalled();
+    expect(kinds(h.transactions[1])).toEqual([
+      'update:PAYMENT',
+      'update:INVOICE',
+      'LEDGER_ENTRY',
+      'LEDGER_ENTRY',
+      'update:BILLING_ACCOUNT',
+    ]);
+    expect(h.invoiceRow(KARTIK)).toMatchObject({ amountPaid: 0, amountDue: 4100 });
+    expect(h.elder()).toMatchObject({ balance: 30750, totalPaid: 0, openingBalanceSettled: 0 });
+    expect(h.books()).toEqual([]);
+  });
+
+  it('a partial refund is refused, with nothing written', async () => {
+    const h = family();
+    const dto = await h.service.recordManualPayment(
+      SCHOOL,
+      request([{ invoiceId: KARTIK, amount: 4100 }, opening(ELDER, 22550)]),
+      ctx,
+    );
+    await expect(
+      h.service.refund(SCHOOL, dto.id, { amount: 1000, reason: 'part' } as any, ctx),
+    ).rejects.toMatchObject({ response: { code: 'PAYMENT_REFUND_SPLIT_PARTIAL_UNSUPPORTED' } });
+    expect(h.dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
+  });
+
+  it('a split payment recorded the old way (invoiceId, amount above the due) refunds the same way', async () => {
+    const h = family();
+    // 4,100 to the invoice; the other 1,000 falls to the previous balance.
+    const dto = await h.service.recordManualPayment(SCHOOL, { invoiceId: KARTIK, gateway: 'cash', amount: 5100 } as any, ctx);
+    expect(h.elder()).toMatchObject({ openingBalanceSettled: 1000 });
+    expect(h.books()).toEqual([]);
+
+    await h.service.refund(SCHOOL, dto.id, { amount: 5100, reason: 'paid twice' } as any, ctx);
+
+    expect(h.dynamoDBClient.updateItem).not.toHaveBeenCalled();
+    expect(h.elder()).toMatchObject({ balance: 30750, totalPaid: 0, openingBalanceSettled: 0 });
+    expect(h.books()).toEqual([]);
+  });
+
   it('refuses a sibling’s previous balance, which that stored shape could not reverse', async () => {
     const h = family();
     await expect(
@@ -555,6 +623,14 @@ describe('requests the schema already refuses are refused here too', () => {
     await expect(
       h.service.recordManualPayment(SCHOOL, request([opening(ELDER, 500)], { amount: 600 }), ctx),
     ).rejects.toMatchObject({ response: { code: 'PAYMENT_EXCEEDS_ALLOCATABLE', params: { amount: 600, allocatable: 500 } } });
+  });
+
+  it('entries one paisa short of the payment: every paisa received must go somewhere', async () => {
+    const h = family();
+    await expect(
+      h.service.recordManualPayment(SCHOOL, request([opening(ELDER, 999.99)], { amount: 1000 }), ctx),
+    ).rejects.toMatchObject({ response: { code: 'PAYMENT_EXCEEDS_ALLOCATABLE' } });
+    expect(h.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
   });
 
   it('two previous-balance entries for one student', async () => {
