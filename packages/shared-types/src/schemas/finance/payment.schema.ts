@@ -62,6 +62,10 @@ export const paymentApplicationSchema = z.discriminatedUnion('targetType', [
   z.object({
     targetType: z.literal('opening_balance'),
     amount: z.number().positive().max(10_000_000),
+    // Whose opening balance the leg settled. Absent on payments recorded
+    // before a payment could settle more than one account's balance; there
+    // the payment's own `studentAccountId` identifies the account.
+    studentId: uuidSchema.optional(),
   }),
 ]);
 
@@ -181,17 +185,24 @@ export const paymentResponseSchema = z.object({
     });
   }
 
-  // FB-4.2 #3 — at most ONE 'opening_balance' entry (an opening balance
-  // belongs to exactly one billing account).
-  const openingApps = p.applications.filter(a => a.targetType === 'opening_balance');
+  // FB-4.2 #3 — an opening balance belongs to exactly one billing account,
+  // so a payment carries at most one 'opening_balance' entry PER STUDENT.
+  // Several entries are only distinguishable when each names its student.
+  const openingApps = p.applications.filter(
+    (a): a is Extract<PaymentApplication, { targetType: 'opening_balance' }> =>
+      a.targetType === 'opening_balance',
+  );
   if (openingApps.length > 1) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ['applications'],
-      message:
-        `At most one 'opening_balance' application is supported; `
-        + `got ${openingApps.length}.`,
-    });
+    const students = openingApps.map(a => a.studentId);
+    if (students.some(id => id === undefined) || new Set(students).size !== students.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['applications'],
+        message:
+          `${openingApps.length} 'opening_balance' applications: each must name a `
+          + `distinct studentId (one opening balance per billing account).`,
+      });
+    }
   }
 
   // FB-4.2 #4 — ordering: every 'invoice' entry appears BEFORE the
@@ -221,7 +232,8 @@ export const paymentResponseSchema = z.object({
   //     to no single invoice/account — BOTH scalars MUST be null/undefined
   //     (per-student visibility flows through ledger entries).
   //   - 0 invoice entries (opening-balance-only) → invoiceId MUST be
-  //     null/undefined; studentAccountId MUST be present.
+  //     null/undefined. One opening entry: studentAccountId MUST be present.
+  //     Several (siblings): it MUST be null/undefined, as for multi-invoice.
   if (invoiceApps.length === 1) {
     if (isAbsent(p.invoiceId) || invoiceApps[0].invoiceId !== p.invoiceId) {
       ctx.addIssue({
@@ -266,13 +278,22 @@ export const paymentResponseSchema = z.object({
         message: `Opening-balance-only payment: top-level invoiceId must be null/undefined.`,
       });
     }
-    if (isAbsent(p.studentAccountId)) {
+    if (openingApps.length === 1 && isAbsent(p.studentAccountId)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['studentAccountId'],
         message:
           `Opening-balance-only payment: studentAccountId must be present `
           + `(an opening balance belongs to exactly one account).`,
+      });
+    }
+    if (openingApps.length >= 2 && !isAbsent(p.studentAccountId)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['studentAccountId'],
+        message:
+          `Opening-balance payment across ${openingApps.length} accounts: `
+          + `top-level studentAccountId must be null/undefined.`,
       });
     }
   }
