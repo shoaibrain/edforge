@@ -129,7 +129,7 @@ export class PaymentsService {
     // 1. Idempotency check
     if (dto.idempotencyKey) {
       const existing = await this.findByIdempotencyKey(schoolId, dto.idempotencyKey, context);
-      if (existing) return paymentEntityToDto(existing);
+      if (existing) return this.replayPayment(existing);
     }
 
     if (dto.applications) {
@@ -3047,6 +3047,24 @@ export class PaymentsService {
       paymentId: prior.paymentId,
       receiptNumber: prior.receiptNumber,
     });
+    return this.replayPayment(prior);
+  }
+
+  /**
+   * The response for a request whose idempotency key already recorded a
+   * payment. A voided payment is not replayed: the caller would be told the
+   * money was recorded when it is no longer on the books.
+   */
+  private replayPayment(prior: PaymentEntity): Payment {
+    if (prior.status === 'cancelled') {
+      throw new ConflictException({
+        code: FinanceErrors.PAYMENT_IDEMPOTENCY_KEY_VOIDED,
+        message:
+          `This request already recorded payment ${prior.receiptNumber ?? prior.paymentId}, ` +
+          'which has since been voided. Send a new idempotency key to record the payment again.',
+        params: { paymentId: prior.paymentId },
+      });
+    }
     return paymentEntityToDto(prior);
   }
 
