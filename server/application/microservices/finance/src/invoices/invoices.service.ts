@@ -1534,7 +1534,6 @@ export class InvoicesService {
     const now = new Date().toISOString();
     const issuedDate = dto.issuedDate || now.split('T')[0];
     const shouldAutoIssue = dto.autoIssue === true;
-    const status = shouldAutoIssue ? 'issued' : 'draft';
 
     // 8a. Resolve tenant currency (Sprint C2.T1).
     // Cached per-tenant 5min in TenantSettingsService — bulk-generate paths
@@ -1560,7 +1559,7 @@ export class InvoicesService {
         grandTotal: Math.round(grandTotal * 100) / 100,
         dueDate: dto.dueDate,
         issuedDate,
-        status,
+        status: 'draft',
         notes: dto.notes,
         taxSummary,
         enrollmentId: dto.enrollmentId,
@@ -1574,9 +1573,7 @@ export class InvoicesService {
               agreementChainId: agreementPlan.agreementChainId,
             }
           : {}),
-        statusHistory: shouldAutoIssue
-          ? [{ from: 'draft', to: 'issued', changedAt: now, changedBy: context.userId }]
-          : [],
+        statusHistory: [],
         currency,
       },
       context.userId,
@@ -1608,23 +1605,6 @@ export class InvoicesService {
       await this.dynamoDBClient.putItem(client, entity);
     }
 
-    // If auto-issued, create ledger debit entry inline
-    if (shouldAutoIssue) {
-      const accountKey = EntityKeyBuilder.billingAccount(schoolId, account.studentId);
-      const billingAccount = await this.dynamoDBClient.getItem<any>(client, context.tenantId, accountKey);
-      if (billingAccount) {
-        await this.studentAccountsService.recordLedgerEntry(
-          billingAccount,
-          'invoice',
-          entity.invoiceId,
-          `Invoice ${invoiceNumber} auto-issued on enrollment`,
-          entity.grandTotal,
-          0,
-          context,
-        );
-      }
-    }
-
     this.eventsService.publishInvoiceGenerated(
       context.tenantId,
       schoolId,
@@ -1633,6 +1613,13 @@ export class InvoicesService {
       account.studentId,
       entity.grandTotal,
     ).catch(err => this.logger.error(`Failed to publish InvoiceGenerated: ${err.message}`));
+
+    // The invoice is always saved as a draft. Auto-issue then goes through
+    // `issue()`, whose status flip and ledger debit are one transaction: a
+    // failure leaves a draft, never an issued invoice the balance omits.
+    if (shouldAutoIssue) {
+      return this.issueDraft(entity, context);
+    }
 
     return invoiceEntityToDto(entity);
   }
@@ -2738,6 +2725,13 @@ export class InvoicesService {
       );
     }
 
+    return this.issueDraft(entity, context);
+  }
+
+  /** The issuing write for a draft the caller has already read (or just saved). */
+  private async issueDraft(entity: InvoiceEntity, context: RequestContext): Promise<Invoice> {
+    const schoolId = entity.schoolId;
+    const invoiceId = entity.invoiceId;
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const accountKey = EntityKeyBuilder.billingAccount(schoolId, entity.studentId);
     const account = await this.dynamoDBClient.getItem<any>(
