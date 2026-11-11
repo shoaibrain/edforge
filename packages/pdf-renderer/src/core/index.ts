@@ -20,7 +20,7 @@ export type { Lang, Namespace } from './i18n';
 export { formatDate, formatNumber, formatCurrency } from './format';
 export type { DateFormat, NumberGrouping } from './format';
 
-export { contentWidthPt } from './measure';
+export { contentWidthPt, contentHeightPt } from './measure';
 
 export {
   registerFonts,

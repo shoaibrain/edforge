@@ -32,7 +32,7 @@ import type { LedgerCell, LedgerColumn, LedgerRow } from '../components/ledger-l
 import { SignatureLine } from '../components/SignatureLine';
 import { t, type Lang } from '../core/i18n';
 import { formatDate, formatCurrency, type DateFormat } from '../core/format';
-import { contentWidthPt } from '../core/measure';
+import { contentHeightPt, contentWidthPt } from '../core/measure';
 import { pickFontFamily } from '../core/fonts';
 import { DEFAULT_COLORS, DEFAULT_FONT_SIZE, DEFAULT_SPACING } from '../core/theme';
 import type { DocumentComponentProps, PdfTemplateConfig } from '../descriptors/types';
@@ -257,7 +257,12 @@ export const StatementPdf: React.FC<
     : template.margins;
 
   const columns: LedgerColumn[] = [
-    { key: 'date', header: primary('date', langs), kind: 'date' },
+    {
+      key: 'date',
+      // The cells drop the "B.S." prefix to stay narrow, so the header carries it.
+      header: template.dateFormat === 'gregorian' ? primary('date', langs) : `${primary('date', langs)} (B.S.)`,
+      kind: 'date',
+    },
     { key: 'description', header: primary('description', langs), kind: 'text' },
   ];
   for (const key of ['charges', 'payments', 'balance'] as const) {
@@ -396,6 +401,7 @@ export const StatementPdf: React.FC<
             columns={columns}
             rows={rows}
             contentWidth={contentWidthPt(template.pageSize, template.orientation, margins)}
+            contentHeight={contentHeightPt(template.pageSize, template.orientation, margins)}
             footer={totals}
           />
         )}

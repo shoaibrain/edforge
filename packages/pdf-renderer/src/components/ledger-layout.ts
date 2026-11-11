@@ -6,12 +6,15 @@
  * money columns share the widest money width, so figures line up down the page
  * and across pages. Text columns split whatever is left.
  *
- * When the fixed columns would take more than `NUMERIC_BUDGET` of the width
- * (A5, or an invoice with every column switched on), the plan works down a
- * fixed sequence and stops at the first step that fits:
- *   1. optional columns with no value in any row are dropped;
- *   2. columns with `foldInto` move to the second line of their target column;
- *   3. the compact density is used.
+ * Optional columns with no value in any row are always left out (a column of
+ * dashes says nothing). Then, when the fixed columns would take more than
+ * `NUMERIC_BUDGET` of the width (A5, or an invoice with every column carrying
+ * a value), the plan works down a fixed sequence and stops at the first step
+ * that fits:
+ *   1. columns with `foldInto` move to the second line of their target column;
+ *   2. the compact density is used;
+ *   3. if the text column would still be narrower than `MIN_TEXT_WIDTH_PT`,
+ *      the numeric columns are set in a smaller size.
  * A column that carries a value is never dropped: on a financial document,
  * hiding an amount to make a layout fit is not an option.
  */
@@ -74,21 +77,51 @@ export const BODY_LINE_HEIGHT = 1.35;
 export const META_LINE_HEIGHT = 1.3;
 
 /**
- * Rows estimated taller than this may split across a page break. react-pdf
- * places an unsplittable node that is taller than the page on the page anyway
- * and clips it, so keeping a very tall row whole would lose text. 240 pt is
- * about a third of an A4 page, and leaves roughly 100 pt of slack on the
- * shortest supported page (A5 with letterhead margins, 340 pt of content) for
- * the repeated header and for the estimate running low.
+ * How narrow the text column may become. Below `MIN_TEXT_WIDTH_PT` the numeric
+ * columns are set smaller (down to `MIN_NUMERIC_SCALE`). If even that leaves
+ * too little room — crore amounts in five money columns on A5 — they shrink
+ * further (to `FLOOR_NUMERIC_SCALE`) until the text column has at least
+ * `FLOOR_TEXT_WIDTH_PT` — or its own header word, if wider — so the
+ * description never collapses to nothing and no column is pushed off the page.
  */
-export const UNSPLIT_ROW_MAX_PT = 240;
+export const MIN_TEXT_WIDTH_PT = 90;
+export const MIN_NUMERIC_SCALE = 0.65;
+export const FLOOR_TEXT_WIDTH_PT = 40;
+export const FLOOR_NUMERIC_SCALE = 0.45;
+
+/** The A4 portrait content height at 15 mm margins — the production page. */
+export const DEFAULT_CONTENT_HEIGHT_PT = 841.89 - 30 * (72 / 25.4);
 
 /**
- * A last row estimated at most this tall is kept in one unsplittable block
- * with the table footer. Row plus totals then stays near 250 pt, which fits
- * the shortest supported page with room to spare.
+ * Page-break limits. react-pdf places an unsplittable node that is taller than
+ * the page on the page anyway and clips it (or, below the page padding, pushes
+ * it off every page), so every block the table keeps whole must fit the page
+ * with room for the repeated header and for the row estimate running low.
  */
-export const KEEP_WITH_FOOTER_ROW_MAX_PT = 120;
+const UNSPLIT_ROW_MAX_PT = 240;
+const KEEP_WITH_FOOTER_ROW_MAX_PT = 120;
+/** Room reserved above a kept-whole row for the repeated header and slack. */
+const PAGE_RESERVE_PT = 100;
+/** Generous height of a totals block (six rows plus the grand-total rules). */
+const FOOTER_ALLOWANCE_PT = 170;
+
+export interface PageBreakLimits {
+  /** Rows estimated taller than this may split across pages. */
+  unsplitRowMax: number;
+  /** A last row estimated at most this tall is kept on one page with the footer. */
+  keepWithFooterMax: number;
+  /** Whether the footer itself is kept unsplit. */
+  keepFooterWhole: boolean;
+}
+
+export function pageBreakLimits(contentHeight: number): PageBreakLimits {
+  const room = contentHeight - PAGE_RESERVE_PT;
+  return {
+    unsplitRowMax: Math.max(0, Math.min(UNSPLIT_ROW_MAX_PT, room)),
+    keepWithFooterMax: Math.min(KEEP_WITH_FOOTER_ROW_MAX_PT, room - FOOTER_ALLOWANCE_PT),
+    keepFooterWhole: room >= FOOTER_ALLOWANCE_PT,
+  };
+}
 
 export interface PlannedColumn extends LedgerColumn {
   /** Points, padding included. Undefined for text columns, which share the remainder. */
@@ -98,7 +131,10 @@ export interface PlannedColumn extends LedgerColumn {
 export interface LedgerPlan {
   columns: PlannedColumn[];
   rows: LedgerRow[];
+  /** Density of text columns and of row padding. */
   density: LedgerDensity;
+  /** Density of numeric and date columns: `density`, set smaller when the text column needs the room. */
+  numericDensity: LedgerDensity;
   /** Width available to the text inside each text column's padding, in points. */
   textWidth: number;
 }
@@ -127,27 +163,73 @@ export function planLedger(
   }
 
   const density = overBudget(COMFORTABLE) ? COMPACT : COMFORTABLE;
-  const widths = fixedWidths(visible, planned, density);
   const textColumns = visible.filter((c) => c.kind === 'text').length;
-  const remaining = contentWidth - sum(Object.values(widths));
-  const textWidth = textColumns > 0 ? remaining / textColumns - density.padX * 2 : 0;
+  const fixedFor = (d: LedgerDensity) => sum(Object.values(fixedWidths(visible, planned, d)));
+  const textRoom = (d: LedgerDensity) =>
+    textColumns > 0 ? (contentWidth - fixedFor(d)) / textColumns - density.padX * 2 : Infinity;
+
+  // Largest scale in [lowest, 1] that leaves the text column `target` points.
+  const fitScale = (target: number, lowest: number) => {
+    let low = lowest;
+    let high = 1;
+    for (let i = 0; i < 14; i += 1) {
+      const mid = (low + high) / 2;
+      if (textRoom(scaled(density, mid)) >= target) low = mid;
+      else high = mid;
+    }
+    return low;
+  };
+
+  // A header word cannot break, so the text column is never narrower than its own.
+  const headerFloor = Math.max(
+    0,
+    ...visible.filter((c) => c.kind === 'text').map((c) => longestHeaderWord(c.header, density.header)),
+  );
+  const target = Math.max(MIN_TEXT_WIDTH_PT, headerFloor);
+  const floor = Math.max(FLOOR_TEXT_WIDTH_PT, headerFloor);
+
+  let numericDensity = density;
+  if (textRoom(density) < target) {
+    const scale =
+      textRoom(scaled(density, MIN_NUMERIC_SCALE)) >= target
+        ? fitScale(target, MIN_NUMERIC_SCALE)
+        : fitScale(floor, FLOOR_NUMERIC_SCALE);
+    numericDensity = scaled(density, scale);
+  }
+
+  const widths = fixedWidths(visible, planned, numericDensity);
+  const textWidth = textColumns > 0 ? textRoom(numericDensity) : 0;
 
   return {
     columns: visible.map((c) => (c.kind === 'text' ? { ...c } : { ...c, width: widths[c.key] })),
     rows: planned,
     density,
+    numericDensity,
     textWidth,
+  };
+}
+
+function scaled(d: LedgerDensity, factor: number): LedgerDensity {
+  return {
+    ...d,
+    body: d.body * factor,
+    meta: d.meta * factor,
+    header: d.header * factor,
+    minWidth: {
+      date: d.minWidth.date * factor,
+      money: d.minWidth.money * factor,
+      quantity: d.minWidth.quantity * factor,
+      percent: d.minWidth.percent * factor,
+    },
   };
 }
 
 /**
  * Estimate of a row's rendered height in points, from each cell's line count
- * at the generous width estimate. It is not exact — word wrapping wastes space
- * at line ends — which is why `UNSPLIT_ROW_MAX_PT` leaves slack below the
- * shortest page's content height rather than sitting at it.
+ * at the measured width. It is not exact — word wrapping wastes space at line
+ * ends — which is why `pageBreakLimits` keeps a reserve below the page height.
  */
 export function estimateRowHeight(plan: LedgerPlan, row: LedgerRow): number {
-  const d = plan.density;
   const lines = (text: string, size: number, width: number) =>
     text
       .split('\n')
@@ -155,12 +237,13 @@ export function estimateRowHeight(plan: LedgerPlan, row: LedgerRow): number {
   const cellHeights = plan.columns.map((c) => {
     const cell = row[c.key];
     if (!cell) return 0;
+    const d = c.width === undefined ? plan.density : plan.numericDensity;
     const width = c.width === undefined ? plan.textWidth : c.width - d.padX * 2;
     const primary = lines(cell.primary, d.body, width) * d.body * BODY_LINE_HEIGHT;
     const secondary = cell.secondary ? lines(cell.secondary, d.meta, width) * d.meta * META_LINE_HEIGHT + 1 : 0;
     return primary + secondary;
   });
-  return Math.max(0, ...cellHeights) + d.padY * 2;
+  return Math.max(0, ...cellHeights) + plan.density.padY * 2;
 }
 
 function foldRow(row: LedgerRow, folding: readonly LedgerColumn[]): LedgerRow {
@@ -199,9 +282,14 @@ function fixedWidths(
   return widths;
 }
 
-/** Header labels are bold; bold Noto Sans runs about 5% wider than regular. */
+/**
+ * Header labels are bold. No bold Noto Sans letter is more than 1.3 times its
+ * regular width (`measure.spec.ts` checks this against the font files).
+ */
+export const BOLD_WIDTH_FACTOR = 1.3;
+
 function longestHeaderWord(header: string, size: number): number {
-  return Math.max(0, ...header.split(/\s+/).map((w) => textWidthPt(w, size) * 1.05));
+  return Math.max(0, ...header.split(/\s+/).map((w) => textWidthPt(w, size) * BOLD_WIDTH_FACTOR));
 }
 
 function sum(values: number[]): number {

@@ -88,6 +88,8 @@ export interface LineItemTableProps {
   renderMoney: (value: number) => string;
   /** Width between the page margins, in points. See `contentWidthPt`. */
   contentWidth: number;
+  /** Height between the page margins, in points. See `LedgerTable`. */
+  contentHeight?: number;
   /** Rendered after the last row and kept on the same page as it — the totals block. */
   footer?: React.ReactNode;
 }
@@ -98,6 +100,7 @@ export const LineItemTable: React.FC<LineItemTableProps> = ({
   headers,
   renderMoney,
   contentWidth,
+  contentHeight,
   footer,
 }) => {
   const ledgerColumns: LedgerColumn[] = COLUMN_RENDER_ORDER.filter(
@@ -123,5 +126,13 @@ export const LineItemTable: React.FC<LineItemTableProps> = ({
     total: { primary: renderMoney(item.total) },
   }));
 
-  return <LedgerTable columns={ledgerColumns} rows={rows} contentWidth={contentWidth} footer={footer} />;
+  return (
+    <LedgerTable
+      columns={ledgerColumns}
+      rows={rows}
+      contentWidth={contentWidth}
+      contentHeight={contentHeight}
+      footer={footer}
+    />
+  );
 };

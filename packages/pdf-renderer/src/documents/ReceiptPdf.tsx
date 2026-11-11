@@ -34,8 +34,9 @@ import { TotalsBlock } from '../components/TotalsBlock';
 import { SignatureLine } from '../components/SignatureLine';
 import { t, type Lang } from '../core/i18n';
 import { formatDate, formatCurrency } from '../core/format';
-import { contentWidthPt } from '../core/measure';
+import { contentHeightPt, contentWidthPt } from '../core/measure';
 import { pickFontFamily } from '../core/fonts';
+import { toPrintable } from '../core/text';
 import { DEFAULT_COLORS, DEFAULT_FONT_SIZE, DEFAULT_SPACING } from '../core/theme';
 import type {
   DocumentComponentProps,
@@ -418,6 +419,7 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
           }}
           renderMoney={renderMoney}
           contentWidth={contentWidthPt(template.pageSize, template.orientation, margins)}
+          contentHeight={contentHeightPt(template.pageSize, template.orientation, margins)}
           footer={
             <TotalsBlock
               entries={{
@@ -469,7 +471,7 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
               secondary={buildSecondary('notes', langs)}
             />
             <Text style={[styles.notesText, { fontFamily: pickFontFamily(data.notes) }]}>
-              {data.notes.length > 500 ? `${data.notes.slice(0, 500)}…` : data.notes}
+              {toPrintable(data.notes.length > 500 ? `${data.notes.slice(0, 500)}…` : data.notes)}
             </Text>
           </View>
         )}
