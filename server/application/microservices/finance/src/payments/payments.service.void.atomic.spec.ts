@@ -19,6 +19,7 @@ import { StudentAccountsService } from '../student-accounts/student-accounts.ser
 import type { PaymentEntity } from '../common/entities/payment.entity';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import type { BillingAccountEntity } from '../common/entities/billing-account.entity';
+import { transactConditionProblems } from './dynamo-condition.spec-helper';
 import {
   reconcile,
   type AccountRow,
@@ -131,7 +132,12 @@ function build(rows: Array<{ entityKey: string }>) {
 }
 
 type Item = { Update?: any; Put?: any };
-const itemsOf = (h: ReturnType<typeof build>): Item[] => h.dynamoDBClient.transactWrite.mock.calls[0][1];
+/** The void's transaction. Its conditions must be ones DynamoDB accepts. */
+const itemsOf = (h: ReturnType<typeof build>): Item[] => {
+  const items: Item[] = h.dynamoDBClient.transactWrite.mock.calls[0][1];
+  expect(transactConditionProblems(items)).toEqual([]);
+  return items;
+};
 const updateFor = (items: Item[], entityKey: string) => items.find(i => i.Update?.Key.entityKey === entityKey)!.Update;
 const ledgerPuts = (items: Item[]) => items.filter(i => i.Put?.Item.entityType === 'LEDGER_ENTRY').map(i => i.Put.Item);
 
