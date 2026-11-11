@@ -20,6 +20,7 @@ function makeController() {
   };
   const identityClient = {
     checkPermission: jest.fn().mockResolvedValue({ allowed: true }),
+    getUserRole: jest.fn().mockResolvedValue({ role: 'SchoolAdmin' }),
   };
   const controller = new InvoicesController(
     invoicesService as any,
