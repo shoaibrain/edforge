@@ -156,6 +156,17 @@ export const invoiceResponseSchema = z.object({
   /** EPIC-FB FB-3.2 — companion to `agreementId`; the agreement version applied. */
   agreementVersion: z.number().int().optional(),
   /**
+   * What the student's account owed immediately before this invoice was
+   * issued: earlier unpaid invoices plus any remaining previous (opening)
+   * balance. A snapshot printed on the invoice so the family sees one total;
+   * it is NOT part of `grandTotal` or `amountDue` and posts nothing to the
+   * ledger. Absent when nothing was owed, when the invoice was issued before
+   * this existed, or when the operator turned it off.
+   */
+  balanceBroughtForward: z.number().positive().optional(),
+  /** When `balanceBroughtForward` was read (the moment of issue). */
+  balanceBroughtForwardAsOf: z.string().optional(),
+  /**
    * EPIC-FB FB-0.1 — derived read-side flag, NEVER stored. Computed at
    * mapper/list time as `dueDate < today && status ∉ {paid, cancelled,
    * written_off}`, so a past-due `partially_paid` invoice surfaces as
@@ -230,6 +241,11 @@ export const generateInvoiceSchema = z.object({
   enrollmentId: z.string().optional(),
   gradeLevel: z.string().optional(),
   customLineItems: z.array(customLineItemSchema).max(10).optional(),
+  /**
+   * Whether the issued invoice states the balance brought forward. Defaults
+   * to true; send false to print this invoice's charges only.
+   */
+  includeBalanceBroughtForward: z.boolean().optional(),
 });
 
 export type GenerateInvoiceDto = z.infer<typeof generateInvoiceSchema>;
@@ -270,6 +286,11 @@ const bulkBaseFields = {
    * so operators see a single skip number.
    */
   skipZeroTotal: z.boolean().optional(),
+  /**
+   * Whether the issued invoice states the balance brought forward. Defaults
+   * to true; send false to print this invoice's charges only.
+   */
+  includeBalanceBroughtForward: z.boolean().optional(),
 };
 
 export const bulkGenerateInvoiceSchema = z.object({

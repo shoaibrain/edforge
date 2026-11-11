@@ -178,6 +178,9 @@ const AGREEMENT_GUARD_DEAD_STATUSES = new Set(['cancelled', 'written_off']);
  */
 const LEDGER_POSTED_STATUSES = new Set(['issued', 'partially_paid', 'overdue']);
 
+/** Attempts at the issuing transaction when the student's account keeps moving. */
+const ISSUE_MAX_ATTEMPTS = 5;
+
 // Review F2 — per-student GSI2 invoice scans paginate to exhaustion with
 // this page size and a hard safety cap (2,500 rows) before aborting to
 // manual review.
@@ -1565,6 +1568,7 @@ export class InvoicesService {
         enrollmentId: dto.enrollmentId,
         gradeLevel: snapshotGradeLevel,
         gradeLevelResolutionStatus,
+        includeBalanceBroughtForward: dto.includeBalanceBroughtForward,
         ...(agreementPlan
           ? {
               feeOverrideMode: 'agreement' as const,
@@ -2728,97 +2732,150 @@ export class InvoicesService {
     return this.issueDraft(entity, context);
   }
 
-  /** The issuing write for a draft the caller has already read (or just saved). */
+  /**
+   * The issuing write for a draft the caller has already read (or just saved).
+   *
+   * The balance brought forward is the account balance read for THIS attempt,
+   * before the invoice's own debit: it is written by the same transaction
+   * whose account Update is conditioned on that read's version. If a payment
+   * or another invoice moves the account first, the transaction fails, the
+   * account is read again and the figure is taken again, so what is printed
+   * is always what the family owed at the instant of issue.
+   */
   private async issueDraft(entity: InvoiceEntity, context: RequestContext): Promise<Invoice> {
     const schoolId = entity.schoolId;
     const invoiceId = entity.invoiceId;
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const accountKey = EntityKeyBuilder.billingAccount(schoolId, entity.studentId);
-    const account = await this.dynamoDBClient.getItem<any>(
-      client,
-      context.tenantId,
-      accountKey,
-    );
-
-    const now = new Date().toISOString();
     const newStatus: InvoiceEntity['status'] = 'issued';
-    const historyEntry = {
-      from: entity.status,
-      to: newStatus,
-      changedAt: now,
-      changedBy: context.userId,
-    };
 
-    // Item (1): Invoice status flip, version-guarded + status-guarded.
-    const invoiceUpdate: NonNullable<TransactWriteCommandInput['TransactItems']>[number] = {
-      Update: {
-        TableName: this.dynamoDBClient.getTableName(),
-        Key: { tenantId: entity.tenantId, entityKey: entity.entityKey },
-        UpdateExpression:
-          'SET #status = :issued, gsi1sk = :gsi1sk, updatedAt = :now, updatedBy = :by, ' +
-          'statusHistory = list_append(if_not_exists(statusHistory, :emptyList), :historyEntry), ' +
-          '#v = #v + :one',
-        ExpressionAttributeValues: {
-          ':issued': newStatus,
-          ':draft': 'draft',
-          ':gsi1sk': GSIKeyBuilder.entitySort('INVOICE', `${newStatus}#${entity.dueDate}`),
-          ':now': now,
-          ':by': context.userId,
-          ':one': 1,
-          ':currentVersion': entity.version,
-          ':emptyList': [],
-          ':historyEntry': [historyEntry],
-        },
-        ExpressionAttributeNames: { '#status': 'status', '#v': 'version' },
-        ConditionExpression: '#status = :draft AND #v = :currentVersion',
-      },
-    };
-
-    if (account) {
-      // Items (2) + (3): ledger Put + account Update via the canonical
-      // builder so the account-version check + balance math stay in
-      // one place.
-      const { items: ledgerItems } = this.studentAccountsService.buildLedgerEntryTransactItems(
-        account,
-        'invoice',
-        invoiceId,
-        `Invoice ${entity.invoiceNumber} issued`,
-        entity.grandTotal,
-        0,
-        context,
+    for (let attempt = 1; ; attempt++) {
+      const account = await this.dynamoDBClient.getItem<BillingAccountEntity>(
+        client,
+        context.tenantId,
+        accountKey,
       );
-      await this.dynamoDBClient.transactWrite(client, [invoiceUpdate, ...ledgerItems]);
-    } else {
-      // No billing account on file — issue the invoice without a ledger entry.
-      // (Today's pre-hardening behavior also skipped the ledger write in
-      // this branch; we preserve it transactionally for atomicity.)
-      await this.dynamoDBClient.transactWrite(client, [invoiceUpdate]);
-    }
 
+      const now = new Date().toISOString();
+      const historyEntry = {
+        from: entity.status,
+        to: newStatus,
+        changedAt: now,
+        changedBy: context.userId,
+      };
+      const broughtForward =
+        account && entity.includeBalanceBroughtForward !== false
+          ? Math.round(account.balance * 100) / 100
+          : 0;
+      const memo =
+        broughtForward > 0
+          ? { balanceBroughtForward: broughtForward, balanceBroughtForwardAsOf: now }
+          : {};
+
+      // Item (1): Invoice status flip, version-guarded + status-guarded.
+      const invoiceUpdate: NonNullable<TransactWriteCommandInput['TransactItems']>[number] = {
+        Update: {
+          TableName: this.dynamoDBClient.getTableName(),
+          Key: { tenantId: entity.tenantId, entityKey: entity.entityKey },
+          UpdateExpression:
+            'SET #status = :issued, gsi1sk = :gsi1sk, updatedAt = :now, updatedBy = :by, ' +
+            'statusHistory = list_append(if_not_exists(statusHistory, :emptyList), :historyEntry), ' +
+            '#v = #v + :one' +
+            (broughtForward > 0
+              ? ', balanceBroughtForward = :broughtForward, balanceBroughtForwardAsOf = :now'
+              : ''),
+          ExpressionAttributeValues: {
+            ':issued': newStatus,
+            ':draft': 'draft',
+            ':gsi1sk': GSIKeyBuilder.entitySort('INVOICE', `${newStatus}#${entity.dueDate}`),
+            ':now': now,
+            ':by': context.userId,
+            ':one': 1,
+            ':currentVersion': entity.version,
+            ':emptyList': [],
+            ':historyEntry': [historyEntry],
+            ...(broughtForward > 0 ? { ':broughtForward': broughtForward } : {}),
+          },
+          ExpressionAttributeNames: { '#status': 'status', '#v': 'version' },
+          ConditionExpression: '#status = :draft AND #v = :currentVersion',
+        },
+      };
+
+      // Items (2) + (3): ledger Put + account Update via the canonical
+      // builder so the account-version check + balance math stay in one
+      // place. With no billing account on file the invoice is issued without
+      // a ledger entry, as before.
+      const ledgerItems = account
+        ? this.studentAccountsService.buildLedgerEntryTransactItems(
+            account,
+            'invoice',
+            invoiceId,
+            `Invoice ${entity.invoiceNumber} issued`,
+            entity.grandTotal,
+            0,
+            context,
+          ).items
+        : [];
+
+      try {
+        await this.dynamoDBClient.transactWrite(client, [invoiceUpdate, ...ledgerItems]);
+      } catch (err: any) {
+        if (attempt < ISSUE_MAX_ATTEMPTS && this.onlyAccountMoved(err)) {
+          await new Promise(resolve => setTimeout(resolve, 20 * attempt + Math.random() * 30));
+          continue;
+        }
+        throw err;
+      }
+
+      this.publishIssued(context, schoolId, invoiceId, entity.status, newStatus);
+
+      // Return the post-transition entity shape. We avoid an extra GetItem
+      // by composing locally — the transactional write guarantees the
+      // values we project here are the committed ones.
+      return invoiceEntityToDto({
+        ...entity,
+        ...memo,
+        status: newStatus,
+        version: entity.version + 1,
+        updatedAt: now,
+        updatedBy: context.userId,
+        gsi1sk: GSIKeyBuilder.entitySort('INVOICE', `${newStatus}#${entity.dueDate}`),
+        statusHistory: [...(entity.statusHistory ?? []), historyEntry],
+      });
+    }
+  }
+
+  /**
+   * True when a cancelled issuing transaction failed on the account items
+   * and NOT on the invoice: another write moved the student's account between
+   * the read and the write. A failed invoice condition (no longer a draft, or
+   * edited meanwhile) is not retried.
+   */
+  private onlyAccountMoved(err: any): boolean {
+    if ((err?.name ?? '') !== 'TransactionCanceledException') return false;
+    const reasons = (err?.CancellationReasons as { Code?: string }[] | undefined) ?? [];
+    const failed = (i: number) => (reasons[i]?.Code ?? 'None') !== 'None';
+    return reasons.length > 1 && !failed(0) && reasons.slice(1).some((_, i) => failed(i + 1));
+  }
+
+  private publishIssued(
+    context: RequestContext,
+    schoolId: string,
+    invoiceId: string,
+    from: string,
+    to: string,
+  ): void {
     this.eventsService
       .publishInvoiceStatusChanged(
         context.tenantId,
         schoolId,
         invoiceId,
-        entity.status,
-        newStatus,
+        from,
+        to,
       )
       .catch((err) =>
         this.logger.error(`Failed to publish InvoiceStatusChanged: ${err.message}`),
       );
-
-    // Return the post-transition entity shape. We avoid an extra GetItem
-    // by composing locally — the transactional write guarantees the
-    // values we project here are the committed ones.
-    return invoiceEntityToDto({
-      ...entity,
-      status: newStatus,
-      version: entity.version + 1,
-      updatedAt: now,
-      updatedBy: context.userId,
-      gsi1sk: GSIKeyBuilder.entitySort('INVOICE', `${newStatus}#${entity.dueDate}`),
-      statusHistory: [...(entity.statusHistory ?? []), historyEntry],
-    });
   }
 
   /**
@@ -3622,6 +3679,7 @@ export class InvoicesService {
       notes?: string;
       customLineItems?: Array<{ name: string; amount: number; feeType: AdHocFeeType }>;
       skipZeroTotal?: boolean;
+      includeBalanceBroughtForward?: boolean;
     },
     context: RequestContext,
   ): Promise<{ generated: number; skipped: number; errors: string[]; resolvedStudentCount?: number }> {
@@ -3739,6 +3797,7 @@ export class InvoicesService {
               notes: dto.notes,
               customLineItems: dto.customLineItems,
               gradeLevel: gradeMemo.get(studentId) ?? undefined,
+              includeBalanceBroughtForward: dto.includeBalanceBroughtForward,
             },
             context,
             agreementMemo,
@@ -3969,6 +4028,7 @@ export class InvoicesService {
         enrollmentId: dto.enrollmentId,
         gradeLevel: snapshotGradeLevel,
         gradeLevelResolutionStatus,
+        includeBalanceBroughtForward: dto.includeBalanceBroughtForward,
         ...(agreementPlan
           ? {
               feeOverrideMode: 'agreement' as const,
