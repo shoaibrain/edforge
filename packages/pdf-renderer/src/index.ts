@@ -30,8 +30,8 @@ export * from './descriptors';
 // that only `import '@aibrains/pdf-renderer'` (the package root) get
 // `getDescriptor('INVOICE')` working transitively.
 import './descriptors/invoice';
-export { InvoicePdf } from './documents/InvoicePdf';
-export type { InvoiceTemplateConfig, InvoiceDocumentData } from './documents/InvoicePdf';
+export { InvoicePdf, totalDueSummary } from './documents/InvoicePdf';
+export type { InvoiceTemplateConfig, InvoiceDocumentData, TotalDueSummary } from './documents/InvoicePdf';
 export { invoiceDescriptor } from './descriptors/invoice';
 
 // C.1.2 — second concrete document. Same self-registration pattern as the

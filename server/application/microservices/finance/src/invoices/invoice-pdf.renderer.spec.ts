@@ -217,6 +217,40 @@ describe('renderInvoiceToPdfBuffer (Sprint C.1.5)', () => {
     },
     30_000,
   );
+  it(
+    'prints the stored balance brought forward on an issued invoice, and nothing extra without it',
+    async () => {
+      const base = { templateConfig: pabsonTemplate(), locale: 'ne-NP', branding: null, urls: undefined };
+      const plain = await renderInvoiceToPdfBuffer({
+        ...base,
+        invoice: fixtureInvoice({ status: 'issued', amountPaid: 0 }),
+      });
+      const withMemo = await renderInvoiceToPdfBuffer({
+        ...base,
+        invoice: fixtureInvoice({
+          status: 'issued',
+          amountPaid: 0,
+          balanceBroughtForward: 22550,
+          balanceBroughtForwardAsOf: '2026-11-11T08:15:00.000Z',
+        }),
+      });
+      // Once part-paid the block is withheld: the snapshot no longer adds up.
+      const partPaid = await renderInvoiceToPdfBuffer({
+        ...base,
+        invoice: fixtureInvoice({
+          status: 'partially_paid',
+          amountPaid: 0,
+          balanceBroughtForward: 22550,
+          balanceBroughtForwardAsOf: '2026-11-11T08:15:00.000Z',
+        }),
+      });
+
+      expectValidPdf(withMemo);
+      expect(withMemo.length).toBeGreaterThan(plain.length);
+      expect(partPaid.length).toBeLessThan(withMemo.length);
+    },
+    60_000,
+  );
 });
 
 // (V1 letterhead-deferred 2026-05-27 PM — Path E) The C.1.8 + C.1.9
