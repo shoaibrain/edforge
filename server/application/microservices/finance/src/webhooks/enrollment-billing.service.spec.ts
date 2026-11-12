@@ -113,6 +113,45 @@ describe('EnrollmentBillingService', () => {
   });
 
   // --------------------------------------------------------------------------
+  // F-19 / FIN-1.14 — a student academics places at another school
+  // --------------------------------------------------------------------------
+
+  it('refuses a student academics places at another school, before any account or invoice', async () => {
+    mockIdentityClient.getStudentInfo.mockResolvedValue({ firstName: 'Test', lastName: 'Student', schoolId: 'school-002' });
+
+    await expect(service.handleEnrollment(baseParams, mockContext)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'STUDENT_NOT_IN_SCHOOL' }),
+    });
+    expect(mockIdentityClient.getStudentInfo).toHaveBeenCalledWith('student-001', expect.objectContaining({ schoolId: 'school-001' }));
+    expect(mockStudentAccountsService.getOrCreate).not.toHaveBeenCalled();
+    expect(mockInvoicesService.generate).not.toHaveBeenCalled();
+  });
+
+  it('checks the school even when the event names the student', async () => {
+    mockIdentityClient.getStudentInfo.mockResolvedValue({ firstName: 'Test', lastName: 'Student', schoolId: 'school-002' });
+
+    await expect(service.handleEnrollment({ ...baseParams, studentName: 'Named' }, mockContext)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'STUDENT_NOT_IN_SCHOOL' }),
+    });
+  });
+
+  it('bills a student of this school, and keeps the provided name', async () => {
+    mockIdentityClient.getStudentInfo.mockResolvedValue({ firstName: 'Test', lastName: 'Student', schoolId: 'school-001' });
+
+    await service.handleEnrollment({ ...baseParams, studentName: 'Named' }, mockContext);
+
+    expect(mockStudentAccountsService.getOrCreate).toHaveBeenCalledWith('school-001', 'student-001', 'Named', mockContext);
+  });
+
+  it('an identity outage does not block billing (no school to compare)', async () => {
+    mockIdentityClient.getStudentInfo.mockRejectedValue(new Error('timeout'));
+
+    await expect(service.handleEnrollment({ ...baseParams, studentName: 'Named' }, mockContext)).resolves.toMatchObject({
+      accountId: 'account-001',
+    });
+  });
+
+  // --------------------------------------------------------------------------
   // Happy path
   // --------------------------------------------------------------------------
 
