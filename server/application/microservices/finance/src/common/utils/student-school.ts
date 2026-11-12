@@ -15,3 +15,22 @@ export function assertStudentInSchool(info: { schoolId?: string } | null | undef
     });
   }
 }
+
+/**
+ * For the paths with no other proof the student exists at `schoolId`
+ * (credit notes, the enrollment webhook): a student academics cannot confirm
+ * is refused too, not only one it places elsewhere.
+ */
+export function assertStudentConfirmedInSchool(
+  info: { schoolId?: string } | null | undefined,
+  studentId: string,
+  schoolId: string,
+): void {
+  if (!info) {
+    throw new NotFoundException({
+      code: FinanceErrors.STUDENT_NOT_IN_SCHOOL,
+      message: `Student ${studentId} could not be confirmed as a student of this school`,
+    });
+  }
+  assertStudentInSchool(info, studentId, schoolId);
+}
