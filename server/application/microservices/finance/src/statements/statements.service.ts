@@ -44,6 +44,13 @@ function firstOfMonth(date: string): string {
   return `${date.slice(0, 7)}-01`;
 }
 
+function byWriteOrder(a: LedgerEntryEntity, b: LedgerEntryEntity): number {
+  if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+  if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? -1 : 1;
+  if (a.entryId === b.entryId) return 0;
+  return a.entryId < b.entryId ? -1 : 1;
+}
+
 /**
  * Statement of account — "what does this family owe in total?"
  *
@@ -79,13 +86,16 @@ export class StatementsService {
    * `account.balance` is a cached projection of that same sum, so it is
    * cross-checked below but is never an input — `sumBefore` has the why.
    *
+   * Lines are in the order they were written. The ledger's sort key is
+   * `LEDGER#{date}#{uuid}`, so entries sharing a date come back in uuid order;
+   * summed forward in that order, a day with a payment read before its
+   * invoice shows a running balance far below zero. They are re-sorted by
+   * `createdAt` first. Entries written in one transaction (one payment spread
+   * over several invoices) share a `createdAt` and fall back to `entryId`.
+   *
    * Each line's displayed balance is recomputed forward from
-   * `previousBalance` rather than read off the entry. That matters because
-   * the ledger's sort key is
-   * `LEDGER#{date}#{uuid}`: entries sharing a date come back in uuid order,
-   * which need not be the order they were written, so their *stored*
-   * running balances can read out of sequence within a day. Recomputing
-   * makes the column monotonic and the statement internally consistent.
+   * `previousBalance` rather than read off the entry, so the column agrees
+   * with the figures above it whatever the stored balances say.
    */
   async getStatement(
     schoolId: string,
@@ -130,6 +140,7 @@ export class StatementsService {
       from,
       to,
     );
+    entries.sort(byWriteOrder);
 
     const before = await this.sumBefore(client, partition, accountId, from);
 
@@ -170,6 +181,8 @@ export class StatementsService {
         debit: e.debit,
         credit: e.credit,
         balance: running,
+        entryId: e.entryId,
+        createdAt: e.createdAt,
       };
     });
 
