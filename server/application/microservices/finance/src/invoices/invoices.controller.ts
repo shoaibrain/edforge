@@ -83,6 +83,34 @@ export function parseCustomLineItemsQuery(raw: string | undefined): CustomLineIt
   return result.data;
 }
 
+/**
+ * A list on a GET: comma-separated (`?gradeLevels=4,5`), repeated
+ * (`?gradeLevels=4&gradeLevels=5`) or both. Values are trimmed, blanks dropped
+ * and duplicates removed; a list with no values is `undefined`. Any other shape
+ * (`?gradeLevels[a]=4`) is a 400.
+ */
+export function parseListQuery(name: string, raw: unknown): string[] | undefined {
+  if (raw === undefined) return undefined;
+  const parts = listQueryParts(raw);
+  if (!parts) {
+    throw new BadRequestException(`${name} must be a comma-separated list or a repeated parameter`);
+  }
+  const values = new Set(parts.flatMap((part) => part.split(',')).map((value) => value.trim()).filter(Boolean));
+  return values.size > 0 ? [...values] : undefined;
+}
+
+function listQueryParts(raw: unknown): string[] | undefined {
+  if (typeof raw === 'string') return [raw];
+  // Express's qs parser hands over a parameter repeated more than 20 times as
+  // an object keyed '0', '1', … rather than an array.
+  const items = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'object' && raw !== null && Object.keys(raw).every((key) => /^\d+$/.test(key))
+      ? Object.values(raw)
+      : undefined;
+  return items?.every((item) => typeof item === 'string') ? items : undefined;
+}
+
 @Controller('finance/schools/:schoolId/invoices')
 @UseGuards(JwtAuthGuard)
 export class InvoicesController {
@@ -279,6 +307,7 @@ export class InvoicesController {
    *   ?selectionMode=students&studentIds=a,b,c  (legacy flat shape also accepted)
    *   ?selectionMode=grades&gradeLevels=4,5     (or gradeLevels=ALL)
    *   ?feeStructureIds=fs1,fs2&billingPeriod=2026-04  (for duplicate detection)
+   * A list may also be a repeated param (`?gradeLevels=4&gradeLevels=5`).
    *
    * `?detail=lines` (with `academicYear`) also prices every student through
    * the generation planner: each `students[]` row gains `status`, `lines` and
@@ -293,9 +322,9 @@ export class InvoicesController {
   async bulkPreview(
     @Param('schoolId') schoolId: string,
     @Query('selectionMode') selectionMode: string,
-    @Query('studentIds') studentIdsCsv: string,
-    @Query('gradeLevels') gradeLevelsCsv: string,
-    @Query('feeStructureIds') feeStructureIdsCsv: string,
+    @Query('studentIds') studentIdsRaw: unknown,
+    @Query('gradeLevels') gradeLevelsRaw: unknown,
+    @Query('feeStructureIds') feeStructureIdsRaw: unknown,
     @Query('billingPeriod') billingPeriod: string,
     @Query('academicYear') academicYear: string,
     @Query('customLineItems') customLineItemsJson: string,
@@ -346,9 +375,9 @@ export class InvoicesController {
     const context = buildRequestContext(tenant, req, schoolId);
     return this.invoicesService.bulkPreview(schoolId, {
       selectionMode: selectionMode as 'students' | 'grades' | undefined,
-      studentIds: studentIdsCsv ? studentIdsCsv.split(',').filter(Boolean) : undefined,
-      gradeLevels: gradeLevelsCsv ? gradeLevelsCsv.split(',').filter(Boolean) : undefined,
-      feeStructureIds: feeStructureIdsCsv ? feeStructureIdsCsv.split(',').filter(Boolean) : [],
+      studentIds: parseListQuery('studentIds', studentIdsRaw),
+      gradeLevels: parseListQuery('gradeLevels', gradeLevelsRaw),
+      feeStructureIds: parseListQuery('feeStructureIds', feeStructureIdsRaw) ?? [],
       billingPeriod: billingPeriod || undefined,
       academicYear: academicYear || undefined,
       customLineItems: parseCustomLineItemsQuery(customLineItemsJson),
