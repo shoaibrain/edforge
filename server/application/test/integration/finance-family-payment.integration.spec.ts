@@ -43,6 +43,7 @@ import { DynamoDBClientService } from '../../microservices/finance/src/common/se
 import { EntityKeyBuilder, GSIKeyBuilder } from '../../microservices/finance/src/common/entities/base.entity';
 import type { InvoiceEntity } from '../../microservices/finance/src/common/entities/invoice.entity';
 import type { PaymentEntity } from '../../microservices/finance/src/common/entities/payment.entity';
+import { financeAuditStub, financeEventsStub, financeIdentityStub } from './finance-stubs';
 
 const ENDPOINT = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566';
 const TABLE = `edforge-finance-fb47-${Date.now()}`;
@@ -247,19 +248,12 @@ describe('FB-4.7 — multi-target family payment against local DynamoDB', () => 
     const ddbService = new DynamoDBClientService();
     jest.spyOn(ddbService, 'getClient').mockResolvedValue(docClient);
 
-    const identityStub = {
-      getStudentInfo: jest.fn().mockResolvedValue(null),
-      getUserDisplayName: jest.fn().mockResolvedValue('Operator One'),
-      getSchoolName: jest.fn().mockResolvedValue(null),
-    } as any;
-    const eventsStub = {
-      publishPaymentCompleted: jest.fn().mockResolvedValue(undefined),
-      publishRefundProcessed: jest.fn().mockResolvedValue(undefined),
-    } as any;
-    const financeAuditStub = { emit: jest.fn().mockResolvedValue(undefined) } as any;
+    const identityStub = financeIdentityStub();
+    const eventsStub = financeEventsStub();
+    const auditStub = financeAuditStub();
 
     // Real transact-item builders all the way down.
-    const studentAccountsService = new StudentAccountsService(ddbService, identityStub, financeAuditStub);
+    const studentAccountsService = new StudentAccountsService(ddbService, identityStub, auditStub);
     invoicesService = new InvoicesService(
       ddbService,
       eventsStub,

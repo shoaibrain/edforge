@@ -1,0 +1,629 @@
+/**
+ * Finance audit — characterization and invariant tests against a REAL local
+ * DynamoDB. Companion to docs/finance/EDFORGE_FINANCE_MODULE_AUDIT.md.
+ *
+ * What this is. Each scenario drives the real InvoicesService,
+ * PaymentsService, StudentAccountsService and StatementsService (only the
+ * credential hop, identity and events are stubbed), then checks the books
+ * with arithmetic that is INDEPENDENT of the code under audit: figures are
+ * re-derived here from the raw rows, in integer paisa.
+ *
+ * Two kinds of test:
+ *   - `it(...)`          pins behaviour the audit found correct, or records
+ *                        current behaviour whose rightness is a policy call.
+ *   - `it.failing(...)`  states the behaviour the audit expects and currently
+ *                        does NOT get. Each is a minimal reproduction of a
+ *                        numbered finding (F-xx). When the finding is fixed
+ *                        the test starts passing, `it.failing` turns red, and
+ *                        the marker is removed.
+ *
+ * Run (see ./jest.config.js for starting a local DynamoDB):
+ *   cd server/application
+ *   NODE_OPTIONS=--experimental-vm-modules LOCALSTACK_ENDPOINT=http://localhost:8000 \
+ *     npx jest --config test/integration/jest.config.js finance-audit-characterization
+ */
+
+import 'reflect-metadata';
+import { CreateTableCommand, DeleteTableCommand, DynamoDBClient, ListTablesCommand } from '@aws-sdk/client-dynamodb';
+import { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { recordManualPaymentSchema, createRefundSchema } from '@aibrains/shared-types';
+import { PaymentsService } from '../../microservices/finance/src/payments/payments.service';
+import { InvoicesService } from '../../microservices/finance/src/invoices/invoices.service';
+import { StudentAccountsService } from '../../microservices/finance/src/student-accounts/student-accounts.service';
+import { StatementsService } from '../../microservices/finance/src/statements/statements.service';
+import { PaymentSweepService } from '../../microservices/finance/src/common/services/payment-sweep.service';
+import { createPaymentEntity } from '../../microservices/finance/src/common/entities/payment.entity';
+import { DynamoDBClientService } from '../../microservices/finance/src/common/services/dynamodb-client.service';
+import { EntityKeyBuilder, GSIKeyBuilder } from '../../microservices/finance/src/common/entities/base.entity';
+import { createInvoiceEntity } from '../../microservices/finance/src/common/entities/invoice.entity';
+import { localIsoDate } from '../../microservices/finance/src/common/utils/local-date.util';
+import { booksFigures, checkBooks, paisa, type BooksRows } from './finance-books';
+import { financeAuditStub, financeEventsStub, financeIdentityStub } from './finance-stubs';
+
+const ENDPOINT = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566';
+const TABLE = `edforge-finance-audit-${Date.now()}`;
+const TIME_ZONE = 'Asia/Kathmandu';
+
+const TENANT = 'aaaaaaaa-1111-4111-8111-111111111111';
+const SCHOOL = 'bbbbbbbb-2222-4222-8222-222222222222';
+
+const ctx = {
+  tenantId: TENANT,
+  userId: 'operator-1',
+  email: 'ops@example.com',
+  role: 'TenantAdmin',
+  jwtToken: 'test-jwt',
+  schoolId: SCHOOL,
+} as any;
+
+
+describe('finance audit characterization (real local DynamoDB)', () => {
+  let rawClient: DynamoDBClient;
+  let docClient: DynamoDBDocumentClient;
+  let accounts: StudentAccountsService;
+  let invoices: InvoicesService;
+  let payments: PaymentsService;
+  let statements: StatementsService;
+  let sweep: PaymentSweepService;
+
+  let studentSeq = 0;
+  let invoiceSeq = 0;
+
+  async function getRow(entityKey: string): Promise<Record<string, any>> {
+    const res = await docClient.send(new GetCommand({ TableName: TABLE, Key: { tenantId: TENANT, entityKey } }));
+    if (!res.Item) throw new Error(`row ${entityKey} not found`);
+    return res.Item;
+  }
+
+  async function rows(prefix: string): Promise<Record<string, any>[]> {
+    const out: Record<string, any>[] = [];
+    let key: Record<string, any> | undefined;
+    do {
+      const res = await docClient.send(
+        new QueryCommand({
+          TableName: TABLE,
+          KeyConditionExpression: 'tenantId = :t AND begins_with(entityKey, :p)',
+          ExpressionAttributeValues: { ':t': TENANT, ':p': prefix },
+          ExclusiveStartKey: key,
+        }),
+      );
+      out.push(...(res.Items ?? []));
+      key = res.LastEvaluatedKey;
+    } while (key);
+    return out;
+  }
+
+  /** A fresh student with an empty billing account. */
+  async function newStudent() {
+    const n = ++studentSeq;
+    const studentId = `cccccccc-3333-4333-8333-${String(n).padStart(12, '0')}`;
+    const account = await accounts.getOrCreate(SCHOOL, studentId, `Student ${n}`, ctx);
+    const accountKey = EntityKeyBuilder.billingAccount(SCHOOL, studentId);
+    return {
+      studentId,
+      accountId: account.accountId,
+      account: () => getRow(accountKey),
+      ledger: () => rows(`LEDGER#${account.accountId}#`),
+      invoices: async () => (await rows(`INVOICE#${SCHOOL}#`)).filter(i => i.studentId === studentId),
+    };
+  }
+  type Student = Awaited<ReturnType<typeof newStudent>>;
+
+  /** Saves a draft with the entity factory, then issues it through the service (one transaction). */
+  async function issueInvoice(student: Student, amount: number): Promise<string> {
+    const n = ++invoiceSeq;
+    const draft = createInvoiceEntity(
+      TENANT,
+      SCHOOL,
+      {
+        invoiceNumber: `INV-AUD-${String(n).padStart(4, '0')}`,
+        studentAccountId: student.accountId,
+        studentId: student.studentId,
+        studentName: 'Audit Student',
+        schoolName: 'Audit School',
+        academicYear: '2083',
+        lineItems: [
+          {
+            id: 'li-1',
+            feeStructureId: 'fs-1',
+            description: 'Stationery kit',
+            amount,
+            quantity: 1,
+            discount: 0,
+            taxRate: 0,
+            taxAmount: 0,
+            total: amount,
+          } as any,
+        ],
+        subtotal: amount,
+        taxTotal: 0,
+        discountTotal: 0,
+        grandTotal: amount,
+        dueDate: '2026-12-15',
+        issuedDate: localIsoDate(TIME_ZONE),
+        status: 'draft',
+        currency: 'NPR',
+      },
+      ctx.userId,
+    );
+    await docClient.send(new PutCommand({ TableName: TABLE, Item: draft }));
+    await invoices.issue(SCHOOL, draft.invoiceId, ctx);
+    return draft.invoiceId;
+  }
+
+  const invoiceRow = (invoiceId: string) => getRow(EntityKeyBuilder.invoice(SCHOOL, invoiceId));
+  const pay = (invoiceId: string, amount: number, extra: Record<string, unknown> = {}) =>
+    payments.recordManualPayment(SCHOOL, { invoiceId, gateway: 'cash', amount, ...extra } as any, ctx);
+
+  /**
+   * The books, re-derived from raw rows. Independent of the services: it reads
+   * the table and adds up.
+   *
+   *   ledgerVsBalance     Σ(ledger debit − credit) − account.balance
+   *   documentsVsBalance  Σ amountDue(live posted invoices) + opening remaining − account.balance
+   *
+   * Both are 0 paisa when the account balance is explained by its ledger and
+   * by the documents a family can actually be asked to pay.
+   */
+  async function books(student: Student) {
+    const rows = {
+      account: (await student.account()) as BooksRows['account'],
+      ledger: (await student.ledger()) as unknown as BooksRows['ledger'],
+      invoices: (await student.invoices()) as unknown as BooksRows['invoices'],
+    };
+    const f = booksFigures(rows);
+    return {
+      balance: f.balance,
+      rawBalance: rows.account.balance,
+      totalPaid: f.totalPaid,
+      ledgerVsBalance: f.ledgerSum - f.balance,
+      documentsVsBalance: f.openInvoices + f.openingRemaining - f.balance,
+      openingRemaining: f.openingRemaining,
+      violations: checkBooks(rows).map((v) => v.invariant),
+    };
+  }
+
+  beforeAll(async () => {
+    rawClient = new DynamoDBClient({
+      endpoint: ENDPOINT,
+      region: 'us-east-1',
+      credentials: { accessKeyId: 'test', secretAccessKey: 'test' },
+    });
+    try {
+      await rawClient.send(new ListTablesCommand({ Limit: 1 }));
+    } catch (error) {
+      throw new Error(
+        `Local DynamoDB is not reachable at ${ENDPOINT}. See test/integration/jest.config.js. ` +
+          `Underlying error: ${(error as Error).message}`,
+      );
+    }
+
+    const index = (n: number) => ({
+      IndexName: `GSI${n}`,
+      KeySchema: [
+        { AttributeName: `gsi${n}pk`, KeyType: 'HASH' as const },
+        { AttributeName: `gsi${n}sk`, KeyType: 'RANGE' as const },
+      ],
+      Projection: { ProjectionType: 'ALL' as const },
+    });
+    await rawClient.send(
+      new CreateTableCommand({
+        TableName: TABLE,
+        BillingMode: 'PAY_PER_REQUEST',
+        KeySchema: [
+          { AttributeName: 'tenantId', KeyType: 'HASH' },
+          { AttributeName: 'entityKey', KeyType: 'RANGE' },
+        ],
+        AttributeDefinitions: [
+          { AttributeName: 'tenantId', AttributeType: 'S' },
+          { AttributeName: 'entityKey', AttributeType: 'S' },
+          ...[1, 2].flatMap(n => [
+            { AttributeName: `gsi${n}pk`, AttributeType: 'S' as const },
+            { AttributeName: `gsi${n}sk`, AttributeType: 'S' as const },
+          ]),
+        ],
+        GlobalSecondaryIndexes: [index(1), index(2)],
+      }),
+    );
+    docClient = DynamoDBDocumentClient.from(rawClient, { marshallOptions: { removeUndefinedValues: true } });
+
+    process.env.TABLE_NAME = TABLE;
+    const ddb = new DynamoDBClientService();
+    jest.spyOn(ddb, 'getClient').mockResolvedValue(docClient);
+    jest.spyOn(ddb, 'getSystemClient').mockReturnValue(docClient);
+
+    const identity = financeIdentityStub({ getTenantTimezone: jest.fn().mockResolvedValue(TIME_ZONE) });
+    const events = financeEventsStub();
+    const audit = financeAuditStub();
+    const logo = { optimize: jest.fn(async (u: any) => u) } as any;
+    let receipt = 0;
+    const sequence = {
+      nextInvoiceNumber: jest.fn(),
+      nextReceiptNumber: jest.fn(async () => `RCP-AUD-${String(++receipt).padStart(4, '0')}`),
+    } as any;
+
+    accounts = new StudentAccountsService(ddb, identity, audit);
+    invoices = new InvoicesService(
+      ddb,
+      events,
+      identity,
+      { getSettings: jest.fn().mockResolvedValue(null) } as any,
+      sequence,
+      { getByIds: jest.fn().mockResolvedValue([]) } as any,
+      accounts,
+      logo,
+    );
+    // A gateway that confirms every payment it is asked about.
+    const gatewayRegistry = {
+      hasAdapter: jest.fn().mockReturnValue(true),
+      getAdapter: jest.fn().mockReturnValue({
+        verifyPayment: jest.fn().mockResolvedValue({ success: true, status: 'completed', gatewayTransactionId: 'GW-TXN-1' }),
+      }),
+    } as any;
+    const gatewayConfigs = { getEntity: jest.fn().mockResolvedValue({ isEnabled: true }) } as any;
+    payments = new PaymentsService(ddb, events, sequence, invoices, accounts, gatewayRegistry, gatewayConfigs, identity, logo);
+    sweep = new PaymentSweepService(ddb, gatewayRegistry, sequence);
+    statements = new StatementsService(ddb, accounts, identity, logo);
+  });
+
+  afterAll(async () => {
+    try {
+      await rawClient?.send(new DeleteTableCommand({ TableName: TABLE }));
+    } catch {
+      // best-effort cleanup
+    }
+    rawClient?.destroy();
+  });
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // Behaviour the audit found correct. Keep these green.
+  // ──────────────────────────────────────────────────────────────────────────
+  describe('sound today', () => {
+    it('issue, part-pay, pay off: receivable, invoice and ledger agree at every step', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 4000);
+      expect(await books(s)).toMatchObject({ balance: 400000, ledgerVsBalance: 0, documentsVsBalance: 0 });
+
+      await pay(inv, 1500);
+      expect(await invoiceRow(inv)).toMatchObject({ status: 'partially_paid', amountPaid: 1500, amountDue: 2500 });
+      expect(await books(s)).toMatchObject({ balance: 250000, totalPaid: 150000, ledgerVsBalance: 0, documentsVsBalance: 0 });
+
+      await pay(inv, 2500);
+      expect(await invoiceRow(inv)).toMatchObject({ status: 'paid', amountPaid: 4000, amountDue: 0 });
+      expect(await books(s)).toMatchObject({ balance: 0, totalPaid: 400000, ledgerVsBalance: 0, documentsVsBalance: 0 });
+    });
+
+    it('void puts the receivable back and takes the money out of totalPaid, with new rows only', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 900);
+      const p = await pay(inv, 100);
+      const before = (await s.ledger()).map(e => ({ ...e }));
+
+      await payments.voidPayment(SCHOOL, p.id, 'keyed against the wrong student', ctx);
+
+      expect(await invoiceRow(inv)).toMatchObject({ status: 'issued', amountPaid: 0, amountDue: 900 });
+      expect(await books(s)).toMatchObject({ balance: 90000, totalPaid: 0, ledgerVsBalance: 0, documentsVsBalance: 0 });
+      // Append-only: the two earlier entries are byte-identical, one was added.
+      const after = await s.ledger();
+      expect(after).toHaveLength(before.length + 1);
+      for (const row of before) expect(after.find(e => e.entryId === row.entryId)).toEqual(row);
+      // A voided payment is refused a second void: the money cannot come back twice.
+      await expect(payments.voidPayment(SCHOOL, p.id, 'again', ctx)).rejects.toMatchObject({
+        response: { code: 'PAYMENT_VOID_NOT_COMPLETED' },
+      });
+    });
+
+    it('cancelling a part-paid invoice forgives only what is unpaid; voiding its payment afterwards re-bills nothing', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 3000);
+      const p = await pay(inv, 1500);
+
+      await invoices.update(SCHOOL, inv, { status: 'cancelled' } as any, ctx);
+      expect(await invoiceRow(inv)).toMatchObject({ status: 'cancelled', amountPaid: 1500, amountDue: 0 });
+      expect(await books(s)).toMatchObject({ balance: 0, totalPaid: 150000, ledgerVsBalance: 0, documentsVsBalance: 0 });
+
+      await payments.voidPayment(SCHOOL, p.id, 'cheque returned', ctx);
+      expect(await invoiceRow(inv)).toMatchObject({ status: 'cancelled', amountPaid: 0, amountDue: 0 });
+      expect(await books(s)).toMatchObject({ balance: 0, totalPaid: 0, ledgerVsBalance: 0, documentsVsBalance: 0 });
+    });
+
+    it('write-off (from overdue) removes exactly the unpaid receivable and counts nothing as paid', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 1500);
+      await invoices.update(SCHOOL, inv, { status: 'overdue' } as any, ctx);
+      await invoices.update(SCHOOL, inv, { status: 'written_off' } as any, ctx);
+
+      expect(await invoiceRow(inv)).toMatchObject({ status: 'written_off', amountDue: 0 });
+      expect(await books(s)).toMatchObject({ balance: 0, totalPaid: 0, ledgerVsBalance: 0, documentsVsBalance: 0 });
+      const writeOff = (await s.ledger()).find(e => e.entryType === 'write_off');
+      expect(writeOff).toMatchObject({ debit: -1500, credit: 0 });
+    });
+
+    it('a paid invoice can be neither cancelled nor written off, and status cannot be edited to paid', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 2000);
+      const unpaid = await issueInvoice(s, 2000);
+      await pay(inv, 2000);
+      for (const status of ['cancelled', 'written_off']) {
+        await expect(invoices.update(SCHOOL, inv, { status } as any, ctx)).rejects.toMatchObject({
+          response: { code: 'INVOICE_STATUS_TRANSITION' },
+        });
+      }
+      await expect(invoices.update(SCHOOL, unpaid, { status: 'paid' } as any, ctx)).rejects.toMatchObject({
+        response: { code: 'INVOICE_STATUS_TRANSITION' },
+      });
+    });
+
+    it('the same idempotency key records one payment, however often it is sent', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 900);
+      const idempotencyKey = '99999999-9999-4999-8999-999999999999';
+      const first = await pay(inv, 100, { idempotencyKey });
+      const second = await pay(inv, 100, { idempotencyKey });
+      expect(second.id).toBe(first.id);
+      expect(await invoiceRow(inv)).toMatchObject({ amountPaid: 100, amountDue: 800 });
+      expect(await books(s)).toMatchObject({ balance: 80000, ledgerVsBalance: 0, documentsVsBalance: 0 });
+    });
+
+    it('two cashiers paying one invoice in full at the same instant: one payment lands, never two', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 4000);
+      const results = await Promise.allSettled([pay(inv, 4000), pay(inv, 4000)]);
+      expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+      expect(await invoiceRow(inv)).toMatchObject({ status: 'paid', amountPaid: 4000, amountDue: 0 });
+      expect(await books(s)).toMatchObject({ balance: 0, totalPaid: 400000, ledgerVsBalance: 0, documentsVsBalance: 0 });
+      expect((await rows(`PAYMENT#${SCHOOL}#`)).filter(p => p.invoiceId === inv)).toHaveLength(1);
+    });
+
+    it('a statement is rebuilt from the ledger: its totals tie out, its closing equals the account, and it is repeatable', async () => {
+      const s = await newStudent();
+      const a = await issueInvoice(s, 4000);
+      const b = await issueInvoice(s, 900);
+      const p = await pay(a, 4000);
+      await pay(b, 100);
+      await payments.voidPayment(SCHOOL, p.id, 'wrong invoice', ctx);
+      const today = localIsoDate(TIME_ZONE);
+
+      const one = await statements.getStatement(SCHOOL, s.accountId, ctx, { from: today, to: today });
+      const two = await statements.getStatement(SCHOOL, s.accountId, ctx, { from: today, to: today });
+
+      expect({ ...two, generatedAt: one.generatedAt }).toEqual(one);
+      expect(one.truncated).toBe(false);
+      expect(paisa(one.previousBalance)).toBe(0);
+      // Independent sums over the raw ledger rows.
+      const ledger = await s.ledger();
+      expect(paisa(one.periodCharges)).toBe(ledger.reduce((t, e) => t + paisa(e.debit), 0));
+      expect(paisa(one.periodPayments)).toBe(ledger.reduce((t, e) => t + paisa(e.credit), 0));
+      expect(paisa(one.closingBalance)).toBe(paisa(one.previousBalance) + paisa(one.periodCharges) - paisa(one.periodPayments));
+      expect(paisa(one.closingBalance)).toBe((await books(s)).balance);
+      expect(paisa(one.lines[one.lines.length - 1].balance)).toBe(paisa(one.closingBalance));
+      // Lines come in the order they were written: each invoice before anything paid against it.
+      const descriptions = one.lines.map(l => l.description);
+      const at = (needle: RegExp) => descriptions.findIndex(d => needle.test(d));
+      expect(at(/INV-AUD-\d+ issued/)).toBe(0);
+      expect(at(/voided/)).toBe(descriptions.length - 1);
+      expect(one.lines.map(l => l.createdAt)).toEqual([...one.lines.map(l => l.createdAt)].sort());
+    });
+  });
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // Current behaviour whose rightness is an accounting-policy decision.
+  // ──────────────────────────────────────────────────────────────────────────
+  describe('current behaviour to be decided (policy)', () => {
+    it('no credit on account: money beyond the invoice and previous balance is refused', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 4000);
+      await expect(pay(inv, 5000)).rejects.toMatchObject({ response: { code: 'PAYMENT_EXCEEDS_ALLOCATABLE' } });
+      expect(await books(s)).toMatchObject({ balance: 400000, totalPaid: 0, ledgerVsBalance: 0 });
+    });
+
+    it('a back-dated payment keeps its paid date on the receipt but posts to the ledger on the day it is keyed', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 900);
+      const p = await pay(inv, 100, { paidDate: '2026-01-15' });
+      expect(p.paidAt).toBe('2026-01-15');
+      const credit = (await s.ledger()).find(e => e.entryType === 'payment');
+      expect(credit?.date).toBe(localIsoDate(TIME_ZONE));
+    });
+
+    it('a previous (opening) balance is dated the day it is keyed, so it reads as a charge of the current period', async () => {
+      const s = await newStudent();
+      await accounts.setOpeningBalance(SCHOOL, s.accountId, 2000, '2026-10-29', 'Previous due', ctx);
+      const today = localIsoDate(TIME_ZONE);
+      const statement = await statements.getStatement(SCHOOL, s.accountId, ctx, { from: today, to: today });
+
+      expect(paisa(statement.previousBalance)).toBe(0);
+      expect(paisa(statement.periodCharges)).toBe(200000);
+      expect(statement.lines[0]).toMatchObject({ entryType: 'opening_balance', date: today, debit: 2000 });
+      expect(statement.lines[0].description).toContain('as of 2026-10-29');
+      expect(await books(s)).toMatchObject({ balance: 200000, ledgerVsBalance: 0, documentsVsBalance: 0 });
+    });
+
+    it('a previous balance can be added to an account that already carries EdForge invoices', async () => {
+      const s = await newStudent();
+      await issueInvoice(s, 20000);
+      // Nothing checks whether these 2,000 are already inside the 20,000 invoiced above.
+      await accounts.setOpeningBalance(SCHOOL, s.accountId, 2000, '2026-10-29', 'Previous due', ctx);
+      expect(await books(s)).toMatchObject({ balance: 2200000, ledgerVsBalance: 0, documentsVsBalance: 0 });
+    });
+  });
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // Findings. Each `it.failing` states the expected behaviour; see the audit.
+  // ──────────────────────────────────────────────────────────────────────────
+  describe('findings (expected behaviour, not met today)', () => {
+    /**
+     * F-01. The sample statement's "Stationery kit price reduced by supplier —
+     * refunding difference" case. The family paid 4,000 in full; the price
+     * fell by 1,000; 1,000 is handed back. They then owe nothing.
+     *
+     * Today a refund only undoes the payment: the invoice still bills 4,000,
+     * so it drops back to part-paid with 1,000 due and the account balance
+     * rises by 1,000. Nothing reduces the charge (credit-note apply is
+     * disabled; a paid invoice cannot be cancelled).
+     */
+    it.failing('F-01 refunding a price reduction on a paid invoice leaves the family owing nothing', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 4000);
+      const p = await pay(inv, 4000);
+
+      await payments.refund(
+        SCHOOL,
+        p.id,
+        { amount: 1000, reason: 'Stationery kit price reduced by supplier — refunding difference' },
+        ctx,
+      );
+
+      const after = await books(s);
+      // Money out of the till is recorded correctly either way…
+      expect(after.totalPaid).toBe(300000);
+      expect(after.ledgerVsBalance).toBe(0);
+      // …but the family owes nothing, and today the books say 1,000.
+      expect(after.balance).toBe(0);
+      expect(await invoiceRow(inv)).toMatchObject({ amountDue: 0 });
+    });
+
+    /**
+     * F-02. A parent pays online, the gateway takes the money, and the browser
+     * never returns to EdForge. The scheduled sweep finds the pending payment,
+     * confirms it with the gateway and marks it completed with a receipt
+     * number, leaving "invoice/ledger reconciliation" to the reconcile
+     * endpoint. That endpoint treats `completed` as final and does nothing.
+     */
+    it.failing('F-02 an online payment confirmed by the sweep reaches the invoice and the ledger', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 4000);
+      const pending = createPaymentEntity(
+        TENANT,
+        SCHOOL,
+        {
+          invoiceId: inv,
+          studentAccountId: s.accountId,
+          studentId: s.studentId,
+          amount: 4000,
+          currency: 'NPR',
+          gateway: 'esewa',
+          gatewaySessionId: 'session-1',
+          paidBy: 'parent-1',
+        } as any,
+        'parent-1',
+      );
+      const anHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+      await docClient.send(new PutCommand({ TableName: TABLE, Item: { ...pending, createdAt: anHourAgo } }));
+      await docClient.send(
+        new PutCommand({
+          TableName: TABLE,
+          Item: { tenantId: TENANT, entityKey: EntityKeyBuilder.gatewayConfig(SCHOOL, 'esewa'), isEnabled: true },
+        }),
+      );
+      expect(pending.gsi1pk).toBe(GSIKeyBuilder.schoolScope(TENANT, SCHOOL));
+
+      const swept = await sweep.sweep();
+      expect(swept.completed).toBe(1);
+      const payment = await getRow(pending.entityKey);
+      expect(payment).toMatchObject({ status: 'completed' });
+      expect(payment.receiptNumber).toBeTruthy();
+
+      // The documented follow-up step.
+      await payments.reconcilePayment(SCHOOL, pending.paymentId, ctx);
+
+      // 4,000 was received and receipted, so the invoice is paid and the family owes nothing.
+      expect(await invoiceRow(inv)).toMatchObject({ status: 'paid', amountDue: 0 });
+      expect(await books(s)).toMatchObject({ balance: 0, totalPaid: 400000 });
+    });
+
+    /**
+     * F-04. Revising a previous balance below what has already been paid
+     * against it. 2,000 carried forward, 1,500 collected against it, then the
+     * operator corrects the carry-forward to 1,000.
+     */
+    it.failing('F-04 a previous balance cannot be revised below what was already collected against it', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 1000);
+      await accounts.setOpeningBalance(SCHOOL, s.accountId, 2000, '2026-10-29', undefined, ctx);
+      await pay(inv, 2500); // 1,000 to the invoice, 1,500 to the previous balance
+      expect(await s.account()).toMatchObject({ openingBalance: 2000, openingBalanceSettled: 1500, balance: 500 });
+
+      await accounts.setOpeningBalance(SCHOOL, s.accountId, 1000, '2026-10-29', undefined, ctx).catch(() => undefined);
+
+      const account = await s.account();
+      const after = await books(s);
+      // Whatever the policy (refuse, or record the 500 as a credit), these must hold:
+      expect(paisa(account.openingBalanceSettled ?? 0)).toBeLessThanOrEqual(paisa(account.openingBalance ?? 0));
+      expect(after.documentsVsBalance).toBe(0);
+    });
+
+    /**
+     * F-05. Balances are IEEE doubles added without rounding. Two invoices of
+     * 0.10 and 0.20, each paid in full, leave a balance that is not zero.
+     */
+    it.failing('F-05 an account whose invoices are all paid has a balance of exactly zero', async () => {
+      const s = await newStudent();
+      const a = await issueInvoice(s, 0.1);
+      const b = await issueInvoice(s, 0.2);
+      await pay(a, 0.1);
+      await pay(b, 0.2);
+
+      const after = await books(s);
+      expect(after.balance).toBe(0); // rounds to zero paisa…
+      expect(after.rawBalance).toBe(0); // …but the stored number is 2.78e-17,
+      // which is what `balance > 0` filters and the school summary compare against.
+      const summary = await accounts.getSummary(SCHOOL, ctx);
+      const withBalance = (await accounts.list(SCHOOL, ctx, { hasOutstandingBalance: true, limit: 500 })).items;
+      expect(withBalance.map(x => x.studentId)).not.toContain(s.studentId);
+      expect(summary.accountsWithBalance).toBe(withBalance.length);
+    });
+
+    /**
+     * F-05. The same float arithmetic in the refund ceiling: 50.10 + 50.20 is
+     * 100.30000000000001, which is "more than" the 100.30 that was paid.
+     */
+    it.failing('F-05 a payment of 100.30 can be refunded as 50.10 and then 50.20', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 100.3);
+      const p = await pay(inv, 100.3);
+      await payments.refund(SCHOOL, p.id, { amount: 50.1, reason: 'first half' }, ctx);
+      await payments.refund(SCHOOL, p.id, { amount: 50.2, reason: 'second half' }, ctx);
+      expect((await getRow(EntityKeyBuilder.payment(SCHOOL, p.id))).status).toBe('refunded');
+    });
+
+    /**
+     * F-06. Request contracts. Amounts may carry fractions of a paisa, and a
+     * manual payment's `paidDate` is any string at all; it is stored as
+     * `paidAt` and becomes part of an index sort key.
+     */
+    it.failing('F-06 amounts finer than one paisa are refused at the boundary', () => {
+      const base = { invoiceId: '00000000-0000-4000-8000-000000000001', gateway: 'cash' };
+      expect(recordManualPaymentSchema.safeParse({ ...base, amount: 10.005 }).success).toBe(false);
+      expect(createRefundSchema.safeParse({ amount: 0.001, reason: 'x' }).success).toBe(false);
+    });
+
+    /**
+     * F-07. "Today" for a previous balance's as-of date is the UTC day, while
+     * ledger dates and statements use the school's day. From midnight to 05:45
+     * in Kathmandu the two differ, and the operator's own today is "the future".
+     */
+    it.failing('F-07 a previous balance as of the school\'s own today is accepted just after local midnight', async () => {
+      const s = await newStudent();
+      const timersNotFaked = [
+        'hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate',
+        'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout',
+      ] as const;
+      // 00:45 on 13 Nov in Kathmandu; still 12 Nov in UTC.
+      jest.useFakeTimers({ doNotFake: [...timersNotFaked], now: new Date('2026-11-12T19:00:00.000Z') });
+      try {
+        expect(localIsoDate(TIME_ZONE)).toBe('2026-11-13');
+        await accounts.setOpeningBalance(SCHOOL, s.accountId, 2000, '2026-11-13', undefined, ctx);
+      } finally {
+        jest.useRealTimers();
+      }
+      expect(await books(s)).toMatchObject({ balance: 200000 });
+    });
+
+    it.failing('F-06 a manual payment refuses a paidDate that is not a date, or lies in the future', () => {
+      const base = { invoiceId: '00000000-0000-4000-8000-000000000001', gateway: 'cash', amount: 100 };
+      expect(recordManualPaymentSchema.safeParse({ ...base, paidDate: 'yesterday-ish' }).success).toBe(false);
+      expect(recordManualPaymentSchema.safeParse({ ...base, paidDate: '2099-01-01' }).success).toBe(false);
+    });
+  });
+});

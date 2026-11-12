@@ -1,0 +1,125 @@
+# Finance policy decisions — V1
+
+**Status:** PROPOSED. The owner confirms or changes each row in review; the PR that merges this file
+is the decision record.
+**Context:** [production readiness plan](../FINANCE_PRODUCTION_READINESS_PLAN.md) task FIN-0.1;
+evidence in [the finance audit](../EDFORGE_FINANCE_MODULE_AUDIT.md) §12.
+
+Each decision gives today's behaviour, the proposed V1 rule, and the plan tasks that implement it.
+"Later" means the behaviour stays as it is today and the item moves to the roadmap.
+
+## Decided for V1
+
+### D-2 — Cancelling an invoice that has payments
+
+- **Today:** a part-paid invoice can be cancelled. The unpaid remainder is reversed and the money already
+  collected stays with the school, with no credit and no warning (audit F-18). A paid invoice cannot be
+  cancelled.
+- **Proposed:** an invoice holding payments (`amountPaid > 0`) cannot be cancelled. The cashier voids or
+  refunds the payments first, then cancels. This needs no credit-balance feature.
+- **Implements:** FIN-2.22 (backend), FIN-2.23 (frontend).
+
+### D-3 — Two refund modes
+
+- **Today:** a refund only undoes a payment, so the refunded amount becomes due again (audit F-01).
+- **Proposed:** two explicit modes.
+  - **Price reduced:** lower the charge and return the difference. The balance is unchanged.
+  - **Return money:** the charge stands and the amount becomes due again.
+  - The cashier chooses the mode; the dialog states the consequence of each.
+- **Implements:** FIN-3.7 (interim warning), FIN-5.4–5.8.
+
+### D-4 — Posting date, effective date, backdating
+
+- **Today:** the ledger is dated the day an entry is keyed. A payment's `paidDate` is free text.
+- **Proposed:**
+  - Ledger entries stay dated by posting day, in the school's timezone. Statements and periods follow
+    posting dates.
+  - `paidDate` must be a real date, not in the future. It is shown on receipts.
+  - Opening balances also carry an effective (`asOf`) date, shown on statements.
+  - A backdating window is a tenant setting, **off** by default.
+  - No period close in V1.
+- **Implements:** FIN-3.1–3.3, FIN-3.16, FIN-6.4, FIN-8.4.
+
+### D-9 — Write-off
+
+- **Today:** only `overdue` invoices can be written off, by anyone with `billing:edit`, with no reason.
+- **Proposed:**
+  - Write-off is allowed from `overdue` and `partially_paid`, for the unpaid remainder only, with a
+    reason.
+  - Approvers: Principal or TenantAdmin.
+  - Classified as bad debt (`write_off` entry type) until a chart of accounts exists.
+- **Implements:** FIN-5.2, FIN-5.3, FIN-5.10.
+
+### D-10 — When an opening balance may be set
+
+- **Today:** at any time, on any account, even one with EdForge history (audit F-13).
+- **Proposed:**
+  - Set freely while the account has no issued invoice or payment.
+  - On an account with history, require explicit confirmation (`confirmExistingHistory`) and a note.
+  - Never allow a revision below what has already been collected.
+- **Implements:** FIN-6.1–6.3, FIN-6.6.
+
+### D-11 — Statement detail shown to parents
+
+- **Today:** two net totals ("Charges", "Payments received"), and two figures both called "carry-forward".
+- **Proposed:**
+  - Show gross charges, adjustments, write-offs, gross receipts, voids and refunds separately.
+  - Label "Balance brought forward" and "Previous dues not yet paid".
+  - Print a negative closing balance as "Credit".
+- **Implements:** FIN-8.1–8.4.
+
+### D-12 — Audit retention and immutability
+
+- **Today:** money movements write no audit row. Finance logs are kept for one month.
+- **Proposed:**
+  - Every ledger-changing operation writes an audit row in the same transaction.
+  - Audit rows and finance logs are kept for 7 years (a common requirement for financial records;
+    confirm the local legal minimum).
+  - The immutability mechanism is chosen in an ADR (FIN-4.10).
+- **Implements:** FIN-4.1–4.11.
+
+### D-13 — A separate non-production stack
+
+- **Today:** the internal-dev tenant runs on the production stack.
+- **Proposed:**
+  - V1 validates locally (DynamoDB Local + integration suites), then on internal-dev after the human
+    gate.
+  - A separate non-prod stack is a roadmap item; revisit before the second school.
+- **Implements:** plan "Rules" §1.
+
+### Finance-staff roles
+
+- **Today:** finance write routes deny only Parent and Student; Staff and Teacher can reach some of them
+  (audit S-02, S-03).
+- **Proposed:**
+  - Finance staff = TenantAdmin, Principal, VicePrincipal and Accountant at the school.
+  - Everyone else is denied school-wide finance data and finance writes.
+  - Parents keep their own child's statement and invoices.
+- **Implements:** FIN-1.0–1.5, FIN-1.11.
+
+### Refund approval
+
+- **Today:** a refund request can be approved by its requester, and a refund never checks a request
+  (audit S-05).
+- **Proposed:**
+  - Self-approval is always refused.
+  - A tenant setting `REFUND_APPROVAL_ENABLED` (default **off**) with a threshold (suggested NPR 5,000);
+    when on, larger refunds need a request approved by another finance-staff user.
+- **Implements:** FIN-7.1–7.6.
+
+### Credit-note apply
+
+- **Today:** disabled by owner decision on 2026-11-10.
+- **Proposed:** stays disabled until `amountCredited` exists (FIN-5.4). Re-enable in Sprint 5 only if
+  confirmed here.
+- **Implements:** FIN-5.11 (conditional).
+
+## Deferred to Later (today's behaviour stands)
+
+| Decision | Today | Later work |
+|---|---|---|
+| D-1 Credit on account, advance payments | A payment above invoice + previous dues is refused | Credit balance as a liability |
+| D-5 Cheques | Recorded as completed on receipt; a bounced cheque is voided | Pending → cleared → dishonoured lifecycle |
+| D-6 Gapless numbering | Numbers can be consumed by drafts and rolled-back payments | Required only if VAT invoices are issued |
+| D-7 Withdrawal and transfer | Only drafts are cancelled | Pro-rating or cancellation rules for issued invoices |
+| D-8 Accounting basis and tax | Accrual at issue; agreement lines carry 0% tax | Chart of accounts, VAT treatment |
