@@ -66,7 +66,7 @@ import type {
   InvoicePreviewResponse,
 } from '@aibrains/shared-types';
 import { renderInvoiceToPdfBuffer } from './invoice-pdf.renderer';
-import { agreementBlockedSkip, type BulkPreviewDuplicate } from './bulk-generate-result';
+import { agreementBlockedSkip, studentNotInSchoolSkip, type BulkPreviewDuplicate } from './bulk-generate-result';
 import { withConcurrencyLimit } from '../bulk-ops/util/concurrency-limit';
 import type {
   InvoiceTemplateConfig,
@@ -4694,7 +4694,7 @@ export class InvoicesService {
             );
             return { invoiceId: invoice.id };
           } catch (err) {
-            const skip = agreementBlockedSkip(studentId, err);
+            const skip = agreementBlockedSkip(studentId, err) ?? studentNotInSchoolSkip(studentId, err);
             if (skip) return { skip };
             throw err;
           }
@@ -4826,6 +4826,7 @@ export class InvoicesService {
     if (!studentInfo) {
       throw new NotFoundException(`Student not found: ${dto.studentId}`);
     }
+    assertStudentInSchool(studentInfo, dto.studentId, schoolId);
     const resolvedStudentName = `${studentInfo.firstName} ${studentInfo.lastName}`.trim();
     const snapshotGradeLevel: string | undefined =
       dto.gradeLevel || studentInfo.gradeLevel || undefined;
