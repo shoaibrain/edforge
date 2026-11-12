@@ -30,6 +30,7 @@ import { StudentAccountsService } from '../../microservices/finance/src/student-
 import { DynamoDBClientService } from '../../microservices/finance/src/common/services/dynamodb-client.service';
 import { EntityKeyBuilder, GSIKeyBuilder } from '../../microservices/finance/src/common/entities/base.entity';
 import type { InvoiceEntity } from '../../microservices/finance/src/common/entities/invoice.entity';
+import { financeAuditStub, financeEventsStub, financeIdentityStub } from './finance-stubs';
 
 const ENDPOINT = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566';
 const TABLE = `edforge-finance-opening-${Date.now()}`;
@@ -230,17 +231,11 @@ describe('invoice + previous balance payment against local DynamoDB', () => {
     ddbService = new DynamoDBClientService();
     jest.spyOn(ddbService, 'getClient').mockResolvedValue(docClient);
 
-    const identityStub = {
-      getStudentInfo: jest.fn().mockResolvedValue(null),
-      getUserDisplayName: jest.fn().mockResolvedValue('Operator One'),
-      getSchoolName: jest.fn().mockResolvedValue(null),
-      getWorkspaceSettings: jest.fn().mockResolvedValue({ regional: { defaultCurrency: 'NPR' } }),
-    } as any;
-    // Post-commit events are not what this suite is about: any publish resolves.
-    const eventsStub = new Proxy({}, { get: () => jest.fn().mockResolvedValue(undefined) }) as any;
-    const financeAuditStub = { emit: jest.fn().mockResolvedValue(undefined) } as any;
+    const identityStub = financeIdentityStub();
+    const eventsStub = financeEventsStub();
+    const auditStub = financeAuditStub();
 
-    const studentAccountsService = new StudentAccountsService(ddbService, identityStub, financeAuditStub);
+    const studentAccountsService = new StudentAccountsService(ddbService, identityStub, auditStub);
     const invoicesService = new InvoicesService(
       ddbService,
       eventsStub,

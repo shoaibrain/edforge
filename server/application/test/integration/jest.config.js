@@ -3,20 +3,16 @@
  *
  * The root `jest.config.js` (unit suite) EXCLUDES `test/integration/` and
  * globally mocks the AWS SDK in its setup file, so integration specs need
- * their own config with real SDK clients. NOTE: `npm run test:integration`
- * references a root-level `jest.integration.config.js` that does not exist
- * in the repo (pre-existing gap, predates EPIC-FB) — until that is
- * reconciled, run this suite explicitly:
+ * their own config with real SDK clients. Run it with
+ * `npm run test:integration -- [pattern]` (CI: the finance-tests workflow),
+ * against a local DynamoDB:
  *
  *   # start a local DynamoDB (any of these works):
  *   #   docker compose -f ../docker-compose.local.yml up -d localstack
  *   #   docker run -d -p 8000:8000 amazon/dynamodb-local   (+ LOCALSTACK_ENDPOINT=http://localhost:8000)
  *   #   java -Djava.library.path=./DynamoDBLocal_lib -jar DynamoDBLocal.jar -inMemory -port 8000
- *   cd server/application
- *   NODE_OPTIONS=--experimental-vm-modules \
- *     npx jest --config test/integration/jest.config.js [pattern]
  *
- * NODE_OPTIONS=--experimental-vm-modules is REQUIRED: the real AWS SDK v3
+ * The script sets NODE_OPTIONS=--experimental-vm-modules, which is REQUIRED: the real AWS SDK v3
  * lazy-loads modules via dynamic import(), which Jest's vm sandbox rejects
  * without the flag. The unit suite never sees this because its setup file
  * mocks the whole SDK.

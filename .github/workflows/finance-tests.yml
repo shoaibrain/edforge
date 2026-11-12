@@ -1,0 +1,95 @@
+name: finance-tests
+
+# The finance specs were not run by any CI gate: a change could break the
+# money paths and still merge. This workflow runs them on every PR that can
+# change finance behaviour.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'server/application/**'
+      - 'packages/shared-types/**'
+      - 'package-lock.json'
+      - '.github/workflows/finance-tests.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'server/application/**'
+      - 'packages/shared-types/**'
+      - 'package-lock.json'
+      - '.github/workflows/finance-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  finance-unit:
+    name: finance-unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          # Read-only gate — no pushes — so don't leave the token on the runner.
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build shared-types (the services import its dist)
+        run: cd packages/shared-types && npm run build
+
+      - name: Finance unit specs
+        run: cd server/application && npx jest microservices/finance --ci
+
+  finance-integration:
+    name: finance-integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      # The real services run against DynamoDB Local (transactions, conditions,
+      # GSIs); only identity, events and audit are stubbed.
+      - name: Start DynamoDB Local 3.3.2
+        run: |
+          docker run -d --name ddb-local -p 8000:8000 \
+            amazon/dynamodb-local:3.3.2@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86 \
+            -jar DynamoDBLocal.jar -inMemory -sharedDb -port 8000
+          for _ in $(seq 1 30); do
+            curl -s -o /dev/null http://localhost:8000/ && exit 0
+            sleep 1
+          done
+          docker logs ddb-local
+          exit 1
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build shared-types (the services import its dist)
+        run: cd packages/shared-types && npm run build
+
+      - name: Finance integration specs
+        env:
+          LOCALSTACK_ENDPOINT: http://localhost:8000
+          AWS_ACCESS_KEY_ID: local
+          AWS_SECRET_ACCESS_KEY: local
+          AWS_REGION: us-east-1
+        run: cd server/application && npm run test:integration -- finance- --ci

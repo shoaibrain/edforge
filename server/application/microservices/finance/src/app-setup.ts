@@ -1,8 +1,8 @@
 import { INestApplication } from '@nestjs/common';
 import { ZodValidationPipe } from 'nestjs-zod';
 import { correlationMiddleware } from '@app/logger';
-import { GlobalExceptionFilter } from '@app/exceptions';
 import { HealthService } from '@app/health';
+import { FinanceExceptionFilter } from './common/filters/finance-exception.filter';
 import type { AppRuntime } from '@app/common-utils';
 import * as compression from 'compression';
 
@@ -24,7 +24,7 @@ export function configureApp(app: INestApplication, { runtime }: ConfigureAppOpt
     app.use(compression());
   }
   app.use(correlationMiddleware);
-  app.useGlobalFilters(new GlobalExceptionFilter());
+  app.useGlobalFilters(new FinanceExceptionFilter());
   app.useGlobalPipes(new ZodValidationPipe());
 
   const healthService = app.get(HealthService);
