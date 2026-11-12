@@ -19,7 +19,7 @@ import {
   TransactWriteCommand,
   TransactWriteCommandInput,
 } from '@aws-sdk/lib-dynamodb';
-import { TokenVendingMachine } from '@app/auth/token-vending-machine';
+import { TenantClientCache } from '@app/auth/tenant-client-cache';
 import { PaginatedResult } from '../entities/base.entity';
 
 @Injectable()
@@ -27,6 +27,12 @@ export class DynamoDBClientService implements OnApplicationShutdown {
   private readonly logger = new Logger(DynamoDBClientService.name);
   private readonly tableName: string;
   private systemClient: DynamoDBDocumentClient;
+  private readonly tenantClients = new TenantClientCache((credentials) =>
+    DynamoDBDocumentClient.from(
+      new DynamoDBClient({ region: process.env.AWS_REGION || 'us-east-1', credentials }),
+      { marshallOptions: { removeUndefinedValues: true } }
+    )
+  );
 
   constructor() {
     this.tableName = process.env.TABLE_NAME || 'edforge-finance';
@@ -48,23 +54,8 @@ export class DynamoDBClientService implements OnApplicationShutdown {
     return this.tableName;
   }
 
-  async getClient(tenantId: string, jwtToken: string): Promise<DynamoDBDocumentClient> {
-    const tvm = new TokenVendingMachine(false);
-    const credsJson = await tvm.assumeRole(jwtToken, 3600);
-    const creds = JSON.parse(credsJson);
-    const region = process.env.AWS_REGION || 'us-east-1';
-
-    return DynamoDBDocumentClient.from(
-      new DynamoDBClient({
-        region,
-        credentials: {
-          accessKeyId: creds.AccessKeyId,
-          secretAccessKey: creds.SecretAccessKey,
-          sessionToken: creds.SessionToken,
-        },
-      }),
-      { marshallOptions: { removeUndefinedValues: true } }
-    );
+  getClient(tenantId: string, jwtToken: string): Promise<DynamoDBDocumentClient> {
+    return this.tenantClients.get(tenantId, jwtToken);
   }
 
   /**
