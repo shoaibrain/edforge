@@ -11,6 +11,7 @@
 import { Injectable, Logger, ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import { HttpClientService } from '@app/http-client';
 import { RequestContext } from '../entities/base.entity';
+import { FinanceErrors } from '../errors/finance-errors';
 import {
   getDescriptor,
   hasDescriptor,
@@ -819,9 +820,8 @@ export class IdentityClientService {
    * Used by InvoicesService.resolveStudentIdsForBulkGenerate to power
    * the wizard's "By Grade" tab.
    *
-   * Partial-failure tolerant: returns `[]` on a request failure so the
-   * caller can log + continue across multiple grades without one bad
-   * call killing the whole flow.
+   * A failed read throws 503 STUDENT_ROSTER_UNAVAILABLE. Returning `[]`
+   * would drop the whole grade from a batch that still looks complete.
    */
   async getStudentIdsByGrade(
     schoolId: string,
@@ -837,10 +837,17 @@ export class IdentityClientService {
       );
       return (response.data?.items ?? []).map(s => s.studentId);
     } catch (error: any) {
-      this.logger.warn(
+      this.logger.error(
         `getStudentIdsByGrade: failed schoolId=${schoolId} grade=${gradeLevel ?? 'ALL'}: ${error?.message ?? error}`,
       );
-      return [];
+      const which = gradeLevel ? `grade ${gradeLevel}` : 'this school';
+      throw new ServiceUnavailableException({
+        code: FinanceErrors.STUDENT_ROSTER_UNAVAILABLE,
+        message:
+          `Could not load the students in ${which} from the academics service, so the batch ` +
+          `cannot be built without leaving them out. Nothing was generated. Retry shortly.`,
+        gradeLevel: gradeLevel ?? 'ALL',
+      });
     }
   }
 

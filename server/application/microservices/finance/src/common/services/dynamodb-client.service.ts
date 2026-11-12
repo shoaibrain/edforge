@@ -93,11 +93,13 @@ export class DynamoDBClientService implements OnApplicationShutdown {
   async getItem<T>(
     client: DynamoDBDocumentClient,
     tenantId: string,
-    entityKey: string
+    entityKey: string,
+    opts: { consistentRead?: boolean } = {},
   ): Promise<T | null> {
     const result = await client.send(new GetCommand({
       TableName: this.tableName,
       Key: { tenantId, entityKey },
+      ...(opts.consistentRead ? { ConsistentRead: true } : {}),
     }));
     return (result.Item as T) || null;
   }
