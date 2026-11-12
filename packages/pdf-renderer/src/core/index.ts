@@ -20,10 +20,13 @@ export type { Lang, Namespace } from './i18n';
 export { formatDate, formatNumber, formatCurrency } from './format';
 export type { DateFormat, NumberGrouping } from './format';
 
+export { contentWidthPt, contentHeightPt } from './measure';
+
 export {
   registerFonts,
   pickFontFamily,
   FONT_FAMILY_LATIN,
   FONT_FAMILY_DEVANAGARI,
+  MIXED_SCRIPT_FONT_STACK,
 } from './fonts';
-export type { ImageSource } from './fonts';
+export type { ImageSource, PdfFontFamily } from './fonts';

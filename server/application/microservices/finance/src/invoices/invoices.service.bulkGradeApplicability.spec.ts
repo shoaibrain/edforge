@@ -200,6 +200,21 @@ describe('InvoicesService.generateBulk — grade applicability (#477)', () => {
     expect(res.errors).toEqual([]);
   });
 
+  it('returns the ids of the invoices it generated, and only those', async () => {
+    const { service } = buildService();
+    jest.spyOn(service, 'generate').mockImplementation(
+      async (_schoolId, dto) => ({ id: `inv-for-${dto.studentId}` }) as any,
+    );
+
+    const res = await service.generateBulk(
+      SCHOOL_ID,
+      bulkDto([G2_STUDENT, G9_STUDENT], ['fs-g2']),
+      ctx,
+    );
+
+    expect(res.invoiceIds).toEqual([`inv-for-${G2_STUDENT}`]);
+  });
+
   it('keeps fees that apply to every grade alongside grade-scoped ones', async () => {
     const { service } = buildService({ fees: [FEE_G2, FEE_G3, FEE_UNIFORM] });
     const generateSpy = jest.spyOn(service, 'generate').mockResolvedValue({} as any);

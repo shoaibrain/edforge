@@ -1720,14 +1720,13 @@ export class InvoicesService {
       status?: string;
       studentId?: string;
       academicYear?: string;
-      /**
-       * FB-5.5 — applied on the school GSI1 branch only. The studentId
-       * branch below applies no filters at all today (status/academicYear
-       * included — pre-existing behavior) and stays byte-identical;
-       * student-scoped billingSource filtering flows through
-       * `listForStudents`.
-       */
+      /** FB-5.5 — see pushBillingSourceFilter. */
       billingSource?: 'agreement' | 'standard';
+      /**
+       * Honoured on the studentId branch only. Without a studentId the
+       * controller routes a grade to `listBySchoolAndGrade` (GSI14).
+       */
+      gradeLevel?: string;
       limit?: number;
       cursor?: string;
       /**
@@ -1741,41 +1740,22 @@ export class InvoicesService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const currentSchoolName = await this.resolveCurrentSchoolName(schoolId, context);
 
-    // If studentId provided, query GSI2 for student-scoped invoices
+    // Every filter narrows within the student's partition. This branch used
+    // to apply none of them, so `?studentId=X&status=draft` returned all of
+    // the student's invoices in every status.
     if (options.studentId) {
-      // Review P2-4: this branch ignores every filter (pre-existing for
-      // status/academicYear). billingSource is NEW public API — silently
-      // returning unfiltered rows would be wrong data, so reject the
-      // combination explicitly instead of extending the legacy quirk.
-      if (options.billingSource) {
-        throw new BadRequestException({
-          code: FinanceErrors.INVALID_FILTER_COMBINATION,
-          message:
-            'billingSource cannot be combined with studentId on this listing; '
-            + 'query without studentId or use the student-scoped invoice views.',
-        });
-      }
-      // #475 — same reasoning for the invoice-number lookup. The number
-      // routes to GSI3 below, which this branch never reaches, so accepting
-      // both would return the student's unfiltered rows and call it a search.
-      if (options.invoiceNumber?.trim()) {
-        throw new BadRequestException({
-          code: FinanceErrors.INVALID_FILTER_COMBINATION,
-          message:
-            'invoiceNumber cannot be combined with studentId on this listing; '
-            + 'query by invoiceNumber alone, or list the student and filter client-side.',
-        });
-      }
+      const gsi2pk = GSIKeyBuilder.studentScope(context.tenantId, options.studentId);
       // The student partition spans every school in the tenant; the caller is
       // authorized for the URL's school only, so keep the other schools out.
-      const gsi2pk = GSIKeyBuilder.studentScope(context.tenantId, options.studentId);
+      const filter = this.buildStudentListFilter(options);
+      const expression = ['schoolId = :schoolId', filter.expression].filter(Boolean).join(' AND ');
       const result = await this.queryInvoicesFilled(
         client,
         'GSI2',
         gsi2pk,
-        'schoolId = :schoolId',
-        { ':schoolId': schoolId },
-        undefined,
+        expression,
+        { ...filter.values, ':schoolId': schoolId },
+        filter.names,
         options.limit || 50,
         options.cursor,
       );
@@ -1959,6 +1939,7 @@ export class InvoicesService {
       billingSource?: 'agreement' | 'standard';
       /** #348 — invoice-number prefix, applied within the student's own rows. */
       invoiceNumber?: string;
+      gradeLevel?: string;
       limit?: number;
       cursor?: string;
     } = {},
@@ -1977,38 +1958,17 @@ export class InvoicesService {
     const fetched: Array<{ studentId: string; entity: InvoiceEntity }> = [];
     const nextCursors: Record<string, string> = { ...incoming };
     let anyPartitionHasMore = false;
+    const filter = this.buildStudentListFilter(options);
 
     for (const studentId of studentIds) {
       const gsi2pk = GSIKeyBuilder.studentScope(context.tenantId, studentId);
-
-      const filterParts: string[] = [];
-      const filterValues: Record<string, any> = {};
-      const filterNames: Record<string, string> = {};
-
-      if (options.status) {
-        this.pushStatusFilter(options.status, filterParts, filterValues, filterNames);
-      }
-      if (options.academicYear) {
-        filterParts.push('academicYear = :academicYear');
-        filterValues[':academicYear'] = options.academicYear;
-      }
-      if (options.billingSource) {
-        this.pushBillingSourceFilter(options.billingSource, filterParts);
-      }
-      // #348 — a parent searching by invoice number stays inside their own
-      // students' partitions; the number narrows, it never widens scope.
-      if (options.invoiceNumber?.trim()) {
-        filterParts.push('begins_with(invoiceNumber, :invoiceNumber)');
-        filterValues[':invoiceNumber'] = options.invoiceNumber.trim();
-      }
-
       const result = await this.queryInvoicesFilled(
         client,
         'GSI2',
         gsi2pk,
-        filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
-        Object.keys(filterValues).length > 0 ? filterValues : undefined,
-        Object.keys(filterNames).length > 0 ? filterNames : undefined,
+        filter.expression,
+        filter.values,
+        filter.names,
         limit,
         incoming[studentId],
       );
@@ -2048,6 +2008,53 @@ export class InvoicesService {
       items: page.map(p => invoiceEntityToDto(p.entity, { currentSchoolName })),
       lastEvaluatedKey: hasMore ? this.encodeStudentCursors(nextCursors) : undefined,
       hasMore,
+    };
+  }
+
+  /**
+   * FilterExpression for a read of one student's GSI2 partition, shared by
+   * the staff `list({ studentId })` branch and `listForStudents`. The
+   * partition already scopes the read, so an invoice number narrows here
+   * rather than routing to GSI3, which would widen the read to the school.
+   */
+  private buildStudentListFilter(options: {
+    status?: string;
+    academicYear?: string;
+    billingSource?: 'agreement' | 'standard';
+    invoiceNumber?: string;
+    gradeLevel?: string;
+  }): {
+    expression?: string;
+    values?: Record<string, any>;
+    names?: Record<string, string>;
+  } {
+    const filterParts: string[] = [];
+    const filterValues: Record<string, any> = {};
+    const filterNames: Record<string, string> = {};
+
+    if (options.status) {
+      this.pushStatusFilter(options.status, filterParts, filterValues, filterNames);
+    }
+    if (options.academicYear) {
+      filterParts.push('academicYear = :academicYear');
+      filterValues[':academicYear'] = options.academicYear;
+    }
+    if (options.billingSource) {
+      this.pushBillingSourceFilter(options.billingSource, filterParts);
+    }
+    if (options.invoiceNumber?.trim()) {
+      filterParts.push('begins_with(invoiceNumber, :invoiceNumber)');
+      filterValues[':invoiceNumber'] = options.invoiceNumber.trim();
+    }
+    if (options.gradeLevel?.trim()) {
+      filterParts.push('gradeLevel = :gradeLevel');
+      filterValues[':gradeLevel'] = options.gradeLevel.trim();
+    }
+
+    return {
+      expression: filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
+      values: Object.keys(filterValues).length > 0 ? filterValues : undefined,
+      names: Object.keys(filterNames).length > 0 ? filterNames : undefined,
     };
   }
 
@@ -3682,12 +3689,13 @@ export class InvoicesService {
       includeBalanceBroughtForward?: boolean;
     },
     context: RequestContext,
-  ): Promise<{ generated: number; skipped: number; errors: string[]; resolvedStudentCount?: number }> {
+  ): Promise<{ generated: number; skipped: number; errors: string[]; resolvedStudentCount?: number; invoiceIds: string[] }> {
     const BATCH_SIZE = 10;
     const SYNC_LIMIT = 25;
     let generated = 0;
     let skipped = 0;
     const errors: string[] = [];
+    const invoiceIds: string[] = [];
 
     // Sprint C.3 — resolve target studentIds[] BEFORE fee-structure load
     // so a grade-resolution failure short-circuits early.
@@ -3736,7 +3744,7 @@ export class InvoicesService {
           `Bulk generation skipped all ${studentIds.length} students — ` +
             `projected total = 0 and skipZeroTotal:true.`,
         );
-        return { generated: 0, skipped, errors, resolvedStudentCount: studentIds.length };
+        return { generated: 0, skipped, errors, resolvedStudentCount: studentIds.length, invoiceIds };
       }
     }
 
@@ -3786,7 +3794,7 @@ export class InvoicesService {
           }
 
           // Generate invoice for this student
-          await this.generate(
+          const invoice = await this.generate(
             schoolId,
             {
               studentId: studentId,
@@ -3803,6 +3811,7 @@ export class InvoicesService {
             agreementMemo,
             siblingMemo,
           );
+          invoiceIds.push(invoice.id);
           return 'generated';
         }),
       );
@@ -3821,7 +3830,7 @@ export class InvoicesService {
       `Bulk generation complete: ${generated} generated, ${skipped} skipped, ${errors.length} errors ` +
         `(${studentIds.length} students resolved)`,
     );
-    return { generated, skipped, errors, resolvedStudentCount: studentIds.length };
+    return { generated, skipped, errors, resolvedStudentCount: studentIds.length, invoiceIds };
   }
 
   /**
