@@ -60,6 +60,7 @@ function buildController(overrides: {
       .fn()
       .mockResolvedValue({ payment: PAYMENT_DTO, ownershipStudentIds }),
     listByInvoice: jest.fn().mockResolvedValue([]),
+    getInvoiceForOwnershipCheck: jest.fn().mockResolvedValue({ studentId: STUDENT_1, studentAccountId: 'acc-1' }),
     listBySchool: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     listBySchoolAndGrade: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     streamPaymentsCsvRows: jest.fn().mockReturnValue(
@@ -187,6 +188,35 @@ describe('round-3 B2 — listInvoicePayments parent-scope flag', () => {
     expect(paymentsService.listByInvoice).toHaveBeenCalledWith(
       SCHOOL_ID, 'inv-1', expect.anything(), { parentScoped: false },
     );
+  });
+});
+
+describe('listInvoicePayments — a family caller sees only their own child\'s invoice (review A4)', () => {
+  it("another family's invoice → 403, and no payment is read", async () => {
+    const { controller, paymentsService } = buildController({ schoolRole: 'Parent', ownedStudentIds: [STUDENT_2] });
+
+    await expect(controller.listInvoicePayments(SCHOOL_ID, 'inv-1', tenant('User'), req)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    expect(paymentsService.getInvoiceForOwnershipCheck).toHaveBeenCalledWith(SCHOOL_ID, 'inv-1', expect.anything());
+    expect(paymentsService.listByInvoice).not.toHaveBeenCalled();
+  });
+
+  it("own child's invoice → listed, parent-scoped", async () => {
+    const { controller, paymentsService, identityClient } = buildController({ schoolRole: 'Parent', ownedStudentIds: [STUDENT_1] });
+
+    await controller.listInvoicePayments(SCHOOL_ID, 'inv-1', tenant('User'), req);
+
+    expect(identityClient.enforceStudentOwnership).toHaveBeenCalledWith(STUDENT_1, SCHOOL_ID, expect.anything());
+    expect(paymentsService.listByInvoice).toHaveBeenCalledWith(SCHOOL_ID, 'inv-1', expect.anything(), { parentScoped: true });
+  });
+
+  it('staff are not ownership-checked', async () => {
+    const { controller, paymentsService } = buildController({ schoolRole: 'Accountant' });
+
+    await controller.listInvoicePayments(SCHOOL_ID, 'inv-1', tenant('User'), req);
+
+    expect(paymentsService.getInvoiceForOwnershipCheck).not.toHaveBeenCalled();
   });
 });
 
