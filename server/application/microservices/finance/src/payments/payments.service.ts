@@ -344,7 +344,7 @@ export class PaymentsService {
     // FIRST, opening LAST). Per-entry description names the target so
     // operators can read the ledger without joining back to the
     // payment row.
-    const composite = this.studentAccountsService.buildCompositeLedgerTransactItems(
+    const composite = await this.studentAccountsService.buildCompositeLedgerTransactItems(
       account,
       applications.map(app => ({
         entryType: 'payment' as const,
@@ -838,7 +838,7 @@ export class PaymentsService {
           credit: toOpening,
         });
       }
-      const composite = this.studentAccountsService.buildCompositeLedgerTransactItems(
+      const composite = await this.studentAccountsService.buildCompositeLedgerTransactItems(
         account,
         ledgerInputs,
         context,
@@ -2174,7 +2174,7 @@ export class PaymentsService {
       payment.amount,
       context,
     );
-    const ledger = this.studentAccountsService.buildLedgerEntryTransactItems(
+    const ledger = await this.studentAccountsService.buildLedgerEntryTransactItems(
       account,
       'payment',
       payment.paymentId,
@@ -2547,7 +2547,7 @@ export class PaymentsService {
       );
     }
 
-    studentIds.forEach((studentId, index) => {
+    for (const [index, studentId] of studentIds.entries()) {
       const account = accounts[index];
       if (!account) {
         throw new NotFoundException({
@@ -2590,7 +2590,7 @@ export class PaymentsService {
         });
       }
 
-      const composite = this.studentAccountsService.buildCompositeLedgerTransactItems(account, entries, context);
+      const composite = await this.studentAccountsService.buildCompositeLedgerTransactItems(account, entries, context);
       if (openingReversal > 0) {
         const accountUpdate = composite.items[composite.items.length - 1].Update!;
         accountUpdate.UpdateExpression += ', openingBalanceSettled = openingBalanceSettled - :openingReversal';
@@ -2604,7 +2604,7 @@ export class PaymentsService {
         accountUpdate.ConditionExpression += ' AND openingBalanceSettled >= :openingReversal';
       }
       items.push(...composite.items);
-    });
+    }
 
     return { items, studentIds };
   }

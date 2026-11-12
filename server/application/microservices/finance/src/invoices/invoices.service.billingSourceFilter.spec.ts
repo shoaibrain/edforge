@@ -109,7 +109,7 @@ describe('InvoicesService — billingSource list filter (FB-5.5)', () => {
       );
       expect(gsi2Calls).toHaveLength(2);
       for (const call of gsi2Calls) {
-        expect(call[5]).toBe('attribute_exists(agreementId)');
+        expect(call[5]).toBe('schoolId = :schoolId AND attribute_exists(agreementId)');
       }
     });
 
@@ -119,13 +119,13 @@ describe('InvoicesService — billingSource list filter (FB-5.5)', () => {
         billingSource: 'standard',
       });
       const call = dynamoDBClient.queryGSI.mock.calls.find((c: unknown[]) => c[1] === 'GSI2')!;
-      expect(call[5]).toBe('#status = :status AND attribute_not_exists(agreementId)');
+      expect(call[5]).toBe('schoolId = :schoolId AND #status = :status AND attribute_not_exists(agreementId)');
     });
 
-    it('ABSENT param → no FilterExpression (back-compat)', async () => {
+    it('ABSENT param → only the school filter', async () => {
       await service.listForStudents(SCHOOL_ID, [STUDENT_ID], ctx, {});
       const call = dynamoDBClient.queryGSI.mock.calls.find((c: unknown[]) => c[1] === 'GSI2')!;
-      expect(call[5]).toBeUndefined();
+      expect(call[5]).toBe('schoolId = :schoolId');
     });
   });
 
@@ -159,7 +159,7 @@ describe('InvoicesService — billingSource list filter (FB-5.5)', () => {
       });
       const call = dynamoDBClient.queryGSI.mock.calls.find((c: unknown[]) => c[1] === 'GSI2')!;
       expect(call[2]).toBe(`TENANT#${TENANT_ID}#STUDENT#aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`);
-      expect(call[5]).toBe('attribute_exists(agreementId)');
+      expect(call[5]).toBe('schoolId = :schoolId AND attribute_exists(agreementId)');
     });
   });
 

@@ -94,10 +94,10 @@ describe('InvoicesService.listForStudents — invoice-number lookup (#348)', () 
     expect(args[6][':invoiceNumber']).toBe('INV-420-2609-0151');
   });
 
-  it('adds no filter when no number is supplied', async () => {
+  it('adds only the school filter when no number is supplied', async () => {
     const { service, dynamoDBClient } = buildService();
     await service.listForStudents(SCHOOL_ID, ['child-a'], ctx, {});
-    expect(lastCall(dynamoDBClient)[5]).toBeUndefined();
+    expect(lastCall(dynamoDBClient)[5]).toBe('schoolId = :schoolId');
   });
 });
 
@@ -150,7 +150,7 @@ describe('InvoicesService.list — studentId + invoiceNumber', () => {
     const args = lastCall(dynamoDBClient);
     expect(args[1]).toBe('GSI2');
     expect(args[2]).toBe(`TENANT#${TENANT_ID}#STUDENT#child-a`);
-    expect(args[5]).toBe('begins_with(invoiceNumber, :invoiceNumber)');
+    expect(args[5]).toBe('schoolId = :schoolId AND begins_with(invoiceNumber, :invoiceNumber)');
     expect(args[6][':invoiceNumber']).toBe('INV-420-2605-0192');
   });
 
@@ -158,6 +158,6 @@ describe('InvoicesService.list — studentId + invoiceNumber', () => {
     const { service, dynamoDBClient } = buildService();
     await service.list(SCHOOL_ID, ctx, { studentId: 'child-a' });
     expect(lastCall(dynamoDBClient)[1]).toBe('GSI2');
-    expect(lastCall(dynamoDBClient)[5]).toBeUndefined();
+    expect(lastCall(dynamoDBClient)[5]).toBe('schoolId = :schoolId');
   });
 });
