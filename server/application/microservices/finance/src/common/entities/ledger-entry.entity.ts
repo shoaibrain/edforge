@@ -25,6 +25,8 @@ export interface LedgerEntryEntity extends BaseEntity {
   credit: number;
   balance: number;
   date: string;
+  /** Place within the transaction that wrote it; its entries share one `createdAt`. */
+  seq?: number;
 
   // GSI keys
   gsi2pk: string;
@@ -45,9 +47,10 @@ export function createLedgerEntryEntity(
     date: string;
   },
   userId: string,
+  written: { at?: string; seq?: number } = {},
 ): LedgerEntryEntity {
   const entryId = uuid();
-  const now = new Date().toISOString();
+  const now = written.at ?? new Date().toISOString();
 
   return {
     tenantId,
@@ -63,6 +66,7 @@ export function createLedgerEntryEntity(
     credit: data.credit,
     balance: data.balance,
     date: data.date,
+    ...(written.seq !== undefined ? { seq: written.seq } : {}),
 
     gsi2pk: GSIKeyBuilder.studentScope(tenantId, data.studentId),
     gsi2sk: `LEDGER#${data.date}#${entryId}`,
