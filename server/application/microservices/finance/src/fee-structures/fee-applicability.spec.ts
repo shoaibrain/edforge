@@ -1,4 +1,11 @@
-import { feeAppliesToGrade, partitionFeesByGrade } from './fee-applicability';
+import {
+  feeAppliesToEnrollmentType,
+  feeAppliesToGrade,
+  feeNotApplicableReason,
+  partitionFeesByGrade,
+  partitionFeesForStudent,
+  toFeeEnrollmentType,
+} from './fee-applicability';
 
 const fee = (id: string, gradeLevels: string[]) => ({ id, gradeLevels });
 
@@ -80,5 +87,49 @@ describe('fee-applicability (#477)', () => {
       expect(applicable).toEqual([]);
       expect(excluded).toEqual([]);
     });
+  });
+});
+
+describe('fee-applicability — enrollment type', () => {
+  const fee = (id: string, gradeLevels: string[], enrollmentTypes?: string[]) => ({ id, gradeLevels, enrollmentTypes });
+
+  it('maps academics\' `new` to the fees\' `new_admission`; unknown values are unknown', () => {
+    expect(toFeeEnrollmentType('new')).toBe('new_admission');
+    expect(toFeeEnrollmentType('new_admission')).toBe('new_admission');
+    expect(toFeeEnrollmentType('returning')).toBe('returning');
+    expect(toFeeEnrollmentType('transfer')).toBe('transfer');
+    expect(toFeeEnrollmentType('re_enrollment')).toBe('re_enrollment');
+    expect(toFeeEnrollmentType('alumni')).toBeNull();
+    expect(toFeeEnrollmentType(undefined)).toBeNull();
+  });
+
+  it('a fee limited to new admissions does not apply to a returning student', () => {
+    expect(feeAppliesToEnrollmentType(fee('a', [], ['new_admission']), 'returning')).toBe(false);
+    expect(feeAppliesToEnrollmentType(fee('a', [], ['new_admission']), 'new_admission')).toBe(true);
+  });
+
+  it('an empty list means every type, and an unknown type applies (as an unknown grade does)', () => {
+    expect(feeAppliesToEnrollmentType(fee('a', [], []), 'returning')).toBe(true);
+    expect(feeAppliesToEnrollmentType(fee('a', [], undefined), 'returning')).toBe(true);
+    expect(feeAppliesToEnrollmentType(fee('a', [], ['new_admission']), null)).toBe(true);
+  });
+
+  it('reports grade before enrollment type', () => {
+    const both = fee('a', ['1'], ['new_admission']);
+    expect(feeNotApplicableReason(both, { gradeLevel: '5', enrollmentType: 'returning' })).toBe('grade');
+    expect(feeNotApplicableReason(both, { gradeLevel: '1', enrollmentType: 'returning' })).toBe('enrollment_type');
+    expect(feeNotApplicableReason(both, { gradeLevel: '1', enrollmentType: 'new_admission' })).toBeNull();
+  });
+
+  it('partitions with the reason and keeps input order', () => {
+    const tuition = fee('tuition', []);
+    const admission = fee('admission', [], ['new_admission']);
+    const g2 = fee('g2', ['2']);
+    const result = partitionFeesForStudent([tuition, admission, g2], { gradeLevel: '3', enrollmentType: 'returning' });
+    expect(result.applicable.map(f => f.id)).toEqual(['tuition']);
+    expect(result.excluded.map(e => [e.fee.id, e.reason])).toEqual([
+      ['admission', 'enrollment_type'],
+      ['g2', 'grade'],
+    ]);
   });
 });

@@ -73,11 +73,11 @@ function buildService(opts: { fees?: any[]; grades?: Record<string, string> } = 
   return { service, identityClient };
 }
 
-/** Existing invoices by student: the duplicate check's answer. */
+/** Existing invoices by student: the bulk duplicate check's answer. */
 function stubDuplicates(service: InvoicesService, byStudent: Record<string, { invoiceId: string; invoiceNumber: string }>) {
   return jest
-    .spyOn(service, 'findDuplicateInvoice')
-    .mockImplementation(async (_s, studentId) => byStudent[studentId] ?? null);
+    .spyOn(service, 'findBulkDuplicate')
+    .mockImplementation(async (studentId) => byStudent[studentId] ?? null);
 }
 
 const bulkDto = (studentIds: string[], extra: Record<string, unknown> = {}) => ({
@@ -113,13 +113,18 @@ describe('InvoicesService.bulkPreview — duplicates', () => {
     ]);
     expect(res.duplicateCount).toBe(2);
     expect(res.eligibleCount).toBe(1);
-    // The requested period and fees are what the check is asked about.
-    expect(findSpy).toHaveBeenCalledWith(SCHOOL_ID, S1, ['fs-tuition'], 'First Term', ctx);
+    // The check is asked about the student's applicable fees and the requested period.
+    expect(findSpy).toHaveBeenCalledWith(
+      S1,
+      [expect.objectContaining({ feeStructureId: 'fs-tuition' })],
+      expect.objectContaining({ billingPeriod: 'First Term' }),
+      ctx,
+    );
   });
 
   it('a student whose check fails is in neither the list nor the count', async () => {
     const { service } = buildService();
-    jest.spyOn(service, 'findDuplicateInvoice').mockImplementation(async (_s, studentId) => {
+    jest.spyOn(service, 'findBulkDuplicate').mockImplementation(async (studentId) => {
       if (studentId === S2) throw new Error('scan failed');
       return studentId === S1 ? { invoiceId: 'inv-a', invoiceNumber: 'INV-0001' } : null;
     });
@@ -189,7 +194,7 @@ describe('InvoicesService.generateBulk (sync) — invoiceIds + skippedStudents',
 
     expect(res.invoiceIds).toEqual([`inv-${S1}`]);
     expect(res.skippedStudents).toEqual([]);
-    expect(res.errors).toEqual(['An active invoice already covers these fees']);
+    expect(res.errors).toEqual([{ studentId: S2, reason: 'An active invoice already covers these fees' }]);
   });
 
   it('skipZeroTotal with a zero total skips every student as zero_total', async () => {

@@ -1,5 +1,5 @@
 /**
- * Grade applicability for fee structures — the single rule shared by
+ * Fee applicability (grade and enrollment type) — the single rule shared by
  * bulk preview and both bulk generation paths (#477).
  *
  * A fee structure with an empty `gradeLevels` applies to every grade; one
@@ -9,6 +9,8 @@
  * every selected fee onto every student regardless of grade. Preview never
  * evaluated it at all, so its `eligibleCount` overstated the batch.
  */
+
+import type { FeeEnrollmentType } from '@aibrains/shared-types';
 
 /** Minimal shape needed to decide applicability. */
 export interface GradeScopedFee {
@@ -50,4 +52,87 @@ export function partitionFeesByGrade<T extends GradeScopedFee>(
     else excluded.push(fee);
   }
   return { applicable, excluded, gradeResolved: true };
+}
+
+/**
+ * A student's enrollment type in the fees' vocabulary. Academics records a
+ * new admission as `new`; fee structures call it `new_admission`. Anything
+ * unrecognised is unknown.
+ */
+export function toFeeEnrollmentType(value: string | null | undefined): FeeEnrollmentType | null {
+  switch (value) {
+    case 'new':
+    case 'new_admission':
+      return 'new_admission';
+    case 'transfer':
+    case 'returning':
+    case 're_enrollment':
+      return value;
+    default:
+      return null;
+  }
+}
+
+/** Minimal shape needed to decide enrollment-type applicability. */
+export interface EnrollmentScopedFee {
+  enrollmentTypes?: readonly string[];
+}
+
+/** Whether the fee is limited to some enrollment types (empty = every type). */
+export function feeRestrictsEnrollmentType(fee: EnrollmentScopedFee): boolean {
+  return (fee.enrollmentTypes?.length ?? 0) > 0;
+}
+
+/**
+ * Whether `fee` may be billed to a student of `enrollmentType`. An unknown
+ * type applies, by the same reasoning as an unknown grade: the caller could
+ * not place the student, and dropping the fee on that basis would under-bill
+ * without telling anyone.
+ */
+export function feeAppliesToEnrollmentType(
+  fee: EnrollmentScopedFee,
+  enrollmentType?: FeeEnrollmentType | null,
+): boolean {
+  if (!enrollmentType) return true;
+  if (!feeRestrictsEnrollmentType(fee)) return true;
+  return fee.enrollmentTypes!.includes(enrollmentType);
+}
+
+export type FeeNotApplicableReason = 'grade' | 'enrollment_type';
+
+/** What the server knows about a student when deciding which fees apply. */
+export interface StudentBillingContext {
+  gradeLevel?: string | null;
+  enrollmentType?: FeeEnrollmentType | null;
+}
+
+/**
+ * Why `fee` does not apply to the student, or null when it does. Grade is
+ * checked first, so a fee that fails both reports `grade`.
+ */
+export function feeNotApplicableReason(
+  fee: GradeScopedFee & EnrollmentScopedFee,
+  student: StudentBillingContext,
+): FeeNotApplicableReason | null {
+  if (!feeAppliesToGrade(fee, student.gradeLevel ?? undefined)) return 'grade';
+  if (!feeAppliesToEnrollmentType(fee, student.enrollmentType)) return 'enrollment_type';
+  return null;
+}
+
+/**
+ * Split `fees` into the ones billable to the student and the ones that are
+ * not, with the reason. `applicable` preserves input order.
+ */
+export function partitionFeesForStudent<T extends GradeScopedFee & EnrollmentScopedFee>(
+  fees: T[],
+  student: StudentBillingContext,
+): { applicable: T[]; excluded: Array<{ fee: T; reason: FeeNotApplicableReason }> } {
+  const applicable: T[] = [];
+  const excluded: Array<{ fee: T; reason: FeeNotApplicableReason }> = [];
+  for (const fee of fees) {
+    const reason = feeNotApplicableReason(fee, student);
+    if (reason) excluded.push({ fee, reason });
+    else applicable.push(fee);
+  }
+  return { applicable, excluded };
 }

@@ -36,7 +36,7 @@
  */
 
 import { BaseEntity, EntityKeyBuilder } from './base.entity';
-import type { BulkSkippedStudent } from '../../invoices/bulk-generate-result';
+import type { BulkSkippedStudent } from '@aibrains/shared-types';
 
 export type FinanceJobType =
   | 'bulk_invoice_generate'

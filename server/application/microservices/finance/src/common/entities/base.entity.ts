@@ -202,7 +202,7 @@ export const EntityKeyBuilder = {
    * invoice write's `attribute_not_exists(entityKey)` conditional put makes
    * "an agreement chain prices at most one live invoice per term per
    * student" atomic under CONCURRENT generation — closing the read-then-put
-   * TOCTOU in `assertNoExistingAgreementInvoice`. Keyed on the version CHAIN
+   * TOCTOU in `findExistingAgreementInvoice`. Keyed on the version CHAIN
    * (not the per-version agreementId) so FB-3.6 versioning cannot re-bill a
    * term already priced by an earlier version. Follows the
    * AGREEMENT_ACTIVE_LOCK / EXTERNAL_EXAM_SYMBOL_LOCK precedent; populates

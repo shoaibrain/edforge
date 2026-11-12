@@ -10,6 +10,7 @@
  * would silently break previously-working fee-structure flows.
  */
 
+import { ConflictException } from '@nestjs/common';
 import { FeeStructuresService } from './fee-structures.service';
 import type { CreateFeeStructureDto } from '@aibrains/shared-types';
 
@@ -28,6 +29,8 @@ function makeMockDdb() {
     getClient: jest.fn().mockResolvedValue({}),
     putItem: jest.fn().mockResolvedValue(undefined),
     getTableName: jest.fn().mockReturnValue('edforge-finance-test'),
+    // The duplicate guard reads the year's active catalog; empty by default.
+    queryGSI: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
   } as any;
 }
 
@@ -179,4 +182,80 @@ describe('FeeStructuresService.create — P3.4 grade-level soft-warn validator',
     // we didn't even call out to identity for an empty array
     expect(identity.getSchoolDetails).not.toHaveBeenCalled();
   })
+});
+
+describe('FeeStructuresService — one active copy of each fee', () => {
+  const existing = {
+    feeStructureId: 'fs-existing',
+    schoolId: SCHOOL_ID,
+    academicYear: '2083',
+    name: 'Annual Tuition Fee',
+    feeType: 'tuition',
+    amount: 50000,
+    frequency: 'annual',
+    gradeLevels: ['2', '1'],
+    isActive: true,
+  };
+  const dto = (overrides: Partial<CreateFeeStructureDto> = {}): CreateFeeStructureDto =>
+    ({
+      name: '  annual   tuition FEE ',
+      academicYear: '2083',
+      feeType: 'tuition',
+      amount: 50000,
+      currency: 'NPR',
+      frequency: 'annual',
+      gradeLevels: ['1', '2'],
+      ...overrides,
+    }) as CreateFeeStructureDto;
+
+  function service(catalog: unknown[]) {
+    const ddb = makeMockDdb();
+    ddb.queryGSI.mockResolvedValue({ items: catalog, hasMore: false });
+    const svc = new FeeStructuresService(ddb, makeMockEvents(), makeMockIdentity({ enabledGradeLevels: ['1', '2'] }));
+    return { svc, ddb };
+  }
+
+  it('refuses a copy of an active fee with 409 naming it — name case/spacing and grade order do not make it different', async () => {
+    const { svc, ddb } = service([existing]);
+
+    const err = await svc.create(SCHOOL_ID, dto(), ctx).catch(e => e);
+
+    expect(err).toBeInstanceOf(ConflictException);
+    expect(err.getResponse()).toMatchObject({
+      code: 'FEE_STRUCTURE_DUPLICATE',
+      existingFeeStructureId: 'fs-existing',
+    });
+    expect(ddb.putItem).not.toHaveBeenCalled();
+    // The guard read the year's active catalog.
+    expect(ddb.queryGSI.mock.calls[0][5]).toBe('isActive = :isActive AND academicYear = :academicYear');
+    expect(ddb.queryGSI.mock.calls[0][6]).toEqual({ ':isActive': true, ':academicYear': '2083' });
+  });
+
+  it.each([
+    ['amount', { amount: 55000 }],
+    ['frequency', { frequency: 'monthly' }],
+    ['grades', { gradeLevels: ['1', '2', '3'] }],
+    ['fee type', { feeType: 'admission' }],
+    ['name', { name: 'Annual Tuition Fee (Hostel)' }],
+  ] as const)('creates a fee that differs by %s', async (_label, change) => {
+    const { svc, ddb } = service([existing]);
+
+    await svc.create(SCHOOL_ID, dto(change as Partial<CreateFeeStructureDto>), ctx);
+
+    expect(ddb.putItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('listActiveForYear reads every page, not just the first', async () => {
+    const ddb = makeMockDdb();
+    ddb.queryGSI
+      .mockResolvedValueOnce({ items: [{ feeStructureId: 'a' }], hasMore: true, lastEvaluatedKey: Buffer.from('{"k":1}').toString('base64') })
+      .mockResolvedValueOnce({ items: [], hasMore: true, lastEvaluatedKey: Buffer.from('{"k":2}').toString('base64') })
+      .mockResolvedValueOnce({ items: [{ feeStructureId: 'b' }], hasMore: false });
+    const svc = new FeeStructuresService(ddb, makeMockEvents(), makeMockIdentity(null));
+
+    const fees = await svc.listActiveForYear(SCHOOL_ID, '2083', ctx);
+
+    expect(fees.map(f => f.feeStructureId)).toEqual(['a', 'b']);
+    expect(ddb.queryGSI.mock.calls.map((c: unknown[]) => c[10])).toEqual([undefined, { k: 1 }, { k: 2 }]);
+  });
 });
