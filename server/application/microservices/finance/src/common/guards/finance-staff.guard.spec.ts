@@ -1,6 +1,6 @@
 import { ExecutionContext } from '@nestjs/common';
 import { accessHarness, OTHER_SCHOOL, SCHOOL, type Principal } from '../../../../../test/finance-access-harness';
-import { FinanceStaffGuard, FINANCE_STAFF_ROLES } from './finance-staff.guard';
+import { FinanceStaffGuard } from './finance-staff.guard';
 
 function contextFor(user: Principal, where: { params?: Record<string, string>; query?: Record<string, string> }) {
   const req = { user, params: where.params ?? {}, query: where.query ?? {}, headers: { authorization: 'Bearer jwt' } };
@@ -24,10 +24,6 @@ describe('FinanceStaffGuard', () => {
   beforeEach(() => {
     h = accessHarness();
     guard = new FinanceStaffGuard(h.identityClient);
-  });
-
-  it('the allowlist is Principal, VicePrincipal and Accountant', () => {
-    expect([...FINANCE_STAFF_ROLES].sort()).toEqual(['Accountant', 'Principal', 'VicePrincipal']);
   });
 
   it.each(['Principal', 'VicePrincipal', 'Accountant'] as const)('allows a %s at the school', async (role) => {

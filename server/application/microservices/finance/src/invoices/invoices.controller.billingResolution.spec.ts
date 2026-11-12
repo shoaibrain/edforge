@@ -8,6 +8,9 @@
  */
 
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { GUARDS_METADATA } from '@nestjs/common/constants';
+import { PermissionGuard } from '../common/guards/permission.guard';
+import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { JobsDispatcherService } from '../bulk-ops/jobs-dispatcher.service';
 import { InvoicesController, parseCustomLineItemsQuery } from './invoices.controller';
 import { BillableFeesController } from './billable-fees.controller';
@@ -137,13 +140,9 @@ describe('InvoicesController.bulkPreview — detail=lines parameters', () => {
 });
 
 describe('BillableFeesController', () => {
-  function make(role = 'Accountant') {
+  function make() {
     const invoicesService = { getBillableFees: jest.fn().mockResolvedValue({ fees: [] }) };
-    const identityClient = { getUserRole: jest.fn().mockResolvedValue({ role }) };
-    return {
-      controller: new BillableFeesController(invoicesService as any, identityClient as any),
-      invoicesService,
-    };
+    return { controller: new BillableFeesController(invoicesService as any), invoicesService };
   }
 
   it('reads the student\'s billable fees for the year and period', async () => {
@@ -166,11 +165,10 @@ describe('BillableFeesController', () => {
     ).rejects.toThrow(BadRequestException);
   });
 
-  it('is staff only', async () => {
-    const { controller, invoicesService } = make('Parent');
-    await expect(
-      controller.getBillableFees(SCHOOL_ID, STUDENT_ID, '2083', '', tenant('TenantUser'), req),
-    ).rejects.toThrow(ForbiddenException);
-    expect(invoicesService.getBillableFees).not.toHaveBeenCalled();
+  it('is staff only: the route runs PermissionGuard then FinanceStaffGuard', () => {
+    expect(Reflect.getMetadata(GUARDS_METADATA, BillableFeesController.prototype.getBillableFees)).toEqual([
+      PermissionGuard,
+      FinanceStaffGuard,
+    ]);
   });
 });

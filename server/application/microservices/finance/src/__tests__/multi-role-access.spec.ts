@@ -82,9 +82,9 @@ describe('multi-role users and the finance checks', () => {
       expect(await createDiscountRule(parent)).toEqual({ allowed: false, status: 403, code: 'FINANCE_STAFF_REQUIRED' });
     });
 
-    it('reaches the school-wide student-account list through billing:view (S-03)', async () => {
+    it('is refused the school-wide student-account list, although it holds billing:view (FIN-1.3)', async () => {
       const parent = await h.user('u-p', ['Parent']);
-      expect(await listAccounts(parent)).toEqual({ allowed: true });
+      expect(await listAccounts(parent)).toEqual({ allowed: false, status: 403, code: 'FINANCE_STAFF_REQUIRED' });
     });
   });
 
@@ -94,10 +94,10 @@ describe('multi-role users and the finance checks', () => {
       expect(await previewInvoice(user)).toEqual({ allowed: false, status: 403, code: 'FINANCE_STAFF_REQUIRED' });
     });
 
-    it('is refused discount-rule create (FIN-1.2) but reaches the school-wide account list', async () => {
+    it('is refused discount-rule create (FIN-1.2) and the school-wide account list (FIN-1.3)', async () => {
       const user = await h.user('u-tp', ['Parent', 'Teacher']);
       expect(await createDiscountRule(user)).toEqual({ allowed: false, status: 403, code: 'FINANCE_STAFF_REQUIRED' });
-      expect(await listAccounts(user)).toEqual({ allowed: true });
+      expect(await listAccounts(user)).toEqual({ allowed: false, status: 403, code: 'FINANCE_STAFF_REQUIRED' });
     });
   });
 
@@ -107,9 +107,9 @@ describe('multi-role users and the finance checks', () => {
     expect(await listAccounts(teacher)).toMatchObject({ allowed: false, status: 403 });
   });
 
-  it('a Staff user reaches the school-wide account list (billing:view) but not invoice preview', async () => {
+  it('a Staff user is refused the school-wide account list (FIN-1.3) and invoice preview', async () => {
     const staff = await h.user('u-s', ['Staff']);
-    expect(await listAccounts(staff)).toEqual({ allowed: true });
+    expect(await listAccounts(staff)).toEqual({ allowed: false, status: 403, code: 'FINANCE_STAFF_REQUIRED' });
     expect(await previewInvoice(staff)).toMatchObject({ allowed: false, status: 403 });
   });
 

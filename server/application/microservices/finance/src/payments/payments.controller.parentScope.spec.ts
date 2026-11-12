@@ -9,15 +9,18 @@
  *       callers are flagged `parentScoped` so the service can redact
  *       unowned multi-target rows; the route itself still answers (the
  *       pre-existing no-invoice-ownership contract is unchanged).
- *   B3  School-wide list + CSV export + bulk receipt export are STAFF
- *       tooling: explicit Parent/Student rejection (mirror of
- *       recordManualPayment's role probe); staff + TenantAdmin unchanged.
+ *   B3  School-wide list + CSV export + bulk receipt export (and manual
+ *       recording) are finance-staff only, by FinanceStaffGuard (FIN-1.3).
  */
 
 import { ForbiddenException } from '@nestjs/common';
 import { JobsDispatcherService } from '../bulk-ops/jobs-dispatcher.service';
 import { Writable } from 'stream';
 import { PaymentsController } from './payments.controller';
+import { GUARDS_METADATA } from '@nestjs/common/constants';
+import { PermissionGuard } from '../common/guards/permission.guard';
+import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
+import { classifyFinanceAccess } from '../common/auth/finance-access';
 
 const SCHOOL_ID = '44444444-4444-4444-8444-444444444444';
 const PAYMENT_ID = 'multi-pay-uuid';
@@ -74,11 +77,11 @@ function buildController(overrides: {
         throw new ForbiddenException('Access denied to this resource');
       }
     }),
-    getUserRole: jest
-      .fn()
-      .mockResolvedValue(
-        overrides.schoolRole === null ? null : { role: overrides.schoolRole ?? 'Parent' },
-      ),
+    getFinanceAccess: jest.fn().mockImplementation(async (_schoolId: string, ctx: any) =>
+      ctx.role === 'TenantAdmin'
+        ? 'staff'
+        : classifyFinanceAccess(overrides.schoolRole === null ? [] : [overrides.schoolRole ?? 'Parent']),
+    ),
   };
   const financeJobsService: any = {
     create: jest.fn().mockResolvedValue({ jobId: 'job-1' }),
@@ -176,33 +179,42 @@ describe('round-3 B2 — listInvoicePayments parent-scope flag', () => {
     );
   });
 
-  it('TenantAdmin globalRole skips the role probe entirely', async () => {
-    const { controller, paymentsService, identityClient } = buildController();
+  it('TenantAdmin is not parent-scoped', async () => {
+    const { controller, paymentsService } = buildController();
 
     await controller.listInvoicePayments(SCHOOL_ID, 'inv-1', tenant('TenantAdmin'), req);
 
-    expect(identityClient.getUserRole).not.toHaveBeenCalled();
     expect(paymentsService.listByInvoice).toHaveBeenCalledWith(
       SCHOOL_ID, 'inv-1', expect.anything(), { parentScoped: false },
     );
   });
 });
 
-describe('round-3 B3 — school-wide payment surfaces are staff tooling', () => {
-  describe('GET schools/:schoolId/payments (list)', () => {
-    it.each(['Parent', 'Student'])('%s school role → 403; service never called', async (role) => {
-      const { controller, paymentsService } = buildController({ schoolRole: role });
+describe('round-3 B2 — listInvoicePayments, everyone else (FIN-1.3)', () => {
+  it.each(['Staff', null])('%s → 403 FINANCE_STAFF_REQUIRED, service never called', async (schoolRole) => {
+    const { controller, paymentsService } = buildController({ schoolRole });
 
-      await expect(
-        controller.listSchoolPayments(
-          SCHOOL_ID, '', '', '', '', '', tenant('User'), req,
-        ),
-      ).rejects.toThrow(ForbiddenException);
-
-      expect(paymentsService.listBySchool).not.toHaveBeenCalled();
-      expect(paymentsService.listBySchoolAndGrade).not.toHaveBeenCalled();
+    await expect(controller.listInvoicePayments(SCHOOL_ID, 'inv-1', tenant('User'), req)).rejects.toMatchObject({
+      response: { code: 'FINANCE_STAFF_REQUIRED' },
     });
+    expect(paymentsService.listByInvoice).not.toHaveBeenCalled();
+  });
+});
 
+describe('round-3 B3 — school-wide payment surfaces are staff tooling', () => {
+  // Who is refused is decided by FinanceStaffGuard on the route (FIN-1.3);
+  // the role matrix is in __tests__/school-reads.access.spec.ts.
+  it.each(['recordManualPayment', 'listSchoolPayments', 'exportPaymentsCsv', 'bulkReceiptPdfExport'] as const)(
+    '%s runs PermissionGuard then FinanceStaffGuard',
+    (name) => {
+      expect(Reflect.getMetadata(GUARDS_METADATA, PaymentsController.prototype[name])).toEqual([
+        PermissionGuard,
+        FinanceStaffGuard,
+      ]);
+    },
+  );
+
+  describe('GET schools/:schoolId/payments (list)', () => {
     it('staff school role (Accountant) lists as before', async () => {
       const { controller, paymentsService } = buildController({ schoolRole: 'Accountant' });
 
@@ -211,31 +223,18 @@ describe('round-3 B3 — school-wide payment surfaces are staff tooling', () => 
       expect(paymentsService.listBySchool).toHaveBeenCalledTimes(1);
     });
 
-    it('TenantAdmin globalRole skips the probe and lists', async () => {
-      const { controller, paymentsService, identityClient } = buildController();
+    it('TenantAdmin lists', async () => {
+      const { controller, paymentsService } = buildController();
 
       await controller.listSchoolPayments(
         SCHOOL_ID, '', '', '', '', '', tenant('TenantAdmin'), req,
       );
 
-      expect(identityClient.getUserRole).not.toHaveBeenCalled();
       expect(paymentsService.listBySchool).toHaveBeenCalledTimes(1);
     });
   });
 
   describe('GET schools/:schoolId/payments/export (CSV)', () => {
-    it('Parent school role → 403 before any header/stream work', async () => {
-      const { controller, paymentsService } = buildController({ schoolRole: 'Parent' });
-      const res = makeCsvRes();
-
-      await expect(
-        controller.exportPaymentsCsv(SCHOOL_ID, tenant('User'), req, res),
-      ).rejects.toThrow(ForbiddenException);
-
-      expect(res.setHeader).not.toHaveBeenCalled();
-      expect(paymentsService.streamPaymentsCsvRows).not.toHaveBeenCalled();
-    });
-
     it('staff school role streams the CSV as before', async () => {
       const { controller, paymentsService } = buildController({ schoolRole: 'Accountant' });
       const res = makeCsvRes();
@@ -251,16 +250,6 @@ describe('round-3 B3 — school-wide payment surfaces are staff tooling', () => 
     const dto = { format: 'zip', paymentIds: ['pay-1'] } as any;
     const exportRes = () => ({ status: jest.fn() }) as any;
     const exportReq = { headers: { 'idempotency-key': 'k-1' } } as any;
-
-    it.each(['Parent', 'Student'])('%s school role → 403 before any job is created', async (role) => {
-      const { controller, financeJobsService } = buildController({ schoolRole: role });
-
-      await expect(
-        controller.bulkReceiptPdfExport(SCHOOL_ID, dto, tenant('User'), exportReq, exportRes()),
-      ).rejects.toThrow(ForbiddenException);
-
-      expect(financeJobsService.create).not.toHaveBeenCalled();
-    });
 
     it('staff school role (Accountant) creates the job as before', async () => {
       const { controller, financeJobsService } = buildController({ schoolRole: 'Accountant' });

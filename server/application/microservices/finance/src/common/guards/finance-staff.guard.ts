@@ -3,15 +3,10 @@ import { IdentityClientService } from '../services/identity-client.service';
 import { FinanceErrors } from '../errors/finance-errors';
 
 /**
- * School roles that count as finance staff. TenantAdmin passes everywhere.
- * Owner decision, docs/finance/decisions/finance-policy-v1.md "Finance-staff roles".
- */
-export const FINANCE_STAFF_ROLES: readonly string[] = ['Principal', 'VicePrincipal', 'Accountant'];
-
-/**
- * Finance staff only: TenantAdmin, or a user holding a FINANCE_STAFF_ROLES
- * role at the school in the URL (`:schoolId`, else `?schoolId=`). Every other
- * user is refused, including one with no role at that school.
+ * Finance staff only: TenantAdmin, or a user holding a finance-staff role
+ * (common/auth/finance-access.ts) at the school in the URL (`:schoolId`, else
+ * `?schoolId=`). Every other user is refused, including one with no role at
+ * that school.
  *
  * Decides on all of the user's roles at the school, not the primary one: a
  * Teacher who is also a Parent is not finance staff, although the Parent
@@ -30,14 +25,14 @@ export class FinanceStaffGuard implements CanActivate {
 
     const schoolId = request.params?.schoolId ?? request.query?.schoolId;
     if (typeof schoolId === 'string' && schoolId.length > 0) {
-      const roles = await this.identityClient.getSchoolRoles(user.userId, schoolId, {
+      const access = await this.identityClient.getFinanceAccess(schoolId, {
         tenantId: user.tenantId,
         userId: user.userId,
         email: user.email || '',
         role: user.globalRole,
         jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
       });
-      if (roles.some((role) => FINANCE_STAFF_ROLES.includes(role))) return true;
+      if (access === 'staff') return true;
     }
 
     throw new ForbiddenException({
