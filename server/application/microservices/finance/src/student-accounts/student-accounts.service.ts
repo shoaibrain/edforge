@@ -16,7 +16,14 @@ import {
   createBillingAccountLookupEntity,
 } from '../common/entities/billing-account.entity';
 import { LedgerEntryEntity, createLedgerEntryEntity } from '../common/entities/ledger-entry.entity';
-import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
+import {
+  EntityKeyBuilder,
+  GSIKeyBuilder,
+  RequestContext,
+  decodeCursor,
+  encodeCursor,
+} from '../common/entities/base.entity';
+import { inWriteOrder } from '../common/utils/ledger-order.util';
 import { billingAccountEntityToDto } from '../common/mappers/billing-account.mapper';
 import { localIsoDate } from '../common/utils/local-date.util';
 import type {
@@ -34,6 +41,9 @@ import type {
 const SUMMARY_SCAN_PAGE_SIZE = 250;
 const SUMMARY_SCAN_MAX_PAGES = 40;
 
+/** Reads past a full page to finish its last day before a day is split. */
+const LEDGER_DAY_MAX_PAGES = 10;
+
 /**
  * Keep only an ExclusiveStartKey that matches GSI2's key schema. A cursor
  * minted before the ledger read moved to the index lacks `gsi2pk`/`gsi2sk`.
@@ -45,6 +55,11 @@ function gsi2Cursor(
 ): Record<string, any> | undefined {
   if (!cursor) return undefined;
   return cursor.gsi2pk && cursor.gsi2sk ? cursor : undefined;
+}
+
+/** Where a GSI2 read resumes after this entry. */
+function indexKey(e: LedgerEntryEntity): Record<string, string> {
+  return { tenantId: e.tenantId, entityKey: e.entityKey, gsi2pk: e.gsi2pk, gsi2sk: e.gsi2sk };
 }
 
 @Injectable()
@@ -460,6 +475,14 @@ export class StudentAccountsService {
    *
    * `scanIndexForward: true` — oldest first, so the running balance reads
    * down the page.
+   *
+   * **Within a day.** GSI2 orders one day's entries by their uuid, not by when
+   * they were written, so each page is put back in write order
+   * (`inWriteOrder`, shared with the statement). Sorting only works on whole
+   * days, so a page that stops inside a day keeps reading to that day's end
+   * and may hold more than `limit` entries; the cursor then points at the
+   * day's last entry. A day longer than `LEDGER_DAY_MAX_PAGES` reads, or a
+   * cursor minted before this change, still splits a day across two pages.
    */
   async getLedger(
     accountId: string,
@@ -468,29 +491,58 @@ export class StudentAccountsService {
     options: { limit?: number; cursor?: string } = {},
   ): Promise<{ items: StudentLedgerEntry[]; lastEvaluatedKey?: string; hasMore: boolean }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const read = (startKey: Record<string, unknown> | undefined) =>
+      this.dynamoDBClient.queryGSI<LedgerEntryEntity>(
+        client,
+        'GSI2',
+        GSIKeyBuilder.studentScope(context.tenantId, studentId),
+        'LEDGER#',
+        'begins_with',
+        'studentAccountId = :accountId',
+        { ':accountId': accountId },
+        undefined,
+        options.limit || 50,
+        true,
+        startKey,
+      );
 
-    const result = await this.dynamoDBClient.queryGSI<LedgerEntryEntity>(
-      client,
-      'GSI2',
-      GSIKeyBuilder.studentScope(context.tenantId, studentId),
-      'LEDGER#',
-      'begins_with',
-      'studentAccountId = :accountId',
-      { ':accountId': accountId },
-      undefined,
-      options.limit || 50,
-      true,
-      // Cursor shape changed when this read moved to GSI2: a main-table
-      // LastEvaluatedKey is {tenantId, entityKey}; an index one also carries
-      // {gsi2pk, gsi2sk}. Mid rolling-deploy a client can still hold the old
-      // shape, and DynamoDB rejects a start key that does not match the index
-      // key schema. `decodeCursor` only catches malformed base64/JSON, not a
-      // well-formed wrong shape — so drop it and restart from page one.
-      gsi2Cursor(decodeCursor(options.cursor)),
-    );
+    // Cursor shape changed when this read moved to GSI2: a main-table
+    // LastEvaluatedKey is {tenantId, entityKey}; an index one also carries
+    // {gsi2pk, gsi2sk}. Mid rolling-deploy a client can still hold the old
+    // shape, and DynamoDB rejects a start key that does not match the index
+    // key schema. `decodeCursor` only catches malformed base64/JSON, not a
+    // well-formed wrong shape — so drop it and restart from page one.
+    const first = await read(gsi2Cursor(decodeCursor(options.cursor)));
+    const page = [...first.items];
+    let { lastEvaluatedKey, hasMore } = first;
+
+    let startKey = gsi2Cursor(decodeCursor(lastEvaluatedKey));
+    const day = startKey ? String(startKey.gsi2sk).split('#')[1] : undefined;
+    for (let reads = 0; startKey && reads < LEDGER_DAY_MAX_PAGES; reads++) {
+      const next = await read(startKey);
+      const dayEnds = next.items.findIndex((e) => e.date !== day);
+      const sameDay = dayEnds < 0 ? next.items : next.items.slice(0, dayEnds);
+      page.push(...sameDay);
+      if (dayEnds >= 0) {
+        lastEvaluatedKey = encodeCursor(
+          sameDay.length > 0 ? indexKey(sameDay[sameDay.length - 1]) : startKey,
+        );
+        hasMore = true;
+        startKey = undefined;
+        break;
+      }
+      ({ lastEvaluatedKey, hasMore } = next);
+      startKey = gsi2Cursor(decodeCursor(lastEvaluatedKey));
+    }
+    if (startKey) {
+      this.logger.warn(
+        `getLedger: ${day} runs past ${LEDGER_DAY_MAX_PAGES} reads (account=${accountId}); ` +
+          'the day is split across pages',
+      );
+    }
 
     return {
-      items: result.items.map(e => ({
+      items: inWriteOrder(page).map(e => ({
         id: e.entryId,
         studentAccountId: e.studentAccountId,
         entryType: e.entryType,
@@ -502,8 +554,8 @@ export class StudentAccountsService {
         date: e.date,
         createdAt: e.createdAt,
       })),
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
+      lastEvaluatedKey,
+      hasMore,
     };
   }
 
