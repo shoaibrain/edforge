@@ -6,7 +6,6 @@
  * operator JWT. The list is an exact key-prefix query with a cursor.
  */
 
-import { NotFoundException } from '@nestjs/common';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { EnrollmentService } from './enrollment.service';
 import { EnrollmentTypesInternalController } from './enrollment-types.internal.controller';
@@ -31,7 +30,7 @@ describe('EnrollmentTypesInternalController', () => {
     expect(Reflect.getMetadata(GUARDS_METADATA, EnrollmentTypesInternalController)).toEqual([InternalApiKeyGuard]);
   });
 
-  it('lists the year\'s enrollment types by exact key prefix, unfiltered, with the cursor passed through', async () => {
+  it('lists the year\'s enrollment types by exact key prefix, with the cursor passed through', async () => {
     const cursor = Buffer.from(JSON.stringify({ tenantId: 'tenant-1', entityKey: 'ENROLLMENT#s#y#a' })).toString('base64');
     const { service, dynamoDBClient } = makeService(
       [
@@ -67,7 +66,7 @@ describe('EnrollmentTypesInternalController', () => {
     expect(res).toMatchObject({ hasMore: false, lastEvaluatedKey: undefined });
   });
 
-  it('one student: their type, or 404 when they have no enrollment that year', async () => {
+  it('one student: their type, or null when they have no enrollment that year', async () => {
     const enrolled = makeService([], undefined, { studentId: 'a', enrollmentType: 're_enrollment' });
     await expect(
       new EnrollmentTypesInternalController(enrolled.service).getEnrollmentType('school-1', 'year-1', 'a', req),
@@ -77,6 +76,6 @@ describe('EnrollmentTypesInternalController', () => {
     const none = makeService([]);
     await expect(
       new EnrollmentTypesInternalController(none.service).getEnrollmentType('school-1', 'year-1', 'a', req),
-    ).rejects.toThrow(NotFoundException);
+    ).resolves.toEqual({ studentId: 'a', enrollmentType: null });
   });
 });

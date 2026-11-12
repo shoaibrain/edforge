@@ -57,13 +57,18 @@ describe('IdentityClientService — enrollment types', () => {
     await expect(service.getEnrollmentTypesForYear('school-1', 'ay-1', ctx)).rejects.toThrow(ServiceUnavailableException);
   });
 
-  it('one student: their type, null when they have no enrollment that year (404), 503 on any other failure', async () => {
+  it('one student: their type, null when academics says not enrolled, 503 on any failure', async () => {
     httpClient.get.mockResolvedValueOnce({ data: { studentId: 's1', enrollmentType: 'transfer' } });
     await expect(service.getStudentEnrollmentType('school-1', 'ay-1', 's1', ctx)).resolves.toBe('transfer');
     expect(httpClient.get.mock.calls[0][0]).toMatch(/\/internal\/schools\/school-1\/years\/ay-1\/students\/s1\/enrollment-type$/);
 
-    httpClient.get.mockRejectedValueOnce(Object.assign(new Error('Not Found'), { response: { status: 404 } }));
+    httpClient.get.mockResolvedValueOnce({ data: { studentId: 's1', enrollmentType: null } });
     await expect(service.getStudentEnrollmentType('school-1', 'ay-1', 's1', ctx)).resolves.toBeNull();
+
+    // A 404 means the route is not there (finance deployed before academics),
+    // never "not enrolled": the fee must not silently apply.
+    httpClient.get.mockRejectedValueOnce(Object.assign(new Error('Not Found'), { response: { status: 404 } }));
+    await expect(service.getStudentEnrollmentType('school-1', 'ay-1', 's1', ctx)).rejects.toThrow(ServiceUnavailableException);
 
     httpClient.get.mockRejectedValueOnce(Object.assign(new Error('Bad Gateway'), { response: { status: 502 } }));
     await expect(service.getStudentEnrollmentType('school-1', 'ay-1', 's1', ctx)).rejects.toThrow(ServiceUnavailableException);
