@@ -588,6 +588,46 @@ describe('bulkPreview — detail=lines', () => {
   });
 });
 
+describe("bulkPreview detail=lines — another school's student (review A8)", () => {
+  const selection = {
+    selectionMode: 'students' as const,
+    studentIds: [S1, S4],
+    feeStructureIds: ['fs-tuition'],
+    billingPeriod: 'First Term',
+    academicYear: '2083',
+    detail: 'lines' as const,
+  };
+
+  it('is left out of the totals, as the run skips them', async () => {
+    const h = harness();
+    // S4 is not on this school's roster, and academics places them elsewhere.
+    h.identityClient.getStudentInfo.mockImplementation(async (id: string) =>
+      id === S4 ? { studentId: id, schoolId: 'other-school', firstName: 'S', lastName: '4', gradeLevel: '5' } : null,
+    );
+
+    const res = await h.service.bulkPreview(SCHOOL_ID, selection, ctx);
+    const rows = Object.fromEntries((res.students as any[]).map(r => [r.studentId, r]));
+
+    expect(rows[S4]).toMatchObject({ status: 'unavailable', lines: [], total: 0 });
+    expect(rows[S4].error).toContain('another school');
+    expect(rows[S1]).toMatchObject({ status: 'billable' });
+    expect(res.totals).toMatchObject({ invoices: 1, students: 2, total: rows[S1].total });
+    // S1 is on the roster, so it costs no lookup.
+    expect(h.identityClient.getStudentInfo).not.toHaveBeenCalledWith(S1, expect.anything());
+  });
+
+  it('a student academics cannot find is not counted either', async () => {
+    const h = harness();
+    h.identityClient.getStudentInfo.mockResolvedValue(null);
+
+    const res = await h.service.bulkPreview(SCHOOL_ID, selection, ctx);
+    const row = (res.students as any[]).find(r => r.studentId === S4);
+
+    expect(row).toMatchObject({ status: 'unavailable', total: 0 });
+    expect(res.totals).toMatchObject({ invoices: 1 });
+  });
+});
+
 describe('generateBulk — generation follows the same rules', () => {
   const bulk = (o: Record<string, unknown>) =>
     ({

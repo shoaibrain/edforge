@@ -4263,6 +4263,20 @@ export class InvoicesService {
       }
 
       try {
+        // Generation refuses a student academics places at another school
+        // (F-19), and a run skips them, so the preview leaves them out of the
+        // totals too. The roster already read proves the rest.
+        if (!directory.has(studentId)) {
+          const info = await this.identityClient.getStudentInfo(studentId, { ...context, schoolId });
+          if (!info) {
+            rows[i] = skipped({ status: 'unavailable', error: 'Could not look this student up.' });
+            return;
+          }
+          if (info.schoolId && info.schoolId !== schoolId) {
+            rows[i] = skipped({ status: 'unavailable', error: 'This student belongs to another school; a bulk run skips them.' });
+            return;
+          }
+        }
         const plan = await this.planInvoice(
           schoolId,
           {
