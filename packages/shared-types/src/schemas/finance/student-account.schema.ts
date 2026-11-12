@@ -167,14 +167,20 @@ export type StudentAccountFilterDto = z.infer<typeof studentAccountFilterSchema>
 // LEDGER ENTRY
 // ============================================================================
 
+/**
+ * `debit` raises the balance and `credit` lowers it. A reversal is written as
+ * a negative amount on the side it reverses: a refund or a voided payment is a
+ * negative `credit`, a write-off or a cancelled invoice a negative `debit`.
+ * Read `debit − credit` as the entry's effect on the balance.
+ */
 export const studentLedgerEntrySchema = z.object({
   id: uuidSchema,
   studentAccountId: uuidSchema,
   entryType: ledgerEntryTypeEnum,
   referenceId: z.string(),
   description: z.string(),
-  debit: z.number().min(0),
-  credit: z.number().min(0),
+  debit: z.number(),
+  credit: z.number(),
   balance: z.number(),
   date: z.string(),
   createdAt: z.string(),
@@ -208,10 +214,14 @@ export const statementLineSchema = z.object({
   entryType: ledgerEntryTypeEnum,
   referenceId: z.string(),
   description: z.string(),
-  debit: z.number().min(0),
-  credit: z.number().min(0),
+  /** Signed, as on the ledger entry — see `studentLedgerEntrySchema`. */
+  debit: z.number(),
+  credit: z.number(),
   /** Running account balance AFTER this entry. */
   balance: z.number(),
+  /** The ledger entry; lines are in the order entries were written. */
+  entryId: z.string().optional(),
+  createdAt: z.string().optional(),
 });
 
 export type StatementLine = z.infer<typeof statementLineSchema>;

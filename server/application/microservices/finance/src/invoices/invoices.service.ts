@@ -1745,13 +1745,16 @@ export class InvoicesService {
     // the student's invoices in every status.
     if (options.studentId) {
       const gsi2pk = GSIKeyBuilder.studentScope(context.tenantId, options.studentId);
+      // The student partition spans every school in the tenant; the caller is
+      // authorized for the URL's school only, so keep the other schools out.
       const filter = this.buildStudentListFilter(options);
+      const expression = ['schoolId = :schoolId', filter.expression].filter(Boolean).join(' AND ');
       const result = await this.queryInvoicesFilled(
         client,
         'GSI2',
         gsi2pk,
-        filter.expression,
-        filter.values,
+        expression,
+        { ...filter.values, ':schoolId': schoolId },
         filter.names,
         options.limit || 50,
         options.cursor,
@@ -2623,14 +2626,16 @@ export class InvoicesService {
         EntityKeyBuilder.billingAccount(schoolId, existing.studentId),
       );
       if (account) {
-        reversalItems = this.studentAccountsService.buildLedgerEntryTransactItems(
-          account,
-          dto.status === 'written_off' ? 'write_off' : 'adjustment',
-          invoiceId,
-          `Invoice ${existing.invoiceNumber} ${dto.status === 'written_off' ? 'written off' : 'cancelled'}`,
-          -existing.amountDue,
-          0,
-          context,
+        reversalItems = (
+          await this.studentAccountsService.buildLedgerEntryTransactItems(
+            account,
+            dto.status === 'written_off' ? 'write_off' : 'adjustment',
+            invoiceId,
+            `Invoice ${existing.invoiceNumber} ${dto.status === 'written_off' ? 'written off' : 'cancelled'}`,
+            -existing.amountDue,
+            0,
+            context,
+          )
         ).items;
       }
     }
@@ -2810,14 +2815,16 @@ export class InvoicesService {
       // place. With no billing account on file the invoice is issued without
       // a ledger entry, as before.
       const ledgerItems = account
-        ? this.studentAccountsService.buildLedgerEntryTransactItems(
-            account,
-            'invoice',
-            invoiceId,
-            `Invoice ${entity.invoiceNumber} issued`,
-            entity.grandTotal,
-            0,
-            context,
+        ? (
+            await this.studentAccountsService.buildLedgerEntryTransactItems(
+              account,
+              'invoice',
+              invoiceId,
+              `Invoice ${entity.invoiceNumber} issued`,
+              entity.grandTotal,
+              0,
+              context,
+            )
           ).items
         : [];
 
