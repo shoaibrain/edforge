@@ -184,10 +184,10 @@ export class PaymentsController {
   ): Promise<Payment[]> {
     const context = buildRequestContext(tenant, req, schoolId);
 
-    // Round-3 B2 — family callers get multi-target family rows REDACTED
-    // unless they own ALL target students (service-side); the route's
-    // pre-existing contract (no ownership check on the invoice itself) is
-    // unchanged. Users with neither a staff nor a family role see nothing.
+    // A family caller sees the payments of their own child's invoice only;
+    // multi-target family rows are then REDACTED unless they own ALL target
+    // students (service-side). Users with neither a staff nor a family role
+    // see nothing.
     const access = await this.identityClient.getFinanceAccess(schoolId, context);
     if (access === 'none') {
       throw new ForbiddenException({
@@ -196,6 +196,10 @@ export class PaymentsController {
       });
     }
     const parentScoped = access === 'family';
+    if (parentScoped) {
+      const invoice = await this.paymentsService.getInvoiceForOwnershipCheck(schoolId, invoiceId, context);
+      await this.identityClient.enforceStudentOwnership(invoice.studentId, schoolId, context);
+    }
 
     return this.paymentsService.listByInvoice(schoolId, invoiceId, context, { parentScoped });
   }
