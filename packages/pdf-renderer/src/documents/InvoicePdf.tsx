@@ -188,6 +188,13 @@ const styles = StyleSheet.create({
     fontWeight: 700,
     color: DEFAULT_COLORS.text,
   },
+  // Same rule as TotalsBlock: the label takes what the figure leaves, so a
+  // long amount on a narrow page wraps the label instead of painting past it.
+  totalDueLabelCell: {
+    flexGrow: 1,
+    flexBasis: 0,
+    paddingRight: DEFAULT_SPACING.sm,
+  },
   totalDueNote: {
     marginTop: DEFAULT_SPACING.xs,
     fontSize: DEFAULT_FONT_SIZE.sm * 0.8,
@@ -274,7 +281,7 @@ export function buildTotalDueLabels(langs: readonly Lang[], asOfDate?: string): 
 
 /** A label whose first line is the primary language; the rest sit beneath it, smaller. */
 const StackedLabel: React.FC<{ lines: string[]; strong?: boolean }> = ({ lines, strong }) => (
-  <View>
+  <View style={styles.totalDueLabelCell}>
     {lines.map((line, index) => (
       <Text
         key={line}

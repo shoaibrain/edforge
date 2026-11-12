@@ -375,6 +375,26 @@ describe('narrow and short pages', () => {
     expect(overflows(layout)).toEqual([]);
   }, 30_000);
 
+  it.each([
+    ['A4', 'en-NP', 22550],
+    ['A5', 'ne-NP', 1234567890.5],
+  ] as const)('prints the total-due block under the totals on %s (%s)', async (pageSize, locale, broughtForward) => {
+    const layout = await layoutOf(InvoicePdf as React.FC<never>, {
+      data: {
+        ...invoiceData(),
+        status: 'issued',
+        balanceBroughtForward: broughtForward,
+        balanceBroughtForwardAsOf: '2026-11-11',
+      },
+      template: { ...invoiceDescriptor.defaults('PABSON', locale), pageSize },
+      branding,
+      settings,
+    });
+    const allText = [...Array(pageCount(layout)).keys()].map((p) => textsOnPage(layout, p)).join(' ');
+    expect(allText).toContain('कुल तिर्नुपर्ने रकम');
+    expect(overflows(layout)).toEqual([]);
+  }, 30_000);
+
   it('prints the totals on a page too short to keep them whole', async () => {
     const layout = await layoutOf(StatementPdf as React.FC<never>, {
       data: statementData(HOSTILE_LEDGER),
@@ -429,7 +449,7 @@ describe('pagination always finishes', () => {
     for (let rows = 1; rows <= 40; rows += 1) {
       const items = Array.from({ length: rows }, (_, i) => HOSTILE_ITEMS[i % HOSTILE_ITEMS.length]);
       const layout = await layoutOf(InvoicePdf as React.FC<never>, {
-        data: { ...invoiceData(), lineItems: items },
+        data: { ...invoiceData(), lineItems: items, balanceBroughtForward: 22550, balanceBroughtForwardAsOf: '2026-11-11' },
         template: invoiceDescriptor.defaults('PABSON', 'ne-NP'),
         branding,
         settings,
