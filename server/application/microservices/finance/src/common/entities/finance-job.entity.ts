@@ -36,6 +36,7 @@
  */
 
 import { BaseEntity, EntityKeyBuilder } from './base.entity';
+import type { BulkSkippedStudent } from '../../invoices/bulk-generate-result';
 
 export type FinanceJobType =
   | 'bulk_invoice_generate'
@@ -74,7 +75,30 @@ export interface FinanceJobOutput {
   mergedPdfUrl?: string;
   /** ISO-8601 expiry for the currently-minted URL(s). */
   urlExpiresAt?: string;
+  /**
+   * Bulk-generate only — how many `FINANCE_JOB_RESULT` chunks hold the
+   * created invoice ids and skipped students. Absent when the result could
+   * not be saved; the job still succeeded.
+   */
+  resultChunks?: number;
 }
+
+/**
+ * One chunk of a bulk-generate job's result. Kept off the job row: a
+ * 5,000-student job's lists run past DDB's 400 KB item limit, and job rows
+ * are read a page at a time by `FinanceJobsService.list`. At
+ * `RESULT_CHUNK_SIZE` entries per list a chunk stays under ~170 KB.
+ */
+export interface FinanceJobResultChunkEntity extends BaseEntity {
+  entityType: 'FINANCE_JOB_RESULT';
+  jobId: string;
+  schoolId: string;
+  chunk: number;
+  invoiceIds: string[];
+  skippedStudents: BulkSkippedStudent[];
+}
+
+export const RESULT_CHUNK_SIZE = 1000;
 
 export interface FinanceJobError {
   /** ISO-8601 timestamp the error was recorded. */

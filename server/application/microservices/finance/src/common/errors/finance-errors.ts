@@ -73,6 +73,10 @@ export const FinanceErrors = {
   // deployed or academics down). Distinct from FAMILY_NOT_FOUND so the
   // client can tell "no such family" from "can't resolve members".
   FAMILY_MEMBERS_UNAVAILABLE: 'FAMILY_MEMBERS_UNAVAILABLE',
+  // A bulk-invoice grade selection could not read a grade's students from
+  // academics. Refused (503, retryable) rather than billing a batch that is
+  // silently missing that grade.
+  STUDENT_ROSTER_UNAVAILABLE: 'STUDENT_ROSTER_UNAVAILABLE',
 
   // Gateway errors
   GATEWAY_NOT_FOUND: 'GATEWAY_NOT_FOUND',

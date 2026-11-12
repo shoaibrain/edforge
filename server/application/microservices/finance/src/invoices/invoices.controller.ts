@@ -22,6 +22,7 @@ import { bulkPdfExportSchema, type BulkPdfExportDto } from '@aibrains/shared-typ
 import { buildRequestContext } from '../common/entities/base.entity';
 import type { Invoice } from '@aibrains/shared-types';
 import type { InvoiceProvenanceDto } from './invoices.service';
+import type { BulkGenerateSyncResult, BulkPreviewDuplicate } from './bulk-generate-result';
 import { FinanceJobsService } from '../bulk-ops/finance-jobs.service';
 import { BulkInvoiceGenerateWorker } from '../bulk-ops/workers/bulk-invoice-generate.worker';
 import { BulkInvoicePdfExportWorker } from '../bulk-ops/workers/bulk-invoice-pdf-export.worker';
@@ -260,6 +261,11 @@ export class InvoicesController {
     //     + agreementAmount
     // instead of pricing agreement-covered students at catalog rates.
     students?: PreviewBillingSource[];
+    // #477 — students no requested fee structure applies to.
+    noApplicableFeesCount?: number;
+    // Each student counted in duplicateCount, with the invoice that already
+    // bills them for this period. Same check, so length === duplicateCount.
+    duplicates?: BulkPreviewDuplicate[];
   }> {
     const context = buildRequestContext(tenant, req, schoolId);
     return this.invoicesService.bulkPreview(schoolId, {
@@ -311,7 +317,7 @@ export class InvoicesController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ): Promise<
-    | { generated: number; skipped: number; errors: string[]; resolvedStudentCount?: number; invoiceIds: string[] }
+    | BulkGenerateSyncResult
     | { jobId: string; status: 'queued'; requested: number }
   > {
     const context = buildRequestContext(tenant, req, schoolId);

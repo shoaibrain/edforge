@@ -62,6 +62,7 @@ import { FinanceJobsService } from './finance-jobs.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { buildRequestContext } from '../common/entities/base.entity';
 import type { FinanceJobEntity } from '../common/entities/finance-job.entity';
+import type { BulkGenerateResult } from '../invoices/bulk-generate-result';
 
 @Controller('finance/jobs')
 @UseGuards(JwtAuthGuard)
@@ -78,7 +79,7 @@ export class BulkOpsController {
     @Param('jobId') jobId: string,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
-  ): Promise<FinanceJobEntity> {
+  ): Promise<FinanceJobEntity & Partial<BulkGenerateResult>> {
     const context = buildRequestContext(tenant, req);
     const job = await this.jobsService.get(jobId, context);
 
@@ -123,6 +124,9 @@ export class BulkOpsController {
       }
     }
 
-    return job;
+    // A succeeded bulk-generate job also carries every draft it created and
+    // every student it skipped, read from the result chunks off the row.
+    const result = await this.jobsService.getGenerateResult(job, context);
+    return result ? { ...job, ...result } : job;
   }
 }
