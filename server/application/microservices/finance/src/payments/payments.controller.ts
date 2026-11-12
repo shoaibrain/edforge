@@ -440,7 +440,7 @@ export class PaymentsController {
   // =========================================================================
 
   @Post('schools/:schoolId/payments/:paymentId/void')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'manage', schoolIdParam: 'schoolId' })
   async voidPayment(
     @Param('schoolId') schoolId: string,
@@ -454,7 +454,7 @@ export class PaymentsController {
   }
 
   @Post('schools/:schoolId/payments/:paymentId/refund')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'manage', schoolIdParam: 'schoolId' })
   async refundPayment(
     @Param('schoolId') schoolId: string,
@@ -472,7 +472,7 @@ export class PaymentsController {
   // =========================================================================
 
   @Post('schools/:schoolId/payments/:paymentId/reconcile')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'manage', schoolIdParam: 'schoolId' })
   async reconcilePayment(
     @Param('schoolId') schoolId: string,

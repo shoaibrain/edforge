@@ -38,6 +38,7 @@ import { BillingAgreementsFlagGuard } from './billing-agreements-flag.guard';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import {
   ActivateAgreementDtoZ,
   CancelAgreementDtoZ,
@@ -53,7 +54,7 @@ export class AgreementsController {
   constructor(private readonly agreementsService: AgreementsService) {}
 
   @Post()
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   // billing:manage even though this is a create — FB-2.0b.
   @RequirePermission({ resource: 'billing', action: 'manage', schoolIdParam: 'schoolId' })
   async create(
@@ -118,7 +119,7 @@ export class AgreementsController {
   }
 
   @Patch(':agreementId')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'manage', schoolIdParam: 'schoolId' })
   async update(
     @Param('schoolId') schoolId: string,
@@ -132,7 +133,7 @@ export class AgreementsController {
   }
 
   @Post(':agreementId/cancel')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'manage', schoolIdParam: 'schoolId' })
   async cancel(
     @Param('schoolId') schoolId: string,
@@ -146,7 +147,7 @@ export class AgreementsController {
   }
 
   @Post(':agreementId/activate')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'manage', schoolIdParam: 'schoolId' })
   async activate(
     @Param('schoolId') schoolId: string,
