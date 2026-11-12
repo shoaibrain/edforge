@@ -69,6 +69,14 @@ describe('finance IdentityClientService.getStudentInfo (#505a)', () => {
     expect(info?.gradeLevel).toBe('');
   });
 
+  it("carries the school academics reports, so callers can refuse another school's student (F-19)", async () => {
+    httpClient.get.mockResolvedValue({
+      data: { studentId: STUDENT_ID, schoolId: 'school-y', firstName: 'A', lastName: 'B' },
+    });
+
+    expect((await service.getStudentInfo(STUDENT_ID, ctx()))?.schoolId).toBe('school-y');
+  });
+
   it('transport failure still degrades to null', async () => {
     httpClient.get.mockRejectedValue(new Error('ECONNREFUSED'));
 

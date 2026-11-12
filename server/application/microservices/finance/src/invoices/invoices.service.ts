@@ -35,6 +35,7 @@ import {
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor, encodeCursor } from '../common/entities/base.entity';
 import { invoiceEntityToDto, todayIsoDate } from '../common/mappers/invoice.mapper';
 import { FinanceErrors } from '../common/errors/finance-errors';
+import { assertStudentInSchool } from '../common/utils/student-school';
 import {
   AgreementResolverService,
   AgreementResolutionMemo,
@@ -2005,6 +2006,7 @@ export class InvoicesService {
     if (!studentInfo) {
       throw new NotFoundException(`Student not found: ${dto.studentId}`);
     }
+    assertStudentInSchool(studentInfo, dto.studentId, schoolId);
     const resolvedStudentName = `${studentInfo.firstName} ${studentInfo.lastName}`.trim();
 
     // 5a. Sprint A.1 — snapshot gradeLevel at issue time.
@@ -2167,6 +2169,7 @@ export class InvoicesService {
     if (!studentInfo) {
       throw new NotFoundException(`Student not found: ${dto.studentId}`);
     }
+    assertStudentInSchool(studentInfo, dto.studentId, schoolId);
 
     const balanceBroughtForward =
       dto.includeBalanceBroughtForward === false
@@ -2220,6 +2223,7 @@ export class InvoicesService {
     if (!studentInfo) {
       throw new NotFoundException(`Student not found: ${studentId}`);
     }
+    assertStudentInSchool(studentInfo, studentId, schoolId);
     const gradeLevel = studentInfo.gradeLevel || null;
     const enrollmentType = fees.some(feeRestrictsEnrollmentType)
       ? await this.readStudentEnrollmentType(schoolId, studentId, fees, query.academicYear, context)
