@@ -6,7 +6,7 @@
  * receivables; arrears already sit in receivables from the invoice that raised
  * them. Billing them again credits revenue a second time for one economic
  * event — it overstates the period's income, not merely the amount owed. The
- * statement of account reports a balance; an invoice charges.
+ * invoice states the balance brought forward; its lines only charge.
  *
  * Nothing enforced that. Ad-hoc ("custom") lines were free text plus an
  * arbitrary amount, stamped `feeType: 'custom'`, with a FRESHLY RANDOM
@@ -23,7 +23,7 @@
  *   2. IDENTITY — the synthetic id is derived from (feeType, name), so
  *      identical charges collide and the duplicate guard can compare them.
  *   3. HEURISTIC — descriptions naming a previous balance are refused with
- *      `ARREARS_NOT_BILLABLE`, pointing at the statement. This layer is
+ *      `ARREARS_NOT_BILLABLE`, pointing at the printed balance. This layer is
  *      bypassable by design limits (see the final case); it teaches at the
  *      moment of the mistake. Prevention is layers 1 and 2.
  */
@@ -256,7 +256,7 @@ describe('assertNoReceivableLines', () => {
       // `errorCode` here would overwrite that class on the wire.
       expect(err.response?.code).toBe('ARREARS_NOT_BILLABLE');
       expect(err.response).not.toHaveProperty('errorCode');
-      expect(err.response?.message ?? err.message).toMatch(/statement of account/i);
+      expect(err.response?.message ?? err.message).toMatch(/balance brought forward/i);
     }
   });
 

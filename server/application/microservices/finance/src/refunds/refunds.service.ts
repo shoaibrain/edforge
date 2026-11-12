@@ -1,11 +1,9 @@
 import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
-import { FinanceEventsService } from '../common/services/finance-events.service';
 import { RefundRequestEntity, RefundStatus, createRefundRequestEntity } from '../common/entities/refund-request.entity';
 import { PaymentEntity, PaymentApplication } from '../common/entities/payment.entity';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { refundWouldStrandMoney } from '../payments/payment-shape';
-import { createCreditNoteEntity } from '../common/entities/credit-note.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import { refundRequestEntityToDto } from '../common/mappers/refund-request.mapper';
 import { AuditLoggerService, AuditAction } from '@app/logger';
@@ -16,10 +14,7 @@ export class RefundsService {
   private readonly logger = new Logger(RefundsService.name);
   private readonly auditLogger = new AuditLoggerService('finance-service');
 
-  constructor(
-    private readonly dynamoDBClient: DynamoDBClientService,
-    private readonly eventsService: FinanceEventsService,
-  ) {}
+  constructor(private readonly dynamoDBClient: DynamoDBClientService) {}
 
   // ---------------------------------------------------------------------------
   // Status transition validation
@@ -335,54 +330,60 @@ export class RefundsService {
     return this.applyTransition(client, context, schoolId, existing, 'processing');
   }
 
+  /**
+   * Closes a request whose money has actually been returned.
+   *
+   * Completing never moves money: the refund is made on the payment itself
+   * (`PaymentsService.refund`), which reverses the payment, its invoice and
+   * the ledger in one transaction. This records that it happened, and
+   * refuses when the payment's completed refunds do not cover the request.
+   * (It used to mark the request done and write a credit note while the
+   * payment stayed as it was.)
+   */
   async complete(
     schoolId: string,
     refundId: string,
-    gatewayRefundId: string | undefined,
     context: RequestContext,
   ): Promise<RefundRequest> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const existing = await this.getExistingEntity(client, context.tenantId, schoolId, refundId);
+    this.validateTransition(existing.status, 'completed');
 
-    const extraFields: Record<string, any> = {
-      processedAt: new Date().toISOString(),
-    };
-    if (gatewayRefundId) {
-      extraFields.gatewayRefundId = gatewayRefundId;
+    const payment = await this.dynamoDBClient.getItem<PaymentEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.payment(schoolId, existing.paymentId),
+    );
+    if (!payment) {
+      throw new NotFoundException({
+        code: FinanceErrors.PAYMENT_NOT_FOUND,
+        message: `Payment ${existing.paymentId} not found`,
+      });
     }
 
-    const result = await this.applyTransition(client, context, schoolId, existing, 'completed', extraFields);
+    const refunded =
+      Math.round(
+        (payment.refunds ?? []).reduce((sum, r) => sum + (r.status === 'completed' ? r.amount : 0), 0) * 100,
+      ) / 100;
+    if (refunded < existing.amount) {
+      throw new BadRequestException({
+        code: FinanceErrors.REFUND_REQUEST_PAYMENT_NOT_REFUNDED,
+        message:
+          `This request is for ${existing.amount}, and ${refunded} has been refunded on the payment. `
+          + 'Refund the payment first, then complete the request.',
+        params: { requested: existing.amount, refunded },
+      });
+    }
 
-    // Create a credit note automatically for the refunded amount
-    const creditNoteEntity = createCreditNoteEntity(
-      context.tenantId,
-      schoolId,
-      {
-        studentAccountId: `${schoolId}#${existing.studentId}`,
-        studentId: existing.studentId,
-        amount: existing.amount,
-        currency: existing.currency,
-        type: 'refund',
-        description: `Refund for payment ${existing.paymentId} — ${existing.reason}`,
-        effectiveDate: new Date().toISOString(),
-      },
-      context.userId,
-    );
-    await this.dynamoDBClient.putItem(client, creditNoteEntity);
-
-    this.eventsService.publishRefundProcessed(
-      context.tenantId,
-      schoolId,
-      existing.paymentId,
-      existing.refundId,
-      existing.amount,
-    ).catch(err => this.logger.error(`Failed to publish RefundProcessed: ${err.message}`));
+    const result = await this.applyTransition(client, context, schoolId, existing, 'completed', {
+      processedAt: new Date().toISOString(),
+    });
 
     this.auditLogger.log(
       AuditAction.REFUND_COMPLETED,
       { tenantId: context.tenantId, userId: context.userId, userEmail: context.email, userRole: context.role },
       { type: 'REFUND_REQUEST', id: refundId },
-      { schoolId, amount: existing.amount, gatewayRefundId, creditNoteId: creditNoteEntity.creditNoteId },
+      { schoolId, amount: existing.amount, paymentId: existing.paymentId },
     );
 
     return result;

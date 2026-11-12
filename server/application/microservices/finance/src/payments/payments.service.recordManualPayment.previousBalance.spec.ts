@@ -150,6 +150,7 @@ function family() {
         if (':openingReversal' in v) row.openingBalanceSettled -= v[':openingReversal'];
       } else {
         row.status = v[':newStatus'];
+        if (':refunds' in v) row.refunds = v[':refunds'];
       }
       row.version += 1;
     }
@@ -219,6 +220,22 @@ function family() {
     elder: () => get<BillingAccountEntity>(EntityKeyBuilder.billingAccount(SCHOOL, ELDER)),
     younger: () => get<BillingAccountEntity>(EntityKeyBuilder.billingAccount(SCHOOL, YOUNGER)),
     invoiceRow: (id: string) => get<InvoiceEntity>(EntityKeyBuilder.invoice(SCHOOL, id)),
+    /** What `InvoicesService.update` writes when an operator cancels a posted invoice. */
+    cancel: (id: string) => {
+      const inv = get<InvoiceEntity>(EntityKeyBuilder.invoice(SCHOOL, id));
+      const acct = get<BillingAccountEntity>(EntityKeyBuilder.billingAccount(SCHOOL, inv.studentId));
+      ledger.push({
+        tenantId: TENANT,
+        studentAccountId: acct.accountId,
+        entryType: 'adjustment',
+        referenceId: id,
+        debit: -inv.amountDue,
+        credit: 0,
+      });
+      acct.balance -= inv.amountDue;
+      inv.amountDue = 0;
+      inv.status = 'cancelled';
+    },
     paymentRow: (id: string) => get<PaymentEntity>(EntityKeyBuilder.payment(SCHOOL, id)),
   };
 }
@@ -652,5 +669,123 @@ describe('requests the schema already refuses are refused here too', () => {
     await expect(
       h.service.recordManualPayment(SCHOOL, request([{ invoiceId: KARTIK, amount: 4100 }]), ctx),
     ).rejects.toMatchObject({ response: { code: 'INVALID_PAYMENT_APPLICATIONS' } });
+  });
+});
+
+describe('refund of a plain single-invoice payment', () => {
+  const single = (amount: number): any => ({ invoiceId: KARTIK, gateway: 'cash', amount });
+
+  it('a full refund is one transaction and returns the invoice to issued', async () => {
+    const h = family();
+    const dto = await h.service.recordManualPayment(SCHOOL, single(4100), ctx);
+
+    const refunded = await h.service.refund(SCHOOL, dto.id, { amount: 4100, reason: 'paid twice' } as any, ctx);
+
+    expect(refunded.status).toBe('refunded');
+    expect(h.dynamoDBClient.updateItem).not.toHaveBeenCalled();
+    expect(kinds(h.transactions[1])).toEqual([
+      'update:PAYMENT',
+      'update:INVOICE',
+      'LEDGER_ENTRY',
+      'update:BILLING_ACCOUNT',
+    ]);
+    expect(h.invoiceRow(KARTIK)).toMatchObject({ amountPaid: 0, amountDue: 4100, status: 'issued' });
+    expect(h.elder()).toMatchObject({ balance: 30750, totalPaid: 0 });
+    expect(h.books()).toEqual([]);
+  });
+
+  it('a partial refund returns only that amount, and a second one finishes it', async () => {
+    const h = family();
+    const dto = await h.service.recordManualPayment(SCHOOL, single(4100), ctx);
+
+    const first = await h.service.refund(SCHOOL, dto.id, { amount: 1000, reason: 'overcharged' } as any, ctx);
+
+    expect(first.status).toBe('partially_refunded');
+    expect(h.invoiceRow(KARTIK)).toMatchObject({ amountPaid: 3100, amountDue: 1000, status: 'partially_paid' });
+    expect(h.elder()).toMatchObject({ balance: 27650, totalPaid: 3100 });
+    expect(h.books()).toEqual([]);
+
+    const second = await h.service.refund(SCHOOL, dto.id, { amount: 3100, reason: 'withdrawn' } as any, ctx);
+
+    expect(second.status).toBe('refunded');
+    expect(h.invoiceRow(KARTIK)).toMatchObject({ amountPaid: 0, amountDue: 4100, status: 'issued' });
+    expect(h.elder()).toMatchObject({ balance: 30750, totalPaid: 0 });
+    expect(h.dynamoDBClient.updateItem).not.toHaveBeenCalled();
+    expect(h.books()).toEqual([]);
+  });
+
+  it('a refund that loses a race writes nothing and can be retried', async () => {
+    const h = family();
+    const dto = await h.service.recordManualPayment(SCHOOL, single(4100), ctx);
+    h.dynamoDBClient.transactWrite.mockRejectedValueOnce(
+      Object.assign(new Error('cancelled'), {
+        name: 'TransactionCanceledException',
+        CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }],
+      }),
+    );
+
+    await expect(
+      h.service.refund(SCHOOL, dto.id, { amount: 4100, reason: 'paid twice' } as any, ctx),
+    ).rejects.toMatchObject({ response: { code: 'CONCURRENT_UPDATE' } });
+    expect(h.paymentRow(dto.id).status).toBe('completed');
+    expect(h.invoiceRow(KARTIK)).toMatchObject({ amountPaid: 4100, status: 'paid' });
+
+    await h.service.refund(SCHOOL, dto.id, { amount: 4100, reason: 'paid twice' } as any, ctx);
+    expect(h.books()).toEqual([]);
+  });
+});
+
+describe('reversing a payment on an invoice that was cancelled afterwards', () => {
+  const partPaidThenCancelled = async (h: ReturnType<typeof family>) => {
+    const dto = await h.service.recordManualPayment(SCHOOL, { invoiceId: KARTIK, gateway: 'cheque', amount: 1000 } as any, ctx);
+    h.cancel(KARTIK);
+    expect(h.elder()).toMatchObject({ balance: 26650, totalPaid: 1000 });
+    expect(h.books()).toEqual([]);
+    return dto;
+  };
+
+  it('void: the money comes off collections and the family is not billed again', async () => {
+    const h = family();
+    const dto = await partPaidThenCancelled(h);
+
+    await h.service.voidPayment(SCHOOL, dto.id, 'cheque bounced', ctx);
+
+    expect(h.invoiceRow(KARTIK)).toMatchObject({ status: 'cancelled', amountPaid: 0, amountDue: 0 });
+    expect(h.elder()).toMatchObject({ balance: 26650, totalPaid: 0 });
+    const posted = h.transactions.at(-1)!.filter(i => i.Put).map(i => i.Put.Item);
+    expect(posted.map(e => [e.entryType, e.referenceId, e.debit, e.credit])).toEqual([
+      ['adjustment', dto.id, 0, -1000],
+      ['adjustment', KARTIK, -1000, 0],
+    ]);
+    expect(h.books()).toEqual([]);
+  });
+
+  it('refund: the same rule', async () => {
+    const h = family();
+    const dto = await partPaidThenCancelled(h);
+
+    await h.service.refund(SCHOOL, dto.id, { amount: 1000, reason: 'returned to the family' } as any, ctx);
+
+    expect(h.invoiceRow(KARTIK)).toMatchObject({ status: 'cancelled', amountPaid: 0, amountDue: 0 });
+    expect(h.elder()).toMatchObject({ balance: 26650, totalPaid: 0 });
+    expect(h.books()).toEqual([]);
+  });
+
+  it('a family payment: only the cancelled invoice’s share is written off', async () => {
+    const h = family();
+    const dto = await h.service.recordManualPayment(
+      SCHOOL,
+      request([{ invoiceId: PRIOR, amount: 4100 }, { invoiceId: KARTIK, amount: 1000 }]),
+      ctx,
+    );
+    h.cancel(KARTIK);
+
+    await h.service.voidPayment(SCHOOL, dto.id, 'cheque bounced', ctx);
+
+    expect(h.invoiceRow(PRIOR)).toMatchObject({ status: 'issued', amountPaid: 0, amountDue: 4100 });
+    expect(h.invoiceRow(KARTIK)).toMatchObject({ status: 'cancelled', amountPaid: 0, amountDue: 0 });
+    // 22,550 previous balance + the prior invoice's 4,100.
+    expect(h.elder()).toMatchObject({ balance: 26650, totalPaid: 0 });
+    expect(h.books()).toEqual([]);
   });
 });

@@ -69,6 +69,25 @@ export class InvoicesController {
     private readonly jobsDispatcher: JobsDispatcherService,
   ) {}
 
+  /**
+   * Parent and Student hold `billing:create` so they can start an online
+   * payment for their own invoices. Routes that act on other families'
+   * money need this check on top of the permission.
+   */
+  private async assertStaff(
+    tenant: any,
+    schoolId: string,
+    context: ReturnType<typeof buildRequestContext>,
+    message: string,
+  ): Promise<void> {
+    if (tenant.globalRole === 'TenantAdmin') return;
+    const roleResult = await this.identityClient.getUserRole(tenant.userId, schoolId, context);
+    const role = roleResult?.role;
+    if (role === 'Parent' || role === 'Student') {
+      throw new ForbiddenException(message);
+    }
+  }
+
   @Post()
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'billing', action: 'create', schoolIdParam: 'schoolId' })
@@ -79,6 +98,7 @@ export class InvoicesController {
     @Req() req: Request,
   ): Promise<Invoice> {
     const context = buildRequestContext(tenant, req, schoolId);
+    await this.assertStaff(tenant, schoolId, context, 'Creating invoices requires staff access');
 
     // EPIC-FB FB-3.4 — `overrideAgreement` is a pricing bypass and needs
     // billing:manage, not the route's static billing:create. The decorator
@@ -295,6 +315,7 @@ export class InvoicesController {
     | { jobId: string; status: 'queued'; requested: number }
   > {
     const context = buildRequestContext(tenant, req, schoolId);
+    await this.assertStaff(tenant, schoolId, context, 'Creating invoices requires staff access');
 
     // Before resolving students: an ad-hoc line naming a previous balance is
     // refused outright. See `InvoicesService.assertAdHocLinesBillable`.
@@ -429,13 +450,7 @@ export class InvoicesController {
     // Round-3 B3 — bulk invoice export renders OTHER families' invoices by
     // id list; STAFF tooling only (parent UIs use student-scoped views).
     // Mirror of recordManualPayment's Parent/Student role probe.
-    if (tenant.globalRole !== 'TenantAdmin') {
-      const roleResult = await this.identityClient.getUserRole(tenant.userId, schoolId, context);
-      const role = roleResult?.role;
-      if (role === 'Parent' || role === 'Student') {
-        throw new ForbiddenException('Bulk invoice export requires staff access');
-      }
-    }
+    await this.assertStaff(tenant, schoolId, context, 'Bulk invoice export requires staff access');
 
     // MVP.5 atomic create + active-export sentinel. If a second
     // submission for the same school arrives while the first is still

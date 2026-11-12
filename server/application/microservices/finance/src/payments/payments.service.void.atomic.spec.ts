@@ -110,7 +110,6 @@ function build(rows: Array<{ entityKey: string }>) {
   const realAccounts = Object.assign(Object.create(StudentAccountsService.prototype), { dynamoDBClient });
   const invoicesService: any = {
     buildReversePaymentTransactItem: (...a: any[]) => realInvoices.buildReversePaymentTransactItem(...a),
-    reversePaymentOnInvoice: jest.fn(),
   };
   const studentAccountsService: any = {
     buildCompositeLedgerTransactItems: (...a: any[]) => realAccounts.buildCompositeLedgerTransactItems(...a),
@@ -222,7 +221,6 @@ describe('voidPayment — a plain single-invoice payment', () => {
 
     expect(h.dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
     expect(h.dynamoDBClient.updateItem).not.toHaveBeenCalled();
-    expect(h.invoicesService.reversePaymentOnInvoice).not.toHaveBeenCalled();
     expect(h.studentAccountsService.recordLedgerEntry).not.toHaveBeenCalled();
     expect(h.studentAccountsService.decrementOpeningBalanceSettled).not.toHaveBeenCalled();
     expect(dto.status).toBe('cancelled');
