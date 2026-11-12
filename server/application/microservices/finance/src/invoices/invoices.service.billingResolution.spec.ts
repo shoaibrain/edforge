@@ -324,6 +324,13 @@ describe('previewInvoice — generate() as a dry run', () => {
       'An active invoice (INV-inv-t) already bills "Tuition" for billing period "First Term". ' +
         'Cancel it first, or bill a different period or fee selection.',
     );
+    expect(err.getResponse()).toEqual({
+      code: 'DUPLICATE_PERIOD',
+      message: err.message,
+      invoiceId: 'inv-t',
+      invoiceNumber: 'INV-inv-t',
+      feeStructureIds: ['fs-tuition'],
+    });
     expect(h.written()).toHaveLength(0);
   });
 
@@ -548,6 +555,25 @@ describe('bulkPreview — detail=lines', () => {
     }
     // The counts follow the same per-student rules.
     expect(res).toMatchObject({ duplicateCount: 1, agreementBlockedCount: 1, eligibleCount: 2 });
+  });
+
+  it('prices billable students without reading their invoices again: the bulk duplicate check already did', async () => {
+    const invoiceScans = (h: ReturnType<typeof harness>) =>
+      h.dynamoDBClient.queryGSI.mock.calls.filter((c: any[]) => c[1] === 'GSI2' && c[3] === 'INVOICE').length;
+    // Tuition (period), admission (one-time) and the kit (annual): every guard has fees to check.
+    const fees = { studentIds: [S1, S4], feeStructureIds: ['fs-tuition', 'fs-admission', 'fs-kit'] };
+
+    const plain = fixtures();
+    await plain.service.bulkPreview(SCHOOL_ID, selection({ ...fees, detail: undefined }), ctx);
+    const detailed = fixtures();
+    const res = await detailed.service.bulkPreview(SCHOOL_ID, selection(fees), ctx);
+
+    expect((res.students as any[]).map(r => r.status)).toEqual(['billable', 'billable']);
+    expect(invoiceScans(detailed)).toBe(invoiceScans(plain));
+    // One call each: the preview's segment counters, never the planner's one-time guard.
+    expect(jest.mocked(detailed.service.listForStudents).mock.calls).toHaveLength(
+      jest.mocked(plain.service.listForStudents).mock.calls.length,
+    );
   });
 
   it('needs academicYear and fees, and prices at most 500 students per request', async () => {
@@ -775,6 +801,8 @@ describe('annual fees bill once per academic year', () => {
       'An active invoice (INV-inv-kit) already bills annual fee(s) "Enrollment Kit" for academic year 2083. ' +
         'An annual fee is billed once a year: cancel that invoice first, or leave the fee out.',
     );
+    // The 409 body is the preview's blocker: code and payload included.
+    expect(err.getResponse()).toEqual(preview.blockers[0]);
     expect(h.written()).toHaveLength(0);
   });
 

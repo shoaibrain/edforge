@@ -680,6 +680,13 @@ export interface InvoicePlanOptions {
   feeStructures?: FeeStructureEntity[];
   /** The run's fee families (`FeeStructuresService.getFeeFamilies`), covering the requested fees. */
   families?: FeeFamilies;
+  /**
+   * The caller already ran `findBulkDuplicate` on this student's fees,
+   * period and year (the same rules), so the planner skips its own
+   * duplicate reads. Each read costs a credential call, and a 100-student
+   * preview making three more each failed with STS DNS errors.
+   */
+  duplicatesChecked?: boolean;
 }
 
 /** The lines a preview shows: requested fees in request order, then agreement and one-off lines. */
@@ -1641,8 +1648,10 @@ export class InvoicesService {
         ? Promise.resolve(opts.families)
         : (familiesRead ??= this.feeStructuresService.getFeeFamilies(schoolId, feeStructures, context));
 
+    const checkDuplicates = !dto.enrollmentId && !opts.duplicatesChecked;
+
     // 1c. Prevent duplicate one-time fee invoices (skip for enrollment-triggered invoices which use enrollmentId idempotency)
-    if (!dto.enrollmentId) {
+    if (checkDuplicates) {
       const oneTimeFees = feeStructures.filter(fs => fs.frequency === 'one_time');
       if (oneTimeFees.length > 0 && dto.academicYear) {
         const existingInvoices = await this.listForStudents(
@@ -1724,7 +1733,7 @@ export class InvoicesService {
     // period check then leaves those fees out, so a preview does not report
     // the same invoice twice.
     const annualBilledIds = new Set<string>();
-    if (!dto.enrollmentId && !dto.overrideAgreement && dto.academicYear) {
+    if (checkDuplicates && !dto.overrideAgreement && dto.academicYear) {
       const annualFees = feeStructures.filter(fs => fs.frequency === 'annual');
       if (annualFees.length > 0) {
         const annualBilled = findBilledAnnualFees(
@@ -1741,21 +1750,19 @@ export class InvoicesService {
             `${billedAnnual.map(fs => `"${fs.name}"`).join(', ')} for academic year ${dto.academicYear}. ` +
             `An annual fee is billed once a year: cancel that invoice first, or leave the fee out.`;
           for (const fs of billedAnnual) annualBilledIds.add(fs.feeStructureId);
-          block(
-            {
-              code: 'DUPLICATE_PERIOD',
-              message,
-              invoiceId: existing.invoiceId,
-              invoiceNumber: existing.invoiceNumber,
-              feeStructureIds: billedAnnual.map(fs => fs.feeStructureId),
-            },
-            new ConflictException(message),
-          );
+          const blocker: InvoiceBlocker = {
+            code: 'DUPLICATE_PERIOD',
+            message,
+            invoiceId: existing.invoiceId,
+            invoiceNumber: existing.invoiceNumber,
+            feeStructureIds: billedAnnual.map(fs => fs.feeStructureId),
+          };
+          block(blocker, new ConflictException(blocker));
         }
       }
     }
 
-    if (!dto.enrollmentId && dto.billingPeriod && !dto.overrideAgreement) {
+    if (checkDuplicates && dto.billingPeriod && !dto.overrideAgreement) {
       const duplicate = await this.findDuplicateInvoice(
         schoolId,
         dto.studentId,
@@ -1774,16 +1781,14 @@ export class InvoicesService {
           `An active invoice (${duplicate.invoiceNumber}) already bills ${what} for billing period `
             + `"${dto.billingPeriod}". Cancel it first, or bill a different `
             + `period or fee selection.`;
-        block(
-          {
-            code: 'DUPLICATE_PERIOD',
-            message,
-            invoiceId: duplicate.invoiceId,
-            invoiceNumber: duplicate.invoiceNumber,
-            feeStructureIds: duplicate.feeStructureIds,
-          },
-          new ConflictException(message),
-        );
+        const blocker: InvoiceBlocker = {
+          code: 'DUPLICATE_PERIOD',
+          message,
+          invoiceId: duplicate.invoiceId,
+          invoiceNumber: duplicate.invoiceNumber,
+          feeStructureIds: duplicate.feeStructureIds,
+        };
+        block(blocker, new ConflictException(blocker));
       }
     }
 
@@ -4269,7 +4274,7 @@ export class InvoicesService {
           'preview',
           agreementMemo,
           siblingMemo,
-          { enrollmentType: enrollmentMemo.get(studentId) ?? null, feeStructures, families },
+          { enrollmentType: enrollmentMemo.get(studentId) ?? null, feeStructures, families, duplicatesChecked: true },
         );
         const [blocker] = plan.blockers;
         if (!blocker) {

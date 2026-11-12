@@ -13,7 +13,9 @@
  * Re-runs do not pile up copies: a fee identical to an active one is reused
  * (the API answers 409 FEE_STRUCTURE_DUPLICATE with its id), and billing
  * periods carry a per-run suffix so the same-period guard does not refuse a
- * second run's invoices.
+ * second run's invoices. The fees each run bills are monthly: an annual or
+ * one-time fee bills once per academic year, so a second run would be
+ * refused.
  *
  * DEV TENANT ONLY — never run against the pilot. See README.md in this directory.
  *
@@ -275,7 +277,7 @@ async function main() {
   await runStep('Create "Library & Lab Fee" (NPR 3000)', async () => {
     const res = await createOrReuseFee({
       name: 'Library & Lab Fee',
-      description: 'Annual library access and lab usage fee',
+      description: 'Monthly library access and lab usage fee',
       academicYear: '2082-2083',
       academicYearId: ACADEMIC_YEAR_ID,
       feeType: 'lab',
@@ -283,7 +285,7 @@ async function main() {
       currency: 'NPR',
       taxRate: 0,
       taxType: 'none',
-      frequency: 'annual',
+      frequency: 'monthly',
       gradeLevels: [],
       autoApplyOnEnrollment: false,
       effectiveFrom: futureDate(-60),
@@ -485,7 +487,7 @@ async function main() {
     // Create fee structure
     const feeRes = await createOrReuseFee({
       name: 'Sports Activity Fee',
-      description: 'Annual fee for sports equipment and ground maintenance',
+      description: 'Monthly fee for sports equipment and ground maintenance',
       academicYear: '2082-2083',
       academicYearId: ACADEMIC_YEAR_ID,
       feeType: 'miscellaneous',
@@ -493,7 +495,7 @@ async function main() {
       currency: 'NPR',
       taxRate: 0,
       taxType: 'none',
-      frequency: 'annual',
+      frequency: 'monthly',
       gradeLevels: [],
       autoApplyOnEnrollment: false,
       effectiveFrom: futureDate(-60),
@@ -890,7 +892,7 @@ async function main() {
     // Create fee
     const feeRes = await createOrReuseFee({
       name: 'Stationery Supply Fee',
-      description: 'Annual stationery and notebook supply fee',
+      description: 'Monthly stationery and notebook supply fee',
       academicYear: '2082-2083',
       academicYearId: ACADEMIC_YEAR_ID,
       feeType: 'custom',
@@ -898,7 +900,7 @@ async function main() {
       currency: 'NPR',
       taxRate: 0,
       taxType: 'none',
-      frequency: 'annual',
+      frequency: 'monthly',
       gradeLevels: [],
       autoApplyOnEnrollment: false,
       effectiveFrom: todayISO(),
