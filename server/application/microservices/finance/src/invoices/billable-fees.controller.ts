@@ -1,7 +1,7 @@
 import { BadRequestException, Controller, ForbiddenException, Get, Param, Query, Req, UseGuards } from '@nestjs/common';
 import { Request } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
-import { TenantCredentials, RequirePermission } from '@app/auth';
+import { TenantCredentials, RequirePermission, type TenantContext } from '@app/auth';
 import type { BillableFeesResponse } from '@aibrains/shared-types';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -32,7 +32,7 @@ export class BillableFeesController {
     @Param('studentId') studentId: string,
     @Query('academicYear') academicYear: string,
     @Query('billingPeriod') billingPeriod: string,
-    @TenantCredentials() tenant: any,
+    @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<BillableFeesResponse> {
     if (!academicYear) {

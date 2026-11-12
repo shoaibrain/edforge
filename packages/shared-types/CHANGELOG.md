@@ -4,6 +4,17 @@ All notable changes to the package are documented here. Format follows [Keep a C
 
 History before 0.39.0 lives in git log — this changelog starts at the release where per-release notes became a standing requirement (Sprint 1 of the dev-tenant-system project, ground rule from `docs/dev-tenant-system/SPRINT-PLAN.md`).
 
+## [Unreleased]
+
+### Added
+- `schemas/finance/billing-resolution.schema.ts`: response contracts for server-side billing resolution — `billableFeesResponseSchema` (GET `students/:studentId/billable-fees`), `invoicePreviewResponseSchema` with `invoiceBlockerSchema` (POST `invoices/preview`), `bulkPreviewStudentDetailSchema` and `bulkPreviewTotalsSchema` (`bulk-preview?detail=lines`), and `bulkGenerateSyncResultSchema` with `bulkSkippedStudentSchema`.
+
+### Changed
+- The sync bulk-generate result's `errors` is `{ studentId, reason }[]` (`bulkGenerateErrorSchema`); it was `string[]`.
+
+### Notes for consumers
+- Not published yet: the finance service resolves the workspace copy. A frontend that imports these types needs the next minor published first.
+
 ## [0.39.0] — 2026-05-07
 
 ### Added
