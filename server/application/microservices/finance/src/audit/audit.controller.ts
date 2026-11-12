@@ -8,12 +8,10 @@
  * `GET /finance/audit/bulk-export?from=&to=&schoolId=&operatorId=&eventType=&limit=&cursor=`
  *
  * Tenant-scoped: PK is always the caller's tenantId; the JWT guarantees
- * tenant isolation. Within-tenant ABAC narrowing (e.g. school operators
- * who should only see their own school) is enforced by the optional
- * `schoolIdParam` on the permission decorator pattern in V1 we lean on
- * the operator passing `schoolId` explicitly as a query filter; tighter
- * scoping is a follow-up once the bulk-export emitters land and we
- * know which operator roles need to read this.
+ * tenant isolation. Within the tenant (FIN-1.4): TenantAdmin may read every
+ * school's events, with or without `schoolId`; anyone else must name a
+ * `schoolId` where they hold a finance-staff role, and sees that school's
+ * events only.
  */
 
 import { Controller, Get, Query, Req, UseGuards } from '@nestjs/common';
@@ -21,6 +19,7 @@ import { Request } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { FinanceAuditService } from '../common/services/finance-audit.service';
 import {
   buildRequestContext,
@@ -37,7 +36,7 @@ export class FinanceAuditController {
   constructor(private readonly financeAuditService: FinanceAuditService) {}
 
   @Get('bulk-export')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'view' })
   async listBulkExportEvents(
     @Query('from') from: string,
