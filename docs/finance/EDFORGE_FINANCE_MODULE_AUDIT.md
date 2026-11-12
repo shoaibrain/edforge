@@ -7,6 +7,10 @@
 paisa, and executable tests that drive the real services against a local DynamoDB.
 **Nothing was changed** in service code, data, or infrastructure. One test file was added.
 
+**Round 2 (same day):** live evidence from the internal-dev tenant on the deployed system — see
+[§14](#14-round-2--live-evidence-from-the-internal-dev-tenant). It settles U-1, U-3, U-4, U-5 and U-9
+and adds F-17 to F-20.
+
 Companion artifact: [`server/application/test/integration/finance-audit-characterization.integration.spec.ts`](../../server/application/test/integration/finance-audit-characterization.integration.spec.ts)
 — 20 tests: 12 pin behaviour found sound or policy-dependent, 8 are `it.failing` reproductions of findings below.
 
@@ -775,3 +779,121 @@ durable audit rows; (if D-1 is yes) a credit balance. Nothing else in the archit
 - A full term's cycle rehearsed on a non-production tenant (bill, collect, refund, adjust, write off,
   year-end), with statements checked by a school accountant against an independent spreadsheet.
 - Written answers to D-1 to D-12.
+
+---
+
+## 14. Round 2 — live evidence from the internal-dev tenant
+
+**When / where:** 2026-11-12, tenant `dev-pabson-primary` (`tenantTag = internal-dev`, verified from its
+identity `METADATA` row before any write), school "Scoggins Middle School". This tenant lives on the
+**production** stack (same account, table and API as the pilot school), isolated by tenant id only.
+
+**Access used, with the owner's explicit approval in the session:**
+
+| Channel | Scope | Guard |
+|---|---|---|
+| Deployed API and web app (`www.edforge.app`) | The dev school user's ID token, injected by the session proxy | Writes refused by the client until the tenant tag read `internal-dev` |
+| DynamoDB | `GetItem`/`Query` with `tenantId` = the dev tenant only | Wrapper throws on any other call or table; no `Scan` |
+| CloudWatch Logs | Finance Lambda log groups, events containing the dev tenant id, last 7 days | Read only |
+| Browser | Headless Chromium on the live web app, through the same proxy | Dev school only |
+
+Scripts and raw outputs stay outside the repository (they contain identifiers); this section records
+sanitized results only.
+
+### 14.1 Whole-tenant reconciliation
+
+The repository's own `reconcile()` (`scripts/operations/finance-balance-reconciliation.ts`) run over a
+consistent-read snapshot of the tenant's 3,750 finance rows (398 accounts, 1,667 invoices, 652 ledger
+entries, 152 payments):
+
+| Check | Violations |
+|---|---|
+| LEDGER_VS_BALANCE | **0** (every account balance equals its ledger) |
+| INVOICE_IDENTITY | 6 |
+| CANCELLED_STILL_OWED | 2 |
+| DOCUMENTS_VS_BALANCE | 1 |
+| All others | 0 |
+
+These 9 are exactly the pre-#502 cancelled-invoice baseline the sprint plan records; nothing new.
+Also: no negative or zero-total invoices, no sub-paisa amounts stored, all opening-balance counters
+consistent, no `issued` invoice past due (the overdue job runs). **1,281 of 1,667 invoices are drafts.**
+**3 students hold billing accounts at two schools** (see F-19).
+
+### 14.2 Hypotheses settled
+
+| # | Result | Evidence |
+|---|---|---|
+| U-1 | **Settled.** The 20,000 previous balance is one EdForge invoice, INV-420-2605-0029 (Admission Fee, issued 2026-05-12), still open with 19,900 due. | Ledger: it is the only entry dated before 2026-11-01 |
+| U-2 | **Settled as "possible, not prevented".** The 2,000 opening balance ("Previous due, as of 2026-10-29") was keyed on 2026-11-11 by the smoke-test user onto an account that had carried an EdForge invoice since May. Test data, so no real duplication — but nothing stopped it (F-13). | Ledger entry + audit row `finance.opening_balance.set` |
+| U-3 | **Settled.** INV-…-0059 shows 1,000 due and INV-…-0072 900 due, each re-opened by a "price reduced" refund (F-01). Ten more invoices of the same student carry 1,000 or 5,000 re-opened by refunds the smoke scripts label "price reduced" or "excess amount". | Invoice rows; payment `refunds[]` |
+| U-4 | **Settled.** The brief's 2026-11-12 figures (charges 222,400; payments 203,502; due 38,898) are exactly the ledger as of 2026-11-12 03:26:56 UTC; refunds at that point total 8,001 (the brief's 8,000 plus the 1.00 refund). | Ledger replay by `createdAt` |
+| U-5 | **Settled.** The deployed API returns the 1–11 Nov statement in write order with unchanged totals (38 lines; "…0054 issued" immediately before "…0054 written off"). | `GET …/statement` |
+| U-9 | **Confirmed defect (F-19).** | Below |
+| U-6, U-7, U-8 | Not exercised (needs a multi-role user, an agreement scenario, a long-running bulk job). | — |
+
+### 14.3 Findings confirmed or added live
+
+| ID | Finding | How it was shown |
+|---|---|---|
+| F-01 | Refund re-opens the receivable; no way to reduce a live charge | Data (§14.2 U-3) |
+| F-06 | `paidDate` accepts any string: `"2099-01-01"` and `"not-a-date"` were both recorded and stored as `paidAt` (which also feeds two index sort keys) | API write, row read back |
+| F-08 | A 5,000 discount on a 2,000 fee previews a −3,000 invoice with no blocker | `POST …/invoices/preview` (writes nothing) |
+| F-10 | Duplicate guard keys on free text: the already-billed period with a trailing space has no blocker; a blank period on a monthly fee has none | Preview |
+| F-05 | A 0.005 discount: line total 2,000, header `discountTotal` 0.01, header `total` 2,000 — the header no longer adds up | Preview |
+| F-11 | Same idempotency key with a different amount (300) replays the first payment (500); two identical refund requests post two refunds | API |
+| F-11 (UI) | **Real browser:** first submit of 1,000 reaches the server but the browser times out; the cashier edits to 600 and retries; the drawer shows "NPR 600.00 recorded · NPR 1,400.00 remains due" with receipt RCP-420-2611-0154, whose real amount is 1,000 | Playwright route interception on the live app |
+| S-04 | The tenant has 165 durable audit rows, all opening-balance, bulk-job or agreement-bypass; the payment, refunds, voids, refund approval and cancel made in this round wrote none | Table query before/after |
+| S-05 | The same user requested and approved a refund | API |
+| S-06 | Cancel replaced the invoice's existing notes with the cancel reason; the status-history entry has no reason | API + row |
+| UI | Refund dialog on a part-refunded payment (500 paid, 100 refunded) pre-fills 500 against "Max refundable 400"; submit stays disabled with no message | Real browser |
+| UI | Payments page tiles: "Cancelled 0+" with many voided payments on record; "Collected" summed from the loaded page | Real browser |
+| UI | Dates render `MM/DD/YYYY` although the tenant's format is `DD/MM/YYYY` | Real browser |
+| Ops | Every finance domain event logs "Emitting unregistered eventType … add a schema to EVENT_REGISTRY" (~800 warnings / week for this tenant) | CloudWatch |
+
+### F-17 — The account page's ledger window follows the browser's timezone, not the school's · Medium · Executed (real browser)
+
+Same account, same moment, two browsers:
+
+| Browser timezone | "Balance due" card | Ledger panel balance | Ledger request |
+|---|---|---|---|
+| America/Chicago | NPR 1,04,698.00 | **NPR 69,698.00** | `to=2026-11-12` |
+| Asia/Kathmandu | NPR 1,04,698.00 | NPR 1,04,698.00 | `to=2026-11-13` |
+
+The server dates ledger entries by the school's day (Nepal was already 13 Nov); the page computes
+"today" from the browser (`statement-periods.ts` `localIsoDate()`, used by `$studentId.tsx:92` and
+`StatementDownload.tsx:64`). Anyone viewing from another timezone — including the operator — sees two
+balances on one screen, and downloads a statement that omits the school's latest day. The school
+timezone is already available in `useFinanceSettings()`.
+
+### F-18 — Cancelling a part-paid invoice silently keeps the money · High · Executed
+
+INV-420-2611-0195: 2,000 issued, 400 net collected, then cancelled. Result: `amountDue` 0, `amountPaid`
+400, account balance unchanged, no credit, no refund, no warning. The family paid 400 against a charge
+that no longer exists, and nothing in the system says it is owed back. Round 1 classified this as
+"forgives only the unpaid remainder"; that is the arithmetic, but economically the paid part is
+stranded. The invoice page offers cancel on `partially_paid` invoices (`invoice-detail-utils.ts:12`).
+**Correction:** refuse cancel and write-off while `amountPaid > 0` (void or refund first), until a credit
+balance exists (D-1/D-2).
+
+### F-19 — A school can bill another school's student · High · Executed
+
+Academics answers `GET /academics/students/{id}?schoolId=X` with the student even when the student
+belongs to school Y (the response carries `schoolId: Y`). Finance uses that lookup as its existence
+check and never compares the school, so `POST …/schools/X/invoices/preview` for a school-Y student
+returns a normal invoice with no blocker, and 3 students in the tenant already hold billing accounts at
+two schools. **Correction:** finance refuses when the returned `schoolId` differs from the URL school;
+academics honours the `schoolId` filter.
+
+### F-20 — Live records created by this round
+
+All in the dev school, all on student Aarohi Jaiswal, all carrying "AUDIT" in notes, period or reason:
+
+- Invoices INV-420-2611-0195 (cancelled), -0196, -0197, -0198, -0199 (issued, part-paid by the
+  timeout scenario).
+- Payments on those invoices (two voided — including the `paidAt: "not-a-date"` and `2099-01-01`
+  rows — one part-refunded twice by 50, the rest completed); refund request "AUDIT self-approval
+  probe" (approved).
+
+The account's ledger sum equalled its balance before and after the round. The `"not-a-date"` and
+`2099-01-01` payment rows are voided but keep their invalid `paidAt`; the data-hygiene task in the plan
+covers them.
