@@ -68,10 +68,39 @@ function build() {
     queryGSI: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     getTableName: jest.fn().mockReturnValue('edforge-finance-basic'),
   };
-  const service = new CreditNotesService(ddb as any, {} as any);
+  const identity = { getStudentInfo: jest.fn().mockResolvedValue(null) };
+  const service = new CreditNotesService(ddb as any, {} as any, identity as any);
   jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
-  return { service, ddb };
+  return { service, ddb, identity };
 }
+
+describe("CreditNotesService.create — another school's student (F-19, FIN-1.14)", () => {
+  const dto = { studentId: 'student-1', amount: 500, currency: 'NPR', type: 'adjustment', description: 'Fee correction' } as any;
+  const ctx = { tenantId: 'tenant-1', userId: 'u-1', email: 'a@b.c', role: 'TenantAdmin', jwtToken: 'jwt' } as any;
+  const account = { accountId: 'acc-1', studentId: 'student-1' };
+
+  it('refuses a student academics places at another school, even with an account here', async () => {
+    const { service, ddb, identity } = build();
+    ddb.getItem.mockResolvedValue(account);
+    identity.getStudentInfo.mockResolvedValue({ studentId: 'student-1', schoolId: 'school-y' });
+
+    await expect(service.create('school-x', dto, ctx)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'STUDENT_NOT_IN_SCHOOL' }),
+    });
+    expect(ddb.putItem).not.toHaveBeenCalled();
+    expect(identity.getStudentInfo).toHaveBeenCalledWith('student-1', expect.objectContaining({ schoolId: 'school-x' }));
+  });
+
+  it('creates the credit note for a student of this school', async () => {
+    const { service, ddb, identity } = build();
+    ddb.getItem.mockResolvedValue(account);
+    identity.getStudentInfo.mockResolvedValue({ studentId: 'student-1', schoolId: 'school-x' });
+
+    await service.create('school-x', dto, ctx);
+
+    expect(ddb.putItem).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('CreditNotesService.apply — disabled', () => {
   const dto = { invoiceId: 'inv-1', amount: 500 } as any;
