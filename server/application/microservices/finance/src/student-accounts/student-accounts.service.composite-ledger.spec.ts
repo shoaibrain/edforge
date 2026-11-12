@@ -244,8 +244,8 @@ describe('buildCompositeLedgerTransactItems — PD.1.3 N-ledger / single-account
     expect(ledgerEntries[2].balance).toBe(1600);
   });
 
-  it('stamps one time on every entry of the transaction and numbers them in order', () => {
-    const { ledgerEntries } = service.buildCompositeLedgerTransactItems(
+  it('stamps one time on every entry of the transaction and numbers them in order', async () => {
+    const { ledgerEntries } = await service.buildCompositeLedgerTransactItems(
       makeAccount({ balance: 0 }),
       [
         { entryType: 'adjustment', referenceId: 'pay-1', description: 'void', debit: 0, credit: -400 },

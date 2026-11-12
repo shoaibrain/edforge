@@ -802,9 +802,12 @@ export class StudentAccountsService {
    * a Kathmandu payment at 00:30 must be dated that day, not the UTC day
    * before. Identity being unreachable degrades to the UTC day rather than
    * blocking the payment (`getTenantTimezone` never throws).
+   *
+   * Takes the write instant so `date` is always the local day of the entry's
+   * `createdAt`, even for a write that straddles midnight.
    */
-  private async ledgerDate(context: RequestContext): Promise<string> {
-    return localIsoDate(await this.identityClient.getTenantTimezone(context));
+  private async ledgerDate(context: RequestContext, at: string): Promise<string> {
+    return localIsoDate(await this.identityClient.getTenantTimezone(context), new Date(at));
   }
 
   /**
@@ -840,7 +843,8 @@ export class StudentAccountsService {
   }> {
     const newBalance = accountEntity.balance + debit - credit;
     const newTotalPaid = accountEntity.totalPaid + credit;
-    const date = await this.ledgerDate(context);
+    const nowIso = new Date().toISOString();
+    const date = await this.ledgerDate(context, nowIso);
 
     const ledgerEntry = createLedgerEntryEntity(
       context.tenantId,
@@ -856,6 +860,7 @@ export class StudentAccountsService {
         date,
       },
       context.userId,
+      { at: nowIso },
     );
 
     const tableName = this.dynamoDBClient.getTableName();
@@ -952,8 +957,8 @@ export class StudentAccountsService {
     }
 
     const tableName = this.dynamoDBClient.getTableName();
-    const date = await this.ledgerDate(context);
     const nowIso = new Date().toISOString();
+    const date = await this.ledgerDate(context, nowIso);
 
     // Compute running balance per entry + summed delta + summed credit.
     // Each ledger row's `balance` reflects the running balance AFTER
