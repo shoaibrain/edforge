@@ -1,0 +1,102 @@
+# Finance route access matrix — the expected audience of every finance route.
+#
+# Checked by scripts/audit/authz-coverage.ts (npm run lint:authz): a finance
+# route with no line here, a line with no route, or a tier the route's guards
+# contradict fails the gate. `--report <path>` prints the per-role outcome.
+#
+# Tiers (common/auth/finance-access.ts):
+#   staff       FinanceStaffGuard: TenantAdmin, Principal, VicePrincipal, Accountant.
+#   family      finance staff see everything; a Parent/Student only their own students
+#               (enforceStudentOwnership or list scoping in the handler); anyone else 403.
+#   permission  decided by @RequirePermission alone; every role holding it passes.
+#   authn       any signed-in user; the handler checks the caller (see authz-allowlist.txt).
+#   internal    InternalApiKeyGuard, service to service.
+#
+# Format: <tier> <METHOD> <path>
+
+# Writes
+staff DELETE /finance/schools/:schoolId/credit-notes/:id
+staff DELETE /finance/schools/:schoolId/discount-rules/:id
+staff DELETE /finance/schools/:schoolId/fee-structures/:id
+staff PATCH /finance/schools/:schoolId/discount-rules/:id
+staff PATCH /finance/schools/:schoolId/fee-structures/:id
+staff POST /finance/schools/:schoolId/credit-notes
+staff POST /finance/schools/:schoolId/credit-notes/:id/apply
+staff POST /finance/schools/:schoolId/discount-rules
+staff POST /finance/schools/:schoolId/fee-structures
+staff POST /finance/schools/:schoolId/invoices
+staff POST /finance/schools/:schoolId/invoices/bulk-generate
+staff POST /finance/schools/:schoolId/invoices/bulk-pdf-export
+staff POST /finance/schools/:schoolId/invoices/preview
+staff POST /finance/schools/:schoolId/payments/bulk-pdf-export
+staff POST /finance/schools/:schoolId/payments/manual
+staff POST /finance/schools/:schoolId/refunds
+staff POST /finance/schools/:schoolId/refunds/:id/approve
+staff POST /finance/schools/:schoolId/refunds/:id/complete
+staff POST /finance/schools/:schoolId/refunds/:id/process
+staff POST /finance/schools/:schoolId/refunds/:id/reject
+permission PATCH /finance/schools/:schoolId/agreements/:agreementId
+permission PATCH /finance/schools/:schoolId/invoices/:id
+permission POST /finance/schools/:schoolId/agreements
+permission POST /finance/schools/:schoolId/agreements/:agreementId/activate
+permission POST /finance/schools/:schoolId/agreements/:agreementId/cancel
+permission POST /finance/schools/:schoolId/invoices/:id/issue
+permission POST /finance/schools/:schoolId/invoices/bulk-cancel-drafts
+permission POST /finance/schools/:schoolId/invoices/bulk-issue
+permission POST /finance/schools/:schoolId/payments/:paymentId/reconcile
+permission POST /finance/schools/:schoolId/payments/:paymentId/refund
+permission POST /finance/schools/:schoolId/payments/:paymentId/void
+permission PUT /finance/schools/:schoolId/payment-gateways/:gateway
+permission PUT /finance/schools/:schoolId/student-accounts/:accountId/opening-balance
+family POST /finance/schools/:schoolId/payments/initiate
+
+# School-wide reads
+staff GET /finance/audit/bulk-export
+staff GET /finance/schools/:schoolId/credit-notes
+staff GET /finance/schools/:schoolId/credit-notes/:id
+staff GET /finance/schools/:schoolId/dashboard/summary
+staff GET /finance/schools/:schoolId/families/:familyId/open-invoices
+staff GET /finance/schools/:schoolId/families/:familyId/summary
+staff GET /finance/schools/:schoolId/invoices/bulk-preview
+staff GET /finance/schools/:schoolId/invoices/export
+staff GET /finance/schools/:schoolId/payments
+staff GET /finance/schools/:schoolId/payments/export
+staff GET /finance/schools/:schoolId/refunds
+staff GET /finance/schools/:schoolId/refunds/:id
+staff GET /finance/schools/:schoolId/student-accounts
+staff GET /finance/schools/:schoolId/student-accounts/summary
+staff GET /finance/schools/:schoolId/students/:studentId/billable-fees
+
+# School configuration (no family's money)
+permission GET /finance/schools/:schoolId/agreements
+permission GET /finance/schools/:schoolId/agreements/:agreementId
+permission GET /finance/schools/:schoolId/agreements/:agreementId/versions
+permission GET /finance/students/:studentId/agreements
+permission GET /finance/schools/:schoolId/discount-rules
+permission GET /finance/schools/:schoolId/discount-rules/:id
+permission GET /finance/schools/:schoolId/fee-structures
+permission GET /finance/schools/:schoolId/fee-structures/:id
+permission GET /finance/schools/:schoolId/fee-structures/:id/overrides
+permission GET /finance/schools/:schoolId/fee-structures/:id/versions
+permission GET /finance/schools/:schoolId/payment-gateways
+permission GET /finance/schools/:schoolId/payment-gateways/admin
+
+# One family's records
+family GET /finance/payments/:paymentId
+family GET /finance/payments/:paymentId/receipt
+family GET /finance/payments/:paymentId/receipt/pdf
+family GET /finance/schools/:schoolId/invoices
+family GET /finance/schools/:schoolId/invoices/:id
+family GET /finance/schools/:schoolId/invoices/:id/pdf
+family GET /finance/schools/:schoolId/invoices/:id/provenance
+family GET /finance/schools/:schoolId/invoices/:invoiceId/payments
+family GET /finance/schools/:schoolId/student-accounts/:accountId
+family GET /finance/schools/:schoolId/student-accounts/:accountId/ledger
+family GET /finance/schools/:schoolId/student-accounts/:accountId/statement
+family GET /finance/schools/:schoolId/student-accounts/:accountId/statement/pdf
+
+# Other
+authn GET /finance/jobs/:jobId
+authn GET /finance/payments/verify/:sessionId
+internal POST /internal/webhooks/enrollment-completed
+internal POST /internal/webhooks/student-withdrawn
