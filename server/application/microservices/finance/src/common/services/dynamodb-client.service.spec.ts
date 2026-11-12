@@ -298,19 +298,20 @@ describe('DynamoDBClientService.queryGSI — index key conditions', () => {
 });
 
 describe('DynamoDBClientService.getClient — vended client reuse', () => {
-  it('assumes the role once per token and tenant, and builds the client from those credentials', async () => {
+  it('assumes the role once per token and tenant across every service instance, and builds the client from those credentials', async () => {
     mockAssumeRole.mockImplementation(async (jwt: string) => JSON.stringify({
       AccessKeyId: `AKID-${jwt}`,
       SecretAccessKey: 'secret',
       SessionToken: 'session',
       Expiration: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
     }));
-    const service = new DynamoDBClientService();
+    const moduleA = new DynamoDBClientService();
+    const moduleB = new DynamoDBClientService();
     (DynamoDBClient as unknown as jest.Mock).mockClear();
 
-    const concurrent = await Promise.all([1, 2, 3].map(() => service.getClient('tenant-a', 'jwt-1')));
-    const again = await service.getClient('tenant-a', 'jwt-1');
-    const otherUser = await service.getClient('tenant-a', 'jwt-2');
+    const concurrent = await Promise.all([moduleA, moduleB, moduleA].map((s) => s.getClient('tenant-a', 'jwt-1')));
+    const again = await moduleB.getClient('tenant-a', 'jwt-1');
+    const otherUser = await moduleA.getClient('tenant-a', 'jwt-2');
 
     expect(mockAssumeRole).toHaveBeenCalledTimes(2);
     expect(new Set([...concurrent, again]).size).toBe(1);

@@ -24,16 +24,19 @@ import {
 import { TenantClientCache } from '@app/auth/tenant-client-cache';
 import { PaginatedResult } from '../entities/base.entity';
 
+// One cache per service process: DynamoDBClientService is provided in many
+// modules, and each provider is a separate instance.
+const tenantClients = new TenantClientCache((credentials) =>
+  DynamoDBDocumentClient.from(
+    new DynamoDBClient({ region: process.env.AWS_REGION || 'us-east-1', credentials }),
+    { marshallOptions: { removeUndefinedValues: true } }
+  )
+);
+
 @Injectable()
 export class DynamoDBClientService {
   private readonly logger = new Logger(DynamoDBClientService.name);
   private readonly tableName: string;
-  private readonly tenantClients = new TenantClientCache((credentials) =>
-    DynamoDBDocumentClient.from(
-      new DynamoDBClient({ region: process.env.AWS_REGION || 'us-east-1', credentials }),
-      { marshallOptions: { removeUndefinedValues: true } }
-    )
-  );
 
   constructor() {
     this.tableName = process.env.TABLE_NAME || 'edforge-identity';
@@ -51,7 +54,7 @@ export class DynamoDBClientService {
    * Get authenticated DynamoDB client for tenant
    */
   getClient(tenantId: string, jwtToken: string): Promise<DynamoDBDocumentClient> {
-    return this.tenantClients.get(tenantId, jwtToken);
+    return tenantClients.get(tenantId, jwtToken);
   }
 
   /**
