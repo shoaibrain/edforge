@@ -14,6 +14,12 @@
  *   Phase 10: Payment Gateways Config (2 steps)
  *
  * NOTE: Test data is intentionally preserved (no cleanup) for UI validation.
+ * Re-runs do not pile up copies: a fee identical to an active one is reused
+ * (the API answers 409 FEE_STRUCTURE_DUPLICATE with its id), the two fees
+ * this run must create fresh (the tuition it re-versions, the one-time
+ * admission fee it bills) retire this script's earlier copies first, and
+ * billing periods carry a per-run suffix so the same-period guard does not
+ * refuse a second run's invoices.
  *
  * Usage:
  *   TENANT_ADMIN_TOKEN="<jwt>" SCHOOL_ID="<id>" STUDENT_ID="<id>" \
@@ -155,6 +161,54 @@ function financeGlobalPath(subpath: string): string {
   return `/finance${subpath}`;
 }
 
+/** Per-run suffix for billing periods (≤ 50 chars with the longest label). */
+const RUN_ID = Date.now().toString(36).slice(-6);
+function period(label: string): string {
+  return `${label} #${RUN_ID}`;
+}
+
+/** Marks the fees this script creates, so a later run retires only its own. */
+const SMOKE_MARKER = '[smoke finance-e2e-comprehensive]';
+
+/**
+ * Create a fee structure, or reuse the identical active one the API names in
+ * its 409 FEE_STRUCTURE_DUPLICATE answer.
+ */
+async function createOrReuseFee(payload: Record<string, unknown>): Promise<{ status: number; id?: string; reused: boolean; data: any }> {
+  const res = await api.post(financePath('/fee-structures'), payload);
+  if ((res.status === 200 || res.status === 201) && res.data) {
+    return { status: res.status, id: res.data.feeStructureId || res.data.id, reused: false, data: res.data };
+  }
+  if (res.status === 409 && res.data?.code === 'FEE_STRUCTURE_DUPLICATE' && res.data.existingFeeStructureId) {
+    return { status: res.status, id: res.data.existingFeeStructureId, reused: true, data: res.data };
+  }
+  return { status: res.status, reused: false, data: res.data };
+}
+
+/**
+ * Deactivate this script's earlier copies of a fee (same name and type, our
+ * marker in the description) before creating it again. Used for the fees a
+ * run cannot reuse: one it re-versions, one it bills once a year.
+ */
+async function retireOwnFees(name: string, feeType: string, academicYear: string): Promise<number> {
+  let retired = 0;
+  let cursor: string | undefined;
+  do {
+    const res = await api.get(financePath('/fee-structures'), {
+      params: { academicYear, feeType, isActive: 'true', limit: 200, ...(cursor && { cursor }) },
+    });
+    if (res.status !== 200) return retired;
+    for (const fs of res.data?.items ?? []) {
+      if (fs.name === name && typeof fs.description === 'string' && fs.description.includes(SMOKE_MARKER)) {
+        const del = await api.delete(financePath(`/fee-structures/${fs.feeStructureId || fs.id}`));
+        if (del.status >= 200 && del.status < 300) retired++;
+      }
+    }
+    cursor = res.data?.hasMore ? res.data.lastEvaluatedKey : undefined;
+  } while (cursor);
+  return retired;
+}
+
 function assertClose(actual: number, expected: number, tolerance = 0.01): boolean {
   return Math.abs(actual - expected) <= tolerance;
 }
@@ -264,9 +318,12 @@ async function main() {
 
   // Step 1: Create tuition fee
   await runStep('Create tuition fee structure (annual, NPR 50000, 13% VAT)', async () => {
+    // Step 6 re-versions this fee to 55000, so an earlier run's copy is
+    // never identical to this create; retire it rather than add another.
+    const retired = await retireOwnFees('Annual Tuition Fee - Class 1-10', 'tuition', '2082-2083');
     const res = await api.post(financePath('/fee-structures'), {
       name: 'Annual Tuition Fee - Class 1-10',
-      description: 'Annual tuition fee for all classes (Grade 1 through 10) as per school board guidelines',
+      description: `Annual tuition fee for all classes (Grade 1 through 10) as per school board guidelines ${SMOKE_MARKER}`,
       academicYear: '2082-2083',
       academicYearId: ACADEMIC_YEAR_ID || undefined,
       feeType: 'tuition',
@@ -284,16 +341,19 @@ async function main() {
 
     if ((res.status === 200 || res.status === 201) && res.data) {
       tuitionFeeId = res.data.feeStructureId || res.data.id;
-      return { passed: !!tuitionFeeId, detail: `id=${tuitionFeeId}, amount=50000, taxRate=13%` };
+      return { passed: !!tuitionFeeId, detail: `id=${tuitionFeeId}, amount=50000, taxRate=13%, retired ${retired} earlier copies` };
     }
     return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
   });
 
   // Step 2: Create admission fee
   await runStep('Create admission fee structure (one_time, NPR 5000, no tax)', async () => {
+    // One-time fees bill once a year, so reusing last run's copy would make
+    // this run's invoice a duplicate; retire it and create a fresh one.
+    const retired = await retireOwnFees('New Admission Fee', 'admission', '2082-2083');
     const res = await api.post(financePath('/fee-structures'), {
       name: 'New Admission Fee',
-      description: 'One-time admission processing fee for new students joining the school',
+      description: `One-time admission processing fee for new students joining the school ${SMOKE_MARKER}`,
       academicYear: '2082-2083',
       academicYearId: ACADEMIC_YEAR_ID || undefined,
       feeType: 'admission',
@@ -309,14 +369,14 @@ async function main() {
 
     if ((res.status === 200 || res.status === 201) && res.data) {
       admissionFeeId = res.data.feeStructureId || res.data.id;
-      return { passed: !!admissionFeeId, detail: `id=${admissionFeeId}, amount=5000` };
+      return { passed: !!admissionFeeId, detail: `id=${admissionFeeId}, amount=5000, retired ${retired} earlier copies` };
     }
     return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
   });
 
   // Step 3: Create exam fee with due date rule
   await runStep('Create exam fee structure (quarterly, NPR 2000, due day 15)', async () => {
-    const res = await api.post(financePath('/fee-structures'), {
+    const res = await createOrReuseFee({
       name: 'Quarterly Examination Fee',
       description: 'Terminal examination fee charged quarterly, due on the 15th of each exam month',
       academicYear: '2082-2083',
@@ -333,9 +393,9 @@ async function main() {
       dueDateRule: { type: 'fixed_day_of_month', dayOfMonth: 15 },
     });
 
-    if ((res.status === 200 || res.status === 201) && res.data) {
-      examFeeId = res.data.feeStructureId || res.data.id;
-      return { passed: !!examFeeId, detail: `id=${examFeeId}, amount=2000, dueDateRule=fixed_day_of_month` };
+    if (res.id) {
+      examFeeId = res.id;
+      return { passed: true, detail: `id=${examFeeId}${res.reused ? ' (reused)' : ''}, amount=2000, dueDateRule=fixed_day_of_month` };
     }
     return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
   });
@@ -504,7 +564,7 @@ async function main() {
         studentId: STUDENT_ID,
         feeStructureIds: [tuitionFeeId, admissionFeeId],
         academicYear: '2082-2083',
-        billingPeriod: 'Baishakh - Chaitra 2082',
+        billingPeriod: period('Baishakh - Chaitra 2082'),
         dueDate: futureDate(30),
         notes: 'Annual tuition and admission charges for academic session 2082-2083',
       });
@@ -643,7 +703,7 @@ async function main() {
         studentIds: [STUDENT_ID],
         feeStructureIds: [examFeeId],
         academicYear: '2082-2083',
-        billingPeriod: 'First Terminal Exam 2082',
+        billingPeriod: period('First Terminal Exam 2082'),
         dueDate: futureDate(45),
         notes: 'First terminal examination fee for Baishakh-Shrawan 2082',
       });
