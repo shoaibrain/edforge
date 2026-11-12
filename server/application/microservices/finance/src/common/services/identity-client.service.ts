@@ -53,6 +53,13 @@ const TEMPLATE_CACHE_MAX_ENTRIES = 100;
 const DIRECTORY_PAGE_LIMIT = 1000;
 
 /**
+ * Page cap for `getStudentIdsByGrade`, a loop guard only: 50 pages of up to
+ * 1,000 students each is far past the 5,000-student bulk cap. Reaching it
+ * fails the read rather than returning a partial roster.
+ */
+const STUDENT_ROSTER_MAX_PAGES = 50;
+
+/**
  * TTL for the student-directory cache. Mirrors the sibling caches in this
  * service (roles, linked students, school name, academic years). A name or
  * grade edit surfacing within five minutes is acceptable; re-fetching the
@@ -820,8 +827,13 @@ export class IdentityClientService {
    * Used by InvoicesService.resolveStudentIdsForBulkGenerate to power
    * the wizard's "By Grade" tab.
    *
-   * A failed read throws 503 STUDENT_ROSTER_UNAVAILABLE. Returning `[]`
-   * would drop the whole grade from a batch that still looks complete.
+   * Follows the academics cursor to the end. Academics applies `gradeLevel`
+   * as a filter after DynamoDB's page limit, so one page only covers the
+   * school's first 1,000 students, not the grade's.
+   *
+   * A failed read throws 503 STUDENT_ROSTER_UNAVAILABLE, and so does a
+   * roster that cannot be read to the end. Returning what was read would
+   * drop students from a batch that still looks complete.
    */
   async getStudentIdsByGrade(
     schoolId: string,
@@ -830,12 +842,24 @@ export class IdentityClientService {
   ): Promise<string[]> {
     try {
       const academicsUrl = process.env.ACADEMICS_SERVICE_URL || 'http://academics-api.default.sc:3010';
-      const response = await this.httpClient.get<{ items: Array<{ studentId: string }> }>(
-        `${academicsUrl}/academics/students`,
-        { params: { schoolId, limit: 1000, ...(gradeLevel && { gradeLevel }) } },
-        { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
-      );
-      return (response.data?.items ?? []).map(s => s.studentId);
+      const ids: string[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < STUDENT_ROSTER_MAX_PAGES; page++) {
+        const response = await this.httpClient.get<{
+          items: Array<{ studentId: string }>;
+          hasMore?: boolean;
+          lastEvaluatedKey?: string;
+        }>(
+          `${academicsUrl}/academics/students`,
+          { params: { schoolId, limit: 1000, ...(gradeLevel && { gradeLevel }), ...(cursor && { cursor }) } },
+          { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
+        );
+        ids.push(...(response.data?.items ?? []).map(s => s.studentId));
+        if (!response.data?.hasMore) return ids;
+        cursor = response.data.lastEvaluatedKey;
+        if (!cursor) throw new Error('academics reported more students but returned no cursor');
+      }
+      throw new Error(`roster still unfinished after ${STUDENT_ROSTER_MAX_PAGES} pages`);
     } catch (error: any) {
       this.logger.error(
         `getStudentIdsByGrade: failed schoolId=${schoolId} grade=${gradeLevel ?? 'ALL'}: ${error?.message ?? error}`,
