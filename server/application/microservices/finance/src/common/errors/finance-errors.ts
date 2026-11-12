@@ -5,6 +5,9 @@
  * Usage: throw new BadRequestException({ code: FinanceErrors.INVOICE_NOT_PAYABLE, message: '...' })
  */
 export const FinanceErrors = {
+  // Access: the route needs TenantAdmin or a finance-staff role at the school.
+  FINANCE_STAFF_REQUIRED: 'FINANCE_STAFF_REQUIRED',
+
   // Invoice errors
   INVOICE_NOT_FOUND: 'INVOICE_NOT_FOUND',
   INVOICE_NOT_PAYABLE: 'INVOICE_NOT_PAYABLE',

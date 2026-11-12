@@ -1,24 +1,26 @@
 /**
- * FIN-1.0 — how a user with several roles at one school passes the finance
- * checks. Executed against identity's real role logic (assign, getRole,
- * checkPermission) and finance's real PermissionGuard and controllers; see
+ * How a user with several roles at one school passes the finance checks.
+ * Executed against identity's real role logic (assign, getRole,
+ * checkPermission) and finance's real guards and controllers; see
  * test/finance-access-harness.ts and docs/finance/spikes/fin-1.0-multi-role-access.md.
  *
- * Every test here records behaviour as it is TODAY.
+ * Written by the FIN-1.0 spike to record the behaviour it found; each
+ * Sprint 1 task that closes a gap updates the expectation it changes.
  */
 import { accessHarness, SCHOOL } from '../../../../test/finance-access-harness';
 import { InvoicesController } from '../invoices/invoices.controller';
 import { DiscountRulesController } from '../discount-rules/discount-rules.controller';
 import { StudentAccountsController } from '../student-accounts/student-accounts.controller';
+import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 
-describe('FIN-1.0 multi-role users and the finance checks (today)', () => {
+describe('multi-role users and the finance checks', () => {
   let h: ReturnType<typeof accessHarness>;
   let invoices: InvoicesController;
   let discountRules: DiscountRulesController;
   let accounts: StudentAccountsController;
 
   beforeEach(() => {
-    h = accessHarness();
+    h = accessHarness(new Map([[FinanceStaffGuard, (_r, identity) => new FinanceStaffGuard(identity)]]));
     invoices = new InvoicesController(
       { previewInvoice: jest.fn().mockResolvedValue({}) } as any,
       h.identityClient,
@@ -54,16 +56,11 @@ describe('FIN-1.0 multi-role users and the finance checks (today)', () => {
       (tenant, req) => accounts.list(SCHOOL, '', '', '', '', '', tenant, req),
     );
 
-  it('identity stores a Teacher+Parent user with primary role Teacher, and answers the role lookup with that one role', async () => {
+  it('identity stores a Teacher+Parent user with primary role Teacher; finance reads both roles', async () => {
     await h.user('u-tp', ['Parent', 'Teacher']);
-    const role = await h.identityClient.getUserRole('u-tp', SCHOOL, {
-      tenantId: h.tenantAdmin().tenantId,
-      userId: 'u-tp',
-      email: '',
-      role: 'User',
-      jwtToken: 'user-jwt',
-    } as any);
-    expect(role).toEqual({ role: 'Teacher' });
+    const ctx = { tenantId: h.tenantAdmin().tenantId, userId: 'u-tp', email: '', role: 'User', jwtToken: 'user-jwt' } as any;
+    expect(await h.identityClient.getUserRole('u-tp', SCHOOL, ctx)).toEqual({ role: 'Teacher' });
+    expect(await h.identityClient.getSchoolRoles('u-tp', SCHOOL, ctx)).toEqual(['Parent', 'Teacher']);
   });
 
   it('Parent is the least senior role, so it is never the primary role of a user who holds another', async () => {
@@ -75,9 +72,9 @@ describe('FIN-1.0 multi-role users and the finance checks (today)', () => {
   });
 
   describe('a Parent-only user', () => {
-    it('is refused invoice preview by the in-controller staff check (403)', async () => {
+    it('is refused invoice preview by FinanceStaffGuard (FIN-1.1)', async () => {
       const parent = await h.user('u-p', ['Parent']);
-      expect(await previewInvoice(parent)).toEqual({ allowed: false, status: 403, code: undefined });
+      expect(await previewInvoice(parent)).toEqual({ allowed: false, status: 403, code: 'FINANCE_STAFF_REQUIRED' });
     });
 
     it('reaches discount-rule create: billing:create is a Parent default and the route has no staff check (S-02)', async () => {
@@ -92,9 +89,9 @@ describe('FIN-1.0 multi-role users and the finance checks (today)', () => {
   });
 
   describe('a Teacher+Parent user', () => {
-    it('reaches invoice preview: the Parent role grants billing:create and the staff check sees only Teacher', async () => {
+    it('is refused invoice preview: FinanceStaffGuard reads every role, and neither is finance staff (FIN-1.1)', async () => {
       const user = await h.user('u-tp', ['Parent', 'Teacher']);
-      expect(await previewInvoice(user)).toEqual({ allowed: true });
+      expect(await previewInvoice(user)).toEqual({ allowed: false, status: 403, code: 'FINANCE_STAFF_REQUIRED' });
     });
 
     it('reaches discount-rule create and the school-wide account list', async () => {
