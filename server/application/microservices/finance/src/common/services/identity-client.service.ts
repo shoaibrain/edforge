@@ -12,6 +12,7 @@ import { Injectable, Logger, ForbiddenException, ServiceUnavailableException } f
 import { HttpClientService } from '@app/http-client';
 import { RequestContext } from '../entities/base.entity';
 import { FinanceErrors } from '../errors/finance-errors';
+import { isValidTimeZone } from '../utils/local-date.util';
 import {
   getDescriptor,
   hasDescriptor,
@@ -66,6 +67,9 @@ const STUDENT_ROSTER_MAX_PAGES = 50;
  * whole roster on every finance list request is not.
  */
 const STUDENT_DIRECTORY_CACHE_TTL_MS = 5 * 60 * 1000;
+
+/** A timezone edit in workspace settings reaches ledger dates within five minutes. */
+const TENANT_TIMEZONE_CACHE_TTL_MS = 5 * 60 * 1000;
 
 interface RoleCacheEntry {
   data: { role: string; staffId?: string } | null;
@@ -185,6 +189,7 @@ export class IdentityClientService {
    * full rationale. Lockstep with academics.
    */
   private readonly pendingPdfTemplateRequests = new Map<string, Promise<PdfTemplateCurrentResponse>>();
+  private readonly tenantTimezoneCache = new Map<string, { timeZone: string; cachedAt: number }>();
   private readonly REQUEST_TIMEOUT = 5000;
   private readonly MAX_RETRIES = 2;
 
@@ -1119,6 +1124,49 @@ export class IdentityClientService {
       );
       return response.data;
     } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The tenant's IANA timezone (`regional.defaultTimezone`), seeded from the
+   * archetype-first regional defaults at provisioning (PABSON →
+   * Asia/Kathmandu) and editable by the tenant admin.
+   *
+   * Reads `GET /tenants/my/settings`, which any authenticated tenant user may
+   * call. `getWorkspaceSettings` above uses the TenantAdmin-only route, which
+   * 403s for an accountant recording a payment.
+   *
+   * Returns null when identity is unreachable, the call has no user JWT, or
+   * the stored zone is not a valid IANA name; the caller falls back to the
+   * UTC day. Only successes are cached.
+   */
+  async getTenantTimezone(context: RequestContext): Promise<string | null> {
+    const cached = this.tenantTimezoneCache.get(context.tenantId);
+    if (cached && Date.now() - cached.cachedAt < TENANT_TIMEZONE_CACHE_TTL_MS) {
+      return cached.timeZone;
+    }
+    try {
+      const response = await this.httpClient.get<{ regional?: { defaultTimezone?: string } }>(
+        `${this.identityServiceUrl}/tenants/my/settings`,
+        {},
+        { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
+      );
+      const timeZone = response.data?.regional?.defaultTimezone;
+      if (!isValidTimeZone(timeZone)) {
+        this.logger.warn(
+          `getTenantTimezone: tenant ${context.tenantId} has no valid regional.defaultTimezone ` +
+            `(got ${JSON.stringify(timeZone)}); dating by UTC`,
+        );
+        return null;
+      }
+      this.tenantTimezoneCache.set(context.tenantId, { timeZone, cachedAt: Date.now() });
+      return timeZone;
+    } catch (error) {
+      this.logger.warn(
+        `getTenantTimezone: identity settings unavailable for tenant ${context.tenantId}; ` +
+          `dating by UTC (${error instanceof Error ? error.message : String(error)})`,
+      );
       return null;
     }
   }

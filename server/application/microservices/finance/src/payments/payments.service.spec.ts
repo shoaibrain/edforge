@@ -246,7 +246,7 @@ describe('PaymentsService.recordManualPayment (Sprint C2.B.T4 atomic write)', ()
           entryType: 'payment',
           credit: 5000,
           debit: 0,
-          description: expect.stringContaining('Payment RCP-001 via cash'),
+          description: expect.stringContaining('Payment RCP-001 via Cash'),
         }),
       ],
       ctx,
