@@ -58,6 +58,7 @@ import {
 } from './receipt-sources';
 import { refundWouldStrandMoney } from './payment-shape';
 import { addOpeningSettlement } from './opening-settlement';
+import { gatewayDisplayName } from './gateway-display';
 import { FinanceErrors } from '../common/errors/finance-errors';
 
 /**
@@ -350,8 +351,8 @@ export class PaymentsService {
         referenceId: paymentEntity.paymentId,
         description:
           app.targetType === 'invoice'
-            ? `Payment ${paymentEntity.receiptNumber} via ${dto.gateway} → invoice ${invoice.invoiceNumber}`
-            : `Payment ${paymentEntity.receiptNumber} via ${dto.gateway} → opening balance`,
+            ? `Payment ${paymentEntity.receiptNumber} via ${gatewayDisplayName(dto.gateway)} · invoice ${invoice.invoiceNumber}`
+            : `Payment ${paymentEntity.receiptNumber} via ${gatewayDisplayName(dto.gateway)} · opening balance`,
         debit: 0,
         credit: app.amount,
       })),
@@ -823,7 +824,7 @@ export class PaymentsService {
           entryType: 'payment' as const,
           referenceId: paymentEntity.paymentId,
           description:
-            `Payment ${paymentEntity.receiptNumber} via ${dto.gateway} → invoice `
+            `Payment ${paymentEntity.receiptNumber} via ${gatewayDisplayName(dto.gateway)} · invoice `
             + `${invoiceById.get(p.invoiceId)!.invoiceNumber}`,
           debit: 0,
           credit: p.amount,
@@ -832,7 +833,7 @@ export class PaymentsService {
         ledgerInputs.push({
           entryType: 'payment' as const,
           referenceId: paymentEntity.paymentId,
-          description: `Payment ${paymentEntity.receiptNumber} via ${dto.gateway} → opening balance`,
+          description: `Payment ${paymentEntity.receiptNumber} via ${gatewayDisplayName(dto.gateway)} · opening balance`,
           debit: 0,
           credit: toOpening,
         });
@@ -1404,7 +1405,7 @@ export class PaymentsService {
       amount: payment.amount,
       currency: payment.currency,
       gateway: payment.gateway,
-      gatewayDisplayName: payment.gateway.charAt(0).toUpperCase() + payment.gateway.slice(1),
+      gatewayDisplayName: gatewayDisplayName(payment.gateway),
       lineItems: invoice.lineItems.map(li => ({
         description: li.description,
         amount: li.amount,
@@ -1486,7 +1487,7 @@ export class PaymentsService {
       amount: payment.amount,
       currency: payment.currency,
       gateway: payment.gateway,
-      gatewayDisplayName: payment.gateway.charAt(0).toUpperCase() + payment.gateway.slice(1),
+      gatewayDisplayName: gatewayDisplayName(payment.gateway),
       lineItems: lineItems.map(line => ({ ...line, taxAmount: 0, total: line.amount })),
       subtotal: allocated,
       taxTotal: 0,
@@ -2177,7 +2178,7 @@ export class PaymentsService {
       account,
       'payment',
       payment.paymentId,
-      `Payment ${receiptNumber} via ${payment.gateway}`,
+      `Payment ${receiptNumber} via ${gatewayDisplayName(payment.gateway)}`,
       0,
       payment.amount,
       context,
@@ -2409,7 +2410,7 @@ export class PaymentsService {
       {
         entryType: 'adjustment',
         referenceId: existing.paymentId,
-        describe: target => `Payment ${existing.receiptNumber} voided: ${reason} → ${target}`,
+        describe: target => `Payment ${existing.receiptNumber} voided: ${reason} · ${target}`,
       },
       context,
     );
@@ -2782,7 +2783,7 @@ export class PaymentsService {
       {
         entryType: 'refund',
         referenceId: refund.id,
-        describe: target => `Refund for payment ${existing.receiptNumber}: ${refund.reason} → ${target}`,
+        describe: target => `Refund for payment ${existing.receiptNumber}: ${refund.reason} · ${target}`,
       },
       context,
     );
