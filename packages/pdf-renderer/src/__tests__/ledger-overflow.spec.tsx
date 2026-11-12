@@ -29,7 +29,11 @@ interface LayoutLine {
   string: string;
   xAdvance: number;
   box: { x: number };
-  runs: { attributes: { fontSize?: number } }[];
+  runs: {
+    start: number;
+    end: number;
+    attributes: { fontSize?: number; font?: { postscriptName?: string; name?: string } };
+  }[];
 }
 
 interface LayoutNode {
@@ -436,6 +440,64 @@ describe('narrow and short pages', () => {
     expect(allText).toContain('Total due');
     expect(overflows(layout)).toEqual([]);
   }, 60_000);
+});
+
+describe('mixed Nepali and English text', () => {
+  /** The font react-pdf painted each character of matching text nodes in. */
+  function charFonts(layout: LayoutNode, contains?: string): { char: string; font: string }[] {
+    const out: { char: string; font: string }[] = [];
+    for (const { node } of placedTexts(layout)) {
+      const lines = node.lines ?? [];
+      if (contains && !lines.map((l) => l.string).join('').includes(contains)) continue;
+      for (const line of lines) {
+        for (const run of line.runs) {
+          const font = run.attributes.font?.postscriptName ?? run.attributes.font?.name ?? '?';
+          for (const char of line.string.slice(run.start, run.end)) {
+            if (char.trim()) out.push({ char, font });
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  const DEVANAGARI = /[ऀ-ॿ]/;
+  const voidedInNepali = {
+    date: '2026-11-11',
+    description: 'Payment RCP-420-2611-0041 voided: चेक बाउन्स भयो (बैंक) · invoice INV-420-2606-0005',
+    debit: 5000,
+    credit: 0,
+  };
+
+  it('sets the Latin of a mixed description in Noto Sans and the Nepali in Noto Sans Devanagari', async () => {
+    const layout = await layoutOf(StatementPdf as React.FC<never>, {
+      data: statementData([...HOSTILE_LEDGER, voidedInNepali]),
+      template: statementDescriptor.defaults('PABSON', 'ne-NP'),
+      branding,
+      settings,
+    });
+    const chars = charFonts(layout, 'चेक');
+    expect(chars.length).toBeGreaterThan(40);
+    const wrong = chars.filter(({ char, font }) =>
+      DEVANAGARI.test(char) ? !font.startsWith('NotoSansDevanagari') : !/^NotoSans-/.test(font),
+    );
+    expect(wrong).toEqual([]);
+  }, 30_000);
+
+  it.each([
+    ['statement', StatementPdf, () => statementData([...HOSTILE_LEDGER, voidedInNepali]), statementDescriptor],
+    ['invoice', InvoicePdf, invoiceData, invoiceDescriptor],
+    ['receipt', ReceiptPdf, receiptData, receiptDescriptor],
+  ] as const)('prints nothing on the %s in the built-in Helvetica fallback', async (_, component, data, descriptor) => {
+    const layout = await layoutOf(component as React.FC<never>, {
+      data: data(),
+      template: (descriptor.defaults as (a: string, l: string) => object)('PABSON', 'ne-NP'),
+      branding,
+      settings,
+    });
+    const fallback = charFonts(layout).filter(({ font }) => !font.startsWith('NotoSans'));
+    expect(fallback).toEqual([]);
+  }, 30_000);
 });
 
 describe('characters the font lacks', () => {
