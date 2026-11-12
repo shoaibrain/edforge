@@ -141,8 +141,8 @@ export class FeeStructuresService {
       throw new ConflictException({
         code: FinanceErrors.FEE_STRUCTURE_DUPLICATE,
         message:
-          `An active fee structure "${existing.name}" with the same year, type, amount, ` +
-          `frequency and grades already exists. Use it, or change one of those fields.`,
+          `An active fee structure "${existing.name}" with the same year, type, amount, frequency, ` +
+          `grades, enrollment types, tax and dates already exists. Use it, or change one of those fields.`,
         existingFeeStructureId: existing.feeStructureId,
       });
     }

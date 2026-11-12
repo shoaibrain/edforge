@@ -18,6 +18,12 @@ export interface FeeStructureIdentityFields {
   amount: number;
   frequency: string;
   gradeLevels?: readonly string[];
+  enrollmentTypes?: readonly string[];
+  autoApplyOnEnrollment?: boolean;
+  taxRate?: number;
+  taxType?: string;
+  effectiveFrom?: string;
+  effectiveTo?: string;
 }
 
 /** Lowercased, trimmed, whitespace-collapsed: "Annual  Tuition" and "annual tuition" are one name. */
@@ -25,9 +31,14 @@ export function normalizeFeeName(name: string): string {
   return name.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
-/** Same school, year, name, type, amount, frequency and grade set ⇒ same key. */
+const sortedSet = (values: readonly string[] | undefined) => [...new Set(values ?? [])].sort().join(',');
+
+/**
+ * Same key when every field that changes who is billed, or how much, is the
+ * same. Unset optional fields take the stored defaults, so a create DTO and
+ * the row it would write produce one key.
+ */
 export function feeStructureIdentityKey(fee: FeeStructureIdentityFields): string {
-  const grades = [...new Set(fee.gradeLevels ?? [])].sort().join(',');
   return [
     fee.schoolId,
     fee.academicYear,
@@ -35,6 +46,12 @@ export function feeStructureIdentityKey(fee: FeeStructureIdentityFields): string
     fee.feeType,
     String(fee.amount),
     fee.frequency,
-    grades,
+    sortedSet(fee.gradeLevels),
+    sortedSet(fee.enrollmentTypes),
+    String(fee.autoApplyOnEnrollment ?? false),
+    String(fee.taxRate ?? 0),
+    fee.taxType || 'none',
+    fee.effectiveFrom ?? '',
+    fee.effectiveTo ?? '',
   ].join('|');
 }
