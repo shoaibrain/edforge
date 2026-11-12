@@ -944,7 +944,6 @@ export class IdentityClientService {
       );
       return response.data?.enrollmentType ?? null;
     } catch (error: unknown) {
-      if ((error as { response?: { status?: number } })?.response?.status === 404) return null;
       this.logger.error(
         `getStudentEnrollmentType: failed schoolId=${schoolId} yearId=${academicYearId} ` +
           `studentId=${studentId}: ${error instanceof Error ? error.message : String(error)}`,

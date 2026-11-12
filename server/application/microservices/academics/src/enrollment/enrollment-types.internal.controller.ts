@@ -14,7 +14,7 @@
  * Registered on API-B in `server/lib/tenant-api-additions.json`.
  */
 
-import { Controller, Get, NotFoundException, Param, Query, Req, UseGuards } from '@nestjs/common';
+import { Controller, Get, Param, Query, Req, UseGuards } from '@nestjs/common';
 import { Request } from 'express';
 import { EnrollmentService } from './enrollment.service';
 import { InternalApiKeyGuard } from '../common/guards/internal-api-key.guard';
@@ -41,14 +41,15 @@ export class EnrollmentTypesInternalController {
     @Param('yearId') yearId: string,
     @Param('studentId') studentId: string,
     @Req() req: Request,
-  ): Promise<{ studentId: string; enrollmentType: string }> {
+  ): Promise<{ studentId: string; enrollmentType: string | null }> {
     const enrollmentType = await this.enrollmentService.getEnrollmentType(
       schoolId,
       yearId,
       studentId,
       this.buildContext(req),
     );
-    if (!enrollmentType) throw new NotFoundException('Student is not enrolled in this year');
+    // Not enrolled is an answer, not a 404: the caller treats any 404 as the
+    // route being absent (e.g. finance deployed before this code).
     return { studentId, enrollmentType };
   }
 
