@@ -912,9 +912,9 @@ export class IdentityClientService {
         if (!cursor) throw new Error('academics reported more enrollments but returned no cursor');
       }
       throw new Error(`enrollments still unfinished after ${STUDENT_ROSTER_MAX_PAGES} pages`);
-    } catch (error: any) {
+    } catch (error: unknown) {
       this.logger.error(
-        `getEnrollmentTypesForYear: failed schoolId=${schoolId} yearId=${academicYearId}: ${error?.message ?? error}`,
+        `getEnrollmentTypesForYear: failed schoolId=${schoolId} yearId=${academicYearId}: ${error instanceof Error ? error.message : String(error)}`,
       );
       throw this.enrollmentTypesUnavailable();
     }
@@ -938,11 +938,11 @@ export class IdentityClientService {
         { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
       );
       return response.data?.enrollmentType ?? null;
-    } catch (error: any) {
-      if (error?.response?.status === 404) return null;
+    } catch (error: unknown) {
+      if ((error as { response?: { status?: number } })?.response?.status === 404) return null;
       this.logger.error(
         `getStudentEnrollmentType: failed schoolId=${schoolId} yearId=${academicYearId} ` +
-          `studentId=${studentId}: ${error?.message ?? error}`,
+          `studentId=${studentId}: ${error instanceof Error ? error.message : String(error)}`,
       );
       throw this.enrollmentTypesUnavailable();
     }

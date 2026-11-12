@@ -174,7 +174,7 @@ const SMOKE_MARKER = '[smoke finance-e2e-comprehensive]';
  * Create a fee structure, or reuse the identical active one the API names in
  * its 409 FEE_STRUCTURE_DUPLICATE answer.
  */
-async function createOrReuseFee(payload: Record<string, unknown>): Promise<{ status: number; id?: string; reused: boolean; data: any }> {
+async function createOrReuseFee(payload: Record<string, unknown>): Promise<{ status: number; id?: string; reused: boolean; data: unknown }> {
   const res = await api.post(financePath('/fee-structures'), payload);
   if ((res.status === 200 || res.status === 201) && res.data) {
     return { status: res.status, id: res.data.feeStructureId || res.data.id, reused: false, data: res.data };

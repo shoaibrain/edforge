@@ -14,7 +14,7 @@ import { Request, Response } from 'express';
 import { Readable } from 'stream';
 import { InvoicesService, PreviewBillingSource } from './invoices.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
-import { TenantCredentials, RequirePermission } from '@app/auth';
+import { TenantCredentials, RequirePermission, type TenantContext } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { GenerateInvoiceDtoZ, BulkGenerateInvoiceDtoZ, UpdateInvoiceDtoZ } from '../common/dto/zod-dtos';
@@ -145,7 +145,7 @@ export class InvoicesController {
   async preview(
     @Param('schoolId') schoolId: string,
     @Body() dto: GenerateInvoiceDtoZ,
-    @TenantCredentials() tenant: any,
+    @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<InvoicePreviewResponse> {
     const context = buildRequestContext(tenant, req, schoolId);
@@ -164,7 +164,7 @@ export class InvoicesController {
    */
   private async assertCanOverrideAgreement(
     dto: { overrideAgreement?: boolean },
-    tenant: any,
+    tenant: Pick<TenantContext, 'userId' | 'globalRole'>,
     schoolId: string,
     context: ReturnType<typeof buildRequestContext>,
   ): Promise<void> {

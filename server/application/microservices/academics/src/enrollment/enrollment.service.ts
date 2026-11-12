@@ -1388,7 +1388,7 @@ export class EnrollmentService {
     hasMore: boolean;
   }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    let exclusiveStartKey: Record<string, any> | undefined;
+    let exclusiveStartKey: Record<string, unknown> | undefined;
     if (cursor) {
       try {
         exclusiveStartKey = JSON.parse(Buffer.from(cursor, 'base64').toString());

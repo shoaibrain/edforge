@@ -154,7 +154,7 @@ function period(label: string): string {
  * Create a fee structure, or reuse the identical active one the API names in
  * its 409 FEE_STRUCTURE_DUPLICATE answer. `data.id` is set either way.
  */
-async function createOrReuseFee(payload: Record<string, unknown>): Promise<{ status: number; data: any; reused: boolean }> {
+async function createOrReuseFee(payload: Record<string, unknown>): Promise<{ status: number; data: { id?: string; [field: string]: unknown }; reused: boolean }> {
   const res = await api.post(financePath('/fee-structures'), payload);
   if (res.status === 409 && res.data?.code === 'FEE_STRUCTURE_DUPLICATE' && res.data.existingFeeStructureId) {
     return { status: res.status, data: { id: res.data.existingFeeStructureId }, reused: true };
