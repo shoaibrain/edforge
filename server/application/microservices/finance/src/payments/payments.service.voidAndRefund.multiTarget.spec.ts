@@ -153,7 +153,6 @@ function buildHarness(payment: PaymentEntity): Harness {
       newAmountPaid: invoice.amountPaid - amount,
       newAmountDue: amount,
     })),
-    reversePaymentOnInvoice: jest.fn().mockResolvedValue({}),
   };
   const studentAccountsService: any = {
     buildCompositeLedgerTransactItems: jest.fn().mockImplementation((acct: any, inputs: any[]) => ({
@@ -230,7 +229,6 @@ describe('voidPayment — multi-target (FB-4.5)', () => {
     expect(items[6].Update._account).toBe(`acct-${STUDENT_2}`);
 
     // Legacy single-target machinery NOT used on this path.
-    expect(h.invoicesService.reversePaymentOnInvoice).not.toHaveBeenCalled();
     expect(h.studentAccountsService.recordLedgerEntry).not.toHaveBeenCalled();
     expect(h.studentAccountsService.decrementOpeningBalanceSettled).not.toHaveBeenCalled();
     expect(h.dynamoDBClient.updateItem).not.toHaveBeenCalled();
@@ -249,7 +247,6 @@ describe('voidPayment — multi-target (FB-4.5)', () => {
       }),
     );
     await expect(h.service.voidPayment(SCHOOL_ID, PAYMENT_ID, 'x', ctx)).rejects.toBeInstanceOf(ConflictException);
-    expect(h.invoicesService.reversePaymentOnInvoice).not.toHaveBeenCalled();
   });
 
   it('void of a non-completed multi payment → 400 (shared guard)', async () => {

@@ -28,6 +28,7 @@ export const FinanceErrors = {
   PAYMENT_EXCEEDS_ALLOCATABLE: 'PAYMENT_EXCEEDS_ALLOCATABLE',
   PAYMENT_CURRENCY_MISMATCH: 'PAYMENT_CURRENCY_MISMATCH',
   PAYMENT_VOID_NOT_COMPLETED: 'PAYMENT_VOID_NOT_COMPLETED',
+  PAYMENT_IDEMPOTENCY_KEY_VOIDED: 'PAYMENT_IDEMPOTENCY_KEY_VOIDED',
   PAYMENT_REFUND_NOT_ELIGIBLE: 'PAYMENT_REFUND_NOT_ELIGIBLE',
   PAYMENT_REFUND_EXCEEDS_AMOUNT: 'PAYMENT_REFUND_EXCEEDS_AMOUNT',
   // Pilot PD.2 Phase C SPEC-2 fix — split-payment partial refunds
@@ -91,6 +92,8 @@ export const FinanceErrors = {
   // Applying a credit note is refused until the invoice carries an
   // `amountCredited` that payments respect — see `CreditNotesService.apply`.
   CREDIT_NOTE_APPLY_DISABLED: 'CREDIT_NOTE_APPLY_DISABLED',
+  // A refund request is completed only after its payment was refunded.
+  REFUND_REQUEST_PAYMENT_NOT_REFUNDED: 'REFUND_REQUEST_PAYMENT_NOT_REFUNDED',
 
   // Billing agreement errors — EPIC-FB Sprint FB-2/FB-3
   AGREEMENT_NOT_FOUND: 'AGREEMENT_NOT_FOUND',

@@ -90,6 +90,42 @@ export interface InvoiceDocumentData {
   currency: string;
   status: 'draft' | 'issued' | 'partially_paid' | 'paid' | 'overdue' | 'cancelled' | 'written_off';
   notes?: string;
+  /**
+   * What the student's account owed before this invoice was issued, as
+   * recorded at issue. A snapshot: it is not part of any total above.
+   */
+  balanceBroughtForward?: number;
+  /** When that figure was read (ISO date or datetime); printed as a date. */
+  balanceBroughtForwardAsOf?: string;
+}
+
+export interface TotalDueSummary {
+  thisInvoice: number;
+  balanceBroughtForward: number;
+  totalDue: number;
+  asOf?: string;
+}
+
+/**
+ * The "total due" block under the totals, or null when it must not print.
+ *
+ * It prints only while nothing has been paid on the invoice (`issued` or
+ * `overdue`). The brought-forward figure is fixed at issue, so once this
+ * invoice is part-paid, paid or closed, adding it to what remains would state
+ * a total nobody computed.
+ */
+export function totalDueSummary(
+  data: Pick<InvoiceDocumentData, 'status' | 'amountDue' | 'balanceBroughtForward' | 'balanceBroughtForwardAsOf'>,
+): TotalDueSummary | null {
+  if (data.status !== 'issued' && data.status !== 'overdue') return null;
+  const broughtForward = data.balanceBroughtForward ?? 0;
+  if (!(broughtForward > 0)) return null;
+  return {
+    thisInvoice: data.amountDue,
+    balanceBroughtForward: broughtForward,
+    totalDue: Math.round((data.amountDue + broughtForward) * 100) / 100,
+    asOf: data.balanceBroughtForwardAsOf,
+  };
 }
 
 const styles = StyleSheet.create({
@@ -124,6 +160,38 @@ const styles = StyleSheet.create({
   notesText: {
     fontSize: DEFAULT_FONT_SIZE.sm,
     color: DEFAULT_COLORS.text,
+  },
+  totalDueBlock: {
+    alignSelf: 'flex-end',
+    width: '60%',
+    marginBottom: DEFAULT_SPACING.md,
+  },
+  totalDueRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: 2,
+  },
+  totalDueRowTotal: {
+    paddingVertical: 4,
+    borderTopWidth: 1,
+    borderTopColor: DEFAULT_COLORS.text,
+    borderBottomWidth: 1,
+    borderBottomColor: DEFAULT_COLORS.text,
+    marginTop: DEFAULT_SPACING.xs,
+  },
+  totalDueLabel: {
+    fontSize: DEFAULT_FONT_SIZE.sm,
+    color: DEFAULT_COLORS.text,
+  },
+  totalDueStrong: {
+    fontSize: DEFAULT_FONT_SIZE.md,
+    fontWeight: 700,
+    color: DEFAULT_COLORS.text,
+  },
+  totalDueNote: {
+    marginTop: DEFAULT_SPACING.xs,
+    fontSize: DEFAULT_FONT_SIZE.sm * 0.8,
+    color: DEFAULT_COLORS.textMuted,
   },
 });
 
@@ -169,6 +237,59 @@ const DualLabel: React.FC<{ primary: string; secondary?: string }> = ({ primary,
         {secondary}
       </Text>
     )}
+  </View>
+);
+
+export interface TotalDueLabels {
+  /** Each row's label lines, top to bottom: the first is the primary language. */
+  thisInvoice: string[];
+  balanceBroughtForward: string[];
+  totalDue: string[];
+  note: string[];
+}
+
+/**
+ * The total-due block's labels in every language the template prints, like
+ * the invoice title and notes. On an English-first bilingual template a
+ * Nepali-reading parent must still be able to read what the figures are.
+ * The as-of date sits under the brought-forward label, once, in the primary
+ * language (it is a date, not a label).
+ */
+export function buildTotalDueLabels(langs: readonly Lang[], asOfDate?: string): TotalDueLabels {
+  const both = (key: string) => {
+    const lines = [t('invoice', key, langs[0])];
+    if (langs.length >= 2) lines.push(t('invoice', key, langs[1]));
+    return lines;
+  };
+  return {
+    thisInvoice: both('thisInvoice'),
+    balanceBroughtForward: [
+      ...both('balanceBroughtForward'),
+      ...(asOfDate ? [t('invoice', 'balanceAsOf', langs[0], { date: asOfDate })] : []),
+    ],
+    totalDue: both('totalDue'),
+    note: both('balanceBroughtForwardNote'),
+  };
+}
+
+/** A label whose first line is the primary language; the rest sit beneath it, smaller. */
+const StackedLabel: React.FC<{ lines: string[]; strong?: boolean }> = ({ lines, strong }) => (
+  <View>
+    {lines.map((line, index) => (
+      <Text
+        key={line}
+        style={[
+          index === 0
+            ? strong
+              ? styles.totalDueStrong
+              : styles.totalDueLabel
+            : dualLabelStyles.secondary,
+          { fontFamily: pickFontFamily(line) },
+        ]}
+      >
+        {line}
+      </Text>
+    ))}
   </View>
 );
 
@@ -251,6 +372,14 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
   //   - keep <Watermark> (DRAFT/CANCELLED is a *semantic* legal-status
   //     overlay, distinct from any decorative center artwork in the
   //     letterhead image)
+  const totalDue = totalDueSummary(data);
+  const totalDueLabels = totalDue
+    ? buildTotalDueLabels(
+        langs,
+        totalDue.asOf ? formatDate(totalDue.asOf, template.dateFormat) : undefined,
+      )
+    : null;
+
   const hasLetterhead = !!branding.letterheadBackgroundSrc;
   const margins = hasLetterhead
     ? {
@@ -339,6 +468,28 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
             />
           }
         />
+
+        {totalDue && totalDueLabels && (
+          <View style={styles.totalDueBlock} wrap={false}>
+            <View style={styles.totalDueRow}>
+              <StackedLabel lines={totalDueLabels.thisInvoice} />
+              <Text style={styles.totalDueLabel}>{renderCurrency(totalDue.thisInvoice)}</Text>
+            </View>
+            <View style={styles.totalDueRow}>
+              <StackedLabel lines={totalDueLabels.balanceBroughtForward} />
+              <Text style={styles.totalDueLabel}>{renderCurrency(totalDue.balanceBroughtForward)}</Text>
+            </View>
+            <View style={[styles.totalDueRow, styles.totalDueRowTotal]}>
+              <StackedLabel lines={totalDueLabels.totalDue} strong />
+              <Text style={styles.totalDueStrong}>{renderCurrency(totalDue.totalDue)}</Text>
+            </View>
+            {totalDueLabels.note.map((line) => (
+              <Text key={line} style={[styles.totalDueNote, { fontFamily: pickFontFamily(line) }]}>
+                {line}
+              </Text>
+            ))}
+          </View>
+        )}
 
         {data.notes && (
           <View style={styles.notesBlock} wrap={false}>

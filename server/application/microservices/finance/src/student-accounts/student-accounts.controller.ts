@@ -178,10 +178,10 @@ export class StudentAccountsController {
    * Statement of account for `[from, to]` (inclusive). Both default when
    * omitted: `to` to today, `from` to the first of that month.
    *
-   * This is the document that carries a previous balance — an invoice never
-   * does. EdForge bills open-item, so restating arrears here keeps the
-   * original invoices as the things actually owed; charging them again on a
-   * new invoice would debit the same money twice.
+   * The detailed history behind a balance. An issued invoice prints the
+   * balance brought forward as a single figure; neither document charges it
+   * again. EdForge bills open-item: the original invoices stay the things
+   * actually owed.
    */
   @Get(':accountId/statement')
   @UseGuards(PermissionGuard)

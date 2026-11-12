@@ -110,11 +110,10 @@ export class RefundsController {
   async complete(
     @Param('schoolId') schoolId: string,
     @Param('id') refundId: string,
-    @Body() body: { gatewayRefundId?: string },
     @TenantCredentials() tenant: any,
     @Req() req: Request,
   ): Promise<RefundRequest> {
     const context = buildRequestContext(tenant, req, schoolId);
-    return this.refundsService.complete(schoolId, refundId, body.gatewayRefundId, context);
+    return this.refundsService.complete(schoolId, refundId, context);
   }
 }

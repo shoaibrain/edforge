@@ -134,6 +134,7 @@ describe('invoice + previous balance payment against local DynamoDB', () => {
   let docClient: DynamoDBDocumentClient;
   let ddbService: DynamoDBClientService;
   let paymentsService: PaymentsService;
+  let invoices: InvoicesService;
 
   let firstPaymentId: string;
   let directPaymentId: string;
@@ -250,6 +251,7 @@ describe('invoice + previous balance payment against local DynamoDB', () => {
       studentAccountsService,
       { optimize: jest.fn(async (u: any) => u) } as any,
     );
+    invoices = invoicesService;
     let receipt = 0;
     paymentsService = new PaymentsService(
       ddbService,
@@ -417,5 +419,67 @@ describe('invoice + previous balance payment against local DynamoDB', () => {
       paymentsService.refund(SCHOOL, secondPaymentId, { amount: 100, reason: 'again' } as any, ctx),
     ).rejects.toMatchObject({ response: { code: 'PAYMENT_REFUND_NOT_ELIGIBLE' } });
     expect(await account()).toEqual(before);
+  });
+  // ── Refund of a plain single-invoice payment, and reversal on a cancelled
+  //    invoice. Each asserts against the rows as they stood just before, so
+  //    the tests above can change without re-deriving these figures.
+
+  let plainPaymentId: string;
+
+  it('11. a partial refund of a single-invoice payment is one write', async () => {
+    const paid = await paymentsService.recordManualPayment(
+      SCHOOL,
+      { invoiceId: INVOICE_1, gateway: 'cash', amount: 2000 } as any,
+      ctx,
+    );
+    plainPaymentId = paid.id;
+    const before = (await account())!;
+
+    const result = await paymentsService.refund(SCHOOL, plainPaymentId, { amount: 500, reason: 'overcharged' } as any, ctx);
+
+    expect(result.status).toBe('partially_refunded');
+    expect(await invoice(INVOICE_1)).toMatchObject({ amountPaid: 1500, amountDue: 500, status: 'partially_paid' });
+    expect(await account()).toMatchObject({
+      balance: before.balance + 500,
+      totalPaid: before.totalPaid - 500,
+      version: before.version + 1,
+    });
+  });
+
+  it('12. refunding the rest returns the invoice to issued', async () => {
+    const before = (await account())!;
+
+    const result = await paymentsService.refund(SCHOOL, plainPaymentId, { amount: 1500, reason: 'withdrawn' } as any, ctx);
+
+    expect(result.status).toBe('refunded');
+    expect(await invoice(INVOICE_1)).toMatchObject({ amountPaid: 0, amountDue: 2000, status: 'issued' });
+    expect(await account()).toMatchObject({
+      balance: before.balance + 1500,
+      totalPaid: before.totalPaid - 1500,
+      version: before.version + 1,
+    });
+    expect((await getRow(EntityKeyBuilder.payment(SCHOOL, plainPaymentId)))?.refunds).toHaveLength(2);
+  });
+
+  it('13. voiding a payment on an invoice cancelled afterwards lowers collections and leaves the balance alone', async () => {
+    const paid = await paymentsService.recordManualPayment(
+      SCHOOL,
+      { invoiceId: INVOICE_2, gateway: 'cheque', amount: 500 } as any,
+      ctx,
+    );
+    await invoices.update(SCHOOL, INVOICE_2, { status: 'cancelled' } as any, ctx);
+    expect(await invoice(INVOICE_2)).toMatchObject({ status: 'cancelled', amountDue: 0, amountPaid: 500 });
+    const before = (await account())!;
+
+    await paymentsService.voidPayment(SCHOOL, paid.id, 'cheque bounced', ctx);
+
+    expect(await invoice(INVOICE_2)).toMatchObject({ status: 'cancelled', amountDue: 0, amountPaid: 0 });
+    expect(await account()).toMatchObject({
+      balance: before.balance,
+      totalPaid: before.totalPaid - 500,
+      version: before.version + 1,
+    });
+    const againstInvoice = (await ledger()).filter(e => e.referenceId === INVOICE_2 && e.debit < 0);
+    expect(againstInvoice.map(e => e.debit).sort((a, b) => a - b)).toEqual([-1000, -500]);
   });
 });
