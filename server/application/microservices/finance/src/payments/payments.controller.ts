@@ -15,7 +15,9 @@ import { PaymentsService } from './payments.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { IdentityClientService } from '../common/services/identity-client.service';
+import { FinanceErrors } from '../common/errors/finance-errors';
 import { RecordManualPaymentDtoZ, InitiatePaymentDtoZ, VoidPaymentDtoZ, CreateRefundDtoZ } from '../common/dto/zod-dtos';
 import { buildRequestContext } from '../common/entities/base.entity';
 import { ZodValidationPipe } from 'nestjs-zod';
@@ -56,7 +58,7 @@ export class PaymentsController {
   // =========================================================================
 
   @Post('schools/:schoolId/payments/manual')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'create', schoolIdParam: 'schoolId' })
   async recordManualPayment(
     @Param('schoolId') schoolId: string,
@@ -65,15 +67,6 @@ export class PaymentsController {
     @Req() req: Request,
   ): Promise<Payment> {
     const context = buildRequestContext(tenant, req, schoolId);
-
-    // Block Parent/Student from recording manual payments (prevents fraud)
-    if (tenant.globalRole !== 'TenantAdmin') {
-      const roleResult = await this.identityClient.getUserRole(tenant.userId, schoolId, context);
-      const role = roleResult?.role;
-      if (role === 'Parent' || role === 'Student') {
-        throw new ForbiddenException('Manual payment recording requires admin access');
-      }
-    }
 
     return this.paymentsService.recordManualPayment(schoolId, dto, context);
   }
@@ -129,7 +122,7 @@ export class PaymentsController {
   // =========================================================================
 
   @Get('schools/:schoolId/payments')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   async listSchoolPayments(
     @Param('schoolId') schoolId: string,
@@ -142,18 +135,6 @@ export class PaymentsController {
     @Req() req: Request,
   ): Promise<{ items: Payment[]; lastEvaluatedKey?: string; hasMore: boolean }> {
     const context = buildRequestContext(tenant, req, schoolId);
-
-    // Round-3 B3 — school-wide payment list is STAFF tooling (parent UIs
-    // use student-/invoice-scoped views); block Parent/Student so
-    // billing:view alone can't enumerate other families' payments.
-    // Mirror of recordManualPayment's role probe.
-    if (tenant.globalRole !== 'TenantAdmin') {
-      const roleResult = await this.identityClient.getUserRole(tenant.userId, schoolId, context);
-      const role = roleResult?.role;
-      if (role === 'Parent' || role === 'Student') {
-        throw new ForbiddenException('School-wide payment listing requires staff access');
-      }
-    }
 
     // Sprint B.2 — gradeLevel filter routes to GSI14. Mirror of
     // invoices.controller#list. Sparse on the index — payments without
@@ -175,7 +156,7 @@ export class PaymentsController {
   }
 
   @Get('schools/:schoolId/payments/export')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   async exportPaymentsCsv(
     @Param('schoolId') schoolId: string,
@@ -184,16 +165,6 @@ export class PaymentsController {
     @Res() res: Response,
   ): Promise<void> {
     const context = buildRequestContext(tenant, req, schoolId);
-
-    // Round-3 B3 — school-wide CSV export is STAFF tooling; same
-    // Parent/Student block as the list route above.
-    if (tenant.globalRole !== 'TenantAdmin') {
-      const roleResult = await this.identityClient.getUserRole(tenant.userId, schoolId, context);
-      const role = roleResult?.role;
-      if (role === 'Parent' || role === 'Student') {
-        throw new ForbiddenException('Payment CSV export requires staff access');
-      }
-    }
 
     res.setHeader('Content-Type', 'text/csv');
     res.setHeader('Content-Disposition', 'attachment; filename="payments.csv"');
@@ -213,17 +184,18 @@ export class PaymentsController {
   ): Promise<Payment[]> {
     const context = buildRequestContext(tenant, req, schoolId);
 
-    // Round-3 B2 — parent-scope probe (mirror of recordManualPayment's
-    // role check). Parent/Student callers get multi-target family rows
-    // REDACTED unless they own ALL target students (service-side); the
-    // route's pre-existing contract (no ownership check on the invoice
-    // itself) is unchanged.
-    let parentScoped = false;
-    if (tenant.globalRole !== 'TenantAdmin') {
-      const roleResult = await this.identityClient.getUserRole(tenant.userId, schoolId, context);
-      const role = roleResult?.role;
-      parentScoped = role === 'Parent' || role === 'Student';
+    // Round-3 B2 — family callers get multi-target family rows REDACTED
+    // unless they own ALL target students (service-side); the route's
+    // pre-existing contract (no ownership check on the invoice itself) is
+    // unchanged. Users with neither a staff nor a family role see nothing.
+    const access = await this.identityClient.getFinanceAccess(schoolId, context);
+    if (access === 'none') {
+      throw new ForbiddenException({
+        code: FinanceErrors.FINANCE_STAFF_REQUIRED,
+        message: 'This needs a finance staff role at this school',
+      });
     }
+    const parentScoped = access === 'family';
 
     return this.paymentsService.listByInvoice(schoolId, invoiceId, context, { parentScoped });
   }
@@ -368,7 +340,7 @@ export class PaymentsController {
    *   3. `nginx.template` — no change needed; `^/finance` covers
    */
   @Post('schools/:schoolId/payments/bulk-pdf-export')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   @Idempotent()
   async bulkReceiptPdfExport(
@@ -392,17 +364,6 @@ export class PaymentsController {
     }
 
     const context = buildRequestContext(tenant, req, schoolId);
-
-    // Round-3 B3 — bulk receipt export renders OTHER families' receipts by
-    // id list; STAFF tooling only. Same Parent/Student block as the
-    // school-wide list.
-    if (tenant.globalRole !== 'TenantAdmin') {
-      const roleResult = await this.identityClient.getUserRole(tenant.userId, schoolId, context);
-      const role = roleResult?.role;
-      if (role === 'Parent' || role === 'Student') {
-        throw new ForbiddenException('Bulk receipt export requires staff access');
-      }
-    }
 
     // MVP.5 atomic create + active-export sentinel. The sentinel is
     // JOBTYPE-AGNOSTIC per D1+D8 — the SAME sentinel row blocks a

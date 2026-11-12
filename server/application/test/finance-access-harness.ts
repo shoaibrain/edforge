@@ -86,6 +86,8 @@ export interface AccessHarness {
   roles: RolesService;
   table: MemoryIdentityTable;
   identityClient: IdentityClientService;
+  /** Students academics returns to this user at this school (a parent's children). */
+  linkStudents(userId: string, studentIds: string[], schoolId?: string): void;
   /** A signed-in user holding these roles, assigned in this order (by a TenantAdmin). */
   user(userId: string, assignments: Array<SchoolRole | [string, SchoolRole]>): Promise<Principal>;
   tenantAdmin(userId?: string): Principal;
@@ -112,8 +114,13 @@ export function accessHarness(
     globalRole: headers.userRole as any,
     jwtToken: headers.jwtToken,
   });
+  const linked = new Map<string, string[]>();
   const http = {
-    async get(url: string, _query: unknown, headers: any) {
+    async get(url: string, query: any, headers: any) {
+      if (/\/academics\/students$/.test(url)) {
+        const ids = linked.get(`${headers.userId}|${query?.params?.schoolId}`) ?? [];
+        return { data: { items: ids.map((studentId) => ({ studentId })) } };
+      }
       const role = url.match(/\/users\/([^/]+)\/roles\/([^/]+)$/);
       if (role) {
         try {
@@ -150,6 +157,9 @@ export function accessHarness(
     table,
     identityClient,
     tenantAdmin: admin,
+    linkStudents(userId, studentIds, schoolId = SCHOOL) {
+      linked.set(`${userId}|${schoolId}`, studentIds);
+    },
     async user(userId, assignments) {
       const adminCtx = { ...admin(), jwtToken: 'admin-jwt' } as any;
       for (const a of assignments) {

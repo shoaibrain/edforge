@@ -18,6 +18,7 @@ import { TenantCredentials, RequirePermission, type TenantContext } from '@app/a
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { IdentityClientService } from '../common/services/identity-client.service';
+import { FinanceErrors } from '../common/errors/finance-errors';
 import { GenerateInvoiceDtoZ, BulkGenerateInvoiceDtoZ, UpdateInvoiceDtoZ } from '../common/dto/zod-dtos';
 import { ZodValidationPipe } from 'nestjs-zod';
 import { z } from 'zod';
@@ -223,10 +224,15 @@ export class InvoicesController {
     // to a parent who owned any one student).
     const scopedStudentId = studentId;
     if (tenant.globalRole !== 'TenantAdmin') {
-      const roleResult = await this.identityClient.getUserRole(tenant.userId, schoolId, context);
-      const role = roleResult?.role;
+      const access = await this.identityClient.getFinanceAccess(schoolId, context);
+      if (access === 'none') {
+        throw new ForbiddenException({
+          code: FinanceErrors.FINANCE_STAFF_REQUIRED,
+          message: 'This needs a finance staff role at this school',
+        });
+      }
 
-      if (role === 'Parent' || role === 'Student') {
+      if (access === 'family') {
         if (scopedStudentId) {
           await this.identityClient.enforceStudentOwnership(scopedStudentId, schoolId, context);
           return this.invoicesService.listForStudents(schoolId, [scopedStudentId], context, {
@@ -297,7 +303,7 @@ export class InvoicesController {
    * students per request.
    */
   @Get('bulk-preview')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   async bulkPreview(
     @Param('schoolId') schoolId: string,
@@ -655,7 +661,7 @@ export class InvoicesController {
   }
 
   @Get('export')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   async exportCsv(
     @Param('schoolId') schoolId: string,

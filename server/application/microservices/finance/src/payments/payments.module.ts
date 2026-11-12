@@ -20,6 +20,7 @@ import { FeeStructuresService } from '../fee-structures/fee-structures.service';
 import { AgreementResolverService } from '../agreements/agreement-resolver.service';
 import { SiblingCountResolver } from '../discount-rules/sibling-count.resolver';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { PaymentSweepService } from '../common/services/payment-sweep.service';
 import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.service';
 
@@ -65,6 +66,7 @@ import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.s
     // the finance container crash-loops on Nest bootstrap.
     FinanceAuditService,
     PermissionGuard,
+    FinanceStaffGuard,
     PaymentSweepService,
     // Plan §5d — PdfLogoOptimizerService is injected by
     // PaymentsService.getReceiptPdf. Also injected by both bulk workers

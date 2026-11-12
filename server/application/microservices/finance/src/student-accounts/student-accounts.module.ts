@@ -10,6 +10,7 @@ import { FinanceEventsService } from '../common/services/finance-events.service'
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { FinanceAuditService } from '../common/services/finance-audit.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 
 @Module({
   imports: [AuthModule, HttpClientModule],
@@ -34,6 +35,7 @@ import { PermissionGuard } from '../common/guards/permission.guard';
     // CLAUDE.md `feedback_module_wiring_invariant`.
     FinanceAuditService,
     PermissionGuard,
+    FinanceStaffGuard,
   ],
   exports: [StudentAccountsService, StatementsService],
 })

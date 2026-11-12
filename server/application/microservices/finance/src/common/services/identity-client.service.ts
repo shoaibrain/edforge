@@ -12,6 +12,7 @@ import { Injectable, Logger, ForbiddenException, ServiceUnavailableException } f
 import { HttpClientService } from '@app/http-client';
 import { RequestContext } from '../entities/base.entity';
 import { FinanceErrors } from '../errors/finance-errors';
+import { classifyFinanceAccess, type FinanceAccess } from '../auth/finance-access';
 import { isValidTimeZone } from '../utils/local-date.util';
 import {
   getDescriptor,
@@ -630,6 +631,12 @@ export class IdentityClientService {
     return assignment.roles && assignment.roles.length > 0 ? assignment.roles : [assignment.role];
   }
 
+  /** The caller's finance access at the school; see common/auth/finance-access.ts. */
+  async getFinanceAccess(schoolId: string, context: RequestContext): Promise<FinanceAccess> {
+    if (context.role === 'TenantAdmin') return 'staff';
+    return classifyFinanceAccess(await this.getSchoolRoles(context.userId, schoolId, context));
+  }
+
   private async getRoleAssignment(
     userId: string,
     schoolId: string,
@@ -1139,35 +1146,28 @@ export class IdentityClientService {
   }
 
   /**
-   * Enforce that the caller owns the student referenced in the entity.
-   * Admin/Principal/Accountant bypass; Parent/Student must have linked student.
-   * Throws ForbiddenException if access is denied.
+   * Enforce that the caller may see this student's finance records: finance
+   * staff see every student; a Parent or Student only their linked students;
+   * anyone else none (FINANCE_STAFF_REQUIRED). Decided on every role the
+   * caller holds at the school.
    */
   async enforceStudentOwnership(
     entityStudentId: string,
     schoolId: string,
     context: RequestContext,
   ): Promise<void> {
-    // TenantAdmin bypasses all checks
-    if (context.role === 'TenantAdmin') return;
-
-    const roleResult = await this.getUserRole(context.userId, schoolId, context);
-    const role = roleResult?.role;
-
-    // Admin-level school roles bypass entity-level ownership
-    if (role === 'Principal' || role === 'VicePrincipal' || role === 'Accountant') return;
-
-    // Parent/Student must own the student
-    if (role === 'Parent' || role === 'Student') {
-      const linkedStudentIds = await this.getLinkedStudentIds(context.userId, schoolId, context);
-      if (!linkedStudentIds.includes(entityStudentId)) {
-        throw new ForbiddenException('Access denied to this resource');
-      }
-      return;
+    const access = await this.getFinanceAccess(schoolId, context);
+    if (access === 'staff') return;
+    if (access === 'none') {
+      throw new ForbiddenException({
+        code: FinanceErrors.FINANCE_STAFF_REQUIRED,
+        message: 'This needs a finance staff role at this school',
+      });
     }
-
-    // Staff and other roles with billing:view can see all (list-level access is enough)
-    // No entity-level restriction for non-parent/student roles that passed PermissionGuard
+    const linkedStudentIds = await this.getLinkedStudentIds(context.userId, schoolId, context);
+    if (!linkedStudentIds.includes(entityStudentId)) {
+      throw new ForbiddenException('Access denied to this resource');
+    }
   }
 
   /**

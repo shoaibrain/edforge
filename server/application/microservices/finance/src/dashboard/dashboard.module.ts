@@ -6,6 +6,7 @@ import { DashboardService } from './dashboard.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 
 @Module({
   imports: [AuthModule, HttpClientModule],
@@ -15,6 +16,7 @@ import { PermissionGuard } from '../common/guards/permission.guard';
     DynamoDBClientService,
     IdentityClientService,
     PermissionGuard,
+    FinanceStaffGuard,
   ],
   exports: [DashboardService],
 })
