@@ -68,11 +68,20 @@ const styles = StyleSheet.create({
     borderBottomColor: DEFAULT_COLORS.text,
     marginTop: DEFAULT_SPACING.xs,
   },
+  // Labels take the space the value leaves (zero flex basis), so a long label
+  // wraps instead of painting over the amount — see LedgerTable for why an
+  // automatic basis lets react-pdf paint text wider than its box.
   label: {
+    flexGrow: 1,
+    flexBasis: 0,
+    paddingRight: DEFAULT_SPACING.sm,
     fontSize: DEFAULT_FONT_SIZE.sm,
     color: DEFAULT_COLORS.textMuted,
   },
   labelGrand: {
+    flexGrow: 1,
+    flexBasis: 0,
+    paddingRight: DEFAULT_SPACING.sm,
     fontSize: DEFAULT_FONT_SIZE.md,
     fontWeight: 'bold',
     color: DEFAULT_COLORS.text,
