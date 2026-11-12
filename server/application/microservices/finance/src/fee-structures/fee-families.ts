@@ -1,0 +1,82 @@
+/**
+ * Which fee structure ids count as the same fee when deciding whether a fee
+ * is already billed.
+ *
+ * An invoice line names the fee structure id it was billed from, but the
+ * same fee can sit under several ids:
+ *   - identical active copies (`feeStructureIdentityKey`), stored before
+ *     create refused them;
+ *   - copies retired by `scripts/dedupe-fee-structures.ts`, which point at
+ *     the kept fee through `duplicateOfFeeStructureId`;
+ *   - versions from a financial edit, which point at the chain root through
+ *     `versionParentId`.
+ * Without this, a term billed under one copy or an earlier version was not
+ * recognised when billed again under another.
+ */
+
+import { feeStructureIdentityKey, type FeeStructureIdentityFields } from './fee-structure-identity';
+
+export interface FeeFamilyRow extends FeeStructureIdentityFields {
+  feeStructureId: string;
+  isActive: boolean;
+  versionParentId?: string;
+  duplicateOfFeeStructureId?: string;
+}
+
+/** Requested fee structure id → every id that counts as the same fee, itself included. */
+export type FeeFamilies = ReadonlyMap<string, ReadonlySet<string>>;
+
+/** The ids that count as the same fee as `feeStructureId`. */
+export function feeFamilyOf(feeStructureId: string, families?: FeeFamilies): ReadonlySet<string> {
+  return families?.get(feeStructureId) ?? new Set([feeStructureId]);
+}
+
+/**
+ * The family of each requested id, from every fee structure row in the
+ * requested fees' academic years, active or not. Links are followed
+ * transitively: a copy of a fee that was later edited is in the same family
+ * as the edit.
+ */
+export function buildFeeFamilies(rows: readonly FeeFamilyRow[], requestedIds: readonly string[]): FeeFamilies {
+  const parent = new Map<string, string>();
+  const find = (id: string): string => {
+    let root = id;
+    while (parent.has(root) && parent.get(root) !== root) root = parent.get(root)!;
+    let node = id;
+    while (node !== root) {
+      const next = parent.get(node)!;
+      parent.set(node, root);
+      node = next;
+    }
+    return root;
+  };
+  const union = (a: string, b: string): void => {
+    if (!parent.has(a)) parent.set(a, a);
+    if (!parent.has(b)) parent.set(b, b);
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent.set(ra, rb);
+  };
+
+  for (const id of requestedIds) if (!parent.has(id)) parent.set(id, id);
+  const firstByKey = new Map<string, string>();
+  for (const row of rows) {
+    if (!parent.has(row.feeStructureId)) parent.set(row.feeStructureId, row.feeStructureId);
+    if (row.versionParentId) union(row.feeStructureId, row.versionParentId);
+    if (row.duplicateOfFeeStructureId) union(row.feeStructureId, row.duplicateOfFeeStructureId);
+    if (row.isActive) {
+      const key = feeStructureIdentityKey(row);
+      const first = firstByKey.get(key);
+      if (first) union(row.feeStructureId, first);
+      else firstByKey.set(key, row.feeStructureId);
+    }
+  }
+
+  const members = new Map<string, Set<string>>();
+  for (const id of parent.keys()) {
+    const root = find(id);
+    if (!members.has(root)) members.set(root, new Set());
+    members.get(root)!.add(id);
+  }
+  return new Map(requestedIds.map(id => [id, members.get(find(id))!]));
+}

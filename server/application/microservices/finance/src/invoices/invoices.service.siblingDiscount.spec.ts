@@ -138,6 +138,7 @@ describe('InvoicesService — sibling discount evaluator (FB-5.2)', () => {
       { getCurrency: jest.fn().mockResolvedValue('NPR') } as any,
       { nextInvoiceNumber: jest.fn().mockResolvedValue('INV-2026-0001') } as any,
       {
+        getFeeFamilies: jest.fn().mockResolvedValue(new Map()),
         getByIds: jest.fn(async (_school: string, ids: string[]) =>
           ids.map((id) => ALL_FS[id]).filter(Boolean),
         ),

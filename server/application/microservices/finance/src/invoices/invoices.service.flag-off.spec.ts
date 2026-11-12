@@ -134,6 +134,7 @@ describe('EPIC-FB FB-3.9 — flag-off suite', () => {
       { getCurrency: jest.fn().mockResolvedValue('NPR') } as any,
       { nextInvoiceNumber: jest.fn().mockResolvedValue('INV-2026-0001') } as any,
       {
+        getFeeFamilies: jest.fn().mockResolvedValue(new Map()),
         getByIds: jest.fn().mockResolvedValue([
           {
             feeStructureId: 'fs-1',

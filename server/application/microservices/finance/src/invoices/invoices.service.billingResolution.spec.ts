@@ -23,8 +23,15 @@ import {
   PayloadTooLargeException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { InvoicesService, billedFeeIds, findBilledOneTimeFees, findPeriodDuplicate } from './invoices.service';
+import {
+  InvoicesService,
+  billedFeeIds,
+  findBilledAnnualFees,
+  findBilledOneTimeFees,
+  findPeriodDuplicate,
+} from './invoices.service';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
+import { buildFeeFamilies } from '../fee-structures/fee-families';
 
 const TENANT_ID = 'tenant-uuid';
 const SCHOOL_ID = 'school-uuid';
@@ -102,8 +109,14 @@ function harness(state: {
   enrollments?: Record<string, string>;
   agreements?: Record<string, unknown>;
   balances?: Record<string, number>;
+  /** Fee rows besides ALL_FEES: retired copies, versions. */
+  catalog?: Record<string, any>[];
 } = {}) {
   const invoices = state.invoices ?? {};
+  const catalog: Record<string, any> = {
+    ...ALL_FEES,
+    ...Object.fromEntries((state.catalog ?? []).map(f => [f.feeStructureId, f])),
+  };
   const grades: Record<string, string> = { [S1]: '2', [S2]: '3', [S3]: '2', [S4]: '5' };
   const enrollments = state.enrollments ?? { [S1]: 'new', [S2]: 'returning', [S3]: 'returning', [S4]: 'transfer' };
   const siblingCounts: Record<string, number> = { [S1]: 2 };
@@ -131,6 +144,12 @@ function harness(state: {
     getSchoolName: jest.fn().mockResolvedValue('Saraswati School'),
     getAcademicYears: jest.fn().mockResolvedValue([{ yearId: 'ay-2083', name: '2083' }]),
     getStudentGradesBySchool: jest.fn(async () => new Map(Object.entries(grades))),
+    getStudentDirectoryBySchool: jest.fn(async () =>
+      new Map([
+        [S1, { fullName: 'Aarav Sharma', gradeLevel: '2', studentNumber: 'STU-001' }],
+        [S2, { fullName: 'Bina Thapa', gradeLevel: '3' }],
+      ]),
+    ),
     getStudentIdsByGrade: jest.fn(),
     getEnrollmentTypesForYear: jest.fn(async () => new Map(Object.entries(enrollments))),
     getStudentEnrollmentType: jest.fn(async (_s: string, _y: string, id: string) => enrollments[id] ?? null),
@@ -141,10 +160,17 @@ function harness(state: {
     list: jest.fn().mockResolvedValue({ items: [] }),
   };
   const feeStructuresService = {
-    getByIds: jest.fn(async (_s: string, ids: string[]) => ids.map(id => ALL_FEES[id]).filter(Boolean)),
+    getByIds: jest.fn(async (_s: string, ids: string[]) => ids.map(id => catalog[id]).filter(Boolean)),
     listActiveForYear: jest.fn(async (_s: string, year: string) =>
-      Object.values(ALL_FEES).filter(f => f.academicYear === year),
+      Object.values(catalog).filter(f => f.academicYear === year && f.isActive),
     ),
+    getFeeFamilies: jest.fn(async (_s: string, fees: Array<{ feeStructureId: string; academicYear: string }>) => {
+      const years = new Set(fees.map(f => f.academicYear));
+      return buildFeeFamilies(
+        Object.values(catalog).filter(f => years.has(f.academicYear)).map(f => ({ schoolId: SCHOOL_ID, ...f })) as any,
+        fees.map(f => f.feeStructureId),
+      );
+    }),
   };
   const agreementResolver = {
     getActiveAgreementForStudent: jest.fn(async (studentId: string) =>
@@ -185,7 +211,7 @@ function harness(state: {
     ),
   ];
 
-  return { service, dynamoDBClient, identityClient, sequenceService, studentAccountsService, written };
+  return { service, dynamoDBClient, identityClient, sequenceService, studentAccountsService, feeStructuresService, written };
 }
 
 const dto = (o: Record<string, unknown> = {}) =>
@@ -601,5 +627,245 @@ describe('generateBulk — generation follows the same rules', () => {
     await h.service.generateBulk(SCHOOL_ID, bulk({ studentIds: [S1], feeStructureIds: ['fs-tuition'] }), ctx);
     expect(h.identityClient.getEnrollmentTypesForYear).toHaveBeenCalledTimes(1);
     expect(h.written()).toHaveLength(1);
+  });
+});
+
+describe('fee families — a fee is already billed under any of its ids', () => {
+  const RETIRED_TUITION = { ...TUITION, feeStructureId: 'fs-tuition-retired', isActive: false, duplicateOfFeeStructureId: 'fs-tuition' };
+  const TUITION_COPY = { ...TUITION, feeStructureId: 'fs-tuition-copy', name: '  tuition ' };
+  const TUITION_V1 = { ...TUITION, feeStructureId: 'fs-tuition-v1', amount: 900, isActive: false };
+  const TUITION_V2 = { ...TUITION, versionParentId: 'fs-tuition-v1', version: 2 };
+  const RETIRED_ADMISSION = { ...ADMISSION, feeStructureId: 'fs-admission-retired', isActive: false, duplicateOfFeeStructureId: 'fs-admission' };
+
+  it('the pure guards match through the family map and name the requested id', () => {
+    const families = new Map([['fs-tuition', new Set(['fs-tuition', 'fs-tuition-retired'])]]);
+    const invs = [{ invoiceId: 'old', invoiceNumber: 'O', status: 'issued', billingPeriod: 'First Term', lineItems: [{ feeStructureId: 'fs-tuition-retired' }] }];
+
+    expect(findPeriodDuplicate(invs, ['fs-tuition'], 'First Term')).toBeUndefined();
+    const dup = findPeriodDuplicate(invs, ['fs-tuition', 'fs-lab-g2'], 'First Term', undefined, families);
+    expect(dup?.invoiceId).toBe('old');
+    expect(billedFeeIds(dup!, ['fs-tuition', 'fs-lab-g2'], families)).toEqual(['fs-tuition']);
+  });
+
+  it('a term billed under a copy the dedupe script retired blocks the kept fee, and the blocker names the kept fee', async () => {
+    const h = harness({
+      catalog: [RETIRED_TUITION],
+      invoices: { [S2]: [invoice(S2, { invoiceId: 'inv-copy', billingPeriod: 'First Term', fees: ['fs-tuition-retired'] })] },
+    });
+    const body = dto({ studentId: S2 });
+
+    const preview = await h.service.previewInvoice(SCHOOL_ID, body, ctx);
+
+    expect(preview.blockers).toEqual([
+      expect.objectContaining({ code: 'DUPLICATE_PERIOD', invoiceId: 'inv-copy', feeStructureIds: ['fs-tuition'] }),
+    ]);
+    await expect(h.service.generate(SCHOOL_ID, body, ctx)).rejects.toThrow(ConflictException);
+    expect(h.written()).toHaveLength(0);
+  });
+
+  it('a term billed under an earlier version blocks the current version', async () => {
+    const h = harness({
+      catalog: [TUITION_V1, TUITION_V2],
+      invoices: { [S2]: [invoice(S2, { invoiceId: 'inv-v1', billingPeriod: 'First Term', fees: ['fs-tuition-v1'] })] },
+    });
+
+    const preview = await h.service.previewInvoice(SCHOOL_ID, dto({ studentId: S2 }), ctx);
+
+    expect(preview.blockers).toEqual([
+      expect.objectContaining({ code: 'DUPLICATE_PERIOD', invoiceId: 'inv-v1', feeStructureIds: ['fs-tuition'] }),
+    ]);
+  });
+
+  it('a term billed under one active copy blocks the other copy', async () => {
+    const h = harness({
+      catalog: [TUITION_COPY],
+      invoices: { [S2]: [invoice(S2, { invoiceId: 'inv-t', billingPeriod: 'First Term', fees: ['fs-tuition'] })] },
+    });
+
+    const preview = await h.service.previewInvoice(SCHOOL_ID, dto({ studentId: S2, feeStructureIds: ['fs-tuition-copy'] }), ctx);
+
+    expect(preview.blockers).toEqual([
+      expect.objectContaining({ code: 'DUPLICATE_PERIOD', invoiceId: 'inv-t', feeStructureIds: ['fs-tuition-copy'] }),
+    ]);
+  });
+
+  it('a one-time fee billed under a retired copy is a DUPLICATE_ONE_TIME blocker on the kept fee', async () => {
+    const h = harness({
+      catalog: [RETIRED_ADMISSION],
+      invoices: { [S1]: [invoice(S1, { invoiceId: 'inv-adm', billingPeriod: 'Admission', fees: ['fs-admission-retired'] })] },
+    });
+
+    const preview = await h.service.previewInvoice(SCHOOL_ID, dto({ feeStructureIds: ['fs-admission'] }), ctx);
+
+    expect(preview.blockers).toEqual([
+      expect.objectContaining({ code: 'DUPLICATE_ONE_TIME', invoiceId: 'inv-adm', feeStructureIds: ['fs-admission'] }),
+    ]);
+  });
+
+  it('billable-fees reports a fee billed under an earlier version as billed', async () => {
+    const h = harness({
+      catalog: [TUITION_V1, TUITION_V2],
+      invoices: { [S2]: [invoice(S2, { invoiceId: 'inv-v1', billingPeriod: 'First Term', fees: ['fs-tuition-v1'] })] },
+    });
+
+    const res = await h.service.getBillableFees(SCHOOL_ID, S2, { academicYear: '2083', billingPeriod: 'First Term' }, ctx);
+
+    expect(res.fees.find(f => f.feeStructureId === 'fs-tuition')).toMatchObject({
+      billed: { invoiceId: 'inv-v1', billingPeriod: 'First Term', status: 'issued' },
+    });
+    expect(res.fees.map(f => f.feeStructureId)).not.toContain('fs-tuition-v1');
+  });
+
+  it('bulk preview and the run skip a student billed under a copy, reading the families once per request', async () => {
+    const h = harness({
+      catalog: [RETIRED_TUITION],
+      invoices: { [S4]: [invoice(S4, { invoiceId: 'inv-copy', billingPeriod: 'First Term', fees: ['fs-tuition-retired'] })] },
+    });
+    const selection = {
+      selectionMode: 'students' as const,
+      studentIds: [S2, S4],
+      feeStructureIds: ['fs-tuition'],
+      billingPeriod: 'First Term',
+      academicYear: '2083',
+    };
+
+    const preview = await h.service.bulkPreview(SCHOOL_ID, { ...selection, detail: 'lines' }, ctx);
+    const rows = Object.fromEntries((preview.students as any[]).map(r => [r.studentId, r]));
+    expect(rows[S4]).toMatchObject({ status: 'duplicate', duplicateInvoice: { invoiceId: 'inv-copy' } });
+    expect(rows[S2]).toMatchObject({ status: 'billable' });
+    expect(h.feeStructuresService.getFeeFamilies).toHaveBeenCalledTimes(1);
+
+    h.feeStructuresService.getFeeFamilies.mockClear();
+    const run = await h.service.generateBulk(SCHOOL_ID, { ...selection, dueDate: '2026-12-01' }, ctx);
+    expect(run.skippedStudents).toEqual([{ studentId: S4, reason: 'duplicate', invoiceId: 'inv-copy' }]);
+    expect(run.generated).toBe(1);
+    expect(h.feeStructuresService.getFeeFamilies).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('annual fees bill once per academic year', () => {
+  it('findBilledAnnualFees counts the statuses the period guard counts, in the year only', () => {
+    const rows = [
+      { invoiceId: 'gone', academicYear: '2083', status: 'cancelled', lineItems: [{ feeStructureId: 'a' }] },
+      { invoiceId: 'off', academicYear: '2083', status: 'written_off', lineItems: [{ feeStructureId: 'a' }] },
+      { invoiceId: 'last-year', academicYear: '2082', status: 'paid', lineItems: [{ feeStructureId: 'b' }] },
+      { invoiceId: 'draft', academicYear: '2083', status: 'draft', lineItems: [{ feeStructureId: 'b' }] },
+    ];
+
+    const billed = findBilledAnnualFees(rows, ['a', 'b'], '2083');
+
+    expect([...billed.entries()].map(([id, inv]) => [id, inv.invoiceId])).toEqual([['b', 'draft']]);
+    expect(findBilledAnnualFees(rows, ['b'], undefined).size).toBe(0);
+  });
+
+  it('an annual fee billed in another period is a DUPLICATE_PERIOD blocker naming only that fee; generate refuses it', async () => {
+    const h = harness({
+      invoices: { [S2]: [invoice(S2, { invoiceId: 'inv-kit', billingPeriod: 'First Term', fees: ['fs-kit'] })] },
+    });
+    const body = dto({ studentId: S2, billingPeriod: 'Second Term', feeStructureIds: ['fs-tuition', 'fs-kit'] });
+
+    const preview = await h.service.previewInvoice(SCHOOL_ID, body, ctx);
+
+    expect(preview.blockers).toEqual([
+      expect.objectContaining({ code: 'DUPLICATE_PERIOD', invoiceId: 'inv-kit', invoiceNumber: 'INV-inv-kit', feeStructureIds: ['fs-kit'] }),
+    ]);
+    const err = await h.service.generate(SCHOOL_ID, body, ctx).catch(e => e);
+    expect(err).toBeInstanceOf(ConflictException);
+    expect(err.message).toBe(
+      'An active invoice (INV-inv-kit) already bills annual fee(s) "Enrollment Kit" for academic year 2083. ' +
+        'An annual fee is billed once a year: cancel that invoice first, or leave the fee out.',
+    );
+    expect(h.written()).toHaveLength(0);
+  });
+
+  it('billed in the same period, the preview reports the invoice once', async () => {
+    const h = harness({
+      invoices: { [S2]: [invoice(S2, { invoiceId: 'inv-kit', billingPeriod: 'First Term', fees: ['fs-kit'] })] },
+    });
+
+    const preview = await h.service.previewInvoice(SCHOOL_ID, dto({ studentId: S2, feeStructureIds: ['fs-kit'] }), ctx);
+
+    expect(preview.blockers).toHaveLength(1);
+    expect(preview.blockers[0]).toMatchObject({ code: 'DUPLICATE_PERIOD', feeStructureIds: ['fs-kit'] });
+  });
+
+  it('applies with no billing period on the request', async () => {
+    const h = harness({
+      invoices: { [S2]: [invoice(S2, { invoiceId: 'inv-kit', billingPeriod: 'First Term', fees: ['fs-kit'] })] },
+    });
+
+    const preview = await h.service.previewInvoice(SCHOOL_ID, dto({ studentId: S2, billingPeriod: undefined, feeStructureIds: ['fs-kit'] }), ctx);
+
+    expect(preview.blockers).toEqual([expect.objectContaining({ code: 'DUPLICATE_PERIOD', feeStructureIds: ['fs-kit'] })]);
+  });
+
+  it('a cancelled invoice frees the annual fee', async () => {
+    const h = harness({
+      invoices: { [S2]: [invoice(S2, { invoiceId: 'inv-kit', status: 'cancelled', billingPeriod: 'First Term', fees: ['fs-kit'] })] },
+    });
+    const body = dto({ studentId: S2, billingPeriod: 'Second Term', feeStructureIds: ['fs-kit'] });
+
+    await expect(h.service.previewInvoice(SCHOOL_ID, body, ctx)).resolves.toMatchObject({ blockers: [] });
+    await h.service.generate(SCHOOL_ID, body, ctx);
+    expect(h.written()).toHaveLength(1);
+  });
+
+  it('billable-fees reports an annual fee as billed without a billing period', async () => {
+    const h = harness({
+      invoices: { [S2]: [invoice(S2, { invoiceId: 'inv-kit', status: 'paid', billingPeriod: 'First Term', fees: ['fs-kit'] })] },
+    });
+
+    const res = await h.service.getBillableFees(SCHOOL_ID, S2, { academicYear: '2083' }, ctx);
+
+    expect(res.fees.find(f => f.feeStructureId === 'fs-kit')).toMatchObject({
+      billed: { invoiceId: 'inv-kit', billingPeriod: 'First Term', status: 'paid' },
+    });
+    expect(res.fees.find(f => f.feeStructureId === 'fs-tuition')).not.toHaveProperty('billed');
+  });
+
+  it('bulk preview and the run treat a student already billed the annual fee this year as a duplicate', async () => {
+    const h = harness({
+      invoices: { [S2]: [invoice(S2, { invoiceId: 'inv-kit', billingPeriod: 'First Term', fees: ['fs-kit'] })] },
+    });
+    const selection = {
+      selectionMode: 'students' as const,
+      studentIds: [S2, S4],
+      feeStructureIds: ['fs-kit'],
+      billingPeriod: 'Second Term',
+      academicYear: '2083',
+    };
+
+    const preview = await h.service.bulkPreview(SCHOOL_ID, { ...selection, detail: 'lines' }, ctx);
+    expect((preview.students as any[]).map(r => [r.studentId, r.status])).toEqual([[S2, 'duplicate'], [S4, 'billable']]);
+
+    const run = await h.service.generateBulk(SCHOOL_ID, { ...selection, dueDate: '2026-12-01' }, ctx);
+    expect(run.skippedStudents).toEqual([{ studentId: S2, reason: 'duplicate', invoiceId: 'inv-kit' }]);
+    expect(run.generated).toBe(1);
+  });
+});
+
+describe('bulkPreview detail rows name the student', () => {
+  it('carries the roster name and student number, and omits what the roster lacks', async () => {
+    const h = harness();
+
+    const res = await h.service.bulkPreview(
+      SCHOOL_ID,
+      {
+        selectionMode: 'students',
+        studentIds: [S1, S2, S4],
+        feeStructureIds: ['fs-tuition'],
+        billingPeriod: 'First Term',
+        academicYear: '2083',
+        detail: 'lines',
+      },
+      ctx,
+    );
+    const rows = Object.fromEntries((res.students as any[]).map(r => [r.studentId, r]));
+
+    expect(rows[S1]).toMatchObject({ studentName: 'Aarav Sharma', studentNumber: 'STU-001' });
+    expect(rows[S2]).toMatchObject({ studentName: 'Bina Thapa' });
+    expect(rows[S2]).not.toHaveProperty('studentNumber');
+    expect(rows[S4]).not.toHaveProperty('studentName');
+    expect(h.identityClient.getStudentDirectoryBySchool).toHaveBeenCalledTimes(1);
   });
 });

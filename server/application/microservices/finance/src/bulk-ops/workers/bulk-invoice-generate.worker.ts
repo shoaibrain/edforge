@@ -333,6 +333,9 @@ export class BulkInvoiceGenerateWorker {
         context,
         enrollmentMemo,
       );
+      // The fees' copies and versions count as already billed too: one
+      // catalog read for the whole job, before the number reservation.
+      const families = await this.feeStructuresService.getFeeFamilies(input.schoolId, feeStructures, context);
 
       // Batch-reserve invoice numbers (audit BLOCKER #1).
       // The reservation is exactly `resolvedStudentIds.length` even
@@ -442,6 +445,7 @@ export class BulkInvoiceGenerateWorker {
                 input.schoolId,
                 studentId,
                 feeStructures,
+                families,
                 input,
                 context,
                 gradeMemo,

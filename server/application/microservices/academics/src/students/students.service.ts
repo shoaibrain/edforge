@@ -67,6 +67,9 @@ import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 // Type alias for backward compatibility with controller
 export type StudentProfileDto = StudentProfileResponseDto;
 
+/** Loop guard for `countStudentsByGrade`: 100 pages of 1,000 rows. */
+const GRADE_COUNT_MAX_PAGES = 100;
+
 /**
  * Sanitize a student descriptor value before it lands in an audit-event row.
  *
@@ -509,6 +512,66 @@ export class StudentsService {
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: scopedItems.length > limit || result.hasMore,
     };
+  }
+
+  /**
+   * How many students with `status` each grade (`currentGradeLevel`) holds
+   * at a school, under the same data scope as `listStudents`. Lets a client
+   * size a whole-grade batch without loading the roster. A student with no
+   * grade is not counted.
+   *
+   * Reads the school's students to the end; a roster past the page cap
+   * throws rather than reporting short counts.
+   */
+  async countStudentsByGrade(
+    schoolId: string,
+    status: string,
+    context: RequestContext,
+  ): Promise<Array<{ gradeLevel: string; count: number }>> {
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const counts = new Map<string, number>();
+    const tally = (students: Student[]) => {
+      for (const s of students) {
+        if (s.currentGradeLevel) counts.set(s.currentGradeLevel, (counts.get(s.currentGradeLevel) ?? 0) + 1);
+      }
+    };
+    const sorted = () =>
+      [...counts]
+        .map(([gradeLevel, count]) => ({ gradeLevel, count }))
+        .sort((a, b) => a.gradeLevel.localeCompare(b.gradeLevel, undefined, { numeric: true }));
+
+    if (scope.type === 'student' && scope.studentIds?.length) {
+      for (const sid of scope.studentIds) {
+        const s = await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(sid));
+        if (s && s.status === status) tally([s]);
+      }
+      return sorted();
+    }
+
+    const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+    let startKey: Record<string, unknown> | undefined;
+    for (let page = 0; page < GRADE_COUNT_MAX_PAGES; page++) {
+      const result = await this.dynamoDBClient.queryGSI<Student>(
+        client,
+        'GSI1',
+        gsi1pk,
+        'STUDENT#',
+        'begins_with',
+        'entityType = :entityType AND #status = :status',
+        { ':entityType': 'STUDENT', ':status': status },
+        { '#status': 'status' },
+        1000,
+        true,
+        startKey,
+      );
+      tally(this.dataScopeService.filterByStudentScope(scope, result.items));
+      if (!result.lastEvaluatedKey) return sorted();
+      startKey = JSON.parse(Buffer.from(result.lastEvaluatedKey, 'base64').toString());
+    }
+    throw new Error(
+      `countStudentsByGrade: school ${schoolId} still unfinished after ${GRADE_COUNT_MAX_PAGES} pages`,
+    );
   }
 
   /**

@@ -54,6 +54,7 @@ describe('InvoicesService.bulkPreview — billingSource (FB-3.7)', () => {
     delete process.env.BILLING_AGREEMENTS_ENABLED;
 
     feeStructuresService = {
+      getFeeFamilies: jest.fn().mockResolvedValue(new Map()),
       getByIds: jest.fn().mockResolvedValue([
         { feeStructureId: 'fs-1', feeType: 'tuition', amount: 1000, taxRate: 0, gradeLevels: [], frequency: 'monthly', version: 1, name: 'Tuition' },
         { feeStructureId: 'fs-3', feeType: 'exam', amount: 300, taxRate: 0, gradeLevels: [], frequency: 'monthly', version: 1, name: 'Exam' },

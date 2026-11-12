@@ -85,6 +85,7 @@ function buildService(overrides: Record<string, any> = {}) {
     getStudentGradesBySchool: jest.fn().mockResolvedValue(new Map()),
   };
   const feeStructuresService = {
+    getFeeFamilies: jest.fn().mockResolvedValue(new Map()),
     getByIds: jest.fn().mockResolvedValue([makeFeeStructure()]),
   };
   const studentAccountsService = {
