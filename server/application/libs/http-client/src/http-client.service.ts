@@ -90,7 +90,8 @@ export class HttpClientService {
    * cost-redesign C2.6 the three sibling base URLs can share one host
    * (API-B), so the host alone would make one service's 404s open the
    * breaker for the other two. The path rule is the route map's: /academics
-   * → academics, /finance and /internal/webhooks → finance, else identity;
+   * and /internal/schools/:id/years → academics, /finance and
+   * /internal/webhooks → finance, else identity;
    * on an execute-api host the leading stage segment is skipped.
    */
   private getServiceKey(url: string): string {
@@ -105,8 +106,9 @@ export class HttpClientService {
   static owningService(urlObj: URL): string {
     const segments = urlObj.pathname.split('/').filter(Boolean);
     if (/\.execute-api\./.test(urlObj.hostname)) segments.shift();
-    const [first, second] = segments;
+    const [first, second, , fourth] = segments;
     if (first === 'academics') return 'academics';
+    if (first === 'internal' && second === 'schools' && fourth === 'years') return 'academics';
     if (first === 'finance' || (first === 'internal' && second === 'webhooks')) return 'finance';
     return 'identity';
   }

@@ -123,7 +123,7 @@ describe('InvoicesService.findDuplicateInvoice — round-3 C3 exhaustive scan', 
       SCHOOL_ID, STUDENT_ID, ['fs-1'], '2083-03', ctx,
     );
 
-    expect(duplicate).toEqual({ invoiceId: 'inv-dup', invoiceNumber: 'INV-dup' });
+    expect(duplicate).toEqual({ invoiceId: 'inv-dup', invoiceNumber: 'INV-dup', feeStructureIds: ['fs-1'] });
     expect(queryGSI).toHaveBeenCalledTimes(2);
     expect(queryGSI.mock.calls[1][10]).toEqual({ entityKey: 'INVOICE#end-of-page-1' });
   });

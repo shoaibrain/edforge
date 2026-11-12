@@ -10,6 +10,10 @@
  *   Phase 6: Refund Reverts Invoice Status (3 steps)
  *
  * NOTE: Test data is intentionally preserved (no cleanup) for UI validation.
+ * Re-runs do not pile up copies: a fee identical to an active one is reused
+ * (the API answers 409 FEE_STRUCTURE_DUPLICATE with its id), and billing
+ * periods carry a per-run suffix so the same-period guard does not refuse a
+ * second run's invoices.
  *
  * DEV TENANT ONLY — never run against the pilot. See README.md in this directory.
  *
@@ -145,6 +149,27 @@ function financePath(subpath: string): string {
   return `/finance/schools/${SCHOOL_ID}${subpath}`;
 }
 
+/** Per-run suffix for billing periods (≤ 50 chars with the longest label). */
+const RUN_ID = Date.now().toString(36).slice(-6);
+function period(label: string): string {
+  return `${label} #${RUN_ID}`;
+}
+
+/**
+ * Create a fee structure, or reuse the identical active one the API names in
+ * its 409 FEE_STRUCTURE_DUPLICATE answer. `data.id` is set either way.
+ */
+async function createOrReuseFee(payload: Record<string, unknown>): Promise<{ status: number; data: { id?: string; [field: string]: unknown }; reused: boolean }> {
+  const res = await api.post(financePath('/fee-structures'), payload);
+  if (res.status === 409 && res.data?.code === 'FEE_STRUCTURE_DUPLICATE' && res.data.existingFeeStructureId) {
+    return { status: res.status, data: { id: res.data.existingFeeStructureId }, reused: true };
+  }
+  if (res.status === 201 && res.data) {
+    return { status: res.status, data: { ...res.data, id: res.data.id || res.data.feeStructureId }, reused: false };
+  }
+  return { status: res.status, data: res.data, reused: false };
+}
+
 function futureDate(daysFromNow: number): string {
   const d = new Date();
   d.setDate(d.getDate() + daysFromNow);
@@ -248,7 +273,7 @@ async function main() {
 
   // Step 1: Create fee structure for overdue tests
   await runStep('Create "Library & Lab Fee" (NPR 3000)', async () => {
-    const res = await api.post(financePath('/fee-structures'), {
+    const res = await createOrReuseFee({
       name: 'Library & Lab Fee',
       description: 'Annual library access and lab usage fee',
       academicYear: '2082-2083',
@@ -265,9 +290,9 @@ async function main() {
       effectiveTo: futureDate(365),
     });
 
-    if (res.status === 201 && res.data?.id) {
+    if (res.data?.id && (res.status === 201 || res.reused)) {
       libraryFeeId = res.data.id;
-      return { passed: true, detail: `id=${libraryFeeId}, amount=3000` };
+      return { passed: true, detail: `id=${libraryFeeId}${res.reused ? ' (reused)' : ''}, amount=3000` };
     }
     return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
   });
@@ -279,7 +304,7 @@ async function main() {
         studentId: STUDENT_ID,
         feeStructureIds: [libraryFeeId],
         academicYear: '2082-2083',
-        billingPeriod: 'Library Fee - Baishakh 2082',
+        billingPeriod: period('Library Fee - Baishakh 2082'),
         dueDate: futureDate(-30),
         notes: 'Library and lab fee — already past due for overdue testing',
       });
@@ -458,7 +483,7 @@ async function main() {
   // Step 10: Create sports fee + invoice (due 15 days ago)
   await runStep('Create "Sports Activity Fee" (NPR 1500) + invoice due 15 days ago', async () => {
     // Create fee structure
-    const feeRes = await api.post(financePath('/fee-structures'), {
+    const feeRes = await createOrReuseFee({
       name: 'Sports Activity Fee',
       description: 'Annual fee for sports equipment and ground maintenance',
       academicYear: '2082-2083',
@@ -474,7 +499,7 @@ async function main() {
       effectiveFrom: futureDate(-60),
     });
 
-    if (feeRes.status !== 201 || !feeRes.data?.id) {
+    if (!feeRes.data?.id || (feeRes.status !== 201 && !feeRes.reused)) {
       return { passed: false, detail: `Fee creation failed: status=${feeRes.status}` };
     }
     sportsFeeId = feeRes.data.id;
@@ -484,7 +509,7 @@ async function main() {
       studentId: STUDENT_ID,
       feeStructureIds: [sportsFeeId],
       academicYear: '2082-2083',
-      billingPeriod: 'Sports Fee - Jestha 2082',
+      billingPeriod: period('Sports Fee - Jestha 2082'),
       dueDate: futureDate(-15),
       notes: 'Sports activity fee — overdue for aging report test',
     });
@@ -528,7 +553,7 @@ async function main() {
         studentIds: [STUDENT_ID],
         feeStructureIds: [sportsFeeId],
         academicYear: '2082-2083',
-        billingPeriod: 'Sports Fee - Jestha 2082', // Same as step 10
+        billingPeriod: period('Sports Fee - Jestha 2082'), // Same as step 10
         dueDate: futureDate(30),
       }, { headers: { 'Idempotency-Key': randomUUID() } });
 
@@ -621,7 +646,7 @@ async function main() {
   let guardRailFeeId: string | undefined;
   await runStep('Setup: Create fee + invoice for guard rail tests', async () => {
     // Create a simple fee
-    const feeRes = await api.post(financePath('/fee-structures'), {
+    const feeRes = await createOrReuseFee({
       name: 'Computer Lab Fee',
       description: 'Monthly computer lab access fee for IT classes',
       academicYear: '2082-2083',
@@ -637,7 +662,7 @@ async function main() {
       effectiveFrom: todayISO(),
     });
 
-    if (feeRes.status !== 201) {
+    if (feeRes.status !== 201 && !feeRes.reused) {
       return { passed: false, detail: `Fee failed: status=${feeRes.status}` };
     }
     guardRailFeeId = feeRes.data.id;
@@ -647,7 +672,7 @@ async function main() {
       studentId: STUDENT_ID,
       feeStructureIds: [guardRailFeeId],
       academicYear: '2082-2083',
-      billingPeriod: 'Computer Lab - Shrawan 2082',
+      billingPeriod: period('Computer Lab - Shrawan 2082'),
       dueDate: futureDate(30),
       notes: 'Guard rail test invoice',
     });
@@ -691,7 +716,7 @@ async function main() {
       studentId: STUDENT_ID,
       feeStructureIds: [guardRailFeeId || libraryFeeId],
       academicYear: '2082-2083',
-      billingPeriod: 'Cancelled Test - Bhadra 2082',
+      billingPeriod: period('Cancelled Test - Bhadra 2082'),
       dueDate: futureDate(30),
     });
 
@@ -725,7 +750,7 @@ async function main() {
       studentId: STUDENT_ID,
       feeStructureIds: [guardRailFeeId || libraryFeeId],
       academicYear: '2082-2083',
-      billingPeriod: 'Draft Test - Aswin 2082',
+      billingPeriod: period('Draft Test - Aswin 2082'),
       dueDate: futureDate(30),
     });
 
@@ -800,7 +825,7 @@ async function main() {
       studentId: STUDENT_ID,
       feeStructureIds: [guardRailFeeId || libraryFeeId],
       academicYear: '2082-2083',
-      billingPeriod: 'Cancelled Issue Test - Kartik 2082',
+      billingPeriod: period('Cancelled Issue Test - Kartik 2082'),
       dueDate: futureDate(30),
     });
 
@@ -863,7 +888,7 @@ async function main() {
   // Step 24: Create fresh fee + invoice, issue it, pay it fully
   await runStep('Setup: Create fee, invoice, issue, pay fully → paid', async () => {
     // Create fee
-    const feeRes = await api.post(financePath('/fee-structures'), {
+    const feeRes = await createOrReuseFee({
       name: 'Stationery Supply Fee',
       description: 'Annual stationery and notebook supply fee',
       academicYear: '2082-2083',
@@ -879,7 +904,7 @@ async function main() {
       effectiveFrom: todayISO(),
     });
 
-    if (feeRes.status !== 201) {
+    if (feeRes.status !== 201 && !feeRes.reused) {
       return { passed: false, detail: `Fee failed: ${feeRes.status}` };
     }
     refundTestFeeId = feeRes.data.id;
@@ -889,7 +914,7 @@ async function main() {
       studentId: STUDENT_ID,
       feeStructureIds: [refundTestFeeId],
       academicYear: '2082-2083',
-      billingPeriod: 'Stationery - Mangsir 2082',
+      billingPeriod: period('Stationery - Mangsir 2082'),
       dueDate: futureDate(30),
       notes: 'Stationery fee for refund-revert testing',
     });

@@ -9,6 +9,8 @@ import {
 } from '../common/entities/fee-structure.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import { feeStructureEntityToDto } from '../common/mappers/fee-structure.mapper';
+import { FinanceErrors } from '../common/errors/finance-errors';
+import { feeStructureIdentityKey } from './fee-structure-identity';
 import { AuditLoggerService, AuditAction } from '@app/logger';
 import { ORDERED_GRADES } from '@aibrains/shared-types';
 import type { FeeStructure, CreateFeeStructureDto, UpdateFeeStructureDto } from '@aibrains/shared-types';
@@ -50,6 +52,10 @@ function resolveValidGradeCodes(school: {
 
 /** Fields that trigger version creation instead of in-place mutation */
 const FINANCIAL_FIELDS = ['amount', 'taxRate', 'taxType'];
+
+/** Page size and page cap for reading a school year's whole fee catalog. */
+const CATALOG_PAGE_SIZE = 200;
+const CATALOG_MAX_PAGES = 50;
 
 @Injectable()
 export class FeeStructuresService {
@@ -123,6 +129,24 @@ export class FeeStructuresService {
       }
     }
 
+    // A copy of an active fee is refused, naming the one that exists, so a
+    // client that re-runs a setup reuses the fee instead of adding another.
+    // Read-then-put: two concurrent identical creates can both pass, which is
+    // what the dedupe script is for.
+    const identity = feeStructureIdentityKey({ ...dto, schoolId });
+    const existing = (await this.listActiveForYear(schoolId, dto.academicYear, context)).find(
+      (fs) => feeStructureIdentityKey(fs) === identity,
+    );
+    if (existing) {
+      throw new ConflictException({
+        code: FinanceErrors.FEE_STRUCTURE_DUPLICATE,
+        message:
+          `An active fee structure "${existing.name}" with the same year, type, amount, frequency, ` +
+          `grades, enrollment types, tax and dates already exists. Use it, or change one of those fields.`,
+        existingFeeStructureId: existing.feeStructureId,
+      });
+    }
+
     const entity = createFeeStructureEntity(context.tenantId, schoolId, dto, context.userId);
 
     await this.dynamoDBClient.putItem(client, entity);
@@ -194,6 +218,45 @@ export class FeeStructuresService {
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
     };
+  }
+
+  /**
+   * Every active fee structure for the school in `academicYear`, read to the
+   * end. `list()` reads one page with the filter applied after the page
+   * limit, so it can return a partial catalog; deciding what a student is
+   * billed, or whether a fee is a copy, needs all of it.
+   */
+  async listActiveForYear(
+    schoolId: string,
+    academicYear: string,
+    context: RequestContext,
+  ): Promise<FeeStructureEntity[]> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+    const items: FeeStructureEntity[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < CATALOG_MAX_PAGES; page++) {
+      const result = await this.dynamoDBClient.queryGSI<FeeStructureEntity>(
+        client,
+        'GSI1',
+        gsi1pk,
+        'FEE_STRUCTURE',
+        'begins_with',
+        'isActive = :isActive AND academicYear = :academicYear',
+        { ':isActive': true, ':academicYear': academicYear },
+        undefined,
+        CATALOG_PAGE_SIZE,
+        true,
+        decodeCursor(cursor),
+      );
+      items.push(...result.items);
+      if (!result.lastEvaluatedKey) return items;
+      cursor = result.lastEvaluatedKey;
+    }
+    throw new Error(
+      `listActiveForYear: fee catalog for school ${schoolId} year ${academicYear} still unfinished ` +
+        `after ${CATALOG_MAX_PAGES} pages`,
+    );
   }
 
   async get(

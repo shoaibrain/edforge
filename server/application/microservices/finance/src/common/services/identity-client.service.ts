@@ -881,6 +881,96 @@ export class IdentityClientService {
   }
 
   /**
+   * Every enrollment type recorded for a school year, `studentId → type`, in
+   * academics' vocabulary (`new`, `transfer`, `returning`, `re_enrollment`).
+   * A student with no enrollment that year is absent.
+   *
+   * Reads academics' internal route (x-internal-api-key), because the
+   * operator route needs `enrollment:view`, which the Accountant role lacks.
+   * Only called when a requested fee is limited to some enrollment types, and
+   * any read it cannot finish throws 503 ENROLLMENT_TYPES_UNAVAILABLE: billing
+   * on a partial map would charge the fee to students it excludes.
+   */
+  async getEnrollmentTypesForYear(
+    schoolId: string,
+    academicYearId: string,
+    context: RequestContext,
+  ): Promise<Map<string, string>> {
+    try {
+      const types = new Map<string, string>();
+      let cursor: string | undefined;
+      for (let page = 0; page < STUDENT_ROSTER_MAX_PAGES; page++) {
+        const response = await this.httpClient.get<{
+          items: Array<{ studentId: string; enrollmentType: string }>;
+          hasMore?: boolean;
+          lastEvaluatedKey?: string;
+        }>(
+          `${this.academicsUrl()}/internal/schools/${encodeURIComponent(schoolId)}/years/${encodeURIComponent(academicYearId)}/enrollment-types`,
+          { params: { ...(cursor && { cursor }) }, headers: this.internalHeaders() },
+          { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
+        );
+        for (const row of response.data?.items ?? []) {
+          if (row.studentId && row.enrollmentType) types.set(row.studentId, row.enrollmentType);
+        }
+        if (!response.data?.hasMore) return types;
+        cursor = response.data.lastEvaluatedKey;
+        if (!cursor) throw new Error('academics reported more enrollments but returned no cursor');
+      }
+      throw new Error(`enrollments still unfinished after ${STUDENT_ROSTER_MAX_PAGES} pages`);
+    } catch (error: unknown) {
+      this.logger.error(
+        `getEnrollmentTypesForYear: failed schoolId=${schoolId} yearId=${academicYearId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      throw this.enrollmentTypesUnavailable();
+    }
+  }
+
+  /**
+   * One student's enrollment type for a school year, or null when they have
+   * no enrollment that year (academics answers 404). Any other failure throws
+   * 503 ENROLLMENT_TYPES_UNAVAILABLE, for the reason given above.
+   */
+  async getStudentEnrollmentType(
+    schoolId: string,
+    academicYearId: string,
+    studentId: string,
+    context: RequestContext,
+  ): Promise<string | null> {
+    try {
+      const response = await this.httpClient.get<{ enrollmentType?: string }>(
+        `${this.academicsUrl()}/internal/schools/${encodeURIComponent(schoolId)}/years/${encodeURIComponent(academicYearId)}/students/${encodeURIComponent(studentId)}/enrollment-type`,
+        { headers: this.internalHeaders() },
+        { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
+      );
+      return response.data?.enrollmentType ?? null;
+    } catch (error: unknown) {
+      this.logger.error(
+        `getStudentEnrollmentType: failed schoolId=${schoolId} yearId=${academicYearId} ` +
+          `studentId=${studentId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      throw this.enrollmentTypesUnavailable();
+    }
+  }
+
+  private academicsUrl(): string {
+    return process.env.ACADEMICS_SERVICE_URL || 'http://academics-api.default.sc:3010';
+  }
+
+  private internalHeaders(): Record<string, string> {
+    return { 'x-internal-api-key': process.env.INTERNAL_API_KEY || '' };
+  }
+
+  private enrollmentTypesUnavailable(): ServiceUnavailableException {
+    return new ServiceUnavailableException({
+      code: FinanceErrors.ENROLLMENT_TYPES_UNAVAILABLE,
+      message:
+        'Could not load the students\' enrollment types from the academics service, so fees ' +
+        'limited to some enrollment types (such as a new admission fee) cannot be applied ' +
+        'correctly. Nothing was generated. Retry shortly.',
+    });
+  }
+
+  /**
    * #477 — grade level for every student on a school's roster, in one call.
    *
    * Same academics endpoint `getStudentIdsByGrade` uses, which already
