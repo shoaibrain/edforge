@@ -98,8 +98,8 @@ describe('InvoicesService.listOpenInvoiceEntitiesForStudent — review F2 pagina
   });
 });
 
-describe('InvoicesService.checkDuplicateInvoice — round-3 C3 exhaustive scan', () => {
-  // hasDuplicateInvoice previously read ONE limit-100 page: a duplicate
+describe('InvoicesService.findDuplicateInvoice — round-3 C3 exhaustive scan', () => {
+  // The duplicate check previously read ONE limit-100 page: a duplicate
   // sitting deeper in the student's GSI2 partition silently passed and
   // double-generated. It now rides the review-F2 exhaustive helper (same
   // 25-page cap → loud 409).
@@ -119,11 +119,11 @@ describe('InvoicesService.checkDuplicateInvoice — round-3 C3 exhaustive scan',
       .mockResolvedValueOnce({ items: [dupRow], hasMore: false });
     const service = buildService({ getClient: jest.fn().mockResolvedValue({}), queryGSI });
 
-    const isDuplicate = await service.checkDuplicateInvoice(
+    const duplicate = await service.findDuplicateInvoice(
       SCHOOL_ID, STUDENT_ID, ['fs-1'], '2083-03', ctx,
     );
 
-    expect(isDuplicate).toBe(true);
+    expect(duplicate).toEqual({ invoiceId: 'inv-dup', invoiceNumber: 'INV-dup' });
     expect(queryGSI).toHaveBeenCalledTimes(2);
     expect(queryGSI.mock.calls[1][10]).toEqual({ entityKey: 'INVOICE#end-of-page-1' });
   });
@@ -135,7 +135,7 @@ describe('InvoicesService.checkDuplicateInvoice — round-3 C3 exhaustive scan',
 
     let thrown: any;
     try {
-      await service.checkDuplicateInvoice(SCHOOL_ID, STUDENT_ID, ['fs-1'], '2083-03', ctx);
+      await service.findDuplicateInvoice(SCHOOL_ID, STUDENT_ID, ['fs-1'], '2083-03', ctx);
     } catch (err) {
       thrown = err;
     }
@@ -148,11 +148,11 @@ describe('InvoicesService.checkDuplicateInvoice — round-3 C3 exhaustive scan',
     const queryGSI = jest.fn();
     const service = buildService({ getClient: jest.fn().mockResolvedValue({}), queryGSI });
 
-    const isDuplicate = await service.checkDuplicateInvoice(
+    const duplicate = await service.findDuplicateInvoice(
       SCHOOL_ID, STUDENT_ID, ['fs-1'], undefined, ctx,
     );
 
-    expect(isDuplicate).toBe(false);
+    expect(duplicate).toBeNull();
     expect(queryGSI).not.toHaveBeenCalled();
   });
 });

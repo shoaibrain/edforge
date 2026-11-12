@@ -42,6 +42,7 @@ export type FinanceEntityType =
   | 'FINANCE_AUDIT_EVENT'
   // Sprint D — async bulk-ops job framework:
   | 'FINANCE_JOB'
+  | 'FINANCE_JOB_RESULT'
   // EPIC-FB Sprint FB-2.2 — billing agreements:
   | 'AGREEMENT'
   | 'AGREEMENT_MEMBER'
@@ -158,6 +159,15 @@ export const EntityKeyBuilder = {
    * is the next-scale upgrade and is deliberately deferred.
    */
   financeJob: (jobId: string): string => `FINANCE_JOB#${jobId}`,
+
+  /**
+   * One chunk of a bulk-generate job's result (created invoice ids and
+   * skipped students), kept off the job row. Its own prefix, not
+   * `FINANCE_JOB#…`, so the job list and the stale-job sweeper, which query
+   * `begins_with(entityKey, 'FINANCE_JOB#')`, never read it.
+   */
+  financeJobResult: (jobId: string, chunk: number): string =>
+    `FINANCE_JOB_RESULT#${jobId}#${String(chunk).padStart(3, '0')}`,
 
   /**
    * EPIC-FB FB-2.2 — billing agreement row (design §3.2 of

@@ -77,9 +77,15 @@ import {
  */
 const METRICS_NAMESPACE = 'Edforge/Finance/BulkWorker';
 import type { RequestContext } from '../../common/entities/base.entity';
+import type { FinanceJobOutput } from '../../common/entities/finance-job.entity';
 import type { BulkGenerateInvoiceDto } from '@aibrains/shared-types';
 import type { AgreementResolutionMemo } from '../../agreements/agreement-resolver.service';
 import { createSiblingDiscountMemo, createStudentGradeMemo } from '../../invoices/invoices.service';
+import {
+  agreementBlockedSkip,
+  type BulkGenerateResult,
+  type BulkSkippedStudent,
+} from '../../invoices/bulk-generate-result';
 
 /**
  * The worker's input shape. Augmented from the controller's DTO with
@@ -152,6 +158,31 @@ export class BulkInvoiceGenerateWorker {
   }
 
   /**
+   * Save the job's created invoice ids and skipped students for
+   * `GET /finance/jobs/:jobId`, returning the `output` that points at them.
+   * Best-effort: the invoices exist whether or not their ids are saved, so a
+   * failure is logged and the job still succeeds, without a result.
+   */
+  private async saveResult(
+    jobId: string,
+    schoolId: string,
+    result: BulkGenerateResult,
+    context: RequestContext,
+  ): Promise<FinanceJobOutput> {
+    try {
+      const resultChunks = await this.jobsService.saveGenerateResult({ jobId, schoolId }, result, context);
+      return { resultChunks };
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(
+        `BulkInvoiceGenerateWorker: result save failed jobId=${jobId}; completing without it: ` +
+          message.slice(0, 200),
+      );
+      return {};
+    }
+  }
+
+  /**
    * Drive a single bulk-generate job from queued → succeeded/failed.
    *
    * Lifecycle:
@@ -163,9 +194,12 @@ export class BulkInvoiceGenerateWorker {
    *      a. Duplicate check → skip + increment skipped counter.
    *      b. retryWithJitter wrapping generateForBulkWorker.
    *      c. Success → succeeded++ + incrementCounter.
-   *      d. Failure → failedStudentIds + appendFailedStudent (records
+   *      d. 409 AGREEMENT_ACTIVE → skip (`agreement_blocked`), as preview
+   *         reports it, not a failure "Retry failed only" would repeat.
+   *      e. Other failure → failedStudentIds + appendFailedStudent (records
    *         error and increments processed + failed atomically).
-   *   6. markCompleted + emit succeeded audit.
+   *   6. Save created invoice ids + skipped students (result chunks).
+   *   7. markCompleted + emit succeeded audit.
    *
    * Catastrophe (sequence reservation fails, identity dead, lock
    * acquisition throws) → markFailed + emit failed audit + log. We
@@ -250,10 +284,22 @@ export class BulkInvoiceGenerateWorker {
         );
         if (customSum + projectedFeeSum === 0) {
           const skippedCount = input.resolvedStudentIds.length;
+          const output = await this.saveResult(
+            jobId,
+            input.schoolId,
+            {
+              invoiceIds: [],
+              skippedStudents: input.resolvedStudentIds.map(studentId => ({
+                studentId,
+                reason: 'zero_total' as const,
+              })),
+            },
+            context,
+          );
           await this.jobsService.markCompleted(
             jobId,
             {
-              output: {},
+              output,
               counters: {
                 succeeded: 0,
                 skipped: skippedCount,
@@ -293,15 +339,18 @@ export class BulkInvoiceGenerateWorker {
       let succeeded = 0;
       let skipped = 0;
       const failedStudentIds: string[] = [];
+      // Indexed by student position so the saved result keeps the input
+      // order, whatever order the concurrent students finish in.
+      const createdInvoiceIds: Array<string | undefined> = [];
+      const skips: Array<BulkSkippedStudent | undefined> = [];
       const concurrency = readConcurrency();
 
       // EPIC-FB FB-3.7 — ONE agreement-resolution memo per job (resolver
       // JSDoc contract): repeat (student, date) resolutions inside this
       // run — including negative results — are served from memory. A
       // per-student 409 AGREEMENT_ACTIVE from the duplicate-billing guard
-      // rejects generateForBulkWorker and lands in the existing
-      // per-student failure handling below (appendFailedStudent), never
-      // aborting the job.
+      // rejects generateForBulkWorker and is recorded as an
+      // `agreement_blocked` skip below, never aborting the job.
       const agreementMemo: AgreementResolutionMemo = new Map();
       // FB-5.2 — one sibling-discount memo per job: the sibling-rule list
       // is fetched once for the whole run instead of once per student.
@@ -337,14 +386,16 @@ export class BulkInvoiceGenerateWorker {
           let generationSucceeded = false;
 
           // Skip bookkeeping, shared by every reason a student is passed
-          // over (duplicate invoice, no fee applies to their grade). The
-          // counter write is best-effort: a race here is bookkeeping drift,
-          // not a student failure, so it is logged rather than thrown.
+          // over (duplicate invoice, no fee applies to their grade, an
+          // agreement already priced the term). The counter write is
+          // best-effort: a race here is bookkeeping drift, not a student
+          // failure, so it is logged rather than thrown.
           // #345 — `CounterWriteLatencyMs` covers the skip path with the
           // same metric as the success path, including the F1 retry
           // envelope inside incrementCounter.
-          const recordSkip = async (): Promise<void> => {
+          const recordSkip = async (skip: BulkSkippedStudent): Promise<void> => {
             skipped++;
+            skips[index] = skip;
             try {
               await this.timeStage(
                 'CounterWriteLatencyMs',
@@ -366,10 +417,10 @@ export class BulkInvoiceGenerateWorker {
             // #345 — `CheckDupLatencyMs`: DDB GetItem against the
             // duplicate-detection index; should be sub-50ms p95 in
             // healthy state.
-            const isDuplicate = await this.timeStage(
+            const duplicate = await this.timeStage(
               'CheckDupLatencyMs',
               stageDims,
-              () => this.invoicesService.checkDuplicateInvoice(
+              () => this.invoicesService.findDuplicateInvoice(
                 input.schoolId,
                 studentId,
                 input.feeStructureIds,
@@ -378,8 +429,8 @@ export class BulkInvoiceGenerateWorker {
                 input.customLineItems,
               ),
             );
-            if (isDuplicate) {
-              await recordSkip();
+            if (duplicate) {
+              await recordSkip({ studentId, reason: 'duplicate', invoiceId: duplicate.invoiceId });
               return;
             }
 
@@ -396,7 +447,7 @@ export class BulkInvoiceGenerateWorker {
               gradeMemo,
             );
             if (applicableFeeIds === null) {
-              await recordSkip();
+              await recordSkip({ studentId, reason: 'no_applicable_fees' });
               return;
             }
 
@@ -408,7 +459,7 @@ export class BulkInvoiceGenerateWorker {
             // is the SUSPECTED dominant stage per the 2026-06-29 load
             // test wall projection — instrumentation will confirm or
             // refute.
-            await this.timeStage(
+            const invoice = await this.timeStage(
               'GenerateLatencyMs',
               stageDims,
               () => retryWithJitter(
@@ -444,7 +495,13 @@ export class BulkInvoiceGenerateWorker {
             // From this point the invoice IS durable in DDB.
             generationSucceeded = true;
             succeeded++;
+            createdInvoiceIds[index] = invoice?.id;
           } catch (err: unknown) {
+            const agreementSkip = agreementBlockedSkip(studentId, err);
+            if (agreementSkip) {
+              await recordSkip(agreementSkip);
+              return;
+            }
             const message = err instanceof Error ? err.message : String(err);
             failedStudentIds.push(studentId);
             // appendFailedStudent retries internally on ConflictException
@@ -498,13 +555,19 @@ export class BulkInvoiceGenerateWorker {
       );
 
       // ─── Finalize ──────────────────────────────────────────────
-      // markCompleted emits `finance.bulk_generate.succeeded` automatically
-      // via FinanceJobsService.emitAudit (F5).
-      await this.jobsService.markCompleted(
+      // No zip/PDF — a generate job's output points at its saved result.
+      const output = await this.saveResult(
         jobId,
-        { output: { /* no zip/PDF — generate jobs don't produce S3 artifacts */ } },
+        input.schoolId,
+        {
+          invoiceIds: createdInvoiceIds.filter((id): id is string => !!id),
+          skippedStudents: skips.filter((s): s is BulkSkippedStudent => !!s),
+        },
         context,
       );
+      // markCompleted emits `finance.bulk_generate.succeeded` automatically
+      // via FinanceJobsService.emitAudit (F5).
+      await this.jobsService.markCompleted(jobId, { output }, context);
 
       this.logger.log(
         `BulkInvoiceGenerateWorker complete jobId=${jobId} schoolId=${input.schoolId} ` +

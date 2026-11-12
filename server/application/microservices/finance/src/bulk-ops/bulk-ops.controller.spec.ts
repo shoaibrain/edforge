@@ -90,7 +90,7 @@ describe('BulkOpsController.getJob — Sprint D.3', () => {
   let identityClient: any;
 
   beforeEach(() => {
-    jobsService = { get: jest.fn() };
+    jobsService = { get: jest.fn(), getGenerateResult: jest.fn().mockResolvedValue(undefined) };
     identityClient = { checkPermission: jest.fn() };
     controller = new BulkOpsController(jobsService, identityClient);
     // Silence the fail-closed log noise from the transport-failure case.
@@ -123,6 +123,34 @@ describe('BulkOpsController.getJob — Sprint D.3', () => {
       SCHOOL,
       expect.objectContaining({ tenantId: TENANT, userId: OPERATOR }),
     );
+  });
+
+  it('adds a succeeded bulk-generate job\'s created invoice ids and skipped students', async () => {
+    const job = makeJob({ status: 'succeeded', output: { resultChunks: 1 } });
+    jobsService.get.mockResolvedValue(job);
+    jobsService.getGenerateResult.mockResolvedValue({
+      invoiceIds: ['inv-1', 'inv-2'],
+      skippedStudents: [{ studentId: 'student-3', reason: 'duplicate', invoiceId: 'inv-0' }],
+    });
+
+    const out = await controller.getJob(JOB_ID, makeTenantAdmin(), makeReq());
+
+    expect(jobsService.getGenerateResult).toHaveBeenCalledWith(job, expect.objectContaining({ tenantId: TENANT }));
+    expect(out).toMatchObject({
+      jobId: JOB_ID,
+      invoiceIds: ['inv-1', 'inv-2'],
+      skippedStudents: [{ studentId: 'student-3', reason: 'duplicate', invoiceId: 'inv-0' }],
+    });
+  });
+
+  it('never reads the result for a caller the permission check refuses', async () => {
+    jobsService.get.mockResolvedValue(makeJob({ status: 'succeeded', output: { resultChunks: 1 } }));
+    identityClient.checkPermission.mockResolvedValue({ allowed: false });
+
+    await expect(controller.getJob(JOB_ID, makeNonAdminOperator(), makeReq())).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(jobsService.getGenerateResult).not.toHaveBeenCalled();
   });
 
   it('throws NotFoundException (404) for a non-existent jobId', async () => {

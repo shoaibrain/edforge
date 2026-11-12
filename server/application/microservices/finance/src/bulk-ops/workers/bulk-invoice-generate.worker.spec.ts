@@ -30,7 +30,7 @@
  *      after the first's markCompleted. release() is called even when
  *      the worker throws (try/finally).
  *
- *   6. Duplicate detection: checkDuplicateInvoice → true bumps `skipped`
+ *   6. Duplicate detection: findDuplicateInvoice → a match bumps `skipped`
  *      counter; generateForBulkWorker NOT called for that student.
  *
  *   7. SchoolName fallback: if identityClient.getSchoolName throws,
@@ -67,6 +67,8 @@ function ctx(overrides: Partial<any> = {}): any {
   };
 }
 
+const EXISTING_INVOICE = { invoiceId: 'inv-existing', invoiceNumber: 'INV-XYZ-2606-0001' };
+
 function studentIds(n: number, prefix = 'student'): string[] {
   return Array.from({ length: n }, (_, i) => `${prefix}-${i}`);
 }
@@ -78,9 +80,10 @@ interface MockCollaborators {
     markFailed: jest.Mock;
     appendFailedStudent: jest.Mock;
     incrementCounter: jest.Mock;
+    saveGenerateResult: jest.Mock;
   };
   invoicesService: {
-    checkDuplicateInvoice: jest.Mock;
+    findDuplicateInvoice: jest.Mock;
     generateForBulkWorker: jest.Mock;
     issue: jest.Mock;
     // #477 — per-student grade narrowing.
@@ -131,10 +134,11 @@ function makeWorker(overrides: Partial<{
     markFailed: jest.fn().mockResolvedValue(undefined),
     appendFailedStudent: jest.fn().mockResolvedValue(undefined),
     incrementCounter: jest.fn().mockResolvedValue(undefined),
+    saveGenerateResult: jest.fn().mockResolvedValue(1),
     ...overrides.jobsService,
   };
   const invoicesService = {
-    checkDuplicateInvoice: jest.fn().mockResolvedValue(false),
+    findDuplicateInvoice: jest.fn().mockResolvedValue(null),
     generateForBulkWorker: jest.fn().mockResolvedValue({}),
     issue: jest.fn(),
     // #477 — the worker narrows the fee set per student before generating.
@@ -360,7 +364,7 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
     const failingId = 'student-2';
     const { worker, mocks } = makeWorker({
       invoicesService: {
-        checkDuplicateInvoice: jest.fn().mockResolvedValue(false),
+        findDuplicateInvoice: jest.fn().mockResolvedValue(null),
         generateForBulkWorker: jest.fn((schoolId, dto) => {
           if (dto.studentId === failingId) {
             return Promise.reject(new Error('synthetic-fail-on-student-2'));
@@ -407,8 +411,8 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
     const dupId = 'student-1';
     const { worker, mocks } = makeWorker({
       invoicesService: {
-        checkDuplicateInvoice: jest.fn((schoolId, studentId) =>
-          Promise.resolve(studentId === dupId),
+        findDuplicateInvoice: jest.fn((schoolId, studentId) =>
+          Promise.resolve(studentId === dupId ? EXISTING_INVOICE : null),
         ),
         generateForBulkWorker: jest.fn().mockResolvedValue({}),
         issue: jest.fn(),
@@ -678,7 +682,7 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
   it('appendFailedStudent itself throws → worker logs + continues with the remaining students', async () => {
     const { worker, mocks } = makeWorker({
       invoicesService: {
-        checkDuplicateInvoice: jest.fn().mockResolvedValue(false),
+        findDuplicateInvoice: jest.fn().mockResolvedValue(null),
         generateForBulkWorker: jest.fn((schoolId, dto) =>
           dto.studentId === 'student-1'
             ? Promise.reject(new Error('synthetic-fail'))
@@ -811,7 +815,7 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
   it('PR #341 F3: skipped-counter increment failure also does NOT mark the duplicate as failed', async () => {
     const { worker, mocks } = makeWorker({
       invoicesService: {
-        checkDuplicateInvoice: jest.fn().mockResolvedValue(true), // all dupes
+        findDuplicateInvoice: jest.fn().mockResolvedValue(EXISTING_INVOICE), // all dupes
         generateForBulkWorker: jest.fn().mockResolvedValue({}),
         issue: jest.fn(),
       },
@@ -999,7 +1003,7 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
   it('#345: emits CheckDup + CounterWrite (skipped) metrics on the duplicate-skip path; NO Generate emit', async () => {
     const { worker, mocks } = makeWorker({
       invoicesService: {
-        checkDuplicateInvoice: jest.fn().mockResolvedValue(true), // all dupes
+        findDuplicateInvoice: jest.fn().mockResolvedValue(EXISTING_INVOICE), // all dupes
         generateForBulkWorker: jest.fn().mockResolvedValue({}),
         issue: jest.fn(),
       },
@@ -1034,7 +1038,7 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
   it('#345: emits CheckDup + Generate ONLY on generation failure (no CounterWrite); generationSucceeded=false short-circuits the counter-write timing', async () => {
     const { worker, mocks } = makeWorker({
       invoicesService: {
-        checkDuplicateInvoice: jest.fn().mockResolvedValue(false),
+        findDuplicateInvoice: jest.fn().mockResolvedValue(null),
         generateForBulkWorker: jest.fn().mockRejectedValue(new Error('boom')),
         issue: jest.fn(),
       },
@@ -1077,7 +1081,7 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
         incrementCounter: jest.fn().mockResolvedValue(undefined),
       }) as any,
       ({
-        checkDuplicateInvoice: jest.fn().mockResolvedValue(false),
+        findDuplicateInvoice: jest.fn().mockResolvedValue(null),
         generateForBulkWorker: jest.fn().mockResolvedValue({}),
         issue: jest.fn(),
       }) as any,
@@ -1118,8 +1122,9 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
 //   (a) ONE AgreementResolutionMemo per job, threaded into EVERY
 //       generateForBulkWorker call (resolver JSDoc bulk contract), and
 //   (b) a per-student 409 AGREEMENT_ACTIVE from the duplicate-billing
-//       guard is recorded via the EXISTING per-student failure handling
-//       (appendFailedStudent + markCompleted) — never a job abort.
+//       guard is recorded as an `agreement_blocked` skip — the student
+//       bulk-preview already reports as not eligible — never a failure
+//       and never a job abort.
 // ──────────────────────────────────────────────────────────────────────
 describe('BulkInvoiceGenerateWorker — agreement memo + 409 guard failures (FB-3.7)', () => {
   beforeEach(() => {
@@ -1154,7 +1159,7 @@ describe('BulkInvoiceGenerateWorker — agreement memo + 409 guard failures (FB-
     }
   });
 
-  it('mixed-coverage run: one student rejects with 409 AGREEMENT_ACTIVE → per-student failure recorded; siblings + job complete', async () => {
+  it('mixed-coverage run: one student rejects with 409 AGREEMENT_ACTIVE → recorded as an agreement_blocked skip; siblings + job complete', async () => {
     const conflict = new ConflictException({
       code: 'AGREEMENT_ACTIVE',
       message:
@@ -1189,15 +1194,16 @@ describe('BulkInvoiceGenerateWorker — agreement memo + 409 guard failures (FB-
       ctx(),
     );
 
-    // The blocked student lands in the job result as a failure with the
-    // guard's message — mirrors every other per-student failure.
-    expect(mocks.jobsService.appendFailedStudent).toHaveBeenCalledTimes(1);
-    expect(mocks.jobsService.appendFailedStudent).toHaveBeenCalledWith(
-      JOB_ID,
-      'student-1',
-      expect.stringContaining('already priced an invoice this term'),
-      expect.anything(),
+    // A skip, not a failure: "Retry failed only" would only 409 again.
+    expect(mocks.jobsService.appendFailedStudent).not.toHaveBeenCalled();
+    const skippedCounterCalls = mocks.jobsService.incrementCounter.mock.calls.filter(
+      (c: any[]) => c[1] === 'skipped',
     );
+    expect(skippedCounterCalls).toHaveLength(1);
+    const [, result] = mocks.jobsService.saveGenerateResult.mock.calls[0];
+    expect(result.skippedStudents).toEqual([
+      { studentId: 'student-1', reason: 'agreement_blocked', invoiceId: 'inv-9' },
+    ]);
 
     // Siblings still generated; job completes normally (NOT markFailed).
     const succeededCounterCalls = mocks.jobsService.incrementCounter.mock.calls.filter(
@@ -1206,5 +1212,138 @@ describe('BulkInvoiceGenerateWorker — agreement memo + 409 guard failures (FB-
     expect(succeededCounterCalls).toHaveLength(2);
     expect(mocks.jobsService.markCompleted).toHaveBeenCalledTimes(1);
     expect(mocks.jobsService.markFailed).not.toHaveBeenCalled();
+  });
+});
+
+// ──────────────────────────────────────────────────────────────────────
+// Job result — the created drafts (for "Issue all N") and the skipped
+// students, saved before the job is marked succeeded.
+// ──────────────────────────────────────────────────────────────────────
+describe('BulkInvoiceGenerateWorker — job result', () => {
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  const input = (ids: string[], extra: Record<string, unknown> = {}) =>
+    ({
+      schoolId: SCHOOL,
+      resolvedStudentIds: ids,
+      feeStructureIds: ['fs-1'],
+      academicYear: '2026-2027',
+      billingPeriod: 'First Term',
+      dueDate: '2026-08-15',
+      ...extra,
+    }) as any;
+
+  it('saves every created invoice id and every skip with its reason, in input order, then completes pointing at them', async () => {
+    const events: string[] = [];
+    const { worker, mocks } = makeWorker({
+      jobsService: {
+        saveGenerateResult: jest.fn(async () => {
+          events.push('save');
+          return 1;
+        }),
+        markCompleted: jest.fn(async () => {
+          events.push('complete');
+        }),
+      },
+      invoicesService: {
+        findDuplicateInvoice: jest.fn(async (_s: string, studentId: string) =>
+          studentId === 'student-1' ? EXISTING_INVOICE : null,
+        ),
+        resolveApplicableFeeIds: jest.fn(async (_s: string, studentId: string) =>
+          studentId === 'student-3' ? null : ['fs-1'],
+        ),
+        // Finish out of order: the saved list must still follow the input.
+        generateForBulkWorker: jest.fn(async (_s: string, dto: any) => {
+          if (dto.studentId === 'student-0') await new Promise(r => setTimeout(r, 5));
+          return { id: `inv-${dto.studentId}` };
+        }),
+      },
+    });
+
+    await worker.run(JOB_ID, input(studentIds(5)), ctx());
+
+    expect(mocks.jobsService.saveGenerateResult).toHaveBeenCalledWith(
+      { jobId: JOB_ID, schoolId: SCHOOL },
+      {
+        invoiceIds: ['inv-student-0', 'inv-student-2', 'inv-student-4'],
+        skippedStudents: [
+          { studentId: 'student-1', reason: 'duplicate', invoiceId: 'inv-existing' },
+          { studentId: 'student-3', reason: 'no_applicable_fees' },
+        ],
+      },
+      expect.anything(),
+    );
+    expect(mocks.jobsService.markCompleted).toHaveBeenCalledWith(
+      JOB_ID,
+      { output: { resultChunks: 1 } },
+      expect.anything(),
+    );
+    // A poller that sees `succeeded` must find the result already saved.
+    expect(events).toEqual(['save', 'complete']);
+  });
+
+  it('a failed student is in neither list — it stays on failedStudentIds', async () => {
+    const { worker, mocks } = makeWorker({
+      invoicesService: {
+        generateForBulkWorker: jest.fn(async (_s: string, dto: any) => {
+          if (dto.studentId === 'student-1') throw new Error('boom');
+          return { id: `inv-${dto.studentId}` };
+        }),
+      },
+    });
+
+    await worker.run(JOB_ID, input(studentIds(2)), ctx());
+
+    const [, result] = mocks.jobsService.saveGenerateResult.mock.calls[0];
+    expect(result).toEqual({ invoiceIds: ['inv-student-0'], skippedStudents: [] });
+    expect(mocks.jobsService.appendFailedStudent).toHaveBeenCalledWith(
+      JOB_ID, 'student-1', 'boom', expect.anything(),
+    );
+  });
+
+  it('skipZeroTotal early exit records every student as a zero_total skip', async () => {
+    const { worker, mocks } = makeWorker({
+      feeStructuresService: {
+        getByIds: jest.fn().mockResolvedValue([{ feeStructureId: 'fs-zero', amount: 0 }]),
+      },
+    });
+
+    await worker.run(JOB_ID, input(studentIds(2), { skipZeroTotal: true }), ctx());
+
+    expect(mocks.jobsService.saveGenerateResult).toHaveBeenCalledWith(
+      { jobId: JOB_ID, schoolId: SCHOOL },
+      {
+        invoiceIds: [],
+        skippedStudents: [
+          { studentId: 'student-0', reason: 'zero_total' },
+          { studentId: 'student-1', reason: 'zero_total' },
+        ],
+      },
+      expect.anything(),
+    );
+    const [, completion] = mocks.jobsService.markCompleted.mock.calls[0];
+    expect(completion.output).toEqual({ resultChunks: 1 });
+  });
+
+  it('a result that cannot be saved does not fail the job: it completes without one', async () => {
+    const { worker, mocks } = makeWorker({
+      jobsService: {
+        saveGenerateResult: jest.fn().mockRejectedValue(new Error('ddb down')),
+      },
+    });
+
+    await worker.run(JOB_ID, input(studentIds(3)), ctx());
+
+    expect(mocks.jobsService.markFailed).not.toHaveBeenCalled();
+    expect(mocks.jobsService.markCompleted).toHaveBeenCalledWith(
+      JOB_ID,
+      { output: {} },
+      expect.anything(),
+    );
   });
 });
