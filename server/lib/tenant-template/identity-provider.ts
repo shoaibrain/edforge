@@ -197,9 +197,11 @@ export class IdentityProvider extends Construct {
     // env flag controls both sides (the grant emission there, this pool's
     // EmailConfiguration flip above).
 
+    // S-01: the app client may write standard attributes only. The custom
+    // attributes carry authorization data and are written only through admin
+    // APIs (identity users.service, the tenant provisioner).
     const writeAttributes = new aws_cognito.ClientAttributes()
-      .withStandardAttributes({ email: true })
-      .withCustomAttributes('tenantId', 'userRole', 'apiKey', 'tenantTier', 'tenantName');
+      .withStandardAttributes({ email: true });
 
     // CRITICAL: readAttributes must be explicitly configured for custom attributes
     // to be included in JWT tokens. Without this, tokens won't contain custom attributes

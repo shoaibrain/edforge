@@ -80,3 +80,47 @@ describe('IdentityProvider — SES transport (Sprint 2)', () => {
     });
   });
 });
+
+describe('IdentityProvider — app client attribute permissions (FIN-H.1, S-01)', () => {
+  function client (useFederation: string): Record<string, any> {
+    const app = new App();
+    const stack = new Stack(app, 'TenantStack', {
+      env: { account: '123456789012', region: 'ap-south-1' },
+    });
+    new IdentityProvider(stack, 'IdentityProvider', {
+      tenantId: 'basic',
+      tier: 'BASIC',
+      clientAppUrl: 'https://edforge.app',
+      corsAllowedOrigins: 'https://edforge.app',
+      useFederation,
+      sesEnabled: false,
+      sesFromEmail: 'no-reply@mail.edforge.app',
+      sesFromName: 'EdForge',
+      sesReplyTo: 'support@edforge.app',
+      sesIdentityName: 'mail.edforge.app',
+      sesConfigurationSetName: 'edforge-transactional',
+    });
+    const clients = Template.fromStack(stack).findResources('AWS::Cognito::UserPoolClient');
+    expect(Object.keys(clients)).toHaveLength(1);
+    return Object.values(clients)[0].Properties;
+  }
+
+  it.each(['false', 'true'])('writes no custom attribute (useFederation=%s)', (useFederation) => {
+    const props = client(useFederation);
+    expect(props.WriteAttributes).toEqual(['email']);
+    expect(props.WriteAttributes.some((a: string) => a.startsWith('custom:'))).toBe(false);
+  });
+
+  it('still reads every custom attribute, so tokens keep carrying them', () => {
+    expect(client('false').ReadAttributes).toEqual(
+      expect.arrayContaining([
+        'email',
+        'custom:tenantId',
+        'custom:userRole',
+        'custom:apiKey',
+        'custom:tenantTier',
+        'custom:tenantName',
+      ]),
+    );
+  });
+});
