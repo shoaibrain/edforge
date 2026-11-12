@@ -3,7 +3,8 @@
  *
  * Sprint C.0.3:
  *   - KeyValueTable — 2-col label/value grid (invoice metadata, student info)
- *   - LineItemTable — configurable-column tabular block (invoice line items)
+ *   - LedgerTable — the table every financial document renders rows with
+ *   - LineItemTable — invoice and receipt line items, rendered by LedgerTable
  *   - TotalsBlock — right-aligned subtotal/tax/grand-total/paid/due stack
  *   - SignatureLine — horizontal rule + caption (signed-by markers)
  *
@@ -12,6 +13,10 @@
 
 export { KeyValueTable } from './KeyValueTable';
 export type { KeyValueTableProps, KeyValueEntry } from './KeyValueTable';
+
+export { LedgerTable } from './LedgerTable';
+export type { LedgerTableProps } from './LedgerTable';
+export type { LedgerColumn, LedgerColumnKind, LedgerCell, LedgerRow } from './ledger-layout';
 
 export { LineItemTable } from './LineItemTable';
 export type {

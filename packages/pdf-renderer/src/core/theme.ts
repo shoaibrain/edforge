@@ -5,7 +5,7 @@
  * specify the value. Document components import from here; per-template overrides
  * are layered on top at render time via `template.brandingOverrides`.
  *
- * V1 keeps tokens minimal (8 colors, 5 spacings, 5 font sizes). Future sprints
+ * V1 keeps tokens minimal (10 colors, 5 spacings, 5 font sizes). Future sprints
  * may extend without breaking consumers.
  */
 
@@ -20,6 +20,10 @@ export const DEFAULT_COLORS = {
   textMuted: '#6B7280',
   /** Light border (table dividers). */
   border: '#E5E7EB',
+  /** Stronger rule (the line under a table header). */
+  borderStrong: '#9CA3AF',
+  /** Tinted band behind a table header. */
+  surfaceMuted: '#F4F5F7',
   /** Page background. */
   background: '#FFFFFF',
   /** Failure / NG / overdue highlight. */
