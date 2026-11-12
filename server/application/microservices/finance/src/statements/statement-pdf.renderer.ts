@@ -31,10 +31,6 @@ import type {
 // duplicating the fix. See the long note on its definition for the race.
 import { prewarmInvoiceRenderer } from '../invoices/invoice-pdf.renderer';
 
-function round2(n: number): number {
-  return Math.round(n * 100) / 100;
-}
-
 export interface RenderStatementInput {
   statement: AccountStatement;
   /** Current school name — the statement carries no snapshot of its own. */
@@ -52,19 +48,6 @@ export async function renderStatementToPdfBuffer(
 
   await prewarmInvoiceRenderer();
 
-  // The ledger writes a reversal as a negative amount on the side it reverses
-  // (a refund is `credit: -1000`). A printed statement shows it as a positive
-  // amount on the other side, so the family reads a refund as a charge back
-  // and a write-off as a credit. `debit − credit` per line is unchanged, so the
-  // running balance and the closing figure are too.
-  const lines = statement.lines.map((line) => ({
-    date: line.date,
-    description: line.description,
-    debit: round2(Math.max(line.debit, 0) + Math.max(-line.credit, 0)),
-    credit: round2(Math.max(line.credit, 0) + Math.max(-line.debit, 0)),
-    balance: line.balance,
-  }));
-
   const data: StatementDocumentData = {
     accountId: statement.accountId,
     // Prefer the authoritative full name resolved from academics; the
@@ -76,9 +59,15 @@ export async function renderStatementToPdfBuffer(
     periodTo: statement.periodTo,
     generatedAt: statement.generatedAt,
     previousBalance: statement.previousBalance,
-    lines,
-    periodCharges: round2(lines.reduce((sum, line) => sum + line.debit, 0)),
-    periodPayments: round2(lines.reduce((sum, line) => sum + line.credit, 0)),
+    lines: statement.lines.map((line) => ({
+      date: line.date,
+      description: line.description,
+      debit: line.debit,
+      credit: line.credit,
+      balance: line.balance,
+    })),
+    periodCharges: statement.periodCharges,
+    periodPayments: statement.periodPayments,
     closingBalance: statement.closingBalance,
     openingBalanceRemaining: statement.openingBalanceRemaining,
     truncated: statement.truncated,
