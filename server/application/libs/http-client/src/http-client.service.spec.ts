@@ -200,6 +200,8 @@ describe('HttpClientService — circuit-breaker key and timeout under API-B (C2.
     expect(key(`${b}/users/u1/roles/permissions/check`)).toBe('abc123.execute-api.ap-south-1.amazonaws.com/identity');
     expect(key(`${b}/internal/schools/s1/academic-years`)).toBe('abc123.execute-api.ap-south-1.amazonaws.com/identity');
     expect(key(`${b}/academics/students/x`)).toBe('abc123.execute-api.ap-south-1.amazonaws.com/academics');
+    expect(key(`${b}/internal/schools/s1/years/y1/enrollment-types`)).toBe('abc123.execute-api.ap-south-1.amazonaws.com/academics');
+    expect(key(`${b}/internal/schools/s1/years/y1/students/x/enrollment-type`)).toBe('abc123.execute-api.ap-south-1.amazonaws.com/academics');
     expect(key(`${b}/finance/schools/s1/invoices`)).toBe('abc123.execute-api.ap-south-1.amazonaws.com/finance');
     expect(key(`${b}/internal/webhooks/enrollment-completed`)).toBe('abc123.execute-api.ap-south-1.amazonaws.com/finance');
   });

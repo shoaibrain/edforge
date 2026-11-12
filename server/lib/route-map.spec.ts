@@ -75,7 +75,7 @@ describe('tenant-api-additions.json (C2.1)', () => {
     const linter = fs.readFileSync(path.join(REPO, 'scripts/check-route-drift.ts'), 'utf8');
     const exemptBlock = linter.slice(linter.indexOf('const EXEMPT_PATHS'), linter.indexOf('const KNOWN_DRIFT'));
     expect([...exemptBlock.matchAll(/'(\/internal\/[^']+)'/g)]).toHaveLength(0);
-    expect(Object.keys(additions.paths).filter((p) => p.startsWith('/internal/'))).toHaveLength(3);
+    expect(Object.keys(additions.paths).filter((p) => p.startsWith('/internal/'))).toHaveLength(5);
   });
 
   it('sends the finance webhooks to financeFn and the identity internal read to identityFn', () => {

@@ -1369,5 +1369,64 @@ export class EnrollmentService {
   private toEnrollmentResponse(enrollment: Enrollment): EnrollmentResponseDto {
     return enrollmentEntityToDto(enrollment);
   }
+
+  /**
+   * One page of a school year's enrollment types, for finance's fee
+   * applicability (internal route). Queries the base table by key prefix with
+   * no filter and no Limit, so a page is whatever DynamoDB returns (≤1 MB) and
+   * the cursor is exact. `listEnrollments` is not reused: it resolves the
+   * caller's data scope and hydrates names, which billing does not need.
+   */
+  async listEnrollmentTypes(
+    schoolId: string,
+    academicYearId: string,
+    context: RequestContext,
+    cursor?: string,
+  ): Promise<{
+    items: Array<{ studentId: string; enrollmentType: Enrollment['enrollmentType'] }>;
+    lastEvaluatedKey?: string;
+    hasMore: boolean;
+  }> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    let exclusiveStartKey: Record<string, unknown> | undefined;
+    if (cursor) {
+      try {
+        exclusiveStartKey = JSON.parse(Buffer.from(cursor, 'base64').toString());
+      } catch {
+        throw new BadRequestException('Invalid cursor');
+      }
+    }
+    const result = await this.dynamoDBClient.query<Enrollment>(
+      client,
+      context.tenantId,
+      `ENROLLMENT#${schoolId}#${academicYearId}#`,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      exclusiveStartKey,
+    );
+    return {
+      items: result.items.map((e) => ({ studentId: e.studentId, enrollmentType: e.enrollmentType })),
+      lastEvaluatedKey: result.lastEvaluatedKey,
+      hasMore: !!result.lastEvaluatedKey,
+    };
+  }
+
+  /** One student's enrollment type for a school year; null when not enrolled that year. */
+  async getEnrollmentType(
+    schoolId: string,
+    academicYearId: string,
+    studentId: string,
+    context: RequestContext,
+  ): Promise<Enrollment['enrollmentType'] | null> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const enrollment = await this.dynamoDBClient.getItem<Enrollment>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId),
+    );
+    return enrollment?.enrollmentType ?? null;
+  }
 }
 

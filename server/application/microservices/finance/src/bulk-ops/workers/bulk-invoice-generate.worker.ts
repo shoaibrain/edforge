@@ -80,12 +80,13 @@ import type { RequestContext } from '../../common/entities/base.entity';
 import type { FinanceJobOutput } from '../../common/entities/finance-job.entity';
 import type { BulkGenerateInvoiceDto } from '@aibrains/shared-types';
 import type { AgreementResolutionMemo } from '../../agreements/agreement-resolver.service';
-import { createSiblingDiscountMemo, createStudentGradeMemo } from '../../invoices/invoices.service';
+import type { BulkSkippedStudent } from '@aibrains/shared-types';
 import {
-  agreementBlockedSkip,
-  type BulkGenerateResult,
-  type BulkSkippedStudent,
-} from '../../invoices/bulk-generate-result';
+  createEnrollmentTypeMemo,
+  createSiblingDiscountMemo,
+  createStudentGradeMemo,
+} from '../../invoices/invoices.service';
+import { agreementBlockedSkip, type BulkGenerateResult } from '../../invoices/bulk-generate-result';
 
 /**
  * The worker's input shape. Augmented from the controller's DTO with
@@ -188,10 +189,12 @@ export class BulkInvoiceGenerateWorker {
    * Lifecycle:
    *   1. Acquire per-school lock (blocks for concurrent same-school jobs).
    *   2. markRunning + emit `finance.bulk_generate.started`.
-   *   3. Pre-flight: schoolName, currency, fee structures (one-shot fetches).
+   *   3. Pre-flight: schoolName, currency, fee structures, and enrollment
+   *      types when a fee is limited by them (one-shot fetches).
    *   4. Batch-reserve invoice numbers (one DDB write for the whole job).
    *   5. Per-student loop under concurrency cap:
-   *      a. Duplicate check → skip + increment skipped counter.
+   *      a. No applicable fee, or already billed for them → skip + increment
+   *         skipped counter (`resolveBulkStudent`).
    *      b. retryWithJitter wrapping generateForBulkWorker.
    *      c. Success → succeeded++ + incrementCounter.
    *      d. 409 AGREEMENT_ACTIVE → skip (`agreement_blocked`), as preview
@@ -317,6 +320,20 @@ export class BulkInvoiceGenerateWorker {
         }
       }
 
+      // Enrollment types for the whole job in one academics read, when a
+      // requested fee is limited by enrollment type. Before the number
+      // reservation: a read failure fails the job (503) rather than billing
+      // a new admission fee to every student, and wastes no numbers.
+      const enrollmentMemo = createEnrollmentTypeMemo();
+      await this.invoicesService.seedEnrollmentTypeMemo(
+        input.schoolId,
+        feeStructures,
+        input.academicYear,
+        input.resolvedStudentIds,
+        context,
+        enrollmentMemo,
+      );
+
       // Batch-reserve invoice numbers (audit BLOCKER #1).
       // The reservation is exactly `resolvedStudentIds.length` even
       // when duplicates / failures will leave gaps — caller can't
@@ -413,43 +430,33 @@ export class BulkInvoiceGenerateWorker {
           };
 
           try {
-            // Duplicate detection (same shape the sync generateBulk uses).
-            // #345 — `CheckDupLatencyMs`: DDB GetItem against the
-            // duplicate-detection index; should be sub-50ms p95 in
-            // healthy state.
-            const duplicate = await this.timeStage(
+            // The fees this student's grade and enrollment type allow, then
+            // the duplicate check on those fees — the order and rules the
+            // sync generateBulk and bulkPreview use (resolveBulkStudent).
+            // #345 — `CheckDupLatencyMs`: dominated by the student's GSI2
+            // invoice scan; should be sub-50ms p95 in healthy state.
+            const resolution = await this.timeStage(
               'CheckDupLatencyMs',
               stageDims,
-              () => this.invoicesService.findDuplicateInvoice(
+              () => this.invoicesService.resolveBulkStudent(
                 input.schoolId,
                 studentId,
-                input.feeStructureIds,
-                input.billingPeriod,
+                feeStructures,
+                input,
                 context,
-                input.customLineItems,
+                gradeMemo,
+                enrollmentMemo,
               ),
             );
-            if (duplicate) {
-              await recordSkip({ studentId, reason: 'duplicate', invoiceId: duplicate.invoiceId });
-              return;
-            }
-
-            // #477 — narrow the requested fees to the ones this student's
-            // grade allows. A cohort selection means "bill each student what
-            // applies to them", so an inapplicable fee is dropped rather than
-            // failing the student; a student with nothing applicable is a
-            // skip, recorded exactly like a duplicate.
-            const applicableFeeIds = await this.invoicesService.resolveApplicableFeeIds(
-              input.schoolId,
-              studentId,
-              feeStructures,
-              context,
-              gradeMemo,
-            );
-            if (applicableFeeIds === null) {
+            if (resolution.status === 'no_applicable_fees') {
               await recordSkip({ studentId, reason: 'no_applicable_fees' });
               return;
             }
+            if (resolution.status === 'duplicate') {
+              await recordSkip({ studentId, reason: 'duplicate', invoiceId: resolution.invoiceId });
+              return;
+            }
+            const applicableFeeIds = resolution.applicableFeeIds;
 
             // Per-student generate, retried on transactional drift.
             // #345 — `GenerateLatencyMs` covers the full

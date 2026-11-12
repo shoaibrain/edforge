@@ -1,32 +1,11 @@
 import { ConflictException } from '@nestjs/common';
+import type { BulkSkippedStudent } from '@aibrains/shared-types';
 import { FinanceErrors } from '../common/errors/finance-errors';
 
-export type BulkSkipReason =
-  | 'duplicate'
-  | 'zero_total'
-  | 'agreement_blocked'
-  | 'no_applicable_fees';
-
-/** A student a bulk run passed over, and why. Shared by the sync response and the job result. */
-export interface BulkSkippedStudent {
-  studentId: string;
-  reason: BulkSkipReason;
-  /** The invoice behind the skip: the existing one for `duplicate`, the agreement's for `agreement_blocked` when known. */
-  invoiceId?: string;
-}
-
-/** What a bulk run produced: every draft it created, and every student it passed over. */
+/** What a bulk run produced: every draft it created, and every student it passed over (the job result). */
 export interface BulkGenerateResult {
   invoiceIds: string[];
   skippedStudents: BulkSkippedStudent[];
-}
-
-/** Response of a synchronous `POST /invoices/bulk-generate` (at or under the sync threshold). */
-export interface BulkGenerateSyncResult extends BulkGenerateResult {
-  generated: number;
-  skipped: number;
-  errors: string[];
-  resolvedStudentCount?: number;
 }
 
 /** A student `bulk-preview` found already billed for the period with the requested fees. */

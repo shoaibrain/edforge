@@ -1,4 +1,12 @@
-import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException, PayloadTooLargeException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  BadRequestException,
+  ConflictException,
+  PayloadTooLargeException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { v4 as uuid, v5 as uuidv5 } from 'uuid';
 import { AuditLoggerService, AuditAction } from '@app/logger';
@@ -10,7 +18,12 @@ import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.s
 import { TenantSettingsService } from '../common/services/tenant-settings.service';
 import { SequenceService } from '../common/services/sequence.service';
 import { FeeStructuresService } from '../fee-structures/fee-structures.service';
-import { partitionFeesByGrade } from '../fee-structures/fee-applicability';
+import {
+  feeRestrictsEnrollmentType,
+  partitionFeesForStudent,
+  toFeeEnrollmentType,
+  type FeeNotApplicableReason,
+} from '../fee-structures/fee-applicability';
 import { FeeStructureEntity } from '../common/entities/fee-structure.entity';
 import { StudentAccountsService } from '../student-accounts/student-accounts.service';
 import {
@@ -33,14 +46,26 @@ import type { BillingAccountEntity } from '../common/entities/billing-account.en
 import type { DiscountRuleEntity } from '../common/entities/discount-rule.entity';
 import type { BillingAgreementEntity } from '../common/entities/billing-agreement.entity';
 import { createAgreementTermLockEntity } from '../common/entities/billing-agreement.entity';
-import type { Invoice, GenerateInvoiceDto, UpdateInvoiceDto, AdHocFeeType } from '@aibrains/shared-types';
+import type {
+  Invoice,
+  GenerateInvoiceDto,
+  UpdateInvoiceDto,
+  AdHocFeeType,
+  BillableFeesResponse,
+  BulkGenerateError,
+  BulkGenerateSyncResult,
+  BulkPreviewStudentDetail,
+  BulkPreviewTotals,
+  BulkSkippedStudent,
+  CustomLineItem,
+  FeeEnrollmentType,
+  InvoiceBlocker,
+  InvoicePreviewLine,
+  InvoicePreviewResponse,
+} from '@aibrains/shared-types';
 import { renderInvoiceToPdfBuffer } from './invoice-pdf.renderer';
-import {
-  agreementBlockedSkip,
-  type BulkGenerateSyncResult,
-  type BulkPreviewDuplicate,
-  type BulkSkippedStudent,
-} from './bulk-generate-result';
+import { agreementBlockedSkip, type BulkPreviewDuplicate } from './bulk-generate-result';
+import { withConcurrencyLimit } from '../bulk-ops/util/concurrency-limit';
 import type {
   InvoiceTemplateConfig,
   Archetype as PdfArchetype,
@@ -336,7 +361,7 @@ export interface InvoiceProvenanceDto {
  * agreementId per version), so the chain is the primary match and the
  * per-version id is a belt-and-braces OR.
  *
- * Split out of `assertNoExistingAgreementInvoice` so `bulkPreview` can ask
+ * Split out of `findExistingAgreementInvoice` so `bulkPreview` can ask
  * the same question without throwing (issue #465): the preview previously
  * reported these students as eligible, then generation rejected every one
  * of them with 409 AGREEMENT_ACTIVE.
@@ -371,6 +396,24 @@ export function findAgreementInvoiceConflict(
       (inv.agreementChainId === agreementChainId || inv.agreementId === agreementId) &&
       !AGREEMENT_GUARD_DEAD_STATUSES.has(inv.status),
   );
+}
+
+/** The 409 generation throws when the student's agreement already priced this term. */
+function agreementActiveConflict(
+  agreementId: string,
+  coveredFeeTypes: string[],
+  conflict: { invoiceId: string; invoiceNumber: string },
+): ConflictException {
+  return new ConflictException({
+    code: FinanceErrors.AGREEMENT_ACTIVE,
+    message:
+      'This agreement already priced an invoice this term; agreements bill once per term. ' +
+      'Pass overrideAgreement to bill standard fees anyway.',
+    agreementId,
+    existingInvoiceId: conflict.invoiceId,
+    existingInvoiceNumber: conflict.invoiceNumber,
+    coveredFeeTypes,
+  });
 }
 
 export function agreementReplacementLines(
@@ -467,6 +510,200 @@ function buildCustomLineItems(
   });
 }
 
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/**
+ * Statuses the same-period guard counts as still billing the period. `paid`
+ * is one: a paid term was billed, and leaving it out let a paid term be
+ * invoiced again.
+ */
+const PERIOD_GUARD_STATUSES = new Set(['draft', 'issued', 'partially_paid', 'overdue', 'paid']);
+
+type GuardLineItems = { lineItems?: ReadonlyArray<{ feeStructureId?: string }> };
+
+/**
+ * The invoice that makes billing these fees for `billingPeriod` a duplicate,
+ * if any: one that already bills ANY of them in that period. The one rule
+ * behind `findDuplicateInvoice`, the bulk paths and the billable-fees read.
+ *
+ * It used to need every requested fee on one invoice, so asking for
+ * [tuition, exam] after tuition alone was billed passed the guard and billed
+ * tuition a second time.
+ */
+export function findPeriodDuplicate<T extends GuardLineItems & { status: string; billingPeriod?: string }>(
+  invoices: readonly T[],
+  feeStructureIds: readonly string[],
+  billingPeriod: string | undefined,
+  adHocLines?: ReadonlyArray<{ name: string; feeType: AdHocFeeType }>,
+): T | undefined {
+  if (!billingPeriod) return undefined;
+
+  // Ad-hoc lines carry a DERIVED `feeStructureId` (see `adHocLineId`), so an
+  // identical ad-hoc charge has the same id on every invoice. Before it was
+  // derived it was random per line, so "Lost library book — 500" could be
+  // billed twice in one period and this guard saw two unrelated fees.
+  const adHocIds = (adHocLines ?? []).map(l => adHocLineId(l.feeType, l.name));
+
+  return invoices.find(inv => {
+    if (!PERIOD_GUARD_STATUSES.has(inv.status)) return false;
+    if (inv.billingPeriod !== billingPeriod) return false;
+    // A row without line items covers no fee, so it can never duplicate.
+    const invFeeIds = new Set((inv.lineItems ?? []).map(li => li.feeStructureId));
+
+    return [...feeStructureIds, ...adHocIds].some(id => invFeeIds.has(id));
+  });
+}
+
+/** Which of `feeStructureIds` the invoice already bills. */
+export function billedFeeIds(inv: GuardLineItems, feeStructureIds: readonly string[]): string[] {
+  const invFeeIds = new Set((inv.lineItems ?? []).map(li => li.feeStructureId));
+  return feeStructureIds.filter(id => invFeeIds.has(id));
+}
+
+/**
+ * The invoice already billing each of `oneTimeFeeIds` in `academicYear`, by
+ * fee. A one-time fee bills once a year whatever the invoice's status.
+ */
+export function findBilledOneTimeFees<T extends GuardLineItems & { academicYear?: string }>(
+  invoices: readonly T[],
+  oneTimeFeeIds: readonly string[],
+  academicYear: string | undefined,
+): Map<string, T> {
+  const billed = new Map<string, T>();
+  if (!academicYear || oneTimeFeeIds.length === 0) return billed;
+  const wanted = new Set(oneTimeFeeIds);
+  for (const inv of invoices) {
+    if (inv.academicYear !== academicYear) continue;
+    for (const li of inv.lineItems ?? []) {
+      if (li.feeStructureId && wanted.has(li.feeStructureId) && !billed.has(li.feeStructureId)) {
+        billed.set(li.feeStructureId, inv);
+      }
+    }
+  }
+  return billed;
+}
+
+function notApplicableMessage(
+  fs: FeeStructureEntity,
+  reason: FeeNotApplicableReason,
+  gradeLevel: string,
+  enrollmentType: FeeEnrollmentType | null | undefined,
+): string {
+  if (reason === 'grade') {
+    return `Fee structure "${fs.name}" (${fs.feeStructureId}) is not applicable to grade ${gradeLevel}. Valid grades: ${fs.gradeLevels.join(', ')}`;
+  }
+  return (
+    `Fee structure "${fs.name}" (${fs.feeStructureId}) is only for ` +
+    `${(fs.enrollmentTypes ?? []).join(', ')} students; this student is ${enrollmentType}.`
+  );
+}
+
+/** An invoice's lines and totals, built the one way every generation path builds them. */
+interface BuiltInvoiceLines {
+  lineItems: InvoiceLineItemData[];
+  subtotal: number;
+  discountTotal: number;
+  taxTotal: number;
+  grandTotal: number;
+  taxSummary: Array<{ taxType: string; taxableAmount: number; taxRate: number; taxAmount: number }>;
+}
+
+/** Everything `generate()` decides before it writes, and what would stop it. */
+interface InvoicePlan {
+  feeStructures: FeeStructureEntity[];
+  agreementPlan: AgreementPricingPlan | null;
+  bypassMarker: AgreementBypassMarker | null;
+  built: BuiltInvoiceLines;
+  /** Always empty in generate mode: there, each one throws instead. */
+  blockers: InvoiceBlocker[];
+}
+
+/** Per-call inputs to the planner that are not part of the request body. */
+export interface InvoicePlanOptions {
+  /**
+   * The student's enrollment type, when the caller already resolved it (the
+   * bulk paths seed it once per run). Undefined means look it up if needed.
+   */
+  enrollmentType?: FeeEnrollmentType | null;
+  /** Fee structures already read for this run; the planner picks the requested ones. */
+  feeStructures?: FeeStructureEntity[];
+}
+
+/** The lines a preview shows: requested fees in request order, then agreement and one-off lines. */
+function toPreviewLines(plan: InvoicePlan): InvoicePreviewLine[] {
+  const suppressed = new Set(plan.agreementPlan?.suppressedFeeStructureIds ?? []);
+  const standardByFee = new Map(
+    plan.built.lineItems
+      .filter(li => !li.isCustom && !li.agreementId)
+      .map(li => [li.feeStructureId, li] as const),
+  );
+  const lines: InvoicePreviewLine[] = [];
+  for (const fs of plan.feeStructures) {
+    if (suppressed.has(fs.feeStructureId)) {
+      const taxAmount = fs.amount > 0 ? round2(Math.round(fs.amount * fs.taxRate) / 100) : 0;
+      lines.push({
+        feeStructureId: fs.feeStructureId,
+        kind: 'fee',
+        name: fs.name,
+        amount: fs.amount,
+        discount: 0,
+        taxAmount,
+        total: round2(fs.amount + taxAmount),
+        suppressed: true,
+      });
+      continue;
+    }
+    const li = standardByFee.get(fs.feeStructureId);
+    if (!li) continue;
+    const discountSource = li.discountRuleId ? 'sibling_rule' : li.discount > 0 ? 'manual' : undefined;
+    lines.push({
+      feeStructureId: fs.feeStructureId,
+      kind: 'fee',
+      name: li.description,
+      amount: li.amount,
+      discount: li.discount,
+      ...(discountSource ? { discountSource } : {}),
+      taxAmount: li.taxAmount,
+      total: li.total,
+    });
+  }
+  for (const li of plan.built.lineItems) {
+    if (!li.agreementId) continue;
+    lines.push({ kind: 'agreement', name: li.description, amount: li.amount, discount: li.discount, taxAmount: li.taxAmount, total: li.total });
+  }
+  for (const li of plan.built.lineItems) {
+    if (!li.isCustom) continue;
+    lines.push({ kind: 'one_off', name: li.description, amount: li.amount, discount: li.discount, taxAmount: li.taxAmount, total: li.total });
+  }
+  return lines;
+}
+
+/** Students `bulk-preview?detail=lines` prices in one request; larger selections go per grade. */
+export const BULK_PREVIEW_DETAIL_LIMIT = 500;
+
+/** Concurrent students in a preview's per-student pass. */
+const PREVIEW_CONCURRENCY = 10;
+
+/**
+ * What a bulk run will do with one student before pricing them: skip them
+ * (nothing applies, or they are already billed) or bill these fees.
+ */
+export type BulkStudentResolution =
+  | { status: 'no_applicable_fees' }
+  | { status: 'duplicate'; invoiceId: string; invoiceNumber: string }
+  | { status: 'billable'; applicableFeeIds: string[] };
+
+/**
+ * Per-run cache of each student's enrollment type for the run's academic
+ * year, keyed by studentId. Empty when no requested fee is limited by
+ * enrollment type, which is the case that needs no academics read.
+ */
+export type EnrollmentTypeMemo = Map<string, FeeEnrollmentType | null>;
+
+export function createEnrollmentTypeMemo(): EnrollmentTypeMemo {
+  return new Map();
+}
+
 @Injectable()
 export class InvoicesService {
   private readonly logger = new Logger(InvoicesService.name);
@@ -536,6 +773,9 @@ export class InvoicesService {
     overrideAgreement: boolean | undefined,
     context: RequestContext,
     memo?: AgreementResolutionMemo,
+    // A preview reports the per-term conflict here and still builds the plan;
+    // without it the conflict throws 409 AGREEMENT_ACTIVE as it always has.
+    onConflict?: (blocker: InvoiceBlocker) => void,
   ): Promise<AgreementPricingPlan | AgreementBypassMarker | null> {
     if (process.env.BILLING_AGREEMENTS_ENABLED === 'false') return null;
     // Spec-harness tolerance only (see constructor note) — Nest DI always
@@ -594,13 +834,17 @@ export class InvoicesService {
     // per-version agreementId (FB-3.6 mints a new id per version).
     const agreementChainId = agreement.versionParentId || agreement.agreementId;
 
-    await this.assertNoExistingAgreementInvoice(
-      studentId,
-      agreement.agreementId,
-      agreementChainId,
-      coveredFeeTypes,
-      context,
-    );
+    const conflict = await this.findExistingAgreementInvoice(studentId, agreement.agreementId, agreementChainId, context);
+    if (conflict) {
+      const error = agreementActiveConflict(agreement.agreementId, coveredFeeTypes, conflict);
+      if (!onConflict) throw error;
+      onConflict({
+        code: 'AGREEMENT_ACTIVE',
+        message: (error.getResponse() as { message: string }).message,
+        invoiceId: conflict.invoiceId,
+        invoiceNumber: conflict.invoiceNumber,
+      });
+    }
 
     const baseLine = {
       quantity: 1,
@@ -665,13 +909,12 @@ export class InvoicesService {
    * could miss the conflicting row (DDB applies Limit before any
    * filtering; see dynamodb-client.service.ts `query` docstring).
    */
-  private async assertNoExistingAgreementInvoice(
+  private async findExistingAgreementInvoice(
     studentId: string,
     agreementId: string,
     agreementChainId: string,
-    coveredFeeTypes: string[],
     context: RequestContext,
-  ): Promise<void> {
+  ): Promise<{ invoiceId: string; invoiceNumber: string } | undefined> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     const invoices = await this.queryStudentInvoicesExhaustive(
@@ -684,20 +927,7 @@ export class InvoicesService {
       context,
     );
 
-    const conflict = findAgreementInvoiceConflict(invoices, agreementId, agreementChainId);
-
-    if (conflict) {
-      throw new ConflictException({
-        code: FinanceErrors.AGREEMENT_ACTIVE,
-        message:
-          'This agreement already priced an invoice this term; agreements bill once per term. ' +
-          'Pass overrideAgreement to bill standard fees anyway.',
-        agreementId,
-        existingInvoiceId: conflict.invoiceId,
-        existingInvoiceNumber: conflict.invoiceNumber,
-        coveredFeeTypes,
-      });
-    }
+    return findAgreementInvoiceConflict(invoices, agreementId, agreementChainId);
   }
 
   /**
@@ -1111,7 +1341,7 @@ export class InvoicesService {
    * `attribute_not_exists(entityKey)`, making the duplicate-billing guard
    * atomic: two concurrent generations for the same
    * (schoolId, studentId, agreementChainId) can't both pass the read-then-put
-   * `assertNoExistingAgreementInvoice` scan and double-bill — the second
+   * `findExistingAgreementInvoice` scan and double-bill — the second
    * transact's lock put fails its condition, DDB cancels the whole transact,
    * and NO invoice is written. That cancellation surfaces as the SAME 409
    * `AGREEMENT_ACTIVE` the read-time guard throws (the guard remains the
@@ -1183,7 +1413,7 @@ export class InvoicesService {
    * written_off). `persistInvoiceWithAgreementLock` writes the
    * `AGREEMENT_TERM_LOCK#{schoolId}#{studentId}#{agreementChainId}` row with
    * `attribute_not_exists(entityKey)` but never deleted it; the read-guard
-   * (`assertNoExistingAgreementInvoice`) treats cancelled/written_off as DEAD
+   * (`findExistingAgreementInvoice`) treats cancelled/written_off as DEAD
    * and ALLOWS re-billing, so a legitimate re-bill after cancel would pass the
    * read-guard then fail the lock Put's condition → spurious 409
    * AGREEMENT_ACTIVE until the TTL (up to a year). Deleting the lock on the
@@ -1279,23 +1509,40 @@ export class InvoicesService {
     ]);
   }
 
-  async generate(
+  /**
+   * Everything `generate()` decides before it writes: the fee structures, the
+   * agreement partition, the lines and totals, and each guard's verdict.
+   *
+   * In `generate` mode each failed guard throws exactly what generation has
+   * always thrown, at the same point. In `preview` mode the same guards run in
+   * the same order and are returned as `blockers` instead, so a preview is the
+   * bill: there is one implementation, not two that can drift.
+   *
+   * Input errors (unknown fee structure, a receivable ad-hoc line) throw in
+   * both modes: they are a bad request, not a reason the invoice is refused.
+   */
+  private async planInvoice(
     schoolId: string,
     dto: GenerateInvoiceDto & { overrideAgreement?: boolean },
     context: RequestContext,
+    mode: 'generate' | 'preview',
     agreementMemo?: AgreementResolutionMemo,
     siblingMemo?: SiblingDiscountMemo,
-  ): Promise<Invoice> {
+    opts: InvoicePlanOptions = {},
+  ): Promise<InvoicePlan> {
     assertNoReceivableLines(dto.customLineItems);
 
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const blockers: InvoiceBlocker[] = [];
+    const block = (blocker: InvoiceBlocker, error: Error): void => {
+      if (mode === 'generate') throw error;
+      blockers.push(blocker);
+    };
 
     // 1. Fetch fee structures
-    const feeStructures = await this.feeStructuresService.getByIds(
-      schoolId,
-      dto.feeStructureIds,
-      context,
-    );
+    const requestedIds = new Set(dto.feeStructureIds);
+    const feeStructures = opts.feeStructures
+      ? opts.feeStructures.filter(fs => requestedIds.has(fs.feeStructureId))
+      : await this.feeStructuresService.getByIds(schoolId, dto.feeStructureIds, context);
 
     if (feeStructures.length !== dto.feeStructureIds.length) {
       const foundIds = new Set(feeStructures.map(f => f.feeStructureId));
@@ -1303,14 +1550,32 @@ export class InvoicesService {
       throw new NotFoundException(`Fee structures not found: ${missing.join(', ')}`);
     }
 
-    // 1b. Validate grade level compatibility (skip if gradeLevel not provided — e.g. admin override)
+    // 1b. Applicability. Checked only when the caller names the student's
+    // grade (`dto.gradeLevel`); omitting it is the admin override that bills
+    // the fees as requested. When it is checked, a fee limited to some
+    // enrollment types must include the student's (an unknown type passes,
+    // as an unknown grade does). Enrollment-triggered invoices are exempt from
+    // the enrollment-type check: the webhook already chose fees by the event's
+    // own enrollment type.
     if (dto.gradeLevel) {
-      for (const fs of feeStructures) {
-        if (fs.gradeLevels.length > 0 && !fs.gradeLevels.includes(dto.gradeLevel)) {
-          throw new BadRequestException(
-            `Fee structure "${fs.name}" (${fs.feeStructureId}) is not applicable to grade ${dto.gradeLevel}. Valid grades: ${fs.gradeLevels.join(', ')}`,
-          );
-        }
+      const enrollmentType = dto.enrollmentId
+        ? null
+        : await this.resolveEnrollmentTypeForCheck(schoolId, dto, feeStructures, context, opts);
+      const { excluded } = partitionFeesForStudent(feeStructures, {
+        gradeLevel: dto.gradeLevel,
+        enrollmentType,
+      });
+      if (excluded.length > 0) {
+        const first = excluded[0];
+        const message = notApplicableMessage(first.fee, first.reason, dto.gradeLevel, enrollmentType);
+        block(
+          {
+            code: 'NOT_APPLICABLE',
+            message,
+            feeStructureIds: excluded.map(e => e.fee.feeStructureId),
+          },
+          new BadRequestException(message),
+        );
       }
     }
 
@@ -1321,15 +1586,25 @@ export class InvoicesService {
         const existingInvoices = await this.listForStudents(
           schoolId, [dto.studentId], context, { academicYear: dto.academicYear, limit: 100 },
         );
-        const existingFeeIds = new Set(
-          existingInvoices.items.flatMap(inv =>
-            (inv.lineItems || []).map((li: any) => li.feeStructureId).filter(Boolean),
-          ),
+        const billed = findBilledOneTimeFees(
+          existingInvoices.items,
+          oneTimeFees.map(fs => fs.feeStructureId),
+          dto.academicYear,
         );
-        const duplicateFees = oneTimeFees.filter(fs => existingFeeIds.has(fs.feeStructureId));
+        const duplicateFees = oneTimeFees.filter(fs => billed.has(fs.feeStructureId));
         if (duplicateFees.length > 0) {
-          throw new BadRequestException(
-            `Duplicate one-time fee(s) for this student and academic year: ${duplicateFees.map(f => `"${f.name}" (${f.feeStructureId})`).join(', ')}`,
+          const message =
+            `Duplicate one-time fee(s) for this student and academic year: ${duplicateFees.map(f => `"${f.name}" (${f.feeStructureId})`).join(', ')}`;
+          const existing = billed.get(duplicateFees[0].feeStructureId)!;
+          block(
+            {
+              code: 'DUPLICATE_ONE_TIME',
+              message,
+              invoiceId: existing.id,
+              invoiceNumber: existing.invoiceNumber,
+              feeStructureIds: duplicateFees.map(f => f.feeStructureId),
+            },
+            new BadRequestException(message),
           );
         }
       }
@@ -1350,6 +1625,7 @@ export class InvoicesService {
       dto.overrideAgreement,
       context,
       agreementMemo,
+      mode === 'preview' ? blocker => blockers.push(blocker) : undefined,
     );
     // A bypass marker (overrideAgreement) is NOT a pricing plan — the invoice
     // is standard-priced. `bypassMarker` is threaded to the post-persist
@@ -1357,12 +1633,8 @@ export class InvoicesService {
     // suppression/replacement pricing (null on the bypass + standard paths).
     const bypassMarker = isBypassMarker(planOrBypass) ? planOrBypass : null;
     const agreementPlan = isBypassMarker(planOrBypass) ? null : planOrBypass;
-    const suppressedIdSet = new Set(agreementPlan?.suppressedFeeStructureIds ?? []);
-    const billableFeeStructures = agreementPlan
-      ? feeStructures.filter(fs => !suppressedIdSet.has(fs.feeStructureId))
-      : feeStructures;
 
-    // 1e. Prevent re-billing the SAME billing period with the same fees.
+    // 1e. Prevent re-billing the SAME billing period with any of the same fees.
     //
     // 1c only covers `frequency === 'one_time'` fees, so recurring tuition
     // had no protection on this path: an operator billing students one at a
@@ -1392,13 +1664,62 @@ export class InvoicesService {
         dto.customLineItems,
       );
       if (duplicate) {
-        throw new ConflictException(
-          `An active invoice already covers these fees for billing period `
+        const billedNames = feeStructures
+          .filter(fs => duplicate.feeStructureIds.includes(fs.feeStructureId))
+          .map(fs => `"${fs.name}"`);
+        const what = billedNames.length > 0 ? billedNames.join(', ') : 'these charges';
+        const message =
+          `An active invoice (${duplicate.invoiceNumber}) already bills ${what} for billing period `
             + `"${dto.billingPeriod}". Cancel it first, or bill a different `
-            + `period or fee selection.`,
+            + `period or fee selection.`;
+        block(
+          {
+            code: 'DUPLICATE_PERIOD',
+            message,
+            invoiceId: duplicate.invoiceId,
+            invoiceNumber: duplicate.invoiceNumber,
+            feeStructureIds: duplicate.feeStructureIds,
+          },
+          new ConflictException(message),
         );
       }
     }
+
+    const built = await this.buildInvoiceLines(
+      schoolId,
+      dto.studentId,
+      feeStructures,
+      agreementPlan,
+      dto,
+      context,
+      siblingMemo,
+    );
+
+    return { feeStructures, agreementPlan, bypassMarker, built, blockers };
+  }
+
+  /**
+   * Lines, totals and tax summary for one invoice — steps 2–4 of generation,
+   * shared by `generate()`, `generateForBulkWorker()` and the previews so the
+   * three cannot price the same student differently.
+   */
+  private async buildInvoiceLines(
+    schoolId: string,
+    studentId: string,
+    feeStructures: FeeStructureEntity[],
+    agreementPlan: AgreementPricingPlan | null,
+    dto: {
+      discounts?: GenerateInvoiceDto['discounts'];
+      customLineItems?: GenerateInvoiceDto['customLineItems'];
+      academicYear?: string;
+    },
+    context: RequestContext,
+    siblingMemo?: SiblingDiscountMemo,
+  ): Promise<BuiltInvoiceLines> {
+    const suppressedIdSet = new Set(agreementPlan?.suppressedFeeStructureIds ?? []);
+    const billableFeeStructures = agreementPlan
+      ? feeStructures.filter(fs => !suppressedIdSet.has(fs.feeStructureId))
+      : feeStructures;
 
     // 2. Build discount map
     const discountMap = new Map<string, { amount: number; reason?: string }>();
@@ -1441,7 +1762,7 @@ export class InvoicesService {
     // rule discount participates in per-line after-discount tax math.
     await this.applySiblingRuleDiscounts(
       schoolId,
-      dto.studentId,
+      studentId,
       lineItems,
       billableFeeStructures,
       dto.academicYear,
@@ -1484,6 +1805,92 @@ export class InvoicesService {
       taxRate: data.taxRate,
       taxAmount: Math.round(data.taxAmount * 100) / 100,
     }));
+
+    return { lineItems, subtotal, discountTotal, taxTotal, grandTotal, taxSummary };
+  }
+
+  /**
+   * The student's enrollment type for the applicability check in
+   * `planInvoice`, or null when it is not needed or not known. Read only when
+   * a requested fee is limited by enrollment type.
+   */
+  private async resolveEnrollmentTypeForCheck(
+    schoolId: string,
+    dto: { studentId: string; academicYear?: string },
+    feeStructures: FeeStructureEntity[],
+    context: RequestContext,
+    opts: InvoicePlanOptions,
+  ): Promise<FeeEnrollmentType | null> {
+    if (opts.enrollmentType !== undefined) return opts.enrollmentType;
+    if (!feeStructures.some(feeRestrictsEnrollmentType)) return null;
+    return this.readStudentEnrollmentType(schoolId, dto.studentId, feeStructures, dto.academicYear, context);
+  }
+
+  /**
+   * The academic-year id whose enrollments decide `feeStructures`'
+   * enrollment-type limits: the id a restricted fee was created against, else
+   * the id identity resolves the year label to. Null when neither names one;
+   * throws 503 when identity cannot be reached to resolve the label.
+   */
+  private async resolveEnrollmentYearId(
+    schoolId: string,
+    feeStructures: FeeStructureEntity[],
+    academicYearLabel: string | undefined,
+    context: RequestContext,
+  ): Promise<string | null> {
+    const pinned = feeStructures.find(fs => feeRestrictsEnrollmentType(fs) && fs.academicYearId)?.academicYearId;
+    if (pinned) return pinned;
+    const resolved = await this.resolveAcademicYearId(schoolId, academicYearLabel, context);
+    if (resolved.kind === 'resolved') return resolved.yearId;
+    if (resolved.kind === 'unavailable') {
+      throw new ServiceUnavailableException({
+        code: FinanceErrors.ENROLLMENT_TYPES_UNAVAILABLE,
+        message:
+          `Could not resolve academic year "${academicYearLabel}" to read the students' ` +
+          'enrollment types. Nothing was generated. Retry shortly.',
+      });
+    }
+    this.logger.warn(
+      `resolveEnrollmentYearId: academic year "${academicYearLabel ?? '(none)'}" not found for ` +
+        `schoolId=${schoolId}; enrollment types are unknown, so enrollment-limited fees apply`,
+    );
+    return null;
+  }
+
+  /** One student's enrollment type for the fees' year, in the fees' vocabulary. */
+  private async readStudentEnrollmentType(
+    schoolId: string,
+    studentId: string,
+    feeStructures: FeeStructureEntity[],
+    academicYearLabel: string | undefined,
+    context: RequestContext,
+  ): Promise<FeeEnrollmentType | null> {
+    const yearId = await this.resolveEnrollmentYearId(schoolId, feeStructures, academicYearLabel, context);
+    if (!yearId) return null;
+    const raw = await this.identityClient.getStudentEnrollmentType(schoolId, yearId, studentId, context);
+    return toFeeEnrollmentType(raw);
+  }
+
+  async generate(
+    schoolId: string,
+    dto: GenerateInvoiceDto & { overrideAgreement?: boolean },
+    context: RequestContext,
+    agreementMemo?: AgreementResolutionMemo,
+    siblingMemo?: SiblingDiscountMemo,
+    opts?: InvoicePlanOptions,
+  ): Promise<Invoice> {
+    const { agreementPlan, bypassMarker, built } = await this.planInvoice(
+      schoolId,
+      dto,
+      context,
+      'generate',
+      agreementMemo,
+      siblingMemo,
+      opts,
+    );
+    const { lineItems, subtotal, discountTotal, taxTotal, grandTotal, taxSummary } = built;
+
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     // 5. Resolve student identity and validate existence
     const contextWithSchool = { ...context, schoolId };
@@ -1633,6 +2040,151 @@ export class InvoicesService {
     }
 
     return invoiceEntityToDto(entity);
+  }
+
+  /**
+   * `POST /invoices/preview` — `generate()` as a dry run. The same planner
+   * runs in preview mode, so the lines and totals are the invoice generation
+   * would write and `blockers` are the reasons it would refuse it, in the
+   * order it checks them. Writes nothing: no account, no invoice number, no
+   * invoice, no audit row.
+   */
+  async previewInvoice(
+    schoolId: string,
+    dto: GenerateInvoiceDto & { overrideAgreement?: boolean },
+    context: RequestContext,
+  ): Promise<InvoicePreviewResponse> {
+    const plan = await this.planInvoice(schoolId, dto, context, 'preview', undefined, createSiblingDiscountMemo());
+
+    const studentInfo = await this.identityClient.getStudentInfo(dto.studentId, { ...context, schoolId });
+    if (!studentInfo) {
+      throw new NotFoundException(`Student not found: ${dto.studentId}`);
+    }
+
+    const balanceBroughtForward =
+      dto.includeBalanceBroughtForward === false
+        ? 0
+        : await this.readBalanceBroughtForward(schoolId, dto.studentId, context);
+
+    return {
+      lines: toPreviewLines(plan),
+      subtotal: round2(plan.built.subtotal),
+      discountTotal: round2(plan.built.discountTotal),
+      taxTotal: round2(plan.built.taxTotal),
+      total: round2(plan.built.grandTotal),
+      ...(balanceBroughtForward > 0 ? { balanceBroughtForward } : {}),
+      blockers: plan.blockers,
+    };
+  }
+
+  /** The balance `issue()` would state as brought forward if it ran now. */
+  private async readBalanceBroughtForward(
+    schoolId: string,
+    studentId: string,
+    context: RequestContext,
+  ): Promise<number> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const account = await this.dynamoDBClient.getItem<BillingAccountEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.billingAccount(schoolId, studentId),
+    );
+    return account && account.balance > 0 ? round2(account.balance) : 0;
+  }
+
+  /**
+   * `GET /students/:studentId/billable-fees` — for every active fee structure
+   * in the academic year, whether it applies to the student (grade and
+   * enrollment type), whether generation would refuse it as already billed
+   * (one-time this year, or this billing period), whether it bills
+   * automatically at enrollment, and whether the student's agreement covers
+   * it. The same rules as generation, read for the whole catalog at once.
+   */
+  async getBillableFees(
+    schoolId: string,
+    studentId: string,
+    query: { academicYear: string; billingPeriod?: string },
+    context: RequestContext,
+  ): Promise<BillableFeesResponse> {
+    const fees = await this.feeStructuresService.listActiveForYear(schoolId, query.academicYear, context);
+
+    const studentInfo = await this.identityClient.getStudentInfo(studentId, { ...context, schoolId });
+    if (!studentInfo) {
+      throw new NotFoundException(`Student not found: ${studentId}`);
+    }
+    const gradeLevel = studentInfo.gradeLevel || null;
+    const enrollmentType = fees.some(feeRestrictsEnrollmentType)
+      ? await this.readStudentEnrollmentType(schoolId, studentId, fees, query.academicYear, context)
+      : null;
+
+    const invoices = await this.scanStudentInvoices(studentId, context);
+    const oneTimeBilled = findBilledOneTimeFees(
+      invoices,
+      fees.filter(fs => fs.frequency === 'one_time').map(fs => fs.feeStructureId),
+      query.academicYear,
+    );
+    const agreement = await this.readAgreementCoverage(schoolId, studentId, context);
+
+    return {
+      gradeLevel,
+      enrollmentType,
+      fees: fees.map(fs => {
+        const reason = partitionFeesForStudent([fs], { gradeLevel, enrollmentType }).excluded[0]?.reason;
+        const billed =
+          oneTimeBilled.get(fs.feeStructureId) ??
+          findPeriodDuplicate(invoices, [fs.feeStructureId], query.billingPeriod);
+        return {
+          feeStructureId: fs.feeStructureId,
+          applies: !reason,
+          ...(reason ? { notApplicableReason: reason } : {}),
+          ...(billed
+            ? {
+                billed: {
+                  invoiceId: billed.invoiceId,
+                  invoiceNumber: billed.invoiceNumber,
+                  ...(billed.billingPeriod ? { billingPeriod: billed.billingPeriod } : {}),
+                  status: billed.status,
+                },
+              }
+            : {}),
+          autoAppliedAtEnrollment: fs.autoApplyOnEnrollment === true,
+          ...(agreement && fs.feeType && agreement.coveredFeeTypes.has(fs.feeType)
+            ? { agreementCovered: { agreementId: agreement.agreementId } }
+            : {}),
+        };
+      }),
+    };
+  }
+
+  /**
+   * The student's active agreement today and the fee types it covers, or
+   * null. Best-effort, like the bulk preview's projection: the read is
+   * informational here, and generation applies the agreement itself.
+   */
+  private async readAgreementCoverage(
+    schoolId: string,
+    studentId: string,
+    context: RequestContext,
+  ): Promise<{ agreementId: string; coveredFeeTypes: Set<string> } | null> {
+    if (process.env.BILLING_AGREEMENTS_ENABLED === 'false' || !this.agreementResolver) return null;
+    try {
+      const resolved = await this.agreementResolver.getActiveAgreementForStudent(
+        studentId,
+        schoolId,
+        todayIsoDate(),
+        context,
+      );
+      if (!resolved) return null;
+      return {
+        agreementId: resolved.agreement.agreementId,
+        coveredFeeTypes: new Set(resolved.agreement.coveredFeeTypes as string[]),
+      };
+    } catch (err) {
+      this.logger.warn(
+        `getBillableFees: agreement lookup failed studentId=${studentId} schoolId=${schoolId}: ${(err as Error).message}`,
+      );
+      return null;
+    }
   }
 
   /**
@@ -3225,7 +3777,16 @@ export class InvoicesService {
   ): Promise<void> {
     if (studentIds.length === 0) return;
     const wanted = new Set(studentIds);
-    const roster = await this.identityClient.getStudentGradesBySchool(schoolId, context);
+    let roster: Map<string, string>;
+    try {
+      roster = await this.identityClient.getStudentGradesBySchool(schoolId, context);
+    } catch (err) {
+      this.logger.warn(
+        `seedStudentGradeMemo: roster read failed schoolId=${schoolId}; resolving grades per student. ` +
+          `${(err as Error).message}`,
+      );
+      return;
+    }
     for (const [studentId, grade] of roster) {
       if (wanted.has(studentId) && !memo.has(studentId)) memo.set(studentId, grade);
     }
@@ -3268,16 +3829,19 @@ export class InvoicesService {
 
   /**
    * #477 — narrow `feeStructures` to the subset billable to `studentId`,
-   * returning their ids.
+   * returning their ids: the fees the student's grade and enrollment type
+   * allow (`partitionFeesForStudent`).
    *
-   * Returns `null` when the student's grade excludes every fee: that student
-   * has nothing to bill and both bulk paths skip them rather than writing a
-   * zero-line invoice. The count of such students is what `bulkPreview`
-   * reports as `noApplicableFeesCount`.
+   * Returns `null` when nothing applies: that student has nothing to bill and
+   * both bulk paths skip them rather than writing a zero-line invoice. The
+   * count of such students is what `bulkPreview` reports as
+   * `noApplicableFeesCount`. An unknown grade or enrollment type excludes
+   * nothing on that ground.
    *
    * Takes already-fetched entities: every caller resolves the fee set once
    * per run, so re-reading it per student would add a DDB batch-get to the
-   * hottest loop in bulk generation.
+   * hottest loop in bulk generation. `enrollmentMemo` comes from
+   * `seedEnrollmentTypeMemo`; without it, enrollment type is unknown.
    */
   async resolveApplicableFeeIds(
     schoolId: string,
@@ -3285,15 +3849,42 @@ export class InvoicesService {
     feeStructures: FeeStructureEntity[],
     context: RequestContext,
     memo: StudentGradeMemo,
+    enrollmentMemo?: EnrollmentTypeMemo,
   ): Promise<string[] | null> {
     const grade = await this.resolveStudentGrade(studentId, schoolId, context, memo);
-    const { applicable, gradeResolved } = partitionFeesByGrade(
-      feeStructures,
-      grade ?? undefined,
-    );
-    if (!gradeResolved) return feeStructures.map(fs => fs.feeStructureId);
+    const { applicable } = partitionFeesForStudent(feeStructures, {
+      gradeLevel: grade,
+      enrollmentType: enrollmentMemo?.get(studentId) ?? null,
+    });
     if (applicable.length === 0) return null;
     return applicable.map(fs => fs.feeStructureId);
+  }
+
+  /**
+   * Fill `memo` with each student's enrollment type for the run's academic
+   * year, in one paged academics read, when a requested fee is limited by
+   * enrollment type. Leaves it empty otherwise (no read needed). A student
+   * with no enrollment that year is stored as unknown (null).
+   *
+   * Throws 503 ENROLLMENT_TYPES_UNAVAILABLE when the read fails: a run that
+   * could not tell new admissions from returning students would bill a new
+   * admission fee to everyone.
+   */
+  async seedEnrollmentTypeMemo(
+    schoolId: string,
+    feeStructures: FeeStructureEntity[],
+    academicYearLabel: string | undefined,
+    studentIds: string[],
+    context: RequestContext,
+    memo: EnrollmentTypeMemo,
+  ): Promise<void> {
+    if (studentIds.length === 0 || !feeStructures.some(feeRestrictsEnrollmentType)) return;
+    const yearId = await this.resolveEnrollmentYearId(schoolId, feeStructures, academicYearLabel, context);
+    if (!yearId) return;
+    const types = await this.identityClient.getEnrollmentTypesForYear(schoolId, yearId, context);
+    for (const studentId of studentIds) {
+      memo.set(studentId, toFeeEnrollmentType(types.get(studentId)));
+    }
   }
 
   /**
@@ -3321,6 +3912,12 @@ export class InvoicesService {
       gradeLevels?: string[];
       feeStructureIds: string[];
       billingPeriod?: string;
+      /** Needed for `detail: 'lines'`: the one-time guard and sibling-rule year scoping read it. */
+      academicYear?: string;
+      customLineItems?: CustomLineItem[];
+      skipZeroTotal?: boolean;
+      /** `'lines'` prices every student through the generation planner. */
+      detail?: 'lines';
     },
     context: RequestContext,
   ): Promise<{
@@ -3331,45 +3928,75 @@ export class InvoicesService {
     studentsWithBalance?: number;
     studentsNotBilledThisPeriod?: number;
     studentsNewAdmission?: number;
-    /** #465 — students whose agreement already priced this term; generation 409s them. */
+    /** #465 — students whose agreement already priced this term; generation skips them. */
     agreementBlockedCount?: number;
     /** #477 — students no requested fee structure applies to; generation skips them. */
     noApplicableFeesCount?: number;
     /** Each student counted in `duplicateCount`, with the invoice that already bills them. */
     duplicates?: BulkPreviewDuplicate[];
-    students?: PreviewBillingSource[];
+    students?: Array<PreviewBillingSource | BulkPreviewStudentDetail>;
+    /** `detail: 'lines'` only. */
+    totals?: BulkPreviewTotals;
   }> {
-    const studentIds = await this.resolveStudentIdsForBulkGenerate(schoolId, dto, context);
-
-    // Duplicate detection is best-effort — a student whose check fails is
-    // left out of `duplicates` rather than 500ing the preview.
-    let dupResults: Array<PromiseSettledResult<{ invoiceId: string; invoiceNumber: string } | null>> = [];
-    if (dto.feeStructureIds.length > 0) {
-      dupResults = await Promise.allSettled(
-        studentIds.map(studentId =>
-          // No ad-hoc lines here: the preview contract deliberately omits
-          // `customLineItems` (pinned by bulk-preview-route.test.ts), so the
-          // preview counts duplicates on catalogued fees alone. It can
-          // therefore over-report — an invoice matching the fees but not the
-          // operator's ad-hoc lines is a duplicate to the preview and not to
-          // the run. Over-reporting is the safe direction for a dry run.
-          this.findDuplicateInvoice(
-            schoolId,
-            studentId,
-            dto.feeStructureIds,
-            dto.billingPeriod,
-            context,
-          ),
-        ),
+    const detail = dto.detail === 'lines';
+    if (detail && (!dto.academicYear || dto.feeStructureIds.length === 0)) {
+      throw new BadRequestException(
+        'detail=lines needs academicYear and at least one feeStructureId: the preview prices each ' +
+          'student exactly as generation would, and generation needs both.',
       );
+    }
+    assertNoReceivableLines(dto.customLineItems);
+
+    const studentIds = await this.resolveStudentIdsForBulkGenerate(schoolId, dto, context);
+    if (detail && studentIds.length > BULK_PREVIEW_DETAIL_LIMIT) {
+      throw new PayloadTooLargeException({
+        code: 'BULK_PREVIEW_DETAIL_LIMIT_EXCEEDED',
+        message:
+          `The selection resolved to ${studentIds.length} students; detail=lines prices at most ` +
+          `${BULK_PREVIEW_DETAIL_LIMIT} per request. Preview one grade at a time.`,
+        resolvedStudentCount: studentIds.length,
+        limit: BULK_PREVIEW_DETAIL_LIMIT,
+      });
+    }
+
+    // Each student resolved the way a bulk run resolves them: the fees their
+    // grade and enrollment type allow, then the duplicate check on those fees.
+    // Per-student failures are best-effort: the student is left unresolved
+    // (counted eligible, as before) rather than failing the preview.
+    const feeStructures = dto.feeStructureIds.length > 0
+      ? await this.feeStructuresService.getByIds(schoolId, dto.feeStructureIds, context)
+      : [];
+    const gradeMemo = createStudentGradeMemo();
+    const enrollmentMemo = createEnrollmentTypeMemo();
+    const resolutions: Array<BulkStudentResolution | undefined> = new Array(studentIds.length);
+    if (feeStructures.length > 0) {
+      await this.seedStudentGradeMemo(schoolId, studentIds, context, gradeMemo);
+      await this.seedEnrollmentTypeMemo(schoolId, feeStructures, dto.academicYear, studentIds, context, enrollmentMemo);
+      await withConcurrencyLimit(studentIds, PREVIEW_CONCURRENCY, async (studentId, i) => {
+        try {
+          resolutions[i] = await this.resolveBulkStudent(
+            schoolId, studentId, feeStructures, dto, context, gradeMemo, enrollmentMemo,
+          );
+        } catch (err) {
+          this.logger.warn(
+            `bulkPreview: could not resolve studentId=${studentId} schoolId=${schoolId}: ${(err as Error).message}`,
+          );
+        }
+      });
     }
 
     // `duplicateCount` is the length of this list, so the two cannot disagree.
     const duplicates: BulkPreviewDuplicate[] = [];
-    studentIds.forEach((studentId, i) => {
-      const r = dupResults[i];
-      if (r?.status === 'fulfilled' && r.value) {
-        duplicates.push({ studentId, invoiceId: r.value.invoiceId, invoiceNumber: r.value.invoiceNumber });
+    const noApplicableFeeIds = new Set<string>();
+    const applicableByStudent = new Map<string, string[]>();
+    resolutions.forEach((r, i) => {
+      const studentId = studentIds[i];
+      if (r?.status === 'duplicate') {
+        duplicates.push({ studentId, invoiceId: r.invoiceId, invoiceNumber: r.invoiceNumber });
+      } else if (r?.status === 'no_applicable_fees') {
+        noApplicableFeeIds.add(studentId);
+      } else if (r?.status === 'billable') {
+        applicableByStudent.set(studentId, r.applicableFeeIds);
       }
     });
     const duplicateCount = duplicates.length;
@@ -3399,55 +4026,18 @@ export class InvoicesService {
     const students = await this.computePreviewBillingSources(
       schoolId,
       studentIds,
-      dto.feeStructureIds,
+      feeStructures,
+      applicableByStudent,
       context,
     );
 
     // #465 — a student whose agreement already priced this term is NOT
-    // eligible: generation rejects them with 409 AGREEMENT_ACTIVE. Counted
+    // eligible: generation skips them as agreement_blocked. Counted
     // separately from catalog duplicates (they are different reasons) and
     // unioned for eligibility so a student who is both is not counted twice.
     const agreementBlockedIds = new Set(
       (students ?? []).filter((st) => st.agreementBlocked).map((st) => st.studentId),
     );
-    // #477 — a student none of the requested fees applies to has nothing to
-    // bill: generation skips them, so preview must not count them eligible.
-    // Best-effort like the counters above — if the fee structures cannot be
-    // read we simply do not filter, leaving the pre-#477 count.
-    const noApplicableFeeIds = new Set<string>();
-    if (dto.feeStructureIds.length > 0) {
-      try {
-        const feeStructures = await this.feeStructuresService.getByIds(
-          schoolId,
-          dto.feeStructureIds,
-          context,
-        );
-        const gradeMemo = createStudentGradeMemo();
-        await this.seedStudentGradeMemo(schoolId, studentIds, context, gradeMemo);
-        const applicability = await Promise.allSettled(
-          studentIds.map(async studentId => ({
-            studentId,
-            ids: await this.resolveApplicableFeeIds(
-              schoolId,
-              studentId,
-              feeStructures,
-              context,
-              gradeMemo,
-            ),
-          })),
-        );
-        for (const r of applicability) {
-          if (r.status === 'fulfilled' && r.value.ids === null) {
-            noApplicableFeeIds.add(r.value.studentId);
-          }
-        }
-      } catch (err) {
-        this.logger.warn(
-          `bulkPreview: grade-applicability pass failed for schoolId=${schoolId}; ` +
-            `reporting counts without it. ${(err as Error).message}`,
-        );
-      }
-    }
 
     const ineligible = new Set([
       ...duplicateStudentIds,
@@ -3463,8 +4053,14 @@ export class InvoicesService {
     this.logger.log(
       `bulkPreview schoolId=${schoolId} resolved=${studentIds.length} duplicates=${duplicateCount} ` +
       `agreementBlocked=${agreementBlockedIds.size} noApplicableFees=${noApplicableFeeIds.size} ` +
-      `eligible=${eligibleCount}`,
+      `eligible=${eligibleCount} detail=${detail ? 'lines' : 'none'}`,
     );
+
+    const detailed = detail
+      ? await this.computePreviewDetail(
+          schoolId, studentIds, feeStructures, resolutions, students, dto, context, gradeMemo, enrollmentMemo,
+        )
+      : undefined;
 
     return {
       studentCount: studentIds.length,
@@ -3472,45 +4068,169 @@ export class InvoicesService {
       duplicateCount,
       estimatedDurationSec,
       ...segCounters,
-      ...(students ? { students, agreementBlockedCount: agreementBlockedIds.size } : {}),
+      ...(detailed
+        ? { students: detailed.rows, agreementBlockedCount: agreementBlockedIds.size, totals: detailed.totals }
+        : students
+          ? { students, agreementBlockedCount: agreementBlockedIds.size }
+          : {}),
       noApplicableFeesCount: noApplicableFeeIds.size,
       duplicates,
     };
   }
 
+  /**
+   * `bulkPreview?detail=lines` — each student priced by `planInvoice` in
+   * preview mode with the inputs a bulk run gives `generate()`, so the row is
+   * the invoice the run would write and `totals.total` is what it would bill.
+   * Rule lists and agreement resolutions are memoized for the whole request.
+   */
+  private async computePreviewDetail(
+    schoolId: string,
+    studentIds: string[],
+    feeStructures: FeeStructureEntity[],
+    resolutions: Array<BulkStudentResolution | undefined>,
+    sources: PreviewBillingSource[] | undefined,
+    dto: {
+      feeStructureIds: string[];
+      billingPeriod?: string;
+      academicYear?: string;
+      customLineItems?: CustomLineItem[];
+      skipZeroTotal?: boolean;
+    },
+    context: RequestContext,
+    gradeMemo: StudentGradeMemo,
+    enrollmentMemo: EnrollmentTypeMemo,
+  ): Promise<{ rows: BulkPreviewStudentDetail[]; totals: BulkPreviewTotals }> {
+    // Same batch-level test as generation's skipZeroTotal pre-filter.
+    const customSum = (dto.customLineItems ?? []).reduce((sum, l) => sum + (Number(l.amount) || 0), 0);
+    const feeSum = feeStructures.reduce((sum, fs) => sum + (Number(fs.amount) || 0), 0);
+    const zeroTotalBatch = dto.skipZeroTotal === true && customSum + feeSum === 0;
+
+    const agreementMemo: AgreementResolutionMemo = new Map();
+    const siblingMemo = createSiblingDiscountMemo();
+    const dueDate = todayIsoDate();
+    const rows: BulkPreviewStudentDetail[] = new Array(studentIds.length);
+
+    await withConcurrencyLimit(studentIds, PREVIEW_CONCURRENCY, async (studentId, i) => {
+      const base: BulkPreviewStudentDetail = {
+        ...(sources?.[i] ?? { studentId, billingSource: 'standard' as const }),
+        gradeLevel: gradeMemo.get(studentId) ?? null,
+        ...(enrollmentMemo.has(studentId) ? { enrollmentType: enrollmentMemo.get(studentId) ?? null } : {}),
+      };
+      const skipped = (row: Partial<BulkPreviewStudentDetail>): BulkPreviewStudentDetail => ({
+        ...base,
+        lines: [],
+        total: 0,
+        ...row,
+      });
+
+      if (zeroTotalBatch) {
+        rows[i] = skipped({ status: 'zero_total' });
+        return;
+      }
+      const resolution = resolutions[i];
+      if (!resolution) {
+        rows[i] = skipped({ status: 'unavailable', error: 'Could not check this student\'s grade, enrollment or existing invoices.' });
+        return;
+      }
+      if (resolution.status === 'no_applicable_fees') {
+        rows[i] = skipped({ status: 'no_applicable_fees' });
+        return;
+      }
+      if (resolution.status === 'duplicate') {
+        rows[i] = skipped({
+          status: 'duplicate',
+          duplicateInvoice: { invoiceId: resolution.invoiceId, invoiceNumber: resolution.invoiceNumber },
+        });
+        return;
+      }
+
+      try {
+        const plan = await this.planInvoice(
+          schoolId,
+          {
+            studentId,
+            academicYear: dto.academicYear!,
+            billingPeriod: dto.billingPeriod,
+            feeStructureIds: resolution.applicableFeeIds,
+            dueDate,
+            customLineItems: dto.customLineItems,
+            gradeLevel: gradeMemo.get(studentId) ?? undefined,
+          },
+          context,
+          'preview',
+          agreementMemo,
+          siblingMemo,
+          { enrollmentType: enrollmentMemo.get(studentId) ?? null, feeStructures },
+        );
+        const [blocker] = plan.blockers;
+        if (!blocker) {
+          rows[i] = { ...base, status: 'billable', lines: toPreviewLines(plan), total: round2(plan.built.grandTotal) };
+        } else if (blocker.code === 'AGREEMENT_ACTIVE') {
+          rows[i] = skipped({ status: 'agreement_blocked', agreementBlocked: true });
+        } else if (blocker.code === 'NOT_APPLICABLE') {
+          rows[i] = skipped({ status: 'no_applicable_fees' });
+        } else {
+          rows[i] = skipped({
+            status: 'duplicate',
+            ...(blocker.invoiceId && blocker.invoiceNumber
+              ? { duplicateInvoice: { invoiceId: blocker.invoiceId, invoiceNumber: blocker.invoiceNumber } }
+              : {}),
+          });
+        }
+      } catch (err) {
+        this.logger.warn(
+          `bulkPreview: could not price studentId=${studentId} schoolId=${schoolId}: ${(err as Error).message}`,
+        );
+        rows[i] = skipped({ status: 'unavailable', error: (err as Error).message });
+      }
+    });
+
+    const billable = rows.filter(r => r.status === 'billable');
+    return {
+      rows,
+      totals: {
+        invoices: billable.length,
+        students: studentIds.length,
+        total: round2(billable.reduce((sum, r) => sum + (r.total ?? 0), 0)),
+      },
+    };
+  }
+
+  /**
+   * Each student's agreement projection over the fees generation would bill
+   * them: their applicable fees when they were resolved as billable, else the
+   * requested set. Requested structures are named so the preview can say
+   * exactly which ones an agreement replaces (#465).
+   */
   private async computePreviewBillingSources(
     schoolId: string,
     studentIds: string[],
-    feeStructureIds: string[],
+    requestedFees: FeeStructureEntity[],
+    applicableByStudent: Map<string, string[]>,
     context: RequestContext,
   ): Promise<PreviewBillingSource[] | undefined> {
     if (process.env.BILLING_AGREEMENTS_ENABLED === 'false') return undefined;
     if (!this.agreementResolver) return undefined;
 
     try {
-      const requestedFeeTypes: string[] =
-        feeStructureIds.length > 0
-          ? [
-              ...new Set(
-                (await this.feeStructuresService.getByIds(schoolId, feeStructureIds, context))
-                  .map((fs) => fs.feeType as string | undefined)
-                  .filter((t) => typeof t === 'string' && t.length > 0) as string[],
-              ),
-            ]
-          : [];
-
-      // Requested structures, so the preview can name exactly which ones an
-      // agreement replaces rather than leaving the caller to guess (#465).
-      const requested = feeStructureIds.length > 0
-        ? await this.feeStructuresService.getByIds(schoolId, feeStructureIds, context)
-        : [];
-
       const memo: AgreementResolutionMemo = new Map();
       const today = todayIsoDate();
       const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
       return await Promise.all(
         studentIds.map(async (studentId) => {
+          const applicableIds = applicableByStudent.get(studentId);
+          const requested = applicableIds
+            ? requestedFees.filter((fs) => applicableIds.includes(fs.feeStructureId))
+            : requestedFees;
+          const requestedFeeTypes = [
+            ...new Set(
+              requested
+                .map((fs) => fs.feeType as string | undefined)
+                .filter((t): t is string => typeof t === 'string' && t.length > 0),
+            ),
+          ];
           const resolved = await this.agreementResolver!.getActiveAgreementForStudent(
             studentId,
             schoolId,
@@ -3688,6 +4408,42 @@ export class InvoicesService {
     assertNoReceivableLines(items);
   }
 
+  /**
+   * What a bulk run does with one student before pricing them, in the order
+   * every bulk path applies it: skip them when no requested fee applies to
+   * their grade and enrollment type, skip them when an invoice already bills
+   * their applicable fees (`findBulkDuplicate`), otherwise bill the
+   * applicable fees. Shared by the sync run, the worker and `bulkPreview`.
+   */
+  async resolveBulkStudent(
+    schoolId: string,
+    studentId: string,
+    feeStructures: FeeStructureEntity[],
+    dto: {
+      billingPeriod?: string;
+      academicYear?: string;
+      customLineItems?: ReadonlyArray<{ name: string; feeType: AdHocFeeType }>;
+    },
+    context: RequestContext,
+    gradeMemo: StudentGradeMemo,
+    enrollmentMemo?: EnrollmentTypeMemo,
+  ): Promise<BulkStudentResolution> {
+    // #477 — bill each student only the fees their grade and enrollment type
+    // allow. The operator selects fees for a cohort, not for one named
+    // student, so a fee that does not apply is dropped rather than failing
+    // the student. Nothing applicable at all means nothing to bill.
+    const applicableFeeIds = await this.resolveApplicableFeeIds(
+      schoolId, studentId, feeStructures, context, gradeMemo, enrollmentMemo,
+    );
+    if (applicableFeeIds === null) return { status: 'no_applicable_fees' };
+
+    const applicableFees = feeStructures.filter(fs => applicableFeeIds.includes(fs.feeStructureId));
+    const duplicate = await this.findBulkDuplicate(studentId, applicableFees, dto, context);
+    if (duplicate) return { status: 'duplicate', ...duplicate };
+
+    return { status: 'billable', applicableFeeIds };
+  }
+
   async generateBulk(
     schoolId: string,
     dto: {
@@ -3707,7 +4463,7 @@ export class InvoicesService {
   ): Promise<BulkGenerateSyncResult> {
     const BATCH_SIZE = 10;
     const SYNC_LIMIT = 25;
-    const errors: string[] = [];
+    const errors: BulkGenerateError[] = [];
     const invoiceIds: string[] = [];
     const skippedStudents: BulkSkippedStudent[] = [];
 
@@ -3778,6 +4534,8 @@ export class InvoicesService {
     // per-student applicability check below costs no extra round trips.
     const gradeMemo = createStudentGradeMemo();
     await this.seedStudentGradeMemo(schoolId, studentIds, context, gradeMemo);
+    const enrollmentMemo = createEnrollmentTypeMemo();
+    await this.seedEnrollmentTypeMemo(schoolId, feeStructures, dto.academicYear, studentIds, context, enrollmentMemo);
 
     // Process students in batches
     for (let i = 0; i < studentIds.length; i += BATCH_SIZE) {
@@ -3785,33 +4543,16 @@ export class InvoicesService {
 
       const results = await Promise.allSettled(
         batch.map(async (studentId: string): Promise<{ invoiceId: string } | { skip: BulkSkippedStudent }> => {
-          // Duplicate detection: check for existing active invoice with same fee structures + billing period
-          const duplicate = await this.findDuplicateInvoice(
-            schoolId,
-            studentId,
-            dto.feeStructureIds,
-            dto.billingPeriod,
-            context,
-            dto.customLineItems,
+          const resolution = await this.resolveBulkStudent(
+            schoolId, studentId, feeStructures, dto, context, gradeMemo, enrollmentMemo,
           );
-          if (duplicate) {
-            return { skip: { studentId, reason: 'duplicate', invoiceId: duplicate.invoiceId } };
-          }
-
-          // #477 — bill each student only the fees their grade allows. The
-          // operator selects fees for a cohort, not for one named student,
-          // so a fee that does not apply is dropped rather than failing the
-          // student. Nothing applicable at all means nothing to bill.
-          const applicableFeeIds = await this.resolveApplicableFeeIds(
-            schoolId,
-            studentId,
-            feeStructures,
-            context,
-            gradeMemo,
-          );
-          if (applicableFeeIds === null) {
+          if (resolution.status === 'no_applicable_fees') {
             return { skip: { studentId, reason: 'no_applicable_fees' } };
           }
+          if (resolution.status === 'duplicate') {
+            return { skip: { studentId, reason: 'duplicate', invoiceId: resolution.invoiceId } };
+          }
+          const applicableFeeIds = resolution.applicableFeeIds;
 
           try {
             const invoice = await this.generate(
@@ -3830,6 +4571,7 @@ export class InvoicesService {
               context,
               agreementMemo,
               siblingMemo,
+              { enrollmentType: enrollmentMemo.get(studentId) ?? null },
             );
             return { invoiceId: invoice.id };
           } catch (err) {
@@ -3840,14 +4582,14 @@ export class InvoicesService {
         }),
       );
 
-      for (const result of results) {
+      results.forEach((result, j) => {
         if (result.status === 'fulfilled') {
           if ('skip' in result.value) skippedStudents.push(result.value.skip);
           else invoiceIds.push(result.value.invoiceId);
         } else {
-          errors.push(result.reason?.message || 'Unknown error');
+          errors.push({ studentId: batch[j], reason: result.reason?.message || 'Unknown error' });
         }
-      }
+      });
     }
 
     this.logger.log(
@@ -3926,7 +4668,7 @@ export class InvoicesService {
     // 1b. EPIC-FB settled semantics hook — same partition/suppress/append
     // as generate(); the worker passes ONE memo per job. Runs before the
     // step-4 gradeLevel snapshot (PR-CA convention). A 409 AGREEMENT_ACTIVE
-    // thrown here is recorded by the worker as a per-student failure.
+    // thrown here is recorded by the worker as an agreement_blocked skip.
     const billingDate = dto.issuedDate || new Date().toISOString().split('T')[0];
     // The worker never bypasses (overrideAgreement is a manual-path affordance
     // only), so planAgreementPricing returns a plan or null here — but handle
@@ -3942,79 +4684,18 @@ export class InvoicesService {
     );
     const bypassMarker = isBypassMarker(planOrBypass) ? planOrBypass : null;
     const agreementPlan = isBypassMarker(planOrBypass) ? null : planOrBypass;
-    const suppressedIdSet = new Set(agreementPlan?.suppressedFeeStructureIds ?? []);
-    const billableFeeStructures = agreementPlan
-      ? feeStructures.filter((fs) => !suppressedIdSet.has(fs.feeStructureId))
-      : feeStructures;
 
-    // 2. Discount map + line items (identical to generate()).
-    const discountMap = new Map<string, { amount: number; reason?: string }>();
-    if (dto.discounts) {
-      for (const d of dto.discounts) {
-        discountMap.set(d.feeStructureId, { amount: d.amount, reason: d.reason });
-      }
-    }
-    const lineItems: InvoiceLineItemData[] = billableFeeStructures.map((fs) => {
-      const discount = discountMap.get(fs.feeStructureId);
-      const discountAmt = discount?.amount ?? 0;
-      const quantity = 1;
-      const subtotal = fs.amount * quantity;
-      const afterDiscount = subtotal - discountAmt;
-      const taxAmount = afterDiscount > 0 ? Math.round(afterDiscount * fs.taxRate) / 100 : 0;
-      const total = afterDiscount + taxAmount;
-      return {
-        id: uuid(),
-        feeStructureId: fs.feeStructureId,
-        feeStructureVersion: fs.version,
-        feeType: fs.feeType,
-        description: fs.name,
-        amount: fs.amount,
-        quantity,
-        discount: discountAmt,
-        discountReason: discount?.reason,
-        taxRate: fs.taxRate,
-        taxType: fs.taxType,
-        taxAmount: Math.round(taxAmount * 100) / 100,
-        total: Math.round(total * 100) / 100,
-      };
-    });
-    // FB-5.2 — identical hook to generate(): sibling rules over the
-    // standard lines, before the agreement/custom appends and the totals.
-    await this.applySiblingRuleDiscounts(
-      schoolId,
-      dto.studentId,
-      lineItems,
-      billableFeeStructures,
-      dto.academicYear,
-      context,
-      siblingMemo,
-    );
-    if (agreementPlan) {
-      lineItems.push(...agreementPlan.agreementLines);
-    }
-    if (dto.customLineItems && dto.customLineItems.length > 0) {
-      lineItems.push(...buildCustomLineItems(dto.customLineItems));
-    }
-
-    // 3. Totals + tax summary (identical to generate()).
-    const subtotal = lineItems.reduce((sum, li) => sum + li.amount * li.quantity, 0);
-    const discountTotal = lineItems.reduce((sum, li) => sum + li.discount, 0);
-    const taxTotal = lineItems.reduce((sum, li) => sum + li.taxAmount, 0);
-    const grandTotal = lineItems.reduce((sum, li) => sum + li.total, 0);
-    const taxGroups = new Map<string, { taxableAmount: number; taxRate: number; taxAmount: number }>();
-    for (const li of lineItems) {
-      const tt = li.taxType || 'none';
-      const existing = taxGroups.get(tt) || { taxableAmount: 0, taxRate: li.taxRate, taxAmount: 0 };
-      existing.taxableAmount += li.amount * li.quantity - li.discount;
-      existing.taxAmount += li.taxAmount;
-      taxGroups.set(tt, existing);
-    }
-    const taxSummary = Array.from(taxGroups.entries()).map(([taxType, data]) => ({
-      taxType,
-      taxableAmount: Math.round(data.taxableAmount * 100) / 100,
-      taxRate: data.taxRate,
-      taxAmount: Math.round(data.taxAmount * 100) / 100,
-    }));
+    // 2–3. Lines, totals and tax summary — the builder generate() uses.
+    const { lineItems, subtotal, discountTotal, taxTotal, grandTotal, taxSummary } =
+      await this.buildInvoiceLines(
+        schoolId,
+        dto.studentId,
+        feeStructures,
+        agreementPlan,
+        dto,
+        context,
+        siblingMemo,
+      );
 
     // 4. Resolve student + account. The studentInfo HTTP call is per-
     //    student (we don't cache here because the worker passes
@@ -4398,12 +5079,13 @@ export class InvoicesService {
   }
 
   /**
-   * The active invoice that makes billing this student again a duplicate:
-   * same student + fee structures + billing period. Null when there is none.
+   * The active or paid invoice that makes billing this student again a
+   * duplicate: same student and billing period, already billing any of the
+   * requested fees (named in `feeStructureIds`). Null when there is none.
    *
-   * The one duplicate check behind single generation, `bulkPreview`, the sync
-   * bulk path and the bulk worker, so the invoice a bulk skip names is the
-   * invoice that caused it.
+   * The same-period guard behind single generation and the invoice preview;
+   * the bulk paths and the billable-fees read apply the same rule
+   * (`findPeriodDuplicate`) to the scan they already hold.
    *
    * Round-3 C3 — reads the student's GSI2 invoice partition to exhaustion
    * via the review-F2 helper (page size 100, 25-page cap → 409
@@ -4418,50 +5100,57 @@ export class InvoicesService {
     billingPeriod: string | undefined,
     context: RequestContext,
     adHocLines?: ReadonlyArray<{ name: string; feeType: AdHocFeeType }>,
-  ): Promise<{ invoiceId: string; invoiceNumber: string } | null> {
+  ): Promise<{ invoiceId: string; invoiceNumber: string; feeStructureIds: string[] } | null> {
     if (!billingPeriod) return null; // No billing period → no duplicate check
 
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-
-    const invoices = await this.queryStudentInvoicesExhaustive(
-      client,
-      studentId,
-      undefined,
-      undefined,
-      undefined,
-      false,
-      context,
-    );
-
-    const activeStatuses = new Set(['draft', 'issued', 'partially_paid', 'overdue']);
-
-    // Ad-hoc lines carry a DERIVED `feeStructureId` (see `adHocLineId`), so an
-    // identical ad-hoc charge has the same id on every invoice. Before it was
-    // derived it was random per line, so "Lost library book — 500" could be
-    // billed twice in one period and this guard saw two unrelated fees.
-    const adHocIds = (adHocLines ?? []).map(l => adHocLineId(l.feeType, l.name));
-
-    const duplicate = invoices.find(inv => {
-      if (!activeStatuses.has(inv.status)) return false;
-      if (inv.billingPeriod !== billingPeriod) return false;
-      // Check if invoice covers the same fee structures. `lineItems` is
-      // defensive-defaulted (same as the one-time-fee guard in `generate`):
-      // a row without line items covers no fee, so it can never duplicate.
-      const invFeeIds = new Set((inv.lineItems ?? []).map(li => li.feeStructureId));
-
-      // Two INDEPENDENT duplicate conditions, OR'd — not one combined set.
-      // Folding the ad-hoc ids into the `every(...)` would LOOSEN the guard:
-      // adding any new ad-hoc line would make `every` fail, so a second
-      // invoice for the same period could re-bill the tuition alongside it.
-      //   - catalogued: the original rule, unchanged.
-      //   - adHocOverlap: the same one-off charge billed twice in one period.
-      const catalogued = feeStructureIds.every(id => invFeeIds.has(id));
-      const adHocOverlap = adHocIds.some(id => invFeeIds.has(id));
-      return catalogued || adHocOverlap;
-    });
+    const invoices = await this.scanStudentInvoices(studentId, context);
+    const duplicate = findPeriodDuplicate(invoices, feeStructureIds, billingPeriod, adHocLines);
     return duplicate
-      ? { invoiceId: duplicate.invoiceId, invoiceNumber: duplicate.invoiceNumber }
+      ? {
+          invoiceId: duplicate.invoiceId,
+          invoiceNumber: duplicate.invoiceNumber,
+          feeStructureIds: billedFeeIds(duplicate, feeStructureIds),
+        }
       : null;
+  }
+
+  /** Every invoice row for the student (GSI2, read to exhaustion). */
+  private async scanStudentInvoices(studentId: string, context: RequestContext): Promise<InvoiceEntity[]> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    return this.queryStudentInvoicesExhaustive(client, studentId, undefined, undefined, undefined, false, context);
+  }
+
+  /**
+   * The invoice a bulk run treats as already billing this student: one in
+   * the period covering the student's own applicable fees (not the whole
+   * batch's — a batch with a grade-2-only fee would otherwise never match a
+   * grade-3 student's invoice, and re-bill them), else one billing an
+   * applicable one-time fee this academic year. One scan answers both.
+   */
+  async findBulkDuplicate(
+    studentId: string,
+    applicableFees: FeeStructureEntity[],
+    dto: {
+      billingPeriod?: string;
+      academicYear?: string;
+      customLineItems?: ReadonlyArray<{ name: string; feeType: AdHocFeeType }>;
+    },
+    context: RequestContext,
+  ): Promise<{ invoiceId: string; invoiceNumber: string } | null> {
+    const oneTimeIds = applicableFees.filter(fs => fs.frequency === 'one_time').map(fs => fs.feeStructureId);
+    if (!dto.billingPeriod && (oneTimeIds.length === 0 || !dto.academicYear)) return null;
+
+    const invoices = await this.scanStudentInvoices(studentId, context);
+    const period = findPeriodDuplicate(
+      invoices,
+      applicableFees.map(fs => fs.feeStructureId),
+      dto.billingPeriod,
+      dto.customLineItems,
+    );
+    if (period) return { invoiceId: period.invoiceId, invoiceNumber: period.invoiceNumber };
+
+    const [oneTime] = findBilledOneTimeFees(invoices, oneTimeIds, dto.academicYear).values();
+    return oneTime ? { invoiceId: oneTime.invoiceId, invoiceNumber: oneTime.invoiceNumber } : null;
   }
 
   /**

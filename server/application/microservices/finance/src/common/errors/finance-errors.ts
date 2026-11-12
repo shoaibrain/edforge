@@ -77,6 +77,13 @@ export const FinanceErrors = {
   // academics. Refused (503, retryable) rather than billing a batch that is
   // silently missing that grade.
   STUDENT_ROSTER_UNAVAILABLE: 'STUDENT_ROSTER_UNAVAILABLE',
+  // A requested fee is limited to some enrollment types and the students'
+  // enrollment types could not be read from academics. Refused (503) rather
+  // than billing the fee to every student.
+  ENROLLMENT_TYPES_UNAVAILABLE: 'ENROLLMENT_TYPES_UNAVAILABLE',
+  // A fee structure identical to an active one (same year, name, type,
+  // amount, frequency and grades) already exists. The 409 names it.
+  FEE_STRUCTURE_DUPLICATE: 'FEE_STRUCTURE_DUPLICATE',
 
   // Gateway errors
   GATEWAY_NOT_FOUND: 'GATEWAY_NOT_FOUND',

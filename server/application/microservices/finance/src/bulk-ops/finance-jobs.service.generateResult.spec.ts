@@ -11,7 +11,7 @@
 import { Logger } from '@nestjs/common';
 import { FinanceJobsService } from './finance-jobs.service';
 import { RESULT_CHUNK_SIZE, type FinanceJobEntity } from '../common/entities/finance-job.entity';
-import type { BulkSkippedStudent } from '../invoices/bulk-generate-result';
+import type { BulkSkippedStudent } from '@aibrains/shared-types';
 
 const TENANT = '11111111-1111-4111-8111-111111111111';
 const SCHOOL = '22222222-2222-4222-8222-222222222222';
