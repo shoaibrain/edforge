@@ -18,6 +18,7 @@ import {
 import { LedgerEntryEntity, createLedgerEntryEntity } from '../common/entities/ledger-entry.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import { billingAccountEntityToDto } from '../common/mappers/billing-account.mapper';
+import { localIsoDate } from '../common/utils/local-date.util';
 import type {
   BillingAccount,
   StudentAccountSummary,
@@ -722,7 +723,7 @@ export class StudentAccountsService {
           credit: 0,
         };
 
-    const { ledgerEntries, items } = this.buildCompositeLedgerTransactItems(
+    const { ledgerEntries, items } = await this.buildCompositeLedgerTransactItems(
       account,
       [ledgerInput],
       context,
@@ -796,6 +797,17 @@ export class StudentAccountsService {
   }
 
   /**
+   * The school's local day for a ledger entry written now. Ledger dates feed
+   * statement periods and month boundaries as plain `YYYY-MM-DD` strings, so
+   * a Kathmandu payment at 00:30 must be dated that day, not the UTC day
+   * before. Identity being unreachable degrades to the UTC day rather than
+   * blocking the payment (`getTenantTimezone` never throws).
+   */
+  private async ledgerDate(context: RequestContext): Promise<string> {
+    return localIsoDate(await this.identityClient.getTenantTimezone(context));
+  }
+
+  /**
    * Sprint C2.B.T4 — build the two TransactWriteItems ops that record a
    * ledger entry and update the account balance, WITHOUT executing them.
    *
@@ -814,7 +826,7 @@ export class StudentAccountsService {
    * Standalone callers that DON'T want to fold into a larger transaction
    * keep using `recordLedgerEntry` (below) which executes the items inline.
    */
-  buildLedgerEntryTransactItems(
+  async buildLedgerEntryTransactItems(
     accountEntity: BillingAccountEntity,
     entryType: LedgerEntryType,
     referenceId: string,
@@ -822,13 +834,13 @@ export class StudentAccountsService {
     debit: number,
     credit: number,
     context: RequestContext,
-  ): {
+  ): Promise<{
     ledgerEntry: LedgerEntryEntity;
     items: NonNullable<TransactWriteCommandInput['TransactItems']>;
-  } {
+  }> {
     const newBalance = accountEntity.balance + debit - credit;
     const newTotalPaid = accountEntity.totalPaid + credit;
-    const date = new Date().toISOString().split('T')[0];
+    const date = await this.ledgerDate(context);
 
     const ledgerEntry = createLedgerEntryEntity(
       context.tenantId,
@@ -918,7 +930,7 @@ export class StudentAccountsService {
    * The original `buildLedgerEntryTransactItems` remains for
    * single-row callers — they don't move.
    */
-  buildCompositeLedgerTransactItems(
+  async buildCompositeLedgerTransactItems(
     accountEntity: BillingAccountEntity,
     inputs: ReadonlyArray<{
       entryType: LedgerEntryType;
@@ -928,11 +940,11 @@ export class StudentAccountsService {
       credit: number;
     }>,
     context: RequestContext,
-  ): {
+  ): Promise<{
     ledgerEntries: LedgerEntryEntity[];
     items: NonNullable<TransactWriteCommandInput['TransactItems']>;
     summedDelta: number;
-  } {
+  }> {
     if (inputs.length === 0) {
       throw new Error(
         'buildCompositeLedgerTransactItems: inputs[] must contain at least one ledger entry',
@@ -940,7 +952,7 @@ export class StudentAccountsService {
     }
 
     const tableName = this.dynamoDBClient.getTableName();
-    const date = new Date().toISOString().split('T')[0];
+    const date = await this.ledgerDate(context);
     const nowIso = new Date().toISOString();
 
     // Compute running balance per entry + summed delta + summed credit.
@@ -1036,7 +1048,7 @@ export class StudentAccountsService {
     context: RequestContext,
   ): Promise<LedgerEntryEntity> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const { ledgerEntry, items } = this.buildLedgerEntryTransactItems(
+    const { ledgerEntry, items } = await this.buildLedgerEntryTransactItems(
       accountEntity,
       entryType,
       referenceId,

@@ -120,7 +120,7 @@ function makeService(invoice: InvoiceEntity, account: BillingAccountEntity | nul
   // The REAL builder — buildLedgerEntryTransactItems only needs getTableName.
   const studentAccounts = new StudentAccountsService(
     dynamoDBClient as any,
-    {} as any,
+    { getTenantTimezone: jest.fn().mockResolvedValue(null) } as any,
     {} as any,
   );
   const service = new InvoicesService(

@@ -107,6 +107,7 @@ describe('StatementsService.getStatement', () => {
       getWorkspaceSettings: jest
         .fn()
         .mockResolvedValue({ regional: { defaultCurrency: 'NPR' } }),
+      getTenantTimezone: jest.fn().mockResolvedValue(null),
     };
     service = new StatementsService(
       ddb,
@@ -413,6 +414,35 @@ describe('StatementsService.getStatement', () => {
 
     expect(res.periodTo).toBe(today);
     expect(res.periodFrom).toBe(`${today.slice(0, 7)}-01`);
+  });
+
+  describe('the school day, not the UTC day', () => {
+    // 2026-11-30T18:45Z is 00:30 on 1 December in Kathmandu (UTC+05:45).
+    beforeEach(() => {
+      jest.useFakeTimers({
+        now: new Date('2026-11-30T18:45:00Z'),
+        doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'],
+      });
+    });
+    afterEach(() => jest.useRealTimers());
+
+    it('ends the default period on the Kathmandu day, starting a new month', async () => {
+      identity.getTenantTimezone.mockResolvedValue('Asia/Kathmandu');
+
+      const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx);
+
+      expect(res.periodTo).toBe('2026-12-01');
+      expect(res.periodFrom).toBe('2026-12-01');
+    });
+
+    it('falls back to the UTC day when the tenant timezone is unknown', async () => {
+      identity.getTenantTimezone.mockResolvedValue(null);
+
+      const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx);
+
+      expect(res.periodTo).toBe('2026-11-30');
+      expect(res.periodFrom).toBe('2026-11-01');
+    });
   });
 
   it('flags truncated rather than silently reporting a partial period', async () => {

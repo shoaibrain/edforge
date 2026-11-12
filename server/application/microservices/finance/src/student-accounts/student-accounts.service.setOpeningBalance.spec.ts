@@ -88,7 +88,7 @@ function buildService(): { service: StudentAccountsService; mocks: Mocks } {
     updateItem: jest.fn().mockResolvedValue({}),
     transactWrite: jest.fn().mockResolvedValue(undefined),
   };
-  const identityClient: any = {};
+  const identityClient: any = { getTenantTimezone: jest.fn().mockResolvedValue(null) };
   const financeAudit: any = {
     emit: jest.fn().mockResolvedValue(undefined),
   };

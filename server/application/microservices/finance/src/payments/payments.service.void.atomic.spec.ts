@@ -107,7 +107,10 @@ function build(rows: Array<{ entityKey: string }>) {
     getTableName: jest.fn().mockReturnValue(TABLE),
   };
   const realInvoices = Object.assign(Object.create(InvoicesService.prototype), { dynamoDBClient });
-  const realAccounts = Object.assign(Object.create(StudentAccountsService.prototype), { dynamoDBClient });
+  const realAccounts = Object.assign(Object.create(StudentAccountsService.prototype), {
+    dynamoDBClient,
+    identityClient: { getTenantTimezone: jest.fn().mockResolvedValue(null) },
+  });
   const invoicesService: any = {
     buildReversePaymentTransactItem: (...a: any[]) => realInvoices.buildReversePaymentTransactItem(...a),
   };
