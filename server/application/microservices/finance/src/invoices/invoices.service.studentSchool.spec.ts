@@ -1,0 +1,141 @@
+/**
+ * F-19 / FIN-1.12 — single-invoice generation, preview and billable fees
+ * refuse a student whom academics places at another school
+ * (404 STUDENT_NOT_IN_SCHOOL). Setup borrowed from
+ * invoices.service.generate.gradeLevel.spec.ts.
+ */
+
+import { Logger } from '@nestjs/common';
+import { InvoicesService } from './invoices.service';
+
+const TENANT_ID = 'tenant-uuid';
+const SCHOOL_ID = 'school-uuid';
+const STUDENT_ID = 'student-uuid';
+const ACCOUNT_ID = 'account-uuid';
+
+const ctx = {
+  tenantId: TENANT_ID,
+  userId: 'user-1',
+  jwtToken: 'jwt',
+  role: 'TenantAdmin',
+  schoolId: SCHOOL_ID,
+} as any;
+
+function makeFeeStructure(opts: { gradeLevels?: string[] } = {}) {
+  return {
+    feeStructureId: 'fs-1',
+    name: 'Monthly Tuition',
+    amount: 1000,
+    quantity: 1,
+    feeType: 'tuition',
+    frequency: 'monthly', // NOT one_time → skips duplicate-detection scan
+    gradeLevels: opts.gradeLevels ?? [], // empty → no per-grade restriction
+    taxRate: 0,
+    taxType: 'none',
+    version: 1,
+  };
+}
+
+function makeDto(overrides: Partial<{ gradeLevel: string; enrollmentId: string }> = {}) {
+  return {
+    studentId: STUDENT_ID,
+    feeStructureIds: ['fs-1'],
+    academicYear: '2025-2026',
+    dueDate: '2026-08-15',
+    enrollmentId: 'enr-1', // bypass duplicate-detection too (defensive)
+    ...overrides,
+  } as any;
+}
+
+describe('InvoicesService — a student of another school is refused (FIN-1.12)', () => {
+  let service: InvoicesService;
+  let dynamoDBClient: any;
+  let identityClient: any;
+  let feeStructuresService: any;
+  let studentAccountsService: any;
+  let sequenceService: any;
+  let tenantSettings: any;
+  let warnSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    dynamoDBClient = {
+      getClient: jest.fn().mockResolvedValue({}),
+      getItem: jest.fn().mockResolvedValue(null),
+      putItem: jest.fn().mockResolvedValue(undefined),
+      query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
+    };
+    identityClient = {
+      getStudentInfo: jest.fn(),
+      getSchoolName: jest.fn().mockResolvedValue('Test School'),
+    };
+    feeStructuresService = {
+      getByIds: jest.fn().mockResolvedValue([makeFeeStructure()]),
+      listActiveForYear: jest.fn().mockResolvedValue([makeFeeStructure()]),
+      getFeeFamilies: jest.fn().mockResolvedValue(new Map()),
+    };
+    studentAccountsService = {
+      getOrCreate: jest.fn().mockResolvedValue({
+        accountId: ACCOUNT_ID,
+        studentId: STUDENT_ID,
+      }),
+    };
+    sequenceService = {
+      nextInvoiceNumber: jest.fn().mockResolvedValue('INV-2026-0001'),
+    };
+    tenantSettings = {
+      getCurrency: jest.fn().mockResolvedValue('NPR'),
+    };
+
+    service = new InvoicesService(
+      dynamoDBClient,
+      {
+        // Fire-and-forget event emitter — tested elsewhere; here we
+        // just need it not to throw.
+        publishInvoiceGenerated: jest.fn().mockResolvedValue(undefined),
+        publishInvoiceIssued: jest.fn().mockResolvedValue(undefined),
+      } as any,
+      identityClient,
+      tenantSettings,
+      sequenceService,
+      feeStructuresService,
+      studentAccountsService,
+
+      { optimize: jest.fn(async (u) => u) } as any, // pdfLogoOptimizer (Plan §5d)
+    );
+
+    warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+  });
+
+  const OTHER_SCHOOL = 'other-school-uuid';
+  const studentAt = (schoolId?: string) =>
+    identityClient.getStudentInfo.mockResolvedValue({ studentId: STUDENT_ID, schoolId, firstName: 'A', lastName: 'B', gradeLevel: '5' });
+  const refusal = { response: expect.objectContaining({ code: 'STUDENT_NOT_IN_SCHOOL' }) };
+
+  it('generate refuses before any write', async () => {
+    studentAt(OTHER_SCHOOL);
+    await expect(service.generate(SCHOOL_ID, makeDto(), ctx)).rejects.toMatchObject(refusal);
+    expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
+    expect(studentAccountsService.getOrCreate).not.toHaveBeenCalled();
+    expect(sequenceService.nextInvoiceNumber).not.toHaveBeenCalled();
+  });
+
+  it('preview refuses', async () => {
+    studentAt(OTHER_SCHOOL);
+    await expect(service.previewInvoice(SCHOOL_ID, makeDto(), ctx)).rejects.toMatchObject(refusal);
+  });
+
+  it('billable fees refuses', async () => {
+    studentAt(OTHER_SCHOOL);
+    await expect(service.getBillableFees(SCHOOL_ID, STUDENT_ID, { academicYear: '2025-2026' }, ctx)).rejects.toMatchObject(refusal);
+  });
+
+  it('a student of this school is previewed as before', async () => {
+    studentAt(SCHOOL_ID);
+    await expect(service.previewInvoice(SCHOOL_ID, makeDto(), ctx)).resolves.toMatchObject({ blockers: [] });
+  });
+
+  it('generate still works for a student of this school', async () => {
+    studentAt(SCHOOL_ID);
+    await expect(service.generate(SCHOOL_ID, makeDto(), ctx)).resolves.toBeDefined();
+  });
+});

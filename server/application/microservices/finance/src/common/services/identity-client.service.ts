@@ -696,6 +696,8 @@ export class IdentityClientService {
     context: RequestContext,
   ): Promise<{
     studentId: string;
+    /** The student's school (academics `primarySchoolId`). */
+    schoolId?: string;
     firstName: string;
     lastName: string;
     gradeLevel: string;
@@ -712,6 +714,7 @@ export class IdentityClientService {
       const d = response.data;
       return {
         studentId: d.studentId,
+        schoolId: d.schoolId || undefined,
         firstName: d.firstName,
         lastName: d.lastName,
         gradeLevel: d.currentGradeLevel || d.gradeLevel || '',

@@ -7,6 +7,8 @@
 export const FinanceErrors = {
   // Access: the route needs TenantAdmin or a finance-staff role at the school.
   FINANCE_STAFF_REQUIRED: 'FINANCE_STAFF_REQUIRED',
+  // The student belongs to another school than the one in the URL (F-19).
+  STUDENT_NOT_IN_SCHOOL: 'STUDENT_NOT_IN_SCHOOL',
 
   // Invoice errors
   INVOICE_NOT_FOUND: 'INVOICE_NOT_FOUND',
