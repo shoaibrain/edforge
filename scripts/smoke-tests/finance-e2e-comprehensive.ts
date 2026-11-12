@@ -15,16 +15,19 @@
  *
  * NOTE: Test data is intentionally preserved (no cleanup) for UI validation.
  *
+ * DEV TENANT ONLY — never run against the pilot. See README.md in this directory.
+ *
  * Usage:
- *   TENANT_ADMIN_TOKEN="<jwt>" SCHOOL_ID="<id>" STUDENT_ID="<id>" \
+ *   API_BASE_URL="<api-base-url>" TENANT_ADMIN_TOKEN="<jwt>" SCHOOL_ID="<id>" \
+ *   STUDENT_ID="<id>" ACADEMIC_YEAR_ID="<yearId>" \
  *     npx ts-node scripts/smoke-tests/finance-e2e-comprehensive.ts
  *
- * Optional env:
- *   API_BASE_URL    — defaults to prod gateway
- *   ACADEMIC_YEAR_ID — if provided, used in fee structure creation
+ * All five variables are required. ACADEMIC_YEAR_ID is the academic year's
+ * `yearId` (not `id`).
  */
 
 import axios, { AxiosInstance, AxiosResponse, InternalAxiosRequestConfig } from 'axios';
+import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -32,15 +35,17 @@ import * as path from 'path';
 // CONFIGURATION
 // ============================================================================
 
-const BASE_URL = process.env.API_BASE_URL || 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
-const SCHOOL_ID = process.env.SCHOOL_ID || '45eaa374-824e-4704-8b49-6866657f6f66';
-const STUDENT_ID = process.env.STUDENT_ID || '2ac80ece-49af-4cf4-829f-e69a5a06b4c5';
+const BASE_URL = process.env.API_BASE_URL || '';
+const SCHOOL_ID = process.env.SCHOOL_ID || '';
+const STUDENT_ID = process.env.STUDENT_ID || '';
 const TOKEN = process.env.TENANT_ADMIN_TOKEN || ''; // export TENANT_ADMIN_TOKEN=<Cognito ID token>; never paste a token into this file;
-const ACADEMIC_YEAR_ID = process.env.ACADEMIC_YEAR_ID || 'f83763de-645f-4dc3-aa63-b7f7b091a5d7';
+const ACADEMIC_YEAR_ID = process.env.ACADEMIC_YEAR_ID || '';
 
+if (!BASE_URL) { console.error('API_BASE_URL is required'); process.exit(1); }
 if (!TOKEN) { console.error('TENANT_ADMIN_TOKEN is required'); process.exit(1); }
 if (!SCHOOL_ID) { console.error('SCHOOL_ID is required'); process.exit(1); }
 if (!STUDENT_ID) { console.error('STUDENT_ID is required'); process.exit(1); }
+if (!ACADEMIC_YEAR_ID) { console.error('ACADEMIC_YEAR_ID is required (the academic year\'s yearId)'); process.exit(1); }
 
 // ============================================================================
 // TYPES
@@ -149,6 +154,22 @@ function truncate(str: string, maxLen: number): string {
 
 function financePath(subpath: string): string {
   return `/finance/schools/${SCHOOL_ID}${subpath}`;
+}
+
+const LIST_PAGE_SIZE = 100;
+const LIST_MAX_PAGES = 200;
+
+async function listAll(listPath: string): Promise<{ status: number; items: any[] }> {
+  const items: any[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < LIST_MAX_PAGES; page++) {
+    const res = await api.get(listPath, { params: { limit: LIST_PAGE_SIZE, ...(cursor ? { cursor } : {}) } });
+    if (res.status !== 200) return { status: res.status, items };
+    items.push(...(res.data?.items || []));
+    if (!res.data?.hasMore || !res.data?.lastEvaluatedKey) return { status: 200, items };
+    cursor = res.data.lastEvaluatedKey;
+  }
+  throw new Error(`${listPath} still has more pages after ${LIST_MAX_PAGES} pages of ${LIST_PAGE_SIZE}`);
 }
 
 function financeGlobalPath(subpath: string): string {
@@ -342,11 +363,10 @@ async function main() {
 
   // Step 4: List fee structures
   await runStep('List fee structures — verify all 3 appear', async () => {
-    const res = await api.get(financePath('/fee-structures'));
-    if (res.status !== 200) {
-      return { passed: false, detail: `status=${res.status}` };
+    const { status, items } = await listAll(financePath('/fee-structures'));
+    if (status !== 200) {
+      return { passed: false, detail: `status=${status}` };
     }
-    const items = res.data?.items || [];
     const ourIds = [tuitionFeeId, admissionFeeId, examFeeId].filter(Boolean);
     const found = items.filter((fs: any) => ourIds.includes(fs.feeStructureId || fs.id));
     return {
@@ -459,11 +479,10 @@ async function main() {
 
   // Step 10: List discount rules
   await runStep('List discount rules — verify 2 exist', async () => {
-    const res = await api.get(financePath('/discount-rules'));
-    if (res.status !== 200) {
-      return { passed: false, detail: `status=${res.status}` };
+    const { status, items } = await listAll(financePath('/discount-rules'));
+    if (status !== 200) {
+      return { passed: false, detail: `status=${status}` };
     }
-    const items = res.data?.items || [];
     const ourIds = [scholarshipDiscountId, earlyPaymentDiscountId].filter(Boolean);
     const found = items.filter((r: any) => ourIds.includes(r.discountRuleId || r.id));
     return {
@@ -556,11 +575,10 @@ async function main() {
 
   // Step 14: Student accounts — verify student appears
   await runStep('List student accounts — verify test student appears', async () => {
-    const res = await api.get(financePath('/student-accounts'));
-    if (res.status !== 200) {
-      return { passed: false, detail: `status=${res.status}` };
+    const { status, items } = await listAll(financePath('/student-accounts'));
+    if (status !== 200) {
+      return { passed: false, detail: `status=${status}` };
     }
-    const items = res.data?.items || [];
     const found = items.find((a: any) => a.studentId === STUDENT_ID);
     if (found) {
       studentAccountId = found.studentAccountId || found.accountId || found.id;
@@ -606,11 +624,10 @@ async function main() {
   // Step 17: List invoices — verify appears with status=draft
   if (invoice1Id) {
     await runStep('List invoices — verify invoice 1 appears', async () => {
-      const res = await api.get(financePath('/invoices'));
-      if (res.status !== 200) {
-        return { passed: false, detail: `status=${res.status}` };
+      const { status, items } = await listAll(financePath('/invoices'));
+      if (status !== 200) {
+        return { passed: false, detail: `status=${status}` };
       }
-      const items = res.data?.items || [];
       const found = items.find((i: any) => (i.invoiceId || i.id) === invoice1Id);
       return {
         passed: !!found,
@@ -646,31 +663,28 @@ async function main() {
         billingPeriod: 'First Terminal Exam 2082',
         dueDate: futureDate(45),
         notes: 'First terminal examination fee for Baishakh-Shrawan 2082',
-      });
+      }, { headers: { 'Idempotency-Key': randomUUID() } });
 
       if ((res.status === 200 || res.status === 201) && res.data) {
         const generated = res.data.generated || 0;
-        // Try to capture the invoice ID from the response
-        if (res.data.invoiceIds && res.data.invoiceIds.length > 0) {
-          invoice2Id = res.data.invoiceIds[0];
-        }
         return {
           passed: generated > 0,
-          detail: `generated=${generated}, skipped=${res.data.skipped || 0}, invoiceId=${invoice2Id || 'N/A'}`,
+          detail: `generated=${generated}, skipped=${res.data.skipped || 0}`,
         };
       }
       return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
     });
 
-    // If bulk-generate didn't return invoice ID, find it by listing
+    // bulk-generate returns counts only, so find the invoice by listing
     if (!invoice2Id) {
       await runStep('Locate bulk-generated invoice 2', async () => {
-        const res = await api.get(financePath('/invoices?status=draft'));
-        if (res.status !== 200) {
-          return { passed: false, detail: `status=${res.status}` };
+        const { status, items } = await listAll(
+          financePath(`/invoices?status=draft&studentId=${STUDENT_ID}`),
+        );
+        if (status !== 200) {
+          return { passed: false, detail: `status=${status}` };
         }
-        const items = res.data?.items || [];
-        // Find the most recent draft invoice that isn't invoice1
+        // A draft invoice of the test student that isn't invoice1
         const candidates = items.filter((i: any) => (i.invoiceId || i.id) !== invoice1Id);
         if (candidates.length > 0) {
           invoice2Id = candidates[0].invoiceId || candidates[0].id;
@@ -904,46 +918,53 @@ async function main() {
     return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
   });
 
-  // Step 30: Apply credit note to invoice 2
+  // Step 30: Credit-note apply is disabled on purpose (CREDIT_NOTE_APPLY_DISABLED)
+  let invoice2AmountDueBeforeApply: number | undefined;
   if (creditNoteId && invoice2Id) {
-    await runStep('Apply credit note to invoice 2', async () => {
+    await runStep('Apply credit note to invoice 2 — refused (CREDIT_NOTE_APPLY_DISABLED)', async () => {
+      const before = await api.get(financePath(`/invoices/${invoice2Id}`));
+      if (before.status !== 200) {
+        return { passed: false, detail: `Could not read invoice 2 before apply: status=${before.status}` };
+      }
+      invoice2AmountDueBeforeApply = before.data?.amountDue;
+
       const res = await api.post(financePath(`/credit-notes/${creditNoteId}/apply`), {
         invoiceId: invoice2Id,
         amount: 500,
       });
 
-      if (res.status === 200 || res.status === 201) {
-        return {
-          passed: true,
-          detail: `Credit note applied, status=${res.data?.status}, remainingAmount=${res.data?.remainingAmount}`,
-        };
+      if (res.status !== 400) {
+        return { passed: false, detail: `expected 400, got ${res.status}: ${truncate(JSON.stringify(res.data), 300)}` };
       }
-      return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
+      if (res.data?.code !== 'CREDIT_NOTE_APPLY_DISABLED') {
+        return { passed: false, detail: `expected code CREDIT_NOTE_APPLY_DISABLED, got ${res.data?.code}` };
+      }
+      return { passed: true, detail: '400 CREDIT_NOTE_APPLY_DISABLED' };
     });
   } else {
-    skipStep('Apply credit note to invoice 2', 'Credit note or invoice 2 not available');
+    skipStep('Apply credit note to invoice 2 — refused', 'Credit note or invoice 2 not available');
   }
 
-  // Step 31: Verify invoice 2 amountDue reduced
-  if (invoice2Id && creditNoteId) {
-    await runStep('Verify invoice 2 amountDue reduced by credit', async () => {
+  // Step 31: The refused apply must not have touched invoice 2
+  if (invoice2Id && invoice2AmountDueBeforeApply !== undefined) {
+    await runStep('Verify invoice 2 amountDue unchanged after refused credit', async () => {
       const res = await api.get(financePath(`/invoices/${invoice2Id}`));
       if (res.status !== 200) {
         return { passed: false, detail: `status=${res.status}` };
       }
       const inv = res.data;
       return {
-        passed: true,
-        detail: `amountPaid=${inv.amountPaid}, amountDue=${inv.amountDue}, grandTotal=${inv.grandTotal}`,
+        passed: inv.amountDue === invoice2AmountDueBeforeApply,
+        detail: `amountDue before=${invoice2AmountDueBeforeApply}, after=${inv.amountDue}, grandTotal=${inv.grandTotal}`,
       };
     });
   } else {
-    skipStep('Verify invoice 2 amountDue reduced', 'Prerequisites not met');
+    skipStep('Verify invoice 2 amountDue unchanged after refused credit', 'Prerequisites not met');
   }
 
-  // Step 32: Ledger — credit note entry
+  // Step 32: Ledger still readable after the credit-note steps
   if (studentAccountId) {
-    await runStep('Student ledger — verify credit note entry', async () => {
+    await runStep('Student ledger — readable after credit note steps', async () => {
       const res = await api.get(financePath(`/student-accounts/${studentAccountId}/ledger`));
       if (res.status !== 200) {
         return { passed: false, detail: `status=${res.status}` };
@@ -951,11 +972,11 @@ async function main() {
       const items = res.data?.items || [];
       return {
         passed: items.length > 0,
-        detail: `${items.length} total ledger entries after credit note`,
+        detail: `${items.length} ledger entries on the first page`,
       };
     });
   } else {
-    skipStep('Student ledger — credit note entry', 'Student account not found');
+    skipStep('Student ledger — readable after credit note steps', 'Student account not found');
   }
 
   // ════════════════════════════════════════════════════════════════
