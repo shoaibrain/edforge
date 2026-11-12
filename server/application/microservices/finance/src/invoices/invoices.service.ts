@@ -2623,14 +2623,16 @@ export class InvoicesService {
         EntityKeyBuilder.billingAccount(schoolId, existing.studentId),
       );
       if (account) {
-        reversalItems = this.studentAccountsService.buildLedgerEntryTransactItems(
-          account,
-          dto.status === 'written_off' ? 'write_off' : 'adjustment',
-          invoiceId,
-          `Invoice ${existing.invoiceNumber} ${dto.status === 'written_off' ? 'written off' : 'cancelled'}`,
-          -existing.amountDue,
-          0,
-          context,
+        reversalItems = (
+          await this.studentAccountsService.buildLedgerEntryTransactItems(
+            account,
+            dto.status === 'written_off' ? 'write_off' : 'adjustment',
+            invoiceId,
+            `Invoice ${existing.invoiceNumber} ${dto.status === 'written_off' ? 'written off' : 'cancelled'}`,
+            -existing.amountDue,
+            0,
+            context,
+          )
         ).items;
       }
     }
@@ -2810,14 +2812,16 @@ export class InvoicesService {
       // place. With no billing account on file the invoice is issued without
       // a ledger entry, as before.
       const ledgerItems = account
-        ? this.studentAccountsService.buildLedgerEntryTransactItems(
-            account,
-            'invoice',
-            invoiceId,
-            `Invoice ${entity.invoiceNumber} issued`,
-            entity.grandTotal,
-            0,
-            context,
+        ? (
+            await this.studentAccountsService.buildLedgerEntryTransactItems(
+              account,
+              'invoice',
+              invoiceId,
+              `Invoice ${entity.invoiceNumber} issued`,
+              entity.grandTotal,
+              0,
+              context,
+            )
           ).items
         : [];
 

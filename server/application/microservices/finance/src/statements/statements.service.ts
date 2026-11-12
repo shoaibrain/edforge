@@ -12,6 +12,7 @@ import type { LedgerEntryEntity } from '../common/entities/ledger-entry.entity';
 import { FALLBACK_DEFAULTS } from '@aibrains/shared-types';
 import type { AccountStatement, StatementLine } from '@aibrains/shared-types';
 import { FinanceErrors } from '../common/errors/finance-errors';
+import { localIsoDate } from '../common/utils/local-date.util';
 
 const STATEMENT_PAGE_SIZE = 250;
 /**
@@ -34,10 +35,6 @@ const LEDGER_RANGE_START = 'LEDGER#';
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
-}
-
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
 }
 
 function firstOfMonth(date: string): string {
@@ -111,7 +108,8 @@ export class StatementsService {
       }
     }
 
-    const to = options.to ?? todayIso();
+    const today = await this.schoolToday(context);
+    const to = options.to ?? today;
     const from = options.from ?? firstOfMonth(to);
     if (from > to) {
       throw new BadRequestException({
@@ -151,7 +149,7 @@ export class StatementsService {
     // matching ledger row — a real defect. Surface it instead of reconciling
     // it: the statement is self-consistent either way, and quietly papering
     // over the second case is exactly how it would stay hidden.
-    if (complete && to >= todayIso() && Math.abs(closingBalance - account.balance) > 0.01) {
+    if (complete && to >= today && Math.abs(closingBalance - account.balance) > 0.01) {
       this.logger.warn(
         `getStatement: ledger-derived closing ${closingBalance} != account.balance ` +
           `${account.balance} (account=${accountId}) — GSI read lag, or a balance ` +
@@ -441,6 +439,15 @@ export class StatementsService {
         `statement marked truncated`,
     );
     return { delta: round2(delta), complete: false };
+  }
+
+  /**
+   * Today in the school's timezone, so the default period ends on the same
+   * day the ledger dates its entries by. Falls back to the UTC day when
+   * identity cannot say.
+   */
+  private async schoolToday(context: RequestContext): Promise<string> {
+    return localIsoDate(await this.identityClient.getTenantTimezone(context));
   }
 
   /**
