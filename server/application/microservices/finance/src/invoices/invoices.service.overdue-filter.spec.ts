@@ -128,7 +128,7 @@ describe('FB-0.1(c) — status=overdue list filter includes past-due partials', 
     const gsi2Calls = dynamoDBClient.queryGSI.mock.calls.filter(c => c[1] === 'GSI2');
     expect(gsi2Calls).toHaveLength(2);
     for (const call of gsi2Calls) {
-      expect(call[5]).toBe(EXPANDED_OVERDUE_FILTER);
+      expect(call[5]).toBe(`schoolId = :schoolId AND ${EXPANDED_OVERDUE_FILTER}`);
       expect(call[6][':partiallyPaid']).toBe('partially_paid');
     }
   });
