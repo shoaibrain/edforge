@@ -1038,19 +1038,52 @@ async function main() {
     skipStep('Process refund', 'Refund not created');
   }
 
-  // Step 36: Complete refund
+  // Step 36: Completing a request records a refund already made on the payment;
+  // it does not make one. Before the payment is refunded it is refused.
   if (refundId) {
-    await runStep('Complete refund', async () => {
-      const res = await api.post(financePath(`/refunds/${refundId}/complete`), {
-        gatewayRefundId: `E2E-REFUND-${Date.now()}`,
+    await runStep('Complete refund before the payment is refunded — refused', async () => {
+      const res = await api.post(financePath(`/refunds/${refundId}/complete`));
+      if (res.status !== 400) {
+        return { passed: false, detail: `expected 400, got ${res.status}: ${truncate(JSON.stringify(res.data), 300)}` };
+      }
+      if (res.data?.code !== 'REFUND_REQUEST_PAYMENT_NOT_REFUNDED') {
+        return { passed: false, detail: `expected code REFUND_REQUEST_PAYMENT_NOT_REFUNDED, got ${res.data?.code}` };
+      }
+      return { passed: true, detail: '400 REFUND_REQUEST_PAYMENT_NOT_REFUNDED' };
+    });
+  } else {
+    skipStep('Complete refund before the payment is refunded — refused', 'Refund not created');
+  }
+
+  // Step 37: Refund the payment itself for the requested amount
+  let payment1Refunded = false;
+  if (refundId && payment1Id) {
+    await runStep('Refund payment 1 for the requested amount', async () => {
+      const res = await api.post(financePath(`/payments/${payment1Id}/refund`), {
+        amount: 5000,
+        reason: 'Fee structure revision - excess amount collected',
       });
       if (res.status === 200 || res.status === 201) {
-        return { passed: true, detail: `status=${res.data?.status}` };
+        payment1Refunded = true;
+        return { passed: true, detail: `payment status=${res.data?.status}` };
       }
       return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
     });
   } else {
-    skipStep('Complete refund', 'Refund not created');
+    skipStep('Refund payment 1 for the requested amount', 'Refund request or payment 1 not available');
+  }
+
+  // Step 38: Complete refund — now allowed
+  if (refundId && payment1Refunded) {
+    await runStep('Complete refund', async () => {
+      const res = await api.post(financePath(`/refunds/${refundId}/complete`));
+      if ((res.status === 200 || res.status === 201) && res.data?.status === 'completed') {
+        return { passed: true, detail: `status=${res.data.status}` };
+      }
+      return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
+    });
+  } else {
+    skipStep('Complete refund', 'Payment 1 was not refunded');
   }
 
   // ════════════════════════════════════════════════════════════════
@@ -1061,7 +1094,7 @@ async function main() {
   console.log(`  PHASE 7: ${currentPhase}`);
   console.log('═'.repeat(64));
 
-  // Step 37: Void payment 2 on invoice 2
+  // Step 39: Void payment 2 on invoice 2
   if (payment2Id) {
     await runStep('Void partial payment on invoice 2', async () => {
       const res = await api.post(financePath(`/payments/${payment2Id}/void`), {
@@ -1087,7 +1120,7 @@ async function main() {
   console.log(`  PHASE 8: ${currentPhase}`);
   console.log('═'.repeat(64));
 
-  // Step 38: Cancel invoice 2
+  // Step 40: Cancel invoice 2
   if (invoice2Id) {
     await runStep('Cancel invoice 2', async () => {
       const res = await api.patch(financePath(`/invoices/${invoice2Id}`), {
@@ -1114,7 +1147,7 @@ async function main() {
   console.log(`  PHASE 9: ${currentPhase}`);
   console.log('═'.repeat(64));
 
-  // Step 39: Dashboard summary
+  // Step 41: Dashboard summary
   await runStep('Get dashboard summary', async () => {
     const res = await api.get(financePath('/dashboard/summary'));
     if (res.status !== 200) {
@@ -1129,7 +1162,7 @@ async function main() {
     };
   });
 
-  // Step 40: Dashboard with date filter
+  // Step 42: Dashboard with date filter
   await runStep('Dashboard with date filter', async () => {
     const from = new Date();
     from.setDate(from.getDate() - 90);
@@ -1142,7 +1175,7 @@ async function main() {
     };
   });
 
-  // Step 41: Export invoices CSV
+  // Step 43: Export invoices CSV
   await runStep('Export invoices CSV', async () => {
     const res = await api.get(financePath('/invoices/export'));
     const contentType = res.headers?.['content-type'] || '';
@@ -1152,7 +1185,7 @@ async function main() {
     };
   });
 
-  // Step 42: Export payments CSV
+  // Step 44: Export payments CSV
   await runStep('Export payments CSV', async () => {
     const res = await api.get(financePath('/payments/export'));
     const contentType = res.headers?.['content-type'] || '';
@@ -1170,7 +1203,7 @@ async function main() {
   console.log(`  PHASE 10: ${currentPhase}`);
   console.log('═'.repeat(64));
 
-  // Step 43: List payment gateways (public)
+  // Step 45: List payment gateways (public)
   await runStep('List payment gateways (public)', async () => {
     const res = await api.get(financePath('/payment-gateways'));
     if (res.status !== 200) {
@@ -1183,7 +1216,7 @@ async function main() {
     };
   });
 
-  // Step 44: List payment gateways (admin)
+  // Step 46: List payment gateways (admin)
   await runStep('List payment gateways (admin)', async () => {
     const res = await api.get(financePath('/payment-gateways/admin'));
     if (res.status !== 200) {
