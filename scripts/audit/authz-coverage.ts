@@ -52,6 +52,7 @@ const SERVICE_DIRS = ['identity', 'academics', 'finance'].map((s) =>
   path.join(REPO_ROOT, 'server/application/microservices', s, 'src'),
 );
 const ALLOWLIST_PATH = path.join(__dirname, 'authz-allowlist.txt');
+const FINANCE_MATRIX_PATH = path.join(__dirname, 'finance-access-matrix.txt');
 const BASELINE_PATH = path.join(__dirname, 'authz-baseline.txt');
 
 const HTTP_DECORATORS = new Set(['Get', 'Post', 'Put', 'Patch', 'Delete', 'Options', 'Head', 'All']);
@@ -68,6 +69,8 @@ interface RouteCoverage {
   routePath: string;
   guards: string[];
   authzDecorators: string[];
+  /** The `@RequirePermission({ resource, action })` literal, when present. */
+  permission?: { resource?: string; action?: string };
   classification: Classification;
   note?: string;
   key: string; // "METHOD /path"
@@ -103,6 +106,19 @@ function guardNames(args: ts.Expression[]): string[] {
   for (const a of args) {
     if (ts.isIdentifier(a)) out.push(a.text);
     else if (ts.isNewExpression(a) && ts.isIdentifier(a.expression)) out.push(a.expression.text);
+  }
+  return out;
+}
+
+/** `{ resource: 'billing', action: 'view', ... }` from a @RequirePermission(...) decorator. */
+function permissionArg(args: ts.Expression[]): { resource?: string; action?: string } | undefined {
+  const a = args[0];
+  if (!a || !ts.isObjectLiteralExpression(a)) return undefined;
+  const out: { resource?: string; action?: string } = {};
+  for (const prop of a.properties) {
+    if (!ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name)) continue;
+    const key = prop.name.text;
+    if ((key === 'resource' || key === 'action') && ts.isStringLiteral(prop.initializer)) out[key] = prop.initializer.text;
   }
   return out;
 }
@@ -157,6 +173,9 @@ export function analyzeSource(source: string, service: string, controllerLabel: 
           const sub = stringArg(httpDec.args as ts.Expression[]) ?? '';
           const methodGuards = decs.filter((d) => d.name === 'UseGuards').flatMap((d) => guardNames(d.args as ts.Expression[]));
           const methodAuthzDecorators = decs.filter((d) => AUTHZ_DECORATORS.has(d.name)).map((d) => d.name);
+          const permissionDec =
+            decs.find((d) => d.name === 'RequirePermission') ?? classDecs.find((d) => d.name === 'RequirePermission');
+          const permission = permissionDec ? permissionArg(permissionDec.args as ts.Expression[]) : undefined;
 
           const guards = Array.from(new Set([...classGuards, ...methodGuards]));
           const authzDecorators = Array.from(new Set([...classAuthzDecorators, ...methodAuthzDecorators]));
@@ -171,6 +190,7 @@ export function analyzeSource(source: string, service: string, controllerLabel: 
             routePath,
             guards,
             authzDecorators,
+            permission,
             classification,
             note,
             key: `${httpMethod} ${routePath}`,
@@ -252,6 +272,110 @@ function seedBaseline(routes: RouteCoverage[]): number {
   fs.writeFileSync(BASELINE_PATH, header.join('\n') + keys.join('\n') + '\n');
   console.log(`Wrote baseline (${keys.length} routes) → ${path.relative(REPO_ROOT, BASELINE_PATH)}`);
   return 0;
+}
+
+
+// ============================================================
+// Finance access matrix (FIN-1.5)
+// ============================================================
+
+export type FinanceTier = 'staff' | 'family' | 'permission' | 'authn' | 'internal';
+const FINANCE_TIERS = new Set<FinanceTier>(['staff', 'family', 'permission', 'authn', 'internal']);
+/** Mirrors server/application/microservices/finance/src/common/auth/finance-access.ts. */
+const FINANCE_STAFF_ROLES = ['Principal', 'VicePrincipal', 'Accountant'];
+const FAMILY_ROLES = ['Parent', 'Student'];
+export const MATRIX_ROLES = [
+  'TenantAdmin', 'Principal', 'VicePrincipal', 'Accountant', 'Staff', 'Teacher', 'Counselor', 'Nurse', 'Parent', 'Student',
+] as const;
+
+/** `<tier> <METHOD> <path>` per line; `#` comments. */
+export function parseFinanceMatrix(text: string): { entries: Map<string, FinanceTier>; problems: string[] } {
+  const entries = new Map<string, FinanceTier>();
+  const problems: string[] = [];
+  for (const raw of text.split('\n')) {
+    const line = raw.replace(/#.*$/, '').trim();
+    if (!line) continue;
+    const [tier, method, routePath, ...rest] = line.split(/\s+/);
+    if (!FINANCE_TIERS.has(tier as FinanceTier) || !method || !routePath || rest.length > 0) {
+      problems.push(`malformed matrix line: ${raw.trim()}`);
+      continue;
+    }
+    const key = `${method} ${routePath}`;
+    if (entries.has(key)) problems.push(`duplicate matrix entry: ${key}`);
+    entries.set(key, tier as FinanceTier);
+  }
+  return { entries, problems };
+}
+
+/** Every finance route has exactly one entry, and the entry agrees with the route's guards. */
+export function checkFinanceMatrix(routes: RouteCoverage[], entries: Map<string, FinanceTier>): string[] {
+  const problems: string[] = [];
+  const finance = routes.filter((r) => r.service === 'finance');
+  const keys = new Set(finance.map((r) => r.key));
+  for (const r of finance) {
+    const tier = entries.get(r.key);
+    const staffGuarded = r.guards.includes('FinanceStaffGuard');
+    if (!tier) {
+      problems.push(`no matrix entry: ${r.key} (${r.controller}) — add it to scripts/audit/finance-access-matrix.txt`);
+      continue;
+    }
+    if (tier === 'staff' && !staffGuarded) problems.push(`${r.key}: tier staff but the route has no FinanceStaffGuard`);
+    if (tier !== 'staff' && staffGuarded) problems.push(`${r.key}: runs FinanceStaffGuard but its tier is ${tier}`);
+    if (tier === 'internal' && r.classification !== 'internal') problems.push(`${r.key}: tier internal but not InternalApiKeyGuard`);
+    if (tier !== 'internal' && r.classification === 'internal') problems.push(`${r.key}: InternalApiKeyGuard but tier ${tier}`);
+    if ((tier === 'staff' || tier === 'family' || tier === 'permission') && !r.permission?.action) {
+      problems.push(`${r.key}: tier ${tier} but no @RequirePermission action`);
+    }
+  }
+  for (const key of entries.keys()) if (!keys.has(key)) problems.push(`stale matrix entry (no such route): ${key}`);
+  return problems;
+}
+
+/** allow / own (own students only) / deny / — (not a user route), from identity's default role grants. */
+export function financeRoleOutcome(
+  tier: FinanceTier,
+  permission: { resource?: string; action?: string } | undefined,
+  role: (typeof MATRIX_ROLES)[number],
+  grants: Record<string, string[]>,
+  matches: (pattern: string, resource: string, action: string) => boolean,
+): 'allow' | 'own' | 'deny' | '—' {
+  if (tier === 'internal') return '—';
+  if (tier === 'authn' || role === 'TenantAdmin') return 'allow';
+  const permitted = (grants[role] ?? []).some((p) => matches(p, permission?.resource ?? '', permission?.action ?? ''));
+  if (!permitted) return 'deny';
+  if (tier === 'permission') return 'allow';
+  if (FINANCE_STAFF_ROLES.includes(role)) return 'allow';
+  return tier === 'family' && FAMILY_ROLES.includes(role) ? 'own' : 'deny';
+}
+
+function loadRoleGrants(): { grants: Record<string, string[]>; matches: (p: string, r: string, a: string) => boolean } {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const entity = require('../../server/application/microservices/identity/src/common/entities/role-assignment.entity');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const matcher = require('../../server/application/microservices/identity/src/common/utils/permission-matcher');
+  return { grants: entity.DEFAULT_ROLE_PERMISSIONS, matches: matcher.matchesPermission };
+}
+
+function buildFinanceMatrixReport(routes: RouteCoverage[], entries: Map<string, FinanceTier>): string {
+  const { grants, matches } = loadRoleGrants();
+  const lines = [
+    '## Finance access by role',
+    '',
+    '> Expected audience per route (`scripts/audit/finance-access-matrix.txt`) applied to identity\'s default',
+    '> role grants. `own` = the caller\'s own students only. Per-assignment permission overrides are not shown.',
+    '',
+    `| Route | Tier | Permission | ${MATRIX_ROLES.join(' | ')} |`,
+    `|---|---|---|${MATRIX_ROLES.map(() => '---').join('|')}|`,
+  ];
+  for (const r of routes.filter((x) => x.service === 'finance')) {
+    const tier = entries.get(r.key);
+    if (!tier) continue;
+    const perm = r.permission?.action ? `${r.permission.resource}:${r.permission.action}` : '—';
+    const cells = MATRIX_ROLES.map((role) => financeRoleOutcome(tier, r.permission, role, grants, matches));
+    lines.push(`| \`${r.key}\` | ${tier} | ${perm} | ${cells.join(' | ')} |`);
+  }
+  lines.push('');
+  return lines.join('\n');
 }
 
 // ============================================================
@@ -352,7 +476,52 @@ function selfTest(): number {
     ['StaffReadGuard self-enforcing → authz', by('GET /demo/staff')?.classification === 'authz'],
     ['public', by('GET /public-thing/health')?.classification === 'public'],
     ['route count', routes.length === 7],
+    ['permission literal parsed', by('GET /demo/:id')?.permission?.action === 'view'],
   ];
+
+  // FIN-1.5 finance matrix: a new route without an entry, a tier the guards
+  // contradict, and a stale entry all fail.
+  const financeFixture = `
+    @Controller('finance/schools/:schoolId/things')
+    @UseGuards(JwtAuthGuard)
+    export class ThingsController {
+      @Get()
+      @UseGuards(PermissionGuard, FinanceStaffGuard)
+      @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
+      list() {}
+
+      @Post('scratch')
+      @UseGuards(PermissionGuard)
+      @RequirePermission({ resource: 'billing', action: 'create', schoolIdParam: 'schoolId' })
+      scratch() {}
+    }
+  `;
+  const financeRoutes = analyzeSource(financeFixture, 'finance', 'things.controller.ts');
+  const good = parseFinanceMatrix(
+    'staff GET /finance/schools/:schoolId/things\npermission POST /finance/schools/:schoolId/things/scratch',
+  );
+  const missing = checkFinanceMatrix(financeRoutes, parseFinanceMatrix('staff GET /finance/schools/:schoolId/things').entries);
+  const wrongTier = checkFinanceMatrix(
+    financeRoutes,
+    parseFinanceMatrix('family GET /finance/schools/:schoolId/things\nstaff POST /finance/schools/:schoolId/things/scratch').entries,
+  );
+  const stale = checkFinanceMatrix(
+    financeRoutes,
+    new Map([...good.entries, ['GET /finance/gone', 'staff' as FinanceTier]]),
+  );
+  const grants = { Parent: ['billing:view', 'billing:create'], Accountant: ['billing:*'], Staff: ['billing:view'] };
+  const match = (p: string, r: string, a: string) => p === `${r}:*` || p === `${r}:${a}`;
+  const view = { resource: 'billing', action: 'view' };
+  checks.push(
+    ['finance matrix: consistent entries pass', good.problems.length === 0 && checkFinanceMatrix(financeRoutes, good.entries).length === 0],
+    ['finance matrix: a scratch route with no entry fails', missing.some((m) => m.startsWith('no matrix entry: POST /finance/schools/:schoolId/things/scratch'))],
+    ['finance matrix: staff guard vs tier mismatch fails both ways', wrongTier.length === 2],
+    ['finance matrix: stale entry fails', stale.some((m) => m.startsWith('stale matrix entry'))],
+    ['finance matrix: malformed line reported', parseFinanceMatrix('stafff GET /x').problems.length === 1],
+    ['role outcome: staff tier denies Parent, allows Accountant', financeRoleOutcome('staff', view, 'Parent', grants, match) === 'deny' && financeRoleOutcome('staff', view, 'Accountant', grants, match) === 'allow'],
+    ['role outcome: family tier gives Parent own, Staff deny', financeRoleOutcome('family', view, 'Parent', grants, match) === 'own' && financeRoleOutcome('family', view, 'Staff', grants, match) === 'deny'],
+    ['role outcome: permission tier follows the grant', financeRoleOutcome('permission', view, 'Staff', grants, match) === 'allow' && financeRoleOutcome('permission', view, 'Teacher', grants, match) === 'deny'],
+  );
   let ok = true;
   for (const [name, pass] of checks) {
     console.log(`${pass ? 'PASS' : 'FAIL'}  ${name}`);
@@ -381,12 +550,22 @@ function main(): number {
   if (argv.includes('--seed-baseline')) return seedBaseline(routes);
 
   const allowlist = loadAllowlist();
+  const matrix = parseFinanceMatrix(fs.readFileSync(FINANCE_MATRIX_PATH, 'utf8'));
+  const matrixProblems = [...matrix.problems, ...checkFinanceMatrix(routes, matrix.entries)];
 
   const reportIdx = argv.indexOf('--report');
   if (reportIdx !== -1 && argv[reportIdx + 1]) {
     const outPath = path.resolve(REPO_ROOT, argv[reportIdx + 1]);
-    fs.writeFileSync(outPath, buildReport(routes));
+    fs.writeFileSync(outPath, buildReport(routes) + '\n' + buildFinanceMatrixReport(routes, matrix.entries));
     console.log(`Wrote coverage map → ${path.relative(REPO_ROOT, outPath)}`);
+  }
+
+  if (matrixProblems.length > 0) {
+    console.error(`\n✗ finance access matrix: ${matrixProblems.length} problem(s):\n`);
+    for (const m of matrixProblems) console.error(`  ${m}`);
+    console.error('');
+  } else {
+    console.log(`✓ Finance access matrix covers all ${matrix.entries.size} finance routes.`);
   }
 
   const review = routes.filter((r) => r.classification === 'authn-only' || r.classification === 'public');
@@ -403,7 +582,7 @@ function main(): number {
 
   if (unallowlisted.length === 0) {
     console.log(`✓ Every authn-only/public route is allowlisted (${allowlist.size} entries).`);
-    return 0;
+    return matrixProblems.length === 0 ? 0 : 1;
   }
 
   console.error(`\n✗ ${unallowlisted.length} route(s) lack resource authorization and are NOT allowlisted:\n`);
