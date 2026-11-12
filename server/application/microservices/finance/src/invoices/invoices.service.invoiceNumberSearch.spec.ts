@@ -139,22 +139,25 @@ describe('InvoicesService.listBySchoolAndGrade — invoice-number lookup (#475)'
   });
 });
 
-describe('InvoicesService.list — studentId + invoiceNumber is rejected (#475)', () => {
-  it('refuses the combination rather than returning the unfiltered student rows', async () => {
-    const { service } = buildService();
-    await expect(
-      service.list(SCHOOL_ID, ctx, {
-        studentId: 'child-a',
-        invoiceNumber: 'INV-420-2605-0192',
-      }),
-    ).rejects.toMatchObject({
-      response: { code: 'INVALID_FILTER_COMBINATION' },
+describe('InvoicesService.list — studentId + invoiceNumber', () => {
+  it('narrows within the student partition rather than routing to GSI3', async () => {
+    const { service, dynamoDBClient } = buildService();
+    await service.list(SCHOOL_ID, ctx, {
+      studentId: 'child-a',
+      invoiceNumber: '  INV-420-2605-0192 ',
     });
+
+    const args = lastCall(dynamoDBClient);
+    expect(args[1]).toBe('GSI2');
+    expect(args[2]).toBe(`TENANT#${TENANT_ID}#STUDENT#child-a`);
+    expect(args[5]).toBe('begins_with(invoiceNumber, :invoiceNumber)');
+    expect(args[6][':invoiceNumber']).toBe('INV-420-2605-0192');
   });
 
   it('still allows studentId on its own', async () => {
     const { service, dynamoDBClient } = buildService();
     await service.list(SCHOOL_ID, ctx, { studentId: 'child-a' });
     expect(lastCall(dynamoDBClient)[1]).toBe('GSI2');
+    expect(lastCall(dynamoDBClient)[5]).toBeUndefined();
   });
 });

@@ -655,6 +655,13 @@ async function main() {
 
   // Step 19: Bulk generate with exam fee
   if (examFeeId) {
+    // A backend that predates `invoiceIds` on the response is located by
+    // set difference against this snapshot instead, never by status: a
+    // student reused across runs carries invoices from earlier runs.
+    const before = await listAll(financePath(`/invoices?studentId=${STUDENT_ID}`));
+    const preExistingIds = new Set(before.items.map((i: any) => i.invoiceId || i.id));
+    let bulkInvoiceIds: string[] | undefined;
+
     await runStep('Bulk generate invoices — exam fee for student', async () => {
       const res = await api.post(financePath('/invoices/bulk-generate'), {
         studentIds: [STUDENT_ID],
@@ -667,44 +674,46 @@ async function main() {
 
       if ((res.status === 200 || res.status === 201) && res.data) {
         const generated = res.data.generated || 0;
+        bulkInvoiceIds = Array.isArray(res.data.invoiceIds) ? res.data.invoiceIds : undefined;
         return {
           passed: generated > 0,
-          detail: `generated=${generated}, skipped=${res.data.skipped || 0}`,
+          detail: `generated=${generated}, skipped=${res.data.skipped || 0}, invoiceIds=${JSON.stringify(bulkInvoiceIds)}`,
         };
       }
       return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
     });
 
-    // bulk-generate returns counts only, so find the invoice by listing
-    if (!invoice2Id) {
-      await runStep('Locate bulk-generated invoice 2', async () => {
-        const { status, items } = await listAll(
-          financePath(`/invoices?status=draft&studentId=${STUDENT_ID}`),
-        );
-        if (status !== 200) {
-          return { passed: false, detail: `status=${status}` };
+    await runStep('Locate bulk-generated invoice 2', async () => {
+      if (bulkInvoiceIds) {
+        if (bulkInvoiceIds.length !== 1) {
+          return { passed: false, detail: `expected 1 generated invoice, got ${JSON.stringify(bulkInvoiceIds)}` };
         }
-        // A draft invoice of the test student that isn't invoice1
-        const candidates = items.filter((i: any) => (i.invoiceId || i.id) !== invoice1Id);
-        if (candidates.length > 0) {
-          invoice2Id = candidates[0].invoiceId || candidates[0].id;
-          invoice2GrandTotal = candidates[0].grandTotal;
-          return { passed: true, detail: `Found invoice2=${invoice2Id}, grandTotal=${invoice2GrandTotal}` };
+        invoice2Id = bulkInvoiceIds[0];
+      } else {
+        const after = await listAll(financePath(`/invoices?studentId=${STUDENT_ID}`));
+        if (before.status !== 200 || after.status !== 200) {
+          return { passed: false, detail: `list status before=${before.status} after=${after.status}` };
         }
-        return { passed: false, detail: `No draft invoices found besides invoice1` };
-      });
-    }
+        const created = after.items.filter((i: any) => !preExistingIds.has(i.invoiceId || i.id));
+        if (created.length !== 1) {
+          return { passed: false, detail: `expected 1 new invoice, found ${created.length}` };
+        }
+        invoice2Id = created[0].invoiceId || created[0].id;
+      }
+
+      const detail = await api.get(financePath(`/invoices/${invoice2Id}`));
+      if (detail.status !== 200) {
+        return { passed: false, detail: `GET invoice2=${invoice2Id} status=${detail.status}` };
+      }
+      invoice2GrandTotal = detail.data.grandTotal;
+      return {
+        passed: detail.data.status === 'draft',
+        detail: `invoice2=${invoice2Id}, status=${detail.data.status}, grandTotal=${invoice2GrandTotal}`,
+      };
+    });
   } else {
     skipStep('Bulk generate invoices', 'Exam fee not created');
     skipStep('Locate bulk-generated invoice 2', 'Exam fee not created');
-  }
-
-  // Get invoice 2 details if we have the ID but not the grandTotal
-  if (invoice2Id && !invoice2GrandTotal) {
-    const detailRes = await api.get(financePath(`/invoices/${invoice2Id}`));
-    if (detailRes.status === 200) {
-      invoice2GrandTotal = detailRes.data.grandTotal;
-    }
   }
 
   // Step 20: Bulk issue
