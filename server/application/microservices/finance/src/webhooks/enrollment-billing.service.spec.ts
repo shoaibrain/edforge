@@ -143,12 +143,25 @@ describe('EnrollmentBillingService', () => {
     expect(mockStudentAccountsService.getOrCreate).toHaveBeenCalledWith('school-001', 'student-001', 'Named', mockContext);
   });
 
-  it('an identity outage does not block billing (no school to compare)', async () => {
+  it('an identity outage bills nothing and answers 503 so the event can be retried', async () => {
     mockIdentityClient.getStudentInfo.mockRejectedValue(new Error('timeout'));
 
-    await expect(service.handleEnrollment({ ...baseParams, studentName: 'Named' }, mockContext)).resolves.toMatchObject({
-      accountId: 'account-001',
+    await expect(service.handleEnrollment({ ...baseParams, studentName: 'Named' }, mockContext)).rejects.toMatchObject({
+      status: 503,
+      response: expect.objectContaining({ code: 'IDENTITY_UNAVAILABLE' }),
     });
+    expect(mockStudentAccountsService.getOrCreate).not.toHaveBeenCalled();
+    expect(mockInvoicesService.generate).not.toHaveBeenCalled();
+  });
+
+  it('a student academics cannot confirm at this school is not billed', async () => {
+    mockIdentityClient.getStudentInfo.mockResolvedValue(null);
+
+    await expect(service.handleEnrollment({ ...baseParams, studentName: 'Named' }, mockContext)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'STUDENT_NOT_IN_SCHOOL' }),
+    });
+    expect(mockStudentAccountsService.getOrCreate).not.toHaveBeenCalled();
+    expect(mockInvoicesService.generate).not.toHaveBeenCalled();
   });
 
   // --------------------------------------------------------------------------

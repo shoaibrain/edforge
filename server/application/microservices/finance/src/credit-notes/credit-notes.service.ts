@@ -2,7 +2,7 @@ import { Injectable, Logger, NotFoundException, BadRequestException } from '@nes
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { FinanceEventsService } from '../common/services/finance-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
-import { assertStudentInSchool } from '../common/utils/student-school';
+import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
 import { CreditNoteEntity, createCreditNoteEntity } from '../common/entities/credit-note.entity';
 import type { BillingAccountEntity } from '../common/entities/billing-account.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
@@ -41,7 +41,7 @@ export class CreditNotesService {
     }
     // F-19: an account can exist at a school the student does not attend.
     const student = await this.identityClient.getStudentInfo(dto.studentId, { ...context, schoolId });
-    assertStudentInSchool(student, dto.studentId, schoolId);
+    assertStudentConfirmedInSchool(student, dto.studentId, schoolId);
 
     const entity = createCreditNoteEntity(
       context.tenantId,
