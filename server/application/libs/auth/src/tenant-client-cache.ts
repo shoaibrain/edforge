@@ -13,10 +13,11 @@ interface Entry<C> {
 }
 
 const SESSION_SECONDS = 3600;
-// Lambda's maximum run time. A worker may keep the client it was handed for
-// its whole invocation (bulk receipt export does), so a cached client is only
-// handed out while its credentials outlive any invocation that receives it.
-export const REFRESH_BEFORE_EXPIRY_MS = 15 * 60 * 1000;
+// Lambda's maximum run time (15 min) plus 5 min for clock skew against STS. A
+// worker may keep the client it was handed for its whole invocation (bulk
+// receipt export does), so a cached client is only handed out while its
+// credentials outlive any invocation that receives it.
+export const REFRESH_BEFORE_EXPIRY_MS = 20 * 60 * 1000;
 const DEFAULT_MAX_ENTRIES = 100;
 
 /**
@@ -35,15 +36,19 @@ export class TenantClientCache<C> {
     private readonly maxEntries: number = DEFAULT_MAX_ENTRIES,
   ) {}
 
-  get(tenantId: string, jwtToken: string): Promise<C> {
+  async get(tenantId: string, jwtToken: string): Promise<C> {
     const key = `${createHash('sha256').update(jwtToken).digest('hex')}:${tenantId}`;
+    const now = Date.now();
     const cached = this.entries.get(key);
     if (cached) {
       this.entries.delete(key);
-      if (cached.expiresAt > Date.now()) {
+      if (cached.expiresAt > now) {
         this.entries.set(key, cached);
         return cached.client;
       }
+    }
+    for (const [staleKey, stale] of this.entries) {
+      if (stale.expiresAt <= now) this.entries.delete(staleKey);
     }
 
     // Stored before the first await, so concurrent first calls share one AssumeRole.

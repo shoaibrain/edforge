@@ -128,6 +128,24 @@ describe('TenantClientCache', () => {
     expect(mockAssumeRole).toHaveBeenCalledTimes(2);
   });
 
+  it('prunes expired entries when it vends a new one', async () => {
+    await cache.get('tenant-a', 'jwt-1');
+    await cache.get('tenant-b', 'jwt-2');
+    jest.setSystemTime(T0 + HOUR - REFRESH_BEFORE_EXPIRY_MS);
+
+    await cache.get('tenant-c', 'jwt-3');
+
+    const entries = (cache as unknown as { entries: Map<string, unknown> }).entries;
+    expect([...entries.keys()]).toEqual([expect.stringMatching(/:tenant-c$/)]);
+  });
+
+  it('rejects, rather than throwing, for a token that is not a string', async () => {
+    const result = cache.get('tenant-a', undefined as unknown as string);
+
+    await expect(result).rejects.toMatchObject({ name: 'TypeError' });
+    expect(mockAssumeRole).not.toHaveBeenCalled();
+  });
+
   it('evicts the least recently used entry past the size bound', async () => {
     cache = new TenantClientCache(createClient, 2);
 
