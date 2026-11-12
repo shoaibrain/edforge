@@ -237,12 +237,24 @@ describe('FeeStructuresService — one active copy of each fee', () => {
     ['grades', { gradeLevels: ['1', '2', '3'] }],
     ['fee type', { feeType: 'admission' }],
     ['name', { name: 'Annual Tuition Fee (Hostel)' }],
+    ['enrollment types', { enrollmentTypes: ['new_admission'] }],
+    ['auto-apply at enrollment', { autoApplyOnEnrollment: true }],
+    ['tax', { taxRate: 13, taxType: 'vat' }],
+    ['effective dates', { effectiveFrom: '2026-04-14' }],
   ] as const)('creates a fee that differs by %s', async (_label, change) => {
     const { svc, ddb } = service([existing]);
 
     await svc.create(SCHOOL_ID, dto(change as Partial<CreateFeeStructureDto>), ctx);
 
     expect(ddb.putItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('a stored row with the create defaults is still the same fee as a DTO that leaves them out', async () => {
+    const stored = { ...existing, taxRate: 0, taxType: 'none', autoApplyOnEnrollment: false, enrollmentTypes: [] };
+    const { svc, ddb } = service([stored]);
+
+    await expect(svc.create(SCHOOL_ID, dto(), ctx)).rejects.toBeInstanceOf(ConflictException);
+    expect(ddb.putItem).not.toHaveBeenCalled();
   });
 
   it('listActiveForYear reads every page, not just the first', async () => {
