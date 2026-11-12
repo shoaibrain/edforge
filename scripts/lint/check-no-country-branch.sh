@@ -120,7 +120,9 @@ done < <(grep -v '^[[:space:]]*\(#\|$\)' "$ALLOWLIST" | sed 's/[[:space:]]*$//')
 violations=()
 while IFS= read -r f; do
   is_allowed=0
-  for a in "${allowed[@]}"; do
+  # bash < 4.4 (macOS /bin/bash 3.2) treats "${arr[@]}" of an empty array as
+  # unbound under `set -u`; the `+` form expands to nothing instead.
+  for a in "${allowed[@]+"${allowed[@]}"}"; do
     case "$f" in
       *"$a") is_allowed=1; break ;;
     esac
