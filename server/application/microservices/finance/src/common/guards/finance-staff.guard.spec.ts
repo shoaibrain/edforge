@@ -1,4 +1,5 @@
 import { ExecutionContext } from '@nestjs/common';
+import { IdentityClientService } from '../services/identity-client.service';
 import { accessHarness, OTHER_SCHOOL, SCHOOL, type Principal } from '../../../../../test/finance-access-harness';
 import { FinanceStaffGuard } from './finance-staff.guard';
 
@@ -93,5 +94,23 @@ describe('FinanceStaffGuard', () => {
   it('refuses an unauthenticated request', async () => {
     const ctx = { switchToHttp: () => ({ getRequest: () => ({ params: atSchool.params, headers: {} }) }) } as any;
     expect(await outcome(guard, ctx)).toBe('403');
+  });
+
+  describe('when identity cannot be reached (review A6)', () => {
+    const user = { userId: 'u-down', tenantId: 't-1', email: 'u@example.com', globalRole: 'User' } as Principal;
+    const failing = (error: unknown) =>
+      new FinanceStaffGuard(new IdentityClientService({ get: jest.fn().mockRejectedValue(error) } as any));
+
+    it.each([
+      ['a timeout', Object.assign(new Error('timeout of 10000ms exceeded'), { code: 'ECONNABORTED' })],
+      ['a 5xx', Object.assign(new Error('Request failed with status code 502'), { response: { status: 502 } })],
+    ])('%s fails closed with 503 IDENTITY_UNAVAILABLE', async (_label, error) => {
+      expect(await outcome(failing(error), contextFor(user, atSchool))).toBe('503 IDENTITY_UNAVAILABLE');
+    });
+
+    it('a 404 (no role at the school) is still 403', async () => {
+      const notFound = Object.assign(new Error('Request failed with status code 404'), { response: { status: 404 } });
+      expect(await outcome(failing(notFound), contextFor(user, atSchool))).toBe('403 FINANCE_STAFF_REQUIRED');
+    });
   });
 });
