@@ -212,3 +212,33 @@ describe('InvoicesController.list — staff invoice-number lookup (#475)', () =>
     });
   });
 });
+
+/**
+ * A staff caller naming a student and a grade used to land on the GSI14
+ * branch, which dropped the studentId and returned the whole grade.
+ */
+describe('InvoicesController.list — staff studentId + gradeLevel', () => {
+  it('routes to list() on the student partition with the grade as a filter', async () => {
+    const { controller, invoicesService } = buildController({ schoolRole: 'Accountant' });
+
+    await callList(controller, tenant('TenantUser'), {
+      studentId: OWN_CHILD,
+      gradeLevel: '5',
+    });
+
+    expect(invoicesService.listBySchoolAndGrade).not.toHaveBeenCalled();
+    expect(invoicesService.list).toHaveBeenCalledTimes(1);
+    expect(invoicesService.list.mock.calls[0][2]).toMatchObject({
+      studentId: OWN_CHILD,
+      gradeLevel: '5',
+    });
+  });
+
+  it('a Parent\'s grade reaches listForStudents as a filter', async () => {
+    const { controller, invoicesService } = buildController();
+
+    await callList(controller, tenant('TenantUser'), { studentId: OWN_CHILD, gradeLevel: '5' });
+
+    expect(invoicesService.listForStudents.mock.calls[0][3]).toMatchObject({ gradeLevel: '5' });
+  });
+});
