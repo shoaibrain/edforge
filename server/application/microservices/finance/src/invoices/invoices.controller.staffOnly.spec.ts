@@ -3,9 +3,8 @@
  * finance-staff work (FIN-1.1). Run through the routes' declared guards with
  * identity's real role logic (test/finance-access-harness.ts).
  *
- * Parent and Student hold `billing:create` (it lets them start an online
- * payment for their own invoices), so the route permission alone would let
- * them create invoices for any student in the school.
+ * Students hold no billing:create and, since FIN-1.9, neither do Parents;
+ * the guard still refuses one granted it by a per-assignment override.
  */
 import { accessHarness, SCHOOL, type SchoolRole } from '../../../../test/finance-access-harness';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
@@ -86,9 +85,13 @@ describe('InvoicesController — invoice creation and bulk export are finance-st
     });
   });
 
-  it('a parent who holds billing:create is refused by the staff guard, with its code', async () => {
+  it('a parent granted billing:create by an override is refused by the staff guard, with its code', async () => {
     const { h, routes } = setup();
     const parent = await h.user('u-p', ['Parent']);
+    // A Parent granted billing:create by a per-assignment override still is not finance staff.
+    for (const row of h.table.rows.values()) {
+      if (row.userId === 'u-p') row.permissionOverrides = [{ resource: 'billing', action: 'create', effect: 'allow' }];
+    }
     expect(await routes.generate(parent)).toEqual({ allowed: false, status: 403, code: 'FINANCE_STAFF_REQUIRED' });
   });
 });
