@@ -14,6 +14,7 @@ import { DashboardController } from '../dashboard/dashboard.controller';
 import { CreditNotesController } from '../credit-notes/credit-notes.controller';
 import { RefundsController } from '../refunds/refunds.controller';
 import { PaymentsController } from '../payments/payments.controller';
+import { FamilyBillingController } from '../family-billing/family-billing.controller';
 
 const GUARDED: Array<[any, string[]]> = [
   [StudentAccountsController, ['list', 'summary']],
@@ -23,6 +24,7 @@ const GUARDED: Array<[any, string[]]> = [
   [RefundsController, ['list', 'get']],
   [PaymentsController, ['recordManualPayment', 'listSchoolPayments', 'exportPaymentsCsv', 'bulkReceiptPdfExport']],
   [BillableFeesController, ['getBillableFees']],
+  [FamilyBillingController, ['getFamilyOpenInvoices', 'getFamilySummary']],
 ];
 
 const routes = GUARDED.flatMap(([controller, names]) =>
