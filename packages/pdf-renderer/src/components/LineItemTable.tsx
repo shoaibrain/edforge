@@ -92,6 +92,8 @@ export interface LineItemTableProps {
   contentHeight?: number;
   /** Rendered after the last row and kept on the same page as it — the totals block. */
   footer?: React.ReactNode;
+  /** See `LedgerTable`. */
+  footerHeight?: number;
 }
 
 export const LineItemTable: React.FC<LineItemTableProps> = ({
@@ -102,6 +104,7 @@ export const LineItemTable: React.FC<LineItemTableProps> = ({
   contentWidth,
   contentHeight,
   footer,
+  footerHeight,
 }) => {
   const ledgerColumns: LedgerColumn[] = COLUMN_RENDER_ORDER.filter(
     (k) => REQUIRED_COLUMNS.has(k) || columns[k],
@@ -133,6 +136,7 @@ export const LineItemTable: React.FC<LineItemTableProps> = ({
       contentWidth={contentWidth}
       contentHeight={contentHeight}
       footer={footer}
+      footerHeight={footerHeight}
     />
   );
 };
