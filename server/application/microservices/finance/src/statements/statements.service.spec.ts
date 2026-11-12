@@ -206,14 +206,16 @@ describe('StatementsService.getStatement', () => {
     expect(res.lines[0].createdAt).toBe('2026-11-11T04:00:39Z');
   });
 
-  it('keeps entries written in one transaction together, ordered by entry id', async () => {
+  it('orders entries that share a timestamp by their stored balances', async () => {
+    // One payment over two invoices, written 1500 then 500 from a balance of
+    // 5000. The uuids sort the other way.
     const at = '2026-11-12T03:26:19Z';
     mockLedger(
       ddb,
       [
-        entry({ entryId: 'b', date: '2026-11-12', createdAt: at, credit: 500, entryType: 'payment' }),
-        entry({ entryId: 'z', date: '2026-11-12', createdAt: '2026-11-12T09:00:00Z', debit: 100 }),
-        entry({ entryId: 'a', date: '2026-11-12', createdAt: at, credit: 1500, entryType: 'payment' }),
+        entry({ entryId: 'c', date: '2026-11-12', createdAt: at, credit: 500, balance: 3000, entryType: 'payment' }),
+        entry({ entryId: 'z', date: '2026-11-12', createdAt: '2026-11-12T09:00:00Z', debit: 100, balance: 3100 }),
+        entry({ entryId: 'k', date: '2026-11-12', createdAt: at, credit: 1500, balance: 3500, entryType: 'payment' }),
       ],
       [entry({ entryId: 'ob', date: '2026-11-01', debit: 5000 })],
     );
@@ -223,8 +225,74 @@ describe('StatementsService.getStatement', () => {
       to: '2026-11-12',
     });
 
-    expect(res.lines.map((l) => l.entryId)).toEqual(['a', 'b', 'z']);
+    expect(res.lines.map((l) => l.entryId)).toEqual(['k', 'c', 'z']);
     expect(res.lines.map((l) => l.balance)).toEqual([3500, 3000, 3100]);
+  });
+
+  it('keeps a void of a payment on a written-off invoice from dipping below zero', async () => {
+    // Invoice 1000, paid 400, the rest written off: balance 0. Voiding the
+    // payment writes credit -400 (back to 400) then debit -400 (the invoice is
+    // still written off, so back to 0). Read the other way it shows -400.
+    const at = '2026-11-12T05:00:00.000Z';
+    mockLedger(
+      ddb,
+      [
+        entry({ entryId: 'a', date: '2026-11-12', createdAt: at, debit: -400, balance: 0, entryType: 'write_off', referenceId: 'inv-1' }),
+        entry({ entryId: 'b', date: '2026-11-12', createdAt: at, credit: -400, balance: 400, entryType: 'adjustment', referenceId: 'pay-1' }),
+      ],
+      [
+        entry({ entryId: 'i', date: '2026-11-01', debit: 1000, balance: 1000 }),
+        entry({ entryId: 'p', date: '2026-11-02', credit: 400, balance: 600 }),
+        entry({ entryId: 'w', date: '2026-11-03', debit: -600, balance: 0 }),
+      ],
+    );
+
+    const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, {
+      from: '2026-11-12',
+      to: '2026-11-12',
+    });
+
+    expect(res.lines.map((l) => l.entryId)).toEqual(['b', 'a']);
+    expect(res.lines.map((l) => l.balance)).toEqual([400, 0]);
+  });
+
+  it('orders entries of one transaction by their place in it', async () => {
+    const at = '2026-11-12T05:00:00.000Z';
+    mockLedger(
+      ddb,
+      [
+        entry({ entryId: 'a', date: '2026-11-12', createdAt: at, seq: 1, debit: -400, entryType: 'write_off' }),
+        entry({ entryId: 'b', date: '2026-11-12', createdAt: at, seq: 0, credit: -400, entryType: 'adjustment' }),
+      ],
+      [],
+    );
+
+    const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, {
+      from: '2026-11-12',
+      to: '2026-11-12',
+    });
+
+    expect(res.lines.map((l) => l.entryId)).toEqual(['b', 'a']);
+    expect(res.lines.map((l) => l.balance)).toEqual([400, 0]);
+  });
+
+  it('still orders entries that carry no createdAt', async () => {
+    mockLedger(
+      ddb,
+      [
+        entry({ entryId: 'y', date: '2026-11-12', createdAt: undefined as unknown as string, debit: 100, balance: 300 }),
+        entry({ entryId: 'x', date: '2026-11-12', createdAt: undefined as unknown as string, debit: 200, balance: 200 }),
+        entry({ entryId: 'w', date: '2026-11-11', createdAt: undefined as unknown as string, debit: 50, balance: 50 }),
+      ],
+      [],
+    );
+
+    const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, {
+      from: '2026-11-01',
+      to: '2026-11-12',
+    });
+
+    expect(res.lines.map((l) => l.entryId)).toEqual(['w', 'x', 'y']);
   });
 
   it('stops at the period end and excludes later activity from the lines', async () => {

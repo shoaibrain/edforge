@@ -954,7 +954,8 @@ export class StudentAccountsService {
     const ledgerEntries: LedgerEntryEntity[] = [];
     const ledgerPuts: NonNullable<TransactWriteCommandInput['TransactItems']> = [];
 
-    for (const input of inputs) {
+    for (let seq = 0; seq < inputs.length; seq++) {
+      const input = inputs[seq];
       runningBalance += input.debit - input.credit;
       summedDelta += input.debit - input.credit;
       summedCredit += input.credit;
@@ -973,6 +974,7 @@ export class StudentAccountsService {
           date,
         },
         context.userId,
+        { at: nowIso, seq },
       );
       ledgerEntries.push(ledgerEntry);
       ledgerPuts.push({
