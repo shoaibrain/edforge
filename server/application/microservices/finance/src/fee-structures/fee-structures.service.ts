@@ -11,6 +11,7 @@ import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '.
 import { feeStructureEntityToDto } from '../common/mappers/fee-structure.mapper';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { feeStructureIdentityKey } from './fee-structure-identity';
+import { buildFeeFamilies, type FeeFamilies } from './fee-families';
 import { AuditLoggerService, AuditAction } from '@app/logger';
 import { ORDERED_GRADES } from '@aibrains/shared-types';
 import type { FeeStructure, CreateFeeStructureDto, UpdateFeeStructureDto } from '@aibrains/shared-types';
@@ -231,6 +232,31 @@ export class FeeStructuresService {
     academicYear: string,
     context: RequestContext,
   ): Promise<FeeStructureEntity[]> {
+    return this.readCatalogForYear(schoolId, academicYear, true, context);
+  }
+
+  /**
+   * The family of each fee in `fees` (see `fee-families.ts`), from every fee
+   * structure in their academic years, active or retired. One catalog read
+   * per year, so a request builds it once and reuses it for every student.
+   */
+  async getFeeFamilies(
+    schoolId: string,
+    fees: ReadonlyArray<Pick<FeeStructureEntity, 'feeStructureId' | 'academicYear'>>,
+    context: RequestContext,
+  ): Promise<FeeFamilies> {
+    const years = [...new Set(fees.map(fs => fs.academicYear).filter(Boolean))];
+    const rows: FeeStructureEntity[] = [];
+    for (const year of years) rows.push(...(await this.readCatalogForYear(schoolId, year, false, context)));
+    return buildFeeFamilies(rows, fees.map(fs => fs.feeStructureId));
+  }
+
+  private async readCatalogForYear(
+    schoolId: string,
+    academicYear: string,
+    activeOnly: boolean,
+    context: RequestContext,
+  ): Promise<FeeStructureEntity[]> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
     const items: FeeStructureEntity[] = [];
@@ -242,8 +268,8 @@ export class FeeStructuresService {
         gsi1pk,
         'FEE_STRUCTURE',
         'begins_with',
-        'isActive = :isActive AND academicYear = :academicYear',
-        { ':isActive': true, ':academicYear': academicYear },
+        activeOnly ? 'isActive = :isActive AND academicYear = :academicYear' : 'academicYear = :academicYear',
+        activeOnly ? { ':isActive': true, ':academicYear': academicYear } : { ':academicYear': academicYear },
         undefined,
         CATALOG_PAGE_SIZE,
         true,
@@ -254,7 +280,7 @@ export class FeeStructuresService {
       cursor = result.lastEvaluatedKey;
     }
     throw new Error(
-      `listActiveForYear: fee catalog for school ${schoolId} year ${academicYear} still unfinished ` +
+      `readCatalogForYear: fee catalog for school ${schoolId} year ${academicYear} still unfinished ` +
         `after ${CATALOG_MAX_PAGES} pages`,
     );
   }

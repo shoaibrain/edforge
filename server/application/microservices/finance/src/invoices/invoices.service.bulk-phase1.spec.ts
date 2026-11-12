@@ -82,6 +82,7 @@ function buildService(overrides: Record<string, any> = {}) {
     getStudentGradesBySchool: jest.fn().mockResolvedValue(new Map()),
   };
   const feeStructuresService = {
+    getFeeFamilies: jest.fn().mockResolvedValue(new Map()),
     getByIds: jest.fn().mockResolvedValue([makeFeeStructure()]),
   };
   const studentAccountsService = {
@@ -215,6 +216,7 @@ describe('InvoicesService.generateBulk — Sprint C Phase 1 skipZeroTotal', () =
     const { service, feeStructuresService, dynamoDBClient } = buildService({
       feeStructuresService: {
         // amount 0 fee structure → projected sum = 0 with no custom lines
+        getFeeFamilies: jest.fn().mockResolvedValue(new Map()),
         getByIds: jest.fn().mockResolvedValue([makeFeeStructure({ amount: 0 })]),
       },
     });
@@ -243,6 +245,7 @@ describe('InvoicesService.generateBulk — Sprint C Phase 1 skipZeroTotal', () =
   it('projected gross > 0 (custom lines push it positive) → normal flow proceeds', async () => {
     const { service, feeStructuresService } = buildService({
       feeStructuresService: {
+        getFeeFamilies: jest.fn().mockResolvedValue(new Map()),
         getByIds: jest.fn().mockResolvedValue([makeFeeStructure({ amount: 0 })]),
       },
     });
@@ -276,6 +279,7 @@ describe('InvoicesService.generateBulk — Sprint C Phase 1 skipZeroTotal', () =
   it('skipZeroTotal:false (default) → no pre-filter; generate() always invoked', async () => {
     const { service } = buildService({
       feeStructuresService: {
+        getFeeFamilies: jest.fn().mockResolvedValue(new Map()),
         getByIds: jest.fn().mockResolvedValue([makeFeeStructure({ amount: 0 })]),
       },
     });
