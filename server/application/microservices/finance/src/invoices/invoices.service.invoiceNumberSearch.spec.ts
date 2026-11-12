@@ -94,10 +94,10 @@ describe('InvoicesService.listForStudents — invoice-number lookup (#348)', () 
     expect(args[6][':invoiceNumber']).toBe('INV-420-2609-0151');
   });
 
-  it('adds no filter when no number is supplied', async () => {
+  it('adds only the school filter when no number is supplied', async () => {
     const { service, dynamoDBClient } = buildService();
     await service.listForStudents(SCHOOL_ID, ['child-a'], ctx, {});
-    expect(lastCall(dynamoDBClient)[5]).toBeUndefined();
+    expect(lastCall(dynamoDBClient)[5]).toBe('schoolId = :schoolId');
   });
 });
 

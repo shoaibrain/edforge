@@ -84,6 +84,8 @@ function matches(
       case '(#status = :status OR (#status = :partiallyPaid AND dueDate < :today))':
         return row.status === values[':status']
           || (row.status === values[':partiallyPaid'] && row.dueDate < values[':today']);
+      case 'schoolId = :schoolId':
+        return row.schoolId === values[':schoolId'];
       case 'academicYear = :academicYear':
         return row.academicYear === values[':academicYear'];
       case 'gradeLevel = :gradeLevel':

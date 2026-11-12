@@ -1955,7 +1955,12 @@ export class InvoicesService {
     const fetched: Array<{ studentId: string; entity: InvoiceEntity }> = [];
     const nextCursors: Record<string, string> = { ...incoming };
     let anyPartitionHasMore = false;
+    // Each student partition spans every school in the tenant. Every caller
+    // acts on the URL's school (payments, cancels and reads key invoices by
+    // INVOICE#{schoolId}#…), so keep the other schools' invoices out.
     const filter = this.buildStudentListFilter(options);
+    const expression = ['schoolId = :schoolId', filter.expression].filter(Boolean).join(' AND ');
+    const values = { ...filter.values, ':schoolId': schoolId };
 
     for (const studentId of studentIds) {
       const gsi2pk = GSIKeyBuilder.studentScope(context.tenantId, studentId);
@@ -1963,8 +1968,8 @@ export class InvoicesService {
         client,
         'GSI2',
         gsi2pk,
-        filter.expression,
-        filter.values,
+        expression,
+        values,
         filter.names,
         limit,
         incoming[studentId],
