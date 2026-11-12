@@ -25,7 +25,12 @@ export class TokenVendingMachine {
   private sts: STSClient;
 
   constructor(private shouldValidateToken: boolean = false) {
-    this.sts = new STSClient();
+    // A hung AssumeRole would hold every caller waiting on it until the function
+    // times out. Without throwOnRequestTimeout, the SDK only logs an exceeded
+    // requestTimeout.
+    this.sts = new STSClient({
+      requestHandler: { connectionTimeout: 2000, requestTimeout: 5000, throwOnRequestTimeout: true },
+    });
   }
 
   private async validateJwt(
