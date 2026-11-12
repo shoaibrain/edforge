@@ -17,7 +17,7 @@
  * Design source of truth: docs/pilot-greenlight/c-epic-pdf-generation-design.md
  */
 
-export const PDF_RENDERER_PACKAGE_VERSION = '0.6.0';
+export const PDF_RENDERER_PACKAGE_VERSION = '0.11.1';
 
 // Core + primitives + components + descriptor registry from Sprint C.0.
 export * from './core';
