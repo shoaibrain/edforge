@@ -180,6 +180,53 @@ describe('StatementsService.getStatement', () => {
     expect(res.lines[res.lines.length - 1].balance).toBe(res.closingBalance);
   });
 
+  it('lists a day in the order it was written, not the uuid order the index returns', async () => {
+    // Read in uuid order, the payment comes before its invoice and the
+    // running balance dips below zero. The stored balances record the
+    // order the entries were written in.
+    mockLedger(
+      ddb,
+      [
+        entry({ entryId: '0a', date: '2026-11-11', createdAt: '2026-11-11T21:06:48Z', credit: 61500, balance: 30899, entryType: 'payment' }),
+        entry({ entryId: '5f', date: '2026-11-11', createdAt: '2026-11-11T21:06:44Z', debit: 61500, balance: 92399 }),
+        entry({ entryId: '9c', date: '2026-11-11', createdAt: '2026-11-11T21:07:41Z', credit: -1000, balance: 31899, entryType: 'refund' }),
+        entry({ entryId: 'c6', date: '2026-11-11', createdAt: '2026-11-11T04:00:39Z', debit: 900, balance: 30899 }),
+      ],
+      [entry({ entryId: 'ob', date: '2026-05-12', debit: 29999 })],
+    );
+
+    const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, {
+      from: '2026-11-01',
+      to: '2026-11-30',
+    });
+
+    expect(res.lines.map((l) => l.entryId)).toEqual(['c6', '5f', '0a', '9c']);
+    expect(res.lines.map((l) => l.balance)).toEqual([30899, 92399, 30899, 31899]);
+    expect(res.lines.every((l) => l.balance >= 0)).toBe(true);
+    expect(res.lines[0].createdAt).toBe('2026-11-11T04:00:39Z');
+  });
+
+  it('keeps entries written in one transaction together, ordered by entry id', async () => {
+    const at = '2026-11-12T03:26:19Z';
+    mockLedger(
+      ddb,
+      [
+        entry({ entryId: 'b', date: '2026-11-12', createdAt: at, credit: 500, entryType: 'payment' }),
+        entry({ entryId: 'z', date: '2026-11-12', createdAt: '2026-11-12T09:00:00Z', debit: 100 }),
+        entry({ entryId: 'a', date: '2026-11-12', createdAt: at, credit: 1500, entryType: 'payment' }),
+      ],
+      [entry({ entryId: 'ob', date: '2026-11-01', debit: 5000 })],
+    );
+
+    const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, {
+      from: '2026-11-12',
+      to: '2026-11-12',
+    });
+
+    expect(res.lines.map((l) => l.entryId)).toEqual(['a', 'b', 'z']);
+    expect(res.lines.map((l) => l.balance)).toEqual([3500, 3000, 3100]);
+  });
+
   it('stops at the period end and excludes later activity from the lines', async () => {
     ddb.queryGSI.mockResolvedValue(
       page([
