@@ -10,6 +10,7 @@ import {
   pickFontFamily,
   FONT_FAMILY_LATIN,
   FONT_FAMILY_DEVANAGARI,
+  MIXED_SCRIPT_FONT_STACK,
 } from '../fonts';
 
 const PACKAGE_ROOT = path.resolve(__dirname, '..', '..', '..');
@@ -78,18 +79,34 @@ describe('pickFontFamily — script detection for per-Text font switching', () =
     expect(pickFontFamily('PAN: 123456789')).toBe(FONT_FAMILY_LATIN);
   });
 
-  it('returns Devanagari for Nepali strings', () => {
-    expect(pickFontFamily('बिल')).toBe(FONT_FAMILY_DEVANAGARI);
-    expect(pickFontFamily('उप-योग')).toBe(FONT_FAMILY_DEVANAGARI);
-    expect(pickFontFamily('विद्यार्थीको नाम')).toBe(FONT_FAMILY_DEVANAGARI);
+  it('returns the Latin-first stack for any string with Devanagari in it', () => {
+    const stack = [FONT_FAMILY_LATIN, FONT_FAMILY_DEVANAGARI];
+    expect(MIXED_SCRIPT_FONT_STACK).toEqual(stack);
+    for (const text of ['बिल', 'उप-योग', 'विद्यार्थीको नाम', 'बिल / Invoice', 'Invoice / बिल']) {
+      expect(pickFontFamily(text)).toEqual(stack);
+    }
   });
 
-  it('uses any-Devanagari-wins for mixed strings (Devanagari anywhere → Devanagari font)', () => {
-    // pickFontFamily uses DEVANAGARI_RANGE.test(str) which returns true if ANY
-    // codepoint in the string is in the Devanagari block — regardless of
-    // position. Both of these return Devanagari:
-    expect(pickFontFamily('बिल / Invoice')).toBe(FONT_FAMILY_DEVANAGARI);
-    expect(pickFontFamily('Invoice / बिल')).toBe(FONT_FAMILY_DEVANAGARI);
+  it('hands out a copy, so a caller cannot change the shared stack', () => {
+    (pickFontFamily('बिल') as string[]).push('Helvetica');
+    expect(MIXED_SCRIPT_FONT_STACK).toHaveLength(2);
+  });
+
+  it('keeps the joiners and the danda with the Devanagari font, so conjuncts shape as one run', async () => {
+    registerFonts();
+    const load = async (fontFamily: string) => {
+      const source = (Font as unknown as {
+        getFont(d: object): { load(): Promise<void>; data: { hasGlyphForCodePoint(c: number): boolean } };
+      }).getFont({ fontFamily, fontWeight: 400 });
+      await source.load();
+      return source.data;
+    };
+    const latin = await load(FONT_FAMILY_LATIN);
+    const devanagari = await load(FONT_FAMILY_DEVANAGARI);
+    for (const codePoint of [0x200c, 0x200d, 0x0964]) {
+      expect([codePoint, latin.hasGlyphForCodePoint(codePoint)]).toEqual([codePoint, false]);
+      expect([codePoint, devanagari.hasGlyphForCodePoint(codePoint)]).toEqual([codePoint, true]);
+    }
   });
 
   it('defaults to Latin for empty / null / undefined', () => {
