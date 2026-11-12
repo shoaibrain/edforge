@@ -77,9 +77,9 @@ describe('multi-role users and the finance checks', () => {
       expect(await previewInvoice(parent)).toEqual({ allowed: false, status: 403, code: 'FINANCE_STAFF_REQUIRED' });
     });
 
-    it('reaches discount-rule create: billing:create is a Parent default and the route has no staff check (S-02)', async () => {
+    it('is refused discount-rule create, although billing:create is a Parent default (FIN-1.2)', async () => {
       const parent = await h.user('u-p', ['Parent']);
-      expect(await createDiscountRule(parent)).toEqual({ allowed: true });
+      expect(await createDiscountRule(parent)).toEqual({ allowed: false, status: 403, code: 'FINANCE_STAFF_REQUIRED' });
     });
 
     it('reaches the school-wide student-account list through billing:view (S-03)', async () => {
@@ -94,9 +94,9 @@ describe('multi-role users and the finance checks', () => {
       expect(await previewInvoice(user)).toEqual({ allowed: false, status: 403, code: 'FINANCE_STAFF_REQUIRED' });
     });
 
-    it('reaches discount-rule create and the school-wide account list', async () => {
+    it('is refused discount-rule create (FIN-1.2) but reaches the school-wide account list', async () => {
       const user = await h.user('u-tp', ['Parent', 'Teacher']);
-      expect(await createDiscountRule(user)).toEqual({ allowed: true });
+      expect(await createDiscountRule(user)).toEqual({ allowed: false, status: 403, code: 'FINANCE_STAFF_REQUIRED' });
       expect(await listAccounts(user)).toEqual({ allowed: true });
     });
   });
