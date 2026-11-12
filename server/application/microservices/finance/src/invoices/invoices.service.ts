@@ -523,8 +523,12 @@ type GuardLineItems = { lineItems?: ReadonlyArray<{ feeStructureId?: string }> }
 
 /**
  * The invoice that makes billing these fees for `billingPeriod` a duplicate,
- * if any. The one rule behind `findDuplicateInvoice`, the bulk paths and the
- * billable-fees read.
+ * if any: one that already bills ANY of them in that period. The one rule
+ * behind `findDuplicateInvoice`, the bulk paths and the billable-fees read.
+ *
+ * It used to need every requested fee on one invoice, so asking for
+ * [tuition, exam] after tuition alone was billed passed the guard and billed
+ * tuition a second time.
  */
 export function findPeriodDuplicate<T extends GuardLineItems & { status: string; billingPeriod?: string }>(
   invoices: readonly T[],
@@ -546,14 +550,14 @@ export function findPeriodDuplicate<T extends GuardLineItems & { status: string;
     // A row without line items covers no fee, so it can never duplicate.
     const invFeeIds = new Set((inv.lineItems ?? []).map(li => li.feeStructureId));
 
-    // Two INDEPENDENT duplicate conditions, OR'd — not one combined set.
-    // Folding the ad-hoc ids into the `every(...)` would LOOSEN the guard:
-    // adding any new ad-hoc line would make `every` fail, so a second
-    // invoice for the same period could re-bill the tuition alongside it.
-    const catalogued = feeStructureIds.every(id => invFeeIds.has(id));
-    const adHocOverlap = adHocIds.some(id => invFeeIds.has(id));
-    return catalogued || adHocOverlap;
+    return [...feeStructureIds, ...adHocIds].some(id => invFeeIds.has(id));
   });
+}
+
+/** Which of `feeStructureIds` the invoice already bills. */
+export function billedFeeIds(inv: GuardLineItems, feeStructureIds: readonly string[]): string[] {
+  const invFeeIds = new Set((inv.lineItems ?? []).map(li => li.feeStructureId));
+  return feeStructureIds.filter(id => invFeeIds.has(id));
 }
 
 /**
@@ -1630,7 +1634,7 @@ export class InvoicesService {
     const bypassMarker = isBypassMarker(planOrBypass) ? planOrBypass : null;
     const agreementPlan = isBypassMarker(planOrBypass) ? null : planOrBypass;
 
-    // 1e. Prevent re-billing the SAME billing period with the same fees.
+    // 1e. Prevent re-billing the SAME billing period with any of the same fees.
     //
     // 1c only covers `frequency === 'one_time'` fees, so recurring tuition
     // had no protection on this path: an operator billing students one at a
@@ -1660,8 +1664,12 @@ export class InvoicesService {
         dto.customLineItems,
       );
       if (duplicate) {
+        const billedNames = feeStructures
+          .filter(fs => duplicate.feeStructureIds.includes(fs.feeStructureId))
+          .map(fs => `"${fs.name}"`);
+        const what = billedNames.length > 0 ? billedNames.join(', ') : 'these charges';
         const message =
-          `An active invoice already covers these fees for billing period `
+          `An active invoice (${duplicate.invoiceNumber}) already bills ${what} for billing period `
             + `"${dto.billingPeriod}". Cancel it first, or bill a different `
             + `period or fee selection.`;
         block(
@@ -1670,7 +1678,7 @@ export class InvoicesService {
             message,
             invoiceId: duplicate.invoiceId,
             invoiceNumber: duplicate.invoiceNumber,
-            feeStructureIds: dto.feeStructureIds,
+            feeStructureIds: duplicate.feeStructureIds,
           },
           new ConflictException(message),
         );
@@ -5057,8 +5065,8 @@ export class InvoicesService {
 
   /**
    * The active or paid invoice that makes billing this student again a
-   * duplicate: same student + fee structures + billing period. Null when
-   * there is none.
+   * duplicate: same student and billing period, already billing any of the
+   * requested fees (named in `feeStructureIds`). Null when there is none.
    *
    * The same-period guard behind single generation and the invoice preview;
    * the bulk paths and the billable-fees read apply the same rule
@@ -5077,13 +5085,17 @@ export class InvoicesService {
     billingPeriod: string | undefined,
     context: RequestContext,
     adHocLines?: ReadonlyArray<{ name: string; feeType: AdHocFeeType }>,
-  ): Promise<{ invoiceId: string; invoiceNumber: string } | null> {
+  ): Promise<{ invoiceId: string; invoiceNumber: string; feeStructureIds: string[] } | null> {
     if (!billingPeriod) return null; // No billing period → no duplicate check
 
     const invoices = await this.scanStudentInvoices(studentId, context);
     const duplicate = findPeriodDuplicate(invoices, feeStructureIds, billingPeriod, adHocLines);
     return duplicate
-      ? { invoiceId: duplicate.invoiceId, invoiceNumber: duplicate.invoiceNumber }
+      ? {
+          invoiceId: duplicate.invoiceId,
+          invoiceNumber: duplicate.invoiceNumber,
+          feeStructureIds: billedFeeIds(duplicate, feeStructureIds),
+        }
       : null;
   }
 

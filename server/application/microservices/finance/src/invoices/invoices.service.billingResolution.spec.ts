@@ -23,7 +23,7 @@ import {
   PayloadTooLargeException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { InvoicesService, findBilledOneTimeFees, findPeriodDuplicate } from './invoices.service';
+import { InvoicesService, billedFeeIds, findBilledOneTimeFees, findPeriodDuplicate } from './invoices.service';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
 
 const TENANT_ID = 'tenant-uuid';
@@ -216,11 +216,17 @@ describe('duplicate guards', () => {
     expect(findPeriodDuplicate(invs, ['a'], 'First Term')?.invoiceId).toBe('paid');
   });
 
-  it('cancelled invoices, other periods and partial fee sets are not duplicates', () => {
+  it('cancelled invoices and other periods are not duplicates', () => {
     expect(findPeriodDuplicate(invs, ['b'], 'Second Term')).toBeUndefined();
     expect(findPeriodDuplicate(invs, ['a'], 'Second Term')).toBeUndefined();
-    expect(findPeriodDuplicate(invs, ['a', 'b'], 'First Term')).toBeUndefined();
+    expect(findPeriodDuplicate(invs, ['c'], 'First Term')).toBeUndefined();
     expect(findPeriodDuplicate(invs, ['a'], undefined)).toBeUndefined();
+  });
+
+  it('any requested fee already billed in the period is a duplicate, not only the whole set', () => {
+    const dup = findPeriodDuplicate(invs, ['a', 'c'], 'First Term');
+    expect(dup?.invoiceId).toBe('paid');
+    expect(billedFeeIds(dup!, ['a', 'c'])).toEqual(['a']);
   });
 
   it('a one-time fee is billed once a year whatever the invoice status', () => {
@@ -273,6 +279,26 @@ describe('previewInvoice — generate() as a dry run', () => {
     ]);
     expect(preview.total).toBe(1130);
     await expect(h.service.generate(SCHOOL_ID, body, ctx)).rejects.toThrow(ConflictException);
+  });
+
+  it('asking for [tuition, lab] after tuition alone was billed this period is refused, naming tuition', async () => {
+    const h = harness({
+      invoices: { [S1]: [invoice(S1, { invoiceId: 'inv-t', status: 'issued', billingPeriod: 'First Term', fees: ['fs-tuition'] })] },
+    });
+    const body = dto({ feeStructureIds: ['fs-tuition', 'fs-lab-g2'] });
+
+    const preview = await h.service.previewInvoice(SCHOOL_ID, body, ctx);
+
+    expect(preview.blockers).toEqual([
+      expect.objectContaining({ code: 'DUPLICATE_PERIOD', invoiceId: 'inv-t', feeStructureIds: ['fs-tuition'] }),
+    ]);
+    const err = await h.service.generate(SCHOOL_ID, body, ctx).catch(e => e);
+    expect(err).toBeInstanceOf(ConflictException);
+    expect(err.message).toBe(
+      'An active invoice (INV-inv-t) already bills "Tuition" for billing period "First Term". ' +
+        'Cancel it first, or bill a different period or fee selection.',
+    );
+    expect(h.written()).toHaveLength(0);
   });
 
   it('a one-time fee billed this year, even on a cancelled invoice, is a DUPLICATE_ONE_TIME blocker', async () => {
