@@ -120,6 +120,43 @@ describe('ledger entries are dated by the school day', () => {
     expect(ledgerEntry.date).toBe('2026-12-01');
   });
 
+  describe('a write that straddles Kathmandu midnight', () => {
+    // 23:59:59.5 Kathmandu; the timezone lookup returns after midnight.
+    const BEFORE_MIDNIGHT = '2026-11-30T18:14:59.500Z';
+
+    beforeEach(() => {
+      jest.setSystemTime(new Date(BEFORE_MIDNIGHT));
+      getTenantTimezone.mockImplementation(async () => {
+        jest.setSystemTime(new Date('2026-11-30T18:15:00.500Z'));
+        return 'Asia/Kathmandu';
+      });
+    });
+
+    it('dates a single entry by the day of its createdAt', async () => {
+      const { ledgerEntry } = await service.buildLedgerEntryTransactItems(
+        account(),
+        'payment',
+        'payment-1',
+        'Payment RCP-0001',
+        0,
+        4100,
+        ctx,
+      );
+      expect(ledgerEntry.createdAt).toBe(BEFORE_MIDNIGHT);
+      expect(ledgerEntry.date).toBe('2026-11-30');
+    });
+
+    it('dates composite entries by the day of their createdAt', async () => {
+      const { ledgerEntries } = await service.buildCompositeLedgerTransactItems(
+        account(),
+        [{ entryType: 'payment', referenceId: 'p', description: 'invoice', debit: 0, credit: 4100 }],
+        ctx,
+      );
+      expect(ledgerEntries[0].createdAt).toBe(BEFORE_MIDNIGHT);
+      expect(ledgerEntries[0].date).toBe('2026-11-30');
+    });
+  });
+
   it('falls back to the UTC day when identity cannot give a timezone', async () => {
     getTenantTimezone.mockResolvedValue(null);
 
