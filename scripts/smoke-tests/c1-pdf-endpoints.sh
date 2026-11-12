@@ -12,10 +12,13 @@
 #   - File size > 1KB (sanity — real invoices/receipts are 5-20KB)
 #
 # Saves each PDF to /tmp/ so you can open + visually inspect Devanagari
-# rendering + BS+AD dual-date + NPR currency for the dev-pabson-primary
-# pilot tenant.
+# rendering + BS+AD dual-date + NPR currency.
+#
+# DEV TENANT ONLY — never run against the pilot. See README.md in this
+# directory.
 #
 # Usage:
+#   API_BASE_URL=<api-base-url> \
 #   JWT=<bearer-token> \
 #   SCHOOL_ID=<sid> \
 #   INVOICE_ID=<iid> \
@@ -24,12 +27,13 @@
 
 set -euo pipefail
 
-: "${JWT:?Set JWT to a fresh prod token for dev-pabson-primary}"
-: "${SCHOOL_ID:?Set SCHOOL_ID (dev-pabson-primary school UUID)}"
+: "${API_BASE_URL:?Set API_BASE_URL (API Gateway stage URL, no trailing slash)}"
+: "${JWT:?Set JWT to a fresh token for the dev tenant}"
+: "${SCHOOL_ID:?Set SCHOOL_ID (a school UUID on the dev tenant)}"
 : "${INVOICE_ID:?Set INVOICE_ID (an existing invoice on SCHOOL_ID)}"
 : "${PAYMENT_ID:?Set PAYMENT_ID (an existing completed payment on SCHOOL_ID)}"
 
-API_BASE="${API_BASE:-https://edforge.app}"
+API_BASE="${API_BASE_URL%/}"
 TS=$(date +%Y%m%d-%H%M%S)
 INV_PDF="/tmp/smoke-invoice-${INVOICE_ID:0:8}-${TS}.pdf"
 RCT_PDF="/tmp/smoke-receipt-${PAYMENT_ID:0:8}-${TS}.pdf"
@@ -86,7 +90,7 @@ ctype_from_headers() {
 echo "--- Test 1: GET /finance/schools/$SCHOOL_ID/invoices/$INVOICE_ID/pdf ---"
 INV_HDR="/tmp/smoke-invoice-${INVOICE_ID:0:8}-${TS}.headers"
 INV_STATUS=$(fetch_pdf \
-  "$API_BASE/api/finance/schools/$SCHOOL_ID/invoices/$INVOICE_ID/pdf" \
+  "$API_BASE/finance/schools/$SCHOOL_ID/invoices/$INVOICE_ID/pdf" \
   "$INV_PDF" "$INV_HDR")
 INV_CTYPE=$(ctype_from_headers "$INV_HDR")
 check_pdf "invoice PDF" "$INV_PDF" "$INV_STATUS" "$INV_CTYPE"
@@ -95,7 +99,7 @@ echo
 echo "--- Test 2: GET /finance/payments/$PAYMENT_ID/receipt/pdf?schoolId=$SCHOOL_ID ---"
 RCT_HDR="/tmp/smoke-receipt-${PAYMENT_ID:0:8}-${TS}.headers"
 RCT_STATUS=$(fetch_pdf \
-  "$API_BASE/api/finance/payments/$PAYMENT_ID/receipt/pdf?schoolId=$SCHOOL_ID" \
+  "$API_BASE/finance/payments/$PAYMENT_ID/receipt/pdf?schoolId=$SCHOOL_ID" \
   "$RCT_PDF" "$RCT_HDR")
 RCT_CTYPE=$(ctype_from_headers "$RCT_HDR")
 check_pdf "receipt PDF" "$RCT_PDF" "$RCT_STATUS" "$RCT_CTYPE"
