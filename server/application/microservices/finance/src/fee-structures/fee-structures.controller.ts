@@ -10,6 +10,7 @@ import { FeeStructuresService } from './fee-structures.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { CreateFeeStructureDtoZ, UpdateFeeStructureDtoZ } from '../common/dto/zod-dtos';
 import { buildRequestContext } from '../common/entities/base.entity';
 import type { FeeStructure } from '@aibrains/shared-types';
@@ -20,7 +21,7 @@ export class FeeStructuresController {
   constructor(private readonly feeStructuresService: FeeStructuresService) {}
 
   @Post()
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'create', schoolIdParam: 'schoolId' })
   async create(
     @Param('schoolId') schoolId: string,
@@ -97,7 +98,7 @@ export class FeeStructuresController {
   }
 
   @Patch(':id')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'edit', schoolIdParam: 'schoolId' })
   async update(
     @Param('schoolId') schoolId: string,
@@ -111,7 +112,7 @@ export class FeeStructuresController {
   }
 
   @Delete(':id')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'delete', schoolIdParam: 'schoolId' })
   @HttpCode(HttpStatus.NO_CONTENT)
   async delete(

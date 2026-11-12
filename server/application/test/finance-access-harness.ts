@@ -15,7 +15,9 @@
 import 'reflect-metadata';
 import { CanActivate, ExecutionContext, HttpException, NotFoundException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { GUARDS_METADATA } from '@nestjs/common/constants';
+import { GUARDS_METADATA, METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
+import { RequestMethod } from '@nestjs/common';
+import { PERMISSION_KEY } from '@app/auth/decorators/require-permission.decorator';
 import { RolesService } from '../microservices/identity/src/roles/roles.service';
 import { IdentityClientService } from '../microservices/finance/src/common/services/identity-client.service';
 import { PermissionGuard } from '../microservices/finance/src/common/guards/permission.guard';
@@ -189,4 +191,32 @@ export function accessHarness(
       }
     },
   };
+}
+
+export interface RouteInfo {
+  name: string;
+  method: string;
+  path: string;
+  handler: Handler;
+  /** The `@RequirePermission` action, e.g. `create`. */
+  action?: string;
+  guards: Class[];
+}
+
+/** Every HTTP handler a controller declares, from Nest's metadata. */
+export function routesOf(controller: Class): RouteInfo[] {
+  const proto = (controller as any).prototype;
+  return Object.getOwnPropertyNames(proto)
+    .filter((name) => name !== 'constructor' && Reflect.getMetadata(METHOD_METADATA, proto[name]) !== undefined)
+    .map((name) => {
+      const handler = proto[name];
+      return {
+        name,
+        method: RequestMethod[Reflect.getMetadata(METHOD_METADATA, handler)],
+        path: Reflect.getMetadata(PATH_METADATA, handler),
+        handler,
+        action: Reflect.getMetadata(PERMISSION_KEY, handler)?.action,
+        guards: Reflect.getMetadata(GUARDS_METADATA, handler) ?? [],
+      };
+    });
 }
