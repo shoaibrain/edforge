@@ -9,6 +9,7 @@ import { PaymentGatewaysService } from './payment-gateways.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { SaveGatewayConfigDtoZ } from '../common/dto/zod-dtos';
 import { buildRequestContext } from '../common/entities/base.entity';
 import type { PaymentGateway, PaymentGatewayPublicConfig, PaymentGatewayConfig } from '@aibrains/shared-types';
@@ -55,7 +56,7 @@ export class PaymentGatewaysController {
    * Admin: save/update gateway configuration.
    */
   @Put(':gateway')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'manage', schoolIdParam: 'schoolId' })
   async save(
     @Param('schoolId') schoolId: string,

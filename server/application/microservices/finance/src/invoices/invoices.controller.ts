@@ -617,7 +617,7 @@ export class InvoicesController {
   }
 
   @Post('bulk-issue')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'edit', schoolIdParam: 'schoolId' })
   async bulkIssue(
     @Param('schoolId') schoolId: string,
@@ -640,7 +640,7 @@ export class InvoicesController {
    * routes package; nginx needs nothing (existing `/finance` prefix block).
    */
   @Post('bulk-cancel-drafts')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'edit', schoolIdParam: 'schoolId' })
   async bulkCancelDrafts(
     @Param('schoolId') schoolId: string,
@@ -699,7 +699,7 @@ export class InvoicesController {
   }
 
   @Patch(':id')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'edit', schoolIdParam: 'schoolId' })
   async update(
     @Param('schoolId') schoolId: string,
@@ -713,7 +713,7 @@ export class InvoicesController {
   }
 
   @Post(':id/issue')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'edit', schoolIdParam: 'schoolId' })
   async issue(
     @Param('schoolId') schoolId: string,

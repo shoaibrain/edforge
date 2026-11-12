@@ -26,6 +26,7 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { FinanceEventsService } from '../common/services/finance-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 
 @Module({
   imports: [AuthModule, HttpClientModule],
@@ -41,6 +42,7 @@ import { PermissionGuard } from '../common/guards/permission.guard';
     // (not inherited from root). See module-wiring.spec.ts.
     IdentityClientService,
     PermissionGuard,
+    FinanceStaffGuard,
   ],
   // AgreementResolverService is exported for Package E (FB-3.3/3.7/3.8 —
   // generation paths); AgreementsService for any future cross-module reads.

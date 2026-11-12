@@ -116,7 +116,7 @@ export class StudentAccountsController {
    *   re-validation for internal callers
    */
   @Put(':accountId/opening-balance')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'manage', schoolIdParam: 'schoolId' })
   @Idempotent()
   async setOpeningBalance(
