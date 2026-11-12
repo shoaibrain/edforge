@@ -25,6 +25,7 @@ import {
   type FeeNotApplicableReason,
 } from '../fee-structures/fee-applicability';
 import { FeeStructureEntity } from '../common/entities/fee-structure.entity';
+import { feeFamilyOf, type FeeFamilies } from '../fee-structures/fee-families';
 import { StudentAccountsService } from '../student-accounts/student-accounts.service';
 import {
   InvoiceEntity,
@@ -515,15 +516,25 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 /**
  * Statuses the same-period guard counts as still billing the period. `paid`
  * is one: a paid term was billed, and leaving it out let a paid term be
- * invoiced again.
+ * invoiced again. The annual guard counts the same statuses.
  */
 const PERIOD_GUARD_STATUSES = new Set(['draft', 'issued', 'partially_paid', 'overdue', 'paid']);
 
 type GuardLineItems = { lineItems?: ReadonlyArray<{ feeStructureId?: string }> };
 
 /**
+ * Whether the invoice bills `feeStructureId` under any id of its family
+ * (copies, retired copies and versions, see `fee-families.ts`).
+ */
+function billsFee(invFeeIds: ReadonlySet<string | undefined>, feeStructureId: string, families?: FeeFamilies): boolean {
+  for (const id of feeFamilyOf(feeStructureId, families)) if (invFeeIds.has(id)) return true;
+  return false;
+}
+
+/**
  * The invoice that makes billing these fees for `billingPeriod` a duplicate,
- * if any: one that already bills ANY of them in that period. The one rule
+ * if any: one that already bills ANY of them in that period, under the
+ * requested id or another id of the same fee (`families`). The one rule
  * behind `findDuplicateInvoice`, the bulk paths and the billable-fees read.
  *
  * It used to need every requested fee on one invoice, so asking for
@@ -535,6 +546,7 @@ export function findPeriodDuplicate<T extends GuardLineItems & { status: string;
   feeStructureIds: readonly string[],
   billingPeriod: string | undefined,
   adHocLines?: ReadonlyArray<{ name: string; feeType: AdHocFeeType }>,
+  families?: FeeFamilies,
 ): T | undefined {
   if (!billingPeriod) return undefined;
 
@@ -550,14 +562,48 @@ export function findPeriodDuplicate<T extends GuardLineItems & { status: string;
     // A row without line items covers no fee, so it can never duplicate.
     const invFeeIds = new Set((inv.lineItems ?? []).map(li => li.feeStructureId));
 
-    return [...feeStructureIds, ...adHocIds].some(id => invFeeIds.has(id));
+    return (
+      feeStructureIds.some(id => billsFee(invFeeIds, id, families)) ||
+      adHocIds.some(id => invFeeIds.has(id))
+    );
   });
 }
 
-/** Which of `feeStructureIds` the invoice already bills. */
-export function billedFeeIds(inv: GuardLineItems, feeStructureIds: readonly string[]): string[] {
+/**
+ * Which of `feeStructureIds` the invoice already bills, named by the
+ * requested id even when the invoice billed another id of the same fee.
+ */
+export function billedFeeIds(
+  inv: GuardLineItems,
+  feeStructureIds: readonly string[],
+  families?: FeeFamilies,
+): string[] {
   const invFeeIds = new Set((inv.lineItems ?? []).map(li => li.feeStructureId));
-  return feeStructureIds.filter(id => invFeeIds.has(id));
+  return feeStructureIds.filter(id => billsFee(invFeeIds, id, families));
+}
+
+/**
+ * The first invoice in `academicYear` already billing each of `feeIds`
+ * (under any id of the fee's family), keyed by the requested id. Only
+ * invoices whose status `counts` are considered.
+ */
+function findBilledInYear<T extends GuardLineItems & { academicYear?: string; status?: string }>(
+  invoices: readonly T[],
+  feeIds: readonly string[],
+  academicYear: string | undefined,
+  families: FeeFamilies | undefined,
+  counts: (status: string | undefined) => boolean,
+): Map<string, T> {
+  const billed = new Map<string, T>();
+  if (!academicYear || feeIds.length === 0) return billed;
+  for (const inv of invoices) {
+    if (inv.academicYear !== academicYear || !counts(inv.status)) continue;
+    const invFeeIds = new Set((inv.lineItems ?? []).map(li => li.feeStructureId));
+    for (const id of feeIds) {
+      if (!billed.has(id) && billsFee(invFeeIds, id, families)) billed.set(id, inv);
+    }
+  }
+  return billed;
 }
 
 /**
@@ -568,19 +614,24 @@ export function findBilledOneTimeFees<T extends GuardLineItems & { academicYear?
   invoices: readonly T[],
   oneTimeFeeIds: readonly string[],
   academicYear: string | undefined,
+  families?: FeeFamilies,
 ): Map<string, T> {
-  const billed = new Map<string, T>();
-  if (!academicYear || oneTimeFeeIds.length === 0) return billed;
-  const wanted = new Set(oneTimeFeeIds);
-  for (const inv of invoices) {
-    if (inv.academicYear !== academicYear) continue;
-    for (const li of inv.lineItems ?? []) {
-      if (li.feeStructureId && wanted.has(li.feeStructureId) && !billed.has(li.feeStructureId)) {
-        billed.set(li.feeStructureId, inv);
-      }
-    }
-  }
-  return billed;
+  return findBilledInYear(invoices, oneTimeFeeIds, academicYear, families, () => true);
+}
+
+/**
+ * The invoice already billing each of `annualFeeIds` in `academicYear`, by
+ * fee. An annual fee bills once a year, whatever billing period it was
+ * billed under; an invoice counts while the period guard would count it
+ * (`PERIOD_GUARD_STATUSES`), so cancelling the invoice frees the fee.
+ */
+export function findBilledAnnualFees<T extends GuardLineItems & { academicYear?: string; status: string }>(
+  invoices: readonly T[],
+  annualFeeIds: readonly string[],
+  academicYear: string | undefined,
+  families?: FeeFamilies,
+): Map<string, T> {
+  return findBilledInYear(invoices, annualFeeIds, academicYear, families, s => !!s && PERIOD_GUARD_STATUSES.has(s));
 }
 
 function notApplicableMessage(
@@ -627,6 +678,8 @@ export interface InvoicePlanOptions {
   enrollmentType?: FeeEnrollmentType | null;
   /** Fee structures already read for this run; the planner picks the requested ones. */
   feeStructures?: FeeStructureEntity[];
+  /** The run's fee families (`FeeStructuresService.getFeeFamilies`), covering the requested fees. */
+  families?: FeeFamilies;
 }
 
 /** The lines a preview shows: requested fees in request order, then agreement and one-off lines. */
@@ -1579,6 +1632,15 @@ export class InvoicesService {
       }
     }
 
+    // A fee counts as already billed under any id of its family (copies,
+    // retired copies, versions). Read once per request, and only when a
+    // duplicate guard runs.
+    let familiesRead: Promise<FeeFamilies> | undefined;
+    const families = (): Promise<FeeFamilies> =>
+      opts.families
+        ? Promise.resolve(opts.families)
+        : (familiesRead ??= this.feeStructuresService.getFeeFamilies(schoolId, feeStructures, context));
+
     // 1c. Prevent duplicate one-time fee invoices (skip for enrollment-triggered invoices which use enrollmentId idempotency)
     if (!dto.enrollmentId) {
       const oneTimeFees = feeStructures.filter(fs => fs.frequency === 'one_time');
@@ -1590,6 +1652,7 @@ export class InvoicesService {
           existingInvoices.items,
           oneTimeFees.map(fs => fs.feeStructureId),
           dto.academicYear,
+          await families(),
         );
         const duplicateFees = oneTimeFees.filter(fs => billed.has(fs.feeStructureId));
         if (duplicateFees.length > 0) {
@@ -1654,14 +1717,53 @@ export class InvoicesService {
     // contract for that flag: it is the operator's explicit "bill this
     // anyway" escape hatch, and FB-3.4 already specifies that it bypasses
     // the duplicate guard without even issuing the scan.
+    //
+    // An annual fee's period is the academic year: one the guard counts on
+    // any invoice that year, under any billing period (or none), is already
+    // billed. Same statuses, code and escape hatch as the period guard. The
+    // period check then leaves those fees out, so a preview does not report
+    // the same invoice twice.
+    const annualBilledIds = new Set<string>();
+    if (!dto.enrollmentId && !dto.overrideAgreement && dto.academicYear) {
+      const annualFees = feeStructures.filter(fs => fs.frequency === 'annual');
+      if (annualFees.length > 0) {
+        const annualBilled = findBilledAnnualFees(
+          await this.scanStudentInvoices(dto.studentId, context),
+          annualFees.map(fs => fs.feeStructureId),
+          dto.academicYear,
+          await families(),
+        );
+        const billedAnnual = annualFees.filter(fs => annualBilled.has(fs.feeStructureId));
+        if (billedAnnual.length > 0) {
+          const existing = annualBilled.get(billedAnnual[0].feeStructureId)!;
+          const message =
+            `An active invoice (${existing.invoiceNumber}) already bills annual fee(s) ` +
+            `${billedAnnual.map(fs => `"${fs.name}"`).join(', ')} for academic year ${dto.academicYear}. ` +
+            `An annual fee is billed once a year: cancel that invoice first, or leave the fee out.`;
+          for (const fs of billedAnnual) annualBilledIds.add(fs.feeStructureId);
+          block(
+            {
+              code: 'DUPLICATE_PERIOD',
+              message,
+              invoiceId: existing.invoiceId,
+              invoiceNumber: existing.invoiceNumber,
+              feeStructureIds: billedAnnual.map(fs => fs.feeStructureId),
+            },
+            new ConflictException(message),
+          );
+        }
+      }
+    }
+
     if (!dto.enrollmentId && dto.billingPeriod && !dto.overrideAgreement) {
       const duplicate = await this.findDuplicateInvoice(
         schoolId,
         dto.studentId,
-        dto.feeStructureIds,
+        dto.feeStructureIds.filter(id => !annualBilledIds.has(id)),
         dto.billingPeriod,
         context,
         dto.customLineItems,
+        await families(),
       );
       if (duplicate) {
         const billedNames = feeStructures
@@ -2096,7 +2198,8 @@ export class InvoicesService {
    * `GET /students/:studentId/billable-fees` — for every active fee structure
    * in the academic year, whether it applies to the student (grade and
    * enrollment type), whether generation would refuse it as already billed
-   * (one-time this year, or this billing period), whether it bills
+   * (one-time or annual this year, or this billing period, under any id of
+   * the fee's family), whether it bills
    * automatically at enrollment, and whether the student's agreement covers
    * it. The same rules as generation, read for the whole catalog at once.
    */
@@ -2118,11 +2221,10 @@ export class InvoicesService {
       : null;
 
     const invoices = await this.scanStudentInvoices(studentId, context);
-    const oneTimeBilled = findBilledOneTimeFees(
-      invoices,
-      fees.filter(fs => fs.frequency === 'one_time').map(fs => fs.feeStructureId),
-      query.academicYear,
-    );
+    const families = await this.feeStructuresService.getFeeFamilies(schoolId, fees, context);
+    const idsOf = (frequency: string) => fees.filter(fs => fs.frequency === frequency).map(fs => fs.feeStructureId);
+    const oneTimeBilled = findBilledOneTimeFees(invoices, idsOf('one_time'), query.academicYear, families);
+    const annualBilled = findBilledAnnualFees(invoices, idsOf('annual'), query.academicYear, families);
     const agreement = await this.readAgreementCoverage(schoolId, studentId, context);
 
     return {
@@ -2132,7 +2234,8 @@ export class InvoicesService {
         const reason = partitionFeesForStudent([fs], { gradeLevel, enrollmentType }).excluded[0]?.reason;
         const billed =
           oneTimeBilled.get(fs.feeStructureId) ??
-          findPeriodDuplicate(invoices, [fs.feeStructureId], query.billingPeriod);
+          annualBilled.get(fs.feeStructureId) ??
+          findPeriodDuplicate(invoices, [fs.feeStructureId], query.billingPeriod, undefined, families);
         return {
           feeStructureId: fs.feeStructureId,
           applies: !reason,
@@ -3683,11 +3786,11 @@ export class InvoicesService {
    * Bulk Ops Sprint C.3 — resolve a bulk-generate payload (legacy flat,
    * tagged `students`, or tagged `grades`) into a deduped studentIds[].
    *
-   * The `grades` mode calls academics `GET /students?gradeLevel=X` once
-   * per grade (or once with no filter for the `ALL` sentinel) and
-   * merges the results. A grade that cannot be read fails the request
-   * (503 STUDENT_ROSTER_UNAVAILABLE from the identity client): a batch
-   * that silently lost a whole grade would look complete to the operator.
+   * The `grades` mode bills the ACTIVE students in the grades (every grade
+   * for the `ALL` sentinel), read once from academics. A roster that cannot
+   * be read fails the request (503 STUDENT_ROSTER_UNAVAILABLE from the
+   * identity client): a batch that silently lost a whole grade would look
+   * complete to the operator.
    *
    * Hard cap 5000 students total — beyond this, throws
    * PayloadTooLargeException. Sprint E adds the async path for larger
@@ -3721,19 +3824,14 @@ export class InvoicesService {
         throw new BadRequestException('selectionMode=grades requires non-empty gradeLevels');
       }
       const isAllSentinel = grades.length === 1 && grades[0] === 'ALL';
-      const targetGrades = isAllSentinel ? [undefined] : grades;
-      const merged = new Set<string>();
-
-      // Per-grade fetch (or single no-filter fetch for ALL).
-      for (const grade of targetGrades) {
-        const ids = await this.identityClient.getStudentIdsByGrade(schoolId, grade, context);
-        for (const id of ids) merged.add(id);
-      }
+      const merged = new Set(
+        await this.identityClient.getStudentIdsByGrade(schoolId, isAllSentinel ? undefined : grades, context),
+      );
 
       if (merged.size === 0) {
         throw new BadRequestException(
-          `No students resolved for gradeLevels=[${grades.join(',')}]. ` +
-            `Check that students are enrolled at the matching grade(s).`,
+          `No active students resolved for gradeLevels=[${grades.join(',')}]. ` +
+            `Check that students are enrolled and active at the matching grade(s).`,
         );
       }
       if (merged.size > 5000) {
@@ -3969,13 +4067,16 @@ export class InvoicesService {
     const gradeMemo = createStudentGradeMemo();
     const enrollmentMemo = createEnrollmentTypeMemo();
     const resolutions: Array<BulkStudentResolution | undefined> = new Array(studentIds.length);
+    const families: FeeFamilies = feeStructures.length > 0
+      ? await this.feeStructuresService.getFeeFamilies(schoolId, feeStructures, context)
+      : new Map();
     if (feeStructures.length > 0) {
       await this.seedStudentGradeMemo(schoolId, studentIds, context, gradeMemo);
       await this.seedEnrollmentTypeMemo(schoolId, feeStructures, dto.academicYear, studentIds, context, enrollmentMemo);
       await withConcurrencyLimit(studentIds, PREVIEW_CONCURRENCY, async (studentId, i) => {
         try {
           resolutions[i] = await this.resolveBulkStudent(
-            schoolId, studentId, feeStructures, dto, context, gradeMemo, enrollmentMemo,
+            schoolId, studentId, feeStructures, families, dto, context, gradeMemo, enrollmentMemo,
           );
         } catch (err) {
           this.logger.warn(
@@ -4058,7 +4159,7 @@ export class InvoicesService {
 
     const detailed = detail
       ? await this.computePreviewDetail(
-          schoolId, studentIds, feeStructures, resolutions, students, dto, context, gradeMemo, enrollmentMemo,
+          schoolId, studentIds, feeStructures, families, resolutions, students, dto, context, gradeMemo, enrollmentMemo,
         )
       : undefined;
 
@@ -4088,6 +4189,7 @@ export class InvoicesService {
     schoolId: string,
     studentIds: string[],
     feeStructures: FeeStructureEntity[],
+    families: FeeFamilies,
     resolutions: Array<BulkStudentResolution | undefined>,
     sources: PreviewBillingSource[] | undefined,
     dto: {
@@ -4110,10 +4212,16 @@ export class InvoicesService {
     const siblingMemo = createSiblingDiscountMemo();
     const dueDate = todayIsoDate();
     const rows: BulkPreviewStudentDetail[] = new Array(studentIds.length);
+    // The roster `seedStudentGradeMemo` already read (cached), so naming the
+    // rows costs no extra call. A student it lacks has no name on the row.
+    const directory = await this.identityClient.getStudentDirectoryBySchool(schoolId, context);
 
     await withConcurrencyLimit(studentIds, PREVIEW_CONCURRENCY, async (studentId, i) => {
+      const student = directory.get(studentId);
       const base: BulkPreviewStudentDetail = {
         ...(sources?.[i] ?? { studentId, billingSource: 'standard' as const }),
+        ...(student?.fullName ? { studentName: student.fullName } : {}),
+        ...(student?.studentNumber ? { studentNumber: student.studentNumber } : {}),
         gradeLevel: gradeMemo.get(studentId) ?? null,
         ...(enrollmentMemo.has(studentId) ? { enrollmentType: enrollmentMemo.get(studentId) ?? null } : {}),
       };
@@ -4161,7 +4269,7 @@ export class InvoicesService {
           'preview',
           agreementMemo,
           siblingMemo,
-          { enrollmentType: enrollmentMemo.get(studentId) ?? null, feeStructures },
+          { enrollmentType: enrollmentMemo.get(studentId) ?? null, feeStructures, families },
         );
         const [blocker] = plan.blockers;
         if (!blocker) {
@@ -4419,6 +4527,7 @@ export class InvoicesService {
     schoolId: string,
     studentId: string,
     feeStructures: FeeStructureEntity[],
+    families: FeeFamilies,
     dto: {
       billingPeriod?: string;
       academicYear?: string;
@@ -4438,7 +4547,7 @@ export class InvoicesService {
     if (applicableFeeIds === null) return { status: 'no_applicable_fees' };
 
     const applicableFees = feeStructures.filter(fs => applicableFeeIds.includes(fs.feeStructureId));
-    const duplicate = await this.findBulkDuplicate(studentId, applicableFees, dto, context);
+    const duplicate = await this.findBulkDuplicate(studentId, applicableFees, dto, context, families);
     if (duplicate) return { status: 'duplicate', ...duplicate };
 
     return { status: 'billable', applicableFeeIds };
@@ -4536,6 +4645,7 @@ export class InvoicesService {
     await this.seedStudentGradeMemo(schoolId, studentIds, context, gradeMemo);
     const enrollmentMemo = createEnrollmentTypeMemo();
     await this.seedEnrollmentTypeMemo(schoolId, feeStructures, dto.academicYear, studentIds, context, enrollmentMemo);
+    const families = await this.feeStructuresService.getFeeFamilies(schoolId, feeStructures, context);
 
     // Process students in batches
     for (let i = 0; i < studentIds.length; i += BATCH_SIZE) {
@@ -4544,7 +4654,7 @@ export class InvoicesService {
       const results = await Promise.allSettled(
         batch.map(async (studentId: string): Promise<{ invoiceId: string } | { skip: BulkSkippedStudent }> => {
           const resolution = await this.resolveBulkStudent(
-            schoolId, studentId, feeStructures, dto, context, gradeMemo, enrollmentMemo,
+            schoolId, studentId, feeStructures, families, dto, context, gradeMemo, enrollmentMemo,
           );
           if (resolution.status === 'no_applicable_fees') {
             return { skip: { studentId, reason: 'no_applicable_fees' } };
@@ -4571,7 +4681,7 @@ export class InvoicesService {
               context,
               agreementMemo,
               siblingMemo,
-              { enrollmentType: enrollmentMemo.get(studentId) ?? null },
+              { enrollmentType: enrollmentMemo.get(studentId) ?? null, families },
             );
             return { invoiceId: invoice.id };
           } catch (err) {
@@ -5100,16 +5210,17 @@ export class InvoicesService {
     billingPeriod: string | undefined,
     context: RequestContext,
     adHocLines?: ReadonlyArray<{ name: string; feeType: AdHocFeeType }>,
+    families?: FeeFamilies,
   ): Promise<{ invoiceId: string; invoiceNumber: string; feeStructureIds: string[] } | null> {
     if (!billingPeriod) return null; // No billing period → no duplicate check
 
     const invoices = await this.scanStudentInvoices(studentId, context);
-    const duplicate = findPeriodDuplicate(invoices, feeStructureIds, billingPeriod, adHocLines);
+    const duplicate = findPeriodDuplicate(invoices, feeStructureIds, billingPeriod, adHocLines, families);
     return duplicate
       ? {
           invoiceId: duplicate.invoiceId,
           invoiceNumber: duplicate.invoiceNumber,
-          feeStructureIds: billedFeeIds(duplicate, feeStructureIds),
+          feeStructureIds: billedFeeIds(duplicate, feeStructureIds, families),
         }
       : null;
   }
@@ -5125,7 +5236,8 @@ export class InvoicesService {
    * the period covering the student's own applicable fees (not the whole
    * batch's — a batch with a grade-2-only fee would otherwise never match a
    * grade-3 student's invoice, and re-bill them), else one billing an
-   * applicable one-time fee this academic year. One scan answers both.
+   * applicable one-time or annual fee this academic year. Each fee matches
+   * under any id of its family (`families`). One scan answers all three.
    */
   async findBulkDuplicate(
     studentId: string,
@@ -5136,9 +5248,14 @@ export class InvoicesService {
       customLineItems?: ReadonlyArray<{ name: string; feeType: AdHocFeeType }>;
     },
     context: RequestContext,
+    families: FeeFamilies,
   ): Promise<{ invoiceId: string; invoiceNumber: string } | null> {
-    const oneTimeIds = applicableFees.filter(fs => fs.frequency === 'one_time').map(fs => fs.feeStructureId);
-    if (!dto.billingPeriod && (oneTimeIds.length === 0 || !dto.academicYear)) return null;
+    const idsOf = (frequency: string) =>
+      applicableFees.filter(fs => fs.frequency === frequency).map(fs => fs.feeStructureId);
+    const oneTimeIds = idsOf('one_time');
+    const annualIds = idsOf('annual');
+    const yearly = dto.academicYear && oneTimeIds.length + annualIds.length > 0;
+    if (!dto.billingPeriod && !yearly) return null;
 
     const invoices = await this.scanStudentInvoices(studentId, context);
     const period = findPeriodDuplicate(
@@ -5146,11 +5263,15 @@ export class InvoicesService {
       applicableFees.map(fs => fs.feeStructureId),
       dto.billingPeriod,
       dto.customLineItems,
+      families,
     );
     if (period) return { invoiceId: period.invoiceId, invoiceNumber: period.invoiceNumber };
 
-    const [oneTime] = findBilledOneTimeFees(invoices, oneTimeIds, dto.academicYear).values();
-    return oneTime ? { invoiceId: oneTime.invoiceId, invoiceNumber: oneTime.invoiceNumber } : null;
+    const [yearlyBilled] = [
+      ...findBilledOneTimeFees(invoices, oneTimeIds, dto.academicYear, families).values(),
+      ...findBilledAnnualFees(invoices, annualIds, dto.academicYear, families).values(),
+    ];
+    return yearlyBilled ? { invoiceId: yearlyBilled.invoiceId, invoiceNumber: yearlyBilled.invoiceNumber } : null;
   }
 
   /**

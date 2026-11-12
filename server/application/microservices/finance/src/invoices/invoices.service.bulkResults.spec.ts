@@ -65,6 +65,7 @@ function buildService(opts: { fees?: any[]; grades?: Record<string, string> } = 
     { getCurrency: jest.fn().mockResolvedValue('NPR') } as any,
     {} as any,
     {
+      getFeeFamilies: jest.fn().mockResolvedValue(new Map()),
       getByIds: jest.fn(async (_s: string, ids: string[]) => fees.filter(f => ids.includes(f.feeStructureId))),
     } as any,
     { list: jest.fn().mockResolvedValue({ items: [], hasMore: false }) } as any,
@@ -119,6 +120,7 @@ describe('InvoicesService.bulkPreview — duplicates', () => {
       [expect.objectContaining({ feeStructureId: 'fs-tuition' })],
       expect.objectContaining({ billingPeriod: 'First Term' }),
       ctx,
+      expect.any(Map),
     );
   });
 
@@ -213,31 +215,28 @@ describe('InvoicesService.generateBulk (sync) — invoiceIds + skippedStudents',
   });
 });
 
-describe("selectionMode 'grades' — a grade that cannot be read fails the request", () => {
+describe("selectionMode 'grades' — a roster that cannot be read fails the request", () => {
   const unavailable = () =>
     new ServiceUnavailableException({
       code: 'STUDENT_ROSTER_UNAVAILABLE',
-      message: 'Could not load the students in grade 5 from the academics service',
+      message: 'Could not load the students in grades 4, 5 from the academics service',
     });
 
-  it('preview fails rather than reporting a batch without grade 5', async () => {
+  it('preview fails rather than reporting a batch without the grades', async () => {
     const { service, identityClient } = buildService();
-    identityClient.getStudentIdsByGrade.mockImplementation(async (_s: string, grade: string) => {
-      if (grade === '5') throw unavailable();
-      return [S1];
-    });
+    identityClient.getStudentIdsByGrade.mockRejectedValue(unavailable());
 
     await expect(
       service.bulkPreview(SCHOOL_ID, { selectionMode: 'grades', gradeLevels: ['4', '5'], feeStructureIds: [] }, ctx),
     ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    // Both grades are one roster read.
+    expect(identityClient.getStudentIdsByGrade).toHaveBeenCalledTimes(1);
+    expect(identityClient.getStudentIdsByGrade).toHaveBeenCalledWith(SCHOOL_ID, ['4', '5'], ctx);
   });
 
   it('generate fails before billing anyone', async () => {
     const { service, identityClient } = buildService();
-    identityClient.getStudentIdsByGrade.mockImplementation(async (_s: string, grade: string) => {
-      if (grade === '5') throw unavailable();
-      return [S1];
-    });
+    identityClient.getStudentIdsByGrade.mockRejectedValue(unavailable());
     const generateSpy = jest.spyOn(service, 'generate');
 
     await expect(
@@ -248,5 +247,37 @@ describe("selectionMode 'grades' — a grade that cannot be read fails the reque
       ),
     ).rejects.toMatchObject({ response: expect.objectContaining({ code: 'STUDENT_ROSTER_UNAVAILABLE' }) });
     expect(generateSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("selectionMode 'grades' — the batch is the grades' active students", () => {
+  it('reads every requested grade in one call and dedupes the result', async () => {
+    const { service, identityClient } = buildService();
+    identityClient.getStudentIdsByGrade.mockResolvedValue([S1, S2, S1]);
+
+    const ids = await service.resolveStudentIdsForBulkGenerate(
+      SCHOOL_ID, { selectionMode: 'grades', gradeLevels: ['1', '2', '3'] }, ctx,
+    );
+
+    expect(ids).toEqual([S1, S2]);
+    expect(identityClient.getStudentIdsByGrade).toHaveBeenCalledTimes(1);
+    expect(identityClient.getStudentIdsByGrade).toHaveBeenCalledWith(SCHOOL_ID, ['1', '2', '3'], ctx);
+  });
+
+  it('the ALL sentinel reads every grade', async () => {
+    const { service, identityClient } = buildService();
+    identityClient.getStudentIdsByGrade.mockResolvedValue([S3]);
+
+    await service.resolveStudentIdsForBulkGenerate(SCHOOL_ID, { selectionMode: 'grades', gradeLevels: ['ALL'] }, ctx);
+
+    expect(identityClient.getStudentIdsByGrade).toHaveBeenCalledWith(SCHOOL_ID, undefined, ctx);
+  });
+
+  it('grades with no active student are a 400', async () => {
+    const { service } = buildService();
+
+    await expect(
+      service.resolveStudentIdsForBulkGenerate(SCHOOL_ID, { selectionMode: 'grades', gradeLevels: ['9'] }, ctx),
+    ).rejects.toThrow(/No active students resolved/);
   });
 });

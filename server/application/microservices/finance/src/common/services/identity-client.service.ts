@@ -71,6 +71,13 @@ const STUDENT_DIRECTORY_CACHE_TTL_MS = 5 * 60 * 1000;
 /** A timezone edit in workspace settings reaches ledger dates within five minutes. */
 const TENANT_TIMEZONE_CACHE_TTL_MS = 5 * 60 * 1000;
 
+/** One student in `getStudentDirectoryBySchool`; any field may be unknown. */
+export interface StudentDirectoryEntry {
+  fullName?: string;
+  gradeLevel?: string;
+  studentNumber?: string;
+}
+
 interface RoleCacheEntry {
   data: { role: string; staffId?: string } | null;
   cachedAt: number;
@@ -181,7 +188,7 @@ export class IdentityClientService {
   private readonly templateCache = new Map<string, TemplateCacheEntry>();
   private readonly studentDirectoryCache = new Map<
     string,
-    { directory: Map<string, { fullName?: string; gradeLevel?: string }>; cachedAt: number }
+    { directory: Map<string, StudentDirectoryEntry>; cachedAt: number }
   >();
   /**
    * Single-flight dedup for in-flight `getCurrentTemplate` fetches.
@@ -827,55 +834,79 @@ export class IdentityClientService {
   }
 
   /**
-   * Bulk Ops Sprint C.3 — resolve student IDs for a given gradeLevel
-   * (or all grades, when `gradeLevel` is undefined) at the named school.
-   * Used by InvoicesService.resolveStudentIdsForBulkGenerate to power
-   * the wizard's "By Grade" tab.
+   * Bulk Ops Sprint C.3 — the ACTIVE students in `gradeLevels` (every grade
+   * when undefined) at the named school, for the wizard's "By Grade" tab via
+   * InvoicesService.resolveStudentIdsForBulkGenerate.
    *
-   * Follows the academics cursor to the end. Academics applies `gradeLevel`
-   * as a filter after DynamoDB's page limit, so one page only covers the
-   * school's first 1,000 students, not the grade's.
+   * Only `status: 'active'` students are billed: deleting a student only
+   * sets `inactive`, new students stay `pending` until enrolled, and a
+   * suspended student is not invoiced by a whole-grade run. Academics filters
+   * `status` and `currentGradeLevel` together; a row without a status never
+   * matches.
    *
-   * A failed read throws 503 STUDENT_ROSTER_UNAVAILABLE, and so does a
-   * roster that cannot be read to the end. Returning what was read would
-   * drop students from a batch that still looks complete.
+   * One grade is filtered by academics. Several grades are one read of the
+   * school's active students grouped here by `currentGradeLevel` (the field
+   * academics filters on), not one full school scan per grade.
+   *
+   * Follows the academics cursor to the end: academics filters after
+   * DynamoDB's page limit, so one page only covers the school's first 1,000
+   * students. A failed read throws 503 STUDENT_ROSTER_UNAVAILABLE, and so
+   * does a roster that cannot be read to the end. Returning what was read
+   * would drop students from a batch that still looks complete.
    */
   async getStudentIdsByGrade(
     schoolId: string,
-    gradeLevel: string | undefined,
+    gradeLevels: readonly string[] | undefined,
     context: RequestContext,
   ): Promise<string[]> {
+    const single = gradeLevels?.length === 1 ? gradeLevels[0] : undefined;
+    const wanted = gradeLevels && !single ? new Set(gradeLevels) : null;
     try {
       const academicsUrl = process.env.ACADEMICS_SERVICE_URL || 'http://academics-api.default.sc:3010';
-      const ids: string[] = [];
+      const ids = new Set<string>();
       let cursor: string | undefined;
       for (let page = 0; page < STUDENT_ROSTER_MAX_PAGES; page++) {
         const response = await this.httpClient.get<{
-          items: Array<{ studentId: string }>;
+          items: Array<{ studentId: string; currentGradeLevel?: string }>;
           hasMore?: boolean;
           lastEvaluatedKey?: string;
         }>(
           `${academicsUrl}/academics/students`,
-          { params: { schoolId, limit: 1000, ...(gradeLevel && { gradeLevel }), ...(cursor && { cursor }) } },
+          {
+            params: {
+              schoolId,
+              limit: 1000,
+              status: 'active',
+              ...(single && { gradeLevel: single }),
+              ...(cursor && { cursor }),
+            },
+          },
           { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
         );
-        ids.push(...(response.data?.items ?? []).map(s => s.studentId));
-        if (!response.data?.hasMore) return ids;
+        for (const s of response.data?.items ?? []) {
+          if (!wanted || (s.currentGradeLevel && wanted.has(s.currentGradeLevel))) ids.add(s.studentId);
+        }
+        if (!response.data?.hasMore) return [...ids];
         cursor = response.data.lastEvaluatedKey;
         if (!cursor) throw new Error('academics reported more students but returned no cursor');
       }
       throw new Error(`roster still unfinished after ${STUDENT_ROSTER_MAX_PAGES} pages`);
     } catch (error: any) {
+      const named = gradeLevels?.join(',') ?? 'ALL';
       this.logger.error(
-        `getStudentIdsByGrade: failed schoolId=${schoolId} grade=${gradeLevel ?? 'ALL'}: ${error?.message ?? error}`,
+        `getStudentIdsByGrade: failed schoolId=${schoolId} grades=${named}: ${error?.message ?? error}`,
       );
-      const which = gradeLevel ? `grade ${gradeLevel}` : 'this school';
+      const which = !gradeLevels
+        ? 'this school'
+        : single
+          ? `grade ${single}`
+          : `grades ${gradeLevels.join(', ')}`;
       throw new ServiceUnavailableException({
         code: FinanceErrors.STUDENT_ROSTER_UNAVAILABLE,
         message:
           `Could not load the students in ${which} from the academics service, so the batch ` +
           `cannot be built without leaving them out. Nothing was generated. Retry shortly.`,
-        gradeLevel: gradeLevel ?? 'ALL',
+        gradeLevel: named,
       });
     }
   }
@@ -988,7 +1019,7 @@ export class IdentityClientService {
    */
   /**
    * One-call student directory for a school: `studentId → { fullName,
-   * gradeLevel }`.
+   * gradeLevel, studentNumber }`.
    *
    * Finance denormalizes `studentName` onto BillingAccount/Invoice/Payment
    * at write time as `firstName + ' ' + lastName`, which drops middle names
@@ -1004,14 +1035,14 @@ export class IdentityClientService {
   async getStudentDirectoryBySchool(
     schoolId: string,
     context: RequestContext,
-  ): Promise<Map<string, { fullName?: string; gradeLevel?: string }>> {
+  ): Promise<Map<string, StudentDirectoryEntry>> {
     const cacheKey = `${context.tenantId}:${schoolId}`;
     const cached = this.studentDirectoryCache.get(cacheKey);
     if (cached && Date.now() - cached.cachedAt < STUDENT_DIRECTORY_CACHE_TTL_MS) {
       return cached.directory;
     }
 
-    const directory = new Map<string, { fullName?: string; gradeLevel?: string }>();
+    const directory = new Map<string, StudentDirectoryEntry>();
     try {
       const academicsUrl = process.env.ACADEMICS_SERVICE_URL || 'http://academics-api.default.sc:3010';
       const response = await this.httpClient.get<{
@@ -1023,6 +1054,7 @@ export class IdentityClientService {
           lastName?: string;
           currentGradeLevel?: string;
           gradeLevel?: string;
+          studentNumber?: string;
         }>;
       }>(
         `${academicsUrl}/academics/students`,
@@ -1049,6 +1081,7 @@ export class IdentityClientService {
         directory.set(s.studentId, {
           fullName,
           gradeLevel: s.currentGradeLevel || s.gradeLevel || undefined,
+          studentNumber: s.studentNumber || undefined,
         });
       }
     } catch (error) {

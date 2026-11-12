@@ -34,8 +34,12 @@ export const billableFeeSchema = z.object({
   notApplicableReason: feeNotApplicableReasonEnum.optional(),
   /**
    * Present when generation would refuse it as already billed: a one-time fee
-   * on any invoice in the academic year (any status), or a fee on an active
-   * or paid invoice for the requested billing period.
+   * on any invoice in the academic year (any status), an annual fee on an
+   * active or paid invoice in the academic year (any billing period, none
+   * needed in the request), or a fee on an active or paid invoice for the
+   * requested billing period. A fee counts as billed under any of its ids:
+   * identical active copies, copies retired by the dedupe script, and earlier
+   * or later versions.
    */
   billed: billedInvoiceRefSchema.optional(),
   /** The fee is billed automatically when the student enrolls. */
@@ -127,6 +131,9 @@ export type BulkPreviewStudentStatus = z.infer<typeof bulkPreviewStudentStatusEn
 /** One row of `bulk-preview?detail=lines` `students[]`. */
 export const bulkPreviewStudentDetailSchema = z.object({
   studentId: z.string(),
+  /** From the school's student roster; absent when the roster does not name the student. */
+  studentName: z.string().optional(),
+  studentNumber: z.string().optional(),
   billingSource: z.enum(['standard', 'agreement', 'mixed']),
   coveredFeeTypes: z.array(z.string()).optional(),
   suppressedFeeStructureIds: z.array(z.string()).optional(),

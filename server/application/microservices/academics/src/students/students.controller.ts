@@ -37,6 +37,7 @@ import {
   StudentListItemDto,
   StudentAttendanceSummaryDto,
   StudentSectionResponseDto,
+  studentStatusSchema,
 } from '@aibrains/shared-types';
 import { CreateStudentDtoZ, UpdateStudentDtoZ, StudentDescriptorPatchDtoZ } from '../common/dto/zod-dtos';
 import { RequestContext } from '../common/entities';
@@ -126,6 +127,31 @@ export class StudentsController {
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
     };
+  }
+
+  /**
+   * Students per grade, counted by status (default `active`)
+   * GET /academics/students/grade-counts?schoolId=xxx&status=active
+   * MUST be defined BEFORE :id routes to avoid route conflict
+   */
+  @Get('grade-counts')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async getGradeCounts(
+    @Query('schoolId') schoolId: string,
+    @Query('status') status: string | undefined,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<{ counts: Array<{ gradeLevel: string; count: number }> }> {
+    if (!schoolId) throw new BadRequestException('schoolId is required');
+    const parsed = studentStatusSchema.safeParse(status || 'active');
+    if (!parsed.success) {
+      throw new BadRequestException(`status must be one of: ${studentStatusSchema.options.join(', ')}`);
+    }
+    this.logger.log(`GET /academics/students/grade-counts — schoolId=${schoolId} status=${parsed.data}`);
+    const context = this.buildContext(tenant, req);
+    context.schoolId = schoolId;
+    return { counts: await this.studentsService.countStudentsByGrade(schoolId, parsed.data, context) };
   }
 
   /**

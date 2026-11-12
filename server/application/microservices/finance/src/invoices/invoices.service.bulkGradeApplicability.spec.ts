@@ -106,6 +106,7 @@ function buildService(
     ),
   };
   const feeStructuresService = {
+    getFeeFamilies: jest.fn().mockResolvedValue(new Map()),
     getByIds: jest.fn(async (_s: string, ids: string[]) =>
       fees.filter(f => ids.includes(f.feeStructureId)),
     ),

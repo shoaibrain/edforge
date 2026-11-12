@@ -151,6 +151,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       queryGSI: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     };
     feeStructuresService = {
+      getFeeFamilies: jest.fn().mockResolvedValue(new Map()),
       getByIds: jest.fn(async (_school: string, ids: string[]) =>
         ids.map((id) => ALL_FS[id]).filter(Boolean),
       ),

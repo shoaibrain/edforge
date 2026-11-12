@@ -103,6 +103,7 @@ interface MockCollaborators {
     getSchoolName: jest.Mock;
   };
   feeStructuresService: {
+    getFeeFamilies: jest.Mock;
     getByIds: jest.Mock;
   };
   tenantSettings: {
@@ -160,6 +161,7 @@ function makeWorker(overrides: Partial<{
         schoolId: string,
         studentId: string,
         feeStructures: Array<{ feeStructureId: string }>,
+        families: unknown,
         dto: unknown,
         context: unknown,
         gradeMemo: unknown,
@@ -170,7 +172,7 @@ function makeWorker(overrides: Partial<{
         );
         if (ids === null) return { status: 'no_applicable_fees' };
         const applicable = feeStructures.filter(f => ids.includes(f.feeStructureId));
-        const duplicate = await invoicesService.findBulkDuplicate(studentId, applicable, dto, context);
+        const duplicate = await invoicesService.findBulkDuplicate(studentId, applicable, dto, context, families);
         if (duplicate) return { status: 'duplicate', ...duplicate };
         return { status: 'billable', applicableFeeIds: ids };
       },
@@ -188,6 +190,7 @@ function makeWorker(overrides: Partial<{
     ...overrides.identityClient,
   };
   const feeStructuresService = {
+    getFeeFamilies: jest.fn().mockResolvedValue(new Map()),
     getByIds: jest.fn().mockResolvedValue([{ feeStructureId: 'fs-1' }]),
     ...overrides.feeStructuresService,
   };
@@ -363,7 +366,7 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
 
   it('worker-level catastrophe (no fee structures match) → markFailed', async () => {
     const { worker, mocks } = makeWorker({
-      feeStructuresService: { getByIds: jest.fn().mockResolvedValue([]) },
+      feeStructuresService: { getFeeFamilies: jest.fn().mockResolvedValue(new Map()), getByIds: jest.fn().mockResolvedValue([]) },
     });
 
     await worker.run(
@@ -478,6 +481,7 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
     const noneApplyId = 'student-1';
     const { worker, mocks } = makeWorker({
       feeStructuresService: {
+        getFeeFamilies: jest.fn().mockResolvedValue(new Map()),
         getByIds: jest
           .fn()
           .mockResolvedValue([{ feeStructureId: 'fs-g2' }, { feeStructureId: 'fs-g3' }]),
@@ -889,6 +893,7 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
     const { worker, mocks } = makeWorker({
       // Fee structures sum to 0 — would fail the skipZeroTotal gate.
       feeStructuresService: {
+        getFeeFamilies: jest.fn().mockResolvedValue(new Map()),
         getByIds: jest.fn().mockResolvedValue([
           { feeStructureId: 'fs-zero', amount: 0 },
         ]),
@@ -927,6 +932,7 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
   it('PR #341 F4: skipZeroTotal:false (or unset) → all students processed even with zero fees (no pre-filter applies)', async () => {
     const { worker, mocks } = makeWorker({
       feeStructuresService: {
+        getFeeFamilies: jest.fn().mockResolvedValue(new Map()),
         getByIds: jest.fn().mockResolvedValue([
           { feeStructureId: 'fs-zero', amount: 0 },
         ]),
@@ -954,6 +960,7 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
   it('PR #341 F4: skipZeroTotal + non-zero customLineItems → pre-filter does NOT fire (customSum saves the batch)', async () => {
     const { worker, mocks } = makeWorker({
       feeStructuresService: {
+        getFeeFamilies: jest.fn().mockResolvedValue(new Map()),
         getByIds: jest.fn().mockResolvedValue([
           { feeStructureId: 'fs-zero', amount: 0 },
         ]),
@@ -1117,7 +1124,7 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
         formatInvoiceNumber: jest.fn(() => 'INV-XYZ-2606-0001'),
       }) as any,
       ({ getSchoolName: jest.fn().mockResolvedValue('School') }) as any,
-      ({ getByIds: jest.fn().mockResolvedValue([{ feeStructureId: 'fs-1' }]) }) as any,
+      ({ getFeeFamilies: jest.fn().mockResolvedValue(new Map()), getByIds: jest.fn().mockResolvedValue([{ feeStructureId: 'fs-1' }]) }) as any,
       ({ getCurrency: jest.fn().mockResolvedValue('NPR') }) as any,
       ({ getClient: jest.fn().mockResolvedValue({}) }) as any,
       new PerSchoolLock(),
@@ -1335,6 +1342,7 @@ describe('BulkInvoiceGenerateWorker — job result', () => {
   it('skipZeroTotal early exit records every student as a zero_total skip', async () => {
     const { worker, mocks } = makeWorker({
       feeStructuresService: {
+        getFeeFamilies: jest.fn().mockResolvedValue(new Map()),
         getByIds: jest.fn().mockResolvedValue([{ feeStructureId: 'fs-zero', amount: 0 }]),
       },
     });
@@ -1400,7 +1408,7 @@ describe('BulkInvoiceGenerateWorker — enrollment types', () => {
     const events: string[] = [];
     const fees = [{ feeStructureId: 'fs-admission', enrollmentTypes: ['new_admission'] }];
     const { worker, mocks } = makeWorker({
-      feeStructuresService: { getByIds: jest.fn().mockResolvedValue(fees) },
+      feeStructuresService: { getFeeFamilies: jest.fn().mockResolvedValue(new Map()), getByIds: jest.fn().mockResolvedValue(fees) },
       invoicesService: {
         seedEnrollmentTypeMemo: jest.fn(async (...args: any[]) => {
           events.push('seed');
@@ -1423,7 +1431,37 @@ describe('BulkInvoiceGenerateWorker — enrollment types', () => {
     // The memo the seed filled is the one each student is resolved against.
     const memo = seedArgs[5];
     for (const call of mocks.invoicesService.resolveBulkStudent.mock.calls) {
-      expect(call[6]).toBe(memo);
+      expect(call[7]).toBe(memo);
+    }
+    expect(mocks.invoicesService.resolveBulkStudent).toHaveBeenCalledTimes(3);
+  });
+
+  it('reads the fees\' families once, before reserving numbers, and checks every student against them', async () => {
+    const events: string[] = [];
+    const fees = [{ feeStructureId: 'fs-admission', academicYear: '2083' }];
+    const families = new Map([['fs-admission', new Set(['fs-admission', 'fs-admission-old'])]]);
+    const { worker, mocks } = makeWorker({
+      feeStructuresService: {
+        getByIds: jest.fn().mockResolvedValue(fees),
+        getFeeFamilies: jest.fn(async () => {
+          events.push('families');
+          return families;
+        }),
+      },
+      sequenceService: {
+        incrementSequenceBy: jest.fn(async () => {
+          events.push('reserve');
+          return { startValue: 1, endValue: 3 };
+        }),
+      },
+    });
+
+    await run(worker);
+
+    expect(events).toEqual(['families', 'reserve']);
+    expect(mocks.feeStructuresService.getFeeFamilies).toHaveBeenCalledWith(SCHOOL, fees, expect.anything());
+    for (const call of mocks.invoicesService.resolveBulkStudent.mock.calls) {
+      expect(call[3]).toBe(families);
     }
     expect(mocks.invoicesService.resolveBulkStudent).toHaveBeenCalledTimes(3);
   });
