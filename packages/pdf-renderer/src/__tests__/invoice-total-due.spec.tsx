@@ -8,7 +8,12 @@
 
 import * as React from 'react';
 import { renderToBuffer } from '@react-pdf/renderer';
-import { InvoicePdf, totalDueSummary, type InvoiceDocumentData } from '../documents/InvoicePdf';
+import {
+  InvoicePdf,
+  buildTotalDueLabels,
+  totalDueSummary,
+  type InvoiceDocumentData,
+} from '../documents/InvoicePdf';
 import { invoiceDescriptor } from '../descriptors/invoice';
 import { t } from '../core/i18n';
 
@@ -64,6 +69,43 @@ describe('total-due labels', () => {
   it('the as-of line carries the date in both languages', () => {
     expect(t('invoice', 'balanceAsOf', 'en', { date: '2026-11-11' })).toBe('as of 2026-11-11');
     expect(t('invoice', 'balanceAsOf', 'ne', { date: '2026-11-11' })).toContain('2026-11-11');
+  });
+});
+
+describe('buildTotalDueLabels', () => {
+  it('English-first bilingual template: every label also carries its Nepali', () => {
+    const labels = buildTotalDueLabels(['en', 'ne'], 'B.S. 2083-07-26 (2026-11-11)');
+
+    expect(labels.thisInvoice).toEqual(['This invoice', t('invoice', 'thisInvoice', 'ne')]);
+    expect(labels.balanceBroughtForward).toEqual([
+      'Balance brought forward',
+      t('invoice', 'balanceBroughtForward', 'ne'),
+      'as of B.S. 2083-07-26 (2026-11-11)',
+    ]);
+    expect(labels.totalDue).toEqual(['Total due', t('invoice', 'totalDue', 'ne')]);
+    expect(labels.note).toEqual([
+      t('invoice', 'balanceBroughtForwardNote', 'en'),
+      t('invoice', 'balanceBroughtForwardNote', 'ne'),
+    ]);
+  });
+
+  it('Nepali-first bilingual template: Nepali leads, English beneath', () => {
+    const labels = buildTotalDueLabels(['ne', 'en']);
+
+    expect(labels.totalDue).toEqual([t('invoice', 'totalDue', 'ne'), 'Total due']);
+    expect(labels.balanceBroughtForward).toHaveLength(2);
+  });
+
+  it('single-language template: one line per label', () => {
+    const labels = buildTotalDueLabels(['en'], '2026-11-11');
+
+    expect(labels.thisInvoice).toEqual(['This invoice']);
+    expect(labels.balanceBroughtForward).toEqual(['Balance brought forward', 'as of 2026-11-11']);
+    expect(labels.note).toHaveLength(1);
+  });
+
+  it('the brought-forward term is not the one Record Payment uses for the opening balance', () => {
+    expect(buildTotalDueLabels(['ne']).balanceBroughtForward[0]).not.toBe('अघिल्लो बाँकी');
   });
 });
 

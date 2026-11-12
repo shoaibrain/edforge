@@ -17,7 +17,7 @@
  * Design source of truth: docs/pilot-greenlight/c-epic-pdf-generation-design.md
  */
 
-export const PDF_RENDERER_PACKAGE_VERSION = '0.6.0';
+export const PDF_RENDERER_PACKAGE_VERSION = '0.11.1';
 
 // Core + primitives + components + descriptor registry from Sprint C.0.
 export * from './core';
@@ -30,8 +30,13 @@ export * from './descriptors';
 // that only `import '@aibrains/pdf-renderer'` (the package root) get
 // `getDescriptor('INVOICE')` working transitively.
 import './descriptors/invoice';
-export { InvoicePdf, totalDueSummary } from './documents/InvoicePdf';
-export type { InvoiceTemplateConfig, InvoiceDocumentData, TotalDueSummary } from './documents/InvoicePdf';
+export { InvoicePdf, totalDueSummary, buildTotalDueLabels } from './documents/InvoicePdf';
+export type {
+  InvoiceTemplateConfig,
+  InvoiceDocumentData,
+  TotalDueSummary,
+  TotalDueLabels,
+} from './documents/InvoicePdf';
 export { invoiceDescriptor } from './descriptors/invoice';
 
 // C.1.2 — second concrete document. Same self-registration pattern as the

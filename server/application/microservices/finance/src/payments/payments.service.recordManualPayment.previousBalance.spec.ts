@@ -170,7 +170,10 @@ function family() {
     getTableName: jest.fn().mockReturnValue(TABLE),
   };
   const realInvoices = Object.assign(Object.create(InvoicesService.prototype), { dynamoDBClient });
-  const realAccounts = Object.assign(Object.create(StudentAccountsService.prototype), { dynamoDBClient });
+  const realAccounts = Object.assign(Object.create(StudentAccountsService.prototype), {
+    dynamoDBClient,
+    identityClient: { getTenantTimezone: jest.fn().mockResolvedValue(null) },
+  });
   const invoicesService: any = {
     getEntity: jest.fn(async (_s: string, invoiceId: string) => ({ ...rows.get(EntityKeyBuilder.invoice(SCHOOL, invoiceId)) })),
     buildApplyPaymentTransactItem: (...a: any[]) => realInvoices.buildApplyPaymentTransactItem(...a),
