@@ -65,6 +65,8 @@ export interface LedgerTableProps {
   contentHeight?: number;
   /** Rendered after the last row and never split. Shares a page with the last row when that row is short. */
   footer?: React.ReactNode;
+  /** Generous estimate of the footer's height, in points, when it is taller than a totals block. */
+  footerHeight?: number;
 }
 
 const styles = StyleSheet.create({
@@ -123,9 +125,10 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
   contentWidth,
   contentHeight = DEFAULT_CONTENT_HEIGHT_PT,
   footer,
+  footerHeight,
 }) => {
   const plan = planLedger(columns, rows, contentWidth);
-  const limits = pageBreakLimits(contentHeight);
+  const limits = pageBreakLimits(contentHeight, footerHeight);
   const densityOf = (c: PlannedColumn) => (c.width === undefined ? plan.density : plan.numericDensity);
 
   const prepare = (c: PlannedColumn, text: string, size: number) => {

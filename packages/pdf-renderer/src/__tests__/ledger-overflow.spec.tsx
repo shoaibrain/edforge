@@ -395,6 +395,29 @@ describe('narrow and short pages', () => {
     expect(overflows(layout)).toEqual([]);
   }, 30_000);
 
+  it('keeps the total-due figures on the page with the grand total', async () => {
+    const pageOf = (layout: LayoutNode, text: string) =>
+      [...Array(pageCount(layout)).keys()].filter((p) => textsOnPage(layout, p).includes(text));
+    for (const rows of [1, 3, 5, 8, 12]) {
+      const layout = await layoutOf(InvoicePdf as React.FC<never>, {
+        data: {
+          ...invoiceData(),
+          lineItems: Array.from({ length: rows }, (_, i) => HOSTILE_ITEMS[i % HOSTILE_ITEMS.length]),
+          status: 'issued',
+          balanceBroughtForward: 22550,
+          balanceBroughtForwardAsOf: '2026-11-11',
+        },
+        template: invoiceDescriptor.defaults('PABSON', 'en-NP'),
+        branding,
+        settings,
+      });
+      const grandTotal = pageOf(layout, 'Grand total');
+      expect([rows, grandTotal.length]).toEqual([rows, 1]);
+      expect([rows, pageOf(layout, 'Total due')]).toEqual([rows, grandTotal]);
+      expect([rows, overflows(layout)]).toEqual([rows, []]);
+    }
+  }, 60_000);
+
   it('prints the totals on a page too short to keep them whole', async () => {
     const layout = await layoutOf(StatementPdf as React.FC<never>, {
       data: statementData(HOSTILE_LEDGER),
@@ -451,6 +474,23 @@ describe('pagination always finishes', () => {
       const layout = await layoutOf(InvoicePdf as React.FC<never>, {
         data: { ...invoiceData(), lineItems: items, balanceBroughtForward: 22550, balanceBroughtForwardAsOf: '2026-11-11' },
         template: invoiceDescriptor.defaults('PABSON', 'ne-NP'),
+        branding,
+        settings,
+      });
+      expect([rows, overflows(layout)]).toEqual([rows, []]);
+    }
+  }, 180_000);
+
+  it('renders A5 letterhead invoices with the total-due block from 1 to 20 rows', async () => {
+    for (let rows = 1; rows <= 20; rows += 1) {
+      const items = Array.from({ length: rows }, (_, i) => HOSTILE_ITEMS[i % HOSTILE_ITEMS.length]);
+      const layout = await layoutOf(InvoicePdf as React.FC<never>, {
+        data: { ...invoiceData(), lineItems: items, balanceBroughtForward: 1234567.5, balanceBroughtForwardAsOf: '2026-11-11' },
+        template: {
+          ...invoiceDescriptor.defaults('PABSON', 'en-NP'),
+          pageSize: 'A5',
+          margins: { top: 55, right: 15, bottom: 35, left: 15 },
+        },
         branding,
         settings,
       });

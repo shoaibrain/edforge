@@ -212,6 +212,15 @@ describe('pageBreakLimits', () => {
     expect(limits.keepFooterWhole).toBe(true);
   });
 
+  it('makes room for a footer taller than a totals block', () => {
+    const tall = pageBreakLimits(DEFAULT_CONTENT_HEIGHT_PT, 310);
+    expect(tall.keepFooterWhole).toBe(true);
+    expect(tall.keepWithFooterMax).toBe(120);
+    const a5 = pageBreakLimits(contentHeightPt('A5', 'portrait', { top: 55, bottom: 35 }), 310);
+    expect(a5.keepFooterWhole).toBe(false);
+    expect(a5.keepWithFooterMax).toBeLessThan(0);
+  });
+
   it('keeps nothing whole that a short page could not hold', () => {
     const height = contentHeightPt('A5', 'landscape', { top: 55, bottom: 35 });
     const limits = pageBreakLimits(height);

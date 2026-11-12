@@ -103,7 +103,7 @@ const KEEP_WITH_FOOTER_ROW_MAX_PT = 120;
 /** Room reserved above a kept-whole row for the repeated header and slack. */
 const PAGE_RESERVE_PT = 100;
 /** Generous height of a totals block (six rows plus the grand-total rules). */
-const FOOTER_ALLOWANCE_PT = 170;
+export const TOTALS_FOOTER_HEIGHT_PT = 170;
 
 export interface PageBreakLimits {
   /** Rows estimated taller than this may split across pages. */
@@ -114,12 +114,16 @@ export interface PageBreakLimits {
   keepFooterWhole: boolean;
 }
 
-export function pageBreakLimits(contentHeight: number): PageBreakLimits {
+/** `footerHeight` is a generous estimate of the footer's height. */
+export function pageBreakLimits(
+  contentHeight: number,
+  footerHeight: number = TOTALS_FOOTER_HEIGHT_PT,
+): PageBreakLimits {
   const room = contentHeight - PAGE_RESERVE_PT;
   return {
     unsplitRowMax: Math.max(0, Math.min(UNSPLIT_ROW_MAX_PT, room)),
-    keepWithFooterMax: Math.min(KEEP_WITH_FOOTER_ROW_MAX_PT, room - FOOTER_ALLOWANCE_PT),
-    keepFooterWhole: room >= FOOTER_ALLOWANCE_PT,
+    keepWithFooterMax: Math.min(KEEP_WITH_FOOTER_ROW_MAX_PT, room - footerHeight),
+    keepFooterWhole: room >= footerHeight,
   };
 }
 

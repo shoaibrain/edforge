@@ -24,13 +24,14 @@ import { BrandedFooter } from '../primitives/BrandedFooter';
 import { Watermark } from '../primitives/Watermark';
 import { KeyValueTable, type KeyValueEntry } from '../components/KeyValueTable';
 import { LineItemTable, type LineItem } from '../components/LineItemTable';
+import { TOTALS_FOOTER_HEIGHT_PT } from '../components/ledger-layout';
 import { TotalsBlock } from '../components/TotalsBlock';
 import { SignatureLine } from '../components/SignatureLine';
 import { t, type Lang } from '../core/i18n';
 import { formatDate, formatCurrency } from '../core/format';
 import { contentHeightPt, contentWidthPt } from '../core/measure';
 import { pickFontFamily } from '../core/fonts';
-import { toPrintable } from '../core/text';
+import { keepWordsWhole, toPrintable } from '../core/text';
 import { DEFAULT_COLORS, DEFAULT_FONT_SIZE, DEFAULT_SPACING } from '../core/theme';
 import type {
   DocumentComponentProps,
@@ -164,6 +165,10 @@ const styles = StyleSheet.create({
   totalDueBlock: {
     alignSelf: 'flex-end',
     width: '60%',
+  },
+  totalDueNoteBlock: {
+    alignSelf: 'flex-end',
+    width: '60%',
     marginBottom: DEFAULT_SPACING.md,
   },
   totalDueRow: {
@@ -277,6 +282,15 @@ export function buildTotalDueLabels(langs: readonly Lang[], asOfDate?: string): 
     totalDue: both('totalDue'),
     note: both('balanceBroughtForwardNote'),
   };
+}
+
+/**
+ * A generous height for the total-due figures, which ride in the line-item
+ * table's footer with the totals so the table can keep them on one page.
+ */
+function totalDueFiguresHeightPt(labels: TotalDueLabels): number {
+  const lines = labels.thisInvoice.length + labels.balanceBroughtForward.length + labels.totalDue.length;
+  return lines * 16 + 30;
 }
 
 /** A label whose first line is the primary language; the rest sit beneath it, smaller. */
@@ -447,51 +461,64 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
           contentWidth={contentWidthPt(template.pageSize, template.orientation, margins)}
           contentHeight={contentHeightPt(template.pageSize, template.orientation, margins)}
           footer={
-            <TotalsBlock
-              entries={{
-                subtotal: data.subtotal,
-                taxTotal: data.taxTotal,
-                discountTotal: data.discountTotal,
-                grandTotal: data.grandTotal,
-                amountPaid: data.amountPaid,
-                amountDue: data.amountDue,
-              }}
-              visibility={{
-                showSubtotal: template.totalsSection.showSubtotal,
-                showTaxTotal: template.totalsSection.showTaxTotal,
-                showDiscountTotal: template.totalsSection.showDiscountTotal,
-                showAmountPaid: template.totalsSection.showAmountPaid,
-                showAmountDue: template.totalsSection.showAmountDue,
-              }}
-              labels={{
-                subtotal: buildPrimary('subtotal', langs),
-                taxTotal: buildPrimary('totalTax', langs),
-                discountTotal: buildPrimary('totalDiscount', langs),
-                grandTotal: buildPrimary('grandTotal', langs),
-                amountPaid: buildPrimary('amountPaid', langs),
-                amountDue: buildPrimary('amountDue', langs),
-              }}
-              renderCurrency={renderCurrency}
-            />
+            <>
+              <TotalsBlock
+                entries={{
+                  subtotal: data.subtotal,
+                  taxTotal: data.taxTotal,
+                  discountTotal: data.discountTotal,
+                  grandTotal: data.grandTotal,
+                  amountPaid: data.amountPaid,
+                  amountDue: data.amountDue,
+                }}
+                visibility={{
+                  showSubtotal: template.totalsSection.showSubtotal,
+                  showTaxTotal: template.totalsSection.showTaxTotal,
+                  showDiscountTotal: template.totalsSection.showDiscountTotal,
+                  showAmountPaid: template.totalsSection.showAmountPaid,
+                  showAmountDue: template.totalsSection.showAmountDue,
+                }}
+                labels={{
+                  subtotal: buildPrimary('subtotal', langs),
+                  taxTotal: buildPrimary('totalTax', langs),
+                  discountTotal: buildPrimary('totalDiscount', langs),
+                  grandTotal: buildPrimary('grandTotal', langs),
+                  amountPaid: buildPrimary('amountPaid', langs),
+                  amountDue: buildPrimary('amountDue', langs),
+                }}
+                renderCurrency={renderCurrency}
+              />
+              {totalDue && totalDueLabels && (
+                <View style={styles.totalDueBlock} wrap={false}>
+                  <View style={styles.totalDueRow}>
+                    <StackedLabel lines={totalDueLabels.thisInvoice} />
+                    <Text style={styles.totalDueLabel}>{renderCurrency(totalDue.thisInvoice)}</Text>
+                  </View>
+                  <View style={styles.totalDueRow}>
+                    <StackedLabel lines={totalDueLabels.balanceBroughtForward} />
+                    <Text style={styles.totalDueLabel}>{renderCurrency(totalDue.balanceBroughtForward)}</Text>
+                  </View>
+                  <View style={[styles.totalDueRow, styles.totalDueRowTotal]}>
+                    <StackedLabel lines={totalDueLabels.totalDue} strong />
+                    <Text style={styles.totalDueStrong}>{renderCurrency(totalDue.totalDue)}</Text>
+                  </View>
+                </View>
+              )}
+            </>
+          }
+          footerHeight={
+            totalDueLabels ? TOTALS_FOOTER_HEIGHT_PT + totalDueFiguresHeightPt(totalDueLabels) : undefined
           }
         />
 
         {totalDue && totalDueLabels && (
-          <View style={styles.totalDueBlock} wrap={false}>
-            <View style={styles.totalDueRow}>
-              <StackedLabel lines={totalDueLabels.thisInvoice} />
-              <Text style={styles.totalDueLabel}>{renderCurrency(totalDue.thisInvoice)}</Text>
-            </View>
-            <View style={styles.totalDueRow}>
-              <StackedLabel lines={totalDueLabels.balanceBroughtForward} />
-              <Text style={styles.totalDueLabel}>{renderCurrency(totalDue.balanceBroughtForward)}</Text>
-            </View>
-            <View style={[styles.totalDueRow, styles.totalDueRowTotal]}>
-              <StackedLabel lines={totalDueLabels.totalDue} strong />
-              <Text style={styles.totalDueStrong}>{renderCurrency(totalDue.totalDue)}</Text>
-            </View>
+          <View style={styles.totalDueNoteBlock} wrap={false}>
             {totalDueLabels.note.map((line) => (
-              <Text key={line} style={[styles.totalDueNote, { fontFamily: pickFontFamily(line) }]}>
+              <Text
+                key={line}
+                hyphenationCallback={keepWordsWhole}
+                style={[styles.totalDueNote, { fontFamily: pickFontFamily(line) }]}
+              >
                 {line}
               </Text>
             ))}
