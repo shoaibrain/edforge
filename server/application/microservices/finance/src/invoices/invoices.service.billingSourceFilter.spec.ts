@@ -151,16 +151,16 @@ describe('InvoicesService — billingSource list filter (FB-5.5)', () => {
     });
   });
 
-  describe('billingSource + studentId rejection (review P2-4)', () => {
-    it('400s instead of silently ignoring the filter on the legacy studentId branch', async () => {
-      await expect(
-        service.list(SCHOOL_ID, ctx, {
-          studentId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-          billingSource: 'agreement',
-        }),
-      ).rejects.toMatchObject({
-        response: expect.objectContaining({ code: 'INVALID_FILTER_COMBINATION' }),
+  describe('billingSource + studentId — staff list() GSI2 branch', () => {
+    it('narrows the student partition instead of ignoring the filter', async () => {
+      await service.list(SCHOOL_ID, ctx, {
+        studentId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        billingSource: 'agreement',
       });
+      const call = dynamoDBClient.queryGSI.mock.calls.find((c: unknown[]) => c[1] === 'GSI2')!;
+      expect(call[2]).toBe(`TENANT#${TENANT_ID}#STUDENT#aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`);
+      expect(call[5]).toBe('attribute_exists(agreementId)');
     });
   });
+
 });
