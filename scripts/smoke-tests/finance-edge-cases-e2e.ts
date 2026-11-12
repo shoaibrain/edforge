@@ -11,16 +11,19 @@
  *
  * NOTE: Test data is intentionally preserved (no cleanup) for UI validation.
  *
+ * DEV TENANT ONLY — never run against the pilot. See README.md in this directory.
+ *
  * Usage:
- *   TENANT_ADMIN_TOKEN="<jwt>" SCHOOL_ID="<id>" STUDENT_ID="<id>" \
+ *   API_BASE_URL="<api-base-url>" TENANT_ADMIN_TOKEN="<jwt>" SCHOOL_ID="<id>" \
+ *   STUDENT_ID="<id>" ACADEMIC_YEAR_ID="<yearId>" \
  *     npx ts-node scripts/smoke-tests/finance-edge-cases-e2e.ts
  *
- * Optional env:
- *   API_BASE_URL     — defaults to prod gateway
- *   ACADEMIC_YEAR_ID — used in fee structure creation
+ * All five variables are required. ACADEMIC_YEAR_ID is the academic year's
+ * `yearId` (not `id`).
  */
 
 import axios, { AxiosInstance, AxiosResponse, InternalAxiosRequestConfig } from 'axios';
+import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -28,15 +31,17 @@ import * as path from 'path';
 // CONFIGURATION
 // ============================================================================
 
-const BASE_URL = process.env.API_BASE_URL || 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
-const SCHOOL_ID = process.env.SCHOOL_ID || '45eaa374-824e-4704-8b49-6866657f6f66';
-const STUDENT_ID = process.env.STUDENT_ID || '2ac80ece-49af-4cf4-829f-e69a5a06b4c5';
+const BASE_URL = process.env.API_BASE_URL || '';
+const SCHOOL_ID = process.env.SCHOOL_ID || '';
+const STUDENT_ID = process.env.STUDENT_ID || '';
 const TOKEN = process.env.TENANT_ADMIN_TOKEN || ''; // export TENANT_ADMIN_TOKEN=<Cognito ID token>; never paste a token into this file;
-const ACADEMIC_YEAR_ID = process.env.ACADEMIC_YEAR_ID || 'f83763de-645f-4dc3-aa63-b7f7b091a5d7';
+const ACADEMIC_YEAR_ID = process.env.ACADEMIC_YEAR_ID || '';
 
+if (!BASE_URL) { console.error('API_BASE_URL is required'); process.exit(1); }
 if (!TOKEN) { console.error('TENANT_ADMIN_TOKEN is required'); process.exit(1); }
 if (!SCHOOL_ID) { console.error('SCHOOL_ID is required'); process.exit(1); }
 if (!STUDENT_ID) { console.error('STUDENT_ID is required'); process.exit(1); }
+if (!ACADEMIC_YEAR_ID) { console.error('ACADEMIC_YEAR_ID is required (the academic year\'s yearId)'); process.exit(1); }
 
 // ============================================================================
 // TYPES
@@ -525,7 +530,7 @@ async function main() {
         academicYear: '2082-2083',
         billingPeriod: 'Sports Fee - Jestha 2082', // Same as step 10
         dueDate: futureDate(30),
-      });
+      }, { headers: { 'Idempotency-Key': randomUUID() } });
 
       if (res.status === 201 && res.data?.skipped >= 1) {
         return { passed: true, detail: `generated=${res.data.generated}, skipped=${res.data.skipped} (duplicate detected)` };
@@ -713,9 +718,9 @@ async function main() {
     return { passed: false, detail: `Expected 400, got ${payRes.status}` };
   });
 
-  // Step 18: Pay a draft invoice — API accepts this (auto-applies payment, invoice becomes paid/partially_paid)
-  // This is actual behavior: the payment service records the payment and applies it regardless of invoice status.
-  await runStep('Pay a draft invoice — verify payment accepted (API behavior)', async () => {
+  // Step 18: Pay a draft invoice — refused; only issued, partially_paid or overdue invoices are payable.
+  // The refusal carries no domain code, so the message is what identifies it.
+  await runStep('Pay a draft invoice — verify payment refused', async () => {
     const invRes = await api.post(financePath('/invoices'), {
       studentId: STUDENT_ID,
       feeStructureIds: [guardRailFeeId || libraryFeeId],
@@ -736,10 +741,11 @@ async function main() {
       paidDate: todayISO(),
     });
 
-    if (payRes.status === 201) {
-      return { passed: true, detail: `Payment accepted on draft invoice (API allows this), paymentId=${payRes.data.id}` };
+    const message = typeof payRes.data?.message === 'string' ? payRes.data.message : '';
+    if (payRes.status === 400 && message.includes("Cannot apply payment to invoice in 'draft' status")) {
+      return { passed: true, detail: `Correctly rejected: ${truncate(message, 100)}` };
     }
-    return { passed: false, detail: `Unexpected status=${payRes.status}` };
+    return { passed: false, detail: `Expected 400 draft refusal, got status=${payRes.status} body=${truncate(JSON.stringify(payRes.data), 300)}` };
   });
 
   // Step 19: Credit note exceeding remaining

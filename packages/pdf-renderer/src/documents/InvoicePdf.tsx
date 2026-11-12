@@ -24,11 +24,14 @@ import { BrandedFooter } from '../primitives/BrandedFooter';
 import { Watermark } from '../primitives/Watermark';
 import { KeyValueTable, type KeyValueEntry } from '../components/KeyValueTable';
 import { LineItemTable, type LineItem } from '../components/LineItemTable';
+import { TOTALS_FOOTER_HEIGHT_PT } from '../components/ledger-layout';
 import { TotalsBlock } from '../components/TotalsBlock';
 import { SignatureLine } from '../components/SignatureLine';
 import { t, type Lang } from '../core/i18n';
-import { formatDate, formatNumber, formatCurrency } from '../core/format';
+import { formatDate, formatCurrency } from '../core/format';
+import { contentHeightPt, contentWidthPt } from '../core/measure';
 import { pickFontFamily } from '../core/fonts';
+import { keepWordsWhole, toPrintable } from '../core/text';
 import { DEFAULT_COLORS, DEFAULT_FONT_SIZE, DEFAULT_SPACING } from '../core/theme';
 import type {
   DocumentComponentProps,
@@ -162,6 +165,10 @@ const styles = StyleSheet.create({
   totalDueBlock: {
     alignSelf: 'flex-end',
     width: '60%',
+  },
+  totalDueNoteBlock: {
+    alignSelf: 'flex-end',
+    width: '60%',
     marginBottom: DEFAULT_SPACING.md,
   },
   totalDueRow: {
@@ -185,6 +192,13 @@ const styles = StyleSheet.create({
     fontSize: DEFAULT_FONT_SIZE.md,
     fontWeight: 700,
     color: DEFAULT_COLORS.text,
+  },
+  // Same rule as TotalsBlock: the label takes what the figure leaves, so a
+  // long amount on a narrow page wraps the label instead of painting past it.
+  totalDueLabelCell: {
+    flexGrow: 1,
+    flexBasis: 0,
+    paddingRight: DEFAULT_SPACING.sm,
   },
   totalDueNote: {
     marginTop: DEFAULT_SPACING.xs,
@@ -238,6 +252,68 @@ const DualLabel: React.FC<{ primary: string; secondary?: string }> = ({ primary,
   </View>
 );
 
+export interface TotalDueLabels {
+  /** Each row's label lines, top to bottom: the first is the primary language. */
+  thisInvoice: string[];
+  balanceBroughtForward: string[];
+  totalDue: string[];
+  note: string[];
+}
+
+/**
+ * The total-due block's labels in every language the template prints, like
+ * the invoice title and notes. On an English-first bilingual template a
+ * Nepali-reading parent must still be able to read what the figures are.
+ * The as-of date sits under the brought-forward label, once, in the primary
+ * language (it is a date, not a label).
+ */
+export function buildTotalDueLabels(langs: readonly Lang[], asOfDate?: string): TotalDueLabels {
+  const both = (key: string) => {
+    const lines = [t('invoice', key, langs[0])];
+    if (langs.length >= 2) lines.push(t('invoice', key, langs[1]));
+    return lines;
+  };
+  return {
+    thisInvoice: both('thisInvoice'),
+    balanceBroughtForward: [
+      ...both('balanceBroughtForward'),
+      ...(asOfDate ? [t('invoice', 'balanceAsOf', langs[0], { date: asOfDate })] : []),
+    ],
+    totalDue: both('totalDue'),
+    note: both('balanceBroughtForwardNote'),
+  };
+}
+
+/**
+ * A generous height for the total-due figures, which ride in the line-item
+ * table's footer with the totals so the table can keep them on one page.
+ */
+function totalDueFiguresHeightPt(labels: TotalDueLabels): number {
+  const lines = labels.thisInvoice.length + labels.balanceBroughtForward.length + labels.totalDue.length;
+  return lines * 16 + 30;
+}
+
+/** A label whose first line is the primary language; the rest sit beneath it, smaller. */
+const StackedLabel: React.FC<{ lines: string[]; strong?: boolean }> = ({ lines, strong }) => (
+  <View style={styles.totalDueLabelCell}>
+    {lines.map((line, index) => (
+      <Text
+        key={line}
+        style={[
+          index === 0
+            ? strong
+              ? styles.totalDueStrong
+              : styles.totalDueLabel
+            : dualLabelStyles.secondary,
+          { fontFamily: pickFontFamily(line) },
+        ]}
+      >
+        {line}
+      </Text>
+    ))}
+  </View>
+);
+
 export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, InvoiceTemplateConfig>> = ({
   data,
   template,
@@ -246,11 +322,6 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
 }) => {
   const langs = template.labelLanguages;
   const isDualLang = langs.length >= 2;
-  // Number + currency formatters bound once per render
-  const numberGrouping = template.numberFormat === 'auto-from-workspace'
-    ? 'western'
-    : template.numberFormat;
-  const renderNumber = (v: number | undefined): string => formatNumber(v ?? 0, numberGrouping);
   // Currency display: shared-types `formatCurrency` exposes `showSymbol` only;
   // map V1 `'symbol'` → showSymbol:true and `'iso-code'`/`'name'` → false (the
   // ISO code prefix is added by the shared-types implementation as the
@@ -260,6 +331,10 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
       locale: settings.defaultLocale,
       showSymbol: template.currencyDisplay === 'symbol',
     });
+  // Rows use the totals' formatter without the symbol, so they add up to the
+  // subtotal printed under them (and carry paisa, which formatNumber drops).
+  const renderMoney = (v: number): string =>
+    formatCurrency(v, data.currency, { locale: settings.defaultLocale, showSymbol: false });
 
   // Header label resolution — uses BrandedHeader's own config shape
   const headerConfig = {
@@ -319,9 +394,12 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
   //     overlay, distinct from any decorative center artwork in the
   //     letterhead image)
   const totalDue = totalDueSummary(data);
-  const broughtForwardAsOf = totalDue?.asOf
-    ? t('invoice', 'balanceAsOf', langs[0], { date: formatDate(totalDue.asOf, template.dateFormat) })
-    : undefined;
+  const totalDueLabels = totalDue
+    ? buildTotalDueLabels(
+        langs,
+        totalDue.asOf ? formatDate(totalDue.asOf, template.dateFormat) : undefined,
+      )
+    : null;
 
   const hasLetterhead = !!branding.letterheadBackgroundSrc;
   const margins = hasLetterhead
@@ -379,70 +457,76 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
             taxAmount: buildPrimary('taxAmount', langs),
             total: buildPrimary('total', langs),
           }}
-          renderNumber={renderNumber}
-        />
-
-        <TotalsBlock
-          entries={{
-            subtotal: data.subtotal,
-            taxTotal: data.taxTotal,
-            discountTotal: data.discountTotal,
-            grandTotal: data.grandTotal,
-            amountPaid: data.amountPaid,
-            amountDue: data.amountDue,
-          }}
-          visibility={{
-            showSubtotal: template.totalsSection.showSubtotal,
-            showTaxTotal: template.totalsSection.showTaxTotal,
-            showDiscountTotal: template.totalsSection.showDiscountTotal,
-            showAmountPaid: template.totalsSection.showAmountPaid,
-            showAmountDue: template.totalsSection.showAmountDue,
-          }}
-          labels={{
-            subtotal: buildPrimary('subtotal', langs),
-            taxTotal: buildPrimary('totalTax', langs),
-            discountTotal: buildPrimary('totalDiscount', langs),
-            grandTotal: buildPrimary('grandTotal', langs),
-            amountPaid: buildPrimary('amountPaid', langs),
-            amountDue: buildPrimary('amountDue', langs),
-          }}
-          renderCurrency={renderCurrency}
-        />
-
-        {totalDue && (
-          <View style={styles.totalDueBlock} wrap={false}>
-            <View style={styles.totalDueRow}>
-              <Text style={[styles.totalDueLabel, { fontFamily: pickFontFamily(buildPrimary('thisInvoice', langs)) }]}>
-                {buildPrimary('thisInvoice', langs)}
-              </Text>
-              <Text style={styles.totalDueLabel}>{renderCurrency(totalDue.thisInvoice)}</Text>
-            </View>
-            <View style={styles.totalDueRow}>
-              <DualLabel
-                primary={buildPrimary('balanceBroughtForward', langs)}
-                secondary={broughtForwardAsOf}
+          renderMoney={renderMoney}
+          contentWidth={contentWidthPt(template.pageSize, template.orientation, margins)}
+          contentHeight={contentHeightPt(template.pageSize, template.orientation, margins)}
+          footer={
+            <>
+              <TotalsBlock
+                entries={{
+                  subtotal: data.subtotal,
+                  taxTotal: data.taxTotal,
+                  discountTotal: data.discountTotal,
+                  grandTotal: data.grandTotal,
+                  amountPaid: data.amountPaid,
+                  amountDue: data.amountDue,
+                }}
+                visibility={{
+                  showSubtotal: template.totalsSection.showSubtotal,
+                  showTaxTotal: template.totalsSection.showTaxTotal,
+                  showDiscountTotal: template.totalsSection.showDiscountTotal,
+                  showAmountPaid: template.totalsSection.showAmountPaid,
+                  showAmountDue: template.totalsSection.showAmountDue,
+                }}
+                labels={{
+                  subtotal: buildPrimary('subtotal', langs),
+                  taxTotal: buildPrimary('totalTax', langs),
+                  discountTotal: buildPrimary('totalDiscount', langs),
+                  grandTotal: buildPrimary('grandTotal', langs),
+                  amountPaid: buildPrimary('amountPaid', langs),
+                  amountDue: buildPrimary('amountDue', langs),
+                }}
+                renderCurrency={renderCurrency}
               />
-              <Text style={styles.totalDueLabel}>{renderCurrency(totalDue.balanceBroughtForward)}</Text>
-            </View>
-            <View style={[styles.totalDueRow, styles.totalDueRowTotal]}>
-              <Text style={[styles.totalDueStrong, { fontFamily: pickFontFamily(buildPrimary('totalDue', langs)) }]}>
-                {buildPrimary('totalDue', langs)}
+              {totalDue && totalDueLabels && (
+                <View style={styles.totalDueBlock} wrap={false}>
+                  <View style={styles.totalDueRow}>
+                    <StackedLabel lines={totalDueLabels.thisInvoice} />
+                    <Text style={styles.totalDueLabel}>{renderCurrency(totalDue.thisInvoice)}</Text>
+                  </View>
+                  <View style={styles.totalDueRow}>
+                    <StackedLabel lines={totalDueLabels.balanceBroughtForward} />
+                    <Text style={styles.totalDueLabel}>{renderCurrency(totalDue.balanceBroughtForward)}</Text>
+                  </View>
+                  <View style={[styles.totalDueRow, styles.totalDueRowTotal]}>
+                    <StackedLabel lines={totalDueLabels.totalDue} strong />
+                    <Text style={styles.totalDueStrong}>{renderCurrency(totalDue.totalDue)}</Text>
+                  </View>
+                </View>
+              )}
+            </>
+          }
+          footerHeight={
+            totalDueLabels ? TOTALS_FOOTER_HEIGHT_PT + totalDueFiguresHeightPt(totalDueLabels) : undefined
+          }
+        />
+
+        {totalDue && totalDueLabels && (
+          <View style={styles.totalDueNoteBlock} wrap={false}>
+            {totalDueLabels.note.map((line) => (
+              <Text
+                key={line}
+                hyphenationCallback={keepWordsWhole}
+                style={[styles.totalDueNote, { fontFamily: pickFontFamily(line) }]}
+              >
+                {line}
               </Text>
-              <Text style={styles.totalDueStrong}>{renderCurrency(totalDue.totalDue)}</Text>
-            </View>
-            <Text
-              style={[
-                styles.totalDueNote,
-                { fontFamily: pickFontFamily(buildPrimary('balanceBroughtForwardNote', langs)) },
-              ]}
-            >
-              {buildPrimary('balanceBroughtForwardNote', langs)}
-            </Text>
+            ))}
           </View>
         )}
 
         {data.notes && (
-          <View style={styles.notesBlock}>
+          <View style={styles.notesBlock} wrap={false}>
             <DualLabel
               primary={buildPrimary('notes', langs)}
               secondary={buildSecondary('notes', langs)}
@@ -450,7 +534,7 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
             <Text
               style={[styles.notesText, { fontFamily: pickFontFamily(data.notes) }]}
             >
-              {data.notes.length > 500 ? `${data.notes.slice(0, 500)}…` : data.notes}
+              {toPrintable(data.notes.length > 500 ? `${data.notes.slice(0, 500)}…` : data.notes)}
             </Text>
           </View>
         )}

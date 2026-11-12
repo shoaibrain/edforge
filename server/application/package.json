@@ -34,7 +34,7 @@
     "format": "prettier --write \"{src,apps,libs,microservices}/**/*.ts\""
   },
   "dependencies": {
-    "@aibrains/pdf-renderer": "^0.10.0",
+    "@aibrains/pdf-renderer": "^0.11.0",
     "@aibrains/shared-types": "^0.93.0",
     "@aws-sdk/client-cloudwatch": "^3.651.1",
     "@aws-sdk/client-cognito-identity-provider": "^3.651.1",

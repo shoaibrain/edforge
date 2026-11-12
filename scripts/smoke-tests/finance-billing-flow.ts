@@ -10,12 +10,16 @@
  *   6. Dashboard summary
  *   7. Cancel invoice
  *
+ * DEV TENANT ONLY — never run against the pilot. See README.md in this directory.
+ *
  * Usage:
- *   1. Set TENANT_ADMIN_TOKEN (Cognito JWT for a TenantAdmin)
- *   2. Set SCHOOL_ID
- *   3. Set STUDENT_ID (a valid student with a billing account, or one will be created)
- *   4. Optionally set API_BASE_URL (defaults to prod gateway)
- *   5. Run: npx ts-node scripts/smoke-tests/finance-billing-flow.ts
+ *   1. Set API_BASE_URL (the API Gateway stage URL, no trailing slash)
+ *   2. Set TENANT_ADMIN_TOKEN (Cognito JWT for a TenantAdmin)
+ *   3. Set SCHOOL_ID
+ *   4. Set STUDENT_ID (a valid student with a billing account, or one will be created)
+ *   5. Set ACADEMIC_YEAR_ID (the academic year's `yearId`, not `id`)
+ *   6. Optionally set ACADEMIC_YEAR (the year's label; defaults to 2082-2083)
+ *   7. Run: npx ts-node scripts/smoke-tests/finance-billing-flow.ts
  */
 
 import axios, { AxiosError } from 'axios';
@@ -24,13 +28,23 @@ import axios, { AxiosError } from 'axios';
 // CONFIGURATION
 // ============================================
 
-const BASE_URL = process.env.API_BASE_URL || 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE_URL = process.env.API_BASE_URL || '';
 const SCHOOL_ID = process.env.SCHOOL_ID || '';
 const STUDENT_ID = process.env.STUDENT_ID || '';
 const TOKEN = process.env.TENANT_ADMIN_TOKEN || '';
+const ACADEMIC_YEAR_ID = process.env.ACADEMIC_YEAR_ID || '';
+const ACADEMIC_YEAR = process.env.ACADEMIC_YEAR || '2082-2083';
 
+if (!BASE_URL) {
+  console.error('API_BASE_URL is required');
+  process.exit(1);
+}
 if (!TOKEN) {
   console.error('TENANT_ADMIN_TOKEN is required');
+  process.exit(1);
+}
+if (!ACADEMIC_YEAR_ID) {
+  console.error("ACADEMIC_YEAR_ID is required (the academic year's yearId)");
   process.exit(1);
 }
 if (!SCHOOL_ID) {
@@ -142,13 +156,16 @@ async function main() {
   await runStep('Create fee structure', async () => {
     const res = await api.post(financePath('/fee-structures'), {
       name: `Smoke Test Fee ${Date.now()}`,
-      category: 'tuition',
-      amount: 500.00,
-      currency: 'USD',
-      frequency: 'one_time',
-      gradeLevels: ['9'],
-      autoApplyOnEnrollment: false,
       description: 'Smoke test fee structure',
+      academicYear: ACADEMIC_YEAR,
+      academicYearId: ACADEMIC_YEAR_ID,
+      feeType: 'tuition',
+      amount: 500.00,
+      currency: 'NPR',
+      frequency: 'one_time',
+      gradeLevels: [],
+      autoApplyOnEnrollment: false,
+      effectiveFrom: new Date().toISOString().split('T')[0],
     });
 
     if (res.status === 201 && res.data?.id) {
@@ -174,9 +191,9 @@ async function main() {
     const res = await api.post(financePath('/invoices'), {
       studentId: STUDENT_ID,
       feeStructureIds: [feeStructureId],
-      academicYear: '2025-2026',
+      academicYear: ACADEMIC_YEAR,
       billingPeriod: 'Smoke Test',
-      dueDate: dueDate.toISOString(),
+      dueDate: dueDate.toISOString().split('T')[0],
       notes: 'Smoke test invoice',
     });
 
@@ -200,13 +217,19 @@ async function main() {
   // Step 3: List invoices — verify our invoice appears
   // ──────────────────────────────────────────
   await runStep('List invoices', async () => {
-    const res = await api.get(financePath('/invoices'));
+    const items: any[] = [];
+    let cursor: string | undefined;
+    do {
+      const res = await api.get(financePath('/invoices'), {
+        params: { studentId: STUDENT_ID, limit: 100, ...(cursor ? { cursor } : {}) },
+      });
+      if (res.status !== 200) {
+        return { passed: false, detail: `status=${res.status}` };
+      }
+      items.push(...(res.data?.items || []));
+      cursor = res.data?.hasMore ? res.data?.lastEvaluatedKey : undefined;
+    } while (cursor);
 
-    if (res.status !== 200) {
-      return { passed: false, detail: `status=${res.status}` };
-    }
-
-    const items = res.data?.items || res.data?.data || [];
     const found = items.find((inv: any) => inv.id === invoiceId);
     return {
       passed: !!found,

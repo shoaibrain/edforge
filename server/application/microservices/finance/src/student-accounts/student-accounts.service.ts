@@ -16,8 +16,16 @@ import {
   createBillingAccountLookupEntity,
 } from '../common/entities/billing-account.entity';
 import { LedgerEntryEntity, createLedgerEntryEntity } from '../common/entities/ledger-entry.entity';
-import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
+import {
+  EntityKeyBuilder,
+  GSIKeyBuilder,
+  RequestContext,
+  decodeCursor,
+  encodeCursor,
+} from '../common/entities/base.entity';
+import { inWriteOrder } from '../common/utils/ledger-order.util';
 import { billingAccountEntityToDto } from '../common/mappers/billing-account.mapper';
+import { localIsoDate } from '../common/utils/local-date.util';
 import type {
   BillingAccount,
   StudentAccountSummary,
@@ -33,6 +41,9 @@ import type {
 const SUMMARY_SCAN_PAGE_SIZE = 250;
 const SUMMARY_SCAN_MAX_PAGES = 40;
 
+/** Reads past a full page to finish its last day before a day is split. */
+const LEDGER_DAY_MAX_PAGES = 10;
+
 /**
  * Keep only an ExclusiveStartKey that matches GSI2's key schema. A cursor
  * minted before the ledger read moved to the index lacks `gsi2pk`/`gsi2sk`.
@@ -44,6 +55,11 @@ function gsi2Cursor(
 ): Record<string, any> | undefined {
   if (!cursor) return undefined;
   return cursor.gsi2pk && cursor.gsi2sk ? cursor : undefined;
+}
+
+/** Where a GSI2 read resumes after this entry. */
+function indexKey(e: LedgerEntryEntity): Record<string, string> {
+  return { tenantId: e.tenantId, entityKey: e.entityKey, gsi2pk: e.gsi2pk, gsi2sk: e.gsi2sk };
 }
 
 @Injectable()
@@ -459,6 +475,14 @@ export class StudentAccountsService {
    *
    * `scanIndexForward: true` — oldest first, so the running balance reads
    * down the page.
+   *
+   * **Within a day.** GSI2 orders one day's entries by their uuid, not by when
+   * they were written, so each page is put back in write order
+   * (`inWriteOrder`, shared with the statement). Sorting only works on whole
+   * days, so a page that stops inside a day keeps reading to that day's end
+   * and may hold more than `limit` entries; the cursor then points at the
+   * day's last entry. A day longer than `LEDGER_DAY_MAX_PAGES` reads, or a
+   * cursor minted before this change, still splits a day across two pages.
    */
   async getLedger(
     accountId: string,
@@ -467,29 +491,58 @@ export class StudentAccountsService {
     options: { limit?: number; cursor?: string } = {},
   ): Promise<{ items: StudentLedgerEntry[]; lastEvaluatedKey?: string; hasMore: boolean }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const read = (startKey: Record<string, unknown> | undefined) =>
+      this.dynamoDBClient.queryGSI<LedgerEntryEntity>(
+        client,
+        'GSI2',
+        GSIKeyBuilder.studentScope(context.tenantId, studentId),
+        'LEDGER#',
+        'begins_with',
+        'studentAccountId = :accountId',
+        { ':accountId': accountId },
+        undefined,
+        options.limit || 50,
+        true,
+        startKey,
+      );
 
-    const result = await this.dynamoDBClient.queryGSI<LedgerEntryEntity>(
-      client,
-      'GSI2',
-      GSIKeyBuilder.studentScope(context.tenantId, studentId),
-      'LEDGER#',
-      'begins_with',
-      'studentAccountId = :accountId',
-      { ':accountId': accountId },
-      undefined,
-      options.limit || 50,
-      true,
-      // Cursor shape changed when this read moved to GSI2: a main-table
-      // LastEvaluatedKey is {tenantId, entityKey}; an index one also carries
-      // {gsi2pk, gsi2sk}. Mid rolling-deploy a client can still hold the old
-      // shape, and DynamoDB rejects a start key that does not match the index
-      // key schema. `decodeCursor` only catches malformed base64/JSON, not a
-      // well-formed wrong shape — so drop it and restart from page one.
-      gsi2Cursor(decodeCursor(options.cursor)),
-    );
+    // Cursor shape changed when this read moved to GSI2: a main-table
+    // LastEvaluatedKey is {tenantId, entityKey}; an index one also carries
+    // {gsi2pk, gsi2sk}. Mid rolling-deploy a client can still hold the old
+    // shape, and DynamoDB rejects a start key that does not match the index
+    // key schema. `decodeCursor` only catches malformed base64/JSON, not a
+    // well-formed wrong shape — so drop it and restart from page one.
+    const first = await read(gsi2Cursor(decodeCursor(options.cursor)));
+    const page = [...first.items];
+    let { lastEvaluatedKey, hasMore } = first;
+
+    let startKey = gsi2Cursor(decodeCursor(lastEvaluatedKey));
+    const day = startKey ? String(startKey.gsi2sk).split('#')[1] : undefined;
+    for (let reads = 0; startKey && reads < LEDGER_DAY_MAX_PAGES; reads++) {
+      const next = await read(startKey);
+      const dayEnds = next.items.findIndex((e) => e.date !== day);
+      const sameDay = dayEnds < 0 ? next.items : next.items.slice(0, dayEnds);
+      page.push(...sameDay);
+      if (dayEnds >= 0) {
+        lastEvaluatedKey = encodeCursor(
+          sameDay.length > 0 ? indexKey(sameDay[sameDay.length - 1]) : startKey,
+        );
+        hasMore = true;
+        startKey = undefined;
+        break;
+      }
+      ({ lastEvaluatedKey, hasMore } = next);
+      startKey = gsi2Cursor(decodeCursor(lastEvaluatedKey));
+    }
+    if (startKey) {
+      this.logger.warn(
+        `getLedger: ${day} runs past ${LEDGER_DAY_MAX_PAGES} reads (account=${accountId}); ` +
+          'the day is split across pages',
+      );
+    }
 
     return {
-      items: result.items.map(e => ({
+      items: inWriteOrder(page).map(e => ({
         id: e.entryId,
         studentAccountId: e.studentAccountId,
         entryType: e.entryType,
@@ -501,8 +554,8 @@ export class StudentAccountsService {
         date: e.date,
         createdAt: e.createdAt,
       })),
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
+      lastEvaluatedKey,
+      hasMore,
     };
   }
 
@@ -710,7 +763,7 @@ export class StudentAccountsService {
       ? {
           entryType: 'adjustment' as LedgerEntryType,
           referenceId,
-          description: `Opening balance revision: ${oldAmount} → ${amount}${note ? ` (${note})` : ''}`,
+          description: `Opening balance revision: ${oldAmount} to ${amount}${note ? ` (${note})` : ''}`,
           debit: Math.max(delta, 0),
           credit: Math.max(-delta, 0),
         }
@@ -722,7 +775,7 @@ export class StudentAccountsService {
           credit: 0,
         };
 
-    const { ledgerEntries, items } = this.buildCompositeLedgerTransactItems(
+    const { ledgerEntries, items } = await this.buildCompositeLedgerTransactItems(
       account,
       [ledgerInput],
       context,
@@ -796,6 +849,20 @@ export class StudentAccountsService {
   }
 
   /**
+   * The school's local day for a ledger entry written now. Ledger dates feed
+   * statement periods and month boundaries as plain `YYYY-MM-DD` strings, so
+   * a Kathmandu payment at 00:30 must be dated that day, not the UTC day
+   * before. Identity being unreachable degrades to the UTC day rather than
+   * blocking the payment (`getTenantTimezone` never throws).
+   *
+   * Takes the write instant so `date` is always the local day of the entry's
+   * `createdAt`, even for a write that straddles midnight.
+   */
+  private async ledgerDate(context: RequestContext, at: string): Promise<string> {
+    return localIsoDate(await this.identityClient.getTenantTimezone(context), new Date(at));
+  }
+
+  /**
    * Sprint C2.B.T4 — build the two TransactWriteItems ops that record a
    * ledger entry and update the account balance, WITHOUT executing them.
    *
@@ -814,7 +881,7 @@ export class StudentAccountsService {
    * Standalone callers that DON'T want to fold into a larger transaction
    * keep using `recordLedgerEntry` (below) which executes the items inline.
    */
-  buildLedgerEntryTransactItems(
+  async buildLedgerEntryTransactItems(
     accountEntity: BillingAccountEntity,
     entryType: LedgerEntryType,
     referenceId: string,
@@ -822,13 +889,14 @@ export class StudentAccountsService {
     debit: number,
     credit: number,
     context: RequestContext,
-  ): {
+  ): Promise<{
     ledgerEntry: LedgerEntryEntity;
     items: NonNullable<TransactWriteCommandInput['TransactItems']>;
-  } {
+  }> {
     const newBalance = accountEntity.balance + debit - credit;
     const newTotalPaid = accountEntity.totalPaid + credit;
-    const date = new Date().toISOString().split('T')[0];
+    const nowIso = new Date().toISOString();
+    const date = await this.ledgerDate(context, nowIso);
 
     const ledgerEntry = createLedgerEntryEntity(
       context.tenantId,
@@ -844,6 +912,7 @@ export class StudentAccountsService {
         date,
       },
       context.userId,
+      { at: nowIso },
     );
 
     const tableName = this.dynamoDBClient.getTableName();
@@ -918,7 +987,7 @@ export class StudentAccountsService {
    * The original `buildLedgerEntryTransactItems` remains for
    * single-row callers — they don't move.
    */
-  buildCompositeLedgerTransactItems(
+  async buildCompositeLedgerTransactItems(
     accountEntity: BillingAccountEntity,
     inputs: ReadonlyArray<{
       entryType: LedgerEntryType;
@@ -928,11 +997,11 @@ export class StudentAccountsService {
       credit: number;
     }>,
     context: RequestContext,
-  ): {
+  ): Promise<{
     ledgerEntries: LedgerEntryEntity[];
     items: NonNullable<TransactWriteCommandInput['TransactItems']>;
     summedDelta: number;
-  } {
+  }> {
     if (inputs.length === 0) {
       throw new Error(
         'buildCompositeLedgerTransactItems: inputs[] must contain at least one ledger entry',
@@ -940,8 +1009,8 @@ export class StudentAccountsService {
     }
 
     const tableName = this.dynamoDBClient.getTableName();
-    const date = new Date().toISOString().split('T')[0];
     const nowIso = new Date().toISOString();
+    const date = await this.ledgerDate(context, nowIso);
 
     // Compute running balance per entry + summed delta + summed credit.
     // Each ledger row's `balance` reflects the running balance AFTER
@@ -954,7 +1023,8 @@ export class StudentAccountsService {
     const ledgerEntries: LedgerEntryEntity[] = [];
     const ledgerPuts: NonNullable<TransactWriteCommandInput['TransactItems']> = [];
 
-    for (const input of inputs) {
+    for (let seq = 0; seq < inputs.length; seq++) {
+      const input = inputs[seq];
       runningBalance += input.debit - input.credit;
       summedDelta += input.debit - input.credit;
       summedCredit += input.credit;
@@ -973,6 +1043,7 @@ export class StudentAccountsService {
           date,
         },
         context.userId,
+        { at: nowIso, seq },
       );
       ledgerEntries.push(ledgerEntry);
       ledgerPuts.push({
@@ -1036,7 +1107,7 @@ export class StudentAccountsService {
     context: RequestContext,
   ): Promise<LedgerEntryEntity> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const { ledgerEntry, items } = this.buildLedgerEntryTransactItems(
+    const { ledgerEntry, items } = await this.buildLedgerEntryTransactItems(
       accountEntity,
       entryType,
       referenceId,

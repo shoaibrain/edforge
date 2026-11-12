@@ -163,7 +163,7 @@ export class InvoicesController {
         if (scopedStudentId) {
           await this.identityClient.enforceStudentOwnership(scopedStudentId, schoolId, context);
           return this.invoicesService.listForStudents(schoolId, [scopedStudentId], context, {
-            status, academicYear, billingSource, invoiceNumber,
+            status, academicYear, billingSource, invoiceNumber, gradeLevel,
             limit: limit ? parseInt(limit, 10) : 50,
             cursor,
           });
@@ -176,7 +176,7 @@ export class InvoicesController {
         }
         // Query per-student via GSI2 and merge results
         return this.invoicesService.listForStudents(schoolId, linkedStudentIds, context, {
-          status, academicYear, billingSource, invoiceNumber,
+          status, academicYear, billingSource, invoiceNumber, gradeLevel,
           limit: limit ? parseInt(limit, 10) : 50,
           cursor,
         });
@@ -190,10 +190,10 @@ export class InvoicesController {
     // Sprint B.1 — gradeLevel filter routes to the dedicated GSI14
     // path, which is O(matching rows) rather than the school-wide
     // GSI1 scan + post-filter the default list() does. Staff-only by
-    // construction (parent-scoped callers returned above). gradeLevel
-    // wins over studentId here; the GSI14 query does not compose a
-    // studentId filter (no current caller passes both).
-    if (gradeLevel && gradeLevel.trim()) {
+    // construction (parent-scoped callers returned above). With a
+    // studentId the student's own partition is the narrower read, so the
+    // grade becomes a filter on it in list() instead.
+    if (gradeLevel && gradeLevel.trim() && !scopedStudentId) {
       return this.invoicesService.listBySchoolAndGrade(schoolId, gradeLevel, context, {
         status, academicYear, billingSource, invoiceNumber,
         limit: limit ? parseInt(limit, 10) : 50,
@@ -202,7 +202,7 @@ export class InvoicesController {
     }
 
     return this.invoicesService.list(schoolId, context, {
-      status, studentId: scopedStudentId, academicYear, billingSource, invoiceNumber,
+      status, studentId: scopedStudentId, academicYear, billingSource, invoiceNumber, gradeLevel,
       limit: limit ? parseInt(limit, 10) : 50,
       cursor,
     });
