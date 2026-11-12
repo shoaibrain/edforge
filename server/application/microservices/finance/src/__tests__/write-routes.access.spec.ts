@@ -66,9 +66,13 @@ describe('FIN-1.2 finance write routes are finance-staff only', () => {
     });
   });
 
-  it('a parent creating a discount rule is refused by the staff guard, with its code', async () => {
+  it('a parent granted billing:create by an override is still refused, by the staff guard, with its code', async () => {
     const h = accessHarness(new Map([[FinanceStaffGuard, (_r, identity) => new FinanceStaffGuard(identity)]]));
     const parent = await h.user('u-p', ['Parent']);
+    // A Parent granted billing:create by a per-assignment override still is not finance staff.
+    for (const row of h.table.rows.values()) {
+      if (row.userId === 'u-p') row.permissionOverrides = [{ resource: 'billing', action: 'create', effect: 'allow' }];
+    }
     const create = writeRoutes.find((r) => r.controller === DiscountRulesController && r.name === 'create')!;
     expect(
       await h.call(parent, { controller: DiscountRulesController, handler: create.handler, params: { schoolId: SCHOOL } }, async () => undefined),

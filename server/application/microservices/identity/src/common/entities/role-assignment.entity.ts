@@ -247,8 +247,10 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'scheduling:view',
     'courses:view',
     'enrollment:view',
+    // No billing:create (FIN-1.9): it let parents reach staff billing writes
+    // (audit S-02). It was held for online payment, which needs a gateway
+    // (roadmap); re-grant it with the gateway work, behind its own route check.
     'billing:view',
-    'billing:create',
   ],
 };
 

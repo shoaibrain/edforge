@@ -188,8 +188,9 @@ describe('RolesService — permission matrix', () => {
       await expectAllDenied(SCHOOL_ROLES, 'settings', 'manage');
     });
 
-    it("Parent's only write capability is billing:create", async () => {
-      expect(await permits('Parent', 'billing', 'create')).toBe(true);
+    it('Parent has no billing write: billing:view only (FIN-1.9)', async () => {
+      expect(await permits('Parent', 'billing', 'view')).toBe(true);
+      expect(await permits('Parent', 'billing', 'create')).toBe(false);
       expect(await permits('Parent', 'billing', 'edit')).toBe(false);
       expect(await permits('Parent', 'billing', 'delete')).toBe(false);
       expect(await permits('Parent', 'billing', 'manage')).toBe(false);

@@ -72,14 +72,14 @@ describe('multi-role users and the finance checks', () => {
   });
 
   describe('a Parent-only user', () => {
-    it('is refused invoice preview by FinanceStaffGuard (FIN-1.1)', async () => {
+    it('is refused invoice preview: no billing:create since FIN-1.9 (FinanceStaffGuard since FIN-1.1)', async () => {
       const parent = await h.user('u-p', ['Parent']);
-      expect(await previewInvoice(parent)).toEqual({ allowed: false, status: 403, code: 'FINANCE_STAFF_REQUIRED' });
+      expect(await previewInvoice(parent)).toMatchObject({ allowed: false, status: 403 });
     });
 
-    it('is refused discount-rule create, although billing:create is a Parent default (FIN-1.2)', async () => {
+    it('is refused discount-rule create (FIN-1.2, FIN-1.9)', async () => {
       const parent = await h.user('u-p', ['Parent']);
-      expect(await createDiscountRule(parent)).toEqual({ allowed: false, status: 403, code: 'FINANCE_STAFF_REQUIRED' });
+      expect(await createDiscountRule(parent)).toMatchObject({ allowed: false, status: 403 });
     });
 
     it('is refused the school-wide student-account list, although it holds billing:view (FIN-1.3)', async () => {
@@ -89,14 +89,14 @@ describe('multi-role users and the finance checks', () => {
   });
 
   describe('a Teacher+Parent user', () => {
-    it('is refused invoice preview: FinanceStaffGuard reads every role, and neither is finance staff (FIN-1.1)', async () => {
+    it('is refused invoice preview: neither role is finance staff (FIN-1.1) or holds billing:create (FIN-1.9)', async () => {
       const user = await h.user('u-tp', ['Parent', 'Teacher']);
-      expect(await previewInvoice(user)).toEqual({ allowed: false, status: 403, code: 'FINANCE_STAFF_REQUIRED' });
+      expect(await previewInvoice(user)).toMatchObject({ allowed: false, status: 403 });
     });
 
     it('is refused discount-rule create (FIN-1.2) and the school-wide account list (FIN-1.3)', async () => {
       const user = await h.user('u-tp', ['Parent', 'Teacher']);
-      expect(await createDiscountRule(user)).toEqual({ allowed: false, status: 403, code: 'FINANCE_STAFF_REQUIRED' });
+      expect(await createDiscountRule(user)).toMatchObject({ allowed: false, status: 403 });
       expect(await listAccounts(user)).toEqual({ allowed: false, status: 403, code: 'FINANCE_STAFF_REQUIRED' });
     });
   });
