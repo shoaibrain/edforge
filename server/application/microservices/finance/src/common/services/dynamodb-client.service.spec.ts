@@ -20,7 +20,17 @@
  * causing that row to be SKIPPED on the next page.
  */
 
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBClientService } from './dynamodb-client.service';
+
+const mockAssumeRole = jest.fn();
+jest.mock('@app/auth/token-vending-machine', () => ({
+  TokenVendingMachine: class {
+    assumeRole(jwtToken: string, ttl: number) {
+      return mockAssumeRole(jwtToken, ttl);
+    }
+  },
+}));
 
 /**
  * The AWS SDK v3 `QueryCommand` exposes its parameters on `.input`
@@ -284,5 +294,28 @@ describe('DynamoDBClientService.queryGSI — index key conditions', () => {
     const sent = sentInputOf(mockClient.send.mock.calls[0][0]);
     expect(sent.KeyConditionExpression).toBe(`gsi2pk = :pkValue AND ${expected}`);
     expect(sent.ExpressionAttributeValues[':skValue']).toBe('LEDGER#');
+  });
+});
+
+describe('DynamoDBClientService.getClient — vended client reuse', () => {
+  it('assumes the role once per token and tenant, and builds the client from those credentials', async () => {
+    mockAssumeRole.mockImplementation(async (jwt: string) => JSON.stringify({
+      AccessKeyId: `AKID-${jwt}`,
+      SecretAccessKey: 'secret',
+      SessionToken: 'session',
+      Expiration: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    }));
+    const service = new DynamoDBClientService();
+    (DynamoDBClient as unknown as jest.Mock).mockClear();
+
+    const concurrent = await Promise.all([1, 2, 3].map(() => service.getClient('tenant-a', 'jwt-1')));
+    const again = await service.getClient('tenant-a', 'jwt-1');
+    const otherUser = await service.getClient('tenant-a', 'jwt-2');
+
+    expect(mockAssumeRole).toHaveBeenCalledTimes(2);
+    expect(new Set([...concurrent, again]).size).toBe(1);
+    expect(otherUser).not.toBe(again);
+    expect((DynamoDBClient as unknown as jest.Mock).mock.calls.map(([config]) => config.credentials.accessKeyId))
+      .toEqual(['AKID-jwt-1', 'AKID-jwt-2']);
   });
 });
