@@ -37,6 +37,8 @@ import { DynamoDBClientService } from '../../microservices/finance/src/common/se
 import { EntityKeyBuilder, GSIKeyBuilder } from '../../microservices/finance/src/common/entities/base.entity';
 import { createInvoiceEntity } from '../../microservices/finance/src/common/entities/invoice.entity';
 import { localIsoDate } from '../../microservices/finance/src/common/utils/local-date.util';
+import { booksFigures, checkBooks, paisa, type BooksRows } from './finance-books';
+import { financeAuditStub, financeEventsStub, financeIdentityStub } from './finance-stubs';
 
 const ENDPOINT = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566';
 const TABLE = `edforge-finance-audit-${Date.now()}`;
@@ -54,10 +56,6 @@ const ctx = {
   schoolId: SCHOOL,
 } as any;
 
-/** Integer paisa. Every comparison in this file is made on these. */
-const paisa = (n: number): number => Math.round(n * 100);
-
-const LIVE_POSTED = new Set(['issued', 'partially_paid', 'overdue']);
 
 describe('finance audit characterization (real local DynamoDB)', () => {
   let rawClient: DynamoDBClient;
@@ -168,19 +166,20 @@ describe('finance audit characterization (real local DynamoDB)', () => {
    * by the documents a family can actually be asked to pay.
    */
   async function books(student: Student) {
-    const account = await student.account();
-    const ledger = await student.ledger();
-    const invs = await student.invoices();
-    const ledgerSum = ledger.reduce((s, e) => s + paisa(e.debit) - paisa(e.credit), 0);
-    const openInvoices = invs.filter(i => LIVE_POSTED.has(i.status)).reduce((s, i) => s + paisa(i.amountDue), 0);
-    const openingRemaining = paisa(account.openingBalance ?? 0) - paisa(account.openingBalanceSettled ?? 0);
+    const rows = {
+      account: (await student.account()) as BooksRows['account'],
+      ledger: (await student.ledger()) as unknown as BooksRows['ledger'],
+      invoices: (await student.invoices()) as unknown as BooksRows['invoices'],
+    };
+    const f = booksFigures(rows);
     return {
-      balance: paisa(account.balance),
-      rawBalance: account.balance as number,
-      totalPaid: paisa(account.totalPaid),
-      ledgerVsBalance: ledgerSum - paisa(account.balance),
-      documentsVsBalance: openInvoices + openingRemaining - paisa(account.balance),
-      openingRemaining,
+      balance: f.balance,
+      rawBalance: rows.account.balance,
+      totalPaid: f.totalPaid,
+      ledgerVsBalance: f.ledgerSum - f.balance,
+      documentsVsBalance: f.openInvoices + f.openingRemaining - f.balance,
+      openingRemaining: f.openingRemaining,
+      violations: checkBooks(rows).map((v) => v.invariant),
     };
   }
 
@@ -233,16 +232,9 @@ describe('finance audit characterization (real local DynamoDB)', () => {
     jest.spyOn(ddb, 'getClient').mockResolvedValue(docClient);
     jest.spyOn(ddb, 'getSystemClient').mockReturnValue(docClient);
 
-    const identity = {
-      getTenantTimezone: jest.fn().mockResolvedValue(TIME_ZONE),
-      getStudentInfo: jest.fn().mockResolvedValue(null),
-      getUserDisplayName: jest.fn().mockResolvedValue('Operator One'),
-      getSchoolName: jest.fn().mockResolvedValue(null),
-      getWorkspaceSettings: jest.fn().mockResolvedValue({ regional: { defaultCurrency: 'NPR' } }),
-      getStudentDirectoryBySchool: jest.fn().mockResolvedValue(new Map()),
-    } as any;
-    const events = new Proxy({}, { get: () => jest.fn().mockResolvedValue(undefined) }) as any;
-    const audit = { emit: jest.fn().mockResolvedValue(undefined) } as any;
+    const identity = financeIdentityStub({ getTenantTimezone: jest.fn().mockResolvedValue(TIME_ZONE) });
+    const events = financeEventsStub();
+    const audit = financeAuditStub();
     const logo = { optimize: jest.fn(async (u: any) => u) } as any;
     let receipt = 0;
     const sequence = {
