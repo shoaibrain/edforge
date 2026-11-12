@@ -4,7 +4,7 @@
  */
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { PassportStrategy } from '@nestjs/passport';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { passportJwtSecret } from 'jwks-rsa';
 import { AuthConfig } from './auth-config';
 import { TenantContext, TenantTier, GlobalRole } from './tenant-context.interface';
@@ -32,17 +32,19 @@ interface CognitoJwtPayload {
 }
 
 /**
- * S-01 defence in depth (FIN-1.6): a token's `custom:tenantId` should be one of
- * its `cognito:groups` (the tenant group a user is added to at creation).
- * `AUTH_CLAIM_CHECK` decides what a mismatch does:
+ * S-01 defence in depth (FIN-1.6, FIN-1.8): a token's `custom:tenantId` should
+ * be one of its `cognito:groups` (the tenant group a user is added to at
+ * creation). `AUTH_CLAIM_CHECK` decides what a mismatch does:
  *   - `off` (default): nothing.
  *   - `warn`: log it and count it (metric `AuthClaimMismatch`); the request proceeds.
+ *   - `enforce`: log and count it, then refuse the request (401).
  * There is no admin group, so the role claim is not checked here.
  */
-export type ClaimCheckMode = 'off' | 'warn';
+export type ClaimCheckMode = 'off' | 'warn' | 'enforce';
 
 export function claimCheckMode(raw: string | undefined = process.env.AUTH_CLAIM_CHECK): ClaimCheckMode {
-  return raw?.trim().toLowerCase() === 'warn' ? 'warn' : 'off';
+  const mode = raw?.trim().toLowerCase();
+  return mode === 'warn' || mode === 'enforce' ? mode : 'off';
 }
 
 export type ClaimMismatch = 'no-groups' | 'tenant-not-in-groups';
@@ -128,6 +130,9 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
           JwtStrategy.writeMetricLine(claimMismatchEmf(mismatch, mode, Date.now()));
         } catch {
           // A metric write must never fail authentication.
+        }
+        if (mode === 'enforce') {
+          throw new UnauthorizedException('Token tenant does not match its groups');
         }
       }
     }
