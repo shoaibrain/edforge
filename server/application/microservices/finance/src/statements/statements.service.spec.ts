@@ -276,6 +276,31 @@ describe('StatementsService.getStatement', () => {
     expect(res.lines.map((l) => l.balance)).toEqual([400, 0]);
   });
 
+  it('orders older entries without seq and newer ones with it on the same day', async () => {
+    // Before the deploy: one payment over two invoices, sharing a timestamp,
+    // no seq. After it: a void and a write-off numbered 0 and 1.
+    const old = '2026-11-12T03:00:00.000Z';
+    const fresh = '2026-11-12T08:00:00.000Z';
+    mockLedger(
+      ddb,
+      [
+        entry({ entryId: 'z', date: '2026-11-12', createdAt: fresh, seq: 1, debit: -400, balance: 600, entryType: 'write_off' }),
+        entry({ entryId: 'c', date: '2026-11-12', createdAt: old, credit: 400, balance: 600, entryType: 'payment' }),
+        entry({ entryId: 'a', date: '2026-11-12', createdAt: fresh, seq: 0, credit: -400, balance: 1000, entryType: 'adjustment' }),
+        entry({ entryId: 'k', date: '2026-11-12', createdAt: old, credit: 1000, balance: 1000, entryType: 'payment' }),
+      ],
+      [entry({ entryId: 'ob', date: '2026-11-01', debit: 2000 })],
+    );
+
+    const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, {
+      from: '2026-11-12',
+      to: '2026-11-12',
+    });
+
+    expect(res.lines.map((l) => l.entryId)).toEqual(['k', 'c', 'a', 'z']);
+    expect(res.lines.map((l) => l.balance)).toEqual([1000, 600, 1000, 600]);
+  });
+
   it('still orders entries that carry no createdAt', async () => {
     mockLedger(
       ddb,
