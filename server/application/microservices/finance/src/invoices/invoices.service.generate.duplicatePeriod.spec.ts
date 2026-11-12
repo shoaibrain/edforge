@@ -98,7 +98,7 @@ describe('InvoicesService.generate — billing-period duplicate guard (1e)', () 
       }),
       getSchoolName: jest.fn().mockResolvedValue('Test School'),
     };
-    feeStructuresService = { getByIds: jest.fn().mockResolvedValue([makeFeeStructure()]) };
+    feeStructuresService = { getFeeFamilies: jest.fn().mockResolvedValue(new Map()), getByIds: jest.fn().mockResolvedValue([makeFeeStructure()]) };
     studentAccountsService = {
       getOrCreate: jest.fn().mockResolvedValue({ accountId: ACCOUNT_ID, studentId: STUDENT_ID }),
     };

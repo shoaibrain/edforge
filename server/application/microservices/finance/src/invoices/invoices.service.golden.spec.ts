@@ -336,7 +336,7 @@ describe('InvoicesService.generate — GOLDEN no-agreement output (FB-3.3)', () 
       } as any,
       { getCurrency: jest.fn().mockResolvedValue('NPR') } as any,
       { nextInvoiceNumber: jest.fn().mockResolvedValue('INV-2026-0001') } as any,
-      { getByIds: jest.fn().mockResolvedValue(FEE_STRUCTURES) } as any,
+      { getFeeFamilies: jest.fn().mockResolvedValue(new Map()), getByIds: jest.fn().mockResolvedValue(FEE_STRUCTURES) } as any,
       studentAccountsService,
       { optimize: jest.fn(async (u: string) => u) } as any,
       agreementResolver as any,

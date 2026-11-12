@@ -37,6 +37,8 @@ export interface FeeStructureEntity extends BaseEntity {
   autoApplyOnEnrollment?: boolean;
   proRateOnMidTermEntry?: boolean;
   versionParentId?: string;
+  /** Set by `scripts/dedupe-fee-structures.ts` on a retired copy: the fee it duplicated. */
+  duplicateOfFeeStructureId?: string;
   templateParentId?: string;
   isOverride?: boolean;
   effectiveFrom: string;

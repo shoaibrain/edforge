@@ -13,10 +13,10 @@
  * `isActive = false` (soft: invoices that billed a copy keep their lines, and
  * nothing is deleted).
  *
- * Caveat: the same-period duplicate guard matches invoices by fee structure
- * id. A period already billed with a deactivated copy is not recognised when
- * billed again with the kept fee, so do not re-bill a period on the strength
- * of this script — the billable-fees read reports per copy.
+ * Each deactivated copy records the kept fee in `duplicateOfFeeStructureId`.
+ * The billing guards follow that link (finance `fee-families.ts`), so a
+ * period or year already billed under a deactivated copy still counts as
+ * billed for the kept fee.
  *
  * Usage:
  *   Dry run (default — writes nothing, prints the groups):
