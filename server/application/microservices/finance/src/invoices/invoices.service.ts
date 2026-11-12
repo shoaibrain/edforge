@@ -36,6 +36,7 @@ import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor, encodeCu
 import { invoiceEntityToDto, todayIsoDate } from '../common/mappers/invoice.mapper';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
+import { proRateDiscounts, type ProRateDiscount } from '../common/services/pro-rate.service';
 import {
   AgreementResolverService,
   AgreementResolutionMemo,
@@ -671,6 +672,17 @@ interface InvoicePlan {
 }
 
 /** Per-call inputs to the planner that are not part of the request body. */
+/**
+ * What generation accepts from callers inside finance. `proRateDiscounts` is
+ * set by the enrollment webhook, which knows the term from its event; other
+ * paths look the term and enrollment date up (`resolveProRateDiscounts`).
+ * HTTP bodies cannot carry either extra field: the controller's schema strips them.
+ */
+export type GenerateInvoiceInput = GenerateInvoiceDto & {
+  overrideAgreement?: boolean;
+  proRateDiscounts?: ProRateDiscount[];
+};
+
 export interface InvoicePlanOptions {
   /**
    * The student's enrollment type, when the caller already resolved it (the
@@ -1584,7 +1596,7 @@ export class InvoicesService {
    */
   private async planInvoice(
     schoolId: string,
-    dto: GenerateInvoiceDto & { overrideAgreement?: boolean },
+    dto: GenerateInvoiceInput,
     context: RequestContext,
     mode: 'generate' | 'preview',
     agreementMemo?: AgreementResolutionMemo,
@@ -1793,6 +1805,12 @@ export class InvoicesService {
       }
     }
 
+    const proRate = dto.proRateDiscounts
+      ? dto.proRateDiscounts
+      : dto.enrollmentId
+        ? []
+        : await this.resolveProRateDiscounts(schoolId, dto.studentId, dto.academicYear, feeStructures, context);
+
     const built = await this.buildInvoiceLines(
       schoolId,
       dto.studentId,
@@ -1801,9 +1819,48 @@ export class InvoicesService {
       dto,
       context,
       siblingMemo,
+      proRate,
     );
 
     return { feeStructures, agreementPlan, bypassMarker, built, blockers };
+  }
+
+  /**
+   * Pro-rate discounts for a student who joined after the term began, on the
+   * paths that are not the enrollment webhook (manual, preview, bulk). The
+   * term is the invoice's academic year; the join date is the student's
+   * enrollment date. Either missing means no pro-rating, as on the webhook
+   * path without term dates.
+   */
+  private async resolveProRateDiscounts(
+    schoolId: string,
+    studentId: string,
+    academicYear: string | undefined,
+    feeStructures: ReadonlyArray<FeeStructureEntity>,
+    context: RequestContext,
+  ): Promise<ProRateDiscount[]> {
+    if (!feeStructures.some(fs => fs.proRateOnMidTermEntry)) return [];
+    const [years, student] = await Promise.all([
+      this.identityClient.getAcademicYears(schoolId, context),
+      this.identityClient.getStudentInfo(studentId, { ...context, schoolId }),
+    ]);
+    const year = academicYear
+      ? years?.find(y => y.name === academicYear || y.yearId === academicYear)
+      : undefined;
+    if (!year?.startDate || !year.endDate || !student?.enrollmentDate) {
+      this.logger.warn({
+        action: 'invoice.pro_rate_skipped',
+        schoolId,
+        studentId,
+        reason: !year ? 'academic_year_unknown' : !year.startDate || !year.endDate ? 'term_dates_missing' : 'enrollment_date_missing',
+      });
+      return [];
+    }
+    return proRateDiscounts(feeStructures, {
+      termStartDate: year.startDate,
+      termEndDate: year.endDate,
+      enrollmentDate: student.enrollmentDate.slice(0, 10),
+    });
   }
 
   /**
@@ -1823,7 +1880,9 @@ export class InvoicesService {
     },
     context: RequestContext,
     siblingMemo?: SiblingDiscountMemo,
+    proRate: ReadonlyArray<ProRateDiscount> = [],
   ): Promise<BuiltInvoiceLines> {
+    const proRateByFee = new Map(proRate.map(p => [p.feeStructureId, p]));
     const suppressedIdSet = new Set(agreementPlan?.suppressedFeeStructureIds ?? []);
     const billableFeeStructures = agreementPlan
       ? feeStructures.filter(fs => !suppressedIdSet.has(fs.feeStructureId))
@@ -1840,9 +1899,14 @@ export class InvoicesService {
     // 3. Calculate line items (snapshot fee structure version for immutability)
     const lineItems: InvoiceLineItemData[] = billableFeeStructures.map(fs => {
       const discount = discountMap.get(fs.feeStructureId);
-      const discountAmt = discount?.amount ?? 0;
+      const proRated = proRateByFee.get(fs.feeStructureId);
       const quantity = 1;
       const subtotal = fs.amount * quantity;
+      const proRateAmt = proRated ? Math.min(proRated.amount, subtotal) : 0;
+      const discountAmt = proRated
+        ? Math.min(subtotal, proRateAmt + (discount?.amount ?? 0))
+        : discount?.amount ?? 0;
+      const discountReason = [proRated?.reason, discount?.reason].filter(Boolean).join('; ') || undefined;
       const afterDiscount = subtotal - discountAmt;
       const taxAmount = afterDiscount > 0 ? Math.round(afterDiscount * fs.taxRate) / 100 : 0;
       const total = afterDiscount + taxAmount;
@@ -1856,7 +1920,8 @@ export class InvoicesService {
         amount: fs.amount,
         quantity,
         discount: discountAmt,
-        discountReason: discount?.reason,
+        discountReason,
+        ...(proRateAmt > 0 ? { proRateDiscount: proRateAmt } : {}),
         taxRate: fs.taxRate,
         taxType: fs.taxType,
         taxAmount: Math.round(taxAmount * 100) / 100,
@@ -1981,7 +2046,7 @@ export class InvoicesService {
 
   async generate(
     schoolId: string,
-    dto: GenerateInvoiceDto & { overrideAgreement?: boolean },
+    dto: GenerateInvoiceInput,
     context: RequestContext,
     agreementMemo?: AgreementResolutionMemo,
     siblingMemo?: SiblingDiscountMemo,
@@ -2159,7 +2224,7 @@ export class InvoicesService {
    */
   async previewInvoice(
     schoolId: string,
-    dto: GenerateInvoiceDto & { overrideAgreement?: boolean },
+    dto: GenerateInvoiceInput,
     context: RequestContext,
   ): Promise<InvoicePreviewResponse> {
     const plan = await this.planInvoice(schoolId, dto, context, 'preview', undefined, createSiblingDiscountMemo());
@@ -4827,6 +4892,7 @@ export class InvoicesService {
         dto,
         context,
         siblingMemo,
+        await this.resolveProRateDiscounts(schoolId, dto.studentId, dto.academicYear, feeStructures, context),
       );
 
     // 4. Resolve student + account. The studentInfo HTTP call is per-

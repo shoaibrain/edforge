@@ -360,7 +360,7 @@ describe('EnrollmentBillingService', () => {
     expect(mockInvoicesService.generate).toHaveBeenCalledWith(
       'school-001',
       expect.objectContaining({
-        discounts: [{ feeStructureId: 'fee-001', amount: 1250, reason: expect.stringContaining('Pro-rated') }],
+        proRateDiscounts: [{ feeStructureId: 'fee-001', amount: 1250, reason: expect.stringContaining('Pro-rated') }],
       }),
       mockContext,
     );
