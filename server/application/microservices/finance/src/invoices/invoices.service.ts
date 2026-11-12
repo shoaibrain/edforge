@@ -1745,13 +1745,16 @@ export class InvoicesService {
     // the student's invoices in every status.
     if (options.studentId) {
       const gsi2pk = GSIKeyBuilder.studentScope(context.tenantId, options.studentId);
+      // The student partition spans every school in the tenant; the caller is
+      // authorized for the URL's school only, so keep the other schools out.
       const filter = this.buildStudentListFilter(options);
+      const expression = ['schoolId = :schoolId', filter.expression].filter(Boolean).join(' AND ');
       const result = await this.queryInvoicesFilled(
         client,
         'GSI2',
         gsi2pk,
-        filter.expression,
-        filter.values,
+        expression,
+        { ...filter.values, ':schoolId': schoolId },
         filter.names,
         options.limit || 50,
         options.cursor,

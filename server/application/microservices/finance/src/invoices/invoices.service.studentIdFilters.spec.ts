@@ -84,6 +84,8 @@ function matches(
       case '(#status = :status OR (#status = :partiallyPaid AND dueDate < :today))':
         return row.status === values[':status']
           || (row.status === values[':partiallyPaid'] && row.dueDate < values[':today']);
+      case 'schoolId = :schoolId':
+        return row.schoolId === values[':schoolId'];
       case 'academicYear = :academicYear':
         return row.academicYear === values[':academicYear'];
       case 'gradeLevel = :gradeLevel':
@@ -228,12 +230,12 @@ describe('InvoicesService.list — studentId honours every other filter', () => 
     ]);
   });
 
-  it('studentId alone still returns the whole partition with no filter', async () => {
+  it("studentId alone returns the student's whole partition at this school", async () => {
     const { service, queryGSI } = buildService(ledger);
     const result = await service.list(SCHOOL_ID, ctx, { studentId: STUDENT });
 
     expect(result.items.length).toBe(45);
-    expect(queryGSI.mock.calls[0][5]).toBeUndefined();
+    expect(queryGSI.mock.calls[0][5]).toBe('schoolId = :schoolId');
   });
 });
 

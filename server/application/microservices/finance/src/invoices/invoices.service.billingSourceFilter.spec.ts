@@ -159,7 +159,7 @@ describe('InvoicesService — billingSource list filter (FB-5.5)', () => {
       });
       const call = dynamoDBClient.queryGSI.mock.calls.find((c: unknown[]) => c[1] === 'GSI2')!;
       expect(call[2]).toBe(`TENANT#${TENANT_ID}#STUDENT#aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`);
-      expect(call[5]).toBe('attribute_exists(agreementId)');
+      expect(call[5]).toBe('schoolId = :schoolId AND attribute_exists(agreementId)');
     });
   });
 
