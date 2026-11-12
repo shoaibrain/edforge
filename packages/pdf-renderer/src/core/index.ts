@@ -27,5 +27,6 @@ export {
   pickFontFamily,
   FONT_FAMILY_LATIN,
   FONT_FAMILY_DEVANAGARI,
+  MIXED_SCRIPT_FONT_STACK,
 } from './fonts';
-export type { ImageSource } from './fonts';
+export type { ImageSource, PdfFontFamily } from './fonts';

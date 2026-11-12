@@ -45,45 +45,34 @@ export const FONT_FAMILY_LATIN = 'Noto Sans' as const;
 /** Devanagari (Nepali) font family registered by `registerFonts()`. */
 export const FONT_FAMILY_DEVANAGARI = 'Noto Sans Devanagari' as const;
 
-// Unicode range U+0900..U+097F covers the full Devanagari block. Any codepoint
-// in that range means the run contains Devanagari script and needs the
-// Devanagari font. Latin (Basic Latin + Latin-1 Supplement) lives outside
-// this range — we route it to the default Latin family. Mixed runs are split
-// into multiple <Text> elements by the component layer.
 const DEVANAGARI_RANGE = /[ऀ-ॿ]/;
 
 /**
- * Pick the correct font family for a text run.
- *
- * `@react-pdf/renderer` does NOT support CSS-style font-fallback chains —
- * each text run uses exactly one font family. For mixed-script content
- * (e.g., dual-language labels "Invoice / बिल"), components must split into
- * separate `<Text>` elements and call this helper per segment.
- *
- * Detection rule: **any-Devanagari-wins**. The implementation tests
- * `DEVANAGARI_RANGE.test(str)`, which returns true if ANY codepoint in the
- * string falls in the Devanagari block — regardless of position. So
- * `pickFontFamily('Invoice / बिल')` returns `FONT_FAMILY_DEVANAGARI` even
- * though Latin appears first. This is intentional for V1: when a Devanagari
- * character is present, we always need its font to render correctly; the
- * Latin characters in `Noto Sans Devanagari` render acceptably (the font
- * includes Basic Latin glyphs). If first-script-wins semantics are ever
- * needed, change `DEVANAGARI_RANGE.test(str)` to scan only the first script
- * cluster.
+ * The family stack for text that contains Devanagari. react-pdf picks a font
+ * per character: the first family in the stack that has the glyph, then the
+ * previous run's font, then built-in Helvetica. The bundled Devanagari font
+ * has no Latin letters, digits or punctuation, so naming it alone would set
+ * those in Helvetica. Latin first, because the Devanagari font also has a
+ * space glyph; the joiners (U+200C/U+200D) and the danda exist only in the
+ * Devanagari font, so conjuncts still shape as one run.
+ */
+export const MIXED_SCRIPT_FONT_STACK: readonly string[] = [FONT_FAMILY_LATIN, FONT_FAMILY_DEVANAGARI];
+
+export type PdfFontFamily = typeof FONT_FAMILY_LATIN | string[];
+
+/**
+ * The font family for a text run: `Noto Sans` for text with no Devanagari,
+ * otherwise the mixed-script stack, so "Invoice / बिल" sets each script in
+ * its own font.
  *
  * @example
  *   pickFontFamily('Subtotal')        // 'Noto Sans'
- *   pickFontFamily('उप-योग')          // 'Noto Sans Devanagari'
- *   pickFontFamily('Invoice / बिल')   // 'Noto Sans Devanagari' (any-Devanagari-wins)
- *   pickFontFamily('बिल / Invoice')   // 'Noto Sans Devanagari'
- *   pickFontFamily('')                // 'Noto Sans' (default for empty / null / undefined)
+ *   pickFontFamily('Invoice / बिल')   // ['Noto Sans', 'Noto Sans Devanagari']
+ *   pickFontFamily('')                // 'Noto Sans'
  */
-export function pickFontFamily(
-  text: string | number | null | undefined,
-): typeof FONT_FAMILY_LATIN | typeof FONT_FAMILY_DEVANAGARI {
+export function pickFontFamily(text: string | number | null | undefined): PdfFontFamily {
   if (text === null || text === undefined || text === '') return FONT_FAMILY_LATIN;
-  const str = String(text);
-  return DEVANAGARI_RANGE.test(str) ? FONT_FAMILY_DEVANAGARI : FONT_FAMILY_LATIN;
+  return DEVANAGARI_RANGE.test(String(text)) ? [...MIXED_SCRIPT_FONT_STACK] : FONT_FAMILY_LATIN;
 }
 
 /**
