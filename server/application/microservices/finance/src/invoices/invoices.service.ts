@@ -1769,18 +1769,15 @@ export class InvoicesService {
       // The student partition spans every school in the tenant; the caller is
       // authorized for the URL's school only, so keep the other schools out.
       const gsi2pk = GSIKeyBuilder.studentScope(context.tenantId, options.studentId);
-      const result = await this.dynamoDBClient.queryGSI<InvoiceEntity>(
+      const result = await this.queryInvoicesFilled(
         client,
         'GSI2',
         gsi2pk,
-        'INVOICE',
-        'begins_with',
         'schoolId = :schoolId',
         { ':schoolId': schoolId },
         undefined,
         options.limit || 50,
-        false, // newest first
-        decodeCursor(options.cursor),
+        options.cursor,
       );
 
       return {
