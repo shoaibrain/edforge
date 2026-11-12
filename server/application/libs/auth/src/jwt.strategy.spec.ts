@@ -6,6 +6,7 @@ import {
   AUTH_CLAIM_MISMATCH_METRIC,
 } from './jwt.strategy';
 import { AuthConfig } from './auth-config';
+import { UnauthorizedException } from '@nestjs/common';
 
 /**
  * R1.7 / AUD.6 — the validated-payload → TenantContext mapping. passport-jwt
@@ -116,11 +117,12 @@ describe('JwtStrategy.validate — tenant-claim check (FIN-1.6)', () => {
     delete process.env.AUTH_CLAIM_CHECK;
   });
 
-  it('claimCheckMode defaults to off; only "warn" turns it on', () => {
+  it('claimCheckMode defaults to off; "warn" and "enforce" turn it on', () => {
     expect(claimCheckMode(undefined)).toBe('off');
     expect(claimCheckMode('')).toBe('off');
     expect(claimCheckMode('garbage')).toBe('off');
     expect(claimCheckMode(' WARN ')).toBe('warn');
+    expect(claimCheckMode('Enforce')).toBe('enforce');
   });
 
   it.each([
@@ -169,5 +171,32 @@ describe('JwtStrategy.validate — tenant-claim check (FIN-1.6)', () => {
       throw new Error('stdout closed');
     };
     await expect(strategy.validate({ ...basePayload, 'cognito:groups': [] })).resolves.toMatchObject({ userId: 'user-uuid' });
+  });
+});
+
+describe('JwtStrategy.validate — tenant-claim check, enforce (FIN-1.8)', () => {
+  const strategy = new JwtStrategy(authConfig);
+  const original = JwtStrategy.writeMetricLine;
+  let lines: string[];
+
+  beforeEach(() => {
+    lines = [];
+    JwtStrategy.writeMetricLine = (line) => lines.push(line);
+    process.env.AUTH_CLAIM_CHECK = 'enforce';
+  });
+  afterEach(() => {
+    JwtStrategy.writeMetricLine = original;
+    delete process.env.AUTH_CLAIM_CHECK;
+  });
+
+  it('a normal login (tenant in its groups) works', async () => {
+    await expect(strategy.validate(basePayload)).resolves.toMatchObject({ tenantId: 'tenant-uuid' });
+    expect(lines).toEqual([]);
+  });
+
+  it.each([[['other-tenant']], [[]], [undefined]])('groups %j → 401, counted with Mode enforce', async (groups) => {
+    await expect(strategy.validate({ ...basePayload, 'cognito:groups': groups })).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0])).toMatchObject({ Mode: 'enforce', [AUTH_CLAIM_MISMATCH_METRIC]: 1 });
   });
 });
