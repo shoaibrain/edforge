@@ -336,6 +336,16 @@ export class StudentsService {
       throw new NotFoundException('Student not found');
     }
 
+    // F-19 (FIN-1.15): the student must belong to the school asked about. A
+    // school the student transferred from still resolves them, so its
+    // statements and receipts keep working.
+    if (schoolId && student.primarySchoolId && student.primarySchoolId !== schoolId) {
+      if (!(await this.hasEnrollmentAtSchool(client, studentId, schoolId))) {
+        this.logger.debug(`getStudent: studentId=${studentId} is not a student of schoolId=${schoolId}`);
+        throw new NotFoundException('Student not found');
+      }
+    }
+
     // Row-level security: verify student is in user's data scope
     const resolvedSchoolId = schoolId || student.primarySchoolId;
     if (resolvedSchoolId) {
@@ -348,6 +358,23 @@ export class StudentsService {
 
     this.logger.debug(`getStudent: found, studentId=${studentId}`);
     return this.toStudentResponse(student);
+  }
+
+  /**
+   * Whether the student has any enrollment, past or present, at the school
+   * (GSI2: studentId → ENROLLMENT#…; one page of 100, as
+   * EnrollmentService.getStudentEnrollmentHistory reads it).
+   */
+  private async hasEnrollmentAtSchool(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    studentId: string,
+    schoolId: string,
+  ): Promise<boolean> {
+    const page = await this.dynamoDBClient.queryGSI<{ schoolId?: string }>(
+      client, 'GSI2', studentId, 'ENROLLMENT#', 'begins_with',
+      undefined, undefined, undefined, 100, false,
+    );
+    return page.items.some((e) => e.schoolId === schoolId);
   }
 
   /**
