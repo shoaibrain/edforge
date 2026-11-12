@@ -139,3 +139,36 @@ describe('InvoicesService — a student of another school is refused (FIN-1.12)'
     await expect(service.generate(SCHOOL_ID, makeDto(), ctx)).resolves.toBeDefined();
   });
 });
+
+describe('InvoicesService.generateForBulkWorker — a student of another school is refused (FIN-1.13)', () => {
+  it('throws 404 STUDENT_NOT_IN_SCHOOL before writing', async () => {
+    const dynamoDBClient: any = {
+      getClient: jest.fn().mockResolvedValue({}),
+      getItem: jest.fn().mockResolvedValue(null),
+      putItem: jest.fn(),
+      query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
+      transactWrite: jest.fn(),
+    };
+    const studentAccountsService: any = { getOrCreate: jest.fn() };
+    const service = new InvoicesService(
+      dynamoDBClient,
+      {} as any,
+      {
+        getStudentInfo: jest.fn().mockResolvedValue({ studentId: STUDENT_ID, schoolId: 'other-school-uuid', firstName: 'A', lastName: 'B', gradeLevel: '5' }),
+        getSchoolName: jest.fn().mockResolvedValue('Test School'),
+      } as any,
+      { getCurrency: jest.fn().mockResolvedValue('NPR') } as any,
+      { nextInvoiceNumber: jest.fn() } as any,
+      { getByIds: jest.fn().mockResolvedValue([makeFeeStructure()]), getFeeFamilies: jest.fn().mockResolvedValue(new Map()) } as any,
+      studentAccountsService,
+      { optimize: jest.fn(async (u) => u) } as any,
+    );
+
+    await expect(
+      service.generateForBulkWorker(SCHOOL_ID, { ...makeDto(), preAllocatedInvoiceNumber: 'INV-1' } as any, ctx),
+    ).rejects.toMatchObject({ response: expect.objectContaining({ code: 'STUDENT_NOT_IN_SCHOOL' }) });
+    expect(studentAccountsService.getOrCreate).not.toHaveBeenCalled();
+    expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
+    expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+});

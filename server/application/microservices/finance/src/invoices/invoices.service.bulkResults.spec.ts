@@ -13,7 +13,7 @@
  * Harness mirrors invoices.service.bulkGradeApplicability.spec.ts.
  */
 
-import { ConflictException, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { ConflictException, Logger, ServiceUnavailableException, NotFoundException } from '@nestjs/common';
 import { InvoicesService } from './invoices.service';
 
 const SCHOOL_ID = 'school-uuid';
@@ -182,6 +182,23 @@ describe('InvoicesService.generateBulk (sync) — invoiceIds + skippedStudents',
     ]);
     // An agreement-blocked student is a skip, as preview reports it — not an error.
     expect(res).toMatchObject({ generated: 1, skipped: 3, errors: [], resolvedStudentCount: 4 });
+  });
+
+  it('a student of another school is a student_not_in_school skip (F-19, FIN-1.13)', async () => {
+    const { service } = buildService();
+    stubDuplicates(service, {});
+    jest.spyOn(service, 'generate').mockImplementation(async (_s, dto) => {
+      if (dto.studentId === S2) {
+        throw new NotFoundException({ code: 'STUDENT_NOT_IN_SCHOOL', message: 'not a student of this school' });
+      }
+      return { id: `inv-${dto.studentId}` } as any;
+    });
+
+    const res = await service.generateBulk(SCHOOL_ID, bulkDto([S1, S2]), ctx);
+
+    expect(res.invoiceIds).toEqual([`inv-${S1}`]);
+    expect(res.skippedStudents).toEqual([{ studentId: S2, reason: 'student_not_in_school' }]);
+    expect(res.errors).toEqual([]);
   });
 
   it('any other generation error stays an error and is in neither list', async () => {
