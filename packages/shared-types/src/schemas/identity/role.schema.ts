@@ -89,6 +89,8 @@ export const roleAssignmentResponseSchema = z.object({
   schoolId: z.string(),
   schoolName: z.string().optional(),
   role: abacSchoolRoleSchema,
+  /** Every role held at the school; `role` is the most senior of them. */
+  roles: z.array(abacSchoolRoleSchema).optional(),
   departmentId: z.string().optional(),
   permissionOverrides: z.array(permissionOverrideSchema).optional(),
   isActive: z.boolean(),

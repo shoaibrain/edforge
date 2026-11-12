@@ -727,6 +727,7 @@ export class RolesService {
       userId: role.userId,
       schoolId: role.schoolId,
       role: role.role,
+      roles: role.roles && role.roles.length > 0 ? role.roles : [role.role],
       departmentId: role.departmentId,
       permissionOverrides: role.permissionOverrides?.map(o => ({
         resource: o.resource,

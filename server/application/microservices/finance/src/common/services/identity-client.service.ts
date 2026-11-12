@@ -78,8 +78,15 @@ export interface StudentDirectoryEntry {
   studentNumber?: string;
 }
 
+interface RoleAssignmentView {
+  role: string;
+  roles?: string[];
+  isActive?: boolean;
+  expiresAt?: string;
+}
+
 interface RoleCacheEntry {
-  data: { role: string; staffId?: string } | null;
+  data: RoleAssignmentView | null;
   cachedAt: number;
 }
 
@@ -607,6 +614,27 @@ export class IdentityClientService {
     schoolId: string,
     context: RequestContext,
   ): Promise<{ role: string; staffId?: string } | null> {
+    const assignment = await this.getRoleAssignment(userId, schoolId, context);
+    return assignment ? { role: assignment.role } : null;
+  }
+
+  /**
+   * Every role the user holds at the school, or [] when the assignment is
+   * missing, inactive or expired. `getUserRole` returns only the most senior
+   * role and does not check either flag.
+   */
+  async getSchoolRoles(userId: string, schoolId: string, context: RequestContext): Promise<string[]> {
+    const assignment = await this.getRoleAssignment(userId, schoolId, context);
+    if (!assignment || assignment.isActive === false) return [];
+    if (assignment.expiresAt && new Date(assignment.expiresAt) <= new Date()) return [];
+    return assignment.roles && assignment.roles.length > 0 ? assignment.roles : [assignment.role];
+  }
+
+  private async getRoleAssignment(
+    userId: string,
+    schoolId: string,
+    context: RequestContext,
+  ): Promise<RoleAssignmentView | null> {
     const cacheKey = `${userId}:${schoolId}`;
     const cached = this.roleCache.get(cacheKey);
     if (cached && Date.now() - cached.cachedAt < ROLE_CACHE_TTL_MS) {
@@ -614,12 +642,13 @@ export class IdentityClientService {
     }
 
     try {
-      const response = await this.httpClient.get<{ role: string; userId: string; schoolId: string }>(
+      const response = await this.httpClient.get<RoleAssignmentView>(
         `${this.identityServiceUrl}/users/${userId}/roles/${schoolId}`,
         {},
         { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
       );
-      const result = { role: response.data.role };
+      const { role, roles, isActive, expiresAt } = response.data;
+      const result: RoleAssignmentView = { role, roles, isActive, expiresAt };
       this.roleCache.set(cacheKey, { data: result, cachedAt: Date.now() });
       return result;
     } catch (error: any) {

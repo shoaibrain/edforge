@@ -159,6 +159,20 @@ describe('RolesService', () => {
       expect(result.schoolId).toBe('school-1');
     });
 
+    it('returns every role held at the school, with role as the most senior (FIN-1.1)', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue({ ...mockActiveRole, roles: ['Parent', 'Teacher'] });
+
+      const result = await service.getRole('user-1', 'school-1', adminContext);
+
+      expect(result).toMatchObject({ role: 'Teacher', roles: ['Parent', 'Teacher'] });
+    });
+
+    it('reads a legacy row with no roles[] as [role]', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(mockActiveRole);
+
+      expect((await service.getRole('user-1', 'school-1', adminContext)).roles).toEqual(['Teacher']);
+    });
+
     it('should throw NotFoundException if role not found', async () => {
       mockDynamoDBClient.getItem.mockResolvedValue(null);
 

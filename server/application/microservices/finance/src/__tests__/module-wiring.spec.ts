@@ -75,6 +75,8 @@ import { S3Service } from '../common/services/s3.service';
 import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.service';
 import { FinanceAuditService } from '../common/services/finance-audit.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
+import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { IdempotentInterceptor } from '../common/interceptors/idempotent.interceptor';
 // Phase E hotfix imports — needed for the new
 // "Modules that locally provide StudentAccountsService also provide
@@ -238,6 +240,31 @@ describe('Finance module wiring — DI graph completeness', () => {
         expect(providers).toContain(PermissionGuard);
       },
     );
+  });
+
+  // ============================================================================
+  // FinanceStaffGuard — derived from the controllers, so a route that starts
+  // using the guard in a module that does not provide it fails here.
+  // ============================================================================
+  describe('Every module whose routes use FinanceStaffGuard declares it', () => {
+    const modules = getModuleImports(FinanceModule).filter(
+      (m: any) => typeof m === 'function' && Reflect.getMetadata('controllers', m),
+    );
+    const usesStaffGuard = (moduleClass: any): boolean =>
+      (Reflect.getMetadata('controllers', moduleClass) ?? []).some((controller: any) =>
+        Object.getOwnPropertyNames(controller.prototype).some((name) =>
+          (Reflect.getMetadata(GUARDS_METADATA, controller.prototype[name]) ?? []).includes(FinanceStaffGuard),
+        ),
+      );
+    const consumers = modules.filter(usesStaffGuard).map((m: any) => ({ module: m, name: m.name }));
+
+    it('at least one module uses it', () => {
+      expect(consumers.length).toBeGreaterThan(0);
+    });
+
+    it.each(consumers)('$name.providers contains FinanceStaffGuard', ({ module }) => {
+      expect(getModuleProviders(module)).toContain(FinanceStaffGuard);
+    });
   });
 
   // ============================================================================

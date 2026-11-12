@@ -53,13 +53,6 @@ describe('InvoicesController.preview', () => {
     );
   });
 
-  it('a parent cannot preview an invoice', async () => {
-    const { controller, invoicesService } = makeInvoicesController('Parent');
-
-    await expect(controller.preview(SCHOOL_ID, body(), tenant('TenantUser'), req)).rejects.toThrow(ForbiddenException);
-    expect(invoicesService.previewInvoice).not.toHaveBeenCalled();
-  });
-
   it('overrideAgreement needs billing:manage, as generation does', async () => {
     const { controller, invoicesService, identityClient } = makeInvoicesController();
     identityClient.checkPermission.mockResolvedValue({ allowed: false });
