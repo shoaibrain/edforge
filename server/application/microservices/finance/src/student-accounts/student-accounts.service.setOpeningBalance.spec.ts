@@ -221,7 +221,7 @@ describe('StudentAccountsService.setOpeningBalance — PD.1.4', () => {
       expect(items[0].Put.Item.entryType).toBe('adjustment');
       expect(items[0].Put.Item.debit).toBe(1500);
       expect(items[0].Put.Item.credit).toBe(0);
-      expect(items[0].Put.Item.description).toMatch(/Opening balance revision: 5000 → 6500/);
+      expect(items[0].Put.Item.description).toMatch(/Opening balance revision: 5000 to 6500/);
 
       const upd = items[1].Update;
       expect(upd.ExpressionAttributeValues[':newBalance']).toBe(6500); // 5000 + 1500

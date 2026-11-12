@@ -234,7 +234,7 @@ describe('GOLDEN — single-target recordManualPayment transact composition (pre
       expect.objectContaining({
         entryType: 'payment',
         referenceId: payment.paymentId,
-        description: `Payment RCP-2026-0042 via cash → invoice INV-2026-0001`,
+        description: `Payment RCP-2026-0042 via Cash · invoice INV-2026-0001`,
         debit: 0,
         credit: 2000,
       }),
