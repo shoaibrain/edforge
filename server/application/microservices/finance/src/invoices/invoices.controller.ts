@@ -5,6 +5,7 @@ import {
   UseGuards, Req,
   HttpStatus,
   Logger,
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   PayloadTooLargeException,
@@ -18,11 +19,19 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { GenerateInvoiceDtoZ, BulkGenerateInvoiceDtoZ, UpdateInvoiceDtoZ } from '../common/dto/zod-dtos';
 import { ZodValidationPipe } from 'nestjs-zod';
-import { bulkPdfExportSchema, type BulkPdfExportDto } from '@aibrains/shared-types';
+import { z } from 'zod';
+import { bulkPdfExportSchema, customLineItemSchema, type BulkPdfExportDto } from '@aibrains/shared-types';
 import { buildRequestContext } from '../common/entities/base.entity';
-import type { Invoice } from '@aibrains/shared-types';
+import type {
+  BulkGenerateSyncResult,
+  BulkPreviewStudentDetail,
+  BulkPreviewTotals,
+  CustomLineItem,
+  Invoice,
+  InvoicePreviewResponse,
+} from '@aibrains/shared-types';
 import type { InvoiceProvenanceDto } from './invoices.service';
-import type { BulkGenerateSyncResult, BulkPreviewDuplicate } from './bulk-generate-result';
+import type { BulkPreviewDuplicate } from './bulk-generate-result';
 import { FinanceJobsService } from '../bulk-ops/finance-jobs.service';
 import { BulkInvoiceGenerateWorker } from '../bulk-ops/workers/bulk-invoice-generate.worker';
 import { BulkInvoicePdfExportWorker } from '../bulk-ops/workers/bulk-invoice-pdf-export.worker';
@@ -54,6 +63,24 @@ export function parseSyncThreshold(): number {
     return BULK_SYNC_THRESHOLD_DEFAULT;
   }
   return parsed;
+}
+
+const customLineItemsQuerySchema = z.array(customLineItemSchema).max(10);
+
+/** `customLineItems` on a GET: a URL-encoded JSON array, validated like the bulk-generate body's. */
+export function parseCustomLineItemsQuery(raw: string | undefined): CustomLineItem[] | undefined {
+  if (!raw) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new BadRequestException('customLineItems must be a URL-encoded JSON array');
+  }
+  const result = customLineItemsQuerySchema.safeParse(parsed);
+  if (!result.success) {
+    throw new BadRequestException({ message: 'Invalid customLineItems', errors: result.error.issues });
+  }
+  return result.data;
 }
 
 @Controller('finance/schools/:schoolId/invoices')
@@ -100,28 +127,60 @@ export class InvoicesController {
   ): Promise<Invoice> {
     const context = buildRequestContext(tenant, req, schoolId);
     await this.assertStaff(tenant, schoolId, context, 'Creating invoices requires staff access');
-
-    // EPIC-FB FB-3.4 — `overrideAgreement` is a pricing bypass and needs
-    // billing:manage, not the route's static billing:create. The decorator
-    // can't express a per-payload permission, so the escalated check runs
-    // in-handler for the flag case only (TenantAdmin bypasses RBAC, same
-    // as PermissionGuard).
-    if (dto.overrideAgreement === true && tenant.globalRole !== 'TenantAdmin') {
-      const check = await this.identityClient.checkPermission(
-        tenant.userId,
-        'billing',
-        'manage',
-        schoolId,
-        context,
-      );
-      if (!check.allowed) {
-        throw new ForbiddenException(
-          'Permission denied: billing:manage is required for overrideAgreement',
-        );
-      }
-    }
+    await this.assertCanOverrideAgreement(dto, tenant, schoolId, context);
 
     return this.invoicesService.generate(schoolId, dto, context);
+  }
+
+  /**
+   * `generate()` as a dry run: the same body, the same checks, nothing
+   * written. Returns the invoice's lines and totals, and `blockers` where
+   * generation would refuse it. Same permissions as generation, including
+   * billing:manage for `overrideAgreement`, so a preview never shows a bill
+   * the caller could not create.
+   */
+  @Post('preview')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'billing', action: 'create', schoolIdParam: 'schoolId' })
+  async preview(
+    @Param('schoolId') schoolId: string,
+    @Body() dto: GenerateInvoiceDtoZ,
+    @TenantCredentials() tenant: any,
+    @Req() req: Request,
+  ): Promise<InvoicePreviewResponse> {
+    const context = buildRequestContext(tenant, req, schoolId);
+    await this.assertStaff(tenant, schoolId, context, 'Previewing invoices requires staff access');
+    await this.assertCanOverrideAgreement(dto, tenant, schoolId, context);
+
+    return this.invoicesService.previewInvoice(schoolId, dto, context);
+  }
+
+  /**
+   * EPIC-FB FB-3.4 — `overrideAgreement` is a pricing bypass and needs
+   * billing:manage, not the route's static billing:create. The decorator
+   * can't express a per-payload permission, so the escalated check runs
+   * in-handler for the flag case only (TenantAdmin bypasses RBAC, same
+   * as PermissionGuard).
+   */
+  private async assertCanOverrideAgreement(
+    dto: { overrideAgreement?: boolean },
+    tenant: any,
+    schoolId: string,
+    context: ReturnType<typeof buildRequestContext>,
+  ): Promise<void> {
+    if (dto.overrideAgreement !== true || tenant.globalRole === 'TenantAdmin') return;
+    const check = await this.identityClient.checkPermission(
+      tenant.userId,
+      'billing',
+      'manage',
+      schoolId,
+      context,
+    );
+    if (!check.allowed) {
+      throw new ForbiddenException(
+        'Permission denied: billing:manage is required for overrideAgreement',
+      );
+    }
   }
 
   @Get()
@@ -220,6 +279,13 @@ export class InvoicesController {
    *   ?selectionMode=students&studentIds=a,b,c  (legacy flat shape also accepted)
    *   ?selectionMode=grades&gradeLevels=4,5     (or gradeLevels=ALL)
    *   ?feeStructureIds=fs1,fs2&billingPeriod=2026-04  (for duplicate detection)
+   *
+   * `?detail=lines` (with `academicYear`) also prices every student through
+   * the generation planner: each `students[]` row gains `status`, `lines` and
+   * `total`, and the response gains `totals`. `customLineItems` (URL-encoded
+   * JSON array, as in bulk-generate) and `skipZeroTotal=true` are applied
+   * exactly as the run applies them. At most BULK_PREVIEW_DETAIL_LIMIT
+   * students per request.
    */
   @Get('bulk-preview')
   @UseGuards(PermissionGuard)
@@ -231,6 +297,10 @@ export class InvoicesController {
     @Query('gradeLevels') gradeLevelsCsv: string,
     @Query('feeStructureIds') feeStructureIdsCsv: string,
     @Query('billingPeriod') billingPeriod: string,
+    @Query('academicYear') academicYear: string,
+    @Query('customLineItems') customLineItemsJson: string,
+    @Query('skipZeroTotal') skipZeroTotal: string,
+    @Query('detail') detail: string,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
   ): Promise<{
@@ -260,13 +330,19 @@ export class InvoicesController {
     //   catalog(requested structures NOT in suppressedFeeStructureIds)
     //     + agreementAmount
     // instead of pricing agreement-covered students at catalog rates.
-    students?: PreviewBillingSource[];
+    // With detail=lines each row also carries status, lines and total.
+    students?: Array<PreviewBillingSource | BulkPreviewStudentDetail>;
     // #477 — students no requested fee structure applies to.
     noApplicableFeesCount?: number;
     // Each student counted in duplicateCount, with the invoice that already
     // bills them for this period. Same check, so length === duplicateCount.
     duplicates?: BulkPreviewDuplicate[];
+    // detail=lines only.
+    totals?: BulkPreviewTotals;
   }> {
+    if (detail && detail !== 'lines') {
+      throw new BadRequestException(`Unknown detail "${detail}"; the only value is "lines".`);
+    }
     const context = buildRequestContext(tenant, req, schoolId);
     return this.invoicesService.bulkPreview(schoolId, {
       selectionMode: selectionMode as 'students' | 'grades' | undefined,
@@ -274,6 +350,10 @@ export class InvoicesController {
       gradeLevels: gradeLevelsCsv ? gradeLevelsCsv.split(',').filter(Boolean) : undefined,
       feeStructureIds: feeStructureIdsCsv ? feeStructureIdsCsv.split(',').filter(Boolean) : [],
       billingPeriod: billingPeriod || undefined,
+      academicYear: academicYear || undefined,
+      customLineItems: parseCustomLineItemsQuery(customLineItemsJson),
+      skipZeroTotal: skipZeroTotal === 'true',
+      detail: detail === 'lines' ? 'lines' : undefined,
     }, context);
   }
 

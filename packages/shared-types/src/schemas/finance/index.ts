@@ -7,6 +7,7 @@
 export * from './common';
 export * from './fee-structure.schema';
 export * from './invoice.schema';
+export * from './billing-resolution.schema';
 export * from './payment.schema';
 export * from './student-account.schema';
 export * from './payment-gateway.schema';

@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { AuthModule } from '@app/auth';
 import { HttpClientModule } from '@app/http-client';
 import { InvoicesController } from './invoices.controller';
+import { BillableFeesController } from './billable-fees.controller';
 import { InvoicesService } from './invoices.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { FinanceEventsService } from '../common/services/finance-events.service';
@@ -26,7 +27,7 @@ import { BulkOperationsModule } from '../bulk-ops/bulk-ops.module';
   // BulkInvoiceGenerateWorker for the async branch on POST /bulk-generate.
   // BulkOperationsModule exports both so a single import covers it.
   imports: [AuthModule, HttpClientModule, BulkOperationsModule],
-  controllers: [InvoicesController],
+  controllers: [InvoicesController, BillableFeesController],
   providers: [
     InvoicesService,
     FeeStructuresService,

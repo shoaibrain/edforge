@@ -7,6 +7,8 @@
     "/analytics/tenants/{tenantId}/adoption-report": { "fn": "analyticsFn", "methods": ["get"] },
     "/analytics/tenants/{tenantId}/export-csv-url": { "fn": "analyticsFn", "methods": ["get"] },
     "/internal/schools/{schoolId}/academic-years": { "fn": "identityFn", "methods": ["get"] },
+    "/internal/schools/{schoolId}/years/{yearId}/enrollment-types": { "fn": "academicsFn", "methods": ["get"] },
+    "/internal/schools/{schoolId}/years/{yearId}/students/{studentId}/enrollment-type": { "fn": "academicsFn", "methods": ["get"] },
     "/internal/webhooks/enrollment-completed": { "fn": "financeFn", "methods": ["post"] },
     "/internal/webhooks/student-withdrawn": { "fn": "financeFn", "methods": ["post"] }
   }

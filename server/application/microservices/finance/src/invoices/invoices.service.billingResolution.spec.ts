@@ -1,0 +1,579 @@
+/**
+ * InvoicesService — the server decides what each student is billed.
+ *
+ *   - `previewInvoice` (POST /invoices/preview) is `generate()` as a dry run:
+ *     same lines and totals, and the guards generation throws come back as
+ *     `blockers`. Nothing is written.
+ *   - `getBillableFees` (GET /students/:id/billable-fees) applies the same
+ *     rules to the whole catalog: grade, enrollment type, already billed,
+ *     billed at enrollment, agreement cover.
+ *   - `bulkPreview({ detail: 'lines' })` prices each student through the same
+ *     planner and reports the status a bulk run would give them.
+ *   - Generation obeys the same rules: enrollment type per student, the
+ *     duplicate check on each student's own fees, paid invoices count.
+ *
+ * One harness for all of it; fixtures are a small Nepali school year.
+ */
+
+import {
+  BadRequestException,
+  ConflictException,
+  Logger,
+  NotFoundException,
+  PayloadTooLargeException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { InvoicesService, findBilledOneTimeFees, findPeriodDuplicate } from './invoices.service';
+import { EntityKeyBuilder } from '../common/entities/base.entity';
+
+const TENANT_ID = 'tenant-uuid';
+const SCHOOL_ID = 'school-uuid';
+const S1 = '11111111-1111-4111-8111-111111111111'; // grade 2, new admission, has a sibling
+const S2 = '22222222-2222-4222-8222-222222222222'; // grade 3, returning
+const S3 = '33333333-3333-4333-8333-333333333333'; // grade 2, returning, on an agreement
+const S4 = '44444444-4444-4444-8444-444444444444'; // grade 5, transfer
+
+const ctx = { tenantId: TENANT_ID, userId: 'user-1', email: 'op@test.com', jwtToken: 'jwt', role: 'TenantAdmin', schoolId: SCHOOL_ID } as any;
+
+const fee = (o: Record<string, unknown>): Record<string, any> => ({
+  academicYear: '2083',
+  academicYearId: 'ay-2083',
+  gradeLevels: [],
+  enrollmentTypes: [],
+  taxRate: 0,
+  taxType: 'none',
+  frequency: 'term',
+  version: 1,
+  isActive: true,
+  autoApplyOnEnrollment: false,
+  ...o,
+});
+const TUITION = fee({ feeStructureId: 'fs-tuition', name: 'Tuition', feeType: 'tuition', amount: 1000, taxRate: 13, taxType: 'vat' });
+const ADMISSION = fee({ feeStructureId: 'fs-admission', name: 'New Admission Fee', feeType: 'admission', amount: 5000, frequency: 'one_time', enrollmentTypes: ['new_admission'] });
+const LAB_G2 = fee({ feeStructureId: 'fs-lab-g2', name: 'Grade 2 Lab', feeType: 'lab', amount: 300, gradeLevels: ['2'] });
+const UNIFORM = fee({ feeStructureId: 'fs-uniform', name: 'Uniform', feeType: 'uniform', amount: 2000, frequency: 'one_time' });
+const ENROL_KIT = fee({ feeStructureId: 'fs-kit', name: 'Enrollment Kit', feeType: 'miscellaneous', amount: 700, frequency: 'annual', autoApplyOnEnrollment: true });
+const FREE = fee({ feeStructureId: 'fs-free', name: 'Orientation', feeType: 'miscellaneous', amount: 0 });
+const TUITION_2084 = fee({ feeStructureId: 'fs-tuition-2084', name: 'Tuition', feeType: 'tuition', amount: 1100, academicYear: '2084', academicYearId: 'ay-2084' });
+const ALL_FEES: Record<string, any> = Object.fromEntries(
+  [TUITION, ADMISSION, LAB_G2, UNIFORM, ENROL_KIT, FREE, TUITION_2084].map(f => [f.feeStructureId, f]),
+);
+
+const SIBLING_RULE = {
+  discountRuleId: 'rule-1',
+  schoolId: SCHOOL_ID,
+  academicYearId: 'ay-2083',
+  name: 'Sibling 10%',
+  type: 'percentage',
+  value: 10,
+  applicableFeeTypes: ['tuition'],
+  condition: { type: 'sibling', minSiblings: 2 },
+  priority: 0,
+  isActive: true,
+};
+
+const AGREEMENT = {
+  agreementId: 'agr-1',
+  schoolId: SCHOOL_ID,
+  title: 'Shrestha Family 2083',
+  studentIds: [S3],
+  agreementType: 'fixed_total',
+  coveredFeeTypes: ['tuition'],
+  terms: { agreementType: 'fixed_total', totalAmount: 800, allocation: [{ studentId: S3, amount: 800 }] },
+  status: 'active',
+  effectiveFrom: '2026-01-01',
+  effectiveTo: '2027-12-31',
+  isActive: true,
+  version: 1,
+};
+
+type Inv = Record<string, any>;
+const invoice = (studentId: string, o: { invoiceId: string; fees: string[] } & Record<string, unknown>): Inv => ({
+  invoiceNumber: `INV-${o.invoiceId}`,
+  studentId,
+  status: 'issued',
+  academicYear: '2083',
+  lineItems: o.fees.map(feeStructureId => ({ feeStructureId })),
+  ...o,
+});
+
+function harness(state: {
+  invoices?: Record<string, Inv[]>;
+  enrollments?: Record<string, string>;
+  agreements?: Record<string, unknown>;
+  balances?: Record<string, number>;
+} = {}) {
+  const invoices = state.invoices ?? {};
+  const grades: Record<string, string> = { [S1]: '2', [S2]: '3', [S3]: '2', [S4]: '5' };
+  const enrollments = state.enrollments ?? { [S1]: 'new', [S2]: 'returning', [S3]: 'returning', [S4]: 'transfer' };
+  const siblingCounts: Record<string, number> = { [S1]: 2 };
+  const studentOf = (pk: string) => Object.keys(grades).find(id => pk.includes(id)) ?? '';
+
+  const dynamoDBClient = {
+    getClient: jest.fn().mockResolvedValue({}),
+    getItem: jest.fn(async (_c: unknown, _t: string, key: string) => {
+      const studentId = Object.keys(state.balances ?? {}).find(id => key === EntityKeyBuilder.billingAccount(SCHOOL_ID, id));
+      return studentId ? { balance: state.balances![studentId] } : null;
+    }),
+    putItem: jest.fn().mockResolvedValue(undefined),
+    transactWrite: jest.fn().mockResolvedValue(undefined),
+    getTableName: jest.fn().mockReturnValue('edforge-finance-test'),
+    queryGSI: jest.fn(async (...args: any[]) => {
+      if (args[3] === 'DISCOUNT_RULE') return { items: [SIBLING_RULE], hasMore: false };
+      if (args[1] === 'GSI2' && args[3] === 'INVOICE') return { items: invoices[studentOf(args[2])] ?? [], hasMore: false };
+      return { items: [], hasMore: false };
+    }),
+  };
+  const identityClient = {
+    getStudentInfo: jest.fn(async (id: string) =>
+      grades[id] ? { studentId: id, firstName: 'Student', lastName: id.slice(0, 2), gradeLevel: grades[id] } : null,
+    ),
+    getSchoolName: jest.fn().mockResolvedValue('Saraswati School'),
+    getAcademicYears: jest.fn().mockResolvedValue([{ yearId: 'ay-2083', name: '2083' }]),
+    getStudentGradesBySchool: jest.fn(async () => new Map(Object.entries(grades))),
+    getStudentIdsByGrade: jest.fn(),
+    getEnrollmentTypesForYear: jest.fn(async () => new Map(Object.entries(enrollments))),
+    getStudentEnrollmentType: jest.fn(async (_s: string, _y: string, id: string) => enrollments[id] ?? null),
+  };
+  const sequenceService = { nextInvoiceNumber: jest.fn().mockResolvedValue('INV-NEW') };
+  const studentAccountsService = {
+    getOrCreate: jest.fn(async (_s: string, studentId: string) => ({ accountId: `acct-${studentId}`, studentId })),
+    list: jest.fn().mockResolvedValue({ items: [] }),
+  };
+  const feeStructuresService = {
+    getByIds: jest.fn(async (_s: string, ids: string[]) => ids.map(id => ALL_FEES[id]).filter(Boolean)),
+    listActiveForYear: jest.fn(async (_s: string, year: string) =>
+      Object.values(ALL_FEES).filter(f => f.academicYear === year),
+    ),
+  };
+  const agreementResolver = {
+    getActiveAgreementForStudent: jest.fn(async (studentId: string) =>
+      state.agreements?.[studentId] ? { agreement: state.agreements[studentId], allocationForStudent: 800 } : null,
+    ),
+  };
+  const siblingCountResolver = {
+    getActiveSiblingCount: jest.fn(async (studentId: string) => siblingCounts[studentId] ?? 1),
+  };
+
+  const service = new InvoicesService(
+    dynamoDBClient as any,
+    { publishInvoiceGenerated: jest.fn().mockResolvedValue(undefined) } as any,
+    identityClient as any,
+    { getCurrency: jest.fn().mockResolvedValue('NPR') } as any,
+    sequenceService as any,
+    feeStructuresService as any,
+    studentAccountsService as any,
+    { optimize: jest.fn(async (u: unknown) => u) } as any,
+    agreementResolver as any,
+    siblingCountResolver as any,
+  );
+  // The one-time guard reads the student's invoices for the year through
+  // listForStudents; serve it from the same fixtures as the GSI2 scan.
+  jest.spyOn(service, 'listForStudents').mockImplementation(async (_s, ids, _c, opts = {}) => ({
+    items: ids
+      .flatMap(id => invoices[id] ?? [])
+      .filter(inv => !opts.academicYear || inv.academicYear === opts.academicYear)
+      .map(inv => ({ ...inv, id: inv.invoiceId })) as any,
+    hasMore: false,
+  }));
+
+  /** The invoice entities generation wrote, in order. */
+  const written = () => [
+    ...dynamoDBClient.putItem.mock.calls.map((c: any[]) => c[1]),
+    ...dynamoDBClient.transactWrite.mock.calls.flatMap((c: any[]) =>
+      c[1].map((op: any) => op.Put?.Item).filter((item: any) => item?.entityType === 'INVOICE'),
+    ),
+  ];
+
+  return { service, dynamoDBClient, identityClient, sequenceService, studentAccountsService, written };
+}
+
+const dto = (o: Record<string, unknown> = {}) =>
+  ({
+    studentId: S1,
+    academicYear: '2083',
+    billingPeriod: 'First Term',
+    feeStructureIds: ['fs-tuition'],
+    dueDate: '2026-12-01',
+    ...o,
+  }) as any;
+
+beforeEach(() => {
+  delete process.env.BILLING_AGREEMENTS_ENABLED;
+  jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+  jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+  jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+});
+afterEach(() => jest.restoreAllMocks());
+
+describe('duplicate guards', () => {
+  const invs = [
+    { invoiceId: 'paid', invoiceNumber: 'P', status: 'paid', billingPeriod: 'First Term', lineItems: [{ feeStructureId: 'a' }] },
+    { invoiceId: 'gone', invoiceNumber: 'G', status: 'cancelled', billingPeriod: 'Second Term', lineItems: [{ feeStructureId: 'b' }] },
+  ];
+
+  it('a paid invoice still bills its period — the same-period guard counts it', () => {
+    expect(findPeriodDuplicate(invs, ['a'], 'First Term')?.invoiceId).toBe('paid');
+  });
+
+  it('cancelled invoices, other periods and partial fee sets are not duplicates', () => {
+    expect(findPeriodDuplicate(invs, ['b'], 'Second Term')).toBeUndefined();
+    expect(findPeriodDuplicate(invs, ['a'], 'Second Term')).toBeUndefined();
+    expect(findPeriodDuplicate(invs, ['a', 'b'], 'First Term')).toBeUndefined();
+    expect(findPeriodDuplicate(invs, ['a'], undefined)).toBeUndefined();
+  });
+
+  it('a one-time fee is billed once a year whatever the invoice status', () => {
+    const rows = [
+      { invoiceId: 'x', academicYear: '2083', status: 'cancelled', lineItems: [{ feeStructureId: 'a' }] },
+      { invoiceId: 'y', academicYear: '2082', status: 'paid', lineItems: [{ feeStructureId: 'b' }] },
+    ];
+    const billed = findBilledOneTimeFees(rows, ['a', 'b'], '2083');
+    expect([...billed.entries()].map(([id, inv]) => [id, inv.invoiceId])).toEqual([['a', 'x']]);
+  });
+});
+
+describe('previewInvoice — generate() as a dry run', () => {
+  it('prices like generate (sibling rule, manual discount, VAT) and writes nothing', async () => {
+    const h = harness();
+    const body = dto({
+      feeStructureIds: ['fs-tuition', 'fs-admission'],
+      discounts: [{ feeStructureId: 'fs-admission', amount: 500, reason: 'staff child' }],
+    });
+
+    const preview = await h.service.previewInvoice(SCHOOL_ID, body, ctx);
+
+    expect(preview.lines).toEqual([
+      { feeStructureId: 'fs-tuition', kind: 'fee', name: 'Tuition', amount: 1000, discount: 100, discountSource: 'sibling_rule', taxAmount: 117, total: 1017 },
+      { feeStructureId: 'fs-admission', kind: 'fee', name: 'New Admission Fee', amount: 5000, discount: 500, discountSource: 'manual', taxAmount: 0, total: 4500 },
+    ]);
+    expect(preview).toMatchObject({ subtotal: 6000, discountTotal: 600, taxTotal: 117, total: 5517, blockers: [] });
+    expect(h.dynamoDBClient.putItem).not.toHaveBeenCalled();
+    expect(h.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+    expect(h.sequenceService.nextInvoiceNumber).not.toHaveBeenCalled();
+    expect(h.studentAccountsService.getOrCreate).not.toHaveBeenCalled();
+
+    // The bill generation writes for the same body is the preview.
+    await h.service.generate(SCHOOL_ID, body, ctx);
+    const [entity] = h.written();
+    expect(entity.grandTotal).toBe(preview.total);
+    expect(entity.lineItems.map((li: any) => li.total)).toEqual(preview.lines.map(l => l.total));
+  });
+
+  it('a paid invoice for the period is a DUPLICATE_PERIOD blocker; generate refuses the same body', async () => {
+    const h = harness({
+      invoices: { [S2]: [invoice(S2, { invoiceId: 'inv-paid', status: 'paid', billingPeriod: 'First Term', fees: ['fs-tuition'] })] },
+    });
+    const body = dto({ studentId: S2 });
+
+    const preview = await h.service.previewInvoice(SCHOOL_ID, body, ctx);
+
+    expect(preview.blockers).toEqual([
+      expect.objectContaining({ code: 'DUPLICATE_PERIOD', invoiceId: 'inv-paid', invoiceNumber: 'INV-inv-paid', feeStructureIds: ['fs-tuition'] }),
+    ]);
+    expect(preview.total).toBe(1130);
+    await expect(h.service.generate(SCHOOL_ID, body, ctx)).rejects.toThrow(ConflictException);
+  });
+
+  it('a one-time fee billed this year, even on a cancelled invoice, is a DUPLICATE_ONE_TIME blocker', async () => {
+    const h = harness({
+      invoices: { [S1]: [invoice(S1, { invoiceId: 'inv-old', status: 'cancelled', billingPeriod: 'Admission', fees: ['fs-admission'] })] },
+    });
+    const body = dto({ feeStructureIds: ['fs-admission'] });
+
+    const preview = await h.service.previewInvoice(SCHOOL_ID, body, ctx);
+
+    expect(preview.blockers).toEqual([
+      expect.objectContaining({ code: 'DUPLICATE_ONE_TIME', invoiceId: 'inv-old', feeStructureIds: ['fs-admission'] }),
+    ]);
+    await expect(h.service.generate(SCHOOL_ID, body, ctx)).rejects.toThrow(/Duplicate one-time fee/);
+  });
+
+  it('with the student\'s grade named, a fee their enrollment type excludes is NOT_APPLICABLE — and generate refuses it', async () => {
+    const h = harness();
+    const body = dto({ studentId: S2, gradeLevel: '3', feeStructureIds: ['fs-tuition', 'fs-admission'] });
+
+    const preview = await h.service.previewInvoice(SCHOOL_ID, body, ctx);
+
+    expect(preview.blockers).toEqual([
+      expect.objectContaining({ code: 'NOT_APPLICABLE', feeStructureIds: ['fs-admission'] }),
+    ]);
+    expect(preview.blockers[0].message).toContain('only for new_admission students; this student is returning');
+    // Read for the year the restricted fee belongs to.
+    expect(h.identityClient.getStudentEnrollmentType).toHaveBeenCalledWith(SCHOOL_ID, 'ay-2083', S2, ctx);
+    const err = await h.service.generate(SCHOOL_ID, body, ctx).catch(e => e);
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect(err.message).toContain('only for new_admission students');
+  });
+
+  it('a grade mismatch keeps generation\'s existing message', async () => {
+    const h = harness();
+    const preview = await h.service.previewInvoice(SCHOOL_ID, dto({ studentId: S2, gradeLevel: '3', feeStructureIds: ['fs-lab-g2'] }), ctx);
+
+    expect(preview.blockers[0]).toMatchObject({ code: 'NOT_APPLICABLE', feeStructureIds: ['fs-lab-g2'] });
+    expect(preview.blockers[0].message).toBe(
+      'Fee structure "Grade 2 Lab" (fs-lab-g2) is not applicable to grade 3. Valid grades: 2',
+    );
+    // No enrollment-limited fee requested → no academics read.
+    expect(h.identityClient.getStudentEnrollmentType).not.toHaveBeenCalled();
+  });
+
+  it('an agreement that already priced the term is an AGREEMENT_ACTIVE blocker; lines show what it replaces', async () => {
+    const h = harness({
+      agreements: { [S3]: AGREEMENT },
+      invoices: { [S3]: [invoice(S3, { invoiceId: 'inv-agr', billingPeriod: 'Kartik', agreementId: 'agr-1', agreementChainId: 'agr-1', fees: ['synthetic'] })] },
+    });
+    const body = dto({ studentId: S3 });
+
+    const preview = await h.service.previewInvoice(SCHOOL_ID, body, ctx);
+
+    expect(preview.blockers).toEqual([expect.objectContaining({ code: 'AGREEMENT_ACTIVE', invoiceId: 'inv-agr' })]);
+    expect(preview.lines).toEqual([
+      { feeStructureId: 'fs-tuition', kind: 'fee', name: 'Tuition', amount: 1000, discount: 0, taxAmount: 130, total: 1130, suppressed: true },
+      { kind: 'agreement', name: 'Shrestha Family 2083 (family agreement)', amount: 800, discount: 0, taxAmount: 0, total: 800 },
+    ]);
+    expect(preview.total).toBe(800);
+    const err = await h.service.generate(SCHOOL_ID, body, ctx).catch(e => e);
+    expect(err).toBeInstanceOf(ConflictException);
+    expect(err.getResponse()).toMatchObject({ code: 'AGREEMENT_ACTIVE', existingInvoiceId: 'inv-agr' });
+  });
+
+  it('states the balance brought forward unless the invoice opts out', async () => {
+    const h = harness({ balances: { [S1]: 2500.456 } });
+
+    await expect(h.service.previewInvoice(SCHOOL_ID, dto(), ctx)).resolves.toMatchObject({ balanceBroughtForward: 2500.46 });
+    const optedOut = await h.service.previewInvoice(SCHOOL_ID, dto({ includeBalanceBroughtForward: false }), ctx);
+    expect(optedOut).not.toHaveProperty('balanceBroughtForward');
+  });
+
+  it('input errors still throw: an unknown fee structure, an unknown student', async () => {
+    const h = harness();
+    await expect(h.service.previewInvoice(SCHOOL_ID, dto({ feeStructureIds: ['fs-nope'] }), ctx)).rejects.toThrow(NotFoundException);
+    await expect(h.service.previewInvoice(SCHOOL_ID, dto({ studentId: 'missing' }), ctx)).rejects.toThrow(NotFoundException);
+  });
+});
+
+describe('getBillableFees — the catalog, fee by fee, for one student', () => {
+  it('reports applicability, what is already billed, enrollment billing and agreement cover', async () => {
+    const h = harness({
+      agreements: { [S2]: AGREEMENT },
+      invoices: {
+        [S2]: [
+          invoice(S2, { invoiceId: 'inv-paid', status: 'paid', billingPeriod: 'First Term', fees: ['fs-tuition'] }),
+          invoice(S2, { invoiceId: 'inv-uniform', status: 'cancelled', billingPeriod: 'Baishakh', fees: ['fs-uniform'] }),
+        ],
+      },
+    });
+
+    const res = await h.service.getBillableFees(SCHOOL_ID, S2, { academicYear: '2083', billingPeriod: 'First Term' }, ctx);
+
+    expect(res.gradeLevel).toBe('3');
+    expect(res.enrollmentType).toBe('returning');
+    const byId = Object.fromEntries(res.fees.map(f => [f.feeStructureId, f]));
+    expect(Object.keys(byId).sort()).toEqual(['fs-admission', 'fs-free', 'fs-kit', 'fs-lab-g2', 'fs-tuition', 'fs-uniform']);
+    expect(byId['fs-tuition']).toEqual({
+      feeStructureId: 'fs-tuition',
+      applies: true,
+      billed: { invoiceId: 'inv-paid', invoiceNumber: 'INV-inv-paid', billingPeriod: 'First Term', status: 'paid' },
+      autoAppliedAtEnrollment: false,
+      agreementCovered: { agreementId: 'agr-1' },
+    });
+    expect(byId['fs-admission']).toMatchObject({ applies: false, notApplicableReason: 'enrollment_type' });
+    expect(byId['fs-lab-g2']).toMatchObject({ applies: false, notApplicableReason: 'grade' });
+    expect(byId['fs-uniform']).toMatchObject({ applies: true, billed: { invoiceId: 'inv-uniform', status: 'cancelled' } });
+    expect(byId['fs-kit']).toMatchObject({ applies: true, autoAppliedAtEnrollment: true });
+    expect(byId['fs-kit']).not.toHaveProperty('billed');
+  });
+
+  it('reads no enrollment type when no fee in the year is limited by one', async () => {
+    const h = harness();
+
+    const res = await h.service.getBillableFees(SCHOOL_ID, S2, { academicYear: '2084' }, ctx);
+
+    expect(res).toEqual({
+      gradeLevel: '3',
+      enrollmentType: null,
+      fees: [{ feeStructureId: 'fs-tuition-2084', applies: true, autoAppliedAtEnrollment: false }],
+    });
+    expect(h.identityClient.getStudentEnrollmentType).not.toHaveBeenCalled();
+  });
+
+  it('a student academics cannot find is 404', async () => {
+    const h = harness();
+    await expect(h.service.getBillableFees(SCHOOL_ID, 'missing', { academicYear: '2083' }, ctx)).rejects.toThrow(NotFoundException);
+  });
+});
+
+describe('bulkPreview — detail=lines', () => {
+  const selection = (o: Record<string, unknown> = {}) => ({
+    selectionMode: 'students' as const,
+    studentIds: [S1, S2, S3, S4],
+    feeStructureIds: ['fs-tuition', 'fs-admission', 'fs-lab-g2'],
+    billingPeriod: 'First Term',
+    academicYear: '2083',
+    detail: 'lines' as const,
+    ...o,
+  });
+  const fixtures = () =>
+    harness({
+      agreements: { [S3]: AGREEMENT },
+      invoices: {
+        [S2]: [invoice(S2, { invoiceId: 'inv-paid', status: 'paid', billingPeriod: 'First Term', fees: ['fs-tuition'] })],
+        [S3]: [invoice(S3, { invoiceId: 'inv-agr', billingPeriod: 'Kartik', agreementId: 'agr-1', agreementChainId: 'agr-1', fees: ['synthetic'] })],
+      },
+    });
+
+  it('gives every student the status, lines and total the run would, and totals the billable ones', async () => {
+    const h = fixtures();
+
+    const res = await h.service.bulkPreview(SCHOOL_ID, selection(), ctx);
+    const rows = Object.fromEntries((res.students as any[]).map(r => [r.studentId, r]));
+
+    // New admission in grade 2 with a sibling: every fee, sibling discount on tuition.
+    expect(rows[S1]).toMatchObject({ status: 'billable', gradeLevel: '2', enrollmentType: 'new_admission', total: 6317 });
+    expect(rows[S1].lines.map((l: any) => [l.feeStructureId, l.total, l.discountSource])).toEqual([
+      ['fs-tuition', 1017, 'sibling_rule'],
+      ['fs-admission', 5000, undefined],
+      ['fs-lab-g2', 300, undefined],
+    ]);
+    // Returning grade 3: only tuition applies, and a paid invoice already bills it.
+    expect(rows[S2]).toMatchObject({
+      status: 'duplicate',
+      enrollmentType: 'returning',
+      duplicateInvoice: { invoiceId: 'inv-paid', invoiceNumber: 'INV-inv-paid' },
+      lines: [],
+      total: 0,
+    });
+    // The agreement already priced this term.
+    expect(rows[S3]).toMatchObject({ status: 'agreement_blocked', agreementBlocked: true, total: 0 });
+    // Transfer in grade 5: tuition only — no admission fee, no grade-2 lab.
+    expect(rows[S4]).toMatchObject({ status: 'billable', enrollmentType: 'transfer', total: 1130 });
+    expect(rows[S4].lines.map((l: any) => l.feeStructureId)).toEqual(['fs-tuition']);
+
+    expect(res.totals).toEqual({ invoices: 2, students: 4, total: 7447 });
+    expect(res).toMatchObject({ duplicateCount: 1, agreementBlockedCount: 1, eligibleCount: 2, noApplicableFeesCount: 0 });
+    // One enrollment read for the whole selection, for the restricted fee's year.
+    expect(h.identityClient.getEnrollmentTypesForYear).toHaveBeenCalledTimes(1);
+    expect(h.identityClient.getEnrollmentTypesForYear).toHaveBeenCalledWith(SCHOOL_ID, 'ay-2083', ctx);
+    expect(h.dynamoDBClient.putItem).not.toHaveBeenCalled();
+  });
+
+  it('a student no requested fee applies to is no_applicable_fees', async () => {
+    const h = fixtures();
+
+    const res = await h.service.bulkPreview(
+      SCHOOL_ID,
+      selection({ studentIds: [S2], feeStructureIds: ['fs-admission', 'fs-lab-g2'] }),
+      ctx,
+    );
+
+    expect(res.students![0]).toMatchObject({ studentId: S2, status: 'no_applicable_fees', lines: [], total: 0 });
+    expect(res).toMatchObject({ noApplicableFeesCount: 1, totals: { invoices: 0, students: 1, total: 0 } });
+  });
+
+  it('skipZeroTotal on a zero batch marks every student zero_total, as the run skips them', async () => {
+    const h = fixtures();
+
+    const res = await h.service.bulkPreview(
+      SCHOOL_ID,
+      selection({ studentIds: [S1, S4], feeStructureIds: ['fs-free'], skipZeroTotal: true }),
+      ctx,
+    );
+
+    expect((res.students as any[]).map(r => r.status)).toEqual(['zero_total', 'zero_total']);
+    expect(res.totals).toEqual({ invoices: 0, students: 2, total: 0 });
+  });
+
+  it('without detail the response keeps its old shape', async () => {
+    const h = fixtures();
+
+    const res = await h.service.bulkPreview(SCHOOL_ID, selection({ detail: undefined }), ctx);
+
+    expect(res.totals).toBeUndefined();
+    for (const row of res.students as any[]) {
+      expect(row).not.toHaveProperty('status');
+      expect(row).not.toHaveProperty('lines');
+    }
+    // The counts follow the same per-student rules.
+    expect(res).toMatchObject({ duplicateCount: 1, agreementBlockedCount: 1, eligibleCount: 2 });
+  });
+
+  it('needs academicYear and fees, and prices at most 500 students per request', async () => {
+    const h = fixtures();
+    await expect(h.service.bulkPreview(SCHOOL_ID, selection({ academicYear: undefined }), ctx)).rejects.toThrow(BadRequestException);
+    await expect(h.service.bulkPreview(SCHOOL_ID, selection({ feeStructureIds: [] }), ctx)).rejects.toThrow(BadRequestException);
+
+    const many = Array.from({ length: 501 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
+    const err = await h.service.bulkPreview(SCHOOL_ID, selection({ studentIds: many }), ctx).catch(e => e);
+    expect(err).toBeInstanceOf(PayloadTooLargeException);
+    expect(err.getResponse()).toMatchObject({ code: 'BULK_PREVIEW_DETAIL_LIMIT_EXCEEDED', resolvedStudentCount: 501, limit: 500 });
+  });
+});
+
+describe('generateBulk — generation follows the same rules', () => {
+  const bulk = (o: Record<string, unknown>) =>
+    ({
+      selectionMode: 'students',
+      academicYear: '2083',
+      billingPeriod: 'Second Term',
+      dueDate: '2026-12-01',
+      ...o,
+    }) as any;
+
+  it('bills a new admission fee to new admissions only', async () => {
+    const h = harness();
+
+    const res = await h.service.generateBulk(
+      SCHOOL_ID,
+      bulk({ studentIds: [S1, S2], feeStructureIds: ['fs-tuition', 'fs-admission'] }),
+      ctx,
+    );
+
+    expect(res).toMatchObject({ generated: 2, skipped: 0, errors: [] });
+    const billed = Object.fromEntries(h.written().map((e: any) => [e.studentId, e.lineItems.map((li: any) => li.feeStructureId)]));
+    expect(billed).toEqual({ [S1]: ['fs-tuition', 'fs-admission'], [S2]: ['fs-tuition'] });
+  });
+
+  it('checks duplicates against each student\'s own fees, so a grade-3 student already billed tuition is skipped', async () => {
+    const h = harness({
+      invoices: { [S2]: [invoice(S2, { invoiceId: 'inv-paid', status: 'paid', billingPeriod: 'First Term', fees: ['fs-tuition'] })] },
+    });
+
+    const res = await h.service.generateBulk(
+      SCHOOL_ID,
+      bulk({ studentIds: [S2], feeStructureIds: ['fs-tuition', 'fs-lab-g2'], billingPeriod: 'First Term' }),
+      ctx,
+    );
+
+    // The batch's fee set (tuition + grade-2 lab) is on no invoice; the
+    // student's own (tuition) is — on a paid one.
+    expect(res.skippedStudents).toEqual([{ studentId: S2, reason: 'duplicate', invoiceId: 'inv-paid' }]);
+    expect(h.written()).toHaveLength(0);
+  });
+
+  it('a one-time fee already billed this year is a duplicate skip, not an error', async () => {
+    const h = harness({
+      invoices: { [S1]: [invoice(S1, { invoiceId: 'inv-old', status: 'cancelled', billingPeriod: 'Admission', fees: ['fs-admission'] })] },
+    });
+
+    const res = await h.service.generateBulk(SCHOOL_ID, bulk({ studentIds: [S1], feeStructureIds: ['fs-admission'] }), ctx);
+
+    expect(res).toMatchObject({ generated: 0, errors: [], skippedStudents: [{ studentId: S1, reason: 'duplicate', invoiceId: 'inv-old' }] });
+  });
+
+  it('refuses the run with 503 when enrollment types cannot be read for a restricted fee, and never reads them otherwise', async () => {
+    const h = harness();
+    h.identityClient.getEnrollmentTypesForYear.mockRejectedValue(
+      new ServiceUnavailableException({ code: 'ENROLLMENT_TYPES_UNAVAILABLE' }),
+    );
+
+    await expect(
+      h.service.generateBulk(SCHOOL_ID, bulk({ studentIds: [S1, S2], feeStructureIds: ['fs-tuition', 'fs-admission'] }), ctx),
+    ).rejects.toThrow(ServiceUnavailableException);
+    expect(h.written()).toHaveLength(0);
+
+    await h.service.generateBulk(SCHOOL_ID, bulk({ studentIds: [S1], feeStructureIds: ['fs-tuition'] }), ctx);
+    expect(h.identityClient.getEnrollmentTypesForYear).toHaveBeenCalledTimes(1);
+    expect(h.written()).toHaveLength(1);
+  });
+});

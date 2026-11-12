@@ -30,8 +30,10 @@
  *      after the first's markCompleted. release() is called even when
  *      the worker throws (try/finally).
  *
- *   6. Duplicate detection: findDuplicateInvoice → a match bumps `skipped`
- *      counter; generateForBulkWorker NOT called for that student.
+ *   6. Duplicate detection: resolveBulkStudent → a duplicate bumps `skipped`
+ *      counter; generateForBulkWorker NOT called for that student. The
+ *      harness composes it from `resolveApplicableFeeIds` + `findBulkDuplicate`
+ *      the way InvoicesService does, so each case can stub one step.
  *
  *   7. SchoolName fallback: if identityClient.getSchoolName throws,
  *      worker uses schoolId as the cached schoolName and STILL proceeds
@@ -45,7 +47,7 @@
  * invoices.service.bulk-phase1.spec.ts). No Nest DI bootstrap.
  */
 
-import { ConflictException, Logger } from '@nestjs/common';
+import { ConflictException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { BulkInvoiceGenerateWorker } from './bulk-invoice-generate.worker';
 import { PerSchoolLock } from '../util/per-school-lock';
 
@@ -83,12 +85,14 @@ interface MockCollaborators {
     saveGenerateResult: jest.Mock;
   };
   invoicesService: {
-    findDuplicateInvoice: jest.Mock;
+    findBulkDuplicate: jest.Mock;
     generateForBulkWorker: jest.Mock;
     issue: jest.Mock;
     // #477 — per-student grade narrowing.
     resolveApplicableFeeIds: jest.Mock;
     seedStudentGradeMemo: jest.Mock;
+    seedEnrollmentTypeMemo: jest.Mock;
+    resolveBulkStudent: jest.Mock;
   };
   sequenceService: {
     incrementSequenceBy: jest.Mock;
@@ -137,8 +141,8 @@ function makeWorker(overrides: Partial<{
     saveGenerateResult: jest.fn().mockResolvedValue(1),
     ...overrides.jobsService,
   };
-  const invoicesService = {
-    findDuplicateInvoice: jest.fn().mockResolvedValue(null),
+  const invoicesService: MockCollaborators['invoicesService'] = {
+    findBulkDuplicate: jest.fn().mockResolvedValue(null),
     generateForBulkWorker: jest.fn().mockResolvedValue({}),
     issue: jest.fn(),
     // #477 — the worker narrows the fee set per student before generating.
@@ -149,8 +153,30 @@ function makeWorker(overrides: Partial<{
         feeStructures.map(f => f.feeStructureId),
     ),
     seedStudentGradeMemo: jest.fn().mockResolvedValue(undefined),
+    seedEnrollmentTypeMemo: jest.fn().mockResolvedValue(undefined),
+    // Same composition as InvoicesService.resolveBulkStudent.
+    resolveBulkStudent: jest.fn(
+      async (
+        schoolId: string,
+        studentId: string,
+        feeStructures: Array<{ feeStructureId: string }>,
+        dto: unknown,
+        context: unknown,
+        gradeMemo: unknown,
+        enrollmentMemo: unknown,
+      ) => {
+        const ids = await invoicesService.resolveApplicableFeeIds(
+          schoolId, studentId, feeStructures, context, gradeMemo, enrollmentMemo,
+        );
+        if (ids === null) return { status: 'no_applicable_fees' };
+        const applicable = feeStructures.filter(f => ids.includes(f.feeStructureId));
+        const duplicate = await invoicesService.findBulkDuplicate(studentId, applicable, dto, context);
+        if (duplicate) return { status: 'duplicate', ...duplicate };
+        return { status: 'billable', applicableFeeIds: ids };
+      },
+    ),
     ...overrides.invoicesService,
-  };
+  } as MockCollaborators['invoicesService'];
   const sequenceService = {
     incrementSequenceBy: jest.fn().mockResolvedValue({ startValue: 1000, endValue: 1010 }),
     getInvoiceSequenceType: jest.fn().mockReturnValue('INVOICE#2606'),
@@ -364,7 +390,7 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
     const failingId = 'student-2';
     const { worker, mocks } = makeWorker({
       invoicesService: {
-        findDuplicateInvoice: jest.fn().mockResolvedValue(null),
+        findBulkDuplicate: jest.fn().mockResolvedValue(null),
         generateForBulkWorker: jest.fn((schoolId, dto) => {
           if (dto.studentId === failingId) {
             return Promise.reject(new Error('synthetic-fail-on-student-2'));
@@ -411,7 +437,7 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
     const dupId = 'student-1';
     const { worker, mocks } = makeWorker({
       invoicesService: {
-        findDuplicateInvoice: jest.fn((schoolId, studentId) =>
+        findBulkDuplicate: jest.fn((studentId) =>
           Promise.resolve(studentId === dupId ? EXISTING_INVOICE : null),
         ),
         generateForBulkWorker: jest.fn().mockResolvedValue({}),
@@ -682,7 +708,7 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
   it('appendFailedStudent itself throws → worker logs + continues with the remaining students', async () => {
     const { worker, mocks } = makeWorker({
       invoicesService: {
-        findDuplicateInvoice: jest.fn().mockResolvedValue(null),
+        findBulkDuplicate: jest.fn().mockResolvedValue(null),
         generateForBulkWorker: jest.fn((schoolId, dto) =>
           dto.studentId === 'student-1'
             ? Promise.reject(new Error('synthetic-fail'))
@@ -815,7 +841,7 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
   it('PR #341 F3: skipped-counter increment failure also does NOT mark the duplicate as failed', async () => {
     const { worker, mocks } = makeWorker({
       invoicesService: {
-        findDuplicateInvoice: jest.fn().mockResolvedValue(EXISTING_INVOICE), // all dupes
+        findBulkDuplicate: jest.fn().mockResolvedValue(EXISTING_INVOICE), // all dupes
         generateForBulkWorker: jest.fn().mockResolvedValue({}),
         issue: jest.fn(),
       },
@@ -1003,7 +1029,7 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
   it('#345: emits CheckDup + CounterWrite (skipped) metrics on the duplicate-skip path; NO Generate emit', async () => {
     const { worker, mocks } = makeWorker({
       invoicesService: {
-        findDuplicateInvoice: jest.fn().mockResolvedValue(EXISTING_INVOICE), // all dupes
+        findBulkDuplicate: jest.fn().mockResolvedValue(EXISTING_INVOICE), // all dupes
         generateForBulkWorker: jest.fn().mockResolvedValue({}),
         issue: jest.fn(),
       },
@@ -1038,7 +1064,7 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
   it('#345: emits CheckDup + Generate ONLY on generation failure (no CounterWrite); generationSucceeded=false short-circuits the counter-write timing', async () => {
     const { worker, mocks } = makeWorker({
       invoicesService: {
-        findDuplicateInvoice: jest.fn().mockResolvedValue(null),
+        findBulkDuplicate: jest.fn().mockResolvedValue(null),
         generateForBulkWorker: jest.fn().mockRejectedValue(new Error('boom')),
         issue: jest.fn(),
       },
@@ -1081,7 +1107,7 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
         incrementCounter: jest.fn().mockResolvedValue(undefined),
       }) as any,
       ({
-        findDuplicateInvoice: jest.fn().mockResolvedValue(null),
+        findBulkDuplicate: jest.fn().mockResolvedValue(null),
         generateForBulkWorker: jest.fn().mockResolvedValue({}),
         issue: jest.fn(),
       }) as any,
@@ -1251,7 +1277,7 @@ describe('BulkInvoiceGenerateWorker — job result', () => {
         }),
       },
       invoicesService: {
-        findDuplicateInvoice: jest.fn(async (_s: string, studentId: string) =>
+        findBulkDuplicate: jest.fn(async (studentId: string) =>
           studentId === 'student-1' ? EXISTING_INVOICE : null,
         ),
         resolveApplicableFeeIds: jest.fn(async (_s: string, studentId: string) =>
@@ -1345,5 +1371,77 @@ describe('BulkInvoiceGenerateWorker — job result', () => {
       { output: {} },
       expect.anything(),
     );
+  });
+});
+
+describe('BulkInvoiceGenerateWorker — enrollment types', () => {
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  const run = (worker: BulkInvoiceGenerateWorker) =>
+    worker.run(
+      JOB_ID,
+      {
+        schoolId: SCHOOL,
+        resolvedStudentIds: studentIds(3),
+        feeStructureIds: ['fs-admission'],
+        academicYear: '2083',
+        billingPeriod: 'First Term',
+        dueDate: '2026-12-01',
+      } as any,
+      ctx(),
+    );
+
+  it('reads the job\'s enrollment types once, before reserving numbers, and resolves every student against them', async () => {
+    const events: string[] = [];
+    const fees = [{ feeStructureId: 'fs-admission', enrollmentTypes: ['new_admission'] }];
+    const { worker, mocks } = makeWorker({
+      feeStructuresService: { getByIds: jest.fn().mockResolvedValue(fees) },
+      invoicesService: {
+        seedEnrollmentTypeMemo: jest.fn(async (...args: any[]) => {
+          events.push('seed');
+          (args[5] as Map<string, string | null>).set('student-1', 'returning');
+        }),
+      },
+      sequenceService: {
+        incrementSequenceBy: jest.fn(async () => {
+          events.push('reserve');
+          return { startValue: 1, endValue: 3 };
+        }),
+      },
+    });
+
+    await run(worker);
+
+    expect(events).toEqual(['seed', 'reserve']);
+    const seedArgs = mocks.invoicesService.seedEnrollmentTypeMemo.mock.calls[0];
+    expect(seedArgs.slice(0, 4)).toEqual([SCHOOL, fees, '2083', studentIds(3)]);
+    // The memo the seed filled is the one each student is resolved against.
+    const memo = seedArgs[5];
+    for (const call of mocks.invoicesService.resolveBulkStudent.mock.calls) {
+      expect(call[6]).toBe(memo);
+    }
+    expect(mocks.invoicesService.resolveBulkStudent).toHaveBeenCalledTimes(3);
+  });
+
+  it('a failed enrollment read fails the job before any number is reserved or invoice written', async () => {
+    const { worker, mocks } = makeWorker({
+      invoicesService: {
+        seedEnrollmentTypeMemo: jest.fn().mockRejectedValue(
+          new ServiceUnavailableException({ code: 'ENROLLMENT_TYPES_UNAVAILABLE' }),
+        ),
+      },
+    });
+
+    await run(worker);
+
+    expect(mocks.jobsService.markFailed).toHaveBeenCalledTimes(1);
+    expect(mocks.jobsService.markCompleted).not.toHaveBeenCalled();
+    expect(mocks.sequenceService.incrementSequenceBy).not.toHaveBeenCalled();
+    expect(mocks.invoicesService.generateForBulkWorker).not.toHaveBeenCalled();
   });
 });
