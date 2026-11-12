@@ -243,4 +243,18 @@ describe('buildCompositeLedgerTransactItems — PD.1.3 N-ledger / single-account
     expect(ledgerEntries[1].balance).toBe(1300);
     expect(ledgerEntries[2].balance).toBe(1600);
   });
+
+  it('stamps one time on every entry of the transaction and numbers them in order', () => {
+    const { ledgerEntries } = service.buildCompositeLedgerTransactItems(
+      makeAccount({ balance: 0 }),
+      [
+        { entryType: 'adjustment', referenceId: 'pay-1', description: 'void', debit: 0, credit: -400 },
+        { entryType: 'write_off', referenceId: 'inv-1', description: 'still written off', debit: -400, credit: 0 },
+      ],
+      makeCtx(),
+    );
+
+    expect(new Set(ledgerEntries.map((e) => e.createdAt)).size).toBe(1);
+    expect(ledgerEntries.map((e) => e.seq)).toEqual([0, 1]);
+  });
 });
