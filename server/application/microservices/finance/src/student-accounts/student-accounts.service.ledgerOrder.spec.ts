@@ -148,3 +148,238 @@ describe('StudentAccountsService.getLedger — date ordering', () => {
     expect(ddb.queryGSI.mock.calls[0][8]).toBe(2);
   });
 });
+
+describe('StudentAccountsService.getLedger — order within a day', () => {
+  const PARTITION = GSIKeyBuilder.studentScope(ctx.tenantId, STUDENT_ID);
+  let service: StudentAccountsService;
+  let ddb: any;
+
+  function written(
+    entryId: string,
+    date: string,
+    createdAt: string,
+    amounts: { debit?: number; credit?: number; balance: number },
+    seq?: number,
+  ): LedgerEntryEntity {
+    return entry({
+      entryId,
+      entityKey: `LEDGER#${ACCOUNT_ID}#${entryId}`,
+      gsi2pk: PARTITION,
+      gsi2sk: `LEDGER#${date}#${entryId}`,
+      date,
+      createdAt: `${date}T${createdAt}Z`,
+      debit: amounts.debit ?? 0,
+      credit: amounts.credit ?? 0,
+      balance: amounts.balance,
+      ...(seq !== undefined ? { seq } : {}),
+    });
+  }
+
+  /** The index orders a day by uuid; a read returns rows in that order. */
+  function inIndexOrder(entries: LedgerEntryEntity[]): LedgerEntryEntity[] {
+    return [...entries].sort((a, b) => (a.gsi2sk < b.gsi2sk ? -1 : 1));
+  }
+
+  function keyOf(e: LedgerEntryEntity): Record<string, string> {
+    return { tenantId: e.tenantId, entityKey: e.entityKey, gsi2pk: e.gsi2pk, gsi2sk: e.gsi2sk };
+  }
+
+  function cursorAt(e: LedgerEntryEntity): string {
+    return Buffer.from(JSON.stringify(keyOf(e))).toString('base64');
+  }
+
+  function decoded(cursor: string | undefined): unknown {
+    return cursor ? JSON.parse(Buffer.from(cursor, 'base64').toString('utf8')) : undefined;
+  }
+
+  beforeEach(() => {
+    ddb = {
+      getClient: jest.fn().mockResolvedValue({}),
+      queryGSI: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
+    };
+    service = new StudentAccountsService(ddb, {} as any, { emit: jest.fn() } as any);
+  });
+
+  it('puts a day whose uuid order differs from write order back in write order', async () => {
+    const invoice = written('f9', '2026-11-04', '09:00:00.000', { debit: 1000, balance: 1000 });
+    const firstPayment = written('0a', '2026-11-04', '10:00:00.000', { credit: 600, balance: 400 });
+    const secondPayment = written('7c', '2026-11-04', '11:00:00.000', { credit: 400, balance: 0 });
+    ddb.queryGSI.mockResolvedValueOnce({
+      items: inIndexOrder([invoice, firstPayment, secondPayment]),
+      hasMore: false,
+    });
+
+    const res = await service.getLedger(ACCOUNT_ID, STUDENT_ID, ctx);
+
+    expect(res.items.map((e) => e.id)).toEqual(['f9', '0a', '7c']);
+    expect(res.items.map((e) => e.balance)).toEqual([1000, 400, 0]);
+    expect(ddb.queryGSI).toHaveBeenCalledTimes(1);
+  });
+
+  it('orders one transaction by seq when its entries share a timestamp', async () => {
+    const charge = written('e5', '2026-11-04', '09:00:00.000', { debit: 500, balance: 500 }, 0);
+    const discount = written('1b', '2026-11-04', '09:00:00.000', { credit: 50, balance: 450 }, 1);
+    ddb.queryGSI.mockResolvedValueOnce({ items: inIndexOrder([charge, discount]), hasMore: false });
+
+    const res = await service.getLedger(ACCOUNT_ID, STUDENT_ID, ctx);
+
+    expect(res.items.map((e) => e.id)).toEqual(['e5', '1b']);
+  });
+
+  it('chains older entries with no seq by balance, even when they open the page', async () => {
+    const tuition = written('d2', '2026-11-04', '09:00:00.000', { debit: 300, balance: 1300 });
+    const transport = written('3e', '2026-11-04', '09:00:00.000', { debit: 200, balance: 1500 });
+    ddb.queryGSI.mockResolvedValueOnce({ items: inIndexOrder([tuition, transport]), hasMore: false });
+
+    const res = await service.getLedger(ACCOUNT_ID, STUDENT_ID, ctx);
+
+    expect(res.items.map((e) => e.balance)).toEqual([1300, 1500]);
+  });
+
+  describe('a page that stops inside a day', () => {
+    const opening = written('aa', '2026-11-03', '08:00:00.000', { debit: 1000, balance: 1000 });
+    const invoice = written('b0', '2026-11-04', '09:00:00.000', { debit: 500, balance: 1500 });
+    const payment = written('e1', '2026-11-04', '10:00:00.000', { credit: 1500, balance: 0 });
+    const nextDay = written('01', '2026-11-05', '09:00:00.000', { debit: 700, balance: 700 });
+
+    it('reads on to the end of the day and returns it in write order', async () => {
+      // Page one ends on `b0`; `e1` sorts after it in the index but on the
+      // same day, so without reading on it would open page two.
+      ddb.queryGSI
+        .mockResolvedValueOnce({
+          items: [opening, invoice],
+          lastEvaluatedKey: cursorAt(invoice),
+          hasMore: true,
+        })
+        .mockResolvedValueOnce({
+          items: [payment, nextDay],
+          lastEvaluatedKey: cursorAt(nextDay),
+          hasMore: true,
+        });
+
+      const res = await service.getLedger(ACCOUNT_ID, STUDENT_ID, ctx, { limit: 2 });
+
+      expect(res.items.map((e) => e.id)).toEqual(['aa', 'b0', 'e1']);
+      expect(res.hasMore).toBe(true);
+      expect(decoded(res.lastEvaluatedKey)).toEqual(keyOf(payment));
+      expect(ddb.queryGSI.mock.calls[1][10]).toEqual(keyOf(invoice));
+    });
+
+    it('sorts a day whose later-written entry the index put on page one', async () => {
+      // Index order: b0 < e1, but here e1 was written first.
+      const earlyPayment = written('e1', '2026-11-04', '07:00:00.000', { credit: 1000, balance: 0 });
+      const lateInvoice = written('b0', '2026-11-04', '09:00:00.000', { debit: 500, balance: 500 });
+      ddb.queryGSI
+        .mockResolvedValueOnce({
+          items: [opening, lateInvoice],
+          lastEvaluatedKey: cursorAt(lateInvoice),
+          hasMore: true,
+        })
+        .mockResolvedValueOnce({ items: [earlyPayment], hasMore: false });
+
+      const res = await service.getLedger(ACCOUNT_ID, STUDENT_ID, ctx, { limit: 2 });
+
+      expect(res.items.map((e) => e.id)).toEqual(['aa', 'e1', 'b0']);
+      expect(res.items.map((e) => e.balance)).toEqual([1000, 0, 500]);
+      expect(res.hasMore).toBe(false);
+      expect(res.lastEvaluatedKey).toBeUndefined();
+    });
+
+    it('resumes the next page on the following day', async () => {
+      ddb.queryGSI
+        .mockResolvedValueOnce({
+          items: [opening, invoice],
+          lastEvaluatedKey: cursorAt(invoice),
+          hasMore: true,
+        })
+        .mockResolvedValueOnce({
+          items: [payment, nextDay],
+          lastEvaluatedKey: cursorAt(nextDay),
+          hasMore: true,
+        });
+      const first = await service.getLedger(ACCOUNT_ID, STUDENT_ID, ctx, { limit: 2 });
+
+      ddb.queryGSI.mockReset();
+      ddb.queryGSI.mockResolvedValueOnce({ items: [nextDay], hasMore: false });
+      const second = await service.getLedger(ACCOUNT_ID, STUDENT_ID, ctx, {
+        limit: 2,
+        cursor: first.lastEvaluatedKey,
+      });
+
+      expect(ddb.queryGSI.mock.calls[0][10]).toEqual(keyOf(payment));
+      expect(second.items.map((e) => e.id)).toEqual(['01']);
+      expect([...first.items, ...second.items].map((e) => e.id)).toEqual(['aa', 'b0', 'e1', '01']);
+    });
+
+    it('points the cursor at the page end when the day already ended there', async () => {
+      ddb.queryGSI
+        .mockResolvedValueOnce({
+          items: [opening, invoice],
+          lastEvaluatedKey: cursorAt(invoice),
+          hasMore: true,
+        })
+        .mockResolvedValueOnce({
+          items: [nextDay],
+          lastEvaluatedKey: cursorAt(nextDay),
+          hasMore: true,
+        });
+
+      const res = await service.getLedger(ACCOUNT_ID, STUDENT_ID, ctx, { limit: 2 });
+
+      expect(res.items.map((e) => e.id)).toEqual(['aa', 'b0']);
+      expect(decoded(res.lastEvaluatedKey)).toEqual(keyOf(invoice));
+      expect(res.hasMore).toBe(true);
+    });
+
+    it('keeps reading while a read returns only the same day', async () => {
+      const refund = written('f0', '2026-11-04', '11:00:00.000', { debit: 100, balance: 100 });
+      ddb.queryGSI
+        .mockResolvedValueOnce({
+          items: [opening, invoice],
+          lastEvaluatedKey: cursorAt(invoice),
+          hasMore: true,
+        })
+        .mockResolvedValueOnce({
+          items: [payment],
+          lastEvaluatedKey: cursorAt(payment),
+          hasMore: true,
+        })
+        .mockResolvedValueOnce({ items: [refund], hasMore: false });
+
+      const res = await service.getLedger(ACCOUNT_ID, STUDENT_ID, ctx, { limit: 2 });
+
+      expect(res.items.map((e) => e.id)).toEqual(['aa', 'b0', 'e1', 'f0']);
+      expect(ddb.queryGSI.mock.calls[2][10]).toEqual(keyOf(payment));
+      expect(res.hasMore).toBe(false);
+    });
+
+    it('takes the day from the cursor when the filter emptied page one', async () => {
+      ddb.queryGSI
+        .mockResolvedValueOnce({ items: [], lastEvaluatedKey: cursorAt(invoice), hasMore: true })
+        .mockResolvedValueOnce({
+          items: [payment, nextDay],
+          lastEvaluatedKey: cursorAt(nextDay),
+          hasMore: true,
+        });
+
+      const res = await service.getLedger(ACCOUNT_ID, STUDENT_ID, ctx, { limit: 2 });
+
+      expect(res.items.map((e) => e.id)).toEqual(['e1']);
+      expect(decoded(res.lastEvaluatedKey)).toEqual(keyOf(payment));
+    });
+
+    it('splits a day that runs past the read cap rather than reading without end', async () => {
+      ddb.queryGSI.mockResolvedValue({
+        items: [invoice],
+        lastEvaluatedKey: cursorAt(invoice),
+        hasMore: true,
+      });
+
+      const res = await service.getLedger(ACCOUNT_ID, STUDENT_ID, ctx, { limit: 1 });
+
+      expect(ddb.queryGSI).toHaveBeenCalledTimes(11);
+      expect(res.hasMore).toBe(true);
+      expect(decoded(res.lastEvaluatedKey)).toEqual(keyOf(invoice));
+    });
+  });
+});
