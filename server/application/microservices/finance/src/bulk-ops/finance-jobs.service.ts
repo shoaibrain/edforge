@@ -64,15 +64,18 @@ import {
 } from '../common/entities/base.entity';
 import {
   FinanceJobEntity,
+  FinanceJobResultChunkEntity,
   FinanceJobType,
   FinanceJobOutput,
   FinanceJobOutputFormat,
+  RESULT_CHUNK_SIZE,
   createFinanceJobEntity,
   capErrors,
   capFailedStudents,
   capFailedInvoices,
 } from '../common/entities/finance-job.entity';
 import { ActiveExportAlreadyRunningError } from './active-export-already-running.error';
+import type { BulkGenerateResult } from '../invoices/bulk-generate-result';
 
 /**
  * Sprint §5d MVP.5 — active-export sentinel row schema.
@@ -402,6 +405,90 @@ export class FinanceJobsService {
       return null;
     }
     return row;
+  }
+
+  /**
+   * Save a bulk-generate job's result in `FINANCE_JOB_RESULT` chunks and
+   * return how many were written, for `markCompleted` to record as
+   * `output.resultChunks`. Call it BEFORE `markCompleted`, so a poller that
+   * sees `succeeded` finds the chunks already there.
+   */
+  async saveGenerateResult(
+    job: { jobId: string; schoolId: string },
+    result: BulkGenerateResult,
+    context: RequestContext,
+  ): Promise<number> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const longest = Math.max(result.invoiceIds.length, result.skippedStudents.length);
+    const chunkCount = Math.max(1, Math.ceil(longest / RESULT_CHUNK_SIZE));
+    const now = new Date().toISOString();
+    await Promise.all(
+      Array.from({ length: chunkCount }, (_, chunk) => {
+        const from = chunk * RESULT_CHUNK_SIZE;
+        const item: FinanceJobResultChunkEntity = {
+          tenantId: context.tenantId,
+          entityKey: EntityKeyBuilder.financeJobResult(job.jobId, chunk),
+          entityType: 'FINANCE_JOB_RESULT',
+          jobId: job.jobId,
+          schoolId: job.schoolId,
+          chunk,
+          invoiceIds: result.invoiceIds.slice(from, from + RESULT_CHUNK_SIZE),
+          skippedStudents: result.skippedStudents.slice(from, from + RESULT_CHUNK_SIZE),
+          createdAt: now,
+          createdBy: context.userId,
+          updatedAt: now,
+          updatedBy: context.userId,
+          version: 1,
+        };
+        return this.dynamoDBClient.putItem(client, item);
+      }),
+    );
+    return chunkCount;
+  }
+
+  /**
+   * The saved result of a succeeded bulk-generate job, or undefined when
+   * there is none to show. All or nothing: a missing chunk yields undefined,
+   * never a partial list a caller would take for every created invoice.
+   * Reads are strongly consistent because a poller can see the job row's
+   * `succeeded` before an eventually consistent read sees the chunks.
+   */
+  async getGenerateResult(
+    job: FinanceJobEntity,
+    context: RequestContext,
+  ): Promise<BulkGenerateResult | undefined> {
+    const chunkCount = job.output?.resultChunks;
+    if (job.jobType !== 'bulk_invoice_generate' || !chunkCount) return undefined;
+    try {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      const chunks = await Promise.all(
+        Array.from({ length: chunkCount }, (_, chunk) =>
+          this.dynamoDBClient.getItem<FinanceJobResultChunkEntity>(
+            client,
+            context.tenantId,
+            EntityKeyBuilder.financeJobResult(job.jobId, chunk),
+            { consistentRead: true },
+          ),
+        ),
+      );
+      if (chunks.some(c => !c)) {
+        this.logger.warn(
+          `FinanceJobs.getGenerateResult jobId=${job.jobId}: expected ${chunkCount} chunks, ` +
+            `found ${chunks.filter(Boolean).length}; omitting the result`,
+        );
+        return undefined;
+      }
+      return {
+        invoiceIds: chunks.flatMap(c => c!.invoiceIds),
+        skippedStudents: chunks.flatMap(c => c!.skippedStudents),
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(
+        `FinanceJobs.getGenerateResult jobId=${job.jobId} failed; omitting the result: ${message.slice(0, 200)}`,
+      );
+      return undefined;
+    }
   }
 
   /**

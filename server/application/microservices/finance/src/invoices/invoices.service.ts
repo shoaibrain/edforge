@@ -35,6 +35,12 @@ import type { BillingAgreementEntity } from '../common/entities/billing-agreemen
 import { createAgreementTermLockEntity } from '../common/entities/billing-agreement.entity';
 import type { Invoice, GenerateInvoiceDto, UpdateInvoiceDto, AdHocFeeType } from '@aibrains/shared-types';
 import { renderInvoiceToPdfBuffer } from './invoice-pdf.renderer';
+import {
+  agreementBlockedSkip,
+  type BulkGenerateSyncResult,
+  type BulkPreviewDuplicate,
+  type BulkSkippedStudent,
+} from './bulk-generate-result';
 import type {
   InvoiceTemplateConfig,
   Archetype as PdfArchetype,
@@ -635,7 +641,7 @@ export class InvoicesService {
 
   /**
    * FB-3.4 duplicate-billing guard. GSI2 (student scope, same query shape
-   * as `hasDuplicateInvoice`).
+   * as `findDuplicateInvoice`).
    *
    * Review F4 (owner decision 2026-07-05): agreement amounts are PER-TERM
    * negotiated totals — an agreement prices ONCE per term per student, so
@@ -1368,7 +1374,7 @@ export class InvoicesService {
     // Runs AFTER the agreement guard above so the more specific
     // AGREEMENT_ACTIVE conflict still wins for agreement-priced students.
     //
-    // Scoped by billingPeriod, so `hasDuplicateInvoice` is a no-op when the
+    // Scoped by billingPeriod, so `findDuplicateInvoice` is a no-op when the
     // field is blank — the single-invoice form leaves it optional, and
     // leaving it empty forfeits this protection.
     //
@@ -1377,7 +1383,7 @@ export class InvoicesService {
     // anyway" escape hatch, and FB-3.4 already specifies that it bypasses
     // the duplicate guard without even issuing the scan.
     if (!dto.enrollmentId && dto.billingPeriod && !dto.overrideAgreement) {
-      const isDuplicate = await this.hasDuplicateInvoice(
+      const duplicate = await this.findDuplicateInvoice(
         schoolId,
         dto.studentId,
         dto.feeStructureIds,
@@ -1385,7 +1391,7 @@ export class InvoicesService {
         context,
         dto.customLineItems,
       );
-      if (isDuplicate) {
+      if (duplicate) {
         throw new ConflictException(
           `An active invoice already covers these fees for billing period `
             + `"${dto.billingPeriod}". Cancel it first, or bill a different `
@@ -3127,9 +3133,9 @@ export class InvoicesService {
    *
    * The `grades` mode calls academics `GET /students?gradeLevel=X` once
    * per grade (or once with no filter for the `ALL` sentinel) and
-   * merges the results. Partial failures on a single grade are logged
-   * and skipped, NOT fatal — the operator gets a partial result rather
-   * than nothing.
+   * merges the results. A grade that cannot be read fails the request
+   * (503 STUDENT_ROSTER_UNAVAILABLE from the identity client): a batch
+   * that silently lost a whole grade would look complete to the operator.
    *
    * Hard cap 5000 students total — beyond this, throws
    * PayloadTooLargeException. Sprint E adds the async path for larger
@@ -3166,10 +3172,7 @@ export class InvoicesService {
       const targetGrades = isAllSentinel ? [undefined] : grades;
       const merged = new Set<string>();
 
-      // Per-grade fetch (or single no-filter fetch for ALL). The
-      // identityClient helper is itself partial-failure tolerant —
-      // returns [] on per-call failure so one bad grade doesn't kill
-      // the whole loop.
+      // Per-grade fetch (or single no-filter fetch for ALL).
       for (const grade of targetGrades) {
         const ids = await this.identityClient.getStudentIdsByGrade(schoolId, grade, context);
         for (const id of ids) merged.add(id);
@@ -3301,8 +3304,9 @@ export class InvoicesService {
    *
    * Resolves studentIds[] via the same C.3 helper as generateBulk, then
    * checks each for an existing active invoice with the same fee
-   * structures + billing period. Returns counts only — no entity payload,
-   * no DDB writes.
+   * structures + billing period. Returns counts, plus `duplicates` naming
+   * each already-billed student and the invoice that bills them. No DDB
+   * writes.
    *
    * `estimatedDurationSec` is a rough projection: assumes ~300ms per
    * student (single-PDF render rate of the existing generate path under
@@ -3331,14 +3335,15 @@ export class InvoicesService {
     agreementBlockedCount?: number;
     /** #477 — students no requested fee structure applies to; generation skips them. */
     noApplicableFeesCount?: number;
+    /** Each student counted in `duplicateCount`, with the invoice that already bills them. */
+    duplicates?: BulkPreviewDuplicate[];
     students?: PreviewBillingSource[];
   }> {
     const studentIds = await this.resolveStudentIdsForBulkGenerate(schoolId, dto, context);
 
-    // Duplicate detection is best-effort + counts-only — failures
-    // collapse to "0 duplicates" rather than 500ing the preview.
-    let duplicateCount = 0;
-    let dupResults: Array<PromiseSettledResult<boolean>> = [];
+    // Duplicate detection is best-effort — a student whose check fails is
+    // left out of `duplicates` rather than 500ing the preview.
+    let dupResults: Array<PromiseSettledResult<{ invoiceId: string; invoiceNumber: string } | null>> = [];
     if (dto.feeStructureIds.length > 0) {
       dupResults = await Promise.allSettled(
         studentIds.map(studentId =>
@@ -3348,7 +3353,7 @@ export class InvoicesService {
           // therefore over-report — an invoice matching the fees but not the
           // operator's ad-hoc lines is a duplicate to the preview and not to
           // the run. Over-reporting is the safe direction for a dry run.
-          this.hasDuplicateInvoice(
+          this.findDuplicateInvoice(
             schoolId,
             studentId,
             dto.feeStructureIds,
@@ -3357,18 +3362,18 @@ export class InvoicesService {
           ),
         ),
       );
-      for (const r of dupResults) {
-        if (r.status === 'fulfilled' && r.value === true) duplicateCount++;
-      }
     }
 
-    const duplicateStudentIds = new Set<string>();
-    if (dto.feeStructureIds.length > 0) {
-      studentIds.forEach((studentId, i) => {
-        const r = dupResults[i];
-        if (r && r.status === 'fulfilled' && r.value === true) duplicateStudentIds.add(studentId);
-      });
-    }
+    // `duplicateCount` is the length of this list, so the two cannot disagree.
+    const duplicates: BulkPreviewDuplicate[] = [];
+    studentIds.forEach((studentId, i) => {
+      const r = dupResults[i];
+      if (r?.status === 'fulfilled' && r.value) {
+        duplicates.push({ studentId, invoiceId: r.value.invoiceId, invoiceNumber: r.value.invoiceNumber });
+      }
+    });
+    const duplicateCount = duplicates.length;
+    const duplicateStudentIds = new Set(duplicates.map(d => d.studentId));
 
     // Sprint C Phase 1 — three derivable-segment counters powering the
     // wizard Step 1 rail's "balance due / new admission / not billed this
@@ -3469,6 +3474,7 @@ export class InvoicesService {
       ...segCounters,
       ...(students ? { students, agreementBlockedCount: agreementBlockedIds.size } : {}),
       noApplicableFeesCount: noApplicableFeeIds.size,
+      duplicates,
     };
   }
 
@@ -3698,13 +3704,12 @@ export class InvoicesService {
       includeBalanceBroughtForward?: boolean;
     },
     context: RequestContext,
-  ): Promise<{ generated: number; skipped: number; errors: string[]; resolvedStudentCount?: number; invoiceIds: string[] }> {
+  ): Promise<BulkGenerateSyncResult> {
     const BATCH_SIZE = 10;
     const SYNC_LIMIT = 25;
-    let generated = 0;
-    let skipped = 0;
     const errors: string[] = [];
     const invoiceIds: string[] = [];
+    const skippedStudents: BulkSkippedStudent[] = [];
 
     // Sprint C.3 — resolve target studentIds[] BEFORE fee-structure load
     // so a grade-resolution failure short-circuits early.
@@ -3748,12 +3753,18 @@ export class InvoicesService {
         0,
       );
       if (customSum + projectedFeeSum === 0) {
-        skipped = studentIds.length;
         this.logger.log(
           `Bulk generation skipped all ${studentIds.length} students — ` +
             `projected total = 0 and skipZeroTotal:true.`,
         );
-        return { generated: 0, skipped, errors, resolvedStudentCount: studentIds.length, invoiceIds };
+        return {
+          generated: 0,
+          skipped: studentIds.length,
+          errors,
+          resolvedStudentCount: studentIds.length,
+          invoiceIds,
+          skippedStudents: studentIds.map(studentId => ({ studentId, reason: 'zero_total' as const })),
+        };
       }
     }
 
@@ -3773,9 +3784,9 @@ export class InvoicesService {
       const batch = studentIds.slice(i, i + BATCH_SIZE);
 
       const results = await Promise.allSettled(
-        batch.map(async (studentId: string) => {
+        batch.map(async (studentId: string): Promise<{ invoiceId: string } | { skip: BulkSkippedStudent }> => {
           // Duplicate detection: check for existing active invoice with same fee structures + billing period
-          const isDuplicate = await this.hasDuplicateInvoice(
+          const duplicate = await this.findDuplicateInvoice(
             schoolId,
             studentId,
             dto.feeStructureIds,
@@ -3783,8 +3794,8 @@ export class InvoicesService {
             context,
             dto.customLineItems,
           );
-          if (isDuplicate) {
-            return 'skipped';
+          if (duplicate) {
+            return { skip: { studentId, reason: 'duplicate', invoiceId: duplicate.invoiceId } };
           }
 
           // #477 — bill each student only the fees their grade allows. The
@@ -3799,36 +3810,40 @@ export class InvoicesService {
             gradeMemo,
           );
           if (applicableFeeIds === null) {
-            return 'skipped';
+            return { skip: { studentId, reason: 'no_applicable_fees' } };
           }
 
-          // Generate invoice for this student
-          const invoice = await this.generate(
-            schoolId,
-            {
-              studentId: studentId,
-              feeStructureIds: applicableFeeIds,
-              academicYear: dto.academicYear,
-              billingPeriod: dto.billingPeriod,
-              dueDate: dto.dueDate,
-              notes: dto.notes,
-              customLineItems: dto.customLineItems,
-              gradeLevel: gradeMemo.get(studentId) ?? undefined,
-              includeBalanceBroughtForward: dto.includeBalanceBroughtForward,
-            },
-            context,
-            agreementMemo,
-            siblingMemo,
-          );
-          invoiceIds.push(invoice.id);
-          return 'generated';
+          try {
+            const invoice = await this.generate(
+              schoolId,
+              {
+                studentId: studentId,
+                feeStructureIds: applicableFeeIds,
+                academicYear: dto.academicYear,
+                billingPeriod: dto.billingPeriod,
+                dueDate: dto.dueDate,
+                notes: dto.notes,
+                customLineItems: dto.customLineItems,
+                gradeLevel: gradeMemo.get(studentId) ?? undefined,
+                includeBalanceBroughtForward: dto.includeBalanceBroughtForward,
+              },
+              context,
+              agreementMemo,
+              siblingMemo,
+            );
+            return { invoiceId: invoice.id };
+          } catch (err) {
+            const skip = agreementBlockedSkip(studentId, err);
+            if (skip) return { skip };
+            throw err;
+          }
         }),
       );
 
       for (const result of results) {
         if (result.status === 'fulfilled') {
-          if (result.value === 'generated') generated++;
-          else skipped++;
+          if ('skip' in result.value) skippedStudents.push(result.value.skip);
+          else invoiceIds.push(result.value.invoiceId);
         } else {
           errors.push(result.reason?.message || 'Unknown error');
         }
@@ -3836,10 +3851,17 @@ export class InvoicesService {
     }
 
     this.logger.log(
-      `Bulk generation complete: ${generated} generated, ${skipped} skipped, ${errors.length} errors ` +
-        `(${studentIds.length} students resolved)`,
+      `Bulk generation complete: ${invoiceIds.length} generated, ${skippedStudents.length} skipped, ` +
+        `${errors.length} errors (${studentIds.length} students resolved)`,
     );
-    return { generated, skipped, errors, resolvedStudentCount: studentIds.length, invoiceIds };
+    return {
+      generated: invoiceIds.length,
+      skipped: skippedStudents.length,
+      errors,
+      resolvedStudentCount: studentIds.length,
+      invoiceIds,
+      skippedStudents,
+    };
   }
 
   /**
@@ -4099,32 +4121,6 @@ export class InvoicesService {
       .catch((err) => this.logger.error(`Failed to publish InvoiceGenerated: ${err.message}`));
 
     return invoiceEntityToDto(entity);
-  }
-
-  /**
-   * Sprint E.4 — worker-facing duplicate-detection wrapper.
-   *
-   * Promotes the existing `private hasDuplicateInvoice` to a public
-   * entry-point so `BulkInvoiceGenerateWorker` can call it pre-generate
-   * (same shape the existing sync `generateBulk` uses). Keeping the
-   * existing private method untouched preserves the existing call sites.
-   */
-  async checkDuplicateInvoice(
-    schoolId: string,
-    studentId: string,
-    feeStructureIds: string[],
-    billingPeriod: string | undefined,
-    context: RequestContext,
-    adHocLines?: ReadonlyArray<{ name: string; feeType: AdHocFeeType }>,
-  ): Promise<boolean> {
-    return this.hasDuplicateInvoice(
-      schoolId,
-      studentId,
-      feeStructureIds,
-      billingPeriod,
-      context,
-      adHocLines,
-    );
   }
 
   /**
@@ -4402,7 +4398,12 @@ export class InvoicesService {
   }
 
   /**
-   * Check for duplicate invoice: same student + fee structures + billing period in active status.
+   * The active invoice that makes billing this student again a duplicate:
+   * same student + fee structures + billing period. Null when there is none.
+   *
+   * The one duplicate check behind single generation, `bulkPreview`, the sync
+   * bulk path and the bulk worker, so the invoice a bulk skip names is the
+   * invoice that caused it.
    *
    * Round-3 C3 — reads the student's GSI2 invoice partition to exhaustion
    * via the review-F2 helper (page size 100, 25-page cap → 409
@@ -4410,15 +4411,15 @@ export class InvoicesService {
    * miss the duplicate deeper in the partition (DDB applies Limit before
    * any filtering) and silently double-generate.
    */
-  private async hasDuplicateInvoice(
+  async findDuplicateInvoice(
     _schoolId: string,
     studentId: string,
     feeStructureIds: string[],
     billingPeriod: string | undefined,
     context: RequestContext,
     adHocLines?: ReadonlyArray<{ name: string; feeType: AdHocFeeType }>,
-  ): Promise<boolean> {
-    if (!billingPeriod) return false; // No billing period → no duplicate check
+  ): Promise<{ invoiceId: string; invoiceNumber: string } | null> {
+    if (!billingPeriod) return null; // No billing period → no duplicate check
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
@@ -4440,7 +4441,7 @@ export class InvoicesService {
     // billed twice in one period and this guard saw two unrelated fees.
     const adHocIds = (adHocLines ?? []).map(l => adHocLineId(l.feeType, l.name));
 
-    return invoices.some(inv => {
+    const duplicate = invoices.find(inv => {
       if (!activeStatuses.has(inv.status)) return false;
       if (inv.billingPeriod !== billingPeriod) return false;
       // Check if invoice covers the same fee structures. `lineItems` is
@@ -4458,6 +4459,9 @@ export class InvoicesService {
       const adHocOverlap = adHocIds.some(id => invFeeIds.has(id));
       return catalogued || adHocOverlap;
     });
+    return duplicate
+      ? { invoiceId: duplicate.invoiceId, invoiceNumber: duplicate.invoiceNumber }
+      : null;
   }
 
   /**
