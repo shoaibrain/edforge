@@ -1,4 +1,10 @@
-import { JwtStrategy } from './jwt.strategy';
+import {
+  JwtStrategy,
+  claimCheckMode,
+  tenantClaimMismatch,
+  AUTH_METRIC_NAMESPACE,
+  AUTH_CLAIM_MISMATCH_METRIC,
+} from './jwt.strategy';
 import { AuthConfig } from './auth-config';
 
 /**
@@ -93,5 +99,75 @@ describe('JwtStrategy.validate — the audit line carries no PII (#506 G3)', () 
     expect(emitted).toContain(basePayload['custom:tenantId']);
     expect(emitted).not.toContain('@');
     expect(emitted).not.toContain(basePayload.email);
+  });
+});
+
+describe('JwtStrategy.validate — tenant-claim check (FIN-1.6)', () => {
+  const strategy = new JwtStrategy(authConfig);
+  const original = JwtStrategy.writeMetricLine;
+  let lines: string[];
+
+  beforeEach(() => {
+    lines = [];
+    JwtStrategy.writeMetricLine = (line) => lines.push(line);
+  });
+  afterEach(() => {
+    JwtStrategy.writeMetricLine = original;
+    delete process.env.AUTH_CLAIM_CHECK;
+  });
+
+  it('claimCheckMode defaults to off; only "warn" turns it on', () => {
+    expect(claimCheckMode(undefined)).toBe('off');
+    expect(claimCheckMode('')).toBe('off');
+    expect(claimCheckMode('garbage')).toBe('off');
+    expect(claimCheckMode(' WARN ')).toBe('warn');
+  });
+
+  it.each([
+    [{ 'cognito:groups': ['tenant-uuid'], 'custom:tenantId': 'tenant-uuid' }, null],
+    [{ 'cognito:groups': ['other', 'tenant-uuid'], 'custom:tenantId': 'tenant-uuid' }, null],
+    [{ 'cognito:groups': ['other-tenant'], 'custom:tenantId': 'tenant-uuid' }, 'tenant-not-in-groups'],
+    [{ 'cognito:groups': [], 'custom:tenantId': 'tenant-uuid' }, 'no-groups'],
+    [{ 'custom:tenantId': 'tenant-uuid' }, 'no-groups'],
+  ])('tenantClaimMismatch(%j) → %s', (payload, expected) => {
+    expect(tenantClaimMismatch(payload as any)).toBe(expected);
+  });
+
+  it('off (default): a mismatched token passes and nothing is counted', async () => {
+    const ctx = await strategy.validate({ ...basePayload, 'cognito:groups': ['other-tenant'] });
+    expect(ctx.tenantId).toBe('tenant-uuid');
+    expect(lines).toEqual([]);
+  });
+
+  it('warn: a consistent token passes silently', async () => {
+    process.env.AUTH_CLAIM_CHECK = 'warn';
+    await strategy.validate(basePayload);
+    expect(lines).toEqual([]);
+  });
+
+  it.each([
+    [{ 'cognito:groups': ['other-tenant'] }, 'tenant-not-in-groups'],
+    [{ 'cognito:groups': undefined }, 'no-groups'],
+  ])('warn: %j passes and writes one AuthClaimMismatch line (%s)', async (override, reason) => {
+    process.env.AUTH_CLAIM_CHECK = 'warn';
+    const ctx = await strategy.validate({ ...basePayload, ...override });
+    expect(ctx.userId).toBe('user-uuid');
+    expect(lines).toHaveLength(1);
+    const emf = JSON.parse(lines[0]);
+    expect(emf._aws.CloudWatchMetrics[0]).toMatchObject({
+      Namespace: AUTH_METRIC_NAMESPACE,
+      Dimensions: [['Reason']],
+      Metrics: [{ Name: AUTH_CLAIM_MISMATCH_METRIC, Unit: 'Count' }],
+    });
+    expect(emf).toMatchObject({ Reason: reason, Mode: 'warn', [AUTH_CLAIM_MISMATCH_METRIC]: 1 });
+    expect(lines[0]).not.toContain('john@acme.edu');
+  });
+
+  it('warn: a failing metric writer does not fail authentication', async () => {
+    process.env.AUTH_CLAIM_CHECK = 'warn';
+    JwtStrategy.writeMetricLine = () => {
+      throw new Error('stdout closed');
+    };
+    await expect(strategy.validate({ ...basePayload, 'cognito:groups': [] })).resolves.toMatchObject({ userId: 'user-uuid' });
   });
 });

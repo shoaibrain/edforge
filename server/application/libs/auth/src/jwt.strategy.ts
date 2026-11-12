@@ -31,8 +31,56 @@ interface CognitoJwtPayload {
   jti: string;
 }
 
+/**
+ * S-01 defence in depth (FIN-1.6): a token's `custom:tenantId` should be one of
+ * its `cognito:groups` (the tenant group a user is added to at creation).
+ * `AUTH_CLAIM_CHECK` decides what a mismatch does:
+ *   - `off` (default): nothing.
+ *   - `warn`: log it and count it (metric `AuthClaimMismatch`); the request proceeds.
+ * There is no admin group, so the role claim is not checked here.
+ */
+export type ClaimCheckMode = 'off' | 'warn';
+
+export function claimCheckMode(raw: string | undefined = process.env.AUTH_CLAIM_CHECK): ClaimCheckMode {
+  return raw?.trim().toLowerCase() === 'warn' ? 'warn' : 'off';
+}
+
+export type ClaimMismatch = 'no-groups' | 'tenant-not-in-groups';
+
+export function tenantClaimMismatch(payload: {
+  'cognito:groups'?: unknown;
+  'custom:tenantId'?: string;
+}): ClaimMismatch | null {
+  const groups = Array.isArray(payload['cognito:groups']) ? payload['cognito:groups'] : [];
+  if (groups.length === 0) return 'no-groups';
+  return groups.includes(payload['custom:tenantId']) ? null : 'tenant-not-in-groups';
+}
+
+export const AUTH_METRIC_NAMESPACE = 'EdForge/Auth';
+export const AUTH_CLAIM_MISMATCH_METRIC = 'AuthClaimMismatch';
+
+/** One CloudWatch Embedded Metric Format line: no IAM needed, the log stream carries it. */
+export function claimMismatchEmf(reason: ClaimMismatch, mode: ClaimCheckMode, at: number): string {
+  return JSON.stringify({
+    _aws: {
+      Timestamp: at,
+      CloudWatchMetrics: [
+        { Namespace: AUTH_METRIC_NAMESPACE, Dimensions: [['Reason']], Metrics: [{ Name: AUTH_CLAIM_MISMATCH_METRIC, Unit: 'Count' }] },
+      ],
+    },
+    Reason: reason,
+    Mode: mode,
+    [AUTH_CLAIM_MISMATCH_METRIC]: 1,
+  });
+}
+
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
+  /** Where the metric line goes; replaced in tests. */
+  static writeMetricLine: (line: string) => void = (line) => {
+    process.stdout.write(`${line}\n`);
+  };
+
   private readonly logger = new Logger(JwtStrategy.name);
 
   constructor(private readonly authConfig: AuthConfig) {
@@ -70,6 +118,19 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     
     // Validate and normalize global role
     const globalRole = this.normalizeGlobalRole(payload['custom:userRole']);
+
+    const mode = claimCheckMode();
+    if (mode !== 'off') {
+      const mismatch = tenantClaimMismatch(payload);
+      if (mismatch) {
+        this.logger.warn(`Tenant claim check (${mode}): ${mismatch} for user ${payload.sub}`);
+        try {
+          JwtStrategy.writeMetricLine(claimMismatchEmf(mismatch, mode, Date.now()));
+        } catch {
+          // A metric write must never fail authentication.
+        }
+      }
+    }
 
     const context: TenantContext = {
       userId: payload.sub,
