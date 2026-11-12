@@ -9,7 +9,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { FeeStructuresService } from '../fee-structures/fee-structures.service';
 import { InvoicesService } from '../invoices/invoices.service';
 import { StudentAccountsService } from '../student-accounts/student-accounts.service';
-import { ProRateService } from '../common/services/pro-rate.service';
+import { ProRateService, type ProRateDiscount } from '../common/services/pro-rate.service';
 import { FinanceEventsService } from '../common/services/finance-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
@@ -144,7 +144,7 @@ export class EnrollmentBillingService {
     const dueDate = calculateDueDate(dueDateRule, params.enrollmentDate);
 
     // Calculate pro-rate discounts for mid-term enrollments when term dates are available
-    const discounts: Array<{ feeStructureId: string; amount: number; reason?: string }> = [];
+    const discounts: ProRateDiscount[] = [];
     if (params.termStartDate && params.termEndDate) {
       for (const fee of fees) {
         if (fee.proRateOnMidTermEntry && fee.frequency) {
@@ -195,7 +195,7 @@ export class EnrollmentBillingService {
         issuedDate: params.enrollmentDate,
         enrollmentId: params.enrollmentId,
         gradeLevel: params.gradeLevel,
-        discounts: discounts.length > 0 ? discounts : undefined,
+        proRateDiscounts: discounts,
       },
       context,
     );

@@ -27,6 +27,8 @@ export interface InvoiceLineItemData {
   quantity: number;
   discount: number;
   discountReason?: string;
+  /** The part of `discount` that pro-rates a mid-term joiner (FIN-2.3). */
+  proRateDiscount?: number;
   taxRate: number;
   taxType?: string;
   taxAmount: number;
