@@ -238,6 +238,59 @@ const DualLabel: React.FC<{ primary: string; secondary?: string }> = ({ primary,
   </View>
 );
 
+export interface TotalDueLabels {
+  /** Each row's label lines, top to bottom: the first is the primary language. */
+  thisInvoice: string[];
+  balanceBroughtForward: string[];
+  totalDue: string[];
+  note: string[];
+}
+
+/**
+ * The total-due block's labels in every language the template prints, like
+ * the invoice title and notes. On an English-first bilingual template a
+ * Nepali-reading parent must still be able to read what the figures are.
+ * The as-of date sits under the brought-forward label, once, in the primary
+ * language (it is a date, not a label).
+ */
+export function buildTotalDueLabels(langs: readonly Lang[], asOfDate?: string): TotalDueLabels {
+  const both = (key: string) => {
+    const lines = [t('invoice', key, langs[0])];
+    if (langs.length >= 2) lines.push(t('invoice', key, langs[1]));
+    return lines;
+  };
+  return {
+    thisInvoice: both('thisInvoice'),
+    balanceBroughtForward: [
+      ...both('balanceBroughtForward'),
+      ...(asOfDate ? [t('invoice', 'balanceAsOf', langs[0], { date: asOfDate })] : []),
+    ],
+    totalDue: both('totalDue'),
+    note: both('balanceBroughtForwardNote'),
+  };
+}
+
+/** A label whose first line is the primary language; the rest sit beneath it, smaller. */
+const StackedLabel: React.FC<{ lines: string[]; strong?: boolean }> = ({ lines, strong }) => (
+  <View>
+    {lines.map((line, index) => (
+      <Text
+        key={line}
+        style={[
+          index === 0
+            ? strong
+              ? styles.totalDueStrong
+              : styles.totalDueLabel
+            : dualLabelStyles.secondary,
+          { fontFamily: pickFontFamily(line) },
+        ]}
+      >
+        {line}
+      </Text>
+    ))}
+  </View>
+);
+
 export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, InvoiceTemplateConfig>> = ({
   data,
   template,
@@ -319,9 +372,12 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
   //     overlay, distinct from any decorative center artwork in the
   //     letterhead image)
   const totalDue = totalDueSummary(data);
-  const broughtForwardAsOf = totalDue?.asOf
-    ? t('invoice', 'balanceAsOf', langs[0], { date: formatDate(totalDue.asOf, template.dateFormat) })
-    : undefined;
+  const totalDueLabels = totalDue
+    ? buildTotalDueLabels(
+        langs,
+        totalDue.asOf ? formatDate(totalDue.asOf, template.dateFormat) : undefined,
+      )
+    : null;
 
   const hasLetterhead = !!branding.letterheadBackgroundSrc;
   const margins = hasLetterhead
@@ -409,35 +465,25 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
           renderCurrency={renderCurrency}
         />
 
-        {totalDue && (
+        {totalDue && totalDueLabels && (
           <View style={styles.totalDueBlock} wrap={false}>
             <View style={styles.totalDueRow}>
-              <Text style={[styles.totalDueLabel, { fontFamily: pickFontFamily(buildPrimary('thisInvoice', langs)) }]}>
-                {buildPrimary('thisInvoice', langs)}
-              </Text>
+              <StackedLabel lines={totalDueLabels.thisInvoice} />
               <Text style={styles.totalDueLabel}>{renderCurrency(totalDue.thisInvoice)}</Text>
             </View>
             <View style={styles.totalDueRow}>
-              <DualLabel
-                primary={buildPrimary('balanceBroughtForward', langs)}
-                secondary={broughtForwardAsOf}
-              />
+              <StackedLabel lines={totalDueLabels.balanceBroughtForward} />
               <Text style={styles.totalDueLabel}>{renderCurrency(totalDue.balanceBroughtForward)}</Text>
             </View>
             <View style={[styles.totalDueRow, styles.totalDueRowTotal]}>
-              <Text style={[styles.totalDueStrong, { fontFamily: pickFontFamily(buildPrimary('totalDue', langs)) }]}>
-                {buildPrimary('totalDue', langs)}
-              </Text>
+              <StackedLabel lines={totalDueLabels.totalDue} strong />
               <Text style={styles.totalDueStrong}>{renderCurrency(totalDue.totalDue)}</Text>
             </View>
-            <Text
-              style={[
-                styles.totalDueNote,
-                { fontFamily: pickFontFamily(buildPrimary('balanceBroughtForwardNote', langs)) },
-              ]}
-            >
-              {buildPrimary('balanceBroughtForwardNote', langs)}
-            </Text>
+            {totalDueLabels.note.map((line) => (
+              <Text key={line} style={[styles.totalDueNote, { fontFamily: pickFontFamily(line) }]}>
+                {line}
+              </Text>
+            ))}
           </View>
         )}
 
