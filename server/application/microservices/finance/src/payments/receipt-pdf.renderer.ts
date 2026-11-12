@@ -46,27 +46,8 @@ import type {
   BrandingAssetUrls,
 } from '../common/services/identity-client.service';
 
-/**
- * Friendly display names for the payment gateways. Keeping the table
- * local (vs an exported helper in shared-types) because the receipt-PDF
- * specific mapping ("Cash" not "cash"; "Bank transfer" not "bank_transfer")
- * is presentation-layer, not domain-layer.
- */
 import { previousBalanceLabel } from './receipt-sources';
-
-const GATEWAY_DISPLAY: Record<string, string> = {
-  cash: 'Cash',
-  bank_transfer: 'Bank Transfer',
-  cheque: 'Cheque',
-  esewa: 'eSewa',
-  khalti: 'Khalti',
-  stripe: 'Card',
-  card: 'Card',
-};
-
-function gatewayDisplayName(gateway: string): string {
-  return GATEWAY_DISPLAY[gateway] ?? gateway.charAt(0).toUpperCase() + gateway.slice(1);
-}
+import { gatewayDisplayName } from './gateway-display';
 
 export interface RenderReceiptInput {
   /** Source-of-truth payment (status MUST be `'completed'` — caller enforces). */
@@ -206,9 +187,9 @@ function buildApplicationsNote(
   const lines = payment.applications.map(app => {
     if (app.targetType === 'invoice') {
       const invoiceNumber = multiTargetNumbersById?.get(app.invoiceId) ?? invoice?.invoiceNumber;
-      return `${formatAmount(app.amount)} → invoice ${invoiceNumber}`;
+      return `${formatAmount(app.amount)} to invoice ${invoiceNumber}`;
     }
-    return `${formatAmount(app.amount)} → previous balance (carry-forward)`;
+    return `${formatAmount(app.amount)} to previous balance (carry-forward)`;
   });
   return `Applied: ${lines.join('; ')}.`;
 }

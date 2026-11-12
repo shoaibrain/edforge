@@ -710,7 +710,7 @@ export class StudentAccountsService {
       ? {
           entryType: 'adjustment' as LedgerEntryType,
           referenceId,
-          description: `Opening balance revision: ${oldAmount} → ${amount}${note ? ` (${note})` : ''}`,
+          description: `Opening balance revision: ${oldAmount} to ${amount}${note ? ` (${note})` : ''}`,
           debit: Math.max(delta, 0),
           credit: Math.max(-delta, 0),
         }
