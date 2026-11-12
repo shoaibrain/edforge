@@ -1,6 +1,6 @@
 # Finance policy decisions — V1
 
-**Status:** PROPOSED. The owner confirms or changes each row in review; the PR that merges this file
+**Status:** ACCEPTED by the owner on 2026-11-12. The owner confirms or changes each row in review; the PR that merges this file
 is the decision record.
 **Context:** [production readiness plan](../FINANCE_PRODUCTION_READINESS_PLAN.md) task FIN-0.1;
 evidence in [the finance audit](../EDFORGE_FINANCE_MODULE_AUDIT.md) §12.
@@ -12,6 +12,7 @@ Each decision gives today's behaviour, the proposed V1 rule, and the plan tasks 
 
 ### D-2 — Cancelling an invoice that has payments
 
+- **Status:** Accepted (owner, 2026-11-12).
 - **Today:** a part-paid invoice can be cancelled. The unpaid remainder is reversed and the money already
   collected stays with the school, with no credit and no warning (audit F-18). A paid invoice cannot be
   cancelled.
@@ -21,6 +22,7 @@ Each decision gives today's behaviour, the proposed V1 rule, and the plan tasks 
 
 ### D-3 — Two refund modes
 
+- **Status:** Accepted (owner, 2026-11-12).
 - **Today:** a refund only undoes a payment, so the refunded amount becomes due again (audit F-01).
 - **Proposed:** two explicit modes.
   - **Price reduced:** lower the charge and return the difference. The balance is unchanged.
@@ -30,6 +32,7 @@ Each decision gives today's behaviour, the proposed V1 rule, and the plan tasks 
 
 ### D-4 — Posting date, effective date, backdating
 
+- **Status:** Accepted (owner, 2026-11-12).
 - **Today:** the ledger is dated the day an entry is keyed. A payment's `paidDate` is free text.
 - **Proposed:**
   - Ledger entries stay dated by posting day, in the school's timezone. Statements and periods follow
@@ -42,6 +45,7 @@ Each decision gives today's behaviour, the proposed V1 rule, and the plan tasks 
 
 ### D-9 — Write-off
 
+- **Status:** Accepted (owner, 2026-11-12).
 - **Today:** only `overdue` invoices can be written off, by anyone with `billing:edit`, with no reason.
 - **Proposed:**
   - Write-off is allowed from `overdue` and `partially_paid`, for the unpaid remainder only, with a
@@ -52,6 +56,7 @@ Each decision gives today's behaviour, the proposed V1 rule, and the plan tasks 
 
 ### D-10 — When an opening balance may be set
 
+- **Status:** Accepted (owner, 2026-11-12).
 - **Today:** at any time, on any account, even one with EdForge history (audit F-13).
 - **Proposed:**
   - Set freely while the account has no issued invoice or payment.
@@ -61,6 +66,7 @@ Each decision gives today's behaviour, the proposed V1 rule, and the plan tasks 
 
 ### D-11 — Statement detail shown to parents
 
+- **Status:** Accepted (owner, 2026-11-12).
 - **Today:** two net totals ("Charges", "Payments received"), and two figures both called "carry-forward".
 - **Proposed:**
   - Show gross charges, adjustments, write-offs, gross receipts, voids and refunds separately.
@@ -70,6 +76,7 @@ Each decision gives today's behaviour, the proposed V1 rule, and the plan tasks 
 
 ### D-12 — Audit retention and immutability
 
+- **Status:** Accepted (owner, 2026-11-12).
 - **Today:** money movements write no audit row. Finance logs are kept for one month.
 - **Proposed:**
   - Every ledger-changing operation writes an audit row in the same transaction.
@@ -80,6 +87,7 @@ Each decision gives today's behaviour, the proposed V1 rule, and the plan tasks 
 
 ### D-13 — A separate non-production stack
 
+- **Status:** Accepted (owner, 2026-11-12).
 - **Today:** the internal-dev tenant runs on the production stack.
 - **Proposed:**
   - V1 validates locally (DynamoDB Local + integration suites), then on internal-dev after the human
@@ -89,6 +97,7 @@ Each decision gives today's behaviour, the proposed V1 rule, and the plan tasks 
 
 ### Finance-staff roles
 
+- **Status:** Accepted (owner, 2026-11-12).
 - **Today:** finance write routes deny only Parent and Student; Staff and Teacher can reach some of them
   (audit S-02, S-03).
 - **Proposed:**
@@ -99,6 +108,7 @@ Each decision gives today's behaviour, the proposed V1 rule, and the plan tasks 
 
 ### Refund approval
 
+- **Status:** Accepted (owner, 2026-11-12).
 - **Today:** a refund request can be approved by its requester, and a refund never checks a request
   (audit S-05).
 - **Proposed:**
@@ -109,12 +119,15 @@ Each decision gives today's behaviour, the proposed V1 rule, and the plan tasks 
 
 ### Credit-note apply
 
+- **Status:** Accepted (owner, 2026-11-12).
 - **Today:** disabled by owner decision on 2026-11-10.
 - **Proposed:** stays disabled until `amountCredited` exists (FIN-5.4). Re-enable in Sprint 5 only if
   confirmed here.
 - **Implements:** FIN-5.11 (conditional).
 
 ## Deferred to Later (today's behaviour stands)
+
+**Status:** deferral accepted (owner, 2026-11-12).
 
 | Decision | Today | Later work |
 |---|---|---|
