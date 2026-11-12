@@ -209,9 +209,16 @@ async function createOrReuseFee(payload: Record<string, unknown>): Promise<{ sta
 /**
  * Deactivate this script's earlier copies of a fee (same name and type, our
  * marker in the description) before creating it again. Used for the fees a
- * run cannot reuse: one it re-versions, one it bills once a year.
+ * run cannot reuse: one it re-versions, one it bills once a year. Runs from
+ * before the marker left copies whose description is exactly
+ * `legacyDescription`; those are this script's too.
  */
-async function retireOwnFees(name: string, feeType: string, academicYear: string): Promise<number> {
+async function retireOwnFees(
+  name: string,
+  feeType: string,
+  academicYear: string,
+  legacyDescription: string,
+): Promise<number> {
   let retired = 0;
   let cursor: string | undefined;
   do {
@@ -220,7 +227,10 @@ async function retireOwnFees(name: string, feeType: string, academicYear: string
     });
     if (res.status !== 200) return retired;
     for (const fs of res.data?.items ?? []) {
-      if (fs.name === name && typeof fs.description === 'string' && fs.description.includes(SMOKE_MARKER)) {
+      const ours =
+        typeof fs.description === 'string' &&
+        (fs.description.includes(SMOKE_MARKER) || fs.description.trim() === legacyDescription);
+      if (fs.name === name && ours) {
         const del = await api.delete(financePath(`/fee-structures/${fs.feeStructureId || fs.id}`));
         if (del.status >= 200 && del.status < 300) retired++;
       }
@@ -341,10 +351,11 @@ async function main() {
   await runStep('Create tuition fee structure (annual, NPR 50000, 13% VAT)', async () => {
     // Step 6 re-versions this fee to 55000, so an earlier run's copy is
     // never identical to this create; retire it rather than add another.
-    const retired = await retireOwnFees('Annual Tuition Fee - Class 1-10', 'tuition', '2082-2083');
+    const description = 'Annual tuition fee for all classes (Grade 1 through 10) as per school board guidelines';
+    const retired = await retireOwnFees('Annual Tuition Fee - Class 1-10', 'tuition', '2082-2083', description);
     const res = await api.post(financePath('/fee-structures'), {
       name: 'Annual Tuition Fee - Class 1-10',
-      description: `Annual tuition fee for all classes (Grade 1 through 10) as per school board guidelines ${SMOKE_MARKER}`,
+      description: `${description} ${SMOKE_MARKER}`,
       academicYear: '2082-2083',
       academicYearId: ACADEMIC_YEAR_ID || undefined,
       feeType: 'tuition',
@@ -371,10 +382,11 @@ async function main() {
   await runStep('Create admission fee structure (one_time, NPR 5000, no tax)', async () => {
     // One-time fees bill once a year, so reusing last run's copy would make
     // this run's invoice a duplicate; retire it and create a fresh one.
-    const retired = await retireOwnFees('New Admission Fee', 'admission', '2082-2083');
+    const description = 'One-time admission processing fee for new students joining the school';
+    const retired = await retireOwnFees('New Admission Fee', 'admission', '2082-2083', description);
     const res = await api.post(financePath('/fee-structures'), {
       name: 'New Admission Fee',
-      description: `One-time admission processing fee for new students joining the school ${SMOKE_MARKER}`,
+      description: `${description} ${SMOKE_MARKER}`,
       academicYear: '2082-2083',
       academicYearId: ACADEMIC_YEAR_ID || undefined,
       feeType: 'admission',
