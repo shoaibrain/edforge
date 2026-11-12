@@ -663,7 +663,12 @@ export class IdentityClientService {
         this.roleCache.set(cacheKey, { data: null, cachedAt: Date.now() });
         return null;
       }
-      throw error;
+      // Fail closed, but as a retryable 503 rather than a raw 500.
+      this.logger.warn({ action: 'identity.role_lookup_failed', status: error.response?.status, reason: error.message });
+      throw new ServiceUnavailableException({
+        code: FinanceErrors.IDENTITY_UNAVAILABLE,
+        message: 'The role check could not be completed; try again',
+      });
     }
   }
 
