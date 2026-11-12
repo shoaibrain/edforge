@@ -29,7 +29,7 @@
 import * as React from 'react';
 import { Page as RpdfPage, Image as RpdfImage, View, StyleSheet } from '@react-pdf/renderer';
 import { DEFAULT_MARGINS_MM, DEFAULT_COLORS, DEFAULT_FONT_SIZE } from '../core/theme';
-import { FONT_FAMILY_LATIN, type ImageSource } from '../core/fonts';
+import { MIXED_SCRIPT_FONT_STACK, type ImageSource } from '../core/fonts';
 
 export type PageSize = 'A4' | 'A5' | 'LETTER';
 export type Orientation = 'portrait' | 'landscape';
@@ -77,12 +77,10 @@ export interface PageProps {
 
 const mm = (value: number) => `${value}mm`;
 
-// react-pdf does NOT support CSS-style font-fallback chains. The page default
-// is Latin; Devanagari text runs MUST explicitly set fontFamily to
-// 'Noto Sans Devanagari' (use `pickFontFamily(text)` helper from core/fonts).
+// The mixed-script stack, so text that names no family still prints Devanagari.
 const baseStyles = StyleSheet.create({
   page: {
-    fontFamily: FONT_FAMILY_LATIN,
+    fontFamily: [...MIXED_SCRIPT_FONT_STACK],
     fontSize: DEFAULT_FONT_SIZE.md,
     color: DEFAULT_COLORS.text,
     backgroundColor: DEFAULT_COLORS.background,

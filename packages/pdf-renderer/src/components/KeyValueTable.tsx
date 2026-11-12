@@ -12,6 +12,7 @@ import * as React from 'react';
 import { View, Text, StyleSheet } from '@react-pdf/renderer';
 import { DEFAULT_COLORS, DEFAULT_FONT_SIZE, DEFAULT_SPACING } from '../core/theme';
 import { pickFontFamily } from '../core/fonts';
+import { toPrintable } from '../core/text';
 
 export interface KeyValueEntry {
   label: string;
@@ -61,7 +62,7 @@ export const KeyValueTable: React.FC<KeyValueTableProps> = ({
     <View style={styles.container}>
       {visible.map((entry, idx) => {
         const valueStr =
-          entry.value === null || entry.value === undefined ? '' : String(entry.value);
+          entry.value === null || entry.value === undefined ? '' : toPrintable(String(entry.value));
         return (
           <View key={idx} style={styles.row}>
             <Text style={[styles.label, { flex: labelFlex, fontFamily: pickFontFamily(entry.label) }]}>

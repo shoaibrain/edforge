@@ -12,6 +12,8 @@ import type { LedgerEntryEntity } from '../common/entities/ledger-entry.entity';
 import { FALLBACK_DEFAULTS } from '@aibrains/shared-types';
 import type { AccountStatement, StatementLine } from '@aibrains/shared-types';
 import { FinanceErrors } from '../common/errors/finance-errors';
+import { localIsoDate } from '../common/utils/local-date.util';
+import { inWriteOrder } from '../common/utils/ledger-order.util';
 
 const STATEMENT_PAGE_SIZE = 250;
 /**
@@ -34,10 +36,6 @@ const LEDGER_RANGE_START = 'LEDGER#';
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
-}
-
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
 }
 
 function firstOfMonth(date: string): string {
@@ -79,13 +77,13 @@ export class StatementsService {
    * `account.balance` is a cached projection of that same sum, so it is
    * cross-checked below but is never an input — `sumBefore` has the why.
    *
+   * Lines are in the order they were written (`inWriteOrder`). Summed forward
+   * in the index's uuid order, a day with a payment read before its invoice
+   * shows a running balance far below zero.
+   *
    * Each line's displayed balance is recomputed forward from
-   * `previousBalance` rather than read off the entry. That matters because
-   * the ledger's sort key is
-   * `LEDGER#{date}#{uuid}`: entries sharing a date come back in uuid order,
-   * which need not be the order they were written, so their *stored*
-   * running balances can read out of sequence within a day. Recomputing
-   * makes the column monotonic and the statement internally consistent.
+   * `previousBalance` rather than read off the entry, so the column agrees
+   * with the figures above it whatever the stored balances say.
    */
   async getStatement(
     schoolId: string,
@@ -111,7 +109,8 @@ export class StatementsService {
       }
     }
 
-    const to = options.to ?? todayIso();
+    const today = await this.schoolToday(context);
+    const to = options.to ?? today;
     const from = options.from ?? firstOfMonth(to);
     if (from > to) {
       throw new BadRequestException({
@@ -130,7 +129,6 @@ export class StatementsService {
       from,
       to,
     );
-
     const before = await this.sumBefore(client, partition, accountId, from);
 
     const periodCharges = round2(entries.reduce((s, e) => s + e.debit, 0));
@@ -151,7 +149,7 @@ export class StatementsService {
     // matching ledger row — a real defect. Surface it instead of reconciling
     // it: the statement is self-consistent either way, and quietly papering
     // over the second case is exactly how it would stay hidden.
-    if (complete && to >= todayIso() && Math.abs(closingBalance - account.balance) > 0.01) {
+    if (complete && to >= today && Math.abs(closingBalance - account.balance) > 0.01) {
       this.logger.warn(
         `getStatement: ledger-derived closing ${closingBalance} != account.balance ` +
           `${account.balance} (account=${accountId}) — GSI read lag, or a balance ` +
@@ -160,7 +158,7 @@ export class StatementsService {
     }
 
     let running = previousBalance;
-    const lines: StatementLine[] = entries.map((e) => {
+    const lines: StatementLine[] = inWriteOrder(entries, previousBalance).map((e) => {
       running = round2(running + e.debit - e.credit);
       return {
         date: e.date,
@@ -170,6 +168,8 @@ export class StatementsService {
         debit: e.debit,
         credit: e.credit,
         balance: running,
+        entryId: e.entryId,
+        createdAt: e.createdAt,
       };
     });
 
@@ -441,6 +441,15 @@ export class StatementsService {
         `statement marked truncated`,
     );
     return { delta: round2(delta), complete: false };
+  }
+
+  /**
+   * Today in the school's timezone, so the default period ends on the same
+   * day the ledger dates its entries by. Falls back to the UTC day when
+   * identity cannot say.
+   */
+  private async schoolToday(context: RequestContext): Promise<string> {
+    return localIsoDate(await this.identityClient.getTenantTimezone(context));
   }
 
   /**

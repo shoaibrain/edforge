@@ -33,8 +33,10 @@ import { LineItemTable, type LineItem } from '../components/LineItemTable';
 import { TotalsBlock } from '../components/TotalsBlock';
 import { SignatureLine } from '../components/SignatureLine';
 import { t, type Lang } from '../core/i18n';
-import { formatDate, formatNumber, formatCurrency } from '../core/format';
+import { formatDate, formatCurrency } from '../core/format';
+import { contentHeightPt, contentWidthPt } from '../core/measure';
 import { pickFontFamily } from '../core/fonts';
+import { toPrintable } from '../core/text';
 import { DEFAULT_COLORS, DEFAULT_FONT_SIZE, DEFAULT_SPACING } from '../core/theme';
 import type {
   DocumentComponentProps,
@@ -231,15 +233,15 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
   const langs = template.labelLanguages;
   const isDualLang = langs.length >= 2;
 
-  const numberGrouping = template.numberFormat === 'auto-from-workspace'
-    ? 'western'
-    : template.numberFormat;
-  const renderNumber = (v: number | undefined): string => formatNumber(v ?? 0, numberGrouping);
   const renderCurrency = (v: number): string =>
     formatCurrency(v, data.currency, {
       locale: settings.defaultLocale,
       showSymbol: template.currencyDisplay === 'symbol',
     });
+  // Rows use the totals' formatter without the symbol, so they add up to the
+  // subtotal printed under them (and carry paisa, which formatNumber drops).
+  const renderMoney = (v: number): string =>
+    formatCurrency(v, data.currency, { locale: settings.defaultLocale, showSymbol: false });
 
   const headerConfig = {
     showLogo: template.header.showLogo,
@@ -393,7 +395,7 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
             is present. Section title is dual-language for parity with the
             primary metadata block. */}
         {paymentEntries.length > 0 && (
-          <View style={styles.metaBlock}>
+          <View style={styles.metaBlock} wrap={false}>
             <DualLabel
               primary={buildPrimary('paymentDetailsTitle', langs)}
               secondary={buildSecondary('paymentDetailsTitle', langs)}
@@ -415,42 +417,45 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
             taxAmount: buildPrimary('taxAmount', langs),
             total: buildPrimary('total', langs),
           }}
-          renderNumber={renderNumber}
-        />
-
-        <TotalsBlock
-          entries={{
-            subtotal: data.subtotal,
-            taxTotal: data.taxTotal,
-            discountTotal: data.discountTotal,
-            grandTotal: data.grandTotal,
-            amountPaid: data.paidAmount,
-            // amountDue intentionally omitted — by definition a receipt
-            // documents an applied payment; there is no "amount due" line.
-            amountDue: undefined,
-          }}
-          visibility={{
-            showSubtotal: template.totalsSection.showSubtotal,
-            showTaxTotal: template.totalsSection.showTaxTotal,
-            showDiscountTotal: template.totalsSection.showDiscountTotal,
-            showAmountPaid: true,
-            showAmountDue: false,
-          }}
-          labels={{
-            subtotal: buildPrimary('subtotal', langs),
-            taxTotal: buildPrimary('totalTax', langs),
-            discountTotal: buildPrimary('totalDiscount', langs),
-            grandTotal: buildPrimary('grandTotal', langs),
-            amountPaid: buildPrimary('paidAmount', langs),
-            amountDue: '',
-          }}
-          renderCurrency={renderCurrency}
+          renderMoney={renderMoney}
+          contentWidth={contentWidthPt(template.pageSize, template.orientation, margins)}
+          contentHeight={contentHeightPt(template.pageSize, template.orientation, margins)}
+          footer={
+            <TotalsBlock
+              entries={{
+                subtotal: data.subtotal,
+                taxTotal: data.taxTotal,
+                discountTotal: data.discountTotal,
+                grandTotal: data.grandTotal,
+                amountPaid: data.paidAmount,
+                // amountDue intentionally omitted — by definition a receipt
+                // documents an applied payment; there is no "amount due" line.
+                amountDue: undefined,
+              }}
+              visibility={{
+                showSubtotal: template.totalsSection.showSubtotal,
+                showTaxTotal: template.totalsSection.showTaxTotal,
+                showDiscountTotal: template.totalsSection.showDiscountTotal,
+                showAmountPaid: true,
+                showAmountDue: false,
+              }}
+              labels={{
+                subtotal: buildPrimary('subtotal', langs),
+                taxTotal: buildPrimary('totalTax', langs),
+                discountTotal: buildPrimary('totalDiscount', langs),
+                grandTotal: buildPrimary('grandTotal', langs),
+                amountPaid: buildPrimary('paidAmount', langs),
+                amountDue: '',
+              }}
+              renderCurrency={renderCurrency}
+            />
+          }
         />
 
         {/* Tax-breakdown — PABSON VAT compliance. Skip when no entries
             resolve (small schools without PAN/VAT registration). */}
         {taxEntries.length > 0 && (
-          <View style={styles.metaBlock}>
+          <View style={styles.metaBlock} wrap={false}>
             <DualLabel
               primary={buildPrimary('taxBreakdownTitle', langs)}
               secondary={buildSecondary('taxBreakdownTitle', langs)}
@@ -460,19 +465,19 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
         )}
 
         {data.notes && (
-          <View style={styles.notesBlock}>
+          <View style={styles.notesBlock} wrap={false}>
             <DualLabel
               primary={buildPrimary('notes', langs)}
               secondary={buildSecondary('notes', langs)}
             />
             <Text style={[styles.notesText, { fontFamily: pickFontFamily(data.notes) }]}>
-              {data.notes.length > 500 ? `${data.notes.slice(0, 500)}…` : data.notes}
+              {toPrintable(data.notes.length > 500 ? `${data.notes.slice(0, 500)}…` : data.notes)}
             </Text>
           </View>
         )}
 
         {template.footer.showThankYou && (
-          <View style={styles.thankYouBlock}>
+          <View style={styles.thankYouBlock} wrap={false}>
             <Text
               style={[styles.thankYouText, { fontFamily: pickFontFamily(buildPrimary('thankYou', langs)) }]}
             >

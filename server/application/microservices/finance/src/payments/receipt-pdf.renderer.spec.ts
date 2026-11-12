@@ -16,7 +16,7 @@
  * (Devanagari shaping, dual-language, BS dates, watermark canaries).
  */
 
-import { renderReceiptToPdfBuffer } from './receipt-pdf.renderer';
+import { buildReceiptDocumentData, renderReceiptToPdfBuffer } from './receipt-pdf.renderer';
 import type { ReceiptTemplateConfig } from '@aibrains/pdf-renderer';
 import type { PaymentEntity } from '../common/entities/payment.entity';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
@@ -300,6 +300,25 @@ describe('renderReceiptToPdfBuffer (Sprint C.1.6)', () => {
     },
     30_000,
   );
+
+  it('PD.2.4 — the Applied note names each target in words the receipt font can print', () => {
+    const data = buildReceiptDocumentData({
+      payment: fixturePayment({
+        amount: 3000,
+        applications: [
+          { targetType: 'invoice', invoiceId: invoiceId, amount: 2000 },
+          { targetType: 'opening_balance', amount: 1000 },
+        ],
+      }),
+      invoice: fixtureInvoice(),
+      branding: null,
+      urls: undefined,
+      templateConfig: pabsonReceiptTemplate(),
+      locale: 'en-US',
+    });
+    expect(data.notes).toMatch(/^Applied: .+ to invoice \S+; .+ to previous balance \(carry-forward\)\.$/);
+    expect(data.notes).not.toContain('→');
+  });
 
   it(
     'PD.2.4 — single-invoice payment with applications=[invoice] ⇒ no Applied note (existing layout already names invoice)',

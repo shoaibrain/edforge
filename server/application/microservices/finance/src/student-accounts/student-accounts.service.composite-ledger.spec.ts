@@ -65,7 +65,7 @@ function buildService(): StudentAccountsService {
   const dynamoDBClient: any = {
     getTableName: () => 'edforge-finance-basic',
   };
-  const identityClient: any = {};
+  const identityClient: any = { getTenantTimezone: jest.fn().mockResolvedValue(null) };
   // PD.1.4 adds FinanceAuditService as the 3rd constructor arg.
   // The composite helper does not emit audit events; a stub suffices.
   const financeAudit: any = { emit: jest.fn().mockResolvedValue(undefined) };
@@ -79,10 +79,10 @@ describe('buildCompositeLedgerTransactItems — PD.1.3 N-ledger / single-account
     service = buildService();
   });
 
-  it('1 input ⇒ behaves like the existing single-row helper (debit case)', () => {
+  it('1 input ⇒ behaves like the existing single-row helper (debit case)', async () => {
     const account = makeAccount({ balance: 0 });
     const { ledgerEntries, items, summedDelta } =
-      service.buildCompositeLedgerTransactItems(
+      await service.buildCompositeLedgerTransactItems(
         account,
         [
           {
@@ -116,10 +116,10 @@ describe('buildCompositeLedgerTransactItems — PD.1.3 N-ledger / single-account
     expect(update.UpdateExpression).not.toMatch(/lastPaymentDate/);
   });
 
-  it('2 inputs with opposite signs (invoice debit + payment credit) ⇒ correct summed delta + lastPaymentDate', () => {
+  it('2 inputs with opposite signs (invoice debit + payment credit) ⇒ correct summed delta + lastPaymentDate', async () => {
     const account = makeAccount({ balance: 0, totalPaid: 0 });
     const { ledgerEntries, items, summedDelta } =
-      service.buildCompositeLedgerTransactItems(
+      await service.buildCompositeLedgerTransactItems(
         account,
         [
           {
@@ -159,7 +159,7 @@ describe('buildCompositeLedgerTransactItems — PD.1.3 N-ledger / single-account
     expect(update.UpdateExpression).toMatch(/lastPaymentDate = :payDate/);
   });
 
-  it('3 inputs summed delta is correct (PD.2.3 split payment scenario)', () => {
+  it('3 inputs summed delta is correct (PD.2.3 split payment scenario)', async () => {
     // Scenario: 1 invoice for 2000, then 1 payment of 3000 that
     // settles the invoice + applies remainder to opening balance.
     // In Sprint PD.2.3 this composes as ledger entries:
@@ -167,7 +167,7 @@ describe('buildCompositeLedgerTransactItems — PD.1.3 N-ledger / single-account
     //   2. payment credit 2000  (allocated to invoice)
     //   3. payment credit 1000  (allocated to opening_balance)
     const account = makeAccount({ balance: 5000 }); // 5k opening balance already booked
-    const { items, summedDelta } = service.buildCompositeLedgerTransactItems(
+    const { items, summedDelta } = await service.buildCompositeLedgerTransactItems(
       account,
       [
         { entryType: 'invoice', referenceId: 'inv-1', description: 'INV-1', debit: 2000, credit: 0 },
@@ -185,9 +185,9 @@ describe('buildCompositeLedgerTransactItems — PD.1.3 N-ledger / single-account
     expect(update.ExpressionAttributeValues[':newTotalPaid']).toBe(3000); // 2000 + 1000
   });
 
-  it('account Update version check uses the entity version + bumps by 1', () => {
+  it('account Update version check uses the entity version + bumps by 1', async () => {
     const account = makeAccount({ version: 7 });
-    const { items } = service.buildCompositeLedgerTransactItems(
+    const { items } = await service.buildCompositeLedgerTransactItems(
       account,
       [{ entryType: 'opening_balance', referenceId: 'r', description: 'd', debit: 100, credit: 0 }],
       makeCtx(),
@@ -200,15 +200,15 @@ describe('buildCompositeLedgerTransactItems — PD.1.3 N-ledger / single-account
     expect(update.UpdateExpression).toMatch(/#v = #v \+ :one/);
   });
 
-  it('empty inputs[] ⇒ throws (defensive — caller must always provide at least one entry)', () => {
-    expect(() =>
+  it('empty inputs[] ⇒ throws (defensive — caller must always provide at least one entry)', async () => {
+    await expect(
       service.buildCompositeLedgerTransactItems(makeAccount(), [], makeCtx()),
-    ).toThrow(/must contain at least one ledger entry/);
+    ).rejects.toThrow(/must contain at least one ledger entry/);
   });
 
-  it('ledger entries appear in insertion order in the items array (predictable for review + receipts)', () => {
+  it('ledger entries appear in insertion order in the items array (predictable for review + receipts)', async () => {
     const account = makeAccount({ balance: 0 });
-    const { items } = service.buildCompositeLedgerTransactItems(
+    const { items } = await service.buildCompositeLedgerTransactItems(
       account,
       [
         { entryType: 'invoice', referenceId: 'inv-A', description: 'A', debit: 100, credit: 0 },
@@ -225,11 +225,11 @@ describe('buildCompositeLedgerTransactItems — PD.1.3 N-ledger / single-account
     expect((items[3] as any).Update).toBeDefined();
   });
 
-  it('balance running-total per entry matches summed application (running balance invariant)', () => {
+  it('balance running-total per entry matches summed application (running balance invariant)', async () => {
     // Starting balance: 1000. Apply +500, −200, +300.
     // Expected per-entry balances: 1500, 1300, 1600.
     const account = makeAccount({ balance: 1000 });
-    const { ledgerEntries } = service.buildCompositeLedgerTransactItems(
+    const { ledgerEntries } = await service.buildCompositeLedgerTransactItems(
       account,
       [
         { entryType: 'invoice', referenceId: '1', description: '1', debit: 500, credit: 0 },
@@ -242,5 +242,19 @@ describe('buildCompositeLedgerTransactItems — PD.1.3 N-ledger / single-account
     expect(ledgerEntries[0].balance).toBe(1500);
     expect(ledgerEntries[1].balance).toBe(1300);
     expect(ledgerEntries[2].balance).toBe(1600);
+  });
+
+  it('stamps one time on every entry of the transaction and numbers them in order', async () => {
+    const { ledgerEntries } = await service.buildCompositeLedgerTransactItems(
+      makeAccount({ balance: 0 }),
+      [
+        { entryType: 'adjustment', referenceId: 'pay-1', description: 'void', debit: 0, credit: -400 },
+        { entryType: 'write_off', referenceId: 'inv-1', description: 'still written off', debit: -400, credit: 0 },
+      ],
+      makeCtx(),
+    );
+
+    expect(new Set(ledgerEntries.map((e) => e.createdAt)).size).toBe(1);
+    expect(ledgerEntries.map((e) => e.seq)).toEqual([0, 1]);
   });
 });
