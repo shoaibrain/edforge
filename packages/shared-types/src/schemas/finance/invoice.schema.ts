@@ -6,7 +6,7 @@
  */
 
 import { z } from 'zod';
-import { invoiceStatusEnum, currencyEnum, amountOrZeroSchema, taxRateSchema, feeTypeEnum } from './common';
+import { invoiceStatusEnum, currencyEnum, amountOrZeroSchema, taxRateSchema, feeTypeEnum, moneyAmount } from './common';
 import { uuidSchema, dateSchema } from '../common';
 
 // ============================================================================
@@ -213,7 +213,7 @@ export type AdHocFeeType = z.infer<typeof adHocFeeTypeEnum>;
 
 export const customLineItemSchema = z.object({
   name: z.string().min(1).max(120),
-  amount: z.number().min(0),
+  amount: moneyAmount({ allowZero: true }),
   /**
    * Required. Free text plus an arbitrary amount is how a receivable gets
    * billed as revenue; forcing a declared type makes the illegitimate line
@@ -233,7 +233,7 @@ export const generateInvoiceSchema = z.object({
   notes: z.string().max(500).optional(),
   discounts: z.array(z.object({
     feeStructureId: uuidSchema,
-    amount: z.number().positive(),
+    amount: moneyAmount(),
     reason: z.string().max(200).optional(),
   })).optional(),
   autoIssue: z.boolean().optional(),
@@ -379,7 +379,7 @@ export const updateInvoiceSchema = z.object({
   dueDate: dateSchema.optional(),
   discounts: z.array(z.object({
     lineItemId: uuidSchema,
-    amount: z.number().positive(),
+    amount: moneyAmount(),
     reason: z.string().max(200).optional(),
   })).optional(),
 });
