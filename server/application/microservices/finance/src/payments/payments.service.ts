@@ -62,6 +62,7 @@ import { refundWouldStrandMoney } from './payment-shape';
 import { addOpeningSettlement } from './opening-settlement';
 import { gatewayDisplayName } from './gateway-display';
 import { requestHash } from '../common/utils/request-hash';
+import { addMoney, cmpMoney, subMoney, sumMoney } from '../common/utils/money';
 import { FinanceErrors } from '../common/errors/finance-errors';
 
 /**
@@ -225,9 +226,10 @@ export class PaymentsService {
     const openingSettled = account.openingBalanceSettled ?? 0;
     const openingRemaining = Math.max(0, openingTotal - openingSettled);
 
-    const toInvoice = Math.min(dto.amount, invoice.amountDue);
-    const toOpening = Math.min(dto.amount - toInvoice, openingRemaining);
-    const leftover = dto.amount - toInvoice - toOpening;
+    // FIN-3.11 — allocation in paisa, so a leftover of 1e-14 never refuses a payment.
+    const toInvoice = Math.min(dto.amount, round2(invoice.amountDue));
+    const toOpening = Math.min(subMoney(dto.amount, toInvoice), round2(openingRemaining));
+    const leftover = subMoney(subMoney(dto.amount, toInvoice), toOpening);
 
     if (leftover > 0) {
       // Plan §PD.2.3 case 5: overpayment beyond invoice + opening is
@@ -2689,12 +2691,14 @@ export class PaymentsService {
     }
 
     const existingRefunds = existing.refunds ?? [];
-    const totalRefunded = existingRefunds.reduce((sum, r) => sum + (r.status === 'completed' ? r.amount : 0), 0);
-    if (totalRefunded + dto.amount > existing.amount) {
+    // FIN-3.11 — in paisa: 50.10 + 50.20 is 100.30, not 100.30000000000001.
+    const totalRefunded = sumMoney(existingRefunds, r => (r.status === 'completed' ? r.amount : 0));
+    const refundable = subMoney(existing.amount, totalRefunded);
+    if (cmpMoney(dto.amount, refundable) > 0) {
       throw new BadRequestException({
         code: FinanceErrors.PAYMENT_REFUND_EXCEEDS_AMOUNT,
-        message: `Refund amount (${dto.amount}) exceeds refundable amount (${existing.amount - totalRefunded})`,
-        params: { refundAmount: dto.amount, refundableAmount: existing.amount - totalRefunded },
+        message: `Refund amount (${dto.amount}) exceeds refundable amount (${refundable})`,
+        params: { refundAmount: dto.amount, refundableAmount: refundable },
       });
     }
 
@@ -2704,7 +2708,7 @@ export class PaymentsService {
     // split payments. Operator workaround for partial: void the
     // payment + re-record at the desired amount.
     const isSplitPayment = (existing.applications ?? []).some(a => a.targetType === 'opening_balance');
-    if (isSplitPayment && dto.amount < existing.amount - totalRefunded) {
+    if (isSplitPayment && cmpMoney(dto.amount, refundable) < 0) {
       throw new BadRequestException({
         code: FinanceErrors.PAYMENT_REFUND_SPLIT_PARTIAL_UNSUPPORTED,
         message:
@@ -2727,7 +2731,7 @@ export class PaymentsService {
       (a): a is Extract<PaymentApplication, { targetType: 'invoice' }> => a.targetType === 'invoice',
     );
     const isMultiTargetRefund = !existing.invoiceId && refundInvoiceApps.length >= 2;
-    if (isMultiTargetRefund && dto.amount < existing.amount - totalRefunded) {
+    if (isMultiTargetRefund && cmpMoney(dto.amount, refundable) < 0) {
       throw new BadRequestException({
         code: FinanceErrors.PAYMENT_REFUND_MULTI_TARGET_PARTIAL_UNSUPPORTED,
         message:
@@ -2752,8 +2756,8 @@ export class PaymentsService {
     };
 
     const newRefunds = [...existingRefunds, refund];
-    const newTotalRefunded = totalRefunded + dto.amount;
-    const newStatus = newTotalRefunded >= existing.amount ? 'refunded' : 'partially_refunded';
+    const newTotalRefunded = addMoney(totalRefunded, dto.amount);
+    const newStatus = cmpMoney(newTotalRefunded, existing.amount) >= 0 ? 'refunded' : 'partially_refunded';
 
     this.logger.log({
       action: 'payment.refunding',

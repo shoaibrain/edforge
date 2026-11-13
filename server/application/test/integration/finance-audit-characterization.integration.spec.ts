@@ -672,7 +672,7 @@ describe('finance audit characterization (real local DynamoDB)', () => {
      * F-05. The same float arithmetic in the refund ceiling: 50.10 + 50.20 is
      * 100.30000000000001, which is "more than" the 100.30 that was paid.
      */
-    it.failing('F-05 a payment of 100.30 can be refunded as 50.10 and then 50.20', async () => {
+    it('F-05 a payment of 100.30 can be refunded as 50.10 and then 50.20 (fixed by FIN-3.11)', async () => {
       const s = await newStudent();
       const inv = await issueInvoice(s, 100.3);
       const p = await pay(inv, 100.3);
