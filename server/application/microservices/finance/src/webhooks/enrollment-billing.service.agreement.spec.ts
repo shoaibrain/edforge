@@ -107,6 +107,7 @@ describe('EnrollmentBillingService — agreement pricing on the webhook path (FB
       getClient: jest.fn().mockResolvedValue({}),
       getItem: jest.fn().mockResolvedValue(null),
       putItem: jest.fn().mockResolvedValue(undefined),
+      claimUniqueKey: jest.fn().mockResolvedValue(undefined),
       // BH-1.1 — agreement-priced invoices persist via a lock+invoice transact.
       transactWrite: jest.fn().mockResolvedValue(undefined),
       getTableName: jest.fn().mockReturnValue('edforge-finance-test'),

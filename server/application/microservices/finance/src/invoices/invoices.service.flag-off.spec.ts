@@ -110,6 +110,7 @@ describe('EPIC-FB FB-3.9 — flag-off suite', () => {
       getClient: jest.fn().mockResolvedValue({}),
       getItem: jest.fn().mockResolvedValue(null),
       putItem: jest.fn().mockResolvedValue(undefined),
+      claimUniqueKey: jest.fn().mockResolvedValue(undefined),
       queryGSI: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     };
     agreementResolver = {

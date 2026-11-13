@@ -129,6 +129,7 @@ function harness(state: {
       return studentId ? { balance: state.balances![studentId] } : null;
     }),
     putItem: jest.fn().mockResolvedValue(undefined),
+    claimUniqueKey: jest.fn().mockResolvedValue(undefined),
     transactWrite: jest.fn().mockResolvedValue(undefined),
     getTableName: jest.fn().mockReturnValue('edforge-finance-test'),
     queryGSI: jest.fn(async (...args: any[]) => {
@@ -679,6 +680,38 @@ describe("bulkPreview detail=lines — another school's student (review A8)", ()
     expect(row.error).toContain('try again');
     expect(res.totals).toMatchObject({ invoices: 1 });
     expect(h.identityClient.getStudentInfo).toHaveBeenCalledWith(S4, expect.anything(), { strict: true });
+  });
+});
+
+describe('invoice-number uniqueness (FIN-2.18, F-10.5)', () => {
+  const claimsInMemory = (h: ReturnType<typeof harness>) => {
+    const claimed = new Set<string>();
+    h.dynamoDBClient.claimUniqueKey = jest.fn(async (_c: unknown, item: { entityKey: string }) => {
+      if (claimed.has(item.entityKey)) throw Object.assign(new Error('exists'), { name: 'ConditionalCheckFailedException' });
+      claimed.add(item.entityKey);
+    });
+    return claimed;
+  };
+
+  it('claims INVOICE_NUMBER#{school}#{number} before the invoice is written', async () => {
+    const h = harness();
+    const claimed = claimsInMemory(h);
+    await h.service.generate(SCHOOL_ID, dto({ studentId: S2 }), ctx);
+    const [e] = h.written();
+    expect([...claimed]).toEqual([`INVOICE_NUMBER#${SCHOOL_ID}#${e.invoiceNumber}`]);
+    expect(h.dynamoDBClient.claimUniqueKey.mock.calls[0][1]).toMatchObject({ entityType: 'INVOICE_NUMBER', invoiceId: e.invoiceId });
+  });
+
+  it('a number already in use is refused with 409 DUPLICATE_INVOICE_NUMBER and no second invoice is written', async () => {
+    const h = harness();
+    claimsInMemory(h);
+    h.sequenceService.nextInvoiceNumber.mockResolvedValue('INV-SAME-2611-0001');
+    await h.service.generate(SCHOOL_ID, dto({ studentId: S2 }), ctx);
+    await expect(h.service.generate(SCHOOL_ID, dto({ studentId: S2, billingPeriod: 'Second Term' }), ctx)).rejects.toMatchObject({
+      status: 409,
+      response: expect.objectContaining({ code: 'DUPLICATE_INVOICE_NUMBER', params: { invoiceNumber: 'INV-SAME-2611-0001' } }),
+    });
+    expect(h.written()).toHaveLength(1);
   });
 });
 

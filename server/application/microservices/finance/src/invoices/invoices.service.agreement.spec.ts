@@ -145,6 +145,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       getClient: jest.fn().mockResolvedValue({}),
       getItem: jest.fn().mockResolvedValue(null),
       putItem: jest.fn().mockResolvedValue(undefined),
+      claimUniqueKey: jest.fn().mockResolvedValue(undefined),
       // BH-1.1 — agreement-priced invoices persist via a lock+invoice
       // transactWrite; standard invoices still use the bare putItem.
       transactWrite: jest.fn().mockResolvedValue(undefined),

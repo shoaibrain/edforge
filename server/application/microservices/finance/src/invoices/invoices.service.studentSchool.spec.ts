@@ -64,6 +64,7 @@ describe('InvoicesService — a student of another school is refused (FIN-1.12)'
       getClient: jest.fn().mockResolvedValue({}),
       getItem: jest.fn().mockResolvedValue(null),
       putItem: jest.fn().mockResolvedValue(undefined),
+      claimUniqueKey: jest.fn().mockResolvedValue(undefined),
       query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     };
     identityClient = {
@@ -210,6 +211,7 @@ describe('InvoicesService.generateForBulkWorker — a student of another school 
       getClient: jest.fn().mockResolvedValue({}),
       getItem: jest.fn().mockResolvedValue(null),
       putItem: jest.fn(),
+      claimUniqueKey: jest.fn().mockResolvedValue(undefined),
       query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
       transactWrite: jest.fn(),
     };

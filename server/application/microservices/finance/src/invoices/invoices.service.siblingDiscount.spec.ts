@@ -102,6 +102,7 @@ describe('InvoicesService — sibling discount evaluator (FB-5.2)', () => {
       getClient: jest.fn().mockResolvedValue({}),
       getItem: jest.fn().mockResolvedValue(null),
       putItem: jest.fn().mockResolvedValue(undefined),
+      claimUniqueKey: jest.fn().mockResolvedValue(undefined),
       // BH-1.1 — the agreement-precedence test writes via transactWrite.
       transactWrite: jest.fn().mockResolvedValue(undefined),
       getTableName: jest.fn().mockReturnValue('edforge-finance-test'),

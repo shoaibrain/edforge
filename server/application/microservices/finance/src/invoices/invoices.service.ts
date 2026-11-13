@@ -1430,6 +1430,35 @@ export class InvoicesService {
    * `AGREEMENT_ACTIVE` the read-time guard throws (the guard remains the
    * friendly fast-path; the lock is the race-proof backstop).
    */
+  /**
+   * F-10.5: claims the invoice number at the school before the invoice is
+   * written, so two invoices can never carry the same number (a month
+   * boundary or a counter reset used to reissue numbers). Claim first, then
+   * write: a number whose invoice write then fails stays claimed and is never
+   * reissued, because the sequence only moves forward.
+   */
+  private async claimInvoiceNumber(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    entity: InvoiceEntity,
+  ): Promise<void> {
+    try {
+      await this.dynamoDBClient.claimUniqueKey(client, {
+        tenantId: entity.tenantId,
+        entityKey: EntityKeyBuilder.invoiceNumber(entity.schoolId, entity.invoiceNumber),
+        entityType: 'INVOICE_NUMBER',
+        invoiceId: entity.invoiceId,
+        createdAt: entity.createdAt,
+      });
+    } catch (error: any) {
+      if (error?.name !== 'ConditionalCheckFailedException') throw error;
+      throw new ConflictException({
+        code: FinanceErrors.DUPLICATE_INVOICE_NUMBER,
+        message: `Invoice number ${entity.invoiceNumber} is already in use at this school; nothing was written`,
+        params: { invoiceNumber: entity.invoiceNumber },
+      });
+    }
+  }
+
   private async persistInvoiceWithAgreementLock(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
     entity: InvoiceEntity,
@@ -2194,6 +2223,7 @@ export class InvoicesService {
     //   3. plain standard (no agreement, no bypass) → bare putItem — the
     //      GOLDEN path, byte-identical output (goldens carry zero agreements,
     //      so no bypass marker → this branch).
+    await this.claimInvoiceNumber(client, entity);
     if (agreementPlan) {
       await this.persistInvoiceWithAgreementLock(client, entity, agreementPlan, context);
     } else if (bypassMarker) {
@@ -5003,6 +5033,7 @@ export class InvoicesService {
     //   2. bypass marker → transactWrite([invoicePut, auditPut]) — atomic
     //      queryable finance.agreement.bypassed row (BH-1.2/1.3).
     //   3. plain standard → bare putItem (golden path).
+    await this.claimInvoiceNumber(client, entity);
     if (agreementPlan) {
       await this.persistInvoiceWithAgreementLock(client, entity, agreementPlan, context);
     } else if (bypassMarker) {

@@ -72,6 +72,18 @@ export class DynamoDBClientService implements OnApplicationShutdown {
     return this.systemClient;
   }
 
+  /**
+   * Writes `item` only if no row has its key yet; a row that exists throws
+   * ConditionalCheckFailedException. For uniqueness claims (invoice numbers).
+   */
+  async claimUniqueKey(client: DynamoDBDocumentClient, item: Record<string, any> & { tenantId: string; entityKey: string }): Promise<void> {
+    await client.send(new PutCommand({
+      TableName: this.tableName,
+      Item: item,
+      ConditionExpression: 'attribute_not_exists(entityKey)',
+    }));
+  }
+
   async putItem<T extends Record<string, any>>(
     client: DynamoDBDocumentClient,
     item: T,
