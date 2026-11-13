@@ -686,7 +686,7 @@ describe('finance audit characterization (real local DynamoDB)', () => {
      * manual payment's `paidDate` is any string at all; it is stored as
      * `paidAt` and becomes part of an index sort key.
      */
-    it.failing('F-06 amounts finer than one paisa are refused at the boundary', () => {
+    it('F-06 amounts finer than one paisa are refused at the boundary (payments and refunds: FIN-3.13)', () => {
       const base = { invoiceId: '00000000-0000-4000-8000-000000000001', gateway: 'cash' };
       expect(recordManualPaymentSchema.safeParse({ ...base, amount: 10.005 }).success).toBe(false);
       expect(createRefundSchema.safeParse({ amount: 0.001, reason: 'x' }).success).toBe(false);
