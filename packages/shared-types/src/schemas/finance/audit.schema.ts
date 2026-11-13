@@ -22,6 +22,7 @@ export type LedgerAuditSubjectType = z.infer<typeof ledgerAuditSubjectTypeEnum>;
 
 export const ledgerAuditActionEnum = z.enum([
   'payment.recorded',
+  'payment.completed',
   'payment.voided',
   'payment.refunded',
   'invoice.issued',

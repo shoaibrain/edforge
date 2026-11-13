@@ -2294,12 +2294,28 @@ export class PaymentsService {
         },
         applyItem.item,
         ...ledger.items,
+        buildAuditPut(tableName, context.tenantId, {
+          action: 'payment.completed',
+          subjectType: 'PAYMENT',
+          subjectId: payment.paymentId,
+          schoolId: payment.schoolId,
+          studentId: payment.studentId,
+          amount: payment.amount,
+          refs: {
+            invoiceIds: [payment.invoiceId],
+            receiptNumber,
+            ledgerEntryIds: [ledger.ledgerEntry.entryId],
+            gatewayTransactionId,
+          },
+          before: { status: payment.status },
+          after: { status: 'completed', gateway: payment.gateway },
+        }, context),
       ]);
     } catch (err: any) {
       const errorName = err?.name ?? '';
       if (errorName === 'TransactionCanceledException') {
         const reasons = (err?.CancellationReasons as { Code?: string; Message?: string }[] | undefined) ?? [];
-        const labels = ['payment_complete', 'invoice_apply', 'ledger_put', 'account_update'];
+        const labels = ['payment_complete', 'invoice_apply', 'ledger_put', 'account_update', 'audit_put'];
         const detail = reasons.map((r, i) => `${labels[i] ?? `op_${i}`}=${r?.Code ?? 'OK'}`).join(', ');
         this.logger.warn({
           action: 'payment.complete_transaction_cancelled',
