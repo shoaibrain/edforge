@@ -682,6 +682,55 @@ describe("bulkPreview detail=lines — another school's student (review A8)", ()
   });
 });
 
+describe('fee structures that cannot be billed are refused on every generation path (FIN-2.10)', () => {
+  const RETIRED = { ...TUITION, feeStructureId: 'fs-old', name: 'Old Tuition', isActive: false };
+  const DELETED = { ...TUITION, feeStructureId: 'fs-gone', name: 'Gone Fee', isActive: false, deletedAt: '2026-11-01T00:00:00.000Z' };
+  const notBillable = { response: expect.objectContaining({ code: 'FEE_STRUCTURE_NOT_BILLABLE' }) };
+
+  it.each([
+    ['an inactive or superseded version', ['fs-old'], 'inactive'],
+    ['a deleted fee', ['fs-gone'], 'deleted'],
+    ["another year's fee", ['fs-tuition-2084'], 'other_year'],
+  ])('generate and preview refuse %s with 400, writing nothing', async (_label, feeStructureIds, reason) => {
+    const h = harness({ catalog: [RETIRED, DELETED, TUITION_2084] });
+    await expect(h.service.generate(SCHOOL_ID, dto({ feeStructureIds }), ctx)).rejects.toMatchObject({
+      status: 400,
+      response: expect.objectContaining({
+        code: 'FEE_STRUCTURE_NOT_BILLABLE',
+        params: { fees: [expect.objectContaining({ reason })] },
+      }),
+    });
+    await expect(h.service.previewInvoice(SCHOOL_ID, dto({ feeStructureIds }), ctx)).rejects.toMatchObject(notBillable);
+    expect(h.written()).toHaveLength(0);
+  });
+
+  it('bulk preview and bulk generate refuse before touching any student', async () => {
+    const h = harness({ catalog: [RETIRED] });
+    await expect(
+      h.service.bulkPreview(SCHOOL_ID, { selectionMode: 'students', studentIds: [S1], feeStructureIds: ['fs-old'], billingPeriod: 'First Term', academicYear: '2083' } as any, ctx),
+    ).rejects.toMatchObject(notBillable);
+    await expect(
+      h.service.generateBulk(
+        SCHOOL_ID,
+        { selectionMode: 'students', studentIds: [S1, S2], feeStructureIds: ['fs-tuition', 'fs-old'], academicYear: '2083', billingPeriod: 'Second Term', dueDate: '2026-12-01' } as any,
+        ctx,
+      ),
+    ).rejects.toMatchObject(notBillable);
+    expect(h.written()).toHaveLength(0);
+  });
+
+  it("the bulk worker's generate refuses too", async () => {
+    const h = harness({ catalog: [RETIRED] });
+    await expect(
+      h.service.generateForBulkWorker(
+        SCHOOL_ID,
+        { ...dto({ feeStructureIds: ['fs-old'] }), preAllocatedInvoiceNumber: 'INV-1', cachedSchoolName: 'S', cachedCurrency: 'NPR' },
+        ctx,
+      ),
+    ).rejects.toMatchObject(notBillable);
+  });
+});
+
 describe('generateBulk — generation follows the same rules', () => {
   const bulk = (o: Record<string, unknown>) =>
     ({

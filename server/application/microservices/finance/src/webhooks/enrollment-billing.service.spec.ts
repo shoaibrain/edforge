@@ -424,6 +424,24 @@ describe('EnrollmentBillingService', () => {
       expect(generatedYear()).toBe('2083-84');
     });
 
+    it("bills the enrollment's year only: another year's auto-apply fee is skipped, not refused (FIN-2.10)", async () => {
+      mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([
+        { ...mockFee, feeStructureId: 'this-year', academicYearId: 'year-001', academicYear: '2083-84' },
+        { ...mockFee, feeStructureId: 'last-year', academicYearId: 'year-000', academicYear: '2082-83' },
+        { ...mockFee, feeStructureId: 'by-label', academicYear: '2083-84' },
+        { ...mockFee, feeStructureId: 'no-year' },
+      ]);
+      await service.handleEnrollment(baseParams, mockContext);
+      expect(mockInvoicesService.generate.mock.calls[0][1].feeStructureIds).toEqual(['this-year', 'by-label', 'no-year']);
+    });
+
+    it('bills nothing when every auto-apply fee belongs to another year', async () => {
+      mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([{ ...mockFee, academicYearId: 'year-000', academicYear: '2082-83' }]);
+      const res = await service.handleEnrollment(baseParams, mockContext);
+      expect(res.feeCount).toBe(0);
+      expect(mockInvoicesService.generate).not.toHaveBeenCalled();
+    });
+
     it('keeps the id, with a warning, only when nothing names the year', async () => {
       mockIdentityClient.getAcademicYears.mockResolvedValue([]);
       await service.handleEnrollment(baseParams, mockContext);
