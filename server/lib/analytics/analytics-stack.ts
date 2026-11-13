@@ -600,7 +600,7 @@ export class AnalyticsStack extends cdk.Stack {
         ANALYTICS_TABLE_NAME: this.analyticsTable.tableName,
         USER_SESSION_EVENTS_TABLE_NAME: this.userSessionEventsTable.tableName,
         EXPORT_BUCKET_NAME: this.exportBucket.bucketName,
-        SYSTEM_ADMIN_EMAILS: '',
+        SYSTEM_ADMIN_USER_IDS: '',
         CORS_ALLOWED_ORIGIN: '*',
         // A-WS2.T3: identity table for tenant-settings resolver. V1 BASIC only.
         IDENTITY_TABLE_NAME: 'edforge-identity-basic',

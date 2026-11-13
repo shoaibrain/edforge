@@ -79,7 +79,7 @@ beforeEach(() => {
   process.env.ANALYTICS_TABLE_NAME = 'edforge-analytics';
   process.env.USER_SESSION_EVENTS_TABLE_NAME = 'edforge-user-session-events';
   process.env.EXPORT_BUCKET_NAME = 'edforge-analytics-exports';
-  process.env.SYSTEM_ADMIN_EMAILS = 'sysadmin@example.com';
+  process.env.SYSTEM_ADMIN_USER_IDS = 'sysadmin-sub';
 });
 
 function freshHandler(): typeof import('./handler').handler {
@@ -125,7 +125,7 @@ describe('handler — Sprint 1', () => {
       const handler = freshHandler();
       const r = await handler(
         evt('GET', '/analytics/fleet',
-          { ...tenantAdminA, email: 'sysadmin@example.com' },
+          { ...tenantAdminA, sub: 'sysadmin-sub' },
           { from: '2026-04-01', to: '2026-04-14' }),
       );
       expect(r.statusCode).toBe(200);

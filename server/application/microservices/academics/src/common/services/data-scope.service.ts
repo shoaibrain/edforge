@@ -28,6 +28,7 @@ import { RequestContext, GSIKeyBuilder } from '../entities';
 import type { CourseSection } from '../entities/course.entity';
 import type { SectionEnrollment } from '../entities/section-enrollment.entity';
 import type { Student } from '../entities/student.entity';
+import { recordScopeEmailFallback } from '../utils/scope-metrics';
 
 /**
  * Data scope describing what rows a user can access
@@ -309,7 +310,7 @@ export class DataScopeService {
    *
    * Matches the logged-in user to a student record by:
    *   1. portalUserId === userId (direct link set during portal provisioning)
-   *   2. email match (fallback for legacy records without portalUserId)
+   *   2. email match, only for records with no portalUserId (counted)
    *
    * Fail-closed: if resolution fails, returns empty student scope.
    */
@@ -333,20 +334,22 @@ export class DataScopeService {
         1000,
       );
 
-      // Match by portalUserId (preferred) or email (fallback)
+      // Match by portalUserId; email only for records with no portal link
+      // (FIN-H.4), and each email match is counted.
       const email = context.email;
       const studentIds: string[] = [];
+      let byEmail = false;
       for (const student of studentsResult.items) {
-        // Direct link: portalUserId was set during student portal provisioning
-        if (student.portalUserId && student.portalUserId === userId) {
-          studentIds.push(student.studentId);
+        if (student.portalUserId) {
+          if (student.portalUserId === userId) studentIds.push(student.studentId);
           continue;
         }
-        // Fallback: email match for records without portalUserId
         if (student.email && email && student.email.toLowerCase() === email.toLowerCase()) {
           studentIds.push(student.studentId);
+          byEmail = true;
         }
       }
+      if (byEmail) recordScopeEmailFallback('student');
 
       this.logger.debug(
         `Student ${userId} scope: ${studentIds.length} student record(s) at school ${schoolId}`,

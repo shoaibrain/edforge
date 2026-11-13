@@ -351,6 +351,41 @@ describe('DataScopeService', () => {
       // portalUserId match is primary, email match is fallback — both are returned
       expect(scope.studentIds).toEqual(['stu-portal', 'stu-email']);
     });
+
+    it('never matches by email a student record that is linked to another portal user (FIN-H.4)', async () => {
+      identityClient.getUserRole.mockResolvedValue({ role: 'Student' });
+      dynamoDBClient.queryGSI.mockResolvedValueOnce({
+        items: [
+          { studentId: 'stu-linked-elsewhere', portalUserId: 'user-2', email: 'user@school.org' },
+          { studentId: 'stu-own', portalUserId: 'user-1' },
+        ],
+        lastEvaluatedKey: undefined,
+        hasMore: false,
+      });
+
+      const scope = await service.resolveScope('user-1', 'school-1', baseContext);
+      expect(scope.studentIds).toEqual(['stu-own']);
+    });
+
+    it('counts an email-matched student scope, and not an id-matched one (FIN-H.4)', async () => {
+      const stdout = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      try {
+        identityClient.getUserRole.mockResolvedValue({ role: 'Student' });
+        dynamoDBClient.queryGSI
+          .mockResolvedValueOnce({ items: [{ studentId: 'stu-own', portalUserId: 'user-1' }], lastEvaluatedKey: undefined, hasMore: false })
+          .mockResolvedValueOnce({ items: [{ studentId: 'stu-legacy', email: 'user@school.org' }], lastEvaluatedKey: undefined, hasMore: false });
+
+        await service.resolveScope('user-1', 'school-1', baseContext);
+        const fallback = () => stdout.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('ScopeEmailFallback'));
+        expect(fallback()).toHaveLength(0);
+
+        await service.resolveScope('user-1', 'school-2', baseContext);
+        expect(fallback()).toHaveLength(1);
+        expect(JSON.parse(fallback()[0]).Kind).toBe('student');
+      } finally {
+        stdout.mockRestore();
+      }
+    });
   });
 
   // ==========================================================================

@@ -149,3 +149,24 @@ describe('IdentityProvider — trusted IdP parameter (FIN-H.3)', () => {
     expect(value).toContain('appClientId');
   });
 });
+
+describe('IdentityProvider — email change needs verification (FIN-H.4)', () => {
+  function pool(useFederation: string) {
+    const app = new App();
+    const stack = new Stack(app, 'TenantStack', { env: { account: '123456789012', region: 'ap-south-1' } });
+    new IdentityProvider(stack, 'IdentityProvider', {
+      tenantId: 'basic',
+      tier: 'BASIC',
+      clientAppUrl: 'https://edforge.app',
+      corsAllowedOrigins: 'https://edforge.app',
+      useFederation,
+    });
+    return Object.values(Template.fromStack(stack).findResources('AWS::Cognito::UserPool'))[0].Properties;
+  }
+
+  it.each(['true', 'false'])('keeps the original email until the new one is verified (federation %s)', (useFederation) => {
+    const props = pool(useFederation);
+    expect(props.UserAttributeUpdateSettings).toEqual({ AttributesRequireVerificationBeforeUpdate: ['email'] });
+    expect(props.AutoVerifiedAttributes).toEqual(['email']);
+  });
+});
