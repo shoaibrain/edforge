@@ -73,7 +73,26 @@ interface RouteCoverage {
   permission?: { resource?: string; action?: string };
   classification: Classification;
   note?: string;
+  /** The handler, or a same-class helper it calls, checks the caller owns the student (FIN-1.5 family tier). */
+  ownership: boolean;
   key: string; // "METHOD /path"
+}
+
+/** Calls that decide family ownership in finance handlers. */
+const OWNERSHIP_CALL = /\.\s*(enforceStudentOwnership|getLinkedStudentIds)\s*\(/;
+const THIS_CALL = /\bthis\.([A-Za-z_$][\w$]*)\s*\(/g;
+
+/** Does this method's body, or a same-class method it calls (transitively), make an ownership call? */
+function enforcesOwnership(name: string, bodies: Map<string, string>, seen = new Set<string>()): boolean {
+  if (seen.has(name)) return false;
+  seen.add(name);
+  const body = bodies.get(name);
+  if (!body) return false;
+  if (OWNERSHIP_CALL.test(body)) return true;
+  for (const m of body.matchAll(THIS_CALL)) {
+    if (bodies.has(m[1]) && enforcesOwnership(m[1], bodies, seen)) return true;
+  }
+  return false;
 }
 
 // ============================================================
@@ -163,6 +182,12 @@ export function analyzeSource(source: string, service: string, controllerLabel: 
           .filter((d) => d.name === 'UseGuards')
           .flatMap((d) => guardNames(d.args as ts.Expression[]));
         const classAuthzDecorators = classDecs.filter((d) => AUTHZ_DECORATORS.has(d.name)).map((d) => d.name);
+        const bodies = new Map<string, string>();
+        for (const member of node.members) {
+          if (ts.isMethodDeclaration(member) && member.body && ts.isIdentifier(member.name)) {
+            bodies.set(member.name.text, member.body.getText(sf));
+          }
+        }
 
         for (const member of node.members) {
           if (!ts.isMethodDeclaration(member)) continue;
@@ -193,6 +218,7 @@ export function analyzeSource(source: string, service: string, controllerLabel: 
             permission,
             classification,
             note,
+            ownership: ts.isIdentifier(member.name) ? enforcesOwnership(member.name.text, bodies) : false,
             key: `${httpMethod} ${routePath}`,
           });
         }
@@ -325,6 +351,9 @@ export function checkFinanceMatrix(routes: RouteCoverage[], entries: Map<string,
     if (tier !== 'internal' && r.classification === 'internal') problems.push(`${r.key}: InternalApiKeyGuard but tier ${tier}`);
     if ((tier === 'staff' || tier === 'family' || tier === 'permission') && !r.permission?.action) {
       problems.push(`${r.key}: tier ${tier} but no @RequirePermission action`);
+    }
+    if (tier === 'family' && !r.ownership) {
+      problems.push(`${r.key}: tier family but the handler never checks ownership (enforceStudentOwnership / getLinkedStudentIds)`);
     }
   }
   for (const key of entries.keys()) if (!keys.has(key)) problems.push(`stale matrix entry (no such route): ${key}`);
@@ -497,6 +526,34 @@ function selfTest(): number {
     }
   `;
   const financeRoutes = analyzeSource(financeFixture, 'finance', 'things.controller.ts');
+  // #718: a family route must check ownership in its handler or a helper it calls.
+  const familyFixture = `
+    @Controller('finance/schools/:schoolId/owned')
+    @UseGuards(JwtAuthGuard, PermissionGuard)
+    export class OwnedController {
+      @Get(':id')
+      @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
+      async direct() { await this.identityClient.enforceStudentOwnership(x.studentId, s, c); }
+
+      @Get(':id/via-helper')
+      @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
+      async viaHelper() { return this.loadOwned(); }
+
+      @Get(':id/scratch')
+      @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
+      async scratch() { return this.service.get(); }
+
+      private async loadOwned() { await this.check(); }
+      private async check() { await this.identityClient.getLinkedStudentIds(u, s, c); }
+    }
+  `;
+  const familyRoutes = analyzeSource(familyFixture, 'finance', 'owned.controller.ts');
+  const familyProblems = checkFinanceMatrix(
+    familyRoutes,
+    parseFinanceMatrix(
+      'family GET /finance/schools/:schoolId/owned/:id\nfamily GET /finance/schools/:schoolId/owned/:id/via-helper\nfamily GET /finance/schools/:schoolId/owned/:id/scratch',
+    ).entries,
+  );
   const good = parseFinanceMatrix(
     'staff GET /finance/schools/:schoolId/things\npermission POST /finance/schools/:schoolId/things/scratch',
   );
@@ -518,6 +575,8 @@ function selfTest(): number {
     ['finance matrix: staff guard vs tier mismatch fails both ways', wrongTier.length === 2],
     ['finance matrix: stale entry fails', stale.some((m) => m.startsWith('stale matrix entry'))],
     ['finance matrix: malformed line reported', parseFinanceMatrix('stafff GET /x').problems.length === 1],
+    ['family tier: ownership in the handler or a helper passes; a scratch route without it fails',
+      familyProblems.length === 1 && familyProblems[0].startsWith('GET /finance/schools/:schoolId/owned/:id/scratch: tier family but the handler never checks ownership')],
     ['role outcome: staff tier denies Parent, allows Accountant', financeRoleOutcome('staff', view, 'Parent', grants, match) === 'deny' && financeRoleOutcome('staff', view, 'Accountant', grants, match) === 'allow'],
     ['role outcome: family tier gives Parent own, Staff deny', financeRoleOutcome('family', view, 'Parent', grants, match) === 'own' && financeRoleOutcome('family', view, 'Staff', grants, match) === 'deny'],
     ['role outcome: permission tier follows the grant', financeRoleOutcome('permission', view, 'Staff', grants, match) === 'allow' && financeRoleOutcome('permission', view, 'Teacher', grants, match) === 'deny'],
