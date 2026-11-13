@@ -77,6 +77,10 @@ export const EntityKeyBuilder = {
   invoice: (schoolId: string, invoiceId: string): string =>
     `INVOICE#${schoolId}#${invoiceId}`,
 
+  /** One row per issued-out invoice number at a school; its existence is the uniqueness check. */
+  invoiceNumber: (schoolId: string, invoiceNumber: string): string =>
+    `INVOICE_NUMBER#${schoolId}#${invoiceNumber}`,
+
   payment: (schoolId: string, paymentId: string): string =>
     `PAYMENT#${schoolId}#${paymentId}`,
 

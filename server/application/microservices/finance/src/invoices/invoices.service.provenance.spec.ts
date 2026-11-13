@@ -167,6 +167,7 @@ describe('InvoicesService.getProvenance (FB-5.4)', () => {
     dynamoDBClient = {
       getClient: jest.fn().mockResolvedValue({}),
       putItem: jest.fn(),
+      claimUniqueKey: jest.fn().mockResolvedValue(undefined),
       queryGSI: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
       getItem: jest.fn().mockImplementation(
         async (_client: unknown, _tenant: string, entityKey: string) => {

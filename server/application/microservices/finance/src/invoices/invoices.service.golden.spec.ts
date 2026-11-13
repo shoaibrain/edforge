@@ -308,6 +308,7 @@ describe('InvoicesService.generate — GOLDEN no-agreement output (FB-3.3)', () 
       getClient: jest.fn().mockResolvedValue({}),
       getItem: jest.fn().mockResolvedValue(null),
       putItem: jest.fn().mockResolvedValue(undefined),
+      claimUniqueKey: jest.fn().mockResolvedValue(undefined),
       queryGSI: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     };
     studentAccountsService = {
