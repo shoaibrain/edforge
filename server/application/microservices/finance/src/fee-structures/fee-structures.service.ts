@@ -547,21 +547,30 @@ export class FeeStructuresService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
 
-    const result = await this.dynamoDBClient.queryGSI<FeeStructureEntity>(
-      client,
-      'GSI1',
-      gsi1pk,
-      'FEE_STRUCTURE',
-      'begins_with',
-      'isActive = :isActive AND autoApplyOnEnrollment = :autoApply',
-      { ':isActive': true, ':autoApply': true },
-      undefined,
-      100,
-      false,
-    );
+    // Every page: deleted fees stay in this partition (FIN-2.9), and a Limit
+    // applies before the filter, so one page could miss auto-apply fees.
+    const autoApply: FeeStructureEntity[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.dynamoDBClient.queryGSI<FeeStructureEntity>(
+        client,
+        'GSI1',
+        gsi1pk,
+        'FEE_STRUCTURE',
+        'begins_with',
+        'isActive = :isActive AND autoApplyOnEnrollment = :autoApply',
+        { ':isActive': true, ':autoApply': true },
+        undefined,
+        undefined,
+        false,
+        decodeCursor(cursor),
+      );
+      autoApply.push(...page.items);
+      cursor = page.hasMore ? page.lastEvaluatedKey : undefined;
+    } while (cursor);
 
     // Client-side filters: grade level + enrollment type
-    return result.items.filter((fs) => {
+    return autoApply.filter((fs) => {
       const gradeMatch = fs.gradeLevels.length === 0 || fs.gradeLevels.includes(gradeLevel);
       if (!gradeMatch) return false;
 
