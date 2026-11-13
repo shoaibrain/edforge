@@ -212,8 +212,10 @@ export class IdentityProvider extends Construct {
     // CRITICAL: readAttributes must be explicitly configured for custom attributes
     // to be included in JWT tokens. Without this, tokens won't contain custom attributes
     // even if writeAttributes is set and users have the attributes.
+    // emailVerified puts email_verified in the ID token; email-based scope
+    // fallbacks require it (FIN-H.4).
     const readAttributes = new aws_cognito.ClientAttributes()
-      .withStandardAttributes({ email: true })
+      .withStandardAttributes({ email: true, emailVerified: true })
       .withCustomAttributes('tenantId', 'userRole', 'apiKey', 'tenantTier', 'tenantName');
 
     // Build callback URLs from CORS allowed origins

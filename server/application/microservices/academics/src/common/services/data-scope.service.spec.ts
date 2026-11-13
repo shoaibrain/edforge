@@ -13,6 +13,7 @@ describe('DataScopeService', () => {
     userId: 'user-1',
     tenantId: 'tenant-1',
     email: 'user@school.org',
+    emailVerified: true,
     role: 'StandardUser',
     jwtToken: 'test-token',
     username: 'user1',
@@ -365,6 +366,31 @@ describe('DataScopeService', () => {
 
       const scope = await service.resolveScope('user-1', 'school-1', baseContext);
       expect(scope.studentIds).toEqual(['stu-own']);
+    });
+
+    it('does not match a student record by an unverified email, and counts the refusal (FIN-H.4)', async () => {
+      const stdout = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      try {
+        identityClient.getUserRole.mockResolvedValue({ role: 'Student' });
+        dynamoDBClient.queryGSI.mockResolvedValueOnce({
+          items: [{ studentId: 'stu-legacy', email: 'user@school.org' }],
+          lastEvaluatedKey: undefined,
+          hasMore: false,
+        });
+        const scope = await service.resolveScope('user-1', 'school-1', { ...baseContext, emailVerified: false });
+        expect(scope.studentIds).toEqual([]);
+        const lines = stdout.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('ScopeEmailFallback'));
+        expect(lines.map((l) => JSON.parse(l).Outcome)).toEqual(['refused_unverified']);
+      } finally {
+        stdout.mockRestore();
+      }
+    });
+
+    it('passes the email verification state to the Teacher staff lookup', async () => {
+      identityClient.getUserRole.mockResolvedValue({ role: 'Teacher', staffId: undefined });
+      dynamoDBClient.queryGSI.mockResolvedValue({ items: [], lastEvaluatedKey: undefined, hasMore: false });
+      await service.resolveScope('user-1', 'school-1', { ...baseContext, emailVerified: false });
+      expect(identityClient.getUserRole).toHaveBeenCalledWith('user-1', 'school-1', expect.anything(), 'user@school.org', false);
     });
 
     it('counts an email-matched student scope, and not an id-matched one (FIN-H.4)', async () => {

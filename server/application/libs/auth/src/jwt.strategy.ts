@@ -22,7 +22,7 @@ interface CognitoJwtPayload {
   'custom:tenantName': string;
   'custom:userRole'?: string;
   email: string;
-  email_verified?: boolean;
+  email_verified?: boolean | string;
   phone_number?: string;
   iss: string;
   aud: string;
@@ -78,6 +78,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       tenantTier,
       tenantName: payload['custom:tenantName'],
       email: payload.email,
+      emailVerified: payload.email_verified === true || payload.email_verified === 'true',
       globalRole,
       userPoolId,
       appClientId: payload.aud,

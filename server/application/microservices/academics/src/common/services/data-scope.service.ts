@@ -120,7 +120,7 @@ export class DataScopeService {
 
       // Look up the user's role at this school via identity service
       const roleResponse = await this.identityClient.getUserRole(
-        userId, schoolId, httpContext, context.email,
+        userId, schoolId, httpContext, context.email, context.emailVerified,
       );
 
       if (!roleResponse) {
@@ -334,22 +334,28 @@ export class DataScopeService {
         1000,
       );
 
-      // Match by portalUserId; email only for records with no portal link
-      // (FIN-H.4), and each email match is counted.
+      // Match by portalUserId; email only for records with no portal link and
+      // only for a verified email (FIN-H.4). Each email match, or refusal, is counted.
       const email = context.email;
       const studentIds: string[] = [];
       let byEmail = false;
+      let refusedUnverified = false;
       for (const student of studentsResult.items) {
         if (student.portalUserId) {
           if (student.portalUserId === userId) studentIds.push(student.studentId);
           continue;
         }
         if (student.email && email && student.email.toLowerCase() === email.toLowerCase()) {
+          if (context.emailVerified !== true) {
+            refusedUnverified = true;
+            continue;
+          }
           studentIds.push(student.studentId);
           byEmail = true;
         }
       }
       if (byEmail) recordScopeEmailFallback('student');
+      if (refusedUnverified) recordScopeEmailFallback('student', 'refused_unverified');
 
       this.logger.debug(
         `Student ${userId} scope: ${studentIds.length} student record(s) at school ${schoolId}`,

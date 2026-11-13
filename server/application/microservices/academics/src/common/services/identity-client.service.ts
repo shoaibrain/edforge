@@ -737,6 +737,7 @@ export class IdentityClientService {
     schoolId: string,
     context: RequestContext,
     email?: string,
+    emailVerified?: boolean,
   ): Promise<{ role: string; staffId?: string } | null> {
     // Check cache first (avoids repeated Identity Service + staff email lookups)
     const cacheKey = `${userId}:${schoolId}`;
@@ -780,7 +781,9 @@ export class IdentityClientService {
     let staffId: string | undefined;
     if (role === 'Teacher') {
       staffId = await this.getOwnStaffId(userId, context);
-      if (!staffId && email) {
+      if (!staffId && email && emailVerified !== true) {
+        recordScopeEmailFallback('teacher', 'refused_unverified');
+      } else if (!staffId && email) {
         try {
           const staff = await this.getStaffByEmail(email, context);
           staffId = staff?.staffId;

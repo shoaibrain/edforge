@@ -111,6 +111,11 @@ describe('IdentityProvider — app client attribute permissions (FIN-H.1, S-01)'
     expect(props.WriteAttributes.some((a: string) => a.startsWith('custom:'))).toBe(false);
   });
 
+  it('reads email_verified, so ID tokens carry it for the email fallbacks (FIN-H.4)', () => {
+    expect(client('false').ReadAttributes).toContain('email_verified');
+    expect(client('false').WriteAttributes).not.toContain('email_verified');
+  });
+
   it('still reads every custom attribute, so tokens keep carrying them', () => {
     expect(client('false').ReadAttributes).toEqual(
       expect.arrayContaining([
