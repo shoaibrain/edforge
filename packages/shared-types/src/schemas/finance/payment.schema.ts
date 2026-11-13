@@ -126,6 +126,17 @@ export const paymentResponseSchema = z.object({
    * Sparse: pre-PD payments + V1 single-invoice payments may omit.
    */
   applications: z.array(paymentApplicationSchema).optional(),
+  /**
+   * FIN-3.5 — the invoice's amount still due once this payment applied
+   * (single-invoice manual payments). On a replay it is the invoice's
+   * current amount due. Response-only; never stored.
+   */
+  invoiceAmountDue: z.number().nonnegative().optional(),
+  /**
+   * FIN-3.5 — per-invoice amount still due once a multi-invoice payment
+   * applied. Response-only; never stored.
+   */
+  invoiceAmountsDue: z.array(z.object({ invoiceId: uuidSchema, amountDue: z.number().nonnegative() })).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 }).superRefine((p, ctx) => {
@@ -527,6 +538,12 @@ export type VoidPaymentDto = z.infer<typeof voidPaymentSchema>;
 export const createRefundSchema = z.object({
   amount: z.number().positive().max(10_000_000),
   reason: z.string().min(1).max(500),
+  /**
+   * FIN-3.6 — optional for now (required later, FIN-3.8). One key per
+   * refund intent: a retry with the same key and request posts the refund
+   * once; the same key with a different amount or reason is refused.
+   */
+  idempotencyKey: uuidSchema.optional(),
 });
 
 export type CreateRefundDto = z.infer<typeof createRefundSchema>;

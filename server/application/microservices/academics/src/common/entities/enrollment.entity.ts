@@ -25,6 +25,8 @@ import type { PromotionDecision } from '@aibrains/shared-types';
 /**
  * Enrollment entity - represents student enrollment in a school for a specific academic year
  */
+export type EnrollmentEntrySource = 'admission' | 'transfer' | 'import';
+
 export interface Enrollment extends BaseEntity {
   entityType: 'ENROLLMENT';
   
@@ -58,6 +60,14 @@ export interface Enrollment extends BaseEntity {
   
   // Additional info
   enrollmentType: 'new' | 'returning' | 'transfer' | 're_enrollment';
+  /**
+   * How the row was created, which tells finance whether its entry date is the
+   * day the student joined. 'admission' (enrolled through the app) and
+   * 'transfer' (moved from another school) are; 'import' carries the import
+   * day. Rows written before this field existed have none, and finance does not
+   * pro-rate from them.
+   */
+  entrySource?: EnrollmentEntrySource;
   specialEducation?: boolean;
   eslStatus?: 'none' | 'active' | 'exited' | 'monitoring';
   lunchStatus?: 'regular' | 'free' | 'reduced';

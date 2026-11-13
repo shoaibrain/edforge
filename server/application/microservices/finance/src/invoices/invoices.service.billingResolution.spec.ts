@@ -29,6 +29,7 @@ import {
   findBilledAnnualFees,
   findBilledOneTimeFees,
   findPeriodDuplicate,
+  assertNoNegativeAmounts,
 } from './invoices.service';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
 import { buildFeeFamilies } from '../fee-structures/fee-families';
@@ -193,8 +194,7 @@ function harness(state: {
     agreementResolver as any,
     siblingCountResolver as any,
   );
-  // The one-time guard reads the student's invoices for the year through
-  // listForStudents; serve it from the same fixtures as the GSI2 scan.
+  // Served from the same fixtures as the GSI2 scan.
   jest.spyOn(service, 'listForStudents').mockImplementation(async (_s, ids, _c, opts = {}) => ({
     items: ids
       .flatMap(id => invoices[id] ?? [])
@@ -255,6 +255,29 @@ describe('duplicate guards', () => {
     expect(billedFeeIds(dup!, ['a', 'c'])).toEqual(['a']);
   });
 
+  it('a period label differing only in spacing, case or digits is the same period (FIN-2.5)', () => {
+    const rows = [{ invoiceId: 'lab', status: 'issued', billingPeriod: 'Computer Lab - Shrawan 2082', lineItems: [{ feeStructureId: 'a' }] }];
+    for (const label of ['Computer Lab - Shrawan 2082 ', 'computer lab - shrawan 2082', 'Computer  Lab - Shrawan २०८२']) {
+      expect(findPeriodDuplicate(rows, ['a'], label)?.invoiceId).toBe('lab');
+    }
+    expect(findPeriodDuplicate(rows, ['a'], 'Computer Lab - Bhadra 2082')).toBeUndefined();
+  });
+
+  it('a stored billingPeriodKey is what is compared, so a legacy label still matches through the fallback', () => {
+    const stored = [{ invoiceId: 'k', status: 'issued', billingPeriod: 'First Term ', billingPeriodKey: 'first term', lineItems: [{ feeStructureId: 'a' }] }];
+    expect(findPeriodDuplicate(stored, ['a'], 'FIRST TERM')?.invoiceId).toBe('k');
+  });
+
+  it('an admission fee billed at enrollment, stamped with the year label, blocks a manual re-bill that year (FIN-2.11)', () => {
+    const enrollmentInvoice = [
+      { invoiceId: 'enr', academicYear: '2083-84', billingPeriod: 'Enrollment', status: 'issued', lineItems: [{ feeStructureId: 'adm' }] },
+    ];
+    expect(findBilledOneTimeFees(enrollmentInvoice, ['adm'], '2083-84').get('adm')?.invoiceId).toBe('enr');
+    // The id-stamped rows written before were invisible to the label the operator bills under.
+    const idStamped = [{ ...enrollmentInvoice[0], academicYear: 'year-uuid' }];
+    expect(findBilledOneTimeFees(idStamped, ['adm'], '2083-84').get('adm')).toBeUndefined();
+  });
+
   it('a one-time fee is billed once a year whatever the invoice status', () => {
     const rows = [
       { invoiceId: 'x', academicYear: '2083', status: 'cancelled', lineItems: [{ feeStructureId: 'a' }] },
@@ -305,6 +328,24 @@ describe('previewInvoice — generate() as a dry run', () => {
     ]);
     expect(preview.total).toBe(1130);
     await expect(h.service.generate(SCHOOL_ID, body, ctx)).rejects.toThrow(ConflictException);
+  });
+
+  it('a trailing-space or re-cased period is still DUPLICATE_PERIOD in preview, and generate refuses it (FIN-2.5)', async () => {
+    const h = harness({
+      invoices: { [S2]: [invoice(S2, { invoiceId: 'inv-paid', status: 'paid', billingPeriod: 'First Term', fees: ['fs-tuition'] })] },
+    });
+    for (const billingPeriod of ['First Term ', 'first term']) {
+      const preview = await h.service.previewInvoice(SCHOOL_ID, dto({ studentId: S2, billingPeriod }), ctx);
+      expect(preview.blockers).toEqual([expect.objectContaining({ code: 'DUPLICATE_PERIOD', invoiceId: 'inv-paid' })]);
+      await expect(h.service.generate(SCHOOL_ID, dto({ studentId: S2, billingPeriod }), ctx)).rejects.toThrow(ConflictException);
+    }
+  });
+
+  it('a generated invoice stores the normalised billingPeriodKey beside the label as typed', async () => {
+    const h = harness();
+    await h.service.generate(SCHOOL_ID, dto({ billingPeriod: '  First   Term ' }), ctx);
+    const [entity] = h.written();
+    expect(entity).toMatchObject({ billingPeriod: '  First   Term ', billingPeriodKey: 'first term' });
   });
 
   it('asking for [tuition, lab] after tuition alone was billed this period is refused, naming tuition', async () => {
@@ -638,6 +679,256 @@ describe("bulkPreview detail=lines — another school's student (review A8)", ()
     expect(row.error).toContain('try again');
     expect(res.totals).toMatchObject({ invoices: 1 });
     expect(h.identityClient.getStudentInfo).toHaveBeenCalledWith(S4, expect.anything(), { strict: true });
+  });
+});
+
+describe('a manual discount cannot exceed its fee line (FIN-2.1, F-08)', () => {
+  // fs-admission is 5,000 with no tax (ALL_FEES).
+  it('a discount larger than the fee is refused: 400 DISCOUNT_EXCEEDS_LINE on generate, a blocker in preview, nothing written', async () => {
+    const h = harness();
+    const body = dto({ studentId: S2, feeStructureIds: ['fs-admission'], discounts: [{ feeStructureId: 'fs-admission', amount: 5000.01 }] });
+    await expect(h.service.generate(SCHOOL_ID, body, ctx)).rejects.toMatchObject({
+      status: 400,
+      response: expect.objectContaining({ code: 'DISCOUNT_EXCEEDS_LINE', params: { feeStructureIds: ['fs-admission'] } }),
+    });
+    const preview = await h.service.previewInvoice(SCHOOL_ID, body, ctx);
+    expect(preview.blockers).toEqual([expect.objectContaining({ code: 'DISCOUNT_EXCEEDS_LINE', feeStructureIds: ['fs-admission'] })]);
+    expect(h.written()).toHaveLength(0);
+  });
+
+  it('a discount equal to the fee is allowed: the line totals 0', async () => {
+    const h = harness();
+    await h.service.generate(SCHOOL_ID, dto({ studentId: S2, feeStructureIds: ['fs-admission'], discounts: [{ feeStructureId: 'fs-admission', amount: 5000 }] }), ctx);
+    const [e] = h.written();
+    expect(e.lineItems[0]).toMatchObject({ discount: 5000, total: 0 });
+    expect(e.grandTotal).toBe(0);
+  });
+
+  it('the bulk worker refuses an oversized discount too', async () => {
+    const h = harness();
+    await expect(
+      h.service.generateForBulkWorker(
+        SCHOOL_ID,
+        { ...dto({ studentId: S2, feeStructureIds: ['fs-admission'], discounts: [{ feeStructureId: 'fs-admission', amount: 9000 }] }), preAllocatedInvoiceNumber: 'INV-1', cachedSchoolName: 'S', cachedCurrency: 'NPR' },
+        ctx,
+      ),
+    ).rejects.toMatchObject({ response: expect.objectContaining({ code: 'DISCOUNT_EXCEEDS_LINE' }) });
+  });
+});
+
+describe('no negative line or total is saved or issued (FIN-2.2, F-08)', () => {
+  it('assertNoNegativeAmounts refuses a negative line or total with 400 INVOICE_TOTAL_NEGATIVE, and passes zero', () => {
+    expect(() => assertNoNegativeAmounts({ invoiceNumber: 'INV-1', grandTotal: 0, lineItems: [{ total: 0 }] })).not.toThrow();
+    for (const inv of [
+      { invoiceNumber: 'INV-1', grandTotal: -1, lineItems: [{ id: 'a', total: -1 }] },
+      { invoiceNumber: 'INV-2', grandTotal: 100, lineItems: [{ id: 'a', description: 'Refund line', total: -50 }, { id: 'b', total: 150 }] },
+      { invoiceNumber: 'INV-3', grandTotal: -0.01, lineItems: [] },
+    ]) {
+      expect(() => assertNoNegativeAmounts(inv)).toThrow(expect.objectContaining({ response: expect.objectContaining({ code: 'INVOICE_TOTAL_NEGATIVE' }) }));
+    }
+  });
+
+  it('generate refuses an invoice with a negative custom line, writing nothing', async () => {
+    const h = harness();
+    await expect(
+      h.service.generate(SCHOOL_ID, dto({ studentId: S2, feeStructureIds: ['fs-admission'], customLineItems: [{ name: 'Credit', feeType: 'other', amount: -6000 }] }), ctx),
+    ).rejects.toMatchObject({ response: expect.objectContaining({ code: 'INVOICE_TOTAL_NEGATIVE' }) });
+    expect(h.written()).toHaveLength(0);
+    expect(h.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+    // Refused right after planning, before the account or a number is touched (review #8).
+    expect(h.studentAccountsService.getOrCreate).not.toHaveBeenCalled();
+    expect(h.sequenceService.nextInvoiceNumber).not.toHaveBeenCalled();
+  });
+
+  it('the bulk worker path refuses a negative invoice too, writing nothing', async () => {
+    const h = harness();
+    await expect(
+      h.service.generateForBulkWorker(
+        SCHOOL_ID,
+        dto({ studentId: S2, feeStructureIds: ['fs-admission'], customLineItems: [{ name: 'Credit', feeType: 'other', amount: -6000 }], preAllocatedInvoiceNumber: 'INV-N-1', cachedSchoolName: 'S', cachedCurrency: 'NPR' }),
+        ctx,
+      ),
+    ).rejects.toMatchObject({ response: expect.objectContaining({ code: 'INVOICE_TOTAL_NEGATIVE' }) });
+    expect(h.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+});
+
+describe('a monthly or quarterly fee is refused without a billing period on every path (FIN-2.8)', () => {
+  const MONTHLY = { ...TUITION, feeStructureId: 'fs-monthly', name: 'Monthly Tuition', frequency: 'monthly' };
+  const refused = { response: expect.objectContaining({ code: 'BILLING_PERIOD_REQUIRED' }) };
+
+  it('the async bulk path checks before queueing a job (review #7)', async () => {
+    const h = harness({ catalog: [MONTHLY] });
+    await expect(h.service.assertBulkRequestBillable(SCHOOL_ID, { feeStructureIds: ['fs-monthly'], academicYear: '2083' }, ctx)).rejects.toMatchObject(refused);
+    await expect(
+      h.service.assertBulkRequestBillable(SCHOOL_ID, { feeStructureIds: ['fs-monthly'], academicYear: '2083', billingPeriod: 'Shrawan 2083' }, ctx),
+    ).resolves.toBeUndefined();
+  });
+
+  it('generate, preview, bulk preview, bulk generate and the bulk worker', async () => {
+    const h = harness({ catalog: [MONTHLY] });
+    const body = dto({ studentId: S2, feeStructureIds: ['fs-monthly'], billingPeriod: undefined });
+    await expect(h.service.generate(SCHOOL_ID, body, ctx)).rejects.toMatchObject(refused);
+    await expect(h.service.previewInvoice(SCHOOL_ID, body, ctx)).rejects.toMatchObject(refused);
+    await expect(
+      h.service.bulkPreview(SCHOOL_ID, { selectionMode: 'students', studentIds: [S2], feeStructureIds: ['fs-monthly'], academicYear: '2083' } as any, ctx),
+    ).rejects.toMatchObject(refused);
+    await expect(
+      h.service.generateBulk(SCHOOL_ID, { selectionMode: 'students', studentIds: [S2], feeStructureIds: ['fs-monthly'], academicYear: '2083', dueDate: '2026-12-01' } as any, ctx),
+    ).rejects.toMatchObject(refused);
+    await expect(
+      h.service.generateForBulkWorker(SCHOOL_ID, { ...body, preAllocatedInvoiceNumber: 'INV-1', cachedSchoolName: 'S', cachedCurrency: 'NPR' }, ctx),
+    ).rejects.toMatchObject(refused);
+    expect(h.written()).toHaveLength(0);
+  });
+
+  it('the same fee with a period is billed', async () => {
+    const h = harness({ catalog: [MONTHLY] });
+    await h.service.generate(SCHOOL_ID, dto({ studentId: S2, feeStructureIds: ['fs-monthly'], billingPeriod: 'Shrawan 2083' }), ctx);
+    expect(h.written()).toHaveLength(1);
+  });
+});
+
+describe('invoice-number uniqueness (FIN-2.18, F-10.5)', () => {
+  /** The table's conditional puts, in memory: a claimed number cancels the whole transaction. */
+  const claimsInMemory = (h: ReturnType<typeof harness>) => {
+    const claimed = new Set<string>();
+    h.dynamoDBClient.transactWrite = jest.fn(async (_c: unknown, items: any[]) => {
+      const reasons = items.map((it) =>
+        it.Put?.ConditionExpression && claimed.has(it.Put.Item.entityKey) ? { Code: 'ConditionalCheckFailed' } : { Code: 'None' },
+      );
+      if (reasons.some((r) => r.Code !== 'None')) {
+        throw Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException', CancellationReasons: reasons });
+      }
+      for (const it of items) if (it.Put?.Item?.entityType === 'INVOICE_NUMBER') claimed.add(it.Put.Item.entityKey);
+    });
+    return claimed;
+  };
+
+  it('claims INVOICE_NUMBER#{school}#{number} before the invoice is written', async () => {
+    const h = harness();
+    const claimed = claimsInMemory(h);
+    await h.service.generate(SCHOOL_ID, dto({ studentId: S2 }), ctx);
+    const [e] = h.written();
+    expect([...claimed]).toEqual([`INVOICE_NUMBER#${SCHOOL_ID}#${e.invoiceNumber}`]);
+    // The claim and the invoice commit in one transaction (review #1 on #751).
+    const items = h.dynamoDBClient.transactWrite.mock.calls[0][1];
+    expect(items.map((it: any) => it.Put.Item.entityType)).toEqual(['INVOICE_NUMBER', 'INVOICE_PERIOD', 'INVOICE']);
+    expect(items[0].Put.Item).toMatchObject({ invoiceId: e.invoiceId });
+  });
+
+  it('a number already in use is refused with 409 DUPLICATE_INVOICE_NUMBER and no second invoice is written', async () => {
+    const h = harness();
+    const claimed = claimsInMemory(h);
+    h.sequenceService.nextInvoiceNumber.mockResolvedValue('INV-SAME-2611-0001');
+    await h.service.generate(SCHOOL_ID, dto({ studentId: S2 }), ctx);
+    await expect(h.service.generate(SCHOOL_ID, dto({ studentId: S2, billingPeriod: 'Second Term' }), ctx)).rejects.toMatchObject({
+      status: 409,
+      response: expect.objectContaining({ code: 'DUPLICATE_INVOICE_NUMBER', params: { invoiceNumber: 'INV-SAME-2611-0001' } }),
+    });
+    // The second invoice was in the cancelled transaction, so it was never written.
+    expect(h.dynamoDBClient.transactWrite).toHaveBeenCalledTimes(2);
+    expect([...claimed]).toEqual([`INVOICE_NUMBER#${SCHOOL_ID}#INV-SAME-2611-0001`]);
+  });
+
+  it('a throttled write retried by the bulk worker leaves no orphan claim (probe P6)', async () => {
+    const h = harness();
+    const claimed = claimsInMemory(h);
+    const commit = h.dynamoDBClient.transactWrite;
+    h.dynamoDBClient.transactWrite = jest
+      .fn()
+      .mockRejectedValueOnce(Object.assign(new Error('throttled'), { name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'ThrottlingError' }, { Code: 'ThrottlingError' }] }))
+      .mockImplementation(commit);
+    const bulk = (n: string) =>
+      h.service.generateForBulkWorker(
+        SCHOOL_ID,
+        dto({ studentId: S2, preAllocatedInvoiceNumber: n, cachedSchoolName: 'S', cachedCurrency: 'NPR' }),
+        ctx,
+      );
+    await expect(bulk('INV-B-0001')).rejects.toMatchObject({ name: 'TransactionCanceledException' });
+    await bulk('INV-B-0001');
+    expect([...claimed]).toEqual([`INVOICE_NUMBER#${SCHOOL_ID}#INV-B-0001`]);
+    expect(h.dynamoDBClient.transactWrite.mock.calls[1][1].map((it: any) => it.Put.Item.entityType)).toEqual(['INVOICE_NUMBER', 'INVOICE_PERIOD', 'INVOICE']);
+  });
+});
+
+describe('invoice header totals tie out to the paisa (FIN-2.14, F-05)', () => {
+  const paisa = (n: number) => Math.round(Number((n * 100).toPrecision(12)));
+
+  it.each([
+    ['0.005 discounts on a 13% VAT line and a tax-free line', [
+      { feeStructureId: 'fs-tuition', amount: 0.005, reason: 'rounding probe' },
+      { feeStructureId: 'fs-admission', amount: 0.005, reason: 'rounding probe' },
+    ]],
+    ['a 333.335 discount on the VAT line', [{ feeStructureId: 'fs-tuition', amount: 333.335, reason: 'probe' }]],
+  ])('%s: subtotal − discountTotal + taxTotal = grandTotal exactly', async (_label, discounts) => {
+    const h = harness();
+    await h.service.generate(SCHOOL_ID, dto({ studentId: S2, feeStructureIds: ['fs-tuition', 'fs-admission'], discounts }), ctx);
+    const [e] = h.written();
+    expect(paisa(e.subtotal) - paisa(e.discountTotal) + paisa(e.taxTotal)).toBe(paisa(e.grandTotal));
+    for (const li of e.lineItems) {
+      for (const v of [li.discount, li.taxAmount, li.total]) expect(Number.isInteger(Number((v * 100).toPrecision(12)))).toBe(true);
+      expect(paisa(li.amount * li.quantity) - paisa(li.discount) + paisa(li.taxAmount)).toBe(paisa(li.total));
+    }
+    expect(paisa(e.discountTotal)).toBe(e.lineItems.reduce((t: number, li: any) => t + paisa(li.discount), 0));
+  });
+
+  it('a 0.005 line discount is one paisa on the line and in the header, not 0.005 in one and 0.01 in the other', async () => {
+    const h = harness();
+    await h.service.generate(SCHOOL_ID, dto({ studentId: S2, feeStructureIds: ['fs-admission'], discounts: [{ feeStructureId: 'fs-admission', amount: 0.005 }] }), ctx);
+    const [e] = h.written();
+    expect(e.lineItems[0].discount).toBe(0.01);
+    expect(e.discountTotal).toBe(0.01);
+    expect(e.grandTotal).toBe(4999.99);
+  });
+});
+
+describe('fee structures that cannot be billed are refused on every generation path (FIN-2.10)', () => {
+  const RETIRED = { ...TUITION, feeStructureId: 'fs-old', name: 'Old Tuition', isActive: false };
+  const DELETED = { ...TUITION, feeStructureId: 'fs-gone', name: 'Gone Fee', isActive: false, deletedAt: '2026-11-01T00:00:00.000Z' };
+  const notBillable = { response: expect.objectContaining({ code: 'FEE_STRUCTURE_NOT_BILLABLE' }) };
+
+  it.each([
+    ['an inactive or superseded version', ['fs-old'], 'inactive'],
+    ['a deleted fee', ['fs-gone'], 'deleted'],
+    ["another year's fee", ['fs-tuition-2084'], 'other_year'],
+  ])('generate and preview refuse %s with 400, writing nothing', async (_label, feeStructureIds, reason) => {
+    const h = harness({ catalog: [RETIRED, DELETED, TUITION_2084] });
+    await expect(h.service.generate(SCHOOL_ID, dto({ feeStructureIds }), ctx)).rejects.toMatchObject({
+      status: 400,
+      response: expect.objectContaining({
+        code: 'FEE_STRUCTURE_NOT_BILLABLE',
+        params: { fees: [expect.objectContaining({ reason })] },
+      }),
+    });
+    await expect(h.service.previewInvoice(SCHOOL_ID, dto({ feeStructureIds }), ctx)).rejects.toMatchObject(notBillable);
+    expect(h.written()).toHaveLength(0);
+  });
+
+  it('bulk preview and bulk generate refuse before touching any student', async () => {
+    const h = harness({ catalog: [RETIRED] });
+    await expect(
+      h.service.bulkPreview(SCHOOL_ID, { selectionMode: 'students', studentIds: [S1], feeStructureIds: ['fs-old'], billingPeriod: 'First Term', academicYear: '2083' } as any, ctx),
+    ).rejects.toMatchObject(notBillable);
+    await expect(
+      h.service.generateBulk(
+        SCHOOL_ID,
+        { selectionMode: 'students', studentIds: [S1, S2], feeStructureIds: ['fs-tuition', 'fs-old'], academicYear: '2083', billingPeriod: 'Second Term', dueDate: '2026-12-01' } as any,
+        ctx,
+      ),
+    ).rejects.toMatchObject(notBillable);
+    expect(h.written()).toHaveLength(0);
+  });
+
+  it("the bulk worker's generate refuses too", async () => {
+    const h = harness({ catalog: [RETIRED] });
+    await expect(
+      h.service.generateForBulkWorker(
+        SCHOOL_ID,
+        { ...dto({ feeStructureIds: ['fs-old'] }), preAllocatedInvoiceNumber: 'INV-1', cachedSchoolName: 'S', cachedCurrency: 'NPR' },
+        ctx,
+      ),
+    ).rejects.toMatchObject(notBillable);
   });
 });
 

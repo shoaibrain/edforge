@@ -275,8 +275,19 @@ export class SequenceService {
    * would generate. Stays on the service so the format remains in one
    * place.
    */
-  getInvoiceSequenceType(): string {
-    return `INVOICE#${this.getYYMM()}`;
+  getInvoiceSequenceType(yymm: string = this.getYYMM()): string {
+    return `INVOICE#${yymm}`;
+  }
+
+  /**
+   * The month a bulk job reserves its numbers under. The worker captures it
+   * once and passes it to both `getInvoiceSequenceType` and
+   * `formatInvoiceNumber`, so a job that crosses a month boundary formats
+   * every number under the month it reserved in (F-10.5): otherwise the
+   * later numbers carried the new month, whose own counter issues them again.
+   */
+  currentYYMM(): string {
+    return this.getYYMM();
   }
 
   /**
@@ -285,9 +296,14 @@ export class SequenceService {
    * sequence value. Kept here so the format lives in one place and a
    * future format change ripples through both code paths.
    */
-  formatInvoiceNumber(schoolId: string, sequenceValue: number, schoolPrefix?: string): string {
+  formatInvoiceNumber(
+    schoolId: string,
+    sequenceValue: number,
+    schoolPrefix?: string,
+    yymm: string = this.getYYMM(),
+  ): string {
     const prefix = schoolPrefix || schoolId.substring(0, 3).toUpperCase();
-    return `INV-${prefix}-${this.getYYMM()}-${String(sequenceValue).padStart(4, '0')}`;
+    return `INV-${prefix}-${yymm}-${String(sequenceValue).padStart(4, '0')}`;
   }
 
   private async incrementSequence(

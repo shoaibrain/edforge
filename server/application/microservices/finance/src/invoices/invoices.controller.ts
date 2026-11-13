@@ -23,7 +23,7 @@ import { GenerateInvoiceDtoZ, BulkGenerateInvoiceDtoZ, UpdateInvoiceDtoZ } from 
 import { ZodValidationPipe } from 'nestjs-zod';
 import { z } from 'zod';
 import { bulkPdfExportSchema, customLineItemSchema, type BulkPdfExportDto } from '@aibrains/shared-types';
-import { buildRequestContext } from '../common/entities/base.entity';
+import { buildRequestContext, type IdempotencyClaim } from '../common/entities/base.entity';
 import type {
   BulkGenerateSyncResult,
   BulkPreviewStudentDetail,
@@ -127,19 +127,28 @@ export class InvoicesController {
     private readonly jobsDispatcher: JobsDispatcherService,
   ) {}
 
+  /**
+   * F-10.2: `@Idempotent()` so a double submit (a retried click, a network
+   * replay) creates one invoice; the second call with the same key replays
+   * the first response. The interceptor refuses a request without an
+   * `Idempotency-Key` header (400 IDEMPOTENCY_KEY_REQUIRED), so the frontend
+   * must send one first (FIN-2.12).
+   */
   @Post()
   @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'create', schoolIdParam: 'schoolId' })
+  @Idempotent()
   async generate(
     @Param('schoolId') schoolId: string,
     @Body() dto: GenerateInvoiceDtoZ,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
   ): Promise<Invoice> {
-    const context = buildRequestContext(tenant, req, schoolId);
+    const claim = (req as Request & { idempotencyClaim?: IdempotencyClaim }).idempotencyClaim;
+    const context = { ...buildRequestContext(tenant, req, schoolId), ...(claim ? { idempotencyClaim: claim } : {}) };
     await this.assertCanOverrideAgreement(dto, tenant, schoolId, context);
 
-    return this.invoicesService.generate(schoolId, dto, context);
+    return this.invoicesService.generate(schoolId, operatorRequest(dto), context);
   }
 
   /**
@@ -161,7 +170,7 @@ export class InvoicesController {
     const context = buildRequestContext(tenant, req, schoolId);
     await this.assertCanOverrideAgreement(dto, tenant, schoolId, context);
 
-    return this.invoicesService.previewInvoice(schoolId, dto, context);
+    return this.invoicesService.previewInvoice(schoolId, operatorRequest(dto), context);
   }
 
   /**
@@ -442,7 +451,9 @@ export class InvoicesController {
       return this.invoicesService.generateBulk(schoolId, dto, context);
     }
 
-    // Async path — create job, schedule worker, return 202.
+    // Async path — the request-level refusals the sync path makes, before a
+    // job is queued, then create the job, schedule the worker, return 202.
+    await this.invoicesService.assertBulkRequestBillable(schoolId, dto, context);
     const idempotencyKey = (req.headers['idempotency-key'] || req.headers['Idempotency-Key']) as
       | string
       | undefined;
@@ -814,4 +825,13 @@ export class InvoicesController {
     });
     res.send(buffer);
   }
+}
+
+/**
+ * `enrollmentId` marks an invoice the enrollment webhook raised, which skips
+ * pro-rating and the enrollment-type check because the webhook already
+ * applied them. An operator request may not claim that.
+ */
+function operatorRequest<T extends { enrollmentId?: string }>(dto: T): T {
+  return { ...dto, enrollmentId: undefined };
 }

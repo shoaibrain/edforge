@@ -101,7 +101,8 @@ function world(balance: number | null = 22550) {
     transactions.push(items);
     for (const item of items) {
       if (item.Put) {
-        ledger.push(item.Put.Item);
+        if (item.Put.Item.entityType === 'LEDGER_ENTRY') ledger.push(item.Put.Item);
+        else rows.set(item.Put.Item.entityKey, { ...item.Put.Item });
         continue;
       }
       const row = rows.get(item.Update.Key.entityKey);
@@ -225,14 +226,23 @@ describe('issue() records the balance brought forward', () => {
     expect(w.account().balance).toBe(26650);
   });
 
-  it('a student with no billing account is issued as before, with no figure', async () => {
+  it('a student with no billing account gets one, and the invoice posts its debit (FIN-2.15, F-15)', async () => {
     const w = world(null);
 
     const dto = await w.service.issue(SCHOOL, KARTIK, ctx);
 
     expect(dto.status).toBe('issued');
     expect(dto).not.toHaveProperty('balanceBroughtForward');
-    expect(w.transactions[0]).toHaveLength(1);
+    // The issue transaction carries the invoice flip, the ledger debit and the account update.
+    expect(w.transactions.at(-1)).toHaveLength(3);
+    expect(w.ledger).toEqual([expect.objectContaining({ entryType: 'invoice', debit: 4100, credit: 0 })]);
+  });
+
+  it('reads the account with a consistent read', async () => {
+    const w = world();
+    await w.service.issue(SCHOOL, KARTIK, ctx);
+    const accountRead = w.dynamoDBClient.getItem.mock.calls.find((c: unknown[]) => c[2] === ACCOUNT_KEY);
+    expect(accountRead?.[3]).toEqual({ consistentRead: true });
   });
 
   it('rounds to the paisa', async () => {
@@ -307,5 +317,20 @@ describe('bulkIssue() with two drafts for one student', () => {
     expect(second.balanceBroughtForward).toBe(26650);
     expect(w.account().balance).toBe(30750);
     expect(w.ledger).toHaveLength(2);
+  });
+});
+
+describe('issue() never posts a negative invoice (FIN-2.2)', () => {
+  it('a draft whose total is negative is refused before any write', async () => {
+    const w = world();
+    const inv = w.invoice(KARTIK);
+    inv.grandTotal = -500;
+    inv.lineItems = [{ id: 'neg', description: 'Bad line', total: -500 }];
+
+    await expect(w.service.issue(SCHOOL, KARTIK, ctx)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'INVOICE_TOTAL_NEGATIVE' }),
+    });
+    expect(w.transactions).toHaveLength(0);
+    expect(w.ledger).toHaveLength(0);
   });
 });

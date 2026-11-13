@@ -1,0 +1,91 @@
+/**
+ * Finance pro-rates a mid-year joiner only from an enrollment row that says it
+ * was an admission or a transfer (Sprint 2 verification N1). Rows written
+ * before the field existed, and imported rows, carry no such marker.
+ */
+import { EnrollmentService } from './enrollment.service';
+import { EntityKeyBuilder } from '../common/entities/base.entity';
+
+const TENANT = 'tenant-1';
+const FROM = 'school-from';
+const TO = 'school-to';
+const STUDENT = 'student-1';
+const YEAR = 'year-1';
+
+const ctx = { tenantId: TENANT, userId: 'u-1', jwtToken: 'jwt', role: 'TenantAdmin' } as any;
+
+function harness(existing: Record<string, unknown> | null = null) {
+  const ddb = {
+    getClient: jest.fn().mockResolvedValue({}),
+    getItem: jest.fn().mockImplementation(async (_c: unknown, _t: unknown, key: string) => {
+      if (key === EntityKeyBuilder.student(STUDENT)) {
+        return { studentId: STUDENT, primarySchoolId: TO, status: 'active', firstName: 'A', lastName: 'B' };
+      }
+      return existing;
+    }),
+    updateItem: jest.fn().mockResolvedValue({}),
+    putItem: jest.fn().mockResolvedValue(undefined),
+    transactWrite: jest.fn().mockResolvedValue(undefined),
+    query: jest.fn().mockResolvedValue({ items: [] }),
+    queryGSI: jest.fn().mockResolvedValue({ items: [] }),
+  };
+  const dataScope = {
+    resolveScope: jest.fn().mockResolvedValue({ type: 'school' }),
+    isStudentInScope: jest.fn().mockReturnValue(true),
+  };
+  const events = new Proxy({}, { get: (_t, p) => (p === 'then' ? undefined : jest.fn().mockResolvedValue(undefined)) });
+  const http = { post: jest.fn().mockResolvedValue({}) };
+  const service = new EnrollmentService(ddb as any, http as any, dataScope as any, events as any, {} as any);
+  (service as any).identityClient = {
+    getAcademicYears: jest.fn().mockResolvedValue([
+      { yearId: YEAR, status: 'active', startDate: '2026-01-01', endDate: '2026-12-31' },
+    ]),
+  };
+  (service as any).internalApiKey = 'key';
+  (service as any).httpClient = http;
+  return { service, ddb, http };
+}
+
+/** Every enrollment row the service wrote, by put or in a transaction. */
+function writtenEnrollments(ddb: ReturnType<typeof harness>['ddb']): Array<Record<string, any>> {
+  const puts = ddb.putItem.mock.calls.map((c: unknown[]) => c[1] as Record<string, any>);
+  const transacted = ddb.transactWrite.mock.calls.flatMap((c: unknown[]) =>
+    ((c[1] as Array<{ Put?: { Item: Record<string, any> } }>) ?? []).map(i => i.Put?.Item).filter(Boolean),
+  ) as Array<Record<string, any>>;
+  return [...puts, ...transacted].filter(item => item?.entityType === 'ENROLLMENT');
+}
+
+describe('enrollment entry source', () => {
+  it('an admission is marked, and finance is told it was one', async () => {
+    const { service, ddb, http } = harness();
+    await service
+      .createEnrollment({ studentId: STUDENT, schoolId: TO, academicYearId: YEAR, gradeLevel: '5', enrollmentDate: '2026-06-01' } as any, ctx)
+      .catch(() => undefined);
+
+    expect(writtenEnrollments(ddb)).toEqual([expect.objectContaining({ entrySource: 'admission', enrollmentType: 'new' })]);
+    const webhook = http.post.mock.calls.find((c: unknown[]) => String(c[0]).endsWith('/internal/webhooks/enrollment-completed'));
+    expect(webhook?.[1]).toMatchObject({ entrySource: 'admission' });
+  });
+
+  it('an enrollment created as a transfer is marked a transfer', async () => {
+    const { service, ddb } = harness();
+    await service
+      .createEnrollment({ studentId: STUDENT, schoolId: TO, academicYearId: YEAR, gradeLevel: '5', enrollmentType: 'transfer' } as any, ctx)
+      .catch(() => undefined);
+
+    expect(writtenEnrollments(ddb)).toEqual([expect.objectContaining({ entrySource: 'transfer' })]);
+  });
+
+  it('a school-to-school transfer marks the destination enrollment a transfer', async () => {
+    const { service, ddb } = harness({
+      tenantId: TENANT, studentId: STUDENT, schoolId: FROM, academicYearId: YEAR, status: 'enrolled', gradeLevel: '5', studentName: 'A B',
+    });
+    await service
+      .transferStudent(FROM, YEAR, STUDENT, { toSchoolId: TO, newSchoolId: TO, effectiveDate: '2026-11-01', reason: 'moved' } as any, ctx)
+      .catch(() => undefined);
+
+    expect(writtenEnrollments(ddb)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ schoolId: TO, enrollmentType: 'transfer', entrySource: 'transfer' })]),
+    );
+  });
+});

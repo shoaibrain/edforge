@@ -44,6 +44,7 @@ const enrollmentCompletedSchema = z.object({
   enrollmentDate: z.string().optional(),
   termStartDate: z.string().optional(),
   termEndDate: z.string().optional(),
+  entrySource: z.enum(['admission', 'transfer', 'import']).optional(),
 });
 
 const studentWithdrawnSchema = z.object({
@@ -128,6 +129,7 @@ export class EnrollmentWebhookController {
         enrollmentType: event.enrollmentType,
         termStartDate: event.termStartDate,
         termEndDate: event.termEndDate,
+        entrySource: event.entrySource,
       },
       context,
     );

@@ -320,6 +320,7 @@ describe('execute and readState', () => {
     expect(calls[0]).toMatchObject({ method: 'POST', path: '/finance/schools/s1/invoices' });
     expect(calls[0].body).toMatchObject({ studentId: 'st1', feeStructureIds: ['f1'], billingPeriod: PRIOR_PERIOD });
     expect(calls[0].body).not.toHaveProperty('autoIssue');
+    expect(calls[0].headers?.['Idempotency-Key']).toMatch(/^[0-9a-f-]{36}$/);
     expect(created.priorId).toBe('new-prior');
   });
 

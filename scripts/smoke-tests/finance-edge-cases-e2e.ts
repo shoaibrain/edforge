@@ -309,7 +309,7 @@ async function main() {
         billingPeriod: period('Library Fee - Baishakh 2082'),
         dueDate: futureDate(-30),
         notes: 'Library and lab fee — already past due for overdue testing',
-      });
+      }, { headers: { 'Idempotency-Key': randomUUID() } });
 
       if (res.status === 201 && res.data?.id) {
         overdueInvoiceId = res.data.id;
@@ -514,7 +514,7 @@ async function main() {
       billingPeriod: period('Sports Fee - Jestha 2082'),
       dueDate: futureDate(-15),
       notes: 'Sports activity fee — overdue for aging report test',
-    });
+    }, { headers: { 'Idempotency-Key': randomUUID() } });
 
     if (invRes.status !== 201 || !invRes.data?.id) {
       return { passed: false, detail: `Invoice creation failed: status=${invRes.status}` };
@@ -677,7 +677,7 @@ async function main() {
       billingPeriod: period('Computer Lab - Shrawan 2082'),
       dueDate: futureDate(30),
       notes: 'Guard rail test invoice',
-    });
+    }, { headers: { 'Idempotency-Key': randomUUID() } });
 
     if (invRes.status !== 201) {
       return { passed: false, detail: `Invoice failed: status=${invRes.status}` };
@@ -720,7 +720,7 @@ async function main() {
       academicYear: '2082-2083',
       billingPeriod: period('Cancelled Test - Bhadra 2082'),
       dueDate: futureDate(30),
-    });
+    }, { headers: { 'Idempotency-Key': randomUUID() } });
 
     if (invRes.status !== 201) {
       return { passed: false, detail: `Invoice creation failed: ${invRes.status}` };

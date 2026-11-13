@@ -1043,6 +1043,43 @@ export class IdentityClientService {
     }
   }
 
+  /**
+   * The student's enrollment for a school year, as pro-rating needs it: the
+   * type, the entry date and whether a bulk import created the row. Null when
+   * the student has no enrollment that year. Any failed read, or an answer
+   * without an entry date, throws 503 PRO_RATE_LOOKUP_UNAVAILABLE: billing a
+   * mid-year joiner in full is the error this refuses to make.
+   */
+  async getStudentEnrollmentForYear(
+    schoolId: string,
+    academicYearId: string,
+    studentId: string,
+    context: RequestContext,
+  ): Promise<{ enrollmentType: string; entryDate: string; entrySource?: string } | null> {
+    let data: { enrollmentType?: string | null; entryDate?: string; entrySource?: string } | undefined;
+    try {
+      const response = await this.httpClient.get<{ enrollmentType?: string | null; entryDate?: string; entrySource?: string }>(
+        `${this.academicsUrl()}/internal/schools/${encodeURIComponent(schoolId)}/years/${encodeURIComponent(academicYearId)}/students/${encodeURIComponent(studentId)}/enrollment-type`,
+        { headers: this.internalHeaders() },
+        { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
+      );
+      data = response.data;
+    } catch (error: unknown) {
+      this.logger.error(
+        `getStudentEnrollmentForYear: failed schoolId=${schoolId} yearId=${academicYearId} ` +
+          `studentId=${studentId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      throw proRateLookupUnavailable('the student\'s enrollment for the year');
+    }
+    if (!data?.enrollmentType) return null;
+    if (!data.entryDate) throw proRateLookupUnavailable('the date the student joined');
+    return {
+      enrollmentType: data.enrollmentType,
+      entryDate: data.entryDate.slice(0, 10),
+      ...(data.entrySource && { entrySource: data.entrySource }),
+    };
+  }
+
   private academicsUrl(): string {
     return process.env.ACADEMICS_SERVICE_URL || 'http://academics-api.default.sc:3010';
   }
@@ -1291,4 +1328,13 @@ export class IdentityClientService {
   private sleep(ms: number): Promise<void> {
     return new Promise(resolve => setTimeout(resolve, ms));
   }
+}
+
+export function proRateLookupUnavailable(what: string): ServiceUnavailableException {
+  return new ServiceUnavailableException({
+    code: FinanceErrors.PRO_RATE_LOOKUP_UNAVAILABLE,
+    message:
+      `Could not read ${what} from the academics service, so a fee that is pro-rated for a mid-year `
+      + 'joiner cannot be priced. Nothing was generated. Retry shortly.',
+  });
 }

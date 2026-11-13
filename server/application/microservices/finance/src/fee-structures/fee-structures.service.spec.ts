@@ -271,3 +271,23 @@ describe('FeeStructuresService — one active copy of each fee', () => {
     expect(ddb.queryGSI.mock.calls.map((c: unknown[]) => c[10])).toEqual([undefined, { k: 1 }, { k: 2 }]);
   });
 });
+
+describe('FeeStructuresService.getEnrollmentFees (review L7)', () => {
+  it('reads every page of the partition, so an auto-apply fee on a later page is billed', async () => {
+    const fee = (id: string, gradeLevels: string[] = []) => ({ feeStructureId: id, gradeLevels, enrollmentTypes: [] });
+    const cursor = Buffer.from(JSON.stringify({ k: 'next' })).toString('base64');
+    const ddb = makeMockDdb();
+    ddb.queryGSI
+      .mockResolvedValueOnce({ items: [fee('a')], hasMore: true, lastEvaluatedKey: cursor })
+      .mockResolvedValueOnce({ items: [fee('b', ['5']), fee('c', ['6'])], hasMore: false });
+    const svc = new FeeStructuresService(ddb, makeMockEvents(), makeMockIdentity(null));
+
+    const fees = await svc.getEnrollmentFees(SCHOOL_ID, '5', ctx);
+
+    expect(fees.map((f) => f.feeStructureId)).toEqual(['a', 'b']);
+    expect(ddb.queryGSI).toHaveBeenCalledTimes(2);
+    expect(ddb.queryGSI.mock.calls[0][8]).toBeUndefined();
+    expect(ddb.queryGSI.mock.calls[1][10]).toEqual({ k: 'next' });
+  });
+});
+

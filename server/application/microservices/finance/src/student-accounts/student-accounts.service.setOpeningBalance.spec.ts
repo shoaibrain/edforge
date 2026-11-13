@@ -272,6 +272,27 @@ describe('StudentAccountsService.setOpeningBalance — PD.1.4', () => {
       expect(result.account.openingBalance).toBe(3000);
     });
 
+    it('a revision delta is exact to the paisa: 100.30 → 50.10 stores a credit of exactly 50.2', async () => {
+      const { service, mocks } = buildService();
+      mocks.dynamoDBClient.getItem
+        .mockResolvedValueOnce(makeLookup())
+        .mockResolvedValueOnce(makeAccount({
+          balance: 100.3,
+          openingBalance: 100.3,
+          openingBalanceAsOf: '2026-04-12',
+          version: 2,
+        }));
+
+      await service.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 50.1, '2026-04-15', undefined, makeCtx());
+
+      const items = mocks.dynamoDBClient.transactWrite.mock.calls[0][1];
+      expect(items[0].Put.Item.debit).toBe(0);
+      expect(items[0].Put.Item.credit).toBe(50.2);
+      expect(items[1].Update.ExpressionAttributeValues[':newBalance']).toBe(50.1);
+      const audit = mocks.financeAudit.emit.mock.calls.at(-1)?.[0];
+      if (audit?.metadata?.delta !== undefined) expect(audit.metadata.delta).toBe(-50.2);
+    });
+
     it('revision down to 0 ⇒ allowed; full credit; openingBalance becomes 0 (not undefined)', async () => {
       const { service, mocks } = buildService();
       mocks.dynamoDBClient.getItem

@@ -86,7 +86,7 @@ import {
   createSiblingDiscountMemo,
   createStudentGradeMemo,
 } from '../../invoices/invoices.service';
-import { agreementBlockedSkip, studentNotInSchoolSkip, type BulkGenerateResult } from '../../invoices/bulk-generate-result';
+import { agreementBlockedSkip, periodClaimSkip, proRateRefusalSkip, studentNotInSchoolSkip, type BulkGenerateResult } from '../../invoices/bulk-generate-result';
 
 /**
  * The worker's input shape. Augmented from the controller's DTO with
@@ -342,7 +342,8 @@ export class BulkInvoiceGenerateWorker {
       // when duplicates / failures will leave gaps — caller can't
       // know which ones will fail ahead of time, and the cost of a
       // reserved-but-unused number is zero.
-      const sequenceType = this.sequenceService.getInvoiceSequenceType();
+      const reservedMonth = this.sequenceService.currentYYMM();
+      const sequenceType = this.sequenceService.getInvoiceSequenceType(reservedMonth);
       const sequenceClient = await this.dynamoDBClient.getClient(
         context.tenantId,
         context.jwtToken,
@@ -392,6 +393,8 @@ export class BulkInvoiceGenerateWorker {
           const preAllocatedInvoiceNumber = this.sequenceService.formatInvoiceNumber(
             input.schoolId,
             startValue + index,
+            undefined,
+            reservedMonth,
           );
 
           // #345 — per-student dimensions for the timed-stage metrics.
@@ -494,6 +497,7 @@ export class BulkInvoiceGenerateWorker {
                     context,
                     agreementMemo,
                     siblingMemo,
+                    families,
                   ),
                 {
                   attempts: 3,
@@ -508,7 +512,10 @@ export class BulkInvoiceGenerateWorker {
             succeeded++;
             createdInvoiceIds[index] = invoice?.id;
           } catch (err: unknown) {
-            const skip = agreementBlockedSkip(studentId, err) ?? studentNotInSchoolSkip(studentId, err);
+            const skip = agreementBlockedSkip(studentId, err)
+              ?? studentNotInSchoolSkip(studentId, err)
+              ?? proRateRefusalSkip(studentId, err)
+              ?? periodClaimSkip(studentId, err);
             if (skip) {
               await recordSkip(skip);
               return;

@@ -248,6 +248,21 @@ describe('SequenceService.formatInvoiceNumber + getInvoiceSequenceType helpers',
     const seqType = service.getInvoiceSequenceType();
     expect(seqType).toMatch(/^INVOICE#\d{4}$/);
   });
+
+  describe('a job that crosses a month boundary keeps its reserved month (FIN-2.17, F-10.5)', () => {
+    afterEach(() => jest.useRealTimers());
+
+    it('numbers formatted after the UTC month changes still carry the month reserved under', () => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-11-30T23:59:59.000Z'));
+      const reserved = service.currentYYMM();
+      expect(service.getInvoiceSequenceType(reserved)).toBe('INVOICE#2611');
+
+      jest.setSystemTime(new Date('2026-12-01T00:00:05.000Z'));
+      expect(service.formatInvoiceNumber(SCHOOL, 12, 'ACD', reserved)).toBe('INV-ACD-2611-0012');
+      // Without the reserved month the number would take the new month, whose counter re-issues it.
+      expect(service.formatInvoiceNumber(SCHOOL, 12, 'ACD')).toBe('INV-ACD-2612-0012');
+    });
+  });
 });
 
 // ============================================================================

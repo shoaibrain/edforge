@@ -1,11 +1,27 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { FinanceErrors } from '../common/errors/finance-errors';
 import { FinanceEventsService } from '../common/services/finance-events.service';
 import { DiscountRuleEntity, createDiscountRuleEntity } from '../common/entities/discount-rule.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import { discountRuleEntityToDto } from '../common/mappers/discount-rule.mapper';
 import { AuditLoggerService, AuditAction } from '@app/logger';
 import type { DiscountRule, CreateDiscountRuleDto, UpdateDiscountRuleDto } from '@aibrains/shared-types';
+
+/**
+ * Invoice generation applies only `sibling` rules. Scholarship, staff-child,
+ * early-payment and manual rules were stored and silently never applied, so a
+ * school believed a discount was in force that billed nothing.
+ */
+function assertConditionSupported(condition: { type: string } | undefined): void {
+  if (condition && condition.type !== 'sibling') {
+    throw new BadRequestException({
+      code: FinanceErrors.DISCOUNT_RULE_TYPE_NOT_SUPPORTED,
+      message: `A "${condition.type}" discount rule is not applied by invoice generation yet; only sibling rules are. Use a manual discount on the invoice instead.`,
+      params: { conditionType: condition.type },
+    });
+  }
+}
 
 @Injectable()
 export class DiscountRulesService {
@@ -22,6 +38,7 @@ export class DiscountRulesService {
     dto: CreateDiscountRuleDto,
     context: RequestContext,
   ): Promise<DiscountRule> {
+    assertConditionSupported(dto.condition);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     const entity = createDiscountRuleEntity(context.tenantId, schoolId, dto, context.userId);
@@ -116,6 +133,7 @@ export class DiscountRulesService {
     dto: UpdateDiscountRuleDto,
     context: RequestContext,
   ): Promise<DiscountRule> {
+    if (dto.condition) assertConditionSupported(dto.condition);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const entityKey = EntityKeyBuilder.discountRule(schoolId, discountRuleId);
 

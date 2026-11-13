@@ -36,6 +36,8 @@ export const FinanceErrors = {
   PAYMENT_CURRENCY_MISMATCH: 'PAYMENT_CURRENCY_MISMATCH',
   PAYMENT_VOID_NOT_COMPLETED: 'PAYMENT_VOID_NOT_COMPLETED',
   PAYMENT_IDEMPOTENCY_KEY_VOIDED: 'PAYMENT_IDEMPOTENCY_KEY_VOIDED',
+  /** FIN-3.9 / FIN-3.4 / FIN-3.6: an idempotency key reused for a different request. */
+  IDEMPOTENCY_KEY_REUSED: 'IDEMPOTENCY_KEY_REUSED',
   PAYMENT_REFUND_NOT_ELIGIBLE: 'PAYMENT_REFUND_NOT_ELIGIBLE',
   PAYMENT_REFUND_EXCEEDS_AMOUNT: 'PAYMENT_REFUND_EXCEEDS_AMOUNT',
   // Pilot PD.2 Phase C SPEC-2 fix — split-payment partial refunds
@@ -88,9 +90,26 @@ export const FinanceErrors = {
   // enrollment types could not be read from academics. Refused (503) rather
   // than billing the fee to every student.
   ENROLLMENT_TYPES_UNAVAILABLE: 'ENROLLMENT_TYPES_UNAVAILABLE',
+  // Pro-rating a mid-year joiner needs the academic year and the student's
+  // enrollment for it; when either read fails the invoice is refused (503),
+  // never billed in full.
+  PRO_RATE_LOOKUP_UNAVAILABLE: 'PRO_RATE_LOOKUP_UNAVAILABLE',
+  // The billed month or quarter ended before the student joined.
+  BILLED_BEFORE_JOINING: 'BILLED_BEFORE_JOINING',
+  // The student's enrollment for the year starts after the year ends.
+  JOIN_DATE_OUTSIDE_YEAR: 'JOIN_DATE_OUTSIDE_YEAR',
+  // A mid-year joiner's monthly or quarterly fee needs a billing period that
+  // names a month or a term.
+  BILLING_PERIOD_NOT_MAPPED: 'BILLING_PERIOD_NOT_MAPPED',
   // A fee structure identical to an active one (same year, name, type,
   // amount, frequency and grades) already exists. The 409 names it.
   FEE_STRUCTURE_DUPLICATE: 'FEE_STRUCTURE_DUPLICATE',
+  DISCOUNT_RULE_TYPE_NOT_SUPPORTED: 'DISCOUNT_RULE_TYPE_NOT_SUPPORTED',
+  DISCOUNT_EXCEEDS_LINE: 'DISCOUNT_EXCEEDS_LINE',
+  INVOICE_TOTAL_NEGATIVE: 'INVOICE_TOTAL_NEGATIVE',
+  BILLING_PERIOD_REQUIRED: 'BILLING_PERIOD_REQUIRED',
+  INVOICE_HAS_PAYMENTS: 'INVOICE_HAS_PAYMENTS',
+  DUPLICATE_INVOICE_NUMBER: 'DUPLICATE_INVOICE_NUMBER',
 
   // Gateway errors
   GATEWAY_NOT_FOUND: 'GATEWAY_NOT_FOUND',
@@ -100,9 +119,11 @@ export const FinanceErrors = {
 
   // Fee structure errors
   FEE_STRUCTURE_NOT_FOUND: 'FEE_STRUCTURE_NOT_FOUND',
+  FEE_STRUCTURE_NOT_BILLABLE: 'FEE_STRUCTURE_NOT_BILLABLE',
 
   // Account errors
   ACCOUNT_NOT_FOUND: 'ACCOUNT_NOT_FOUND',
+  ACCOUNT_MISSING_FOR_POSTED_INVOICE: 'ACCOUNT_MISSING_FOR_POSTED_INVOICE',
   STATEMENT_INVALID_PERIOD: 'STATEMENT_INVALID_PERIOD',
 
   // Credit note errors

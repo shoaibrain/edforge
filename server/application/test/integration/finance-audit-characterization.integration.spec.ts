@@ -37,7 +37,7 @@ import { DynamoDBClientService } from '../../microservices/finance/src/common/se
 import { EntityKeyBuilder, GSIKeyBuilder } from '../../microservices/finance/src/common/entities/base.entity';
 import { createInvoiceEntity } from '../../microservices/finance/src/common/entities/invoice.entity';
 import { localIsoDate } from '../../microservices/finance/src/common/utils/local-date.util';
-import { booksFigures, checkBooks, paisa, type BooksRows } from './finance-books';
+import { assertBooks, booksFigures, checkBooks, paisa, type BooksRows } from './finance-books';
 import { financeAuditStub, financeEventsStub, financeIdentityStub } from './finance-stubs';
 
 const ENDPOINT = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566';
@@ -293,6 +293,41 @@ describe('finance audit characterization (real local DynamoDB)', () => {
       expect(await books(s)).toMatchObject({ balance: 0, totalPaid: 400000, ledgerVsBalance: 0, documentsVsBalance: 0 });
     });
 
+    it('issuing for a student with no billing account creates it and posts the debit (FIN-2.15, F-15)', async () => {
+      const studentId = 'cccccccc-3333-4333-8333-0000000f1215';
+      const draft = createInvoiceEntity(
+        TENANT,
+        SCHOOL,
+        {
+          invoiceNumber: 'INV-AUD-F15',
+          studentAccountId: 'not-yet-created',
+          studentId,
+          studentName: 'No Account Yet',
+          schoolName: 'Audit School',
+          academicYear: '2083',
+          lineItems: [{ id: 'li-1', feeStructureId: 'fs-1', description: 'Admission', amount: 5000, quantity: 1, discount: 0, taxRate: 0, taxAmount: 0, total: 5000 } as any],
+          subtotal: 5000,
+          taxTotal: 0,
+          discountTotal: 0,
+          grandTotal: 5000,
+          dueDate: '2026-12-15',
+          issuedDate: localIsoDate(TIME_ZONE),
+          status: 'draft',
+          currency: 'NPR',
+        },
+        ctx.userId,
+      );
+      await docClient.send(new PutCommand({ TableName: TABLE, Item: draft }));
+
+      await invoices.issue(SCHOOL, draft.invoiceId, ctx);
+
+      const account = await getRow(EntityKeyBuilder.billingAccount(SCHOOL, studentId));
+      expect(paisa(account.balance)).toBe(500000);
+      const ledger = await rows(`LEDGER#${account.accountId}#`);
+      expect(ledger).toEqual([expect.objectContaining({ entryType: 'invoice', debit: 5000, credit: 0 })]);
+      await assertBooks({ doc: docClient, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId });
+    });
+
     it('void puts the receivable back and takes the money out of totalPaid, with new rows only', async () => {
       const s = await newStudent();
       const inv = await issueInvoice(s, 900);
@@ -313,18 +348,23 @@ describe('finance audit characterization (real local DynamoDB)', () => {
       });
     });
 
-    it('cancelling a part-paid invoice forgives only what is unpaid; voiding its payment afterwards re-bills nothing', async () => {
+    it('a part-paid invoice cannot be cancelled (F-18, FIN-2.22); after its payment is voided it can, and the books hold', async () => {
       const s = await newStudent();
       const inv = await issueInvoice(s, 3000);
       const p = await pay(inv, 1500);
 
-      await invoices.update(SCHOOL, inv, { status: 'cancelled' } as any, ctx);
-      expect(await invoiceRow(inv)).toMatchObject({ status: 'cancelled', amountPaid: 1500, amountDue: 0 });
-      expect(await books(s)).toMatchObject({ balance: 0, totalPaid: 150000, ledgerVsBalance: 0, documentsVsBalance: 0 });
+      await expect(invoices.update(SCHOOL, inv, { status: 'cancelled' } as any, ctx)).rejects.toMatchObject({
+        status: 409,
+        response: expect.objectContaining({ code: 'INVOICE_HAS_PAYMENTS' }),
+      });
+      expect(await invoiceRow(inv)).toMatchObject({ status: 'partially_paid', amountPaid: 1500, amountDue: 1500 });
+      expect(await books(s)).toMatchObject({ balance: 150000, totalPaid: 150000, ledgerVsBalance: 0, documentsVsBalance: 0 });
 
       await payments.voidPayment(SCHOOL, p.id, 'cheque returned', ctx);
+      await invoices.update(SCHOOL, inv, { status: 'cancelled' } as any, ctx);
       expect(await invoiceRow(inv)).toMatchObject({ status: 'cancelled', amountPaid: 0, amountDue: 0 });
       expect(await books(s)).toMatchObject({ balance: 0, totalPaid: 0, ledgerVsBalance: 0, documentsVsBalance: 0 });
+      await assertBooks({ doc: docClient, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId: s.studentId });
     });
 
     it('write-off (from overdue) removes exactly the unpaid receivable and counts nothing as paid', async () => {
@@ -363,6 +403,60 @@ describe('finance audit characterization (real local DynamoDB)', () => {
       expect(second.id).toBe(first.id);
       expect(await invoiceRow(inv)).toMatchObject({ amountPaid: 100, amountDue: 800 });
       expect(await books(s)).toMatchObject({ balance: 80000, ledgerVsBalance: 0, documentsVsBalance: 0 });
+    });
+
+    it('FIN-3.4: the same key with a different amount is refused, and only the first payment is on the books (F-11)', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 900);
+      const idempotencyKey = '88888888-8888-4888-8888-888888888888';
+      await pay(inv, 500, { idempotencyKey });
+      await expect(pay(inv, 300, { idempotencyKey })).rejects.toMatchObject({
+        response: { code: 'IDEMPOTENCY_KEY_REUSED' },
+      });
+      expect(await invoiceRow(inv)).toMatchObject({ amountPaid: 500, amountDue: 400 });
+      expect(await books(s)).toMatchObject({ balance: 40000, totalPaid: 50000, ledgerVsBalance: 0, documentsVsBalance: 0 });
+    });
+
+    it('FIN-3.6: a refund retried with its key posts once; the same key for another amount is refused (F-11)', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 900);
+      const p = await pay(inv, 900);
+      const idempotencyKey = '77777777-7777-4777-8777-777777777777';
+      const req = { amount: 200, reason: 'Uniform returned', idempotencyKey };
+      const first = await payments.refund(SCHOOL, p.id, req as any, ctx);
+      const retry = await payments.refund(SCHOOL, p.id, req as any, ctx);
+      expect(retry.id).toBe(first.id);
+      expect(retry.refunds).toHaveLength(1);
+      await expect(
+        payments.refund(SCHOOL, p.id, { ...req, amount: 300 } as any, ctx),
+      ).rejects.toMatchObject({ response: { code: 'IDEMPOTENCY_KEY_REUSED' } });
+      expect(await books(s)).toMatchObject({ balance: 20000, totalPaid: 70000, ledgerVsBalance: 0, documentsVsBalance: 0 });
+    });
+
+    it('FIN-3.6: two concurrent refunds with one key post one refund', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 900);
+      const p = await pay(inv, 900);
+      const req = { amount: 100, reason: 'Concurrent retry', idempotencyKey: '66666666-6666-4666-8666-666666666666' };
+      const results = await Promise.allSettled([
+        payments.refund(SCHOOL, p.id, req as any, ctx),
+        payments.refund(SCHOOL, p.id, req as any, ctx),
+      ]);
+      expect(results.some(r => r.status === 'fulfilled')).toBe(true);
+      const payment = await getRow(EntityKeyBuilder.payment(SCHOOL, p.id));
+      expect(payment.refunds).toHaveLength(1);
+      expect(await books(s)).toMatchObject({ balance: 10000, totalPaid: 80000, ledgerVsBalance: 0, documentsVsBalance: 0 });
+    });
+
+    it('FIN-3.6: a retry after the refund emptied the payment replays instead of refusing as ineligible', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 500);
+      const p = await pay(inv, 500);
+      const req = { amount: 500, reason: 'Full refund', idempotencyKey: '55555555-5555-4555-8555-555555555555' };
+      await payments.refund(SCHOOL, p.id, req as any, ctx);
+      const retry = await payments.refund(SCHOOL, p.id, req as any, ctx);
+      expect(retry.status).toBe('refunded');
+      expect(retry.refunds).toHaveLength(1);
     });
 
     it('two cashiers paying one invoice in full at the same instant: one payment lands, never two', async () => {
@@ -557,7 +651,7 @@ describe('finance audit characterization (real local DynamoDB)', () => {
      * F-05. Balances are IEEE doubles added without rounding. Two invoices of
      * 0.10 and 0.20, each paid in full, leave a balance that is not zero.
      */
-    it.failing('F-05 an account whose invoices are all paid has a balance of exactly zero', async () => {
+    it('F-05 an account whose invoices are all paid has a balance of exactly zero (fixed by FIN-3.10)', async () => {
       const s = await newStudent();
       const a = await issueInvoice(s, 0.1);
       const b = await issueInvoice(s, 0.2);
@@ -578,7 +672,7 @@ describe('finance audit characterization (real local DynamoDB)', () => {
      * F-05. The same float arithmetic in the refund ceiling: 50.10 + 50.20 is
      * 100.30000000000001, which is "more than" the 100.30 that was paid.
      */
-    it.failing('F-05 a payment of 100.30 can be refunded as 50.10 and then 50.20', async () => {
+    it('F-05 a payment of 100.30 can be refunded as 50.10 and then 50.20 (fixed by FIN-3.11)', async () => {
       const s = await newStudent();
       const inv = await issueInvoice(s, 100.3);
       const p = await pay(inv, 100.3);

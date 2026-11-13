@@ -33,6 +33,8 @@ import {
   PaymentEntity,
   PaymentApplication,
   PaymentIdempotencySentinel,
+  RefundIdempotencySentinel,
+  createRefundIdempotencySentinel,
   RefundData,
   createPaymentEntity,
   createPaymentIdempotencySentinel,
@@ -59,6 +61,8 @@ import {
 import { refundWouldStrandMoney } from './payment-shape';
 import { addOpeningSettlement } from './opening-settlement';
 import { gatewayDisplayName } from './gateway-display';
+import { requestHash } from '../common/utils/request-hash';
+import { addMoney, cmpMoney, subMoney, sumMoney } from '../common/utils/money';
 import { FinanceErrors } from '../common/errors/finance-errors';
 
 /**
@@ -82,6 +86,28 @@ function previousBalanceStudentIds(payment: Pick<PaymentEntity, 'applications' |
     .map(a => (a.targetType === 'opening_balance' ? a.studentId ?? payment.studentId : null))
     .filter((id): id is string => !!id);
   return [...new Set(ids)];
+}
+
+/** FIN-3.6 — a refund key is bound to the payment, the amount and the reason. */
+export function refundRequestHash(paymentId: string, dto: { amount: number; reason: string }): string {
+  return requestHash({ paymentId, amount: dto.amount, reason: dto.reason });
+}
+
+/**
+ * What an idempotency key promises not to change for a manual payment
+ * (FIN-3.4): the money, where it goes, how and when it was paid. Notes and
+ * references are free text a cashier may correct on a retry.
+ */
+export function manualPaymentRequestHash(dto: RecordManualPaymentDto): string {
+  return requestHash({
+    amount: dto.amount,
+    gateway: dto.gateway,
+    currency: dto.currency ?? null,
+    paidDate: dto.paidDate ?? null,
+    invoiceId: dto.invoiceId ?? null,
+    familyId: (dto as { familyId?: string }).familyId ?? null,
+    applications: dto.applications ?? null,
+  });
 }
 
 @Injectable()
@@ -128,9 +154,10 @@ export class PaymentsService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     // 1. Idempotency check
+    const paymentRequestHash = manualPaymentRequestHash(dto);
     if (dto.idempotencyKey) {
-      const existing = await this.findByIdempotencyKey(schoolId, dto.idempotencyKey, context);
-      if (existing) return this.replayPayment(existing);
+      const existing = await this.findByIdempotencyKey(schoolId, dto.idempotencyKey, context, paymentRequestHash);
+      if (existing) return this.withCurrentAmountDue(schoolId, this.replayPayment(existing), context);
     }
 
     if (dto.applications) {
@@ -197,11 +224,13 @@ export class PaymentsService {
     // sprint-plan §PD.2.3).
     const openingTotal = account.openingBalance ?? 0;
     const openingSettled = account.openingBalanceSettled ?? 0;
-    const openingRemaining = Math.max(0, openingTotal - openingSettled);
+    // FIN-3.12 — in paisa.
+    const openingRemaining = Math.max(0, subMoney(openingTotal, openingSettled));
 
-    const toInvoice = Math.min(dto.amount, invoice.amountDue);
-    const toOpening = Math.min(dto.amount - toInvoice, openingRemaining);
-    const leftover = dto.amount - toInvoice - toOpening;
+    // FIN-3.11 — allocation in paisa, so a leftover of 1e-14 never refuses a payment.
+    const toInvoice = Math.min(dto.amount, round2(invoice.amountDue));
+    const toOpening = Math.min(subMoney(dto.amount, toInvoice), round2(openingRemaining));
+    const leftover = subMoney(subMoney(dto.amount, toInvoice), toOpening);
 
     if (leftover > 0) {
       // Plan §PD.2.3 case 5: overpayment beyond invoice + opening is
@@ -213,12 +242,12 @@ export class PaymentsService {
         message:
           `Payment amount (${dto.amount}) exceeds total allocatable `
           + `(invoice due ${invoice.amountDue} + opening remaining ${openingRemaining}). `
-          + `Reduce the payment to at most ${invoice.amountDue + openingRemaining}.`,
+          + `Reduce the payment to at most ${addMoney(invoice.amountDue, openingRemaining)}.`,
         params: {
           amount: dto.amount,
           invoiceDue: invoice.amountDue,
           openingRemaining,
-          allocatable: invoice.amountDue + openingRemaining,
+          allocatable: addMoney(invoice.amountDue, openingRemaining),
         },
       });
     }
@@ -386,6 +415,7 @@ export class PaymentsService {
               dto.idempotencyKey,
               paymentEntity.paymentId,
               context.userId,
+              manualPaymentRequestHash(dto),
             ),
             ConditionExpression: 'attribute_not_exists(entityKey)',
           },
@@ -421,7 +451,7 @@ export class PaymentsService {
         if (sentinelItems.length > 0) labels.push('idempotency_sentinel');
 
         const replayed = await this.replayOnSentinelConflict(
-          schoolId, dto.idempotencyKey, labels, reasons, context,
+          schoolId, dto.idempotencyKey, labels, reasons, context, manualPaymentRequestHash(dto),
         );
         if (replayed) return replayed;
 
@@ -466,7 +496,7 @@ export class PaymentsService {
       dto.gateway,
     ).catch(err => this.logger.error(`Failed to publish PaymentCompleted: ${err.message}`));
 
-    return paymentEntityToDto(paymentEntity);
+    return { ...paymentEntityToDto(paymentEntity), invoiceAmountDue: applyItem.newAmountDue };
   }
 
   /**
@@ -703,10 +733,8 @@ export class PaymentsService {
     const openingAmountByStudentId = new Map(openingInputs.map(o => [o.studentId, round2(o.amount)]));
     for (const [studentId, amount] of openingAmountByStudentId) {
       const account = accountByStudentId.get(studentId)!;
-      const openingRemaining = round2(
-        Math.max(0, (account.openingBalance ?? 0) - (account.openingBalanceSettled ?? 0)),
-      );
-      if (amount > openingRemaining) {
+      const openingRemaining = Math.max(0, subMoney(account.openingBalance ?? 0, account.openingBalanceSettled ?? 0));
+      if (cmpMoney(amount, openingRemaining) > 0) {
         throw new BadRequestException({
           code: FinanceErrors.PAYMENT_EXCEEDS_ALLOCATABLE,
           message:
@@ -806,11 +834,12 @@ export class PaymentsService {
     ];
     const labels: string[] = ['payment_put'];
 
+    const invoiceAmountsDue: { invoiceId: string; amountDue: number }[] = [];
     for (const [i, planEntry] of plan.entries()) {
       const invoice = orderedInvoices[i];
-      transactItems.push(
-        this.invoicesService.buildApplyPaymentTransactItem(invoice, planEntry.amount, context).item,
-      );
+      const apply = this.invoicesService.buildApplyPaymentTransactItem(invoice, planEntry.amount, context);
+      transactItems.push(apply.item);
+      invoiceAmountsDue.push({ invoiceId: invoice.invoiceId, amountDue: apply.newAmountDue });
       labels.push(`invoice_apply_${i}_${invoice.invoiceNumber}`);
     }
 
@@ -865,6 +894,7 @@ export class PaymentsService {
             dto.idempotencyKey,
             paymentEntity.paymentId,
             context.userId,
+            manualPaymentRequestHash(dto),
           ),
           ConditionExpression: 'attribute_not_exists(entityKey)',
         },
@@ -888,7 +918,7 @@ export class PaymentsService {
         const reasons = (err?.CancellationReasons as { Code?: string; Message?: string }[] | undefined) ?? [];
 
         const replayed = await this.replayOnSentinelConflict(
-          schoolId, dto.idempotencyKey, labels, reasons, context,
+          schoolId, dto.idempotencyKey, labels, reasons, context, manualPaymentRequestHash(dto),
         );
         if (replayed) return replayed;
 
@@ -936,7 +966,11 @@ export class PaymentsService {
       dto.gateway,
     ).catch(err => this.logger.error(`Failed to publish PaymentCompleted: ${err.message}`));
 
-    return paymentEntityToDto(paymentEntity);
+    return {
+      ...paymentEntityToDto(paymentEntity),
+      ...(invoiceAmountsDue.length > 0 ? { invoiceAmountsDue } : {}),
+      ...(invoiceAmountsDue.length === 1 ? { invoiceAmountDue: invoiceAmountsDue[0].amountDue } : {}),
+    };
   }
 
   /**
@@ -2624,6 +2658,12 @@ export class PaymentsService {
     dto: CreateRefundDto,
     context: RequestContext,
   ): Promise<Payment> {
+    // FIN-3.8's gate: the key becomes required only after 7 days with no
+    // refund arriving without one, counted from this line.
+    if (!dto.idempotencyKey) {
+      this.logger.warn({ action: 'refund.no_idempotency_key', paymentId, schoolId, tenantId: context.tenantId });
+    }
+
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const entityKey = EntityKeyBuilder.payment(schoolId, paymentId);
 
@@ -2633,6 +2673,14 @@ export class PaymentsService {
       entityKey,
     );
     if (!existing) throw new NotFoundException({ code: FinanceErrors.PAYMENT_NOT_FOUND, message: `Payment ${paymentId} not found` });
+
+    // FIN-3.6 — before the eligibility checks: a retry of a refund that
+    // already emptied the payment must replay, not be refused as ineligible.
+    const refundHash = refundRequestHash(paymentId, dto);
+    if (dto.idempotencyKey) {
+      const replayed = await this.replayRefund(schoolId, dto.idempotencyKey, refundHash, context);
+      if (replayed) return replayed;
+    }
 
     if (existing.status !== 'completed' && existing.status !== 'partially_refunded') {
       throw new BadRequestException({ code: FinanceErrors.PAYMENT_REFUND_NOT_ELIGIBLE, message: `Cannot refund a ${existing.status} payment` });
@@ -2648,12 +2696,14 @@ export class PaymentsService {
     }
 
     const existingRefunds = existing.refunds ?? [];
-    const totalRefunded = existingRefunds.reduce((sum, r) => sum + (r.status === 'completed' ? r.amount : 0), 0);
-    if (totalRefunded + dto.amount > existing.amount) {
+    // FIN-3.11 — in paisa: 50.10 + 50.20 is 100.30, not 100.30000000000001.
+    const totalRefunded = sumMoney(existingRefunds, r => (r.status === 'completed' ? r.amount : 0));
+    const refundable = subMoney(existing.amount, totalRefunded);
+    if (cmpMoney(dto.amount, refundable) > 0) {
       throw new BadRequestException({
         code: FinanceErrors.PAYMENT_REFUND_EXCEEDS_AMOUNT,
-        message: `Refund amount (${dto.amount}) exceeds refundable amount (${existing.amount - totalRefunded})`,
-        params: { refundAmount: dto.amount, refundableAmount: existing.amount - totalRefunded },
+        message: `Refund amount (${dto.amount}) exceeds refundable amount (${refundable})`,
+        params: { refundAmount: dto.amount, refundableAmount: refundable },
       });
     }
 
@@ -2663,7 +2713,7 @@ export class PaymentsService {
     // split payments. Operator workaround for partial: void the
     // payment + re-record at the desired amount.
     const isSplitPayment = (existing.applications ?? []).some(a => a.targetType === 'opening_balance');
-    if (isSplitPayment && dto.amount < existing.amount - totalRefunded) {
+    if (isSplitPayment && cmpMoney(dto.amount, refundable) < 0) {
       throw new BadRequestException({
         code: FinanceErrors.PAYMENT_REFUND_SPLIT_PARTIAL_UNSUPPORTED,
         message:
@@ -2686,7 +2736,7 @@ export class PaymentsService {
       (a): a is Extract<PaymentApplication, { targetType: 'invoice' }> => a.targetType === 'invoice',
     );
     const isMultiTargetRefund = !existing.invoiceId && refundInvoiceApps.length >= 2;
-    if (isMultiTargetRefund && dto.amount < existing.amount - totalRefunded) {
+    if (isMultiTargetRefund && cmpMoney(dto.amount, refundable) < 0) {
       throw new BadRequestException({
         code: FinanceErrors.PAYMENT_REFUND_MULTI_TARGET_PARTIAL_UNSUPPORTED,
         message:
@@ -2711,13 +2761,14 @@ export class PaymentsService {
     };
 
     const newRefunds = [...existingRefunds, refund];
-    const newTotalRefunded = totalRefunded + dto.amount;
-    const newStatus = newTotalRefunded >= existing.amount ? 'refunded' : 'partially_refunded';
+    const newTotalRefunded = addMoney(totalRefunded, dto.amount);
+    const newStatus = cmpMoney(newTotalRefunded, existing.amount) >= 0 ? 'refunded' : 'partially_refunded';
 
     this.logger.log({
       action: 'payment.refunding',
       paymentId,
       schoolId,
+      hasIdempotencyKey: Boolean(dto.idempotencyKey),
       refundId: refund.id,
       refundAmount: dto.amount,
       totalRefunded: newTotalRefunded,
@@ -2743,6 +2794,7 @@ export class PaymentsService {
       newRefunds,
       newStatus,
       context,
+      dto.idempotencyKey ? { key: dto.idempotencyKey, hash: refundHash } : undefined,
     );
   }
 
@@ -2760,6 +2812,7 @@ export class PaymentsService {
     newRefunds: RefundData[],
     newStatus: string,
     context: RequestContext,
+    idempotency?: { key: string; hash: string },
   ): Promise<Payment> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const now = new Date().toISOString();
@@ -2808,6 +2861,22 @@ export class PaymentsService {
       },
       ...reversal.items,
     ];
+    // FIN-3.6 — the sentinel goes LAST, so its CancellationReasons index is known.
+    if (idempotency) {
+      transactItems.push({
+        Put: {
+          TableName: this.dynamoDBClient.getTableName(),
+          Item: createRefundIdempotencySentinel(context.tenantId, schoolId, {
+            idempotencyKey: idempotency.key,
+            paymentId: existing.paymentId,
+            refundId: refund.id,
+            requestHash: idempotency.hash,
+            userId: context.userId,
+          }) as unknown as Record<string, unknown>,
+          ConditionExpression: 'attribute_not_exists(entityKey)',
+        },
+      });
+    }
     this.assertTransactItemLimit(transactItems.length, `Refunding payment ${existing.paymentId}`);
 
     try {
@@ -2815,6 +2884,11 @@ export class PaymentsService {
     } catch (err: any) {
       if ((err?.name ?? '') === 'TransactionCanceledException') {
         const reasons = (err?.CancellationReasons as { Code?: string }[] | undefined) ?? [];
+        // A concurrent retry with the same key committed first: replay it.
+        if (idempotency && reasons[transactItems.length - 1]?.Code === 'ConditionalCheckFailed') {
+          const replayed = await this.replayRefund(schoolId, idempotency.key, idempotency.hash, context);
+          if (replayed) return replayed;
+        }
         const detail = reasons.map((r, i) => `op_${i}=${r?.Code ?? 'OK'}`).join(', ');
         this.logger.warn({
           action: 'payment.refund_cancelled',
@@ -2845,6 +2919,41 @@ export class PaymentsService {
       version: existing.version + 1,
       updatedAt: now,
     });
+  }
+
+  /**
+   * FIN-3.6 — the response for a refund key already used: the refunded
+   * payment as it stands now. The same key for a different refund (another
+   * payment, amount or reason) is refused. Null when the key is unused.
+   */
+  private async replayRefund(
+    schoolId: string,
+    idempotencyKey: string,
+    hash: string,
+    context: RequestContext,
+  ): Promise<Payment | null> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const sentinel = await this.dynamoDBClient.getItem<RefundIdempotencySentinel>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.refundIdempotency(schoolId, idempotencyKey),
+    );
+    if (!sentinel) return null;
+    if (sentinel.requestHash !== hash) {
+      throw new ConflictException({
+        code: FinanceErrors.IDEMPOTENCY_KEY_REUSED,
+        message: 'This idempotency key already posted a different refund. Send a new key for a changed refund.',
+        params: { paymentId: sentinel.paymentId, refundId: sentinel.refundId },
+      });
+    }
+    const payment = await this.dynamoDBClient.getItem<PaymentEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.payment(schoolId, sentinel.paymentId),
+    );
+    if (!payment) return null;
+    this.logger.log({ action: 'payment.refund_idempotent_replay', schoolId, paymentId: sentinel.paymentId, refundId: sentinel.refundId });
+    return paymentEntityToDto(payment);
   }
 
   async reconcilePayment(
@@ -2992,6 +3101,7 @@ export class PaymentsService {
     labels: string[],
     reasons: { Code?: string; Message?: string }[],
     context: RequestContext,
+    requestHash?: string,
   ): Promise<Payment | null> {
     if (!idempotencyKey) return null;
 
@@ -3000,7 +3110,7 @@ export class PaymentsService {
       return null;
     }
 
-    const prior = await this.findByIdempotencyKey(schoolId, idempotencyKey, context);
+    const prior = await this.findByIdempotencyKey(schoolId, idempotencyKey, context, requestHash);
     if (!prior) return null;
 
     this.logger.log({
@@ -3009,7 +3119,41 @@ export class PaymentsService {
       paymentId: prior.paymentId,
       receiptNumber: prior.receiptNumber,
     });
-    return this.replayPayment(prior);
+    return this.withCurrentAmountDue(schoolId, this.replayPayment(prior), context);
+  }
+
+  /**
+   * A replayed payment answers with what the invoice owes NOW (FIN-3.5):
+   * the cashier must see the truth, not the figure at the first attempt.
+   * A multi-target payment answers per invoice, as the first response did.
+   * Best-effort: a failed read leaves the fields out and the client re-reads.
+   */
+  private async withCurrentAmountDue(schoolId: string, payment: Payment, context: RequestContext): Promise<Payment> {
+    const invoiceIds = payment.invoiceId
+      ? [payment.invoiceId]
+      : [
+          ...new Set(
+            (payment.applications ?? [])
+              .filter((a): a is InvoiceLeg => a.targetType === 'invoice')
+              .map((a) => a.invoiceId),
+          ),
+        ];
+    if (invoiceIds.length === 0) return payment;
+    try {
+      const invoiceAmountsDue = await Promise.all(
+        invoiceIds.map(async (invoiceId) => {
+          const invoice = await this.invoicesService.getEntity(schoolId, invoiceId, context);
+          return { invoiceId, amountDue: invoice.amountDue };
+        }),
+      );
+      return {
+        ...payment,
+        invoiceAmountsDue,
+        ...(invoiceAmountsDue.length === 1 ? { invoiceAmountDue: invoiceAmountsDue[0].amountDue } : {}),
+      };
+    } catch {
+      return payment;
+    }
   }
 
   /**
@@ -3098,6 +3242,7 @@ export class PaymentsService {
     schoolId: string,
     idempotencyKey: string,
     context: RequestContext,
+    requestHash?: string,
   ): Promise<PaymentEntity | null> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
@@ -3107,6 +3252,15 @@ export class PaymentsService {
       EntityKeyBuilder.paymentIdempotency(schoolId, idempotencyKey),
     );
     if (!sentinel) return null;
+    if (requestHash && sentinel.requestHash && sentinel.requestHash !== requestHash) {
+      throw new ConflictException({
+        code: FinanceErrors.IDEMPOTENCY_KEY_REUSED,
+        message:
+          'This idempotency key already recorded a different payment. ' +
+          'Send a new key to record a changed payment.',
+        params: { paymentId: sentinel.paymentId },
+      });
+    }
 
     return this.dynamoDBClient.getItem<PaymentEntity>(
       client,
