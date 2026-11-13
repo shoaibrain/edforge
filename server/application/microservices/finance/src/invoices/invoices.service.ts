@@ -3576,7 +3576,19 @@ export class InvoicesService {
         to: dto.status,
         changedAt: new Date().toISOString(),
         changedBy: context.userId,
+        ...(dto.reason ? { reason: dto.reason } : {}),
       }];
+      // FIN-5.3's gate: the reason becomes required once 7 days pass with no
+      // cancel or write-off arriving without one, counted from this line.
+      if ((dto.status === 'cancelled' || dto.status === 'written_off') && !dto.reason) {
+        this.logger.warn({
+          action: 'invoice.status_change_without_reason',
+          invoiceId,
+          schoolId,
+          tenantId: context.tenantId,
+          to: dto.status,
+        });
+      }
     }
     if (dto.status && this.isDeadStatus(dto.status)) {
       setParts.push('amountDue = :zero');
@@ -3675,7 +3687,7 @@ export class InvoicesService {
           subjectId: invoiceId,
           schoolId,
           studentId: existing.studentId,
-          reason: dto.notes,
+          reason: dto.reason ?? dto.notes,
           amount: existing.amountDue,
           refs: { invoiceNumber: existing.invoiceNumber },
           before: { status: existing.status, amountDue: existing.amountDue, amountPaid: existing.amountPaid },

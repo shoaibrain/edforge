@@ -375,6 +375,11 @@ export type BulkPdfExportDto = z.infer<typeof bulkPdfExportSchema>;
 
 export const updateInvoiceSchema = z.object({
   status: invoiceStatusEnum.optional(),
+  /**
+   * FIN-5.2 — why the status changed (cancel, write-off). Stored in the
+   * status-history entry and the audit row; `notes` is left alone.
+   */
+  reason: z.string().trim().min(1).max(500).optional(),
   notes: z.string().max(500).optional(),
   dueDate: dateSchema.optional(),
   discounts: z.array(z.object({
