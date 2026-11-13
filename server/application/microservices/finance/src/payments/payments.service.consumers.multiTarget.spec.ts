@@ -357,7 +357,7 @@ describe('RefundsService.create — multi-target payment fallback (FB-4.5)', () 
     const dynamoDBClient: any = {
       getClient: jest.fn().mockResolvedValue({}),
       getItem: jest.fn().mockImplementation(async (_c: any, _t: string, k: string) => rows.get(k) ?? null),
-      putItem: jest.fn().mockResolvedValue(undefined),
+      putItemWithAudit: jest.fn().mockResolvedValue(undefined),
       getTableName: jest.fn().mockReturnValue('edforge-finance-test'),
     };
     const refunds = new RefundsService(dynamoDBClient);
@@ -370,7 +370,7 @@ describe('RefundsService.create — multi-target payment fallback (FB-4.5)', () 
     );
 
     expect(dto.studentId).toBe('student-2-uuid');
-    const putArg = dynamoDBClient.putItem.mock.calls[0][1];
+    const putArg = dynamoDBClient.putItemWithAudit.mock.calls[0][1];
     expect(putArg.studentId).toBe('student-2-uuid');
   });
 
@@ -381,14 +381,14 @@ describe('RefundsService.create — multi-target payment fallback (FB-4.5)', () 
     const dynamoDBClient: any = {
       getClient: jest.fn().mockResolvedValue({}),
       getItem: jest.fn().mockImplementation(async (_c: any, _t: string, k: string) => rows.get(k) ?? null),
-      putItem: jest.fn(),
+      putItemWithAudit: jest.fn(),
       getTableName: jest.fn().mockReturnValue('edforge-finance-test'),
     };
     const refunds = new RefundsService(dynamoDBClient);
     await expect(
       refunds.create(SCHOOL_ID, { paymentId: PAYMENT_ID, invoiceId: INVOICE_B, amount: 100, reason: 'x' } as any, ctx),
     ).rejects.toThrow(NotFoundException);
-    expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
+    expect(dynamoDBClient.putItemWithAudit).not.toHaveBeenCalled();
   });
 
   it('review NOTE-B — 400 INVALID_REFUND_TARGET when dto.invoiceId is not one of the payment targets', async () => {
@@ -401,7 +401,7 @@ describe('RefundsService.create — multi-target payment fallback (FB-4.5)', () 
     const dynamoDBClient: any = {
       getClient: jest.fn().mockResolvedValue({}),
       getItem: jest.fn().mockImplementation(async (_c: any, _t: string, k: string) => rows.get(k) ?? null),
-      putItem: jest.fn(),
+      putItemWithAudit: jest.fn(),
       getTableName: jest.fn().mockReturnValue('edforge-finance-test'),
     };
     const refunds = new RefundsService(dynamoDBClient);
@@ -418,7 +418,7 @@ describe('RefundsService.create — multi-target payment fallback (FB-4.5)', () 
     }
     expect(thrown).toBeInstanceOf(BadRequestException);
     expect(thrown.getResponse().code).toBe('INVALID_REFUND_TARGET');
-    expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
+    expect(dynamoDBClient.putItemWithAudit).not.toHaveBeenCalled();
   });
 
   it('review NOTE-B — falls back to applications[].invoiceId when applicationInvoiceIds is absent (target accepted)', async () => {
@@ -429,7 +429,7 @@ describe('RefundsService.create — multi-target payment fallback (FB-4.5)', () 
     const dynamoDBClient: any = {
       getClient: jest.fn().mockResolvedValue({}),
       getItem: jest.fn().mockImplementation(async (_c: any, _t: string, k: string) => rows.get(k) ?? null),
-      putItem: jest.fn().mockResolvedValue(undefined),
+      putItemWithAudit: jest.fn().mockResolvedValue(undefined),
       getTableName: jest.fn().mockReturnValue('edforge-finance-test'),
     };
     const refunds = new RefundsService(dynamoDBClient);
@@ -449,7 +449,7 @@ describe('RefundsService.create — multi-target payment fallback (FB-4.5)', () 
     const dynamoDBClient: any = {
       getClient: jest.fn().mockResolvedValue({}),
       getItem: jest.fn().mockImplementation(async (_c: any, _t: string, k: string) => rows.get(k) ?? null),
-      putItem: jest.fn().mockResolvedValue(undefined),
+      putItemWithAudit: jest.fn().mockResolvedValue(undefined),
       getTableName: jest.fn().mockReturnValue('edforge-finance-test'),
     };
     const refunds = new RefundsService(dynamoDBClient);
@@ -656,7 +656,7 @@ describe('a payment that settled a previous balance and has no invoice of its ow
     const dynamoDBClient: any = {
       getClient: jest.fn().mockResolvedValue({}),
       getItem: jest.fn().mockResolvedValue(previousBalanceOnly()),
-      putItem: jest.fn(),
+      putItemWithAudit: jest.fn(),
       getTableName: jest.fn().mockReturnValue('edforge-finance-test'),
     };
     const refunds = new RefundsService(dynamoDBClient);
@@ -664,7 +664,7 @@ describe('a payment that settled a previous balance and has no invoice of its ow
     await expect(
       refunds.create(SCHOOL_ID, { paymentId: PAYMENT_ID, invoiceId: INVOICE_A, amount: 100, reason: 'x' } as any, ctx),
     ).rejects.toMatchObject({ response: { code: 'PAYMENT_REFUND_PREVIOUS_BALANCE_UNSUPPORTED' } });
-    expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
+    expect(dynamoDBClient.putItemWithAudit).not.toHaveBeenCalled();
   });
 
   it('a parent must own the student whose previous balance was settled, invoice or not', async () => {
