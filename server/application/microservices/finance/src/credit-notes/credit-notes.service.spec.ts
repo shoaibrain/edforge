@@ -91,7 +91,7 @@ describe("CreditNotesService.create — another school's student (F-19, FIN-1.14
       response: expect.objectContaining({ code: 'STUDENT_NOT_IN_SCHOOL' }),
     });
     expect(ddb.putItem).not.toHaveBeenCalled();
-    expect(identity.getStudentInfo).toHaveBeenCalledWith('student-1', expect.objectContaining({ schoolId: 'school-x' }));
+    expect(identity.getStudentInfo).toHaveBeenCalledWith('student-1', expect.objectContaining({ schoolId: 'school-x' }), { strict: true });
   });
 
   it('refuses a student academics cannot confirm (lookup failed or not found), writing nothing', async () => {

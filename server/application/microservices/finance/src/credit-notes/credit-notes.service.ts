@@ -40,7 +40,7 @@ export class CreditNotesService {
       throw new NotFoundException(`Billing account for student ${dto.studentId} not found in school ${schoolId}`);
     }
     // F-19: an account can exist at a school the student does not attend.
-    const student = await this.identityClient.getStudentInfo(dto.studentId, { ...context, schoolId });
+    const student = await this.identityClient.getStudentInfo(dto.studentId, { ...context, schoolId }, { strict: true });
     assertStudentConfirmedInSchool(student, dto.studentId, schoolId);
 
     const entity = createCreditNoteEntity(

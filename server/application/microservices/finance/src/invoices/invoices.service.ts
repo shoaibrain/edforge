@@ -2002,7 +2002,7 @@ export class InvoicesService {
 
     // 5. Resolve student identity and validate existence
     const contextWithSchool = { ...context, schoolId };
-    const studentInfo = await this.identityClient.getStudentInfo(dto.studentId, contextWithSchool);
+    const studentInfo = await this.identityClient.getStudentInfo(dto.studentId, contextWithSchool, { strict: true });
     // After FIN-1.15 academics answers 404 for a student who is not at this
     // school, so an unconfirmed student is refused as not in school (F-19).
     assertStudentConfirmedInSchool(studentInfo, dto.studentId, schoolId);
@@ -2164,7 +2164,7 @@ export class InvoicesService {
   ): Promise<InvoicePreviewResponse> {
     const plan = await this.planInvoice(schoolId, dto, context, 'preview', undefined, createSiblingDiscountMemo());
 
-    const studentInfo = await this.identityClient.getStudentInfo(dto.studentId, { ...context, schoolId });
+    const studentInfo = await this.identityClient.getStudentInfo(dto.studentId, { ...context, schoolId }, { strict: true });
     // After FIN-1.15 academics answers 404 for a student who is not at this
     // school, so an unconfirmed student is refused as not in school (F-19).
     assertStudentConfirmedInSchool(studentInfo, dto.studentId, schoolId);
@@ -2217,7 +2217,7 @@ export class InvoicesService {
   ): Promise<BillableFeesResponse> {
     const fees = await this.feeStructuresService.listActiveForYear(schoolId, query.academicYear, context);
 
-    const studentInfo = await this.identityClient.getStudentInfo(studentId, { ...context, schoolId });
+    const studentInfo = await this.identityClient.getStudentInfo(studentId, { ...context, schoolId }, { strict: true });
     // After FIN-1.15 academics answers 404 for a student who is not at this
     // school, so an unconfirmed student is refused as not in school (F-19).
     assertStudentConfirmedInSchool(studentInfo, studentId, schoolId);
@@ -4264,13 +4264,15 @@ export class InvoicesService {
         // (F-19), and a run skips them, so the preview leaves them out of the
         // totals too. The roster already read proves the rest.
         if (!directory.has(studentId)) {
-          const info = await this.identityClient.getStudentInfo(studentId, { ...context, schoolId });
-          if (!info) {
-            rows[i] = skipped({ status: 'unavailable', error: 'Could not look this student up.' });
+          let info: Awaited<ReturnType<IdentityClientService['getStudentInfo']>>;
+          try {
+            info = await this.identityClient.getStudentInfo(studentId, { ...context, schoolId }, { strict: true });
+          } catch {
+            rows[i] = skipped({ status: 'unavailable', error: 'Could not look this student up; try again.' });
             return;
           }
-          if (info.schoolId && info.schoolId !== schoolId) {
-            rows[i] = skipped({ status: 'unavailable', error: 'This student belongs to another school; a bulk run skips them.' });
+          if (!info || (info.schoolId && info.schoolId !== schoolId)) {
+            rows[i] = skipped({ status: 'unavailable', error: 'This student is not a student of this school; a bulk run skips them.' });
             return;
           }
         }
@@ -4833,7 +4835,7 @@ export class InvoicesService {
     //    fall-back identity hop for grade resolution is unavoidable
     //    in V1).
     const contextWithSchool = { ...context, schoolId };
-    const studentInfo = await this.identityClient.getStudentInfo(dto.studentId, contextWithSchool);
+    const studentInfo = await this.identityClient.getStudentInfo(dto.studentId, contextWithSchool, { strict: true });
     // After FIN-1.15 academics answers 404 for a student who is not at this
     // school, so an unconfirmed student is refused as not in school (F-19).
     assertStudentConfirmedInSchool(studentInfo, dto.studentId, schoolId);

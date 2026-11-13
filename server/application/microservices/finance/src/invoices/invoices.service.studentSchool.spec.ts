@@ -1,3 +1,4 @@
+import { ServiceUnavailableException } from '@nestjs/common';
 /**
  * F-19 / FIN-1.12 — single-invoice generation, preview and billable fees
  * refuse a student whom academics places at another school
@@ -158,6 +159,37 @@ describe('InvoicesService — a student of another school is refused (FIN-1.12)'
         .generate(SCHOOL_ID, makeDto(), ctx)
         .then(() => 'generated', (err) => studentNotInSchoolSkip(STUDENT_ID, err));
       expect(generated).toEqual({ studentId: STUDENT_ID, reason: 'student_not_in_school' });
+    });
+  });
+
+  describe('an academics outage is retryable, never "not in school" (review N2)', () => {
+    const outage = () =>
+      identityClient.getStudentInfo.mockRejectedValue(
+        new ServiceUnavailableException({ code: 'IDENTITY_UNAVAILABLE', message: 'try again' }),
+      );
+
+    it('generate, preview and billable fees ask for the strict lookup', async () => {
+      identityClient.getStudentInfo.mockResolvedValue(null);
+      await expect(service.previewInvoice(SCHOOL_ID, makeDto(), ctx)).rejects.toMatchObject(refusal);
+      await expect(service.generate(SCHOOL_ID, makeDto(), ctx)).rejects.toMatchObject(refusal);
+      await expect(service.getBillableFees(SCHOOL_ID, STUDENT_ID, { academicYear: '2025-2026' }, ctx)).rejects.toMatchObject(refusal);
+      const calls = identityClient.getStudentInfo.mock.calls;
+      expect(calls).toHaveLength(3);
+      for (const call of calls) expect(call[2]).toEqual({ strict: true });
+    });
+
+    it('generate answers 503 and writes nothing', async () => {
+      outage();
+      await expect(service.generate(SCHOOL_ID, makeDto(), ctx)).rejects.toMatchObject({ status: 503 });
+      expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
+    });
+
+    it('a bulk run records the student as a failure (retryable), not a student_not_in_school skip', async () => {
+      outage();
+      const outcome = await service
+        .generate(SCHOOL_ID, makeDto(), ctx)
+        .then(() => 'generated', (err) => studentNotInSchoolSkip(STUDENT_ID, err) ?? 'failure');
+      expect(outcome).toBe('failure');
     });
   });
 
