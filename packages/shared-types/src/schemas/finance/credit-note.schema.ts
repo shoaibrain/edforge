@@ -5,7 +5,7 @@
  */
 
 import { z } from 'zod';
-import { currencyEnum, amountSchema } from './common';
+import { currencyEnum, amountSchema, moneyAmount } from './common';
 import { uuidSchema, dateSchema } from '../common';
 
 export const creditNoteTypeEnum = z.enum([
@@ -46,7 +46,7 @@ export type CreditNote = z.infer<typeof creditNoteResponseSchema>;
 
 export const createCreditNoteSchema = z.object({
   studentId: uuidSchema,
-  amount: amountSchema.positive('Amount must be greater than 0'),
+  amount: moneyAmount(),
   currency: currencyEnum.default('NPR'),
   type: creditNoteTypeEnum,
   description: z.string().min(1).max(500),
@@ -59,7 +59,7 @@ export type CreateCreditNoteDto = z.infer<typeof createCreditNoteSchema>;
 
 export const applyCreditNoteSchema = z.object({
   invoiceId: uuidSchema,
-  amount: amountSchema.positive('Amount must be greater than 0'),
+  amount: moneyAmount(),
 });
 
 export type ApplyCreditNoteDto = z.infer<typeof applyCreditNoteSchema>;
