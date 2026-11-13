@@ -405,6 +405,18 @@ describe('finance audit characterization (real local DynamoDB)', () => {
       expect(await books(s)).toMatchObject({ balance: 80000, ledgerVsBalance: 0, documentsVsBalance: 0 });
     });
 
+    it('FIN-3.4: the same key with a different amount is refused, and only the first payment is on the books (F-11)', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 900);
+      const idempotencyKey = '88888888-8888-4888-8888-888888888888';
+      await pay(inv, 500, { idempotencyKey });
+      await expect(pay(inv, 300, { idempotencyKey })).rejects.toMatchObject({
+        response: { code: 'IDEMPOTENCY_KEY_REUSED' },
+      });
+      expect(await invoiceRow(inv)).toMatchObject({ amountPaid: 500, amountDue: 400 });
+      expect(await books(s)).toMatchObject({ balance: 40000, totalPaid: 50000, ledgerVsBalance: 0, documentsVsBalance: 0 });
+    });
+
     it('two cashiers paying one invoice in full at the same instant: one payment lands, never two', async () => {
       const s = await newStudent();
       const inv = await issueInvoice(s, 4000);

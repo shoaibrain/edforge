@@ -27,7 +27,7 @@
  */
 
 import { Logger } from '@nestjs/common';
-import { PaymentsService } from './payments.service';
+import { PaymentsService, manualPaymentRequestHash } from './payments.service';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import type { BillingAccountEntity } from '../common/entities/billing-account.entity';
 import type { PaymentEntity } from '../common/entities/payment.entity';
@@ -552,5 +552,81 @@ describe('#501 — findPendingForInvoice no longer starves on Limit-before-Filte
     expect(found).toBeNull();
     expect(ddb.queryGSI.mock.calls.length).toBeLessThanOrEqual(20);
     expect(ddb.queryGSI.mock.calls.length).toBeGreaterThan(1);
+  });
+});
+
+describe('FIN-3.4 — a replay must match the original request (F-11)', () => {
+  function sentinelWithHash(ddb: DdbMock, payment: PaymentEntity, requestHash: string | undefined) {
+    ddb.getItem.mockImplementation(async (_c: unknown, _t: string, entityKey: string) => {
+      if (entityKey === EntityKeyBuilder.paymentIdempotency(SCHOOL_ID, IDEM_KEY)) {
+        return { paymentId: payment.paymentId, ...(requestHash ? { requestHash } : {}) };
+      }
+      if (entityKey === EntityKeyBuilder.payment(SCHOOL_ID, payment.paymentId)) return payment;
+      if (entityKey.startsWith('BILLING_ACCOUNT#')) return makeAccount();
+      return null;
+    });
+  }
+
+  it('the sentinel written with the payment carries the request hash', async () => {
+    const { service, ddb } = buildService();
+    await service.recordManualPayment(SCHOOL_ID, singleDto({ amount: 500 }), ctx);
+    const items = ddb.transactWrite.mock.calls[0][1] as { Put?: { Item: { entityType?: string; requestHash?: string } } }[];
+    const sentinel = items[items.length - 1].Put!.Item;
+    expect(sentinel.entityType).toBe('PAYMENT_IDEMPOTENCY');
+    expect(sentinel.requestHash).toBe(manualPaymentRequestHash(singleDto({ amount: 500 })));
+  });
+
+  it('same key + same amount, gateway, invoice and date → replay', async () => {
+    const { service, ddb } = buildService();
+    sentinelWithHash(ddb, makePayment({ amount: 500 }), manualPaymentRequestHash(singleDto({ amount: 500 })));
+    const result = await service.recordManualPayment(SCHOOL_ID, singleDto({ amount: 500, notes: 'edited note' }), ctx);
+    expect(result.id).toBe('pay-prior');
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('same key + a different amount → 409 IDEMPOTENCY_KEY_REUSED, nothing written (the live 300-replayed-500 case)', async () => {
+    const { service, ddb } = buildService();
+    sentinelWithHash(ddb, makePayment({ amount: 500 }), manualPaymentRequestHash(singleDto({ amount: 500 })));
+    await expect(service.recordManualPayment(SCHOOL_ID, singleDto({ amount: 300 }), ctx)).rejects.toMatchObject({
+      response: { code: 'IDEMPOTENCY_KEY_REUSED' },
+    });
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('same key + a different paid date or gateway → 409', async () => {
+    for (const change of [{ paidDate: '2026-07-01' }, { gateway: 'bank_transfer' }]) {
+      const { service, ddb } = buildService();
+      sentinelWithHash(ddb, makePayment(), manualPaymentRequestHash(singleDto()));
+      await expect(service.recordManualPayment(SCHOOL_ID, singleDto(change), ctx)).rejects.toMatchObject({
+        response: { code: 'IDEMPOTENCY_KEY_REUSED' },
+      });
+    }
+  });
+
+  it('a sentinel written before FIN-3.4 (no hash) still replays', async () => {
+    const { service, ddb } = buildService();
+    sentinelWithHash(ddb, makePayment(), undefined);
+    const result = await service.recordManualPayment(SCHOOL_ID, singleDto({ amount: 300 }), ctx);
+    expect(result.id).toBe('pay-prior');
+  });
+
+  it('sentinel race: the winner recorded a different payment → 409, not a replay', async () => {
+    const { service, ddb } = buildService();
+    let reads = 0;
+    ddb.getItem.mockImplementation(async (_c: unknown, _t: string, entityKey: string) => {
+      if (entityKey === EntityKeyBuilder.paymentIdempotency(SCHOOL_ID, IDEM_KEY)) {
+        reads += 1;
+        return reads === 1 ? null : { paymentId: 'pay-prior', requestHash: manualPaymentRequestHash(singleDto({ amount: 999 })) };
+      }
+      if (entityKey === EntityKeyBuilder.payment(SCHOOL_ID, 'pay-prior')) return makePayment();
+      if (entityKey.startsWith('BILLING_ACCOUNT#')) return makeAccount();
+      return null;
+    });
+    ddb.transactWrite.mockImplementationOnce(async (_c: unknown, items: unknown[]) => {
+      throw cancelledAt(items.length - 1, items.length);
+    });
+    await expect(service.recordManualPayment(SCHOOL_ID, singleDto(), ctx)).rejects.toMatchObject({
+      response: { code: 'IDEMPOTENCY_KEY_REUSED' },
+    });
   });
 });
