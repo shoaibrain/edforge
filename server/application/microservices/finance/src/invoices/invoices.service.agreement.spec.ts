@@ -608,6 +608,11 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
    * not on the fee types already billed, so the exam line can never be billed
    * that term — not by agreement pricing (409 AGREEMENT_ACTIVE), and only at
    * the standard price by an explicit bypass. Confirmed; follow-up issue filed.
+   *
+   * Unit-level: the resolver and the store are mocked. The AGREEMENT_TERM_LOCK
+   * row (keyed by school, student and agreement chain, with no term or fee
+   * type) is not exercised here; it would refuse the second request the same
+   * way at the write.
    */
   describe('FIN-2.24 spike — per_student lines for a fee type not in the first request (U-7)', () => {
     beforeEach(() => {
