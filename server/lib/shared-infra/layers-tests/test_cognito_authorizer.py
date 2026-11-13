@@ -1,6 +1,6 @@
 """Unit tests for the Cognito ID-token validation in the shared authorizer layer.
 
-Run: python -m pytest server/lib/shared-infra/layers-tests
+Run: PYTHONDONTWRITEBYTECODE=1 python -m pytest -p no:cacheprovider server/lib/shared-infra/layers-tests
 (needs python-jose[cryptography], boto3 and aws-lambda-powertools, as the layer does).
 """
 import json
