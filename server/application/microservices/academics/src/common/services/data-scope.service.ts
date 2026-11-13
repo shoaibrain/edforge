@@ -184,11 +184,8 @@ export class DataScopeService {
    * hold at the school: children whose guardian record names the user, and a
    * student record whose portal user is the user. A Teacher who is also a
    * Parent gets their own children here, not their class; a Staff member who
-   * is also a Parent gets their children, not the school.
-   *
-   * The email fallback of the student self-match applies only to a caller
-   * whose role is Student, as in `resolveStudentScope`: a parent often shares
-   * an email with a child's record.
+   * is also a Parent gets their children, not the school. Links are by user
+   * id only, never by email.
    *
    * Fail-closed: on any error, an empty student scope.
    */
@@ -199,7 +196,6 @@ export class DataScopeService {
   ): Promise<DataScope> {
     try {
       const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-      const email = context.role === 'Student' ? context.email?.toLowerCase() : undefined;
       const studentIds = new Set<string>();
       let startKey: Record<string, any> | undefined;
       do {
@@ -218,8 +214,7 @@ export class DataScopeService {
         );
         for (const student of page.items) {
           const isGuardian = student.guardians?.some(g => g.userId === userId) ?? false;
-          const isSelf = (!!student.portalUserId && student.portalUserId === userId)
-            || (!!email && !!student.email && student.email.toLowerCase() === email);
+          const isSelf = !!student.portalUserId && student.portalUserId === userId;
           if (isGuardian || isSelf) studentIds.add(student.studentId);
         }
         startKey = page.lastEvaluatedKey
