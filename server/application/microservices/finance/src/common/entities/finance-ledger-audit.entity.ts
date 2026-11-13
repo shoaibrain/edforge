@@ -20,6 +20,7 @@
  * trail for bulk exports and jobs; this row is the durable money trail.
  */
 import { v4 as uuid } from 'uuid';
+import { getLogContext } from '@app/logger';
 import type { LedgerAuditAction, LedgerAuditSubjectType } from '@aibrains/shared-types';
 import { BaseEntity, GSIKeyBuilder, RequestContext } from './base.entity';
 
@@ -35,6 +36,10 @@ export interface LedgerAuditEntity extends BaseEntity {
   studentId?: string;
   actorId: string;
   actorRole?: string;
+  /** The finance-staff role at the school the change was made under (e.g. Accountant). */
+  actorSchoolRole?: string;
+  /** Joins the row to the request's log lines (CloudWatch, kept 7 years for finance). */
+  correlationId?: string;
   reason?: string;
   amount?: number;
   /** Ids this change touched, e.g. invoiceIds, ledgerEntryIds, paymentId. */
@@ -73,9 +78,10 @@ export const pickAuditFields = (source: object, keys: string[]): Record<string, 
 export function createLedgerAuditEntity(
   tenantId: string,
   input: LedgerAuditInput,
-  context: Pick<RequestContext, 'userId' | 'role'>,
+  context: Pick<RequestContext, 'userId' | 'role' | 'schoolRole' | 'correlationId'>,
   now: string = new Date().toISOString(),
 ): LedgerAuditEntity {
+  const correlationId = context.correlationId ?? getLogContext()?.correlationId;
   const auditId = uuid();
   const refs = input.refs
     ? (Object.fromEntries(Object.entries(input.refs).filter(([, v]) => v !== undefined)) as Record<string, string | string[]>)
@@ -92,6 +98,8 @@ export function createLedgerAuditEntity(
     ...(input.studentId ? { studentId: input.studentId } : {}),
     actorId: context.userId,
     ...(context.role ? { actorRole: context.role } : {}),
+    ...(context.schoolRole ? { actorSchoolRole: context.schoolRole } : {}),
+    ...(correlationId ? { correlationId } : {}),
     ...(input.reason ? { reason: input.reason } : {}),
     ...(input.amount !== undefined ? { amount: input.amount } : {}),
     ...(refs && Object.keys(refs).length ? { refs } : {}),
@@ -122,7 +130,7 @@ export function buildAuditPut(
   tableName: string,
   tenantId: string,
   input: LedgerAuditInput,
-  context: Pick<RequestContext, 'userId' | 'role'>,
+  context: Pick<RequestContext, 'userId' | 'role' | 'schoolRole' | 'correlationId'>,
 ): { Put: { TableName: string; Item: LedgerAuditEntity; ConditionExpression: string } } {
   return {
     Put: {
