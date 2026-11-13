@@ -219,7 +219,8 @@ describe('PaymentsService.recordManualPayment (Sprint C2.B.T4 atomic write)', ()
 
     expect(ddb.transactWrite).toHaveBeenCalledTimes(1);
     const items = ddb.transactWrite.mock.calls[0][1];
-    expect(items).toHaveLength(4);
+    expect(items).toHaveLength(5);
+    expect(items[4].Put.Item.entityType).toBe('FINANCE_AUDIT');
 
     // Op 1 — Payment Put with attribute_not_exists
     expect(items[0].Put.Item.entityType).toBe('PAYMENT');
