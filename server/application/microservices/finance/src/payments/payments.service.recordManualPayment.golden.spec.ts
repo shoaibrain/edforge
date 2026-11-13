@@ -318,6 +318,7 @@ describe('GOLDEN — single-target recordManualPayment transact composition (pre
 
     expect(result.id).toBe('existing-pay');
     expect(mocks.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
-    expect(mocks.invoicesService.getEntity).not.toHaveBeenCalled();
+    // FIN-3.5: a replay reads the invoice once, only to report what it owes now.
+    expect(mocks.invoicesService.getEntity).toHaveBeenCalledTimes(1);
   });
 });

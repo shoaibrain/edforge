@@ -149,7 +149,7 @@ export class PaymentsService {
     const paymentRequestHash = manualPaymentRequestHash(dto);
     if (dto.idempotencyKey) {
       const existing = await this.findByIdempotencyKey(schoolId, dto.idempotencyKey, context, paymentRequestHash);
-      if (existing) return this.replayPayment(existing);
+      if (existing) return this.withCurrentAmountDue(schoolId, this.replayPayment(existing), context);
     }
 
     if (dto.applications) {
@@ -486,7 +486,7 @@ export class PaymentsService {
       dto.gateway,
     ).catch(err => this.logger.error(`Failed to publish PaymentCompleted: ${err.message}`));
 
-    return paymentEntityToDto(paymentEntity);
+    return { ...paymentEntityToDto(paymentEntity), invoiceAmountDue: applyItem.newAmountDue };
   }
 
   /**
@@ -826,11 +826,12 @@ export class PaymentsService {
     ];
     const labels: string[] = ['payment_put'];
 
+    const invoiceAmountsDue: { invoiceId: string; amountDue: number }[] = [];
     for (const [i, planEntry] of plan.entries()) {
       const invoice = orderedInvoices[i];
-      transactItems.push(
-        this.invoicesService.buildApplyPaymentTransactItem(invoice, planEntry.amount, context).item,
-      );
+      const apply = this.invoicesService.buildApplyPaymentTransactItem(invoice, planEntry.amount, context);
+      transactItems.push(apply.item);
+      invoiceAmountsDue.push({ invoiceId: invoice.invoiceId, amountDue: apply.newAmountDue });
       labels.push(`invoice_apply_${i}_${invoice.invoiceNumber}`);
     }
 
@@ -957,7 +958,11 @@ export class PaymentsService {
       dto.gateway,
     ).catch(err => this.logger.error(`Failed to publish PaymentCompleted: ${err.message}`));
 
-    return paymentEntityToDto(paymentEntity);
+    return {
+      ...paymentEntityToDto(paymentEntity),
+      ...(invoiceAmountsDue.length > 0 ? { invoiceAmountsDue } : {}),
+      ...(invoiceAmountsDue.length === 1 ? { invoiceAmountDue: invoiceAmountsDue[0].amountDue } : {}),
+    };
   }
 
   /**
@@ -3031,7 +3036,22 @@ export class PaymentsService {
       paymentId: prior.paymentId,
       receiptNumber: prior.receiptNumber,
     });
-    return this.replayPayment(prior);
+    return this.withCurrentAmountDue(schoolId, this.replayPayment(prior), context);
+  }
+
+  /**
+   * A replayed payment answers with what the invoice owes NOW (FIN-3.5):
+   * the cashier must see the truth, not the figure at the first attempt.
+   * Best-effort: a failed read leaves the field out and the client re-reads.
+   */
+  private async withCurrentAmountDue(schoolId: string, payment: Payment, context: RequestContext): Promise<Payment> {
+    if (!payment.invoiceId) return payment;
+    try {
+      const invoice = await this.invoicesService.getEntity(schoolId, payment.invoiceId, context);
+      return { ...payment, invoiceAmountDue: invoice.amountDue };
+    } catch {
+      return payment;
+    }
   }
 
   /**

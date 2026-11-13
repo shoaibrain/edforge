@@ -126,6 +126,17 @@ export const paymentResponseSchema = z.object({
    * Sparse: pre-PD payments + V1 single-invoice payments may omit.
    */
   applications: z.array(paymentApplicationSchema).optional(),
+  /**
+   * FIN-3.5 — the invoice's amount still due once this payment applied
+   * (single-invoice manual payments). On a replay it is the invoice's
+   * current amount due. Response-only; never stored.
+   */
+  invoiceAmountDue: z.number().nonnegative().optional(),
+  /**
+   * FIN-3.5 — per-invoice amount still due once a multi-invoice payment
+   * applied. Response-only; never stored.
+   */
+  invoiceAmountsDue: z.array(z.object({ invoiceId: uuidSchema, amountDue: z.number().nonnegative() })).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 }).superRefine((p, ctx) => {
