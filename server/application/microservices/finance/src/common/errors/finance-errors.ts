@@ -138,6 +138,8 @@ export const FinanceErrors = {
   INVOICE_NOT_ADJUSTABLE: 'INVOICE_NOT_ADJUSTABLE',
   // An adjustment may lower the charge by at most what is still due.
   ADJUSTMENT_EXCEEDS_AMOUNT_DUE: 'ADJUSTMENT_EXCEEDS_AMOUNT_DUE',
+  // FIN-5.7 — a "price reduced" refund needs a payment that went to one invoice.
+  REFUND_ADJUSTMENT_SINGLE_INVOICE_ONLY: 'REFUND_ADJUSTMENT_SINGLE_INVOICE_ONLY',
   // A refund request is completed only after its payment was refunded.
   REFUND_REQUEST_PAYMENT_NOT_REFUNDED: 'REFUND_REQUEST_PAYMENT_NOT_REFUNDED',
 
