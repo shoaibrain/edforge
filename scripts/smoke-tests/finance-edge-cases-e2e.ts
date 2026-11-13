@@ -427,6 +427,7 @@ async function main() {
 
     await runStep(`Partial payment NPR ${halfAmount} on overdue invoice → partially_paid`, async () => {
       const res = await api.post(financePath('/payments/manual'), {
+        idempotencyKey: randomUUID(),
         invoiceId: overdueInvoiceId,
         gateway: 'cash',
         amount: halfAmount,
@@ -458,6 +459,7 @@ async function main() {
     const remaining = overdueInvoiceGrandTotal - halfAmount;
     await runStep(`Pay remaining NPR ${remaining} → paid`, async () => {
       const res = await api.post(financePath('/payments/manual'), {
+        idempotencyKey: randomUUID(),
         invoiceId: overdueInvoiceId,
         gateway: 'cash',
         amount: remaining,
@@ -703,6 +705,7 @@ async function main() {
 
     await runStep('Overpayment rejection — pay more than amountDue', async () => {
       const res = await api.post(financePath('/payments/manual'), {
+        idempotencyKey: randomUUID(),
         invoiceId: guardRailInvoiceId,
         gateway: 'cash',
         amount: 999999,
@@ -741,6 +744,7 @@ async function main() {
 
     // Try to pay it
     const payRes = await api.post(financePath('/payments/manual'), {
+      idempotencyKey: randomUUID(),
       invoiceId: cancelledId,
       gateway: 'cash',
       amount: 100,
@@ -770,6 +774,8 @@ async function main() {
     }
 
     const payRes = await api.post(financePath('/payments/manual'), {
+
+      idempotencyKey: randomUUID(),
       invoiceId: invRes.data.id,
       gateway: 'cash',
       amount: invRes.data.grandTotal,
@@ -858,6 +864,7 @@ async function main() {
     await runStep('Refund more than paid — expect rejection', async () => {
       // Pay the guard rail invoice first
       const payRes = await api.post(financePath('/payments/manual'), {
+        idempotencyKey: randomUUID(),
         invoiceId: guardRailInvoiceId,
         gateway: 'cash',
         amount: 2000,
@@ -943,6 +950,7 @@ async function main() {
 
     // Pay fully
     const payRes = await api.post(financePath('/payments/manual'), {
+      idempotencyKey: randomUUID(),
       invoiceId: refundTestInvoiceId,
       gateway: 'bank_transfer',
       amount: 4000,
@@ -972,6 +980,7 @@ async function main() {
   if (refundTestPaymentId && refundTestInvoiceId) {
     await runStep('Direct partial refund NPR 1000 on paid invoice → status reverts', async () => {
       const refundRes = await api.post(financePath(`/payments/${refundTestPaymentId}/refund`), {
+        idempotencyKey: randomUUID(),
         amount: 1000,
         reason: 'Stationery kit price reduced by supplier — refunding difference',
       });
