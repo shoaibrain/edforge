@@ -3,11 +3,12 @@
  *
  * Apply lowers the invoice's charge through FIN-5.5's transaction and the
  * note's balance in the same write. While FINANCE_CHARGE_ADJUSTMENTS_ENABLED
- * is not "true" it is refused before any read or write, and create, list, get
- * and cancel keep working either way.
+ * is not "true" it is refused (404) before any read or write, and create,
+ * list, get and cancel keep working either way.
  */
 
 import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { createCreditNoteSchema } from '@aibrains/shared-types';
 import { CreditNotesService } from './credit-notes.service';
 import { InvoicesService } from '../invoices/invoices.service';
 import { StudentAccountsService } from '../student-accounts/student-accounts.service';
@@ -149,12 +150,12 @@ describe('CreditNotesService.apply — off unless FINANCE_CHARGE_ADJUSTMENTS_ENA
   beforeEach(() => { delete process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED; });
   afterAll(() => { if (flag !== undefined) process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED = flag; });
 
-  it('refuses with 400 CHARGE_ADJUSTMENTS_DISABLED and says what still works', async () => {
+  it('refuses with 404 CHARGE_ADJUSTMENTS_DISABLED, like a charge adjustment, and says what still works', async () => {
     const { service } = build();
 
     const err = await service.apply(SCHOOL, NOTE_ID, dto, ctx).catch((e) => e);
 
-    expect(err).toBeInstanceOf(BadRequestException);
+    expect(err).toBeInstanceOf(NotFoundException);
     expect(err.getResponse()).toMatchObject({ code: FinanceErrors.CHARGE_ADJUSTMENTS_DISABLED });
     expect(err.getResponse().message).toMatch(/created, viewed and cancelled/);
   });
@@ -163,7 +164,9 @@ describe('CreditNotesService.apply — off unless FINANCE_CHARGE_ADJUSTMENTS_ENA
     const { service, ddb } = build();
     const warn = (service as any).logger.warn as jest.Mock;
 
-    await expect(service.apply(SCHOOL, 'no-such-note', dto, ctx)).rejects.not.toBeInstanceOf(NotFoundException);
+    await expect(service.apply(SCHOOL, 'no-such-note', dto, ctx)).rejects.toMatchObject({
+      response: { code: FinanceErrors.CHARGE_ADJUSTMENTS_DISABLED },
+    });
 
     expect(ddb.getClient).not.toHaveBeenCalled();
     expect(ddb.getItem).not.toHaveBeenCalled();
@@ -186,7 +189,7 @@ describe('CreditNotesService.apply — enabled (FIN-5.11)', () => {
     const invoice = {
       tenantId: 'tenant-1', entityKey: INVOICE_KEY, invoiceId: 'inv-1', invoiceNumber: 'INV-1', studentId: STUDENT,
       schoolId: SCHOOL, status: 'issued', grandTotal: 4000, amountPaid: 0, amountDue: 4000, dueDate: '2026-12-15',
-      version: 2, lineItems: [], ...over.invoice,
+      currency: 'NPR', version: 2, lineItems: [], ...over.invoice,
     };
     const store = new Map<string, unknown>([
       [`CREDIT_NOTE#${SCHOOL}#${NOTE_ID}`, note(over.note)],
@@ -204,7 +207,8 @@ describe('CreditNotesService.apply — enabled (FIN-5.11)', () => {
       ddb as any, { publishInvoiceStatusChanged: jest.fn().mockResolvedValue(undefined) } as any,
       {} as any, {} as any, {} as any, {} as any, accounts, {} as any,
     );
-    const service = new CreditNotesService(ddb as any, {} as any, {} as any, invoices);
+    const identity = { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') };
+    const service = new CreditNotesService(ddb as any, {} as any, identity as any, invoices);
     return { service, ddb };
   }
   const items = (ddb: { transactWrite: jest.Mock }) => ddb.transactWrite.mock.calls[0][1] as any[];
@@ -245,6 +249,11 @@ describe('CreditNotesService.apply — enabled (FIN-5.11)', () => {
     ["another student's invoice", { invoice: { studentId: 'student-2' } }, 500, 'CREDIT_NOTE_STUDENT_MISMATCH'],
     ['more than the invoice owes', { invoice: { amountDue: 400 } }, 500, 'ADJUSTMENT_EXCEEDS_AMOUNT_DUE'],
     ['a paid invoice', { invoice: { status: 'paid', amountDue: 0 } }, 500, 'INVOICE_NOT_ADJUSTABLE'],
+    ['a note not yet in effect', { note: { effectiveDate: '2099-01-01' } }, 500, 'CREDIT_NOTE_NOT_EFFECTIVE'],
+    ['an expired note', { note: { expiryDate: '2000-01-01' } }, 500, 'CREDIT_NOTE_EXPIRED'],
+    ['an invoice in another currency', { invoice: { currency: 'USD' } }, 500, 'CREDIT_NOTE_CURRENCY_MISMATCH'],
+    ['a legacy refund-type note', { note: { type: 'refund' as const } }, 500, 'CREDIT_NOTE_TYPE_NOT_APPLICABLE'],
+    ['a legacy adjustment-type note', { note: { type: 'adjustment' as const } }, 500, 'CREDIT_NOTE_TYPE_NOT_APPLICABLE'],
   ])('refuses %s and writes nothing', async (_name, over, amount, code) => {
     const { service, ddb } = enabled(over as any);
     await expect(service.apply(SCHOOL, NOTE_ID, { invoiceId: 'inv-1', amount } as any, ctx)).rejects.toMatchObject({
@@ -261,6 +270,16 @@ describe('CreditNotesService.apply — enabled (FIN-5.11)', () => {
     await expect(service.apply(SCHOOL, NOTE_ID, { invoiceId: 'inv-1', amount: 500 } as any, ctx)).rejects.toMatchObject({
       status: 409, response: { code: 'CONCURRENT_UPDATE' },
     });
+  });
+});
+
+describe('createCreditNoteSchema — V1 types', () => {
+  const body = (type: string) => ({ studentId: '3f1d0a34-9f47-4a3b-8b3c-2f4f4d1c9e01', amount: 100, type, description: 'x', effectiveDate: '2026-11-01' });
+  it.each(['scholarship', 'grant', 'fee_waiver'])('accepts %s', (type) => {
+    expect(createCreditNoteSchema.safeParse(body(type)).success).toBe(true);
+  });
+  it.each(['refund', 'adjustment'])('refuses %s', (type) => {
+    expect(createCreditNoteSchema.safeParse(body(type)).success).toBe(false);
   });
 });
 

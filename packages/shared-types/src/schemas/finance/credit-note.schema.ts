@@ -13,6 +13,9 @@ export const creditNoteTypeEnum = z.enum([
 ]);
 export type CreditNoteType = z.infer<typeof creditNoteTypeEnum>;
 
+/** The types a credit note can be created as in V1; `refund` and `adjustment` stay readable. */
+export const creditNoteCreateTypeEnum = z.enum(['scholarship', 'grant', 'fee_waiver']);
+
 export const creditNoteStatusEnum = z.enum([
   'active', 'applied', 'expired', 'cancelled',
 ]);
@@ -48,7 +51,7 @@ export const createCreditNoteSchema = z.object({
   studentId: uuidSchema,
   amount: moneyAmount(),
   currency: currencyEnum.default('NPR'),
-  type: creditNoteTypeEnum,
+  type: creditNoteCreateTypeEnum,
   description: z.string().min(1).max(500),
   fundingSource: z.string().max(200).optional(),
   effectiveDate: dateSchema,
