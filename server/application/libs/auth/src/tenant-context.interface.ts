@@ -69,6 +69,12 @@ export interface TenantContext {
   email: string;
 
   /**
+   * Whether the email is verified (from JWT 'email_verified'). Email-based
+   * fallbacks require it.
+   */
+  emailVerified?: boolean;
+
+  /**
    * Global user role (from JWT 'custom:userRole' claim)
    * TenantAdmin: Full tenant management access
    * TenantUser: Limited access based on school roles

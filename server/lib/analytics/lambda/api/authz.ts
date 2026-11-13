@@ -12,13 +12,13 @@ export class ForbiddenError extends Error {
   }
 }
 
+/** FIN-H.4: the allowlist names Cognito user ids (`sub`), not emails. */
 export function isSystemAdmin(claims: JwtClaims): boolean {
-  const allow = (process.env.SYSTEM_ADMIN_EMAILS || '')
-    .toLowerCase()
+  const allow = (process.env.SYSTEM_ADMIN_USER_IDS || '')
     .split(',')
-    .map((e) => e.trim())
+    .map((id) => id.trim())
     .filter(Boolean);
-  return allow.includes((claims.email || '').toLowerCase());
+  return Boolean(claims.userId) && allow.includes(claims.userId);
 }
 
 export function requireOwnTenantOrSystemAdmin(

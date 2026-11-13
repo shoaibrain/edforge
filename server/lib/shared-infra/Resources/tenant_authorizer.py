@@ -75,12 +75,15 @@ def lambda_handler(event, context):
         logger.error('Unauthorized - JWT validation failed')
         raise Exception('Unauthorized')
     else:
-        logger.info(response)
-        principal_id = response["sub"]
-        user_name = response["cognito:username"]
-        tenant_id = response["custom:tenantId"]
-        user_role = response["custom:userRole"]
+        principal_id = response.get("sub")
+        user_name = response.get("cognito:username")
+        tenant_id = response.get("custom:tenantId")
+        user_role = response.get("custom:userRole")
+        if not (principal_id and user_name and tenant_id and user_role):
+            logger.error('Unauthorized - token lacks a required claim')
+            raise Exception('Unauthorized')
         tenant_tier = response.get("custom:tenantTier", "basic")
+        email = response.get("email", "")
 
     if (tenant_tier.upper() == utils.TenantTier.PREMIUM.value.upper()):
         api_key = get_api_key_value(premium_tier_api_key_id)
@@ -90,7 +93,6 @@ def lambda_handler(event, context):
         # Default to basic tier API key (handles BASIC + any unknown/missing tier)
         api_key = get_api_key_value(basic_tier_api_key_id)
 
-    logger.info("Method ARN: " + event['methodArn'])    
 
     tmp = event['methodArn'].split(':') # arn:aws:execute-api:ap-northeast-2:1234567890:3uweihxqul/prod/GET/orders
     aws_account_id = tmp[4] # 1234567890
@@ -118,7 +120,6 @@ def lambda_handler(event, context):
 
     iam_policy = auth_manager.getPolicyForUser(
         user_role, utils.Service_Identifier.BUSINESS_SERVICES.value, tenant_id, region, aws_account_id)
-    logger.info(iam_policy)
 
     role_arn = authorizer_access_role
 
@@ -133,7 +134,8 @@ def lambda_handler(event, context):
     if (tenant_tier.upper() == utils.TenantTier.BASIC.value.upper()):
         tenantPath = tenant_tier.lower()
     
-    logger.info("Tenant Path: " + tenantPath)
+    issuer_trusted = response.get('edforge:issuerTrusted') is True
+    logger.info({'decision': 'allow', 'tenantTier': tenant_tier.lower(), 'issuerTrusted': issuer_trusted})
     # Dynamic CORS: echo back the matched allowed origin
     cors_allowed_origins = os.environ.get('CORS_ALLOWED_ORIGINS', 'https://edforge.app')
     allowed_origins = [o.strip() for o in cors_allowed_origins.split(',')]
@@ -156,7 +158,16 @@ def lambda_handler(event, context):
         'idpDetials': str(idp_details),
         'apiKey': api_key,
         'userRole': user_role,
-        'corsOrigin': cors_origin
+        'corsOrigin': cors_origin,
+        # Verified claims for integrations that need more than the above
+        # (analytics reads these instead of decoding the token itself).
+        'sub': principal_id,
+        'tenantId': tenant_id,
+        'tenantTier': tenant_tier,
+        'email': email,
+        # 'true' only when the token's issuer and audience are in the trusted
+        # set; analytics refuses requests without it.
+        'issuerTrusted': 'true' if issuer_trusted else 'false'
     }
 
     authResponse['context'] = context
