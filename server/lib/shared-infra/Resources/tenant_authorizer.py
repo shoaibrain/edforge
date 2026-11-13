@@ -76,10 +76,13 @@ def lambda_handler(event, context):
         raise Exception('Unauthorized')
     else:
         logger.info(response)
-        principal_id = response["sub"]
-        user_name = response["cognito:username"]
-        tenant_id = response["custom:tenantId"]
-        user_role = response["custom:userRole"]
+        principal_id = response.get("sub")
+        user_name = response.get("cognito:username")
+        tenant_id = response.get("custom:tenantId")
+        user_role = response.get("custom:userRole")
+        if not (principal_id and user_name and tenant_id and user_role):
+            logger.error('Unauthorized - token lacks a required claim')
+            raise Exception('Unauthorized')
         tenant_tier = response.get("custom:tenantTier", "basic")
         email = response.get("email", "")
 

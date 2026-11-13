@@ -7,6 +7,8 @@ import json
 import os
 import sys
 
+import pytest
+
 HERE = os.path.dirname(__file__)
 sys.path.insert(0, os.path.join(HERE, '..', 'layers'))
 sys.path.insert(0, os.path.join(HERE, '..', 'Resources'))
@@ -81,3 +83,11 @@ def test_context_marks_an_untrusted_or_unknown_issuer(monkeypatch):
     assert call(monkeypatch, {**CLAIMS, 'edforge:issuerTrusted': False})['context']['issuerTrusted'] == 'false'
     assert call(monkeypatch, dict(CLAIMS))['context']['issuerTrusted'] == 'false'
     assert call(monkeypatch, {**CLAIMS, 'edforge:issuerTrusted': 'true'})['context']['issuerTrusted'] == 'false'
+
+
+@pytest.mark.parametrize('missing', ['sub', 'cognito:username', 'custom:tenantId', 'custom:userRole'])
+def test_a_token_missing_a_required_claim_is_unauthorized(monkeypatch, missing):
+    claims = dict(CLAIMS)
+    del claims[missing]
+    with pytest.raises(Exception, match='Unauthorized'):
+        call(monkeypatch, claims)
