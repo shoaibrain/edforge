@@ -454,10 +454,11 @@ export class FeeStructuresService {
     };
     const exprNames: Record<string, string> = { '#v': 'version' };
 
+    // Aliased: `name` (and others) are DynamoDB reserved words.
     for (const [key, value] of updateFields) {
-      const attrKey = `:${key}`;
-      setParts.push(`${key} = ${attrKey}`);
-      exprValues[attrKey] = value;
+      setParts.push(`#f_${key} = :f_${key}`);
+      exprNames[`#f_${key}`] = key;
+      exprValues[`:f_${key}`] = value;
     }
 
     // If name changed, update GSI1SK (feeType is immutable after creation)

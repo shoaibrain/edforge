@@ -169,10 +169,11 @@ export class DiscountRulesService {
     };
     const exprNames: Record<string, string> = { '#v': 'version' };
 
+    // Aliased: `name` and `value` are DynamoDB reserved words.
     for (const [key, value] of updateFields) {
-      const attrKey = `:${key}`;
-      setParts.push(`${key} = ${attrKey}`);
-      exprValues[attrKey] = value;
+      setParts.push(`#f_${key} = :f_${key}`);
+      exprNames[`#f_${key}`] = key;
+      exprValues[`:f_${key}`] = value;
     }
 
     // If name or priority changed, update GSI1SK
