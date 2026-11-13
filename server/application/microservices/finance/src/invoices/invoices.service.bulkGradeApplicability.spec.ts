@@ -82,7 +82,6 @@ function buildService(
     getClient: jest.fn().mockResolvedValue({}),
     getItem: jest.fn().mockResolvedValue(null),
     putItem: jest.fn().mockResolvedValue(undefined),
-    claimUniqueKey: jest.fn().mockResolvedValue(undefined),
     query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     queryGSI: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     transactWrite: jest.fn().mockResolvedValue(undefined),

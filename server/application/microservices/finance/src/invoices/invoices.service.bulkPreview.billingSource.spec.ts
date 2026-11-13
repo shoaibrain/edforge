@@ -69,7 +69,6 @@ describe('InvoicesService.bulkPreview — billingSource (FB-3.7)', () => {
         getClient: jest.fn().mockResolvedValue({}),
         getItem: jest.fn().mockResolvedValue(null),
         putItem: jest.fn().mockResolvedValue(undefined),
-        claimUniqueKey: jest.fn().mockResolvedValue(undefined),
         queryGSI: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
       } as any,
       { publishInvoiceGenerated: jest.fn().mockResolvedValue(undefined) } as any,

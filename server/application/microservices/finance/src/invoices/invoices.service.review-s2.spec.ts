@@ -43,8 +43,11 @@ function makeService(student: Record<string, any>, rules: any[] = [], years: any
     getClient: jest.fn().mockResolvedValue({}),
     getItem: jest.fn().mockResolvedValue(null),
     putItem: jest.fn().mockResolvedValue(undefined),
-    claimUniqueKey: jest.fn().mockResolvedValue(undefined),
-    transactWrite: jest.fn().mockResolvedValue(undefined),
+    transactWrite: jest.fn(async function (this: any, client: unknown, items: any[]) {
+      // The invoice is written in one transaction with its number claim; the
+      // assertions read it back from putItem.
+      for (const it of items ?? []) if (it?.Put?.Item?.entityType === 'INVOICE') await this.putItem(client, it.Put.Item);
+    }),
     getTableName: jest.fn().mockReturnValue('t'),
     queryGSI: jest.fn(async (...a: unknown[]) => (a[3] === 'DISCOUNT_RULE' ? { items: rules, hasMore: false } : { items: [], hasMore: false })),
   };
