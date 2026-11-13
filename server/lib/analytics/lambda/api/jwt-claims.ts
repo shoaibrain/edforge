@@ -1,23 +1,20 @@
 /**
- * S1.T3 — JWT re-parser for the analytics API Lambda.
+ * Caller claims for the analytics API Lambda, read from the shared API
+ * Gateway authorizer's context (`event.requestContext.authorizer`).
  *
- * The shared API Gateway Lambda authorizer does NOT forward `sub` or
- * `custom:tenantId` in its context — only `userName`, `tenantPath`,
- * `userRole`. We re-parse the JWT payload from the Authorization header
- * to extract the claims the analytics endpoints need.
- *
- * NOTE: this does NOT verify the JWT signature. Signature verification
- * is the authorizer's responsibility; by the time our Lambda runs, the
- * authorizer has already approved the request. We just decode the payload
- * segment (base64url → JSON).
+ * The authorizer verifies the token (signature, expiry, issuer, audience)
+ * and passes the verified claims as context keys: `sub`, `tenantId`,
+ * `email`, `userRole`, `tenantTier`, plus `issuerTrusted`, which is 'true'
+ * only when the token's issuer and audience are in the trusted set. Requests
+ * without it are refused. The raw Authorization header is not decoded here.
  */
 
 export interface JwtClaims {
-  userId: string;       // JWT `sub`
-  tenantId: string;     // JWT `custom:tenantId`
-  email: string;        // JWT `email`
-  globalRole: string;   // JWT `custom:userRole`
-  tenantTier: string;   // JWT `custom:tenantTier`
+  userId: string;       // authorizer context `sub`
+  tenantId: string;     // authorizer context `tenantId`
+  email: string;        // authorizer context `email`
+  globalRole: string;   // authorizer context `userRole`
+  tenantTier: string;   // authorizer context `tenantTier`
 }
 
 export class AuthorizationError extends Error {
@@ -28,35 +25,26 @@ export class AuthorizationError extends Error {
   }
 }
 
-export function extractClaims(authorizationHeader: string | undefined): JwtClaims {
-  if (!authorizationHeader) {
-    throw new AuthorizationError('Missing Authorization header');
-  }
-  const parts = authorizationHeader.split(' ');
-  if (parts[0] !== 'Bearer' || !parts[1]) {
-    throw new AuthorizationError('Authorization header must be Bearer <token>');
-  }
-  const token = parts[1];
-  const segments = token.split('.');
-  if (segments.length < 3) {
-    throw new AuthorizationError('Malformed JWT — expected 3 segments');
-  }
-  try {
-    const payload = JSON.parse(
-      Buffer.from(segments[1], 'base64url').toString('utf-8'),
-    );
-    const userId = payload.sub;
-    const tenantId = payload['custom:tenantId'];
-    const email = payload.email ?? '';
-    const globalRole = payload['custom:userRole'] ?? 'TenantUser';
-    const tenantTier = payload['custom:tenantTier'] ?? 'BASIC';
+type AuthorizerContext = Record<string, unknown> | null | undefined;
 
-    if (!userId) throw new AuthorizationError('JWT missing sub claim');
-    if (!tenantId) throw new AuthorizationError('JWT missing custom:tenantId claim');
+const str = (v: unknown): string => (typeof v === 'string' ? v : v == null ? '' : String(v));
 
-    return { userId, tenantId, email, globalRole, tenantTier };
-  } catch (err) {
-    if (err instanceof AuthorizationError) throw err;
-    throw new AuthorizationError(`Failed to decode JWT payload: ${(err as Error).message}`);
+export function claimsFromAuthorizer(authorizer: AuthorizerContext): JwtClaims {
+  if (!authorizer || typeof authorizer !== 'object') {
+    throw new AuthorizationError('Missing authorizer context');
   }
+  if (authorizer.issuerTrusted !== 'true') {
+    throw new AuthorizationError('Token issuer is not trusted');
+  }
+  const userId = str(authorizer.sub) || str(authorizer.principalId);
+  const tenantId = str(authorizer.tenantId);
+  if (!userId) throw new AuthorizationError('Authorizer context missing sub');
+  if (!tenantId) throw new AuthorizationError('Authorizer context missing tenantId');
+  return {
+    userId,
+    tenantId,
+    email: str(authorizer.email),
+    globalRole: str(authorizer.userRole) || 'TenantUser',
+    tenantTier: str(authorizer.tenantTier) || 'BASIC',
+  };
 }

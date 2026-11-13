@@ -120,6 +120,7 @@ export class ExamCoursesController {
       userId: tenant.userId,
       tenantId: tenant.tenantId,
       email: tenant.email,
+      emailVerified: tenant.emailVerified,
       role: tenant.globalRole,
       jwtToken: (req.headers.authorization || '').replace(/^Bearer\s+/i, ''),
     };
