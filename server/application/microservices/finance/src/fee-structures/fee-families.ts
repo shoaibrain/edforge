@@ -10,12 +10,13 @@
  *     the kept fee through `duplicateOfFeeStructureId`;
  *   - versions from a financial edit, which point at the chain root through
  *     `versionParentId`;
- *   - a deleted fee and an identical one created after it (deletes are soft).
+ *   - a deleted fee and the one created to replace it (deletes are soft),
+ *     even when the replacement corrected the amount, tax or dates.
  * Without this, a term billed under one copy or an earlier version was not
  * recognised when billed again under another.
  */
 
-import { feeStructureIdentityKey, type FeeStructureIdentityFields } from './fee-structure-identity';
+import { feeStructureIdentityKey, normalizeFeeName, type FeeStructureIdentityFields } from './fee-structure-identity';
 
 export interface FeeFamilyRow extends FeeStructureIdentityFields {
   feeStructureId: string;
@@ -76,6 +77,23 @@ export function buildFeeFamilies(rows: readonly FeeFamilyRow[], requestedIds: re
     }
   }
 
+  // A fee is usually deleted and re-created to correct its amount, tax or
+  // dates, so a deleted row also joins the one live fee with its name, type,
+  // frequency, grades and enrollment types. Several live candidates mean
+  // distinct fees, and the strict key above stays the only link.
+  const byReplacementKey = new Map<string, { deleted: string[]; live: string[] }>();
+  for (const row of rows) {
+    if (!row.deletedAt && !row.isActive) continue;
+    const key = replacementKey(row);
+    const group = byReplacementKey.get(key) ?? { deleted: [], live: [] };
+    (row.deletedAt ? group.deleted : group.live).push(row.feeStructureId);
+    byReplacementKey.set(key, group);
+  }
+  for (const { deleted, live } of byReplacementKey.values()) {
+    if (live.length !== 1) continue;
+    for (const id of deleted) union(id, live[0]);
+  }
+
   const members = new Map<string, Set<string>>();
   for (const id of parent.keys()) {
     const root = find(id);
@@ -83,4 +101,18 @@ export function buildFeeFamilies(rows: readonly FeeFamilyRow[], requestedIds: re
     members.get(root)!.add(id);
   }
   return new Map(requestedIds.map(id => [id, members.get(find(id))!]));
+}
+
+const sortedSet = (values: readonly string[] | undefined) => [...new Set(values ?? [])].sort().join(',');
+
+function replacementKey(fee: FeeFamilyRow): string {
+  return [
+    fee.schoolId,
+    fee.academicYear,
+    normalizeFeeName(fee.name),
+    fee.feeType,
+    fee.frequency,
+    sortedSet(fee.gradeLevels),
+    sortedSet(fee.enrollmentTypes),
+  ].join('|');
 }

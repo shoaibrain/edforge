@@ -88,4 +88,45 @@ describe('feeFamilyOf', () => {
     expect(ids(feeFamilyOf('x'))).toEqual(['x']);
     expect(ids(feeFamilyOf('x', new Map()))).toEqual(['x']);
   });
+
+  describe('a deleted fee joins its replacement (review M2)', () => {
+    const row = (id: string, amount: number, extra: Record<string, unknown> = {}) => ({
+      feeStructureId: id, schoolId: 's', academicYear: '2082-83', name: 'Computer Lab', feeType: 'lab',
+      amount, frequency: 'monthly', isActive: true, ...extra,
+    });
+
+    it('re-created with a corrected amount (probe P4)', () => {
+      const fam = buildFeeFamilies([row('old', 500, { isActive: false, deletedAt: '2026-08-01' }), row('new', 600)], ['new']);
+      expect([...fam.get('new')!].sort()).toEqual(['new', 'old']);
+    });
+
+    it('re-created with a different tax rate or name spacing', () => {
+      const fam = buildFeeFamilies(
+        [row('old', 500, { isActive: false, deletedAt: '2026-08-01' }), row('new', 500, { name: ' computer  lab', taxRate: 13 })],
+        ['new'],
+      );
+      expect(fam.get('new')!.has('old')).toBe(true);
+    });
+
+    it('not when grades, enrollment types or frequency differ', () => {
+      const deleted = row('old', 500, { isActive: false, deletedAt: '2026-08-01', gradeLevels: ['1'] });
+      for (const live of [row('g2', 500, { gradeLevels: ['2'] }), row('nt', 500, { gradeLevels: ['1'], enrollmentTypes: ['transfer'] }), row('q', 500, { gradeLevels: ['1'], frequency: 'quarterly' })]) {
+        expect(buildFeeFamilies([deleted, live], [live.feeStructureId]).get(live.feeStructureId)!.has('old')).toBe(false);
+      }
+    });
+
+    it('not when two live fees could be its replacement: they are distinct fees', () => {
+      const fam = buildFeeFamilies(
+        [row('old', 500, { isActive: false, deletedAt: '2026-08-01' }), row('a', 600), row('b', 700)],
+        ['a', 'b'],
+      );
+      expect(fam.get('a')!.has('old')).toBe(false);
+      expect(fam.get('a')!.has('b')).toBe(false);
+    });
+
+    it('a deactivated (not deleted) fee is still not joined by name', () => {
+      const fam = buildFeeFamilies([row('off', 500, { isActive: false }), row('new', 600)], ['new']);
+      expect(fam.get('new')!.has('off')).toBe(false);
+    });
+  });
 });
