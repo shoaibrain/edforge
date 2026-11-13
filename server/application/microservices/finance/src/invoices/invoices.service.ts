@@ -538,6 +538,31 @@ function billsFee(invFeeIds: ReadonlySet<string | undefined>, feeStructureId: st
 }
 
 /**
+ * F-08: an operator discount larger than its fee line made a negative line,
+ * and issuing it posted a negative debit. A discount equal to the line is
+ * allowed (total 0); more is refused with DISCOUNT_EXCEEDS_LINE.
+ */
+export function discountsExceedingLine(
+  fees: ReadonlyArray<{ feeStructureId: string; name: string; amount: number }>,
+  discounts: ReadonlyArray<{ feeStructureId: string; amount: number }> | undefined,
+): { blocker: InvoiceBlocker; error: BadRequestException } | null {
+  const byId = new Map(fees.map((fs) => [fs.feeStructureId, fs]));
+  const over = (discounts ?? []).filter((d) => {
+    const fee = byId.get(d.feeStructureId);
+    return fee !== undefined && Math.round(d.amount * 100) > Math.round(fee.amount * 100);
+  });
+  if (over.length === 0) return null;
+  const message = over
+    .map((d) => `A discount of ${d.amount} is more than ${byId.get(d.feeStructureId)!.name} (${byId.get(d.feeStructureId)!.amount})`)
+    .join('; ');
+  const feeStructureIds = over.map((d) => d.feeStructureId);
+  return {
+    blocker: { code: 'DISCOUNT_EXCEEDS_LINE', message, feeStructureIds },
+    error: new BadRequestException({ code: FinanceErrors.DISCOUNT_EXCEEDS_LINE, message, params: { feeStructureIds } }),
+  };
+}
+
+/**
  * The invoice that makes billing these fees for `billingPeriod` a duplicate,
  * if any: one that already bills ANY of them in that period, under the
  * requested id or another id of the same fee (`families`). The one rule
@@ -1830,6 +1855,9 @@ export class InvoicesService {
         block(blocker, new ConflictException(blocker));
       }
     }
+
+    const oversized = discountsExceedingLine(feeStructures, dto.discounts);
+    if (oversized) block(oversized.blocker, oversized.error);
 
     let proRate: ReadonlyArray<ProRateDiscount> = dto.proRateDiscounts ?? [];
     if (!dto.proRateDiscounts && !dto.enrollmentId) {
@@ -4905,6 +4933,8 @@ export class InvoicesService {
       throw new NotFoundException(`Fee structures not found: ${missing.join(', ')}`);
     }
     await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
+    const oversized = discountsExceedingLine(feeStructures, dto.discounts);
+    if (oversized) throw oversized.error;
 
     // 1a. #477 — grade-compatibility safety net, mirroring generate():1156.
     // The worker narrows the fee set per student before calling in, so this

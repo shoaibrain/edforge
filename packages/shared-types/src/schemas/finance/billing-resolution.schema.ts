@@ -88,6 +88,7 @@ export const invoiceBlockerCodeEnum = z.enum([
   'DUPLICATE_ONE_TIME',
   'AGREEMENT_ACTIVE',
   'NOT_APPLICABLE',
+  'DISCOUNT_EXCEEDS_LINE',
 ]);
 export type InvoiceBlockerCode = z.infer<typeof invoiceBlockerCodeEnum>;
 
