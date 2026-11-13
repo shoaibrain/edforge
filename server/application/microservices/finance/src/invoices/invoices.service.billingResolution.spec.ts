@@ -735,12 +735,35 @@ describe('no negative line or total is saved or issued (FIN-2.2, F-08)', () => {
     ).rejects.toMatchObject({ response: expect.objectContaining({ code: 'INVOICE_TOTAL_NEGATIVE' }) });
     expect(h.written()).toHaveLength(0);
     expect(h.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+    // Refused right after planning, before the account or a number is touched (review #8).
+    expect(h.studentAccountsService.getOrCreate).not.toHaveBeenCalled();
+    expect(h.sequenceService.nextInvoiceNumber).not.toHaveBeenCalled();
+  });
+
+  it('the bulk worker path refuses a negative invoice too, writing nothing', async () => {
+    const h = harness();
+    await expect(
+      h.service.generateForBulkWorker(
+        SCHOOL_ID,
+        dto({ studentId: S2, feeStructureIds: ['fs-admission'], customLineItems: [{ name: 'Credit', feeType: 'other', amount: -6000 }], preAllocatedInvoiceNumber: 'INV-N-1', cachedSchoolName: 'S', cachedCurrency: 'NPR' }),
+        ctx,
+      ),
+    ).rejects.toMatchObject({ response: expect.objectContaining({ code: 'INVOICE_TOTAL_NEGATIVE' }) });
+    expect(h.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
   });
 });
 
 describe('a monthly or quarterly fee is refused without a billing period on every path (FIN-2.8)', () => {
   const MONTHLY = { ...TUITION, feeStructureId: 'fs-monthly', name: 'Monthly Tuition', frequency: 'monthly' };
   const refused = { response: expect.objectContaining({ code: 'BILLING_PERIOD_REQUIRED' }) };
+
+  it('the async bulk path checks before queueing a job (review #7)', async () => {
+    const h = harness({ catalog: [MONTHLY] });
+    await expect(h.service.assertBulkRequestBillable(SCHOOL_ID, { feeStructureIds: ['fs-monthly'], academicYear: '2083' }, ctx)).rejects.toMatchObject(refused);
+    await expect(
+      h.service.assertBulkRequestBillable(SCHOOL_ID, { feeStructureIds: ['fs-monthly'], academicYear: '2083', billingPeriod: 'Shrawan 2083' }, ctx),
+    ).resolves.toBeUndefined();
+  });
 
   it('generate, preview, bulk preview, bulk generate and the bulk worker', async () => {
     const h = harness({ catalog: [MONTHLY] });

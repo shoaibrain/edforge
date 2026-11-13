@@ -1280,6 +1280,22 @@ export class InvoicesService {
     return result;
   }
 
+  /**
+   * The request-level checks the bulk run makes before any student, for the
+   * async path to run before it queues a job (review #7 on #760): every fee
+   * billable for the year, and a period for every monthly or quarterly fee.
+   */
+  async assertBulkRequestBillable(
+    schoolId: string,
+    dto: { feeStructureIds: string[]; academicYear?: string; billingPeriod?: string },
+    context: RequestContext,
+  ): Promise<void> {
+    if (dto.feeStructureIds.length === 0) return;
+    const feeStructures = await this.feeStructuresService.getByIds(schoolId, dto.feeStructureIds, context);
+    await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
+    assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
+  }
+
   /** The id of the year a label names, or undefined when identity is unavailable or knows no such year. */
   private async academicYearIdOf(
     schoolId: string,
@@ -2162,6 +2178,8 @@ export class InvoicesService {
       opts,
     );
     const { lineItems, subtotal, discountTotal, taxTotal, grandTotal, taxSummary } = built;
+    // Before any side effect (account, invoice number), not at the write.
+    assertNoNegativeAmounts(built);
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
@@ -2270,7 +2288,6 @@ export class InvoicesService {
       context.userId,
     );
 
-    assertNoNegativeAmounts(entity);
     await this.persistInvoice(client, entity, { agreementPlan, bypassMarker, context });
 
     this.eventsService.publishInvoiceGenerated(
