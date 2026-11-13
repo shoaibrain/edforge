@@ -682,6 +682,37 @@ describe("bulkPreview detail=lines — another school's student (review A8)", ()
   });
 });
 
+describe('invoice header totals tie out to the paisa (FIN-2.14, F-05)', () => {
+  const paisa = (n: number) => Math.round(Number((n * 100).toPrecision(12)));
+
+  it.each([
+    ['0.005 discounts on a 13% VAT line and a tax-free line', [
+      { feeStructureId: 'fs-tuition', amount: 0.005, reason: 'rounding probe' },
+      { feeStructureId: 'fs-admission', amount: 0.005, reason: 'rounding probe' },
+    ]],
+    ['a 333.335 discount on the VAT line', [{ feeStructureId: 'fs-tuition', amount: 333.335, reason: 'probe' }]],
+  ])('%s: subtotal − discountTotal + taxTotal = grandTotal exactly', async (_label, discounts) => {
+    const h = harness();
+    await h.service.generate(SCHOOL_ID, dto({ studentId: S2, feeStructureIds: ['fs-tuition', 'fs-admission'], discounts }), ctx);
+    const [e] = h.written();
+    expect(paisa(e.subtotal) - paisa(e.discountTotal) + paisa(e.taxTotal)).toBe(paisa(e.grandTotal));
+    for (const li of e.lineItems) {
+      for (const v of [li.discount, li.taxAmount, li.total]) expect(Number.isInteger(Number((v * 100).toPrecision(12)))).toBe(true);
+      expect(paisa(li.amount * li.quantity) - paisa(li.discount) + paisa(li.taxAmount)).toBe(paisa(li.total));
+    }
+    expect(paisa(e.discountTotal)).toBe(e.lineItems.reduce((t: number, li: any) => t + paisa(li.discount), 0));
+  });
+
+  it('a 0.005 line discount is one paisa on the line and in the header, not 0.005 in one and 0.01 in the other', async () => {
+    const h = harness();
+    await h.service.generate(SCHOOL_ID, dto({ studentId: S2, feeStructureIds: ['fs-admission'], discounts: [{ feeStructureId: 'fs-admission', amount: 0.005 }] }), ctx);
+    const [e] = h.written();
+    expect(e.lineItems[0].discount).toBe(0.01);
+    expect(e.discountTotal).toBe(0.01);
+    expect(e.grandTotal).toBe(4999.99);
+  });
+});
+
 describe('fee structures that cannot be billed are refused on every generation path (FIN-2.10)', () => {
   const RETIRED = { ...TUITION, feeStructureId: 'fs-old', name: 'Old Tuition', isActive: false };
   const DELETED = { ...TUITION, feeStructureId: 'fs-gone', name: 'Gone Fee', isActive: false, deletedAt: '2026-11-01T00:00:00.000Z' };

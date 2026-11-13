@@ -38,6 +38,7 @@ import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
 import { billingPeriodKeyOf, normaliseBillingPeriod } from '../common/utils/billing-period';
 import { assertFeesBillable } from '../fee-structures/fee-billable';
+import { addMoney, round2 as roundMoney, subMoney, sumMoney } from '../common/utils/money';
 import { proRateDiscounts, type ProRateDiscount } from '../common/services/pro-rate.service';
 import {
   AgreementResolverService,
@@ -1913,13 +1914,15 @@ export class InvoicesService {
       const quantity = 1;
       const subtotal = fs.amount * quantity;
       const proRateAmt = proRated ? Math.min(proRated.amount, subtotal) : 0;
-      const discountAmt = proRated
+      // Every line figure is whole paisa, so the header sums tie out exactly
+      // (F-05: a 0.005 discount used to reach the header as 0.01).
+      const discountAmt = roundMoney(proRated
         ? Math.min(subtotal, proRateAmt + (discount?.amount ?? 0))
-        : discount?.amount ?? 0;
+        : discount?.amount ?? 0);
       const discountReason = [proRated?.reason, discount?.reason].filter(Boolean).join('; ') || undefined;
-      const afterDiscount = subtotal - discountAmt;
-      const taxAmount = afterDiscount > 0 ? Math.round(afterDiscount * fs.taxRate) / 100 : 0;
-      const total = afterDiscount + taxAmount;
+      const afterDiscount = subMoney(subtotal, discountAmt);
+      const taxAmount = afterDiscount > 0 ? roundMoney((afterDiscount * fs.taxRate) / 100) : 0;
+      const total = addMoney(afterDiscount, taxAmount);
 
       return {
         id: uuid(),
@@ -1968,10 +1971,10 @@ export class InvoicesService {
     }
 
     // 4. Calculate totals
-    const subtotal = lineItems.reduce((sum, li) => sum + li.amount * li.quantity, 0);
-    const discountTotal = lineItems.reduce((sum, li) => sum + li.discount, 0);
-    const taxTotal = lineItems.reduce((sum, li) => sum + li.taxAmount, 0);
-    const grandTotal = lineItems.reduce((sum, li) => sum + li.total, 0);
+    const subtotal = sumMoney(lineItems, li => li.amount * li.quantity);
+    const discountTotal = sumMoney(lineItems, li => li.discount);
+    const taxTotal = sumMoney(lineItems, li => li.taxAmount);
+    const grandTotal = sumMoney(lineItems, li => li.total);
 
     // 4b. Compute tax summary grouped by tax type
     const taxGroups = new Map<string, { taxableAmount: number; taxRate: number; taxAmount: number }>();
