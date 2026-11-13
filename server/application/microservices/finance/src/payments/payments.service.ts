@@ -1,3 +1,4 @@
+import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -456,6 +457,23 @@ export class PaymentsService {
         },
         applyItem.item,
         ...composite.items,
+        buildAuditPut(tableName, context.tenantId, {
+          action: 'payment.recorded',
+          subjectType: 'PAYMENT',
+          subjectId: paymentEntity.paymentId,
+          schoolId,
+          studentId: invoice.studentId,
+          amount: dto.amount,
+          refs: {
+            invoiceIds: [invoice.invoiceId],
+            receiptNumber: paymentEntity.receiptNumber ?? undefined,
+            ledgerEntryIds: composite.ledgerEntries.map(le => le.entryId),
+          },
+          after: {
+            gateway: dto.gateway,
+            applications: applications.map(a => ({ targetType: a.targetType, amount: a.amount })),
+          },
+        }, context),
         ...sentinelItems,
       ]);
     } catch (err: any) {
@@ -470,7 +488,7 @@ export class PaymentsService {
         const ledgerLabels = applications.map((app, i) =>
           `ledger_put_${i}_${app.targetType}`,
         );
-        const labels = ['payment_put', 'invoice_apply', ...ledgerLabels, 'account_update'];
+        const labels = ['payment_put', 'invoice_apply', ...ledgerLabels, 'account_update', 'audit_put'];
         if (sentinelItems.length > 0) labels.push('idempotency_sentinel');
 
         const replayed = await this.replayOnSentinelConflict(

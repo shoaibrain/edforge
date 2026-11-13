@@ -52,7 +52,9 @@ export type FinanceEntityType =
   // LILI-BUG #501 — per-payment idempotency sentinel:
   | 'PAYMENT_IDEMPOTENCY'
   | 'REFUND_IDEMPOTENCY'
-  | 'TENANT_TIMEZONE';
+  | 'TENANT_TIMEZONE'
+  // FIN-4.1 — durable money audit trail (D-12):
+  | 'FINANCE_AUDIT';
 
 /**
  * Entity key builders for consistent key generation

@@ -1,0 +1,233 @@
+/**
+ * FIN-4.x — every money change writes its audit row in the SAME transaction
+ * (D-12). Real services against a local DynamoDB; the books are checked
+ * independently with `assertBooks`.
+ *
+ * Run: npm run test:integration -- finance-ledger-audit
+ */
+import 'reflect-metadata';
+import { CreateTableCommand, DeleteTableCommand, DynamoDBClient, ListTablesCommand } from '@aws-sdk/client-dynamodb';
+import { DynamoDBDocumentClient, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { PaymentsService } from '../../microservices/finance/src/payments/payments.service';
+import { InvoicesService } from '../../microservices/finance/src/invoices/invoices.service';
+import { StudentAccountsService } from '../../microservices/finance/src/student-accounts/student-accounts.service';
+import { DynamoDBClientService } from '../../microservices/finance/src/common/services/dynamodb-client.service';
+import { createInvoiceEntity } from '../../microservices/finance/src/common/entities/invoice.entity';
+import { localIsoDate } from '../../microservices/finance/src/common/utils/local-date.util';
+import { assertBooks } from './finance-books';
+import { financeAuditStub, financeEventsStub, financeIdentityStub } from './finance-stubs';
+
+const ENDPOINT = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566';
+const TABLE = `edforge-finance-ledger-audit-${Date.now()}`;
+const TIME_ZONE = 'Asia/Kathmandu';
+const TENANT = 'aaaaaaaa-1111-4111-8111-1111111111a4';
+const SCHOOL = 'bbbbbbbb-2222-4222-8222-2222222222a4';
+
+const ctx = {
+  tenantId: TENANT,
+  userId: 'operator-1',
+  email: 'ops@example.com',
+  role: 'TenantAdmin',
+  jwtToken: 'test-jwt',
+  schoolId: SCHOOL,
+} as any;
+
+describe('finance ledger audit rows (real local DynamoDB)', () => {
+  let rawClient: DynamoDBClient;
+  let docClient: DynamoDBDocumentClient;
+  let accounts: StudentAccountsService;
+  let invoices: InvoicesService;
+  let payments: PaymentsService;
+  let studentSeq = 0;
+  let invoiceSeq = 0;
+
+  async function rows(prefix: string): Promise<Record<string, any>[]> {
+    const out: Record<string, any>[] = [];
+    let key: Record<string, any> | undefined;
+    do {
+      const res = await docClient.send(
+        new QueryCommand({
+          TableName: TABLE,
+          KeyConditionExpression: 'tenantId = :t AND begins_with(entityKey, :p)',
+          ExpressionAttributeValues: { ':t': TENANT, ':p': prefix },
+          ExclusiveStartKey: key,
+        }),
+      );
+      out.push(...(res.Items ?? []));
+      key = res.LastEvaluatedKey;
+    } while (key);
+    return out;
+  }
+
+  const auditRows = (subjectType: string, subjectId: string) => rows(`AUDIT#FIN#${subjectType}#${subjectId}#`);
+  const allAuditRows = () => rows('AUDIT#FIN#');
+
+  async function newStudent() {
+    const n = ++studentSeq;
+    const studentId = `cccccccc-3333-4333-8333-a4${String(n).padStart(10, '0')}`;
+    const account = await accounts.getOrCreate(SCHOOL, studentId, `Student ${n}`, ctx);
+    return { studentId, accountId: account.accountId };
+  }
+  type Student = Awaited<ReturnType<typeof newStudent>>;
+
+  const books = (s: Student) =>
+    assertBooks({ doc: docClient, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId: s.studentId });
+
+  async function draftInvoice(student: Student, amount: number): Promise<string> {
+    const n = ++invoiceSeq;
+    const draft = createInvoiceEntity(
+      TENANT,
+      SCHOOL,
+      {
+        invoiceNumber: `INV-LA-${String(n).padStart(4, '0')}`,
+        studentAccountId: student.accountId,
+        studentId: student.studentId,
+        studentName: 'Audit Student',
+        schoolName: 'Audit School',
+        academicYear: '2083',
+        lineItems: [
+          { id: 'li-1', feeStructureId: 'fs-1', description: 'Stationery kit', amount, quantity: 1, discount: 0, taxRate: 0, taxAmount: 0, total: amount } as any,
+        ],
+        subtotal: amount,
+        taxTotal: 0,
+        discountTotal: 0,
+        grandTotal: amount,
+        dueDate: '2026-12-15',
+        issuedDate: localIsoDate(TIME_ZONE),
+        status: 'draft',
+        currency: 'NPR',
+      },
+      ctx.userId,
+    );
+    await docClient.send(new PutCommand({ TableName: TABLE, Item: draft }));
+    return draft.invoiceId;
+  }
+
+  async function issuedInvoice(student: Student, amount: number): Promise<string> {
+    const id = await draftInvoice(student, amount);
+    await invoices.issue(SCHOOL, id, ctx);
+    return id;
+  }
+
+  beforeAll(async () => {
+    rawClient = new DynamoDBClient({ endpoint: ENDPOINT, region: 'us-east-1', credentials: { accessKeyId: 'test', secretAccessKey: 'test' } });
+    try {
+      await rawClient.send(new ListTablesCommand({ Limit: 1 }));
+    } catch (error) {
+      throw new Error(`Local DynamoDB is not reachable at ${ENDPOINT}: ${(error as Error).message}`);
+    }
+    const index = (n: number) => ({
+      IndexName: `GSI${n}`,
+      KeySchema: [
+        { AttributeName: `gsi${n}pk`, KeyType: 'HASH' as const },
+        { AttributeName: `gsi${n}sk`, KeyType: 'RANGE' as const },
+      ],
+      Projection: { ProjectionType: 'ALL' as const },
+    });
+    await rawClient.send(
+      new CreateTableCommand({
+        TableName: TABLE,
+        BillingMode: 'PAY_PER_REQUEST',
+        KeySchema: [
+          { AttributeName: 'tenantId', KeyType: 'HASH' },
+          { AttributeName: 'entityKey', KeyType: 'RANGE' },
+        ],
+        AttributeDefinitions: [
+          { AttributeName: 'tenantId', AttributeType: 'S' },
+          { AttributeName: 'entityKey', AttributeType: 'S' },
+          ...[1, 2].flatMap(n => [
+            { AttributeName: `gsi${n}pk`, AttributeType: 'S' as const },
+            { AttributeName: `gsi${n}sk`, AttributeType: 'S' as const },
+          ]),
+        ],
+        GlobalSecondaryIndexes: [index(1), index(2)],
+      }),
+    );
+    docClient = DynamoDBDocumentClient.from(rawClient, { marshallOptions: { removeUndefinedValues: true } });
+
+    process.env.TABLE_NAME = TABLE;
+    const ddb = new DynamoDBClientService();
+    jest.spyOn(ddb, 'getClient').mockResolvedValue(docClient);
+    jest.spyOn(ddb, 'getSystemClient').mockReturnValue(docClient);
+
+    const identity = financeIdentityStub({ getTenantTimezone: jest.fn().mockResolvedValue(TIME_ZONE) });
+    const events = financeEventsStub();
+    const logo = { optimize: jest.fn(async (u: any) => u) } as any;
+    let receipt = 0;
+    const sequence = {
+      nextInvoiceNumber: jest.fn(),
+      nextReceiptNumber: jest.fn(async () => `RCP-LA-${String(++receipt).padStart(4, '0')}`),
+    } as any;
+    accounts = new StudentAccountsService(ddb, identity, financeAuditStub());
+    invoices = new InvoicesService(
+      ddb, events, identity,
+      { getSettings: jest.fn().mockResolvedValue(null) } as any,
+      sequence,
+      { getByIds: jest.fn().mockResolvedValue([]) } as any,
+      accounts, logo,
+    );
+    const gatewayRegistry = { hasAdapter: jest.fn().mockReturnValue(false) } as any;
+    const gatewayConfigs = { getEntity: jest.fn().mockResolvedValue(null) } as any;
+    payments = new PaymentsService(ddb, events, sequence, invoices, accounts, gatewayRegistry, gatewayConfigs, identity, logo);
+  });
+
+  afterAll(async () => {
+    try {
+      await rawClient?.send(new DeleteTableCommand({ TableName: TABLE }));
+    } catch {
+      // best-effort cleanup
+    }
+    rawClient?.destroy();
+  });
+
+  describe('FIN-4.1 single-invoice payment', () => {
+    it('writes one audit row with the payment, carrying actor, amount and the ids it touched', async () => {
+      const s = await newStudent();
+      const inv = await issuedInvoice(s, 4000);
+      const p = await payments.recordManualPayment(SCHOOL, { invoiceId: inv, gateway: 'cash', amount: 1500 } as any, ctx);
+
+      const audit = await auditRows('PAYMENT', p.id);
+      expect(audit).toHaveLength(1);
+      expect(audit[0]).toMatchObject({
+        entityType: 'FINANCE_AUDIT',
+        action: 'payment.recorded',
+        actorId: 'operator-1',
+        actorRole: 'TenantAdmin',
+        schoolId: SCHOOL,
+        studentId: s.studentId,
+        amount: 1500,
+        refs: expect.objectContaining({ invoiceIds: [inv] }),
+      });
+      expect(audit[0].refs.ledgerEntryIds).toHaveLength(1);
+      expect(audit[0].gsi2sk).toMatch(/^FINANCE_AUDIT#/);
+      await books(s);
+    });
+
+    it('a cancelled transaction writes neither the payment nor its audit row', async () => {
+      const s = await newStudent();
+      const inv = await issuedInvoice(s, 1000);
+      const before = (await allAuditRows()).length;
+      const spy = jest.spyOn(invoices, 'buildApplyPaymentTransactItem').mockImplementationOnce((invoice: any) => ({
+        item: {
+          Update: {
+            TableName: TABLE,
+            Key: { tenantId: TENANT, entityKey: invoice.entityKey },
+            UpdateExpression: 'SET #n = :n',
+            ConditionExpression: 'attribute_not_exists(entityKey)',
+            ExpressionAttributeNames: { '#n': 'notes' },
+            ExpressionAttributeValues: { ':n': 'forced' },
+          },
+        },
+      }) as any);
+
+      await expect(
+        payments.recordManualPayment(SCHOOL, { invoiceId: inv, gateway: 'cash', amount: 400 } as any, ctx),
+      ).rejects.toMatchObject({ response: expect.objectContaining({ code: 'CONCURRENT_UPDATE' }) });
+      spy.mockRestore();
+
+      expect((await allAuditRows()).length).toBe(before);
+      expect((await rows(`PAYMENT#${SCHOOL}#`)).filter(r => r.studentId === s.studentId)).toHaveLength(0);
+      await books(s);
+    });
+  });
+});
