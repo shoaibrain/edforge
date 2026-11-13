@@ -14,6 +14,8 @@ import {
   inWindow,
   isTenantGroup,
   redact,
+  writeCheck,
+  parseExpected,
   loadPool,
   loadIdentityRows,
   countsAsFinding,
@@ -237,6 +239,56 @@ describe('identity claims forensics', () => {
       ]);
     });
 
+    it('a write is classified by the attribute names CloudTrail shows', () => {
+      const e = (attributeNames?: string[], errorCode?: string) => ({ eventName: 'UpdateUserAttributes', attributeNames, errorCode });
+      expect(writeCheck(e(['email']))).toBe('CLIENT_EMAIL_CHANGE');
+      expect(writeCheck(e(['name', 'email']))).toBe('CLIENT_STANDARD_ATTRIBUTE_WRITE');
+      expect(writeCheck(e(['email', 'custom:userRole']))).toBe('CLIENT_ATTRIBUTE_WRITE');
+      expect(writeCheck(e(undefined))).toBe('CLIENT_ATTRIBUTE_WRITE');
+      expect(writeCheck(e(['custom:tenantId'], 'NotAuthorizedException'))).toBe('CLIENT_ATTRIBUTE_WRITE_REFUSED');
+      const f = run({ events: [e(['email'])] });
+      expect(checks(f)).toEqual(['CLIENT_EMAIL_CHANGE']);
+      expect(f.some(countsAsFinding)).toBe(false);
+    });
+
+    it('parseTrailEvents reads attribute names in either recorded shape, never values', () => {
+      const ev = (userAttributes: unknown) => ({
+        EventName: 'UpdateUserAttributes',
+        EventTime: '2026-10-01T00:00:00Z',
+        CloudTrailEvent: JSON.stringify({ requestParameters: { userAttributes } }),
+      });
+      const events = parseTrailEvents(
+        JSON.stringify({
+          Events: [
+            ev([{ name: 'email', value: 'HIDDEN_DUE_TO_SECURITY_REASONS' }]),
+            ev({ 'custom:userRole': 'HIDDEN' }),
+            ev('HIDDEN_DUE_TO_SECURITY_REASONS'),
+          ],
+        }),
+      );
+      expect(events.map((x) => x.attributeNames)).toEqual([['email'], ['custom:userRole'], undefined]);
+      expect(JSON.stringify(events)).not.toContain('HIDDEN');
+    });
+
+    it('--expect-event turns the runbook acceptance call into a note, within 10 minutes only', () => {
+      const expected = [{ username: 'alice', at: '2026-11-14T10:00:00Z' }];
+      const near = { eventName: 'UpdateUserAttributes', eventTime: '2026-11-14T10:04:00Z', username: 'alice' };
+      const far = { ...near, eventTime: '2026-11-14T11:00:00Z' };
+      const other = { ...near, username: 'bob' };
+      expect(run({ events: [near], expected }).map((f) => f.check)).toEqual(['EXPECTED_TEST_EVENT']);
+      expect(run({ events: [far, other], expected }).map((f) => f.check)).toEqual(['CLIENT_ATTRIBUTE_WRITE', 'CLIENT_ATTRIBUTE_WRITE']);
+    });
+
+    it('parseExpected splits on the last @ so email usernames work', () => {
+      expect(parseExpected('qa@example.test@2026-11-14T10:00:00Z,bob@2026-11-14T11:00:00Z')).toEqual([
+        { username: 'qa@example.test', at: '2026-11-14T10:00:00Z' },
+        { username: 'bob', at: '2026-11-14T11:00:00Z' },
+      ]);
+      expect(parseExpected(undefined)).toEqual([]);
+      expect(() => parseExpected('nobody')).toThrow('--expect-event');
+      expect(() => parseExpected('bob@not-a-time')).toThrow('--expect-event');
+    });
+
     it('trailCoverage gives counts, refusals and the time span per event name', () => {
       const cov = trailCoverage({
         SignUp: [],
@@ -265,7 +317,7 @@ describe('identity claims forensics', () => {
     expect(findings.NOT_IN_TENANT_GROUP).toBe(1);
     expect(Object.values(findings).reduce((a, b) => a + b, 0)).toBe(1);
     expect(Object.keys(findings)).toHaveLength(11);
-    expect(Object.keys(notes)).toHaveLength(3);
+    expect(Object.keys(notes)).toHaveLength(6);
   });
 
   it('tenantsNamed collects tenants by attribute, group and extra', () => {
