@@ -27,7 +27,7 @@
  */
 
 import { Logger } from '@nestjs/common';
-import { PaymentsService } from './payments.service';
+import { PaymentsService, manualPaymentRequestHash, refundRequestHash } from './payments.service';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import type { BillingAccountEntity } from '../common/entities/billing-account.entity';
 import type { PaymentEntity } from '../common/entities/payment.entity';
@@ -552,5 +552,144 @@ describe('#501 — findPendingForInvoice no longer starves on Limit-before-Filte
     expect(found).toBeNull();
     expect(ddb.queryGSI.mock.calls.length).toBeLessThanOrEqual(20);
     expect(ddb.queryGSI.mock.calls.length).toBeGreaterThan(1);
+  });
+});
+
+describe('FIN-3.4 — a replay must match the original request (F-11)', () => {
+  function sentinelWithHash(ddb: DdbMock, payment: PaymentEntity, requestHash: string | undefined) {
+    ddb.getItem.mockImplementation(async (_c: unknown, _t: string, entityKey: string) => {
+      if (entityKey === EntityKeyBuilder.paymentIdempotency(SCHOOL_ID, IDEM_KEY)) {
+        return { paymentId: payment.paymentId, ...(requestHash ? { requestHash } : {}) };
+      }
+      if (entityKey === EntityKeyBuilder.payment(SCHOOL_ID, payment.paymentId)) return payment;
+      if (entityKey.startsWith('BILLING_ACCOUNT#')) return makeAccount();
+      return null;
+    });
+  }
+
+  it('the sentinel written with the payment carries the request hash', async () => {
+    const { service, ddb } = buildService();
+    await service.recordManualPayment(SCHOOL_ID, singleDto({ amount: 500 }), ctx);
+    const items = ddb.transactWrite.mock.calls[0][1] as { Put?: { Item: { entityType?: string; requestHash?: string } } }[];
+    const sentinel = items[items.length - 1].Put!.Item;
+    expect(sentinel.entityType).toBe('PAYMENT_IDEMPOTENCY');
+    expect(sentinel.requestHash).toBe(manualPaymentRequestHash(singleDto({ amount: 500 })));
+  });
+
+  it('same key + same amount, gateway, invoice and date → replay', async () => {
+    const { service, ddb } = buildService();
+    sentinelWithHash(ddb, makePayment({ amount: 500 }), manualPaymentRequestHash(singleDto({ amount: 500 })));
+    const result = await service.recordManualPayment(SCHOOL_ID, singleDto({ amount: 500, notes: 'edited note' }), ctx);
+    expect(result.id).toBe('pay-prior');
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('same key + a different amount → 409 IDEMPOTENCY_KEY_REUSED, nothing written (the live 300-replayed-500 case)', async () => {
+    const { service, ddb } = buildService();
+    sentinelWithHash(ddb, makePayment({ amount: 500 }), manualPaymentRequestHash(singleDto({ amount: 500 })));
+    await expect(service.recordManualPayment(SCHOOL_ID, singleDto({ amount: 300 }), ctx)).rejects.toMatchObject({
+      response: { code: 'IDEMPOTENCY_KEY_REUSED' },
+    });
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('same key + a different paid date or gateway → 409', async () => {
+    for (const change of [{ paidDate: '2026-07-01' }, { gateway: 'bank_transfer' }]) {
+      const { service, ddb } = buildService();
+      sentinelWithHash(ddb, makePayment(), manualPaymentRequestHash(singleDto()));
+      await expect(service.recordManualPayment(SCHOOL_ID, singleDto(change), ctx)).rejects.toMatchObject({
+        response: { code: 'IDEMPOTENCY_KEY_REUSED' },
+      });
+    }
+  });
+
+  it('a sentinel written before FIN-3.4 (no hash) still replays', async () => {
+    const { service, ddb } = buildService();
+    sentinelWithHash(ddb, makePayment(), undefined);
+    const result = await service.recordManualPayment(SCHOOL_ID, singleDto({ amount: 300 }), ctx);
+    expect(result.id).toBe('pay-prior');
+  });
+
+  it('sentinel race: the winner recorded a different payment → 409, not a replay', async () => {
+    const { service, ddb } = buildService();
+    let reads = 0;
+    ddb.getItem.mockImplementation(async (_c: unknown, _t: string, entityKey: string) => {
+      if (entityKey === EntityKeyBuilder.paymentIdempotency(SCHOOL_ID, IDEM_KEY)) {
+        reads += 1;
+        return reads === 1 ? null : { paymentId: 'pay-prior', requestHash: manualPaymentRequestHash(singleDto({ amount: 999 })) };
+      }
+      if (entityKey === EntityKeyBuilder.payment(SCHOOL_ID, 'pay-prior')) return makePayment();
+      if (entityKey.startsWith('BILLING_ACCOUNT#')) return makeAccount();
+      return null;
+    });
+    ddb.transactWrite.mockImplementationOnce(async (_c: unknown, items: unknown[]) => {
+      throw cancelledAt(items.length - 1, items.length);
+    });
+    await expect(service.recordManualPayment(SCHOOL_ID, singleDto(), ctx)).rejects.toMatchObject({
+      response: { code: 'IDEMPOTENCY_KEY_REUSED' },
+    });
+  });
+});
+
+describe('FIN-3.5 — the response says what the invoice still owes', () => {
+  it('a fresh single-invoice payment returns invoiceAmountDue after it applied', async () => {
+    const { service } = buildService();
+    const result = await service.recordManualPayment(SCHOOL_ID, singleDto({ amount: 600 }), ctx);
+    expect(result.invoiceAmountDue).toBe(1400);
+  });
+
+  it("a replay returns the invoice's CURRENT amount due, not the figure at the first attempt", async () => {
+    const { service, ddb } = buildService();
+    sentinelHit(ddb, makePayment({ amount: 1000 }));
+    // A later payment has moved the invoice on since the first attempt.
+    (service as unknown as { invoicesService: { getEntity: jest.Mock } }).invoicesService.getEntity
+      .mockResolvedValue(makeInvoice({ amountPaid: 1600, amountDue: 400 }));
+    const result = await service.recordManualPayment(SCHOOL_ID, singleDto({ amount: 1000, idempotencyKey: IDEM_KEY }), ctx);
+    expect(result.id).toBe('pay-prior');
+    expect(result.invoiceAmountDue).toBe(400);
+  });
+
+  it('a replayed multi-target payment answers per invoice, with what each owes now', async () => {
+    const { service, ddb } = buildService();
+    const INV_A = 'aaaaaaaa-0000-4000-8000-00000000000a';
+    const INV_B = 'bbbbbbbb-0000-4000-8000-00000000000b';
+    sentinelHit(ddb, makePayment({
+      invoiceId: null as unknown as string,
+      amount: 1500,
+      applications: [
+        { targetType: 'invoice', invoiceId: INV_A, amount: 900 },
+        { targetType: 'invoice', invoiceId: INV_B, amount: 600 },
+      ] as PaymentEntity['applications'],
+    }));
+    (service as unknown as { invoicesService: { getEntity: jest.Mock } }).invoicesService.getEntity
+      .mockImplementation(async (_s: string, id: string) =>
+        makeInvoice({ invoiceId: id, amountDue: id === INV_A ? 600 : 0 }));
+    const result = await service.recordManualPayment(SCHOOL_ID, singleDto({ idempotencyKey: IDEM_KEY }), ctx);
+    expect(result.id).toBe('pay-prior');
+    expect(result.invoiceAmountsDue).toEqual([
+      { invoiceId: INV_A, amountDue: 600 },
+      { invoiceId: INV_B, amountDue: 0 },
+    ]);
+    expect(result.invoiceAmountDue).toBeUndefined();
+  });
+
+  it('a replay still answers when the invoice cannot be read: the field is left out', async () => {
+    const { service, ddb } = buildService();
+    sentinelHit(ddb, makePayment());
+    (service as unknown as { invoicesService: { getEntity: jest.Mock } }).invoicesService.getEntity
+      .mockRejectedValue(new Error('boom'));
+    const result = await service.recordManualPayment(SCHOOL_ID, singleDto(), ctx);
+    expect(result.id).toBe('pay-prior');
+    expect(result.invoiceAmountDue).toBeUndefined();
+  });
+});
+
+describe('FIN-3.6 — the refund key binds payment, amount and reason', () => {
+  it('differs when any of them differs; key order does not matter', () => {
+    const base = refundRequestHash('pay-1', { amount: 200, reason: 'Uniform returned' });
+    expect(refundRequestHash('pay-1', { reason: 'Uniform returned', amount: 200 })).toBe(base);
+    expect(refundRequestHash('pay-2', { amount: 200, reason: 'Uniform returned' })).not.toBe(base);
+    expect(refundRequestHash('pay-1', { amount: 300, reason: 'Uniform returned' })).not.toBe(base);
+    expect(refundRequestHash('pay-1', { amount: 200, reason: 'Other' })).not.toBe(base);
   });
 });

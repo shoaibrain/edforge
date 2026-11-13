@@ -18,18 +18,27 @@
  *   - Returns 409 IDEMPOTENCY_REQUEST_IN_FLIGHT (if `status === 'pending'`)
  *   - 409 IDEMPOTENCY_KEY_ROUTE_MISMATCH (if the existing row was
  *     claimed against a different route)
+ *   - 409 IDEMPOTENCY_KEY_REUSED (if the existing row was claimed for a
+ *     different request: path params or body differ — FIN-3.9, F-11)
  *
  * The pre-hardening V0.1 was racy: GetItem → handler → fire-and-forget
  * PutItem. Two near-simultaneous requests both saw "no row" and both
  * executed the handler. The Codex P1 finding called this out; the
  * `attribute_not_exists` CLAIM is the gate that closes the race.
  *
- * If the handler throws, the `pending` row stays in DDB until either
- * (a) the 24h TTL sweeps it, or (b) a retry with the same key — the
- * retry will see `pending` and 409. That's the conservative contract:
- * "if your handler crashed mid-execution, wait 24h or mint a new key,
- * rather than risk a double-execute". A future hardening could
- * implement stale-claim recovery, but is out of scope for V1.
+ * The finalize write completes BEFORE the response is emitted: on Lambda
+ * the environment can freeze after the response, so an un-awaited write
+ * may never land and every retry would then 409 IN_FLIGHT.
+ *
+ * When the handler fails:
+ *   - below 500 (a validation or business refusal: nothing was written),
+ *     the claim is released, so the corrected request may reuse the key;
+ *   - 500 and above, the claim stays: the handler may have committed.
+ * A claim left `pending` longer than the function can run
+ * (`IDEMPOTENCY_PENDING_TAKEOVER_SECONDS`, default 60 against a 29 s
+ * timeout) belongs to an invocation that died; the next request with the
+ * key takes it over with a conditional put on the claim time it read, so
+ * only one taker wins.
  *
  * Cap (1000 keys / operator / 24h, per the plan): enforced inside
  * the CLAIM phase before the PutItem, via a bounded Query against
@@ -52,7 +61,7 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { Observable, from, of, throwError } from 'rxjs';
-import { catchError, mergeMap, tap } from 'rxjs/operators';
+import { catchError, concatMap, mergeMap } from 'rxjs/operators';
 import { DynamoDBClientService } from '../services/dynamodb-client.service';
 import {
   IdempotencyKeyEntity,
@@ -60,6 +69,8 @@ import {
   isValidIdempotencyKey,
 } from '../entities/idempotency-key.entity';
 import { EntityKeyBuilder } from '../entities/base.entity';
+import { requestHash } from '../utils/request-hash';
+import { FinanceErrors } from '../errors/finance-errors';
 
 /** Metadata key set by {@link Idempotent}; read by the interceptor. */
 export const IDEMPOTENT_METADATA = 'finance:idempotent';
@@ -67,6 +78,9 @@ export const IDEMPOTENT_METADATA = 'finance:idempotent';
 /** Method decorator opting a controller method into the idempotency contract. */
 export const Idempotent = (): MethodDecorator =>
   SetMetadata(IDEMPOTENT_METADATA, true);
+
+/** A pending claim older than this belongs to an invocation that cannot still be running. */
+const PENDING_TAKEOVER_SECONDS = Number(process.env.IDEMPOTENCY_PENDING_TAKEOVER_SECONDS) || 60;
 
 /** 256 KB cap on stored response bodies. */
 const MAX_REPLAY_BODY_BYTES = 256 * 1024;
@@ -160,6 +174,12 @@ export class IdempotentInterceptor implements NestInterceptor {
     }
 
     const routeKey = `${req.method} ${req.route?.path ?? req.url}`;
+    // The route pattern alone would let one key replay across schools or
+    // payloads; the hash binds the key to this exact request. The query is
+    // part of it (bulk-generate's ?async=true answers in another shape), and
+    // is left out when empty so the common case hashes as before.
+    const query = req.query && Object.keys(req.query).length > 0 ? req.query : undefined;
+    const hash = requestHash({ params: req.params ?? {}, query, body: req.body ?? null });
     const client = await this.dynamoDBClient.getClient(tenantId, jwtToken);
     const entityKey = EntityKeyBuilder.idempotencyKey(userId, rawKey);
 
@@ -171,6 +191,7 @@ export class IdempotentInterceptor implements NestInterceptor {
       operatorId: userId,
       idempotencyKey: rawKey,
       routeKey,
+      requestHash: hash,
     });
 
     let claimAcquired = false;
@@ -252,6 +273,15 @@ export class IdempotentInterceptor implements NestInterceptor {
         });
       }
 
+      if (existing.requestHash && existing.requestHash !== hash) {
+        throw new ConflictException({
+          code: FinanceErrors.IDEMPOTENCY_KEY_REUSED,
+          message:
+            'This Idempotency-Key was already used for a different request. ' +
+            'Mint a new key for a changed submission.',
+        });
+      }
+
       if (existing.status === 'completed') {
         res.status(existing.responseStatus);
         let parsed: unknown;
@@ -263,7 +293,27 @@ export class IdempotentInterceptor implements NestInterceptor {
         return of(parsed);
       }
 
-      // status === 'pending' — concurrent request already in flight.
+      // The handler wrote its resource but the response was lost (a 5xx after
+      // the commit): never run it again under this key.
+      if (existing.committedResourceId) {
+        throw new ConflictException({
+          code: 'IDEMPOTENCY_REQUEST_COMMITTED',
+          message:
+            'The request with this Idempotency-Key was already carried out; its response was lost. '
+            + 'Open the created record instead of sending it again.',
+          resourceId: existing.committedResourceId,
+        });
+      }
+
+      // status === 'pending': in flight, unless its invocation is long gone.
+      const claimedMs = Date.parse(existing.claimedAt ?? existing.createdAt ?? '');
+      const stale = Number.isFinite(claimedMs) && Date.now() - claimedMs > PENDING_TAKEOVER_SECONDS * 1000;
+      if (stale && (await this.takeOver(client, pending, existing))) {
+        claimAcquired = true;
+      }
+    }
+
+    if (!claimAcquired) {
       // This is the gate that prevents the double-execute race.
       throw new ConflictException({
         code: 'IDEMPOTENCY_REQUEST_IN_FLIGHT',
@@ -296,62 +346,110 @@ export class IdempotentInterceptor implements NestInterceptor {
       throw capErr;
     }
 
+    // A handler that writes a resource records its commit on this claim, in
+    // the same transaction (see `IdempotencyKeyEntity.committedResourceId`).
+    req.idempotencyClaim = { entityKey, claimedAt: pending.claimedAt };
+
     // ─── Phase 2: EXECUTE + Phase 3: FINALIZE ───────────────────
     return next.handle().pipe(
-      tap((responseBody) => {
-        let serialized: string;
-        try {
-          serialized = JSON.stringify(responseBody ?? null);
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          this.logger.warn(
-            `Idempotent route ${routeKey} response could not be JSON-serialized: ${message.slice(0, 200)} — replay protection degraded for this key.`,
-          );
-          return;
-        }
-        if (serialized.length > MAX_REPLAY_BODY_BYTES) {
-          this.logger.warn(
-            `Idempotent route ${routeKey} returned ${serialized.length} bytes — exceeds ${MAX_REPLAY_BODY_BYTES} cap. ` +
-              `Pending row left in place; the next replay attempt for this key will return 409 IN_FLIGHT until the 24h TTL sweeps it.`,
-          );
-          return;
-        }
-        // Finalize: pending → completed, store status + body.
-        // Conditional ensures we only finalize OUR row (defensive against
-        // another path having overwritten it).
-        const responseStatus = res.statusCode ?? 200;
-        void this.dynamoDBClient
-          .updateItem(
-            client,
-            tenantId,
-            entityKey,
-            'SET #status = :completed, responseStatus = :status, responseBody = :body, updatedAt = :now',
-            {
-              ':completed': 'completed',
-              ':pending': 'pending',
-              ':status': responseStatus,
-              ':body': serialized,
-              ':now': new Date().toISOString(),
-            },
-            '#status = :pending',
-            { '#status': 'status' },
-          )
-          .catch((err: unknown) => {
-            const message = err instanceof Error ? err.message : String(err);
-            this.logger.warn(
-              `Idempotent route ${routeKey} finalize UpdateItem failed: ${message.slice(0, 200)} — handler response delivered to client but replay protection degraded for this key.`,
-            );
-          });
+      concatMap(async (responseBody) => {
+        await this.finalize(client, tenantId, entityKey, routeKey, res.statusCode ?? 200, responseBody);
+        return responseBody;
       }),
       catchError((handlerErr) => {
-        // Handler threw. The pending row remains; the 24h TTL is
-        // the recovery mechanism. A retry with the same key sees
-        // 'pending' and 409s — the conservative contract (operator
-        // waits 24h or mints a new key) prevents double-execute.
-        // Propagate the original error.
-        return throwError(() => handlerErr);
+        const status = handlerErr instanceof HttpException ? handlerErr.getStatus() : 500;
+        if (status >= 500) return throwError(() => handlerErr);
+        // A refusal wrote nothing: release the key for the corrected request.
+        return from(
+          this.dynamoDBClient
+            .deleteItem(client, tenantId, entityKey)
+            .catch((err: unknown) => {
+              const message = err instanceof Error ? err.message : String(err);
+              this.logger.warn(`Idempotency release after a ${status} failed for route=${routeKey}: ${message.slice(0, 200)}`);
+            }),
+        ).pipe(mergeMap(() => throwError(() => handlerErr)));
       }),
     );
+  }
+
+  /** pending → completed with the response, awaited so it lands before the response is sent. */
+  private async finalize(
+    client: any,
+    tenantId: string,
+    entityKey: string,
+    routeKey: string,
+    responseStatus: number,
+    responseBody: unknown,
+  ): Promise<void> {
+    let serialized: string;
+    try {
+      serialized = JSON.stringify(responseBody ?? null);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(
+        `Idempotent route ${routeKey} response could not be JSON-serialized: ${message.slice(0, 200)} — replay protection degraded for this key.`,
+      );
+      return;
+    }
+    if (serialized.length > MAX_REPLAY_BODY_BYTES) {
+      this.logger.warn(
+        `Idempotent route ${routeKey} returned ${serialized.length} bytes — exceeds ${MAX_REPLAY_BODY_BYTES} cap. ` +
+          `Pending row left in place; a retry with this key is IN_FLIGHT until the claim goes stale.`,
+      );
+      return;
+    }
+    try {
+      // Conditional: only OUR pending row is finalized.
+      await this.dynamoDBClient.updateItem(
+        client,
+        tenantId,
+        entityKey,
+        'SET #status = :completed, responseStatus = :status, responseBody = :body, updatedAt = :now',
+        {
+          ':completed': 'completed',
+          ':pending': 'pending',
+          ':status': responseStatus,
+          ':body': serialized,
+          ':now': new Date().toISOString(),
+        },
+        '#status = :pending',
+        { '#status': 'status' },
+      );
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(
+        `Idempotent route ${routeKey} finalize UpdateItem failed: ${message.slice(0, 200)} — response delivered but replay protection degraded for this key.`,
+      );
+    }
+  }
+
+  /**
+   * Replace a stale pending claim with ours, conditional on it still being
+   * the claim we read (same status and claim time), so of several takers only
+   * one wins. True when ours is now the claim.
+   */
+  private async takeOver(
+    client: any,
+    pending: IdempotencyKeyEntity,
+    stale: IdempotencyKeyEntity,
+  ): Promise<boolean> {
+    try {
+      await this.dynamoDBClient.transactWrite(client, [
+        {
+          Put: {
+            TableName: this.dynamoDBClient.getTableName(),
+            Item: pending as unknown as Record<string, unknown>,
+            ConditionExpression: '#status = :pending AND claimedAt = :seen',
+            ExpressionAttributeNames: { '#status': 'status' },
+            ExpressionAttributeValues: { ':pending': 'pending', ':seen': stale.claimedAt },
+          },
+        },
+      ]);
+      this.logger.warn(`Idempotency: took over a stale pending claim (route=${pending.routeKey}, claimed ${stale.claimedAt}).`);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /**

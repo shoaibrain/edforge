@@ -9,12 +9,16 @@ import { Injectable, Logger } from '@nestjs/common';
 import { FeeStructuresService } from '../fee-structures/fee-structures.service';
 import { InvoicesService } from '../invoices/invoices.service';
 import { StudentAccountsService } from '../student-accounts/student-accounts.service';
-import { ProRateService } from '../common/services/pro-rate.service';
+import { ProRateService, type ProRateDiscount } from '../common/services/pro-rate.service';
 import { FinanceEventsService } from '../common/services/finance-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
 import type { RequestContext } from '../common/entities/base.entity';
 import { calculateDueDate } from '../common/utils/due-date.util';
+import type { Invoice } from '@aibrains/shared-types';
+
+/** The billing period every enrollment invoice carries. */
+const ENROLLMENT_BILLING_PERIOD = 'Enrollment';
 
 export interface EnrollmentBillingParams {
   tenantId: string;
@@ -30,6 +34,12 @@ export interface EnrollmentBillingParams {
   termStartDate?: string;
   /** Academic year end date — used for pro-rate calculation */
   termEndDate?: string;
+  /**
+   * How academics created the enrollment. Only 'admission' and 'transfer' are
+   * pro-rated; 'import' carries the import day, and an absent source (an older
+   * academics, or a row written before the field existed) bills in full.
+   */
+  entrySource?: string;
 }
 
 @Injectable()
@@ -103,10 +113,25 @@ export class EnrollmentBillingService {
       }
     }
 
-    // 4. Look up auto-apply fee structures (pre-filtered by enrollment type)
-    const fees = await this.feeStructuresService.getEnrollmentFees(
+    // 4. Look up auto-apply fee structures (pre-filtered by enrollment type),
+    // keeping the enrollment's academic year only: generation refuses another
+    // year's fee (FIN-2.10), and enrolling bills the year enrolled into.
+    const autoApply = await this.feeStructuresService.getEnrollmentFees(
       params.schoolId, params.gradeLevel, context, params.enrollmentType,
     );
+    const academicYear = await this.academicYearLabel(params, autoApply, context);
+    const fees = autoApply.filter((f: { academicYear?: string; academicYearId?: string }) =>
+      f.academicYearId
+        ? f.academicYearId === params.academicYearId
+        : !f.academicYear || f.academicYear === academicYear,
+    );
+    if (fees.length < autoApply.length) {
+      this.logger.log({
+        action: 'enrollment_billing.other_year_fees_skipped',
+        studentId: params.studentId,
+        skipped: autoApply.length - fees.length,
+      });
+    }
 
     if (fees.length === 0) {
       return { accountId: account.accountId, feeCount: 0 };
@@ -127,84 +152,123 @@ export class EnrollmentBillingService {
         this.logger.log(`No new fees to invoice for student ${params.studentId} (duplicates filtered)`);
         return { accountId: account.accountId, feeCount: 0 };
       }
-      return this.generateAndPublish(params, account, newFees, context);
+      return this.generateAndPublish(params, account, newFees, academicYear, context);
     }
 
-    return this.generateAndPublish(params, account, fees, context);
+    return this.generateAndPublish(params, account, fees, academicYear, context);
+  }
+
+  /**
+   * The academic-year LABEL the invoice stores (F-10.4). Academics sends the
+   * year id; every billing guard compares `invoice.academicYear` with the
+   * label an operator bills under, so an id-stamped enrollment invoice was
+   * invisible to them and its admission fee could be billed again.
+   */
+  private async academicYearLabel(
+    params: EnrollmentBillingParams,
+    fees: Array<{ academicYear?: string; academicYearId?: string }>,
+    context: RequestContext,
+  ): Promise<string> {
+    const years = await this.identityClient.getAcademicYears(params.schoolId, { ...context, schoolId: params.schoolId });
+    const named = years?.find((y) => y.yearId === params.academicYearId)?.name;
+    if (named) return named;
+    const fromFee = fees.find((f) => f.academicYearId === params.academicYearId && f.academicYear)?.academicYear;
+    if (fromFee) return fromFee;
+    this.logger.warn({ action: 'enrollment_billing.academic_year_unresolved', academicYearId: params.academicYearId });
+    return params.academicYearId;
   }
 
   private async generateAndPublish(
     params: EnrollmentBillingParams,
     account: { accountId: string; studentId: string },
     fees: any[],
+    academicYear: string,
     context: RequestContext,
-  ): Promise<{ accountId: string; invoiceId: string; feeCount: number }> {
+  ): Promise<{ accountId: string; invoiceId?: string; feeCount: number }> {
     // Use the first fee's dueDateRule (all enrollment fees typically share the same rule)
     const dueDateRule = fees[0]?.dueDateRule;
     const dueDate = calculateDueDate(dueDateRule, params.enrollmentDate);
 
-    // Calculate pro-rate discounts for mid-term enrollments when term dates are available
-    const discounts: Array<{ feeStructureId: string; amount: number; reason?: string }> = [];
+    // The enrollment invoice bills the period the student joined in.
+    let discounts: ProRateDiscount[] = [];
+    let billed = fees;
     if (params.termStartDate && params.termEndDate) {
-      for (const fee of fees) {
-        if (fee.proRateOnMidTermEntry && fee.frequency) {
-          const proRatedAmount = this.proRateService.calculateProRatedAmount({
-            fullAmount: fee.amount,
-            termStartDate: params.termStartDate,
-            termEndDate: params.termEndDate,
-            enrollmentDate: params.enrollmentDate,
-            frequency: fee.frequency,
-            proRateEnabled: fee.proRateOnMidTermEntry,
-          });
-          const discount = fee.amount - proRatedAmount;
-          if (discount > 0) {
-            discounts.push({
-              feeStructureId: fee.feeStructureId,
-              amount: discount,
-              reason: `Pro-rated for mid-term enrollment (${params.enrollmentDate})`,
-            });
-            this.logger.log({
-              action: 'enrollment_billing.pro_rate_applied',
-              feeStructureId: fee.feeStructureId,
-              fullAmount: fee.amount,
-              proRatedAmount,
-              discount,
-              frequency: fee.frequency,
-            });
-          }
-        }
+      const plan = this.proRateService.plan(
+        fees,
+        { startDate: params.termStartDate, endDate: params.termEndDate },
+        { joinDate: params.enrollmentDate, enrollmentType: params.enrollmentType ?? null, entrySource: params.entrySource },
+        { kind: 'joining' },
+      );
+      discounts = plan.discounts;
+      const refused = new Set(plan.refusals.flatMap(r => r.feeStructureIds));
+      if (refused.size > 0) {
+        billed = fees.filter(f => !refused.has(f.feeStructureId));
+        this.logger.warn({
+          action: 'enrollment_billing.pro_rate_refused',
+          studentId: params.studentId,
+          enrollmentId: params.enrollmentId,
+          refusals: plan.refusals.map(r => ({ reason: r.reason, feeStructureIds: r.feeStructureIds })),
+        });
+      }
+      for (const d of discounts) {
+        this.logger.log({ action: 'enrollment_billing.pro_rate_applied', feeStructureId: d.feeStructureId, discount: d.amount });
       }
     }
+    if (billed.length === 0) {
+      return { accountId: account.accountId, feeCount: 0 };
+    }
 
-    // EPIC-FB FB-3.8 — the auto-apply fees route through the SAME
-    // settled-semantics agreement hook inside generate() (partition/
-    // suppress/append + duplicate-billing guard): billing date is the
-    // enrollment date via `issuedDate` below. The enrollmentId idempotency
-    // check in handleEnrollment stays OUTERMOST — a re-delivered webhook
-    // short-circuits before the agreement guard can 409.
-    const invoice = await this.invoicesService.generate(
-      params.schoolId,
-      {
-        feeStructureIds: fees.map(f => f.feeStructureId),
-        studentId: account.studentId,
-        academicYear: params.academicYearId,
-        billingPeriod: 'Enrollment',
+    const generateUnbilled = async (): Promise<Invoice | null> => {
+      // Fees an earlier enrollment invoice this year already billed are left
+      // out, as refused pro-rate fees are, so a re-enrollment bills the rest.
+      const claimed = await this.invoicesService.feesClaimedForPeriod(
+        params.schoolId,
+        account.studentId,
+        billed,
+        ENROLLMENT_BILLING_PERIOD,
+        { enrollmentInvoice: !!params.enrollmentId, academicYear },
+        context,
+      );
+      const unbilled = billed.filter(f => !claimed.has(f.feeStructureId));
+      if (claimed.size > 0) {
+        this.logger.log({
+          action: 'enrollment_billing.already_billed_skipped',
+          studentId: params.studentId,
+          enrollmentId: params.enrollmentId,
+          feeStructureIds: [...claimed],
+        });
+      }
+      if (unbilled.length === 0) return null;
+      const unbilledIds = new Set(unbilled.map(f => f.feeStructureId));
+      return this.generateEnrollmentInvoice(
+        params,
+        account,
+        unbilled,
+        discounts.filter(d => unbilledIds.has(d.feeStructureId)),
+        academicYear,
         dueDate,
-        notes: `Auto-generated on enrollment (${params.enrollmentDate})`,
-        autoIssue: true,
-        issuedDate: params.enrollmentDate,
-        enrollmentId: params.enrollmentId,
-        gradeLevel: params.gradeLevel,
-        discounts: discounts.length > 0 ? discounts : undefined,
-      },
-      context,
-    );
+        context,
+      );
+    };
+
+    let invoice: Invoice | null;
+    try {
+      invoice = await generateUnbilled();
+    } catch (error) {
+      // Another invoice claimed one of these fees between the read and the
+      // write: read the claims again and bill what is still unbilled.
+      if ((error as { response?: { code?: string } })?.response?.code !== 'DUPLICATE_PERIOD') throw error;
+      invoice = await generateUnbilled();
+    }
+    if (!invoice) {
+      return { accountId: account.accountId, feeCount: 0 };
+    }
 
     this.logger.log({
       action: 'enrollment_billing.invoice_generated',
       studentId: params.studentId,
       invoiceId: invoice.id,
-      feeCount: fees.length,
+      feeCount: invoice.lineItems?.length ?? 0,
       grandTotal: invoice.grandTotal,
       enrollmentId: params.enrollmentId,
       status: invoice.status,
@@ -215,7 +279,43 @@ export class EnrollmentBillingService {
       params.tenantId, params.schoolId, params.studentId, account.accountId, invoice.id,
     ).catch(err => this.logger.error(`Failed to publish BillingAccountCreated: ${err.message}`));
 
-    return { accountId: account.accountId, invoiceId: invoice.id, feeCount: fees.length };
+    return { accountId: account.accountId, invoiceId: invoice.id, feeCount: invoice.lineItems?.length ?? 0 };
+  }
+
+  /**
+   * EPIC-FB FB-3.8: the auto-apply fees route through the same
+   * settled-semantics agreement hook inside generate() (partition, suppress,
+   * append and the duplicate-billing guard), with the enrollment date as the
+   * billing date via `issuedDate`. The enrollmentId idempotency check in
+   * handleEnrollment stays outermost, so a re-delivered webhook
+   * short-circuits before the agreement guard can 409.
+   */
+  private generateEnrollmentInvoice(
+    params: EnrollmentBillingParams,
+    account: { accountId: string; studentId: string },
+    fees: any[],
+    discounts: ProRateDiscount[],
+    academicYear: string,
+    dueDate: string,
+    context: RequestContext,
+  ): Promise<Invoice> {
+    return this.invoicesService.generate(
+      params.schoolId,
+      {
+        feeStructureIds: fees.map(f => f.feeStructureId),
+        studentId: account.studentId,
+        academicYear,
+        billingPeriod: ENROLLMENT_BILLING_PERIOD,
+        dueDate,
+        notes: `Auto-generated on enrollment (${params.enrollmentDate})`,
+        autoIssue: true,
+        issuedDate: params.enrollmentDate,
+        enrollmentId: params.enrollmentId,
+        gradeLevel: params.gradeLevel,
+        proRateDiscounts: discounts,
+      },
+      context,
+    );
   }
 
   /**

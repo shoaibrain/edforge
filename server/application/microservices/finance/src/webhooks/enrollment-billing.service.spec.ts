@@ -29,15 +29,13 @@ const mockInvoicesService = {
   generate: jest.fn(),
   listForStudents: jest.fn(),
   issue: jest.fn(),
+  feesClaimedForPeriod: jest.fn(),
 };
 
 const mockStudentAccountsService = {
   getOrCreate: jest.fn(),
 };
 
-const mockProRateService = {
-  calculateProRatedAmount: jest.fn(),
-};
 
 const mockEventsService = {
   publishBillingAccountCreated: jest.fn().mockResolvedValue(undefined),
@@ -45,6 +43,7 @@ const mockEventsService = {
 
 const mockIdentityClient = {
   getStudentInfo: jest.fn(),
+  getAcademicYears: jest.fn(),
 };
 
 const mockContext: RequestContext = {
@@ -66,6 +65,7 @@ const baseParams: EnrollmentBillingParams = {
   studentName: 'Test Student',
   enrollmentId: 'enrollment-001',
   enrollmentType: 'new_admission',
+  entrySource: 'admission',
 };
 
 const mockFee = {
@@ -94,8 +94,10 @@ describe('EnrollmentBillingService', () => {
 
     mockStudentAccountsService.getOrCreate.mockResolvedValue(mockAccount);
     mockInvoicesService.generate.mockResolvedValue(mockInvoice);
+    mockInvoicesService.feesClaimedForPeriod.mockResolvedValue(new Set());
     mockInvoicesService.listForStudents.mockResolvedValue({ items: [], hasMore: false });
     mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([mockFee]);
+    mockIdentityClient.getAcademicYears.mockResolvedValue([{ yearId: 'year-001', name: '2083-84' }]);
     mockIdentityClient.getStudentInfo.mockResolvedValue({ firstName: 'Test', lastName: 'Student' });
 
     const module: TestingModule = await Test.createTestingModule({
@@ -104,7 +106,7 @@ describe('EnrollmentBillingService', () => {
         { provide: FeeStructuresService, useValue: mockFeeStructuresService },
         { provide: InvoicesService, useValue: mockInvoicesService },
         { provide: StudentAccountsService, useValue: mockStudentAccountsService },
-        { provide: ProRateService, useValue: mockProRateService },
+        ProRateService,
         { provide: FinanceEventsService, useValue: mockEventsService },
         { provide: IdentityClientService, useValue: mockIdentityClient },
       ],
@@ -175,6 +177,47 @@ describe('EnrollmentBillingService', () => {
   // --------------------------------------------------------------------------
   // Happy path
   // --------------------------------------------------------------------------
+
+  it('verification N2: fees an earlier enrollment invoice claimed are left out, never failing the invoice', async () => {
+    const second = { ...mockFee, feeStructureId: 'fs-002', name: 'Uniform' };
+    mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([mockFee, second]);
+    mockInvoicesService.feesClaimedForPeriod.mockResolvedValue(new Set([mockFee.feeStructureId]));
+
+    await service.handleEnrollment(baseParams, mockContext);
+
+    expect(mockInvoicesService.feesClaimedForPeriod).toHaveBeenCalledWith(
+      baseParams.schoolId, mockAccount.studentId, [mockFee, second], 'Enrollment',
+      { enrollmentInvoice: true, academicYear: '2083-84' }, mockContext,
+    );
+    expect(mockInvoicesService.generate).toHaveBeenCalledWith(
+      baseParams.schoolId, expect.objectContaining({ feeStructureIds: ['fs-002'] }), mockContext,
+    );
+  });
+
+  it('verification N2: every fee already claimed bills nothing', async () => {
+    mockInvoicesService.feesClaimedForPeriod.mockResolvedValue(new Set([mockFee.feeStructureId]));
+    const result = await service.handleEnrollment(baseParams, mockContext);
+    expect(result).toMatchObject({ feeCount: 0 });
+    expect(mockInvoicesService.generate).not.toHaveBeenCalled();
+  });
+
+  it('verification N2: a claim taken between the read and the write is read again, and the rest is billed', async () => {
+    const second = { ...mockFee, feeStructureId: 'fs-002', name: 'Uniform' };
+    mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([mockFee, second]);
+    mockInvoicesService.feesClaimedForPeriod
+      .mockResolvedValueOnce(new Set())
+      .mockResolvedValueOnce(new Set([mockFee.feeStructureId]));
+    mockInvoicesService.generate
+      .mockRejectedValueOnce(Object.assign(new Error('conflict'), { response: { code: 'DUPLICATE_PERIOD' } }))
+      .mockResolvedValueOnce(mockInvoice);
+
+    await service.handleEnrollment(baseParams, mockContext);
+
+    expect(mockInvoicesService.generate).toHaveBeenCalledTimes(2);
+    expect(mockInvoicesService.generate).toHaveBeenLastCalledWith(
+      baseParams.schoolId, expect.objectContaining({ feeStructureIds: ['fs-002'] }), mockContext,
+    );
+  });
 
   it('should generate an invoice for a matching fee structure', async () => {
     const result = await service.handleEnrollment(baseParams, mockContext);
@@ -337,7 +380,7 @@ describe('EnrollmentBillingService', () => {
   // Pro-rate discounts
   // --------------------------------------------------------------------------
 
-  it('should apply pro-rate discount when term dates are provided', async () => {
+  it('prices the period the student joined in: an annual fee for the rest of the year', async () => {
     const proRateParams: EnrollmentBillingParams = {
       ...baseParams,
       termStartDate: '2026-01-01',
@@ -345,47 +388,88 @@ describe('EnrollmentBillingService', () => {
     };
     const proRateFee = { ...mockFee, proRateOnMidTermEntry: true, frequency: 'annual' };
     mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([proRateFee]);
-    mockProRateService.calculateProRatedAmount.mockReturnValue(3750);
 
     await service.handleEnrollment(proRateParams, mockContext);
 
-    expect(mockProRateService.calculateProRatedAmount).toHaveBeenCalledWith({
-      fullAmount: 5000,
-      termStartDate: '2026-01-01',
-      termEndDate: '2026-12-31',
-      enrollmentDate: '2026-04-01',
-      frequency: 'annual',
-      proRateEnabled: true,
-    });
+    // 2026-04-01 leaves 275 of 365 days: billed 3,767.12, discounted 1,232.88.
     expect(mockInvoicesService.generate).toHaveBeenCalledWith(
       'school-001',
       expect.objectContaining({
-        discounts: [{ feeStructureId: 'fee-001', amount: 1250, reason: expect.stringContaining('Pro-rated') }],
+        proRateDiscounts: [{ feeStructureId: 'fee-001', amount: 1232.88, reason: expect.stringContaining('Pro-rated') }],
       }),
       mockContext,
     );
   });
 
+  it('an imported enrollment is not pro-rated: its date is the import day (review H1)', async () => {
+    mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([{ ...mockFee, proRateOnMidTermEntry: true }]);
+
+    await service.handleEnrollment(
+      { ...baseParams, termStartDate: '2026-01-01', termEndDate: '2026-12-31', entrySource: 'import' },
+      mockContext,
+    );
+
+    expect(mockInvoicesService.generate).toHaveBeenCalledWith(
+      'school-001',
+      expect.objectContaining({ proRateDiscounts: [] }),
+      mockContext,
+    );
+  });
+
+  it('a returning student is billed in full', async () => {
+    mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([{ ...mockFee, proRateOnMidTermEntry: true }]);
+
+    await service.handleEnrollment(
+      { ...baseParams, enrollmentType: 'returning', termStartDate: '2026-01-01', termEndDate: '2026-12-31' },
+      mockContext,
+    );
+
+    expect(mockInvoicesService.generate).toHaveBeenCalledWith(
+      'school-001',
+      expect.objectContaining({ proRateDiscounts: [] }),
+      mockContext,
+    );
+  });
+
+  it('a join after the year ends bills the other fees and leaves the pro-rated one out, never at 0', async () => {
+    const flagged = { ...mockFee, proRateOnMidTermEntry: true };
+    const admission = { ...mockFee, feeStructureId: 'fee-002', name: 'Admission', frequency: 'one_time' };
+    mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([flagged, admission]);
+
+    await service.handleEnrollment(
+      { ...baseParams, enrollmentDate: '2027-01-10', termStartDate: '2026-01-01', termEndDate: '2026-12-31' },
+      mockContext,
+    );
+
+    expect(mockInvoicesService.generate).toHaveBeenCalledWith(
+      'school-001',
+      expect.objectContaining({ feeStructureIds: ['fee-002'] }),
+      mockContext,
+    );
+  });
+
   it('should not apply pro-rate when proRateOnMidTermEntry is false', async () => {
-    const proRateParams: EnrollmentBillingParams = {
-      ...baseParams,
-      termStartDate: '2026-01-01',
-      termEndDate: '2026-12-31',
-    };
-    mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([mockFee]); // proRateOnMidTermEntry: false
+    mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([mockFee]);
 
-    await service.handleEnrollment(proRateParams, mockContext);
+    await service.handleEnrollment({ ...baseParams, termStartDate: '2026-01-01', termEndDate: '2026-12-31' }, mockContext);
 
-    expect(mockProRateService.calculateProRatedAmount).not.toHaveBeenCalled();
+    expect(mockInvoicesService.generate).toHaveBeenCalledWith(
+      'school-001',
+      expect.objectContaining({ proRateDiscounts: [] }),
+      mockContext,
+    );
   });
 
   it('should not apply pro-rate when term dates are absent', async () => {
-    const proRateFee = { ...mockFee, proRateOnMidTermEntry: true };
-    mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([proRateFee]);
+    mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([{ ...mockFee, proRateOnMidTermEntry: true }]);
 
-    await service.handleEnrollment(baseParams, mockContext); // no termStartDate/termEndDate
+    await service.handleEnrollment(baseParams, mockContext);
 
-    expect(mockProRateService.calculateProRatedAmount).not.toHaveBeenCalled();
+    expect(mockInvoicesService.generate).toHaveBeenCalledWith(
+      'school-001',
+      expect.objectContaining({ proRateDiscounts: [] }),
+      mockContext,
+    );
   });
 
   // --------------------------------------------------------------------------
@@ -402,5 +486,48 @@ describe('EnrollmentBillingService', () => {
     expect(mockStudentAccountsService.getOrCreate).toHaveBeenCalledWith(
       'school-001', 'student-001', 'Resolved Name', mockContext,
     );
+  });
+
+  // --------------------------------------------------------------------------
+  // F-10.4 — the invoice stores the academic-year LABEL, not academics' id
+  // --------------------------------------------------------------------------
+  describe('academic year label (FIN-2.11)', () => {
+    const generatedYear = () => mockInvoicesService.generate.mock.calls[0][1].academicYear;
+
+    it('the invoice is stamped with the year label identity reports for the id', async () => {
+      await service.handleEnrollment(baseParams, mockContext);
+      expect(generatedYear()).toBe('2083-84');
+    });
+
+    it('falls back to the label on a fee of that year when identity has no row', async () => {
+      mockIdentityClient.getAcademicYears.mockResolvedValue(null);
+      mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([{ ...mockFee, academicYearId: 'year-001', academicYear: '2083-84' }]);
+      await service.handleEnrollment(baseParams, mockContext);
+      expect(generatedYear()).toBe('2083-84');
+    });
+
+    it("bills the enrollment's year only: another year's auto-apply fee is skipped, not refused (FIN-2.10)", async () => {
+      mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([
+        { ...mockFee, feeStructureId: 'this-year', academicYearId: 'year-001', academicYear: '2083-84' },
+        { ...mockFee, feeStructureId: 'last-year', academicYearId: 'year-000', academicYear: '2082-83' },
+        { ...mockFee, feeStructureId: 'by-label', academicYear: '2083-84' },
+        { ...mockFee, feeStructureId: 'no-year' },
+      ]);
+      await service.handleEnrollment(baseParams, mockContext);
+      expect(mockInvoicesService.generate.mock.calls[0][1].feeStructureIds).toEqual(['this-year', 'by-label', 'no-year']);
+    });
+
+    it('bills nothing when every auto-apply fee belongs to another year', async () => {
+      mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([{ ...mockFee, academicYearId: 'year-000', academicYear: '2082-83' }]);
+      const res = await service.handleEnrollment(baseParams, mockContext);
+      expect(res.feeCount).toBe(0);
+      expect(mockInvoicesService.generate).not.toHaveBeenCalled();
+    });
+
+    it('keeps the id, with a warning, only when nothing names the year', async () => {
+      mockIdentityClient.getAcademicYears.mockResolvedValue([]);
+      await service.handleEnrollment(baseParams, mockContext);
+      expect(generatedYear()).toBe('year-001');
+    });
   });
 });

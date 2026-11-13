@@ -29,6 +29,15 @@
  *                         a mismatch: with the snapshot's enrollment history,
  *                         an account at a school the student attended before
  *                         is expected (the old school keeps its documents)
+ *   BILLING_PERIOD_KEY_MISSING  an invoice with a billing-period label stores
+ *                         its `billingPeriodKey` (FIN-2.5); a row written
+ *                         before it is filled by
+ *                         finance-backfill-billing-period-key.ts, which uses
+ *                         the same predicate, so after its --apply this is 0
+ *   DUPLICATE_INVOICE_NUMBER  no two invoices at a school share a number
+ *                         (FIN-2.19); one row per invoice in each group.
+ *                         finance-backfill-invoice-number-claims.ts lists the
+ *                         same groups and claims every other number
  *
  * The settled counter is the one figure here with no ledger behind it: it is
  * moved by payments and by their reversal. OPENING_COUNTER only bounds it;
@@ -78,6 +87,8 @@ import {
   QueryCommand,
   ScanCommand,
 } from '@aws-sdk/lib-dynamodb';
+import { expectedBillingPeriodKey, needsBillingPeriodKey } from './finance-backfill-billing-period-key';
+import { findDuplicateInvoiceNumbers } from './finance-backfill-invoice-number-claims';
 
 export type Check =
   | 'LEDGER_VS_BALANCE'
@@ -89,7 +100,9 @@ export type Check =
   | 'REVERSAL_WITHOUT_DEBIT'
   | 'CREDIT_NOT_REFLECTED'
   | 'OPENING_LEGS_VS_COUNTER'
-  | 'ACCOUNT_SCHOOL_MISMATCH';
+  | 'ACCOUNT_SCHOOL_MISMATCH'
+  | 'BILLING_PERIOD_KEY_MISSING'
+  | 'DUPLICATE_INVOICE_NUMBER';
 
 export interface Violation {
   check: Check;
@@ -125,6 +138,9 @@ export interface InvoiceRow {
   amountDue: number;
   /** Not on the entity yet; read when present so the check survives the fix. */
   amountCredited?: number;
+  billingPeriod?: string;
+  billingPeriodKey?: string;
+  createdAt?: string;
 }
 
 export interface LedgerRow {
@@ -462,6 +478,39 @@ export function reconcile(
         detail:
           `${posted.length} posted invoices + remaining opening balance say ${owedOnDocuments}; ` +
           `the account says ${round2(a.balance)}`,
+      });
+    }
+  }
+
+  for (const inv of invoices) {
+    if (!needsBillingPeriodKey(inv)) continue;
+    violations.push({
+      check: 'BILLING_PERIOD_KEY_MISSING',
+      tenantId: inv.tenantId,
+      invoiceId: inv.invoiceId,
+      schoolId: inv.schoolId,
+      studentId: inv.studentId,
+      expected: 1,
+      actual: 0,
+      detail:
+        `${inv.invoiceNumber ?? inv.invoiceId} is billed for "${inv.billingPeriod}" but stores no billingPeriodKey ` +
+        `(expected "${expectedBillingPeriodKey(inv)}"); finance-backfill-billing-period-key.ts fills it`,
+    });
+  }
+
+  for (const group of findDuplicateInvoiceNumbers(invoices)) {
+    for (const inv of group.invoices) {
+      violations.push({
+        check: 'DUPLICATE_INVOICE_NUMBER',
+        tenantId: group.tenantId,
+        invoiceId: inv.invoiceId,
+        schoolId: group.schoolId,
+        studentId: inv.studentId,
+        expected: 1,
+        actual: group.invoices.length,
+        detail:
+          `${group.invoiceNumber} is held by ${group.invoices.length} invoices at this school ` +
+          `(${group.invoices.map((i) => i.invoiceId).join(' ')})`,
       });
     }
   }

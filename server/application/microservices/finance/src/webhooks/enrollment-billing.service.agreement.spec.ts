@@ -16,6 +16,7 @@
  */
 
 import { Logger } from '@nestjs/common';
+import { ProRateService } from '../common/services/pro-rate.service';
 import { EnrollmentBillingService, EnrollmentBillingParams } from './enrollment-billing.service';
 import { InvoicesService } from '../invoices/invoices.service';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
@@ -89,6 +90,7 @@ const baseParams: EnrollmentBillingParams = {
   studentName: 'Aakriti Sharma',
   enrollmentId: 'enr-1',
   enrollmentType: 'new_admission',
+  entrySource: 'admission',
 };
 
 describe('EnrollmentBillingService — agreement pricing on the webhook path (FB-3.8)', () => {
@@ -117,6 +119,7 @@ describe('EnrollmentBillingService — agreement pricing on the webhook path (FB
     };
     feeStructuresService = {
       getEnrollmentFees: jest.fn().mockResolvedValue([TUITION_FEE, ACTIVITY_FEE]),
+      getFeeFamilies: jest.fn().mockResolvedValue(new Map()),
       getByIds: jest.fn(async (_school: string, ids: string[]) =>
         [TUITION_FEE, ACTIVITY_FEE].filter((f) => ids.includes(f.feeStructureId)),
       ),
@@ -129,6 +132,7 @@ describe('EnrollmentBillingService — agreement pricing on the webhook path (FB
         gradeLevel: '5',
       }),
       getSchoolName: jest.fn().mockResolvedValue('Test School'),
+      getAcademicYears: jest.fn().mockResolvedValue(null),
     };
     const studentAccountsService = {
       getOrCreate: jest.fn().mockResolvedValue({
@@ -136,6 +140,8 @@ describe('EnrollmentBillingService — agreement pricing on the webhook path (FB
         studentId: STUDENT_ID,
       }),
       recordLedgerEntry: jest.fn().mockResolvedValue(undefined),
+      // FIN-2.15: issuing always posts the debit through the canonical builder.
+      buildLedgerEntryTransactItems: jest.fn().mockResolvedValue({ items: [] }),
     };
 
     const invoicesService = new InvoicesService(
@@ -157,7 +163,7 @@ describe('EnrollmentBillingService — agreement pricing on the webhook path (FB
       feeStructuresService,
       invoicesService,
       studentAccountsService as any,
-      { calculateProRatedAmount: jest.fn() } as any,
+      new ProRateService(),
       { publishBillingAccountCreated: jest.fn().mockResolvedValue(undefined) } as any,
       identityClient as any,
     );

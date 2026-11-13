@@ -88,6 +88,8 @@ function buildService(
     getTableName: jest.fn().mockReturnValue('edforge-finance-basic'),
   };
   const identityClient = {
+    // The yearly duplicate guards resolve the year id (review M3); no year matches here.
+    getAcademicYears: jest.fn().mockResolvedValue([]),
     getStudentInfo: jest.fn(async (studentId: string) =>
       opts.gradeLookup
         ? opts.gradeLookup(studentId)

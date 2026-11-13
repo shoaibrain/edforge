@@ -63,3 +63,17 @@ describe('conditionExpressionProblems', () => {
     ).toEqual([]);
   });
 });
+
+describe('FIN-3.12 — the settlement ceiling is exact to the paisa', () => {
+  it('100.30 opening, settling 50.20 → the counter may be at most 50.10 before, not 50.099999…', () => {
+    const update = { UpdateExpression: 'SET balance = :b', ConditionExpression: '#v = :v', ExpressionAttributeValues: {} as Record<string, unknown> };
+    addOpeningSettlement(update, { openingBalance: 100.3 }, 50.2);
+    expect(update.ExpressionAttributeValues[':maxSettledBefore']).toBe(50.1);
+  });
+
+  it('0.30 opening, settling 0.10 → 0.20 exactly', () => {
+    const update = { UpdateExpression: 'SET balance = :b', ConditionExpression: '#v = :v', ExpressionAttributeValues: {} as Record<string, unknown> };
+    addOpeningSettlement(update, { openingBalance: 0.1 + 0.2 }, 0.1);
+    expect(update.ExpressionAttributeValues[':maxSettledBefore']).toBe(0.2);
+  });
+});

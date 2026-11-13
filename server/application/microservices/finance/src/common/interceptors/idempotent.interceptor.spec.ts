@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 /**
  * IdempotentInterceptor spec — Sprint 0.2 (post-Codex P1 hardening)
  *
@@ -94,6 +95,8 @@ describe('IdempotentInterceptor (Sprint 0.2 — two-phase claim)', () => {
       updateItem: jest.fn().mockResolvedValue(undefined),
       deleteItem: jest.fn().mockResolvedValue(undefined),
       query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
+      transactWrite: jest.fn().mockResolvedValue(undefined),
+      getTableName: jest.fn().mockReturnValue('t'),
     };
     interceptor = new IdempotentInterceptor(reflector, dynamoDBClient);
   });
@@ -232,6 +235,104 @@ describe('IdempotentInterceptor (Sprint 0.2 — two-phase claim)', () => {
       expect(res.statusCode).toBe(202);
       expect(handlerSpy).not.toHaveBeenCalled();
       expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
+    });
+
+    describe('request binding (FIN-3.9, F-11)', () => {
+      const PATH = '/finance/schools/:schoolId/invoices';
+      function rowFor(req: any, status: 'completed' | 'pending'): IdempotencyKeyEntity {
+        // Capture the hash the interceptor stores for this exact request.
+        return {
+          tenantId: TENANT_ID,
+          entityKey: `IDEMPOTENCY#${USER_ID}#${VALID_KEY}`,
+          entityType: 'IDEMPOTENCY_KEY',
+          idempotencyKey: VALID_KEY,
+          routeKey: `POST ${PATH}`,
+          requestHash: storedHash,
+          status,
+          responseStatus: status === 'completed' ? 201 : 0,
+          responseBody: status === 'completed' ? JSON.stringify({ id: 'inv-1' }) : '',
+          claimedAt: new Date().toISOString(),
+          ttl: Math.floor(Date.now() / 1000) + 1000,
+          createdAt: '', createdBy: '', updatedAt: '', updatedBy: '', version: 1,
+        } as IdempotencyKeyEntity & { _req?: unknown };
+      }
+      let storedHash: string;
+      const reqWith = (schoolId: string, body: unknown) => ({
+        ...makeReq({ headers: { 'idempotency-key': VALID_KEY }, path: PATH }),
+        params: { schoolId },
+        body,
+      });
+
+      beforeEach(async () => {
+        // First request claims the key; read the hash it stored.
+        const first = reqWith('school-x', { studentId: 's1', amount: 500 });
+        await lastValueFrom(interceptor.intercept(ctxFor(first, makeRes()), { handle: () => of({ id: 'inv-1' }) }));
+        storedHash = dynamoDBClient.putItem.mock.calls[0][1].requestHash;
+        dynamoDBClient.putItem.mockReset().mockRejectedValue(ccfe());
+      });
+
+      it('stores a request hash with the claim', () => {
+        expect(storedHash).toMatch(/^[0-9a-f]{64}$/);
+      });
+
+      it('same key + same request (keys in another order) → replay', async () => {
+        dynamoDBClient.getItem.mockResolvedValueOnce(rowFor(null, 'completed'));
+        const handlerSpy = jest.fn(() => of('never'));
+        const res = makeRes();
+        const result = await lastValueFrom(
+          interceptor.intercept(ctxFor(reqWith('school-x', { amount: 500, studentId: 's1' }), res), { handle: handlerSpy }),
+        );
+        expect(result).toEqual({ id: 'inv-1' });
+        expect(handlerSpy).not.toHaveBeenCalled();
+      });
+
+      it('same key + different body → 409 IDEMPOTENCY_KEY_REUSED, never a replay', async () => {
+        dynamoDBClient.getItem.mockResolvedValueOnce(rowFor(null, 'completed'));
+        const handlerSpy = jest.fn(() => of('never'));
+        await expect(
+          firstValueFrom(interceptor.intercept(ctxFor(reqWith('school-x', { studentId: 's1', amount: 300 }), makeRes()), { handle: handlerSpy })),
+        ).rejects.toMatchObject({ response: { code: 'IDEMPOTENCY_KEY_REUSED' } });
+        expect(handlerSpy).not.toHaveBeenCalled();
+      });
+
+      it('same key + same body at another school → 409 IDEMPOTENCY_KEY_REUSED', async () => {
+        dynamoDBClient.getItem.mockResolvedValueOnce(rowFor(null, 'completed'));
+        await expect(
+          firstValueFrom(interceptor.intercept(ctxFor(reqWith('school-y', { studentId: 's1', amount: 500 }), makeRes()), { handle: () => of('') })),
+        ).rejects.toMatchObject({ response: { code: 'IDEMPOTENCY_KEY_REUSED' } });
+      });
+
+      it('same key + same body with a different query string → 409 IDEMPOTENCY_KEY_REUSED', async () => {
+        dynamoDBClient.getItem.mockResolvedValueOnce(rowFor(null, 'completed'));
+        const asyncReq = { ...reqWith('school-x', { studentId: 's1', amount: 500 }), query: { async: 'true' } };
+        await expect(
+          firstValueFrom(interceptor.intercept(ctxFor(asyncReq, makeRes()), { handle: () => of('') })),
+        ).rejects.toMatchObject({ response: { code: 'IDEMPOTENCY_KEY_REUSED' } });
+      });
+
+      it('an empty query hashes like no query, so ordinary retries still replay', async () => {
+        dynamoDBClient.getItem.mockResolvedValueOnce(rowFor(null, 'completed'));
+        const req = { ...reqWith('school-x', { studentId: 's1', amount: 500 }), query: {} };
+        const result = await lastValueFrom(interceptor.intercept(ctxFor(req, makeRes()), { handle: () => of('never') }));
+        expect(result).toEqual({ id: 'inv-1' });
+      });
+
+      it('a pending claim for a different request is REUSED, not IN_FLIGHT', async () => {
+        dynamoDBClient.getItem.mockResolvedValueOnce(rowFor(null, 'pending'));
+        await expect(
+          firstValueFrom(interceptor.intercept(ctxFor(reqWith('school-x', { studentId: 's2', amount: 500 }), makeRes()), { handle: () => of('') })),
+        ).rejects.toMatchObject({ response: { code: 'IDEMPOTENCY_KEY_REUSED' } });
+      });
+
+      it('a row written before FIN-3.9 (no hash) still replays', async () => {
+        const legacy = rowFor(null, 'completed');
+        delete (legacy as Partial<IdempotencyKeyEntity>).requestHash;
+        dynamoDBClient.getItem.mockResolvedValueOnce(legacy);
+        const result = await lastValueFrom(
+          interceptor.intercept(ctxFor(reqWith('school-x', { studentId: 's9', amount: 1 }), makeRes()), { handle: () => of('never') }),
+        );
+        expect(result).toEqual({ id: 'inv-1' });
+      });
     });
 
     it('IN-FLIGHT 409: CLAIM CCFE → existing row status=pending → IDEMPOTENCY_REQUEST_IN_FLIGHT (race-defense gate)', async () => {
@@ -412,6 +513,87 @@ describe('IdempotentInterceptor (Sprint 0.2 — two-phase claim)', () => {
         expect.stringMatching(/exceeds .* cap.*Pending row left in place/),
       );
       warnSpy.mockRestore();
+    });
+
+    it('handler 4xx: the claim is released so the corrected request may reuse the key (review #3, probe P4)', async () => {
+      const refusal = new BadRequestException({ code: 'BILLING_PERIOD_REQUIRED', message: 'period' });
+      const ctx = ctxFor(makeReq({ headers: { 'idempotency-key': VALID_KEY } }), makeRes());
+      await expect(
+        lastValueFrom(interceptor.intercept(ctx, { handle: () => throwError(() => refusal) })),
+      ).rejects.toBe(refusal);
+      expect(dynamoDBClient.deleteItem).toHaveBeenCalledWith({}, TENANT_ID, `IDEMPOTENCY#${USER_ID}#${VALID_KEY}`);
+
+      // The corrected payload with the same key claims afresh and runs.
+      dynamoDBClient.putItem.mockClear();
+      const handler = jest.fn(() => of({ id: 'inv-1' }));
+      const ctx2 = ctxFor(makeReq({ headers: { 'idempotency-key': VALID_KEY } }), makeRes());
+      await expect(lastValueFrom(interceptor.intercept(ctx2, { handle: handler }))).resolves.toEqual({ id: 'inv-1' });
+      expect(handler).toHaveBeenCalledTimes(1);
+    });
+
+    it('finalize is awaited before the response is emitted (Lambda can freeze after the response)', async () => {
+      let finalized = false;
+      dynamoDBClient.updateItem.mockImplementation(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+        finalized = true;
+      });
+      const ctx = ctxFor(makeReq({ headers: { 'idempotency-key': VALID_KEY } }), makeRes());
+      const body = await lastValueFrom(interceptor.intercept(ctx, { handle: () => of({ ok: true }) }));
+      expect(body).toEqual({ ok: true });
+      expect(finalized).toBe(true);
+    });
+
+    it('a pending claim older than the takeover window is taken over with a conditional put; one taker wins', async () => {
+      const staleAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+      const stale = {
+        tenantId: TENANT_ID, entityKey: `IDEMPOTENCY#${USER_ID}#${VALID_KEY}`, entityType: 'IDEMPOTENCY_KEY',
+        idempotencyKey: VALID_KEY, routeKey: 'POST /finance/schools/x/invoices', status: 'pending', responseStatus: 0, responseBody: '',
+        claimedAt: staleAt, ttl: Math.floor(Date.now() / 1000) + 1000, createdAt: staleAt, createdBy: '', updatedAt: '', updatedBy: '', version: 1,
+      };
+      dynamoDBClient.putItem.mockRejectedValueOnce(ccfe());
+      dynamoDBClient.getItem.mockResolvedValueOnce(stale);
+      const handler = jest.fn(() => of({ id: 'inv-2' }));
+      const ctx = ctxFor(makeReq({ headers: { 'idempotency-key': VALID_KEY }, method: 'POST', path: '/finance/schools/x/invoices' }), makeRes());
+      await expect(lastValueFrom(interceptor.intercept(ctx, { handle: handler }))).resolves.toEqual({ id: 'inv-2' });
+      const put = dynamoDBClient.transactWrite.mock.calls[0][1][0].Put;
+      expect(put.ConditionExpression).toBe('#status = :pending AND claimedAt = :seen');
+      expect(put.ExpressionAttributeValues[':seen']).toBe(staleAt);
+
+      // A second taker that loses the condition gets IN_FLIGHT.
+      dynamoDBClient.putItem.mockRejectedValueOnce(ccfe());
+      dynamoDBClient.getItem.mockResolvedValueOnce(stale);
+      dynamoDBClient.transactWrite.mockRejectedValueOnce(Object.assign(new Error('x'), { name: 'TransactionCanceledException' }));
+      const ctx2 = ctxFor(makeReq({ headers: { 'idempotency-key': VALID_KEY }, method: 'POST', path: '/finance/schools/x/invoices' }), makeRes());
+      await expect(lastValueFrom(interceptor.intercept(ctx2, { handle: handler }))).rejects.toThrow(/already in flight/);
+      expect(handler).toHaveBeenCalledTimes(1);
+    });
+
+    it('verification N4: a stale claim whose create committed is never run again; the created record is named', async () => {
+      const staleAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+      dynamoDBClient.putItem.mockRejectedValueOnce(ccfe());
+      dynamoDBClient.getItem.mockResolvedValueOnce({
+        tenantId: TENANT_ID, entityKey: `IDEMPOTENCY#${USER_ID}#${VALID_KEY}`, entityType: 'IDEMPOTENCY_KEY',
+        idempotencyKey: VALID_KEY, routeKey: 'POST /finance/schools/x/invoices', status: 'pending', responseStatus: 0, responseBody: '',
+        claimedAt: staleAt, committedResourceId: 'inv-1', committedAt: staleAt,
+        ttl: Math.floor(Date.now() / 1000) + 1000, createdAt: staleAt, createdBy: '', updatedAt: '', updatedBy: '', version: 1,
+      });
+      const handler = jest.fn(() => of({ id: 'inv-2' }));
+      const ctx = ctxFor(makeReq({ headers: { 'idempotency-key': VALID_KEY }, method: 'POST', path: '/finance/schools/x/invoices' }), makeRes());
+      await expect(lastValueFrom(interceptor.intercept(ctx, { handle: handler }))).rejects.toMatchObject({
+        response: { code: 'IDEMPOTENCY_REQUEST_COMMITTED', resourceId: 'inv-1' },
+      });
+      expect(handler).not.toHaveBeenCalled();
+      expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+    });
+
+    it('verification N4: the claim a request holds is on the request for its handler', async () => {
+      const req = makeReq({ headers: { 'idempotency-key': VALID_KEY }, method: 'POST', path: '/finance/schools/x/invoices' });
+      const handler = jest.fn(() => of({ id: 'inv-1' }));
+      await lastValueFrom(interceptor.intercept(ctxFor(req, makeRes()), { handle: handler }));
+      expect((req as any).idempotencyClaim).toEqual({
+        entityKey: `IDEMPOTENCY#${USER_ID}#${VALID_KEY}`,
+        claimedAt: expect.any(String),
+      });
     });
 
     it('handler throws: pending row stays (24h TTL handles cleanup); original error propagates', async () => {

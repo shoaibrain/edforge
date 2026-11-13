@@ -172,3 +172,29 @@ describe('BillableFeesController', () => {
     ]);
   });
 });
+
+describe('InvoicesController.bulkGenerate — async path refuses what the sync path refuses (review #7 on #760)', () => {
+  it('runs the request-level fee and period checks before a job is created', async () => {
+    const refusal = Object.assign(new Error('period required'), { status: 400 });
+    const invoicesService = {
+      assertAdHocLinesBillable: jest.fn(),
+      resolveStudentIdsForBulkGenerate: jest.fn().mockResolvedValue(['a', 'b']),
+      assertBulkRequestBillable: jest.fn().mockRejectedValue(refusal),
+    };
+    const jobs = { create: jest.fn() };
+    const controller = new InvoicesController(
+      invoicesService as any,
+      {} as any,
+      jobs as any,
+      {} as any,
+      {} as any,
+      new JobsDispatcherService({}),
+    );
+    await expect(
+      controller.bulkGenerate(SCHOOL_ID, { feeStructureIds: ['fs-m'], academicYear: '2083' } as any, 'true', tenant('Accountant'), req, {} as any),
+    ).rejects.toBe(refusal);
+    expect(invoicesService.assertBulkRequestBillable).toHaveBeenCalledWith(SCHOOL_ID, expect.objectContaining({ feeStructureIds: ['fs-m'] }), expect.anything());
+    expect(jobs.create).not.toHaveBeenCalled();
+  });
+});
+

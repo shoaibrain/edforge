@@ -297,6 +297,27 @@ describe('refund — multi-target (FB-4.5)', () => {
     expect(dto.refunds[0].amount).toBe(2500);
   });
 
+  it('FIN-3.8 gate: a refund without an idempotency key is logged so the 7-day window can be measured', async () => {
+    const warn = Logger.prototype.warn as jest.Mock;
+    const log = Logger.prototype.log as jest.Mock;
+    const h = buildHarness(multiPayment());
+    await h.service.refund(SCHOOL_ID, PAYMENT_ID, { amount: 2500, reason: 'overcharge' } as any, ctx);
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ action: 'refund.no_idempotency_key', paymentId: PAYMENT_ID }));
+    expect(log).toHaveBeenCalledWith(expect.objectContaining({ action: 'payment.refunding', hasIdempotencyKey: false }));
+  });
+
+  it('FIN-3.8 gate: a refund with a key logs hasIdempotencyKey true and no warning', async () => {
+    const warn = Logger.prototype.warn as jest.Mock;
+    const log = Logger.prototype.log as jest.Mock;
+    const h = buildHarness(multiPayment());
+    await h.service.refund(
+      SCHOOL_ID, PAYMENT_ID,
+      { amount: 2500, reason: 'overcharge', idempotencyKey: '99999999-9999-4999-8999-999999999999' } as any, ctx,
+    );
+    expect(warn).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'refund.no_idempotency_key' }));
+    expect(log).toHaveBeenCalledWith(expect.objectContaining({ action: 'payment.refunding', hasIdempotencyKey: true }));
+  });
+
   it('refund exceeding payment amount still rejected upstream (shared guard)', async () => {
     const h = buildHarness(multiPayment());
     await expect(

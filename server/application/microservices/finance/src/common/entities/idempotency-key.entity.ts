@@ -53,6 +53,12 @@ export interface IdempotencyKeyEntity extends BaseEntity {
   idempotencyKey: string;
   /** The route + method this key was claimed against, e.g. `POST /finance/schools/:schoolId/invoices/bulk-generate`. Stored for forensic clarity; same key on a different route → 409 at the interceptor. */
   routeKey: string;
+  /**
+   * sha256 of the request's path params and body (FIN-3.9). The same key
+   * with a different request is refused with 409 IDEMPOTENCY_KEY_REUSED,
+   * never replayed. Rows written before FIN-3.9 have none and match any request.
+   */
+  requestHash?: string;
   /** Claim lifecycle — gates replay vs in-flight handling at read time. */
   status: IdempotencyKeyStatus;
   /** HTTP status code returned on first call (replayed verbatim once `status === 'completed'`). 0 while `status === 'pending'`. */
@@ -61,6 +67,13 @@ export interface IdempotencyKeyEntity extends BaseEntity {
   responseBody: string;
   /** ISO-8601 timestamp recorded when the row was first PUT (claim acquired). */
   claimedAt: string;
+  /**
+   * Set in the same transaction as the resource a handler writes (the invoice
+   * on `POST invoices`): the create committed even if the response was lost,
+   * so a stale claim is never taken over and run a second time.
+   */
+  committedResourceId?: string;
+  committedAt?: string;
   /** Epoch seconds — DDB TTL attribute. MUST be named `ttl` to match `timeToLiveAttribute: 'ttl'` in ecs-dynamodb.ts:40. PR #361 fix-up. */
   ttl: number;
 }
@@ -80,6 +93,7 @@ export function createPendingIdempotencyKeyEntity(
     operatorId: string;
     idempotencyKey: string;
     routeKey: string;
+    requestHash?: string;
   },
 ): IdempotencyKeyEntity {
   const now = new Date().toISOString();
@@ -95,6 +109,7 @@ export function createPendingIdempotencyKeyEntity(
     entityType: 'IDEMPOTENCY_KEY',
     idempotencyKey: data.idempotencyKey,
     routeKey: data.routeKey,
+    ...(data.requestHash ? { requestHash: data.requestHash } : {}),
     status: 'pending',
     responseStatus: 0,
     responseBody: '',

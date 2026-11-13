@@ -15,6 +15,7 @@
  */
 
 import { v4 as uuid } from 'uuid';
+import { normaliseBillingPeriod } from '../utils/billing-period';
 import { BaseEntity, EntityKeyBuilder, GSIKeyBuilder } from './base.entity';
 import type { InvoiceStatus } from '@aibrains/shared-types';
 
@@ -27,6 +28,8 @@ export interface InvoiceLineItemData {
   quantity: number;
   discount: number;
   discountReason?: string;
+  /** The part of `discount` that pro-rates a mid-term joiner (FIN-2.3). */
+  proRateDiscount?: number;
   taxRate: number;
   taxType?: string;
   taxAmount: number;
@@ -89,6 +92,10 @@ export interface InvoiceEntity extends BaseEntity {
   schoolName: string;
   academicYear: string;
   billingPeriod?: string;
+  /** `normaliseBillingPeriod(billingPeriod)`: what the duplicate guard compares. */
+  billingPeriodKey?: string;
+  /** The INVOICE_PERIOD claim rows written with this invoice; released when it is cancelled or written off. */
+  periodClaimKeys?: string[];
   lineItems: InvoiceLineItemData[];
   subtotal: number;
   taxTotal: number;
@@ -251,6 +258,7 @@ export function createInvoiceEntity(
     schoolName: data.schoolName,
     academicYear: data.academicYear,
     billingPeriod: data.billingPeriod,
+    ...(data.billingPeriod && normaliseBillingPeriod(data.billingPeriod) ? { billingPeriodKey: normaliseBillingPeriod(data.billingPeriod) } : {}),
     lineItems: data.lineItems,
     subtotal: data.subtotal,
     taxTotal: data.taxTotal,

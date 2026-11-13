@@ -226,6 +226,12 @@ const GOLDEN_ENTITY_DRAFT: Record<string, unknown> = {
   schoolName: 'Test School',
   academicYear: '2082-83',
   billingPeriod: '2083-03',
+  // FIN-2.5: the duplicate guard's comparable key; not in the response DTO.
+  billingPeriodKey: '2083-03',
+  periodClaimKeys: [
+    'INVOICE_PERIOD#school-uuid#student-uuid#fs-1#2083-03',
+    'INVOICE_PERIOD#school-uuid#student-uuid#fs-2#2083-03',
+  ],
   lineItems: GOLDEN_LINE_ITEMS,
   subtotal: 1750,
   taxTotal: 117,
@@ -306,6 +312,8 @@ describe('InvoicesService.generate — GOLDEN no-agreement output (FB-3.3)', () 
       getClient: jest.fn().mockResolvedValue({}),
       getItem: jest.fn().mockResolvedValue(null),
       putItem: jest.fn().mockResolvedValue(undefined),
+      transactWrite: jest.fn().mockResolvedValue(undefined),
+      getTableName: jest.fn().mockReturnValue('t'),
       queryGSI: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     };
     studentAccountsService = {
@@ -349,9 +357,27 @@ describe('InvoicesService.generate — GOLDEN no-agreement output (FB-3.3)', () 
     else process.env.BILLING_AGREEMENTS_ENABLED = ORIGINAL_FLAG;
   });
 
+  /**
+   * A new invoice is written in ONE transaction with its invoice-number
+   * claim and one period claim per fee: [number, period × 2, invoice], no bare put.
+   */
   function putEntity(): InvoiceEntity {
-    expect(dynamoDBClient.putItem).toHaveBeenCalledTimes(1);
-    return dynamoDBClient.putItem.mock.calls[0][1] as InvoiceEntity;
+    expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
+    const items = dynamoDBClient.transactWrite.mock.calls[0][1];
+    expect(items).toHaveLength(4);
+    expect(items.slice(1, 3).map((it: any) => it.Put.Item.entityKey)).toEqual(GOLDEN_ENTITY_DRAFT.periodClaimKeys);
+    expect(items[0].Put).toEqual({
+      TableName: 't',
+      Item: {
+        tenantId: 'tenant-uuid',
+        entityKey: 'INVOICE_NUMBER#school-uuid#INV-2026-0001',
+        entityType: 'INVOICE_NUMBER',
+        invoiceId: 'uuid-4',
+        createdAt: '2026-07-04T10:00:00.000Z',
+      },
+      ConditionExpression: 'attribute_not_exists(entityKey)',
+    });
+    return items[3].Put.Item as InvoiceEntity;
   }
 
   it('draft variant — entity + DTO match the pinned golden objects exactly', async () => {
@@ -366,8 +392,6 @@ describe('InvoicesService.generate — GOLDEN no-agreement output (FB-3.3)', () 
     dynamoDBClient.getItem.mockResolvedValue(billingAccount);
     const ledgerItems = [{ Put: { Item: { entityType: 'LEDGER_ENTRY' } } }, { Update: { Key: 'account' } }];
     studentAccountsService.buildLedgerEntryTransactItems = jest.fn().mockReturnValue({ items: ledgerItems });
-    dynamoDBClient.transactWrite = jest.fn().mockResolvedValue(undefined);
-    dynamoDBClient.getTableName = jest.fn().mockReturnValue('t');
     (service as any).eventsService.publishInvoiceStatusChanged = jest.fn().mockResolvedValue(undefined);
 
     const dto = await service.generate('school-uuid', makeDto({ autoIssue: true }), ctx);
@@ -397,8 +421,8 @@ describe('InvoicesService.generate — GOLDEN no-agreement output (FB-3.3)', () 
       0,
       ctx,
     );
-    expect(dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
-    const items = dynamoDBClient.transactWrite.mock.calls[0][1];
+    expect(dynamoDBClient.transactWrite).toHaveBeenCalledTimes(2);
+    const items = dynamoDBClient.transactWrite.mock.calls[1][1];
     expect(items).toHaveLength(3);
     expect(items[0].Update.ConditionExpression).toBe('#status = :draft AND #v = :currentVersion');
     expect(items.slice(1)).toEqual(ledgerItems);

@@ -1,4 +1,4 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import type { BulkSkippedStudent } from '@aibrains/shared-types';
 import { FinanceErrors } from '../common/errors/finance-errors';
 
@@ -43,3 +43,35 @@ export function studentNotInSchoolSkip(studentId: string, err: unknown): BulkSki
   if (typeof body !== 'object' || body?.code !== FinanceErrors.STUDENT_NOT_IN_SCHOOL) return null;
   return { studentId, reason: 'student_not_in_school' };
 }
+
+const PRO_RATE_REFUSALS: ReadonlySet<string> = new Set([
+  FinanceErrors.BILLED_BEFORE_JOINING,
+  FinanceErrors.JOIN_DATE_OUTSIDE_YEAR,
+  FinanceErrors.BILLING_PERIOD_NOT_MAPPED,
+]);
+
+/**
+ * The skip for a generation that pro-rating refused (a period before the
+ * student joined, a join date outside the year, a period that names no month
+ * or term), or null for any other error. The bulk preview reports the same
+ * students as having no applicable fee, so the run matches it.
+ */
+export function proRateRefusalSkip(studentId: string, err: unknown): BulkSkippedStudent | null {
+  if (!(err instanceof BadRequestException)) return null;
+  const body = err.getResponse() as { code?: string } | string;
+  if (typeof body !== 'object' || !body?.code || !PRO_RATE_REFUSALS.has(body.code)) return null;
+  return { studentId, reason: 'no_applicable_fees' };
+}
+
+/**
+ * The skip for a generation the period claim refused (another invoice for
+ * the same student, fee and period committed first, review #4), or null for
+ * any other error: the student is already billed, as a duplicate is.
+ */
+export function periodClaimSkip(studentId: string, err: unknown): BulkSkippedStudent | null {
+  if (!(err instanceof ConflictException)) return null;
+  const body = err.getResponse() as { code?: string } | string;
+  if (typeof body !== 'object' || body?.code !== 'DUPLICATE_PERIOD') return null;
+  return { studentId, reason: 'duplicate' };
+}
+

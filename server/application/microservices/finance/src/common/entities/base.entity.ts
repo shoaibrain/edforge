@@ -50,7 +50,8 @@ export type FinanceEntityType =
   // EPIC-FB BH-1.1 (epic §3.6 R11) — per-term duplicate-billing lock:
   | 'AGREEMENT_TERM_LOCK'
   // LILI-BUG #501 — per-payment idempotency sentinel:
-  | 'PAYMENT_IDEMPOTENCY';
+  | 'PAYMENT_IDEMPOTENCY'
+  | 'REFUND_IDEMPOTENCY';
 
 /**
  * Entity key builders for consistent key generation
@@ -76,6 +77,14 @@ export const EntityKeyBuilder = {
 
   invoice: (schoolId: string, invoiceId: string): string =>
     `INVOICE#${schoolId}#${invoiceId}`,
+
+  /** One fee billed for one period to one student (the period guard's write-time backstop). */
+  invoicePeriodClaim: (schoolId: string, studentId: string, feeStructureId: string, billingPeriodKey: string): string =>
+    `INVOICE_PERIOD#${schoolId}#${studentId}#${feeStructureId}#${billingPeriodKey}`,
+
+  /** One row per issued-out invoice number at a school; its existence is the uniqueness check. */
+  invoiceNumber: (schoolId: string, invoiceNumber: string): string =>
+    `INVOICE_NUMBER#${schoolId}#${invoiceNumber}`,
 
   payment: (schoolId: string, paymentId: string): string =>
     `PAYMENT#${schoolId}#${paymentId}`,
@@ -135,6 +144,9 @@ export const EntityKeyBuilder = {
    */
   paymentIdempotency: (schoolId: string, idempotencyKey: string): string =>
     `PAYMENT_IDEMPOTENCY#${schoolId}#${idempotencyKey}`,
+  /** FIN-3.6 — one refund per key, per school. */
+  refundIdempotency: (schoolId: string, idempotencyKey: string): string =>
+    `REFUND_IDEMPOTENCY#${schoolId}#${idempotencyKey}`,
 
   /**
    * Sprint 0.3 — finance bulk-export audit-event row.
@@ -290,8 +302,19 @@ export const GSIKeyBuilder = {
 /**
  * Request context for finance operations
  */
+/** The idempotency claim a request holds: its row and the claim time it wrote. */
+export interface IdempotencyClaim {
+  entityKey: string;
+  claimedAt: string;
+}
+
 export interface RequestContext {
   userId: string;
+  /**
+   * The request's idempotency claim, set only by a route whose handler writes
+   * one resource (`POST invoices`): the write records its commit on it.
+   */
+  idempotencyClaim?: IdempotencyClaim;
   /** Cost-redesign C3.6 — fencing token of the school lock a job worker holds; job-row transitions are conditioned on it. */
   jobFence?: number;
   tenantId: string;

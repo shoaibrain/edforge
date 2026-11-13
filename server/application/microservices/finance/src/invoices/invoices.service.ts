@@ -1,4 +1,5 @@
 import {
+  InternalServerErrorException,
   Injectable,
   Logger,
   NotFoundException,
@@ -13,7 +14,7 @@ import { AuditLoggerService, AuditAction } from '@app/logger';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { FinanceEventsService } from '../common/services/finance-events.service';
 import { FinanceAuditService } from '../common/services/finance-audit.service';
-import { IdentityClientService } from '../common/services/identity-client.service';
+import { IdentityClientService, proRateLookupUnavailable } from '../common/services/identity-client.service';
 import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.service';
 import { TenantSettingsService } from '../common/services/tenant-settings.service';
 import { SequenceService } from '../common/services/sequence.service';
@@ -36,6 +37,10 @@ import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor, encodeCu
 import { invoiceEntityToDto, todayIsoDate } from '../common/mappers/invoice.mapper';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
+import { billingPeriodKeyOf, normaliseBillingPeriod } from '../common/utils/billing-period';
+import { assertFeesBillable, assertPeriodForPeriodicFees, sameYear } from '../fee-structures/fee-billable';
+import { addMoney, round2 as roundMoney, subMoney, sumMoney } from '../common/utils/money';
+import { needsProRate, planProRate, type ProRateDiscount, type ProRatePlan, type ProRateRefusal } from '../common/services/pro-rate.service';
 import {
   AgreementResolverService,
   AgreementResolutionMemo,
@@ -62,11 +67,12 @@ import type {
   CustomLineItem,
   FeeEnrollmentType,
   InvoiceBlocker,
+  InvoiceNotice,
   InvoicePreviewLine,
   InvoicePreviewResponse,
 } from '@aibrains/shared-types';
 import { renderInvoiceToPdfBuffer } from './invoice-pdf.renderer';
-import { agreementBlockedSkip, studentNotInSchoolSkip, type BulkPreviewDuplicate } from './bulk-generate-result';
+import { agreementBlockedSkip, periodClaimSkip, proRateRefusalSkip, studentNotInSchoolSkip, type BulkPreviewDuplicate } from './bulk-generate-result';
 import { withConcurrencyLimit } from '../bulk-ops/util/concurrency-limit';
 import type {
   InvoiceTemplateConfig,
@@ -533,6 +539,53 @@ function billsFee(invFeeIds: ReadonlySet<string | undefined>, feeStructureId: st
 }
 
 /**
+ * F-08 defence behind DISCOUNT_EXCEEDS_LINE: whatever path built the
+ * invoice (agreement lines, custom lines, rule discounts), a negative line
+ * or total is never saved or issued: issuing it would post a negative debit.
+ */
+export function assertNoNegativeAmounts(entity: {
+  invoiceNumber?: string;
+  grandTotal: number;
+  lineItems?: ReadonlyArray<{ id?: string; description?: string; total: number }>;
+}): void {
+  const negativeLines = (entity.lineItems ?? []).filter((li) => li.total < 0);
+  if (entity.grandTotal >= 0 && negativeLines.length === 0) return;
+  throw new BadRequestException({
+    code: FinanceErrors.INVOICE_TOTAL_NEGATIVE,
+    message:
+      `Invoice ${entity.invoiceNumber ?? ''} has a negative ` +
+      (negativeLines.length > 0 ? `line (${negativeLines.map((li) => li.description ?? li.id).join(', ')})` : 'total') +
+      '; nothing was saved',
+    params: { grandTotal: entity.grandTotal, lineIds: negativeLines.map((li) => li.id) },
+  });
+}
+
+/**
+ * F-08: an operator discount larger than its fee line made a negative line,
+ * and issuing it posted a negative debit. A discount equal to the line is
+ * allowed (total 0); more is refused with DISCOUNT_EXCEEDS_LINE.
+ */
+export function discountsExceedingLine(
+  fees: ReadonlyArray<{ feeStructureId: string; name: string; amount: number }>,
+  discounts: ReadonlyArray<{ feeStructureId: string; amount: number }> | undefined,
+): { blocker: InvoiceBlocker; error: BadRequestException } | null {
+  const byId = new Map(fees.map((fs) => [fs.feeStructureId, fs]));
+  const over = (discounts ?? []).filter((d) => {
+    const fee = byId.get(d.feeStructureId);
+    return fee !== undefined && Math.round(d.amount * 100) > Math.round(fee.amount * 100);
+  });
+  if (over.length === 0) return null;
+  const message = over
+    .map((d) => `A discount of ${d.amount} is more than ${byId.get(d.feeStructureId)!.name} (${byId.get(d.feeStructureId)!.amount})`)
+    .join('; ');
+  const feeStructureIds = over.map((d) => d.feeStructureId);
+  return {
+    blocker: { code: 'DISCOUNT_EXCEEDS_LINE', message, feeStructureIds },
+    error: new BadRequestException({ code: FinanceErrors.DISCOUNT_EXCEEDS_LINE, message, params: { feeStructureIds } }),
+  };
+}
+
+/**
  * The invoice that makes billing these fees for `billingPeriod` a duplicate,
  * if any: one that already bills ANY of them in that period, under the
  * requested id or another id of the same fee (`families`). The one rule
@@ -542,14 +595,15 @@ function billsFee(invFeeIds: ReadonlySet<string | undefined>, feeStructureId: st
  * [tuition, exam] after tuition alone was billed passed the guard and billed
  * tuition a second time.
  */
-export function findPeriodDuplicate<T extends GuardLineItems & { status: string; billingPeriod?: string }>(
+export function findPeriodDuplicate<T extends GuardLineItems & { status: string; billingPeriod?: string; billingPeriodKey?: string }>(
   invoices: readonly T[],
   feeStructureIds: readonly string[],
   billingPeriod: string | undefined,
   adHocLines?: ReadonlyArray<{ name: string; feeType: AdHocFeeType }>,
   families?: FeeFamilies,
 ): T | undefined {
-  if (!billingPeriod) return undefined;
+  const periodKey = billingPeriod ? normaliseBillingPeriod(billingPeriod) : '';
+  if (!periodKey) return undefined;
 
   // Ad-hoc lines carry a DERIVED `feeStructureId` (see `adHocLineId`), so an
   // identical ad-hoc charge has the same id on every invoice. Before it was
@@ -559,7 +613,7 @@ export function findPeriodDuplicate<T extends GuardLineItems & { status: string;
 
   return invoices.find(inv => {
     if (!PERIOD_GUARD_STATUSES.has(inv.status)) return false;
-    if (inv.billingPeriod !== billingPeriod) return false;
+    if (billingPeriodKeyOf(inv) !== periodKey) return false;
     // A row without line items covers no fee, so it can never duplicate.
     const invFeeIds = new Set((inv.lineItems ?? []).map(li => li.feeStructureId));
 
@@ -586,7 +640,9 @@ export function billedFeeIds(
 /**
  * The first invoice in `academicYear` already billing each of `feeIds`
  * (under any id of the fee's family), keyed by the requested id. Only
- * invoices whose status `counts` are considered.
+ * invoices whose status `counts` are considered. An invoice is in the year
+ * when it carries the year's label, compared like fee-billable does, or the
+ * year's id: enrollment invoices written before FIN-2.11 stored the id.
  */
 function findBilledInYear<T extends GuardLineItems & { academicYear?: string; status?: string }>(
   invoices: readonly T[],
@@ -594,11 +650,14 @@ function findBilledInYear<T extends GuardLineItems & { academicYear?: string; st
   academicYear: string | undefined,
   families: FeeFamilies | undefined,
   counts: (status: string | undefined) => boolean,
+  academicYearId?: string,
 ): Map<string, T> {
   const billed = new Map<string, T>();
   if (!academicYear || feeIds.length === 0) return billed;
+  const inYear = (stored: string | undefined): boolean =>
+    !!stored && (sameYear(stored, academicYear) || (!!academicYearId && stored === academicYearId));
   for (const inv of invoices) {
-    if (inv.academicYear !== academicYear || !counts(inv.status)) continue;
+    if (!inYear(inv.academicYear) || !counts(inv.status)) continue;
     const invFeeIds = new Set((inv.lineItems ?? []).map(li => li.feeStructureId));
     for (const id of feeIds) {
       if (!billed.has(id) && billsFee(invFeeIds, id, families)) billed.set(id, inv);
@@ -616,8 +675,9 @@ export function findBilledOneTimeFees<T extends GuardLineItems & { academicYear?
   oneTimeFeeIds: readonly string[],
   academicYear: string | undefined,
   families?: FeeFamilies,
+  academicYearId?: string,
 ): Map<string, T> {
-  return findBilledInYear(invoices, oneTimeFeeIds, academicYear, families, () => true);
+  return findBilledInYear(invoices, oneTimeFeeIds, academicYear, families, () => true, academicYearId);
 }
 
 /**
@@ -631,8 +691,9 @@ export function findBilledAnnualFees<T extends GuardLineItems & { academicYear?:
   annualFeeIds: readonly string[],
   academicYear: string | undefined,
   families?: FeeFamilies,
+  academicYearId?: string,
 ): Map<string, T> {
-  return findBilledInYear(invoices, annualFeeIds, academicYear, families, s => !!s && PERIOD_GUARD_STATUSES.has(s));
+  return findBilledInYear(invoices, annualFeeIds, academicYear, families, s => !!s && PERIOD_GUARD_STATUSES.has(s), academicYearId);
 }
 
 function notApplicableMessage(
@@ -660,6 +721,25 @@ interface BuiltInvoiceLines {
   taxSummary: Array<{ taxType: string; taxableAmount: number; taxRate: number; taxAmount: number }>;
 }
 
+/**
+ * The fee an INVOICE_PERIOD claim stands for: the least id of the fee's family,
+ * so two creates billing different ids of one fee (a copy, a version, a
+ * re-created fee) claim the same row.
+ */
+export function periodClaimFeeId(feeStructureId: string, families?: FeeFamilies): string {
+  return [...feeFamilyOf(feeStructureId, families)].sort()[0];
+}
+
+/**
+ * The period part of an INVOICE_PERIOD claim. Every enrollment invoice bills
+ * the period "Enrollment", so its claim is per academic year: a student
+ * enrolled again the next year is billed again.
+ */
+export function periodClaimPeriod(billingPeriodKey: string, enrollmentInvoice: boolean, academicYear?: string): string {
+  const year = enrollmentInvoice && academicYear ? normaliseBillingPeriod(academicYear) : '';
+  return year ? `${billingPeriodKey}@${year}` : billingPeriodKey;
+}
+
 /** Everything `generate()` decides before it writes, and what would stop it. */
 interface InvoicePlan {
   feeStructures: FeeStructureEntity[];
@@ -668,7 +748,23 @@ interface InvoicePlan {
   built: BuiltInvoiceLines;
   /** Always empty in generate mode: there, each one throws instead. */
   blockers: InvoiceBlocker[];
+  /** What the operator should know that does not stop the invoice, such as an unverified join date. */
+  notices: InvoiceNotice[];
+  /** The requested fees' families, read at most once per request. */
+  families: () => Promise<FeeFamilies>;
 }
+
+/**
+ * What generation accepts from callers inside finance. `proRateDiscounts` is
+ * set by the enrollment webhook, which prices the period the student joined
+ * in; other paths look the year and the student's enrollment up
+ * (`resolveProRate`). HTTP bodies cannot carry it (the schema strips it), and
+ * the controller drops `enrollmentId`, which only the webhook may send.
+ */
+export type GenerateInvoiceInput = GenerateInvoiceDto & {
+  overrideAgreement?: boolean;
+  proRateDiscounts?: ProRateDiscount[];
+};
 
 /** Per-call inputs to the planner that are not part of the request body. */
 export interface InvoicePlanOptions {
@@ -1195,8 +1291,9 @@ export class InvoicesService {
     // `academicYear = params.academicYearId` (a UUID). Match on EITHER the
     // yearId or the name so both callers resolve; identity returns `yearId`,
     // discount rules store the same id under `academicYearId`.
+    const wanted = academicYearLabel.trim().toLowerCase();
     const match = years.find(
-      (y) => y.yearId === academicYearLabel || y.name === academicYearLabel,
+      (y) => y.yearId === academicYearLabel || y.name.trim().toLowerCase() === wanted,
     );
     const result: AcademicYearResolution = match
       ? { kind: 'resolved', yearId: match.yearId }
@@ -1205,6 +1302,53 @@ export class InvoicesService {
     // stable for this label within the per-run memo.
     memo?.academicYearIds.set(memoKey, result);
     return result;
+  }
+
+  /**
+   * The request-level checks the bulk run makes before any student, for the
+   * async path to run before it queues a job (review #7 on #760): every fee
+   * billable for the year, and a period for every monthly or quarterly fee.
+   */
+  async assertBulkRequestBillable(
+    schoolId: string,
+    dto: { feeStructureIds: string[]; academicYear?: string; billingPeriod?: string },
+    context: RequestContext,
+  ): Promise<void> {
+    if (dto.feeStructureIds.length === 0) return;
+    const feeStructures = await this.feeStructuresService.getByIds(schoolId, dto.feeStructureIds, context);
+    await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
+    assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
+  }
+
+  /** The id of the year a label names, or undefined when identity is unavailable or knows no such year. */
+  private async academicYearIdOf(
+    schoolId: string,
+    academicYear: string | undefined,
+    context: RequestContext,
+    memo?: SiblingDiscountMemo,
+  ): Promise<string | undefined> {
+    if (!academicYear) return undefined;
+    const resolution = await this.resolveAcademicYearId(schoolId, academicYear, context, memo);
+    return resolution.kind === 'resolved' ? resolution.yearId : undefined;
+  }
+
+  /**
+   * `assertFeesBillable`, comparing by year id when a fee's stored label
+   * differs from the request's: identity lets a year be renamed, and the fee
+   * keeps the id it was created under (review M1 on #741).
+   */
+  private async assertBillable(
+    schoolId: string,
+    fees: readonly FeeStructureEntity[],
+    academicYear: string | undefined,
+    context: RequestContext,
+  ): Promise<void> {
+    const renamed = !!academicYear && fees.some(
+      f => f.academicYearId && f.academicYear && !sameYear(f.academicYear, academicYear),
+    );
+    if (!renamed) return assertFeesBillable(fees, academicYear);
+    const resolution = await this.resolveAcademicYearId(schoolId, academicYear, context);
+    assertFeesBillable(fees, academicYear, resolution.kind === 'resolved' ? resolution.yearId : undefined);
   }
 
   private async fetchActiveSiblingRules(
@@ -1255,17 +1399,17 @@ export class InvoicesService {
    * Precedence (epic §3.3: agreement > discount rule > manual discount):
    *   - Agreement-covered feeTypes are exempt by construction — their
    *     standard lines were suppressed before this runs.
-   *   - A matching rule REPLACES any operator-supplied manual discount on
-   *     the line. Precedence is authority order, not max(): the school's
-   *     configured rule is the governing instrument even when the manual
-   *     figure was larger (pinned by spec).
+   *   - A matching rule ADDS to any operator-supplied manual discount on
+   *     the line, both priced on the pro-rated base and together capped at
+   *     it (owner decision 2026-11-12, FIN-2.4; this replaced "rule
+   *     replaces manual"). Pinned by spec.
    *
    * Rule selection per line: `count >= minSiblings` (count includes the
    * subject student — see SiblingCountResolver) AND
    * `feeType ∈ applicableFeeTypes`. Multiple matches: highest `priority`
    * value wins, ties broken by lowest discountRuleId for determinism.
    *
-   * Math: percentage → base×value/100; fixed → value per line.
+   * Math: percentage → (pro-rated base)×value/100; fixed → value per line.
    * `maxDiscountAmount` caps PER LINE — a per-invoice cap would make the
    * result depend on line ordering; per-line keeps every line figure
    * self-contained like the rest of the line math. The discount is also
@@ -1366,22 +1510,29 @@ export class InvoicesService {
         );
         if (!rule) continue;
 
+        // F-09 (owner decision 2026-11-12): pro-rating lowers the base the rule
+        // is priced on and stays on the line; the rule adds to any operator
+        // discount, and the two together never exceed the pro-rated base.
         const base = li.amount * li.quantity;
-        const raw = rule.type === 'percentage' ? (base * rule.value) / 100 : rule.value;
+        const proRate = Math.min(li.proRateDiscount ?? 0, base);
+        const proRatedBase = base - proRate;
+        const manual = Math.max(0, (li.discount ?? 0) - proRate);
+        const raw = rule.type === 'percentage' ? (proRatedBase * rule.value) / 100 : rule.value;
         const capped =
           rule.maxDiscountAmount !== undefined && rule.maxDiscountAmount !== null
             ? Math.min(raw, rule.maxDiscountAmount)
             : raw;
-        const discount = Math.round(Math.min(capped, base) * 100) / 100;
-
-        const afterDiscount = base - discount;
-        const taxAmount = afterDiscount > 0 ? Math.round(afterDiscount * li.taxRate) / 100 : 0;
+        // The standard path's money math, so the same discount gives the same
+        // tax and total whether a rule or an operator set it (review L2).
+        const discount = roundMoney(proRate + Math.min(manual + capped, proRatedBase));
+        const afterDiscount = subMoney(base, discount);
+        const taxAmount = afterDiscount > 0 ? roundMoney((afterDiscount * li.taxRate) / 100) : 0;
 
         li.discount = discount;
-        li.discountReason = `sibling_discount:${rule.name}`;
+        li.discountReason = [`sibling_discount:${rule.name}`, li.discountReason].filter(Boolean).join('; ');
         li.discountRuleId = rule.discountRuleId;
-        li.taxAmount = Math.round(taxAmount * 100) / 100;
-        li.total = Math.round((afterDiscount + taxAmount) * 100) / 100;
+        li.taxAmount = taxAmount;
+        li.total = addMoney(afterDiscount, taxAmount);
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
@@ -1393,75 +1544,176 @@ export class InvoicesService {
   }
 
   /**
-   * EPIC-FB BH-1.1 (epic §3.6 R11) — persist the invoice entity.
-   *
-   * Standard (no-agreement) invoices keep the bare `putItem` so the
-   * byte-identical golden output is preserved (the golden spec asserts a
-   * SINGLE putItem call, no transact). AGREEMENT-priced invoices are written
-   * in ONE `TransactWriteItems` alongside a per-term lock row with
-   * `attribute_not_exists(entityKey)`, making the duplicate-billing guard
-   * atomic: two concurrent generations for the same
-   * (schoolId, studentId, agreementChainId) can't both pass the read-then-put
-   * `findExistingAgreementInvoice` scan and double-bill — the second
-   * transact's lock put fails its condition, DDB cancels the whole transact,
-   * and NO invoice is written. That cancellation surfaces as the SAME 409
-   * `AGREEMENT_ACTIVE` the read-time guard throws (the guard remains the
-   * friendly fast-path; the lock is the race-proof backstop).
+   * Writes a new invoice in ONE `TransactWriteItems` with the rows that must
+   * commit with it or not at all:
+   *   - an agreement-priced invoice's per-term lock (BH-1.1), first, with
+   *     `attribute_not_exists`: two concurrent generations for the same
+   *     (school, student, agreement chain) cannot both bill the term; the
+   *     loser's cancellation is the same 409 AGREEMENT_ACTIVE the read-time
+   *     guard throws;
+   *   - the invoice-number claim (F-10.5), with `attribute_not_exists`: a
+   *     number in use at the school cancels the write as 409
+   *     DUPLICATE_INVOICE_NUMBER. Claimed in the same transaction so a failed
+   *     or retried invoice write never leaves an orphan claim (review #1);
+   *   - the invoice;
+   *   - for a bypass of an active agreement, the queryable
+   *     `finance.agreement.bypassed` audit row (BH-1.2/1.3), so the riskiest
+   *     override is never CloudWatch-only.
+   * Any other cancellation (throughput, a transaction conflict) is rethrown
+   * as is, so the bulk worker's retry applies and a retry writes everything
+   * or nothing again.
    */
-  private async persistInvoiceWithAgreementLock(
+  private async persistInvoice(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
     entity: InvoiceEntity,
-    plan: AgreementPricingPlan,
-    context: RequestContext,
+    write: {
+      agreementPlan: AgreementPricingPlan | null;
+      bypassMarker: AgreementBypassMarker | null;
+      context: RequestContext;
+      /** The operator overrode an agreement: the period guard is skipped, so no period claims. */
+      overrideAgreement?: boolean;
+      /** The billed fees' families; a claim is per family, not per id. */
+      families?: FeeFamilies;
+    },
   ): Promise<void> {
-    const lock = createAgreementTermLockEntity(
-      context.tenantId,
-      entity.schoolId,
-      entity.studentId,
-      {
-        agreementChainId: plan.agreementChainId,
-        agreementId: plan.agreementId,
-        effectiveTo: plan.agreementEffectiveTo,
-      },
-      context.userId,
-    );
+    const { agreementPlan, bypassMarker, context } = write;
+    const table = this.dynamoDBClient.getTableName();
+    const items: NonNullable<TransactWriteCommandInput['TransactItems']> = [];
 
-    const transactItems: NonNullable<TransactWriteCommandInput['TransactItems']> = [
-      {
+    // Review #4 on #761: the period guard reads, then writes, so concurrent
+    // creates with different idempotency keys could each pass it. One claim
+    // per (student, fee family, period) commits with the invoice; a cancel or
+    // write-off releases it, so a corrected re-bill is possible.
+    const claimed = new Map<string, string>();
+    if (!write.overrideAgreement && entity.billingPeriodKey) {
+      for (const li of entity.lineItems ?? []) {
+        if (li.isCustom || li.agreementId) continue;
+        const key = EntityKeyBuilder.invoicePeriodClaim(
+          entity.schoolId,
+          entity.studentId,
+          periodClaimFeeId(li.feeStructureId, write.families),
+          periodClaimPeriod(entity.billingPeriodKey, !!entity.enrollmentId, entity.academicYear),
+        );
+        if (!claimed.has(key)) claimed.set(key, li.feeStructureId);
+      }
+    }
+    const periodClaimKeys = [...claimed.keys()];
+    if (periodClaimKeys.length > 0) entity.periodClaimKeys = periodClaimKeys;
+
+    if (agreementPlan) {
+      const lock = createAgreementTermLockEntity(
+        context.tenantId,
+        entity.schoolId,
+        entity.studentId,
+        {
+          agreementChainId: agreementPlan.agreementChainId,
+          agreementId: agreementPlan.agreementId,
+          effectiveTo: agreementPlan.agreementEffectiveTo,
+        },
+        context.userId,
+      );
+      items.push({
+        Put: { TableName: table, Item: lock as unknown as Record<string, unknown>, ConditionExpression: 'attribute_not_exists(entityKey)' },
+      });
+    }
+    const claimIndex = items.length;
+    items.push({
+      Put: {
+        TableName: table,
+        Item: {
+          tenantId: entity.tenantId,
+          entityKey: EntityKeyBuilder.invoiceNumber(entity.schoolId, entity.invoiceNumber),
+          entityType: 'INVOICE_NUMBER',
+          invoiceId: entity.invoiceId,
+          createdAt: entity.createdAt,
+        },
+        ConditionExpression: 'attribute_not_exists(entityKey)',
+      },
+    });
+    const periodClaimStart = items.length;
+    for (const key of periodClaimKeys) {
+      items.push({
         Put: {
-          TableName: this.dynamoDBClient.getTableName(),
-          Item: lock as unknown as Record<string, unknown>,
+          TableName: table,
+          Item: { tenantId: entity.tenantId, entityKey: key, entityType: 'INVOICE_PERIOD', invoiceId: entity.invoiceId, createdAt: entity.createdAt },
           ConditionExpression: 'attribute_not_exists(entityKey)',
         },
-      },
-      {
-        Put: {
-          TableName: this.dynamoDBClient.getTableName(),
-          Item: entity as unknown as Record<string, unknown>,
+      });
+    }
+    items.push({ Put: { TableName: table, Item: entity as unknown as Record<string, unknown> } });
+    // The request's idempotency claim records that this invoice committed,
+    // so a retry that finds the claim stale does not write a second one; and
+    // if another request took the claim over, this one writes nothing.
+    const idempotencyIndex = context.idempotencyClaim ? items.length : -1;
+    if (context.idempotencyClaim) {
+      items.push({
+        Update: {
+          TableName: table,
+          Key: { tenantId: entity.tenantId, entityKey: context.idempotencyClaim.entityKey },
+          UpdateExpression: 'SET committedResourceId = :id, committedAt = :at',
+          ConditionExpression: '#status = :pending AND claimedAt = :claimedAt',
+          ExpressionAttributeNames: { '#status': 'status' },
+          ExpressionAttributeValues: {
+            ':id': entity.invoiceId,
+            ':at': entity.createdAt,
+            ':pending': 'pending',
+            ':claimedAt': context.idempotencyClaim.claimedAt,
+          },
         },
-      },
-    ];
+      });
+    }
+    if (bypassMarker && this.financeAuditService) {
+      items.push(
+        this.financeAuditService.buildAuditEventTransactItem(
+          'finance.agreement.bypassed',
+          {
+            schoolId: entity.schoolId,
+            studentId: entity.studentId,
+            invoiceId: entity.invoiceId,
+            metadata: {
+              agreementId: bypassMarker.agreementId,
+              ...(bypassMarker.agreementTitle ? { agreementTitle: bypassMarker.agreementTitle } : {}),
+              requestedFeeStructureIds: bypassMarker.requestedFeeStructureIds,
+            },
+          },
+          context,
+        ),
+      );
+    }
 
     try {
-      await this.dynamoDBClient.transactWrite(client, transactItems);
+      await this.dynamoDBClient.transactWrite(client, items);
     } catch (error: any) {
       if (error?.name !== 'TransactionCanceledException') throw error;
-      // TransactWriteItems returns CancellationReasons positionally — index 0
-      // is the lock put. A ConditionalCheckFailed there = a concurrent
-      // generation already priced this term (the TOCTOU the read-time guard
-      // can't close). Map to the SAME 409 shape (agreements.service.ts
-      // executeTransact precedent). Any OTHER cancellation (throughput, a
-      // different condition) re-throws the original error so the bulk
-      // worker's TransactionCanceledException retry envelope still applies.
       const reasons: Array<{ Code?: string }> = error.CancellationReasons ?? [];
-      if (reasons[0]?.Code === 'ConditionalCheckFailed') {
+      if (agreementPlan && reasons[0]?.Code === 'ConditionalCheckFailed') {
         throw new ConflictException({
           code: FinanceErrors.AGREEMENT_ACTIVE,
           message:
             'This agreement already priced an invoice this term; agreements bill once per term. ' +
             'Pass overrideAgreement to bill standard fees anyway.',
-          agreementId: plan.agreementId,
-          coveredFeeTypes: plan.coveredFeeTypes,
+          agreementId: agreementPlan.agreementId,
+          coveredFeeTypes: agreementPlan.coveredFeeTypes,
+        });
+      }
+      if (idempotencyIndex >= 0 && reasons[idempotencyIndex]?.Code === 'ConditionalCheckFailed') {
+        throw new ConflictException({
+          code: 'IDEMPOTENCY_REQUEST_IN_FLIGHT',
+          message: 'Another request with this Idempotency-Key took it over; nothing was written.',
+        });
+      }
+      const periodHit = periodClaimKeys.findIndex((_, i) => reasons[periodClaimStart + i]?.Code === 'ConditionalCheckFailed');
+      if (periodHit >= 0) {
+        const message =
+          `An invoice for this billing period is already being written for this student and fee; nothing was written. `
+          + `Refresh to see it.`;
+        throw new ConflictException({ code: 'DUPLICATE_PERIOD', message, feeStructureIds: [claimed.get(periodClaimKeys[periodHit])!] });
+      }
+      if (reasons[claimIndex]?.Code === 'ConditionalCheckFailed') {
+        throw new ConflictException({
+          code: FinanceErrors.DUPLICATE_INVOICE_NUMBER,
+          message: `Invoice number ${entity.invoiceNumber} is already in use at this school; nothing was written`,
+          params: { invoiceNumber: entity.invoiceNumber },
         });
       }
       throw error;
@@ -1471,7 +1723,7 @@ export class InvoicesService {
   /**
    * EPIC-FB BH-1.1 (epic §3.6 R11) — release the per-term lock when an
    * agreement-priced invoice ends its financial life (→ cancelled /
-   * written_off). `persistInvoiceWithAgreementLock` writes the
+   * written_off). `persistInvoice` writes the
    * `AGREEMENT_TERM_LOCK#{schoolId}#{studentId}#{agreementChainId}` row with
    * `attribute_not_exists(entityKey)` but never deleted it; the read-guard
    * (`findExistingAgreementInvoice`) treats cancelled/written_off as DEAD
@@ -1504,70 +1756,18 @@ export class InvoicesService {
     };
   }
 
+  /** Deletes of the period claims an invoice wrote, for the transaction that ends it. */
+  private periodClaimDeleteItems(
+    invoice: InvoiceEntity,
+  ): NonNullable<TransactWriteCommandInput['TransactItems']> {
+    return (invoice.periodClaimKeys ?? []).map(key => ({
+      Delete: { TableName: this.dynamoDBClient.getTableName(), Key: { tenantId: invoice.tenantId, entityKey: key } },
+    }));
+  }
+
   /** A status transition into cancelled / written_off ends an invoice's financial life. */
   private isDeadStatus(status: string): boolean {
     return AGREEMENT_GUARD_DEAD_STATUSES.has(status);
-  }
-
-  /**
-   * EPIC-FB BH-1.2/1.3 — persist the bypass-marked STANDARD invoice + the
-   * QUERYABLE `finance.agreement.bypassed` audit row in ONE `transactWrite`
-   * (atomic — both commit or neither).
-   *
-   * Reviewer option (b): the earlier design persisted the invoice, then wrote
-   * the audit row best-effort via `FinanceAuditService.emit`, which SWALLOWS
-   * DDB failures — so the riskiest override ("operator bypassed an active
-   * agreement, billed standard fees") could end up CloudWatch-only. The
-   * transactional put closes that gap: the audit Put lives in the same
-   * transaction as the invoice Put, so an audit-write failure fails the whole
-   * generation — which would have failed the invoice put anyway → no NEW
-   * failure mode, just atomicity. The audit row carries the real invoiceId +
-   * studentId so provenance can resolve overrides[] by invoice.
-   *
-   * The immediate CloudWatch `AuditLoggerService.log(AGREEMENT_BYPASSED)`
-   * already fired inside `planAgreementPricing` (unchanged) — the queryable
-   * row is the durable, filterable trail.
-   *
-   * When the audit service isn't wired (spec-harness tolerance), degrades to
-   * a bare invoice putItem (same shape the pre-fix standard path used).
-   */
-  private async persistInvoiceWithBypassAudit(
-    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
-    entity: InvoiceEntity,
-    marker: AgreementBypassMarker,
-    schoolId: string,
-    studentId: string,
-    context: RequestContext,
-  ): Promise<void> {
-    if (!this.financeAuditService) {
-      await this.dynamoDBClient.putItem(client, entity);
-      return;
-    }
-
-    const auditPut = this.financeAuditService.buildAuditEventTransactItem(
-      'finance.agreement.bypassed',
-      {
-        schoolId,
-        studentId,
-        invoiceId: entity.invoiceId,
-        metadata: {
-          agreementId: marker.agreementId,
-          ...(marker.agreementTitle ? { agreementTitle: marker.agreementTitle } : {}),
-          requestedFeeStructureIds: marker.requestedFeeStructureIds,
-        },
-      },
-      context,
-    );
-
-    await this.dynamoDBClient.transactWrite(client, [
-      {
-        Put: {
-          TableName: this.dynamoDBClient.getTableName(),
-          Item: entity as unknown as Record<string, unknown>,
-        },
-      },
-      auditPut,
-    ]);
   }
 
   /**
@@ -1584,7 +1784,7 @@ export class InvoicesService {
    */
   private async planInvoice(
     schoolId: string,
-    dto: GenerateInvoiceDto & { overrideAgreement?: boolean },
+    dto: GenerateInvoiceInput,
     context: RequestContext,
     mode: 'generate' | 'preview',
     agreementMemo?: AgreementResolutionMemo,
@@ -1594,6 +1794,7 @@ export class InvoicesService {
     assertNoReceivableLines(dto.customLineItems);
 
     const blockers: InvoiceBlocker[] = [];
+    const notices: InvoiceNotice[] = [];
     const block = (blocker: InvoiceBlocker, error: Error): void => {
       if (mode === 'generate') throw error;
       blockers.push(blocker);
@@ -1610,6 +1811,8 @@ export class InvoicesService {
       const missing = dto.feeStructureIds.filter(id => !foundIds.has(id));
       throw new NotFoundException(`Fee structures not found: ${missing.join(', ')}`);
     }
+    await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
+    assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
 
     // 1b. Applicability. Checked only when the caller names the student's
     // grade (`dto.gradeLevel`); omitting it is the admin override that bills
@@ -1655,14 +1858,14 @@ export class InvoicesService {
     if (checkDuplicates) {
       const oneTimeFees = feeStructures.filter(fs => fs.frequency === 'one_time');
       if (oneTimeFees.length > 0 && dto.academicYear) {
-        const existingInvoices = await this.listForStudents(
-          schoolId, [dto.studentId], context, { academicYear: dto.academicYear, limit: 100 },
-        );
+        // Every invoice of the student, not a page filtered by label: one
+        // stamped with the year id (before FIN-2.11) is in the year too.
         const billed = findBilledOneTimeFees(
-          existingInvoices.items,
+          await this.scanStudentInvoices(dto.studentId, context),
           oneTimeFees.map(fs => fs.feeStructureId),
           dto.academicYear,
           await families(),
+          await this.academicYearIdOf(schoolId, dto.academicYear, context, siblingMemo),
         );
         const duplicateFees = oneTimeFees.filter(fs => billed.has(fs.feeStructureId));
         if (duplicateFees.length > 0) {
@@ -1673,7 +1876,7 @@ export class InvoicesService {
             {
               code: 'DUPLICATE_ONE_TIME',
               message,
-              invoiceId: existing.id,
+              invoiceId: existing.invoiceId,
               invoiceNumber: existing.invoiceNumber,
               feeStructureIds: duplicateFees.map(f => f.feeStructureId),
             },
@@ -1742,6 +1945,7 @@ export class InvoicesService {
           annualFees.map(fs => fs.feeStructureId),
           dto.academicYear,
           await families(),
+          await this.academicYearIdOf(schoolId, dto.academicYear, context, siblingMemo),
         );
         const billedAnnual = annualFees.filter(fs => annualBilled.has(fs.feeStructureId));
         if (billedAnnual.length > 0) {
@@ -1793,6 +1997,22 @@ export class InvoicesService {
       }
     }
 
+    const oversized = discountsExceedingLine(feeStructures, dto.discounts);
+    if (oversized) block(oversized.blocker, oversized.error);
+
+    let proRate: ReadonlyArray<ProRateDiscount> = dto.proRateDiscounts ?? [];
+    if (!dto.proRateDiscounts && !dto.enrollmentId) {
+      const plan = await this.resolveProRate(schoolId, dto, feeStructures, context);
+      for (const refusal of plan.refusals) {
+        block(
+          { code: 'NOT_APPLICABLE', message: refusal.message, feeStructureIds: refusal.feeStructureIds },
+          proRateRefusalError(refusal),
+        );
+      }
+      proRate = plan.discounts;
+      notices.push(...plan.notices);
+    }
+
     const built = await this.buildInvoiceLines(
       schoolId,
       dto.studentId,
@@ -1801,9 +2021,63 @@ export class InvoicesService {
       dto,
       context,
       siblingMemo,
+      proRate,
     );
 
-    return { feeStructures, agreementPlan, bypassMarker, built, blockers };
+    return { feeStructures, agreementPlan, bypassMarker, built, blockers, notices, families };
+  }
+
+  /**
+   * The pro-rating for a mid-year joiner on the paths that are not the
+   * enrollment webhook (manual, preview, bulk), from the invoice's academic
+   * year, the student's enrollment for that year and the billing period. A
+   * read that fails while a flagged fee is billed is a 503, never a full bill.
+   * No academic year on the request, or one the school doesn't know, bills in
+   * full, as before.
+   */
+  private async resolveProRate(
+    schoolId: string,
+    dto: { studentId: string; academicYear?: string; billingPeriod?: string },
+    feeStructures: ReadonlyArray<FeeStructureEntity>,
+    context: RequestContext,
+  ): Promise<ProRatePlan> {
+    const none: ProRatePlan = { discounts: [], refusals: [], notices: [] };
+    if (!needsProRate(feeStructures) || !dto.academicYear) return none;
+    const years = await this.identityClient.getAcademicYears(schoolId, context);
+    if (!years) throw proRateLookupUnavailable('the school\'s academic years');
+    const wanted = dto.academicYear.trim().toLowerCase();
+    const year = years.find(y => y.yearId === dto.academicYear || y.name.trim().toLowerCase() === wanted);
+    if (!year?.startDate || !year.endDate) {
+      this.logger.warn({
+        action: 'invoice.pro_rate_skipped',
+        schoolId,
+        studentId: dto.studentId,
+        reason: !year ? 'academic_year_unknown' : 'term_dates_missing',
+      });
+      return none;
+    }
+    const enrollment = await this.identityClient.getStudentEnrollmentForYear(
+      schoolId, year.yearId, dto.studentId, context,
+    );
+    if (!enrollment) return none;
+    return planProRate(
+      feeStructures,
+      { startDate: year.startDate, endDate: year.endDate },
+      { joinDate: enrollment.entryDate, enrollmentType: enrollment.enrollmentType, entrySource: enrollment.entrySource },
+      { kind: 'label', label: dto.billingPeriod },
+    );
+  }
+
+  /** The bulk worker's pro-rating: a refusal throws, and the worker records it as a skip. */
+  private async proRateOrRefuse(
+    schoolId: string,
+    dto: { studentId: string; academicYear?: string; billingPeriod?: string },
+    feeStructures: ReadonlyArray<FeeStructureEntity>,
+    context: RequestContext,
+  ): Promise<ProRateDiscount[]> {
+    const plan = await this.resolveProRate(schoolId, dto, feeStructures, context);
+    if (plan.refusals.length > 0) throw proRateRefusalError(plan.refusals[0]);
+    return plan.discounts;
   }
 
   /**
@@ -1823,7 +2097,9 @@ export class InvoicesService {
     },
     context: RequestContext,
     siblingMemo?: SiblingDiscountMemo,
+    proRate: ReadonlyArray<ProRateDiscount> = [],
   ): Promise<BuiltInvoiceLines> {
+    const proRateByFee = new Map(proRate.map(p => [p.feeStructureId, p]));
     const suppressedIdSet = new Set(agreementPlan?.suppressedFeeStructureIds ?? []);
     const billableFeeStructures = agreementPlan
       ? feeStructures.filter(fs => !suppressedIdSet.has(fs.feeStructureId))
@@ -1840,12 +2116,19 @@ export class InvoicesService {
     // 3. Calculate line items (snapshot fee structure version for immutability)
     const lineItems: InvoiceLineItemData[] = billableFeeStructures.map(fs => {
       const discount = discountMap.get(fs.feeStructureId);
-      const discountAmt = discount?.amount ?? 0;
+      const proRated = proRateByFee.get(fs.feeStructureId);
       const quantity = 1;
       const subtotal = fs.amount * quantity;
-      const afterDiscount = subtotal - discountAmt;
-      const taxAmount = afterDiscount > 0 ? Math.round(afterDiscount * fs.taxRate) / 100 : 0;
-      const total = afterDiscount + taxAmount;
+      const proRateAmt = proRated ? Math.min(proRated.amount, subtotal) : 0;
+      // Every line figure is whole paisa, so the header sums tie out exactly
+      // (F-05: a 0.005 discount used to reach the header as 0.01).
+      const discountAmt = roundMoney(proRated
+        ? Math.min(subtotal, proRateAmt + (discount?.amount ?? 0))
+        : discount?.amount ?? 0);
+      const discountReason = [proRated?.reason, discount?.reason].filter(Boolean).join('; ') || undefined;
+      const afterDiscount = subMoney(subtotal, discountAmt);
+      const taxAmount = afterDiscount > 0 ? roundMoney((afterDiscount * fs.taxRate) / 100) : 0;
+      const total = addMoney(afterDiscount, taxAmount);
 
       return {
         id: uuid(),
@@ -1856,7 +2139,8 @@ export class InvoicesService {
         amount: fs.amount,
         quantity,
         discount: discountAmt,
-        discountReason: discount?.reason,
+        discountReason,
+        ...(proRateAmt > 0 ? { proRateDiscount: proRateAmt } : {}),
         taxRate: fs.taxRate,
         taxType: fs.taxType,
         taxAmount: Math.round(taxAmount * 100) / 100,
@@ -1893,10 +2177,10 @@ export class InvoicesService {
     }
 
     // 4. Calculate totals
-    const subtotal = lineItems.reduce((sum, li) => sum + li.amount * li.quantity, 0);
-    const discountTotal = lineItems.reduce((sum, li) => sum + li.discount, 0);
-    const taxTotal = lineItems.reduce((sum, li) => sum + li.taxAmount, 0);
-    const grandTotal = lineItems.reduce((sum, li) => sum + li.total, 0);
+    const subtotal = sumMoney(lineItems, li => li.amount * li.quantity);
+    const discountTotal = sumMoney(lineItems, li => li.discount);
+    const taxTotal = sumMoney(lineItems, li => li.taxAmount);
+    const grandTotal = sumMoney(lineItems, li => li.total);
 
     // 4b. Compute tax summary grouped by tax type
     const taxGroups = new Map<string, { taxableAmount: number; taxRate: number; taxAmount: number }>();
@@ -1981,13 +2265,13 @@ export class InvoicesService {
 
   async generate(
     schoolId: string,
-    dto: GenerateInvoiceDto & { overrideAgreement?: boolean },
+    dto: GenerateInvoiceInput,
     context: RequestContext,
     agreementMemo?: AgreementResolutionMemo,
     siblingMemo?: SiblingDiscountMemo,
     opts?: InvoicePlanOptions,
   ): Promise<Invoice> {
-    const { agreementPlan, bypassMarker, built } = await this.planInvoice(
+    const { agreementPlan, bypassMarker, built, families } = await this.planInvoice(
       schoolId,
       dto,
       context,
@@ -1997,6 +2281,8 @@ export class InvoicesService {
       opts,
     );
     const { lineItems, subtotal, discountTotal, taxTotal, grandTotal, taxSummary } = built;
+    // Before any side effect (account, invoice number), not at the write.
+    assertNoNegativeAmounts(built);
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
@@ -2105,31 +2391,13 @@ export class InvoicesService {
       context.userId,
     );
 
-    // Three distinct write paths (BH-1.1 lock + BH-1.2/1.3 bypass audit):
-    //   1. agreement-priced → transactWrite([lockPut, invoicePut]) — atomic
-    //      per-term lock is the race-proof duplicate-billing backstop.
-    //   2. bypass marker (override + active agreement) → transactWrite(
-    //      [invoicePut, auditPut]) — the queryable finance.agreement.bypassed
-    //      row commits ATOMICALLY with the invoice, so the riskiest override
-    //      can never end up CloudWatch-only (the swallow in emit() allowed
-    //      exactly that).
-    //   3. plain standard (no agreement, no bypass) → bare putItem — the
-    //      GOLDEN path, byte-identical output (goldens carry zero agreements,
-    //      so no bypass marker → this branch).
-    if (agreementPlan) {
-      await this.persistInvoiceWithAgreementLock(client, entity, agreementPlan, context);
-    } else if (bypassMarker) {
-      await this.persistInvoiceWithBypassAudit(
-        client,
-        entity,
-        bypassMarker,
-        schoolId,
-        dto.studentId,
-        context,
-      );
-    } else {
-      await this.dynamoDBClient.putItem(client, entity);
-    }
+    await this.persistInvoice(client, entity, {
+      agreementPlan,
+      bypassMarker,
+      context,
+      overrideAgreement: dto.overrideAgreement,
+      families: entity.billingPeriodKey && !dto.overrideAgreement ? await families() : undefined,
+    });
 
     this.eventsService.publishInvoiceGenerated(
       context.tenantId,
@@ -2151,6 +2419,36 @@ export class InvoicesService {
   }
 
   /**
+   * The fees an earlier invoice already claimed for this student and billing
+   * period. The enrollment webhook bills only the rest, so a student enrolled
+   * again in the same year is billed for what the first enrollment did not
+   * bill, and the whole invoice is not refused over the rest.
+   */
+  async feesClaimedForPeriod(
+    schoolId: string,
+    studentId: string,
+    feeStructures: FeeStructureEntity[],
+    billingPeriod: string,
+    claim: { enrollmentInvoice: boolean; academicYear?: string },
+    context: RequestContext,
+  ): Promise<Set<string>> {
+    const periodKey = normaliseBillingPeriod(billingPeriod);
+    const claimed = new Set<string>();
+    if (!periodKey || feeStructures.length === 0) return claimed;
+    const families = await this.feeStructuresService.getFeeFamilies(schoolId, feeStructures, context);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const period = periodClaimPeriod(periodKey, claim.enrollmentInvoice, claim.academicYear);
+    await Promise.all(
+      feeStructures.map(async (fee) => {
+        const key = EntityKeyBuilder.invoicePeriodClaim(schoolId, studentId, periodClaimFeeId(fee.feeStructureId, families), period);
+        const row = await this.dynamoDBClient.getItem(client, context.tenantId, key, { consistentRead: true });
+        if (row) claimed.add(fee.feeStructureId);
+      }),
+    );
+    return claimed;
+  }
+
+  /**
    * `POST /invoices/preview` — `generate()` as a dry run. The same planner
    * runs in preview mode, so the lines and totals are the invoice generation
    * would write and `blockers` are the reasons it would refuse it, in the
@@ -2159,7 +2457,7 @@ export class InvoicesService {
    */
   async previewInvoice(
     schoolId: string,
-    dto: GenerateInvoiceDto & { overrideAgreement?: boolean },
+    dto: GenerateInvoiceInput,
     context: RequestContext,
   ): Promise<InvoicePreviewResponse> {
     const plan = await this.planInvoice(schoolId, dto, context, 'preview', undefined, createSiblingDiscountMemo());
@@ -2182,6 +2480,7 @@ export class InvoicesService {
       total: round2(plan.built.grandTotal),
       ...(balanceBroughtForward > 0 ? { balanceBroughtForward } : {}),
       blockers: plan.blockers,
+      ...(plan.notices.length > 0 ? { notices: plan.notices } : {}),
     };
   }
 
@@ -2229,8 +2528,11 @@ export class InvoicesService {
     const invoices = await this.scanStudentInvoices(studentId, context);
     const families = await this.feeStructuresService.getFeeFamilies(schoolId, fees, context);
     const idsOf = (frequency: string) => fees.filter(fs => fs.frequency === frequency).map(fs => fs.feeStructureId);
-    const oneTimeBilled = findBilledOneTimeFees(invoices, idsOf('one_time'), query.academicYear, families);
-    const annualBilled = findBilledAnnualFees(invoices, idsOf('annual'), query.academicYear, families);
+    const yearId = idsOf('one_time').length + idsOf('annual').length > 0
+      ? await this.academicYearIdOf(schoolId, query.academicYear, context)
+      : undefined;
+    const oneTimeBilled = findBilledOneTimeFees(invoices, idsOf('one_time'), query.academicYear, families, yearId);
+    const annualBilled = findBilledAnnualFees(invoices, idsOf('annual'), query.academicYear, families, yearId);
     const agreement = await this.readAgreementCoverage(schoolId, studentId, context);
 
     return {
@@ -3233,6 +3535,18 @@ export class InvoicesService {
     // Validate status transitions
     if (dto.status) {
       this.validateStatusTransition(existing.status, dto.status);
+      // F-18 (D-2): cancelling keeps the money a family paid against a charge
+      // that no longer exists, and nothing records that it is owed back.
+      // Payments are voided or refunded first. Write-off follows D-9 (FIN-5.10).
+      if (dto.status === 'cancelled' && (existing.amountPaid ?? 0) > 0) {
+        throw new ConflictException({
+          code: FinanceErrors.INVOICE_HAS_PAYMENTS,
+          message:
+            `Invoice ${existing.invoiceNumber} holds ${existing.amountPaid} in payments. ` +
+            'Void or refund the payments first, then cancel it.',
+          params: { amountPaid: existing.amountPaid },
+        });
+      }
     }
 
     const setParts: string[] = ['updatedAt = :updatedAt', 'updatedBy = :updatedBy', '#v = #v + :one'];
@@ -3296,20 +3610,34 @@ export class InvoicesService {
         client,
         context.tenantId,
         EntityKeyBuilder.billingAccount(schoolId, existing.studentId),
+        { consistentRead: true },
       );
-      if (account) {
-        reversalItems = (
-          await this.studentAccountsService.buildLedgerEntryTransactItems(
-            account,
-            dto.status === 'written_off' ? 'write_off' : 'adjustment',
-            invoiceId,
-            `Invoice ${existing.invoiceNumber} ${dto.status === 'written_off' ? 'written off' : 'cancelled'}`,
-            -existing.amountDue,
-            0,
-            context,
-          )
-        ).items;
+      // F-15: a posted invoice always has an account; cancelling without the
+      // reversal would leave its debit in a balance nobody can find. Refuse,
+      // write nothing, and surface it (FinanceDomainError{Code=…} via the filter).
+      if (!account) {
+        this.logger.error({
+          action: 'invoice.account_missing_for_posted_invoice',
+          invoiceId,
+          studentId: existing.studentId,
+          targetStatus: dto.status,
+        });
+        throw new InternalServerErrorException({
+          code: FinanceErrors.ACCOUNT_MISSING_FOR_POSTED_INVOICE,
+          message: `Invoice ${existing.invoiceNumber} is posted but its billing account is missing; nothing was changed`,
+        });
       }
+      reversalItems = (
+        await this.studentAccountsService.buildLedgerEntryTransactItems(
+          account,
+          dto.status === 'written_off' ? 'write_off' : 'adjustment',
+          invoiceId,
+          `Invoice ${existing.invoiceNumber} ${dto.status === 'written_off' ? 'written off' : 'cancelled'}`,
+          -existing.amountDue,
+          0,
+          context,
+        )
+      ).items;
     }
 
     // BH-1.1 — an agreement invoice moving to a DEAD status (issued→cancelled,
@@ -3332,14 +3660,12 @@ export class InvoicesService {
     };
 
     let updated: InvoiceEntity | null = null;
-    if (existing.agreementChainId && dto.status && this.isDeadStatus(dto.status)) {
-      await this.dynamoDBClient.transactWrite(client, [
-        invoiceUpdateItem,
-        this.agreementLockDeleteItem(existing),
-        ...reversalItems,
-      ]);
-    } else if (reversalItems.length > 0) {
-      await this.dynamoDBClient.transactWrite(client, [invoiceUpdateItem, ...reversalItems]);
+    const ending = !!dto.status && this.isDeadStatus(dto.status);
+    const releaseItems = ending
+      ? [...(existing.agreementChainId ? [this.agreementLockDeleteItem(existing)] : []), ...this.periodClaimDeleteItems(existing)]
+      : [];
+    if (releaseItems.length > 0 || reversalItems.length > 0) {
+      await this.dynamoDBClient.transactWrite(client, [invoiceUpdateItem, ...releaseItems, ...reversalItems]);
     } else {
       updated = await this.dynamoDBClient.updateItem<InvoiceEntity>(
         client,
@@ -3424,6 +3750,7 @@ export class InvoicesService {
    * is always what the family owed at the instant of issue.
    */
   private async issueDraft(entity: InvoiceEntity, context: RequestContext): Promise<Invoice> {
+    assertNoNegativeAmounts(entity);
     const schoolId = entity.schoolId;
     const invoiceId = entity.invoiceId;
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -3431,11 +3758,15 @@ export class InvoicesService {
     const newStatus: InvoiceEntity['status'] = 'issued';
 
     for (let attempt = 1; ; attempt++) {
-      const account = await this.dynamoDBClient.getItem<BillingAccountEntity>(
-        client,
-        context.tenantId,
-        accountKey,
-      );
+      // F-15: a consistent read, and an account created when there is none, so
+      // an issued invoice always posts its debit. An eventually consistent
+      // miss right after the account was created used to issue it with no
+      // ledger entry, leaving the balance short of the invoice.
+      const account =
+        (await this.dynamoDBClient.getItem<BillingAccountEntity>(client, context.tenantId, accountKey, {
+          consistentRead: true,
+        })) ??
+        (await this.studentAccountsService.getOrCreate(schoolId, entity.studentId, entity.studentName, context));
 
       const now = new Date().toISOString();
       const historyEntry = {
@@ -3483,22 +3814,18 @@ export class InvoicesService {
       };
 
       // Items (2) + (3): ledger Put + account Update via the canonical
-      // builder so the account-version check + balance math stay in one
-      // place. With no billing account on file the invoice is issued without
-      // a ledger entry, as before.
-      const ledgerItems = account
-        ? (
-            await this.studentAccountsService.buildLedgerEntryTransactItems(
-              account,
-              'invoice',
-              invoiceId,
-              `Invoice ${entity.invoiceNumber} issued`,
-              entity.grandTotal,
-              0,
-              context,
-            )
-          ).items
-        : [];
+      // builder so the account-version check + balance math stay in one place.
+      const ledgerItems = (
+        await this.studentAccountsService.buildLedgerEntryTransactItems(
+          account,
+          'invoice',
+          invoiceId,
+          `Invoice ${entity.invoiceNumber} issued`,
+          entity.grandTotal,
+          0,
+          context,
+        )
+      ).items;
 
       try {
         await this.dynamoDBClient.transactWrite(client, [invoiceUpdate, ...ledgerItems]);
@@ -4070,6 +4397,8 @@ export class InvoicesService {
     const feeStructures = dto.feeStructureIds.length > 0
       ? await this.feeStructuresService.getByIds(schoolId, dto.feeStructureIds, context)
       : [];
+    await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
+    assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
     const gradeMemo = createStudentGradeMemo();
     const enrollmentMemo = createEnrollmentTypeMemo();
     const resolutions: Array<BulkStudentResolution | undefined> = new Array(studentIds.length);
@@ -4505,7 +4834,7 @@ export class InvoicesService {
       for (const i of inv.items) {
         if (i.studentId) {
           everBilled.add(i.studentId);
-          if (billingPeriod && i.billingPeriod === billingPeriod) {
+          if (billingPeriod && billingPeriodKeyOf(i) === normaliseBillingPeriod(billingPeriod)) {
             billedInPeriod.add(i.studentId);
           }
         }
@@ -4569,7 +4898,18 @@ export class InvoicesService {
     if (applicableFeeIds === null) return { status: 'no_applicable_fees' };
 
     const applicableFees = feeStructures.filter(fs => applicableFeeIds.includes(fs.feeStructureId));
-    const duplicate = await this.findBulkDuplicate(studentId, applicableFees, dto, context, families);
+    const duplicate = await this.findBulkDuplicate(
+      studentId,
+      applicableFees,
+      {
+        ...dto,
+        academicYearId: applicableFees.some(fs => fs.frequency === 'one_time' || fs.frequency === 'annual')
+          ? await this.academicYearIdOf(schoolId, dto.academicYear, context)
+          : undefined,
+      },
+      context,
+      families,
+    );
     if (duplicate) return { status: 'duplicate', ...duplicate };
 
     return { status: 'billable', applicableFeeIds };
@@ -4622,6 +4962,8 @@ export class InvoicesService {
     if (feeStructures.length === 0) {
       throw new BadRequestException('No valid fee structures found');
     }
+    await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
+    assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
 
     // Sprint C Phase 1 — skipZeroTotal pre-filter. Compute the projected
     // grand total per fee-structure set (custom lines + fee structures, no
@@ -4707,7 +5049,10 @@ export class InvoicesService {
             );
             return { invoiceId: invoice.id };
           } catch (err) {
-            const skip = agreementBlockedSkip(studentId, err) ?? studentNotInSchoolSkip(studentId, err);
+            const skip = agreementBlockedSkip(studentId, err)
+              ?? studentNotInSchoolSkip(studentId, err)
+              ?? proRateRefusalSkip(studentId, err)
+              ?? periodClaimSkip(studentId, err);
             if (skip) return { skip };
             throw err;
           }
@@ -4767,6 +5112,7 @@ export class InvoicesService {
     context: RequestContext,
     agreementMemo?: AgreementResolutionMemo,
     siblingMemo?: SiblingDiscountMemo,
+    families?: FeeFamilies,
   ): Promise<Invoice> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
@@ -4782,6 +5128,10 @@ export class InvoicesService {
       const missing = dto.feeStructureIds.filter((id) => !foundIds.has(id));
       throw new NotFoundException(`Fee structures not found: ${missing.join(', ')}`);
     }
+    await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
+    assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
+    const oversized = discountsExceedingLine(feeStructures, dto.discounts);
+    if (oversized) throw oversized.error;
 
     // 1a. #477 — grade-compatibility safety net, mirroring generate():1156.
     // The worker narrows the fee set per student before calling in, so this
@@ -4827,6 +5177,7 @@ export class InvoicesService {
         dto,
         context,
         siblingMemo,
+        await this.proRateOrRefuse(schoolId, dto, feeStructures, context),
       );
 
     // 4. Resolve student + account. The studentInfo HTTP call is per-
@@ -4896,31 +5247,17 @@ export class InvoicesService {
       context.userId,
     );
 
-    // Three distinct write paths — same shape as generate() (see there for the
-    // full rationale):
-    //   1. agreement-priced → transactWrite([lockPut, invoicePut]). The lock
-    //      409 (concurrent generation) rejects generateForBulkWorker as a
-    //      ConflictException, which the worker's per-student catch records as a
-    //      failed student (NOT a retryable TransactionCanceledException — the
-    //      lock-ConditionalCheckFailed mapping re-shapes it, so the worker's
-    //      retry envelope skips it and the student lands in failedStudentIds).
-    //   2. bypass marker → transactWrite([invoicePut, auditPut]) — atomic
-    //      queryable finance.agreement.bypassed row (BH-1.2/1.3).
-    //   3. plain standard → bare putItem (golden path).
-    if (agreementPlan) {
-      await this.persistInvoiceWithAgreementLock(client, entity, agreementPlan, context);
-    } else if (bypassMarker) {
-      await this.persistInvoiceWithBypassAudit(
-        client,
-        entity,
-        bypassMarker,
-        schoolId,
-        dto.studentId,
-        context,
-      );
-    } else {
-      await this.dynamoDBClient.putItem(client, entity);
-    }
+    // A lock 409 (concurrent generation) is a ConflictException, which the
+    // worker records as a failed student rather than retrying it.
+    assertNoNegativeAmounts(entity);
+    await this.persistInvoice(client, entity, {
+      agreementPlan,
+      bypassMarker,
+      context,
+      families: families ?? (entity.billingPeriodKey
+        ? await this.feeStructuresService.getFeeFamilies(schoolId, feeStructures, context)
+        : undefined),
+    });
 
     this.eventsService
       .publishInvoiceGenerated(
@@ -5122,7 +5459,7 @@ export class InvoicesService {
     // BH-1.1 — agreement invoices release their per-term lock atomically with
     // the cancel (draft→cancelled is a DEAD transition). Standard invoices
     // (no agreementChainId) keep the bare updateItem — byte-identical path.
-    if (invoice.agreementChainId) {
+    if (invoice.agreementChainId || invoice.periodClaimKeys?.length) {
       await this.dynamoDBClient.transactWrite(client, [
         {
           Update: {
@@ -5134,7 +5471,8 @@ export class InvoicesService {
             ConditionExpression: conditionExpression,
           },
         },
-        this.agreementLockDeleteItem(invoice),
+        ...(invoice.agreementChainId ? [this.agreementLockDeleteItem(invoice)] : []),
+        ...this.periodClaimDeleteItems(invoice),
       ]);
     } else {
       await this.dynamoDBClient.updateItem(
@@ -5267,6 +5605,8 @@ export class InvoicesService {
     dto: {
       billingPeriod?: string;
       academicYear?: string;
+      /** The year's id, so invoices that stored it instead of the label are in the year. */
+      academicYearId?: string;
       customLineItems?: ReadonlyArray<{ name: string; feeType: AdHocFeeType }>;
     },
     context: RequestContext,
@@ -5290,8 +5630,8 @@ export class InvoicesService {
     if (period) return { invoiceId: period.invoiceId, invoiceNumber: period.invoiceNumber };
 
     const [yearlyBilled] = [
-      ...findBilledOneTimeFees(invoices, oneTimeIds, dto.academicYear, families).values(),
-      ...findBilledAnnualFees(invoices, annualIds, dto.academicYear, families).values(),
+      ...findBilledOneTimeFees(invoices, oneTimeIds, dto.academicYear, families, dto.academicYearId).values(),
+      ...findBilledAnnualFees(invoices, annualIds, dto.academicYear, families, dto.academicYearId).values(),
     ];
     return yearlyBilled ? { invoiceId: yearlyBilled.invoiceId, invoiceNumber: yearlyBilled.invoiceNumber } : null;
   }
@@ -5328,4 +5668,18 @@ export class InvoicesService {
       });
     }
   }
+}
+
+const PRO_RATE_REFUSAL_CODES: Record<ProRateRefusal['reason'], string> = {
+  BEFORE_JOINING: FinanceErrors.BILLED_BEFORE_JOINING,
+  JOIN_OUTSIDE_YEAR: FinanceErrors.JOIN_DATE_OUTSIDE_YEAR,
+  PERIOD_NOT_MAPPED: FinanceErrors.BILLING_PERIOD_NOT_MAPPED,
+};
+
+function proRateRefusalError(refusal: ProRateRefusal): BadRequestException {
+  return new BadRequestException({
+    code: PRO_RATE_REFUSAL_CODES[refusal.reason],
+    message: refusal.message,
+    feeStructureIds: refusal.feeStructureIds,
+  });
 }

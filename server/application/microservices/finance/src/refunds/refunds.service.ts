@@ -2,6 +2,7 @@ import { Injectable, Logger, NotFoundException, BadRequestException } from '@nes
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { RefundRequestEntity, RefundStatus, createRefundRequestEntity } from '../common/entities/refund-request.entity';
 import { PaymentEntity, PaymentApplication } from '../common/entities/payment.entity';
+import { cmpMoney, sumMoney } from '../common/utils/money';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { refundWouldStrandMoney } from '../payments/payment-shape';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
@@ -361,11 +362,8 @@ export class RefundsService {
       });
     }
 
-    const refunded =
-      Math.round(
-        (payment.refunds ?? []).reduce((sum, r) => sum + (r.status === 'completed' ? r.amount : 0), 0) * 100,
-      ) / 100;
-    if (refunded < existing.amount) {
+    const refunded = sumMoney(payment.refunds ?? [], r => (r.status === 'completed' ? r.amount : 0));
+    if (cmpMoney(refunded, existing.amount) < 0) {
       throw new BadRequestException({
         code: FinanceErrors.REFUND_REQUEST_PAYMENT_NOT_REFUNDED,
         message:

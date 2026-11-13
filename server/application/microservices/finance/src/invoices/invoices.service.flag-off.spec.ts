@@ -110,6 +110,12 @@ describe('EPIC-FB FB-3.9 — flag-off suite', () => {
       getClient: jest.fn().mockResolvedValue({}),
       getItem: jest.fn().mockResolvedValue(null),
       putItem: jest.fn().mockResolvedValue(undefined),
+      getTableName: jest.fn().mockReturnValue('edforge-finance-test'),
+      transactWrite: jest.fn(async function (this: any, client: unknown, items: any[]) {
+      // The invoice is written in one transaction with its number claim; the
+      // assertions read it back from putItem.
+      for (const it of items ?? []) if (it?.Put?.Item?.entityType === 'INVOICE') await this.putItem(client, it.Put.Item);
+    }),
       queryGSI: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     };
     agreementResolver = {

@@ -88,6 +88,7 @@ export const invoiceBlockerCodeEnum = z.enum([
   'DUPLICATE_ONE_TIME',
   'AGREEMENT_ACTIVE',
   'NOT_APPLICABLE',
+  'DISCOUNT_EXCEEDS_LINE',
 ]);
 export type InvoiceBlockerCode = z.infer<typeof invoiceBlockerCodeEnum>;
 
@@ -100,6 +101,14 @@ export const invoiceBlockerSchema = z.object({
   feeStructureIds: z.array(z.string()).optional(),
 });
 export type InvoiceBlocker = z.infer<typeof invoiceBlockerSchema>;
+
+/** Something the operator should know about the invoice that does not stop it. */
+export const invoiceNoticeSchema = z.object({
+  code: z.enum(['JOIN_DATE_UNVERIFIED']),
+  message: z.string(),
+  feeStructureIds: z.array(z.string()).optional(),
+});
+export type InvoiceNotice = z.infer<typeof invoiceNoticeSchema>;
 
 export const invoicePreviewResponseSchema = z.object({
   lines: z.array(invoicePreviewLineSchema),
@@ -114,6 +123,8 @@ export const invoicePreviewResponseSchema = z.object({
   balanceBroughtForward: z.number().optional(),
   /** Empty when generation would succeed. */
   blockers: z.array(invoiceBlockerSchema),
+  /** Absent when there is nothing to say. */
+  notices: z.array(invoiceNoticeSchema).optional(),
 });
 export type InvoicePreviewResponse = z.infer<typeof invoicePreviewResponseSchema>;
 

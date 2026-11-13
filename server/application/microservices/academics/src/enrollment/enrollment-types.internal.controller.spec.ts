@@ -67,15 +67,27 @@ describe('EnrollmentTypesInternalController', () => {
   });
 
   it('one student: their type, or null when they have no enrollment that year', async () => {
-    const enrolled = makeService([], undefined, { studentId: 'a', enrollmentType: 're_enrollment' });
+    const enrolled = makeService([], undefined, { studentId: 'a', enrollmentType: 're_enrollment', entryDate: '2026-04-14', gradeLevel: '3' });
     await expect(
       new EnrollmentTypesInternalController(enrolled.service).getEnrollmentType('school-1', 'year-1', 'a', req),
-    ).resolves.toEqual({ studentId: 'a', enrollmentType: 're_enrollment' });
+    ).resolves.toEqual({ studentId: 'a', enrollmentType: 're_enrollment', entryDate: '2026-04-14' });
     expect(enrolled.dynamoDBClient.getItem).toHaveBeenCalledWith({}, 'tenant-1', 'ENROLLMENT#school-1#year-1#a');
 
     const none = makeService([]);
     await expect(
       new EnrollmentTypesInternalController(none.service).getEnrollmentType('school-1', 'year-1', 'a', req),
     ).resolves.toEqual({ studentId: 'a', enrollmentType: null });
+  });
+
+  it('an imported row says so, and a legacy row without entryDate falls back to enrollmentDate', async () => {
+    const imported = makeService([], undefined, { studentId: 'a', enrollmentType: 'new', entryDate: '2026-09-01', entrySource: 'import' });
+    await expect(
+      new EnrollmentTypesInternalController(imported.service).getEnrollmentType('school-1', 'year-1', 'a', req),
+    ).resolves.toEqual({ studentId: 'a', enrollmentType: 'new', entryDate: '2026-09-01', entrySource: 'import' });
+
+    const legacy = makeService([], undefined, { studentId: 'a', enrollmentType: 'transfer', enrollmentDate: '2026-05-02' });
+    await expect(
+      new EnrollmentTypesInternalController(legacy.service).getEnrollmentType('school-1', 'year-1', 'a', req),
+    ).resolves.toEqual({ studentId: 'a', enrollmentType: 'transfer', entryDate: '2026-05-02' });
   });
 });

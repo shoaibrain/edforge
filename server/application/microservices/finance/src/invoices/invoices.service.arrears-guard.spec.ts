@@ -70,7 +70,11 @@ function buildService(overrides: Record<string, any> = {}) {
     putItem: jest.fn().mockResolvedValue(undefined),
     query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     queryGSI: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
-    transactWrite: jest.fn().mockResolvedValue(undefined),
+    transactWrite: jest.fn(async function (this: any, client: unknown, items: any[]) {
+      // The invoice is written in one transaction with its number claim; the
+      // assertions read it back from putItem.
+      for (const it of items ?? []) if (it?.Put?.Item?.entityType === 'INVOICE') await this.putItem(client, it.Put.Item);
+    }),
     getTableName: jest.fn().mockReturnValue('edforge-finance-basic'),
   };
   const identityClient = {

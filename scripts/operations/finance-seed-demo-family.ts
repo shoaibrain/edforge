@@ -288,7 +288,7 @@ export async function execute(http: Http, args: Args, action: Action, created: {
         feeStructureIds: args.feeStructureIds,
         dueDate: action.dueDate,
         notes: action.notes,
-      });
+      }, { 'Idempotency-Key': randomUUID() });
       if (action.role === 'prior') created.priorId = inv.id;
       return;
     }

@@ -86,6 +86,12 @@ describe('InvoicesService.generate — billing-period duplicate guard (1e)', () 
       getClient: jest.fn().mockResolvedValue({}),
       getItem: jest.fn().mockResolvedValue(null),
       putItem: jest.fn().mockResolvedValue(undefined),
+      getTableName: jest.fn().mockReturnValue('edforge-finance-test'),
+      transactWrite: jest.fn(async function (this: any, client: unknown, items: any[]) {
+      // The invoice is written in one transaction with its number claim; the
+      // assertions read it back from putItem.
+      for (const it of items ?? []) if (it?.Put?.Item?.entityType === 'INVOICE') await this.putItem(client, it.Put.Item);
+    }),
       query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
       queryGSI: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     };
@@ -168,8 +174,11 @@ describe('InvoicesService.generate — billing-period duplicate guard (1e)', () 
     expect(dynamoDBClient.putItem).toHaveBeenCalled();
   });
 
-  it('no billingPeriod → guard skipped entirely (no GSI2 scan)', async () => {
-    await service.generate(SCHOOL_ID, makeDto({ billingPeriod: undefined }), ctx);
+  it('no billingPeriod on a monthly fee → 400 BILLING_PERIOD_REQUIRED before any scan (FIN-2.8)', async () => {
+    await expect(service.generate(SCHOOL_ID, makeDto({ billingPeriod: undefined }), ctx)).rejects.toMatchObject({
+      status: 400,
+      response: expect.objectContaining({ code: 'BILLING_PERIOD_REQUIRED' }),
+    });
     expect(guardScans()).toHaveLength(0);
   });
 

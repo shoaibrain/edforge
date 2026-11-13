@@ -199,6 +199,8 @@ export class FeeStructuresService {
       filterParts.push('isActive = :isActive');
       filterValues[':isActive'] = options.isActive;
     }
+    // A deleted fee is kept for history and the fee-family guard, not listed.
+    filterParts.push('attribute_not_exists(deletedAt)');
 
     const result = await this.dynamoDBClient.queryGSI<FeeStructureEntity>(
       client,
@@ -323,6 +325,9 @@ export class FeeStructuresService {
     );
     if (!existing) {
       throw new NotFoundException(`Fee structure ${feeStructureId} not found`);
+    }
+    if (existing.deletedAt) {
+      throw new NotFoundException(`Fee structure ${feeStructureId} has been deleted`);
     }
 
     const updateFields = Object.entries(dto).filter(([key, v]) => v !== undefined && key !== 'reason');
@@ -508,7 +513,8 @@ export class FeeStructuresService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const entityKey = EntityKeyBuilder.feeStructure(schoolId, feeStructureId);
 
-    // For versioned fee structures, soft-delete to preserve audit trail
+    // Always a soft delete (F-10.3): a hard-deleted fee vanished from the
+    // fee-family guard, so re-creating it billed a period a second time.
     const entity = await this.dynamoDBClient.getItem<FeeStructureEntity>(
       client,
       context.tenantId,
@@ -518,28 +524,19 @@ export class FeeStructuresService {
     if (!entity) {
       throw new NotFoundException(`Fee structure ${feeStructureId} not found`);
     }
+    // Deleting again keeps the first deletedAt.
+    if (entity.deletedAt) return;
 
-    if (entity.version > 1 || entity.versionParentId) {
-      // Soft-delete: mark inactive and record deletion timestamp
-      await this.dynamoDBClient.updateItem(
-        client,
-        context.tenantId,
-        entityKey,
-        'SET isActive = :inactive, deletedAt = :now, updatedAt = :now',
-        { ':inactive': false, ':now': new Date().toISOString() },
-      );
-      this.logger.log(
-        `Soft-deleted versioned fee structure ${feeStructureId} (v${entity.version})`,
-      );
-    } else {
-      // Hard-delete only for v1 non-versioned structures
-      await this.dynamoDBClient.deleteItem(
-        client,
-        context.tenantId,
-        entityKey,
-        'attribute_exists(entityKey)',
-      );
-    }
+    const now = new Date().toISOString();
+    await this.dynamoDBClient.updateItem(
+      client,
+      context.tenantId,
+      entityKey,
+      'SET isActive = :inactive, deletedAt = :now, updatedAt = :now, updatedBy = :userId',
+      { ':inactive': false, ':now': now, ':userId': context.userId },
+      'attribute_exists(entityKey)',
+    );
+    this.logger.log(`Soft-deleted fee structure ${feeStructureId} (v${entity.version})`);
   }
 
   /**
@@ -555,21 +552,30 @@ export class FeeStructuresService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
 
-    const result = await this.dynamoDBClient.queryGSI<FeeStructureEntity>(
-      client,
-      'GSI1',
-      gsi1pk,
-      'FEE_STRUCTURE',
-      'begins_with',
-      'isActive = :isActive AND autoApplyOnEnrollment = :autoApply',
-      { ':isActive': true, ':autoApply': true },
-      undefined,
-      100,
-      false,
-    );
+    // Every page: deleted fees stay in this partition (FIN-2.9), and a Limit
+    // applies before the filter, so one page could miss auto-apply fees.
+    const autoApply: FeeStructureEntity[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.dynamoDBClient.queryGSI<FeeStructureEntity>(
+        client,
+        'GSI1',
+        gsi1pk,
+        'FEE_STRUCTURE',
+        'begins_with',
+        'isActive = :isActive AND autoApplyOnEnrollment = :autoApply',
+        { ':isActive': true, ':autoApply': true },
+        undefined,
+        undefined,
+        false,
+        decodeCursor(cursor),
+      );
+      autoApply.push(...page.items);
+      cursor = page.hasMore ? page.lastEvaluatedKey : undefined;
+    } while (cursor);
 
     // Client-side filters: grade level + enrollment type
-    return result.items.filter((fs) => {
+    return autoApply.filter((fs) => {
       const gradeMatch = fs.gradeLevels.length === 0 || fs.gradeLevels.includes(gradeLevel);
       if (!gradeMatch) return false;
 

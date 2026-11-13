@@ -1,3 +1,4 @@
+import { addMoney, subMoney } from '../common/utils/money';
 import {
   BadRequestException,
   ConflictException,
@@ -348,11 +349,11 @@ export class StudentAccountsService {
       for (const entity of result.items) {
         totalAccounts++;
         const paid = entity.totalPaid ?? 0;
-        totalPaid += paid;
+        totalPaid = addMoney(totalPaid, paid);
         const balance = entity.balance ?? 0;
         if (balance > 0) {
           accountsWithBalance++;
-          totalOutstanding += balance;
+          totalOutstanding = addMoney(totalOutstanding, balance);
         } else if (paid > 0) {
           // "Fully paid" means settled AFTER paying something. A student
           // who was never invoiced also has balance 0, but counting them
@@ -757,7 +758,7 @@ export class StudentAccountsService {
 
     // ─── Path 2: first-time set OR revision with non-zero delta ───────
     const oldAmount = isRevision ? account.openingBalance! : 0;
-    const delta = amount - oldAmount;
+    const delta = subMoney(amount, oldAmount);
 
     const ledgerInput = isRevision
       ? {
@@ -839,7 +840,7 @@ export class StudentAccountsService {
         openingBalance: amount,
         openingBalanceAsOf: asOf,
         openingBalanceNote: note,
-        balance: account.balance + delta,
+        balance: addMoney(account.balance, delta),
         updatedAt: nowIso,
         version: account.version + 1,
       },
@@ -893,8 +894,9 @@ export class StudentAccountsService {
     ledgerEntry: LedgerEntryEntity;
     items: NonNullable<TransactWriteCommandInput['TransactItems']>;
   }> {
-    const newBalance = accountEntity.balance + debit - credit;
-    const newTotalPaid = accountEntity.totalPaid + credit;
+    // FIN-3.10 — in paisa: a sum of paid invoices lands on exactly 0.
+    const newBalance = subMoney(addMoney(accountEntity.balance, debit), credit);
+    const newTotalPaid = addMoney(accountEntity.totalPaid, credit);
     const nowIso = new Date().toISOString();
     const date = await this.ledgerDate(context, nowIso);
 
@@ -1025,9 +1027,9 @@ export class StudentAccountsService {
 
     for (let seq = 0; seq < inputs.length; seq++) {
       const input = inputs[seq];
-      runningBalance += input.debit - input.credit;
-      summedDelta += input.debit - input.credit;
-      summedCredit += input.credit;
+      runningBalance = subMoney(addMoney(runningBalance, input.debit), input.credit);
+      summedDelta = subMoney(addMoney(summedDelta, input.debit), input.credit);
+      summedCredit = addMoney(summedCredit, input.credit);
 
       const ledgerEntry = createLedgerEntryEntity(
         context.tenantId,
@@ -1055,8 +1057,9 @@ export class StudentAccountsService {
       });
     }
 
-    const newBalance = accountEntity.balance + summedDelta;
-    const newTotalPaid = accountEntity.totalPaid + summedCredit;
+    // FIN-3.10 — in paisa (F-05: 0.10 + 0.20 paid left a balance of 2.78e-17).
+    const newBalance = addMoney(accountEntity.balance, summedDelta);
+    const newTotalPaid = addMoney(accountEntity.totalPaid, summedCredit);
     const setLastPaymentDate = summedCredit > 0;
 
     const accountUpdate: NonNullable<TransactWriteCommandInput['TransactItems']>[number] = {

@@ -13,6 +13,7 @@ import {
   cancelledWithPayments,
   multiSchoolStudents,
   subPaisaAmounts,
+  unsupportedDiscountRules,
   isWholePaisa,
   parseArgs,
   todayIn,
@@ -24,7 +25,7 @@ const S1 = 'school-1';
 const S2 = 'school-2';
 
 function rows(over: Partial<Rows> = {}): Rows {
-  return { accounts: [], invoices: [], ledger: [], payments: [], feeStructures: [], ...over };
+  return { accounts: [], invoices: [], ledger: [], payments: [], feeStructures: [], discountRules: [], ...over };
 }
 
 const invoice = (over: Record<string, any> = {}) => ({
@@ -140,6 +141,19 @@ describe('finance impact report', () => {
       expect(siblingOverProrate(r)).toEqual([expect.objectContaining({ recordId: 'inv-1', amount: 10800 })]);
     });
 
+    it('ignores a line that kept its pro-rate beside the rule (written since FIN-2.4)', () => {
+      const r = rows({
+        feeStructures: fees,
+        invoices: [
+          invoice({
+            enrollmentId: 'enr-1',
+            lineItems: [{ ...line('tuition', 'sibling_discount:10% sibling; Pro-rated for mid-term enrollment'), proRateDiscount: 6000 }],
+          }),
+        ],
+      });
+      expect(siblingOverProrate(r)).toEqual([]);
+    });
+
     it('ignores operator invoices, drafts and pro-rate lines without a sibling rule', () => {
       const r = rows({
         feeStructures: fees,
@@ -147,6 +161,7 @@ describe('finance impact report', () => {
           invoice({ invoiceId: 'op', lineItems: [line('tuition', 'sibling_discount:x')] }),
           invoice({ invoiceId: 'draft', enrollmentId: 'e', status: 'draft', lineItems: [line('tuition', 'sibling_discount:x')] }),
           invoice({ invoiceId: 'pr', enrollmentId: 'e', lineItems: [line('tuition', 'Pro-rated for mid-term enrollment')] }),
+          invoice({ invoiceId: 'combined', enrollmentId: 'e', lineItems: [{ ...line('tuition', 'sibling_discount:x; Pro-rated for mid-term enrollment'), proRateDiscount: 6000 }] }),
         ],
       });
       expect(siblingOverProrate(r)).toEqual([]);
@@ -207,6 +222,19 @@ describe('finance impact report', () => {
     });
   });
 
+  it('lists active discount rules of a condition generation never applies (FIN-2.21)', () => {
+    const r = rows({
+      discountRules: [
+        { discountRuleId: 'sib', schoolId: S1, name: 'Sibling', condition: { type: 'sibling' }, isActive: true },
+        { discountRuleId: 'staff', schoolId: S1, name: 'Staff child', condition: { type: 'staff_child' }, isActive: true },
+        { discountRuleId: 'old', schoolId: S1, name: 'Old scholarship', condition: { type: 'scholarship' }, isActive: false },
+      ],
+    });
+    expect(unsupportedDiscountRules(r)).toEqual([
+      expect.objectContaining({ finding: 'UNSUPPORTED_DISCOUNT_RULE', recordId: 'staff', detail: expect.stringContaining('staff_child') }),
+    ]);
+  });
+
   it('impactReport runs every detector and summarize counts each finding, zeros included', () => {
     const r = rows({
       invoices: [invoice({ status: 'cancelled', amountPaid: 400, amountDue: 0 })],
@@ -221,6 +249,7 @@ describe('finance impact report', () => {
       CANCELLED_WITH_PAYMENTS: 1,
       MULTI_SCHOOL_STUDENT: 0,
       SUB_PAISA_AMOUNT: 0,
+      UNSUPPORTED_DISCOUNT_RULE: 0,
     });
   });
 

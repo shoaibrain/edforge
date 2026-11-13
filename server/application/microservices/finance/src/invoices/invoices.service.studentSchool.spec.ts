@@ -43,6 +43,8 @@ function makeDto(overrides: Partial<{ gradeLevel: string; enrollmentId: string }
     studentId: STUDENT_ID,
     feeStructureIds: ['fs-1'],
     academicYear: '2025-2026',
+    // A monthly fee needs a billing period (FIN-2.8).
+    billingPeriod: '2026-04',
     dueDate: '2026-08-15',
     enrollmentId: 'enr-1', // bypass duplicate-detection too (defensive)
     ...overrides,
@@ -64,6 +66,12 @@ describe('InvoicesService — a student of another school is refused (FIN-1.12)'
       getClient: jest.fn().mockResolvedValue({}),
       getItem: jest.fn().mockResolvedValue(null),
       putItem: jest.fn().mockResolvedValue(undefined),
+      getTableName: jest.fn().mockReturnValue('edforge-finance-test'),
+      transactWrite: jest.fn(async function (this: any, client: unknown, items: any[]) {
+      // The invoice is written in one transaction with its number claim; the
+      // assertions read it back from putItem.
+      for (const it of items ?? []) if (it?.Put?.Item?.entityType === 'INVOICE') await this.putItem(client, it.Put.Item);
+    }),
       query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     };
     identityClient = {
