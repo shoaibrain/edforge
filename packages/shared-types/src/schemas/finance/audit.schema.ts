@@ -37,6 +37,7 @@ export const ledgerAuditActionEnum = z.enum([
   'refund_request.processing',
   'refund_request.completed',
   'credit_note.created',
+  'credit_note.applied',
   'credit_note.cancelled',
   'fee_structure.created',
   'fee_structure.updated',

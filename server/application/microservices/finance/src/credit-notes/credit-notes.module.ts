@@ -8,9 +8,11 @@ import { FinanceEventsService } from '../common/services/finance-events.service'
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
+import { InvoicesModule } from '../invoices/invoices.module';
 
 @Module({
-  imports: [AuthModule, HttpClientModule],
+  // FIN-5.11 — apply lowers the invoice's charge through InvoicesService.
+  imports: [AuthModule, HttpClientModule, InvoicesModule],
   controllers: [CreditNotesController],
   providers: [
     CreditNotesService,

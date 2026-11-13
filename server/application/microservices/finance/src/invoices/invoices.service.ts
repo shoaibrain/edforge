@@ -4254,44 +4254,7 @@ export class InvoicesService {
     const replayed = await this.replayChargeAdjustment(schoolId, dto.idempotencyKey, hash, context);
     if (replayed) return replayed;
 
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const invoice = await this.dynamoDBClient.getItem<InvoiceEntity>(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.invoice(schoolId, invoiceId),
-      { consistentRead: true },
-    );
-    if (!invoice) throw new NotFoundException({ code: FinanceErrors.INVOICE_NOT_FOUND, message: `Invoice ${invoiceId} not found` });
-
-    if (!LEDGER_POSTED_STATUSES.has(invoice.status)) {
-      throw new BadRequestException({
-        code: FinanceErrors.INVOICE_NOT_ADJUSTABLE,
-        message: `Cannot adjust the charge of a ${invoice.status} invoice. It must be issued, partially paid or overdue.`,
-        params: { status: invoice.status },
-      });
-    }
-    if (cmpMoney(dto.amount, invoice.amountDue) > 0) {
-      throw new BadRequestException({
-        code: FinanceErrors.ADJUSTMENT_EXCEEDS_AMOUNT_DUE,
-        message: `The adjustment (${dto.amount}) is more than the amount due (${invoice.amountDue}).`,
-        params: { amount: dto.amount, amountDue: invoice.amountDue },
-      });
-    }
-
-    const account = await this.dynamoDBClient.getItem<BillingAccountEntity>(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.billingAccount(schoolId, invoice.studentId),
-      { consistentRead: true },
-    );
-    if (!account) {
-      this.logger.error({ action: 'invoice.account_missing_for_posted_invoice', invoiceId, studentId: invoice.studentId });
-      throw new InternalServerErrorException({
-        code: FinanceErrors.ACCOUNT_MISSING_FOR_POSTED_INVOICE,
-        message: `Invoice ${invoice.invoiceNumber} is posted but its billing account is missing; nothing was changed`,
-      });
-    }
-
+    const { invoice, account } = await this.readAdjustableInvoice(schoolId, invoiceId, dto.amount, context);
     const adjustment: InvoiceAdjustment = {
       id: uuid(),
       amount: dto.amount,
@@ -4300,33 +4263,9 @@ export class InvoicesService {
       createdAt: new Date().toISOString(),
       createdBy: context.userId,
     };
-    const credit = this.buildChargeCreditTransactItem(invoice, adjustment, context);
-    const ledger = await this.studentAccountsService.buildCompositeLedgerTransactItems(
-      account,
-      [{
-        entryType: 'adjustment',
-        referenceId: invoiceId,
-        description: `Charge on invoice ${invoice.invoiceNumber} lowered: ${dto.reason}`,
-        debit: -dto.amount,
-        credit: 0,
-      }],
-      context,
-    );
+    const { items: adjustmentItems, credit } = await this.buildChargeAdjustmentItems(invoice, account, adjustment, {}, context);
     const items: NonNullable<TransactWriteCommandInput['TransactItems']> = [
-      credit.item,
-      ...ledger.items,
-      buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
-        action: 'invoice.charge_adjusted',
-        subjectType: 'INVOICE',
-        subjectId: invoiceId,
-        schoolId,
-        studentId: invoice.studentId,
-        reason: dto.reason,
-        amount: dto.amount,
-        refs: { invoiceNumber: invoice.invoiceNumber, adjustmentId: adjustment.id },
-        before: { status: invoice.status, amountDue: invoice.amountDue, amountCredited: invoiceAmountCredited(invoice) },
-        after: { status: credit.newStatus, amountDue: credit.newAmountDue, amountCredited: credit.newAmountCredited },
-      }, context),
+      ...adjustmentItems,
       {
         Put: {
           TableName: this.dynamoDBClient.getTableName(),
@@ -4342,6 +4281,7 @@ export class InvoicesService {
       },
     ];
 
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     try {
       await this.dynamoDBClient.transactWrite(client, items);
     } catch (err: any) {
@@ -4360,11 +4300,125 @@ export class InvoicesService {
     }
 
     this.logger.log({ action: 'invoice.charge_adjusted', invoiceId, schoolId, amount: dto.amount, adjustmentId: adjustment.id });
-    if (credit.newStatus !== invoice.status) {
-      this.eventsService.publishInvoiceStatusChanged(context.tenantId, schoolId, invoiceId, invoice.status, credit.newStatus)
-        .catch(e => this.logger.error(`Failed to publish InvoiceStatusChanged: ${e.message}`));
+    return this.afterChargeAdjusted(schoolId, invoice, adjustment, credit, context);
+  }
+
+  /**
+   * FIN-5.5 — the invoice and its billing account for a charge adjustment,
+   * read consistently. Refuses an invoice that is not issued, partially paid
+   * or overdue, an amount above what is due, and a posted invoice whose
+   * account is missing. `check` runs on the invoice before the account read.
+   */
+  async readAdjustableInvoice(
+    schoolId: string,
+    invoiceId: string,
+    amount: number,
+    context: RequestContext,
+    check?: (invoice: InvoiceEntity) => void,
+  ): Promise<{ invoice: InvoiceEntity; account: BillingAccountEntity }> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const invoice = await this.dynamoDBClient.getItem<InvoiceEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.invoice(schoolId, invoiceId),
+      { consistentRead: true },
+    );
+    if (!invoice) throw new NotFoundException({ code: FinanceErrors.INVOICE_NOT_FOUND, message: `Invoice ${invoiceId} not found` });
+
+    if (!LEDGER_POSTED_STATUSES.has(invoice.status)) {
+      throw new BadRequestException({
+        code: FinanceErrors.INVOICE_NOT_ADJUSTABLE,
+        message: `Cannot adjust the charge of a ${invoice.status} invoice. It must be issued, partially paid or overdue.`,
+        params: { status: invoice.status },
+      });
+    }
+    if (cmpMoney(amount, invoice.amountDue) > 0) {
+      throw new BadRequestException({
+        code: FinanceErrors.ADJUSTMENT_EXCEEDS_AMOUNT_DUE,
+        message: `The adjustment (${amount}) is more than the amount due (${invoice.amountDue}).`,
+        params: { amount, amountDue: invoice.amountDue },
+      });
+    }
+    check?.(invoice);
+
+    const account = await this.dynamoDBClient.getItem<BillingAccountEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.billingAccount(schoolId, invoice.studentId),
+      { consistentRead: true },
+    );
+    if (!account) {
+      this.logger.error({ action: 'invoice.account_missing_for_posted_invoice', invoiceId, studentId: invoice.studentId });
+      throw new InternalServerErrorException({
+        code: FinanceErrors.ACCOUNT_MISSING_FOR_POSTED_INVOICE,
+        message: `Invoice ${invoice.invoiceNumber} is posted but its billing account is missing; nothing was changed`,
+      });
     }
 
+    return { invoice, account };
+  }
+
+  /**
+   * FIN-5.5 — the items that lower a charge: the invoice Update, a ledger
+   * `adjustment` with a NEGATIVE debit and its one account Update, and the
+   * `invoice.charge_adjusted` audit row. The caller adds its own items (an
+   * idempotency sentinel, a credit note) and writes them in one transaction.
+   */
+  async buildChargeAdjustmentItems(
+    invoice: InvoiceEntity,
+    account: BillingAccountEntity,
+    adjustment: InvoiceAdjustment,
+    refs: Record<string, string>,
+    context: RequestContext,
+  ): Promise<{
+    items: NonNullable<TransactWriteCommandInput['TransactItems']>;
+    credit: ReturnType<InvoicesService['buildChargeCreditTransactItem']>;
+  }> {
+    const credit = this.buildChargeCreditTransactItem(invoice, adjustment, context);
+    const ledger = await this.studentAccountsService.buildCompositeLedgerTransactItems(
+      account,
+      [{
+        entryType: 'adjustment',
+        referenceId: invoice.invoiceId,
+        description: `Charge on invoice ${invoice.invoiceNumber} lowered: ${adjustment.reason}`,
+        debit: -adjustment.amount,
+        credit: 0,
+      }],
+      context,
+    );
+    return {
+      credit,
+      items: [
+        credit.item,
+        ...ledger.items,
+        buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+          action: 'invoice.charge_adjusted',
+          subjectType: 'INVOICE',
+          subjectId: invoice.invoiceId,
+          schoolId: invoice.schoolId,
+          studentId: invoice.studentId,
+          reason: adjustment.reason,
+          amount: adjustment.amount,
+          refs: { invoiceNumber: invoice.invoiceNumber, adjustmentId: adjustment.id, ...refs },
+          before: { status: invoice.status, amountDue: invoice.amountDue, amountCredited: invoiceAmountCredited(invoice) },
+          after: { status: credit.newStatus, amountDue: credit.newAmountDue, amountCredited: credit.newAmountCredited },
+        }, context),
+      ],
+    };
+  }
+
+  /** FIN-5.5 — after the adjustment committed: the status event, and the invoice as it now stands. */
+  afterChargeAdjusted(
+    schoolId: string,
+    invoice: InvoiceEntity,
+    adjustment: InvoiceAdjustment,
+    credit: ReturnType<InvoicesService['buildChargeCreditTransactItem']>,
+    context: RequestContext,
+  ): Invoice {
+    if (credit.newStatus !== invoice.status) {
+      this.eventsService.publishInvoiceStatusChanged(context.tenantId, schoolId, invoice.invoiceId, invoice.status, credit.newStatus)
+        .catch(e => this.logger.error(`Failed to publish InvoiceStatusChanged: ${e.message}`));
+    }
     return invoiceEntityToDto({
       ...invoice,
       amountPaid: credit.newAmountPaid,

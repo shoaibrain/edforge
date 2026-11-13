@@ -20,7 +20,9 @@
  *   REVERSAL_WITHOUT_DEBIT  a cancel reversal exists only for an invoice that
  *                         was posted
  *   CREDIT_NOT_REFLECTED  every credit-note application is recorded on its
- *                         target invoice as `amountCredited`
+ *                         target invoice: as its `credit_note` adjustments
+ *                         (FIN-5.11), or as `amountCredited` on a row written
+ *                         before adjustments were listed
  *   OPENING_LEGS_VS_COUNTER  openingBalanceSettled === Σ previous-balance legs
  *                         of the account's completed payments
  *   ACCOUNT_SCHOOL_MISMATCH  a student has billing accounts at one school only,
@@ -143,8 +145,10 @@ export interface InvoiceRow {
   grandTotal: number;
   amountPaid: number;
   amountDue: number;
-  /** Not on the entity yet; read when present so the check survives the fix. */
+  /** FIN-5.4 — every lowering of the charge: adjustments, price-reduced refunds, credit notes. */
   amountCredited?: number;
+  /** FIN-5.5 — each lowering, with what caused it. */
+  adjustments?: { amount: number; source: string; refId?: string }[];
   billingPeriod?: string;
   billingPeriodKey?: string;
   createdAt?: string;
@@ -308,7 +312,11 @@ export function reconcile(
   const invoiceById = new Map(invoices.map((inv) => [inv.invoiceId, inv]));
   for (const [invoiceId, applied] of creditedByInvoice) {
     const inv = invoiceById.get(invoiceId);
-    const recorded = inv?.amountCredited ?? 0;
+    // amountCredited also carries charge adjustments and price-reduced
+    // refunds, so only the credit-note share is compared when it is listed.
+    const recorded = inv?.adjustments
+      ? inv.adjustments.filter((a) => a.source === 'credit_note').reduce((sum, a) => sum + a.amount, 0)
+      : inv?.amountCredited ?? 0;
     if (differs(recorded, applied)) {
       violations.push({
         check: 'CREDIT_NOT_REFLECTED',
