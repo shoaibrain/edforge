@@ -372,6 +372,7 @@ export class EnrollmentService {
         enrollmentDate: entryDate,
         startDate: entryDate,
         enrollmentType: 'new',
+        entrySource: 'import',
         primarySchool: true,
         fullTimeEquivalency: 1.0,
         repeatGradeIndicator: false,
@@ -431,6 +432,7 @@ export class EnrollmentService {
             gradeLevel,
             enrollmentId,
             enrollmentType: 'new',
+            entrySource: 'import',
             enrollmentDate: entryDate,
             studentName,
             termStartDate: year.startDate,
@@ -1417,20 +1419,29 @@ export class EnrollmentService {
     };
   }
 
-  /** One student's enrollment type for a school year; null when not enrolled that year. */
+  /**
+   * One student's enrollment for a school year, as finance needs it to price
+   * a mid-year joiner: the type, the entry date and where the row came from.
+   * Null when the student is not enrolled that year.
+   */
   async getEnrollmentType(
     schoolId: string,
     academicYearId: string,
     studentId: string,
     context: RequestContext,
-  ): Promise<Enrollment['enrollmentType'] | null> {
+  ): Promise<Pick<Enrollment, 'enrollmentType' | 'entryDate' | 'entrySource'> | null> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const enrollment = await this.dynamoDBClient.getItem<Enrollment>(
       client,
       context.tenantId,
       EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId),
     );
-    return enrollment?.enrollmentType ?? null;
+    if (!enrollment) return null;
+    return {
+      enrollmentType: enrollment.enrollmentType,
+      entryDate: enrollment.entryDate ?? enrollment.enrollmentDate,
+      ...(enrollment.entrySource && { entrySource: enrollment.entrySource }),
+    };
   }
 }
 
