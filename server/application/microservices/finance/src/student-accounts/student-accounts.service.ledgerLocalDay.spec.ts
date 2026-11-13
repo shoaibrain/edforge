@@ -63,7 +63,6 @@ describe('ledger entries are dated by the school day', () => {
     service = new StudentAccountsService(
       { getTableName: () => 'edforge-finance-basic' } as any,
       { getTenantTimezone } as any,
-      { emit: jest.fn() } as any,
     );
   });
 
@@ -181,7 +180,6 @@ describe('FIN-3.16 — the tenant zone is snapshotted for jobs without a token',
     const service = new StudentAccountsService(
       { getTableName: () => 't', getClient: jest.fn().mockResolvedValue({}), putItem } as any,
       { getTenantTimezone } as any,
-      { emit: jest.fn() } as any,
     );
     await service.tenantTimezone(ctx);
     await service.tenantTimezone(ctx);

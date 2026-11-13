@@ -15,7 +15,7 @@ import { InvoicesService } from '../../microservices/finance/src/invoices/invoic
 import { StudentAccountsService } from '../../microservices/finance/src/student-accounts/student-accounts.service';
 import { DynamoDBClientService } from '../../microservices/finance/src/common/services/dynamodb-client.service';
 import { CreditNotesService } from '../../microservices/finance/src/credit-notes/credit-notes.service';
-import { financeAuditStub, financeEventsStub, financeIdentityStub } from './finance-stubs';
+import { financeEventsStub, financeIdentityStub } from './finance-stubs';
 
 const ENDPOINT = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566';
 const TABLE = `edforge-finance-school-${Date.now()}`;
@@ -104,7 +104,7 @@ describe('F-19 another school\'s student (real local DynamoDB)', () => {
       version: 1,
     };
     let n = 0;
-    const accounts = new StudentAccountsService(ddb, identity, financeAuditStub());
+    const accounts = new StudentAccountsService(ddb, identity);
     accountsService = accounts;
     // How academics answers once FIN-1.15 is live: 404 (null here) for a
     // student asked about at a school they do not attend.

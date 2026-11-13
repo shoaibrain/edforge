@@ -17,7 +17,7 @@ import { SequenceService } from '../../microservices/finance/src/common/services
 import { ProRateService } from '../../microservices/finance/src/common/services/pro-rate.service';
 import { EnrollmentBillingService } from '../../microservices/finance/src/webhooks/enrollment-billing.service';
 import { assertBooks } from './finance-books';
-import { financeAuditStub, financeEventsStub, financeIdentityStub } from './finance-stubs';
+import { financeEventsStub, financeIdentityStub } from './finance-stubs';
 
 const ENDPOINT = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566';
 const TABLE = `edforge-finance-reenroll-${Date.now()}`;
@@ -83,7 +83,7 @@ describe('enrollment webhook re-enrollment on DynamoDB Local (verification N2)',
     });
     const events = financeEventsStub();
     fees = new FeeStructuresService(ddb, events, identity);
-    const accounts = new StudentAccountsService(ddb, identity, financeAuditStub());
+    const accounts = new StudentAccountsService(ddb, identity);
     const invoices = new InvoicesService(
       ddb,
       events,
