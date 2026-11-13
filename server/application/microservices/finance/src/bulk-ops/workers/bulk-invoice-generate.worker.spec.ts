@@ -98,6 +98,7 @@ interface MockCollaborators {
     incrementSequenceBy: jest.Mock;
     getInvoiceSequenceType: jest.Mock;
     formatInvoiceNumber: jest.Mock;
+    currentYYMM: jest.Mock;
   };
   identityClient: {
     getSchoolName: jest.Mock;
@@ -183,6 +184,7 @@ function makeWorker(overrides: Partial<{
     incrementSequenceBy: jest.fn().mockResolvedValue({ startValue: 1000, endValue: 1010 }),
     getInvoiceSequenceType: jest.fn().mockReturnValue('INVOICE#2606'),
     formatInvoiceNumber: jest.fn((schoolId: string, n: number) => `INV-XYZ-2606-${String(n).padStart(4, '0')}`),
+    currentYYMM: jest.fn().mockReturnValue('2606'),
     ...overrides.sequenceService,
   };
   const identityClient = {
@@ -331,6 +333,28 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
   // ────────────────────────────────────────────────────────────────────
   // 2. Worker-level catastrophe
   // ────────────────────────────────────────────────────────────────────
+  it('reads the month once and formats every number under it, even if the month changes mid-job (FIN-2.17)', async () => {
+    const months = ['2611', '2612', '2612'];
+    const { worker, mocks } = makeWorker({
+      sequenceService: {
+        incrementSequenceBy: jest.fn().mockResolvedValue({ startValue: 1, endValue: 4 }),
+        currentYYMM: jest.fn(() => months.shift()),
+        getInvoiceSequenceType: jest.fn((m: string) => `INVOICE#${m}`),
+        formatInvoiceNumber: jest.fn((_s: string, n: number, _p: string | undefined, m: string) => `INV-XYZ-${m}-${n}`),
+      },
+    });
+
+    await worker.run(
+      JOB_ID,
+      { schoolId: SCHOOL, resolvedStudentIds: studentIds(3), feeStructureIds: ['fs-1'], academicYear: '2026-2027', dueDate: '2026-08-15' } as any,
+      ctx(),
+    );
+
+    expect(mocks.sequenceService.currentYYMM).toHaveBeenCalledTimes(1);
+    expect(mocks.sequenceService.incrementSequenceBy).toHaveBeenCalledWith(expect.anything(), TENANT, SCHOOL, 'INVOICE#2611', 3);
+    for (const call of mocks.sequenceService.formatInvoiceNumber.mock.calls) expect(call[3]).toBe('2611');
+  });
+
   it('worker-level catastrophe (sequence reservation fails) → markFailed + audit failed; no per-student work', async () => {
     const { worker, mocks } = makeWorker({
       sequenceService: {
@@ -1122,6 +1146,7 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
         incrementSequenceBy: jest.fn().mockResolvedValue({ startValue: 1, endValue: 4 }),
         getInvoiceSequenceType: jest.fn().mockReturnValue('INVOICE#2606'),
         formatInvoiceNumber: jest.fn(() => 'INV-XYZ-2606-0001'),
+        currentYYMM: jest.fn().mockReturnValue('2606'),
       }) as any,
       ({ getSchoolName: jest.fn().mockResolvedValue('School') }) as any,
       ({ getFeeFamilies: jest.fn().mockResolvedValue(new Map()), getByIds: jest.fn().mockResolvedValue([{ feeStructureId: 'fs-1' }]) }) as any,
