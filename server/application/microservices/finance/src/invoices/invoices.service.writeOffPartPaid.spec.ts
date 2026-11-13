@@ -78,7 +78,7 @@ describe('InvoicesService.update — part-paid write-off (FIN-5.10)', () => {
   it.each([['Accountant'], ['VicePrincipal']])('role %s is refused with 403 and nothing is written', async (role) => {
     const { service, dynamoDBClient } = makeService([role]);
     await expect(service.update(SCHOOL, 'inv-1', writeOff('Bad debt'), ctx())).rejects.toMatchObject({
-      status: 403, response: { code: 'WRITE_OFF_APPROVER_REQUIRED' },
+      status: 403, response: { code: 'APPROVER_REQUIRED', params: { action: 'write_off' } },
     });
     expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
   });

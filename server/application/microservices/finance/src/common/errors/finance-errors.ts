@@ -146,8 +146,10 @@ export const FinanceErrors = {
   REFUND_ADJUSTMENT_SINGLE_INVOICE_ONLY: 'REFUND_ADJUSTMENT_SINGLE_INVOICE_ONLY',
   // A cancel or write-off that must say why (FIN-5.10 part-paid write-off; FIN-5.3 all).
   STATUS_CHANGE_REASON_REQUIRED: 'STATUS_CHANGE_REASON_REQUIRED',
-  // D-9 — a part-paid write-off needs a Principal or TenantAdmin.
-  WRITE_OFF_APPROVER_REQUIRED: 'WRITE_OFF_APPROVER_REQUIRED',
+  // Concessions (write-off, overdue cancel, charge adjustment, price-reduced
+  // refund, credit-note create, reversal on a written-off invoice) need a
+  // Principal or TenantAdmin; `params.action` names which one.
+  APPROVER_REQUIRED: 'APPROVER_REQUIRED',
   // A refund request is completed only after its payment was refunded.
   REFUND_REQUEST_PAYMENT_NOT_REFUNDED: 'REFUND_REQUEST_PAYMENT_NOT_REFUNDED',
 
