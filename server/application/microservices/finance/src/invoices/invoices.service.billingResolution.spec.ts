@@ -738,6 +738,34 @@ describe('no negative line or total is saved or issued (FIN-2.2, F-08)', () => {
   });
 });
 
+describe('a monthly or quarterly fee is refused without a billing period on every path (FIN-2.8)', () => {
+  const MONTHLY = { ...TUITION, feeStructureId: 'fs-monthly', name: 'Monthly Tuition', frequency: 'monthly' };
+  const refused = { response: expect.objectContaining({ code: 'BILLING_PERIOD_REQUIRED' }) };
+
+  it('generate, preview, bulk preview, bulk generate and the bulk worker', async () => {
+    const h = harness({ catalog: [MONTHLY] });
+    const body = dto({ studentId: S2, feeStructureIds: ['fs-monthly'], billingPeriod: undefined });
+    await expect(h.service.generate(SCHOOL_ID, body, ctx)).rejects.toMatchObject(refused);
+    await expect(h.service.previewInvoice(SCHOOL_ID, body, ctx)).rejects.toMatchObject(refused);
+    await expect(
+      h.service.bulkPreview(SCHOOL_ID, { selectionMode: 'students', studentIds: [S2], feeStructureIds: ['fs-monthly'], academicYear: '2083' } as any, ctx),
+    ).rejects.toMatchObject(refused);
+    await expect(
+      h.service.generateBulk(SCHOOL_ID, { selectionMode: 'students', studentIds: [S2], feeStructureIds: ['fs-monthly'], academicYear: '2083', dueDate: '2026-12-01' } as any, ctx),
+    ).rejects.toMatchObject(refused);
+    await expect(
+      h.service.generateForBulkWorker(SCHOOL_ID, { ...body, preAllocatedInvoiceNumber: 'INV-1', cachedSchoolName: 'S', cachedCurrency: 'NPR' }, ctx),
+    ).rejects.toMatchObject(refused);
+    expect(h.written()).toHaveLength(0);
+  });
+
+  it('the same fee with a period is billed', async () => {
+    const h = harness({ catalog: [MONTHLY] });
+    await h.service.generate(SCHOOL_ID, dto({ studentId: S2, feeStructureIds: ['fs-monthly'], billingPeriod: 'Shrawan 2083' }), ctx);
+    expect(h.written()).toHaveLength(1);
+  });
+});
+
 describe('invoice-number uniqueness (FIN-2.18, F-10.5)', () => {
   /** The table's conditional puts, in memory: a claimed number cancels the whole transaction. */
   const claimsInMemory = (h: ReturnType<typeof harness>) => {

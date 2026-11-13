@@ -590,14 +590,16 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       expect(putEntity().feeOverrideMode).toBe('agreement');
     });
 
-    it('request WITHOUT billingPeriod → 409 too (the label is irrelevant to the per-term guard, review F4)', async () => {
+    it('a request under ANOTHER billingPeriod label → 409 too (the label is irrelevant to the per-term guard, review F4)', async () => {
+      // FIN-2.8 now refuses a periodic fee with no period at all, so the
+      // label-independence is pinned with a different label instead.
       dynamoDBClient.queryGSI.mockResolvedValue({
         items: [existingInvoice({ billingPeriod: '2083-01' })],
         hasMore: false,
       });
 
       await expect(
-        service.generate(SCHOOL_ID, makeDto({ billingPeriod: undefined }), ctx),
+        service.generate(SCHOOL_ID, makeDto({ billingPeriod: 'Some other label' }), ctx),
       ).rejects.toThrow(ConflictException);
     });
   });

@@ -1,4 +1,4 @@
-import { assertFeesBillable, notBillableReason } from './fee-billable';
+import { assertFeesBillable, assertPeriodForPeriodicFees, notBillableReason } from './fee-billable';
 
 const fee = (over: Record<string, unknown> = {}) => ({
   feeStructureId: 'fs-1',
@@ -51,5 +51,24 @@ describe('fee structures that cannot be billed (FIN-2.10)', () => {
 
   it('passes silently when every fee can be billed', () => {
     expect(() => assertFeesBillable([fee(), fee({ feeStructureId: 'fs-2' })] as any, '2083')).not.toThrow();
+  });
+});
+
+describe('a monthly or quarterly fee needs a billing period (FIN-2.8, F-10)', () => {
+  const monthly = { feeStructureId: 'fs-m', name: 'Monthly Tuition', frequency: 'monthly' };
+  const quarterly = { feeStructureId: 'fs-q', name: 'Bus', frequency: 'quarterly' };
+  const annual = { feeStructureId: 'fs-a', name: 'Annual', frequency: 'annual' };
+
+  it.each([undefined, '', '   '])('refuses %j for monthly and quarterly fees, naming them', (period) => {
+    expect(() => assertPeriodForPeriodicFees([monthly, quarterly, annual], period as any)).toThrow(
+      expect.objectContaining({
+        response: expect.objectContaining({ code: 'BILLING_PERIOD_REQUIRED', params: { feeStructureIds: ['fs-m', 'fs-q'] } }),
+      }),
+    );
+  });
+
+  it('passes with a period, or when no fee is periodic', () => {
+    expect(() => assertPeriodForPeriodicFees([monthly], 'Shrawan 2083')).not.toThrow();
+    expect(() => assertPeriodForPeriodicFees([annual, { ...annual, frequency: 'one_time' }], undefined)).not.toThrow();
   });
 });

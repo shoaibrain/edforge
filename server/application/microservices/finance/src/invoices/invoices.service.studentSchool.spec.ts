@@ -43,6 +43,8 @@ function makeDto(overrides: Partial<{ gradeLevel: string; enrollmentId: string }
     studentId: STUDENT_ID,
     feeStructureIds: ['fs-1'],
     academicYear: '2025-2026',
+    // A monthly fee needs a billing period (FIN-2.8).
+    billingPeriod: '2026-04',
     dueDate: '2026-08-15',
     enrollmentId: 'enr-1', // bypass duplicate-detection too (defensive)
     ...overrides,
