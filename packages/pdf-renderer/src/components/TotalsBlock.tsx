@@ -1,6 +1,6 @@
 /**
  * TotalsBlock — right-aligned summary block stacking subtotal / tax / discount
- * / grand total / amount paid / amount due.
+ * / grand total / credits and adjustments / amount paid / amount due.
  *
  * Lines are conditional via the template's `totalsSection` config — same
  * pattern as LineItemTable columns. The grand-total row gets visual emphasis
@@ -17,6 +17,12 @@ export interface TotalsBlockEntries {
   taxTotal?: number;
   discountTotal?: number;
   grandTotal: number;
+  /**
+   * What a charge adjustment or a credit note took off the charge with no
+   * money paid. Printed whenever above zero, whatever the template hides:
+   * without it, grand total − paid would not equal due.
+   */
+  amountCredited?: number;
   amountPaid?: number;
   amountDue?: number;
 }
@@ -34,6 +40,7 @@ export interface TotalsBlockLabels {
   taxTotal: string;
   discountTotal: string;
   grandTotal: string;
+  amountCredited?: string;
   amountPaid: string;
   amountDue: string;
 }
@@ -141,6 +148,12 @@ export const TotalsBlock: React.FC<TotalsBlockProps> = ({
         <Text style={[styles.labelGrand, { fontFamily: pickFontFamily(labels.grandTotal) }]}>{labels.grandTotal}</Text>
         <Text style={styles.valueGrand}>{renderCurrency(entries.grandTotal)}</Text>
       </View>
+      {entries.amountCredited !== undefined && entries.amountCredited > 0 && labels.amountCredited && (
+        <View style={styles.row}>
+          <Text style={[styles.label, { fontFamily: pickFontFamily(labels.amountCredited) }]}>{labels.amountCredited}</Text>
+          <Text style={styles.value}>−{renderCurrency(entries.amountCredited)}</Text>
+        </View>
+      )}
       {showAmountPaid && entries.amountPaid !== undefined && (
         <View style={styles.row}>
           <Text style={[styles.label, { fontFamily: pickFontFamily(labels.amountPaid) }]}>{labels.amountPaid}</Text>

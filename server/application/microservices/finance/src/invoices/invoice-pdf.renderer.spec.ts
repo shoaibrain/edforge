@@ -251,6 +251,30 @@ describe('renderInvoiceToPdfBuffer (Sprint C.1.5)', () => {
     },
     60_000,
   );
+
+  it(
+    'prints a credits/adjustments line when the charge was lowered, and none without a credit',
+    async () => {
+      const base = { templateConfig: pabsonTemplate(), locale: 'ne-NP', branding: null, urls: undefined };
+      const plain = await renderInvoiceToPdfBuffer({
+        ...base,
+        invoice: fixtureInvoice({ status: 'partially_paid', amountPaid: 5000, amountDue: 6235 }),
+      });
+      const zero = await renderInvoiceToPdfBuffer({
+        ...base,
+        invoice: fixtureInvoice({ status: 'partially_paid', amountPaid: 5000, amountDue: 6235, amountCredited: 0 }),
+      });
+      const credited = await renderInvoiceToPdfBuffer({
+        ...base,
+        invoice: fixtureInvoice({ status: 'partially_paid', amountPaid: 5000, amountCredited: 1000, amountDue: 5235 }),
+      });
+
+      expectValidPdf(credited);
+      expect(zero.length).toBe(plain.length);
+      expect(credited.length).toBeGreaterThan(plain.length);
+    },
+    60_000,
+  );
 });
 
 // (V1 letterhead-deferred 2026-05-27 PM — Path E) The C.1.8 + C.1.9

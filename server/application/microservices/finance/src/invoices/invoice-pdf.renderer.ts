@@ -192,6 +192,7 @@ export async function renderInvoiceToPdfBuffer(input: RenderInvoiceInput): Promi
     taxTotal: invoice.taxTotal,
     discountTotal: invoice.discountTotal,
     grandTotal: invoice.grandTotal,
+    ...(invoice.amountCredited ? { amountCredited: invoice.amountCredited } : {}),
     amountPaid: invoice.amountPaid,
     amountDue: invoice.amountDue,
     currency: invoice.currency,
