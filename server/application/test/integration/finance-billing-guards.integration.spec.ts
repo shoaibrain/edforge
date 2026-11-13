@@ -6,7 +6,7 @@
  */
 import 'reflect-metadata';
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { Logger } from '@nestjs/common';
 import { DynamoDBClientService } from '../../microservices/finance/src/common/services/dynamodb-client.service';
 import { InvoicesService } from '../../microservices/finance/src/invoices/invoices.service';
@@ -161,6 +161,38 @@ describe('billing guards on DynamoDB Local (FIN-2.5, FIN-2.9)', () => {
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     const refused = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
     expect(refused.reason.response?.code).toBe('DUPLICATE_PERIOD');
+    await books();
+  });
+
+  it('verification N4: a create records its commit on the idempotency claim; a claim taken over writes nothing', async () => {
+    const lab = await createFee('Drama', 150);
+    const claimKey = `IDEMPOTENCY#operator-1#11111111-1111-4111-8111-111111111111`;
+    const claimedAt = '2026-11-13T00:00:00.000Z';
+    await doc.send(new PutCommand({
+      TableName: TABLE,
+      Item: { tenantId: TENANT, entityKey: claimKey, entityType: 'IDEMPOTENCY_KEY', status: 'pending', claimedAt, responseStatus: 0, responseBody: '' },
+    }));
+    const billWithClaim = (period: string, claim: { entityKey: string; claimedAt: string }) =>
+      invoices.generate(
+        SCHOOL,
+        { studentId: STUDENT, feeStructureIds: [lab.id], academicYear: '2083', billingPeriod: period, dueDate: '2026-12-01', autoIssue: true } as any,
+        { ...ctx, idempotencyClaim: claim },
+      );
+
+    const invoice = await billWithClaim('Poush 2083', { entityKey: claimKey, claimedAt });
+    const row = await doc.send(new GetCommand({ TableName: TABLE, Key: { tenantId: TENANT, entityKey: claimKey } }));
+    expect(row.Item).toMatchObject({ committedResourceId: invoice.id });
+
+    // Another request took the claim over (its own claim time): the old one writes nothing.
+    await expect(billWithClaim('Magh 2083', { entityKey: claimKey, claimedAt: '2026-11-12T00:00:00.000Z' }))
+      .rejects.toMatchObject({ response: { code: 'IDEMPOTENCY_REQUEST_IN_FLIGHT' } });
+    const magh = await doc.send(new QueryCommand({
+      TableName: TABLE,
+      KeyConditionExpression: 'tenantId = :t AND begins_with(entityKey, :p)',
+      FilterExpression: 'billingPeriod = :period',
+      ExpressionAttributeValues: { ':t': TENANT, ':p': 'INVOICE#', ':period': 'Magh 2083' },
+    }));
+    expect(magh.Items).toEqual([]);
     await books();
   });
 });

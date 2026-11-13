@@ -23,7 +23,7 @@ import { GenerateInvoiceDtoZ, BulkGenerateInvoiceDtoZ, UpdateInvoiceDtoZ } from 
 import { ZodValidationPipe } from 'nestjs-zod';
 import { z } from 'zod';
 import { bulkPdfExportSchema, customLineItemSchema, type BulkPdfExportDto } from '@aibrains/shared-types';
-import { buildRequestContext } from '../common/entities/base.entity';
+import { buildRequestContext, type IdempotencyClaim } from '../common/entities/base.entity';
 import type {
   BulkGenerateSyncResult,
   BulkPreviewStudentDetail,
@@ -144,7 +144,8 @@ export class InvoicesController {
     @TenantCredentials() tenant: any,
     @Req() req: Request,
   ): Promise<Invoice> {
-    const context = buildRequestContext(tenant, req, schoolId);
+    const claim = (req as Request & { idempotencyClaim?: IdempotencyClaim }).idempotencyClaim;
+    const context = { ...buildRequestContext(tenant, req, schoolId), ...(claim ? { idempotencyClaim: claim } : {}) };
     await this.assertCanOverrideAgreement(dto, tenant, schoolId, context);
 
     return this.invoicesService.generate(schoolId, operatorRequest(dto), context);

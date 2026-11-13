@@ -298,8 +298,19 @@ export const GSIKeyBuilder = {
 /**
  * Request context for finance operations
  */
+/** The idempotency claim a request holds: its row and the claim time it wrote. */
+export interface IdempotencyClaim {
+  entityKey: string;
+  claimedAt: string;
+}
+
 export interface RequestContext {
   userId: string;
+  /**
+   * The request's idempotency claim, set only by a route whose handler writes
+   * one resource (`POST invoices`): the write records its commit on it.
+   */
+  idempotencyClaim?: IdempotencyClaim;
   /** Cost-redesign C3.6 — fencing token of the school lock a job worker holds; job-row transitions are conditioned on it. */
   jobFence?: number;
   tenantId: string;

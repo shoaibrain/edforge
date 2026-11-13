@@ -1641,6 +1641,27 @@ export class InvoicesService {
       });
     }
     items.push({ Put: { TableName: table, Item: entity as unknown as Record<string, unknown> } });
+    // The request's idempotency claim records that this invoice committed,
+    // so a retry that finds the claim stale does not write a second one; and
+    // if another request took the claim over, this one writes nothing.
+    const idempotencyIndex = context.idempotencyClaim ? items.length : -1;
+    if (context.idempotencyClaim) {
+      items.push({
+        Update: {
+          TableName: table,
+          Key: { tenantId: entity.tenantId, entityKey: context.idempotencyClaim.entityKey },
+          UpdateExpression: 'SET committedResourceId = :id, committedAt = :at',
+          ConditionExpression: '#status = :pending AND claimedAt = :claimedAt',
+          ExpressionAttributeNames: { '#status': 'status' },
+          ExpressionAttributeValues: {
+            ':id': entity.invoiceId,
+            ':at': entity.createdAt,
+            ':pending': 'pending',
+            ':claimedAt': context.idempotencyClaim.claimedAt,
+          },
+        },
+      });
+    }
     if (bypassMarker && this.financeAuditService) {
       items.push(
         this.financeAuditService.buildAuditEventTransactItem(
@@ -1673,6 +1694,12 @@ export class InvoicesService {
             'Pass overrideAgreement to bill standard fees anyway.',
           agreementId: agreementPlan.agreementId,
           coveredFeeTypes: agreementPlan.coveredFeeTypes,
+        });
+      }
+      if (idempotencyIndex >= 0 && reasons[idempotencyIndex]?.Code === 'ConditionalCheckFailed') {
+        throw new ConflictException({
+          code: 'IDEMPOTENCY_REQUEST_IN_FLIGHT',
+          message: 'Another request with this Idempotency-Key took it over; nothing was written.',
         });
       }
       const periodHit = periodClaimKeys.findIndex((_, i) => reasons[periodClaimStart + i]?.Code === 'ConditionalCheckFailed');

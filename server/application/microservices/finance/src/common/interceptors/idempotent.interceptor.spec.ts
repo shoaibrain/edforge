@@ -470,6 +470,34 @@ describe('IdempotentInterceptor (Sprint 0.2 — two-phase claim)', () => {
       expect(handler).toHaveBeenCalledTimes(1);
     });
 
+    it('verification N4: a stale claim whose create committed is never run again; the created record is named', async () => {
+      const staleAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+      dynamoDBClient.putItem.mockRejectedValueOnce(ccfe());
+      dynamoDBClient.getItem.mockResolvedValueOnce({
+        tenantId: TENANT_ID, entityKey: `IDEMPOTENCY#${USER_ID}#${VALID_KEY}`, entityType: 'IDEMPOTENCY_KEY',
+        idempotencyKey: VALID_KEY, routeKey: 'POST /finance/schools/x/invoices', status: 'pending', responseStatus: 0, responseBody: '',
+        claimedAt: staleAt, committedResourceId: 'inv-1', committedAt: staleAt,
+        ttl: Math.floor(Date.now() / 1000) + 1000, createdAt: staleAt, createdBy: '', updatedAt: '', updatedBy: '', version: 1,
+      });
+      const handler = jest.fn(() => of({ id: 'inv-2' }));
+      const ctx = ctxFor(makeReq({ headers: { 'idempotency-key': VALID_KEY }, method: 'POST', path: '/finance/schools/x/invoices' }), makeRes());
+      await expect(lastValueFrom(interceptor.intercept(ctx, { handle: handler }))).rejects.toMatchObject({
+        response: { code: 'IDEMPOTENCY_REQUEST_COMMITTED', resourceId: 'inv-1' },
+      });
+      expect(handler).not.toHaveBeenCalled();
+      expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+    });
+
+    it('verification N4: the claim a request holds is on the request for its handler', async () => {
+      const req = makeReq({ headers: { 'idempotency-key': VALID_KEY }, method: 'POST', path: '/finance/schools/x/invoices' });
+      const handler = jest.fn(() => of({ id: 'inv-1' }));
+      await lastValueFrom(interceptor.intercept(ctxFor(req, makeRes()), { handle: handler }));
+      expect((req as any).idempotencyClaim).toEqual({
+        entityKey: `IDEMPOTENCY#${USER_ID}#${VALID_KEY}`,
+        claimedAt: expect.any(String),
+      });
+    });
+
     it('handler throws: pending row stays (24h TTL handles cleanup); original error propagates', async () => {
       const handlerErr = new Error('downstream service exploded');
       const handler: CallHandler = {
