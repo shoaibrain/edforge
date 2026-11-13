@@ -137,6 +137,19 @@ def test_an_empty_trusted_set_is_counted_under_its_own_reason(capsys):
     assert reasons == ['trusted identity providers empty', 'trusted identity providers empty']
 
 
+def test_a_missing_trusted_set_also_emits_one_dimensionless_metric(capsys):
+    authorizer(ssm=FakeSsm(pages=[{'Parameters': []}])).validateJWT(event(token(), mode='warn'))
+    authorizer(ssm=FakeSsm(fail=True)).validateJWT(event(token(), mode='enforce'))
+    authorizer(ssm=FakeSsm()).validateJWT(event(token(pool=OTHER_POOL), mode='warn'))
+    lines = [json.loads(l) for l in capsys.readouterr().out.splitlines() if 'AuthorizerIssuerMismatch' in l]
+    missing = [l for l in lines if l.get('AuthorizerTrustedSetMissing') == 1]
+    assert [l['Reason'] for l in missing] == ['trusted identity providers empty', 'trusted identity providers unavailable']
+    for l in missing:
+        dims = [m['Dimensions'] for m in l['_aws']['CloudWatchMetrics'] if m['Metrics'][0]['Name'] == 'AuthorizerTrustedSetMissing']
+        assert dims == [[[]]]
+    assert all('AuthorizerTrustedSetMissing' not in l for l in lines if l['Reason'] == 'unexpected issuer')
+
+
 def test_issuer_must_be_the_exact_pool_url():
     bad_iss = jwt.encode(
         {'iss': 'https://other.example/' + POOL, 'aud': CLIENT, 'sub': 's', 'token_use': 'id', 'exp': int(time.time()) + 60},
