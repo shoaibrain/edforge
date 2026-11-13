@@ -199,6 +199,8 @@ export class FeeStructuresService {
       filterParts.push('isActive = :isActive');
       filterValues[':isActive'] = options.isActive;
     }
+    // A deleted fee is kept for history and the fee-family guard, not listed.
+    filterParts.push('attribute_not_exists(deletedAt)');
 
     const result = await this.dynamoDBClient.queryGSI<FeeStructureEntity>(
       client,
@@ -508,7 +510,8 @@ export class FeeStructuresService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const entityKey = EntityKeyBuilder.feeStructure(schoolId, feeStructureId);
 
-    // For versioned fee structures, soft-delete to preserve audit trail
+    // Always a soft delete (F-10.3): a hard-deleted fee vanished from the
+    // fee-family guard, so re-creating it billed a period a second time.
     const entity = await this.dynamoDBClient.getItem<FeeStructureEntity>(
       client,
       context.tenantId,
@@ -519,27 +522,16 @@ export class FeeStructuresService {
       throw new NotFoundException(`Fee structure ${feeStructureId} not found`);
     }
 
-    if (entity.version > 1 || entity.versionParentId) {
-      // Soft-delete: mark inactive and record deletion timestamp
-      await this.dynamoDBClient.updateItem(
-        client,
-        context.tenantId,
-        entityKey,
-        'SET isActive = :inactive, deletedAt = :now, updatedAt = :now',
-        { ':inactive': false, ':now': new Date().toISOString() },
-      );
-      this.logger.log(
-        `Soft-deleted versioned fee structure ${feeStructureId} (v${entity.version})`,
-      );
-    } else {
-      // Hard-delete only for v1 non-versioned structures
-      await this.dynamoDBClient.deleteItem(
-        client,
-        context.tenantId,
-        entityKey,
-        'attribute_exists(entityKey)',
-      );
-    }
+    const now = new Date().toISOString();
+    await this.dynamoDBClient.updateItem(
+      client,
+      context.tenantId,
+      entityKey,
+      'SET isActive = :inactive, deletedAt = :now, updatedAt = :now, updatedBy = :userId',
+      { ':inactive': false, ':now': now, ':userId': context.userId },
+      'attribute_exists(entityKey)',
+    );
+    this.logger.log(`Soft-deleted fee structure ${feeStructureId} (v${entity.version})`);
   }
 
   /**
