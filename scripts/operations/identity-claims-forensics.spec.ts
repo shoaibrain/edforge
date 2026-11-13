@@ -163,8 +163,33 @@ describe('identity claims forensics', () => {
         { eventName: 'UpdateUserAttributes', eventTime: '2026-10-02T00:00:00Z', userPoolId: 'other-pool' },
       ];
       expect(run({ events, userPoolId: 'pool-1' })).toEqual([
-        expect.objectContaining({ check: 'CLIENT_ATTRIBUTE_WRITE', username: 'sub-alice' }),
+        expect.objectContaining({ check: 'CLIENT_ATTRIBUTE_WRITE', username: 'alice', tenants: [T1] }),
       ]);
+    });
+
+    it('a write carries the tenants of the pool user it acted on, so --tenant keeps it', () => {
+      const bob = poolUser({ username: 'bob', sub: 'sub-bob', attrs: { sub: 'sub-bob', 'custom:tenantId': T2 }, groups: [T2] });
+      const users = [poolUser(), bob];
+      const identityUsers = [row(), row({ tenantId: T2, userId: 'u-bob', cognitoUsername: 'bob', cognitoSub: 'sub-bob' })];
+      const events = [
+        { eventName: 'UpdateUserAttributes', eventTime: '2026-10-01T00:00:00Z', sub: 'sub-alice' },
+        { eventName: 'UpdateUserAttributes', eventTime: '2026-10-01T00:00:00Z', username: 'bob' },
+        { eventName: 'UpdateUserAttributes', eventTime: '2026-10-01T00:00:00Z', username: 'ghost' },
+      ];
+      const all = compare({ users, identityUsers, events });
+      expect(all.map((f) => [f.username, f.tenants])).toEqual([
+        ['alice', [T1]],
+        ['bob', [T2]],
+        ['ghost', []],
+      ]);
+      expect(forTenant(all, T1).map((f) => f.username)).toEqual(['alice', 'ghost']);
+    });
+
+    it('--tenant keeps findings tied to no tenant', () => {
+      const f = run({ users: [poolUser({ attrs: { 'custom:tenantId': '' }, groups: [] })], identityUsers: [] });
+      const missing = f.filter((x) => x.check === 'MISSING_TENANT_ATTRIBUTE');
+      expect(missing).toHaveLength(1);
+      expect(forTenant(f, T2)).toEqual(expect.arrayContaining(missing));
     });
 
     it('a refused write is counted separately and does not fail the run', () => {
