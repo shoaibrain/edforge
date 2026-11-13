@@ -1,4 +1,5 @@
-import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
+import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import { FinanceEventsService } from '../common/services/finance-events.service';
@@ -9,8 +10,20 @@ import type { BillingAccountEntity } from '../common/entities/billing-account.en
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import { creditNoteEntityToDto } from '../common/mappers/credit-note.mapper';
 import { FinanceErrors } from '../common/errors/finance-errors';
+import { assertConcessionApprover } from '../common/utils/concession-approver';
+import { cmpMoney, subMoney } from '../common/utils/money';
+import { localIsoDate } from '../common/utils/local-date.util';
+import { requestHash } from '../common/utils/request-hash';
+import {
+  createAdjustmentIdempotencySentinel,
+  type AdjustmentIdempotencySentinel,
+} from '../common/entities/invoice.entity';
+import { InvoicesService } from '../invoices/invoices.service';
 import { AuditLoggerService, AuditAction } from '@app/logger';
-import type { CreditNote, CreateCreditNoteDto, ApplyCreditNoteDto } from '@aibrains/shared-types';
+import { creditNoteCreateTypeEnum } from '@aibrains/shared-types';
+import type { CreditNote, CreateCreditNoteDto, ApplyCreditNoteDto, InvoiceAdjustment } from '@aibrains/shared-types';
+
+const APPLICABLE_TYPES: ReadonlySet<string> = new Set(creditNoteCreateTypeEnum.options);
 
 @Injectable()
 export class CreditNotesService {
@@ -21,6 +34,7 @@ export class CreditNotesService {
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly eventsService: FinanceEventsService,
     private readonly identityClient: IdentityClientService,
+    private readonly invoicesService: InvoicesService,
   ) {}
 
   async create(
@@ -28,6 +42,7 @@ export class CreditNotesService {
     dto: CreateCreditNoteDto,
     context: RequestContext,
   ): Promise<CreditNote> {
+    await assertConcessionApprover(this.identityClient, schoolId, context, 'credit_note_create');
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     // Verify the student's billing account exists
@@ -183,22 +198,17 @@ export class CreditNotesService {
   }
 
   /**
-   * Disabled — owner decision 2026-11-10
-   * (docs/finance/billing-collection-sprint-plan.md, S0.2).
+   * FIN-5.11 — apply part or all of a credit note to one of its student's
+   * invoices. The invoice's charge comes down through FIN-5.5's transaction
+   * (`amountCredited += amount`, a NEGATIVE-debit ledger `adjustment`, the
+   * account, `invoice.charge_adjusted`), and the note's balance comes down in
+   * the same write, with its own `credit_note.applied` audit row. Payments
+   * respect `amountCredited`, so a later payment no longer erases the credit.
    *
-   * The previous implementation lowered `invoice.amountDue` and wrote nothing
-   * else: no ledger entry, no account update, and no version or non-negativity
-   * condition on the invoice. Worse, every payment recomputes
-   * `amountDue = grandTotal − amountPaid`, so the next payment on a credited
-   * invoice erased the credit and re-billed the family what was waived.
-   *
-   * Apply has no UI and no internal caller, so it is refused outright rather
-   * than half-fixed. The replacement — an `amountCredited` the payment and
-   * refund paths respect — is specified in the same plan's parking lot.
-   * Create, list, get and cancel are unaffected.
-   *
-   * The route stays registered on purpose: removing it would turn this
-   * refusal into API Gateway's opaque `403 Missing Authentication Token`.
+   * Only a scholarship, grant or fee_waiver note applies, between its
+   * effectiveDate and expiryDate (the school's today), in the invoice's
+   * currency. Off unless FINANCE_CHARGE_ADJUSTMENTS_ENABLED is "true": 404
+   * CHARGE_ADJUSTMENTS_DISABLED, as for a charge adjustment.
    */
   async apply(
     schoolId: string,
@@ -206,19 +216,237 @@ export class CreditNotesService {
     dto: ApplyCreditNoteDto,
     context: RequestContext,
   ): Promise<CreditNote> {
-    // An attempt is worth seeing in the logs: it means someone is relying on a
-    // capability that is switched off.
-    this.logger.warn(
-      `apply refused (disabled): creditNote=${creditNoteId} invoice=${dto.invoiceId} ` +
-        `school=${schoolId} user=${context.userId}`,
+    if (process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED !== 'true') {
+      this.logger.warn(
+        `apply refused (disabled): creditNote=${creditNoteId} invoice=${dto.invoiceId} ` +
+          `school=${schoolId} user=${context.userId}`,
+      );
+      throw new NotFoundException({
+        code: FinanceErrors.CHARGE_ADJUSTMENTS_DISABLED,
+        message: 'Applying a credit note to an invoice is not enabled. Credit notes can still be created, viewed and cancelled.',
+      });
+    }
+
+    const hash = requestHash({ creditNoteId, invoiceId: dto.invoiceId, amount: dto.amount });
+    const replayed = await this.replayApply(schoolId, dto.idempotencyKey, hash, context);
+    if (replayed) return replayed;
+
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const noteKey = EntityKeyBuilder.creditNote(schoolId, creditNoteId);
+    const note = await this.dynamoDBClient.getItem<CreditNoteEntity>(client, context.tenantId, noteKey, { consistentRead: true });
+    if (!note) {
+      throw new NotFoundException({ code: FinanceErrors.CREDIT_NOTE_NOT_FOUND, message: `Credit note ${creditNoteId} not found` });
+    }
+    if (note.status !== 'active') {
+      throw new BadRequestException({
+        code: FinanceErrors.CREDIT_NOTE_NOT_ACTIVE,
+        message: `Credit note ${creditNoteId} is ${note.status}; only an active credit note can be applied.`,
+        params: { status: note.status },
+      });
+    }
+    if (cmpMoney(dto.amount, note.remainingAmount) > 0) {
+      throw new BadRequestException({
+        code: FinanceErrors.CREDIT_NOTE_BALANCE_EXCEEDED,
+        message: `The credit note has ${note.remainingAmount} left, less than ${dto.amount}.`,
+        params: { amount: dto.amount, remainingAmount: note.remainingAmount },
+      });
+    }
+    if (!APPLICABLE_TYPES.has(note.type)) {
+      throw new BadRequestException({
+        code: FinanceErrors.CREDIT_NOTE_TYPE_NOT_APPLICABLE,
+        message: `A ${note.type} credit note cannot be applied to an invoice.`,
+        params: { type: note.type },
+      });
+    }
+    const today = localIsoDate(await this.identityClient.getTenantTimezone(context));
+    if (note.effectiveDate > today) {
+      throw new BadRequestException({
+        code: FinanceErrors.CREDIT_NOTE_NOT_EFFECTIVE,
+        message: `Credit note ${creditNoteId} takes effect on ${note.effectiveDate}.`,
+        params: { effectiveDate: note.effectiveDate, today },
+      });
+    }
+    if (note.expiryDate && note.expiryDate < today) {
+      throw new BadRequestException({
+        code: FinanceErrors.CREDIT_NOTE_EXPIRED,
+        message: `Credit note ${creditNoteId} expired on ${note.expiryDate}.`,
+        params: { expiryDate: note.expiryDate, today },
+      });
+    }
+
+    const { invoice, account } = await this.invoicesService.readAdjustableInvoice(
+      schoolId,
+      dto.invoiceId,
+      dto.amount,
+      context,
+      (target) => {
+        if (target.studentId !== note.studentId) {
+          throw new BadRequestException({
+            code: FinanceErrors.CREDIT_NOTE_STUDENT_MISMATCH,
+            message: `Credit note ${creditNoteId} belongs to another student than invoice ${target.invoiceNumber}.`,
+          });
+        }
+        if (target.currency !== note.currency) {
+          throw new BadRequestException({
+            code: FinanceErrors.CREDIT_NOTE_CURRENCY_MISMATCH,
+            message: `Credit note ${creditNoteId} is in ${note.currency}; invoice ${target.invoiceNumber} is in ${target.currency}.`,
+            params: { creditNoteCurrency: note.currency, invoiceCurrency: target.currency },
+          });
+        }
+      },
     );
-    throw new BadRequestException({
-      code: FinanceErrors.CREDIT_NOTE_APPLY_DISABLED,
-      message:
-        'Applying a credit note to an invoice is temporarily disabled: the ' +
-        'credit would be lost the next time a payment is recorded on that ' +
-        'invoice. Credit notes can still be created, viewed and cancelled.',
+
+    const now = new Date().toISOString();
+    const adjustment: InvoiceAdjustment = {
+      id: uuid(),
+      amount: dto.amount,
+      reason: `Credit note (${note.type}): ${note.description}`,
+      source: 'credit_note',
+      refId: creditNoteId,
+      createdAt: now,
+      createdBy: context.userId,
+    };
+    const { items: adjustmentItems, credit } = await this.invoicesService.buildChargeAdjustmentItems(
+      invoice,
+      account,
+      adjustment,
+      { creditNoteId },
+      context,
+    );
+
+    const remainingAmount = subMoney(note.remainingAmount, dto.amount);
+    const status: CreditNoteEntity['status'] = cmpMoney(remainingAmount, 0) <= 0 ? 'applied' : 'active';
+    const application = { invoiceId: invoice.invoiceId, amount: dto.amount, appliedAt: now };
+    const items = [
+      ...adjustmentItems,
+      {
+        Update: {
+          TableName: this.dynamoDBClient.getTableName(),
+          Key: { tenantId: context.tenantId, entityKey: noteKey },
+          UpdateExpression:
+            'SET remainingAmount = :remaining, #st = :status, gsi1sk = :gsi1sk, updatedAt = :now, updatedBy = :userId, '
+            + '#v = #v + :one, appliedToInvoices = list_append(if_not_exists(appliedToInvoices, :emptyList), :application)',
+          ExpressionAttributeValues: {
+            ':remaining': remainingAmount,
+            ':status': status,
+            ':gsi1sk': `CREDIT_NOTE#${status}#${note.effectiveDate}`,
+            ':now': now,
+            ':userId': context.userId,
+            ':one': 1,
+            ':emptyList': [],
+            ':application': [application],
+            ':currentVersion': note.version,
+            ':active': 'active',
+          },
+          ExpressionAttributeNames: { '#v': 'version', '#st': 'status' },
+          ConditionExpression: '#v = :currentVersion AND #st = :active',
+        },
+      },
+      buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+        action: 'credit_note.applied',
+        subjectType: 'CREDIT_NOTE',
+        subjectId: creditNoteId,
+        schoolId,
+        studentId: note.studentId,
+        reason: note.description,
+        amount: dto.amount,
+        refs: { invoiceId: invoice.invoiceId, invoiceNumber: invoice.invoiceNumber, adjustmentId: adjustment.id },
+        before: { status: note.status, remainingAmount: note.remainingAmount },
+        after: { status, remainingAmount },
+      }, context),
+      {
+        Put: {
+          TableName: this.dynamoDBClient.getTableName(),
+          Item: createAdjustmentIdempotencySentinel(context.tenantId, schoolId, {
+            idempotencyKey: dto.idempotencyKey,
+            invoiceId: invoice.invoiceId,
+            adjustmentId: adjustment.id,
+            creditNoteId,
+            requestHash: hash,
+            userId: context.userId,
+          }) as unknown as Record<string, unknown>,
+          ConditionExpression: 'attribute_not_exists(entityKey)',
+        },
+      },
+    ];
+
+    try {
+      await this.dynamoDBClient.transactWrite(client, items);
+    } catch (err: any) {
+      if ((err?.name ?? '') !== 'TransactionCanceledException') throw err;
+      const reasons = (err?.CancellationReasons as { Code?: string }[] | undefined) ?? [];
+      if (reasons[items.length - 1]?.Code === 'ConditionalCheckFailed') {
+        const again = await this.replayApply(schoolId, dto.idempotencyKey, hash, context);
+        if (again) return again;
+      }
+      const detail = reasons.map((r, i) => `op_${i}=${r?.Code ?? 'OK'}`).join(', ');
+      this.logger.warn({ action: 'credit_note.apply_cancelled', creditNoteId, invoiceId: invoice.invoiceId, schoolId, detail });
+      throw new ConflictException({
+        code: FinanceErrors.CONCURRENT_UPDATE,
+        message: `Credit note apply rolled back: nothing was changed. Reasons: ${detail}. Please retry.`,
+      });
+    }
+
+    this.invoicesService.afterChargeAdjusted(schoolId, invoice, adjustment, credit, context);
+    this.auditLogger.log(
+      AuditAction.CREDIT_NOTE_APPLIED,
+      { tenantId: context.tenantId, userId: context.userId, userEmail: context.email, userRole: context.role },
+      { type: 'CREDIT_NOTE', id: creditNoteId },
+      { schoolId, invoiceId: invoice.invoiceId, amount: dto.amount, remainingAmount },
+    );
+
+    return creditNoteEntityToDto({
+      ...note,
+      remainingAmount,
+      status,
+      appliedToInvoices: [...(note.appliedToInvoices ?? []), application],
+      version: note.version + 1,
+      updatedAt: now,
     });
+  }
+
+  /**
+   * The response for an apply key already used: the credit note as it stands
+   * now. Checked before the note's status and balance, so a retry after the
+   * note was spent still replays. The same key for another note, invoice or
+   * amount, or a key a charge adjustment used, is refused.
+   */
+  private async replayApply(
+    schoolId: string,
+    idempotencyKey: string,
+    hash: string,
+    context: RequestContext,
+  ): Promise<CreditNote | null> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const sentinel = await this.dynamoDBClient.getItem<AdjustmentIdempotencySentinel>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.adjustmentIdempotency(schoolId, idempotencyKey),
+      { consistentRead: true },
+    );
+    if (!sentinel) return null;
+    if (sentinel.requestHash !== hash || !sentinel.creditNoteId) {
+      throw new ConflictException({
+        code: FinanceErrors.IDEMPOTENCY_KEY_REUSED,
+        message: 'This idempotency key already posted a different adjustment. Send a new key for a changed request.',
+        params: { invoiceId: sentinel.invoiceId, adjustmentId: sentinel.adjustmentId },
+      });
+    }
+    const note = await this.dynamoDBClient.getItem<CreditNoteEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.creditNote(schoolId, sentinel.creditNoteId),
+      { consistentRead: true },
+    );
+    if (!note) return null;
+    this.logger.log({
+      action: 'credit_note.apply_idempotent_replay',
+      schoolId,
+      creditNoteId: sentinel.creditNoteId,
+      invoiceId: sentinel.invoiceId,
+      adjustmentId: sentinel.adjustmentId,
+    });
+    return creditNoteEntityToDto(note);
   }
 
   async cancel(

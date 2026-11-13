@@ -115,7 +115,7 @@ describe('F-19 another school\'s student (real local DynamoDB)', () => {
           : null,
       ),
     });
-    creditNotes = new CreditNotesService(ddb, financeEventsStub(), academicsAfterFin115);
+    creditNotes = new CreditNotesService(ddb, financeEventsStub(), academicsAfterFin115, {} as any);
     invoices = new InvoicesService(
       ddb,
       financeEventsStub(),

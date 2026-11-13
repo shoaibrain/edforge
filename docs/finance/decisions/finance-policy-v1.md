@@ -28,6 +28,8 @@ Each decision gives today's behaviour, the proposed V1 rule, and the plan tasks 
   - **Price reduced:** lower the charge and return the difference. The balance is unchanged.
   - **Return money:** the charge stands and the amount becomes due again.
   - The cashier chooses the mode; the dialog states the consequence of each.
+- **Amended (owner, 2026-11-13):** "price reduced" is a concession, so it needs a Principal or
+  TenantAdmin (see [Concessions](#concessions)). Finance staff keep "return money".
 - **Implements:** FIN-3.7 (interim warning), FIN-5.4–5.8.
 
 ### D-4 — Posting date, effective date, backdating
@@ -52,6 +54,10 @@ Each decision gives today's behaviour, the proposed V1 rule, and the plan tasks 
     reason.
   - Approvers: Principal or TenantAdmin.
   - Classified as bad debt (`write_off` entry type) until a chart of accounts exists.
+- **Amended (owner, 2026-11-13):** the approver rule covers **every** write-off, from any status, not
+  only a part-paid one. Cancelling an `overdue` invoice needs the same approver, since it otherwise
+  writes off the debt under another name. A void or refund with money on a `written_off` invoice also
+  needs it, because that leg lowers the balance too. See [Concessions](#concessions).
 - **Implements:** FIN-5.2, FIN-5.3, FIN-5.10.
 
 ### D-10 — When an opening balance may be set
@@ -83,6 +89,11 @@ Each decision gives today's behaviour, the proposed V1 rule, and the plan tasks 
   - Audit rows and finance logs are kept for 7 years (a common requirement for financial records;
     confirm the local legal minimum).
   - The immutability mechanism is chosen in an ADR (FIN-4.10).
+- **Reading the rows:** one money action has one row that carries its amount. A price-reduced refund
+  (D-3) also writes `invoice.charge_adjusted` on the invoice's own trail, marked
+  `after.derivedFrom: 'payment.refunded'`. Its amount is the same money as the `payment.refunded`
+  row, so a report that adds up audit amounts skips rows with `derivedFrom`: summing both counts the
+  refund twice.
 - **Implements:** FIN-4.1–4.11.
 
 ### D-13 — A separate non-production stack
@@ -119,11 +130,38 @@ Each decision gives today's behaviour, the proposed V1 rule, and the plan tasks 
 
 ### Credit-note apply
 
-- **Status:** Accepted (owner, 2026-11-12).
+- **Status:** Accepted (owner, 2026-11-12); amended (owner, 2026-11-13).
 - **Today:** disabled by owner decision on 2026-11-10.
 - **Proposed:** stays disabled until `amountCredited` exists (FIN-5.4). Re-enable in Sprint 5 only if
   confirmed here.
-- **Implements:** FIN-5.11 (conditional).
+- **Amended (owner, 2026-11-13):** re-enabled with controls, behind `FINANCE_CHARGE_ADJUSTMENTS_ENABLED`.
+  - Create: Principal or TenantAdmin (a concession). V1 types only: `scholarship`, `grant`, `fee_waiver`.
+  - Apply: `billing:manage` (Accountant, Principal, TenantAdmin), with a required `idempotencyKey`. A
+    retry replays, checked before the note's status and balance.
+  - The note applies only between its `effectiveDate` and `expiryDate` (the school's today), and only
+    to an invoice in its own currency.
+  - The switch is flipped as soon as these controls are deployed, with no watch period.
+- **Implements:** FIN-5.11.
+
+### Concessions
+
+- **Status:** Accepted (owner, 2026-11-13).
+- **Today:** a part-paid write-off needs a Principal (D-9). Every other way of lowering what a family
+  owes is open to any finance-staff user.
+- **Rule:** any reduction of what a family owes **without cash** needs a Principal at the school or a
+  TenantAdmin, whatever the amount:
+  - every write-off, from any status;
+  - every charge adjustment;
+  - a `price_reduced` refund;
+  - creating a credit note;
+  - cancelling an `overdue` invoice;
+  - a void or refund with a leg on a `written_off` invoice.
+- **Finance staff keep:** payments; voids and refunds on live invoices; `return_money` refunds;
+  cancelling an issued, not-yet-due invoice; applying a credit note that a Principal created.
+- **Refusal:** 403 `APPROVER_REQUIRED`, with `params.action` naming the concession (`write_off`,
+  `cancel_overdue`, `charge_adjustment`, `price_reduced_refund`, `credit_note_create`,
+  `reversal_on_written_off`). Refusals count in the `FinanceDomainError` metric.
+- **Implements:** the Sprint 5 review fixes (FIN-5.5–5.11).
 
 ## Deferred to Later (today's behaviour stands)
 

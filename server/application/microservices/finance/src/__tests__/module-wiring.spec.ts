@@ -957,6 +957,15 @@ describe('Finance module wiring — DI graph completeness', () => {
     });
   });
 
+  // FIN-5.11 — CreditNotesService injects InvoicesService to apply a note
+  // through the charge-adjustment transaction; InvoicesModule exports it.
+  describe('CreditNotesModule reaches InvoicesService', () => {
+    it('CreditNotesModule.imports contains InvoicesModule, which exports InvoicesService', () => {
+      expect(getModuleImports(CreditNotesModule)).toContain(InvoicesModule);
+      expect(getModuleExports(InvoicesModule)).toContain(InvoicesService);
+    });
+  });
+
   // ============================================================================
   // EPIC-FB FB-2.6 — AgreementsModule wiring.
   //

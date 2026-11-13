@@ -40,6 +40,7 @@ export interface ContainerInfo {
     BULK_PDF_CONCURRENCY?: string,  // Sprint MVP.2 — finance-only; process-wide singleton p-limit ceiling for F.3 bulk-PDF-export worker. Default "40"; F.3 worker enforces hard max 40 via Math.min(40, parsed). docs/finance-bulk-ops/sprint-plan.md §5d S5.
     FAMILY_GROUPS_ENABLED?: string,  // EPIC-FB FB-0.4 — academics-only; "false" 404s the /academics/**/families routes. Rollback lever for family groups.
     BILLING_AGREEMENTS_ENABLED?: string,  // EPIC-FB FB-0.4 — finance-only; "false" 404s agreement routes AND disables the agreement resolver hook in invoice generation (standard pricing resumes; issued agreement-priced invoices stay valid). Rollback lever per epic risk R6.
+    FINANCE_CHARGE_ADJUSTMENTS_ENABLED?: string,  // FIN-5.5 — finance-only; "true" enables charge adjustments (and, later, refund-with-adjustment and credit-note apply). Default "false".
   },
   healthCheck?: {
     command: string[],
