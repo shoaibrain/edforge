@@ -883,6 +883,7 @@ async function main() {
   if (invoice1Id && invoice1GrandTotal) {
     await runStep(`Record cash payment for invoice 1 — NPR ${invoice1GrandTotal}`, async () => {
       const res = await api.post(financePath('/payments/manual'), {
+        idempotencyKey: randomUUID(),
         invoiceId: invoice1Id,
         gateway: 'cash',
         amount: invoice1GrandTotal,
@@ -967,6 +968,7 @@ async function main() {
     const halfAmount = Math.floor(invoice2GrandTotal / 2);
     await runStep(`Record partial bank transfer for invoice 2 — NPR ${halfAmount}/${invoice2GrandTotal}`, async () => {
       const res = await api.post(financePath('/payments/manual'), {
+        idempotencyKey: randomUUID(),
         invoiceId: invoice2Id,
         gateway: 'bank_transfer',
         amount: halfAmount,
@@ -1178,6 +1180,7 @@ async function main() {
   if (refundId && payment1Id) {
     await runStep('Refund payment 1 for the requested amount', async () => {
       const res = await api.post(financePath(`/payments/${payment1Id}/refund`), {
+        idempotencyKey: randomUUID(),
         amount: 5000,
         reason: 'Fee structure revision - excess amount collected',
       });
