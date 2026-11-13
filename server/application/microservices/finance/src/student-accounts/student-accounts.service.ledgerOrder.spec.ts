@@ -68,7 +68,6 @@ describe('StudentAccountsService.getLedger — date ordering', () => {
     service = new StudentAccountsService(
       ddb,
       { getStudentDirectoryBySchool: jest.fn().mockResolvedValue(new Map()) } as any,
-      { emit: jest.fn() } as any,
     );
   });
 
@@ -197,7 +196,7 @@ describe('StudentAccountsService.getLedger — order within a day', () => {
       getClient: jest.fn().mockResolvedValue({}),
       queryGSI: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     };
-    service = new StudentAccountsService(ddb, {} as any, { emit: jest.fn() } as any);
+    service = new StudentAccountsService(ddb, {} as any);
   });
 
   it('puts a day whose uuid order differs from write order back in write order', async () => {

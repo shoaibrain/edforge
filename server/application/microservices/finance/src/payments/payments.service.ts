@@ -1,3 +1,4 @@
+import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -456,6 +457,23 @@ export class PaymentsService {
         },
         applyItem.item,
         ...composite.items,
+        buildAuditPut(tableName, context.tenantId, {
+          action: 'payment.recorded',
+          subjectType: 'PAYMENT',
+          subjectId: paymentEntity.paymentId,
+          schoolId,
+          studentId: invoice.studentId,
+          amount: dto.amount,
+          refs: {
+            invoiceIds: [invoice.invoiceId],
+            receiptNumber: paymentEntity.receiptNumber ?? undefined,
+            ledgerEntryIds: composite.ledgerEntries.map(le => le.entryId),
+          },
+          after: {
+            gateway: dto.gateway,
+            applications: applications.map(a => ({ targetType: a.targetType, amount: a.amount })),
+          },
+        }, context),
         ...sentinelItems,
       ]);
     } catch (err: any) {
@@ -470,7 +488,7 @@ export class PaymentsService {
         const ledgerLabels = applications.map((app, i) =>
           `ledger_put_${i}_${app.targetType}`,
         );
-        const labels = ['payment_put', 'invoice_apply', ...ledgerLabels, 'account_update'];
+        const labels = ['payment_put', 'invoice_apply', ...ledgerLabels, 'account_update', 'audit_put'];
         if (sentinelItems.length > 0) labels.push('idempotency_sentinel');
 
         const replayed = await this.replayOnSentinelConflict(
@@ -905,6 +923,32 @@ export class PaymentsService {
       allLedgerEntryIds.push(...composite.ledgerEntries.map(le => le.entryId));
     }
 
+    // FIN-4.2 — one audit row per student the payment touches, so each
+    // student's audit feed (GSI2) shows its share. Same transaction.
+    for (const studentId of orderedStudentIds) {
+      const studentInvoices = plan.filter(p => invoiceById.get(p.invoiceId)!.studentId === studentId);
+      const toOpening = openingAmountByStudentId.get(studentId) ?? 0;
+      transactItems.push(buildAuditPut(tableName, context.tenantId, {
+        action: 'payment.recorded',
+        subjectType: 'PAYMENT',
+        subjectId: paymentEntity.paymentId,
+        schoolId,
+        studentId,
+        amount: addMoney(...studentInvoices.map(p => p.amount), toOpening),
+        refs: {
+          invoiceIds: studentInvoices.map(p => p.invoiceId),
+          receiptNumber: paymentEntity.receiptNumber ?? undefined,
+          familyId: dto.familyId,
+        },
+        after: {
+          gateway: dto.gateway,
+          paymentAmount: dto.amount,
+          ...(toOpening > 0 ? { toOpeningBalance: toOpening } : {}),
+        },
+      }, context));
+      labels.push(`audit_put_${studentId}`);
+    }
+
     // LILI-BUG #501 — idempotency sentinel, LAST item (see the single-target
     // path for the rationale).
     if (dto.idempotencyKey) {
@@ -927,12 +971,7 @@ export class PaymentsService {
 
     // DDB hard ceiling — the schema's cap of 20 entries keeps us ≤ 62; assert
     // anyway so a future widening can't silently split the atomicity guarantee.
-    if (transactItems.length > 100) {
-      throw new Error(
-        `Multi-target payment produced ${transactItems.length} transact items; `
-        + `DDB TransactWriteItems supports at most 100.`,
-      );
-    }
+    this.assertTransactItemLimit(transactItems.length, 'This payment');
 
     try {
       await this.dynamoDBClient.transactWrite(client, transactItems);
@@ -2255,12 +2294,28 @@ export class PaymentsService {
         },
         applyItem.item,
         ...ledger.items,
+        buildAuditPut(tableName, context.tenantId, {
+          action: 'payment.completed',
+          subjectType: 'PAYMENT',
+          subjectId: payment.paymentId,
+          schoolId: payment.schoolId,
+          studentId: payment.studentId,
+          amount: payment.amount,
+          refs: {
+            invoiceIds: [payment.invoiceId],
+            receiptNumber,
+            ledgerEntryIds: [ledger.ledgerEntry.entryId],
+            gatewayTransactionId,
+          },
+          before: { status: payment.status },
+          after: { status: 'completed', gateway: payment.gateway },
+        }, context),
       ]);
     } catch (err: any) {
       const errorName = err?.name ?? '';
       if (errorName === 'TransactionCanceledException') {
         const reasons = (err?.CancellationReasons as { Code?: string; Message?: string }[] | undefined) ?? [];
-        const labels = ['payment_complete', 'invoice_apply', 'ledger_put', 'account_update'];
+        const labels = ['payment_complete', 'invoice_apply', 'ledger_put', 'account_update', 'audit_put'];
         const detail = reasons.map((r, i) => `${labels[i] ?? `op_${i}`}=${r?.Code ?? 'OK'}`).join(', ');
         this.logger.warn({
           action: 'payment.complete_transaction_cancelled',
@@ -2493,6 +2548,12 @@ export class PaymentsService {
         },
       },
       ...reversal.items,
+      this.reversalAuditPut('payment.voided', schoolId, existing, reversal.shares, {
+        reason,
+        refs: { receiptNumber: existing.receiptNumber ?? undefined },
+        before: { status: existing.status },
+        after: { status: 'cancelled' },
+      }, context),
     ];
     this.assertTransactItemLimit(transactItems.length, `Voiding payment ${existing.paymentId}`);
 
@@ -2568,6 +2629,7 @@ export class PaymentsService {
   ): Promise<{
     items: Parameters<DynamoDBClientService['transactWrite']>[1];
     studentIds: string[];
+    shares: { studentId: string; amount: number; invoiceIds: string[] }[];
   }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
@@ -2663,15 +2725,63 @@ export class PaymentsService {
       items.push(...composite.items);
     }
 
-    return { items, studentIds };
+    const shares = studentIds.map(studentId => {
+      const legs = invoiceLegs.filter(leg => targetById.get(leg.invoiceId)!.studentId === studentId);
+      return {
+        studentId,
+        amount: addMoney(...legs.map(leg => leg.amount), openingByStudentId.get(studentId) ?? 0),
+        invoiceIds: legs.map(leg => leg.invoiceId),
+      };
+    });
+
+    return { items, studentIds, shares };
   }
 
-  /** One transaction holds at most 100 items; a wider entry cap must not pass that silently. */
+  /**
+   * One audit row per reversal, not one per student: a 20-student payment's
+   * void or refund must still fit in one 100-item transaction. Each student's
+   * share is kept in `after.shares`; a single-student reversal also carries
+   * the studentId, so it appears in that student's audit feed.
+   */
+  private reversalAuditPut(
+    action: 'payment.voided' | 'payment.refunded',
+    schoolId: string,
+    payment: PaymentEntity,
+    shares: { studentId: string; amount: number; invoiceIds: string[] }[],
+    detail: {
+      reason?: string;
+      refs: Record<string, string | undefined>;
+      before: Record<string, unknown>;
+      after: Record<string, unknown>;
+    },
+    context: RequestContext,
+  ) {
+    return buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+      action,
+      subjectType: 'PAYMENT',
+      subjectId: payment.paymentId,
+      schoolId,
+      ...(shares.length === 1 ? { studentId: shares[0].studentId } : {}),
+      reason: detail.reason,
+      amount: addMoney(...shares.map(share => share.amount)),
+      refs: {
+        ...detail.refs,
+        invoiceIds: shares.flatMap(share => share.invoiceIds),
+        studentIds: shares.map(share => share.studentId),
+      },
+      before: detail.before,
+      after: { ...detail.after, shares: shares.map(({ studentId, amount }) => ({ studentId, amount })) },
+    }, context);
+  }
+
+  /** One transaction holds at most 100 items; refuse cleanly rather than half-write. */
   private assertTransactItemLimit(count: number, what: string): void {
     if (count > 100) {
-      throw new Error(
-        `${what} produced ${count} transact items; DDB TransactWriteItems supports at most 100.`,
-      );
+      throw new BadRequestException({
+        code: FinanceErrors.TRANSACTION_TOO_LARGE,
+        message: `${what} touches too many records to change in one step (${count} of at most 100). Contact support.`,
+        params: { items: count, limit: 100 },
+      });
     }
   }
 
@@ -2883,6 +2993,12 @@ export class PaymentsService {
         },
       },
       ...reversal.items,
+      this.reversalAuditPut('payment.refunded', schoolId, existing, reversal.shares, {
+        reason: refund.reason,
+        refs: { refundId: refund.id, receiptNumber: existing.receiptNumber ?? undefined },
+        before: { status: existing.status },
+        after: { status: newStatus },
+      }, context),
     ];
     // FIN-3.6 — the sentinel goes LAST, so its CancellationReasons index is known.
     if (idempotency) {

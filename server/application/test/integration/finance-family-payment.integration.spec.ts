@@ -43,7 +43,7 @@ import { DynamoDBClientService } from '../../microservices/finance/src/common/se
 import { EntityKeyBuilder, GSIKeyBuilder } from '../../microservices/finance/src/common/entities/base.entity';
 import type { InvoiceEntity } from '../../microservices/finance/src/common/entities/invoice.entity';
 import type { PaymentEntity } from '../../microservices/finance/src/common/entities/payment.entity';
-import { financeAuditStub, financeEventsStub, financeIdentityStub } from './finance-stubs';
+import { financeEventsStub, financeIdentityStub } from './finance-stubs';
 
 const ENDPOINT = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566';
 const TABLE = `edforge-finance-fb47-${Date.now()}`;
@@ -250,10 +250,9 @@ describe('FB-4.7 — multi-target family payment against local DynamoDB', () => 
 
     const identityStub = financeIdentityStub();
     const eventsStub = financeEventsStub();
-    const auditStub = financeAuditStub();
 
     // Real transact-item builders all the way down.
-    const studentAccountsService = new StudentAccountsService(ddbService, identityStub, auditStub);
+    const studentAccountsService = new StudentAccountsService(ddbService, identityStub);
     invoicesService = new InvoicesService(
       ddbService,
       eventsStub,

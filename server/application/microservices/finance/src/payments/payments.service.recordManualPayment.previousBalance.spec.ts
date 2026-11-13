@@ -284,6 +284,7 @@ describe('the principal’s scenario: prior invoice + this month + arrears, one 
       'LEDGER_ENTRY',
       'LEDGER_ENTRY',
       'update:BILLING_ACCOUNT',
+      'FINANCE_AUDIT',
       'PAYMENT_IDEMPOTENCY',
     ]);
   });
@@ -356,7 +357,7 @@ describe('a previous balance on its own, with no invoice', () => {
     const h = family();
     await pay(h);
 
-    expect(kinds(h.transactions[0])).toEqual(['PAYMENT', 'LEDGER_ENTRY', 'update:BILLING_ACCOUNT', 'PAYMENT_IDEMPOTENCY']);
+    expect(kinds(h.transactions[0])).toEqual(['PAYMENT', 'LEDGER_ENTRY', 'update:BILLING_ACCOUNT', 'FINANCE_AUDIT', 'PAYMENT_IDEMPOTENCY']);
     expect(h.elder()).toMatchObject({ balance: 20750, totalPaid: 10000, openingBalanceSettled: 10000 });
     expect(h.invoiceRow(PRIOR)).toMatchObject({ amountPaid: 0, amountDue: 4100 });
     expect(h.books()).toEqual([]);
@@ -489,6 +490,8 @@ describe('two siblings’ previous balances in one payment', () => {
       'update:BILLING_ACCOUNT',
       'LEDGER_ENTRY',
       'update:BILLING_ACCOUNT',
+      'FINANCE_AUDIT',
+      'FINANCE_AUDIT',
       'PAYMENT_IDEMPOTENCY',
     ]);
     expect(accountUpdate(h.transactions[0], YOUNGER).ExpressionAttributeValues[':toOpening']).toBe(3000);
@@ -548,8 +551,8 @@ describe('invoices and previous balances across siblings', () => {
       ]),
       ctx,
     );
-    // payment + 3 invoices + 5 ledger entries + 2 accounts + key
-    expect(h.transactions[0]).toHaveLength(12);
+    // payment + 3 invoices + 5 ledger entries + 2 accounts + 2 audit rows (one per student) + key
+    expect(h.transactions[0]).toHaveLength(14);
   });
 });
 
@@ -596,6 +599,7 @@ describe('one invoice with a previous balance', () => {
       'LEDGER_ENTRY',
       'LEDGER_ENTRY',
       'update:BILLING_ACCOUNT',
+      'FINANCE_AUDIT',
     ]);
     expect(h.invoiceRow(KARTIK)).toMatchObject({ amountPaid: 0, amountDue: 4100 });
     expect(h.elder()).toMatchObject({ balance: 30750, totalPaid: 0, openingBalanceSettled: 0 });
@@ -692,6 +696,7 @@ describe('refund of a plain single-invoice payment', () => {
       'update:INVOICE',
       'LEDGER_ENTRY',
       'update:BILLING_ACCOUNT',
+      'FINANCE_AUDIT',
     ]);
     expect(h.invoiceRow(KARTIK)).toMatchObject({ amountPaid: 0, amountDue: 4100, status: 'issued' });
     expect(h.elder()).toMatchObject({ balance: 30750, totalPaid: 0 });
@@ -756,7 +761,7 @@ describe('reversing a payment on an invoice that was cancelled afterwards', () =
 
     expect(h.invoiceRow(KARTIK)).toMatchObject({ status: 'cancelled', amountPaid: 0, amountDue: 0 });
     expect(h.elder()).toMatchObject({ balance: 26650, totalPaid: 0 });
-    const posted = h.transactions.at(-1)!.filter(i => i.Put).map(i => i.Put.Item);
+    const posted = h.transactions.at(-1)!.filter(i => i.Put?.Item?.entityType === 'LEDGER_ENTRY').map(i => i.Put.Item);
     expect(posted.map(e => [e.entryType, e.referenceId, e.debit, e.credit])).toEqual([
       ['adjustment', dto.id, 0, -1000],
       ['adjustment', KARTIK, -1000, 0],

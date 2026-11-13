@@ -64,7 +64,7 @@ describe('StudentAccountsService — keyed lookup + summary', () => {
       // Empty directory → enrichment is a no-op, keeping these cases focused.
       getStudentDirectoryBySchool: jest.fn().mockResolvedValue(new Map()),
     };
-    service = new StudentAccountsService(ddb, identity, { emit: jest.fn() } as any);
+    service = new StudentAccountsService(ddb, identity);
   });
 
   describe('list({ studentId }) — D5', () => {

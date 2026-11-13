@@ -29,11 +29,12 @@ function build(opts: { requestStatus?: string; payment?: Record<string, unknown>
   const payment = opts.payment === undefined ? { paymentId: 'pay-1', amount: 4100, refunds: [] } : opts.payment;
   const dynamoDBClient = {
     getClient: jest.fn().mockResolvedValue({}),
+    getTableName: () => 'edforge-finance-test',
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) =>
       key === request.entityKey ? request : key === EntityKeyBuilder.payment(SCHOOL, 'pay-1') ? payment : null,
     ),
-    updateItem: jest.fn(async (..._args: any[]) => ({ ...request, status: 'completed' })),
-    putItem: jest.fn(),
+    updateItemWithAudit: jest.fn(async (..._args: any[]) => ({ ...request, status: 'completed' })),
+    putItemWithAudit: jest.fn(),
     transactWrite: jest.fn(),
   };
   return { service: new RefundsService(dynamoDBClient as any), dynamoDBClient };
@@ -57,7 +58,7 @@ describe('RefundsService.complete', () => {
         params: { requested: 1000, refunded: 0 },
       },
     });
-    expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
+    expect(dynamoDBClient.updateItemWithAudit).not.toHaveBeenCalled();
   });
 
   it('is refused when the payment was refunded for less than the request', async () => {
@@ -66,7 +67,7 @@ describe('RefundsService.complete', () => {
     await expect(service.complete(SCHOOL, 'refund-1', ctx)).rejects.toMatchObject({
       response: { params: { requested: 1000, refunded: 600 } },
     });
-    expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
+    expect(dynamoDBClient.updateItemWithAudit).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -78,10 +79,20 @@ describe('RefundsService.complete', () => {
     const result = await service.complete(SCHOOL, 'refund-1', ctx);
 
     expect(result.status).toBe('completed');
-    expect(dynamoDBClient.updateItem).toHaveBeenCalledTimes(1);
-    const values = dynamoDBClient.updateItem.mock.calls[0][4] as Record<string, unknown>;
+    expect(dynamoDBClient.updateItemWithAudit).toHaveBeenCalledTimes(1);
+    const values = dynamoDBClient.updateItemWithAudit.mock.calls[0][4] as Record<string, unknown>;
     expect(values[':newStatus']).toBe('completed');
     expect(values[':expectedStatus']).toBe('processing');
+    const audit = dynamoDBClient.updateItemWithAudit.mock.calls[0][7] as any;
+    expect(audit.Put.Item).toMatchObject({
+      entityType: 'FINANCE_AUDIT',
+      action: 'refund_request.completed',
+      subjectType: 'REFUND_REQUEST',
+      subjectId: 'refund-1',
+      actorId: ctx.userId,
+      before: { status: 'processing' },
+      after: { status: 'completed' },
+    });
   });
 
   it('writes only the request: no credit note, no money moved', async () => {
@@ -89,7 +100,7 @@ describe('RefundsService.complete', () => {
 
     await service.complete(SCHOOL, 'refund-1', ctx);
 
-    expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
+    expect(dynamoDBClient.putItemWithAudit).not.toHaveBeenCalled();
     expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
   });
 
@@ -97,7 +108,7 @@ describe('RefundsService.complete', () => {
     const { service, dynamoDBClient } = build({ requestStatus: 'approved', payment: { refunds: [refund(1000)] } });
 
     await expect(service.complete(SCHOOL, 'refund-1', ctx)).rejects.toThrow(/Cannot transition/);
-    expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
+    expect(dynamoDBClient.updateItemWithAudit).not.toHaveBeenCalled();
   });
 
   it('a request whose payment is gone is a 404', async () => {

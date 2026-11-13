@@ -52,6 +52,7 @@ family POST /finance/schools/:schoolId/payments/initiate
 
 # School-wide reads
 staff GET /finance/audit/bulk-export
+staff GET /finance/schools/:schoolId/audit
 staff GET /finance/schools/:schoolId/credit-notes
 staff GET /finance/schools/:schoolId/credit-notes/:id
 staff GET /finance/schools/:schoolId/dashboard/summary

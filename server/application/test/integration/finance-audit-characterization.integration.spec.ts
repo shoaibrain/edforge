@@ -39,7 +39,7 @@ import { EntityKeyBuilder, GSIKeyBuilder } from '../../microservices/finance/src
 import { createInvoiceEntity } from '../../microservices/finance/src/common/entities/invoice.entity';
 import { localIsoDate } from '../../microservices/finance/src/common/utils/local-date.util';
 import { assertBooks, booksFigures, checkBooks, paisa, type BooksRows } from './finance-books';
-import { financeAuditStub, financeEventsStub, financeIdentityStub } from './finance-stubs';
+import { financeEventsStub, financeIdentityStub } from './finance-stubs';
 
 const ENDPOINT = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566';
 const TABLE = `edforge-finance-audit-${Date.now()}`;
@@ -235,7 +235,6 @@ describe('finance audit characterization (real local DynamoDB)', () => {
 
     const identity = financeIdentityStub({ getTenantTimezone: jest.fn().mockResolvedValue(TIME_ZONE) });
     const events = financeEventsStub();
-    const audit = financeAuditStub();
     const logo = { optimize: jest.fn(async (u: any) => u) } as any;
     let receipt = 0;
     const sequence = {
@@ -243,7 +242,7 @@ describe('finance audit characterization (real local DynamoDB)', () => {
       nextReceiptNumber: jest.fn(async () => `RCP-AUD-${String(++receipt).padStart(4, '0')}`),
     } as any;
 
-    accounts = new StudentAccountsService(ddb, identity, audit);
+    accounts = new StudentAccountsService(ddb, identity);
     invoices = new InvoicesService(
       ddb,
       events,

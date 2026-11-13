@@ -163,6 +163,10 @@ export const FinanceErrors = {
 
   // Concurrency
   CONCURRENT_UPDATE: 'CONCURRENT_UPDATE',
+  // A list cursor that does not belong to the list it was sent to.
+  INVALID_CURSOR: 'INVALID_CURSOR',
+  // One change would touch more records than a single DynamoDB transaction holds (100).
+  TRANSACTION_TOO_LARGE: 'TRANSACTION_TOO_LARGE',
 } as const;
 
 export type FinanceErrorCode = typeof FinanceErrors[keyof typeof FinanceErrors];

@@ -13,7 +13,7 @@ import * as cwActions from "aws-cdk-lib/aws-cloudwatch-actions";
 import { type Construct } from "constructs";
 import { type Table } from "aws-cdk-lib/aws-dynamodb";
 import { IdentityProvider } from "./identity-provider";
-import { LambdaService } from "./lambda-service";
+import { LambdaService, serviceLogRetention } from "./lambda-service";
 import { TenantTemplateNag } from "../cdknag/tenant-template-nag";
 import { addTemplateTag } from "../utilities/helper-functions";
 import { defaultServiceEnvironment } from "../utilities/ecs-utils";
@@ -206,6 +206,7 @@ export class TenantTemplateStack extends cdk.Stack {
               cdk.Fn.importValue(API_B_URL_EXPORT),
             ),
             layers: info.name === "finance" ? [sharpLayer] : undefined,
+            logRetention: serviceLogRetention(info.name),
           });
           // C2.5 — API-B reaches the function through a stage variable, which
           // grants nothing by itself. shared-infra (API-B) deploys first.
@@ -308,6 +309,7 @@ export class TenantTemplateStack extends cdk.Stack {
               )),
               handler: "index.scheduledHandler",
               nameSuffix: "scheduled",
+              logRetention: serviceLogRetention(info.name),
               timeout: cdk.Duration.seconds(300),
               description: `finance timers on EventBridge Scheduler (recurring billing, overdue, reconciliation, sweep), ${props.tier} tier`,
             });
@@ -343,6 +345,7 @@ export class TenantTemplateStack extends cdk.Stack {
               )),
               handler: "index.workerHandler",
               nameSuffix: "worker",
+              logRetention: serviceLogRetention(info.name),
               memorySize: 3008,
               timeout: workerTimeout,
               layers: [sharpLayer],
