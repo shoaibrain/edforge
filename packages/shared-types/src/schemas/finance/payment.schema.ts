@@ -564,6 +564,22 @@ export const createRefundSchema = z.object({
 
 export type CreateRefundDto = z.infer<typeof createRefundSchema>;
 
+/**
+ * FIN-5.7 (D-3) — what a refund does to the charge.
+ * - `return_money` (default): the charge stands and the amount is due again.
+ * - `price_reduced`: the charge is lowered by the amount and it is returned;
+ *   the balance is unchanged. Single-invoice payments only, and only while
+ *   charge adjustments are enabled.
+ */
+export const refundModeEnum = z.enum(['return_money', 'price_reduced']);
+export type RefundMode = z.infer<typeof refundModeEnum>;
+
+export const createRefundWithModeSchema = createRefundSchema.extend({
+  mode: refundModeEnum.optional(),
+});
+
+export type CreateRefundWithModeDto = z.infer<typeof createRefundWithModeSchema>;
+
 // ============================================================================
 // RECEIPT
 // ============================================================================

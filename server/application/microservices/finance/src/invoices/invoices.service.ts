@@ -6,6 +6,7 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   PayloadTooLargeException,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -30,8 +31,10 @@ import { FeeStructureEntity } from '../common/entities/fee-structure.entity';
 import { feeFamilyOf, type FeeFamilies } from '../fee-structures/fee-families';
 import { StudentAccountsService } from '../student-accounts/student-accounts.service';
 import {
+  AdjustmentIdempotencySentinel,
   InvoiceEntity,
   InvoiceLineItemData,
+  createAdjustmentIdempotencySentinel,
   createInvoiceEntity,
 } from '../common/entities/invoice.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor, encodeCursor } from '../common/entities/base.entity';
@@ -40,7 +43,9 @@ import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
 import { billingPeriodKeyOf, normaliseBillingPeriod } from '../common/utils/billing-period';
 import { assertFeesBillable, assertPeriodForPeriodicFees, sameYear } from '../fee-structures/fee-billable';
-import { addMoney, round2 as roundMoney, subMoney, sumMoney } from '../common/utils/money';
+import { addMoney, cmpMoney, round2 as roundMoney, subMoney, sumMoney } from '../common/utils/money';
+import { requestHash } from '../common/utils/request-hash';
+import { invoiceAmountCredited, invoiceAmountDue, settledStatus } from '../common/utils/invoice-amounts';
 import { needsProRate, planProRate, type ProRateDiscount, type ProRatePlan, type ProRateRefusal } from '../common/services/pro-rate.service';
 import {
   AgreementResolverService,
@@ -56,7 +61,9 @@ import type { BillingAgreementEntity } from '../common/entities/billing-agreemen
 import { createAgreementTermLockEntity } from '../common/entities/billing-agreement.entity';
 import type {
   Invoice,
+  CreateChargeAdjustmentDto,
   GenerateInvoiceDto,
+  InvoiceAdjustment,
   UpdateInvoiceDto,
   AdHocFeeType,
   BillableFeesResponse,
@@ -72,6 +79,7 @@ import type {
   InvoicePreviewLine,
   InvoicePreviewResponse,
 } from '@aibrains/shared-types';
+import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { renderInvoiceToPdfBuffer } from './invoice-pdf.renderer';
 import { agreementBlockedSkip, periodClaimSkip, proRateRefusalSkip, studentNotInSchoolSkip, type BulkPreviewDuplicate } from './bulk-generate-result';
 import { withConcurrencyLimit } from '../bulk-ops/util/concurrency-limit';
@@ -3548,6 +3556,18 @@ export class InvoicesService {
           params: { amountPaid: existing.amountPaid },
         });
       }
+      if (dto.status === 'written_off') {
+        if (existing.status === 'partially_paid' && !dto.reason) {
+          throw new BadRequestException({
+            code: FinanceErrors.STATUS_CHANGE_REASON_REQUIRED,
+            message: 'Writing off a part-paid invoice needs a reason.',
+          });
+        }
+        await assertConcessionApprover(this.identityClient, schoolId, context, 'write_off');
+      }
+      if (dto.status === 'cancelled' && existing.status === 'overdue') {
+        await assertConcessionApprover(this.identityClient, schoolId, context, 'cancel_overdue');
+      }
     }
 
     const setParts: string[] = ['updatedAt = :updatedAt', 'updatedBy = :updatedBy', '#v = #v + :one'];
@@ -3576,7 +3596,19 @@ export class InvoicesService {
         to: dto.status,
         changedAt: new Date().toISOString(),
         changedBy: context.userId,
+        ...(dto.reason ? { reason: dto.reason } : {}),
       }];
+      // FIN-5.3's gate: the reason becomes required once 7 days pass with no
+      // cancel or write-off arriving without one, counted from this line.
+      if ((dto.status === 'cancelled' || dto.status === 'written_off') && !dto.reason) {
+        this.logger.warn({
+          action: 'invoice.status_change_without_reason',
+          invoiceId,
+          schoolId,
+          tenantId: context.tenantId,
+          to: dto.status,
+        });
+      }
     }
     if (dto.status && this.isDeadStatus(dto.status)) {
       setParts.push('amountDue = :zero');
@@ -3675,7 +3707,7 @@ export class InvoicesService {
           subjectId: invoiceId,
           schoolId,
           studentId: existing.studentId,
-          reason: dto.notes,
+          reason: dto.reason ?? dto.notes,
           amount: existing.amountDue,
           refs: { invoiceNumber: existing.invoiceNumber },
           before: { status: existing.status, amountDue: existing.amountDue, amountPaid: existing.amountPaid },
@@ -3961,8 +3993,10 @@ export class InvoicesService {
       );
     }
 
-    const newAmountPaid = Math.round((invoice.amountPaid + paymentAmount) * 100) / 100;
-    const newAmountDue = Math.round(Math.max(0, invoice.grandTotal - newAmountPaid) * 100) / 100;
+    const newAmountPaid = addMoney(invoice.amountPaid, paymentAmount);
+    // FIN-5.4 — a credit lowers the charge for good: recomputing from the
+    // payments alone would bill it again (F-01).
+    const newAmountDue = invoiceAmountDue(invoice.grandTotal, newAmountPaid, invoiceAmountCredited(invoice));
     const newStatus: InvoiceEntity['status'] = newAmountDue <= 0 ? 'paid' : 'partially_paid';
     const now = new Date().toISOString();
 
@@ -4067,18 +4101,8 @@ export class InvoicesService {
       return { newStatus: invoice.status, newAmountDue: invoice.amountDue, lifecycleEnded: true };
     }
 
-    const newAmountDue = Math.round((invoice.grandTotal - newAmountPaid) * 100) / 100;
-
-    let newStatus: string;
-    if (newAmountPaid <= 0) {
-      newStatus = 'issued';
-    } else if (newAmountDue > 0) {
-      newStatus = 'partially_paid';
-    } else {
-      newStatus = 'paid';
-    }
-
-    return { newStatus, newAmountDue, lifecycleEnded: false };
+    const newAmountDue = invoiceAmountDue(invoice.grandTotal, newAmountPaid, invoiceAmountCredited(invoice));
+    return { newStatus: settledStatus(newAmountPaid, newAmountDue), newAmountDue, lifecycleEnded: false };
   }
 
   /**
@@ -4097,7 +4121,7 @@ export class InvoicesService {
     newAmountPaid: number;
     newAmountDue: number;
   } {
-    const newAmountPaid = Math.max(0, invoice.amountPaid - reversalAmount);
+    const newAmountPaid = Math.max(0, subMoney(invoice.amountPaid, reversalAmount));
     const { newStatus, newAmountDue, lifecycleEnded } = this.deriveReversalOutcome(
       invoice,
       newAmountPaid,
@@ -4143,6 +4167,311 @@ export class InvoicesService {
       newAmountPaid: Math.round(newAmountPaid * 100) / 100,
       newAmountDue: lifecycleEnded ? newAmountDue : Math.round(Math.max(0, newAmountDue) * 100) / 100,
     };
+  }
+
+  /**
+   * FIN-5.5 — the invoice Update that lowers a charge: `amountCredited` grows
+   * by the adjustment, `amountPaid` shrinks by `paidReduction` (a refund with
+   * adjustment, FIN-5.7), and `amountDue` and the status follow. A charge
+   * lowered to nothing owing is `paid`; an overdue one still owing stays
+   * overdue. Returned unexecuted, for the caller's transaction.
+   */
+  buildChargeCreditTransactItem(
+    invoice: InvoiceEntity,
+    adjustment: InvoiceAdjustment,
+    context: RequestContext,
+    opts: { paidReduction?: number } = {},
+  ): {
+    item: NonNullable<TransactWriteCommandInput['TransactItems']>[number];
+    newStatus: InvoiceEntity['status'];
+    newAmountPaid: number;
+    newAmountCredited: number;
+    newAmountDue: number;
+  } {
+    const newAmountPaid = subMoney(invoice.amountPaid, opts.paidReduction ?? 0);
+    const newAmountCredited = addMoney(invoiceAmountCredited(invoice), adjustment.amount);
+    const newAmountDue = invoiceAmountDue(invoice.grandTotal, newAmountPaid, newAmountCredited);
+    const newStatus: InvoiceEntity['status'] = cmpMoney(newAmountDue, 0) <= 0
+      ? 'paid'
+      : invoice.status === 'overdue' ? 'overdue' : settledStatus(newAmountPaid, newAmountDue);
+    const statusChanged = newStatus !== invoice.status;
+
+    const values: Record<string, unknown> = {
+      ':amountPaid': newAmountPaid,
+      ':amountCredited': newAmountCredited,
+      ':amountDue': newAmountDue,
+      ':newStatus': newStatus,
+      ':gsi1sk': GSIKeyBuilder.entitySort('INVOICE', `${newStatus}#${invoice.dueDate}`),
+      ':now': adjustment.createdAt,
+      ':one': 1,
+      ':emptyList': [],
+      ':adjustment': [adjustment],
+      ':currentVersion': invoice.version,
+      ':expectedStatus': invoice.status,
+    };
+    if (statusChanged) {
+      values[':historyEntry'] = [
+        { from: invoice.status, to: newStatus, changedAt: adjustment.createdAt, changedBy: context.userId, reason: adjustment.reason },
+      ];
+    }
+
+    return {
+      item: {
+        Update: {
+          TableName: this.dynamoDBClient.getTableName(),
+          Key: { tenantId: invoice.tenantId, entityKey: invoice.entityKey },
+          UpdateExpression:
+            'SET amountPaid = :amountPaid, amountCredited = :amountCredited, amountDue = :amountDue, '
+            + '#status = :newStatus, gsi1sk = :gsi1sk, updatedAt = :now, #v = #v + :one, '
+            + 'adjustments = list_append(if_not_exists(adjustments, :emptyList), :adjustment)'
+            + (statusChanged ? ', statusHistory = list_append(if_not_exists(statusHistory, :emptyList), :historyEntry)' : ''),
+          ExpressionAttributeValues: values,
+          ExpressionAttributeNames: { '#status': 'status', '#v': 'version' },
+          ConditionExpression: '#v = :currentVersion AND #status = :expectedStatus',
+        },
+      },
+      newStatus,
+      newAmountPaid,
+      newAmountCredited,
+      newAmountDue,
+    };
+  }
+
+  /**
+   * FIN-5.5 — lower an issued charge (D-3 "price reduced"). One transaction:
+   * the invoice (`amountCredited += amount`), a ledger `adjustment` with a
+   * NEGATIVE debit (no money moved, so `totalPaid` is untouched), the
+   * account, the audit row and the idempotency sentinel. At most what is
+   * still due can be taken off. Off unless FINANCE_CHARGE_ADJUSTMENTS_ENABLED.
+   */
+  async adjustCharge(
+    schoolId: string,
+    invoiceId: string,
+    dto: CreateChargeAdjustmentDto,
+    context: RequestContext,
+  ): Promise<Invoice> {
+    if (process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED !== 'true') {
+      throw new NotFoundException({
+        code: FinanceErrors.CHARGE_ADJUSTMENTS_DISABLED,
+        message: 'Charge adjustments are not enabled.',
+      });
+    }
+    await assertConcessionApprover(this.identityClient, schoolId, context, 'charge_adjustment');
+
+    const hash = requestHash({ invoiceId, amount: dto.amount, reason: dto.reason });
+    const replayed = await this.replayChargeAdjustment(schoolId, dto.idempotencyKey, hash, context);
+    if (replayed) return replayed;
+
+    const { invoice, account } = await this.readAdjustableInvoice(schoolId, invoiceId, dto.amount, context);
+    const adjustment: InvoiceAdjustment = {
+      id: uuid(),
+      amount: dto.amount,
+      reason: dto.reason,
+      source: 'charge_adjustment',
+      createdAt: new Date().toISOString(),
+      createdBy: context.userId,
+    };
+    const { items: adjustmentItems, credit } = await this.buildChargeAdjustmentItems(invoice, account, adjustment, {}, context);
+    const items: NonNullable<TransactWriteCommandInput['TransactItems']> = [
+      ...adjustmentItems,
+      {
+        Put: {
+          TableName: this.dynamoDBClient.getTableName(),
+          Item: createAdjustmentIdempotencySentinel(context.tenantId, schoolId, {
+            idempotencyKey: dto.idempotencyKey,
+            invoiceId,
+            adjustmentId: adjustment.id,
+            requestHash: hash,
+            userId: context.userId,
+          }) as unknown as Record<string, unknown>,
+          ConditionExpression: 'attribute_not_exists(entityKey)',
+        },
+      },
+    ];
+
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    try {
+      await this.dynamoDBClient.transactWrite(client, items);
+    } catch (err: any) {
+      if ((err?.name ?? '') !== 'TransactionCanceledException') throw err;
+      const reasons = (err?.CancellationReasons as { Code?: string }[] | undefined) ?? [];
+      if (reasons[items.length - 1]?.Code === 'ConditionalCheckFailed') {
+        const again = await this.replayChargeAdjustment(schoolId, dto.idempotencyKey, hash, context);
+        if (again) return again;
+      }
+      const detail = reasons.map((r, i) => `op_${i}=${r?.Code ?? 'OK'}`).join(', ');
+      this.logger.warn({ action: 'invoice.charge_adjustment_cancelled', invoiceId, schoolId, detail });
+      throw new ConflictException({
+        code: FinanceErrors.CONCURRENT_UPDATE,
+        message: `Adjustment rolled back: nothing was changed. Reasons: ${detail}. Please retry.`,
+      });
+    }
+
+    this.logger.log({ action: 'invoice.charge_adjusted', invoiceId, schoolId, amount: dto.amount, adjustmentId: adjustment.id });
+    return this.afterChargeAdjusted(schoolId, invoice, adjustment, credit, context);
+  }
+
+  /**
+   * FIN-5.5 — the invoice and its billing account for a charge adjustment,
+   * read consistently. Refuses an invoice that is not issued, partially paid
+   * or overdue, an amount above what is due, and a posted invoice whose
+   * account is missing. `check` runs on the invoice before the account read.
+   */
+  async readAdjustableInvoice(
+    schoolId: string,
+    invoiceId: string,
+    amount: number,
+    context: RequestContext,
+    check?: (invoice: InvoiceEntity) => void,
+  ): Promise<{ invoice: InvoiceEntity; account: BillingAccountEntity }> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const invoice = await this.dynamoDBClient.getItem<InvoiceEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.invoice(schoolId, invoiceId),
+      { consistentRead: true },
+    );
+    if (!invoice) throw new NotFoundException({ code: FinanceErrors.INVOICE_NOT_FOUND, message: `Invoice ${invoiceId} not found` });
+
+    if (!LEDGER_POSTED_STATUSES.has(invoice.status)) {
+      throw new BadRequestException({
+        code: FinanceErrors.INVOICE_NOT_ADJUSTABLE,
+        message: `Cannot adjust the charge of a ${invoice.status} invoice. It must be issued, partially paid or overdue.`,
+        params: { status: invoice.status },
+      });
+    }
+    if (cmpMoney(amount, invoice.amountDue) > 0) {
+      throw new BadRequestException({
+        code: FinanceErrors.ADJUSTMENT_EXCEEDS_AMOUNT_DUE,
+        message: `The adjustment (${amount}) is more than the amount due (${invoice.amountDue}).`,
+        params: { amount, amountDue: invoice.amountDue },
+      });
+    }
+    check?.(invoice);
+
+    const account = await this.dynamoDBClient.getItem<BillingAccountEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.billingAccount(schoolId, invoice.studentId),
+      { consistentRead: true },
+    );
+    if (!account) {
+      this.logger.error({ action: 'invoice.account_missing_for_posted_invoice', invoiceId, studentId: invoice.studentId });
+      throw new InternalServerErrorException({
+        code: FinanceErrors.ACCOUNT_MISSING_FOR_POSTED_INVOICE,
+        message: `Invoice ${invoice.invoiceNumber} is posted but its billing account is missing; nothing was changed`,
+      });
+    }
+
+    return { invoice, account };
+  }
+
+  /**
+   * FIN-5.5 — the items that lower a charge: the invoice Update, a ledger
+   * `adjustment` with a NEGATIVE debit and its one account Update, and the
+   * `invoice.charge_adjusted` audit row. The caller adds its own items (an
+   * idempotency sentinel, a credit note) and writes them in one transaction.
+   */
+  async buildChargeAdjustmentItems(
+    invoice: InvoiceEntity,
+    account: BillingAccountEntity,
+    adjustment: InvoiceAdjustment,
+    refs: Record<string, string>,
+    context: RequestContext,
+  ): Promise<{
+    items: NonNullable<TransactWriteCommandInput['TransactItems']>;
+    credit: ReturnType<InvoicesService['buildChargeCreditTransactItem']>;
+  }> {
+    const credit = this.buildChargeCreditTransactItem(invoice, adjustment, context);
+    const ledger = await this.studentAccountsService.buildCompositeLedgerTransactItems(
+      account,
+      [{
+        entryType: 'adjustment',
+        referenceId: invoice.invoiceId,
+        description: `Charge on invoice ${invoice.invoiceNumber} lowered: ${adjustment.reason}`,
+        debit: -adjustment.amount,
+        credit: 0,
+      }],
+      context,
+    );
+    return {
+      credit,
+      items: [
+        credit.item,
+        ...ledger.items,
+        buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+          action: 'invoice.charge_adjusted',
+          subjectType: 'INVOICE',
+          subjectId: invoice.invoiceId,
+          schoolId: invoice.schoolId,
+          studentId: invoice.studentId,
+          reason: adjustment.reason,
+          amount: adjustment.amount,
+          refs: { invoiceNumber: invoice.invoiceNumber, adjustmentId: adjustment.id, ...refs },
+          before: { status: invoice.status, amountDue: invoice.amountDue, amountCredited: invoiceAmountCredited(invoice) },
+          after: { status: credit.newStatus, amountDue: credit.newAmountDue, amountCredited: credit.newAmountCredited },
+        }, context),
+      ],
+    };
+  }
+
+  /** FIN-5.5 — after the adjustment committed: the status event, and the invoice as it now stands. */
+  afterChargeAdjusted(
+    schoolId: string,
+    invoice: InvoiceEntity,
+    adjustment: InvoiceAdjustment,
+    credit: ReturnType<InvoicesService['buildChargeCreditTransactItem']>,
+    context: RequestContext,
+  ): Invoice {
+    if (credit.newStatus !== invoice.status) {
+      this.eventsService.publishInvoiceStatusChanged(context.tenantId, schoolId, invoice.invoiceId, invoice.status, credit.newStatus)
+        .catch(e => this.logger.error(`Failed to publish InvoiceStatusChanged: ${e.message}`));
+    }
+    return invoiceEntityToDto({
+      ...invoice,
+      amountPaid: credit.newAmountPaid,
+      amountCredited: credit.newAmountCredited,
+      amountDue: credit.newAmountDue,
+      status: credit.newStatus,
+      adjustments: [...(invoice.adjustments ?? []), adjustment],
+      version: invoice.version + 1,
+      updatedAt: adjustment.createdAt,
+    });
+  }
+
+  /**
+   * FIN-5.5 — the response for an adjustment key already used: the invoice
+   * as it stands now. The same key for another invoice, amount or reason is
+   * refused. Null when the key is unused.
+   */
+  private async replayChargeAdjustment(
+    schoolId: string,
+    idempotencyKey: string,
+    hash: string,
+    context: RequestContext,
+  ): Promise<Invoice | null> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const sentinel = await this.dynamoDBClient.getItem<AdjustmentIdempotencySentinel>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.adjustmentIdempotency(schoolId, idempotencyKey),
+    );
+    if (!sentinel) return null;
+    if (sentinel.requestHash !== hash) {
+      throw new ConflictException({
+        code: FinanceErrors.IDEMPOTENCY_KEY_REUSED,
+        message: 'This idempotency key already posted a different adjustment. Send a new key for a changed adjustment.',
+        params: { invoiceId: sentinel.invoiceId, adjustmentId: sentinel.adjustmentId },
+      });
+    }
+    const invoice = await this.dynamoDBClient.getItem<InvoiceEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.invoice(schoolId, sentinel.invoiceId),
+    );
+    if (!invoice) return null;
+    this.logger.log({ action: 'invoice.charge_adjustment_idempotent_replay', schoolId, invoiceId: sentinel.invoiceId, adjustmentId: sentinel.adjustmentId });
+    return invoiceEntityToDto(invoice);
   }
 
   /**
@@ -5540,7 +5869,7 @@ export class InvoicesService {
     const escapeCsv = (s: string) => `"${(s || '').replace(/"/g, '""')}"`;
 
     // CSV header
-    yield 'Invoice #,Student,Grand Total,Amount Paid,Amount Due,Status,Due Date,Issued Date,Academic Year\n';
+    yield 'Invoice #,Student,Grand Total,Credits/Adjustments,Amount Paid,Amount Due,Status,Due Date,Issued Date,Academic Year\n';
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
@@ -5566,7 +5895,7 @@ export class InvoicesService {
 
       for (const entity of result.items) {
         if (totalRows >= MAX_ROWS) break;
-        yield `${escapeCsv(entity.invoiceNumber)},${escapeCsv(entity.studentName)},${entity.grandTotal},${entity.amountPaid},${entity.amountDue},${escapeCsv(entity.status)},${escapeCsv(entity.dueDate)},${escapeCsv(entity.issuedDate)},${escapeCsv(entity.academicYear || '')}\n`;
+        yield `${escapeCsv(entity.invoiceNumber)},${escapeCsv(entity.studentName)},${entity.grandTotal},${entity.amountCredited ?? 0},${entity.amountPaid},${entity.amountDue},${escapeCsv(entity.status)},${escapeCsv(entity.dueDate)},${escapeCsv(entity.issuedDate)},${escapeCsv(entity.academicYear || '')}\n`;
         totalRows++;
       }
 
@@ -5675,7 +6004,7 @@ export class InvoicesService {
     const allowed: Record<string, string[]> = {
       draft: ['cancelled'],
       issued: ['overdue', 'cancelled'],
-      partially_paid: ['overdue', 'cancelled'],
+      partially_paid: ['overdue', 'cancelled', 'written_off'],
       overdue: ['written_off', 'cancelled'],
       paid: [],
       cancelled: [],

@@ -129,9 +129,35 @@ export const FinanceErrors = {
   STATEMENT_INVALID_PERIOD: 'STATEMENT_INVALID_PERIOD',
 
   // Credit note errors
-  // Applying a credit note is refused until the invoice carries an
-  // `amountCredited` that payments respect — see `CreditNotesService.apply`.
-  CREDIT_NOTE_APPLY_DISABLED: 'CREDIT_NOTE_APPLY_DISABLED',
+  CREDIT_NOTE_NOT_FOUND: 'CREDIT_NOTE_NOT_FOUND',
+  // Only an active credit note can be applied.
+  CREDIT_NOTE_NOT_ACTIVE: 'CREDIT_NOTE_NOT_ACTIVE',
+  // More than the note has left.
+  CREDIT_NOTE_BALANCE_EXCEEDED: 'CREDIT_NOTE_BALANCE_EXCEEDED',
+  // A credit note applies only to its own student's invoices.
+  CREDIT_NOTE_STUDENT_MISMATCH: 'CREDIT_NOTE_STUDENT_MISMATCH',
+  // A credit note applies only in the invoice's currency.
+  CREDIT_NOTE_CURRENCY_MISMATCH: 'CREDIT_NOTE_CURRENCY_MISMATCH',
+  // Before its effectiveDate, in the school's time zone.
+  CREDIT_NOTE_NOT_EFFECTIVE: 'CREDIT_NOTE_NOT_EFFECTIVE',
+  // After its expiryDate, in the school's time zone.
+  CREDIT_NOTE_EXPIRED: 'CREDIT_NOTE_EXPIRED',
+  // V1 applies only scholarship, grant and fee_waiver notes.
+  CREDIT_NOTE_TYPE_NOT_APPLICABLE: 'CREDIT_NOTE_TYPE_NOT_APPLICABLE',
+  // FIN-5.5 — charge adjustments are off (FINANCE_CHARGE_ADJUSTMENTS_ENABLED).
+  CHARGE_ADJUSTMENTS_DISABLED: 'CHARGE_ADJUSTMENTS_DISABLED',
+  // Only an issued, partially paid or overdue invoice's charge can be lowered.
+  INVOICE_NOT_ADJUSTABLE: 'INVOICE_NOT_ADJUSTABLE',
+  // An adjustment may lower the charge by at most what is still due.
+  ADJUSTMENT_EXCEEDS_AMOUNT_DUE: 'ADJUSTMENT_EXCEEDS_AMOUNT_DUE',
+  // FIN-5.7 — a "price reduced" refund needs a payment that went to one invoice.
+  REFUND_ADJUSTMENT_SINGLE_INVOICE_ONLY: 'REFUND_ADJUSTMENT_SINGLE_INVOICE_ONLY',
+  // A cancel or write-off that must say why (FIN-5.10 part-paid write-off; FIN-5.3 all).
+  STATUS_CHANGE_REASON_REQUIRED: 'STATUS_CHANGE_REASON_REQUIRED',
+  // Concessions (write-off, overdue cancel, charge adjustment, price-reduced
+  // refund, credit-note create, reversal on a written-off invoice) need a
+  // Principal or TenantAdmin; `params.action` names which one.
+  APPROVER_REQUIRED: 'APPROVER_REQUIRED',
   // A refund request is completed only after its payment was refunded.
   REFUND_REQUEST_PAYMENT_NOT_REFUNDED: 'REFUND_REQUEST_PAYMENT_NOT_REFUNDED',
 

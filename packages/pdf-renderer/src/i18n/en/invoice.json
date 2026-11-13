@@ -21,6 +21,7 @@
   "totalTax": "Total tax",
   "totalDiscount": "Total discount",
   "grandTotal": "Grand total",
+  "amountCredited": "Credits/adjustments",
   "amountPaid": "Paid",
   "amountDue": "Due",
   "thisInvoice": "This invoice",

@@ -266,7 +266,8 @@
           "ANALYTICS_ENABLED": "true",
           "PDF_TIMING_ENABLED": "false",
           "BULK_PDF_CONCURRENCY": "8",
-          "BILLING_AGREEMENTS_ENABLED": "true"
+          "BILLING_AGREEMENTS_ENABLED": "true",
+          "FINANCE_CHARGE_ADJUSTMENTS_ENABLED": "false"
         }
       }
     ]

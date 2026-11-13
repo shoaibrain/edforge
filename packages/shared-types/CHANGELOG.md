@@ -11,6 +11,8 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ### Changed
 - The sync bulk-generate result's `errors` is `{ studentId, reason }[]` (`bulkGenerateErrorSchema`); it was `string[]`.
+- `applyCreditNoteSchema` requires `idempotencyKey` (uuid). A client that applies credit notes sends one per apply and reuses it on retry.
+- `createCreditNoteSchema.type` accepts only `scholarship`, `grant` and `fee_waiver` (`creditNoteCreateTypeEnum`). `creditNoteTypeEnum` keeps `refund` and `adjustment`, so older notes still parse.
 
 ### Notes for consumers
 - Not published yet: the finance service resolves the workspace copy. A frontend that imports these types needs the next minor published first.

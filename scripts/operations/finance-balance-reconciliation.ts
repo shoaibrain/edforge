@@ -20,7 +20,13 @@
  *   REVERSAL_WITHOUT_DEBIT  a cancel reversal exists only for an invoice that
  *                         was posted
  *   CREDIT_NOT_REFLECTED  every credit-note application is recorded on its
- *                         target invoice as `amountCredited`
+ *                         target invoice: as its `credit_note` adjustments
+ *                         (FIN-5.11), or as `amountCredited` on a row written
+ *                         before adjustments were listed
+ *   ADJUSTMENTS_VS_CREDITED  an invoice that lists its adjustments has
+ *                         Σ adjustments[].amount === amountCredited: every
+ *                         lowering of the charge is itemised, and nothing
+ *                         itemised went missing from the figure that nets it
  *   OPENING_LEGS_VS_COUNTER  openingBalanceSettled === Σ previous-balance legs
  *                         of the account's completed payments
  *   ACCOUNT_SCHOOL_MISMATCH  a student has billing accounts at one school only,
@@ -104,6 +110,7 @@ export type Check =
   | 'CANCELLED_STILL_OWED'
   | 'REVERSAL_WITHOUT_DEBIT'
   | 'CREDIT_NOT_REFLECTED'
+  | 'ADJUSTMENTS_VS_CREDITED'
   | 'OPENING_LEGS_VS_COUNTER'
   | 'ACCOUNT_SCHOOL_MISMATCH'
   | 'BILLING_PERIOD_KEY_MISSING'
@@ -143,8 +150,10 @@ export interface InvoiceRow {
   grandTotal: number;
   amountPaid: number;
   amountDue: number;
-  /** Not on the entity yet; read when present so the check survives the fix. */
+  /** FIN-5.4 — every lowering of the charge: adjustments, price-reduced refunds, credit notes. */
   amountCredited?: number;
+  /** FIN-5.5 — each lowering, with what caused it. */
+  adjustments?: { amount: number; source: string; refId?: string }[];
   billingPeriod?: string;
   billingPeriodKey?: string;
   createdAt?: string;
@@ -308,7 +317,11 @@ export function reconcile(
   const invoiceById = new Map(invoices.map((inv) => [inv.invoiceId, inv]));
   for (const [invoiceId, applied] of creditedByInvoice) {
     const inv = invoiceById.get(invoiceId);
-    const recorded = inv?.amountCredited ?? 0;
+    // amountCredited also carries charge adjustments and price-reduced
+    // refunds, so only the credit-note share is compared when it is listed.
+    const recorded = inv?.adjustments
+      ? inv.adjustments.filter((a) => a.source === 'credit_note').reduce((sum, a) => sum + a.amount, 0)
+      : inv?.amountCredited ?? 0;
     if (differs(recorded, applied)) {
       violations.push({
         check: 'CREDIT_NOT_REFLECTED',
@@ -399,6 +412,24 @@ export function reconcile(
           (inv.amountCredited ? ` − amountCredited ${inv.amountCredited}` : '') +
           ` ≠ amountDue — a credit applied without a recorded amountCredited reads this way`,
       });
+    }
+
+    if (inv.adjustments) {
+      const itemised = inv.adjustments.reduce((sum, a) => sum + a.amount, 0);
+      if (differs(itemised, inv.amountCredited ?? 0)) {
+        violations.push({
+          check: 'ADJUSTMENTS_VS_CREDITED',
+          tenantId: inv.tenantId,
+          invoiceId: inv.invoiceId,
+          schoolId: inv.schoolId,
+          studentId: inv.studentId,
+          expected: round2(itemised),
+          actual: round2(inv.amountCredited ?? 0),
+          detail:
+            `${inv.invoiceNumber ?? inv.invoiceId}: ${inv.adjustments.length} adjustment(s) total ${round2(itemised)} ` +
+            `but amountCredited is ${round2(inv.amountCredited ?? 0)}`,
+        });
+      }
     }
 
     if (!dead && !posted) {

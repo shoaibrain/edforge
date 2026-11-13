@@ -232,6 +232,38 @@ describe('DashboardService — FB-0.1(d) overdue exposure includes past-due part
   });
 });
 
+describe('DashboardService — credits are netted out of invoiced (FIN-5.5)', () => {
+  it('4,000 invoice, 1,000 credited, 3,000 paid → 100% collected, nothing outstanding', async () => {
+    const ddb = makeMockDdb();
+    const service = new DashboardService(ddb as never);
+    mockInvoicePage(ddb, [
+      makeInvoiceItem({ status: 'paid', grandTotal: 4000, amountCredited: 1000, amountPaid: 3000, amountDue: 0, gradeLevel: '5' }),
+    ]);
+
+    const summary = await service.getSummary(SCHOOL, CTX);
+
+    expect(summary.totalInvoiced).toBe(3000);
+    expect(summary.totalCollected).toBe(3000);
+    expect(summary.collectionRate).toBe(100);
+    expect(summary.outstanding).toBe(0);
+    expect(summary.byGradeLevel).toEqual([expect.objectContaining({ gradeLevel: '5', totalInvoiced: 3000, outstanding: 0 })]);
+  });
+
+  it('a part-credited, part-paid invoice: outstanding is what is still due', async () => {
+    const ddb = makeMockDdb();
+    const service = new DashboardService(ddb as never);
+    mockInvoicePage(ddb, [
+      makeInvoiceItem({ status: 'partially_paid', dueDate: '2099-12-31', grandTotal: 4000, amountCredited: 1000, amountPaid: 1500, amountDue: 1500 }),
+    ]);
+
+    const summary = await service.getSummary(SCHOOL, CTX);
+
+    expect(summary.totalInvoiced).toBe(3000);
+    expect(summary.collectionRate).toBe(50);
+    expect(summary.outstanding).toBe(1500);
+  });
+});
+
 describe('DashboardService — FB-0.3(b) excludeDrafts (default TRUE) + draftTotals', () => {
   let ddb: ReturnType<typeof makeMockDdb>;
   let service: DashboardService;

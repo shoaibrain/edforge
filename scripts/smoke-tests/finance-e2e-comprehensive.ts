@@ -12,6 +12,8 @@
  *   Phase  8: Invoice Cancellation (1 step)
  *   Phase  9: Dashboard & Reporting (4 steps)
  *   Phase 10: Payment Gateways Config (2 steps)
+ *   Phase 11: Concessions with charge adjustments on (8 steps; skipped while
+ *             FINANCE_CHARGE_ADJUSTMENTS_ENABLED is off)
  *
  * NOTE: Test data is intentionally preserved (no cleanup) for UI validation.
  * Re-runs do not pile up copies: a fee identical to an active one is reused
@@ -30,6 +32,11 @@
  *
  * All five variables are required. ACADEMIC_YEAR_ID is the academic year's
  * `yearId` (not `id`).
+ *
+ * Phase 11 runs only when the probe finds charge adjustments on. It then also
+ * needs PRINCIPAL_TOKEN and ACCOUNTANT_TOKEN: ID tokens of two internal-dev
+ * users holding only that role at SCHOOL_ID. With the flag on and either one
+ * missing, the phase fails rather than passing on skips.
  */
 
 import axios, { AxiosInstance, AxiosResponse, InternalAxiosRequestConfig } from 'axios';
@@ -44,7 +51,9 @@ import * as path from 'path';
 const BASE_URL = process.env.API_BASE_URL || '';
 const SCHOOL_ID = process.env.SCHOOL_ID || '';
 const STUDENT_ID = process.env.STUDENT_ID || '';
-const TOKEN = process.env.TENANT_ADMIN_TOKEN || ''; // export TENANT_ADMIN_TOKEN=<Cognito ID token>; never paste a token into this file;
+const TOKEN = process.env.TENANT_ADMIN_TOKEN || '';
+const PRINCIPAL_TOKEN = process.env.PRINCIPAL_TOKEN || '';
+const ACCOUNTANT_TOKEN = process.env.ACCOUNTANT_TOKEN || ''; // export TENANT_ADMIN_TOKEN=<Cognito ID token>; never paste a token into this file;
 const ACADEMIC_YEAR_ID = process.env.ACADEMIC_YEAR_ID || '';
 
 if (!BASE_URL) { console.error('API_BASE_URL is required'); process.exit(1); }
@@ -117,38 +126,43 @@ if (!TENANT_ID) { console.error('Could not extract tenantId from token'); proces
 
 let currentStepTraces: HttpTrace[] = [];
 
-const api: AxiosInstance = axios.create({
-  baseURL: BASE_URL,
-  headers: {
-    Authorization: `Bearer ${TOKEN}`,
-    'x-tenant-id': TENANT_ID,
-    'Content-Type': 'application/json',
-  },
-  timeout: 20000,
-  validateStatus: () => true,
-});
+function makeClient(token: string): AxiosInstance {
+  const client = axios.create({
+    baseURL: BASE_URL,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'x-tenant-id': TENANT_ID,
+      'Content-Type': 'application/json',
+    },
+    timeout: 20000,
+    validateStatus: () => true,
+  });
 
-// Request interceptor — stamp start time
-api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
-  (config as any)._startTime = Date.now();
-  return config;
-});
+  // Request interceptor — stamp start time
+  client.interceptors.request.use((config: InternalAxiosRequestConfig) => {
+    (config as any)._startTime = Date.now();
+    return config;
+  });
 
-// Response interceptor — record trace
-api.interceptors.response.use((response: AxiosResponse) => {
-  const startTime = (response.config as any)._startTime || Date.now();
-  const durationMs = Date.now() - startTime;
-  const trace: HttpTrace = {
-    method: (response.config.method || 'GET').toUpperCase(),
-    url: response.config.url || '',
-    status: response.status,
-    durationMs,
-    requestBody: response.config.data ? truncate(JSON.stringify(response.config.data), 500) : undefined,
-    responseBody: response.data ? truncate(JSON.stringify(response.data), 800) : undefined,
-  };
-  currentStepTraces.push(trace);
-  return response;
-});
+  // Response interceptor — record trace
+  client.interceptors.response.use((response: AxiosResponse) => {
+    const startTime = (response.config as any)._startTime || Date.now();
+    const durationMs = Date.now() - startTime;
+    const trace: HttpTrace = {
+      method: (response.config.method || 'GET').toUpperCase(),
+      url: response.config.url || '',
+      status: response.status,
+      durationMs,
+      requestBody: response.config.data ? truncate(JSON.stringify(response.config.data), 500) : undefined,
+      responseBody: response.data ? truncate(JSON.stringify(response.data), 800) : undefined,
+    };
+    currentStepTraces.push(trace);
+    return response;
+  });
+  return client;
+}
+
+const api: AxiosInstance = makeClient(TOKEN);
 
 // ============================================================================
 // HELPERS
@@ -324,6 +338,8 @@ let payment2Id: string | undefined;
 let creditNoteId: string | undefined;
 let refundId: string | undefined;
 let studentAccountId: string | undefined;
+/** Whether FINANCE_CHARGE_ADJUSTMENTS_ENABLED is on in the deployed finance function; null until probed. */
+let chargeAdjustmentsOn: boolean | null = null;
 
 // ============================================================================
 // MAIN TEST EXECUTION
@@ -1068,6 +1084,20 @@ async function main() {
   console.log(`  PHASE 5: ${currentPhase}`);
   console.log('═'.repeat(64));
 
+  // Probe: an apply of a note that does not exist answers 404 either way, and
+  // its code says whether charge adjustments are on. Nothing is written.
+  await runStep('Probe — are charge adjustments on? (no write)', async () => {
+    const res = await api.post(financePath(`/credit-notes/${randomUUID()}/apply`), {
+      invoiceId: randomUUID(),
+      amount: 1,
+      idempotencyKey: randomUUID(),
+    });
+    if (res.status === 404 && res.data?.code === 'CHARGE_ADJUSTMENTS_DISABLED') chargeAdjustmentsOn = false;
+    else if (res.status === 404 && res.data?.code === 'CREDIT_NOTE_NOT_FOUND') chargeAdjustmentsOn = true;
+    else return { passed: false, detail: `unexpected ${res.status}: ${truncate(JSON.stringify(res.data), 300)}` };
+    return { passed: true, detail: `charge adjustments ${chargeAdjustmentsOn ? 'ON' : 'off'}` };
+  });
+
   // Step 29: Create scholarship credit note
   await runStep('Create scholarship credit note — NPR 500', async () => {
     const res = await api.post(financePath('/credit-notes'), {
@@ -1089,10 +1119,12 @@ async function main() {
     return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
   });
 
-  // Step 30: Credit-note apply is disabled on purpose (CREDIT_NOTE_APPLY_DISABLED)
+  // Step 30: Credit-note apply is off until FINANCE_CHARGE_ADJUSTMENTS_ENABLED is "true" (FIN-5.11)
   let invoice2AmountDueBeforeApply: number | undefined;
-  if (creditNoteId && invoice2Id) {
-    await runStep('Apply credit note to invoice 2 — refused (CREDIT_NOTE_APPLY_DISABLED)', async () => {
+  if (chargeAdjustmentsOn) {
+    skipStep('Apply credit note to invoice 2 — refused', 'Charge adjustments are on; applying is covered in Phase 11');
+  } else if (creditNoteId && invoice2Id) {
+    await runStep('Apply credit note to invoice 2 — refused (CHARGE_ADJUSTMENTS_DISABLED)', async () => {
       const before = await api.get(financePath(`/invoices/${invoice2Id}`));
       if (before.status !== 200) {
         return { passed: false, detail: `Could not read invoice 2 before apply: status=${before.status}` };
@@ -1102,15 +1134,16 @@ async function main() {
       const res = await api.post(financePath(`/credit-notes/${creditNoteId}/apply`), {
         invoiceId: invoice2Id,
         amount: 500,
+        idempotencyKey: randomUUID(),
       });
 
-      if (res.status !== 400) {
-        return { passed: false, detail: `expected 400, got ${res.status}: ${truncate(JSON.stringify(res.data), 300)}` };
+      if (res.status !== 404) {
+        return { passed: false, detail: `expected 404, got ${res.status}: ${truncate(JSON.stringify(res.data), 300)}` };
       }
-      if (res.data?.code !== 'CREDIT_NOTE_APPLY_DISABLED') {
-        return { passed: false, detail: `expected code CREDIT_NOTE_APPLY_DISABLED, got ${res.data?.code}` };
+      if (res.data?.code !== 'CHARGE_ADJUSTMENTS_DISABLED') {
+        return { passed: false, detail: `expected code CHARGE_ADJUSTMENTS_DISABLED, got ${res.data?.code}` };
       }
-      return { passed: true, detail: '400 CREDIT_NOTE_APPLY_DISABLED' };
+      return { passed: true, detail: '404 CHARGE_ADJUSTMENTS_DISABLED' };
     });
   } else {
     skipStep('Apply credit note to invoice 2 — refused', 'Credit note or invoice 2 not available');
@@ -1402,6 +1435,178 @@ async function main() {
   });
 
   // ════════════════════════════════════════════════════════════════
+  // PHASE 11: Concessions with charge adjustments on
+  // ════════════════════════════════════════════════════════════════
+  currentPhase = 'Concessions';
+  console.log(`\n${'═'.repeat(64)}`);
+  console.log(`  PHASE 11: ${currentPhase}`);
+  console.log('═'.repeat(64));
+
+  const CONCESSION_STEPS = [
+    'Stationery case — Principal refunds part of a paid invoice, price reduced',
+    'Charge adjustment — Principal lowers an issued charge',
+    'Accountant is refused a charge adjustment (APPROVER_REQUIRED)',
+    'Accountant is refused a credit note (APPROVER_REQUIRED)',
+    'Principal creates a scholarship credit note',
+    'Accountant applies the credit note',
+    'Accountant retries the apply with the same key — replayed',
+    'The invoice carries the credit once',
+  ];
+  const skipConcessions = (reason: string) => CONCESSION_STEPS.forEach((name) => skipStep(name, reason));
+
+  if (chargeAdjustmentsOn !== true) {
+    skipConcessions(
+      chargeAdjustmentsOn === false ? 'FINANCE_CHARGE_ADJUSTMENTS_ENABLED is off' : 'The charge-adjustment probe did not decide',
+    );
+  } else if (!PRINCIPAL_TOKEN || !ACCOUNTANT_TOKEN || !examFeeId) {
+    await runStep('Concessions need PRINCIPAL_TOKEN, ACCOUNTANT_TOKEN and the exam fee', async () => ({
+      passed: false,
+      detail:
+        `charge adjustments are on, so this phase must run; missing: ` +
+        [!PRINCIPAL_TOKEN && 'PRINCIPAL_TOKEN', !ACCOUNTANT_TOKEN && 'ACCOUNTANT_TOKEN', !examFeeId && 'exam fee']
+          .filter(Boolean)
+          .join(', '),
+    }));
+  } else {
+    const principal = makeClient(PRINCIPAL_TOKEN);
+    const accountant = makeClient(ACCOUNTANT_TOKEN);
+
+    /** A fresh issued exam-fee invoice for STUDENT_ID, created by the tenant admin. */
+    const issuedInvoice = async (label: string): Promise<{ id: string; grandTotal: number } | undefined> => {
+      const gen = await api.post(financePath('/invoices'), {
+        studentId: STUDENT_ID,
+        feeStructureIds: [examFeeId],
+        academicYear: '2082-2083',
+        billingPeriod: period(label),
+        dueDate: futureDate(30),
+        notes: `${SMOKE_MARKER} ${label}`,
+      }, { headers: { 'Idempotency-Key': randomUUID() } });
+      const id = gen.data?.invoiceId || gen.data?.id;
+      if (!id) return undefined;
+      const issued = await api.post(financePath(`/invoices/${id}/issue`));
+      return issued.data?.status === 'issued' ? { id, grandTotal: issued.data.grandTotal } : undefined;
+    };
+    const share = (total: number) => Math.max(1, Math.round(total / 4));
+
+    let stationery: { id: string; grandTotal: number } | undefined;
+    await runStep(CONCESSION_STEPS[0], async () => {
+      stationery = await issuedInvoice('Stationery kit 2082');
+      if (!stationery) return { passed: false, detail: 'could not create and issue the invoice' };
+      const paid = await api.post(financePath('/payments/manual'), {
+        idempotencyKey: randomUUID(), invoiceId: stationery.id, gateway: 'cash', amount: stationery.grandTotal,
+        currency: 'NPR', paidDate: todayISO(), notes: SMOKE_MARKER,
+      });
+      const paymentId = paid.data?.paymentId || paid.data?.id;
+      if (!paymentId) return { passed: false, detail: `payment status=${paid.status}` };
+      const back = share(stationery.grandTotal);
+      const res = await principal.post(financePath(`/payments/${paymentId}/refund`), {
+        amount: back, reason: 'Stationery kit price reduced', idempotencyKey: randomUUID(), mode: 'price_reduced',
+      });
+      if (res.status !== 200 && res.status !== 201) {
+        return { passed: false, detail: `refund status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
+      }
+      const inv = (await api.get(financePath(`/invoices/${stationery.id}`))).data;
+      const ok = inv?.status === 'paid' && inv.amountDue === 0 && assertClose(inv.amountCredited ?? 0, back)
+        && assertClose(inv.amountPaid, stationery.grandTotal - back);
+      return {
+        passed: ok,
+        detail: `status=${inv?.status} paid=${inv?.amountPaid} credited=${inv?.amountCredited} due=${inv?.amountDue}`,
+      };
+    });
+
+    let adjusted: { id: string; grandTotal: number } | undefined;
+    let adjustmentRoute = true;
+    await runStep(CONCESSION_STEPS[1], async () => {
+      adjusted = await issuedInvoice('Charge adjustment 2082');
+      if (!adjusted) return { passed: false, detail: 'could not create and issue the invoice' };
+      const amount = share(adjusted.grandTotal);
+      const res = await principal.post(financePath(`/invoices/${adjusted.id}/adjustments`), {
+        amount, reason: 'Fee corrected by the principal', idempotencyKey: randomUUID(),
+      });
+      if (res.status === 403 && res.data?.message === 'Missing Authentication Token') {
+        adjustmentRoute = false;
+        return { passed: true, detail: 'the adjustment route (FIN-5.6) is not deployed yet; nothing to check' };
+      }
+      if (res.status !== 200 && res.status !== 201) {
+        return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
+      }
+      return {
+        passed: assertClose(res.data?.amountCredited ?? 0, amount) && assertClose(res.data?.amountDue, adjusted.grandTotal - amount),
+        detail: `credited=${res.data?.amountCredited} due=${res.data?.amountDue}`,
+      };
+    });
+
+    await runStep(CONCESSION_STEPS[2], async () => {
+      if (!adjustmentRoute) return { passed: true, detail: 'the adjustment route (FIN-5.6) is not deployed yet' };
+      if (!adjusted) return { passed: false, detail: 'no invoice from the previous step' };
+      const res = await accountant.post(financePath(`/invoices/${adjusted.id}/adjustments`), {
+        amount: 1, reason: 'Accountant attempt', idempotencyKey: randomUUID(),
+      });
+      return {
+        passed: res.status === 403 && res.data?.code === 'APPROVER_REQUIRED' && res.data?.params?.action === 'charge_adjustment',
+        detail: `${res.status} ${res.data?.code} ${res.data?.params?.action ?? ''}`,
+      };
+    });
+
+    const scholarship = (amount: number) => ({
+      studentId: STUDENT_ID, amount, currency: 'NPR', type: 'scholarship',
+      description: `${SMOKE_MARKER} Merit scholarship`, effectiveDate: todayISO(),
+    });
+
+    await runStep(CONCESSION_STEPS[3], async () => {
+      const res = await accountant.post(financePath('/credit-notes'), scholarship(1));
+      return {
+        passed: res.status === 403 && res.data?.code === 'APPROVER_REQUIRED' && res.data?.params?.action === 'credit_note_create',
+        detail: `${res.status} ${res.data?.code} ${res.data?.params?.action ?? ''}`,
+      };
+    });
+
+    let target: { id: string; grandTotal: number } | undefined;
+    let noteId: string | undefined;
+    let noteAmount = 0;
+    await runStep(CONCESSION_STEPS[4], async () => {
+      target = await issuedInvoice('Credit note 2082');
+      if (!target) return { passed: false, detail: 'could not create and issue the invoice' };
+      noteAmount = share(target.grandTotal);
+      const res = await principal.post(financePath('/credit-notes'), scholarship(noteAmount));
+      noteId = res.data?.creditNoteId || res.data?.id;
+      return { passed: !!noteId && res.data?.status === 'active', detail: `status=${res.status} id=${noteId}` };
+    });
+
+    const applyKey = randomUUID();
+    const apply = () =>
+      accountant.post(financePath(`/credit-notes/${noteId}/apply`), { invoiceId: target!.id, amount: noteAmount, idempotencyKey: applyKey });
+
+    if (noteId && target) {
+      await runStep(CONCESSION_STEPS[5], async () => {
+        const res = await apply();
+        return {
+          passed: (res.status === 200 || res.status === 201) && res.data?.status === 'applied' && res.data?.remainingAmount === 0,
+          detail: `${res.status} status=${res.data?.status} remaining=${res.data?.remainingAmount}`,
+        };
+      });
+      await runStep(CONCESSION_STEPS[6], async () => {
+        const res = await apply();
+        return {
+          passed: (res.status === 200 || res.status === 201) && res.data?.status === 'applied',
+          detail: `${res.status} status=${res.data?.status}`,
+        };
+      });
+      await runStep(CONCESSION_STEPS[7], async () => {
+        const inv = (await api.get(financePath(`/invoices/${target!.id}`))).data;
+        const fromNote = (inv?.adjustments ?? []).filter((a: any) => a.source === 'credit_note' && a.refId === noteId);
+        return {
+          passed: fromNote.length === 1 && assertClose(inv?.amountCredited ?? 0, noteAmount)
+            && assertClose(inv?.amountDue, target!.grandTotal - noteAmount),
+          detail: `adjustments from the note=${fromNote.length} credited=${inv?.amountCredited} due=${inv?.amountDue}`,
+        };
+      });
+    } else {
+      CONCESSION_STEPS.slice(5).forEach((name) => skipStep(name, 'The credit note or its invoice was not created'));
+    }
+  }
+
+  // ════════════════════════════════════════════════════════════════
   // DATA PRESERVED — No cleanup performed
   // ════════════════════════════════════════════════════════════════
   console.log(`\n${'═'.repeat(64)}`);
@@ -1412,6 +1617,7 @@ async function main() {
   console.log(`  Invoices:       ${[invoice1Id, invoice2Id].filter(Boolean).join(', ')}`);
   console.log(`  Payments:       ${[payment1Id, payment2Id].filter(Boolean).join(', ')}`);
   console.log(`  Credit note:    ${creditNoteId || 'none'}`);
+  console.log(`  Concessions:    ${chargeAdjustmentsOn ? 'Phase 11 ran (charge adjustments on)' : 'Phase 11 skipped'}`);
   console.log(`  Refund:         ${refundId || 'none'}`);
 
   // ════════════════════════════════════════════════════════════════

@@ -27,6 +27,7 @@ export function financeIdentityStub(overrides: Record<string, unknown> = {}): an
     getEnrollmentTypesForYear: jest.fn().mockResolvedValue(new Map()),
     getStudentEnrollmentType: jest.fn().mockResolvedValue(null),
     getCurrentTemplate: jest.fn().mockResolvedValue({ templateConfig: {}, source: 'default' }),
+    getSchoolRoles: jest.fn().mockResolvedValue([]),
     ...overrides,
   };
 }
