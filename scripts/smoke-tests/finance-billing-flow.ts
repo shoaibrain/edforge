@@ -22,6 +22,7 @@
  *   7. Run: npx ts-node scripts/smoke-tests/finance-billing-flow.ts
  */
 
+import { randomUUID } from 'crypto';
 import axios, { AxiosError } from 'axios';
 
 // ============================================
@@ -195,7 +196,7 @@ async function main() {
       billingPeriod: 'Smoke Test',
       dueDate: dueDate.toISOString().split('T')[0],
       notes: 'Smoke test invoice',
-    });
+    }, { headers: { 'Idempotency-Key': randomUUID() } });
 
     if (res.status === 201 && res.data?.id) {
       invoiceId = res.data.id;
