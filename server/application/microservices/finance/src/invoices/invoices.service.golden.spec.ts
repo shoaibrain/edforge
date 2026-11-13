@@ -280,6 +280,7 @@ const GOLDEN_DTO_DRAFT: Record<string, unknown> = {
   discountTotal: 100,
   grandTotal: 1767,
   amountPaid: 0,
+  amountCredited: 0,
   amountDue: 1767,
   currency: 'NPR',
   dueDate: '2026-08-15',

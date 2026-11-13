@@ -41,6 +41,7 @@ import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
 import { billingPeriodKeyOf, normaliseBillingPeriod } from '../common/utils/billing-period';
 import { assertFeesBillable, assertPeriodForPeriodicFees, sameYear } from '../fee-structures/fee-billable';
 import { addMoney, round2 as roundMoney, subMoney, sumMoney } from '../common/utils/money';
+import { invoiceAmountCredited, invoiceAmountDue, settledStatus } from '../common/utils/invoice-amounts';
 import { needsProRate, planProRate, type ProRateDiscount, type ProRatePlan, type ProRateRefusal } from '../common/services/pro-rate.service';
 import {
   AgreementResolverService,
@@ -3973,8 +3974,10 @@ export class InvoicesService {
       );
     }
 
-    const newAmountPaid = Math.round((invoice.amountPaid + paymentAmount) * 100) / 100;
-    const newAmountDue = Math.round(Math.max(0, invoice.grandTotal - newAmountPaid) * 100) / 100;
+    const newAmountPaid = addMoney(invoice.amountPaid, paymentAmount);
+    // FIN-5.4 — a credit lowers the charge for good: recomputing from the
+    // payments alone would bill it again (F-01).
+    const newAmountDue = invoiceAmountDue(invoice.grandTotal, newAmountPaid, invoiceAmountCredited(invoice));
     const newStatus: InvoiceEntity['status'] = newAmountDue <= 0 ? 'paid' : 'partially_paid';
     const now = new Date().toISOString();
 
@@ -4079,18 +4082,8 @@ export class InvoicesService {
       return { newStatus: invoice.status, newAmountDue: invoice.amountDue, lifecycleEnded: true };
     }
 
-    const newAmountDue = Math.round((invoice.grandTotal - newAmountPaid) * 100) / 100;
-
-    let newStatus: string;
-    if (newAmountPaid <= 0) {
-      newStatus = 'issued';
-    } else if (newAmountDue > 0) {
-      newStatus = 'partially_paid';
-    } else {
-      newStatus = 'paid';
-    }
-
-    return { newStatus, newAmountDue, lifecycleEnded: false };
+    const newAmountDue = invoiceAmountDue(invoice.grandTotal, newAmountPaid, invoiceAmountCredited(invoice));
+    return { newStatus: settledStatus(newAmountPaid, newAmountDue), newAmountDue, lifecycleEnded: false };
   }
 
   /**
@@ -4109,7 +4102,7 @@ export class InvoicesService {
     newAmountPaid: number;
     newAmountDue: number;
   } {
-    const newAmountPaid = Math.max(0, invoice.amountPaid - reversalAmount);
+    const newAmountPaid = Math.max(0, subMoney(invoice.amountPaid, reversalAmount));
     const { newStatus, newAmountDue, lifecycleEnded } = this.deriveReversalOutcome(
       invoice,
       newAmountPaid,
