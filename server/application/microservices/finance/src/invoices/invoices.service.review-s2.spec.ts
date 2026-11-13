@@ -132,3 +132,30 @@ describe('review M1: a renamed academic year still bills its fees', () => {
     });
   });
 });
+
+describe('review M3: invoices that stored the year id are in the year', () => {
+  const ADMISSION = { ...BASE, feeStructureId: 'fs-adm', name: 'Admission', amount: 5000, feeType: 'admission', frequency: 'one_time', proRateOnMidTermEntry: false };
+  const legacyEnrollmentInvoice = {
+    invoiceId: 'inv-legacy', invoiceNumber: 'INV-0007', studentId: STUDENT_ID, academicYear: 'ay-uuid', status: 'issued',
+    lineItems: [{ feeStructureId: 'fs-adm' }],
+  };
+
+  it('a one-time fee billed by an enrollment invoice carrying the year id is a duplicate', async () => {
+    FEES['fs-adm'] = ADMISSION;
+    const { svc } = makeService({ schoolId: SCHOOL_ID });
+    jest.spyOn(svc as any, 'scanStudentInvoices').mockResolvedValue([legacyEnrollmentInvoice]);
+    await expect(svc.generate(SCHOOL_ID, dto({ feeStructureIds: ['fs-adm'], billingPeriod: 'First Term' }), ctx)).rejects.toThrow(
+      /Duplicate one-time fee/,
+    );
+    const preview = await svc.previewInvoice(SCHOOL_ID, dto({ feeStructureIds: ['fs-adm'], billingPeriod: 'First Term' }), ctx);
+    expect(preview.blockers).toEqual([expect.objectContaining({ code: 'DUPLICATE_ONE_TIME', invoiceId: 'inv-legacy' })]);
+  });
+
+  it('another year\'s id is not', async () => {
+    FEES['fs-adm'] = ADMISSION;
+    const { svc, put } = makeService({ schoolId: SCHOOL_ID });
+    jest.spyOn(svc as any, 'scanStudentInvoices').mockResolvedValue([{ ...legacyEnrollmentInvoice, academicYear: 'ay-prev' }]);
+    await svc.generate(SCHOOL_ID, dto({ feeStructureIds: ['fs-adm'], billingPeriod: 'First Term' }), ctx);
+    expect(put().lineItems[0].feeStructureId).toBe('fs-adm');
+  });
+});
