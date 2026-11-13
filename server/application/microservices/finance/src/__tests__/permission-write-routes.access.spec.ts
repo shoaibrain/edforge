@@ -22,7 +22,7 @@ type Controller = abstract new (...args: any[]) => unknown;
 const TARGETS: Array<[Controller, string[]]> = [
   [AgreementsController, ['create', 'update', 'cancel', 'activate']],
   [CreditNotesController, ['create', 'apply']],
-  [InvoicesController, ['update', 'issue', 'bulkIssue', 'bulkCancelDrafts']],
+  [InvoicesController, ['update', 'issue', 'adjustCharge', 'bulkIssue', 'bulkCancelDrafts']],
   [PaymentsController, ['voidPayment', 'refundPayment', 'reconcilePayment']],
   [PaymentGatewaysController, ['save']],
   [StudentAccountsController, ['setOpeningBalance']],
@@ -40,8 +40,8 @@ const VP_ACTIONS = new Set(['view', 'create', 'edit']);
 const staffHarness = () => accessHarness(new Map([[FinanceStaffGuard, (_r, identity) => new FinanceStaffGuard(identity)]]));
 
 describe('review A5 — permission-tier finance writes are finance-staff only', () => {
-  it('covers the 15 routes', () => {
-    expect(routes.map((r) => r.label)).toHaveLength(15);
+  it('covers the 16 routes', () => {
+    expect(routes.map((r) => r.label)).toHaveLength(16);
   });
 
   it.each(routes.map((r) => [r.label, r] as const))('%s runs PermissionGuard then FinanceStaffGuard', (_l, r) => {

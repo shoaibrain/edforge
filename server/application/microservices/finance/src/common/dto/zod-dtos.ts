@@ -14,6 +14,7 @@ import {
   generateInvoiceSchema,
   bulkGenerateInvoiceSchema,
   updateInvoiceSchema,
+  createChargeAdjustmentSchema,
   initiatePaymentSchema,
   recordManualPaymentSchema,
   voidPaymentSchema,
@@ -47,6 +48,7 @@ export class GenerateInvoiceDtoZ extends createZodDto(
 ) {}
 export class BulkGenerateInvoiceDtoZ extends createZodDto(bulkGenerateInvoiceSchema) {}
 export class UpdateInvoiceDtoZ extends createZodDto(updateInvoiceSchema) {}
+export class CreateChargeAdjustmentDtoZ extends createZodDto(createChargeAdjustmentSchema) {}
 
 // Payment DTOs
 export class InitiatePaymentDtoZ extends createZodDto(initiatePaymentSchema) {}
