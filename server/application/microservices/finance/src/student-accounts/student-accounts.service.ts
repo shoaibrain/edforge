@@ -26,6 +26,7 @@ import {
 import { inWriteOrder } from '../common/utils/ledger-order.util';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import { FinanceErrors } from '../common/errors/finance-errors';
+import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { billingAccountEntityToDto } from '../common/mappers/billing-account.mapper';
 import { localIsoDate } from '../common/utils/local-date.util';
 import type {
@@ -754,6 +755,11 @@ export class StudentAccountsService {
         ledgerEntryId: null,
         isRevision: true,
       };
+    }
+
+    // FIN-6.2: lowering the previous balance lowers what the family owes.
+    if (isRevision && cmpMoney(amount, account.openingBalance!) < 0) {
+      await assertConcessionApprover(this.identityClient, schoolId, context, 'opening_balance_reduction');
     }
 
     // FIN-6.1 (F-04): never revise below what has already been collected

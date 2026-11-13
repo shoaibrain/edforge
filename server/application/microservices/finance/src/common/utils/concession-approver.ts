@@ -16,7 +16,8 @@ export type ConcessionAction =
   | 'charge_adjustment'
   | 'price_reduced_refund'
   | 'credit_note_create'
-  | 'reversal_on_written_off';
+  | 'reversal_on_written_off'
+  | 'opening_balance_reduction';
 
 export async function assertConcessionApprover(
   identity: Pick<IdentityClientService, 'getSchoolRoles'>,

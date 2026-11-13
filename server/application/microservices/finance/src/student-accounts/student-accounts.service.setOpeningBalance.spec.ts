@@ -10,6 +10,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
 import { StudentAccountsService } from './student-accounts.service';
@@ -607,4 +608,53 @@ describe('StudentAccountsService.setOpeningBalance — FIN-6.1 revision floor', 
     expect(upd.ConditionExpression).toContain('openingBalanceSettled <= :ob');
     expect(upd.ExpressionAttributeValues[':ob']).toBe(1800);
   });
+
+  describe('FIN-6.2 a downward revision is a concession (APPROVER_REQUIRED)', () => {
+    const accountant = (): RequestContext => ({ ...makeCtx(), role: 'Accountant' });
+    const revisable = (mocks: Mocks) =>
+      mocks.dynamoDBClient.getItem
+        .mockResolvedValueOnce(makeLookup())
+        .mockResolvedValueOnce(makeAccount({ balance: 5000, openingBalance: 5000, openingBalanceAsOf: '2026-04-12', version: 2 }));
+
+    it.each([['Accountant'], ['VicePrincipal']])('a %s lowering the previous balance ⇒ 403 APPROVER_REQUIRED; nothing written', async (role) => {
+      const { service, mocks } = buildService();
+      revisable(mocks);
+      mocks.identityClient.getSchoolRoles = jest.fn().mockResolvedValue([role]);
+
+      const err = await service
+        .setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 3000, '2026-04-12', 'corrected', { ...makeCtx(), role })
+        .catch((e) => e);
+
+      expect(err).toBeInstanceOf(ForbiddenException);
+      expect(err.getResponse()).toMatchObject({ code: 'APPROVER_REQUIRED', params: { action: 'opening_balance_reduction' } });
+      expect(mocks.identityClient.getSchoolRoles).toHaveBeenCalledWith(USER_ID, SCHOOL_ID, expect.anything());
+      expect(mocks.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+    });
+
+    it('a Principal at the school may lower it', async () => {
+      const { service, mocks } = buildService();
+      revisable(mocks);
+      mocks.identityClient.getSchoolRoles = jest.fn().mockResolvedValue(['Principal']);
+
+      await service.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 3000, '2026-04-12', 'corrected', accountant());
+
+      expect(mocks.dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
+    });
+
+    it('raising it, a first set, or a same-amount edit needs no approver', async () => {
+      for (const amount of [6000, 5000]) {
+        const { service, mocks } = buildService();
+        revisable(mocks);
+        mocks.identityClient.getSchoolRoles = jest.fn();
+        await service.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, amount, '2026-04-12', undefined, accountant());
+        expect(mocks.identityClient.getSchoolRoles).not.toHaveBeenCalled();
+      }
+      const { service, mocks } = buildService();
+      mocks.dynamoDBClient.getItem.mockResolvedValueOnce(makeLookup()).mockResolvedValueOnce(makeAccount());
+      mocks.identityClient.getSchoolRoles = jest.fn();
+      await service.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 5000, '2026-04-12', undefined, accountant());
+      expect(mocks.identityClient.getSchoolRoles).not.toHaveBeenCalled();
+    });
+  });
 });
+
