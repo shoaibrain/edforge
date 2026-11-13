@@ -35,6 +35,11 @@
  *                         finance-backfill-billing-period-key.ts, which uses
  *                         the same predicate, so after its --apply this is 0
  *   DUPLICATE_INVOICE_NUMBER  no two invoices at a school share a number
+ *   PAID_AT_INVALID       a payment's paidAt is a real date (YYYY-MM-DD or an
+ *                         ISO timestamp) and not after the run's today
+ *                         (FIN-3.18, F-06: "not-a-date" and 2099-01-01 were stored)
+ *   SUB_PAISA_STORED      no stored money figure is finer than one paisa
+ *                         (FIN-3.18, F-05: 2.78e-17 balances)
  *                         (FIN-2.19); one row per invoice in each group.
  *                         finance-backfill-invoice-number-claims.ts lists the
  *                         same groups and claims every other number
@@ -102,7 +107,9 @@ export type Check =
   | 'OPENING_LEGS_VS_COUNTER'
   | 'ACCOUNT_SCHOOL_MISMATCH'
   | 'BILLING_PERIOD_KEY_MISSING'
-  | 'DUPLICATE_INVOICE_NUMBER';
+  | 'DUPLICATE_INVOICE_NUMBER'
+  | 'PAID_AT_INVALID'
+  | 'SUB_PAISA_STORED';
 
 export interface Violation {
   check: Check;
@@ -161,6 +168,10 @@ export interface CreditNoteRow {
 export interface PaymentRow {
   tenantId: string;
   schoolId: string;
+  paymentId?: string;
+  receiptNumber?: string | null;
+  paidAt?: string | null;
+  amount?: number;
   /** Null on a payment that spans students; each leg then names its own. */
   studentId?: string | null;
   status: string;
@@ -227,8 +238,15 @@ export function reconcile(
   payments?: PaymentRow[],
   /** studentId → where academics places them; omit to check only multi-school accounts. */
   studentSchools?: Map<string, StudentPlacement>,
+  /**
+   * The latest day a paidAt may name (YYYY-MM-DD). Defaults to the UTC day
+   * after the run: no school's local today is later, so this never flags a
+   * payment dated by a zone ahead of UTC.
+   */
+  opts: { today?: string } = {},
 ): Violation[] {
   const violations: Violation[] = [];
+  const today = opts.today ?? new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
 
   const schoolsByStudent = new Map<string, Set<string>>();
   for (const a of accounts) {
@@ -515,7 +533,79 @@ export function reconcile(
     }
   }
 
+  violations.push(...paidAtInvalid(payments ?? [], today), ...subPaisaStored(accounts, invoices, ledger, payments ?? []));
+
   return violations;
+}
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}($|T)/;
+
+/** FIN-3.18 — paidAt must name a real day, not after `today` (YYYY-MM-DD). */
+export function paidAtInvalid(payments: PaymentRow[], today: string): Violation[] {
+  const out: Violation[] = [];
+  for (const p of payments) {
+    if (p.paidAt === undefined || p.paidAt === null) continue;
+    const valid = typeof p.paidAt === 'string' && ISO_DATE.test(p.paidAt) && !Number.isNaN(Date.parse(p.paidAt));
+    const day = valid ? p.paidAt.slice(0, 10) : undefined;
+    if (valid && day! <= today) continue;
+    out.push({
+      check: 'PAID_AT_INVALID',
+      tenantId: p.tenantId,
+      schoolId: p.schoolId,
+      studentId: p.studentId ?? undefined,
+      expected: 0,
+      actual: 1,
+      detail: valid
+        ? `payment ${p.receiptNumber ?? p.paymentId ?? '?'} (${p.status}) has paidAt ${p.paidAt}, after ${today}`
+        : `payment ${p.receiptNumber ?? p.paymentId ?? '?'} (${p.status}) has paidAt ${JSON.stringify(p.paidAt)}, not a date`,
+    });
+  }
+  return out;
+}
+
+/** True when n is a whole number of paisa (float noise from x*100 tolerated). */
+export function isWholePaisa(n: unknown): boolean {
+  if (typeof n !== 'number' || !Number.isFinite(n)) return true;
+  return Number.isInteger(Number((n * 100).toPrecision(12)));
+}
+
+/** FIN-3.18 — every stored money figure is whole paisa. */
+export function subPaisaStored(
+  accounts: AccountRow[],
+  invoices: InvoiceRow[],
+  ledger: LedgerRow[],
+  payments: PaymentRow[],
+): Violation[] {
+  const out: Violation[] = [];
+  const check = (row: Record<string, unknown>, fields: string[], ids: Partial<Violation>, label: string) => {
+    const bad = fields.filter((f) => !isWholePaisa(row[f]));
+    if (bad.length === 0) return;
+    out.push({
+      check: 'SUB_PAISA_STORED',
+      tenantId: String(row.tenantId ?? ''),
+      ...ids,
+      expected: 0,
+      actual: bad.length,
+      detail: `${label}: ${bad.map((f) => `${f}=${row[f]}`).join(' ')}`,
+    });
+  };
+  for (const a of accounts) {
+    check(a as unknown as Record<string, unknown>, ['balance', 'totalPaid', 'openingBalance', 'openingBalanceSettled'],
+      { accountId: a.accountId, schoolId: a.schoolId, studentId: a.studentId }, `account ${a.accountId}`);
+  }
+  for (const i of invoices) {
+    check(i as unknown as Record<string, unknown>, ['grandTotal', 'amountPaid', 'amountDue', 'amountCredited'],
+      { invoiceId: i.invoiceId, schoolId: i.schoolId, studentId: i.studentId }, `invoice ${i.invoiceNumber ?? i.invoiceId}`);
+  }
+  for (const e of ledger) {
+    check(e as unknown as Record<string, unknown>, ['debit', 'credit'],
+      { accountId: e.studentAccountId }, `ledger entry of account ${e.studentAccountId}`);
+  }
+  for (const p of payments) {
+    check(p as unknown as Record<string, unknown>, ['amount'],
+      { schoolId: p.schoolId, studentId: p.studentId ?? undefined }, `payment ${p.receiptNumber ?? p.paymentId ?? '?'}`);
+  }
+  return out;
 }
 
 /** Count credit notes that have been applied to at least one invoice. */

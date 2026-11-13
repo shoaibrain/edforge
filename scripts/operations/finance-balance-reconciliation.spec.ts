@@ -17,6 +17,9 @@
 
 import {
   reconcile,
+  paidAtInvalid,
+  subPaisaStored,
+  isWholePaisa,
   expectedAmountDue,
   parseArgs,
   parseStudentSchools,
@@ -709,5 +712,46 @@ describe('loadRows', () => {
     const { doc } = fakeDoc([{ Items: [{ entityType: 'SOMETHING_ELSE' }, { entityType: 'CREDIT_NOTE' }] }]);
     const rows = await loadRows(doc, args);
     expect(rows.CREDIT_NOTE).toHaveLength(1);
+  });
+});
+
+describe('FIN-3.18 — PAID_AT_INVALID and SUB_PAISA_STORED', () => {
+  const pay = (over: Partial<PaymentRow>): PaymentRow => ({
+    tenantId: T, schoolId: SCHOOL, studentId: STUDENT, status: 'completed', paymentId: 'p', receiptNumber: 'RCP-1', ...over,
+  });
+
+  it('flags "not-a-date" and a date after today; a timestamp, today and null pass', () => {
+    const v = paidAtInvalid([
+      pay({ paymentId: 'bad', paidAt: 'not-a-date' }),
+      pay({ paymentId: 'future', paidAt: '2099-01-01' }),
+      pay({ paymentId: 'ok-day', paidAt: '2026-11-13' }),
+      pay({ paymentId: 'ok-ts', paidAt: '2026-11-13T10:00:00.000Z' }),
+      pay({ paymentId: 'pending', paidAt: null }),
+    ], '2026-11-13');
+    expect(v.map((x) => x.check)).toEqual(['PAID_AT_INVALID', 'PAID_AT_INVALID']);
+    expect(v[0].detail).toContain('not a date');
+    expect(v[1].detail).toContain('after 2026-11-13');
+  });
+
+  it('reconcile defaults "today" to the UTC day after the run, so a zone ahead of UTC is never flagged', () => {
+    const tomorrowUtc = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    const v = reconcile([], [], [], [], [pay({ paidAt: tomorrowUtc })]);
+    expect(v.filter((x) => x.check === 'PAID_AT_INVALID')).toEqual([]);
+  });
+
+  it('flags stored figures finer than a paisa, and tolerates x*100 float noise', () => {
+    expect(isWholePaisa(0.1 + 0.2)).toBe(true);
+    expect(isWholePaisa(2.78e-17)).toBe(false);
+    const v = subPaisaStored(
+      [{ tenantId: T, accountId: ACC, schoolId: SCHOOL, studentId: STUDENT, balance: 2.78e-17 } as AccountRow],
+      [{ tenantId: T, invoiceId: 'i', schoolId: SCHOOL, studentId: STUDENT, status: 'issued', grandTotal: 100.3, amountPaid: 0, amountDue: 100.3 }],
+      [{ tenantId: T, studentAccountId: ACC, entryType: 'payment', debit: 0, credit: 10.005 }],
+      [pay({ amount: 10.005 })],
+    );
+    expect(v.map((x) => x.detail)).toEqual([
+      `account ${ACC}: balance=2.78e-17`,
+      'ledger entry of account acc-1: credit=10.005',
+      'payment RCP-1: amount=10.005',
+    ]);
   });
 });
