@@ -3,8 +3,16 @@
  * this cache for a client before every student. The client vended at the
  * start is reused until REFRESH_BEFORE_EXPIRY_MS before its STS credentials
  * expire (40 min into a 60 min session); the cache then re-vends, and the
- * token vending machine validates the JWT again. If the operator's token has
- * expired by then, every remaining student's client request fails.
+ * token vending machine validates the JWT again.
+ *
+ * Scope (corrected after review): this cache is the later, smaller failure.
+ * The first one is earlier and per student: the bulk run calls academics'
+ * strict student lookup through the tenant API for every student with the
+ * operator's JWT, so once that token expires every remaining student fails
+ * (503) long before the credentials need re-vending; and an SQS redelivery
+ * of the job carries the token it was enqueued with, which may be older
+ * still. #755 is rescoped to those identity calls. This spec pins only the
+ * credential-cache step.
  *
  * Executed here with a TVM that refuses an expired token, as the real one's
  * validateJwt does.
