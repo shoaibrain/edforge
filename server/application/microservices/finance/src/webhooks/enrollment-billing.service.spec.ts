@@ -35,9 +35,6 @@ const mockStudentAccountsService = {
   getOrCreate: jest.fn(),
 };
 
-const mockProRateService = {
-  calculateProRatedAmount: jest.fn(),
-};
 
 const mockEventsService = {
   publishBillingAccountCreated: jest.fn().mockResolvedValue(undefined),
@@ -106,7 +103,7 @@ describe('EnrollmentBillingService', () => {
         { provide: FeeStructuresService, useValue: mockFeeStructuresService },
         { provide: InvoicesService, useValue: mockInvoicesService },
         { provide: StudentAccountsService, useValue: mockStudentAccountsService },
-        { provide: ProRateService, useValue: mockProRateService },
+        ProRateService,
         { provide: FinanceEventsService, useValue: mockEventsService },
         { provide: IdentityClientService, useValue: mockIdentityClient },
       ],
@@ -339,7 +336,7 @@ describe('EnrollmentBillingService', () => {
   // Pro-rate discounts
   // --------------------------------------------------------------------------
 
-  it('should apply pro-rate discount when term dates are provided', async () => {
+  it('prices the period the student joined in: an annual fee for the rest of the year', async () => {
     const proRateParams: EnrollmentBillingParams = {
       ...baseParams,
       termStartDate: '2026-01-01',
@@ -347,47 +344,88 @@ describe('EnrollmentBillingService', () => {
     };
     const proRateFee = { ...mockFee, proRateOnMidTermEntry: true, frequency: 'annual' };
     mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([proRateFee]);
-    mockProRateService.calculateProRatedAmount.mockReturnValue(3750);
 
     await service.handleEnrollment(proRateParams, mockContext);
 
-    expect(mockProRateService.calculateProRatedAmount).toHaveBeenCalledWith({
-      fullAmount: 5000,
-      termStartDate: '2026-01-01',
-      termEndDate: '2026-12-31',
-      enrollmentDate: '2026-04-01',
-      frequency: 'annual',
-      proRateEnabled: true,
-    });
+    // 2026-04-01 leaves 275 of 365 days: billed 3,767.12, discounted 1,232.88.
     expect(mockInvoicesService.generate).toHaveBeenCalledWith(
       'school-001',
       expect.objectContaining({
-        proRateDiscounts: [{ feeStructureId: 'fee-001', amount: 1250, reason: expect.stringContaining('Pro-rated') }],
+        proRateDiscounts: [{ feeStructureId: 'fee-001', amount: 1232.88, reason: expect.stringContaining('Pro-rated') }],
       }),
       mockContext,
     );
   });
 
+  it('an imported enrollment is not pro-rated: its date is the import day (review H1)', async () => {
+    mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([{ ...mockFee, proRateOnMidTermEntry: true }]);
+
+    await service.handleEnrollment(
+      { ...baseParams, termStartDate: '2026-01-01', termEndDate: '2026-12-31', entrySource: 'import' },
+      mockContext,
+    );
+
+    expect(mockInvoicesService.generate).toHaveBeenCalledWith(
+      'school-001',
+      expect.objectContaining({ proRateDiscounts: [] }),
+      mockContext,
+    );
+  });
+
+  it('a returning student is billed in full', async () => {
+    mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([{ ...mockFee, proRateOnMidTermEntry: true }]);
+
+    await service.handleEnrollment(
+      { ...baseParams, enrollmentType: 'returning', termStartDate: '2026-01-01', termEndDate: '2026-12-31' },
+      mockContext,
+    );
+
+    expect(mockInvoicesService.generate).toHaveBeenCalledWith(
+      'school-001',
+      expect.objectContaining({ proRateDiscounts: [] }),
+      mockContext,
+    );
+  });
+
+  it('a join after the year ends bills the other fees and leaves the pro-rated one out, never at 0', async () => {
+    const flagged = { ...mockFee, proRateOnMidTermEntry: true };
+    const admission = { ...mockFee, feeStructureId: 'fee-002', name: 'Admission', frequency: 'one_time' };
+    mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([flagged, admission]);
+
+    await service.handleEnrollment(
+      { ...baseParams, enrollmentDate: '2027-01-10', termStartDate: '2026-01-01', termEndDate: '2026-12-31' },
+      mockContext,
+    );
+
+    expect(mockInvoicesService.generate).toHaveBeenCalledWith(
+      'school-001',
+      expect.objectContaining({ feeStructureIds: ['fee-002'] }),
+      mockContext,
+    );
+  });
+
   it('should not apply pro-rate when proRateOnMidTermEntry is false', async () => {
-    const proRateParams: EnrollmentBillingParams = {
-      ...baseParams,
-      termStartDate: '2026-01-01',
-      termEndDate: '2026-12-31',
-    };
-    mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([mockFee]); // proRateOnMidTermEntry: false
+    mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([mockFee]);
 
-    await service.handleEnrollment(proRateParams, mockContext);
+    await service.handleEnrollment({ ...baseParams, termStartDate: '2026-01-01', termEndDate: '2026-12-31' }, mockContext);
 
-    expect(mockProRateService.calculateProRatedAmount).not.toHaveBeenCalled();
+    expect(mockInvoicesService.generate).toHaveBeenCalledWith(
+      'school-001',
+      expect.objectContaining({ proRateDiscounts: [] }),
+      mockContext,
+    );
   });
 
   it('should not apply pro-rate when term dates are absent', async () => {
-    const proRateFee = { ...mockFee, proRateOnMidTermEntry: true };
-    mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([proRateFee]);
+    mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([{ ...mockFee, proRateOnMidTermEntry: true }]);
 
-    await service.handleEnrollment(baseParams, mockContext); // no termStartDate/termEndDate
+    await service.handleEnrollment(baseParams, mockContext);
 
-    expect(mockProRateService.calculateProRatedAmount).not.toHaveBeenCalled();
+    expect(mockInvoicesService.generate).toHaveBeenCalledWith(
+      'school-001',
+      expect.objectContaining({ proRateDiscounts: [] }),
+      mockContext,
+    );
   });
 
   // --------------------------------------------------------------------------

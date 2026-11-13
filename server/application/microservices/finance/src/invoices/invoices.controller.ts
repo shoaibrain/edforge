@@ -139,7 +139,7 @@ export class InvoicesController {
     const context = buildRequestContext(tenant, req, schoolId);
     await this.assertCanOverrideAgreement(dto, tenant, schoolId, context);
 
-    return this.invoicesService.generate(schoolId, dto, context);
+    return this.invoicesService.generate(schoolId, operatorRequest(dto), context);
   }
 
   /**
@@ -161,7 +161,7 @@ export class InvoicesController {
     const context = buildRequestContext(tenant, req, schoolId);
     await this.assertCanOverrideAgreement(dto, tenant, schoolId, context);
 
-    return this.invoicesService.previewInvoice(schoolId, dto, context);
+    return this.invoicesService.previewInvoice(schoolId, operatorRequest(dto), context);
   }
 
   /**
@@ -814,4 +814,13 @@ export class InvoicesController {
     });
     res.send(buffer);
   }
+}
+
+/**
+ * `enrollmentId` marks an invoice the enrollment webhook raised, which skips
+ * pro-rating and the enrollment-type check because the webhook already
+ * applied them. An operator request may not claim that.
+ */
+function operatorRequest<T extends { enrollmentId?: string }>(dto: T): T {
+  return { ...dto, enrollmentId: undefined };
 }

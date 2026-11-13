@@ -30,6 +30,8 @@ export interface EnrollmentBillingParams {
   termStartDate?: string;
   /** Academic year end date — used for pro-rate calculation */
   termEndDate?: string;
+  /** 'import' when a bulk import created the enrollment: its date is the import day, so nothing is pro-rated. */
+  entrySource?: string;
 }
 
 @Injectable()
@@ -174,42 +176,38 @@ export class EnrollmentBillingService {
     fees: any[],
     academicYear: string,
     context: RequestContext,
-  ): Promise<{ accountId: string; invoiceId: string; feeCount: number }> {
+  ): Promise<{ accountId: string; invoiceId?: string; feeCount: number }> {
     // Use the first fee's dueDateRule (all enrollment fees typically share the same rule)
     const dueDateRule = fees[0]?.dueDateRule;
     const dueDate = calculateDueDate(dueDateRule, params.enrollmentDate);
 
-    // Calculate pro-rate discounts for mid-term enrollments when term dates are available
-    const discounts: ProRateDiscount[] = [];
+    // The enrollment invoice bills the period the student joined in.
+    let discounts: ProRateDiscount[] = [];
+    let billed = fees;
     if (params.termStartDate && params.termEndDate) {
-      for (const fee of fees) {
-        if (fee.proRateOnMidTermEntry && fee.frequency) {
-          const proRatedAmount = this.proRateService.calculateProRatedAmount({
-            fullAmount: fee.amount,
-            termStartDate: params.termStartDate,
-            termEndDate: params.termEndDate,
-            enrollmentDate: params.enrollmentDate,
-            frequency: fee.frequency,
-            proRateEnabled: fee.proRateOnMidTermEntry,
-          });
-          const discount = fee.amount - proRatedAmount;
-          if (discount > 0) {
-            discounts.push({
-              feeStructureId: fee.feeStructureId,
-              amount: discount,
-              reason: `Pro-rated for mid-term enrollment (${params.enrollmentDate})`,
-            });
-            this.logger.log({
-              action: 'enrollment_billing.pro_rate_applied',
-              feeStructureId: fee.feeStructureId,
-              fullAmount: fee.amount,
-              proRatedAmount,
-              discount,
-              frequency: fee.frequency,
-            });
-          }
-        }
+      const plan = this.proRateService.plan(
+        fees,
+        { startDate: params.termStartDate, endDate: params.termEndDate },
+        { joinDate: params.enrollmentDate, enrollmentType: params.enrollmentType ?? null, entrySource: params.entrySource },
+        { kind: 'joining' },
+      );
+      discounts = plan.discounts;
+      const refused = new Set(plan.refusals.flatMap(r => r.feeStructureIds));
+      if (refused.size > 0) {
+        billed = fees.filter(f => !refused.has(f.feeStructureId));
+        this.logger.warn({
+          action: 'enrollment_billing.pro_rate_refused',
+          studentId: params.studentId,
+          enrollmentId: params.enrollmentId,
+          refusals: plan.refusals.map(r => ({ reason: r.reason, feeStructureIds: r.feeStructureIds })),
+        });
       }
+      for (const d of discounts) {
+        this.logger.log({ action: 'enrollment_billing.pro_rate_applied', feeStructureId: d.feeStructureId, discount: d.amount });
+      }
+    }
+    if (billed.length === 0) {
+      return { accountId: account.accountId, feeCount: 0 };
     }
 
     // EPIC-FB FB-3.8 — the auto-apply fees route through the SAME
@@ -221,7 +219,7 @@ export class EnrollmentBillingService {
     const invoice = await this.invoicesService.generate(
       params.schoolId,
       {
-        feeStructureIds: fees.map(f => f.feeStructureId),
+        feeStructureIds: billed.map(f => f.feeStructureId),
         studentId: account.studentId,
         academicYear,
         billingPeriod: 'Enrollment',
@@ -240,7 +238,7 @@ export class EnrollmentBillingService {
       action: 'enrollment_billing.invoice_generated',
       studentId: params.studentId,
       invoiceId: invoice.id,
-      feeCount: fees.length,
+      feeCount: billed.length,
       grandTotal: invoice.grandTotal,
       enrollmentId: params.enrollmentId,
       status: invoice.status,
@@ -251,7 +249,7 @@ export class EnrollmentBillingService {
       params.tenantId, params.schoolId, params.studentId, account.accountId, invoice.id,
     ).catch(err => this.logger.error(`Failed to publish BillingAccountCreated: ${err.message}`));
 
-    return { accountId: account.accountId, invoiceId: invoice.id, feeCount: fees.length };
+    return { accountId: account.accountId, invoiceId: invoice.id, feeCount: billed.length };
   }
 
   /**

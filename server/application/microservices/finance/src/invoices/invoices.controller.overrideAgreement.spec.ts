@@ -127,4 +127,14 @@ describe('InvoicesController.generate — overrideAgreement billing:manage gate 
     expect(identityClient.checkPermission).not.toHaveBeenCalled();
     expect(invoicesService.generate).toHaveBeenCalled();
   });
+
+  it('an operator request cannot claim to be the enrollment webhook: enrollmentId is dropped (review L5)', async () => {
+    const { controller, invoicesService } = makeController();
+    await controller.generate(SCHOOL_ID, dto({ enrollmentId: 'enr-forged' } as any), tenant('TenantAdmin'), req);
+    expect(invoicesService.generate).toHaveBeenCalledWith(
+      SCHOOL_ID,
+      expect.objectContaining({ enrollmentId: undefined }),
+      expect.anything(),
+    );
+  });
 });

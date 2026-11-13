@@ -1,12 +1,14 @@
 /**
  * FIN-2.3 (#505) — `proRateOnMidTermEntry` applies on every generation path,
- * not only the enrollment webhook. The term is the invoice's academic year;
- * the join date is the student's enrollment date.
+ * not only the enrollment webhook. Owner rule 2026-11-13: only the joining
+ * period is pro-rated, from the entry date of the student's enrollment for
+ * the invoice's academic year (review H1/H2 on #735).
  */
 
 import { Logger } from '@nestjs/common';
 import { InvoicesService, createSiblingDiscountMemo } from './invoices.service';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
+import { proRateRefusalSkip } from './bulk-generate-result';
 
 const TENANT_ID = 'tenant-uuid';
 const SCHOOL_ID = 'school-uuid';
@@ -42,9 +44,11 @@ const ALL_FS: Record<string, any> = {
   'fs-admission': FS_ADMISSION,
   'fs-flat': FS_FLAT,
 };
-// 2026-01-01 … 2026-12-31 is 364 days; joining on 2026-07-02 leaves 182, exactly half.
-const YEAR = { yearId: 'ay-uuid', name: '2082-83', startDate: '2026-01-01', endDate: '2026-12-31' };
+// 2026-01-01 … 2026-12-30 is 364 days counted inclusively; joining on
+// 2026-07-02 leaves 182 of them, exactly half.
+const YEAR = { yearId: 'ay-uuid', name: '2082-83', startDate: '2026-01-01', endDate: '2026-12-30' };
 const MID_YEAR = '2026-07-02';
+const ANNUAL_REASON = `Pro-rated: joined ${MID_YEAR}, billed 2026-01-01 to 2026-12-30 from the join date`;
 
 function siblingRule(overrides: Record<string, any> = {}): any {
   return {
@@ -79,7 +83,7 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
   let dynamoDBClient: any;
   let agreementResolver: { getActiveAgreementForStudent: jest.Mock };
   let siblingCountResolver: { getActiveSiblingCount: jest.Mock };
-  let identityClient: { getStudentInfo: jest.Mock; getSchoolName: jest.Mock; getAcademicYears: jest.Mock };
+  let identityClient: { getStudentInfo: jest.Mock; getSchoolName: jest.Mock; getAcademicYears: jest.Mock; getStudentEnrollmentForYear: jest.Mock };
   let siblingRules: any[];
   let savedAgreementsFlag: string | undefined;
   let warnSpy: jest.SpyInstance;
@@ -119,6 +123,7 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
       }),
       getSchoolName: jest.fn().mockResolvedValue('Test School'),
       getAcademicYears: jest.fn().mockResolvedValue([YEAR]),
+      getStudentEnrollmentForYear: jest.fn().mockResolvedValue({ enrollmentType: 'new', entryDate: MID_YEAR }),
     };
 
     service = new InvoicesService(
@@ -180,7 +185,7 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
 
     const line = lineByFs(putEntity(), 'fs-annual');
     expect(line).toMatchObject({ amount: 12000, discount: 6000, proRateDiscount: 6000, total: 6000 });
-    expect(line.discountReason).toBe(`Pro-rated for mid-term enrollment (${MID_YEAR})`);
+    expect(line.discountReason).toBe(ANNUAL_REASON);
     expect(putEntity().grandTotal).toBe(6000);
   });
 
@@ -202,42 +207,106 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
   });
 
   it('a student who joined on or before the term start pays in full', async () => {
-    identityClient.getStudentInfo.mockResolvedValue({ studentId: STUDENT_ID, firstName: 'A', lastName: 'B', gradeLevel: '4', enrollmentDate: '2025-12-20' });
+    identityClient.getStudentEnrollmentForYear.mockResolvedValue({ enrollmentType: 'new', entryDate: '2025-12-20' });
     await service.generate(SCHOOL_ID, makeDto(), ctx);
     expect(lineByFs(putEntity(), 'fs-annual')).toMatchObject({ discount: 0, total: 12000 });
     expect(lineByFs(putEntity(), 'fs-annual').proRateDiscount).toBeUndefined();
   });
 
-  it('monthly and one-time fees are billed in full even when flagged (the primitive bills whole months)', async () => {
-    await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-monthly', 'fs-admission'] }), ctx);
-    expect(lineByFs(putEntity(), 'fs-monthly')).toMatchObject({ discount: 0, total: 2800 });
+  it('monthly (#505): the join month is pro-rated, later months bill in full, earlier ones are refused', async () => {
+    // Ashadh 2083 contains 2026-07-02.
+    await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-monthly', 'fs-admission'], billingPeriod: '2083-03' }), ctx);
+    const joinMonth = lineByFs(putEntity(), 'fs-monthly');
+    expect(joinMonth.proRateDiscount).toBeGreaterThan(0);
+    expect(joinMonth.total).toBeLessThan(2800);
     expect(lineByFs(putEntity(), 'fs-admission')).toMatchObject({ discount: 0, total: 5000 });
+
+    await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-monthly'], billingPeriod: 'Shrawan 2083' }), ctx);
+    expect(lineByFs(putEntity(), 'fs-monthly')).toMatchObject({ discount: 0, total: 2800 });
+
+    await expect(
+      service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-monthly'], billingPeriod: 'Jestha 2083' }), ctx),
+    ).rejects.toMatchObject({ response: { code: 'BILLED_BEFORE_JOINING', feeStructureIds: ['fs-monthly'] } });
   });
 
-  it('no enrollment date, or no term dates: billed in full with a warning', async () => {
-    identityClient.getStudentInfo.mockResolvedValue({ studentId: STUDENT_ID, firstName: 'A', lastName: 'B', gradeLevel: '4' });
+  it('quarterly (review H2): a quarter before joining is refused; a later one bills in full', async () => {
+    const quarterly = { ...FS_ANNUAL, feeStructureId: 'fs-q', name: 'Quarterly', amount: 9000, frequency: 'quarterly' };
+    ALL_FS['fs-q'] = quarterly;
+    await expect(
+      service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-q'], billingPeriod: 'Second Term' }), ctx),
+    ).rejects.toMatchObject({ response: { code: 'BILLED_BEFORE_JOINING' } });
+    await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-q'], billingPeriod: 'Fourth Term' }), ctx);
+    expect(lineByFs(putEntity(), 'fs-q')).toMatchObject({ discount: 0, total: 9000 });
+    delete ALL_FS['fs-q'];
+  });
+
+  it('a period that names no month cannot price a joiner: refused in generate, a blocker in preview', async () => {
+    const dto = makeDto({ feeStructureIds: ['fs-monthly'], billingPeriod: 'Lab top-up' });
+    await expect(service.generate(SCHOOL_ID, dto, ctx)).rejects.toMatchObject({ response: { code: 'BILLING_PERIOD_NOT_MAPPED' } });
+    const preview = await service.previewInvoice(SCHOOL_ID, dto, ctx);
+    expect(preview.blockers).toEqual([expect.objectContaining({ code: 'NOT_APPLICABLE', feeStructureIds: ['fs-monthly'] })]);
+  });
+
+  it('review H1: imported, returning and re-enrolled students bill in full; only new admissions and transfers pro-rate', async () => {
+    for (const enrollment of [
+      { enrollmentType: 'new', entryDate: MID_YEAR, entrySource: 'import' },
+      { enrollmentType: 'returning', entryDate: MID_YEAR },
+      { enrollmentType: 're_enrollment', entryDate: MID_YEAR },
+    ]) {
+      identityClient.getStudentEnrollmentForYear.mockResolvedValue(enrollment);
+      await service.generate(SCHOOL_ID, makeDto(), ctx);
+      expect(lineByFs(putEntity(), 'fs-annual')).toMatchObject({ discount: 0, total: 12000 });
+    }
+    identityClient.getStudentEnrollmentForYear.mockResolvedValue({ enrollmentType: 'transfer', entryDate: MID_YEAR });
+    await service.generate(SCHOOL_ID, makeDto(), ctx);
+    expect(lineByFs(putEntity(), 'fs-annual')).toMatchObject({ discount: 6000, total: 6000 });
+  });
+
+  it('review H1: the year\'s enrollment is read, not the student row\'s enrollmentDate', async () => {
+    identityClient.getStudentInfo.mockResolvedValue({ studentId: STUDENT_ID, firstName: 'A', lastName: 'B', gradeLevel: '4', enrollmentDate: '2027-02-01' });
+    await service.generate(SCHOOL_ID, makeDto(), ctx);
+    expect(lineByFs(putEntity(), 'fs-annual')).toMatchObject({ discount: 6000, total: 6000 });
+    expect(identityClient.getStudentEnrollmentForYear).toHaveBeenCalledWith(SCHOOL_ID, 'ay-uuid', STUDENT_ID, ctx);
+  });
+
+  it('review H1: a join after the year ends is refused, never billed as 0', async () => {
+    identityClient.getStudentEnrollmentForYear.mockResolvedValue({ enrollmentType: 'new', entryDate: '2027-01-05' });
+    await expect(service.generate(SCHOOL_ID, makeDto(), ctx)).rejects.toMatchObject({
+      response: { code: 'JOIN_DATE_OUTSIDE_YEAR' },
+    });
+  });
+
+  it('review L1: a failed academic-year or enrollment read is a 503, never a full bill', async () => {
+    identityClient.getAcademicYears.mockResolvedValue(null);
+    await expect(service.generate(SCHOOL_ID, makeDto(), ctx)).rejects.toMatchObject({
+      response: { code: 'PRO_RATE_LOOKUP_UNAVAILABLE' },
+    });
+    expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
+  });
+
+  it('no enrollment for the year, or no term dates: billed in full', async () => {
+    identityClient.getStudentEnrollmentForYear.mockResolvedValue(null);
     await service.generate(SCHOOL_ID, makeDto(), ctx);
     expect(lineByFs(putEntity(), 'fs-annual')).toMatchObject({ discount: 0, total: 12000 });
-    expect(warnSpy).toHaveBeenCalledWith(expect.objectContaining({ action: 'invoice.pro_rate_skipped', reason: 'enrollment_date_missing' }));
 
-    identityClient.getStudentInfo.mockResolvedValue({ studentId: STUDENT_ID, firstName: 'A', lastName: 'B', gradeLevel: '4', enrollmentDate: MID_YEAR });
+    identityClient.getStudentEnrollmentForYear.mockResolvedValue({ enrollmentType: 'new', entryDate: MID_YEAR });
     identityClient.getAcademicYears.mockResolvedValue([{ yearId: 'ay-uuid', name: '2082-83' }]);
     await service.generate(SCHOOL_ID, makeDto(), ctx);
-    expect(warnSpy).toHaveBeenCalledWith(expect.objectContaining({ reason: 'term_dates_missing' }));
+    expect(warnSpy).toHaveBeenCalledWith(expect.objectContaining({ action: 'invoice.pro_rate_skipped', reason: 'term_dates_missing' }));
   });
 
   it('fees without the flag cost no extra identity reads', async () => {
     await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-flat'] }), ctx);
     expect(lineByFs(putEntity(), 'fs-flat')).toMatchObject({ discount: 0, total: 1000 });
     expect(identityClient.getAcademicYears).not.toHaveBeenCalled();
-    expect(identityClient.getStudentInfo).toHaveBeenCalledTimes(1);
+    expect(identityClient.getStudentEnrollmentForYear).not.toHaveBeenCalled();
   });
 
   it('an operator discount adds to the pro-rate discount, capped at the fee', async () => {
     await service.generate(SCHOOL_ID, makeDto({ discounts: [{ feeStructureId: 'fs-annual', amount: 1000, reason: 'Hardship' }] }), ctx);
     const line = lineByFs(putEntity(), 'fs-annual');
     expect(line).toMatchObject({ discount: 7000, proRateDiscount: 6000, total: 5000 });
-    expect(line.discountReason).toBe(`Pro-rated for mid-term enrollment (${MID_YEAR}); Hardship`);
+    expect(line.discountReason).toBe(`${ANNUAL_REASON}; Hardship`);
 
     await service.generate(SCHOOL_ID, makeDto({ discounts: [{ feeStructureId: 'fs-annual', amount: 9000 }] }), ctx);
     expect(lineByFs(putEntity(), 'fs-annual')).toMatchObject({ discount: 12000, total: 0 });
@@ -248,7 +317,7 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
     await service.generate(SCHOOL_ID, makeDto(), ctx);
     const line = lineByFs(putEntity(), 'fs-annual');
     expect(line).toMatchObject({ amount: 12000, proRateDiscount: 6000, discount: 6600, total: 5400, discountRuleId: 'rule-1' });
-    expect(line.discountReason).toBe(`sibling_discount:Sibling 10%; Pro-rated for mid-term enrollment (${MID_YEAR})`);
+    expect(line.discountReason).toBe(`sibling_discount:Sibling 10%; ${ANNUAL_REASON}`);
   });
 
   it('F-09: on the webhook path the given pro-rate survives the rule too', async () => {
@@ -267,7 +336,7 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
     const line = lineByFs(putEntity(), 'fs-annual');
     // 12,000 − 6,000 pro-rate = 6,000; − 1,000 hardship − 600 (10% of 6,000) = 4,400.
     expect(line).toMatchObject({ proRateDiscount: 6000, discount: 7600, total: 4400 });
-    expect(line.discountReason).toBe(`sibling_discount:Sibling 10%; Pro-rated for mid-term enrollment (${MID_YEAR}); Hardship`);
+    expect(line.discountReason).toBe(`sibling_discount:Sibling 10%; ${ANNUAL_REASON}; Hardship`);
   });
 
   it('F-09: operator discount + rule are capped at the pro-rated base', async () => {
@@ -279,9 +348,7 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
 
   it('F-09: a full-year student gets the rule added to an operator discount, on the full fee', async () => {
     siblingRules = [siblingRule()];
-    identityClient.getStudentInfo.mockResolvedValue({
-      studentId: STUDENT_ID, firstName: 'A', lastName: 'B', gradeLevel: '4', enrollmentDate: '2025-12-01',
-    });
+    identityClient.getStudentEnrollmentForYear.mockResolvedValue({ enrollmentType: 'returning', entryDate: '2025-12-01' });
     await service.generate(SCHOOL_ID, makeDto({ discounts: [{ feeStructureId: 'fs-annual', amount: 1000, reason: 'Hardship' }] }), ctx);
     const line = lineByFs(putEntity(), 'fs-annual');
     // No pro-rate: 12,000 − 1,000 − 1,200 (10% of 12,000) = 9,800.
@@ -313,5 +380,19 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
     await service.generate(SCHOOL_ID, makeDto({ enrollmentId: 'enr-2' }), ctx);
     expect(lineByFs(putEntity(), 'fs-annual')).toMatchObject({ discount: 0, total: 12000 });
     expect(identityClient.getAcademicYears).not.toHaveBeenCalled();
+  });
+
+  it('bulk worker: a refused student is a no_applicable_fees skip, matching the bulk preview', async () => {
+    const outcome = await service
+      .generateForBulkWorker(
+        SCHOOL_ID,
+        makeDto({ feeStructureIds: ['fs-monthly'], billingPeriod: 'Jestha 2083', preAllocatedInvoiceNumber: 'INV-1', cachedSchoolName: 'S', cachedCurrency: 'NPR' }),
+        ctx,
+        undefined,
+        createSiblingDiscountMemo(),
+      )
+      .then(() => 'generated', (err) => proRateRefusalSkip(STUDENT_ID, err) ?? 'failure');
+    expect(outcome).toEqual({ studentId: STUDENT_ID, reason: 'no_applicable_fees' });
+    expect(proRateRefusalSkip(STUDENT_ID, new Error('other'))).toBeNull();
   });
 });

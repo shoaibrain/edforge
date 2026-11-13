@@ -16,6 +16,7 @@
  */
 
 import { Logger } from '@nestjs/common';
+import { ProRateService } from '../common/services/pro-rate.service';
 import { EnrollmentBillingService, EnrollmentBillingParams } from './enrollment-billing.service';
 import { InvoicesService } from '../invoices/invoices.service';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
@@ -161,7 +162,7 @@ describe('EnrollmentBillingService — agreement pricing on the webhook path (FB
       feeStructuresService,
       invoicesService,
       studentAccountsService as any,
-      { calculateProRatedAmount: jest.fn() } as any,
+      new ProRateService(),
       { publishBillingAccountCreated: jest.fn().mockResolvedValue(undefined) } as any,
       identityClient as any,
     );
