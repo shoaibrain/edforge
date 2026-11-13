@@ -255,6 +255,19 @@ describe('duplicate guards', () => {
     expect(billedFeeIds(dup!, ['a', 'c'])).toEqual(['a']);
   });
 
+  it('a period label differing only in spacing, case or digits is the same period (FIN-2.5)', () => {
+    const rows = [{ invoiceId: 'lab', status: 'issued', billingPeriod: 'Computer Lab - Shrawan 2082', lineItems: [{ feeStructureId: 'a' }] }];
+    for (const label of ['Computer Lab - Shrawan 2082 ', 'computer lab - shrawan 2082', 'Computer  Lab - Shrawan २०८२']) {
+      expect(findPeriodDuplicate(rows, ['a'], label)?.invoiceId).toBe('lab');
+    }
+    expect(findPeriodDuplicate(rows, ['a'], 'Computer Lab - Bhadra 2082')).toBeUndefined();
+  });
+
+  it('a stored billingPeriodKey is what is compared, so a legacy label still matches through the fallback', () => {
+    const stored = [{ invoiceId: 'k', status: 'issued', billingPeriod: 'First Term ', billingPeriodKey: 'first term', lineItems: [{ feeStructureId: 'a' }] }];
+    expect(findPeriodDuplicate(stored, ['a'], 'FIRST TERM')?.invoiceId).toBe('k');
+  });
+
   it('a one-time fee is billed once a year whatever the invoice status', () => {
     const rows = [
       { invoiceId: 'x', academicYear: '2083', status: 'cancelled', lineItems: [{ feeStructureId: 'a' }] },
@@ -305,6 +318,24 @@ describe('previewInvoice — generate() as a dry run', () => {
     ]);
     expect(preview.total).toBe(1130);
     await expect(h.service.generate(SCHOOL_ID, body, ctx)).rejects.toThrow(ConflictException);
+  });
+
+  it('a trailing-space or re-cased period is still DUPLICATE_PERIOD in preview, and generate refuses it (FIN-2.5)', async () => {
+    const h = harness({
+      invoices: { [S2]: [invoice(S2, { invoiceId: 'inv-paid', status: 'paid', billingPeriod: 'First Term', fees: ['fs-tuition'] })] },
+    });
+    for (const billingPeriod of ['First Term ', 'first term']) {
+      const preview = await h.service.previewInvoice(SCHOOL_ID, dto({ studentId: S2, billingPeriod }), ctx);
+      expect(preview.blockers).toEqual([expect.objectContaining({ code: 'DUPLICATE_PERIOD', invoiceId: 'inv-paid' })]);
+      await expect(h.service.generate(SCHOOL_ID, dto({ studentId: S2, billingPeriod }), ctx)).rejects.toThrow(ConflictException);
+    }
+  });
+
+  it('a generated invoice stores the normalised billingPeriodKey beside the label as typed', async () => {
+    const h = harness();
+    await h.service.generate(SCHOOL_ID, dto({ billingPeriod: '  First   Term ' }), ctx);
+    const [entity] = h.written();
+    expect(entity).toMatchObject({ billingPeriod: '  First   Term ', billingPeriodKey: 'first term' });
   });
 
   it('asking for [tuition, lab] after tuition alone was billed this period is refused, naming tuition', async () => {

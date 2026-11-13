@@ -15,6 +15,7 @@
  */
 
 import { v4 as uuid } from 'uuid';
+import { normaliseBillingPeriod } from '../utils/billing-period';
 import { BaseEntity, EntityKeyBuilder, GSIKeyBuilder } from './base.entity';
 import type { InvoiceStatus } from '@aibrains/shared-types';
 
@@ -91,6 +92,8 @@ export interface InvoiceEntity extends BaseEntity {
   schoolName: string;
   academicYear: string;
   billingPeriod?: string;
+  /** `normaliseBillingPeriod(billingPeriod)`: what the duplicate guard compares. */
+  billingPeriodKey?: string;
   lineItems: InvoiceLineItemData[];
   subtotal: number;
   taxTotal: number;
@@ -253,6 +256,7 @@ export function createInvoiceEntity(
     schoolName: data.schoolName,
     academicYear: data.academicYear,
     billingPeriod: data.billingPeriod,
+    ...(data.billingPeriod ? { billingPeriodKey: normaliseBillingPeriod(data.billingPeriod) } : {}),
     lineItems: data.lineItems,
     subtotal: data.subtotal,
     taxTotal: data.taxTotal,

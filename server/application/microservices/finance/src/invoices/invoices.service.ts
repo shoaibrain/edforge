@@ -36,6 +36,7 @@ import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor, encodeCu
 import { invoiceEntityToDto, todayIsoDate } from '../common/mappers/invoice.mapper';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
+import { billingPeriodKeyOf, normaliseBillingPeriod } from '../common/utils/billing-period';
 import { proRateDiscounts, type ProRateDiscount } from '../common/services/pro-rate.service';
 import {
   AgreementResolverService,
@@ -543,7 +544,7 @@ function billsFee(invFeeIds: ReadonlySet<string | undefined>, feeStructureId: st
  * [tuition, exam] after tuition alone was billed passed the guard and billed
  * tuition a second time.
  */
-export function findPeriodDuplicate<T extends GuardLineItems & { status: string; billingPeriod?: string }>(
+export function findPeriodDuplicate<T extends GuardLineItems & { status: string; billingPeriod?: string; billingPeriodKey?: string }>(
   invoices: readonly T[],
   feeStructureIds: readonly string[],
   billingPeriod: string | undefined,
@@ -551,6 +552,7 @@ export function findPeriodDuplicate<T extends GuardLineItems & { status: string;
   families?: FeeFamilies,
 ): T | undefined {
   if (!billingPeriod) return undefined;
+  const periodKey = normaliseBillingPeriod(billingPeriod);
 
   // Ad-hoc lines carry a DERIVED `feeStructureId` (see `adHocLineId`), so an
   // identical ad-hoc charge has the same id on every invoice. Before it was
@@ -560,7 +562,7 @@ export function findPeriodDuplicate<T extends GuardLineItems & { status: string;
 
   return invoices.find(inv => {
     if (!PERIOD_GUARD_STATUSES.has(inv.status)) return false;
-    if (inv.billingPeriod !== billingPeriod) return false;
+    if (billingPeriodKeyOf(inv) !== periodKey) return false;
     // A row without line items covers no fee, so it can never duplicate.
     const invFeeIds = new Set((inv.lineItems ?? []).map(li => li.feeStructureId));
 
@@ -4576,7 +4578,7 @@ export class InvoicesService {
       for (const i of inv.items) {
         if (i.studentId) {
           everBilled.add(i.studentId);
-          if (billingPeriod && i.billingPeriod === billingPeriod) {
+          if (billingPeriod && billingPeriodKeyOf(i) === normaliseBillingPeriod(billingPeriod)) {
             billedInPeriod.add(i.studentId);
           }
         }
