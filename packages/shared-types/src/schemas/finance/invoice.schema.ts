@@ -91,6 +91,26 @@ export const statusHistoryEntrySchema = z.object({
 
 export type StatusHistoryEntry = z.infer<typeof statusHistoryEntrySchema>;
 
+/**
+ * FIN-5.5 — one lowering of an issued charge. `source` says what lowered it:
+ * a charge adjustment, a refund with adjustment (FIN-5.7) or an applied
+ * credit note (FIN-5.11); `refId` names that refund or credit note.
+ */
+export const invoiceAdjustmentSourceEnum = z.enum(['charge_adjustment', 'refund', 'credit_note']);
+export type InvoiceAdjustmentSource = z.infer<typeof invoiceAdjustmentSourceEnum>;
+
+export const invoiceAdjustmentSchema = z.object({
+  id: z.string(),
+  amount: z.number(),
+  reason: z.string(),
+  source: invoiceAdjustmentSourceEnum,
+  refId: z.string().optional(),
+  createdAt: z.string(),
+  createdBy: z.string(),
+});
+
+export type InvoiceAdjustment = z.infer<typeof invoiceAdjustmentSchema>;
+
 // ============================================================================
 // RESPONSE
 // ============================================================================
@@ -182,6 +202,8 @@ export const invoiceResponseSchema = z.object({
    */
   isOverdue: z.boolean().optional(),
   statusHistory: z.array(statusHistoryEntrySchema).optional(),
+  /** FIN-5.5 — every lowering of the charge, oldest first. Absent when none. */
+  adjustments: z.array(invoiceAdjustmentSchema).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -396,6 +418,19 @@ export const updateInvoiceSchema = z.object({
 });
 
 export type UpdateInvoiceDto = z.infer<typeof updateInvoiceSchema>;
+
+/**
+ * FIN-5.5 — lower an issued charge by `amount` (at most what is still due).
+ * The key makes a retry post once; the same key with another amount or
+ * reason is refused.
+ */
+export const createChargeAdjustmentSchema = z.object({
+  amount: moneyAmount(),
+  reason: z.string().trim().min(1).max(500),
+  idempotencyKey: uuidSchema,
+});
+
+export type CreateChargeAdjustmentDto = z.infer<typeof createChargeAdjustmentSchema>;
 
 // ============================================================================
 // FILTER

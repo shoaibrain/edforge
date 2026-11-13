@@ -132,6 +132,12 @@ export const FinanceErrors = {
   // Applying a credit note is refused until the invoice carries an
   // `amountCredited` that payments respect — see `CreditNotesService.apply`.
   CREDIT_NOTE_APPLY_DISABLED: 'CREDIT_NOTE_APPLY_DISABLED',
+  // FIN-5.5 — charge adjustments are off (FINANCE_CHARGE_ADJUSTMENTS_ENABLED).
+  CHARGE_ADJUSTMENTS_DISABLED: 'CHARGE_ADJUSTMENTS_DISABLED',
+  // Only an issued, partially paid or overdue invoice's charge can be lowered.
+  INVOICE_NOT_ADJUSTABLE: 'INVOICE_NOT_ADJUSTABLE',
+  // An adjustment may lower the charge by at most what is still due.
+  ADJUSTMENT_EXCEEDS_AMOUNT_DUE: 'ADJUSTMENT_EXCEEDS_AMOUNT_DUE',
   // A refund request is completed only after its payment was refunded.
   REFUND_REQUEST_PAYMENT_NOT_REFUNDED: 'REFUND_REQUEST_PAYMENT_NOT_REFUNDED',
 

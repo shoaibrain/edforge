@@ -506,6 +506,79 @@ describe('finance audit characterization (real local DynamoDB)', () => {
   });
 
   // ──────────────────────────────────────────────────────────────────────────
+  // FIN-5.5 — charge adjustment (D-3 "price reduced").
+  // ──────────────────────────────────────────────────────────────────────────
+  describe('charge adjustment (FIN-5.5)', () => {
+    const flag = process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED;
+    beforeAll(() => { process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED = 'true'; });
+    afterAll(() => {
+      if (flag === undefined) delete process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED;
+      else process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED = flag;
+    });
+    const adjust = (invoiceId: string, amount: number, idempotencyKey = randomUUID()) =>
+      invoices.adjustCharge(SCHOOL, invoiceId, { amount, reason: 'Stationery kit price reduced by supplier', idempotencyKey }, ctx);
+
+    it('4,000 invoice, 1,000 paid, adjust 1,000 → due 2,000, balance −1,000, totalPaid unchanged', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 4000);
+      await pay(inv, 1000);
+      const before = await books(s);
+
+      await adjust(inv, 1000);
+
+      const after = await books(s);
+      expect(await invoiceRow(inv)).toMatchObject({ amountPaid: 1000, amountCredited: 1000, amountDue: 2000, status: 'partially_paid' });
+      expect(after.balance).toBe(before.balance - 100000);
+      expect(after.totalPaid).toBe(before.totalPaid);
+      await assertBooks({ doc: docClient, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId: s.studentId });
+
+      const audit = (await rows(`AUDIT#FIN#INVOICE#${inv}#`)).filter(r => r.action === 'invoice.charge_adjusted');
+      expect(audit).toHaveLength(1);
+      expect(audit[0]).toMatchObject({ amount: 1000, reason: 'Stationery kit price reduced by supplier' });
+    });
+
+    it('the next payment keeps the credit: paying the remaining 2,000 settles the invoice', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 4000);
+      await pay(inv, 1000);
+      await adjust(inv, 1000);
+
+      await pay(inv, 2000);
+
+      expect(await invoiceRow(inv)).toMatchObject({ amountPaid: 3000, amountCredited: 1000, amountDue: 0, status: 'paid' });
+      expect(await books(s)).toMatchObject({ balance: 0, totalPaid: 300000 });
+      await assertBooks({ doc: docClient, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId: s.studentId });
+    });
+
+    it('a retried key posts once; more than is due is refused and writes nothing', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 4000);
+      const key = randomUUID();
+      await adjust(inv, 500, key);
+      await adjust(inv, 500, key);
+      await expect(adjust(inv, 3500.01)).rejects.toMatchObject({ response: { code: 'ADJUSTMENT_EXCEEDS_AMOUNT_DUE' } });
+
+      expect(await invoiceRow(inv)).toMatchObject({ amountCredited: 500, amountDue: 3500 });
+      expect((await s.ledger()).filter(e => e.entryType === 'adjustment')).toHaveLength(1);
+      await assertBooks({ doc: docClient, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId: s.studentId });
+    });
+
+    it('voiding a payment after an adjustment re-opens only what was paid', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 4000);
+      const p = await pay(inv, 3000);
+      await adjust(inv, 1000);
+      expect(await invoiceRow(inv)).toMatchObject({ amountDue: 0, status: 'paid' });
+
+      await payments.voidPayment(SCHOOL, p.id, 'Cheque bounced', ctx);
+
+      expect(await invoiceRow(inv)).toMatchObject({ amountPaid: 0, amountCredited: 1000, amountDue: 3000 });
+      expect((await books(s)).balance).toBe(300000);
+      await assertBooks({ doc: docClient, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId: s.studentId });
+    });
+  });
+
+  // ──────────────────────────────────────────────────────────────────────────
   // Current behaviour whose rightness is an accounting-policy decision.
   // ──────────────────────────────────────────────────────────────────────────
   describe('current behaviour to be decided (policy)', () => {

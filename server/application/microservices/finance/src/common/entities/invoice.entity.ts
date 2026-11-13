@@ -17,7 +17,8 @@
 import { v4 as uuid } from 'uuid';
 import { normaliseBillingPeriod } from '../utils/billing-period';
 import { BaseEntity, EntityKeyBuilder, GSIKeyBuilder } from './base.entity';
-import type { InvoiceStatus } from '@aibrains/shared-types';
+import { PAYMENT_IDEMPOTENCY_TTL_HOURS } from './payment.entity';
+import type { InvoiceAdjustment, InvoiceStatus } from '@aibrains/shared-types';
 
 export interface InvoiceLineItemData {
   id: string;
@@ -193,6 +194,8 @@ export interface InvoiceEntity extends BaseEntity {
    */
   agreementChainId?: string;
   statusHistory?: StatusHistoryEntry[];
+  /** FIN-5.5 — every lowering of the charge, oldest first; Σ amount = `amountCredited`. */
+  adjustments?: InvoiceAdjustment[];
 
   // GSI keys
   gsi1pk: string;
@@ -317,5 +320,46 @@ export function createInvoiceEntity(
     updatedAt: now,
     updatedBy: userId,
     version: 1,
+  };
+}
+
+/**
+ * FIN-5.5 — idempotency sentinel for a charge adjustment, Put last in the
+ * adjustment's own transaction under attribute_not_exists, so a retried
+ * adjustment posts once. `ttl` in epoch seconds.
+ */
+export interface AdjustmentIdempotencySentinel {
+  tenantId: string;
+  entityKey: string;
+  entityType: 'ADJUSTMENT_IDEMPOTENCY';
+  schoolId: string;
+  idempotencyKey: string;
+  invoiceId: string;
+  adjustmentId: string;
+  /** sha256 of invoiceId, amount and reason. */
+  requestHash: string;
+  createdAt: string;
+  createdBy: string;
+  ttl: number;
+}
+
+export function createAdjustmentIdempotencySentinel(
+  tenantId: string,
+  schoolId: string,
+  data: { idempotencyKey: string; invoiceId: string; adjustmentId: string; requestHash: string; userId: string },
+): AdjustmentIdempotencySentinel {
+  const now = new Date();
+  return {
+    tenantId,
+    entityKey: EntityKeyBuilder.adjustmentIdempotency(schoolId, data.idempotencyKey),
+    entityType: 'ADJUSTMENT_IDEMPOTENCY',
+    schoolId,
+    idempotencyKey: data.idempotencyKey,
+    invoiceId: data.invoiceId,
+    adjustmentId: data.adjustmentId,
+    requestHash: data.requestHash,
+    createdAt: now.toISOString(),
+    createdBy: data.userId,
+    ttl: Math.floor(now.getTime() / 1000) + PAYMENT_IDEMPOTENCY_TTL_HOURS * 3600,
   };
 }
