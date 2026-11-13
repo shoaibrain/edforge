@@ -803,6 +803,26 @@ describe('finance audit characterization (real local DynamoDB)', () => {
       await assertBooks({ doc: docClient, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId: s.studentId });
       expect(await reconcileStudent(s)).toEqual([]);
     });
+
+    it('FIN-6.2: after a downward revision, voiding or refunding the payment that settled it keeps the books', async () => {
+      for (const reverse of ['void', 'refund'] as const) {
+        const s = await newStudent();
+        await accounts.setOpeningBalance(SCHOOL, s.accountId, 2000, '2026-10-29', undefined, ctx);
+        const inv = await issueInvoice(s, 1000);
+        const p = await pay(inv, 2500);
+        await accounts.setOpeningBalance(SCHOOL, s.accountId, 1800, '2026-10-29', 'Corrected', ctx, { confirmExistingHistory: true });
+        const totalPaidBefore = (await s.account()).totalPaid;
+
+        if (reverse === 'void') await payments.voidPayment(SCHOOL, p.id, 'Keyed against the wrong student', ctx);
+        else await payments.refund(SCHOOL, p.id, { amount: 2500, reason: 'Paid twice by the family', idempotencyKey: randomUUID() }, ctx);
+
+        const after = await s.account();
+        expect(after).toMatchObject({ openingBalance: 1800, openingBalanceSettled: 0, balance: 2800 });
+        expect(paisa(after.totalPaid)).toBe(paisa(totalPaidBefore) - 250000);
+        await assertBooks({ doc: docClient, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId: s.studentId });
+        expect(await reconcileStudent(s)).toEqual([]);
+      }
+    });
   });
 
   // ──────────────────────────────────────────────────────────────────────────
