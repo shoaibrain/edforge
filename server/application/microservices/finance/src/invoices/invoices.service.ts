@@ -37,7 +37,7 @@ import { invoiceEntityToDto, todayIsoDate } from '../common/mappers/invoice.mapp
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
 import { billingPeriodKeyOf, normaliseBillingPeriod } from '../common/utils/billing-period';
-import { assertFeesBillable } from '../fee-structures/fee-billable';
+import { assertFeesBillable, sameYear } from '../fee-structures/fee-billable';
 import { addMoney, round2 as roundMoney, subMoney, sumMoney } from '../common/utils/money';
 import { needsProRate, planProRate, type ProRateDiscount, type ProRatePlan, type ProRateRefusal } from '../common/services/pro-rate.service';
 import {
@@ -1212,8 +1212,9 @@ export class InvoicesService {
     // `academicYear = params.academicYearId` (a UUID). Match on EITHER the
     // yearId or the name so both callers resolve; identity returns `yearId`,
     // discount rules store the same id under `academicYearId`.
+    const wanted = academicYearLabel.trim().toLowerCase();
     const match = years.find(
-      (y) => y.yearId === academicYearLabel || y.name === academicYearLabel,
+      (y) => y.yearId === academicYearLabel || y.name.trim().toLowerCase() === wanted,
     );
     const result: AcademicYearResolution = match
       ? { kind: 'resolved', yearId: match.yearId }
@@ -1222,6 +1223,25 @@ export class InvoicesService {
     // stable for this label within the per-run memo.
     memo?.academicYearIds.set(memoKey, result);
     return result;
+  }
+
+  /**
+   * `assertFeesBillable`, comparing by year id when a fee's stored label
+   * differs from the request's: identity lets a year be renamed, and the fee
+   * keeps the id it was created under (review M1 on #741).
+   */
+  private async assertBillable(
+    schoolId: string,
+    fees: readonly FeeStructureEntity[],
+    academicYear: string | undefined,
+    context: RequestContext,
+  ): Promise<void> {
+    const renamed = !!academicYear && fees.some(
+      f => f.academicYearId && f.academicYear && !sameYear(f.academicYear, academicYear),
+    );
+    if (!renamed) return assertFeesBillable(fees, academicYear);
+    const resolution = await this.resolveAcademicYearId(schoolId, academicYear, context);
+    assertFeesBillable(fees, academicYear, resolution.kind === 'resolved' ? resolution.yearId : undefined);
   }
 
   private async fetchActiveSiblingRules(
@@ -1662,7 +1682,7 @@ export class InvoicesService {
       const missing = dto.feeStructureIds.filter(id => !foundIds.has(id));
       throw new NotFoundException(`Fee structures not found: ${missing.join(', ')}`);
     }
-    assertFeesBillable(feeStructures, dto.academicYear);
+    await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
 
     // 1b. Applicability. Checked only when the caller names the student's
     // grade (`dto.gradeLevel`); omitting it is the admin override that bills
@@ -4214,7 +4234,7 @@ export class InvoicesService {
     const feeStructures = dto.feeStructureIds.length > 0
       ? await this.feeStructuresService.getByIds(schoolId, dto.feeStructureIds, context)
       : [];
-    assertFeesBillable(feeStructures, dto.academicYear);
+    await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
     const gradeMemo = createStudentGradeMemo();
     const enrollmentMemo = createEnrollmentTypeMemo();
     const resolutions: Array<BulkStudentResolution | undefined> = new Array(studentIds.length);
@@ -4767,7 +4787,7 @@ export class InvoicesService {
     if (feeStructures.length === 0) {
       throw new BadRequestException('No valid fee structures found');
     }
-    assertFeesBillable(feeStructures, dto.academicYear);
+    await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
 
     // Sprint C Phase 1 — skipZeroTotal pre-filter. Compute the projected
     // grand total per fee-structure set (custom lines + fee structures, no
@@ -4930,7 +4950,7 @@ export class InvoicesService {
       const missing = dto.feeStructureIds.filter((id) => !foundIds.has(id));
       throw new NotFoundException(`Fee structures not found: ${missing.join(', ')}`);
     }
-    assertFeesBillable(feeStructures, dto.academicYear);
+    await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
 
     // 1a. #477 — grade-compatibility safety net, mirroring generate():1156.
     // The worker narrows the fee set per student before calling in, so this

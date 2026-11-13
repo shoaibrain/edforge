@@ -7,18 +7,33 @@ interface BillableFields {
   feeStructureId: string;
   name: string;
   academicYear?: string;
+  academicYearId?: string;
   isActive?: boolean;
   deletedAt?: string;
 }
 
-const sameYear = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
+export const sameYear = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-/** Why a fee structure cannot be billed for `academicYear`, or null when it can. */
-export function notBillableReason(fee: BillableFields, academicYear: string | undefined): NotBillableReason | null {
+/**
+ * Why a fee structure cannot be billed for `academicYear`, or null when it
+ * can. With the year's id, a fee that carries one is compared by id, so a
+ * renamed year still bills the fees created under its old name; the label is
+ * the fallback for fees without an id.
+ */
+export function notBillableReason(
+  fee: BillableFields,
+  academicYear: string | undefined,
+  academicYearId?: string,
+): NotBillableReason | null {
   if (fee.deletedAt) return 'deleted';
   // A financial edit deactivates the old version, so this also covers a superseded one.
   if (fee.isActive === false) return 'inactive';
-  if (academicYear && fee.academicYear && !sameYear(fee.academicYear, academicYear)) return 'other_year';
+  if (academicYear && fee.academicYear) {
+    const otherYear = academicYearId && fee.academicYearId
+      ? fee.academicYearId !== academicYearId
+      : !sameYear(fee.academicYear, academicYear);
+    if (otherYear) return 'other_year';
+  }
   return null;
 }
 
@@ -33,9 +48,13 @@ const REASON_TEXT: Record<NotBillableReason, string> = {
  * `academicYear`, so an old version, a deleted fee or another year's fee is
  * never billed by id.
  */
-export function assertFeesBillable(fees: readonly BillableFields[], academicYear: string | undefined): void {
+export function assertFeesBillable(
+  fees: readonly BillableFields[],
+  academicYear: string | undefined,
+  academicYearId?: string,
+): void {
   const refused = fees
-    .map((fee) => ({ fee, reason: notBillableReason(fee, academicYear) }))
+    .map((fee) => ({ fee, reason: notBillableReason(fee, academicYear, academicYearId) }))
     .filter((r): r is { fee: BillableFields; reason: NotBillableReason } => r.reason !== null);
   if (refused.length === 0) return;
   throw new BadRequestException({
