@@ -606,6 +606,7 @@ export class StudentAccountsService {
     asOf: string,
     note: string | undefined,
     context: RequestContext,
+    options: { confirmExistingHistory?: boolean } = {},
   ): Promise<{
     account: BillingAccountEntity;
     ledgerEntryId: string | null;
@@ -775,6 +776,25 @@ export class StudentAccountsService {
       });
     }
 
+    // FIN-6.3 (D-10, F-13): once EdForge has invoiced or collected on this
+    // account, the previous balance may already include some of it.
+    if (await this.hasLedgerHistory(client, context.tenantId, account.accountId, referenceId)) {
+      if (options.confirmExistingHistory !== true) {
+        throw new ConflictException({
+          code: FinanceErrors.OPENING_BALANCE_HAS_HISTORY,
+          message:
+            'This account already has invoices or payments in EdForge. Check that the previous balance '
+            + 'does not include any of them, then confirm and add a note.',
+        });
+      }
+      if (!note?.trim()) {
+        throw new BadRequestException({
+          code: FinanceErrors.OPENING_BALANCE_NOTE_REQUIRED,
+          message: 'A note is required to set the previous balance on an account with EdForge history.',
+        });
+      }
+    }
+
     // ─── Path 2: first-time set OR revision with non-zero delta ───────
     const oldAmount = isRevision ? account.openingBalance! : 0;
     const delta = subMoney(amount, oldAmount);
@@ -867,6 +887,31 @@ export class StudentAccountsService {
       ledgerEntryId: ledgerEntries[0].entryId,
       isRevision,
     };
+  }
+
+  /** Any ledger entry on the account other than the previous balance and its revisions. */
+  private async hasLedgerHistory(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    tenantId: string,
+    accountId: string,
+    openingReferenceId: string,
+  ): Promise<boolean> {
+    let startKey: Record<string, any> | undefined;
+    do {
+      const page = await this.dynamoDBClient.query<LedgerEntryEntity>(
+        client,
+        tenantId,
+        EntityKeyBuilder.ledgerEntry(accountId, ''),
+        'referenceId <> :opening',
+        { ':opening': openingReferenceId },
+        undefined,
+        100,
+        startKey,
+      );
+      if (page.items.length > 0) return true;
+      startKey = page.hasMore ? decodeCursor(page.lastEvaluatedKey) : undefined;
+    } while (startKey);
+    return false;
   }
 
   /**

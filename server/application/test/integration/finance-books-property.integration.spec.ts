@@ -272,7 +272,9 @@ describe('finance books hold under random operation sequences (real local Dynamo
         if (a.openingBalance == null) return 'revise: no previous balance';
         // From a little below what was collected (refused) to well above the current figure.
         const amount = Math.max(0, (a.openingBalanceSettled ?? 0) + r.int(-5, 30) * 100);
-        await accounts.setOpeningBalance(SCHOOL, account.accountId, amount, '2026-10-29', 'Corrected previous due', ctx);
+        await accounts.setOpeningBalance(SCHOOL, account.accountId, amount, '2026-10-29', 'Corrected previous due', ctx, {
+          confirmExistingHistory: true,
+        });
         return `revise to ${amount}`;
       },
       async void() {
