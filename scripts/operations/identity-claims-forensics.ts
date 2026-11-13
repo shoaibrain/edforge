@@ -217,6 +217,8 @@ export function compare(input: Inputs): Finding[] {
   const metadataByTenant = new Map(metadata.map((m) => [m.tenantId, m]));
   const poolSubs = new Set(users.map((u) => u.sub).filter((s): s is string => !!s));
   const poolUsernames = new Set(users.map((u) => u.username));
+  const poolBySub = new Map(users.filter((u) => u.sub).map((u) => [u.sub as string, u]));
+  const poolByUsername = new Map(users.map((u) => [u.username, u]));
 
   const out: Finding[] = [];
   const push = (f: Omit<Finding, 'tenants'> & { tenants?: (string | undefined)[] }) =>
@@ -337,9 +339,16 @@ export function compare(input: Inputs): Finding[] {
   for (const e of events) {
     if (userPoolId && e.userPoolId && e.userPoolId !== userPoolId) continue;
     if (e.eventName === 'RespondToAuthChallenge' && !e.writesCustomAttribute) continue;
+    // The pool user the call acted on, so the finding carries that user's tenants.
+    const actor =
+      (e.sub ? poolBySub.get(e.sub) : undefined) ??
+      (e.username ? poolByUsername.get(e.username) ?? poolBySub.get(e.username) : undefined);
     push({
       check: e.errorCode ? 'CLIENT_ATTRIBUTE_WRITE_REFUSED' : 'CLIENT_ATTRIBUTE_WRITE',
-      username: e.username ?? e.sub,
+      username: actor?.username ?? e.username ?? e.sub,
+      tenantId: actor?.attributes['custom:tenantId'],
+      tenants: actor ? actor.groups.filter(isTenantGroup) : [],
+      user: actor ? contextOf(actor) : undefined,
       detail: `${e.eventName} at ${e.eventTime ?? 'unknown time'}${e.errorCode ? ` refused (${e.errorCode})` : ''}`,
     });
   }
@@ -368,10 +377,13 @@ export function summarize(findings: Finding[]): { findings: Record<Check, number
 
 export const countsAsFinding = (f: Finding): boolean => !isNote(f.check);
 
-/** Narrows the REPORT to one tenant; the comparison itself saw every partition loaded. */
+/**
+ * Narrows the REPORT to one tenant; the comparison itself saw every partition
+ * loaded. A finding tied to no tenant is always kept: it cannot be ruled out.
+ */
 export function forTenant(findings: Finding[], tenant?: string): Finding[] {
   if (!tenant) return findings;
-  return findings.filter((f) => f.tenants.includes(tenant));
+  return findings.filter((f) => f.tenants.length === 0 || f.tenants.includes(tenant));
 }
 
 /** Every tenant id the pool names, by attribute or by group, plus any extra. */
