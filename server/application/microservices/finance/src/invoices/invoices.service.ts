@@ -3509,11 +3509,15 @@ export class InvoicesService {
     const newStatus: InvoiceEntity['status'] = 'issued';
 
     for (let attempt = 1; ; attempt++) {
-      const account = await this.dynamoDBClient.getItem<BillingAccountEntity>(
-        client,
-        context.tenantId,
-        accountKey,
-      );
+      // F-15: a consistent read, and an account created when there is none, so
+      // an issued invoice always posts its debit. An eventually consistent
+      // miss right after the account was created used to issue it with no
+      // ledger entry, leaving the balance short of the invoice.
+      const account =
+        (await this.dynamoDBClient.getItem<BillingAccountEntity>(client, context.tenantId, accountKey, {
+          consistentRead: true,
+        })) ??
+        (await this.studentAccountsService.getOrCreate(schoolId, entity.studentId, entity.studentName, context));
 
       const now = new Date().toISOString();
       const historyEntry = {
@@ -3561,22 +3565,18 @@ export class InvoicesService {
       };
 
       // Items (2) + (3): ledger Put + account Update via the canonical
-      // builder so the account-version check + balance math stay in one
-      // place. With no billing account on file the invoice is issued without
-      // a ledger entry, as before.
-      const ledgerItems = account
-        ? (
-            await this.studentAccountsService.buildLedgerEntryTransactItems(
-              account,
-              'invoice',
-              invoiceId,
-              `Invoice ${entity.invoiceNumber} issued`,
-              entity.grandTotal,
-              0,
-              context,
-            )
-          ).items
-        : [];
+      // builder so the account-version check + balance math stay in one place.
+      const ledgerItems = (
+        await this.studentAccountsService.buildLedgerEntryTransactItems(
+          account,
+          'invoice',
+          invoiceId,
+          `Invoice ${entity.invoiceNumber} issued`,
+          entity.grandTotal,
+          0,
+          context,
+        )
+      ).items;
 
       try {
         await this.dynamoDBClient.transactWrite(client, [invoiceUpdate, ...ledgerItems]);

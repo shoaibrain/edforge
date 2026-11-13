@@ -37,7 +37,7 @@ import { DynamoDBClientService } from '../../microservices/finance/src/common/se
 import { EntityKeyBuilder, GSIKeyBuilder } from '../../microservices/finance/src/common/entities/base.entity';
 import { createInvoiceEntity } from '../../microservices/finance/src/common/entities/invoice.entity';
 import { localIsoDate } from '../../microservices/finance/src/common/utils/local-date.util';
-import { booksFigures, checkBooks, paisa, type BooksRows } from './finance-books';
+import { assertBooks, booksFigures, checkBooks, paisa, type BooksRows } from './finance-books';
 import { financeAuditStub, financeEventsStub, financeIdentityStub } from './finance-stubs';
 
 const ENDPOINT = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566';
@@ -291,6 +291,41 @@ describe('finance audit characterization (real local DynamoDB)', () => {
       await pay(inv, 2500);
       expect(await invoiceRow(inv)).toMatchObject({ status: 'paid', amountPaid: 4000, amountDue: 0 });
       expect(await books(s)).toMatchObject({ balance: 0, totalPaid: 400000, ledgerVsBalance: 0, documentsVsBalance: 0 });
+    });
+
+    it('issuing for a student with no billing account creates it and posts the debit (FIN-2.15, F-15)', async () => {
+      const studentId = 'cccccccc-3333-4333-8333-0000000f1215';
+      const draft = createInvoiceEntity(
+        TENANT,
+        SCHOOL,
+        {
+          invoiceNumber: 'INV-AUD-F15',
+          studentAccountId: 'not-yet-created',
+          studentId,
+          studentName: 'No Account Yet',
+          schoolName: 'Audit School',
+          academicYear: '2083',
+          lineItems: [{ id: 'li-1', feeStructureId: 'fs-1', description: 'Admission', amount: 5000, quantity: 1, discount: 0, taxRate: 0, taxAmount: 0, total: 5000 } as any],
+          subtotal: 5000,
+          taxTotal: 0,
+          discountTotal: 0,
+          grandTotal: 5000,
+          dueDate: '2026-12-15',
+          issuedDate: localIsoDate(TIME_ZONE),
+          status: 'draft',
+          currency: 'NPR',
+        },
+        ctx.userId,
+      );
+      await docClient.send(new PutCommand({ TableName: TABLE, Item: draft }));
+
+      await invoices.issue(SCHOOL, draft.invoiceId, ctx);
+
+      const account = await getRow(EntityKeyBuilder.billingAccount(SCHOOL, studentId));
+      expect(paisa(account.balance)).toBe(500000);
+      const ledger = await rows(`LEDGER#${account.accountId}#`);
+      expect(ledger).toEqual([expect.objectContaining({ entryType: 'invoice', debit: 5000, credit: 0 })]);
+      await assertBooks({ doc: docClient, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId });
     });
 
     it('void puts the receivable back and takes the money out of totalPaid, with new rows only', async () => {
