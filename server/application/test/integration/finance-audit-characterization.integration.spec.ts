@@ -157,6 +157,8 @@ describe('finance audit characterization (real local DynamoDB)', () => {
   }
 
   const invoiceRow = (invoiceId: string) => getRow(EntityKeyBuilder.invoice(SCHOOL, invoiceId));
+  const reconcileStudent = async (s: Student) =>
+    reconcile([(await s.account()) as any], (await s.invoices()) as any, (await s.ledger()) as any, []);
   const pay = (invoiceId: string, amount: number, extra: Record<string, unknown> = {}) =>
     payments.recordManualPayment(SCHOOL, { invoiceId, gateway: 'cash', amount, ...extra } as any, ctx);
 
@@ -736,28 +738,36 @@ describe('finance audit characterization (real local DynamoDB)', () => {
       expect(await books(s)).toMatchObject({ balance: 200000, ledgerVsBalance: 0, documentsVsBalance: 0 });
     });
 
-    it('a previous balance can be added to an account that already carries EdForge invoices', async () => {
+    it('FIN-6.3 (D-10): a previous balance on an account with EdForge invoices needs confirmation and a note', async () => {
       const s = await newStudent();
       await issueInvoice(s, 20000);
-      // Nothing checks whether these 2,000 are already inside the 20,000 invoiced above.
-      await accounts.setOpeningBalance(SCHOOL, s.accountId, 2000, '2026-10-29', 'Previous due', ctx);
+
+      await expect(
+        accounts.setOpeningBalance(SCHOOL, s.accountId, 2000, '2026-10-29', 'Previous due', ctx),
+      ).rejects.toMatchObject({ response: { code: 'OPENING_BALANCE_HAS_HISTORY' } });
+      await expect(
+        accounts.setOpeningBalance(SCHOOL, s.accountId, 2000, '2026-10-29', undefined, ctx, { confirmExistingHistory: true }),
+      ).rejects.toMatchObject({ response: { code: 'OPENING_BALANCE_NOTE_REQUIRED' } });
+      expect(await books(s)).toMatchObject({ balance: 2000000, ledgerVsBalance: 0, documentsVsBalance: 0 });
+
+      await accounts.setOpeningBalance(SCHOOL, s.accountId, 2000, '2026-10-29', 'Checked: not in the 20,000 invoiced', ctx, {
+        confirmExistingHistory: true,
+      });
       expect(await books(s)).toMatchObject({ balance: 2200000, ledgerVsBalance: 0, documentsVsBalance: 0 });
+      expect(await reconcileStudent(s)).toEqual([]);
     });
   });
 
   describe('Sprint 6: opening balances', () => {
-    const reconcileStudent = async (s: Student) =>
-      reconcile([(await s.account()) as any], (await s.invoices()) as any, (await s.ledger()) as any, []);
-
     it('FIN-6.1: a revision racing a payment against the previous balance never leaves settled above the balance', async () => {
       for (let round = 0; round < 5; round++) {
         const s = await newStudent();
-        const inv = await issueInvoice(s, 1000);
         await accounts.setOpeningBalance(SCHOOL, s.accountId, 2000, '2026-10-29', undefined, ctx);
+        const inv = await issueInvoice(s, 1000);
 
         const [payment, revision] = await Promise.allSettled([
           pay(inv, 2500),
-          accounts.setOpeningBalance(SCHOOL, s.accountId, 1000, '2026-10-29', undefined, ctx),
+          accounts.setOpeningBalance(SCHOOL, s.accountId, 1000, '2026-10-29', 'Corrected', ctx, { confirmExistingHistory: true }),
         ]);
 
         expect(payment.status === 'fulfilled' && revision.status === 'fulfilled').toBe(false);
@@ -773,15 +783,16 @@ describe('finance audit characterization (real local DynamoDB)', () => {
 
     it('FIN-6.2: revising 2,000 down to 1,800 after 1,500 collected posts a negative debit; totalPaid unchanged', async () => {
       const s = await newStudent();
-      const inv = await issueInvoice(s, 1000);
       await accounts.setOpeningBalance(SCHOOL, s.accountId, 2000, '2026-10-29', undefined, ctx);
+      const inv = await issueInvoice(s, 1000);
       await pay(inv, 2500);
       const before = await s.account();
+      const confirmed = { confirmExistingHistory: true };
 
       await expect(
-        accounts.setOpeningBalance(SCHOOL, s.accountId, 1000, '2026-10-29', undefined, ctx),
+        accounts.setOpeningBalance(SCHOOL, s.accountId, 1000, '2026-10-29', 'Corrected', ctx, confirmed),
       ).rejects.toMatchObject({ response: { code: 'OPENING_BALANCE_BELOW_SETTLED' } });
-      await accounts.setOpeningBalance(SCHOOL, s.accountId, 1800, '2026-10-29', 'Previous school corrected its figure', ctx);
+      await accounts.setOpeningBalance(SCHOOL, s.accountId, 1800, '2026-10-29', 'Previous school corrected its figure', ctx, confirmed);
 
       const after = await s.account();
       expect(after).toMatchObject({ openingBalance: 1800, openingBalanceSettled: 1500, balance: 300 });
@@ -896,13 +907,13 @@ describe('finance audit characterization (real local DynamoDB)', () => {
      */
     it('F-04 a previous balance cannot be revised below what was already collected against it (fixed by FIN-6.1)', async () => {
       const s = await newStudent();
-      const inv = await issueInvoice(s, 1000);
       await accounts.setOpeningBalance(SCHOOL, s.accountId, 2000, '2026-10-29', undefined, ctx);
+      const inv = await issueInvoice(s, 1000);
       await pay(inv, 2500); // 1,000 to the invoice, 1,500 to the previous balance
       expect(await s.account()).toMatchObject({ openingBalance: 2000, openingBalanceSettled: 1500, balance: 500 });
 
       await expect(
-        accounts.setOpeningBalance(SCHOOL, s.accountId, 1000, '2026-10-29', undefined, ctx),
+        accounts.setOpeningBalance(SCHOOL, s.accountId, 1000, '2026-10-29', 'Corrected', ctx, { confirmExistingHistory: true }),
       ).rejects.toMatchObject({ response: { code: 'OPENING_BALANCE_BELOW_SETTLED' } });
 
       const account = await s.account();

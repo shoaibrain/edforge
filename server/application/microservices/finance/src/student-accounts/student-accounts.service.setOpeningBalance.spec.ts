@@ -87,6 +87,7 @@ function buildService(): { service: StudentAccountsService; mocks: Mocks } {
     getItem: jest.fn(),
     updateItem: jest.fn().mockResolvedValue({}),
     transactWrite: jest.fn().mockResolvedValue(undefined),
+    query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
   };
   const identityClient: any = { getTenantTimezone: jest.fn().mockResolvedValue(null) };
   const service = new StudentAccountsService(dynamoDBClient, identityClient);
@@ -157,20 +158,22 @@ describe('StudentAccountsService.setOpeningBalance — PD.1.4', () => {
       expect(result.account.version).toBe(2);
     });
 
-    it('balance += openingBalance on account with non-zero prior balance from existing invoices', async () => {
+    it('balance += openingBalance on account with non-zero prior balance from existing invoices (confirmed, FIN-6.3)', async () => {
       const { service, mocks } = buildService();
       // Account already has 2000 outstanding from a prior invoice
       mocks.dynamoDBClient.getItem
         .mockResolvedValueOnce(makeLookup())
         .mockResolvedValueOnce(makeAccount({ balance: 2000, version: 3 }));
+      mocks.dynamoDBClient.query.mockResolvedValueOnce({ items: [{ entryType: 'invoice' }], hasMore: false });
 
       const result = await service.setOpeningBalance(
         SCHOOL_ID,
         ACCOUNT_ID,
         5000,
         '2026-04-12',
-        undefined,
+        'Checked: none of the 2082 dues are invoiced',
         makeCtx(),
+        { confirmExistingHistory: true },
       );
 
       const upd = mocks.dynamoDBClient.transactWrite.mock.calls[0][1][1].Update;
@@ -654,6 +657,102 @@ describe('StudentAccountsService.setOpeningBalance — FIN-6.1 revision floor', 
       mocks.identityClient.getSchoolRoles = jest.fn();
       await service.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 5000, '2026-04-12', undefined, accountant());
       expect(mocks.identityClient.getSchoolRoles).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('FIN-6.3 history guard (D-10)', () => {
+    const withHistory = (mocks: Mocks, account: Partial<BillingAccountEntity> = {}) => {
+      mocks.dynamoDBClient.getItem
+        .mockResolvedValueOnce(makeLookup())
+        .mockResolvedValueOnce(makeAccount({ balance: 2000, totalPaid: 500, version: 3, ...account }));
+      mocks.dynamoDBClient.query.mockResolvedValueOnce({ items: [{ entryType: 'payment' }], hasMore: false });
+    };
+
+    it('reads the account ledger for entries other than the previous balance and its revisions', async () => {
+      const { service, mocks } = buildService();
+      mocks.dynamoDBClient.getItem.mockResolvedValueOnce(makeLookup()).mockResolvedValueOnce(makeAccount());
+
+      await service.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 5000, '2026-04-12', undefined, makeCtx());
+
+      const [, tenantId, prefix, filter, values] = mocks.dynamoDBClient.query.mock.calls[0];
+      expect(tenantId).toBe(TENANT_ID);
+      expect(prefix).toBe(`LEDGER#${ACCOUNT_ID}#`);
+      expect(filter).toBe('referenceId <> :opening');
+      expect(values).toEqual({ ':opening': `OPENING#${ACCOUNT_ID}` });
+      expect(mocks.dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
+    });
+
+    it('with history and no confirmation ⇒ 409 OPENING_BALANCE_HAS_HISTORY; nothing written', async () => {
+      const { service, mocks } = buildService();
+      withHistory(mocks);
+
+      const err = await service
+        .setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 5000, '2026-04-12', 'a note', makeCtx())
+        .catch((e) => e);
+
+      expect(err).toBeInstanceOf(ConflictException);
+      expect(err.getResponse()).toMatchObject({ code: 'OPENING_BALANCE_HAS_HISTORY' });
+      expect(mocks.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+    });
+
+    it('confirmed but without a note (or a blank one) ⇒ 400 OPENING_BALANCE_NOTE_REQUIRED', async () => {
+      for (const note of [undefined, '   ']) {
+        const { service, mocks } = buildService();
+        withHistory(mocks);
+
+        const err = await service
+          .setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 5000, '2026-04-12', note, makeCtx(), { confirmExistingHistory: true })
+          .catch((e) => e);
+
+        expect(err).toBeInstanceOf(BadRequestException);
+        expect(err.getResponse()).toMatchObject({ code: 'OPENING_BALANCE_NOTE_REQUIRED' });
+        expect(mocks.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+      }
+    });
+
+    it('confirmed with a note ⇒ posted, the note on the audit row', async () => {
+      const { service, mocks } = buildService();
+      withHistory(mocks);
+
+      await service.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 5000, '2026-04-12', 'Checked against invoices', makeCtx(), {
+        confirmExistingHistory: true,
+      });
+
+      const items = mocks.dynamoDBClient.transactWrite.mock.calls[0][1];
+      expect(items[2].Put.Item).toMatchObject({ action: 'opening_balance.set', reason: 'Checked against invoices' });
+    });
+
+    it('a revision on an account with history needs the same confirmation', async () => {
+      const { service, mocks } = buildService();
+      withHistory(mocks, { openingBalance: 3000, openingBalanceAsOf: '2026-04-12' });
+
+      await expect(
+        service.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 4000, '2026-04-12', 'up', makeCtx()),
+      ).rejects.toMatchObject({ response: { code: 'OPENING_BALANCE_HAS_HISTORY' } });
+    });
+
+    it('history on a later page of the ledger is still found', async () => {
+      const { service, mocks } = buildService();
+      mocks.dynamoDBClient.getItem.mockResolvedValueOnce(makeLookup()).mockResolvedValueOnce(makeAccount());
+      const cursor = Buffer.from(JSON.stringify({ tenantId: TENANT_ID, entityKey: 'LEDGER#x' })).toString('base64');
+      mocks.dynamoDBClient.query
+        .mockResolvedValueOnce({ items: [], hasMore: true, lastEvaluatedKey: cursor })
+        .mockResolvedValueOnce({ items: [{ entryType: 'invoice' }], hasMore: false });
+
+      await expect(
+        service.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 5000, '2026-04-12', undefined, makeCtx()),
+      ).rejects.toMatchObject({ response: { code: 'OPENING_BALANCE_HAS_HISTORY' } });
+      expect(mocks.dynamoDBClient.query.mock.calls[1][7]).toEqual({ tenantId: TENANT_ID, entityKey: 'LEDGER#x' });
+    });
+
+    it('a same-amount edit of the date or note alone writes no money and is not guarded', async () => {
+      const { service, mocks } = buildService();
+      withHistory(mocks, { openingBalance: 3000, openingBalanceAsOf: '2026-04-12' });
+
+      await service.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 3000, '2026-04-10', undefined, makeCtx());
+
+      expect(mocks.dynamoDBClient.updateItem).toHaveBeenCalledTimes(1);
+      expect(mocks.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
     });
   });
 });
