@@ -1,6 +1,6 @@
 # ADR: Ledger and audit immutability (FIN-4.10)
 
-- **Status:** Proposed, awaiting owner sign-off.
+- **Status:** Proposed (owner sign-off pending). Revised after the Sprint 4 review: the capture stream, the bucket encryption and free-text personal data.
 - **Decision it implements:** D-12 (Audit retention and immutability), finding S-04.
 - **Scope:** `LEDGER#…` rows and ledger audit rows (`AUDIT#FIN#…`, FIN-4.1) in the finance table.
 - **Implementation:** a follow-up issue, not this change.
@@ -48,14 +48,26 @@ same transaction as the change.
     - the FIN-4.1–4.7 writers and the FIN-4.7 reader repointed;
     - 7-year retention as a table-retention policy rather than a storage tier.
 
-### B. DynamoDB Streams → S3 with Object Lock (compliance mode)
+### B. Change capture → S3 with Object Lock (compliance mode)
 
-1. Enable a stream on the finance table (`NEW_AND_OLD_IMAGES`).
+1. Capture every change to the finance table with old and new images, through
+   **Kinesis Data Streams for DynamoDB**, with stream retention set well beyond
+   the longest plausible outage (up to 365 days).
 2. A Lambda with an event filter for `LEDGER#` and `AUDIT#FIN#` sort keys writes
    every insert, modify and remove as an object to a bucket with S3 Object Lock in
    **compliance** mode, with a 7-year default retention.
-3. A partial-batch failure goes to an on-failure destination (SQS) and is retried
-   from there.
+3. A failed batch is retried from the stream itself, which still holds the
+   records. The on-failure destination (SQS) is for alerting and for finding
+   the batch: for a stream event source it receives **metadata only** (shard,
+   sequence-number range, error), not the changed rows.
+
+Why not plain DynamoDB Streams: a DynamoDB stream keeps records for **24 hours**.
+An archiver that is down or failing for longer loses those changes for good,
+because the on-failure destination holds only the pointers to records the
+stream has already expired. DynamoDB Streams is acceptable only if a failed
+batch pages someone **within 24 hours** and the runbook replays it before the
+records expire. With the alarm budget full (see Consequences), that guarantee
+is not available today, so the proposal is Kinesis Data Streams.
 
 - **For:**
   - It covers ledger **and** audit rows, with no change to any write path, reader
@@ -70,11 +82,13 @@ same transaction as the change.
     changed, but the change cannot be hidden.
   - Compliance-mode retention cannot be shortened once set.
   - The bucket must be created with Object Lock enabled.
-  - A wrong retention period, or personal data written there by mistake, cannot
-    be removed until it expires. That is why the filter is limited to ledger and
-    audit rows, which hold ids and amounts, not names or contact details
-    (FIN-4.1).
-  - It adds a stream, a function, a queue and a bucket.
+  - A wrong retention period, or personal data in an archived row, cannot be
+    removed until it expires. The filter is limited to ledger and audit rows,
+    but those rows are not free of personal data (see "Free-text personal data"
+    below).
+  - It adds a stream, a function, a queue and a bucket. A Kinesis data stream
+    is billed per shard-hour (or on demand) plus extended retention, unlike a
+    DynamoDB stream, whose reads by Lambda are free.
 
 ### C. Both
 
@@ -98,11 +112,19 @@ Option A can be added later if an auditor asks for prevention rather than eviden
 ## Consequences
 
 - **Infrastructure** in `tenant-template-stack-basic`:
-  - a stream on the finance table;
+  - a Kinesis data stream as the finance table's change-capture destination,
+    with extended retention;
   - an `edforge-finance-ledger-archive-<account>-<region>` bucket with Object
-    Lock (compliance, 7 years, versioning on, public access blocked, KMS);
+    Lock (compliance, 7 years, versioning on, public access blocked);
   - the archiver Lambda, with an event-source filter on the two key prefixes;
-  - an SQS on-failure destination.
+  - an SQS on-failure destination (metadata only; alerting and replay pointers).
+- **Encryption:** **SSE-S3** for the archive bucket. A customer-managed KMS key
+  would put the archive's readability in the hands of whoever can disable the
+  key, schedule its deletion or change its key policy: compliance mode stops
+  anyone deleting the objects, but not anyone making them unreadable. A
+  customer-managed key is acceptable only if an SCP denies
+  `kms:ScheduleKeyDeletion`, `kms:DisableKey` and `kms:PutKeyPolicy` on that key
+  for every principal, the account root included. SSE-S3 needs neither.
 - **Tenant isolation:** object keys are prefixed `tenant=<id>/`, as the reports
   bucket does, so a tenant's archive can be exported or reviewed alone.
 - **Verification:** a scheduled reconciliation compares a sample of `LEDGER#` and
@@ -115,6 +137,22 @@ Option A can be added later if an auditor asks for prevention rather than eviden
 - **Cost:** stream reads and Lambda invocations scale with finance writes. Ledger
   and audit rows are about 1 KB, so archive storage is small next to the existing
   PDF buckets.
+- **Free-text personal data:** ledger and audit rows carry ids, amounts and
+  dates, but also free text an operator types: the `reason` on voids, refunds,
+  write-offs and refund-request steps, the opening-balance `note`, and the ledger
+  entry `description`. They also carry the acting user's id. An operator can type
+  a parent's name, phone number or situation into a reason. Under compliance
+  mode that text cannot be erased for 7 years, including in response to an
+  erasure request. Proposed policy:
+  1. The free-text fields are part of the financial record and are kept for the
+     same 7 years. Their basis is the legal obligation to keep financial records,
+     not consent, so an erasure request does not reach them while that
+     obligation runs; the privacy notice says so.
+  2. The archive stores them verbatim. Redacting or hashing them would weaken
+     the evidence the archive exists to keep.
+  3. The forms that collect them say "This reason is kept with the financial
+     record for 7 years. Do not enter contact details or personal circumstances."
+  4. No new free-text field joins a ledger or audit row without the same review.
 - **Not changed:** FIN-4.1–4.7 (writers, keys, the audit query) stay as they are.
   The conditional audit Put remains the first line of defence against overwrite
   by the service itself.
@@ -124,7 +162,13 @@ Option A can be added later if an auditor asks for prevention rather than eviden
 1. Option B, as above, or A or C.
 2. A 7-year compliance-mode retention, which cannot be shortened later. Confirm
    the local legal minimum for financial records first (D-12).
-3. The archive-failure alarm, against the full alarm budget.
+3. Kinesis Data Streams for DynamoDB as the capture stream (and its retention
+   period), or DynamoDB Streams with an alarm that pages within 24 hours.
+4. SSE-S3 for the archive bucket, or a customer-managed KMS key protected by an
+   SCP as above.
+5. The free-text personal data policy above, including the form wording and the
+   privacy-notice line.
+6. The archive-failure alarm, against the full alarm budget.
 
 ## Follow-up
 
