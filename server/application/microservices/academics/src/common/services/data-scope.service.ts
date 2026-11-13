@@ -28,7 +28,7 @@ import { RequestContext, GSIKeyBuilder } from '../entities';
 import type { CourseSection } from '../entities/course.entity';
 import type { SectionEnrollment } from '../entities/section-enrollment.entity';
 import type { Student } from '../entities/student.entity';
-import { recordScopeEmailFallback } from '../utils/scope-metrics';
+import { recordScopeEmailFallback, scopeEmailFallbackEnabled } from '../utils/scope-metrics';
 
 /**
  * Data scope describing what rows a user can access
@@ -339,15 +339,16 @@ export class DataScopeService {
       const email = context.email;
       const studentIds: string[] = [];
       let byEmail = false;
-      let refusedUnverified = false;
+      let refused: 'refused_unverified' | 'refused_disabled' | undefined;
+      const fallbackOn = scopeEmailFallbackEnabled();
       for (const student of studentsResult.items) {
         if (student.portalUserId) {
           if (student.portalUserId === userId) studentIds.push(student.studentId);
           continue;
         }
         if (student.email && email && student.email.toLowerCase() === email.toLowerCase()) {
-          if (context.emailVerified !== true) {
-            refusedUnverified = true;
+          if (!fallbackOn || context.emailVerified !== true) {
+            refused = fallbackOn ? 'refused_unverified' : 'refused_disabled';
             continue;
           }
           studentIds.push(student.studentId);
@@ -355,7 +356,7 @@ export class DataScopeService {
         }
       }
       if (byEmail) recordScopeEmailFallback('student');
-      if (refusedUnverified) recordScopeEmailFallback('student', 'refused_unverified');
+      if (refused) recordScopeEmailFallback('student', refused);
 
       this.logger.debug(
         `Student ${userId} scope: ${studentIds.length} student record(s) at school ${schoolId}`,

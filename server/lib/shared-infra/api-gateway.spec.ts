@@ -102,9 +102,10 @@ describe('ApiGateway construct — shared tenant authorizer only (C6.3)', () => 
     const ssm = statements.filter((s: any) => JSON.stringify(s.Action).includes('ssm:'));
     expect(ssm).toHaveLength(1);
     expect(ssm[0].Action).toBe('ssm:GetParametersByPath');
-    const resources = JSON.stringify(ssm[0].Resource);
-    expect(resources).toContain(':parameter/edforge/tenant-idp');
-    expect(resources).toContain(':parameter/edforge/tenant-idp/*');
+    expect(ssm[0].Resource).toEqual([
+      'arn:aws:ssm:ap-south-1:111111111111:parameter/edforge/tenant-idp',
+      'arn:aws:ssm:ap-south-1:111111111111:parameter/edforge/tenant-idp/*',
+    ]);
   });
 });
 

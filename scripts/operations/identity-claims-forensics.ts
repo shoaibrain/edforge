@@ -619,7 +619,10 @@ export function inWindow(events: TrailEvent[], since: string): TrailEvent[] {
 
 /** Error text can carry ARNs and account ids; neither belongs on a terminal that may be pasted. */
 export function redact(message: string): string {
-  return message.replace(/arn:aws[a-z-]*:[^\s"',)]*/gi, 'arn:<redacted>').replace(/\b\d{12}\b/g, '<account>');
+  return message
+    .replace(/arn:aws[a-z-]*:[^\s"',)]*/gi, 'arn:<redacted>')
+    .replace(/\b[a-z]{2}(?:-[a-z]+)+-\d_[A-Za-z0-9]+\b/g, '<pool>')
+    .replace(/\b\d{12}\b/g, '<account>');
 }
 
 interface Sender {

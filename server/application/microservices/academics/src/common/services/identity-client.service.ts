@@ -7,7 +7,7 @@
 
 import { Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { HttpClientService, RequestContext } from '@app/http-client';
-import { recordScopeEmailFallback } from '../utils/scope-metrics';
+import { recordScopeEmailFallback, scopeEmailFallbackEnabled } from '../utils/scope-metrics';
 import { FEATURE_FLAG_KEYS, type FeatureFlagKey, type AttendancePolicy, isFeatureEnabled as isFeatureEnabledPure } from '@aibrains/shared-types';
 import {
   getDescriptor,
@@ -600,20 +600,20 @@ export class IdentityClientService {
   /**
    * The staffId on the caller's own identity user record. `GET /users/:id`
    * allows self-access, and every scope is resolved for the caller.
+   * `failed` is set when the lookup itself failed (anything but a 404).
    */
-  async getOwnStaffId(userId: string, context: RequestContext): Promise<string | undefined> {
+  async getOwnStaffId(userId: string, context: RequestContext): Promise<{ staffId?: string; failed: boolean }> {
     try {
       const response = await this.httpClient.get<{ staffId?: string }>(
         `${this.identityServiceUrl}/users/${userId}`,
         {},
         context,
       );
-      return response.data?.staffId || undefined;
+      return { staffId: response.data?.staffId || undefined, failed: false };
     } catch (error: any) {
-      if (error.response?.status !== 404) {
-        this.logger.warn(`Own staff link lookup failed for ${userId}: ${error.message}`);
-      }
-      return undefined;
+      if (error.response?.status === 404) return { failed: false };
+      this.logger.warn(`Own staff link lookup failed for ${userId}: ${error.message}`);
+      return { failed: true };
     }
   }
 
@@ -780,14 +780,17 @@ export class IdentityClientService {
     // Without a staffId, DataScopeService assigns an empty Teacher scope.
     let staffId: string | undefined;
     if (role === 'Teacher') {
-      staffId = await this.getOwnStaffId(userId, context);
-      if (!staffId && email && emailVerified !== true) {
+      const own = await this.getOwnStaffId(userId, context);
+      staffId = own.staffId;
+      if (!staffId && email && !scopeEmailFallbackEnabled()) {
+        recordScopeEmailFallback('teacher', 'refused_disabled');
+      } else if (!staffId && email && emailVerified !== true) {
         recordScopeEmailFallback('teacher', 'refused_unverified');
       } else if (!staffId && email) {
         try {
           const staff = await this.getStaffByEmail(email, context);
           staffId = staff?.staffId;
-          if (staffId) recordScopeEmailFallback('teacher');
+          if (staffId) recordScopeEmailFallback('teacher', own.failed ? 'used_after_lookup_failure' : 'used');
         } catch (error: any) {
           this.logger.warn(`Staff lookup failed for Teacher ${userId}: ${error.message}`);
         }
