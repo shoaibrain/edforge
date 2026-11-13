@@ -9,7 +9,8 @@
  *   - copies retired by `scripts/dedupe-fee-structures.ts`, which point at
  *     the kept fee through `duplicateOfFeeStructureId`;
  *   - versions from a financial edit, which point at the chain root through
- *     `versionParentId`.
+ *     `versionParentId`;
+ *   - a deleted fee and an identical one created after it (deletes are soft).
  * Without this, a term billed under one copy or an earlier version was not
  * recognised when billed again under another.
  */
@@ -19,6 +20,7 @@ import { feeStructureIdentityKey, type FeeStructureIdentityFields } from './fee-
 export interface FeeFamilyRow extends FeeStructureIdentityFields {
   feeStructureId: string;
   isActive: boolean;
+  deletedAt?: string;
   versionParentId?: string;
   duplicateOfFeeStructureId?: string;
 }
@@ -64,7 +66,9 @@ export function buildFeeFamilies(rows: readonly FeeFamilyRow[], requestedIds: re
     if (!parent.has(row.feeStructureId)) parent.set(row.feeStructureId, row.feeStructureId);
     if (row.versionParentId) union(row.feeStructureId, row.versionParentId);
     if (row.duplicateOfFeeStructureId) union(row.feeStructureId, row.duplicateOfFeeStructureId);
-    if (row.isActive) {
+    // A deleted fee is the same fee as an identical one re-created after it
+    // (F-10.3); a merely deactivated one is not, by key alone.
+    if (row.isActive || row.deletedAt) {
       const key = feeStructureIdentityKey(row);
       const first = firstByKey.get(key);
       if (first) union(row.feeStructureId, first);

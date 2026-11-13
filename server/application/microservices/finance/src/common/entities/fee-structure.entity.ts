@@ -34,6 +34,8 @@ export interface FeeStructureEntity extends BaseEntity {
   frequency: FeeFrequency;
   gradeLevels: string[];
   isActive: boolean;
+  /** Set by delete(); a deleted fee stays stored so invoices and the fee-family guard still see it. */
+  deletedAt?: string;
   autoApplyOnEnrollment?: boolean;
   proRateOnMidTermEntry?: boolean;
   versionParentId?: string;

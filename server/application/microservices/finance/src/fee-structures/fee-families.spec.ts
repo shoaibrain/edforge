@@ -39,6 +39,12 @@ describe('buildFeeFamilies', () => {
     expect(ids(buildFeeFamilies(rows, ['a']).get('a'))).toEqual(['a']);
   });
 
+  it('a deleted fee and an identical one created after it are one family (F-10.3)', () => {
+    const rows = [fee('deleted', { isActive: false, deletedAt: '2026-11-01T00:00:00.000Z' }), fee('recreated')];
+
+    expect(ids(buildFeeFamilies(rows, ['recreated']).get('recreated'))).toEqual(['deleted', 'recreated']);
+  });
+
   it('a copy retired by the dedupe script joins the kept fee', () => {
     const rows = [fee('kept'), fee('retired', { isActive: false, duplicateOfFeeStructureId: 'kept' })];
 
