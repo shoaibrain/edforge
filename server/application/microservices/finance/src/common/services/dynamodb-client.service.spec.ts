@@ -21,6 +21,7 @@
  */
 
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { ConflictException } from '@nestjs/common';
 import { DynamoDBClientService } from './dynamodb-client.service';
 
 const mockAssumeRole = jest.fn();
@@ -318,5 +319,75 @@ describe('DynamoDBClientService.getClient — vended client reuse', () => {
     expect(otherUser).not.toBe(again);
     expect((DynamoDBClient as unknown as jest.Mock).mock.calls.map(([config]) => config.credentials.accessKeyId))
       .toEqual(['AKID-jwt-1', 'AKID-jwt-2']);
+  });
+});
+
+describe('DynamoDBClientService — writes with a ledger audit row (FIN-4.6)', () => {
+  let service: DynamoDBClientService;
+  let mockClient: { send: jest.Mock };
+  const auditPut = { Put: { TableName: 'edforge-finance-test', Item: { entityKey: 'AUDIT#FIN#X#1#t#a' }, ConditionExpression: 'attribute_not_exists(entityKey)' } };
+
+  beforeEach(() => {
+    service = Object.create(DynamoDBClientService.prototype) as DynamoDBClientService;
+    (service as any).tableName = 'edforge-finance-test';
+    mockClient = { send: jest.fn() };
+  });
+
+  it('putItemWithAudit puts the item and its audit row in one transaction', async () => {
+    mockClient.send.mockResolvedValueOnce({});
+    await service.putItemWithAudit(mockClient as any, { tenantId: 't', entityKey: 'K' }, auditPut as any);
+
+    expect(mockClient.send).toHaveBeenCalledTimes(1);
+    const sent = sentInputOf(mockClient.send.mock.calls[0][0]);
+    expect(sent.TransactItems).toEqual([
+      { Put: { TableName: 'edforge-finance-test', Item: { tenantId: 't', entityKey: 'K' } } },
+      auditPut,
+    ]);
+  });
+
+  it('updateItemWithAudit updates and audits in one transaction, then reads the item back consistently', async () => {
+    mockClient.send.mockResolvedValueOnce({}).mockResolvedValueOnce({ Item: { entityKey: 'K', version: 2 } });
+
+    const result = await service.updateItemWithAudit(
+      mockClient as any, 't', 'K', 'SET #v = #v + :one', { ':one': 1, ':v': 1 }, '#v = :v', { '#v': 'version' }, auditPut as any,
+    );
+
+    const tx = sentInputOf(mockClient.send.mock.calls[0][0]);
+    expect(tx.TransactItems).toHaveLength(2);
+    expect(tx.TransactItems[0].Update).toMatchObject({
+      Key: { tenantId: 't', entityKey: 'K' },
+      UpdateExpression: 'SET #v = #v + :one',
+      ConditionExpression: '#v = :v',
+      ExpressionAttributeNames: { '#v': 'version' },
+    });
+    expect(tx.TransactItems[1]).toBe(auditPut);
+    expect(sentInputOf(mockClient.send.mock.calls[1][0])).toMatchObject({ Key: { tenantId: 't', entityKey: 'K' }, ConsistentRead: true });
+    expect(result).toEqual({ entityKey: 'K', version: 2 });
+  });
+
+  it('updateItemWithAudit turns a failed condition on the item into the same 409 updateItem gives', async () => {
+    mockClient.send.mockRejectedValueOnce(
+      Object.assign(new Error('cancelled'), {
+        name: 'TransactionCanceledException',
+        CancellationReasons: [{ Code: 'ConditionalCheckFailed' }, { Code: 'None' }],
+      }),
+    );
+
+    await expect(
+      service.updateItemWithAudit(mockClient as any, 't', 'K', 'SET a = :a', { ':a': 1 }, undefined, undefined, auditPut as any),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(mockClient.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('updateItemWithAudit rethrows any other failure, such as a clash on the audit row', async () => {
+    const err = Object.assign(new Error('cancelled'), {
+      name: 'TransactionCanceledException',
+      CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }],
+    });
+    mockClient.send.mockRejectedValueOnce(err);
+
+    await expect(
+      service.updateItemWithAudit(mockClient as any, 't', 'K', 'SET a = :a', { ':a': 1 }, undefined, undefined, auditPut as any),
+    ).rejects.toBe(err);
   });
 });

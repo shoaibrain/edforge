@@ -1,6 +1,7 @@
 import { Injectable, Logger, NotFoundException, ConflictException, BadRequestException } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { buildAuditPut, pickAuditFields } from '../common/entities/finance-ledger-audit.entity';
 import { FinanceEventsService } from '../common/services/finance-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import {
@@ -150,7 +151,18 @@ export class FeeStructuresService {
 
     const entity = createFeeStructureEntity(context.tenantId, schoolId, dto, context.userId);
 
-    await this.dynamoDBClient.putItem(client, entity);
+    await this.dynamoDBClient.putItemWithAudit(
+      client,
+      entity,
+      buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+        action: 'fee_structure.created',
+        subjectType: 'FEE_STRUCTURE',
+        subjectId: entity.feeStructureId,
+        schoolId,
+        amount: entity.amount,
+        after: pickAuditFields(entity, ['feeType', 'amount', 'currency', 'frequency', 'taxRate', 'academicYear']),
+      }, context),
+    );
 
     this.eventsService.publishFeeStructureCreated(
       context.tenantId,
@@ -390,6 +402,17 @@ export class FeeStructuresService {
             },
           },
         },
+        buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+          action: 'fee_structure.versioned',
+          subjectType: 'FEE_STRUCTURE',
+          subjectId: feeStructureId,
+          schoolId,
+          reason: dto.reason,
+          amount: newEntity.amount,
+          refs: { newFeeStructureId: newId, versionParentId: newEntity.versionParentId },
+          before: { version: existing.version, ...pickAuditFields(existing, updateFields.map(([k]) => k)) },
+          after: { version: newEntity.version, ...Object.fromEntries(updateFields) },
+        }, context),
       ]);
 
       const changedFields = updateFields.map(([k]) => k);
@@ -444,7 +467,7 @@ export class FeeStructuresService {
       exprValues[':gsi1sk'] = GSIKeyBuilder.entitySort('FEE_STRUCTURE', `${existing.feeType}#${newName.toUpperCase()}`);
     }
 
-    const updated = await this.dynamoDBClient.updateItem<FeeStructureEntity>(
+    const updated = await this.dynamoDBClient.updateItemWithAudit<FeeStructureEntity>(
       client,
       context.tenantId,
       entityKey,
@@ -452,6 +475,15 @@ export class FeeStructuresService {
       exprValues,
       '#v = :currentVersion',
       exprNames,
+      buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+        action: 'fee_structure.updated',
+        subjectType: 'FEE_STRUCTURE',
+        subjectId: feeStructureId,
+        schoolId,
+        reason: dto.reason,
+        before: pickAuditFields(existing, updateFields.map(([k]) => k)),
+        after: Object.fromEntries(updateFields),
+      }, context),
     );
 
     this.eventsService.publishFeeStructureUpdated(
@@ -528,13 +560,23 @@ export class FeeStructuresService {
     if (entity.deletedAt) return;
 
     const now = new Date().toISOString();
-    await this.dynamoDBClient.updateItem(
+    await this.dynamoDBClient.updateItemWithAudit(
       client,
       context.tenantId,
       entityKey,
       'SET isActive = :inactive, deletedAt = :now, updatedAt = :now, updatedBy = :userId',
       { ':inactive': false, ':now': now, ':userId': context.userId },
       'attribute_exists(entityKey)',
+      undefined,
+      buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+        action: 'fee_structure.deleted',
+        subjectType: 'FEE_STRUCTURE',
+        subjectId: feeStructureId,
+        schoolId,
+        amount: entity.amount,
+        before: { isActive: entity.isActive },
+        after: { isActive: false, deletedAt: now },
+      }, context),
     );
     this.logger.log(`Soft-deleted fee structure ${feeStructureId} (v${entity.version})`);
   }

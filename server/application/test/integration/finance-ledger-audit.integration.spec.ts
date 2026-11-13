@@ -12,6 +12,9 @@ import { DynamoDBDocumentClient, PutCommand, QueryCommand } from '@aws-sdk/lib-d
 import { PaymentsService } from '../../microservices/finance/src/payments/payments.service';
 import { InvoicesService } from '../../microservices/finance/src/invoices/invoices.service';
 import { StudentAccountsService } from '../../microservices/finance/src/student-accounts/student-accounts.service';
+import { RefundsService } from '../../microservices/finance/src/refunds/refunds.service';
+import { FeeStructuresService } from '../../microservices/finance/src/fee-structures/fee-structures.service';
+import { DiscountRulesService } from '../../microservices/finance/src/discount-rules/discount-rules.service';
 import { DynamoDBClientService } from '../../microservices/finance/src/common/services/dynamodb-client.service';
 import { createInvoiceEntity } from '../../microservices/finance/src/common/entities/invoice.entity';
 import { localIsoDate } from '../../microservices/finance/src/common/utils/local-date.util';
@@ -39,6 +42,9 @@ describe('finance ledger audit rows (real local DynamoDB)', () => {
   let accounts: StudentAccountsService;
   let invoices: InvoicesService;
   let payments: PaymentsService;
+  let refundRequests: RefundsService;
+  let fees: FeeStructuresService;
+  let discounts: DiscountRulesService;
   let studentSeq = 0;
   let invoiceSeq = 0;
 
@@ -170,6 +176,13 @@ describe('finance ledger audit rows (real local DynamoDB)', () => {
     const gatewayRegistry = { hasAdapter: jest.fn().mockReturnValue(false) } as any;
     const gatewayConfigs = { getEntity: jest.fn().mockResolvedValue(null) } as any;
     payments = new PaymentsService(ddb, events, sequence, invoices, accounts, gatewayRegistry, gatewayConfigs, identity, logo);
+    refundRequests = new RefundsService(ddb);
+    fees = new FeeStructuresService(
+      ddb,
+      events,
+      { ...identity, validateSchoolExists: jest.fn().mockResolvedValue(true), getSchoolDetails: jest.fn().mockResolvedValue(null) },
+    );
+    discounts = new DiscountRulesService(ddb, events);
   });
 
   afterAll(async () => {
@@ -361,6 +374,93 @@ describe('finance ledger audit rows (real local DynamoDB)', () => {
       const ledger = await rows(`LEDGER#${s.accountId}#`);
       expect(audit.flatMap(r => r.refs.ledgerEntryIds).sort()).toEqual(ledger.map(e => e.entryId).sort());
       await books(s);
+    });
+  });
+
+  describe('FIN-4.6 refund requests, fee structures and discount rules', () => {
+    it('each refund-request step writes its row with the stored request, and returns the updated request', async () => {
+      const s = await newStudent();
+      const inv = await issuedInvoice(s, 2000);
+      const p = await payments.recordManualPayment(SCHOOL, { invoiceId: inv, gateway: 'cash', amount: 2000 } as any, ctx);
+
+      const req = await refundRequests.create(SCHOOL, { paymentId: p.id, invoiceId: inv, amount: 500, reason: 'Fee waived after payment' }, ctx);
+      const approved = await refundRequests.approve(SCHOOL, req.id, ctx, 'Principal approved');
+      expect(approved.status).toBe('approved');
+      await refundRequests.process(SCHOOL, req.id, ctx);
+      await payments.refund(SCHOOL, p.id, { amount: 500, reason: 'Fee waived after payment', idempotencyKey: randomUUID() }, ctx);
+      const done = await refundRequests.complete(SCHOOL, req.id, ctx);
+      expect(done.status).toBe('completed');
+
+      const audit = await auditRows('REFUND_REQUEST', req.id);
+      expect(audit.map(r => r.action)).toEqual([
+        'refund_request.created',
+        'refund_request.approved',
+        'refund_request.processing',
+        'refund_request.completed',
+      ]);
+      expect(audit[0]).toMatchObject({ studentId: s.studentId, amount: 500, reason: 'Fee waived after payment', refs: { paymentId: p.id, invoiceId: inv } });
+      expect(audit[1]).toMatchObject({ reason: 'Principal approved', before: { status: 'pending_approval' }, after: { status: 'approved' } });
+      await books(s);
+    });
+
+    it('a version conflict on a step writes neither the step nor its row', async () => {
+      const s = await newStudent();
+      const inv = await issuedInvoice(s, 800);
+      const p = await payments.recordManualPayment(SCHOOL, { invoiceId: inv, gateway: 'cash', amount: 800 } as any, ctx);
+      const req = await refundRequests.create(SCHOOL, { paymentId: p.id, invoiceId: inv, amount: 100, reason: 'Duplicate charge' }, ctx);
+      const stale = await (refundRequests as any).getExistingEntity(docClient, TENANT, SCHOOL, req.id);
+      await refundRequests.reject(SCHOOL, req.id, 'Not eligible', ctx);
+
+      await expect(
+        (refundRequests as any).applyTransition(docClient, ctx, SCHOOL, stale, 'approved'),
+      ).rejects.toMatchObject({ status: 409 });
+      expect((await auditRows('REFUND_REQUEST', req.id)).map(r => r.action)).toEqual([
+        'refund_request.created',
+        'refund_request.rejected',
+      ]);
+    });
+
+    it('a fee structure create, financial versioning, in-place edit and delete each write a row', async () => {
+      const fee = await fees.create(
+        SCHOOL,
+        { name: 'Lab fee', feeType: 'lab', amount: 1200, currency: 'NPR', frequency: 'monthly', gradeLevels: [], academicYear: '2083' } as any,
+        ctx,
+      );
+      const v2 = await fees.update(SCHOOL, fee.id, { amount: 1350, reason: 'Supplier price rise' } as any, ctx);
+      const renamed = await fees.update(SCHOOL, v2.id, { description: 'Science lab consumables' } as any, ctx);
+      expect(renamed.description).toBe('Science lab consumables');
+      await fees.delete(SCHOOL, v2.id, ctx);
+
+      expect((await auditRows('FEE_STRUCTURE', fee.id)).map(r => [r.action, r.amount])).toEqual([
+        ['fee_structure.created', 1200],
+        ['fee_structure.versioned', 1350],
+      ]);
+      const versioned = (await auditRows('FEE_STRUCTURE', fee.id))[1];
+      expect(versioned).toMatchObject({
+        reason: 'Supplier price rise',
+        refs: { newFeeStructureId: v2.id },
+        before: { version: 1, amount: 1200 },
+        after: { version: 2, amount: 1350 },
+      });
+      expect((await auditRows('FEE_STRUCTURE', v2.id)).map(r => r.action)).toEqual([
+        'fee_structure.updated',
+        'fee_structure.deleted',
+      ]);
+    });
+
+    it('a discount rule create, update and delete each write a row', async () => {
+      const rule = await discounts.create(
+        SCHOOL,
+        { name: 'Sibling 10%', type: 'percentage', value: 10, condition: { type: 'sibling', minSiblings: 2 }, applicableFeeTypes: [], priority: 1 } as any,
+        ctx,
+      );
+      const updated = await discounts.update(SCHOOL, rule.id, { description: 'Second child onward' } as any, ctx);
+      expect(updated.description).toBe('Second child onward');
+      await discounts.delete(SCHOOL, rule.id, ctx);
+
+      const audit = await auditRows('DISCOUNT_RULE', rule.id);
+      expect(audit.map(r => r.action)).toEqual(['discount_rule.created', 'discount_rule.updated', 'discount_rule.deleted']);
+      expect(audit[1]).toMatchObject({ before: { description: null }, after: { description: 'Second child onward' } });
     });
   });
 });

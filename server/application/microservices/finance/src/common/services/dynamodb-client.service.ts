@@ -22,6 +22,8 @@ import {
 import { TenantClientCache } from '@app/auth/tenant-client-cache';
 import { PaginatedResult } from '../entities/base.entity';
 
+type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
+
 // One cache per service process: DynamoDBClientService is provided in many
 // modules, and each provider is a separate instance.
 const tenantClients = new TenantClientCache((credentials) =>
@@ -82,6 +84,66 @@ export class DynamoDBClientService implements OnApplicationShutdown {
       Item: item,
       ConditionExpression: conditionExpression,
     }));
+  }
+
+  /** Puts `item` and its ledger audit row in one transaction. */
+  async putItemWithAudit<T extends object>(
+    client: DynamoDBDocumentClient,
+    item: T,
+    auditPut: TransactItem,
+    conditionExpression?: string,
+  ): Promise<void> {
+    await this.transactWrite(client, [
+      {
+        Put: {
+          TableName: this.tableName,
+          Item: item,
+          ...(conditionExpression ? { ConditionExpression: conditionExpression } : {}),
+        },
+      },
+      auditPut,
+    ]);
+  }
+
+  /**
+   * `updateItem` with its ledger audit row in the same transaction. A
+   * transaction cannot return the new item, so it is read back consistently.
+   */
+  async updateItemWithAudit<T>(
+    client: DynamoDBDocumentClient,
+    tenantId: string,
+    entityKey: string,
+    updateExpression: string,
+    expressionAttributeValues: Record<string, unknown>,
+    conditionExpression: string | undefined,
+    expressionAttributeNames: Record<string, string> | undefined,
+    auditPut: TransactItem,
+  ): Promise<T> {
+    try {
+      await this.transactWrite(client, [
+        {
+          Update: {
+            TableName: this.tableName,
+            Key: { tenantId, entityKey },
+            UpdateExpression: updateExpression,
+            ExpressionAttributeValues: expressionAttributeValues,
+            ...(expressionAttributeNames ? { ExpressionAttributeNames: expressionAttributeNames } : {}),
+            ...(conditionExpression ? { ConditionExpression: conditionExpression } : {}),
+          },
+        },
+        auditPut,
+      ]);
+    } catch (error) {
+      const cancelled = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
+      if (
+        cancelled?.name === 'TransactionCanceledException'
+        && cancelled.CancellationReasons?.[0]?.Code === 'ConditionalCheckFailed'
+      ) {
+        throw new ConflictException('Record was modified by another request. Please retry.');
+      }
+      throw error;
+    }
+    return (await this.getItem<T>(client, tenantId, entityKey, { consistentRead: true })) as T;
   }
 
   async getItem<T>(

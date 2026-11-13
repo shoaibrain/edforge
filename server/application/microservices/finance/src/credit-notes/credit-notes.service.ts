@@ -1,5 +1,6 @@
 import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import { FinanceEventsService } from '../common/services/finance-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
@@ -60,7 +61,20 @@ export class CreditNotesService {
       context.userId,
     );
 
-    await this.dynamoDBClient.putItem(client, entity);
+    await this.dynamoDBClient.putItemWithAudit(
+      client,
+      entity,
+      buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+        action: 'credit_note.created',
+        subjectType: 'CREDIT_NOTE',
+        subjectId: entity.creditNoteId,
+        schoolId,
+        studentId: dto.studentId,
+        reason: dto.description,
+        amount: entity.amount,
+        after: { status: entity.status, type: entity.type },
+      }, context),
+    );
 
     this.auditLogger.log(
       AuditAction.CREDIT_NOTE_CREATED,
@@ -231,7 +245,7 @@ export class CreditNotesService {
 
     const now = new Date().toISOString();
 
-    await this.dynamoDBClient.updateItem<CreditNoteEntity>(
+    await this.dynamoDBClient.updateItemWithAudit<CreditNoteEntity>(
       client,
       context.tenantId,
       entityKey,
@@ -246,6 +260,16 @@ export class CreditNotesService {
       },
       '#v = :currentVersion',
       { '#v': 'version', '#st': 'status' },
+      buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+        action: 'credit_note.cancelled',
+        subjectType: 'CREDIT_NOTE',
+        subjectId: creditNoteId,
+        schoolId,
+        studentId: entity.studentId,
+        amount: entity.amount,
+        before: { status: entity.status },
+        after: { status: 'cancelled' },
+      }, context),
     );
 
     this.auditLogger.log(
