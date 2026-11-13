@@ -555,11 +555,11 @@ export const createRefundSchema = z.object({
   amount: moneyAmount(),
   reason: z.string().min(1).max(500),
   /**
-   * FIN-3.6 — optional for now (required later, FIN-3.8). One key per
-   * refund intent: a retry with the same key and request posts the refund
-   * once; the same key with a different amount or reason is refused.
+   * FIN-3.8 — required. One key per refund intent: a retry with the same
+   * key and request posts the refund once (FIN-3.6); the same key with a
+   * different amount or reason is refused.
    */
-  idempotencyKey: uuidSchema.optional(),
+  idempotencyKey: uuidSchema,
 });
 
 export type CreateRefundDto = z.infer<typeof createRefundSchema>;

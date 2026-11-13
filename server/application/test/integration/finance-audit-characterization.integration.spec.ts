@@ -24,6 +24,7 @@
  */
 
 import 'reflect-metadata';
+import { randomUUID } from 'crypto';
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient, ListTablesCommand } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { recordManualPaymentSchema, createRefundSchema } from '@aibrains/shared-types';
@@ -448,6 +449,11 @@ describe('finance audit characterization (real local DynamoDB)', () => {
       expect(await books(s)).toMatchObject({ balance: 10000, totalPaid: 80000, ledgerVsBalance: 0, documentsVsBalance: 0 });
     });
 
+    it('FIN-3.8: a refund without an idempotency key is refused at the boundary', () => {
+      expect(createRefundSchema.safeParse({ amount: 100, reason: 'No key' }).success).toBe(false);
+      expect(createRefundSchema.safeParse({ amount: 100, reason: 'Key', idempotencyKey: randomUUID() }).success).toBe(true);
+    });
+
     it('FIN-3.6: a retry after the refund emptied the payment replays instead of refusing as ineligible', async () => {
       const s = await newStudent();
       const inv = await issueInvoice(s, 500);
@@ -564,7 +570,7 @@ describe('finance audit characterization (real local DynamoDB)', () => {
       await payments.refund(
         SCHOOL,
         p.id,
-        { amount: 1000, reason: 'Stationery kit price reduced by supplier — refunding difference' },
+        { amount: 1000, reason: 'Stationery kit price reduced by supplier — refunding difference', idempotencyKey: randomUUID() },
         ctx,
       );
 
@@ -676,8 +682,8 @@ describe('finance audit characterization (real local DynamoDB)', () => {
       const s = await newStudent();
       const inv = await issueInvoice(s, 100.3);
       const p = await pay(inv, 100.3);
-      await payments.refund(SCHOOL, p.id, { amount: 50.1, reason: 'first half' }, ctx);
-      await payments.refund(SCHOOL, p.id, { amount: 50.2, reason: 'second half' }, ctx);
+      await payments.refund(SCHOOL, p.id, { amount: 50.1, reason: 'first half', idempotencyKey: randomUUID() }, ctx);
+      await payments.refund(SCHOOL, p.id, { amount: 50.2, reason: 'second half', idempotencyKey: randomUUID() }, ctx);
       expect((await getRow(EntityKeyBuilder.payment(SCHOOL, p.id))).status).toBe('refunded');
     });
 
