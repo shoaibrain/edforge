@@ -98,6 +98,16 @@ export type PermissionAction =
   | 'export';
 
 /**
+ * The roles a row grants. `roles[]` is trusted only when it contains `role`:
+ * role changes made before `roles[]` was kept in step left the old role in the
+ * array, and a stale entry must never grant access.
+ */
+export function effectiveSchoolRoles(assignment: Pick<RoleAssignment, 'role' | 'roles'>): SchoolRole[] {
+  const { role, roles } = assignment;
+  return roles && roles.length > 0 && roles.includes(role) ? roles : [role];
+}
+
+/**
  * Create a new RoleAssignment entity
  */
 export function createRoleAssignment(
