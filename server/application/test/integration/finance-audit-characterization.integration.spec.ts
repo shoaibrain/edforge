@@ -733,7 +733,12 @@ describe('finance audit characterization (real local DynamoDB)', () => {
 
       expect(paisa(statement.previousBalance)).toBe(0);
       expect(paisa(statement.periodCharges)).toBe(200000);
-      expect(statement.lines[0]).toMatchObject({ entryType: 'opening_balance', date: today, debit: 2000 });
+      expect(statement.lines[0]).toMatchObject({
+        entryType: 'opening_balance',
+        date: today,
+        effectiveDate: '2026-10-29',
+        debit: 2000,
+      });
       expect(statement.lines[0].description).toContain('as of 2026-10-29');
       expect(await books(s)).toMatchObject({ balance: 200000, ledgerVsBalance: 0, documentsVsBalance: 0 });
     });

@@ -25,6 +25,11 @@ export interface LedgerEntryEntity extends BaseEntity {
   credit: number;
   balance: number;
   date: string;
+  /**
+   * FIN-6.4: the day the charge belongs to when that is not `date` (the day it
+   * was posted). A previous balance carries its as-of date here.
+   */
+  effectiveDate?: string;
   /** Place within the transaction that wrote it; its entries share one `createdAt`. */
   seq?: number;
 
@@ -45,6 +50,7 @@ export function createLedgerEntryEntity(
     credit: number;
     balance: number;
     date: string;
+    effectiveDate?: string;
   },
   userId: string,
   written: { at?: string; seq?: number } = {},
@@ -66,6 +72,7 @@ export function createLedgerEntryEntity(
     credit: data.credit,
     balance: data.balance,
     date: data.date,
+    ...(data.effectiveDate !== undefined ? { effectiveDate: data.effectiveDate } : {}),
     ...(written.seq !== undefined ? { seq: written.seq } : {}),
 
     gsi2pk: GSIKeyBuilder.studentScope(tenantId, data.studentId),

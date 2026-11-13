@@ -162,6 +162,7 @@ export class StatementsService {
       running = round2(running + e.debit - e.credit);
       return {
         date: e.date,
+        ...(e.effectiveDate ? { effectiveDate: e.effectiveDate } : {}),
         entryType: e.entryType,
         referenceId: e.referenceId,
         description: e.description,
