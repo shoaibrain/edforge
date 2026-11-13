@@ -104,15 +104,15 @@ describe('DataScopeService.resolveLinkedScope (#715)', () => {
     expect(identity.getUserRole).not.toHaveBeenCalled();
   });
 
-  it('a Student is linked to their own record by portal user, and by email only when their role is Student', async () => {
+  it('a Student is linked to their own record by portal user only; an email never links a record', async () => {
     const { scope } = build({ role: 'Student' });
 
     expect((await scope.resolveLinkedScope('user-2', SCHOOL, ctx('user-2', 'Student', 'self@school.org'))).studentIds)
       .toEqual(['self-kid']);
-    // Email fallback: a Student whose record has no portal user yet.
-    expect((await scope.resolveLinkedScope('user-9', SCHOOL, ctx('user-9', 'Student', 'USER@school.org'))).studentIds?.sort())
-      .toEqual(['child-of-user', 'other-kid']);
-    // A parent who shares an email with a child's record does not pick it up by email.
+    // Matching email, no portal user or guardian link: nothing.
+    expect((await scope.resolveLinkedScope('user-9', SCHOOL, ctx('user-9', 'Student', 'USER@school.org'))).studentIds)
+      .toEqual([]);
+    // A parent who shares an email with a child's record gets only their guardian links.
     expect((await scope.resolveLinkedScope('user-1', SCHOOL, ctx('user-1', 'StandardUser'))).studentIds)
       .toEqual(['child-of-user']);
   });
