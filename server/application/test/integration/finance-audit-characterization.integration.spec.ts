@@ -845,14 +845,16 @@ describe('finance audit characterization (real local DynamoDB)', () => {
      * against it. 2,000 carried forward, 1,500 collected against it, then the
      * operator corrects the carry-forward to 1,000.
      */
-    it.failing('F-04 a previous balance cannot be revised below what was already collected against it', async () => {
+    it('F-04 a previous balance cannot be revised below what was already collected against it (fixed by FIN-6.1)', async () => {
       const s = await newStudent();
       const inv = await issueInvoice(s, 1000);
       await accounts.setOpeningBalance(SCHOOL, s.accountId, 2000, '2026-10-29', undefined, ctx);
       await pay(inv, 2500); // 1,000 to the invoice, 1,500 to the previous balance
       expect(await s.account()).toMatchObject({ openingBalance: 2000, openingBalanceSettled: 1500, balance: 500 });
 
-      await accounts.setOpeningBalance(SCHOOL, s.accountId, 1000, '2026-10-29', undefined, ctx).catch(() => undefined);
+      await expect(
+        accounts.setOpeningBalance(SCHOOL, s.accountId, 1000, '2026-10-29', undefined, ctx),
+      ).rejects.toMatchObject({ response: { code: 'OPENING_BALANCE_BELOW_SETTLED' } });
 
       const account = await s.account();
       const after = await books(s);

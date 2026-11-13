@@ -1,4 +1,4 @@
-import { addMoney, subMoney } from '../common/utils/money';
+import { addMoney, cmpMoney, subMoney } from '../common/utils/money';
 import {
   BadRequestException,
   ConflictException,
@@ -25,6 +25,7 @@ import {
 } from '../common/entities/base.entity';
 import { inWriteOrder } from '../common/utils/ledger-order.util';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
+import { FinanceErrors } from '../common/errors/finance-errors';
 import { billingAccountEntityToDto } from '../common/mappers/billing-account.mapper';
 import { localIsoDate } from '../common/utils/local-date.util';
 import type {
@@ -755,6 +756,19 @@ export class StudentAccountsService {
       };
     }
 
+    // FIN-6.1 (F-04): never revise below what has already been collected
+    // against the previous balance; the paid part would turn negative.
+    const settled = account.openingBalanceSettled ?? 0;
+    if (isRevision && cmpMoney(amount, settled) < 0) {
+      throw new ConflictException({
+        code: FinanceErrors.OPENING_BALANCE_BELOW_SETTLED,
+        message:
+          `The previous balance cannot go below ${settled}, the amount already collected against it. `
+          + 'Void or refund those payments first.',
+        params: { requested: amount, settled },
+      });
+    }
+
     // ─── Path 2: first-time set OR revision with non-zero delta ───────
     const oldAmount = isRevision ? account.openingBalance! : 0;
     const delta = subMoney(amount, oldAmount);
@@ -790,6 +804,10 @@ export class StudentAccountsService {
       ', openingBalance = :ob, openingBalanceAsOf = :obAsOf';
     accountUpdateItem.Update.ExpressionAttributeValues[':ob'] = amount;
     accountUpdateItem.Update.ExpressionAttributeValues[':obAsOf'] = asOf;
+    // FIN-6.1: a payment settling the previous balance between our read and
+    // this write must not leave settled above the new amount.
+    accountUpdateItem.Update.ConditionExpression +=
+      ' AND (attribute_not_exists(openingBalanceSettled) OR openingBalanceSettled <= :ob)';
     if (note !== undefined) {
       accountUpdateItem.Update.UpdateExpression += ', openingBalanceNote = :obNote';
       accountUpdateItem.Update.ExpressionAttributeValues[':obNote'] = note;
