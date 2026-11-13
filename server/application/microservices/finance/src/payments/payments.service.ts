@@ -59,6 +59,7 @@ import {
 import { refundWouldStrandMoney } from './payment-shape';
 import { addOpeningSettlement } from './opening-settlement';
 import { gatewayDisplayName } from './gateway-display';
+import { requestHash } from '../common/utils/request-hash';
 import { FinanceErrors } from '../common/errors/finance-errors';
 
 /**
@@ -82,6 +83,23 @@ function previousBalanceStudentIds(payment: Pick<PaymentEntity, 'applications' |
     .map(a => (a.targetType === 'opening_balance' ? a.studentId ?? payment.studentId : null))
     .filter((id): id is string => !!id);
   return [...new Set(ids)];
+}
+
+/**
+ * What an idempotency key promises not to change for a manual payment
+ * (FIN-3.4): the money, where it goes, how and when it was paid. Notes and
+ * references are free text a cashier may correct on a retry.
+ */
+export function manualPaymentRequestHash(dto: RecordManualPaymentDto): string {
+  return requestHash({
+    amount: dto.amount,
+    gateway: dto.gateway,
+    currency: dto.currency ?? null,
+    paidDate: dto.paidDate ?? null,
+    invoiceId: dto.invoiceId ?? null,
+    familyId: (dto as { familyId?: string }).familyId ?? null,
+    applications: dto.applications ?? null,
+  });
 }
 
 @Injectable()
@@ -128,8 +146,9 @@ export class PaymentsService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     // 1. Idempotency check
+    const paymentRequestHash = manualPaymentRequestHash(dto);
     if (dto.idempotencyKey) {
-      const existing = await this.findByIdempotencyKey(schoolId, dto.idempotencyKey, context);
+      const existing = await this.findByIdempotencyKey(schoolId, dto.idempotencyKey, context, paymentRequestHash);
       if (existing) return this.replayPayment(existing);
     }
 
@@ -386,6 +405,7 @@ export class PaymentsService {
               dto.idempotencyKey,
               paymentEntity.paymentId,
               context.userId,
+              manualPaymentRequestHash(dto),
             ),
             ConditionExpression: 'attribute_not_exists(entityKey)',
           },
@@ -421,7 +441,7 @@ export class PaymentsService {
         if (sentinelItems.length > 0) labels.push('idempotency_sentinel');
 
         const replayed = await this.replayOnSentinelConflict(
-          schoolId, dto.idempotencyKey, labels, reasons, context,
+          schoolId, dto.idempotencyKey, labels, reasons, context, manualPaymentRequestHash(dto),
         );
         if (replayed) return replayed;
 
@@ -865,6 +885,7 @@ export class PaymentsService {
             dto.idempotencyKey,
             paymentEntity.paymentId,
             context.userId,
+            manualPaymentRequestHash(dto),
           ),
           ConditionExpression: 'attribute_not_exists(entityKey)',
         },
@@ -888,7 +909,7 @@ export class PaymentsService {
         const reasons = (err?.CancellationReasons as { Code?: string; Message?: string }[] | undefined) ?? [];
 
         const replayed = await this.replayOnSentinelConflict(
-          schoolId, dto.idempotencyKey, labels, reasons, context,
+          schoolId, dto.idempotencyKey, labels, reasons, context, manualPaymentRequestHash(dto),
         );
         if (replayed) return replayed;
 
@@ -2992,6 +3013,7 @@ export class PaymentsService {
     labels: string[],
     reasons: { Code?: string; Message?: string }[],
     context: RequestContext,
+    requestHash?: string,
   ): Promise<Payment | null> {
     if (!idempotencyKey) return null;
 
@@ -3000,7 +3022,7 @@ export class PaymentsService {
       return null;
     }
 
-    const prior = await this.findByIdempotencyKey(schoolId, idempotencyKey, context);
+    const prior = await this.findByIdempotencyKey(schoolId, idempotencyKey, context, requestHash);
     if (!prior) return null;
 
     this.logger.log({
@@ -3098,6 +3120,7 @@ export class PaymentsService {
     schoolId: string,
     idempotencyKey: string,
     context: RequestContext,
+    requestHash?: string,
   ): Promise<PaymentEntity | null> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
@@ -3107,6 +3130,15 @@ export class PaymentsService {
       EntityKeyBuilder.paymentIdempotency(schoolId, idempotencyKey),
     );
     if (!sentinel) return null;
+    if (requestHash && sentinel.requestHash && sentinel.requestHash !== requestHash) {
+      throw new ConflictException({
+        code: FinanceErrors.IDEMPOTENCY_KEY_REUSED,
+        message:
+          'This idempotency key already recorded a different payment. ' +
+          'Send a new key to record a changed payment.',
+        params: { paymentId: sentinel.paymentId },
+      });
+    }
 
     return this.dynamoDBClient.getItem<PaymentEntity>(
       client,

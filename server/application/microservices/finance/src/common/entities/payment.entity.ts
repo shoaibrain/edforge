@@ -196,6 +196,12 @@ export interface PaymentIdempotencySentinel {
   schoolId: string;
   idempotencyKey: string;
   paymentId: string;
+  /**
+   * sha256 of the money-relevant request fields (FIN-3.4): a replay with a
+   * different amount, gateway, target or paid date is refused, never
+   * replayed. Absent on sentinels written before FIN-3.4: they match any request.
+   */
+  requestHash?: string;
   createdAt: string;
   createdBy: string;
   ttl: number;
@@ -209,6 +215,7 @@ export function createPaymentIdempotencySentinel(
   idempotencyKey: string,
   paymentId: string,
   userId: string,
+  requestHash?: string,
 ): PaymentIdempotencySentinel {
   const now = new Date();
   return {
@@ -218,6 +225,7 @@ export function createPaymentIdempotencySentinel(
     schoolId,
     idempotencyKey,
     paymentId,
+    ...(requestHash ? { requestHash } : {}),
     createdAt: now.toISOString(),
     createdBy: userId,
     ttl: Math.floor(now.getTime() / 1000) + PAYMENT_IDEMPOTENCY_TTL_HOURS * 3600,
