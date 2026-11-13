@@ -20,40 +20,10 @@
  * trail for bulk exports and jobs; this row is the durable money trail.
  */
 import { v4 as uuid } from 'uuid';
+import type { LedgerAuditAction, LedgerAuditSubjectType } from '@aibrains/shared-types';
 import { BaseEntity, GSIKeyBuilder, RequestContext } from './base.entity';
 
-export type LedgerAuditSubjectType =
-  | 'PAYMENT'
-  | 'INVOICE'
-  | 'BILLING_ACCOUNT'
-  | 'REFUND_REQUEST'
-  | 'CREDIT_NOTE'
-  | 'FEE_STRUCTURE'
-  | 'DISCOUNT_RULE';
-
-export type LedgerAuditAction =
-  | 'payment.recorded'
-  | 'payment.voided'
-  | 'payment.refunded'
-  | 'invoice.issued'
-  | 'invoice.cancelled'
-  | 'invoice.written_off'
-  | 'opening_balance.set'
-  | 'opening_balance.revised'
-  | 'refund_request.created'
-  | 'refund_request.approved'
-  | 'refund_request.rejected'
-  | 'refund_request.processing'
-  | 'refund_request.completed'
-  | 'credit_note.created'
-  | 'credit_note.cancelled'
-  | 'fee_structure.created'
-  | 'fee_structure.updated'
-  | 'fee_structure.versioned'
-  | 'fee_structure.deleted'
-  | 'discount_rule.created'
-  | 'discount_rule.updated'
-  | 'discount_rule.deleted';
+export type { LedgerAuditAction, LedgerAuditSubjectType };
 
 export interface LedgerAuditEntity extends BaseEntity {
   entityType: 'FINANCE_AUDIT';
