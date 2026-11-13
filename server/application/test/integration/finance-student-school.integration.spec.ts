@@ -14,6 +14,7 @@ import { DynamoDBDocumentClient, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { InvoicesService } from '../../microservices/finance/src/invoices/invoices.service';
 import { StudentAccountsService } from '../../microservices/finance/src/student-accounts/student-accounts.service';
 import { DynamoDBClientService } from '../../microservices/finance/src/common/services/dynamodb-client.service';
+import { CreditNotesService } from '../../microservices/finance/src/credit-notes/credit-notes.service';
 import { financeAuditStub, financeEventsStub, financeIdentityStub } from './finance-stubs';
 
 const ENDPOINT = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566';
@@ -104,6 +105,17 @@ describe('F-19 another school\'s student (real local DynamoDB)', () => {
     };
     let n = 0;
     const accounts = new StudentAccountsService(ddb, identity, financeAuditStub());
+    accountsService = accounts;
+    // How academics answers once FIN-1.15 is live: 404 (null here) for a
+    // student asked about at a school they do not attend.
+    const academicsAfterFin115 = financeIdentityStub({
+      getStudentInfo: jest.fn(async (studentId: string, c: { schoolId?: string }) =>
+        schoolOf[studentId] === c.schoolId
+          ? { studentId, schoolId: schoolOf[studentId], firstName: 'Test', lastName: 'Student', gradeLevel: '5' }
+          : null,
+      ),
+    });
+    creditNotes = new CreditNotesService(ddb, financeEventsStub(), academicsAfterFin115);
     invoices = new InvoicesService(
       ddb,
       financeEventsStub(),
@@ -115,6 +127,9 @@ describe('F-19 another school\'s student (real local DynamoDB)', () => {
       { optimize: jest.fn(async (u: unknown) => u) } as any,
     );
   });
+
+  let accountsService: StudentAccountsService;
+  let creditNotes: CreditNotesService;
 
   afterAll(async () => {
     try {
@@ -143,5 +158,18 @@ describe('F-19 another school\'s student (real local DynamoDB)', () => {
     await expect(invoices.previewInvoice(SCHOOL_X, dto(STUDENT_X), ctx)).resolves.toMatchObject({ blockers: [] });
     const invoice = await invoices.generate(SCHOOL_X, dto(STUDENT_X), ctx);
     expect(invoice).toMatchObject({ studentId: STUDENT_X });
+  });
+
+  it("a credit note for a school-Y student is refused at school X when academics answers 404, even with an account there (review B1)", async () => {
+    await accountsService.getOrCreate(SCHOOL_X, STUDENT_Y, 'Test Student', ctx);
+    const before = (await tenantRows()).length;
+    await expect(
+      creditNotes.create(
+        SCHOOL_X,
+        { studentId: STUDENT_Y, amount: 500, currency: 'NPR', type: 'adjustment', description: 'Fee correction' } as any,
+        ctx,
+      ),
+    ).rejects.toMatchObject({ response: { code: 'STUDENT_NOT_IN_SCHOOL' } });
+    expect((await tenantRows()).length).toBe(before);
   });
 });

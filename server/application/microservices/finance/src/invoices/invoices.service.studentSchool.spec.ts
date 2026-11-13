@@ -7,6 +7,7 @@
 
 import { Logger } from '@nestjs/common';
 import { InvoicesService } from './invoices.service';
+import { studentNotInSchoolSkip } from './bulk-generate-result';
 
 const TENANT_ID = 'tenant-uuid';
 const SCHOOL_ID = 'school-uuid';
@@ -127,6 +128,37 @@ describe('InvoicesService — a student of another school is refused (FIN-1.12)'
   it('billable fees refuses', async () => {
     studentAt(OTHER_SCHOOL);
     await expect(service.getBillableFees(SCHOOL_ID, STUDENT_ID, { academicYear: '2025-2026' }, ctx)).rejects.toMatchObject(refusal);
+  });
+
+  describe('after FIN-1.15, academics answers 404 for a student not at this school (review B2)', () => {
+    const unconfirmed = () => identityClient.getStudentInfo.mockResolvedValue(null);
+
+    it('generate refuses with STUDENT_NOT_IN_SCHOOL before any write', async () => {
+      unconfirmed();
+      await expect(service.generate(SCHOOL_ID, makeDto(), ctx)).rejects.toMatchObject({ status: 404, ...refusal });
+      expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
+      expect(studentAccountsService.getOrCreate).not.toHaveBeenCalled();
+    });
+
+    it('preview refuses with STUDENT_NOT_IN_SCHOOL', async () => {
+      unconfirmed();
+      await expect(service.previewInvoice(SCHOOL_ID, makeDto(), ctx)).rejects.toMatchObject(refusal);
+    });
+
+    it('billable fees refuses with STUDENT_NOT_IN_SCHOOL', async () => {
+      unconfirmed();
+      await expect(service.getBillableFees(SCHOOL_ID, STUDENT_ID, { academicYear: '2025-2026' }, ctx)).rejects.toMatchObject(refusal);
+    });
+
+    it('a bulk run records the student as a student_not_in_school skip, not a failure', async () => {
+      identityClient.getStudentInfo.mockImplementation(async (id: string) =>
+        id === STUDENT_ID ? null : { studentId: id, schoolId: SCHOOL_ID, firstName: 'A', lastName: 'B', gradeLevel: '5' },
+      );
+      const generated = await service
+        .generate(SCHOOL_ID, makeDto(), ctx)
+        .then(() => 'generated', (err) => studentNotInSchoolSkip(STUDENT_ID, err));
+      expect(generated).toEqual({ studentId: STUDENT_ID, reason: 'student_not_in_school' });
+    });
   });
 
   it('a student of this school is previewed as before', async () => {
