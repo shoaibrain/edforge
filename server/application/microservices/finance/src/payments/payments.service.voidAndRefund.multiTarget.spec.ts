@@ -204,8 +204,15 @@ describe('voidPayment — multi-target (FB-4.5)', () => {
 
     expect(h.dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
     const items = h.dynamoDBClient.transactWrite.mock.calls[0][1];
-    // 1 payment + 2 invoice restores + (1 ledger + 1 update) × 2 accounts = 7
-    expect(items).toHaveLength(9);
+    // 1 payment + 2 invoice restores + (1 ledger + 1 update) × 2 accounts + 1 audit row = 8
+    expect(items).toHaveLength(8);
+    // One audit row for the whole reversal, each student's share inside it.
+    expect(items[7].Put.Item).toMatchObject({
+      action: 'payment.voided',
+      amount: 2500,
+      after: { shares: [{ studentId: STUDENT_1, amount: 1000 }, { studentId: STUDENT_2, amount: 1500 }] },
+    });
+    expect(items[7].Put.Item.studentId).toBeUndefined();
 
     expect(items[0].Update.Key.entityKey).toBe(`PAYMENT#${SCHOOL_ID}#${PAYMENT_ID}`);
     expect(items[0].Update.ExpressionAttributeValues[':newStatus']).toBe('cancelled');
@@ -276,7 +283,8 @@ describe('refund — multi-target (FB-4.5)', () => {
 
     expect(h.dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
     const items = h.dynamoDBClient.transactWrite.mock.calls[0][1];
-    expect(items).toHaveLength(9);
+    expect(items).toHaveLength(8);
+    expect(items[7].Put.Item).toMatchObject({ action: 'payment.refunded', amount: 2500 });
 
     expect(items[0].Update.ExpressionAttributeValues[':newStatus']).toBe('refunded');
     expect(items[0].Update.ExpressionAttributeValues[':refunds']).toHaveLength(1);
@@ -323,5 +331,18 @@ describe('refund — multi-target (FB-4.5)', () => {
     await expect(
       h.service.refund(SCHOOL_ID, PAYMENT_ID, { amount: 9999, reason: 'too much' } as any, ctx),
     ).rejects.toMatchObject({ response: { code: 'PAYMENT_REFUND_EXCEEDS_AMOUNT' } });
+  });
+});
+
+describe('transaction size guard', () => {
+  it('a change that would exceed 100 transact items is refused with TRANSACTION_TOO_LARGE, not a raw error', () => {
+    const h = buildHarness(multiPayment());
+    expect(() => (h.service as any).assertTransactItemLimit(101, 'Voiding payment x')).toThrow(BadRequestException);
+    try {
+      (h.service as any).assertTransactItemLimit(101, 'Voiding payment x');
+    } catch (e: any) {
+      expect(e.getResponse()).toMatchObject({ code: 'TRANSACTION_TOO_LARGE', params: { items: 101, limit: 100 } });
+    }
+    expect(() => (h.service as any).assertTransactItemLimit(100, 'ok')).not.toThrow();
   });
 });
