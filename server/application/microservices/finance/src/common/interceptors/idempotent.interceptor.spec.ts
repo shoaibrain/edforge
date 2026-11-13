@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 /**
  * IdempotentInterceptor spec — Sprint 0.2 (post-Codex P1 hardening)
  *
@@ -94,6 +95,8 @@ describe('IdempotentInterceptor (Sprint 0.2 — two-phase claim)', () => {
       updateItem: jest.fn().mockResolvedValue(undefined),
       deleteItem: jest.fn().mockResolvedValue(undefined),
       query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
+      transactWrite: jest.fn().mockResolvedValue(undefined),
+      getTableName: jest.fn().mockReturnValue('t'),
     };
     interceptor = new IdempotentInterceptor(reflector, dynamoDBClient);
   });
@@ -412,6 +415,59 @@ describe('IdempotentInterceptor (Sprint 0.2 — two-phase claim)', () => {
         expect.stringMatching(/exceeds .* cap.*Pending row left in place/),
       );
       warnSpy.mockRestore();
+    });
+
+    it('handler 4xx: the claim is released so the corrected request may reuse the key (review #3, probe P4)', async () => {
+      const refusal = new BadRequestException({ code: 'BILLING_PERIOD_REQUIRED', message: 'period' });
+      const ctx = ctxFor(makeReq({ headers: { 'idempotency-key': VALID_KEY } }), makeRes());
+      await expect(
+        lastValueFrom(interceptor.intercept(ctx, { handle: () => throwError(() => refusal) })),
+      ).rejects.toBe(refusal);
+      expect(dynamoDBClient.deleteItem).toHaveBeenCalledWith({}, TENANT_ID, `IDEMPOTENCY#${USER_ID}#${VALID_KEY}`);
+
+      // The corrected payload with the same key claims afresh and runs.
+      dynamoDBClient.putItem.mockClear();
+      const handler = jest.fn(() => of({ id: 'inv-1' }));
+      const ctx2 = ctxFor(makeReq({ headers: { 'idempotency-key': VALID_KEY } }), makeRes());
+      await expect(lastValueFrom(interceptor.intercept(ctx2, { handle: handler }))).resolves.toEqual({ id: 'inv-1' });
+      expect(handler).toHaveBeenCalledTimes(1);
+    });
+
+    it('finalize is awaited before the response is emitted (Lambda can freeze after the response)', async () => {
+      let finalized = false;
+      dynamoDBClient.updateItem.mockImplementation(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+        finalized = true;
+      });
+      const ctx = ctxFor(makeReq({ headers: { 'idempotency-key': VALID_KEY } }), makeRes());
+      const body = await lastValueFrom(interceptor.intercept(ctx, { handle: () => of({ ok: true }) }));
+      expect(body).toEqual({ ok: true });
+      expect(finalized).toBe(true);
+    });
+
+    it('a pending claim older than the takeover window is taken over with a conditional put; one taker wins', async () => {
+      const staleAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+      const stale = {
+        tenantId: TENANT_ID, entityKey: `IDEMPOTENCY#${USER_ID}#${VALID_KEY}`, entityType: 'IDEMPOTENCY_KEY',
+        idempotencyKey: VALID_KEY, routeKey: 'POST /finance/schools/x/invoices', status: 'pending', responseStatus: 0, responseBody: '',
+        claimedAt: staleAt, ttl: Math.floor(Date.now() / 1000) + 1000, createdAt: staleAt, createdBy: '', updatedAt: '', updatedBy: '', version: 1,
+      };
+      dynamoDBClient.putItem.mockRejectedValueOnce(ccfe());
+      dynamoDBClient.getItem.mockResolvedValueOnce(stale);
+      const handler = jest.fn(() => of({ id: 'inv-2' }));
+      const ctx = ctxFor(makeReq({ headers: { 'idempotency-key': VALID_KEY }, method: 'POST', path: '/finance/schools/x/invoices' }), makeRes());
+      await expect(lastValueFrom(interceptor.intercept(ctx, { handle: handler }))).resolves.toEqual({ id: 'inv-2' });
+      const put = dynamoDBClient.transactWrite.mock.calls[0][1][0].Put;
+      expect(put.ConditionExpression).toBe('#status = :pending AND claimedAt = :seen');
+      expect(put.ExpressionAttributeValues[':seen']).toBe(staleAt);
+
+      // A second taker that loses the condition gets IN_FLIGHT.
+      dynamoDBClient.putItem.mockRejectedValueOnce(ccfe());
+      dynamoDBClient.getItem.mockResolvedValueOnce(stale);
+      dynamoDBClient.transactWrite.mockRejectedValueOnce(Object.assign(new Error('x'), { name: 'TransactionCanceledException' }));
+      const ctx2 = ctxFor(makeReq({ headers: { 'idempotency-key': VALID_KEY }, method: 'POST', path: '/finance/schools/x/invoices' }), makeRes());
+      await expect(lastValueFrom(interceptor.intercept(ctx2, { handle: handler }))).rejects.toThrow(/already in flight/);
+      expect(handler).toHaveBeenCalledTimes(1);
     });
 
     it('handler throws: pending row stays (24h TTL handles cleanup); original error propagates', async () => {
