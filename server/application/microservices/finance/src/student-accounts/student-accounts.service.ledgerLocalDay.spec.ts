@@ -173,3 +173,31 @@ describe('ledger entries are dated by the school day', () => {
     expect(ledgerEntry.date).toBe('2026-11-30');
   });
 });
+
+describe('FIN-3.16 — the tenant zone is snapshotted for jobs without a token', () => {
+  it('writes TENANT_TIMEZONE once per zone change, and a failed write never blocks the caller', async () => {
+    const putItem = jest.fn().mockResolvedValue(undefined);
+    const getTenantTimezone = jest.fn().mockResolvedValue('Asia/Kathmandu');
+    const service = new StudentAccountsService(
+      { getTableName: () => 't', getClient: jest.fn().mockResolvedValue({}), putItem } as any,
+      { getTenantTimezone } as any,
+      { emit: jest.fn() } as any,
+    );
+    await service.tenantTimezone(ctx);
+    await service.tenantTimezone(ctx);
+    await new Promise((r) => setImmediate(r));
+    expect(putItem).toHaveBeenCalledTimes(1);
+    expect(putItem.mock.calls[0][1]).toMatchObject({
+      tenantId: TENANT_ID, entityKey: 'TENANT_TIMEZONE', entityType: 'TENANT_TIMEZONE', timeZone: 'Asia/Kathmandu',
+    });
+
+    getTenantTimezone.mockResolvedValue('Asia/Kolkata');
+    putItem.mockRejectedValueOnce(new Error('throttled'));
+    await expect(service.tenantTimezone(ctx)).resolves.toBe('Asia/Kolkata');
+    await new Promise((r) => setImmediate(r));
+    // The failed write is retried on the next call.
+    await service.tenantTimezone(ctx);
+    await new Promise((r) => setImmediate(r));
+    expect(putItem).toHaveBeenCalledTimes(3);
+  });
+});
