@@ -563,6 +563,40 @@ describe('finance audit characterization (real local DynamoDB)', () => {
       await assertBooks({ doc: docClient, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId: s.studentId });
     });
 
+    it('FIN-5.7: a price-reduced refund on a part-paid invoice keeps what is owed; return_money re-opens it', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 4000);
+      const p = await pay(inv, 2000);
+
+      await payments.refund(SCHOOL, p.id, { amount: 500, reason: 'Book not supplied', idempotencyKey: randomUUID(), mode: 'price_reduced' }, ctx);
+      expect(await invoiceRow(inv)).toMatchObject({ status: 'partially_paid', amountPaid: 1500, amountCredited: 500, amountDue: 2000 });
+      expect(await books(s)).toMatchObject({ balance: 200000, totalPaid: 150000 });
+
+      await payments.refund(SCHOOL, p.id, { amount: 500, reason: 'Overpaid at the desk', idempotencyKey: randomUUID() }, ctx);
+      expect(await invoiceRow(inv)).toMatchObject({ status: 'partially_paid', amountPaid: 1000, amountCredited: 500, amountDue: 2500 });
+      expect(await books(s)).toMatchObject({ balance: 250000, totalPaid: 100000 });
+
+      const ledger = await s.ledger();
+      expect(ledger.filter(e => e.entryType === 'adjustment').map(e => [e.debit, e.credit])).toEqual([[-500, 0]]);
+      expect(ledger.filter(e => e.entryType === 'refund').map(e => [e.debit, e.credit])).toEqual([[0, -500], [0, -500]]);
+      await assertBooks({ doc: docClient, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId: s.studentId });
+    });
+
+    it('FIN-5.7: a price-reduced refund retried with its key posts once', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 4000);
+      const p = await pay(inv, 4000);
+      const req = { amount: 1000, reason: 'Kit cheaper', idempotencyKey: randomUUID(), mode: 'price_reduced' as const };
+      await payments.refund(SCHOOL, p.id, req, ctx);
+      await payments.refund(SCHOOL, p.id, req, ctx);
+      await expect(payments.refund(SCHOOL, p.id, { ...req, mode: 'return_money' }, ctx)).rejects.toMatchObject({
+        response: { code: 'IDEMPOTENCY_KEY_REUSED' },
+      });
+      expect(await invoiceRow(inv)).toMatchObject({ amountPaid: 3000, amountCredited: 1000, amountDue: 0, status: 'paid' });
+      expect((await invoiceRow(inv)).adjustments).toHaveLength(1);
+      await assertBooks({ doc: docClient, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId: s.studentId });
+    });
+
     it('voiding a payment after an adjustment re-opens only what was paid', async () => {
       const s = await newStudent();
       const inv = await issueInvoice(s, 4000);
@@ -629,30 +663,41 @@ describe('finance audit characterization (real local DynamoDB)', () => {
      * refunding difference" case. The family paid 4,000 in full; the price
      * fell by 1,000; 1,000 is handed back. They then owe nothing.
      *
-     * Today a refund only undoes the payment: the invoice still bills 4,000,
-     * so it drops back to part-paid with 1,000 due and the account balance
-     * rises by 1,000. Nothing reduces the charge (credit-note apply is
-     * disabled; a paid invoice cannot be cancelled).
+     * Fixed by FIN-5.7 (D-3): a `price_reduced` refund lowers the charge by
+     * what it hands back, in the refund's own transaction. A `return_money`
+     * refund still makes the amount due again (pinned in the charge-adjustment block).
      */
-    it.failing('F-01 refunding a price reduction on a paid invoice leaves the family owing nothing', async () => {
-      const s = await newStudent();
-      const inv = await issueInvoice(s, 4000);
-      const p = await pay(inv, 4000);
+    it('F-01 refunding a price reduction on a paid invoice leaves the family owing nothing (fixed by FIN-5.7)', async () => {
+      const flag = process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED;
+      process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED = 'true';
+      try {
+        const s = await newStudent();
+        const inv = await issueInvoice(s, 4000);
+        const p = await pay(inv, 4000);
+        const before = await books(s);
 
-      await payments.refund(
-        SCHOOL,
-        p.id,
-        { amount: 1000, reason: 'Stationery kit price reduced by supplier — refunding difference', idempotencyKey: randomUUID() },
-        ctx,
-      );
+        await payments.refund(
+          SCHOOL,
+          p.id,
+          {
+            amount: 1000,
+            reason: 'Stationery kit price reduced by supplier — refunding difference',
+            idempotencyKey: randomUUID(),
+            mode: 'price_reduced',
+          },
+          ctx,
+        );
 
-      const after = await books(s);
-      // Money out of the till is recorded correctly either way…
-      expect(after.totalPaid).toBe(300000);
-      expect(after.ledgerVsBalance).toBe(0);
-      // …but the family owes nothing, and today the books say 1,000.
-      expect(after.balance).toBe(0);
-      expect(await invoiceRow(inv)).toMatchObject({ amountDue: 0 });
+        const after = await books(s);
+        expect(after.totalPaid).toBe(before.totalPaid - 100000);
+        expect(after.balance).toBe(before.balance);
+        expect(after.balance).toBe(0);
+        expect(await invoiceRow(inv)).toMatchObject({ status: 'paid', amountPaid: 3000, amountCredited: 1000, amountDue: 0 });
+        await assertBooks({ doc: docClient, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId: s.studentId });
+      } finally {
+        if (flag === undefined) delete process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED;
+        else process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED = flag;
+      }
     });
 
     /**

@@ -48,7 +48,8 @@ import type {
   Payment,
   Receipt,
   RecordManualPaymentDto,
-  CreateRefundDto,
+  CreateRefundWithModeDto,
+  InvoiceAdjustment,
   InitiatePaymentRequest,
   InitiatePaymentResponse,
   VerifyPaymentResponse,
@@ -90,9 +91,24 @@ function previousBalanceStudentIds(payment: Pick<PaymentEntity, 'applications' |
   return [...new Set(ids)];
 }
 
-/** FIN-3.6 — a refund key is bound to the payment, the amount and the reason. */
-export function refundRequestHash(paymentId: string, dto: { amount: number; reason: string }): string {
-  return requestHash({ paymentId, amount: dto.amount, reason: dto.reason });
+/** FIN-5.7 — a refund can lower the charge of a live invoice, including a paid one. */
+const ADJUSTABLE_BY_REFUND = new Set(['issued', 'partially_paid', 'overdue', 'paid']);
+
+/**
+ * FIN-3.6 — a refund key is bound to the payment, the amount and the reason;
+ * FIN-5.7 — and to a `price_reduced` mode. A `return_money` refund hashes as
+ * it did before modes existed.
+ */
+export function refundRequestHash(
+  paymentId: string,
+  dto: { amount: number; reason: string; mode?: CreateRefundWithModeDto['mode'] },
+): string {
+  return requestHash({
+    paymentId,
+    amount: dto.amount,
+    reason: dto.reason,
+    mode: dto.mode === 'price_reduced' ? dto.mode : undefined,
+  });
 }
 
 /**
@@ -2626,10 +2642,12 @@ export class PaymentsService {
       describe: (target: string) => string;
     },
     context: RequestContext,
+    chargeAdjustment?: InvoiceAdjustment,
   ): Promise<{
     items: Parameters<DynamoDBClientService['transactWrite']>[1];
     studentIds: string[];
     shares: { studentId: string; amount: number; invoiceIds: string[] }[];
+    adjusted?: { invoice: InvoiceEntity; newStatus: string; newAmountDue: number; newAmountCredited: number };
   }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
@@ -2656,14 +2674,29 @@ export class PaymentsService {
     );
 
     const items: Parameters<DynamoDBClientService['transactWrite']>[1] = [];
+    let adjusted: { invoice: InvoiceEntity; newStatus: string; newAmountDue: number; newAmountCredited: number } | undefined;
     for (const leg of invoiceLegs) {
-      items.push(
-        this.invoicesService.buildReversePaymentTransactItem(
-          targetById.get(leg.invoiceId)!,
-          leg.amount,
-          context,
-        ).item,
-      );
+      const invoice = targetById.get(leg.invoiceId)!;
+      if (!chargeAdjustment) {
+        items.push(this.invoicesService.buildReversePaymentTransactItem(invoice, leg.amount, context).item);
+        continue;
+      }
+      // FIN-5.7 — the charge comes down by what is handed back, so the
+      // invoice owes what it owed before: one Update, not a reversal.
+      if (!ADJUSTABLE_BY_REFUND.has(invoice.status) || cmpMoney(leg.amount, invoice.amountPaid) > 0) {
+        throw new BadRequestException({
+          code: FinanceErrors.INVOICE_NOT_ADJUSTABLE,
+          message:
+            `Invoice ${invoice.invoiceNumber} is ${invoice.status} with ${invoice.amountPaid} paid, so its charge `
+            + `cannot be lowered by ${leg.amount}. Refund without lowering the charge instead.`,
+          params: { status: invoice.status, amountPaid: invoice.amountPaid, amount: leg.amount },
+        });
+      }
+      const credit = this.invoicesService.buildChargeCreditTransactItem(invoice, chargeAdjustment, context, {
+        paidReduction: leg.amount,
+      });
+      items.push(credit.item);
+      adjusted = { invoice, newStatus: credit.newStatus, newAmountDue: credit.newAmountDue, newAmountCredited: credit.newAmountCredited };
     }
 
     for (const [index, studentId] of studentIds.entries()) {
@@ -2686,6 +2719,15 @@ export class PaymentsService {
           debit: 0,
           credit: -leg.amount,
         });
+        if (chargeAdjustment) {
+          entries.push({
+            entryType: 'adjustment',
+            referenceId: invoice.invoiceId,
+            description: `Charge on invoice ${invoice.invoiceNumber} lowered with the refund: ${chargeAdjustment.reason}`,
+            debit: -leg.amount,
+            credit: 0,
+          });
+        }
         if (invoice.status === 'cancelled' || invoice.status === 'written_off') {
           entries.push({
             entryType: invoice.status === 'written_off' ? 'write_off' : 'adjustment',
@@ -2734,7 +2776,7 @@ export class PaymentsService {
       };
     });
 
-    return { items, studentIds, shares };
+    return { items, studentIds, shares, adjusted };
   }
 
   /**
@@ -2788,9 +2830,16 @@ export class PaymentsService {
   async refund(
     schoolId: string,
     paymentId: string,
-    dto: CreateRefundDto,
+    dto: CreateRefundWithModeDto,
     context: RequestContext,
   ): Promise<Payment> {
+    const priceReduced = dto.mode === 'price_reduced';
+    if (priceReduced && process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED !== 'true') {
+      throw new NotFoundException({
+        code: FinanceErrors.CHARGE_ADJUSTMENTS_DISABLED,
+        message: 'Refunds that lower the charge are not enabled.',
+      });
+    }
     // FIN-3.8's gate: the key becomes required only after 7 days with no
     // refund arriving without one, counted from this line.
     if (!dto.idempotencyKey) {
@@ -2883,6 +2932,15 @@ export class PaymentsService {
       });
     }
 
+    if (priceReduced && (isSplitPayment || isMultiTargetRefund || !existing.invoiceId)) {
+      throw new BadRequestException({
+        code: FinanceErrors.REFUND_ADJUSTMENT_SINGLE_INVOICE_ONLY,
+        message:
+          'Only a payment made against a single invoice can be refunded with its charge lowered. '
+          + 'Refund it without lowering the charge, then adjust each invoice.',
+      });
+    }
+
     const refund: RefundData = {
       id: uuid(),
       paymentId: existing.paymentId,
@@ -2892,6 +2950,17 @@ export class PaymentsService {
       refundedAt: new Date().toISOString(),
       createdAt: new Date().toISOString(),
     };
+    const chargeAdjustment: InvoiceAdjustment | undefined = priceReduced
+      ? {
+          id: uuid(),
+          amount: dto.amount,
+          reason: dto.reason,
+          source: 'refund',
+          refId: refund.id,
+          createdAt: refund.createdAt,
+          createdBy: context.userId,
+        }
+      : undefined;
 
     const newRefunds = [...existingRefunds, refund];
     const newTotalRefunded = addMoney(totalRefunded, dto.amount);
@@ -2928,6 +2997,7 @@ export class PaymentsService {
       newStatus,
       context,
       dto.idempotencyKey ? { key: dto.idempotencyKey, hash: refundHash } : undefined,
+      chargeAdjustment,
     );
   }
 
@@ -2946,6 +3016,7 @@ export class PaymentsService {
     newStatus: string,
     context: RequestContext,
     idempotency?: { key: string; hash: string },
+    chargeAdjustment?: InvoiceAdjustment,
   ): Promise<Payment> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const now = new Date().toISOString();
@@ -2972,7 +3043,9 @@ export class PaymentsService {
         describe: target => `Refund for payment ${existing.receiptNumber}: ${refund.reason} · ${target}`,
       },
       context,
+      chargeAdjustment,
     );
+    const adjusted = reversal.adjusted;
 
     const transactItems: Parameters<DynamoDBClientService['transactWrite']>[1] = [
       {
@@ -2995,10 +3068,38 @@ export class PaymentsService {
       ...reversal.items,
       this.reversalAuditPut('payment.refunded', schoolId, existing, reversal.shares, {
         reason: refund.reason,
-        refs: { refundId: refund.id, receiptNumber: existing.receiptNumber ?? undefined },
+        refs: {
+          refundId: refund.id,
+          receiptNumber: existing.receiptNumber ?? undefined,
+          ...(chargeAdjustment ? { adjustmentId: chargeAdjustment.id } : {}),
+        },
         before: { status: existing.status },
-        after: { status: newStatus },
+        after: { status: newStatus, ...(chargeAdjustment ? { mode: 'price_reduced' } : {}) },
       }, context),
+      // FIN-5.7 — the invoice's own trail shows its charge coming down.
+      ...(adjusted && chargeAdjustment
+        ? [buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+            action: 'invoice.charge_adjusted',
+            subjectType: 'INVOICE',
+            subjectId: adjusted.invoice.invoiceId,
+            schoolId,
+            studentId: adjusted.invoice.studentId,
+            reason: refund.reason,
+            amount: chargeAdjustment.amount,
+            refs: {
+              invoiceNumber: adjusted.invoice.invoiceNumber,
+              adjustmentId: chargeAdjustment.id,
+              refundId: refund.id,
+              paymentId: existing.paymentId,
+            },
+            before: {
+              status: adjusted.invoice.status,
+              amountDue: adjusted.invoice.amountDue,
+              amountCredited: adjusted.invoice.amountCredited ?? 0,
+            },
+            after: { status: adjusted.newStatus, amountDue: adjusted.newAmountDue, amountCredited: adjusted.newAmountCredited },
+          }, context)]
+        : []),
     ];
     // FIN-3.6 — the sentinel goes LAST, so its CancellationReasons index is known.
     if (idempotency) {
