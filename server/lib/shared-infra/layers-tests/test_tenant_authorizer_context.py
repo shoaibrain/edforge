@@ -91,3 +91,14 @@ def test_a_token_missing_a_required_claim_is_unauthorized(monkeypatch, missing):
     del claims[missing]
     with pytest.raises(Exception, match='Unauthorized'):
         call(monkeypatch, claims)
+
+
+def test_logs_carry_no_claims_or_policy(monkeypatch):
+    lines = []
+    monkeypatch.setattr(tenant_authorizer.logger, 'info', lambda m: lines.append(str(m)))
+    monkeypatch.setattr(tenant_authorizer.logger, 'error', lambda m: lines.append(str(m)))
+    call(monkeypatch, {**CLAIMS, 'edforge:issuerTrusted': True})
+    logged = ' '.join(lines)
+    for value in ('sub-1', 'user-1', 'tenant-1', 'user@example.test', '000000000000', 'TenantAdmin'):
+        assert value not in logged
+    assert "'decision': 'allow'" in logged
