@@ -423,9 +423,10 @@ describe('InvoicesService.generate — GOLDEN no-agreement output (FB-3.3)', () 
     );
     expect(dynamoDBClient.transactWrite).toHaveBeenCalledTimes(2);
     const items = dynamoDBClient.transactWrite.mock.calls[1][1];
-    expect(items).toHaveLength(3);
+    expect(items).toHaveLength(4);
+    expect(items[3].Put.Item).toMatchObject({ entityType: 'FINANCE_AUDIT', action: 'invoice.issued' });
     expect(items[0].Update.ConditionExpression).toBe('#status = :draft AND #v = :currentVersion');
-    expect(items.slice(1)).toEqual(ledgerItems);
+    expect(items.slice(1, 3)).toEqual(ledgerItems);
   });
 
   it('resolver wired and returning null → output identical to the pin (flag on)', async () => {
