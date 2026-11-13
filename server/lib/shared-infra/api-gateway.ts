@@ -113,6 +113,8 @@ export class ApiGateway extends Construct {
       index: 'tenant_authorizer.py',
       runtime: lambda.Runtime.PYTHON_3_12,
       tracing: lambda.Tracing.ACTIVE,
+      // Cold starts now also read the trusted IdP set from SSM.
+      timeout: cdk.Duration.seconds(10),
       layers: [props.lambdaEcsSaaSLayers],
       logRetention: logs.RetentionDays.ONE_MONTH,
       // role setting
