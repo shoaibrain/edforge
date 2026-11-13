@@ -168,6 +168,7 @@ export class StaffController {
   // ============================================
 
   @Get('by-email')
+  @UseGuards(StaffReadGuard)
   async getStaffByEmail(
     @Query('email') email: string,
     @TenantCredentials() tenant: TenantContext,

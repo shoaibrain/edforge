@@ -230,7 +230,8 @@ async function retireOwnFees(
       const ours =
         typeof fs.description === 'string' &&
         (fs.description.includes(SMOKE_MARKER) || fs.description.trim() === legacyDescription);
-      if (fs.name === name && ours) {
+      const named = fs.name === name || (typeof fs.name === 'string' && fs.name.startsWith(`${name} #`));
+      if (named && ours) {
         const del = await api.delete(financePath(`/fee-structures/${fs.feeStructureId || fs.id}`));
         if (del.status >= 200 && del.status < 300) retired++;
       }
@@ -314,6 +315,8 @@ let scholarshipDiscountId: string | undefined;
 let earlyPaymentDiscountId: string | undefined;
 let invoice1Id: string | undefined;
 let invoice1GrandTotal: number | undefined;
+/** Fees step 12 actually billed, decided by the preview's blockers. */
+let invoice1FeeIds: string[] = [];
 let invoice2Id: string | undefined;
 let invoice2GrandTotal: number | undefined;
 let payment1Id: string | undefined;
@@ -354,7 +357,10 @@ async function main() {
     const description = 'Annual tuition fee for all classes (Grade 1 through 10) as per school board guidelines';
     const retired = await retireOwnFees('Annual Tuition Fee - Class 1-10', 'tuition', '2082-2083', description);
     const res = await api.post(financePath('/fee-structures'), {
-      name: 'Annual Tuition Fee - Class 1-10',
+      // Run-scoped name: fee families join by name, so a shared name would make
+      // this run's fee the same family as every earlier run's, already billed
+      // to the test student this year.
+      name: `Annual Tuition Fee - Class 1-10 #${RUN_ID}`,
       description: `${description} ${SMOKE_MARKER}`,
       academicYear: '2082-2083',
       academicYearId: ACADEMIC_YEAR_ID || undefined,
@@ -380,12 +386,13 @@ async function main() {
 
   // Step 2: Create admission fee
   await runStep('Create admission fee structure (one_time, NPR 5000, no tax)', async () => {
-    // One-time fees bill once a year, so reusing last run's copy would make
-    // this run's invoice a duplicate; retire it and create a fresh one.
+    // One-time fees bill once a year per fee family, and a deleted fee joins the
+    // family of the one created to replace it. So the fee gets a run-scoped
+    // name (a new family each run); earlier runs' copies are retired.
     const description = 'One-time admission processing fee for new students joining the school';
     const retired = await retireOwnFees('New Admission Fee', 'admission', '2082-2083', description);
     const res = await api.post(financePath('/fee-structures'), {
-      name: 'New Admission Fee',
+      name: `New Admission Fee #${RUN_ID}`,
       description: `${description} ${SMOKE_MARKER}`,
       academicYear: '2082-2083',
       academicYearId: ACADEMIC_YEAR_ID || undefined,
@@ -482,9 +489,13 @@ async function main() {
         return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
       }
       const updated = res.data;
+      // An amount change re-versions the fee: the old id is deactivated and
+      // generation refuses it (FEE_STRUCTURE_NOT_BILLABLE), so bill the new one.
+      const previousId = tuitionFeeId;
+      tuitionFeeId = updated.feeStructureId || updated.id || tuitionFeeId;
       return {
         passed: updated.amount === 55000,
-        detail: `amount=${updated.amount}, version=${updated.version}`,
+        detail: `amount=${updated.amount}, version=${updated.version}, id ${previousId} → ${tuitionFeeId}`,
       };
     });
   }
@@ -509,8 +520,8 @@ async function main() {
   console.log(`  PHASE 2: ${currentPhase}`);
   console.log('═'.repeat(64));
 
-  // Step 8: Create scholarship discount
-  await runStep('Create scholarship discount (25% off tuition)', async () => {
+  // Step 8: Rule types generation does not apply are refused (FIN-2.21)
+  await runStep('Negative: scholarship discount rule — expect 400 DISCOUNT_RULE_TYPE_NOT_SUPPORTED', async () => {
     const res = await api.post(financePath('/discount-rules'), {
       name: 'Merit Scholarship - Top 10%',
       description: 'Awarded to students ranking in top 10% of their class in annual examinations',
@@ -521,19 +532,15 @@ async function main() {
       condition: { type: 'scholarship', scholarshipId: 'E2E-MERIT-001' },
       priority: 1,
     });
-
-    if ((res.status === 200 || res.status === 201) && res.data) {
-      scholarshipDiscountId = res.data.discountRuleId || res.data.id;
-      return { passed: !!scholarshipDiscountId, detail: `id=${scholarshipDiscountId}, 25% off tuition` };
-    }
-    return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
+    return {
+      passed: res.status === 400 && res.data?.code === 'DISCOUNT_RULE_TYPE_NOT_SUPPORTED',
+      detail: `status=${res.status} code=${res.data?.code}`,
+    };
   });
 
-  // Step 9: Create early payment discount
-  await runStep('Create early payment discount (NPR 1000 fixed)', async () => {
+  await runStep('Negative: early-payment discount rule — expect 400 DISCOUNT_RULE_TYPE_NOT_SUPPORTED', async () => {
     const res = await api.post(financePath('/discount-rules'), {
       name: 'Early Payment Discount (15-day)',
-      description: 'NPR 1000 discount for payments received 15 days before due date',
       academicYearId: ACADEMIC_YEAR_ID || 'default',
       type: 'fixed',
       value: 1000,
@@ -541,10 +548,47 @@ async function main() {
       condition: { type: 'early_payment', daysBefore: 15 },
       priority: 2,
     });
+    return {
+      passed: res.status === 400 && res.data?.code === 'DISCOUNT_RULE_TYPE_NOT_SUPPORTED',
+      detail: `status=${res.status} code=${res.data?.code}`,
+    };
+  });
 
+  // Step 9: Create sibling discount rules (the only type generation applies).
+  // minSiblings is set above any family this student has, so the rules exercise
+  // create and list without changing the invoice totals asserted below.
+  await runStep('Create sibling discount rule (25% off tuition)', async () => {
+    const res = await api.post(financePath('/discount-rules'), {
+      name: `Sibling Discount - Tuition #${RUN_ID}`,
+      description: `${SMOKE_MARKER} sibling rule exercised by the regression suite`,
+      academicYearId: ACADEMIC_YEAR_ID || 'default',
+      type: 'percentage',
+      value: 25,
+      applicableFeeTypes: ['tuition'],
+      condition: { type: 'sibling', minSiblings: 9 },
+      priority: 1,
+    });
+    if ((res.status === 200 || res.status === 201) && res.data) {
+      scholarshipDiscountId = res.data.discountRuleId || res.data.id;
+      return { passed: !!scholarshipDiscountId, detail: `id=${scholarshipDiscountId}, 25% off tuition, minSiblings=9` };
+    }
+    return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
+  });
+
+  await runStep('Create sibling discount rule (NPR 1000 fixed)', async () => {
+    const res = await api.post(financePath('/discount-rules'), {
+      name: `Sibling Discount - Fixed #${RUN_ID}`,
+      description: `${SMOKE_MARKER} sibling rule exercised by the regression suite`,
+      academicYearId: ACADEMIC_YEAR_ID || 'default',
+      type: 'fixed',
+      value: 1000,
+      applicableFeeTypes: ['tuition', 'exam'],
+      condition: { type: 'sibling', minSiblings: 9 },
+      priority: 2,
+    });
     if ((res.status === 200 || res.status === 201) && res.data) {
       earlyPaymentDiscountId = res.data.discountRuleId || res.data.id;
-      return { passed: !!earlyPaymentDiscountId, detail: `id=${earlyPaymentDiscountId}, NPR 1000 fixed` };
+      return { passed: !!earlyPaymentDiscountId, detail: `id=${earlyPaymentDiscountId}, NPR 1000 fixed, minSiblings=9` };
     }
     return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
   });
@@ -590,10 +634,31 @@ async function main() {
   // Step 12: Generate single invoice (tuition + admission)
   const canGenerateInvoice = !!(tuitionFeeId && admissionFeeId);
   if (canGenerateInvoice) {
+    await runStep('Preview invoice — tuition + admission, decide what is billable', async () => {
+      const res = await api.post(financePath('/invoices/preview'), {
+        studentId: STUDENT_ID,
+        feeStructureIds: [tuitionFeeId, admissionFeeId],
+        academicYear: '2082-2083',
+        billingPeriod: period('Baishakh - Chaitra 2082'),
+        dueDate: futureDate(30),
+      });
+      if (res.status !== 200 && res.status !== 201) {
+        return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
+      }
+      const blockers: any[] = res.data?.blockers ?? [];
+      const blocked = new Set<string>(blockers.flatMap((b: any) => b.feeStructureIds ?? []));
+      const unexpected = blockers.filter((b: any) => b.code !== 'DUPLICATE_ONE_TIME');
+      invoice1FeeIds = [tuitionFeeId!, admissionFeeId!].filter(id => !blocked.has(id));
+      return {
+        passed: unexpected.length === 0 && invoice1FeeIds.includes(tuitionFeeId!),
+        detail: `billable=${invoice1FeeIds.length}/2, blockers=${blockers.map((b: any) => b.code).join(',') || 'none'}`,
+      };
+    });
+
     await runStep('Generate invoice — tuition + admission fees', async () => {
       const res = await api.post(financePath('/invoices'), {
         studentId: STUDENT_ID,
-        feeStructureIds: [tuitionFeeId, admissionFeeId],
+        feeStructureIds: invoice1FeeIds.length > 0 ? invoice1FeeIds : [tuitionFeeId, admissionFeeId],
         academicYear: '2082-2083',
         billingPeriod: period('Baishakh - Chaitra 2082'),
         dueDate: futureDate(30),
@@ -627,7 +692,7 @@ async function main() {
       // Admission: 5000 + 0% = 5000
       // Expected subtotal: 60000, taxTotal: 7150, grandTotal: 67150
       const checks = [
-        lineItems.length === 2 || `Expected 2 lineItems, got ${lineItems.length}`,
+        lineItems.length === invoice1FeeIds.length || `Expected ${invoice1FeeIds.length} lineItems, got ${lineItems.length}`,
         inv.amountPaid === 0 || `amountPaid should be 0, got ${inv.amountPaid}`,
         inv.amountDue === inv.grandTotal || `amountDue (${inv.amountDue}) !== grandTotal (${inv.grandTotal})`,
         inv.currency === 'NPR' || `currency should be NPR, got ${inv.currency}`,
@@ -637,12 +702,35 @@ async function main() {
       return {
         passed: failures.length === 0,
         detail: failures.length === 0
-          ? `2 lineItems, subtotal=${inv.subtotal}, tax=${inv.taxTotal}, grand=${inv.grandTotal}`
+          ? `${lineItems.length} lineItems, subtotal=${inv.subtotal}, tax=${inv.taxTotal}, grand=${inv.grandTotal}`
           : `Issues: ${failures.join('; ')}`,
       };
     });
   } else {
     skipStep('Verify invoice detail', 'Invoice not created');
+  }
+
+  // Step 13b: The one-time admission fee is billed once a year. The preview
+  // names the duplicate and generation refuses it; nothing is cancelled.
+  if (invoice1Id && admissionFeeId && invoice1FeeIds.includes(admissionFeeId)) {
+    await runStep('One-time admission fee billed again — preview blocks, generate refuses', async () => {
+      const body = {
+        studentId: STUDENT_ID,
+        feeStructureIds: [admissionFeeId],
+        academicYear: '2082-2083',
+        billingPeriod: period('Admission recheck 2082'),
+        dueDate: futureDate(30),
+      };
+      const preview = await api.post(financePath('/invoices/preview'), body);
+      const blocker = (preview.data?.blockers ?? []).find((b: any) => b.code === 'DUPLICATE_ONE_TIME');
+      const gen = await api.post(financePath('/invoices'), body, { headers: { 'Idempotency-Key': randomUUID() } });
+      return {
+        passed: !!blocker && blocker.invoiceId === invoice1Id && gen.status === 400,
+        detail: `preview blocker=${blocker?.code ?? 'none'} (invoice ${blocker?.invoiceId}), generate status=${gen.status}`,
+      };
+    });
+  } else {
+    skipStep('One-time admission fee billed again — refused', 'Admission fee not billed in this run');
   }
 
   // Step 14: Student accounts — verify student appears
@@ -846,6 +934,7 @@ async function main() {
   if (invoice1Id && invoice1GrandTotal) {
     await runStep(`Record cash payment for invoice 1 — NPR ${invoice1GrandTotal}`, async () => {
       const res = await api.post(financePath('/payments/manual'), {
+        idempotencyKey: randomUUID(),
         invoiceId: invoice1Id,
         gateway: 'cash',
         amount: invoice1GrandTotal,
@@ -930,6 +1019,7 @@ async function main() {
     const halfAmount = Math.floor(invoice2GrandTotal / 2);
     await runStep(`Record partial bank transfer for invoice 2 — NPR ${halfAmount}/${invoice2GrandTotal}`, async () => {
       const res = await api.post(financePath('/payments/manual'), {
+        idempotencyKey: randomUUID(),
         invoiceId: invoice2Id,
         gateway: 'bank_transfer',
         amount: halfAmount,
@@ -1141,6 +1231,7 @@ async function main() {
   if (refundId && payment1Id) {
     await runStep('Refund payment 1 for the requested amount', async () => {
       const res = await api.post(financePath(`/payments/${payment1Id}/refund`), {
+        idempotencyKey: randomUUID(),
         amount: 5000,
         reason: 'Fee structure revision - excess amount collected',
       });
