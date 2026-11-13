@@ -110,6 +110,8 @@ async function main(): Promise<void> {
       studentId: STUDENT_ID,
       feeStructureIds: [FEE_STRUCTURE_ID],
       academicYear: ACADEMIC_YEAR,
+      // Required when the fee is monthly or quarterly (FIN-2.8); harmless otherwise.
+      billingPeriod: process.env.BILLING_PERIOD || `Smoke ${Date.now().toString().slice(-6)}`,
       dueDate,
       notes: `S2.A currency smoke ${Date.now().toString().slice(-6)}`,
       autoIssue: true,
