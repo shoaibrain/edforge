@@ -128,6 +128,15 @@ def test_trusted_set_unavailable_fails_closed_in_enforce_and_open_in_warn():
     assert authorizer(ssm=FakeSsm(fail=True)).validateJWT(event(token(), mode='warn'))
 
 
+def test_an_empty_trusted_set_is_counted_under_its_own_reason(capsys):
+    empty = FakeSsm(pages=[{'Parameters': []}])
+    assert authorizer(ssm=empty).validateJWT(event(token())) is False
+    warned = authorizer(ssm=FakeSsm(pages=[{'Parameters': []}])).validateJWT(event(token(), mode='warn'))
+    assert warned and warned[ISSUER_TRUSTED_KEY] is False
+    reasons = [json.loads(l)['Reason'] for l in capsys.readouterr().out.splitlines() if 'AuthorizerIssuerMismatch' in l]
+    assert reasons == ['trusted identity providers empty', 'trusted identity providers empty']
+
+
 def test_issuer_must_be_the_exact_pool_url():
     bad_iss = jwt.encode(
         {'iss': 'https://other.example/' + POOL, 'aud': CLIENT, 'sub': 's', 'token_use': 'id', 'exp': int(time.time()) + 60},
