@@ -217,9 +217,11 @@ export class EnrollmentService {
     }
 
     // Update primary school if needed
+    // The school roster (GSI1) follows the student's school.
     if (student.primarySchoolId !== createEnrollmentDto.schoolId) {
-      updateParts.push('primarySchoolId = :schoolId');
+      updateParts.push('primarySchoolId = :schoolId', 'gsi1pk = :gsi1pk');
       updateValues[':schoolId'] = createEnrollmentDto.schoolId;
+      updateValues[':gsi1pk'] = GSIKeyBuilder.schoolScope(context.tenantId, createEnrollmentDto.schoolId);
     }
 
     const expressionAttributeNames: Record<string, string> = {};
@@ -389,12 +391,13 @@ export class EnrollmentService {
       context.tenantId,
       EntityKeyBuilder.student(studentId),
       'SET currentGradeLevel = :gradeLevel, enrollmentDate = :enrollmentDate, ' +
-        'primarySchoolId = :schoolId, #status = :active, ' +
+        'primarySchoolId = :schoolId, gsi1pk = :gsi1pk, #status = :active, ' +
         'updatedAt = :updatedAt, updatedBy = :updatedBy',
       {
         ':gradeLevel': gradeLevel,
         ':enrollmentDate': entryDate,
         ':schoolId': schoolId,
+        ':gsi1pk': GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
         ':active': 'active',
         ':updatedAt': now,
         ':updatedBy': context.userId,
@@ -930,14 +933,15 @@ export class EnrollmentService {
 
     await this.dynamoDBClient.putItem(client, newEnrollment);
 
-    // Update student's primary school
+    // Update student's primary school; the school roster (GSI1) moves with it.
     await this.dynamoDBClient.updateItem(
       client,
       context.tenantId,
       EntityKeyBuilder.student(studentId),
-      'SET primarySchoolId = :schoolId, #status = :status, updatedAt = :updatedAt',
+      'SET primarySchoolId = :schoolId, gsi1pk = :gsi1pk, #status = :status, updatedAt = :updatedAt',
       {
         ':schoolId': transferData.toSchoolId,
+        ':gsi1pk': GSIKeyBuilder.schoolScope(context.tenantId, transferData.toSchoolId),
         ':status': 'active',
         ':updatedAt': now,
       },
