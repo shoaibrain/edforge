@@ -697,7 +697,7 @@ describe('finance audit characterization (real local DynamoDB)', () => {
      * ledger dates and statements use the school's day. From midnight to 05:45
      * in Kathmandu the two differ, and the operator's own today is "the future".
      */
-    it.failing('F-07 a previous balance as of the school\'s own today is accepted just after local midnight', async () => {
+    it('F-07 a previous balance as of the school\'s own today is accepted just after local midnight (fixed by FIN-3.16)', async () => {
       const s = await newStudent();
       const timersNotFaked = [
         'hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate',

@@ -126,28 +126,18 @@ export type StudentAccountSummary = z.infer<typeof studentAccountSummarySchema>;
  *
  * Validation:
  *   - amount must be non-negative (V1; advance credits use credit-note flow)
- *   - asOf must parse as YYYY-MM-DD AND be ≤ today (operator can't set
- *     a future "as of" date)
+ *   - asOf must parse as YYYY-MM-DD; "≤ the school's today" is checked
+ *     by the service (FIN-3.16)
  *   - note ≤ 500 chars
  */
-export const setOpeningBalanceSchema = z
-  .object({
-    amount: moneyAmount({ allowZero: true }),
-    asOf: z.string().date(),
-    note: z.string().max(500).optional(),
-  })
-  .superRefine((dto, ctx) => {
-    // asOf must be <= today (operator cannot project opening balance
-    // into the future — that's not how a carry-forward works).
-    const today = new Date().toISOString().slice(0, 10);
-    if (dto.asOf > today) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['asOf'],
-        message: `asOf must be on or before today (${today}); got ${dto.asOf}`,
-      });
-    }
-  });
+export const setOpeningBalanceSchema = z.object({
+  amount: moneyAmount({ allowZero: true }),
+  asOf: z.string().date(),
+  note: z.string().max(500).optional(),
+});
+// FIN-3.16 — "asOf must not be in the future" moved to the service: only
+// the server knows the tenant's time zone, and the UTC day refused the
+// school's own today between 00:00 and 05:45 in Kathmandu (F-07).
 
 export type SetOpeningBalanceDto = z.infer<typeof setOpeningBalanceSchema>;
 
