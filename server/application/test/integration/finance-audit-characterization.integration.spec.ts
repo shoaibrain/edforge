@@ -635,10 +635,10 @@ describe('finance audit characterization (real local DynamoDB)', () => {
       await docClient.send(new PutCommand({ TableName: TABLE, Item: cn }));
       await adjust(inv, 100);
 
-      const applied = await creditNotes.apply(SCHOOL, cn.creditNoteId, { invoiceId: inv, amount: 1000 }, ctx);
+      const applied = await creditNotes.apply(SCHOOL, cn.creditNoteId, { invoiceId: inv, amount: 1000, idempotencyKey: randomUUID() }, ctx);
       expect(applied).toMatchObject({ remainingAmount: 0, status: 'applied' });
       expect(await invoiceRow(inv)).toMatchObject({ amountCredited: 1100, amountDue: 3000 });
-      await expect(creditNotes.apply(SCHOOL, cn.creditNoteId, { invoiceId: inv, amount: 1 }, ctx)).rejects.toMatchObject({
+      await expect(creditNotes.apply(SCHOOL, cn.creditNoteId, { invoiceId: inv, amount: 1, idempotencyKey: randomUUID() }, ctx)).rejects.toMatchObject({
         response: { code: 'CREDIT_NOTE_NOT_ACTIVE' },
       });
 
@@ -653,6 +653,37 @@ describe('finance audit characterization (real local DynamoDB)', () => {
         (await s.invoices()) as any,
         (await s.ledger()) as any,
         [note as any],
+      );
+      expect(violations).toEqual([]);
+    });
+
+    it('FIN-5.11 acceptance: credited, part-paid, the payment voided, then cancelled; reconciliation clean', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 4000);
+      const cn = createCreditNoteEntity(
+        TENANT,
+        SCHOOL,
+        { studentAccountId: s.accountId, studentId: s.studentId, amount: 1000, type: 'scholarship', description: 'Merit scholarship', effectiveDate: '2026-11-01' },
+        ctx.userId,
+      );
+      await docClient.send(new PutCommand({ TableName: TABLE, Item: cn }));
+      await creditNotes.apply(SCHOOL, cn.creditNoteId, { invoiceId: inv, amount: 1000, idempotencyKey: randomUUID() }, ctx);
+      const p = await pay(inv, 1500);
+      expect(await invoiceRow(inv)).toMatchObject({ status: 'partially_paid', amountPaid: 1500, amountCredited: 1000, amountDue: 1500 });
+
+      await payments.voidPayment(SCHOOL, p.id, 'Paid at the wrong school', ctx);
+      expect(await invoiceRow(inv)).toMatchObject({ status: 'issued', amountPaid: 0, amountCredited: 1000, amountDue: 3000 });
+
+      await invoices.update(SCHOOL, inv, { status: 'cancelled', reason: 'Raised for the wrong term' } as any, ctx);
+      expect(await invoiceRow(inv)).toMatchObject({ status: 'cancelled', amountDue: 0, amountCredited: 1000 });
+      expect(await books(s)).toMatchObject({ balance: 0, totalPaid: 0 });
+      await assertBooks({ doc: docClient, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId: s.studentId });
+
+      const violations = reconcile(
+        [(await s.account()) as any],
+        (await s.invoices()) as any,
+        (await s.ledger()) as any,
+        [(await getRow(cn.entityKey)) as any],
       );
       expect(violations).toEqual([]);
     });
