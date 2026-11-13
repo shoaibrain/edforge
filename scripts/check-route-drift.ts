@@ -82,11 +82,6 @@ const EXEMPT_PATHS = new Set<string>([
   // it to the API GW spec would expose a redundant public liveness probe
   // with no consumer. (Slice 2, BH-2.1.)
   '/auth/health',
-
-  // FIN-4.7 (Sprint 4 Wave A) ships the finance handler first; FIN-4.8
-  // (Wave B) adds the path to the API spec once that code is deployed, and
-  // removes this entry.
-  '/finance/schools/{schoolId}/audit',
 ]);
 
 // Known drift — routes missing from the OpenAPI doc, tolerated so the
