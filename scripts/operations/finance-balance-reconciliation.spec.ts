@@ -19,6 +19,7 @@ import {
   reconcile,
   paidAtInvalid,
   subPaisaStored,
+  openingRevisionAsCredit,
   isWholePaisa,
   expectedAmountDue,
   parseArgs,
@@ -823,3 +824,47 @@ describe('FIN-3.18 — PAID_AT_INVALID and SUB_PAISA_STORED', () => {
     ]);
   });
 });
+
+describe('FIN-6.7 — OPENING_REVISION_AS_CREDIT (F-04)', () => {
+  const opening = `OPENING#${ACC}`;
+
+  it('flags a downward revision posted as a credit, and nothing else', () => {
+    const ledger: LedgerRow[] = [
+      entry('opening_balance', 50000, 0, opening),
+      { ...entry('adjustment', 0, 45000, opening), entryId: 'rev-old', date: '2026-10-01' },
+      entry('adjustment', 1000, 0, opening),
+      entry('adjustment', -500, 0, opening),
+      entry('adjustment', 0, 300, 'inv-9'),
+      entry('payment', 0, 700, 'pay-1'),
+    ];
+    const v = openingRevisionAsCredit([account()], ledger);
+    expect(v).toEqual([
+      expect.objectContaining({
+        check: 'OPENING_REVISION_AS_CREDIT',
+        accountId: ACC,
+        schoolId: SCHOOL,
+        studentId: STUDENT,
+        expected: 0,
+        actual: 45000,
+      }),
+    ]);
+    expect(v[0].detail).toContain('rev-old on 2026-10-01');
+  });
+
+  it('reconcile reports it; a FIN-6.2 negative-debit revision of the same books is clean', () => {
+    const asCredit = reconcile(
+      [account({ balance: 5000, openingBalance: 5000 })],
+      [],
+      [entry('opening_balance', 50000, 0, opening), entry('adjustment', 0, 45000, opening)],
+    );
+    expect(checks(asCredit)).toEqual(['OPENING_REVISION_AS_CREDIT']);
+
+    const asDebit = reconcile(
+      [account({ balance: 5000, openingBalance: 5000 })],
+      [],
+      [entry('opening_balance', 50000, 0, opening), entry('adjustment', -45000, 0, opening)],
+    );
+    expect(asDebit).toEqual([]);
+  });
+});
+
