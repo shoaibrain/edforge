@@ -15,7 +15,8 @@
  *   LOGIN_HISTORY_OTHER_TENANT    login history under a tenant other than the user's own
  *   ROLE_MISMATCH                 custom:userRole differs from the USER row's globalRole
  *   TENANT_METADATA_MISMATCH      custom:tenantTier / custom:tenantName differ from METADATA
- *   CLIENT_ATTRIBUTE_WRITE        CloudTrail holds a successful client-side attribute write
+ *   CLIENT_ATTRIBUTE_WRITE        CloudTrail holds a successful client-side write of a custom
+ *                                 attribute, or of attributes CloudTrail does not name
  *
  * Reported separately, not findings (exit unaffected):
  *
@@ -23,6 +24,9 @@
  *                                 (admin-created users get their row on first sign-in)
  *   ROLE_LEGACY_NAME              a legacy role name the services already map (StandardUser)
  *   CLIENT_ATTRIBUTE_WRITE_REFUSED  CloudTrail holds a client-side write that was refused
+ *   CLIENT_EMAIL_CHANGE           a successful client-side write that names only `email`
+ *   CLIENT_STANDARD_ATTRIBUTE_WRITE a successful client-side write naming standard attributes only
+ *   EXPECTED_TEST_EVENT           an event matched by --expect-event (the runbook's acceptance test)
  *
  * Tenant groups are named by tenant id (tenant-lifecycle provisioner). The
  * identity table is Queried one tenant partition at a time, for every tenant
@@ -53,6 +57,11 @@
  *     --since 2026-08-15 \
  *     --trail-events UpdateUserAttributes=$OUT/trail-UpdateUserAttributes.json,SignUp=$OUT/trail-SignUp.json,RespondToAuthChallenge=$OUT/trail-RespondToAuthChallenge.json \
  *     [--trail-source lookup-events|lake|s3] [--tenant <tenantId>] [--out <dir>]
+ *     [--expect-event <username>@<ISO time>[,…]]
+ *
+ * `--expect-event` names a client-side call made on purpose (the acceptance
+ * test after FIN-H.1): an event for that user within 10 minutes of that time
+ * is reported as EXPECTED_TEST_EVENT, not as a finding.
  *
  * `--skip-trail` replaces `--trail-events` only when the trail is checked
  * another way; the summary then says so. Stdout carries counts only. Raw rows
@@ -85,7 +94,13 @@ export type Check =
   | 'TENANT_METADATA_MISMATCH'
   | 'CLIENT_ATTRIBUTE_WRITE';
 
-export type Note = 'NOT_SIGNED_IN_YET' | 'ROLE_LEGACY_NAME' | 'CLIENT_ATTRIBUTE_WRITE_REFUSED';
+export type Note =
+  | 'NOT_SIGNED_IN_YET'
+  | 'ROLE_LEGACY_NAME'
+  | 'CLIENT_ATTRIBUTE_WRITE_REFUSED'
+  | 'CLIENT_EMAIL_CHANGE'
+  | 'CLIENT_STANDARD_ATTRIBUTE_WRITE'
+  | 'EXPECTED_TEST_EVENT';
 
 export const CHECKS: Check[] = [
   'MISSING_TENANT_ATTRIBUTE',
@@ -101,7 +116,21 @@ export const CHECKS: Check[] = [
   'CLIENT_ATTRIBUTE_WRITE',
 ];
 
-export const NOTES: Note[] = ['NOT_SIGNED_IN_YET', 'ROLE_LEGACY_NAME', 'CLIENT_ATTRIBUTE_WRITE_REFUSED'];
+export const NOTES: Note[] = [
+  'NOT_SIGNED_IN_YET',
+  'ROLE_LEGACY_NAME',
+  'CLIENT_ATTRIBUTE_WRITE_REFUSED',
+  'CLIENT_EMAIL_CHANGE',
+  'CLIENT_STANDARD_ATTRIBUTE_WRITE',
+  'EXPECTED_TEST_EVENT',
+];
+
+/** An expected client-side call: --expect-event <username>@<time>. */
+export interface ExpectedEvent {
+  username: string;
+  at: string;
+}
+const EXPECTED_WINDOW_MS = 10 * 60 * 1000;
 
 /** The event names whose client-side calls can carry user attributes. */
 export const TRAIL_EVENT_NAMES = ['UpdateUserAttributes', 'SignUp', 'RespondToAuthChallenge'] as const;
@@ -154,6 +183,8 @@ export interface TrailEvent {
   errorCode?: string;
   /** For RespondToAuthChallenge: whether the response named a custom attribute. */
   writesCustomAttribute?: boolean;
+  /** For UpdateUserAttributes / SignUp: the attribute names, when CloudTrail shows them. */
+  attributeNames?: string[];
 }
 
 export interface UserContext {
@@ -180,6 +211,7 @@ export interface Inputs {
   metadata?: TenantMetadataRow[];
   events: TrailEvent[];
   userPoolId?: string;
+  expected?: ExpectedEvent[];
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -205,7 +237,7 @@ function sameRole(poolRole: string, identityRole: string): 'same' | 'legacy' | '
 }
 
 export function compare(input: Inputs): Finding[] {
-  const { users, identityUsers, loginHistory = [], metadata = [], events, userPoolId } = input;
+  const { users, identityUsers, loginHistory = [], metadata = [], events, userPoolId, expected = [] } = input;
 
   // Every row is kept: one user may have rows under several tenants.
   const rowsBySub = new Map<string, IdentityUserRow[]>();
@@ -343,9 +375,16 @@ export function compare(input: Inputs): Finding[] {
     const actor =
       (e.sub ? poolBySub.get(e.sub) : undefined) ??
       (e.username ? poolByUsername.get(e.username) ?? poolBySub.get(e.username) : undefined);
+    const who = actor?.username ?? e.username ?? e.sub;
+    const isExpected = expected.some(
+      (x) =>
+        (x.username === who || x.username === e.username) &&
+        !!e.eventTime &&
+        Math.abs(Date.parse(e.eventTime) - Date.parse(x.at)) <= EXPECTED_WINDOW_MS,
+    );
     push({
-      check: e.errorCode ? 'CLIENT_ATTRIBUTE_WRITE_REFUSED' : 'CLIENT_ATTRIBUTE_WRITE',
-      username: actor?.username ?? e.username ?? e.sub,
+      check: isExpected ? 'EXPECTED_TEST_EVENT' : writeCheck(e),
+      username: who,
       tenantId: actor?.attributes['custom:tenantId'],
       tenants: actor ? actor.groups.filter(isTenantGroup) : [],
       user: actor ? contextOf(actor) : undefined,
@@ -353,6 +392,16 @@ export function compare(input: Inputs): Finding[] {
     });
   }
   return out;
+}
+
+/** What a client-side call wrote, as far as CloudTrail says. Unnamed attributes count as a finding. */
+export function writeCheck(e: TrailEvent): Check | Note {
+  if (e.errorCode) return 'CLIENT_ATTRIBUTE_WRITE_REFUSED';
+  const names = e.attributeNames;
+  if (!names || names.length === 0) return 'CLIENT_ATTRIBUTE_WRITE';
+  if (names.some((n) => n.startsWith('custom:'))) return 'CLIENT_ATTRIBUTE_WRITE';
+  if (names.every((n) => n === 'email')) return 'CLIENT_EMAIL_CHANGE';
+  return 'CLIENT_STANDARD_ATTRIBUTE_WRITE';
 }
 
 function uniqueRows(rows: IdentityUserRow[]): IdentityUserRow[] {
@@ -398,6 +447,19 @@ export function tenantsNamed(users: PoolUser[], extra: (string | undefined)[] = 
   return [...set].sort();
 }
 
+/** Attribute names from `userAttributes` as CloudTrail records it: [{name, value}] or {name: value}. */
+function namesOf(attrs: unknown): string[] | undefined {
+  if (Array.isArray(attrs)) {
+    const names = attrs.map((a) => (a && typeof a === 'object' ? (a as { name?: unknown }).name : undefined));
+    return names.every((n) => typeof n === 'string') && names.length > 0 ? (names as string[]) : undefined;
+  }
+  if (attrs && typeof attrs === 'object') {
+    const names = Object.keys(attrs);
+    return names.length > 0 ? names : undefined;
+  }
+  return undefined;
+}
+
 /** Reads `aws cloudtrail lookup-events --output json` output (or an export with the same shape). */
 export function parseTrailEvents(json: string): TrailEvent[] {
   const doc = JSON.parse(json) as { Events?: Array<Record<string, any>> };
@@ -417,6 +479,7 @@ export function parseTrailEvents(json: string): TrailEvent[] {
       name === 'RespondToAuthChallenge'
         ? !!responses && typeof responses === 'object' && Object.keys(responses).some((k) => k.startsWith('userAttributes.custom:'))
         : undefined;
+    const attributeNames = name === 'RespondToAuthChallenge' ? undefined : namesOf(inner.requestParameters?.userAttributes);
     out.push({
       eventName: name,
       eventTime: e.EventTime ? String(e.EventTime) : inner.eventTime,
@@ -425,6 +488,7 @@ export function parseTrailEvents(json: string): TrailEvent[] {
       userPoolId: extra.userPoolId ?? inner.requestParameters?.userPoolId,
       errorCode: inner.errorCode ?? e.ErrorCode ?? undefined,
       ...(writesCustomAttribute === undefined ? {} : { writesCustomAttribute }),
+      ...(attributeNames ? { attributeNames } : {}),
     });
   }
   return out;
@@ -470,6 +534,7 @@ export interface Args {
   trailSource: TrailSource;
   skipTrail: boolean;
   out: string;
+  expected: ExpectedEvent[];
 }
 
 export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env, now = new Date()): Args {
@@ -528,7 +593,22 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env, 
     trailSource,
     skipTrail,
     out: get('--out') ?? env.EDFORGE_DEPLOY_LOG_DIR ?? '/tmp/edforge-deploys',
+    expected: parseExpected(get('--expect-event')),
   };
+}
+
+/** `<username>@<ISO time>[,…]`; the username may itself contain '@', so the last one splits. */
+export function parseExpected(value: string | undefined): ExpectedEvent[] {
+  if (!value) return [];
+  return value.split(',').map((part) => {
+    const at = part.lastIndexOf('@');
+    const username = part.slice(0, at).trim();
+    const time = part.slice(at + 1).trim();
+    if (at <= 0 || !username || Number.isNaN(Date.parse(time))) {
+      throw new Error('--expect-event entries are <username>@<ISO time>, e.g. test-user@2026-11-14T10:00:00Z');
+    }
+    return { username, at: time };
+  });
 }
 
 /** Events before --since are outside the window being examined. */
@@ -644,6 +724,7 @@ async function main(): Promise<void> {
     metadata: rows.metadata,
     events: Object.values(byName).flat(),
     userPoolId: args.userPoolId,
+    expected: args.expected,
   });
   const report = forTenant(all, args.tenant);
   const { findings, notes } = summarize(report);
