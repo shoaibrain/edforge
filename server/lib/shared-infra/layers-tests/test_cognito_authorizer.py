@@ -183,3 +183,65 @@ def test_only_id_tokens_for_one_client_are_accepted(mode):
         PEM, algorithm='RS256', headers={'kid': 'k1'},
     )
     assert authorizer().validateJWT(event(no_use, mode=mode)) is False
+
+
+class Clock:
+    def __init__(self, t=1_000_000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def clocked(ssm):
+    clock = Clock()
+    a = CognitoAuthorizer(ssm_client=ssm, fetch_keys=lambda pool: keys_for(pool), now=clock)
+    return a, clock
+
+
+def test_a_failed_reload_backs_off_and_serves_the_last_good_set():
+    ssm = FakeSsm()
+    a, clock = clocked(ssm)
+    assert a.trusted_clients(PATH) == {POOL: {CLIENT}}
+    ssm.fail = True
+    clock.t += 301
+    assert a.trusted_clients(PATH) == {POOL: {CLIENT}}
+    calls = len(ssm.calls)
+    clock.t += 5
+    assert a.trusted_clients(PATH) == {POOL: {CLIENT}}
+    assert len(ssm.calls) == calls
+    clock.t += 15
+    a.trusted_clients(PATH)
+    assert len(ssm.calls) == calls + 1
+
+
+def test_the_last_good_set_expires_after_the_staleness_cap():
+    ssm = FakeSsm()
+    a, clock = clocked(ssm)
+    a.trusted_clients(PATH)
+    ssm.fail = True
+    clock.t += 901
+    assert a.trusted_clients(PATH) is None
+
+
+def test_a_stale_set_fails_closed_in_enforce_and_is_counted_in_warn(capsys):
+    ssm = FakeSsm()
+    a, clock = clocked(ssm)
+    a.trusted_clients(PATH)
+    ssm.fail = True
+    clock.t += 901
+    tok = token()
+    assert a.validateJWT(event(tok)) is False
+    clock.t += 16
+    warned = a.validateJWT(event(tok, mode='warn'))
+    assert warned and warned[ISSUER_TRUSTED_KEY] is False
+    assert 'trusted identity providers unavailable' in capsys.readouterr().out
+
+
+def test_a_successful_reload_clears_the_backoff():
+    ssm = FakeSsm(fail=True)
+    a, clock = clocked(ssm)
+    assert a.trusted_clients(PATH) is None
+    ssm.fail = False
+    clock.t += 16
+    assert a.trusted_clients(PATH) == {POOL: {CLIENT}}

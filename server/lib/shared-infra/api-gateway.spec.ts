@@ -88,6 +88,13 @@ describe('ApiGateway construct — shared tenant authorizer only (C6.3)', () => 
     });
   });
 
+  it('gives the authorizer an explicit 10 s timeout', () => {
+    const fn = Object.values(template.findResources('AWS::Lambda::Function'))
+      .map((r) => r.Properties)
+      .find((p) => p.Environment?.Variables?.IDP_DETAILS);
+    expect(fn.Timeout).toBe(10);
+  });
+
   it('lets the authorizer read only the trusted IdP path from SSM', () => {
     const statements = Object.values(template.findResources('AWS::IAM::Role'))
       .flatMap((r) => Object.values(r.Properties.Policies ?? []))

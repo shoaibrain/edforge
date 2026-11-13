@@ -13,6 +13,10 @@ logger = Logger()
 region = os.environ.get('AWS_REGION') or boto3.session.Session().region_name
 
 TRUSTED_CACHE_SECONDS = 300
+# After a failed load, wait this long before asking SSM again.
+FAILURE_BACKOFF_SECONDS = 15
+# A previously loaded set is served at most this long after its load.
+MAX_STALE_SECONDS = 900
 # Set on every validated result, overwriting any same-named token claim.
 ISSUER_TRUSTED_KEY = 'edforge:issuerTrusted'
 METRIC_NAMESPACE = 'EdForge/Auth'
@@ -65,6 +69,7 @@ class CognitoAuthorizer(IdpAuthorizerAbstractClass):
         self._now = now
         self._trusted = None
         self._trusted_at = 0.0
+        self._failed_at = None
 
     def _ssm_client(self):
         if self._ssm is None:
@@ -92,15 +97,27 @@ class CognitoAuthorizer(IdpAuthorizerAbstractClass):
                 return trusted
 
     def trusted_clients(self, path):
-        """Pool id -> expected app client ids, cached; None if never loaded."""
-        if self._trusted is not None and self._now() - self._trusted_at < TRUSTED_CACHE_SECONDS:
+        """Pool id -> expected app client ids; None when no usable set is held.
+
+        A loaded set is reused for TRUSTED_CACHE_SECONDS. A failed reload is
+        not retried for FAILURE_BACKOFF_SECONDS, and meanwhile the last good
+        set is served until it is MAX_STALE_SECONDS old.
+        """
+        now = self._now()
+        if self._trusted is not None and now - self._trusted_at < TRUSTED_CACHE_SECONDS:
             return self._trusted
-        try:
-            self._trusted = self._load_trusted(path)
-            self._trusted_at = self._now()
-        except Exception as e:
-            logger.error('Failed to load trusted identity providers: {}'.format(str(e)))
-        return self._trusted
+        if self._failed_at is None or now - self._failed_at >= FAILURE_BACKOFF_SECONDS:
+            try:
+                self._trusted = self._load_trusted(path)
+                self._trusted_at = now
+                self._failed_at = None
+                return self._trusted
+            except Exception as e:
+                self._failed_at = now
+                logger.error('Failed to load trusted identity providers: {}'.format(type(e).__name__))
+        if self._trusted is not None and now - self._trusted_at < MAX_STALE_SECONDS:
+            return self._trusted
+        return None
 
     def validateJWT(self, event):
         try:
