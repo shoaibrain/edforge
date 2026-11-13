@@ -61,7 +61,10 @@
  *
  * `--expect-event` names a client-side call made on purpose (the acceptance
  * test after FIN-H.1): an event for that user within 10 minutes of that time
- * is reported as EXPECTED_TEST_EVENT, not as a finding.
+ * is reported as EXPECTED_TEST_EVENT, not as a finding, but only when the call
+ * was refused or names no `custom:` attribute. A successful call that writes a
+ * custom attribute, or whose attribute names CloudTrail did not record, stays
+ * a finding.
  *
  * `--skip-trail` replaces `--trail-events` only when the trail is checked
  * another way; the summary then says so. Stdout carries counts only. Raw rows
@@ -376,14 +379,20 @@ export function compare(input: Inputs): Finding[] {
       (e.sub ? poolBySub.get(e.sub) : undefined) ??
       (e.username ? poolByUsername.get(e.username) ?? poolBySub.get(e.username) : undefined);
     const who = actor?.username ?? e.username ?? e.sub;
-    const isExpected = expected.some(
-      (x) =>
-        (x.username === who || x.username === e.username) &&
-        !!e.eventTime &&
-        Math.abs(Date.parse(e.eventTime) - Date.parse(x.at)) <= EXPECTED_WINDOW_MS,
-    );
+    const check = writeCheck(e);
+    // A successful write that names a custom attribute, or whose attribute
+    // names CloudTrail did not record, is never excused by --expect-event.
+    const excusable = check !== 'CLIENT_ATTRIBUTE_WRITE';
+    const isExpected =
+      excusable &&
+      expected.some(
+        (x) =>
+          (x.username === who || x.username === e.username) &&
+          !!e.eventTime &&
+          Math.abs(Date.parse(e.eventTime) - Date.parse(x.at)) <= EXPECTED_WINDOW_MS,
+      );
     push({
-      check: isExpected ? 'EXPECTED_TEST_EVENT' : writeCheck(e),
+      check: isExpected ? 'EXPECTED_TEST_EVENT' : check,
       username: who,
       tenantId: actor?.attributes['custom:tenantId'],
       tenants: actor ? actor.groups.filter(isTenantGroup) : [],

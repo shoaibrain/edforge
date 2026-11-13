@@ -272,11 +272,23 @@ describe('identity claims forensics', () => {
 
     it('--expect-event turns the runbook acceptance call into a note, within 10 minutes only', () => {
       const expected = [{ username: 'alice', at: '2026-11-14T10:00:00Z' }];
-      const near = { eventName: 'UpdateUserAttributes', eventTime: '2026-11-14T10:04:00Z', username: 'alice' };
+      const near = { eventName: 'UpdateUserAttributes', eventTime: '2026-11-14T10:04:00Z', username: 'alice', attributeNames: ['email'] };
       const far = { ...near, eventTime: '2026-11-14T11:00:00Z' };
       const other = { ...near, username: 'bob' };
       expect(run({ events: [near], expected }).map((f) => f.check)).toEqual(['EXPECTED_TEST_EVENT']);
-      expect(run({ events: [far, other], expected }).map((f) => f.check)).toEqual(['CLIENT_ATTRIBUTE_WRITE', 'CLIENT_ATTRIBUTE_WRITE']);
+      expect(run({ events: [far, other], expected }).map((f) => f.check)).toEqual(['CLIENT_EMAIL_CHANGE', 'CLIENT_EMAIL_CHANGE']);
+    });
+
+    it('--expect-event excuses a refused custom write but never a successful or unnamed one', () => {
+      const expected = [{ username: 'alice', at: '2026-11-14T10:00:00Z' }];
+      const base = { eventName: 'UpdateUserAttributes', eventTime: '2026-11-14T10:02:00Z', username: 'alice' };
+      const refusedCustom = { ...base, attributeNames: ['custom:userRole'], errorCode: 'NotAuthorizedException' };
+      const successfulCustom = { ...base, attributeNames: ['custom:userRole'] };
+      const unnamed = { ...base };
+      expect(run({ events: [refusedCustom], expected }).map((f) => f.check)).toEqual(['EXPECTED_TEST_EVENT']);
+      const kept = run({ events: [successfulCustom, unnamed], expected });
+      expect(kept.map((f) => f.check)).toEqual(['CLIENT_ATTRIBUTE_WRITE', 'CLIENT_ATTRIBUTE_WRITE']);
+      expect(kept.every(countsAsFinding)).toBe(true);
     });
 
     it('parseExpected splits on the last @ so email usernames work', () => {
