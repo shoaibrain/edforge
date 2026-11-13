@@ -1,6 +1,6 @@
 """The tenant authorizer passes the verified claims analytics reads.
 
-Run: python -m pytest server/lib/shared-infra/layers-tests
+Run: PYTHONDONTWRITEBYTECODE=1 python -m pytest -p no:cacheprovider server/lib/shared-infra/layers-tests
 """
 import importlib
 import json
