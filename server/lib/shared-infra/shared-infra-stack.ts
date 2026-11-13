@@ -3,6 +3,7 @@ import * as apigateway from 'aws-cdk-lib/aws-apigateway';
 import * as path from 'path';
 import { type Construct } from 'constructs';
 import { StringParameter } from 'aws-cdk-lib/aws-ssm';
+import { authorizerIssuerCheck } from '../utilities/tenant-idp-parameter';
 import { Runtime } from 'aws-cdk-lib/aws-lambda';
 import { PythonLayerVersion } from '@aws-cdk/aws-lambda-python-alpha';
 import { addTemplateTag } from '../utilities/helper-functions';
@@ -157,7 +158,9 @@ export class SharedInfraStack extends cdk.Stack {
       apiKeyPremiumTier: {
         apiKeyId: premiumKey.keyId,
         value: premiumKey.keyId
-      }
+      },
+      // FIN-H.3: ships as `warn`; set `enforce` once the AuthorizerIssuerMismatch metric is 0.
+      issuerCheck: authorizerIssuerCheck(process.env.CDK_PARAM_AUTHORIZER_ISSUER_CHECK)
     });
 
     //**Provider Admin Cloudfront */

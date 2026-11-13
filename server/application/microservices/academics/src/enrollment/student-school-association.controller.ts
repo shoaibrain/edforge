@@ -17,6 +17,7 @@
  */
 
 import {
+  BadRequestException,
   Controller,
   Get,
   NotFoundException,
@@ -98,11 +99,16 @@ export class StudentSchoolAssociationController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<{ items: StudentSchoolAssociation[] }> {
+    if (!schoolId) {
+      throw new BadRequestException('schoolId is required');
+    }
     const context = this.buildContext(tenant, req, schoolId);
 
+    // Passing schoolId makes the service apply the caller's data scope.
     const history = await this.enrollmentService.getStudentEnrollmentHistory(
       studentId,
       context,
+      schoolId,
     );
     const yearCache = new Map<string, any>();
     const items: StudentSchoolAssociation[] = [];
@@ -139,13 +145,16 @@ export class StudentSchoolAssociationController {
     schoolId: string,
   ): RequestContext {
     const jwt = req.headers.authorization?.replace(/^Bearer\s+/i, '') ?? '';
+    // The caller's own global role decides their data scope; never a default.
     return {
       tenantId: tenant.tenantId,
       userId: tenant.userId,
-      email: (tenant as any).email ?? '',
-      role: (tenant as any).role ?? 'TenantAdmin',
+      email: tenant.email ?? '',
+      emailVerified: tenant.emailVerified,
+      role: tenant.globalRole,
       jwtToken: jwt,
       schoolId,
+      username: tenant.username,
     };
   }
 
