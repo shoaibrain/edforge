@@ -6,6 +6,7 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   PayloadTooLargeException,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -224,6 +225,9 @@ const AGREEMENT_GUARD_DEAD_STATUSES = new Set(['cancelled', 'written_off']);
  * out of `draft` must not (no debit was ever posted).
  */
 const LEDGER_POSTED_STATUSES = new Set(['issued', 'partially_paid', 'overdue']);
+
+/** D-9 — who may write off a part-paid invoice (TenantAdmin always may). */
+const WRITE_OFF_APPROVER_ROLES = new Set(['Principal']);
 
 /** Attempts at the issuing transaction when the student's account keeps moving. */
 const ISSUE_MAX_ATTEMPTS = 5;
@@ -3554,6 +3558,9 @@ export class InvoicesService {
           params: { amountPaid: existing.amountPaid },
         });
       }
+      if (dto.status === 'written_off' && existing.status === 'partially_paid') {
+        await this.assertPartPaidWriteOffAllowed(schoolId, dto, context);
+      }
     }
 
     const setParts: string[] = ['updatedAt = :updatedAt', 'updatedBy = :updatedBy', '#v = #v + :one'];
@@ -5931,11 +5938,37 @@ export class InvoicesService {
    * `issue()`; paid and partially paid are set only by a payment. Allowing
    * either here would change what a family owes with no ledger entry.
    */
+  /**
+   * FIN-5.10 (D-9) — writing off what is left of a part-paid invoice needs a
+   * reason and a Principal (or TenantAdmin). The money already paid stays
+   * paid; only the unpaid remainder leaves the receivable.
+   */
+  private async assertPartPaidWriteOffAllowed(
+    schoolId: string,
+    dto: UpdateInvoiceDto,
+    context: RequestContext,
+  ): Promise<void> {
+    if (!dto.reason) {
+      throw new BadRequestException({
+        code: FinanceErrors.STATUS_CHANGE_REASON_REQUIRED,
+        message: 'Writing off a part-paid invoice needs a reason.',
+      });
+    }
+    if (context.role === 'TenantAdmin') return;
+    const roles = await this.identityClient.getSchoolRoles(context.userId, schoolId, context);
+    if (!roles.some(role => WRITE_OFF_APPROVER_ROLES.has(role))) {
+      throw new ForbiddenException({
+        code: FinanceErrors.WRITE_OFF_APPROVER_REQUIRED,
+        message: 'Only a Principal or a tenant administrator can write off a part-paid invoice.',
+      });
+    }
+  }
+
   private validateStatusTransition(current: string, target: string): void {
     const allowed: Record<string, string[]> = {
       draft: ['cancelled'],
       issued: ['overdue', 'cancelled'],
-      partially_paid: ['overdue', 'cancelled'],
+      partially_paid: ['overdue', 'cancelled', 'written_off'],
       overdue: ['written_off', 'cancelled'],
       paid: [],
       cancelled: [],

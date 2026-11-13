@@ -379,6 +379,27 @@ describe('finance audit characterization (real local DynamoDB)', () => {
       expect(writeOff).toMatchObject({ debit: -1500, credit: 0 });
     });
 
+    it('FIN-5.10: a part-paid invoice\'s remainder is written off; the money paid stays; a later void does not re-bill', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 4000);
+      const p = await pay(inv, 1500);
+      await expect(invoices.update(SCHOOL, inv, { status: 'written_off' } as any, ctx)).rejects.toMatchObject({
+        response: { code: 'STATUS_CHANGE_REASON_REQUIRED' },
+      });
+
+      await invoices.update(SCHOOL, inv, { status: 'written_off', reason: 'Family moved abroad' } as any, ctx);
+
+      expect(await invoiceRow(inv)).toMatchObject({ status: 'written_off', amountPaid: 1500, amountDue: 0 });
+      expect(await books(s)).toMatchObject({ balance: 0, totalPaid: 150000 });
+      expect((await s.ledger()).find(e => e.entryType === 'write_off')).toMatchObject({ debit: -2500, credit: 0 });
+      await assertBooks({ doc: docClient, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId: s.studentId });
+
+      await payments.voidPayment(SCHOOL, p.id, 'Cheque bounced', ctx);
+      expect(await invoiceRow(inv)).toMatchObject({ status: 'written_off', amountPaid: 0, amountDue: 0 });
+      expect(await books(s)).toMatchObject({ balance: 0, totalPaid: 0 });
+      await assertBooks({ doc: docClient, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId: s.studentId });
+    });
+
     it('a paid invoice can be neither cancelled nor written off, and status cannot be edited to paid', async () => {
       const s = await newStudent();
       const inv = await issueInvoice(s, 2000);
