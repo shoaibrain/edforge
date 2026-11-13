@@ -68,6 +68,8 @@ export class IdentityProvider extends Construct {
       deletionProtection: isProdAccount(),
 
       accountRecovery: aws_cognito.AccountRecovery.EMAIL_ONLY,
+      // FIN-H.4: a new email takes effect only once its code is confirmed.
+      keepOriginal: { email: true },
       standardAttributes: {
         email: {
           required: true,

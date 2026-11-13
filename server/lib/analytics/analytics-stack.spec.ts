@@ -445,7 +445,7 @@ describe('AnalyticsStack — Layer 2 CDK template assertions', () => {
               ANALYTICS_TABLE_NAME: Match.anyValue(),
               USER_SESSION_EVENTS_TABLE_NAME: Match.anyValue(),
               EXPORT_BUCKET_NAME: Match.anyValue(),
-              SYSTEM_ADMIN_EMAILS: '',
+              SYSTEM_ADMIN_USER_IDS: '',
             }),
           },
         }),

@@ -7,6 +7,7 @@
 
 import { Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { HttpClientService, RequestContext } from '@app/http-client';
+import { recordScopeEmailFallback } from '../utils/scope-metrics';
 import { FEATURE_FLAG_KEYS, type FeatureFlagKey, type AttendancePolicy, isFeatureEnabled as isFeatureEnabledPure } from '@aibrains/shared-types';
 import {
   getDescriptor,
@@ -597,6 +598,26 @@ export class IdentityClientService {
   }
 
   /**
+   * The staffId on the caller's own identity user record. `GET /users/:id`
+   * allows self-access, and every scope is resolved for the caller.
+   */
+  async getOwnStaffId(userId: string, context: RequestContext): Promise<string | undefined> {
+    try {
+      const response = await this.httpClient.get<{ staffId?: string }>(
+        `${this.identityServiceUrl}/users/${userId}`,
+        {},
+        context,
+      );
+      return response.data?.staffId || undefined;
+    } catch (error: any) {
+      if (error.response?.status !== 404) {
+        this.logger.warn(`Own staff link lookup failed for ${userId}: ${error.message}`);
+      }
+      return undefined;
+    }
+  }
+
+  /**
    * Get staff member by email (User-to-Staff bridge)
    */
   async getStaffByEmail(email: string, context: RequestContext): Promise<StaffResponse | null> {
@@ -753,17 +774,20 @@ export class IdentityClientService {
       throw error;
     }
 
-    // Step 2: For Teachers, resolve staffId via email lookup
-    // If this fails, we still have the role — staffId stays undefined
-    // DataScopeService will assign empty scope for Teacher without staffId
+    // Step 2: for Teachers, resolve staffId from the caller's own user record
+    // (FIN-H.4); the email lookup is a counted fallback for users with no link.
+    // Without a staffId, DataScopeService assigns an empty Teacher scope.
     let staffId: string | undefined;
-    if (role === 'Teacher' && email) {
-      try {
-        const staff = await this.getStaffByEmail(email, context);
-        staffId = staff?.staffId;
-      } catch (error: any) {
-        this.logger.warn(`Staff lookup failed for Teacher ${userId}: ${error.message}`);
-        // staffId stays undefined → DataScopeService returns empty Teacher scope
+    if (role === 'Teacher') {
+      staffId = await this.getOwnStaffId(userId, context);
+      if (!staffId && email) {
+        try {
+          const staff = await this.getStaffByEmail(email, context);
+          staffId = staff?.staffId;
+          if (staffId) recordScopeEmailFallback('teacher');
+        } catch (error: any) {
+          this.logger.warn(`Staff lookup failed for Teacher ${userId}: ${error.message}`);
+        }
       }
       if (!staffId) {
         this.logger.warn(`Teacher ${userId} has no staffId`);
