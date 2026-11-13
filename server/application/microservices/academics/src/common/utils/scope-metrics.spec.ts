@@ -1,4 +1,4 @@
-import { recordScopeEmailFallback, scopeEmailFallbackEmf, SCOPE_EMAIL_FALLBACK_METRIC } from './scope-metrics';
+import { recordScopeEmailFallback, scopeEmailFallbackEmf, scopeEmailFallbackEnabled, SCOPE_EMAIL_FALLBACK_METRIC } from './scope-metrics';
 
 describe('scope email-fallback metric', () => {
   it('is one EMF line with the kind as its dimension', () => {
@@ -13,6 +13,12 @@ describe('scope email-fallback metric', () => {
     expect(line.Outcome).toBe('used');
     expect(JSON.parse(scopeEmailFallbackEmf('student', 1, 'refused_unverified')).Outcome).toBe('refused_unverified');
     expect(line[SCOPE_EMAIL_FALLBACK_METRIC]).toBe(1);
+  });
+
+  it('the email fallbacks are on unless SCOPE_EMAIL_FALLBACK=off', () => {
+    expect(scopeEmailFallbackEnabled({})).toBe(true);
+    expect(scopeEmailFallbackEnabled({ SCOPE_EMAIL_FALLBACK: 'on' })).toBe(true);
+    expect(scopeEmailFallbackEnabled({ SCOPE_EMAIL_FALLBACK: 'OFF' })).toBe(false);
   });
 
   it('never throws when the writer does', () => {

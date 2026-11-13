@@ -115,6 +115,7 @@ def test_warn_mode_counts_and_still_validates_the_signature(capsys):
     assert claims and claims['iss'] == issuer_for(OTHER_POOL)
     metric = [json.loads(l) for l in capsys.readouterr().out.splitlines() if 'AuthorizerIssuerMismatch' in l]
     assert metric and metric[0]['Mode'] == 'warn' and metric[0]['Reason'] == 'unexpected issuer'
+    assert metric[0]['_aws']['CloudWatchMetrics'][0]['Dimensions'] == [['Mode'], ['Mode', 'Reason']]
 
 
 def test_warn_mode_still_refuses_a_bad_signature():

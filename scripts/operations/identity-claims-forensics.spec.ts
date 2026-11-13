@@ -327,6 +327,12 @@ describe('identity claims forensics', () => {
     expect(tenantsNamed([a], [T2, undefined])).toEqual([T1, T2]);
   });
 
+  it('redact strips user pool ids from error text', () => {
+    expect(redact('ResourceNotFoundException: User pool ap-south-1_AbC123xyz does not exist')).toBe(
+      'ResourceNotFoundException: User pool <pool> does not exist',
+    );
+  });
+
   it('redact strips ARNs and account ids from error text', () => {
     expect(redact('User: arn:aws:sts::123456789012:assumed-role/x is not authorized on 123456789012')).toBe(
       'User: arn:<redacted> is not authorized on <account>',

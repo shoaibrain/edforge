@@ -386,6 +386,26 @@ describe('DataScopeService', () => {
       }
     });
 
+    it('SCOPE_EMAIL_FALLBACK=off stops student email matches, and counts the refusal', async () => {
+      const stdout = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      process.env.SCOPE_EMAIL_FALLBACK = 'off';
+      try {
+        identityClient.getUserRole.mockResolvedValue({ role: 'Student' });
+        dynamoDBClient.queryGSI.mockResolvedValueOnce({
+          items: [{ studentId: 'stu-legacy', email: 'user@school.org' }, { studentId: 'stu-own', portalUserId: 'user-1' }],
+          lastEvaluatedKey: undefined,
+          hasMore: false,
+        });
+        const scope = await service.resolveScope('user-1', 'school-1', baseContext);
+        expect(scope.studentIds).toEqual(['stu-own']);
+        const lines = stdout.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('ScopeEmailFallback'));
+        expect(lines.map((l) => JSON.parse(l).Outcome)).toEqual(['refused_disabled']);
+      } finally {
+        delete process.env.SCOPE_EMAIL_FALLBACK;
+        stdout.mockRestore();
+      }
+    });
+
     it('passes the email verification state to the Teacher staff lookup', async () => {
       identityClient.getUserRole.mockResolvedValue({ role: 'Teacher', staffId: undefined });
       dynamoDBClient.queryGSI.mockResolvedValue({ items: [], lastEvaluatedKey: undefined, hasMore: false });

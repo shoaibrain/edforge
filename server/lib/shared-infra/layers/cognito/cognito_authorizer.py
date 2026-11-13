@@ -40,7 +40,7 @@ def _emit_metric(name, mode, reason):
             'Timestamp': int(time.time() * 1000),
             'CloudWatchMetrics': [{
                 'Namespace': METRIC_NAMESPACE,
-                'Dimensions': [['Mode']],
+                'Dimensions': [['Mode'], ['Mode', 'Reason']],
                 'Metrics': [{'Name': name, 'Unit': 'Count'}],
             }],
         },

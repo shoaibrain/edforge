@@ -50,10 +50,30 @@ describe('IdentityClientService.getUserRole: Teacher staff link (FIN-H.4)', () =
     expect(JSON.parse(line).Kind).toBe('teacher');
   });
 
-  it('falls back when the own-record lookup fails, and still resolves', async () => {
+  it('falls back when the own-record lookup fails, still resolves, and counts it as a lookup failure', async () => {
     const svc = new IdentityClientService(http({ ownStatus: 503, byEmail: 'staff-by-email' }));
     const role = await svc.getUserRole('teacher-1', 'school-1', ctx, 'teacher@school.org', true);
     expect(role?.staffId).toBe('staff-by-email');
+    expect(JSON.parse(fallbackLines(stdout)[0]).Outcome).toBe('used_after_lookup_failure');
+  });
+
+  it('counts a fallback for a user with no link as plain use', async () => {
+    const svc = new IdentityClientService(http({ ownStaffId: null, byEmail: 'staff-by-email' }));
+    await svc.getUserRole('teacher-1', 'school-1', ctx, 'teacher@school.org', true);
+    expect(JSON.parse(fallbackLines(stdout)[0]).Outcome).toBe('used');
+  });
+
+  it('SCOPE_EMAIL_FALLBACK=off refuses the fallback, and counts the refusal', async () => {
+    process.env.SCOPE_EMAIL_FALLBACK = 'off';
+    try {
+      const client = http({ ownStaffId: null, byEmail: 'staff-by-email' });
+      const role = await new IdentityClientService(client).getUserRole('teacher-1', 'school-1', ctx, 'teacher@school.org', true);
+      expect(role?.staffId).toBeUndefined();
+      expect(client.get.mock.calls.some(([u]: [string]) => u.endsWith('/staff/by-email'))).toBe(false);
+      expect(JSON.parse(fallbackLines(stdout)[0]).Outcome).toBe('refused_disabled');
+    } finally {
+      delete process.env.SCOPE_EMAIL_FALLBACK;
+    }
   });
 
   it('leaves staffId empty (empty Teacher scope) when neither link exists, and counts nothing', async () => {
