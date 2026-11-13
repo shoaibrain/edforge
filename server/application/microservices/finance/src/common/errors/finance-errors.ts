@@ -91,6 +91,7 @@ export const FinanceErrors = {
   // A fee structure identical to an active one (same year, name, type,
   // amount, frequency and grades) already exists. The 409 names it.
   FEE_STRUCTURE_DUPLICATE: 'FEE_STRUCTURE_DUPLICATE',
+  DISCOUNT_RULE_TYPE_NOT_SUPPORTED: 'DISCOUNT_RULE_TYPE_NOT_SUPPORTED',
   DUPLICATE_INVOICE_NUMBER: 'DUPLICATE_INVOICE_NUMBER',
 
   // Gateway errors

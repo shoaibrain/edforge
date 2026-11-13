@@ -16,6 +16,8 @@
  *   F-18  CANCELLED_WITH_PAYMENTS  a cancelled or written-off invoice that still holds payments
  *   F-19  MULTI_SCHOOL_STUDENT     a student with billing accounts at more than one school
  *   F-05  SUB_PAISA_AMOUNT         a stored money figure finer than one paisa
+ *   §3    UNSUPPORTED_DISCOUNT_RULE  a discount rule whose condition invoice generation never
+ *                                  applies (anything but sibling; refused for new rules, FIN-2.21)
  *
  * A row here is a candidate, not a verdict: F-01 also matches a refund the
  * school meant as "money back, still owed", and F-19 a student who really
@@ -45,7 +47,8 @@ export type Finding =
   | 'SIBLING_OVER_PRORATE'
   | 'CANCELLED_WITH_PAYMENTS'
   | 'MULTI_SCHOOL_STUDENT'
-  | 'SUB_PAISA_AMOUNT';
+  | 'SUB_PAISA_AMOUNT'
+  | 'UNSUPPORTED_DISCOUNT_RULE';
 
 export const FINDING_REF: Record<Finding, string> = {
   REFUND_REOPENED: 'F-01',
@@ -55,6 +58,7 @@ export const FINDING_REF: Record<Finding, string> = {
   CANCELLED_WITH_PAYMENTS: 'F-18',
   MULTI_SCHOOL_STUDENT: 'F-19',
   SUB_PAISA_AMOUNT: 'F-05',
+  UNSUPPORTED_DISCOUNT_RULE: 'audit-3',
 };
 
 export interface Candidate {
@@ -76,6 +80,7 @@ export interface Rows {
   ledger: Row[];
   payments: Row[];
   feeStructures: Row[];
+  discountRules: Row[];
 }
 
 const LIVE = new Set(['issued', 'partially_paid', 'overdue']);
@@ -236,6 +241,17 @@ export function subPaisaAmounts(rows: Rows): Candidate[] {
   return out;
 }
 
+export function unsupportedDiscountRules(rows: Rows): Candidate[] {
+  return rows.discountRules
+    .filter((r) => r.isActive !== false && r.condition?.type && r.condition.type !== 'sibling')
+    .map((r) => ({
+      finding: 'UNSUPPORTED_DISCOUNT_RULE' as const,
+      recordId: r.discountRuleId,
+      schoolId: r.schoolId,
+      detail: `"${r.name}" (${r.condition.type}) is stored but never applied by invoice generation`,
+    }));
+}
+
 export function impactReport(rows: Rows, today: string): Candidate[] {
   return [
     ...refundReopened(rows),
@@ -245,6 +261,7 @@ export function impactReport(rows: Rows, today: string): Candidate[] {
     ...cancelledWithPayments(rows),
     ...multiSchoolStudents(rows),
     ...subPaisaAmounts(rows),
+    ...unsupportedDiscountRules(rows),
   ];
 }
 
@@ -308,10 +325,11 @@ const BUCKET_BY_TYPE: Record<string, keyof Rows> = {
   LEDGER_ENTRY: 'ledger',
   PAYMENT: 'payments',
   FEE_STRUCTURE: 'feeStructures',
+  DISCOUNT_RULE: 'discountRules',
 };
 
 export async function loadRows(doc: DynamoDBDocumentClient, args: Args): Promise<Rows> {
-  const rows: Rows = { accounts: [], invoices: [], ledger: [], payments: [], feeStructures: [] };
+  const rows: Rows = { accounts: [], invoices: [], ledger: [], payments: [], feeStructures: [], discountRules: [] };
   const types = Object.keys(BUCKET_BY_TYPE);
   // Exact entityType match: BILLING_ACCOUNT_LOOKUP rows would join a prefix match.
   const filter = `entityType IN (${types.map((_, i) => `:t${i}`).join(', ')})`;
