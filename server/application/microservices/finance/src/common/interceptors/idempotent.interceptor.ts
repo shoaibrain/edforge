@@ -18,6 +18,8 @@
  *   - Returns 409 IDEMPOTENCY_REQUEST_IN_FLIGHT (if `status === 'pending'`)
  *   - 409 IDEMPOTENCY_KEY_ROUTE_MISMATCH (if the existing row was
  *     claimed against a different route)
+ *   - 409 IDEMPOTENCY_KEY_REUSED (if the existing row was claimed for a
+ *     different request: path params or body differ — FIN-3.9, F-11)
  *
  * The pre-hardening V0.1 was racy: GetItem → handler → fire-and-forget
  * PutItem. Two near-simultaneous requests both saw "no row" and both
@@ -67,6 +69,8 @@ import {
   isValidIdempotencyKey,
 } from '../entities/idempotency-key.entity';
 import { EntityKeyBuilder } from '../entities/base.entity';
+import { requestHash } from '../utils/request-hash';
+import { FinanceErrors } from '../errors/finance-errors';
 
 /** Metadata key set by {@link Idempotent}; read by the interceptor. */
 export const IDEMPOTENT_METADATA = 'finance:idempotent';
@@ -170,6 +174,9 @@ export class IdempotentInterceptor implements NestInterceptor {
     }
 
     const routeKey = `${req.method} ${req.route?.path ?? req.url}`;
+    // The route pattern alone would let one key replay across schools or
+    // payloads; the hash binds the key to this exact request.
+    const hash = requestHash({ params: req.params ?? {}, body: req.body ?? null });
     const client = await this.dynamoDBClient.getClient(tenantId, jwtToken);
     const entityKey = EntityKeyBuilder.idempotencyKey(userId, rawKey);
 
@@ -181,6 +188,7 @@ export class IdempotentInterceptor implements NestInterceptor {
       operatorId: userId,
       idempotencyKey: rawKey,
       routeKey,
+      requestHash: hash,
     });
 
     let claimAcquired = false;
@@ -259,6 +267,15 @@ export class IdempotentInterceptor implements NestInterceptor {
           message:
             `Idempotency-Key was previously used on a different route (${existing.routeKey}). ` +
             `Mint a new UUID for this submission.`,
+        });
+      }
+
+      if (existing.requestHash && existing.requestHash !== hash) {
+        throw new ConflictException({
+          code: FinanceErrors.IDEMPOTENCY_KEY_REUSED,
+          message:
+            'This Idempotency-Key was already used for a different request. ' +
+            'Mint a new key for a changed submission.',
         });
       }
 
