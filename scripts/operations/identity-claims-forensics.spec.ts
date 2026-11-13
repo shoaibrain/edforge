@@ -1,6 +1,6 @@
 /**
- * Identity claims forensics — the comparison over fixture users.
- * Run via: `npm run test:scripts`
+ * Identity claims forensics — the comparison over fixture users, the loaders
+ * over a mock client, and the argument rules. Run via: `npm run test:scripts`
  */
 
 import {
@@ -9,11 +9,17 @@ import {
   forTenant,
   tenantsNamed,
   parseTrailEvents,
+  trailCoverage,
   parseArgs,
   inWindow,
   isTenantGroup,
+  redact,
+  loadPool,
+  loadIdentityRows,
+  countsAsFinding,
   type PoolUser,
   type IdentityUserRow,
+  type Inputs,
 } from './identity-claims-forensics';
 
 const T1 = '11111111-1111-4111-8111-111111111111';
@@ -24,7 +30,16 @@ function poolUser(over: Partial<PoolUser> & { attrs?: Record<string, string> } =
   return {
     username: 'alice',
     sub: 'sub-alice',
-    attributes: { sub: 'sub-alice', 'custom:tenantId': T1, 'custom:userRole': 'TenantUser', ...attrs },
+    status: 'CONFIRMED',
+    enabled: true,
+    attributes: {
+      sub: 'sub-alice',
+      'custom:tenantId': T1,
+      'custom:userRole': 'TenantUser',
+      'custom:tenantTier': 'BASIC',
+      'custom:tenantName': 'basic',
+      ...attrs,
+    },
     groups: [T1],
     ...rest,
   };
@@ -40,110 +55,308 @@ const row = (over: Partial<IdentityUserRow> = {}): IdentityUserRow => ({
   ...over,
 });
 
+const run = (over: Partial<Inputs>) => compare({ users: [poolUser()], identityUsers: [row()], events: [], ...over });
 const checks = (f: ReturnType<typeof compare>) => f.map((x) => x.check).sort();
 
 describe('identity claims forensics', () => {
   it('a consistent user produces no finding', () => {
-    expect(compare([poolUser()], [row()], [])).toEqual([]);
+    expect(run({ metadata: [{ tenantId: T1, tier: 'BASIC', name: 'basic' }] })).toEqual([]);
   });
 
   it('tenant attribute that is not the user group', () => {
     const u = poolUser({ attrs: { 'custom:tenantId': T2 } });
-    expect(checks(compare([u], [row()], []))).toEqual(['IDENTITY_TENANT_MISMATCH', 'IN_OTHER_TENANT_GROUP', 'NOT_IN_TENANT_GROUP']);
+    expect(checks(run({ users: [u] }))).toEqual(['IDENTITY_TENANT_MISMATCH', 'IN_OTHER_TENANT_GROUP', 'NOT_IN_TENANT_GROUP']);
   });
 
   it('no tenant group at all', () => {
-    expect(checks(compare([poolUser({ groups: [] })], [row()], []))).toEqual(['NOT_IN_TENANT_GROUP']);
+    expect(checks(run({ users: [poolUser({ groups: [] })] }))).toEqual(['NOT_IN_TENANT_GROUP']);
   });
 
   it('missing tenant attribute', () => {
     const u = poolUser({ attrs: { 'custom:tenantId': '' } });
-    expect(checks(compare([u], [row()], []))).toEqual(['IN_OTHER_TENANT_GROUP', 'MISSING_TENANT_ATTRIBUTE']);
+    expect(checks(run({ users: [u] }))).toEqual(['IN_OTHER_TENANT_GROUP', 'MISSING_TENANT_ATTRIBUTE']);
   });
 
   it('non-tenant groups are ignored', () => {
     expect(isTenantGroup('admins')).toBe(false);
-    expect(compare([poolUser({ groups: [T1, 'admins'] })], [row()], [])).toEqual([]);
+    expect(run({ users: [poolUser({ groups: [T1, 'admins'] })] })).toEqual([]);
   });
 
   it('role in the pool differs from the identity globalRole', () => {
-    const u = poolUser({ attrs: { 'custom:userRole': 'TenantAdmin' } });
-    const [f] = compare([u], [row()], []);
-    expect(f).toMatchObject({ check: 'ROLE_MISMATCH', username: 'alice', tenantId: T1 });
-    expect(f.detail).toContain('TenantAdmin');
+    const f = run({ users: [poolUser({ attrs: { 'custom:userRole': 'TenantAdmin' } })] });
+    expect(f).toEqual([expect.objectContaining({ check: 'ROLE_MISMATCH', username: 'alice', tenantId: T1 })]);
+    expect(f[0].detail).toContain('TenantAdmin');
+  });
+
+  it('a legacy role name is a note, not a finding', () => {
+    const f = run({ users: [poolUser({ attrs: { 'custom:userRole': 'StandardUser' } })] });
+    expect(checks(f)).toEqual(['ROLE_LEGACY_NAME']);
+    expect(f.some(countsAsFinding)).toBe(false);
   });
 
   it('matches identity rows by sub first, then by username', () => {
-    expect(compare([poolUser()], [row({ cognitoUsername: 'renamed' })], [])).toEqual([]);
-    expect(compare([poolUser()], [row({ cognitoSub: undefined })], [])).toEqual([]);
-    expect(checks(compare([poolUser()], [row({ cognitoSub: 'x', cognitoUsername: 'y' })], []))).toEqual(['NO_IDENTITY_USER']);
-  });
-
-  it('a client-side attribute write in CloudTrail is a finding, filtered to this pool', () => {
-    const events = [
-      { eventName: 'UpdateUserAttributes', eventTime: '2026-10-01T00:00:00Z', sub: 'sub-alice', userPoolId: 'pool-1' },
-      { eventName: 'UpdateUserAttributes', eventTime: '2026-10-02T00:00:00Z', userPoolId: 'other-pool' },
-    ];
-    const f = compare([poolUser()], [row()], events, 'pool-1');
-    expect(f).toEqual([expect.objectContaining({ check: 'CLIENT_ATTRIBUTE_WRITE', username: 'sub-alice' })]);
-  });
-
-  it('summarize counts every check, zeros included', () => {
-    const counts = summarize(compare([poolUser({ groups: [] })], [row()], []));
-    expect(counts.NOT_IN_TENANT_GROUP).toBe(1);
-    expect(Object.values(counts).reduce((a, b) => a + b, 0)).toBe(1);
-    expect(Object.keys(counts)).toHaveLength(7);
-  });
-
-  it('forTenant and tenantsNamed narrow by attribute or group', () => {
-    const a = poolUser();
-    const b = poolUser({ username: 'bob', attrs: { 'custom:tenantId': T2 }, groups: [T2, 'admins'] });
-    expect(forTenant([a, b], T2).map((u) => u.username)).toEqual(['bob']);
-    expect(forTenant([a, b]).length).toBe(2);
-    expect(tenantsNamed([a, b])).toEqual([T1, T2]);
-  });
-
-  it('parseTrailEvents reads lookup-events output and keeps only client-side writes', () => {
-    const json = JSON.stringify({
-      Events: [
-        {
-          EventName: 'UpdateUserAttributes',
-          EventTime: '2026-10-01T00:00:00Z',
-          CloudTrailEvent: JSON.stringify({ additionalEventData: { sub: 'sub-alice', userPoolId: 'pool-1' } }),
-        },
-        { EventName: 'AdminUpdateUserAttributes', EventTime: '2026-10-01T00:00:00Z' },
-        { EventName: 'SignUp', EventTime: '2026-10-03T00:00:00Z', CloudTrailEvent: 'not json' },
-      ],
-    });
-    expect(parseTrailEvents(json)).toEqual([
-      { eventName: 'UpdateUserAttributes', eventTime: '2026-10-01T00:00:00Z', username: undefined, sub: 'sub-alice', userPoolId: 'pool-1' },
-      { eventName: 'SignUp', eventTime: '2026-10-03T00:00:00Z', username: undefined, sub: undefined, userPoolId: undefined },
+    expect(run({ identityUsers: [row({ cognitoUsername: 'renamed' })] })).toEqual([]);
+    expect(run({ identityUsers: [row({ cognitoSub: undefined })] })).toEqual([]);
+    expect(checks(run({ identityUsers: [row({ cognitoSub: 'x', cognitoUsername: 'y' })] }))).toEqual([
+      'IDENTITY_ROW_NOT_IN_POOL',
+      'NO_IDENTITY_USER',
     ]);
   });
 
-  it('inWindow drops events before --since', () => {
-    const e = [
-      { eventName: 'SignUp', eventTime: '2026-07-01T00:00:00Z' },
-      { eventName: 'SignUp', eventTime: '2026-09-01T00:00:00Z' },
-    ];
-    expect(inWindow(e, '2026-08-01')).toEqual([e[1]]);
+  it('a user still at first sign-in with no USER row is a note; past first sign-in it is a finding', () => {
+    const pending = run({ users: [poolUser({ status: 'FORCE_CHANGE_PASSWORD' })], identityUsers: [] });
+    expect(checks(pending)).toEqual(['NOT_SIGNED_IN_YET']);
+    expect(checks(run({ identityUsers: [] }))).toEqual(['NO_IDENTITY_USER']);
+  });
+
+  describe('USER rows under several tenants', () => {
+    const own = row();
+    const stray = row({ tenantId: T2, userId: 'u-alice-2', globalRole: 'TenantAdmin' });
+
+    it.each([
+      ['own first', [own, stray]],
+      ['stray first', [stray, own]],
+    ])('is reported whatever the load order (%s)', (_label, rows) => {
+      const f = run({ identityUsers: rows as IdentityUserRow[] });
+      expect(checks(f)).toEqual(['IDENTITY_ROWS_MULTI_TENANT']);
+      expect(f[0].tenants).toEqual([T1, T2]);
+    });
+
+    it('with no row under its own tenant, both the mismatch and every row are reported', () => {
+      expect(checks(run({ identityUsers: [stray] }))).toEqual(['IDENTITY_TENANT_MISMATCH', 'ROLE_MISMATCH']);
+    });
+
+    it('--tenant narrows the report but still sees the other tenant', () => {
+      const all = run({ identityUsers: [own, stray] });
+      expect(forTenant(all, T2).map((x) => x.check)).toEqual(['IDENTITY_ROWS_MULTI_TENANT']);
+      expect(forTenant(all, T1).map((x) => x.check)).toEqual(['IDENTITY_ROWS_MULTI_TENANT']);
+      expect(forTenant(all, '33333333-3333-4333-8333-333333333333')).toEqual([]);
+    });
+  });
+
+  it('a USER row whose user is not in the pool is a finding', () => {
+    const f = run({ identityUsers: [row(), row({ userId: 'u-ghost', cognitoSub: 'sub-ghost', cognitoUsername: 'ghost' })] });
+    expect(f).toEqual([expect.objectContaining({ check: 'IDENTITY_ROW_NOT_IN_POOL', tenantId: T1 })]);
+  });
+
+  it('login history under another tenant is a finding', () => {
+    const f = run({
+      loginHistory: [
+        { tenantId: T1, userId: 'sub-alice' },
+        { tenantId: T2, userId: 'sub-alice' },
+      ],
+    });
+    expect(f).toEqual([expect.objectContaining({ check: 'LOGIN_HISTORY_OTHER_TENANT', tenants: [T1, T2] })]);
+  });
+
+  it('tier and tenant name are compared with METADATA (tier case-insensitively)', () => {
+    expect(run({ metadata: [{ tenantId: T1, tier: 'basic', name: 'basic' }] })).toEqual([]);
+    const f = run({ metadata: [{ tenantId: T1, tier: 'PREMIUM', name: 'other' }] });
+    expect(checks(f)).toEqual(['TENANT_METADATA_MISMATCH']);
+    expect(f[0].detail).toBe('tier BASIC vs PREMIUM; name basic vs other');
+  });
+
+  describe('CloudTrail', () => {
+    it('a successful client-side write is a finding, filtered to this pool', () => {
+      const events = [
+        { eventName: 'UpdateUserAttributes', eventTime: '2026-10-01T00:00:00Z', sub: 'sub-alice', userPoolId: 'pool-1' },
+        { eventName: 'UpdateUserAttributes', eventTime: '2026-10-02T00:00:00Z', userPoolId: 'other-pool' },
+      ];
+      expect(run({ events, userPoolId: 'pool-1' })).toEqual([
+        expect.objectContaining({ check: 'CLIENT_ATTRIBUTE_WRITE', username: 'sub-alice' }),
+      ]);
+    });
+
+    it('a refused write is counted separately and does not fail the run', () => {
+      const f = run({ events: [{ eventName: 'UpdateUserAttributes', eventTime: '2026-10-01T00:00:00Z', errorCode: 'NotAuthorizedException' }] });
+      expect(checks(f)).toEqual(['CLIENT_ATTRIBUTE_WRITE_REFUSED']);
+      expect(f.some(countsAsFinding)).toBe(false);
+      expect(summarize(f).notes.CLIENT_ATTRIBUTE_WRITE_REFUSED).toBe(1);
+    });
+
+    it('a challenge response counts only when it names a custom attribute', () => {
+      const plain = { eventName: 'RespondToAuthChallenge', writesCustomAttribute: false };
+      const custom = { eventName: 'RespondToAuthChallenge', writesCustomAttribute: true };
+      expect(run({ events: [plain] })).toEqual([]);
+      expect(checks(run({ events: [custom] }))).toEqual(['CLIENT_ATTRIBUTE_WRITE']);
+    });
+
+    it('parseTrailEvents keeps client-side calls, their error code, and challenge attribute names', () => {
+      const json = JSON.stringify({
+        Events: [
+          {
+            EventName: 'UpdateUserAttributes',
+            EventTime: '2026-10-01T00:00:00Z',
+            CloudTrailEvent: JSON.stringify({ additionalEventData: { sub: 'sub-alice', userPoolId: 'pool-1' } }),
+          },
+          {
+            EventName: 'UpdateUserAttributes',
+            EventTime: '2026-10-02T00:00:00Z',
+            CloudTrailEvent: JSON.stringify({ errorCode: 'NotAuthorizedException' }),
+          },
+          { EventName: 'AdminUpdateUserAttributes', EventTime: '2026-10-01T00:00:00Z' },
+          { EventName: 'SignUp', EventTime: '2026-10-03T00:00:00Z', CloudTrailEvent: 'not json' },
+          {
+            EventName: 'RespondToAuthChallenge',
+            EventTime: '2026-10-04T00:00:00Z',
+            CloudTrailEvent: JSON.stringify({ requestParameters: { challengeResponses: { 'userAttributes.custom:userRole': 'HIDDEN' } } }),
+          },
+        ],
+      });
+      const events = parseTrailEvents(json);
+      expect(events.map((e) => [e.eventName, e.errorCode, e.writesCustomAttribute])).toEqual([
+        ['UpdateUserAttributes', undefined, undefined],
+        ['UpdateUserAttributes', 'NotAuthorizedException', undefined],
+        ['SignUp', undefined, undefined],
+        ['RespondToAuthChallenge', undefined, true],
+      ]);
+    });
+
+    it('trailCoverage gives counts, refusals and the time span per event name', () => {
+      const cov = trailCoverage({
+        SignUp: [],
+        UpdateUserAttributes: [
+          { eventName: 'UpdateUserAttributes', eventTime: '2026-10-02T00:00:00Z', errorCode: 'X' },
+          { eventName: 'UpdateUserAttributes', eventTime: '2026-09-01T00:00:00Z' },
+        ],
+      });
+      expect(cov).toEqual([
+        { eventName: 'SignUp', count: 0, refused: 0, earliest: undefined, latest: undefined },
+        { eventName: 'UpdateUserAttributes', count: 2, refused: 1, earliest: '2026-09-01T00:00:00Z', latest: '2026-10-02T00:00:00Z' },
+      ]);
+    });
+
+    it('inWindow drops events before --since', () => {
+      const e = [
+        { eventName: 'SignUp', eventTime: '2026-07-01T00:00:00Z' },
+        { eventName: 'SignUp', eventTime: '2026-09-01T00:00:00Z' },
+      ];
+      expect(inWindow(e, '2026-08-01')).toEqual([e[1]]);
+    });
+  });
+
+  it('summarize counts every check and note, zeros included', () => {
+    const { findings, notes } = summarize(run({ users: [poolUser({ groups: [] })] }));
+    expect(findings.NOT_IN_TENANT_GROUP).toBe(1);
+    expect(Object.values(findings).reduce((a, b) => a + b, 0)).toBe(1);
+    expect(Object.keys(findings)).toHaveLength(11);
+    expect(Object.keys(notes)).toHaveLength(3);
+  });
+
+  it('tenantsNamed collects tenants by attribute, group and extra', () => {
+    const a = poolUser();
+    const b = poolUser({ username: 'bob', attrs: { 'custom:tenantId': T2 }, groups: [T2, 'admins'] });
+    expect(tenantsNamed([a, b])).toEqual([T1, T2]);
+    expect(tenantsNamed([a], [T2, undefined])).toEqual([T1, T2]);
+  });
+
+  it('redact strips ARNs and account ids from error text', () => {
+    expect(redact('User: arn:aws:sts::123456789012:assumed-role/x is not authorized on 123456789012')).toBe(
+      'User: arn:<redacted> is not authorized on <account>',
+    );
+  });
+
+  describe('loaders (mock clients)', () => {
+    const READ_COMMANDS = new Set(['ListUsersCommand', 'ListGroupsCommand', 'ListUsersInGroupCommand', 'QueryCommand']);
+
+    function mockClient(responder: (name: string, input: any) => any) {
+      const sent: string[] = [];
+      return {
+        sent,
+        send: jest.fn(async (cmd: any) => {
+          sent.push(cmd.constructor.name);
+          return responder(cmd.constructor.name, cmd.input);
+        }),
+      };
+    }
+
+    it('loadPool follows every page of users, groups and members, and sends only read commands', async () => {
+      const client = mockClient((name, input) => {
+        if (name === 'ListUsersCommand') {
+          return input.PaginationToken
+            ? { Users: [{ Username: 'bob', Enabled: true, UserStatus: 'CONFIRMED', Attributes: [{ Name: 'sub', Value: 'sub-bob' }] }] }
+            : {
+                Users: [
+                  {
+                    Username: 'alice',
+                    Enabled: false,
+                    UserStatus: 'CONFIRMED',
+                    UserCreateDate: new Date('2026-01-01T00:00:00Z'),
+                    UserLastModifiedDate: new Date('2026-10-01T00:00:00Z'),
+                    Attributes: [{ Name: 'sub', Value: 'sub-alice' }],
+                  },
+                ],
+                PaginationToken: 'p2',
+              };
+        }
+        if (name === 'ListGroupsCommand') return input.NextToken ? { Groups: [{ GroupName: T2 }] } : { Groups: [{ GroupName: T1 }], NextToken: 'g2' };
+        if (name === 'ListUsersInGroupCommand') {
+          if (input.GroupName === T1) return input.NextToken ? { Users: [{ Username: 'bob' }] } : { Users: [{ Username: 'alice' }], NextToken: 'm2' };
+          return { Users: [{ Username: 'alice' }] };
+        }
+        throw new Error(`unexpected ${name}`);
+      });
+      const users = await loadPool(client, 'pool-1');
+      expect(users.map((u) => [u.username, u.groups])).toEqual([
+        ['alice', [T1, T2]],
+        ['bob', [T1]],
+      ]);
+      expect(users[0]).toMatchObject({ enabled: false, createdAt: '2026-01-01T00:00:00.000Z', lastModifiedAt: '2026-10-01T00:00:00.000Z' });
+      expect(client.sent.every((n) => READ_COMMANDS.has(n))).toBe(true);
+    });
+
+    it('loadIdentityRows pages each tenant, splits USER and LOGIN_HISTORY rows, reads METADATA, and only Queries', async () => {
+      const client = mockClient((name, input) => {
+        if (input.ExpressionAttributeValues[':m'] === 'METADATA') return { Items: [{ name: 'basic', tier: 'BASIC' }] };
+        if (!input.ExclusiveStartKey) {
+          return { Items: [{ entityType: 'USER', tenantId: input.ExpressionAttributeValues[':t'], userId: 'u1' }], LastEvaluatedKey: { k: 1 } };
+        }
+        return { Items: [{ entityType: 'LOGIN_HISTORY', tenantId: input.ExpressionAttributeValues[':t'], userId: 'sub-1' }] };
+      });
+      const rows = await loadIdentityRows(client, 'tbl', [T1, T2]);
+      expect(rows.users).toHaveLength(2);
+      expect(rows.loginHistory).toHaveLength(2);
+      expect(rows.metadata).toEqual([
+        { tenantId: T1, name: 'basic', tier: 'BASIC' },
+        { tenantId: T2, name: 'basic', tier: 'BASIC' },
+      ]);
+      expect(new Set(client.sent)).toEqual(new Set(['QueryCommand']));
+    });
   });
 
   describe('parseArgs', () => {
-    const base = ['--user-pool-id', 'p', '--region', 'r', '--identity-table', 't', '--since', '2026-08-01'];
-    it('requires the trail, or an explicit skip', () => {
-      expect(() => parseArgs(base, {})).toThrow('--trail-events');
-      expect(parseArgs([...base, '--skip-trail'], {}).skipTrail).toBe(true);
-      expect(parseArgs([...base, '--trail-events', 'a.json,b.json'], {}).trailFiles).toEqual(['a.json', 'b.json']);
-      expect(() => parseArgs([...base, '--trail-events', 'a.json', '--skip-trail'], {})).toThrow('not both');
+    const NOW = new Date('2026-11-13T00:00:00Z');
+    const base = ['--user-pool-id', 'p', '--region', 'r', '--identity-table', 't', '--since', '2026-09-01'];
+    const allFiles = 'UpdateUserAttributes=a.json,SignUp=b.json,RespondToAuthChallenge=c.json';
+
+    it('requires the trail for every event name, or an explicit skip', () => {
+      expect(() => parseArgs(base, {}, NOW)).toThrow('--trail-events');
+      expect(parseArgs([...base, '--skip-trail'], {}, NOW).skipTrail).toBe(true);
+      expect(parseArgs([...base, '--trail-events', allFiles], {}, NOW).trailFiles).toEqual({
+        UpdateUserAttributes: 'a.json',
+        SignUp: 'b.json',
+        RespondToAuthChallenge: 'c.json',
+      });
+      expect(() => parseArgs([...base, '--trail-events', 'UpdateUserAttributes=a.json'], {}, NOW)).toThrow('SignUp, RespondToAuthChallenge');
+      expect(() => parseArgs([...base, '--trail-events', 'a.json'], {}, NOW)).toThrow('<EventName>=<file>');
+      expect(() => parseArgs([...base, '--trail-events', allFiles, '--skip-trail'], {}, NOW)).toThrow('not both');
     });
+
+    it('refuses a --since older than LookupEvents keeps, unless another source is declared', () => {
+      const old = ['--user-pool-id', 'p', '--region', 'r', '--identity-table', 't', '--since', '2026-07-01'];
+      expect(() => parseArgs([...old, '--trail-events', allFiles], {}, NOW)).toThrow('LookupEvents covers 90');
+      expect(parseArgs([...old, '--trail-events', allFiles, '--trail-source', 'lake'], {}, NOW).trailSource).toBe('lake');
+      expect(() => parseArgs([...old, '--trail-events', allFiles, '--trail-source', 'ftp'], {}, NOW)).toThrow('--trail-source');
+    });
+
     it('defaults --out to the private deploy-log directory', () => {
-      expect(parseArgs([...base, '--skip-trail'], {}).out).toBe('/tmp/edforge-deploys');
-      expect(parseArgs([...base, '--skip-trail'], { EDFORGE_DEPLOY_LOG_DIR: '/x' }).out).toBe('/x');
+      expect(parseArgs([...base, '--skip-trail'], {}, NOW).out).toBe('/tmp/edforge-deploys');
+      expect(parseArgs([...base, '--skip-trail'], { EDFORGE_DEPLOY_LOG_DIR: '/x' }, NOW).out).toBe('/x');
     });
+
     it('validates --since and the required flags', () => {
-      expect(() => parseArgs(['--region', 'r'], {})).toThrow('--user-pool-id');
-      expect(() => parseArgs([...base.slice(0, 6), '--since', 'soon', '--skip-trail'], {})).toThrow('--since');
+      expect(() => parseArgs(['--region', 'r'], {}, NOW)).toThrow('--user-pool-id');
+      expect(() => parseArgs([...base.slice(0, 6), '--since', 'soon', '--skip-trail'], {}, NOW)).toThrow('--since');
     });
   });
 });
