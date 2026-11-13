@@ -538,6 +538,28 @@ function billsFee(invFeeIds: ReadonlySet<string | undefined>, feeStructureId: st
 }
 
 /**
+ * F-08 defence behind DISCOUNT_EXCEEDS_LINE: whatever path built the
+ * invoice (agreement lines, custom lines, rule discounts), a negative line
+ * or total is never saved or issued: issuing it would post a negative debit.
+ */
+export function assertNoNegativeAmounts(entity: {
+  invoiceNumber?: string;
+  grandTotal: number;
+  lineItems?: ReadonlyArray<{ id?: string; description?: string; total: number }>;
+}): void {
+  const negativeLines = (entity.lineItems ?? []).filter((li) => li.total < 0);
+  if (entity.grandTotal >= 0 && negativeLines.length === 0) return;
+  throw new BadRequestException({
+    code: FinanceErrors.INVOICE_TOTAL_NEGATIVE,
+    message:
+      `Invoice ${entity.invoiceNumber ?? ''} has a negative ` +
+      (negativeLines.length > 0 ? `line (${negativeLines.map((li) => li.description ?? li.id).join(', ')})` : 'total') +
+      '; nothing was saved',
+    params: { grandTotal: entity.grandTotal, lineIds: negativeLines.map((li) => li.id) },
+  });
+}
+
+/**
  * F-08: an operator discount larger than its fee line made a negative line,
  * and issuing it posted a negative debit. A discount equal to the line is
  * allowed (total 0); more is refused with DISCOUNT_EXCEEDS_LINE.
@@ -2247,6 +2269,7 @@ export class InvoicesService {
       context.userId,
     );
 
+    assertNoNegativeAmounts(entity);
     await this.persistInvoice(client, entity, { agreementPlan, bypassMarker, context });
 
     this.eventsService.publishInvoiceGenerated(
@@ -3559,6 +3582,7 @@ export class InvoicesService {
    * is always what the family owed at the instant of issue.
    */
   private async issueDraft(entity: InvoiceEntity, context: RequestContext): Promise<Invoice> {
+    assertNoNegativeAmounts(entity);
     const schoolId = entity.schoolId;
     const invoiceId = entity.invoiceId;
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -5052,6 +5076,7 @@ export class InvoicesService {
 
     // A lock 409 (concurrent generation) is a ConflictException, which the
     // worker records as a failed student rather than retrying it.
+    assertNoNegativeAmounts(entity);
     await this.persistInvoice(client, entity, { agreementPlan, bypassMarker, context });
 
     this.eventsService

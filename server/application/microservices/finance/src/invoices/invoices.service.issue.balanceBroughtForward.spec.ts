@@ -319,3 +319,18 @@ describe('bulkIssue() with two drafts for one student', () => {
     expect(w.ledger).toHaveLength(2);
   });
 });
+
+describe('issue() never posts a negative invoice (FIN-2.2)', () => {
+  it('a draft whose total is negative is refused before any write', async () => {
+    const w = world();
+    const inv = w.invoice(KARTIK);
+    inv.grandTotal = -500;
+    inv.lineItems = [{ id: 'neg', description: 'Bad line', total: -500 }];
+
+    await expect(w.service.issue(SCHOOL, KARTIK, ctx)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'INVOICE_TOTAL_NEGATIVE' }),
+    });
+    expect(w.transactions).toHaveLength(0);
+    expect(w.ledger).toHaveLength(0);
+  });
+});
