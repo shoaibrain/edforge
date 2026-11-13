@@ -15,6 +15,10 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
 import type { RequestContext } from '../common/entities/base.entity';
 import { calculateDueDate } from '../common/utils/due-date.util';
+import type { Invoice } from '@aibrains/shared-types';
+
+/** The billing period every enrollment invoice carries. */
+const ENROLLMENT_BILLING_PERIOD = 'Enrollment';
 
 export interface EnrollmentBillingParams {
   tenantId: string;
@@ -214,35 +218,57 @@ export class EnrollmentBillingService {
       return { accountId: account.accountId, feeCount: 0 };
     }
 
-    // EPIC-FB FB-3.8 — the auto-apply fees route through the SAME
-    // settled-semantics agreement hook inside generate() (partition/
-    // suppress/append + duplicate-billing guard): billing date is the
-    // enrollment date via `issuedDate` below. The enrollmentId idempotency
-    // check in handleEnrollment stays OUTERMOST — a re-delivered webhook
-    // short-circuits before the agreement guard can 409.
-    const invoice = await this.invoicesService.generate(
-      params.schoolId,
-      {
-        feeStructureIds: billed.map(f => f.feeStructureId),
-        studentId: account.studentId,
+    const generateUnbilled = async (): Promise<Invoice | null> => {
+      // Fees an earlier enrollment invoice this year already billed are left
+      // out, as refused pro-rate fees are, so a re-enrollment bills the rest.
+      const claimed = await this.invoicesService.feesClaimedForPeriod(
+        params.schoolId,
+        account.studentId,
+        billed,
+        ENROLLMENT_BILLING_PERIOD,
+        { enrollmentInvoice: !!params.enrollmentId, academicYear },
+        context,
+      );
+      const unbilled = billed.filter(f => !claimed.has(f.feeStructureId));
+      if (claimed.size > 0) {
+        this.logger.log({
+          action: 'enrollment_billing.already_billed_skipped',
+          studentId: params.studentId,
+          enrollmentId: params.enrollmentId,
+          feeStructureIds: [...claimed],
+        });
+      }
+      if (unbilled.length === 0) return null;
+      const unbilledIds = new Set(unbilled.map(f => f.feeStructureId));
+      return this.generateEnrollmentInvoice(
+        params,
+        account,
+        unbilled,
+        discounts.filter(d => unbilledIds.has(d.feeStructureId)),
         academicYear,
-        billingPeriod: 'Enrollment',
         dueDate,
-        notes: `Auto-generated on enrollment (${params.enrollmentDate})`,
-        autoIssue: true,
-        issuedDate: params.enrollmentDate,
-        enrollmentId: params.enrollmentId,
-        gradeLevel: params.gradeLevel,
-        proRateDiscounts: discounts,
-      },
-      context,
-    );
+        context,
+      );
+    };
+
+    let invoice: Invoice | null;
+    try {
+      invoice = await generateUnbilled();
+    } catch (error) {
+      // Another invoice claimed one of these fees between the read and the
+      // write: read the claims again and bill what is still unbilled.
+      if ((error as { response?: { code?: string } })?.response?.code !== 'DUPLICATE_PERIOD') throw error;
+      invoice = await generateUnbilled();
+    }
+    if (!invoice) {
+      return { accountId: account.accountId, feeCount: 0 };
+    }
 
     this.logger.log({
       action: 'enrollment_billing.invoice_generated',
       studentId: params.studentId,
       invoiceId: invoice.id,
-      feeCount: billed.length,
+      feeCount: invoice.lineItems?.length ?? 0,
       grandTotal: invoice.grandTotal,
       enrollmentId: params.enrollmentId,
       status: invoice.status,
@@ -253,7 +279,43 @@ export class EnrollmentBillingService {
       params.tenantId, params.schoolId, params.studentId, account.accountId, invoice.id,
     ).catch(err => this.logger.error(`Failed to publish BillingAccountCreated: ${err.message}`));
 
-    return { accountId: account.accountId, invoiceId: invoice.id, feeCount: billed.length };
+    return { accountId: account.accountId, invoiceId: invoice.id, feeCount: invoice.lineItems?.length ?? 0 };
+  }
+
+  /**
+   * EPIC-FB FB-3.8: the auto-apply fees route through the same
+   * settled-semantics agreement hook inside generate() (partition, suppress,
+   * append and the duplicate-billing guard), with the enrollment date as the
+   * billing date via `issuedDate`. The enrollmentId idempotency check in
+   * handleEnrollment stays outermost, so a re-delivered webhook
+   * short-circuits before the agreement guard can 409.
+   */
+  private generateEnrollmentInvoice(
+    params: EnrollmentBillingParams,
+    account: { accountId: string; studentId: string },
+    fees: any[],
+    discounts: ProRateDiscount[],
+    academicYear: string,
+    dueDate: string,
+    context: RequestContext,
+  ): Promise<Invoice> {
+    return this.invoicesService.generate(
+      params.schoolId,
+      {
+        feeStructureIds: fees.map(f => f.feeStructureId),
+        studentId: account.studentId,
+        academicYear,
+        billingPeriod: ENROLLMENT_BILLING_PERIOD,
+        dueDate,
+        notes: `Auto-generated on enrollment (${params.enrollmentDate})`,
+        autoIssue: true,
+        issuedDate: params.enrollmentDate,
+        enrollmentId: params.enrollmentId,
+        gradeLevel: params.gradeLevel,
+        proRateDiscounts: discounts,
+      },
+      context,
+    );
   }
 
   /**

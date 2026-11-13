@@ -119,6 +119,7 @@ describe('EnrollmentBillingService — agreement pricing on the webhook path (FB
     };
     feeStructuresService = {
       getEnrollmentFees: jest.fn().mockResolvedValue([TUITION_FEE, ACTIVITY_FEE]),
+      getFeeFamilies: jest.fn().mockResolvedValue(new Map()),
       getByIds: jest.fn(async (_school: string, ids: string[]) =>
         [TUITION_FEE, ACTIVITY_FEE].filter((f) => ids.includes(f.feeStructureId)),
       ),
