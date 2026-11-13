@@ -1,0 +1,52 @@
+import { BadRequestException } from '@nestjs/common';
+import { FinanceErrors } from '../common/errors/finance-errors';
+
+export type NotBillableReason = 'deleted' | 'inactive' | 'other_year';
+
+interface BillableFields {
+  feeStructureId: string;
+  name: string;
+  academicYear?: string;
+  isActive?: boolean;
+  deletedAt?: string;
+}
+
+const sameYear = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/** Why a fee structure cannot be billed for `academicYear`, or null when it can. */
+export function notBillableReason(fee: BillableFields, academicYear: string | undefined): NotBillableReason | null {
+  if (fee.deletedAt) return 'deleted';
+  // A financial edit deactivates the old version, so this also covers a superseded one.
+  if (fee.isActive === false) return 'inactive';
+  if (academicYear && fee.academicYear && !sameYear(fee.academicYear, academicYear)) return 'other_year';
+  return null;
+}
+
+const REASON_TEXT: Record<NotBillableReason, string> = {
+  deleted: 'has been deleted',
+  inactive: 'is inactive or has been replaced by a newer version; bill the current version',
+  other_year: 'belongs to another academic year',
+};
+
+/**
+ * 400 FEE_STRUCTURE_NOT_BILLABLE naming every fee that cannot be billed for
+ * `academicYear`, so an old version, a deleted fee or another year's fee is
+ * never billed by id.
+ */
+export function assertFeesBillable(fees: readonly BillableFields[], academicYear: string | undefined): void {
+  const refused = fees
+    .map((fee) => ({ fee, reason: notBillableReason(fee, academicYear) }))
+    .filter((r): r is { fee: BillableFields; reason: NotBillableReason } => r.reason !== null);
+  if (refused.length === 0) return;
+  throw new BadRequestException({
+    code: FinanceErrors.FEE_STRUCTURE_NOT_BILLABLE,
+    message: refused
+      .map(({ fee, reason }) =>
+        reason === 'other_year'
+          ? `${fee.name} ${REASON_TEXT[reason]} (${fee.academicYear}, not ${academicYear})`
+          : `${fee.name} ${REASON_TEXT[reason]}`,
+      )
+      .join('; '),
+    params: { fees: refused.map(({ fee, reason }) => ({ feeStructureId: fee.feeStructureId, reason })) },
+  });
+}

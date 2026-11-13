@@ -37,6 +37,7 @@ import { invoiceEntityToDto, todayIsoDate } from '../common/mappers/invoice.mapp
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
 import { billingPeriodKeyOf, normaliseBillingPeriod } from '../common/utils/billing-period';
+import { assertFeesBillable } from '../fee-structures/fee-billable';
 import { proRateDiscounts, type ProRateDiscount } from '../common/services/pro-rate.service';
 import {
   AgreementResolverService,
@@ -1630,6 +1631,7 @@ export class InvoicesService {
       const missing = dto.feeStructureIds.filter(id => !foundIds.has(id));
       throw new NotFoundException(`Fee structures not found: ${missing.join(', ')}`);
     }
+    assertFeesBillable(feeStructures, dto.academicYear);
 
     // 1b. Applicability. Checked only when the caller names the student's
     // grade (`dto.gradeLevel`); omitting it is the admin override that bills
@@ -4143,6 +4145,7 @@ export class InvoicesService {
     const feeStructures = dto.feeStructureIds.length > 0
       ? await this.feeStructuresService.getByIds(schoolId, dto.feeStructureIds, context)
       : [];
+    assertFeesBillable(feeStructures, dto.academicYear);
     const gradeMemo = createStudentGradeMemo();
     const enrollmentMemo = createEnrollmentTypeMemo();
     const resolutions: Array<BulkStudentResolution | undefined> = new Array(studentIds.length);
@@ -4695,6 +4698,7 @@ export class InvoicesService {
     if (feeStructures.length === 0) {
       throw new BadRequestException('No valid fee structures found');
     }
+    assertFeesBillable(feeStructures, dto.academicYear);
 
     // Sprint C Phase 1 — skipZeroTotal pre-filter. Compute the projected
     // grand total per fee-structure set (custom lines + fee structures, no
@@ -4855,6 +4859,7 @@ export class InvoicesService {
       const missing = dto.feeStructureIds.filter((id) => !foundIds.has(id));
       throw new NotFoundException(`Fee structures not found: ${missing.join(', ')}`);
     }
+    assertFeesBillable(feeStructures, dto.academicYear);
 
     // 1a. #477 — grade-compatibility safety net, mirroring generate():1156.
     // The worker narrows the fee set per student before calling in, so this

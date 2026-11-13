@@ -103,10 +103,25 @@ export class EnrollmentBillingService {
       }
     }
 
-    // 4. Look up auto-apply fee structures (pre-filtered by enrollment type)
-    const fees = await this.feeStructuresService.getEnrollmentFees(
+    // 4. Look up auto-apply fee structures (pre-filtered by enrollment type),
+    // keeping the enrollment's academic year only: generation refuses another
+    // year's fee (FIN-2.10), and enrolling bills the year enrolled into.
+    const autoApply = await this.feeStructuresService.getEnrollmentFees(
       params.schoolId, params.gradeLevel, context, params.enrollmentType,
     );
+    const academicYear = await this.academicYearLabel(params, autoApply, context);
+    const fees = autoApply.filter((f: { academicYear?: string; academicYearId?: string }) =>
+      f.academicYearId
+        ? f.academicYearId === params.academicYearId
+        : !f.academicYear || f.academicYear === academicYear,
+    );
+    if (fees.length < autoApply.length) {
+      this.logger.log({
+        action: 'enrollment_billing.other_year_fees_skipped',
+        studentId: params.studentId,
+        skipped: autoApply.length - fees.length,
+      });
+    }
 
     if (fees.length === 0) {
       return { accountId: account.accountId, feeCount: 0 };
@@ -127,10 +142,10 @@ export class EnrollmentBillingService {
         this.logger.log(`No new fees to invoice for student ${params.studentId} (duplicates filtered)`);
         return { accountId: account.accountId, feeCount: 0 };
       }
-      return this.generateAndPublish(params, account, newFees, context);
+      return this.generateAndPublish(params, account, newFees, academicYear, context);
     }
 
-    return this.generateAndPublish(params, account, fees, context);
+    return this.generateAndPublish(params, account, fees, academicYear, context);
   }
 
   /**
@@ -157,11 +172,11 @@ export class EnrollmentBillingService {
     params: EnrollmentBillingParams,
     account: { accountId: string; studentId: string },
     fees: any[],
+    academicYear: string,
     context: RequestContext,
   ): Promise<{ accountId: string; invoiceId: string; feeCount: number }> {
     // Use the first fee's dueDateRule (all enrollment fees typically share the same rule)
     const dueDateRule = fees[0]?.dueDateRule;
-    const academicYear = await this.academicYearLabel(params, fees, context);
     const dueDate = calculateDueDate(dueDateRule, params.enrollmentDate);
 
     // Calculate pro-rate discounts for mid-term enrollments when term dates are available

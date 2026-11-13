@@ -100,6 +100,7 @@ export const FinanceErrors = {
 
   // Fee structure errors
   FEE_STRUCTURE_NOT_FOUND: 'FEE_STRUCTURE_NOT_FOUND',
+  FEE_STRUCTURE_NOT_BILLABLE: 'FEE_STRUCTURE_NOT_BILLABLE',
 
   // Account errors
   ACCOUNT_NOT_FOUND: 'ACCOUNT_NOT_FOUND',
