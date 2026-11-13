@@ -139,6 +139,8 @@ class CognitoAuthorizer(IdpAuthorizerAbstractClass):
             reason = None
             if trusted is None:
                 reason = 'trusted identity providers unavailable'
+            elif not trusted:
+                reason = 'trusted identity providers empty'
             elif user_pool_id not in trusted or issuer != issuer_for(user_pool_id):
                 reason = 'unexpected issuer'
             elif claims.get('aud') not in trusted[user_pool_id]:
