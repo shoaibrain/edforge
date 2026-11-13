@@ -843,9 +843,12 @@ export class IdentityClientService {
   }
 
   /**
-   * Get the student IDs linked to a parent/student user at a school.
-   * Uses the academics service DataScopeService (via GET /academics/students)
-   * which auto-scopes results to the parent's guardianship records.
+   * Get the student IDs linked to a parent/student user at a school: their
+   * guardianship records and their own student record, through academics'
+   * `GET /academics/students?linked=true`. `linked` matters for a user who
+   * is a Parent and also holds another role there (Teacher, Staff, …):
+   * without it academics answers with that role's scope (a class, or the
+   * whole school) instead of the user's own children.
    * Cache key includes tenantId to prevent cross-tenant leakage.
    */
   async getLinkedStudentIds(
@@ -863,7 +866,7 @@ export class IdentityClientService {
       const academicsUrl = process.env.ACADEMICS_SERVICE_URL || 'http://academics-api.default.sc:3010';
       const response = await this.httpClient.get<{ items: Array<{ studentId: string }> }>(
         `${academicsUrl}/academics/students`,
-        { params: { schoolId, limit: 500 } },
+        { params: { schoolId, limit: 500, linked: 'true' } },
         { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
       );
 

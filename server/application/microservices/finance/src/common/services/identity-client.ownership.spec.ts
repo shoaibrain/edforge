@@ -146,6 +146,14 @@ describe('IdentityClientService — finance ownership enforcement', () => {
       expect(ids).toEqual(['s1', 's2']);
     });
 
+    it('asks academics for the caller\'s own linked students, not their role scope (#715)', async () => {
+      mockHttpClient.get.mockResolvedValue({ data: { items: [] } });
+      await service.getLinkedStudentIds('parent-1', 'school-1', ctx('TenantUser'));
+      const [url, options] = mockHttpClient.get.mock.calls[0];
+      expect(url).toMatch(/\/academics\/students$/);
+      expect(options).toEqual({ params: { schoolId: 'school-1', limit: 500, linked: 'true' } });
+    });
+
     it('fails closed to [] when academics is unreachable', async () => {
       mockHttpClient.get.mockRejectedValue(new Error('academics down'));
       const ids = await service.getLinkedStudentIds('parent-1', 'school-1', ctx('TenantUser'));
