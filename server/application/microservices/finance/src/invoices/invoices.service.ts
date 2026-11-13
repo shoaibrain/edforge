@@ -3378,6 +3378,18 @@ export class InvoicesService {
     // Validate status transitions
     if (dto.status) {
       this.validateStatusTransition(existing.status, dto.status);
+      // F-18 (D-2): cancelling keeps the money a family paid against a charge
+      // that no longer exists, and nothing records that it is owed back.
+      // Payments are voided or refunded first. Write-off follows D-9 (FIN-5.10).
+      if (dto.status === 'cancelled' && (existing.amountPaid ?? 0) > 0) {
+        throw new ConflictException({
+          code: FinanceErrors.INVOICE_HAS_PAYMENTS,
+          message:
+            `Invoice ${existing.invoiceNumber} holds ${existing.amountPaid} in payments. ` +
+            'Void or refund the payments first, then cancel it.',
+          params: { amountPaid: existing.amountPaid },
+        });
+      }
     }
 
     const setParts: string[] = ['updatedAt = :updatedAt', 'updatedBy = :updatedBy', '#v = #v + :one'];

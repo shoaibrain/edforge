@@ -167,11 +167,11 @@ describe('InvoicesService.update — #502 A1 cancel/write-off ledger reversal', 
 
   it('the reversal leaves totalPaid alone and never stamps lastPaymentDate (no money moved)', async () => {
     const { service, dynamoDBClient } = makeService(
-      makeInvoice({ status: 'partially_paid', amountPaid: 3000, amountDue: 5800 }),
+      makeInvoice({ status: 'overdue', amountPaid: 3000, amountDue: 5800 } as any),
       makeAccount({ balance: 5800, totalPaid: 3000 }),
     );
 
-    await service.update(SCHOOL, INVOICE_ID, { status: 'cancelled' } as any, ctx);
+    await service.update(SCHOOL, INVOICE_ID, { status: 'written_off' } as any, ctx);
 
     const accountUpdate = transactItems(dynamoDBClient)[2].Update;
     expect(accountUpdate.ExpressionAttributeValues[':newTotalPaid']).toBe(3000);
@@ -180,12 +180,13 @@ describe('InvoicesService.update — #502 A1 cancel/write-off ledger reversal', 
   });
 
   it('reverses the OUTSTANDING amountDue, not the invoice grandTotal', async () => {
+    // A part-paid invoice is written off, not cancelled (FIN-2.22).
     const { service, dynamoDBClient } = makeService(
-      makeInvoice({ status: 'partially_paid', amountPaid: 3000, amountDue: 5800 }),
+      makeInvoice({ status: 'overdue', amountPaid: 3000, amountDue: 5800 } as any),
       makeAccount({ balance: 5800, totalPaid: 3000 }),
     );
 
-    await service.update(SCHOOL, INVOICE_ID, { status: 'cancelled' } as any, ctx);
+    await service.update(SCHOOL, INVOICE_ID, { status: 'written_off' } as any, ctx);
 
     const ledger = transactItems(dynamoDBClient)[1].Put.Item;
     expect(ledger.debit).toBe(-5800);
@@ -271,13 +272,31 @@ describe('InvoicesService.update — #502 A1 cancel/write-off ledger reversal', 
     expect(accountRead?.[3]).toEqual({ consistentRead: true });
   });
 
+  it.each(['issued', 'partially_paid', 'overdue'])(
+    'cancelling a %s invoice that holds payments → 409 INVOICE_HAS_PAYMENTS, nothing written (FIN-2.22, F-18)',
+    async (status) => {
+      const { service, dynamoDBClient } = makeService(
+        makeInvoice({ status, amountPaid: 400, amountDue: 1600 } as any),
+        makeAccount({ balance: 1600, totalPaid: 400 }),
+      );
+
+      await expect(service.update(SCHOOL, INVOICE_ID, { status: 'cancelled' } as any, ctx)).rejects.toMatchObject({
+        status: 409,
+        response: expect.objectContaining({ code: 'INVOICE_HAS_PAYMENTS', params: { amountPaid: 400 } }),
+      });
+      expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+      expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
+    },
+  );
+
   it('nothing outstanding → no zero-value ledger noise', async () => {
+    // A write-off: since FIN-2.22 an invoice holding payments cannot be cancelled.
     const { service, dynamoDBClient } = makeService(
-      makeInvoice({ amountPaid: 8800, amountDue: 0 }),
+      makeInvoice({ status: 'overdue', amountPaid: 8800, amountDue: 0 } as any),
       makeAccount({ balance: 0, totalPaid: 8800 }),
     );
 
-    await service.update(SCHOOL, INVOICE_ID, { status: 'cancelled' } as any, ctx);
+    await service.update(SCHOOL, INVOICE_ID, { status: 'written_off' } as any, ctx);
 
     expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
     expect(dynamoDBClient.updateItem).toHaveBeenCalledTimes(1);
