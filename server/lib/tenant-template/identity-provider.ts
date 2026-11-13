@@ -9,6 +9,7 @@ interface IdentityProviderStackProps extends StackProps {
   tier: string
   clientAppUrl: string // EdForge application URL for email templates
   corsAllowedOrigins: string // Comma-separated origins for Cognito callback URLs
+  /** Reserved for per-tenant federated IdP linking (V1_DEFERRED); it does not enable self sign-up. */
   useFederation: string
   /**
    * When true, the pool sends account email via Amazon SES (`EmailSendingAccount`
@@ -61,7 +62,9 @@ export class IdentityProvider extends Construct {
       autoVerify: { email: true },
       // Note: Advanced Security Mode disabled (OFF is default when not specified)
       // For production, consider enabling ENFORCED with aws_cognito.StandardThreatProtectionMode.FULL
-      selfSignUpEnabled: props.useFederation.toLowerCase() === 'true',
+      // FIN-H.5: users are created only through admin APIs (identity service,
+      // tenant provisioner), whatever useFederation says.
+      selfSignUpEnabled: false,
       // Deletion protection in prod blocks accidental pool deletion
       // (operator typo, console misclick). Gated on prod account so UAT
       // teardown via cleanup.sh remains unblocked.
