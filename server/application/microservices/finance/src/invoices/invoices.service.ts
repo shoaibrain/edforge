@@ -1,4 +1,4 @@
-import {
+import { InternalServerErrorException,
   Injectable,
   Logger,
   NotFoundException,
@@ -3374,20 +3374,34 @@ export class InvoicesService {
         client,
         context.tenantId,
         EntityKeyBuilder.billingAccount(schoolId, existing.studentId),
+        { consistentRead: true },
       );
-      if (account) {
-        reversalItems = (
-          await this.studentAccountsService.buildLedgerEntryTransactItems(
-            account,
-            dto.status === 'written_off' ? 'write_off' : 'adjustment',
-            invoiceId,
-            `Invoice ${existing.invoiceNumber} ${dto.status === 'written_off' ? 'written off' : 'cancelled'}`,
-            -existing.amountDue,
-            0,
-            context,
-          )
-        ).items;
+      // F-15: a posted invoice always has an account; cancelling without the
+      // reversal would leave its debit in a balance nobody can find. Refuse,
+      // write nothing, and surface it (FinanceDomainError{Code=…} via the filter).
+      if (!account) {
+        this.logger.error({
+          action: 'invoice.account_missing_for_posted_invoice',
+          invoiceId,
+          studentId: existing.studentId,
+          targetStatus: dto.status,
+        });
+        throw new InternalServerErrorException({
+          code: FinanceErrors.ACCOUNT_MISSING_FOR_POSTED_INVOICE,
+          message: `Invoice ${existing.invoiceNumber} is posted but its billing account is missing; nothing was changed`,
+        });
       }
+      reversalItems = (
+        await this.studentAccountsService.buildLedgerEntryTransactItems(
+          account,
+          dto.status === 'written_off' ? 'write_off' : 'adjustment',
+          invoiceId,
+          `Invoice ${existing.invoiceNumber} ${dto.status === 'written_off' ? 'written off' : 'cancelled'}`,
+          -existing.amountDue,
+          0,
+          context,
+        )
+      ).items;
     }
 
     // BH-1.1 — an agreement invoice moving to a DEAD status (issued→cancelled,

@@ -16,6 +16,7 @@ import { ConflictException, Logger } from '@nestjs/common';
 import { AuditLoggerService, AuditAction } from '@app/logger';
 import { InvoicesService } from './invoices.service';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
+import { EntityKeyBuilder } from '../common/entities/base.entity';
 
 const TENANT_ID = 'tenant-uuid';
 const SCHOOL_ID = 'school-uuid';
@@ -206,6 +207,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
           studentId: STUDENT_ID,
         }),
         recordLedgerEntry: jest.fn().mockResolvedValue(undefined),
+        buildLedgerEntryTransactItems: jest.fn().mockResolvedValue({ items: [] }),
       } as any,
       { optimize: jest.fn(async (u: string) => u) } as any,
       agreementResolver as any,
@@ -1143,6 +1145,14 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       const lockKey = `AGREEMENT_TERM_LOCK#${SCHOOL_ID}#${STUDENT_ID}#agr-1`;
       // Walk the invoice into overdue so written_off is a legal transition.
       [...invoiceStore.values()].find((inv) => inv.invoiceId === first.id)!.status = 'overdue';
+      // A posted invoice has a billing account (FIN-2.16 refuses the write-off without one).
+      invoiceStore.set(EntityKeyBuilder.billingAccount(SCHOOL_ID, STUDENT_ID), {
+        entityKey: EntityKeyBuilder.billingAccount(SCHOOL_ID, STUDENT_ID),
+        accountId: 'account-uuid',
+        studentId: STUDENT_ID,
+        balance: 0,
+        version: 1,
+      } as any);
 
       await service.update(SCHOOL_ID, first.id, { status: 'written_off' } as any, ctx);
       expect(lockStore.has(lockKey)).toBe(false);
