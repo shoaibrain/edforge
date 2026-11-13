@@ -127,9 +127,17 @@ export class InvoicesController {
     private readonly jobsDispatcher: JobsDispatcherService,
   ) {}
 
+  /**
+   * F-10.2: `@Idempotent()` so a double submit (a retried click, a network
+   * replay) creates one invoice; the second call with the same key replays
+   * the first response. The interceptor refuses a request without an
+   * `Idempotency-Key` header (400 IDEMPOTENCY_KEY_REQUIRED), so the frontend
+   * must send one first (FIN-2.12).
+   */
   @Post()
   @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'create', schoolIdParam: 'schoolId' })
+  @Idempotent()
   async generate(
     @Param('schoolId') schoolId: string,
     @Body() dto: GenerateInvoiceDtoZ,
