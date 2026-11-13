@@ -21,11 +21,11 @@ export function assertStudentInSchool(info: { schoolId?: string } | null | undef
  * (credit notes, the enrollment webhook): a student academics cannot confirm
  * is refused too, not only one it places elsewhere.
  */
-export function assertStudentConfirmedInSchool(
-  info: { schoolId?: string } | null | undefined,
+export function assertStudentConfirmedInSchool<T extends { schoolId?: string }>(
+  info: T | null | undefined,
   studentId: string,
   schoolId: string,
-): void {
+): asserts info is T {
   if (!info) {
     throw new NotFoundException({
       code: FinanceErrors.STUDENT_NOT_IN_SCHOOL,
