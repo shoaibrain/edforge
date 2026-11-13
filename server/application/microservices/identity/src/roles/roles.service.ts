@@ -12,6 +12,7 @@ import {
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import {
+  effectiveSchoolRoles,
   RoleAssignment,
   createRoleAssignment,
   DEFAULT_ROLE_PERMISSIONS,
@@ -107,7 +108,7 @@ export class RolesService {
     if (existingRole && existingRole.isActive) {
       // P0.14 multi-role: if this specific role is already in the set,
       // throw 409. Otherwise append to `roles[]` and return the updated row.
-      const existingRoles = existingRole.roles ?? [existingRole.role];
+      const existingRoles = effectiveSchoolRoles(existingRole);
       if (existingRoles.includes(assignRoleDto.role)) {
         throw new ConflictException(
           `User already has role '${assignRoleDto.role}' at this school`,
@@ -337,9 +338,13 @@ export class RolesService {
     const names: Record<string, string> = {};
 
     if (updateRoleDto.role) {
-      updates.push('#role = :role');
-      values[':role'] = updateRoleDto.role;
+      const next = this.replacePrimaryRole(existingRole, updateRoleDto.role);
+      updates.push('#role = :role', '#roles = :roles', 'gsi3sk = :gsi3sk');
+      values[':role'] = next.role;
+      values[':roles'] = next.roles;
+      values[':gsi3sk'] = GSIKeyBuilder.schoolUserRole(next.role, userId);
       names['#role'] = 'role';
+      names['#roles'] = 'roles';
     }
 
     if (updateRoleDto.departmentId !== undefined) {
@@ -415,7 +420,7 @@ export class RolesService {
     }
 
     // Same role check
-    if (existingRole.role === changeDto.newRole) {
+    if (effectiveSchoolRoles(existingRole).includes(changeDto.newRole)) {
       throw new ConflictException(`User already has role '${changeDto.newRole}' at this school`);
     }
 
@@ -447,32 +452,34 @@ export class RolesService {
 
     const now = new Date().toISOString();
     const previousRole = existingRole.role;
+    const next = this.replacePrimaryRole(existingRole, changeDto.newRole);
 
     // Atomic update: same SK, swap role, preserve history
     const updatedRole = await this.dynamoDBClient.updateItem<RoleAssignment>(
       client,
       context.tenantId,
       EntityKeyBuilder.roleAssignment(userId, schoolId),
-      'SET #role = :newRole, previousRole = :previousRole, previousRoleDeactivatedAt = :now, ' +
+      'SET #role = :role, #roles = :roles, previousRole = :previousRole, previousRoleDeactivatedAt = :now, ' +
       'assignedAt = :now, assignedBy = :assignedBy, ' +
       'departmentId = :departmentId, permissionOverrides = :permissionOverrides, expiresAt = :expiresAt, ' +
       'gsi3sk = :gsi3sk, ' +
       'updatedAt = :now, updatedBy = :updatedBy, #version = #version + :inc',
       {
-        ':newRole': changeDto.newRole,
+        ':role': next.role,
+        ':roles': next.roles,
         ':previousRole': previousRole,
         ':now': now,
         ':assignedBy': context.userId,
         ':departmentId': changeDto.departmentId || null,
         ':permissionOverrides': changeDto.permissionOverrides || null,
         ':expiresAt': changeDto.expiresAt || null,
-        ':gsi3sk': GSIKeyBuilder.schoolUserRole(changeDto.newRole, userId),
+        ':gsi3sk': GSIKeyBuilder.schoolUserRole(next.role, userId),
         ':updatedBy': context.userId,
         ':inc': 1,
         ':true': true,
       },
       'isActive = :true',
-      { '#role': 'role', '#version': 'version' }
+      { '#role': 'role', '#roles': 'roles', '#version': 'version' }
     );
 
     // Publish event (non-blocking)
@@ -593,7 +600,7 @@ export class RolesService {
     // P0.14 multi-role: union DEFAULT_ROLE_PERMISSIONS across every role in
     // `roles[]`. Falls back to just `role` for legacy rows that haven't been
     // written with the array yet. An allow in ANY role grants access.
-    const activeRoles = role.roles && role.roles.length > 0 ? role.roles : [role.role];
+    const activeRoles = effectiveSchoolRoles(role);
     const defaultPerms = activeRoles.flatMap((r) => DEFAULT_ROLE_PERMISSIONS[r] || []);
     const allowed = defaultPerms.some(perm =>
       matchesPermission(perm, checkPermissionDto.resource, checkPermissionDto.action)
@@ -720,6 +727,24 @@ export class RolesService {
   }
 
   /**
+   * The row after `newRole` replaces its primary role. Other roles the user
+   * holds at the school stay; the primary is the most senior of the result,
+   * ties going to `newRole`.
+   */
+  private replacePrimaryRole(
+    existing: Pick<RoleAssignment, 'role' | 'roles'>,
+    newRole: SchoolRole,
+  ): { role: SchoolRole; roles: SchoolRole[] } {
+    const others = effectiveSchoolRoles(existing).filter((r) => r !== existing.role);
+    const roles = others.includes(newRole) ? others : [...others, newRole];
+    const role = roles.reduce(
+      (best, cur) => ((ROLE_SENIORITY[cur] ?? 0) > (ROLE_SENIORITY[best] ?? 0) ? cur : best),
+      newRole,
+    );
+    return { role, roles };
+  }
+
+  /**
    * Convert role assignment to response DTO
    */
   private toRoleAssignmentResponse(role: RoleAssignment): RoleAssignmentResponseDto {
@@ -727,6 +752,7 @@ export class RolesService {
       userId: role.userId,
       schoolId: role.schoolId,
       role: role.role,
+      roles: effectiveSchoolRoles(role),
       departmentId: role.departmentId,
       permissionOverrides: role.permissionOverrides?.map(o => ({
         resource: o.resource,

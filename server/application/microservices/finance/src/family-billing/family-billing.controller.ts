@@ -25,6 +25,7 @@ import { Request } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { buildRequestContext } from '../common/entities/base.entity';
 import {
   FamilyBillingService,
@@ -38,7 +39,7 @@ export class FamilyBillingController {
   constructor(private readonly familyBillingService: FamilyBillingService) {}
 
   @Get('schools/:schoolId/families/:familyId/open-invoices')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   async getFamilyOpenInvoices(
     @Param('schoolId') schoolId: string,
@@ -61,7 +62,7 @@ export class FamilyBillingController {
    * nothing (existing `/finance` prefix block).
    */
   @Get('schools/:schoolId/families/:familyId/summary')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   async getFamilySummary(
     @Param('schoolId') schoolId: string,

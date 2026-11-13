@@ -360,6 +360,27 @@ describe('UsersService', () => {
     });
   });
 
+  describe('getUserAssignments', () => {
+    it('returns every role per school, the stale entry of an old role change excluded', async () => {
+      mockDynamoDBClientService.query.mockResolvedValue({
+        items: [
+          { schoolId: 'school-1', role: 'Teacher', roles: ['Teacher', 'Accountant'], isActive: true },
+          { schoolId: 'school-2', role: 'Teacher', roles: ['Accountant'], isActive: true },
+          { schoolId: 'school-3', role: 'Parent', isActive: true },
+        ],
+      });
+      mockDynamoDBClientService.getItem.mockResolvedValue({ name: 'A School' });
+
+      const result = await service.getUserAssignments('user-123', mockContext);
+
+      expect(result).toEqual([
+        { schoolId: 'school-1', schoolName: 'A School', role: 'Teacher', roles: ['Teacher', 'Accountant'] },
+        { schoolId: 'school-2', schoolName: 'A School', role: 'Teacher', roles: ['Teacher'] },
+        { schoolId: 'school-3', schoolName: 'A School', role: 'Parent', roles: ['Parent'] },
+      ]);
+    });
+  });
+
   describe('getPreferences', () => {
     it('should return user preferences when found', async () => {
       mockDynamoDBClientService.getItem.mockResolvedValue(mockPreferences);

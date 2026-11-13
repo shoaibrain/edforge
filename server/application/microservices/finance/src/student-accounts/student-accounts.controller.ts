@@ -11,6 +11,7 @@ import { StatementsService } from '../statements/statements.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { Idempotent } from '../common/interceptors/idempotent.interceptor';
 import { SetOpeningBalanceDtoZ } from '../common/dto/zod-dtos';
@@ -33,7 +34,7 @@ export class StudentAccountsController {
   ) {}
 
   @Get()
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   async list(
     @Param('schoolId') schoolId: string,
@@ -68,7 +69,7 @@ export class StudentAccountsController {
    * order, so a later registration would see "summary" as an accountId.
    */
   @Get('summary')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   async summary(
     @Param('schoolId') schoolId: string,
@@ -115,7 +116,7 @@ export class StudentAccountsController {
    *   re-validation for internal callers
    */
   @Put(':accountId/opening-balance')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'manage', schoolIdParam: 'schoolId' })
   @Idempotent()
   async setOpeningBalance(

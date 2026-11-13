@@ -10,6 +10,7 @@ import { DashboardService, DashboardSummary } from './dashboard.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { buildRequestContext } from '../common/entities/base.entity';
 
 @Controller('finance/schools/:schoolId/dashboard')
@@ -18,7 +19,7 @@ export class DashboardController {
   constructor(private readonly dashboardService: DashboardService) {}
 
   @Get('summary')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   async getSummary(
     @Param('schoolId') schoolId: string,

@@ -10,6 +10,7 @@ import { CreditNotesService } from './credit-notes.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { CreateCreditNoteDtoZ, ApplyCreditNoteDtoZ } from '../common/dto/zod-dtos';
 import { buildRequestContext } from '../common/entities/base.entity';
 import type { CreditNote } from '@aibrains/shared-types';
@@ -20,7 +21,7 @@ export class CreditNotesController {
   constructor(private readonly creditNotesService: CreditNotesService) {}
 
   @Post()
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'create', schoolIdParam: 'schoolId' })
   async create(
     @Param('schoolId') schoolId: string,
@@ -33,7 +34,7 @@ export class CreditNotesController {
   }
 
   @Get()
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   async list(
     @Param('schoolId') schoolId: string,
@@ -54,7 +55,7 @@ export class CreditNotesController {
   }
 
   @Get(':id')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   async get(
     @Param('schoolId') schoolId: string,
@@ -67,7 +68,7 @@ export class CreditNotesController {
   }
 
   @Post(':id/apply')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'edit', schoolIdParam: 'schoolId' })
   async apply(
     @Param('schoolId') schoolId: string,
@@ -81,7 +82,7 @@ export class CreditNotesController {
   }
 
   @Delete(':id')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'delete', schoolIdParam: 'schoolId' })
   @HttpCode(HttpStatus.NO_CONTENT)
   async cancel(

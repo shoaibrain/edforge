@@ -9,6 +9,7 @@ import { RefundsService } from './refunds.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { CreateRefundRequestDtoZ, ApproveRefundDtoZ, RejectRefundDtoZ } from '../common/dto/zod-dtos';
 import { buildRequestContext } from '../common/entities/base.entity';
 import type { RefundRequest } from '@aibrains/shared-types';
@@ -19,7 +20,7 @@ export class RefundsController {
   constructor(private readonly refundsService: RefundsService) {}
 
   @Post()
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'create', schoolIdParam: 'schoolId' })
   async create(
     @Param('schoolId') schoolId: string,
@@ -32,7 +33,7 @@ export class RefundsController {
   }
 
   @Get()
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   async list(
     @Param('schoolId') schoolId: string,
@@ -51,7 +52,7 @@ export class RefundsController {
   }
 
   @Get(':id')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   async get(
     @Param('schoolId') schoolId: string,
@@ -64,7 +65,7 @@ export class RefundsController {
   }
 
   @Post(':id/approve')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'approve', schoolIdParam: 'schoolId' })
   async approve(
     @Param('schoolId') schoolId: string,
@@ -78,7 +79,7 @@ export class RefundsController {
   }
 
   @Post(':id/reject')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'approve', schoolIdParam: 'schoolId' })
   async reject(
     @Param('schoolId') schoolId: string,
@@ -92,7 +93,7 @@ export class RefundsController {
   }
 
   @Post(':id/process')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'edit', schoolIdParam: 'schoolId' })
   async process(
     @Param('schoolId') schoolId: string,
@@ -105,7 +106,7 @@ export class RefundsController {
   }
 
   @Post(':id/complete')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'edit', schoolIdParam: 'schoolId' })
   async complete(
     @Param('schoolId') schoolId: string,

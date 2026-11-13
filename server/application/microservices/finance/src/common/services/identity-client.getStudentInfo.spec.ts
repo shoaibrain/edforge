@@ -69,9 +69,41 @@ describe('finance IdentityClientService.getStudentInfo (#505a)', () => {
     expect(info?.gradeLevel).toBe('');
   });
 
+  it("carries the school academics reports, so callers can refuse another school's student (F-19)", async () => {
+    httpClient.get.mockResolvedValue({
+      data: { studentId: STUDENT_ID, schoolId: 'school-y', firstName: 'A', lastName: 'B' },
+    });
+
+    expect((await service.getStudentInfo(STUDENT_ID, ctx()))?.schoolId).toBe('school-y');
+  });
+
   it('transport failure still degrades to null', async () => {
     httpClient.get.mockRejectedValue(new Error('ECONNREFUSED'));
 
     await expect(service.getStudentInfo(STUDENT_ID, ctx())).resolves.toBeNull();
+  });
+
+  describe('strict (the F-19 checks, review N1/N2)', () => {
+    it('a 404 is null: after FIN-1.15, not at this school', async () => {
+      httpClient.get.mockRejectedValue({ response: { status: 404 } });
+      await expect(service.getStudentInfo(STUDENT_ID, ctx(), { strict: true })).resolves.toBeNull();
+    });
+
+    it.each([
+      ['a 5xx', { response: { status: 502 } }],
+      ['a 401', { response: { status: 401 } }],
+      ['a timeout', new Error('timeout of 10000ms exceeded')],
+    ])('%s is a retryable 503 IDENTITY_UNAVAILABLE, not "not in school"', async (_label, error) => {
+      httpClient.get.mockRejectedValue(error);
+      await expect(service.getStudentInfo(STUDENT_ID, ctx(), { strict: true })).rejects.toMatchObject({
+        status: 503,
+        response: expect.objectContaining({ code: 'IDENTITY_UNAVAILABLE' }),
+      });
+    });
+
+    it('without strict, every failure still degrades to null', async () => {
+      httpClient.get.mockRejectedValue({ response: { status: 502 } });
+      await expect(service.getStudentInfo(STUDENT_ID, ctx())).resolves.toBeNull();
+    });
   });
 });

@@ -161,7 +161,14 @@ export const bulkPreviewTotalsSchema = z.object({
 });
 export type BulkPreviewTotals = z.infer<typeof bulkPreviewTotalsSchema>;
 
-export const bulkSkipReasonEnum = z.enum(['duplicate', 'zero_total', 'agreement_blocked', 'no_applicable_fees']);
+export const bulkSkipReasonEnum = z.enum([
+  'duplicate',
+  'zero_total',
+  'agreement_blocked',
+  'no_applicable_fees',
+  /** The student belongs to another school (F-19). */
+  'student_not_in_school',
+]);
 export type BulkSkipReason = z.infer<typeof bulkSkipReasonEnum>;
 
 export const bulkSkippedStudentSchema = z.object({

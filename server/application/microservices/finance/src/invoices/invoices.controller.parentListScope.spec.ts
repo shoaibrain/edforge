@@ -11,6 +11,7 @@
 import { ForbiddenException } from '@nestjs/common';
 import { JobsDispatcherService } from '../bulk-ops/jobs-dispatcher.service';
 import { InvoicesController } from './invoices.controller';
+import { classifyFinanceAccess } from '../common/auth/finance-access';
 
 const SCHOOL_ID = '44444444-4444-4444-8444-444444444444';
 const OWN_CHILD = 'student-own-uuid';
@@ -38,10 +39,10 @@ function buildController(overrides: {
     listBySchoolAndGrade: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
   };
   const identityClient: any = {
-    getUserRole: jest
+    getFinanceAccess: jest
       .fn()
       .mockResolvedValue(
-        overrides.schoolRole === null ? null : { role: overrides.schoolRole ?? 'Parent' },
+        classifyFinanceAccess(overrides.schoolRole === null ? [] : [overrides.schoolRole ?? 'Parent']),
       ),
     getLinkedStudentIds: jest
       .fn()
@@ -125,6 +126,16 @@ describe('InvoicesController.list — parent scoping (reverify leak fix)', () =>
     expect(invoicesService.listBySchoolAndGrade).not.toHaveBeenCalled();
   });
 
+  it('a Staff user (billing:view, neither finance staff nor family) is refused the list (FIN-1.3)', async () => {
+    const { controller, invoicesService } = buildController({ schoolRole: 'Staff' });
+
+    await expect(callList(controller, tenant('TenantUser'), {})).rejects.toMatchObject({
+      response: { code: 'FINANCE_STAFF_REQUIRED' },
+    });
+    expect(invoicesService.list).not.toHaveBeenCalled();
+    expect(invoicesService.listForStudents).not.toHaveBeenCalled();
+  });
+
   it('staff role + gradeLevel still uses the GSI14 school-wide branch', async () => {
     const { controller, invoicesService } = buildController({ schoolRole: 'Accountant' });
 
@@ -139,7 +150,7 @@ describe('InvoicesController.list — parent scoping (reverify leak fix)', () =>
 
     await callList(controller, tenant('TenantAdmin'), { gradeLevel: '5' });
 
-    expect(identityClient.getUserRole).not.toHaveBeenCalled();
+    expect(identityClient.getFinanceAccess).not.toHaveBeenCalled();
     expect(invoicesService.listBySchoolAndGrade).toHaveBeenCalledTimes(1);
   });
   it('#348 — a Parent searching by invoice number stays scoped to their own children', async () => {

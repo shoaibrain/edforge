@@ -19,6 +19,8 @@ import {
   reconcile,
   expectedAmountDue,
   parseArgs,
+  parseStudentSchools,
+  countTransfers,
   csvRow,
   violationToCsv,
   countAppliedCreditNotes,
@@ -486,8 +488,102 @@ describe('reconcile — OPENING_LEGS_VS_COUNTER', () => {
   });
 });
 
+describe('reconcile — ACCOUNT_SCHOOL_MISMATCH (F-19)', () => {
+  const OTHER = 'school-2';
+  const at = (schoolId: string, previousSchoolIds: string[] = []) => ({ schoolId, previousSchoolIds });
+
+  it('flags every account of a student billed at two schools', () => {
+    const v = reconcile(
+      [account(), account({ accountId: 'acc-2', schoolId: OTHER })],
+      [],
+      [],
+    ).filter((x) => x.check === 'ACCOUNT_SCHOOL_MISMATCH');
+    expect(v.map((x) => [x.accountId, x.expected, x.actual])).toEqual([
+      ['acc-1', 1, 2],
+      ['acc-2', 1, 2],
+    ]);
+    expect(v[0].detail).toContain('2 schools');
+  });
+
+  it('with an academics snapshot, flags an account at a school the student does not attend', () => {
+    const v = reconcile([account()], [], [], [], undefined, new Map([[STUDENT, at(OTHER)]]));
+    expect(checks(v)).toEqual(['ACCOUNT_SCHOOL_MISMATCH']);
+    expect(v[0].detail).toContain(OTHER);
+  });
+
+  it('passes one account at the student\'s own school, with or without a snapshot', () => {
+    expect(reconcile([account()], [], [])).toEqual([]);
+    expect(reconcile([account()], [], [], [], undefined, new Map([[STUDENT, at(SCHOOL)]]))).toEqual([]);
+    expect(reconcile([account()], [], [], [], undefined, new Map([['someone-else', at(OTHER)]]))).toEqual([]);
+  });
+
+  it('a transfer is not a mismatch: accounts at the current school and at a school the student left', () => {
+    const accounts = [account(), account({ accountId: 'acc-2', schoolId: OTHER })];
+    const snapshot = new Map([[STUDENT, at(OTHER, [SCHOOL])]]);
+    expect(reconcile(accounts, [], [], [], undefined, snapshot)).toEqual([]);
+    expect(countTransfers(accounts, snapshot)).toBe(1);
+  });
+
+  it('a transferred student with an account only at the old school is not a mismatch', () => {
+    expect(reconcile([account()], [], [], [], undefined, new Map([[STUDENT, at(OTHER, [SCHOOL])]]))).toEqual([]);
+  });
+
+  it('history that does not cover every account school is still a mismatch', () => {
+    const accounts = [account(), account({ accountId: 'acc-2', schoolId: OTHER }), account({ accountId: 'acc-3', schoolId: 'school-3' })];
+    const snapshot = new Map([[STUDENT, at(OTHER, [SCHOOL])]]);
+    const v = reconcile(accounts, [], [], [], undefined, snapshot).filter((x) => x.check === 'ACCOUNT_SCHOOL_MISMATCH');
+    expect(v.map((x) => x.accountId)).toEqual(['acc-1', 'acc-2', 'acc-3', 'acc-3']);
+    expect(v[0].detail).toContain('enrollment history does not explain it');
+    expect(v[3].detail).toContain('never attended');
+    expect(countTransfers(accounts, snapshot)).toBe(0);
+  });
+
+  it('without a snapshot, two schools are flagged: a transfer cannot be told apart', () => {
+    const accounts = [account(), account({ accountId: 'acc-2', schoolId: OTHER })];
+    expect(reconcile(accounts, [], []).filter((x) => x.check === 'ACCOUNT_SCHOOL_MISMATCH')).toHaveLength(2);
+    expect(countTransfers(accounts)).toBe(0);
+  });
+
+  it('two students at different schools are not a mismatch', () => {
+    expect(reconcile([account(), account({ accountId: 'acc-2', studentId: 'student-2', schoolId: OTHER })], [], [])).toEqual([]);
+  });
+
+  it('reproduces the internal-dev shape: 3 students with accounts at two schools → 6 rows, one per account', () => {
+    const accounts = ['s-a', 's-b', 's-c'].flatMap((studentId, i) => [
+      account({ accountId: `x-${i}`, studentId }),
+      account({ accountId: `y-${i}`, studentId, schoolId: OTHER }),
+    ]);
+    const v = reconcile(accounts, [], []).filter((x) => x.check === 'ACCOUNT_SCHOOL_MISMATCH');
+    expect(new Set(v.map((x) => x.studentId)).size).toBe(3);
+    expect(v).toHaveLength(6);
+  });
+});
+
+describe('parseStudentSchools', () => {
+  it('reads an array or a map', () => {
+    const x = { schoolId: 'x', previousSchoolIds: [] };
+    expect(parseStudentSchools('[{"studentId":"s-1","schoolId":"x"}]')).toEqual(new Map([['s-1', x]]));
+    expect(parseStudentSchools('{"s-1":"x"}')).toEqual(new Map([['s-1', x]]));
+  });
+
+  it('reads the enrollment history in either form', () => {
+    const placed = { schoolId: 'x', previousSchoolIds: ['old'] };
+    expect(parseStudentSchools('[{"studentId":"s-1","schoolId":"x","previousSchoolIds":["old"]}]')).toEqual(new Map([['s-1', placed]]));
+    expect(parseStudentSchools('{"s-1":{"schoolId":"x","previousSchoolIds":["old"]}}')).toEqual(new Map([['s-1', placed]]));
+    expect(() => parseStudentSchools('[{"studentId":"s-1","schoolId":"x","previousSchoolIds":"old"}]')).toThrow(/previousSchoolIds/);
+  });
+
+  it('rejects an entry without a string studentId and schoolId', () => {
+    expect(() => parseStudentSchools('[{"studentId":"s-1"}]')).toThrow(/studentId and schoolId/);
+  });
+});
+
 describe('parseArgs', () => {
   const base = ['--table', 'edforge-finance-basic', '--region', 'ap-south-1'];
+
+  it('takes an optional academics snapshot', () => {
+    expect(parseArgs([...base, '--tenant', 't-1', '--student-schools', 'snap.json']).studentSchools).toBe('snap.json');
+  });
 
   it('accepts a single tenant', () => {
     expect(parseArgs([...base, '--tenant', 't-1'])).toEqual({

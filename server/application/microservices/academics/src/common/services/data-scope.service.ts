@@ -181,6 +181,56 @@ export class DataScopeService {
   }
 
   /**
+   * The students linked to the caller themselves, whatever role scope they
+   * hold at the school: children whose guardian record names the user, and a
+   * student record whose portal user is the user. A Teacher who is also a
+   * Parent gets their own children here, not their class; a Staff member who
+   * is also a Parent gets their children, not the school. Links are by user
+   * id only, never by email.
+   *
+   * Fail-closed: on any error, an empty student scope.
+   */
+  async resolveLinkedScope(
+    userId: string,
+    schoolId: string,
+    context: RequestContext,
+  ): Promise<DataScope> {
+    try {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      const studentIds = new Set<string>();
+      let startKey: Record<string, any> | undefined;
+      do {
+        const page = await this.dynamoDBClient.queryGSI<Student>(
+          client,
+          'GSI1',
+          GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
+          'STUDENT#',
+          'begins_with',
+          'entityType = :entityType',
+          { ':entityType': 'STUDENT' },
+          undefined,
+          1000,
+          true,
+          startKey,
+        );
+        for (const student of page.items) {
+          const isGuardian = student.guardians?.some(g => g.userId === userId) ?? false;
+          const isSelf = !!student.portalUserId && student.portalUserId === userId;
+          if (isGuardian || isSelf) studentIds.add(student.studentId);
+        }
+        startKey = page.lastEvaluatedKey
+          ? (JSON.parse(Buffer.from(page.lastEvaluatedKey, 'base64').toString()) as Record<string, any>)
+          : undefined;
+      } while (startKey);
+
+      return { type: 'student', schoolId, studentIds: [...studentIds], role: 'Linked' };
+    } catch (error: any) {
+      this.logger.error(`Linked scope resolution failed for ${userId}: ${error.message}`);
+      return { type: 'student', schoolId, studentIds: [], role: 'Linked' };
+    }
+  }
+
+  /**
    * Resolve a teacher's section scope by looking up their assigned sections
    * and the students enrolled in those sections.
    *

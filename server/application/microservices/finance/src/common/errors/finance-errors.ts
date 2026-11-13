@@ -5,6 +5,13 @@
  * Usage: throw new BadRequestException({ code: FinanceErrors.INVOICE_NOT_PAYABLE, message: '...' })
  */
 export const FinanceErrors = {
+  // Access: the route needs TenantAdmin or a finance-staff role at the school.
+  FINANCE_STAFF_REQUIRED: 'FINANCE_STAFF_REQUIRED',
+  // The student belongs to another school than the one in the URL (F-19).
+  STUDENT_NOT_IN_SCHOOL: 'STUDENT_NOT_IN_SCHOOL',
+  // Identity or academics could not be reached; nothing was written. Retry.
+  IDENTITY_UNAVAILABLE: 'IDENTITY_UNAVAILABLE',
+
   // Invoice errors
   INVOICE_NOT_FOUND: 'INVOICE_NOT_FOUND',
   INVOICE_NOT_PAYABLE: 'INVOICE_NOT_PAYABLE',

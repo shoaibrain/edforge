@@ -107,6 +107,7 @@ export class StudentsController {
     @Query('gradeLevel') gradeLevel: string,
     @Query('status') status: string,
     @Query('search') search: string,
+    @Query('linked') linked: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<StudentListResponseDto> {
@@ -119,7 +120,8 @@ export class StudentsController {
       context,
       limit ? parseInt(limit, 10) : 50,
       cursor,
-      { gradeLevel, status, search }
+      { gradeLevel, status, search },
+      { linkedOnly: linked === 'true' },
     );
 
     return {
