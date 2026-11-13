@@ -39,6 +39,7 @@ function authorizerContext(claims: Record<string, unknown>): Record<string, unkn
     email: claims.email ?? '',
     userRole: claims['custom:userRole'],
     tenantTier: claims['custom:tenantTier'],
+    issuerTrusted: 'true',
   };
 }
 
@@ -129,6 +130,17 @@ describe('handler — Sprint 1', () => {
           { from: '2026-04-01', to: '2026-04-14' }),
       );
       expect(r.statusCode).toBe(200);
+    });
+
+    it('authorizer context without a trusted issuer → 401', async () => {
+      const handler = freshHandler();
+      const base = evt('GET', '/analytics/fleet', tenantAdminA, { from: '2026-04-01', to: '2026-04-14' });
+      const event: APIGatewayProxyEvent = {
+        ...base,
+        requestContext: { authorizer: { ...base.requestContext.authorizer, issuerTrusted: 'false' } } as any,
+      };
+      const r = await handler(event);
+      expect(r.statusCode).toBe(401);
     });
 
     it('missing authorizer context → 401', async () => {
