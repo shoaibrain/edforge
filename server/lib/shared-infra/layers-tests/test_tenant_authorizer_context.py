@@ -1,0 +1,72 @@
+"""The tenant authorizer passes the verified claims analytics reads.
+
+Run: python -m pytest server/lib/shared-infra/layers-tests
+"""
+import importlib
+import json
+import os
+import sys
+
+HERE = os.path.dirname(__file__)
+sys.path.insert(0, os.path.join(HERE, '..', 'layers'))
+sys.path.insert(0, os.path.join(HERE, '..', 'Resources'))
+
+os.environ.setdefault('AWS_REGION', 'ap-south-1')
+os.environ.setdefault('AWS_DEFAULT_REGION', 'ap-south-1')
+os.environ.setdefault('POWERTOOLS_SERVICE_NAME', 'authorizer-test')
+os.environ['AUTHORIZER_ACCESS_ROLE'] = 'arn:aws:iam::000000000000:role/test'
+os.environ['IDP_DETAILS'] = json.dumps({'name': 'Cognito', 'trustedIdpParameterPath': '/edforge/tenant-idp/', 'issuerCheck': 'enforce'})
+
+tenant_authorizer = importlib.import_module('tenant_authorizer')
+
+CLAIMS = {
+    'sub': 'sub-1',
+    'cognito:username': 'user-1',
+    'custom:tenantId': 'tenant-1',
+    'custom:userRole': 'TenantAdmin',
+    'custom:tenantTier': 'basic',
+    'email': 'user@example.test',
+}
+
+
+class FakeIdp:
+    def __init__(self, result):
+        self.result = result
+
+    def validateJWT(self, event):
+        return self.result
+
+
+class FakeSts:
+    def assume_role(self, **kwargs):
+        return {'Credentials': {'AccessKeyId': 'a', 'SecretAccessKey': 's', 'SessionToken': 't'}}
+
+
+def call(monkeypatch, result):
+    monkeypatch.setattr(tenant_authorizer, 'idp_authorizer_service', FakeIdp(result))
+    monkeypatch.setattr(tenant_authorizer, 'sts_client', FakeSts())
+    monkeypatch.setattr(tenant_authorizer, 'get_api_key_value', lambda key_id: 'api-key')
+    monkeypatch.setattr(tenant_authorizer.auth_manager, 'getPolicyForUser', lambda *a: '{}')
+    return tenant_authorizer.lambda_handler(
+        {'authorizationToken': 'Bearer x.y.z', 'methodArn': 'arn:aws:execute-api:ap-south-1:000000000000:api123/prod/GET/analytics/x', 'headers': {}},
+        None,
+    )
+
+
+def test_context_carries_the_verified_claims(monkeypatch):
+    context = call(monkeypatch, dict(CLAIMS))['context']
+    assert context['sub'] == 'sub-1'
+    assert context['tenantId'] == 'tenant-1'
+    assert context['tenantTier'] == 'basic'
+    assert context['email'] == 'user@example.test'
+    assert context['userRole'] == 'TenantAdmin'
+    assert all(isinstance(v, str) for v in context.values())
+
+
+def test_a_refused_token_is_unauthorized(monkeypatch):
+    try:
+        call(monkeypatch, False)
+    except Exception as e:
+        assert str(e) == 'Unauthorized'
+    else:
+        raise AssertionError('expected Unauthorized')

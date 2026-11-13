@@ -6,6 +6,7 @@ import * as cdk from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import * as path from 'path';
 import * as logs from 'aws-cdk-lib/aws-logs';
+import { TENANT_IDP_PARAMETER_PATH, type AuthorizerIssuerCheck } from '../utilities/tenant-idp-parameter';
 
 interface ApiGatewayProps {
   lambdaEcsSaaSLayers: lambda.LayerVersion
@@ -13,6 +14,8 @@ interface ApiGatewayProps {
   apiKeyBasicTier: CustomApiKey
   apiKeyAdvancedTier: CustomApiKey
   apiKeyPremiumTier: CustomApiKey
+  /** How the authorizer treats a token from an unexpected issuer or audience. Default `warn`. */
+  issuerCheck?: AuthorizerIssuerCheck
 }
 
 export class ApiGateway extends Construct {
@@ -58,6 +61,13 @@ export class ApiGateway extends Construct {
           actions: ['apigateway:GET'],
           resources: [
             `arn:aws:execute-api:${cdk.Stack.of(this).region}:${cdk.Stack.of(this).account}:*`
+          ]
+        }),
+        new cdk.aws_iam.PolicyStatement({
+          actions: ['ssm:GetParametersByPath'],
+          resources: [
+            `arn:aws:ssm:${cdk.Stack.of(this).region}:${cdk.Stack.of(this).account}:parameter${TENANT_IDP_PARAMETER_PATH.replace(/\/$/, '')}`,
+            `arn:aws:ssm:${cdk.Stack.of(this).region}:${cdk.Stack.of(this).account}:parameter${TENANT_IDP_PARAMETER_PATH}*`
           ]
         })
       ]
@@ -112,7 +122,9 @@ export class ApiGateway extends Construct {
       }),
       environment: {
         IDP_DETAILS: JSON.stringify({
-          name: 'Cognito'
+          name: 'Cognito',
+          trustedIdpParameterPath: TENANT_IDP_PARAMETER_PATH,
+          issuerCheck: props.issuerCheck ?? 'warn'
         }),
         CORS_ALLOWED_ORIGINS: props.corsAllowedOrigins,
         ...{

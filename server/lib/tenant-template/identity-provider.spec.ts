@@ -124,3 +124,28 @@ describe('IdentityProvider — app client attribute permissions (FIN-H.1, S-01)'
     );
   });
 });
+
+describe('IdentityProvider — trusted IdP parameter (FIN-H.3)', () => {
+  it('publishes its pool and client under the tenant IdP path, named by the stack', () => {
+    const app = new App();
+    const stack = new Stack(app, 'tenant-template-stack-basic', { env: { account: '123456789012', region: 'ap-south-1' } });
+    new IdentityProvider(stack, 'IdentityProvider', {
+      tenantId: 'basic',
+      tier: 'BASIC',
+      clientAppUrl: 'https://edforge.app',
+      corsAllowedOrigins: 'https://edforge.app',
+      useFederation: 'false',
+    });
+    const template = Template.fromStack(stack);
+    const params = Object.values(template.findResources('AWS::SSM::Parameter')).map((r) => r.Properties);
+    expect(params).toHaveLength(1);
+    expect(params[0].Name).toBe('/edforge/tenant-idp/tenant-template-stack-basic');
+    const value = JSON.stringify(params[0].Value);
+    const pool = Object.keys(template.findResources('AWS::Cognito::UserPool'))[0];
+    const client = Object.keys(template.findResources('AWS::Cognito::UserPoolClient'))[0];
+    expect(value).toContain(pool);
+    expect(value).toContain(client);
+    expect(value).toContain('userPoolId');
+    expect(value).toContain('appClientId');
+  });
+});

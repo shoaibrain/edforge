@@ -30,10 +30,16 @@ jest.mock('@aws-sdk/s3-request-presigner', () => ({
 
 import type { APIGatewayProxyEvent } from 'aws-lambda';
 
-function makeJwt(claims: Record<string, unknown>): string {
-  const header = Buffer.from(JSON.stringify({ alg: 'RS256' })).toString('base64url');
-  const body = Buffer.from(JSON.stringify(claims)).toString('base64url');
-  return `${header}.${body}.sig`;
+/** What the shared authorizer puts in its context for a verified token with these claims. */
+function authorizerContext(claims: Record<string, unknown>): Record<string, unknown> {
+  return {
+    principalId: claims.sub,
+    sub: claims.sub,
+    tenantId: claims['custom:tenantId'],
+    email: claims.email ?? '',
+    userRole: claims['custom:userRole'],
+    tenantTier: claims['custom:tenantTier'],
+  };
 }
 
 function evt(
@@ -45,7 +51,7 @@ function evt(
   return {
     httpMethod: method,
     path,
-    headers: { Authorization: `Bearer ${makeJwt(claims)}` },
+    headers: { Authorization: 'Bearer unverified.token.value' },
     queryStringParameters: qs,
     pathParameters: null,
     body: null,
@@ -53,7 +59,7 @@ function evt(
     multiValueHeaders: {},
     multiValueQueryStringParameters: null,
     stageVariables: null,
-    requestContext: {} as any,
+    requestContext: { authorizer: authorizerContext(claims) } as any,
     resource: '',
   };
 }
@@ -125,11 +131,11 @@ describe('handler — Sprint 1', () => {
       expect(r.statusCode).toBe(200);
     });
 
-    it('missing Authorization → 401', async () => {
+    it('missing authorizer context → 401', async () => {
       const handler = freshHandler();
       const event: APIGatewayProxyEvent = {
         ...evt('GET', '/analytics/fleet', tenantAdminA, { from: '2026-04-01', to: '2026-04-14' }),
-        headers: {},
+        requestContext: {} as any,
       };
       const r = await handler(event);
       expect(r.statusCode).toBe(401);
