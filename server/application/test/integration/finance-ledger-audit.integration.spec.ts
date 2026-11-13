@@ -15,6 +15,7 @@ import { StudentAccountsService } from '../../microservices/finance/src/student-
 import { RefundsService } from '../../microservices/finance/src/refunds/refunds.service';
 import { FeeStructuresService } from '../../microservices/finance/src/fee-structures/fee-structures.service';
 import { DiscountRulesService } from '../../microservices/finance/src/discount-rules/discount-rules.service';
+import { LedgerAuditService } from '../../microservices/finance/src/audit/ledger-audit.service';
 import { DynamoDBClientService } from '../../microservices/finance/src/common/services/dynamodb-client.service';
 import { createInvoiceEntity } from '../../microservices/finance/src/common/entities/invoice.entity';
 import { localIsoDate } from '../../microservices/finance/src/common/utils/local-date.util';
@@ -45,6 +46,7 @@ describe('finance ledger audit rows (real local DynamoDB)', () => {
   let refundRequests: RefundsService;
   let fees: FeeStructuresService;
   let discounts: DiscountRulesService;
+  let auditQuery: LedgerAuditService;
   let studentSeq = 0;
   let invoiceSeq = 0;
 
@@ -183,6 +185,7 @@ describe('finance ledger audit rows (real local DynamoDB)', () => {
       { ...identity, validateSchoolExists: jest.fn().mockResolvedValue(true), getSchoolDetails: jest.fn().mockResolvedValue(null) },
     );
     discounts = new DiscountRulesService(ddb, events);
+    auditQuery = new LedgerAuditService(ddb);
   });
 
   afterAll(async () => {
@@ -461,6 +464,47 @@ describe('finance ledger audit rows (real local DynamoDB)', () => {
       const audit = await auditRows('DISCOUNT_RULE', rule.id);
       expect(audit.map(r => r.action)).toEqual(['discount_rule.created', 'discount_rule.updated', 'discount_rule.deleted']);
       expect(audit[1]).toMatchObject({ before: { description: null }, after: { description: 'Second child onward' } });
+    });
+  });
+
+  describe('FIN-4.7 audit query (the Sprint 4 demo)', () => {
+    it("lists a payment's history with actor, reason and amounts, pages it, and keeps it to the school", async () => {
+      const s = await newStudent();
+      const inv = await issuedInvoice(s, 3000);
+      const p = await payments.recordManualPayment(SCHOOL, { invoiceId: inv, gateway: 'cash', amount: 3000 } as any, ctx);
+      await payments.refund(SCHOOL, p.id, { amount: 1000, reason: 'Overcharged', idempotencyKey: randomUUID() }, ctx);
+      await payments.refund(SCHOOL, p.id, { amount: 2000, reason: 'Family withdrew', idempotencyKey: randomUUID() }, ctx);
+
+      const all = await auditQuery.list(SCHOOL, { entityType: 'PAYMENT', entityId: p.id }, ctx);
+      expect(all.items.map(e => [e.action, e.amount, e.reason ?? null])).toEqual([
+        ['payment.recorded', 3000, null],
+        ['payment.refunded', 1000, 'Overcharged'],
+        ['payment.refunded', 2000, 'Family withdrew'],
+      ]);
+      expect(all.items.every(e => e.actorId === ctx.userId && e.actorRole === 'TenantAdmin')).toBe(true);
+      expect(all.items[0]).not.toHaveProperty('entityKey');
+
+      const first = await auditQuery.list(SCHOOL, { entityType: 'PAYMENT', entityId: p.id, limit: 2 }, ctx);
+      expect(first.items).toHaveLength(2);
+      expect(first.hasMore).toBe(true);
+      const rest = await auditQuery.list(SCHOOL, { entityType: 'PAYMENT', entityId: p.id, limit: 2, cursor: first.lastEvaluatedKey }, ctx);
+      expect(rest.items.map(e => [e.action, e.amount])).toEqual([['payment.refunded', 2000]]);
+
+      const invoiceTrail = await auditQuery.list(SCHOOL, { entityType: 'INVOICE', entityId: inv }, ctx);
+      expect(invoiceTrail.items.map(e => e.action)).toEqual(['invoice.issued']);
+
+      const OTHER = 'dddddddd-4444-4444-8444-4444444444a4';
+      expect((await auditQuery.list(OTHER, { entityType: 'PAYMENT', entityId: p.id }, ctx)).items).toEqual([]);
+      expect((await auditQuery.list(OTHER, {}, ctx)).items).toEqual([]);
+      await books(s);
+    });
+
+    it("the school feed is newest first and holds only audit rows", async () => {
+      const feed = await auditQuery.list(SCHOOL, { limit: 100 }, ctx);
+      expect(feed.items.length).toBeGreaterThan(5);
+      const times = feed.items.map(e => e.occurredAt);
+      expect([...times].sort().reverse()).toEqual(times);
+      expect(feed.items.every(e => e.schoolId === SCHOOL && typeof e.action === 'string')).toBe(true);
     });
   });
 });

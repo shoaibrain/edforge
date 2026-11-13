@@ -54,6 +54,7 @@ import { DiscountRulesModule } from '../discount-rules/discount-rules.module';
 import { CreditNotesModule } from '../credit-notes/credit-notes.module';
 import { RefundsModule } from '../refunds/refunds.module';
 import { FinanceAuditModule } from '../audit/audit.module';
+import { LedgerAuditService } from '../audit/ledger-audit.service';
 import { BulkOperationsModule } from '../bulk-ops/bulk-ops.module';
 import { FinanceJobsService } from '../bulk-ops/finance-jobs.service';
 import { BulkInvoiceGenerateWorker } from '../bulk-ops/workers/bulk-invoice-generate.worker';
@@ -572,6 +573,12 @@ describe('Finance module wiring — DI graph completeness', () => {
     it('FinanceModule.imports contains FinanceAuditModule', () => {
       const imports = getModuleImports(FinanceModule);
       expect(imports).toContain(FinanceAuditModule);
+    });
+
+    it('FinanceAuditModule provides LedgerAuditService and its DynamoDBClientService dep (FIN-4.7)', () => {
+      const providers = getModuleProviders(FinanceAuditModule);
+      expect(providers).toContain(LedgerAuditService);
+      expect(providers).toContain(DynamoDBClientService);
     });
   });
 
