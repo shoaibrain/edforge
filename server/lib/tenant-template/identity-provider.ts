@@ -1,13 +1,15 @@
-import { aws_cognito, type StackProps, Tags } from 'aws-cdk-lib';
+import { aws_cognito, aws_ssm, Stack, type StackProps, Tags } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { type IdentityDetails } from '../interfaces/identity-details';
 import { isProdAccount } from '../utilities/account-guards';
+import { tenantIdpParameterName } from '../utilities/tenant-idp-parameter';
 
 interface IdentityProviderStackProps extends StackProps {
   tenantId: string
   tier: string
   clientAppUrl: string // EdForge application URL for email templates
   corsAllowedOrigins: string // Comma-separated origins for Cognito callback URLs
+  /** Reserved for per-tenant federated IdP linking (V1_DEFERRED); it does not enable self sign-up. */
   useFederation: string
   /**
    * When true, the pool sends account email via Amazon SES (`EmailSendingAccount`
@@ -60,13 +62,17 @@ export class IdentityProvider extends Construct {
       autoVerify: { email: true },
       // Note: Advanced Security Mode disabled (OFF is default when not specified)
       // For production, consider enabling ENFORCED with aws_cognito.StandardThreatProtectionMode.FULL
-      selfSignUpEnabled: props.useFederation.toLowerCase() === 'true',
+      // FIN-H.5: users are created only through admin APIs (identity service,
+      // tenant provisioner), whatever useFederation says.
+      selfSignUpEnabled: false,
       // Deletion protection in prod blocks accidental pool deletion
       // (operator typo, console misclick). Gated on prod account so UAT
       // teardown via cleanup.sh remains unblocked.
       deletionProtection: isProdAccount(),
 
       accountRecovery: aws_cognito.AccountRecovery.EMAIL_ONLY,
+      // FIN-H.4: a new email takes effect only once its code is confirmed.
+      keepOriginal: { email: true },
       standardAttributes: {
         email: {
           required: true,
@@ -197,15 +203,19 @@ export class IdentityProvider extends Construct {
     // env flag controls both sides (the grant emission there, this pool's
     // EmailConfiguration flip above).
 
+    // S-01: the app client may write standard attributes only. The custom
+    // attributes carry authorization data and are written only through admin
+    // APIs (identity users.service, the tenant provisioner).
     const writeAttributes = new aws_cognito.ClientAttributes()
-      .withStandardAttributes({ email: true })
-      .withCustomAttributes('tenantId', 'userRole', 'apiKey', 'tenantTier', 'tenantName');
+      .withStandardAttributes({ email: true });
 
     // CRITICAL: readAttributes must be explicitly configured for custom attributes
     // to be included in JWT tokens. Without this, tokens won't contain custom attributes
     // even if writeAttributes is set and users have the attributes.
+    // emailVerified puts email_verified in the ID token; email-based scope
+    // fallbacks require it (FIN-H.4).
     const readAttributes = new aws_cognito.ClientAttributes()
-      .withStandardAttributes({ email: true })
+      .withStandardAttributes({ email: true, emailVerified: true })
       .withCustomAttributes('tenantId', 'userRole', 'apiKey', 'tenantTier', 'tenantName');
 
     // Build callback URLs from CORS allowed origins
@@ -249,5 +259,15 @@ export class IdentityProvider extends Construct {
         appClientId: this.tenantUserPoolClient.userPoolClientId
       }
     };
+
+    // FIN-H.3: the shared API authorizer accepts only the pools and clients published here.
+    new aws_ssm.StringParameter(this, 'TrustedIdpParameter', {
+      parameterName: tenantIdpParameterName(Stack.of(this).stackName),
+      stringValue: Stack.of(this).toJsonString({
+        userPoolId: this.tenantUserPool.userPoolId,
+        appClientId: this.tenantUserPoolClient.userPoolClientId,
+      }),
+      description: 'User pool and app client the tenant API authorizer accepts tokens from',
+    });
   }
 }

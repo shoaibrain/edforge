@@ -600,7 +600,7 @@ export class AnalyticsStack extends cdk.Stack {
         ANALYTICS_TABLE_NAME: this.analyticsTable.tableName,
         USER_SESSION_EVENTS_TABLE_NAME: this.userSessionEventsTable.tableName,
         EXPORT_BUCKET_NAME: this.exportBucket.bucketName,
-        SYSTEM_ADMIN_EMAILS: '',
+        SYSTEM_ADMIN_USER_IDS: '',
         CORS_ALLOWED_ORIGIN: '*',
         // A-WS2.T3: identity table for tenant-settings resolver. V1 BASIC only.
         IDENTITY_TABLE_NAME: 'edforge-identity-basic',
@@ -1234,6 +1234,13 @@ export class AnalyticsStack extends cdk.Stack {
     //   rollup errors      > 0
     //   report aggregator  > 0   (CSV generation halted)
     //   janitors           > 2   (a single failed run is caught by the next cron)
+    //   trusted IdP set    > 0   the API authorizer could not load, or loaded
+    //                            an empty, trusted identity-provider set
+    //                            (EdForge/Auth AuthorizerTrustedSetMissing).
+    //                            Analytics refuses every request while this
+    //                            holds; in enforce mode the whole API does.
+    //                            Kept here because the account alarm budget
+    //                            (C0.4) has no free slot.
     // FILL(…, 0) turns "no invocations this period" into 0 instead of
     // INSUFFICIENT_DATA, so the whole expression evaluates whenever any one
     // function is quiet. All terms are re-read at a 15-minute period, the
@@ -1243,10 +1250,10 @@ export class AnalyticsStack extends cdk.Stack {
     const analyticsFunctionsErrorsAlarm = new cloudwatch.Alarm(this, 'AnalyticsFunctionsErrorsAlarm', {
       alarmName: 'edforge-analytics-functions-errors',
       alarmDescription:
-        'An analytics Lambda is erroring or the aggregator dead-lettered an event in the last 15 minutes (aggregator, rollup, report aggregator: any error; job janitors: more than 2 in 15 min). Check the function logs; redrive the DLQ if needed.',
+        'An analytics Lambda is erroring, the aggregator dead-lettered an event, or the API authorizer had no trusted identity-provider set in the last 15 minutes (aggregator, rollup, report aggregator, trusted IdP set: any; job janitors: more than 2 in 15 min). Check the function logs and the /edforge/tenant-idp/ SSM parameters; redrive the DLQ if needed.',
       metric: new cloudwatch.MathExpression({
         expression:
-          'FILL(agg, 0) + FILL(dlq, 0) + FILL(rollup, 0) + FILL(report, 0) + IF(FILL(iemis, 0) > 2, 1, 0) + IF(FILL(fin, 0) > 2, 1, 0)',
+          'FILL(agg, 0) + FILL(dlq, 0) + FILL(rollup, 0) + FILL(report, 0) + IF(FILL(iemis, 0) > 2, 1, 0) + IF(FILL(fin, 0) > 2, 1, 0) + FILL(idp, 0)',
         usingMetrics: {
           agg: errorsMetric.with({ period: period15, statistic: 'Sum' }),
           dlq: dlqNewMessagesMetric,
@@ -1254,6 +1261,12 @@ export class AnalyticsStack extends cdk.Stack {
           report: reportAggregatorErrors,
           iemis: janitorErrors,
           fin: financeJanitorErrors,
+          idp: new cloudwatch.Metric({
+            namespace: 'EdForge/Auth',
+            metricName: 'AuthorizerTrustedSetMissing',
+            statistic: 'Sum',
+            period: period15,
+          }),
         },
         period: period15,
         label: 'Analytics function errors',

@@ -78,6 +78,17 @@ describe('JwtStrategy.validate', () => {
     const ctx = await strategy.validate({ ...basePayload, 'custom:userRole': input });
     expect(ctx.globalRole).toBe(expected);
   });
+
+  it.each([
+    [true, true],
+    ['true', true],
+    [false, false],
+    ['false', false],
+    [undefined, false],
+  ])('maps email_verified %s → emailVerified %s', async (input, expected) => {
+    const ctx = await strategy.validate({ ...basePayload, email_verified: input });
+    expect(ctx.emailVerified).toBe(expected);
+  });
 });
 
 /**

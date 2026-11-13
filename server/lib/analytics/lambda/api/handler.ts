@@ -16,7 +16,7 @@ import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { randomUUID } from 'crypto';
 import { AnalyticsService } from './analytics-service';
-import { extractClaims, AuthorizationError } from './jwt-claims';
+import { claimsFromAuthorizer, AuthorizationError } from './jwt-claims';
 import {
   requireOwnTenantOrSystemAdmin,
   requireSystemAdmin,
@@ -152,9 +152,7 @@ export const handler = async (
   }
 
   try {
-    const claims = extractClaims(
-      event.headers?.Authorization || event.headers?.authorization,
-    );
+    const claims = claimsFromAuthorizer(event.requestContext?.authorizer);
     const matched = route(event.httpMethod, event.path);
     if (!matched) return json(404, { error: 'Not found' });
 

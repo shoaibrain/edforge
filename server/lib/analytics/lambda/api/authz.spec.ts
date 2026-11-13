@@ -18,26 +18,29 @@ function mk(overrides: Partial<JwtClaims> = {}): JwtClaims {
 }
 
 beforeEach(() => {
-  process.env.SYSTEM_ADMIN_EMAILS = 'sysadmin@example.com,ops@example.com';
+  process.env.SYSTEM_ADMIN_USER_IDS = 'sysadmin-sub, ops-sub';
 });
 
 afterEach(() => {
-  delete process.env.SYSTEM_ADMIN_EMAILS;
+  delete process.env.SYSTEM_ADMIN_USER_IDS;
 });
 
 describe('isSystemAdmin', () => {
-  it('true when email is in SYSTEM_ADMIN_EMAILS', () => {
-    expect(isSystemAdmin(mk({ email: 'sysadmin@example.com' }))).toBe(true);
+  it('true when the user id is in SYSTEM_ADMIN_USER_IDS', () => {
+    expect(isSystemAdmin(mk({ userId: 'sysadmin-sub' }))).toBe(true);
+    expect(isSystemAdmin(mk({ userId: 'ops-sub' }))).toBe(true);
   });
   it('false otherwise', () => {
     expect(isSystemAdmin(mk())).toBe(false);
   });
-  it('lowercases for comparison', () => {
-    expect(isSystemAdmin(mk({ email: 'OPS@EXAMPLE.COM' }))).toBe(true);
-  });
-  it('empty SYSTEM_ADMIN_EMAILS → nobody is admin', () => {
-    process.env.SYSTEM_ADMIN_EMAILS = '';
+  it('an email no longer grants it (FIN-H.4)', () => {
+    process.env.SYSTEM_ADMIN_USER_IDS = 'sysadmin@example.com';
     expect(isSystemAdmin(mk({ email: 'sysadmin@example.com' }))).toBe(false);
+  });
+  it('empty SYSTEM_ADMIN_USER_IDS → nobody is admin', () => {
+    process.env.SYSTEM_ADMIN_USER_IDS = '';
+    expect(isSystemAdmin(mk({ userId: 'sysadmin-sub' }))).toBe(false);
+    expect(isSystemAdmin(mk({ userId: '' }))).toBe(false);
   });
 });
 
@@ -53,7 +56,7 @@ describe('requireOwnTenantOrSystemAdmin', () => {
   it('SystemAdmin bypasses tenant check', () => {
     expect(() =>
       requireOwnTenantOrSystemAdmin(
-        mk({ email: 'sysadmin@example.com', tenantId: 'tenant-B' }),
+        mk({ userId: 'sysadmin-sub', tenantId: 'tenant-B' }),
         'tenant-A',
       ),
     ).not.toThrow();
@@ -66,7 +69,7 @@ describe('requireSystemAdmin', () => {
   });
   it('allows SystemAdmin', () => {
     expect(() =>
-      requireSystemAdmin(mk({ email: 'sysadmin@example.com' })),
+      requireSystemAdmin(mk({ userId: 'sysadmin-sub' })),
     ).not.toThrow();
   });
 });
