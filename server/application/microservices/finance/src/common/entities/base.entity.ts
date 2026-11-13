@@ -77,6 +77,10 @@ export const EntityKeyBuilder = {
   invoice: (schoolId: string, invoiceId: string): string =>
     `INVOICE#${schoolId}#${invoiceId}`,
 
+  /** One fee billed for one period to one student (the period guard's write-time backstop). */
+  invoicePeriodClaim: (schoolId: string, studentId: string, feeStructureId: string, billingPeriodKey: string): string =>
+    `INVOICE_PERIOD#${schoolId}#${studentId}#${feeStructureId}#${billingPeriodKey}`,
+
   /** One row per issued-out invoice number at a school; its existence is the uniqueness check. */
   invoiceNumber: (schoolId: string, invoiceNumber: string): string =>
     `INVOICE_NUMBER#${schoolId}#${invoiceNumber}`,

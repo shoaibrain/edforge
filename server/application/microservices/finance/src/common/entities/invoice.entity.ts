@@ -94,6 +94,8 @@ export interface InvoiceEntity extends BaseEntity {
   billingPeriod?: string;
   /** `normaliseBillingPeriod(billingPeriod)`: what the duplicate guard compares. */
   billingPeriodKey?: string;
+  /** The INVOICE_PERIOD claim rows written with this invoice; released when it is cancelled or written off. */
+  periodClaimKeys?: string[];
   lineItems: InvoiceLineItemData[];
   subtotal: number;
   taxTotal: number;
