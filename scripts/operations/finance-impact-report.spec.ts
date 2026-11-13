@@ -140,6 +140,19 @@ describe('finance impact report', () => {
       expect(siblingOverProrate(r)).toEqual([expect.objectContaining({ recordId: 'inv-1', amount: 10800 })]);
     });
 
+    it('ignores a line that kept its pro-rate beside the rule (written since FIN-2.4)', () => {
+      const r = rows({
+        feeStructures: fees,
+        invoices: [
+          invoice({
+            enrollmentId: 'enr-1',
+            lineItems: [{ ...line('tuition', 'sibling_discount:10% sibling; Pro-rated for mid-term enrollment'), proRateDiscount: 6000 }],
+          }),
+        ],
+      });
+      expect(siblingOverProrate(r)).toEqual([]);
+    });
+
     it('ignores operator invoices, drafts and pro-rate lines without a sibling rule', () => {
       const r = rows({
         feeStructures: fees,
@@ -147,6 +160,7 @@ describe('finance impact report', () => {
           invoice({ invoiceId: 'op', lineItems: [line('tuition', 'sibling_discount:x')] }),
           invoice({ invoiceId: 'draft', enrollmentId: 'e', status: 'draft', lineItems: [line('tuition', 'sibling_discount:x')] }),
           invoice({ invoiceId: 'pr', enrollmentId: 'e', lineItems: [line('tuition', 'Pro-rated for mid-term enrollment')] }),
+          invoice({ invoiceId: 'combined', enrollmentId: 'e', lineItems: [{ ...line('tuition', 'sibling_discount:x; Pro-rated for mid-term enrollment'), proRateDiscount: 6000 }] }),
         ],
       });
       expect(siblingOverProrate(r)).toEqual([]);

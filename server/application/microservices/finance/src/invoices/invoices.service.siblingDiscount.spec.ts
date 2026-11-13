@@ -6,8 +6,8 @@
  *   - rule matrix: percentage/fixed math, per-line maxDiscountAmount cap,
  *     clamp-to-line-subtotal, minSiblings gate, applicableFeeTypes gate
  *   - precedence: agreement > rule (agreement lines exempt; suppressed
- *     covered feeTypes never re-discounted) and rule > manual (rule
- *     REPLACES the operator discount — authority order, NOT max())
+ *     covered feeTypes never re-discounted); a rule ADDS to the operator
+ *     discount, capped at the line (owner decision 2026-11-12, FIN-2.4)
  *   - determinism: highest priority wins, ties → lowest ruleId
  *   - tax math: discount participates in per-line after-discount tax
  *   - graceful degrade: count-resolver hard failure / rule-fetch failure →
@@ -270,7 +270,7 @@ describe('InvoicesService — sibling discount evaluator (FB-5.2)', () => {
   // Precedence
   // ────────────────────────────────────────────────────────────────────
 
-  it('rule REPLACES a larger operator manual discount — precedence is authority order, not max()', async () => {
+  it('a rule ADDS to an operator manual discount (owner decision, FIN-2.4)', async () => {
     siblingRules = [siblingRule()];
 
     await service.generate(
@@ -280,10 +280,25 @@ describe('InvoicesService — sibling discount evaluator (FB-5.2)', () => {
     );
 
     const tuition = lineByFs(putEntity(), 'fs-1');
-    // Rule 10% (100) WINS over the larger manual 300.
-    expect(tuition.discount).toBe(100);
-    expect(tuition.discountReason).toBe('sibling_discount:Sibling 10%');
+    // Manual 300 + rule 10% (100).
+    expect(tuition.discount).toBe(400);
+    expect(tuition.discountReason).toBe('sibling_discount:Sibling 10%; Principal waiver');
     expect(tuition.discountRuleId).toBe('rule-1');
+  });
+
+  it('manual + rule never exceed the line subtotal', async () => {
+    siblingRules = [siblingRule()];
+
+    await service.generate(
+      SCHOOL_ID,
+      makeDto({ discounts: [{ feeStructureId: 'fs-1', amount: 950, reason: 'Principal waiver' }] }),
+      ctx,
+    );
+
+    const tuition = lineByFs(putEntity(), 'fs-1');
+    // 950 + 100 = 1,050 on a 1,000 line → capped at 1,000.
+    expect(tuition.discount).toBe(1000);
+    expect(tuition.total).toBe(0);
   });
 
   it('a manual discount on a NON-matching line survives untouched', async () => {

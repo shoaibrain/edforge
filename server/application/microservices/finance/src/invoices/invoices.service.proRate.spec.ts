@@ -242,6 +242,59 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
     expect(lineByFs(putEntity(), 'fs-annual')).toMatchObject({ discount: 12000, total: 0 });
   });
 
+  it('F-09: a sibling rule is priced on the pro-rated base and keeps the pro-rate (12,000 → 5,400)', async () => {
+    siblingRules = [siblingRule()];
+    await service.generate(SCHOOL_ID, makeDto(), ctx);
+    const line = lineByFs(putEntity(), 'fs-annual');
+    expect(line).toMatchObject({ amount: 12000, proRateDiscount: 6000, discount: 6600, total: 5400, discountRuleId: 'rule-1' });
+    expect(line.discountReason).toBe(`sibling_discount:Sibling 10%; Pro-rated for mid-term enrollment (${MID_YEAR})`);
+  });
+
+  it('F-09: on the webhook path the given pro-rate survives the rule too', async () => {
+    siblingRules = [siblingRule()];
+    await service.generate(
+      SCHOOL_ID,
+      makeDto({ enrollmentId: 'enr-3', proRateDiscounts: [{ feeStructureId: 'fs-annual', amount: 6000, reason: 'Pro-rated for mid-term enrollment (2026-07-02)' }] }),
+      ctx,
+    );
+    expect(lineByFs(putEntity(), 'fs-annual')).toMatchObject({ discount: 6600, total: 5400 });
+  });
+
+  it('F-09: the rule adds to an operator discount, on the pro-rated base (owner decision)', async () => {
+    siblingRules = [siblingRule()];
+    await service.generate(SCHOOL_ID, makeDto({ discounts: [{ feeStructureId: 'fs-annual', amount: 1000, reason: 'Hardship' }] }), ctx);
+    const line = lineByFs(putEntity(), 'fs-annual');
+    // 12,000 − 6,000 pro-rate = 6,000; − 1,000 hardship − 600 (10% of 6,000) = 4,400.
+    expect(line).toMatchObject({ proRateDiscount: 6000, discount: 7600, total: 4400 });
+    expect(line.discountReason).toBe(`sibling_discount:Sibling 10%; Pro-rated for mid-term enrollment (${MID_YEAR}); Hardship`);
+  });
+
+  it('F-09: operator discount + rule are capped at the pro-rated base', async () => {
+    siblingRules = [siblingRule({ type: 'fixed', value: 2000 })];
+    await service.generate(SCHOOL_ID, makeDto({ discounts: [{ feeStructureId: 'fs-annual', amount: 5000, reason: 'Hardship' }] }), ctx);
+    // pro-rated base 6,000; 5,000 + 2,000 = 7,000 → capped at 6,000.
+    expect(lineByFs(putEntity(), 'fs-annual')).toMatchObject({ proRateDiscount: 6000, discount: 12000, total: 0 });
+  });
+
+  it('F-09: a full-year student gets the rule added to an operator discount, on the full fee', async () => {
+    siblingRules = [siblingRule()];
+    identityClient.getStudentInfo.mockResolvedValue({
+      studentId: STUDENT_ID, firstName: 'A', lastName: 'B', gradeLevel: '4', enrollmentDate: '2025-12-01',
+    });
+    await service.generate(SCHOOL_ID, makeDto({ discounts: [{ feeStructureId: 'fs-annual', amount: 1000, reason: 'Hardship' }] }), ctx);
+    const line = lineByFs(putEntity(), 'fs-annual');
+    // No pro-rate: 12,000 − 1,000 − 1,200 (10% of 12,000) = 9,800.
+    expect(line.proRateDiscount ?? 0).toBe(0);
+    expect(line).toMatchObject({ discount: 2200, total: 9800 });
+    expect(line.discountReason).toBe('sibling_discount:Sibling 10%; Hardship');
+  });
+
+  it('F-09: a fixed rule larger than the pro-rated base floors the line at 0', async () => {
+    siblingRules = [siblingRule({ type: 'fixed', value: 9000 })];
+    await service.generate(SCHOOL_ID, makeDto(), ctx);
+    expect(lineByFs(putEntity(), 'fs-annual')).toMatchObject({ discount: 12000, total: 0 });
+  });
+
   it('enrollment webhook: the pro-rate it computed from its own term is used as given', async () => {
     await service.generate(
       SCHOOL_ID,
