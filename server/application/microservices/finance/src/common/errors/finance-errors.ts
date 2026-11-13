@@ -163,6 +163,8 @@ export const FinanceErrors = {
 
   // Concurrency
   CONCURRENT_UPDATE: 'CONCURRENT_UPDATE',
+  // One change would touch more records than a single DynamoDB transaction holds (100).
+  TRANSACTION_TOO_LARGE: 'TRANSACTION_TOO_LARGE',
 } as const;
 
 export type FinanceErrorCode = typeof FinanceErrors[keyof typeof FinanceErrors];

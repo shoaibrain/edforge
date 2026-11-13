@@ -312,6 +312,78 @@ describe('finance ledger audit rows (real local DynamoDB)', () => {
     });
   });
 
+  describe('FIN-4.3 review fix: a 20-student reversal fits one transaction', () => {
+    // Worst case from the Sprint 4 review: every leg's invoice was part-paid,
+    // then written off, so each leg adds an extra ledger entry on reversal.
+    async function twentyLegPaymentOnWrittenOffInvoices() {
+      const legs: { student: Student; invoiceId: string }[] = [];
+      for (let i = 0; i < 20; i++) {
+        const student = await newStudent();
+        legs.push({ student, invoiceId: await issuedInvoice(student, 1000) });
+      }
+      const p = await payments.recordManualPayment(
+        SCHOOL,
+        {
+          gateway: 'cash',
+          amount: 20 * 400,
+          idempotencyKey: randomUUID(),
+          applications: legs.map(l => ({ invoiceId: l.invoiceId, amount: 400 })),
+        } as any,
+        ctx,
+      );
+      for (const l of legs) {
+        await invoices.update(SCHOOL, l.invoiceId, { status: 'overdue' } as any, ctx);
+        await invoices.update(SCHOOL, l.invoiceId, { status: 'written_off', notes: 'Uncollectable' } as any, ctx);
+      }
+      return { p, legs };
+    }
+
+    function countTransactItems(): { max: () => number; restore: () => void } {
+      const ddb = (payments as any).dynamoDBClient;
+      const sizes: number[] = [];
+      const original = ddb.transactWrite.bind(ddb);
+      const spy = jest.spyOn(ddb, 'transactWrite').mockImplementation(async (c: any, items: any) => {
+        sizes.push(items.length);
+        return original(c, items);
+      });
+      return { max: () => Math.max(...sizes), restore: () => spy.mockRestore() };
+    }
+
+    it('voiding it writes one audit row with every share, within 100 items, and the books hold', async () => {
+      const { p, legs } = await twentyLegPaymentOnWrittenOffInvoices();
+      const counter = countTransactItems();
+      try {
+        await payments.voidPayment(SCHOOL, p.id, 'cheque returned', ctx);
+        expect(counter.max()).toBeLessThanOrEqual(100);
+      } finally {
+        counter.restore();
+      }
+      const voided = (await auditRows('PAYMENT', p.id)).filter(r => r.action === 'payment.voided');
+      expect(voided).toHaveLength(1);
+      expect(voided[0].amount).toBe(8000);
+      expect(voided[0].studentId).toBeUndefined();
+      expect(voided[0].refs.studentIds).toHaveLength(20);
+      expect(voided[0].after.shares).toHaveLength(20);
+      for (const l of legs) await books(l.student);
+    });
+
+    it('refunding it with its idempotency key writes one audit row, within 100 items, and the books hold', async () => {
+      const { p, legs } = await twentyLegPaymentOnWrittenOffInvoices();
+      const counter = countTransactItems();
+      try {
+        await payments.refund(SCHOOL, p.id, { amount: 8000, reason: 'Family withdrew all students', idempotencyKey: randomUUID() }, ctx);
+        expect(counter.max()).toBeLessThanOrEqual(100);
+      } finally {
+        counter.restore();
+      }
+      const refunded = (await auditRows('PAYMENT', p.id)).filter(r => r.action === 'payment.refunded');
+      expect(refunded).toHaveLength(1);
+      expect(refunded[0]).toMatchObject({ amount: 8000, reason: 'Family withdrew all students' });
+      expect(refunded[0].after.shares).toHaveLength(20);
+      for (const l of legs) await books(l.student);
+    });
+  });
+
   describe('FIN-4.4 issue, cancel and write-off', () => {
     it('issuing writes invoice.issued with the debit; cancelling a posted invoice writes invoice.cancelled', async () => {
       const s = await newStudent();
