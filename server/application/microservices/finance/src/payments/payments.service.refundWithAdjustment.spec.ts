@@ -196,6 +196,22 @@ describe('PaymentsService.refund — price_reduced (FIN-5.7)', () => {
     });
   });
 
+  it('is refused when it would hand back more than the invoice still holds as paid', async () => {
+    const { service, dynamoDBClient } = makeService(payment(), invoice({ status: 'partially_paid', amountPaid: 1000, amountDue: 3000 }));
+    await expect(service.refund(SCHOOL, 'pay-1', req({ amount: 1000.01 }), ctx)).rejects.toMatchObject({
+      status: 400,
+      response: { code: 'INVOICE_NOT_ADJUSTABLE', params: { amountPaid: 1000, amount: 1000.01 } },
+    });
+    expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('hands back exactly what the invoice holds as paid', async () => {
+    const { service, dynamoDBClient } = makeService(payment(), invoice({ status: 'partially_paid', amountPaid: 1000, amountDue: 3000 }));
+    await service.refund(SCHOOL, 'pay-1', req({ amount: 1000 }), ctx);
+    const inv = tx(dynamoDBClient).find(i => i.Update?.Key?.entityKey === `INVOICE#${SCHOOL}#inv-1`).Update;
+    expect(inv.ExpressionAttributeValues).toMatchObject({ ':amountPaid': 0, ':amountCredited': 1000, ':amountDue': 3000 });
+  });
+
   it.each(['cancelled', 'written_off'])('is refused when the invoice is %s', async (status) => {
     const { service, dynamoDBClient } = makeService(payment(), invoice({ status: status as any }));
     await expect(service.refund(SCHOOL, 'pay-1', req(), ctx)).rejects.toMatchObject({
