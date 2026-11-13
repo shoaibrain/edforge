@@ -166,6 +166,8 @@ export function siblingOverProrate(rows: Rows): Candidate[] {
     for (const li of inv.lineItems ?? []) {
       if (!proRate.has(li.feeStructureId)) continue;
       if (typeof li.discountReason !== 'string' || !li.discountReason.startsWith('sibling_discount:')) continue;
+      // Since FIN-2.4 the rule keeps the pro-rate beside it and records it; only older lines lost it.
+      if ((li.proRateDiscount ?? 0) > 0) continue;
       out.push({
         finding: 'SIBLING_OVER_PRORATE',
         recordId: inv.invoiceId,

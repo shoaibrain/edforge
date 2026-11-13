@@ -1267,17 +1267,17 @@ export class InvoicesService {
    * Precedence (epic §3.3: agreement > discount rule > manual discount):
    *   - Agreement-covered feeTypes are exempt by construction — their
    *     standard lines were suppressed before this runs.
-   *   - A matching rule REPLACES any operator-supplied manual discount on
-   *     the line. Precedence is authority order, not max(): the school's
-   *     configured rule is the governing instrument even when the manual
-   *     figure was larger (pinned by spec).
+   *   - A matching rule ADDS to any operator-supplied manual discount on
+   *     the line, both priced on the pro-rated base and together capped at
+   *     it (owner decision 2026-11-12, FIN-2.4; this replaced "rule
+   *     replaces manual"). Pinned by spec.
    *
    * Rule selection per line: `count >= minSiblings` (count includes the
    * subject student — see SiblingCountResolver) AND
    * `feeType ∈ applicableFeeTypes`. Multiple matches: highest `priority`
    * value wins, ties broken by lowest discountRuleId for determinism.
    *
-   * Math: percentage → base×value/100; fixed → value per line.
+   * Math: percentage → (pro-rated base)×value/100; fixed → value per line.
    * `maxDiscountAmount` caps PER LINE — a per-invoice cap would make the
    * result depend on line ordering; per-line keeps every line figure
    * self-contained like the rest of the line math. The discount is also
@@ -1378,19 +1378,25 @@ export class InvoicesService {
         );
         if (!rule) continue;
 
+        // F-09 (owner decision 2026-11-12): pro-rating lowers the base the rule
+        // is priced on and stays on the line; the rule adds to any operator
+        // discount, and the two together never exceed the pro-rated base.
         const base = li.amount * li.quantity;
-        const raw = rule.type === 'percentage' ? (base * rule.value) / 100 : rule.value;
+        const proRate = Math.min(li.proRateDiscount ?? 0, base);
+        const proRatedBase = base - proRate;
+        const manual = Math.max(0, (li.discount ?? 0) - proRate);
+        const raw = rule.type === 'percentage' ? (proRatedBase * rule.value) / 100 : rule.value;
         const capped =
           rule.maxDiscountAmount !== undefined && rule.maxDiscountAmount !== null
             ? Math.min(raw, rule.maxDiscountAmount)
             : raw;
-        const discount = Math.round(Math.min(capped, base) * 100) / 100;
+        const discount = Math.round((proRate + Math.min(manual + capped, proRatedBase)) * 100) / 100;
 
         const afterDiscount = base - discount;
         const taxAmount = afterDiscount > 0 ? Math.round(afterDiscount * li.taxRate) / 100 : 0;
 
         li.discount = discount;
-        li.discountReason = `sibling_discount:${rule.name}`;
+        li.discountReason = [`sibling_discount:${rule.name}`, li.discountReason].filter(Boolean).join('; ');
         li.discountRuleId = rule.discountRuleId;
         li.taxAmount = Math.round(taxAmount * 100) / 100;
         li.total = Math.round((afterDiscount + taxAmount) * 100) / 100;
