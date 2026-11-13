@@ -130,20 +130,24 @@ const AD_MONTHS = [
   'july', 'august', 'september', 'october', 'november', 'december',
 ];
 
-/** Spellings schools use for the BS months, besides the converter's own names. */
+/**
+ * Spellings schools use for the BS months, besides the converter's own names:
+ * romanisations, and the everyday Nepali forms ("साउन", "कात्तिक", "पुस")
+ * alongside the formal ones.
+ */
 const BS_MONTH_ALIASES: Record<string, number> = {
-  baisakh: 1, baisak: 1, vaishakh: 1, baishak: 1,
-  jeth: 2, jyeshtha: 2, jestha: 2,
-  asar: 3, ashar: 3, asadh: 3, ashad: 3,
-  saun: 4, sawan: 4, shravan: 4, srawan: 4, sharwan: 4,
-  bhadau: 5, bhadra: 5,
-  asoj: 6, ashoj: 6, aswin: 6,
-  kartik: 7, kartick: 7,
-  mansir: 8, mangshir: 8, marga: 8,
-  push: 9, paush: 9, pous: 9, poush: 9,
-  magh: 10,
-  phagun: 11, fagun: 11, phalgun: 11,
-  chait: 12, chaitra: 12, chaitr: 12,
+  baisakh: 1, baisak: 1, vaishakh: 1, baishak: 1, baishakh: 1, 'बैशाख': 1, 'वैशाख': 1,
+  jeth: 2, jyeshtha: 2, jestha: 2, jeshtha: 2, 'जेठ': 2, 'जेष्ठ': 2, 'ज्येष्ठ': 2,
+  asar: 3, ashar: 3, asadh: 3, ashad: 3, ashadh: 3, 'असार': 3, 'आषाढ': 3, 'असाढ': 3,
+  saun: 4, sawan: 4, shravan: 4, srawan: 4, sharwan: 4, shrawn: 4, shraawan: 4, shrawan: 4, 'साउन': 4, 'श्रावण': 4,
+  bhadau: 5, bhadra: 5, bhado: 5, 'भदौ': 5, 'भाद्र': 5,
+  asoj: 6, ashoj: 6, aswin: 6, ashwin: 6, 'असोज': 6, 'आश्विन': 6,
+  kartik: 7, kartick: 7, kattik: 7, 'कात्तिक': 7, 'कार्तिक': 7,
+  mansir: 8, mangsir: 8, marga: 8, mangshir: 8, 'मंसिर': 8, 'मङ्सिर': 8,
+  push: 9, paush: 9, pous: 9, poush: 9, 'पुस': 9, 'पौष': 9,
+  magh: 10, 'माघ': 10,
+  phagun: 11, fagun: 11, phalgun: 11, falgun: 11, 'फागुन': 11, 'फाल्गुन': 11,
+  chait: 12, chaitra: 12, chaitr: 12, 'चैत': 12, 'चैत्र': 12,
 };
 
 function bsMonthIndex(word: string): number | undefined {
@@ -168,13 +172,39 @@ function overlaps(a: DateRange, b: DateRange): boolean {
   return a.start <= b.end && b.start <= a.end;
 }
 
-const QUARTER_WORDS: Record<string, number> = {
-  'first term': 1, 'second term': 2, 'third term': 3, 'fourth term': 4,
-  'term 1': 1, 'term 2': 2, 'term 3': 3, 'term 4': 4,
-  'q1': 1, 'q2': 2, 'q3': 3, 'q4': 4,
-  'quarter 1': 1, 'quarter 2': 2, 'quarter 3': 3, 'quarter 4': 4,
-  'first quarter': 1, 'second quarter': 2, 'third quarter': 3, 'fourth quarter': 4,
+const ORDINALS: Record<string, number> = {
+  first: 1, second: 2, third: 3, fourth: 4,
+  '1st': 1, '2nd': 2, '3rd': 3, '4th': 4,
+  '1': 1, '2': 2, '3': 3, '4': 4,
+  i: 1, ii: 2, iii: 3, iv: 4,
 };
+
+/**
+ * A term or quarter label: "Q1", "Quarter 2", "Term III", "Term-1",
+ * "First Term", "1st Terminal", "Third Quarter", optionally followed by a year
+ * ("Q1 2082", "First Term 2082/83") or the months it covers ("Q3 (Jul-Sep)").
+ */
+function quarterOf(text: string): number | undefined {
+  const words = text.replace(/[()[\],]/g, ' ').replace(/-/g, ' ').split(' ').filter(Boolean);
+  let index: number | undefined;
+  let rest: string[] = [];
+  const [w0, w1] = words;
+  const q = /^q([1-4])$/.exec(w0 ?? '');
+  if (q) {
+    index = Number(q[1]);
+    rest = words.slice(1);
+  } else if ((w0 === 'quarter' || w0 === 'term' || w0 === 'terminal') && w1 && ORDINALS[w1]) {
+    index = ORDINALS[w1];
+    rest = words.slice(2);
+  } else if (w0 && ORDINALS[w0] && (w1 === 'term' || w1 === 'terminal' || w1 === 'quarter')) {
+    index = ORDINALS[w0];
+    rest = words.slice(2);
+  }
+  if (!index) return undefined;
+  // What may follow: a year ("2082", "2082/83"), or the months covered.
+  const allowed = rest.every(w => /^\d{4}(\/\d{2,4})?$/.test(w) || AD_MONTHS.some(m => m.startsWith(w) && w.length >= 3) || !!bsMonthIndex(w));
+  return allowed ? index : undefined;
+}
 
 export type BilledPeriod =
   | { kind: 'quarter'; index: number; range: DateRange }
@@ -189,10 +219,10 @@ export type BilledPeriod =
  */
 export function billedPeriodOf(label: string | undefined, year: ProRateYear): BilledPeriod | undefined {
   if (!label) return undefined;
-  const text = normaliseBillingPeriod(label).replace(/[–—]/g, '-');
+  const text = normaliseBillingPeriod(label);
   if (!text) return undefined;
 
-  const quarter = QUARTER_WORDS[text];
+  const quarter = quarterOf(text);
   if (quarter) return { kind: 'quarter', index: quarter, range: quartersOf(year)[quarter - 1] };
 
   // "2083-03" / "2026/08": a year from 2070 is a BS year (BS 2070 is AD
@@ -205,15 +235,21 @@ export function billedPeriodOf(label: string | undefined, year: ProRateYear): Bi
     return range && { kind: 'month', range };
   }
 
-  const match = /^(\S+?)[\s,/-]*(\d{4})?$/u.exec(text);
-  if (!match) return undefined;
-  const [, word, yearText] = match;
+  // A month word with an optional year, either side: "Shrawan 2082",
+  // "2082 Shrawan", "Shrawan 2082/83", "Shrawan (2082)", "Aug 26".
+  const words = text.replace(/[()[\],]/g, ' ').split(' ').filter(Boolean);
+  const yearWords = words.filter(w => /^\d{4}(\/\d{2,4})?$/.test(w) || /^\d{2}$/.test(w));
+  const monthWords = words.filter(w => !yearWords.includes(w));
+  if (monthWords.length !== 1 || yearWords.length > 1) return undefined;
+  const [word] = monthWords;
+  const yearText = yearWords[0];
   const window: DateRange = { start: year.startDate, end: year.endDate };
 
   const bs = bsMonthIndex(word);
   if (bs) {
+    if (yearText && yearText.length === 2) return undefined;
     const candidates = yearText
-      ? [Number(yearText)]
+      ? [Number(yearText.slice(0, 4))]
       : [gregorianToBs(year.startDate).year, gregorianToBs(year.endDate).year];
     for (const y of candidates) {
       const range = bsMonthRange(y, bs);
@@ -225,12 +261,13 @@ export function billedPeriodOf(label: string | undefined, year: ProRateYear): Bi
   const adWord = AD_MONTHS.findIndex(m => m === word || (word.length >= 3 && m.startsWith(word)));
   if (adWord >= 0) {
     const month = adWord + 1;
-    const candidates = yearText
-      ? [Number(yearText)]
+    const explicit = yearText ? (yearText.length === 2 ? 2000 + Number(yearText) : Number(yearText.slice(0, 4))) : undefined;
+    const candidates = explicit
+      ? [explicit]
       : [Number(year.startDate.slice(0, 4)), Number(year.endDate.slice(0, 4))];
     for (const y of candidates) {
       const range = adMonthRange(y, month);
-      if (yearText || overlaps(range, window)) return { kind: 'month', range };
+      if (explicit || overlaps(range, window)) return { kind: 'month', range };
     }
   }
   return undefined;
@@ -320,6 +357,7 @@ export function planProRate(
 
   for (const fee of flagged) {
     let window: DateRange | undefined;
+    let termNote: string | undefined;
     if (fee.frequency === 'annual') {
       window = { start: year.startDate, end: year.endDate };
     } else if (fee.frequency === 'quarterly') {
@@ -330,6 +368,20 @@ export function planProRate(
     } else if (fee.frequency === 'monthly') {
       if (period.kind === 'joining') window = monthContaining(joinDate, year);
       else if (labelled?.kind === 'month') window = labelled.range;
+      else if (labelled?.kind === 'quarter') {
+        // A monthly fee billed under a term label: in the term the student
+        // joined, it is the join month's charge, from the join date; the
+        // term's earlier months are before joining and owe nothing.
+        const term = labelled.range;
+        if (term.start <= joinDate && joinDate <= term.end) {
+          const month = monthContaining(joinDate, year);
+          window = month;
+          termNote = `monthly fee under a term: the join month (${month.start} to ${month.end}) only; `
+            + `the term's months before ${joinDate} are not billed`;
+        } else {
+          window = term;
+        }
+      }
     }
 
     if (!window) {
@@ -359,7 +411,9 @@ export function planProRate(
       plan.discounts.push({
         feeStructureId: fee.feeStructureId,
         amount,
-        reason: `Pro-rated: joined ${joinDate}, billed ${window.start} to ${window.end} from the join date`,
+        reason: termNote
+          ? `Pro-rated: joined ${joinDate}, ${termNote}`
+          : `Pro-rated: joined ${joinDate}, billed ${window.start} to ${window.end} from the join date`,
       });
     }
   }
