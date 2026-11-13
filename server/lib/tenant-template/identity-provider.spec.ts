@@ -170,3 +170,19 @@ describe('IdentityProvider — email change needs verification (FIN-H.4)', () =>
     expect(props.AutoVerifiedAttributes).toEqual(['email']);
   });
 });
+
+describe('IdentityProvider — no self sign-up (FIN-H.5)', () => {
+  it.each(['true', 'false'])('only admins create users (federation %s)', (useFederation) => {
+    const app = new App();
+    const stack = new Stack(app, 'TenantStack', { env: { account: '123456789012', region: 'ap-south-1' } });
+    new IdentityProvider(stack, 'IdentityProvider', {
+      tenantId: 'basic',
+      tier: 'BASIC',
+      clientAppUrl: 'https://edforge.app',
+      corsAllowedOrigins: 'https://edforge.app',
+      useFederation,
+    });
+    const pool = Object.values(Template.fromStack(stack).findResources('AWS::Cognito::UserPool'))[0].Properties;
+    expect(pool.AdminCreateUserConfig.AllowAdminCreateUserOnly).toBe(true);
+  });
+});
