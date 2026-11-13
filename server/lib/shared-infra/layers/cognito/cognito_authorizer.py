@@ -33,20 +33,29 @@ def _fetch_jwks(user_pool_id):
     return json.loads(response.decode('utf-8'))['keys']
 
 
+TRUSTED_SET_MISSING_METRIC = 'AuthorizerTrustedSetMissing'
+TRUSTED_SET_MISSING_REASONS = ('trusted identity providers unavailable', 'trusted identity providers empty')
+
+
 def _emit_metric(name, mode, reason):
     # CloudWatch embedded metric format: one log line, no extra IAM.
+    metrics = [{
+        'Namespace': METRIC_NAMESPACE,
+        'Dimensions': [['Mode'], ['Mode', 'Reason']],
+        'Metrics': [{'Name': name, 'Unit': 'Count'}],
+    }]
+    line = {'Mode': mode, 'Reason': reason, name: 1}
+    if reason in TRUSTED_SET_MISSING_REASONS:
+        # Dimensionless, so one alarm term covers both reasons in both modes.
+        metrics.append({
+            'Namespace': METRIC_NAMESPACE,
+            'Dimensions': [[]],
+            'Metrics': [{'Name': TRUSTED_SET_MISSING_METRIC, 'Unit': 'Count'}],
+        })
+        line[TRUSTED_SET_MISSING_METRIC] = 1
     print(json.dumps({
-        '_aws': {
-            'Timestamp': int(time.time() * 1000),
-            'CloudWatchMetrics': [{
-                'Namespace': METRIC_NAMESPACE,
-                'Dimensions': [['Mode'], ['Mode', 'Reason']],
-                'Metrics': [{'Name': name, 'Unit': 'Count'}],
-            }],
-        },
-        'Mode': mode,
-        'Reason': reason,
-        name: 1,
+        '_aws': {'Timestamp': int(time.time() * 1000), 'CloudWatchMetrics': metrics},
+        **line,
     }))
 
 
