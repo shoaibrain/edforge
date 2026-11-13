@@ -90,6 +90,7 @@ class Runner {
     endpoint: string,
     body?: unknown,
     token?: string,
+    extraHeaders: Record<string, string> = {},
   ): Promise<AxiosResponse<T> | null> {
     const started = Date.now();
     try {
@@ -100,6 +101,7 @@ class Runner {
           Authorization: `Bearer ${token || this.token}`,
           'Content-Type': 'application/json',
           'X-Synthetic-Run-Id': this.runId,
+          ...extraHeaders,
         },
         data: body,
         validateStatus: () => true,
@@ -208,6 +210,9 @@ class Runner {
           dueDate: today,
           metadata,
         },
+        undefined,
+        // Single invoice create requires a key (FIN-2.13).
+        { 'Idempotency-Key': randomUUID() },
       );
       if (invRes && invRes.status >= 200 && invRes.status < 300) {
         this.created.invoiceId = (invRes.data as any)?.invoiceId;
