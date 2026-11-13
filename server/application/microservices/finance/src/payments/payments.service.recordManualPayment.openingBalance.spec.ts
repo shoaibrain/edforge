@@ -173,8 +173,8 @@ function getAccountUpdate(mocks: Mocks): any {
   // appended to the transactWrite items by the service after the payment
   // Put + invoice apply.
   const items = mocks.dynamoDBClient.transactWrite.mock.calls[0][1];
-  // Order in tx: [payment Put, invoice apply, ...composite (ledger Puts + account Update)]
-  return items[items.length - 1].Update;
+  // Order in tx: [payment Put, invoice apply, ...composite (ledger Puts + account Update), audit Put]
+  return items.filter((i: any) => i.Update).pop().Update;
 }
 
 beforeEach(() => {

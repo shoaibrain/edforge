@@ -27,6 +27,7 @@ import {
   createDiscountRuleSchema,
   updateDiscountRuleSchema,
   setOpeningBalanceSchema,
+  ledgerAuditQuerySchema,
 } from '@aibrains/shared-types';
 
 // Fee Structure DTOs
@@ -100,3 +101,5 @@ const cancelAgreementSchema = z.object({
 
 export class ActivateAgreementDtoZ extends createZodDto(activateAgreementSchema) {}
 export class CancelAgreementDtoZ extends createZodDto(cancelAgreementSchema) {}
+
+export class LedgerAuditQueryDtoZ extends createZodDto(ledgerAuditQuerySchema) {}

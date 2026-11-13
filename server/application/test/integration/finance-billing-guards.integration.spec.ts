@@ -14,7 +14,7 @@ import { FeeStructuresService } from '../../microservices/finance/src/fee-struct
 import { StudentAccountsService } from '../../microservices/finance/src/student-accounts/student-accounts.service';
 import { SequenceService } from '../../microservices/finance/src/common/services/sequence.service';
 import { assertBooks } from './finance-books';
-import { financeAuditStub, financeEventsStub, financeIdentityStub } from './finance-stubs';
+import { financeEventsStub, financeIdentityStub } from './finance-stubs';
 
 const ENDPOINT = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566';
 const TABLE = `edforge-finance-guards-${Date.now()}`;
@@ -76,7 +76,7 @@ describe('billing guards on DynamoDB Local (FIN-2.5, FIN-2.9)', () => {
     });
     const events = financeEventsStub();
     fees = new FeeStructuresService(ddb, events, identity);
-    const accounts = new StudentAccountsService(ddb, identity, financeAuditStub());
+    const accounts = new StudentAccountsService(ddb, identity);
     invoices = new InvoicesService(
       ddb,
       events,

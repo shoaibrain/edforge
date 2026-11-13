@@ -30,7 +30,7 @@ import { createInvoiceEntity } from '../../microservices/finance/src/common/enti
 import { EntityKeyBuilder } from '../../microservices/finance/src/common/entities/base.entity';
 import { localIsoDate } from '../../microservices/finance/src/common/utils/local-date.util';
 import { assertBooks, readBooks, type BooksLocation } from './finance-books';
-import { STUB_TIME_ZONE, financeAuditStub, financeEventsStub, financeIdentityStub } from './finance-stubs';
+import { STUB_TIME_ZONE, financeEventsStub, financeIdentityStub } from './finance-stubs';
 
 const ENDPOINT = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566';
 const TABLE = `edforge-finance-property-${Date.now()}`;
@@ -135,7 +135,7 @@ describe('finance books hold under random operation sequences (real local Dynamo
       nextInvoiceNumber: jest.fn(),
       nextReceiptNumber: jest.fn(async () => `RCP-PROP-${String(++receipt).padStart(5, '0')}`),
     } as any;
-    accounts = new StudentAccountsService(ddb, identity, financeAuditStub());
+    accounts = new StudentAccountsService(ddb, identity);
     invoices = new InvoicesService(
       ddb,
       events,

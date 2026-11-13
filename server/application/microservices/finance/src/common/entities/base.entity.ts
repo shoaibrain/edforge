@@ -52,7 +52,9 @@ export type FinanceEntityType =
   // LILI-BUG #501 — per-payment idempotency sentinel:
   | 'PAYMENT_IDEMPOTENCY'
   | 'REFUND_IDEMPOTENCY'
-  | 'TENANT_TIMEZONE';
+  | 'TENANT_TIMEZONE'
+  // FIN-4.1 — durable money audit trail (D-12):
+  | 'FINANCE_AUDIT';
 
 /**
  * Entity key builders for consistent key generation
@@ -323,6 +325,10 @@ export interface RequestContext {
   tenantId: string;
   email: string;
   role: string;
+  /** The finance-staff role FinanceStaffGuard admitted the caller under at this school. */
+  schoolRole?: string;
+  /** The request's correlation id (X-Correlation-Id, else generated), as on every log line. */
+  correlationId?: string;
   schoolId?: string;
   jwtToken: string;
   username?: string;
@@ -365,6 +371,8 @@ export function buildRequestContext(
   req: {
     headers: { authorization?: string; 'user-agent'?: string; 'x-forwarded-for'?: string };
     ip?: string;
+    correlationId?: string;
+    financeSchoolRole?: string;
   },
   schoolId?: string,
 ): RequestContext {
@@ -381,6 +389,8 @@ export function buildRequestContext(
     tenantId: tenant.tenantId,
     email: tenant.email,
     role: tenant.globalRole,
+    ...(req.financeSchoolRole ? { schoolRole: req.financeSchoolRole } : {}),
+    ...(req.correlationId ? { correlationId: req.correlationId } : {}),
     jwtToken: req.headers.authorization?.replace('Bearer ', '') || '',
     username: tenant.username,
     schoolId,

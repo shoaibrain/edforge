@@ -3,7 +3,8 @@ import * as os from 'os';
 import * as path from 'path';
 import { App, Stack } from 'aws-cdk-lib';
 import { Template, Match } from 'aws-cdk-lib/assertions';
-import { LambdaService, withoutReservedLambdaEnv } from './lambda-service';
+import { RetentionDays } from 'aws-cdk-lib/aws-logs';
+import { LambdaService, serviceLogRetention, withoutReservedLambdaEnv } from './lambda-service';
 
 /**
  * C1.6 — one Lambda function per service, sized for a CPU-bound Nest
@@ -105,5 +106,22 @@ describe('LambdaService (C1.6)', () => {
   it('sets 30-day log retention on the function log group', () => {
     const { t } = synth();
     t.hasResourceProperties('Custom::LogRetention', { RetentionInDays: 30 });
+  });
+});
+
+describe('LambdaService log retention (FIN-4.11, D-12)', () => {
+  function synthWith(serviceName: string, logRetention?: RetentionDays) {
+    const asset = fs.mkdtempSync(path.join(os.tmpdir(), 'edforge-lambda-asset-'));
+    fs.writeFileSync(path.join(asset, 'index.js'), 'exports.handler = async () => ({ statusCode: 200 });');
+    const stack = new Stack(new App(), 'T', { env: { account: '111111111111', region: 'ap-south-1' } });
+    new LambdaService(stack, `${serviceName}-Lambda`, { serviceName, tier: 'basic', assetPath: asset, environment: {}, logRetention });
+    return Template.fromStack(stack);
+  }
+
+  it('finance keeps 7 years; identity and academics stay at one month', () => {
+    expect(serviceLogRetention('finance')).toBe(RetentionDays.SEVEN_YEARS);
+    expect(serviceLogRetention('identity')).toBe(RetentionDays.ONE_MONTH);
+    expect(serviceLogRetention('academics')).toBe(RetentionDays.ONE_MONTH);
+    synthWith('finance', serviceLogRetention('finance')).hasResourceProperties('Custom::LogRetention', { RetentionInDays: 2557 });
   });
 });

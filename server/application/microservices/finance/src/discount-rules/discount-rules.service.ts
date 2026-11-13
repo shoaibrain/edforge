@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { buildAuditPut, pickAuditFields } from '../common/entities/finance-ledger-audit.entity';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { FinanceEventsService } from '../common/services/finance-events.service';
 import { DiscountRuleEntity, createDiscountRuleEntity } from '../common/entities/discount-rule.entity';
@@ -43,7 +44,17 @@ export class DiscountRulesService {
 
     const entity = createDiscountRuleEntity(context.tenantId, schoolId, dto, context.userId);
 
-    await this.dynamoDBClient.putItem(client, entity);
+    await this.dynamoDBClient.putItemWithAudit(
+      client,
+      entity,
+      buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+        action: 'discount_rule.created',
+        subjectType: 'DISCOUNT_RULE',
+        subjectId: entity.discountRuleId,
+        schoolId,
+        after: { type: entity.type, value: entity.value, isActive: entity.isActive },
+      }, context),
+    );
 
     this.logger.log(
       `DiscountRuleCreated: tenantId=${context.tenantId}, schoolId=${schoolId}, id=${entity.discountRuleId}`,
@@ -158,10 +169,11 @@ export class DiscountRulesService {
     };
     const exprNames: Record<string, string> = { '#v': 'version' };
 
+    // Aliased: `name` and `value` are DynamoDB reserved words.
     for (const [key, value] of updateFields) {
-      const attrKey = `:${key}`;
-      setParts.push(`${key} = ${attrKey}`);
-      exprValues[attrKey] = value;
+      setParts.push(`#f_${key} = :f_${key}`);
+      exprNames[`#f_${key}`] = key;
+      exprValues[`:f_${key}`] = value;
     }
 
     // If name or priority changed, update GSI1SK
@@ -172,7 +184,7 @@ export class DiscountRulesService {
       exprValues[':gsi1sk'] = `DISCOUNT_RULE#${String(newPriority).padStart(3, '0')}#${newName.toUpperCase()}`;
     }
 
-    const updated = await this.dynamoDBClient.updateItem<DiscountRuleEntity>(
+    const updated = await this.dynamoDBClient.updateItemWithAudit<DiscountRuleEntity>(
       client,
       context.tenantId,
       entityKey,
@@ -180,6 +192,14 @@ export class DiscountRulesService {
       exprValues,
       '#v = :currentVersion',
       exprNames,
+      buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+        action: 'discount_rule.updated',
+        subjectType: 'DISCOUNT_RULE',
+        subjectId: discountRuleId,
+        schoolId,
+        before: pickAuditFields(existing, updateFields.map(([k]) => k)),
+        after: Object.fromEntries(updateFields),
+      }, context),
     );
 
     this.logger.log(
@@ -215,7 +235,7 @@ export class DiscountRulesService {
     }
 
     // Soft delete: set isActive=false and update GSI1SK to move out of active queries
-    const updated = await this.dynamoDBClient.updateItem<DiscountRuleEntity>(
+    const updated = await this.dynamoDBClient.updateItemWithAudit<DiscountRuleEntity>(
       client,
       context.tenantId,
       entityKey,
@@ -230,6 +250,14 @@ export class DiscountRulesService {
       },
       '#v = :currentVersion',
       { '#v': 'version' },
+      buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+        action: 'discount_rule.deleted',
+        subjectType: 'DISCOUNT_RULE',
+        subjectId: discountRuleId,
+        schoolId,
+        before: { isActive: existing.isActive },
+        after: { isActive: false },
+      }, context),
     );
 
     this.logger.log(

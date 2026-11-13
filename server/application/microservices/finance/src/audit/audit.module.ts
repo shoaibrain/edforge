@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { AuthModule } from '@app/auth';
 import { FinanceAuditController } from './audit.controller';
+import { LedgerAuditController } from './ledger-audit.controller';
+import { LedgerAuditService } from './ledger-audit.service';
 import { FinanceAuditService } from '../common/services/finance-audit.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -35,8 +37,8 @@ import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
  */
 @Module({
   imports: [AuthModule],
-  controllers: [FinanceAuditController],
-  providers: [FinanceAuditService, DynamoDBClientService, IdentityClientService, PermissionGuard, FinanceStaffGuard],
+  controllers: [FinanceAuditController, LedgerAuditController],
+  providers: [FinanceAuditService, LedgerAuditService, DynamoDBClientService, IdentityClientService, PermissionGuard, FinanceStaffGuard],
   exports: [FinanceAuditService],
 })
 export class FinanceAuditModule {}

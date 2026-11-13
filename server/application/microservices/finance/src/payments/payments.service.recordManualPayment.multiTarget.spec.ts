@@ -232,6 +232,30 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+describe('recordManualPayment — FIN-4.2 audit rows at the largest request', () => {
+  it('a 20-leg payment across 20 students carries 20 audit rows and stays within 100 transaction items', async () => {
+    const students = Array.from({ length: 20 }, (_, i) => `${String(i).padStart(8, '9')}-1111-4111-8111-111111111111`);
+    const invoices = students.map((sid, i) =>
+      makeInvoice(`${String(i).padStart(8, 'f')}-aaaa-4aaa-8aaa-aaaaaaaaaaaa`, sid, { dueDate: `2026-07-${String(i + 1).padStart(2, '0')}` }),
+    );
+    const { service, mocks } = buildService({ invoices, accounts: students.map(sid => makeAccount(sid)) });
+    await service.recordManualPayment(
+      SCHOOL_ID,
+      multiDto({
+        applications: invoices.map(inv => ({ invoiceId: inv.invoiceId, amount: 1000 })),
+        amount: 20000,
+        idempotencyKey: '66666666-eeee-4eee-8eee-666666666666',
+      }),
+      ctx,
+    );
+    const items = mocks.dynamoDBClient.transactWrite.mock.calls[0][1];
+    const audits = items.filter((i: any) => i.Put?.Item?.entityType === 'FINANCE_AUDIT');
+    expect(audits).toHaveLength(20);
+    expect(new Set(audits.map((a: any) => a.Put.Item.studentId)).size).toBe(20);
+    expect(items.length).toBeLessThanOrEqual(100);
+  });
+});
+
 describe('recordManualPayment — FB-4.4 multi-target composition', () => {
   it('one transactWrite: [payment Put, 3 invoice applies in canonical order, S1 group (ledger+update), S2 group (ledger+update)]', async () => {
     const { service, mocks } = buildService(threeInvoiceFixture());
@@ -241,7 +265,11 @@ describe('recordManualPayment — FB-4.4 multi-target composition', () => {
     const items = mocks.dynamoDBClient.transactWrite.mock.calls[0][1];
 
     // 1 payment + 3 invoice applies + (2 ledger + 1 update for S1) + (1 ledger + 1 update for S2)
-    expect(items).toHaveLength(9);
+    // + 1 audit row per student (FIN-4.2)
+    expect(items).toHaveLength(11);
+    expect(items[9].Put.Item).toMatchObject({ entityType: 'FINANCE_AUDIT', studentId: STUDENT_1, amount: 1500 });
+    expect(items[10].Put.Item).toMatchObject({ entityType: 'FINANCE_AUDIT', studentId: STUDENT_2, amount: 1500 });
+    expect(items[9].Put.Item.refs.invoiceIds).toEqual([INVOICE_A, INVOICE_B]);
     expect(items[0].Put?.Item?.entityType).toBe('PAYMENT');
     expect(items[0].Put?.ConditionExpression).toBe('attribute_not_exists(entityKey)');
 

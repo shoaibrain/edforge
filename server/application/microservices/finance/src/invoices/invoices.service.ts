@@ -1,3 +1,4 @@
+import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import {
   InternalServerErrorException,
   Injectable,
@@ -3664,8 +3665,25 @@ export class InvoicesService {
     const releaseItems = ending
       ? [...(existing.agreementChainId ? [this.agreementLockDeleteItem(existing)] : []), ...this.periodClaimDeleteItems(existing)]
       : [];
-    if (releaseItems.length > 0 || reversalItems.length > 0) {
-      await this.dynamoDBClient.transactWrite(client, [invoiceUpdateItem, ...releaseItems, ...reversalItems]);
+    // FIN-4.4 — cancelling or writing off a posted invoice carries its audit
+    // row in the same transaction. A draft never posted, so its cancel is not
+    // a money change and keeps the bare update.
+    const auditItems = ending && LEDGER_POSTED_STATUSES.has(existing.status)
+      ? [buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+          action: dto.status === 'written_off' ? 'invoice.written_off' : 'invoice.cancelled',
+          subjectType: 'INVOICE',
+          subjectId: invoiceId,
+          schoolId,
+          studentId: existing.studentId,
+          reason: dto.notes,
+          amount: existing.amountDue,
+          refs: { invoiceNumber: existing.invoiceNumber },
+          before: { status: existing.status, amountDue: existing.amountDue, amountPaid: existing.amountPaid },
+          after: { status: dto.status, ledgerReversed: reversalItems.length > 0 },
+        }, context)]
+      : [];
+    if (releaseItems.length > 0 || reversalItems.length > 0 || auditItems.length > 0) {
+      await this.dynamoDBClient.transactWrite(client, [invoiceUpdateItem, ...releaseItems, ...reversalItems, ...auditItems]);
     } else {
       updated = await this.dynamoDBClient.updateItem<InvoiceEntity>(
         client,
@@ -3827,8 +3845,20 @@ export class InvoicesService {
         )
       ).items;
 
+      const auditItem = buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+        action: 'invoice.issued',
+        subjectType: 'INVOICE',
+        subjectId: invoiceId,
+        schoolId,
+        studentId: entity.studentId,
+        amount: entity.grandTotal,
+        refs: { invoiceNumber: entity.invoiceNumber },
+        before: { status: entity.status },
+        after: { status: newStatus },
+      }, context);
+
       try {
-        await this.dynamoDBClient.transactWrite(client, [invoiceUpdate, ...ledgerItems]);
+        await this.dynamoDBClient.transactWrite(client, [invoiceUpdate, ...ledgerItems, auditItem]);
       } catch (err: any) {
         if (attempt < ISSUE_MAX_ATTEMPTS && this.onlyAccountMoved(err)) {
           await new Promise(resolve => setTimeout(resolve, 20 * attempt + Math.random() * 30));

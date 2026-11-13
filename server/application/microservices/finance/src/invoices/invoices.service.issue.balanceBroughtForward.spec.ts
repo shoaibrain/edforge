@@ -136,7 +136,7 @@ function world(balance: number | null = 22550) {
     {} as any,
     {} as any,
     {} as any,
-    new StudentAccountsService(dynamoDBClient, { getTenantTimezone: jest.fn().mockResolvedValue(null) } as any, {} as any),
+    new StudentAccountsService(dynamoDBClient, { getTenantTimezone: jest.fn().mockResolvedValue(null) } as any),
     {} as any,
   );
   return {
@@ -183,7 +183,7 @@ describe('issue() records the balance brought forward', () => {
     await w.service.issue(SCHOOL, KARTIK, ctx);
 
     expect(w.dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
-    expect(w.transactions[0]).toHaveLength(3);
+    expect(w.transactions[0]).toHaveLength(4);
     expect(w.ledger.map(e => [e.entryType, e.referenceId, e.debit, e.credit])).toEqual([
       ['invoice', KARTIK, 4100, 0],
     ]);
@@ -234,7 +234,7 @@ describe('issue() records the balance brought forward', () => {
     expect(dto.status).toBe('issued');
     expect(dto).not.toHaveProperty('balanceBroughtForward');
     // The issue transaction carries the invoice flip, the ledger debit and the account update.
-    expect(w.transactions.at(-1)).toHaveLength(3);
+    expect(w.transactions.at(-1)).toHaveLength(4);
     expect(w.ledger).toEqual([expect.objectContaining({ entryType: 'invoice', debit: 4100, credit: 0 })]);
   });
 

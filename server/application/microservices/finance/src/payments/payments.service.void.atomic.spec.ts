@@ -230,7 +230,7 @@ describe('voidPayment — a plain single-invoice payment', () => {
 
     const items = itemsOf(h);
     // payment + invoice + 1 ledger entry + account
-    expect(items).toHaveLength(4);
+    expect(items).toHaveLength(5);
     expect(items[0].Update.ExpressionAttributeValues[':newStatus']).toBe('cancelled');
     expect(items[0].Update.ConditionExpression).toBe('#v = :currentVersion');
     expect(updateFor(items, acct.entityKey).UpdateExpression).not.toContain('openingBalanceSettled');
@@ -289,7 +289,7 @@ describe('voidPayment — a payment split between an invoice and the previous ba
     expect(h.studentAccountsService.decrementOpeningBalanceSettled).not.toHaveBeenCalled();
     const items = itemsOf(h);
     // payment + invoice + 2 ledger entries + account
-    expect(items).toHaveLength(5);
+    expect(items).toHaveLength(6);
 
     const acctUpdate = updateFor(items, acct.entityKey);
     expect(acctUpdate.UpdateExpression).toContain('openingBalanceSettled = openingBalanceSettled - :openingReversal');
@@ -344,7 +344,7 @@ describe('voidPayment — payments that settle a previous balance without that i
 
     const items = itemsOf(h);
     // payment + 1 ledger entry + account; no invoice item
-    expect(items).toHaveLength(3);
+    expect(items).toHaveLength(4);
     expect(h.dynamoDBClient.batchGetItems).not.toHaveBeenCalled();
     const after = booksAfter(items, { accounts: [acct], invoices: [], ledger });
     expect(after.accounts[0]).toMatchObject({ balance: 5000, openingBalanceSettled: 0 });

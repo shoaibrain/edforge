@@ -25,6 +25,8 @@ export interface LambdaServiceProps {
   /** 29 s by default (the REST integration ceiling); scheduled 300 s, workers 900 s. */
   readonly timeout?: cdk.Duration;
   readonly description?: string;
+  /** One month by default; finance keeps 7 years (D-12). */
+  readonly logRetention?: logs.RetentionDays;
 }
 
 /**
@@ -63,6 +65,11 @@ export const LAMBDA_RESERVED_ENV_KEYS: ReadonlySet<string> = new Set([
 
 export function withoutReservedLambdaEnv(env: Record<string, string>): Record<string, string> {
   return Object.fromEntries(Object.entries(env).filter(([k]) => !LAMBDA_RESERVED_ENV_KEYS.has(k)));
+}
+
+/** D-12: finance logs are financial records and are kept for 7 years. */
+export function serviceLogRetention(serviceName: string): logs.RetentionDays {
+  return serviceName === 'finance' ? logs.RetentionDays.SEVEN_YEARS : logs.RetentionDays.ONE_MONTH;
 }
 
 export class LambdaService extends Construct {
@@ -108,7 +115,7 @@ export class LambdaService extends Construct {
         NODE_ENV: 'production',
       },
       layers: props.layers,
-      logRetention: logs.RetentionDays.ONE_MONTH,
+      logRetention: props.logRetention ?? logs.RetentionDays.ONE_MONTH,
       description: props.description ?? `${props.serviceName} NestJS service (serverless-express), ${props.tier} tier`,
     });
   }

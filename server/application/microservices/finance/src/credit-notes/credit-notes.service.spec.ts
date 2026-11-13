@@ -62,8 +62,8 @@ function build() {
   const ddb = {
     getClient: jest.fn().mockResolvedValue({}),
     getItem: jest.fn(),
-    putItem: jest.fn().mockResolvedValue(undefined),
-    updateItem: jest.fn().mockResolvedValue(undefined),
+    putItemWithAudit: jest.fn().mockResolvedValue(undefined),
+    updateItemWithAudit: jest.fn().mockResolvedValue(undefined),
     transactWrite: jest.fn().mockResolvedValue(undefined),
     queryGSI: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     getTableName: jest.fn().mockReturnValue('edforge-finance-basic'),
@@ -90,7 +90,7 @@ describe("CreditNotesService.create — another school's student (F-19, FIN-1.14
     await expect(service.create('school-x', dto, ctx)).rejects.toMatchObject({
       response: expect.objectContaining({ code: 'STUDENT_NOT_IN_SCHOOL' }),
     });
-    expect(ddb.putItem).not.toHaveBeenCalled();
+    expect(ddb.putItemWithAudit).not.toHaveBeenCalled();
     expect(identity.getStudentInfo).toHaveBeenCalledWith('student-1', expect.objectContaining({ schoolId: 'school-x' }), { strict: true });
   });
 
@@ -102,7 +102,7 @@ describe("CreditNotesService.create — another school's student (F-19, FIN-1.14
     await expect(service.create('school-x', dto, ctx)).rejects.toMatchObject({
       response: expect.objectContaining({ code: 'STUDENT_NOT_IN_SCHOOL' }),
     });
-    expect(ddb.putItem).not.toHaveBeenCalled();
+    expect(ddb.putItemWithAudit).not.toHaveBeenCalled();
     expect(ddb.transactWrite).not.toHaveBeenCalled();
   });
 
@@ -113,7 +113,15 @@ describe("CreditNotesService.create — another school's student (F-19, FIN-1.14
 
     await service.create('school-x', dto, ctx);
 
-    expect(ddb.putItem).toHaveBeenCalledTimes(1);
+    expect(ddb.putItemWithAudit).toHaveBeenCalledTimes(1);
+    const [, note, audit] = ddb.putItemWithAudit.mock.calls[0];
+    expect(audit.Put.Item).toMatchObject({
+      action: 'credit_note.created',
+      subjectType: 'CREDIT_NOTE',
+      subjectId: note.creditNoteId,
+      studentId: 'student-1',
+      amount: note.amount,
+    });
   });
 });
 
@@ -139,8 +147,8 @@ describe('CreditNotesService.apply — disabled', () => {
     expect(ddb.getClient).not.toHaveBeenCalled();
     expect(ddb.getItem).not.toHaveBeenCalled();
     expect(ddb.transactWrite).not.toHaveBeenCalled();
-    expect(ddb.updateItem).not.toHaveBeenCalled();
-    expect(ddb.putItem).not.toHaveBeenCalled();
+    expect(ddb.updateItemWithAudit).not.toHaveBeenCalled();
+    expect(ddb.putItemWithAudit).not.toHaveBeenCalled();
   });
 
   it('refuses identically whether or not the credit note exists', async () => {
@@ -192,7 +200,7 @@ describe('CreditNotesService — the rest is untouched', () => {
       ctx,
     );
 
-    expect(ddb.putItem).toHaveBeenCalledTimes(1);
+    expect(ddb.putItemWithAudit).toHaveBeenCalledTimes(1);
     expect(created).toMatchObject({ amount: 1000, remainingAmount: 1000, status: 'active' });
   });
 
@@ -209,7 +217,7 @@ describe('CreditNotesService — the rest is untouched', () => {
     );
 
     expect(created.studentAccountId).toBe('acc-1');
-    expect(ddb.putItem.mock.calls[0][1]).toMatchObject({ studentAccountId: 'acc-1' });
+    expect(ddb.putItemWithAudit.mock.calls[0][1]).toMatchObject({ studentAccountId: 'acc-1' });
   });
 
   it('create still refuses a student with no billing account', async () => {
@@ -219,7 +227,7 @@ describe('CreditNotesService — the rest is untouched', () => {
     await expect(
       service.create(SCHOOL, { studentId: STUDENT, amount: 1, type: 'grant', description: 'x', effectiveDate: '2026-11-01' } as any, ctx),
     ).rejects.toBeInstanceOf(NotFoundException);
-    expect(ddb.putItem).not.toHaveBeenCalled();
+    expect(ddb.putItemWithAudit).not.toHaveBeenCalled();
   });
 
   it('list still reads the school partition', async () => {
@@ -246,8 +254,14 @@ describe('CreditNotesService — the rest is untouched', () => {
 
     await service.cancel(SCHOOL, NOTE_ID, ctx);
 
-    expect(ddb.updateItem).toHaveBeenCalledTimes(1);
-    expect(ddb.updateItem.mock.calls[0][4]).toMatchObject({ ':status': 'cancelled' });
+    expect(ddb.updateItemWithAudit).toHaveBeenCalledTimes(1);
+    expect(ddb.updateItemWithAudit.mock.calls[0][4]).toMatchObject({ ':status': 'cancelled' });
+    expect(ddb.updateItemWithAudit.mock.calls[0][7].Put.Item).toMatchObject({
+      action: 'credit_note.cancelled',
+      subjectId: NOTE_ID,
+      before: { status: 'active' },
+      after: { status: 'cancelled' },
+    });
   });
 
   it('cancel still refuses a note that is not active', async () => {
@@ -255,6 +269,6 @@ describe('CreditNotesService — the rest is untouched', () => {
     ddb.getItem.mockResolvedValue(note({ status: 'cancelled' }));
 
     await expect(service.cancel(SCHOOL, NOTE_ID, ctx)).rejects.toBeInstanceOf(BadRequestException);
-    expect(ddb.updateItem).not.toHaveBeenCalled();
+    expect(ddb.updateItemWithAudit).not.toHaveBeenCalled();
   });
 });

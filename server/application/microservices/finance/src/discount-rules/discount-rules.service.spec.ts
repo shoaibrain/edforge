@@ -18,9 +18,10 @@ const base = {
 function harness() {
   const ddb = {
     getClient: jest.fn().mockResolvedValue({}),
-    putItem: jest.fn().mockResolvedValue(undefined),
+    getTableName: () => 'edforge-finance-test',
+    putItemWithAudit: jest.fn().mockResolvedValue(undefined),
     getItem: jest.fn().mockResolvedValue({ discountRuleId: 'r-1', schoolId: 'school-1', ...base, condition: { type: 'sibling', minSiblings: 2 }, version: 1 }),
-    updateItem: jest.fn(async () => ({ discountRuleId: 'r-1', schoolId: 'school-1', ...base, condition: { type: 'sibling', minSiblings: 2 }, isActive: true, createdAt: 'x', updatedAt: 'y' })),
+    updateItemWithAudit: jest.fn(async () => ({ discountRuleId: 'r-1', schoolId: 'school-1', ...base, condition: { type: 'sibling', minSiblings: 2 }, isActive: true, createdAt: 'x', updatedAt: 'y' })),
   };
   const service = new DiscountRulesService(ddb as any, {} as any);
   return { ddb, service };
@@ -30,7 +31,9 @@ describe('DiscountRulesService — only sibling rules are accepted (FIN-2.21)', 
   it('creates a sibling rule', async () => {
     const { ddb, service } = harness();
     await service.create('school-1', { ...base, condition: { type: 'sibling', minSiblings: 2 } } as any, ctx);
-    expect(ddb.putItem).toHaveBeenCalledTimes(1);
+    expect(ddb.putItemWithAudit).toHaveBeenCalledTimes(1);
+    const [, rule, audit] = ddb.putItemWithAudit.mock.calls[0] as any[];
+    expect(audit.Put.Item).toMatchObject({ action: 'discount_rule.created', subjectType: 'DISCOUNT_RULE', subjectId: rule.discountRuleId });
   });
 
   it.each([
@@ -44,7 +47,7 @@ describe('DiscountRulesService — only sibling rules are accepted (FIN-2.21)', 
       status: 400,
       response: expect.objectContaining({ code: 'DISCOUNT_RULE_TYPE_NOT_SUPPORTED', params: { conditionType: condition.type } }),
     });
-    expect(ddb.putItem).not.toHaveBeenCalled();
+    expect(ddb.putItemWithAudit).not.toHaveBeenCalled();
   });
 
   it('refuses switching a rule to an unsupported condition, before any read or write', async () => {
@@ -53,12 +56,28 @@ describe('DiscountRulesService — only sibling rules are accepted (FIN-2.21)', 
       response: expect.objectContaining({ code: 'DISCOUNT_RULE_TYPE_NOT_SUPPORTED' }),
     });
     expect(ddb.getItem).not.toHaveBeenCalled();
-    expect(ddb.updateItem).not.toHaveBeenCalled();
+    expect(ddb.updateItemWithAudit).not.toHaveBeenCalled();
   });
 
   it('an update that leaves the condition alone is not checked', async () => {
     const { ddb, service } = harness();
     await service.update('school-1', 'r-1', { value: 15 } as any, ctx);
-    expect(ddb.updateItem).toHaveBeenCalledTimes(1);
+    expect(ddb.updateItemWithAudit).toHaveBeenCalledTimes(1);
+    expect((ddb.updateItemWithAudit.mock.calls[0] as any[])[7].Put.Item).toMatchObject({
+      action: 'discount_rule.updated',
+      subjectId: 'r-1',
+      before: { value: base.value },
+      after: { value: 15 },
+    });
+  });
+
+  it('a delete writes its audit row in the same transaction', async () => {
+    const { ddb, service } = harness();
+    await service.delete('school-1', 'r-1', ctx);
+    expect((ddb.updateItemWithAudit.mock.calls[0] as any[])[7].Put.Item).toMatchObject({
+      action: 'discount_rule.deleted',
+      subjectId: 'r-1',
+      after: { isActive: false },
+    });
   });
 });
