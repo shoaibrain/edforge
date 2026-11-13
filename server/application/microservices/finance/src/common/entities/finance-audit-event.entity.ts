@@ -49,12 +49,10 @@ import { BaseEntity, EntityKeyBuilder } from './base.entity';
  * Sprints F/G of the Bulk Ops EPIC).
  *
  * Pilot Onboarding Hardening Sprint PD.0.2 — adds the
- * `finance.opening_balance.*` family. `set` fires on the first-time
- * write of a BillingAccount's opening balance; `revised` fires when
- * the operator subsequently changes the amount (each emit carries
- * `{ oldAmount, newAmount, delta }` in the `metadata` payload so the
- * audit trail is sufficient to reconstruct the full revision history
- * without storing prior values on the entity itself).
+ * `finance.opening_balance.*` family. Since Sprint 4 (FIN-4.5) nothing
+ * emits it: opening-balance set and revise write ledger audit rows in the
+ * ledger transaction instead. The two values stay in the union so rows
+ * written before Sprint 4 still type-check when read; they are not migrated.
  *
  * Storage namespace note: all events share the historical SK prefix
  * `AUDIT#FINANCE_BULK#` (carried from the bulk-export rollout). The

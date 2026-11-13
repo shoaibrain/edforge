@@ -328,8 +328,6 @@ describe('Finance module wiring — DI graph completeness', () => {
     const STUDENT_ACCOUNTS_SVC_DEPS = [
       { svc: DynamoDBClientService, name: 'DynamoDBClientService' },
       { svc: IdentityClientService, name: 'IdentityClientService' },
-      // PD.1.4 added this dep — the bug that took prod down.
-      { svc: FinanceAuditService, name: 'FinanceAuditService' },
     ];
 
     // Every module here locally lists StudentAccountsService in its
@@ -345,7 +343,7 @@ describe('Finance module wiring — DI graph completeness', () => {
     ];
 
     it('sanity — the StudentAccountsService constructor dep list is complete (extend this list when adding new ctor params)', () => {
-      // This is a meta-assertion: if a future PR adds a 4th constructor
+      // This is a meta-assertion: if a future PR adds a constructor
       // param to StudentAccountsService, the developer MUST add it to
       // STUDENT_ACCOUNTS_SVC_DEPS above OR this spec is a lie. Force
       // the next maintainer to update this list by failing loudly on
@@ -554,10 +552,8 @@ describe('Finance module wiring — DI graph completeness', () => {
   // ============================================================================
   // FinanceAuditService — exported by FinanceAuditModule. Consumers
   // either import FinanceAuditModule OR declare the service locally.
-  // PD.1.4 added StudentAccountsModule as the first non-bulk-export
-  // consumer (setOpeningBalance emits audit events). Phase E hotfix
-  // (above) added InvoicesModule + PaymentsModule as transitive
-  // consumers via their locally-provided StudentAccountsService.
+  // StudentAccountsService stopped injecting it in Sprint 4 (FIN-4.5:
+  // opening-balance history is ledger audit rows now).
   // ============================================================================
   describe('FinanceAuditModule exports FinanceAuditService for downstream consumers', () => {
     it('FinanceAuditModule.providers contains FinanceAuditService', () => {
