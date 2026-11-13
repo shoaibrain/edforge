@@ -23,6 +23,12 @@
  *                         target invoice as `amountCredited`
  *   OPENING_LEGS_VS_COUNTER  openingBalanceSettled === Σ previous-balance legs
  *                         of the account's completed payments
+ *   ACCOUNT_SCHOOL_MISMATCH  a student has billing accounts at one school only,
+ *                         and (given an academics snapshot) it is the school
+ *                         academics places them at (F-19). A transfer is not
+ *                         a mismatch: with the snapshot's enrollment history,
+ *                         an account at a school the student attended before
+ *                         is expected (the old school keeps its documents)
  *
  * The settled counter is the one figure here with no ledger behind it: it is
  * moved by payments and by their reversal. OPENING_COUNTER only bounds it;
@@ -55,13 +61,17 @@
  *     --table edforge-finance-basic --region ap-south-1 --tenant <tenantId>
  *
  * `--tenant` is required; pass `--all-tenants` instead to scan the whole
- * pooled table deliberately. Output: CSV of violations on stdout, summary on
+ * pooled table deliberately. `--student-schools <json>` (an academics export,
+ * [{ studentId, schoolId, previousSchoolIds? }], previousSchoolIds from the
+ * student's enrollment history) adds the academics side of
+ * ACCOUNT_SCHOOL_MISMATCH and recognises transfers. Output: CSV of violations on stdout, summary on
  * stderr. Exit 0 clean, 2 violations found, 1 runtime error — the same
  * contract as finance-ledger-integrity-check.ts. Tee raw output to a private
  * path such as ${EDFORGE_DEPLOY_LOG_DIR:-/tmp/edforge-deploys}; it carries
  * tenant and account identifiers and must not be committed.
  */
 
+import * as fs from 'fs';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import {
   DynamoDBDocumentClient,
@@ -78,7 +88,8 @@ export type Check =
   | 'CANCELLED_STILL_OWED'
   | 'REVERSAL_WITHOUT_DEBIT'
   | 'CREDIT_NOT_REFLECTED'
-  | 'OPENING_LEGS_VS_COUNTER';
+  | 'OPENING_LEGS_VS_COUNTER'
+  | 'ACCOUNT_SCHOOL_MISMATCH';
 
 export interface Violation {
   check: Check;
@@ -163,6 +174,34 @@ export function expectedAmountDue(inv: InvoiceRow): number {
   return round2(Math.max(0, inv.grandTotal - inv.amountPaid - (inv.amountCredited ?? 0)));
 }
 
+/** Where academics places a student, and the schools they attended before. */
+export interface StudentPlacement {
+  schoolId: string;
+  previousSchoolIds: string[];
+}
+
+/** Accounts at the current school and at earlier schools only: a transfer, not a mismatch. */
+function explainedByHistory(schools: Iterable<string>, placement: StudentPlacement | undefined): boolean {
+  if (!placement) return false;
+  return [...schools].every((s) => s === placement.schoolId || placement.previousSchoolIds.includes(s));
+}
+
+/** Students with accounts at more than one school that their enrollment history explains. */
+export function countTransfers(accounts: AccountRow[], studentSchools?: Map<string, StudentPlacement>): number {
+  if (!studentSchools) return 0;
+  const schoolsByStudent = new Map<string, Set<string>>();
+  for (const a of accounts) {
+    const set = schoolsByStudent.get(a.studentId) ?? new Set<string>();
+    set.add(a.schoolId);
+    schoolsByStudent.set(a.studentId, set);
+  }
+  let n = 0;
+  for (const [studentId, schools] of schoolsByStudent) {
+    if (schools.size > 1 && explainedByHistory(schools, studentSchools.get(studentId))) n++;
+  }
+  return n;
+}
+
 export function reconcile(
   accounts: AccountRow[],
   invoices: InvoiceRow[],
@@ -170,8 +209,47 @@ export function reconcile(
   creditNotes: CreditNoteRow[] = [],
   /** Omit to skip OPENING_LEGS_VS_COUNTER (the check needs every payment). */
   payments?: PaymentRow[],
+  /** studentId → where academics places them; omit to check only multi-school accounts. */
+  studentSchools?: Map<string, StudentPlacement>,
 ): Violation[] {
   const violations: Violation[] = [];
+
+  const schoolsByStudent = new Map<string, Set<string>>();
+  for (const a of accounts) {
+    const set = schoolsByStudent.get(a.studentId) ?? new Set<string>();
+    set.add(a.schoolId);
+    schoolsByStudent.set(a.studentId, set);
+  }
+  for (const a of accounts) {
+    const schools = schoolsByStudent.get(a.studentId)!;
+    const placement = studentSchools?.get(a.studentId);
+    if (schools.size > 1 && !explainedByHistory(schools, placement)) {
+      violations.push({
+        check: 'ACCOUNT_SCHOOL_MISMATCH',
+        tenantId: a.tenantId,
+        accountId: a.accountId,
+        schoolId: a.schoolId,
+        studentId: a.studentId,
+        expected: 1,
+        actual: schools.size,
+        detail:
+          `the student has billing accounts at ${schools.size} schools (${[...schools].sort().join(' ')})` +
+          (placement ? '; their enrollment history does not explain it' : ''),
+      });
+    }
+    if (placement && placement.schoolId !== a.schoolId && !placement.previousSchoolIds.includes(a.schoolId)) {
+      violations.push({
+        check: 'ACCOUNT_SCHOOL_MISMATCH',
+        tenantId: a.tenantId,
+        accountId: a.accountId,
+        schoolId: a.schoolId,
+        studentId: a.studentId,
+        expected: 0,
+        actual: 1,
+        detail: `academics places the student at school ${placement.schoolId}, and they never attended this account's school`,
+      });
+    }
+  }
 
   // Only a completed payment still holds its previous-balance legs: a void or
   // a refund (full only, for such payments) returns them to the account.
@@ -422,6 +500,32 @@ interface Args {
   region: string;
   tenant?: string;
   allTenants: boolean;
+  /** JSON file: [{ studentId, schoolId }] exported from academics. */
+  studentSchools?: string;
+}
+
+/**
+ * Reads the academics snapshot: [{ studentId, schoolId, previousSchoolIds? }]
+ * or { [studentId]: schoolId | { schoolId, previousSchoolIds? } }.
+ */
+export function parseStudentSchools(text: string): Map<string, StudentPlacement> {
+  const raw = JSON.parse(text);
+  const entries: Array<[unknown, unknown, unknown]> = Array.isArray(raw)
+    ? raw.map((r) => [r?.studentId, r?.schoolId, r?.previousSchoolIds])
+    : Object.entries(raw ?? {}).map(([studentId, v]) =>
+        typeof v === 'string' ? [studentId, v, undefined] : [studentId, (v as any)?.schoolId, (v as any)?.previousSchoolIds],
+      );
+  const out = new Map<string, StudentPlacement>();
+  for (const [studentId, schoolId, previous] of entries) {
+    if (typeof studentId !== 'string' || typeof schoolId !== 'string') {
+      throw new Error('student-schools file: every entry needs a string studentId and schoolId');
+    }
+    if (previous !== undefined && (!Array.isArray(previous) || previous.some((p) => typeof p !== 'string'))) {
+      throw new Error('student-schools file: previousSchoolIds must be an array of school ids');
+    }
+    out.set(studentId, { schoolId, previousSchoolIds: (previous as string[] | undefined) ?? [] });
+  }
+  return out;
 }
 
 export function parseArgs(argv: string[]): Args {
@@ -442,7 +546,7 @@ export function parseArgs(argv: string[]): Args {
   // deliberate choice rather than the default.
   if (!tenant && !allTenants) throw new Error('Pass --tenant <id>, or --all-tenants to scan the whole table');
   if (tenant && allTenants) throw new Error('Pass --tenant or --all-tenants, not both');
-  return { table, region, tenant, allTenants };
+  return { table, region, tenant, allTenants, studentSchools: get('--student-schools') };
 }
 
 const ENTITY_TYPES = ['BILLING_ACCOUNT', 'INVOICE', 'LEDGER_ENTRY', 'CREDIT_NOTE', 'PAYMENT'] as const;
@@ -504,7 +608,10 @@ async function main(): Promise<void> {
 
   const payments = rows.PAYMENT as unknown as PaymentRow[];
 
-  const violations = reconcile(accounts, invoices, ledger, creditNotes, payments);
+  const studentSchools = args.studentSchools
+    ? parseStudentSchools(fs.readFileSync(args.studentSchools, 'utf8'))
+    : undefined;
+  const violations = reconcile(accounts, invoices, ledger, creditNotes, payments, studentSchools);
 
   console.log(csvRow(CSV_HEADER));
   for (const v of violations) console.log(violationToCsv(v));
@@ -514,7 +621,8 @@ async function main(): Promise<void> {
   process.stderr.write(
     `[balance-reconciliation] accounts=${accounts.length} invoices=${invoices.length} ` +
       `ledgerEntries=${ledger.length} payments=${payments.length} ` +
-      `creditNotesApplied=${countAppliedCreditNotes(creditNotes)}\n` +
+      `creditNotesApplied=${countAppliedCreditNotes(creditNotes)} ` +
+      `transfersRecognised=${countTransfers(accounts, studentSchools)}\n` +
       `[balance-reconciliation] violations=${violations.length}` +
       (violations.length ? ` (${[...byCheck].map(([c, n]) => `${c}=${n}`).join(' ')})` : '') +
       '\n',

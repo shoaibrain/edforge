@@ -6,6 +6,11 @@ name: authz-coverage
 # (justified open routes) or scripts/audit/authz-baseline.txt (the drain
 # worklist, currently empty). This blocks any NEW unguarded endpoint from
 # shipping unreviewed. See docs/alpha-launch/authz-coverage-findings.md.
+#
+# Finance (FIN-1.5): every finance route also needs a tier in
+# scripts/audit/finance-access-matrix.txt that agrees with its guards; a new
+# finance route with no entry fails this gate. `--report` adds the per-role
+# table (allow / own / deny for each school role).
 
 on:
   pull_request:

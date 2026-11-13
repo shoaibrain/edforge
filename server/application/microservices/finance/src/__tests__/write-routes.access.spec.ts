@@ -1,0 +1,81 @@
+/**
+ * FIN-1.2 — the write routes a parent could reach with `billing:create`
+ * (discount rules, fee structures, credit notes, refunds) are finance-staff
+ * only. Each route's declared guards run against identity's real role logic
+ * (test/finance-access-harness.ts); the handler body is not under test.
+ */
+import { accessHarness, routesOf, SCHOOL, type SchoolRole } from '../../../../test/finance-access-harness';
+import { PermissionGuard } from '../common/guards/permission.guard';
+import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
+import { DiscountRulesController } from '../discount-rules/discount-rules.controller';
+import { FeeStructuresController } from '../fee-structures/fee-structures.controller';
+import { CreditNotesController } from '../credit-notes/credit-notes.controller';
+import { RefundsController } from '../refunds/refunds.controller';
+
+const CONTROLLERS = [DiscountRulesController, FeeStructuresController, CreditNotesController, RefundsController];
+
+/** VicePrincipal's default billing grant is view, create, edit (identity role-assignment.entity). */
+const VP_ACTIONS = new Set(['view', 'create', 'edit']);
+
+const writeRoutes = CONTROLLERS.flatMap((controller) =>
+  routesOf(controller)
+    .filter((r) => r.method !== 'GET')
+    .map((r) => ({ ...r, controller, label: `${controller.name}.${r.name} (${r.method} ${r.path})` })),
+);
+
+describe('FIN-1.2 finance write routes are finance-staff only', () => {
+  it('covers every write route: 14 across the four controllers', () => {
+    expect(writeRoutes).toHaveLength(14);
+  });
+
+  it.each(writeRoutes.map((r) => [r.label, r] as const))('%s runs PermissionGuard then FinanceStaffGuard', (_l, r) => {
+    expect(r.guards).toEqual([PermissionGuard, FinanceStaffGuard]);
+  });
+
+  describe.each(writeRoutes.map((r) => [r.label, r] as const))('%s', (_label, route) => {
+    const run = async (roles: SchoolRole[] | 'TenantAdmin') => {
+      const h = accessHarness(new Map([[FinanceStaffGuard, (_r, identity) => new FinanceStaffGuard(identity)]]));
+      const user = roles === 'TenantAdmin' ? h.tenantAdmin() : await h.user('u-1', roles);
+      return h.call(
+        user,
+        { controller: route.controller, handler: route.handler, params: { schoolId: SCHOOL, id: 'x-1' } },
+        async () => undefined,
+      );
+    };
+
+    it.each([[['Parent']], [['Student']], [['Teacher', 'Parent']], [['Staff']], [['Teacher']]] as SchoolRole[][][])(
+      '%j is refused',
+      async (roles) => {
+        expect(await run(roles)).toMatchObject({ allowed: false, status: 403 });
+      },
+    );
+
+    it.each([[['Accountant']], [['Principal']], [['Parent', 'Accountant']]] as SchoolRole[][][])(
+      '%j is allowed',
+      async (roles) => {
+        expect(await run(roles)).toEqual({ allowed: true });
+      },
+    );
+
+    it(`VicePrincipal is ${VP_ACTIONS.has(route.action!) ? 'allowed' : 'refused by the permission check'} (billing:${route.action})`, async () => {
+      expect(await run(['VicePrincipal'])).toMatchObject({ allowed: VP_ACTIONS.has(route.action!) });
+    });
+
+    it('TenantAdmin is allowed', async () => {
+      expect(await run('TenantAdmin')).toEqual({ allowed: true });
+    });
+  });
+
+  it('a parent granted billing:create by an override is still refused, by the staff guard, with its code', async () => {
+    const h = accessHarness(new Map([[FinanceStaffGuard, (_r, identity) => new FinanceStaffGuard(identity)]]));
+    const parent = await h.user('u-p', ['Parent']);
+    // A Parent granted billing:create by a per-assignment override still is not finance staff.
+    for (const row of h.table.rows.values()) {
+      if (row.userId === 'u-p') row.permissionOverrides = [{ resource: 'billing', action: 'create', effect: 'allow' }];
+    }
+    const create = writeRoutes.find((r) => r.controller === DiscountRulesController && r.name === 'create')!;
+    expect(
+      await h.call(parent, { controller: DiscountRulesController, handler: create.handler, params: { schoolId: SCHOOL } }, async () => undefined),
+    ).toEqual({ allowed: false, status: 403, code: 'FINANCE_STAFF_REQUIRED' });
+  });
+});

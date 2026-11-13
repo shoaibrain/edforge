@@ -336,6 +336,16 @@ export class StudentsService {
       throw new NotFoundException('Student not found');
     }
 
+    // F-19 (FIN-1.15): the student must belong to the school asked about. A
+    // school the student transferred from still resolves them, so its
+    // statements and receipts keep working.
+    if (schoolId && student.primarySchoolId && student.primarySchoolId !== schoolId) {
+      if (!(await this.hasEnrollmentAtSchool(client, studentId, schoolId))) {
+        this.logger.debug(`getStudent: studentId=${studentId} is not a student of schoolId=${schoolId}`);
+        throw new NotFoundException('Student not found');
+      }
+    }
+
     // Row-level security: verify student is in user's data scope
     const resolvedSchoolId = schoolId || student.primarySchoolId;
     if (resolvedSchoolId) {
@@ -351,6 +361,23 @@ export class StudentsService {
   }
 
   /**
+   * Whether the student has any enrollment, past or present, at the school
+   * (GSI2: studentId → ENROLLMENT#…; one page of 100, as
+   * EnrollmentService.getStudentEnrollmentHistory reads it).
+   */
+  private async hasEnrollmentAtSchool(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    studentId: string,
+    schoolId: string,
+  ): Promise<boolean> {
+    const page = await this.dynamoDBClient.queryGSI<{ schoolId?: string }>(
+      client, 'GSI2', studentId, 'ENROLLMENT#', 'begins_with',
+      undefined, undefined, undefined, 100, false,
+    );
+    return page.items.some((e) => e.schoolId === schoolId);
+  }
+
+  /**
    * List students for a school
    */
   async listStudents(
@@ -362,14 +389,23 @@ export class StudentsService {
       gradeLevel?: string;
       status?: string;
       search?: string;
-    }
+    },
+    options: { linkedOnly?: boolean } = {},
   ): Promise<PaginatedResult<StudentListItemDto>> {
     this.logger.debug(
       `listStudents: entry, schoolId=${schoolId}, limit=${limit}, hasSearch=${!!filters?.search}, scopeFilters=${JSON.stringify({ gradeLevel: filters?.gradeLevel, status: filters?.status })}`,
     );
 
-    // Resolve data scope for row-level security (Teacher → section-scoped)
-    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    // Resolve data scope for row-level security (Teacher → section-scoped).
+    // `linkedOnly` narrows to the caller's own children or self, whatever
+    // their role scope: finance uses it to decide family ownership.
+    const scope = options.linkedOnly
+      ? await this.dataScopeService.resolveLinkedScope(context.userId, schoolId, context)
+      : await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+
+    if (options.linkedOnly && !scope.studentIds?.length) {
+      return { items: [], lastEvaluatedKey: undefined, hasMore: false };
+    }
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 

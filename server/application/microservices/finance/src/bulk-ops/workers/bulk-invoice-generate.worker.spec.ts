@@ -47,7 +47,7 @@
  * invoices.service.bulk-phase1.spec.ts). No Nest DI bootstrap.
  */
 
-import { ConflictException, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { ConflictException, Logger, ServiceUnavailableException, NotFoundException } from '@nestjs/common';
 import { BulkInvoiceGenerateWorker } from './bulk-invoice-generate.worker';
 import { PerSchoolLock } from '../util/per-school-lock';
 
@@ -1245,6 +1245,62 @@ describe('BulkInvoiceGenerateWorker — agreement memo + 409 guard failures (FB-
     expect(succeededCounterCalls).toHaveLength(2);
     expect(mocks.jobsService.markCompleted).toHaveBeenCalledTimes(1);
     expect(mocks.jobsService.markFailed).not.toHaveBeenCalled();
+  });
+});
+
+describe('BulkInvoiceGenerateWorker — another school\'s student (F-19, FIN-1.13)', () => {
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+  });
+
+  it('a 404 STUDENT_NOT_IN_SCHOOL is a student_not_in_school skip; the rest of the job completes', async () => {
+    const notHere = new NotFoundException({ code: 'STUDENT_NOT_IN_SCHOOL', message: 'not a student of this school' });
+    const { worker, mocks } = makeWorker({
+      invoicesService: {
+        generateForBulkWorker: jest.fn(async (_school: string, dto: any) => {
+          if (dto.studentId === 'student-2') throw notHere;
+          return {};
+        }),
+      },
+    });
+
+    await worker.run(
+      JOB_ID,
+      {
+        schoolId: SCHOOL,
+        resolvedStudentIds: studentIds(3),
+        feeStructureIds: ['fs-1'],
+        academicYear: '2026-2027',
+        dueDate: '2026-08-15',
+      } as any,
+      ctx(),
+    );
+
+    expect(mocks.jobsService.appendFailedStudent).not.toHaveBeenCalled();
+    const [, result] = mocks.jobsService.saveGenerateResult.mock.calls[0];
+    expect(result.skippedStudents).toEqual([{ studentId: 'student-2', reason: 'student_not_in_school' }]);
+    expect(mocks.jobsService.markCompleted).toHaveBeenCalledTimes(1);
+  });
+
+  it('any other 404 is still a failure', async () => {
+    const { worker, mocks } = makeWorker({
+      invoicesService: {
+        generateForBulkWorker: jest.fn(async (_school: string, dto: any) => {
+          if (dto.studentId === 'student-2') throw new NotFoundException('Student not found: student-2');
+          return {};
+        }),
+      },
+    });
+
+    await worker.run(
+      JOB_ID,
+      { schoolId: SCHOOL, resolvedStudentIds: studentIds(3), feeStructureIds: ['fs-1'], academicYear: '2026-2027', dueDate: '2026-08-15' } as any,
+      ctx(),
+    );
+
+    expect(mocks.jobsService.appendFailedStudent).toHaveBeenCalledWith(JOB_ID, 'student-2', expect.any(String), expect.anything());
   });
 });
 

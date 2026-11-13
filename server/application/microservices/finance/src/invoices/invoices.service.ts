@@ -35,6 +35,7 @@ import {
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor, encodeCursor } from '../common/entities/base.entity';
 import { invoiceEntityToDto, todayIsoDate } from '../common/mappers/invoice.mapper';
 import { FinanceErrors } from '../common/errors/finance-errors';
+import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
 import {
   AgreementResolverService,
   AgreementResolutionMemo,
@@ -65,7 +66,7 @@ import type {
   InvoicePreviewResponse,
 } from '@aibrains/shared-types';
 import { renderInvoiceToPdfBuffer } from './invoice-pdf.renderer';
-import { agreementBlockedSkip, type BulkPreviewDuplicate } from './bulk-generate-result';
+import { agreementBlockedSkip, studentNotInSchoolSkip, type BulkPreviewDuplicate } from './bulk-generate-result';
 import { withConcurrencyLimit } from '../bulk-ops/util/concurrency-limit';
 import type {
   InvoiceTemplateConfig,
@@ -2001,10 +2002,10 @@ export class InvoicesService {
 
     // 5. Resolve student identity and validate existence
     const contextWithSchool = { ...context, schoolId };
-    const studentInfo = await this.identityClient.getStudentInfo(dto.studentId, contextWithSchool);
-    if (!studentInfo) {
-      throw new NotFoundException(`Student not found: ${dto.studentId}`);
-    }
+    const studentInfo = await this.identityClient.getStudentInfo(dto.studentId, contextWithSchool, { strict: true });
+    // After FIN-1.15 academics answers 404 for a student who is not at this
+    // school, so an unconfirmed student is refused as not in school (F-19).
+    assertStudentConfirmedInSchool(studentInfo, dto.studentId, schoolId);
     const resolvedStudentName = `${studentInfo.firstName} ${studentInfo.lastName}`.trim();
 
     // 5a. Sprint A.1 — snapshot gradeLevel at issue time.
@@ -2163,10 +2164,10 @@ export class InvoicesService {
   ): Promise<InvoicePreviewResponse> {
     const plan = await this.planInvoice(schoolId, dto, context, 'preview', undefined, createSiblingDiscountMemo());
 
-    const studentInfo = await this.identityClient.getStudentInfo(dto.studentId, { ...context, schoolId });
-    if (!studentInfo) {
-      throw new NotFoundException(`Student not found: ${dto.studentId}`);
-    }
+    const studentInfo = await this.identityClient.getStudentInfo(dto.studentId, { ...context, schoolId }, { strict: true });
+    // After FIN-1.15 academics answers 404 for a student who is not at this
+    // school, so an unconfirmed student is refused as not in school (F-19).
+    assertStudentConfirmedInSchool(studentInfo, dto.studentId, schoolId);
 
     const balanceBroughtForward =
       dto.includeBalanceBroughtForward === false
@@ -2216,10 +2217,10 @@ export class InvoicesService {
   ): Promise<BillableFeesResponse> {
     const fees = await this.feeStructuresService.listActiveForYear(schoolId, query.academicYear, context);
 
-    const studentInfo = await this.identityClient.getStudentInfo(studentId, { ...context, schoolId });
-    if (!studentInfo) {
-      throw new NotFoundException(`Student not found: ${studentId}`);
-    }
+    const studentInfo = await this.identityClient.getStudentInfo(studentId, { ...context, schoolId }, { strict: true });
+    // After FIN-1.15 academics answers 404 for a student who is not at this
+    // school, so an unconfirmed student is refused as not in school (F-19).
+    assertStudentConfirmedInSchool(studentInfo, studentId, schoolId);
     const gradeLevel = studentInfo.gradeLevel || null;
     const enrollmentType = fees.some(feeRestrictsEnrollmentType)
       ? await this.readStudentEnrollmentType(schoolId, studentId, fees, query.academicYear, context)
@@ -4259,6 +4260,22 @@ export class InvoicesService {
       }
 
       try {
+        // Generation refuses a student academics places at another school
+        // (F-19), and a run skips them, so the preview leaves them out of the
+        // totals too. The roster already read proves the rest.
+        if (!directory.has(studentId)) {
+          let info: Awaited<ReturnType<IdentityClientService['getStudentInfo']>>;
+          try {
+            info = await this.identityClient.getStudentInfo(studentId, { ...context, schoolId }, { strict: true });
+          } catch {
+            rows[i] = skipped({ status: 'unavailable', error: 'Could not look this student up; try again.' });
+            return;
+          }
+          if (!info || (info.schoolId && info.schoolId !== schoolId)) {
+            rows[i] = skipped({ status: 'unavailable', error: 'This student is not a student of this school; a bulk run skips them.' });
+            return;
+          }
+        }
         const plan = await this.planInvoice(
           schoolId,
           {
@@ -4690,7 +4707,7 @@ export class InvoicesService {
             );
             return { invoiceId: invoice.id };
           } catch (err) {
-            const skip = agreementBlockedSkip(studentId, err);
+            const skip = agreementBlockedSkip(studentId, err) ?? studentNotInSchoolSkip(studentId, err);
             if (skip) return { skip };
             throw err;
           }
@@ -4818,10 +4835,10 @@ export class InvoicesService {
     //    fall-back identity hop for grade resolution is unavoidable
     //    in V1).
     const contextWithSchool = { ...context, schoolId };
-    const studentInfo = await this.identityClient.getStudentInfo(dto.studentId, contextWithSchool);
-    if (!studentInfo) {
-      throw new NotFoundException(`Student not found: ${dto.studentId}`);
-    }
+    const studentInfo = await this.identityClient.getStudentInfo(dto.studentId, contextWithSchool, { strict: true });
+    // After FIN-1.15 academics answers 404 for a student who is not at this
+    // school, so an unconfirmed student is refused as not in school (F-19).
+    assertStudentConfirmedInSchool(studentInfo, dto.studentId, schoolId);
     const resolvedStudentName = `${studentInfo.firstName} ${studentInfo.lastName}`.trim();
     const snapshotGradeLevel: string | undefined =
       dto.gradeLevel || studentInfo.gradeLevel || undefined;

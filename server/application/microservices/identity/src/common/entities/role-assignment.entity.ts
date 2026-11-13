@@ -98,6 +98,16 @@ export type PermissionAction =
   | 'export';
 
 /**
+ * The roles a row grants. `roles[]` is trusted only when it contains `role`:
+ * role changes made before `roles[]` was kept in step left the old role in the
+ * array, and a stale entry must never grant access.
+ */
+export function effectiveSchoolRoles(assignment: Pick<RoleAssignment, 'role' | 'roles'>): SchoolRole[] {
+  const { role, roles } = assignment;
+  return roles && roles.length > 0 && roles.includes(role) ? roles : [role];
+}
+
+/**
  * Create a new RoleAssignment entity
  */
 export function createRoleAssignment(
@@ -247,8 +257,10 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'scheduling:view',
     'courses:view',
     'enrollment:view',
+    // No billing:create (FIN-1.9): it let parents reach staff billing writes
+    // (audit S-02). It was held for online payment, which needs a gateway
+    // (roadmap); re-grant it with the gateway work, behind its own route check.
     'billing:view',
-    'billing:create',
   ],
 };
 

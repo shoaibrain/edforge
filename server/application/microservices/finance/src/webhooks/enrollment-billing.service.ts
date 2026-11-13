@@ -12,6 +12,7 @@ import { StudentAccountsService } from '../student-accounts/student-accounts.ser
 import { ProRateService } from '../common/services/pro-rate.service';
 import { FinanceEventsService } from '../common/services/finance-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
+import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
 import type { RequestContext } from '../common/entities/base.entity';
 import { calculateDueDate } from '../common/utils/due-date.util';
 
@@ -53,16 +54,22 @@ export class EnrollmentBillingService {
     invoiceId?: string;
     feeCount: number;
   }> {
-    // 1. Resolve student name if not provided
+    // 1. Resolve the student: their name if not provided, and their school.
+    // Academics writes the student's school before sending this event, so a
+    // student it places elsewhere is not billed here (F-19).
     let studentName = params.studentName || '';
-    if (!studentName) {
-      try {
-        const info = await this.identityClient.getStudentInfo(params.studentId, context);
-        if (info) studentName = `${info.firstName} ${info.lastName}`.trim();
-      } catch (err: any) {
-        this.logger.warn(`Identity resolution failed for ${params.studentId}: ${err.message}`);
-      }
+    // An academics outage throws 503 so academics retries the event; only a
+    // 404 (not at this school) refuses it.
+    const info = await this.identityClient.getStudentInfo(
+      params.studentId,
+      { ...context, schoolId: params.schoolId },
+      { strict: true },
+    );
+    if (!info) {
+      this.logger.warn({ action: 'enrollment_billing.student_unverified', studentId: params.studentId, reason: 'not found at school' });
     }
+    assertStudentConfirmedInSchool(info, params.studentId, params.schoolId);
+    if (!studentName && info) studentName = `${info.firstName} ${info.lastName}`.trim();
 
     // 2. Create/get billing account (idempotent)
     const account = await this.studentAccountsService.getOrCreate(

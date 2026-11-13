@@ -47,7 +47,7 @@ import {
   GlobalRole,
   SchoolRole,
 } from '../common/entities/base.entity';
-import { RoleAssignment } from '../common/entities/role-assignment.entity';
+import { RoleAssignment, effectiveSchoolRoles } from '../common/entities/role-assignment.entity';
 import { Tenant } from '../common/entities/tenant.entity';
 import { School } from '../common/entities/school.entity';
 import { RoleSyncService } from '../roles/role-sync.service';
@@ -903,6 +903,7 @@ export class UsersService {
         schoolId: role.schoolId,
         schoolName: school?.name || role.schoolId, // Fallback to ID if school not found
         role: role.role,
+        roles: effectiveSchoolRoles(role),
       });
     }
 

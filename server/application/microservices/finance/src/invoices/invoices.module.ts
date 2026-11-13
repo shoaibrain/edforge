@@ -7,6 +7,7 @@ import { InvoicesService } from './invoices.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { FinanceEventsService } from '../common/services/finance-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
+import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { TenantSettingsService } from '../common/services/tenant-settings.service';
 import { FinanceAuditService } from '../common/services/finance-audit.service';
 import { SequenceService } from '../common/services/sequence.service';
@@ -65,6 +66,7 @@ import { BulkOperationsModule } from '../bulk-ops/bulk-ops.module';
     // module-wiring.spec.ts.
     SiblingCountResolver,
     PermissionGuard,
+    FinanceStaffGuard,
     OverdueDetectionService,
     BillingReconciliationService,
     RecurringBillingService,

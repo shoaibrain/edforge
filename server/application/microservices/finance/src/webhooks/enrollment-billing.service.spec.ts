@@ -1,3 +1,4 @@
+import { ServiceUnavailableException } from '@nestjs/common';
 /**
  * Enrollment Billing Service Unit Tests
  *
@@ -110,6 +111,65 @@ describe('EnrollmentBillingService', () => {
     }).compile();
 
     service = module.get<EnrollmentBillingService>(EnrollmentBillingService);
+  });
+
+  // --------------------------------------------------------------------------
+  // F-19 / FIN-1.14 — a student academics places at another school
+  // --------------------------------------------------------------------------
+
+  it('refuses a student academics places at another school, before any account or invoice', async () => {
+    mockIdentityClient.getStudentInfo.mockResolvedValue({ firstName: 'Test', lastName: 'Student', schoolId: 'school-002' });
+
+    await expect(service.handleEnrollment(baseParams, mockContext)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'STUDENT_NOT_IN_SCHOOL' }),
+    });
+    expect(mockIdentityClient.getStudentInfo).toHaveBeenCalledWith(
+      'student-001',
+      expect.objectContaining({ schoolId: 'school-001' }),
+      { strict: true },
+    );
+    expect(mockStudentAccountsService.getOrCreate).not.toHaveBeenCalled();
+    expect(mockInvoicesService.generate).not.toHaveBeenCalled();
+  });
+
+  it('checks the school even when the event names the student', async () => {
+    mockIdentityClient.getStudentInfo.mockResolvedValue({ firstName: 'Test', lastName: 'Student', schoolId: 'school-002' });
+
+    await expect(service.handleEnrollment({ ...baseParams, studentName: 'Named' }, mockContext)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'STUDENT_NOT_IN_SCHOOL' }),
+    });
+  });
+
+  it('bills a student of this school, and keeps the provided name', async () => {
+    mockIdentityClient.getStudentInfo.mockResolvedValue({ firstName: 'Test', lastName: 'Student', schoolId: 'school-001' });
+
+    await service.handleEnrollment({ ...baseParams, studentName: 'Named' }, mockContext);
+
+    expect(mockStudentAccountsService.getOrCreate).toHaveBeenCalledWith('school-001', 'student-001', 'Named', mockContext);
+  });
+
+  it('an identity outage bills nothing and answers 503 so the event can be retried', async () => {
+    // The strict lookup throws this on any non-404 failure (identity-client.getStudentInfo.spec).
+    mockIdentityClient.getStudentInfo.mockRejectedValue(
+      new ServiceUnavailableException({ code: 'IDENTITY_UNAVAILABLE', message: 'try again' }),
+    );
+
+    await expect(service.handleEnrollment({ ...baseParams, studentName: 'Named' }, mockContext)).rejects.toMatchObject({
+      status: 503,
+      response: expect.objectContaining({ code: 'IDENTITY_UNAVAILABLE' }),
+    });
+    expect(mockStudentAccountsService.getOrCreate).not.toHaveBeenCalled();
+    expect(mockInvoicesService.generate).not.toHaveBeenCalled();
+  });
+
+  it('a student academics cannot confirm at this school is not billed', async () => {
+    mockIdentityClient.getStudentInfo.mockResolvedValue(null);
+
+    await expect(service.handleEnrollment({ ...baseParams, studentName: 'Named' }, mockContext)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'STUDENT_NOT_IN_SCHOOL' }),
+    });
+    expect(mockStudentAccountsService.getOrCreate).not.toHaveBeenCalled();
+    expect(mockInvoicesService.generate).not.toHaveBeenCalled();
   });
 
   // --------------------------------------------------------------------------
@@ -338,7 +398,7 @@ describe('EnrollmentBillingService', () => {
 
     await service.handleEnrollment(noNameParams, mockContext);
 
-    expect(mockIdentityClient.getStudentInfo).toHaveBeenCalledWith('student-001', mockContext);
+    expect(mockIdentityClient.getStudentInfo).toHaveBeenCalledWith('student-001', mockContext, { strict: true });
     expect(mockStudentAccountsService.getOrCreate).toHaveBeenCalledWith(
       'school-001', 'student-001', 'Resolved Name', mockContext,
     );

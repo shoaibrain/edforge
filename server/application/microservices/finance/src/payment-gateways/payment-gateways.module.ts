@@ -10,6 +10,7 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { FinanceEventsService } from '../common/services/finance-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 
 @Module({
   imports: [AuthModule, HttpClientModule],
@@ -23,6 +24,7 @@ import { PermissionGuard } from '../common/guards/permission.guard';
     FinanceEventsService,
     IdentityClientService,
     PermissionGuard,
+    FinanceStaffGuard,
   ],
   exports: [PaymentGatewaysService, GatewayAdapterRegistryService],
 })

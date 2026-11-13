@@ -1,4 +1,4 @@
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import type { BulkSkippedStudent } from '@aibrains/shared-types';
 import { FinanceErrors } from '../common/errors/finance-errors';
 
@@ -30,4 +30,16 @@ export function agreementBlockedSkip(studentId: string, err: unknown): BulkSkipp
     reason: 'agreement_blocked',
     ...(body.existingInvoiceId ? { invoiceId: body.existingInvoiceId } : {}),
   };
+}
+
+/**
+ * The skip for a generation that refused the student with 404
+ * STUDENT_NOT_IN_SCHOOL (academics places them at another school, F-19), or
+ * null for any other error. The rest of the run goes on.
+ */
+export function studentNotInSchoolSkip(studentId: string, err: unknown): BulkSkippedStudent | null {
+  if (!(err instanceof NotFoundException)) return null;
+  const body = err.getResponse() as { code?: string } | string;
+  if (typeof body !== 'object' || body?.code !== FinanceErrors.STUDENT_NOT_IN_SCHOOL) return null;
+  return { studentId, reason: 'student_not_in_school' };
 }

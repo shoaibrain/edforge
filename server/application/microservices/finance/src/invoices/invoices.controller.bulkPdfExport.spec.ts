@@ -16,9 +16,12 @@
  *   - Worker .catch() is wired (doesn't propagate to the response).
  */
 
-import { ConflictException, ForbiddenException, HttpStatus, NotImplementedException, PayloadTooLargeException, Logger } from '@nestjs/common';
+import { ConflictException, HttpStatus, NotImplementedException, PayloadTooLargeException, Logger } from '@nestjs/common';
 import { JobsDispatcherService } from '../bulk-ops/jobs-dispatcher.service';
 import { InvoicesController } from './invoices.controller';
+import { GUARDS_METADATA } from '@nestjs/common/constants';
+import { PermissionGuard } from '../common/guards/permission.guard';
+import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { ActiveExportAlreadyRunningError } from '../bulk-ops/active-export-already-running.error';
 import { BULK_EXPORT_CAPS } from '../bulk-ops/bulk-export-caps';
 
@@ -346,42 +349,14 @@ describe('InvoicesController.bulkPdfExport (F.4)', () => {
   });
 
   // ─────────────────────────────────────────────────────────────────
-  // Round-3 B3 — bulk invoice export is STAFF tooling
+  // Round-3 B3 — bulk invoice export is STAFF tooling. The role matrix is
+  // in invoices.controller.staffOnly.spec.ts (FIN-1.1).
   // ─────────────────────────────────────────────────────────────────
-  describe('round-3 B3 — Parent/Student blocked (staff tooling)', () => {
-    const dto = () => ({ format: 'zip', invoiceIds: ['inv-1'] }) as any;
-    const nonAdminTenant = () => buildTenant({ globalRole: 'User', role: 'User' });
-
-    it.each(['Parent', 'Student'])('%s school role → 403 before any job is created', async (role) => {
-      identityClient.getUserRole = jest.fn().mockResolvedValue({ role });
-
-      await expect(
-        controller.bulkPdfExport(SCHOOL, dto(), nonAdminTenant(), buildReq(), buildRes()),
-      ).rejects.toThrow(ForbiddenException);
-
-      expect(financeJobsService.create).not.toHaveBeenCalled();
-      expect(workerRun).not.toHaveBeenCalled();
-    });
-
-    it('staff school role (Accountant) passes the probe — job created as before', async () => {
-      identityClient.getUserRole = jest.fn().mockResolvedValue({ role: 'Accountant' });
-
-      const result = await controller.bulkPdfExport(
-        SCHOOL, dto(), nonAdminTenant(), buildReq(), buildRes(),
-      );
-
-      expect(result.jobId).toBe(JOB_ID);
-      expect(financeJobsService.create).toHaveBeenCalledTimes(1);
-    });
-
-    it('TenantAdmin globalRole bypasses the role probe entirely (regression)', async () => {
-      identityClient.getUserRole = jest.fn();
-
-      await controller.bulkPdfExport(SCHOOL, dto(), buildTenant(), buildReq(), buildRes());
-
-      expect(identityClient.getUserRole).not.toHaveBeenCalled();
-      expect(financeJobsService.create).toHaveBeenCalledTimes(1);
-    });
+  it('round-3 B3 — the route runs FinanceStaffGuard after PermissionGuard', () => {
+    expect(Reflect.getMetadata(GUARDS_METADATA, InvoicesController.prototype.bulkPdfExport)).toEqual([
+      PermissionGuard,
+      FinanceStaffGuard,
+    ]);
   });
 
   // ─────────────────────────────────────────────────────────────────

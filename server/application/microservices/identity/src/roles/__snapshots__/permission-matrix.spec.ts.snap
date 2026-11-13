@@ -54,7 +54,7 @@ branding:configure | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 pdf-templates:view | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 pdf-templates:configure | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 billing:view | ✓ | ✓ | ✗ | ✓ | ✓ | ✗ | ✗ | ✓ | ✓
-billing:create | ✓ | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ✓
+billing:create | ✓ | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗
 billing:edit | ✓ | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗
 billing:delete | ✓ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗
 billing:manage | ✓ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗

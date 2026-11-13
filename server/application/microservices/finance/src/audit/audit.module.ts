@@ -5,6 +5,7 @@ import { FinanceAuditService } from '../common/services/finance-audit.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 
 /**
  * AuditModule — Sprint 0.3
@@ -35,7 +36,7 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 @Module({
   imports: [AuthModule],
   controllers: [FinanceAuditController],
-  providers: [FinanceAuditService, DynamoDBClientService, IdentityClientService, PermissionGuard],
+  providers: [FinanceAuditService, DynamoDBClientService, IdentityClientService, PermissionGuard, FinanceStaffGuard],
   exports: [FinanceAuditService],
 })
 export class FinanceAuditModule {}

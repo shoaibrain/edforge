@@ -291,6 +291,8 @@ export const schoolAssignmentSchema = z.object({
   schoolId: z.string(),
   schoolName: z.string(),
   role: z.string(), // Allow any string to support custom roles
+  /** Every role held at the school; `role` is the most senior of them. */
+  roles: z.array(z.string()).optional(),
 });
 
 export type SchoolAssignmentDto = z.infer<typeof schoolAssignmentSchema>;

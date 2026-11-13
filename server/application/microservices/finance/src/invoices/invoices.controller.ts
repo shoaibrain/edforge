@@ -16,7 +16,9 @@ import { InvoicesService, PreviewBillingSource } from './invoices.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission, type TenantContext } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { IdentityClientService } from '../common/services/identity-client.service';
+import { FinanceErrors } from '../common/errors/finance-errors';
 import { GenerateInvoiceDtoZ, BulkGenerateInvoiceDtoZ, UpdateInvoiceDtoZ } from '../common/dto/zod-dtos';
 import { ZodValidationPipe } from 'nestjs-zod';
 import { z } from 'zod';
@@ -125,27 +127,8 @@ export class InvoicesController {
     private readonly jobsDispatcher: JobsDispatcherService,
   ) {}
 
-  /**
-   * Parent and Student hold `billing:create` so they can start an online
-   * payment for their own invoices. Routes that act on other families'
-   * money need this check on top of the permission.
-   */
-  private async assertStaff(
-    tenant: any,
-    schoolId: string,
-    context: ReturnType<typeof buildRequestContext>,
-    message: string,
-  ): Promise<void> {
-    if (tenant.globalRole === 'TenantAdmin') return;
-    const roleResult = await this.identityClient.getUserRole(tenant.userId, schoolId, context);
-    const role = roleResult?.role;
-    if (role === 'Parent' || role === 'Student') {
-      throw new ForbiddenException(message);
-    }
-  }
-
   @Post()
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'create', schoolIdParam: 'schoolId' })
   async generate(
     @Param('schoolId') schoolId: string,
@@ -154,7 +137,6 @@ export class InvoicesController {
     @Req() req: Request,
   ): Promise<Invoice> {
     const context = buildRequestContext(tenant, req, schoolId);
-    await this.assertStaff(tenant, schoolId, context, 'Creating invoices requires staff access');
     await this.assertCanOverrideAgreement(dto, tenant, schoolId, context);
 
     return this.invoicesService.generate(schoolId, dto, context);
@@ -168,7 +150,7 @@ export class InvoicesController {
    * the caller could not create.
    */
   @Post('preview')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'create', schoolIdParam: 'schoolId' })
   async preview(
     @Param('schoolId') schoolId: string,
@@ -177,7 +159,6 @@ export class InvoicesController {
     @Req() req: Request,
   ): Promise<InvoicePreviewResponse> {
     const context = buildRequestContext(tenant, req, schoolId);
-    await this.assertStaff(tenant, schoolId, context, 'Previewing invoices requires staff access');
     await this.assertCanOverrideAgreement(dto, tenant, schoolId, context);
 
     return this.invoicesService.previewInvoice(schoolId, dto, context);
@@ -243,10 +224,15 @@ export class InvoicesController {
     // to a parent who owned any one student).
     const scopedStudentId = studentId;
     if (tenant.globalRole !== 'TenantAdmin') {
-      const roleResult = await this.identityClient.getUserRole(tenant.userId, schoolId, context);
-      const role = roleResult?.role;
+      const access = await this.identityClient.getFinanceAccess(schoolId, context);
+      if (access === 'none') {
+        throw new ForbiddenException({
+          code: FinanceErrors.FINANCE_STAFF_REQUIRED,
+          message: 'This needs a finance staff role at this school',
+        });
+      }
 
-      if (role === 'Parent' || role === 'Student') {
+      if (access === 'family') {
         if (scopedStudentId) {
           await this.identityClient.enforceStudentOwnership(scopedStudentId, schoolId, context);
           return this.invoicesService.listForStudents(schoolId, [scopedStudentId], context, {
@@ -317,7 +303,7 @@ export class InvoicesController {
    * students per request.
    */
   @Get('bulk-preview')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   async bulkPreview(
     @Param('schoolId') schoolId: string,
@@ -415,7 +401,7 @@ export class InvoicesController {
    * updated to assert the new 202 + jobId shape.
    */
   @Post('bulk-generate')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'create', schoolIdParam: 'schoolId' })
   @Idempotent()
   async bulkGenerate(
@@ -430,7 +416,6 @@ export class InvoicesController {
     | { jobId: string; status: 'queued'; requested: number }
   > {
     const context = buildRequestContext(tenant, req, schoolId);
-    await this.assertStaff(tenant, schoolId, context, 'Creating invoices requires staff access');
 
     // Before resolving students: an ad-hoc line naming a previous balance is
     // refused outright. See `InvoicesService.assertAdHocLinesBillable`.
@@ -536,7 +521,7 @@ export class InvoicesController {
    *   3. `nginx.template` — no change needed; `^/finance` covers
    */
   @Post('bulk-pdf-export')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   @Idempotent()
   async bulkPdfExport(
@@ -561,11 +546,6 @@ export class InvoicesController {
     }
 
     const context = buildRequestContext(tenant, req, schoolId);
-
-    // Round-3 B3 — bulk invoice export renders OTHER families' invoices by
-    // id list; STAFF tooling only (parent UIs use student-scoped views).
-    // Mirror of recordManualPayment's Parent/Student role probe.
-    await this.assertStaff(tenant, schoolId, context, 'Bulk invoice export requires staff access');
 
     // MVP.5 atomic create + active-export sentinel. If a second
     // submission for the same school arrives while the first is still
@@ -637,7 +617,7 @@ export class InvoicesController {
   }
 
   @Post('bulk-issue')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'edit', schoolIdParam: 'schoolId' })
   async bulkIssue(
     @Param('schoolId') schoolId: string,
@@ -660,7 +640,7 @@ export class InvoicesController {
    * routes package; nginx needs nothing (existing `/finance` prefix block).
    */
   @Post('bulk-cancel-drafts')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'edit', schoolIdParam: 'schoolId' })
   async bulkCancelDrafts(
     @Param('schoolId') schoolId: string,
@@ -681,7 +661,7 @@ export class InvoicesController {
   }
 
   @Get('export')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   async exportCsv(
     @Param('schoolId') schoolId: string,
@@ -719,7 +699,7 @@ export class InvoicesController {
   }
 
   @Patch(':id')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'edit', schoolIdParam: 'schoolId' })
   async update(
     @Param('schoolId') schoolId: string,
@@ -733,7 +713,7 @@ export class InvoicesController {
   }
 
   @Post(':id/issue')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'edit', schoolIdParam: 'schoolId' })
   async issue(
     @Param('schoolId') schoolId: string,

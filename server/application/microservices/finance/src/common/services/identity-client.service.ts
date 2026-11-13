@@ -12,6 +12,7 @@ import { Injectable, Logger, ForbiddenException, ServiceUnavailableException } f
 import { HttpClientService } from '@app/http-client';
 import { RequestContext } from '../entities/base.entity';
 import { FinanceErrors } from '../errors/finance-errors';
+import { classifyFinanceAccess, effectiveRoles, type FinanceAccess } from '../auth/finance-access';
 import { isValidTimeZone } from '../utils/local-date.util';
 import {
   getDescriptor,
@@ -78,8 +79,15 @@ export interface StudentDirectoryEntry {
   studentNumber?: string;
 }
 
+interface RoleAssignmentView {
+  role: string;
+  roles?: string[];
+  isActive?: boolean;
+  expiresAt?: string;
+}
+
 interface RoleCacheEntry {
-  data: { role: string; staffId?: string } | null;
+  data: RoleAssignmentView | null;
   cachedAt: number;
 }
 
@@ -607,6 +615,33 @@ export class IdentityClientService {
     schoolId: string,
     context: RequestContext,
   ): Promise<{ role: string; staffId?: string } | null> {
+    const assignment = await this.getRoleAssignment(userId, schoolId, context);
+    return assignment ? { role: assignment.role } : null;
+  }
+
+  /**
+   * Every role the user holds at the school, or [] when the assignment is
+   * missing, inactive or expired. `getUserRole` returns only the most senior
+   * role and does not check either flag.
+   */
+  async getSchoolRoles(userId: string, schoolId: string, context: RequestContext): Promise<string[]> {
+    const assignment = await this.getRoleAssignment(userId, schoolId, context);
+    if (!assignment || assignment.isActive === false) return [];
+    if (assignment.expiresAt && new Date(assignment.expiresAt) <= new Date()) return [];
+    return effectiveRoles(assignment.role, assignment.roles);
+  }
+
+  /** The caller's finance access at the school; see common/auth/finance-access.ts. */
+  async getFinanceAccess(schoolId: string, context: RequestContext): Promise<FinanceAccess> {
+    if (context.role === 'TenantAdmin') return 'staff';
+    return classifyFinanceAccess(await this.getSchoolRoles(context.userId, schoolId, context));
+  }
+
+  private async getRoleAssignment(
+    userId: string,
+    schoolId: string,
+    context: RequestContext,
+  ): Promise<RoleAssignmentView | null> {
     const cacheKey = `${userId}:${schoolId}`;
     const cached = this.roleCache.get(cacheKey);
     if (cached && Date.now() - cached.cachedAt < ROLE_CACHE_TTL_MS) {
@@ -614,12 +649,13 @@ export class IdentityClientService {
     }
 
     try {
-      const response = await this.httpClient.get<{ role: string; userId: string; schoolId: string }>(
+      const response = await this.httpClient.get<RoleAssignmentView>(
         `${this.identityServiceUrl}/users/${userId}/roles/${schoolId}`,
         {},
         { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
       );
-      const result = { role: response.data.role };
+      const { role, roles, isActive, expiresAt } = response.data;
+      const result: RoleAssignmentView = { role, roles, isActive, expiresAt };
       this.roleCache.set(cacheKey, { data: result, cachedAt: Date.now() });
       return result;
     } catch (error: any) {
@@ -627,7 +663,12 @@ export class IdentityClientService {
         this.roleCache.set(cacheKey, { data: null, cachedAt: Date.now() });
         return null;
       }
-      throw error;
+      // Fail closed, but as a retryable 503 rather than a raw 500.
+      this.logger.warn({ action: 'identity.role_lookup_failed', status: error.response?.status, reason: error.message });
+      throw new ServiceUnavailableException({
+        code: FinanceErrors.IDENTITY_UNAVAILABLE,
+        message: 'The role check could not be completed; try again',
+      });
     }
   }
 
@@ -655,11 +696,21 @@ export class IdentityClientService {
     }
   }
 
+  /**
+   * `strict` is for the F-19 checks: null only when academics answers 404
+   * (after FIN-1.15, "not at this school"); any other failure throws 503
+   * IDENTITY_UNAVAILABLE so the caller fails retryably instead of reading an
+   * outage as "not in school". Without it every failure is null (best-effort
+   * callers: receipts, grades, agreements).
+   */
   async getStudentInfo(
     studentId: string,
     context: RequestContext,
+    options: { strict?: boolean } = {},
   ): Promise<{
     studentId: string;
+    /** The student's school (academics `primarySchoolId`). */
+    schoolId?: string;
     firstName: string;
     lastName: string;
     gradeLevel: string;
@@ -676,6 +727,7 @@ export class IdentityClientService {
       const d = response.data;
       return {
         studentId: d.studentId,
+        schoolId: d.schoolId || undefined,
         firstName: d.firstName,
         lastName: d.lastName,
         gradeLevel: d.currentGradeLevel || d.gradeLevel || '',
@@ -683,8 +735,13 @@ export class IdentityClientService {
         emisStudentId: d.emisStudentId || undefined,
         enrollmentDate: d.enrollmentDate || undefined,
       };
-    } catch {
-      return null;
+    } catch (error: any) {
+      if (!options.strict || error?.response?.status === 404) return null;
+      this.logger.warn({ action: 'academics.student_lookup_failed', studentId, status: error?.response?.status, reason: error?.message });
+      throw new ServiceUnavailableException({
+        code: FinanceErrors.IDENTITY_UNAVAILABLE,
+        message: 'The student could not be looked up; try again',
+      });
     }
   }
 
@@ -799,9 +856,12 @@ export class IdentityClientService {
   }
 
   /**
-   * Get the student IDs linked to a parent/student user at a school.
-   * Uses the academics service DataScopeService (via GET /academics/students)
-   * which auto-scopes results to the parent's guardianship records.
+   * Get the student IDs linked to a parent/student user at a school: their
+   * guardianship records and their own student record, through academics'
+   * `GET /academics/students?linked=true`. `linked` matters for a user who
+   * is a Parent and also holds another role there (Teacher, Staff, …):
+   * without it academics answers with that role's scope (a class, or the
+   * whole school) instead of the user's own children.
    * Cache key includes tenantId to prevent cross-tenant leakage.
    */
   async getLinkedStudentIds(
@@ -819,7 +879,7 @@ export class IdentityClientService {
       const academicsUrl = process.env.ACADEMICS_SERVICE_URL || 'http://academics-api.default.sc:3010';
       const response = await this.httpClient.get<{ items: Array<{ studentId: string }> }>(
         `${academicsUrl}/academics/students`,
-        { params: { schoolId, limit: 500 } },
+        { params: { schoolId, limit: 500, linked: 'true' } },
         { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
       );
 
@@ -1110,35 +1170,28 @@ export class IdentityClientService {
   }
 
   /**
-   * Enforce that the caller owns the student referenced in the entity.
-   * Admin/Principal/Accountant bypass; Parent/Student must have linked student.
-   * Throws ForbiddenException if access is denied.
+   * Enforce that the caller may see this student's finance records: finance
+   * staff see every student; a Parent or Student only their linked students;
+   * anyone else none (FINANCE_STAFF_REQUIRED). Decided on every role the
+   * caller holds at the school.
    */
   async enforceStudentOwnership(
     entityStudentId: string,
     schoolId: string,
     context: RequestContext,
   ): Promise<void> {
-    // TenantAdmin bypasses all checks
-    if (context.role === 'TenantAdmin') return;
-
-    const roleResult = await this.getUserRole(context.userId, schoolId, context);
-    const role = roleResult?.role;
-
-    // Admin-level school roles bypass entity-level ownership
-    if (role === 'Principal' || role === 'VicePrincipal' || role === 'Accountant') return;
-
-    // Parent/Student must own the student
-    if (role === 'Parent' || role === 'Student') {
-      const linkedStudentIds = await this.getLinkedStudentIds(context.userId, schoolId, context);
-      if (!linkedStudentIds.includes(entityStudentId)) {
-        throw new ForbiddenException('Access denied to this resource');
-      }
-      return;
+    const access = await this.getFinanceAccess(schoolId, context);
+    if (access === 'staff') return;
+    if (access === 'none') {
+      throw new ForbiddenException({
+        code: FinanceErrors.FINANCE_STAFF_REQUIRED,
+        message: 'This needs a finance staff role at this school',
+      });
     }
-
-    // Staff and other roles with billing:view can see all (list-level access is enough)
-    // No entity-level restriction for non-parent/student roles that passed PermissionGuard
+    const linkedStudentIds = await this.getLinkedStudentIds(context.userId, schoolId, context);
+    if (!linkedStudentIds.includes(entityStudentId)) {
+      throw new ForbiddenException('Access denied to this resource');
+    }
   }
 
   /**
