@@ -137,6 +137,8 @@ describe('EnrollmentBillingService — agreement pricing on the webhook path (FB
         studentId: STUDENT_ID,
       }),
       recordLedgerEntry: jest.fn().mockResolvedValue(undefined),
+      // FIN-2.15: issuing always posts the debit through the canonical builder.
+      buildLedgerEntryTransactItems: jest.fn().mockResolvedValue({ items: [] }),
     };
 
     const invoicesService = new InvoicesService(
