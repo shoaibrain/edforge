@@ -389,14 +389,23 @@ export class StudentsService {
       gradeLevel?: string;
       status?: string;
       search?: string;
-    }
+    },
+    options: { linkedOnly?: boolean } = {},
   ): Promise<PaginatedResult<StudentListItemDto>> {
     this.logger.debug(
       `listStudents: entry, schoolId=${schoolId}, limit=${limit}, hasSearch=${!!filters?.search}, scopeFilters=${JSON.stringify({ gradeLevel: filters?.gradeLevel, status: filters?.status })}`,
     );
 
-    // Resolve data scope for row-level security (Teacher → section-scoped)
-    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    // Resolve data scope for row-level security (Teacher → section-scoped).
+    // `linkedOnly` narrows to the caller's own children or self, whatever
+    // their role scope: finance uses it to decide family ownership.
+    const scope = options.linkedOnly
+      ? await this.dataScopeService.resolveLinkedScope(context.userId, schoolId, context)
+      : await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+
+    if (options.linkedOnly && !scope.studentIds?.length) {
+      return { items: [], lastEvaluatedKey: undefined, hasMore: false };
+    }
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
