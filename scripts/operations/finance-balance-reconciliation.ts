@@ -34,6 +34,10 @@
  *                         before it is filled by
  *                         finance-backfill-billing-period-key.ts, which uses
  *                         the same predicate, so after its --apply this is 0
+ *   DUPLICATE_INVOICE_NUMBER  no two invoices at a school share a number
+ *                         (FIN-2.19); one row per invoice in each group.
+ *                         finance-backfill-invoice-number-claims.ts lists the
+ *                         same groups and claims every other number
  *
  * The settled counter is the one figure here with no ledger behind it: it is
  * moved by payments and by their reversal. OPENING_COUNTER only bounds it;
@@ -84,6 +88,7 @@ import {
   ScanCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { expectedBillingPeriodKey, needsBillingPeriodKey } from './finance-backfill-billing-period-key';
+import { findDuplicateInvoiceNumbers } from './finance-backfill-invoice-number-claims';
 
 export type Check =
   | 'LEDGER_VS_BALANCE'
@@ -96,7 +101,8 @@ export type Check =
   | 'CREDIT_NOT_REFLECTED'
   | 'OPENING_LEGS_VS_COUNTER'
   | 'ACCOUNT_SCHOOL_MISMATCH'
-  | 'BILLING_PERIOD_KEY_MISSING';
+  | 'BILLING_PERIOD_KEY_MISSING'
+  | 'DUPLICATE_INVOICE_NUMBER';
 
 export interface Violation {
   check: Check;
@@ -134,6 +140,7 @@ export interface InvoiceRow {
   amountCredited?: number;
   billingPeriod?: string;
   billingPeriodKey?: string;
+  createdAt?: string;
 }
 
 export interface LedgerRow {
@@ -489,6 +496,23 @@ export function reconcile(
         `${inv.invoiceNumber ?? inv.invoiceId} is billed for "${inv.billingPeriod}" but stores no billingPeriodKey ` +
         `(expected "${expectedBillingPeriodKey(inv)}"); finance-backfill-billing-period-key.ts fills it`,
     });
+  }
+
+  for (const group of findDuplicateInvoiceNumbers(invoices)) {
+    for (const inv of group.invoices) {
+      violations.push({
+        check: 'DUPLICATE_INVOICE_NUMBER',
+        tenantId: group.tenantId,
+        invoiceId: inv.invoiceId,
+        schoolId: group.schoolId,
+        studentId: inv.studentId,
+        expected: 1,
+        actual: group.invoices.length,
+        detail:
+          `${group.invoiceNumber} is held by ${group.invoices.length} invoices at this school ` +
+          `(${group.invoices.map((i) => i.invoiceId).join(' ')})`,
+      });
+    }
   }
 
   return violations;
