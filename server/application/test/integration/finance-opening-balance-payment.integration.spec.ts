@@ -456,25 +456,30 @@ describe('invoice + previous balance payment against local DynamoDB', () => {
     expect((await getRow(EntityKeyBuilder.payment(SCHOOL, plainPaymentId)))?.refunds).toHaveLength(2);
   });
 
-  it('13. voiding a payment on an invoice cancelled afterwards lowers collections and leaves the balance alone', async () => {
+  it('13. an invoice holding a payment cannot be cancelled; void the payment, then cancel (FIN-2.22)', async () => {
+    const beforePayment = (await account())!;
+    const owedBefore = (await invoice(INVOICE_2))!.amountDue;
     const paid = await paymentsService.recordManualPayment(
       SCHOOL,
       { invoiceId: INVOICE_2, gateway: 'cheque', amount: 500 } as any,
       ctx,
     );
-    await invoices.update(SCHOOL, INVOICE_2, { status: 'cancelled' } as any, ctx);
-    expect(await invoice(INVOICE_2)).toMatchObject({ status: 'cancelled', amountDue: 0, amountPaid: 500 });
-    const before = (await account())!;
+    const held = (await invoice(INVOICE_2))!;
+
+    await expect(invoices.update(SCHOOL, INVOICE_2, { status: 'cancelled' } as any, ctx)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'INVOICE_HAS_PAYMENTS' }),
+    });
+    expect(await invoice(INVOICE_2)).toEqual(held);
 
     await paymentsService.voidPayment(SCHOOL, paid.id, 'cheque bounced', ctx);
+    await invoices.update(SCHOOL, INVOICE_2, { status: 'cancelled' } as any, ctx);
 
     expect(await invoice(INVOICE_2)).toMatchObject({ status: 'cancelled', amountDue: 0, amountPaid: 0 });
-    expect(await account()).toMatchObject({
-      balance: before.balance,
-      totalPaid: before.totalPaid - 500,
-      version: before.version + 1,
-    });
-    const againstInvoice = (await ledger()).filter(e => e.referenceId === INVOICE_2 && e.debit < 0);
-    expect(againstInvoice.map(e => e.debit).sort((a, b) => a - b)).toEqual([-1000, -500]);
+    const after = (await account())!;
+    expect(after.totalPaid).toBe(beforePayment.totalPaid);
+    // The cancel reverses exactly what the invoice still owed.
+    expect(Math.round(after.balance * 100)).toBe(Math.round((beforePayment.balance - owedBefore) * 100));
+    const reversal = (await ledger()).filter(e => e.referenceId === INVOICE_2 && e.debit < 0).at(-1);
+    expect(reversal?.debit).toBe(-owedBefore);
   });
 });
