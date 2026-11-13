@@ -1434,16 +1434,17 @@ export class InvoicesService {
           rule.maxDiscountAmount !== undefined && rule.maxDiscountAmount !== null
             ? Math.min(raw, rule.maxDiscountAmount)
             : raw;
-        const discount = Math.round((proRate + Math.min(manual + capped, proRatedBase)) * 100) / 100;
-
-        const afterDiscount = base - discount;
-        const taxAmount = afterDiscount > 0 ? Math.round(afterDiscount * li.taxRate) / 100 : 0;
+        // The standard path's money math, so the same discount gives the same
+        // tax and total whether a rule or an operator set it (review L2).
+        const discount = roundMoney(proRate + Math.min(manual + capped, proRatedBase));
+        const afterDiscount = subMoney(base, discount);
+        const taxAmount = afterDiscount > 0 ? roundMoney((afterDiscount * li.taxRate) / 100) : 0;
 
         li.discount = discount;
         li.discountReason = [`sibling_discount:${rule.name}`, li.discountReason].filter(Boolean).join('; ');
         li.discountRuleId = rule.discountRuleId;
-        li.taxAmount = Math.round(taxAmount * 100) / 100;
-        li.total = Math.round((afterDiscount + taxAmount) * 100) / 100;
+        li.taxAmount = taxAmount;
+        li.total = addMoney(afterDiscount, taxAmount);
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);

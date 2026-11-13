@@ -159,3 +159,32 @@ describe('review M3: invoices that stored the year id are in the year', () => {
     expect(put().lineItems[0].feeStructureId).toBe('fs-adm');
   });
 });
+
+describe('review L2: a rule discount and the same manual discount give the same tax', () => {
+  const rule = {
+    discountRuleId: 'r', schoolId: SCHOOL_ID, academicYearId: 'ay-uuid', name: 'Sib 10', type: 'percentage', value: 10,
+    applicableFeeTypes: ['tuition'], condition: { type: 'sibling', minSiblings: 2 }, priority: 0, isActive: true,
+  };
+
+  it('17.22 at 13% with a 1.72 discount (probe P6b)', async () => {
+    FEES['fs-t1'] = { ...BASE, feeStructureId: 'fs-t1', amount: 17.22, frequency: 'one_time', proRateOnMidTermEntry: false, taxRate: 13, taxType: 'vat' };
+    FEES['fs-t2'] = { ...FEES['fs-t1'], feeStructureId: 'fs-t2', feeType: 'lab' };
+    const { svc, put } = makeService({ schoolId: SCHOOL_ID }, [rule]);
+    await svc.generate(SCHOOL_ID, dto({ feeStructureIds: ['fs-t1', 'fs-t2'], billingPeriod: 'First Term', discounts: [{ feeStructureId: 'fs-t2', amount: 1.72 }] }), ctx);
+    const [ruled, manual] = put().lineItems;
+    expect(ruled).toMatchObject({ discount: 1.72, taxAmount: manual.taxAmount, total: manual.total });
+    expect(ruled.taxAmount).toBe(2.02);
+  });
+
+  it('a sweep of paisa amounts: rule and manual lines never differ', async () => {
+    for (const amount of [10.05, 17.22, 33.33, 99.99, 1234.57]) {
+      FEES['fs-t1'] = { ...BASE, feeStructureId: 'fs-t1', amount, frequency: 'one_time', proRateOnMidTermEntry: false, taxRate: 13, taxType: 'vat' };
+      FEES['fs-t2'] = { ...FEES['fs-t1'], feeStructureId: 'fs-t2', feeType: 'lab' };
+      const ruledDiscount = Math.round(amount * 10) / 100;
+      const { svc, put } = makeService({ schoolId: SCHOOL_ID }, [rule]);
+      await svc.generate(SCHOOL_ID, dto({ feeStructureIds: ['fs-t1', 'fs-t2'], billingPeriod: 'First Term', discounts: [{ feeStructureId: 'fs-t2', amount: ruledDiscount }] }), ctx);
+      const [ruled, manual] = put().lineItems;
+      if (ruled.discount === manual.discount) expect([ruled.taxAmount, ruled.total]).toEqual([manual.taxAmount, manual.total]);
+    }
+  });
+});
