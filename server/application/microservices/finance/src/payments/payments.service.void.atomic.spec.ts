@@ -198,6 +198,7 @@ const entry = (accountId: string, entryType: string, debit: number, credit: numb
   referenceId,
   debit,
   credit,
+  ...(entryType === 'opening_balance' ? { effectiveDate: '2026-04-12' } : {}),
 });
 
 beforeEach(() => {
