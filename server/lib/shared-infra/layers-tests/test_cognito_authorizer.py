@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jose import jwk, jwt
 
-from cognito.cognito_authorizer import CognitoAuthorizer, issuer_for
+from cognito.cognito_authorizer import CognitoAuthorizer, issuer_for, ISSUER_TRUSTED_KEY
 
 POOL = 'ap-south-1_TENANTPOOL'
 CLIENT = 'expected-client-id'
@@ -152,3 +152,18 @@ def test_trusted_set_is_paged_and_cached():
     a.validateJWT(event(token()))
     assert len(ssm.calls) == 2
     assert all(c['Path'] == PATH and c['Recursive'] for c in ssm.calls)
+
+
+def test_result_says_whether_the_issuer_check_passed():
+    trusted = authorizer().validateJWT(event(token()))
+    assert trusted[ISSUER_TRUSTED_KEY] is True
+    untrusted = authorizer().validateJWT(event(token(pool=OTHER_POOL, pem=OTHER_PEM, kid='k2'), mode='warn'))
+    assert untrusted[ISSUER_TRUSTED_KEY] is False
+    unavailable = authorizer(ssm=FakeSsm(fail=True)).validateJWT(event(token(), mode='warn'))
+    assert unavailable[ISSUER_TRUSTED_KEY] is False
+
+
+def test_a_token_claim_cannot_set_the_issuer_trusted_flag():
+    tok = token(pool=OTHER_POOL, pem=OTHER_PEM, kid='k2', **{ISSUER_TRUSTED_KEY: True})
+    claims = authorizer().validateJWT(event(tok, mode='warn'))
+    assert claims[ISSUER_TRUSTED_KEY] is False

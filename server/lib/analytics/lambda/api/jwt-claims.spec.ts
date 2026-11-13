@@ -7,6 +7,7 @@ const context = {
   email: 'user@x.com',
   userRole: 'TenantAdmin',
   tenantTier: 'BASIC',
+  issuerTrusted: 'true',
 };
 
 describe('claimsFromAuthorizer', () => {
@@ -26,7 +27,7 @@ describe('claimsFromAuthorizer', () => {
   });
 
   it('defaults role and tier, and an absent email to empty', () => {
-    expect(claimsFromAuthorizer({ sub: 'u', tenantId: 't' })).toEqual({
+    expect(claimsFromAuthorizer({ sub: 'u', tenantId: 't', issuerTrusted: 'true' })).toEqual({
       userId: 'u',
       tenantId: 't',
       email: '',
@@ -41,8 +42,15 @@ describe('claimsFromAuthorizer', () => {
   });
 
   it('refuses context without sub or tenantId', () => {
-    expect(() => claimsFromAuthorizer({ tenantId: 't' })).toThrow(/sub/);
-    expect(() => claimsFromAuthorizer({ sub: 'u' })).toThrow(/tenantId/);
+    expect(() => claimsFromAuthorizer({ tenantId: 't', issuerTrusted: 'true' })).toThrow(/sub/);
+    expect(() => claimsFromAuthorizer({ sub: 'u', issuerTrusted: 'true' })).toThrow(/tenantId/);
+  });
+
+  it('refuses context whose issuer was not in the trusted set', () => {
+    expect(() => claimsFromAuthorizer({ ...context, issuerTrusted: 'false' })).toThrow(/not trusted/);
+    const { issuerTrusted: _t, ...noFlag } = context;
+    expect(() => claimsFromAuthorizer(noFlag)).toThrow(AuthorizationError);
+    expect(() => claimsFromAuthorizer({ ...context, issuerTrusted: true } as never)).toThrow(AuthorizationError);
   });
 
   it('ignores the Authorization header entirely', () => {

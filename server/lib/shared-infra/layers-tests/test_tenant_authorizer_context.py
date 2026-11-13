@@ -70,3 +70,14 @@ def test_a_refused_token_is_unauthorized(monkeypatch):
         assert str(e) == 'Unauthorized'
     else:
         raise AssertionError('expected Unauthorized')
+
+
+def test_context_marks_a_trusted_issuer(monkeypatch):
+    context = call(monkeypatch, {**CLAIMS, 'edforge:issuerTrusted': True})['context']
+    assert context['issuerTrusted'] == 'true'
+
+
+def test_context_marks_an_untrusted_or_unknown_issuer(monkeypatch):
+    assert call(monkeypatch, {**CLAIMS, 'edforge:issuerTrusted': False})['context']['issuerTrusted'] == 'false'
+    assert call(monkeypatch, dict(CLAIMS))['context']['issuerTrusted'] == 'false'
+    assert call(monkeypatch, {**CLAIMS, 'edforge:issuerTrusted': 'true'})['context']['issuerTrusted'] == 'false'

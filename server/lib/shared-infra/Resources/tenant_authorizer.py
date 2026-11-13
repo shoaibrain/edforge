@@ -163,7 +163,10 @@ def lambda_handler(event, context):
         'sub': principal_id,
         'tenantId': tenant_id,
         'tenantTier': tenant_tier,
-        'email': email
+        'email': email,
+        # 'true' only when the token's issuer and audience are in the trusted
+        # set; analytics refuses requests without it.
+        'issuerTrusted': 'true' if response.get('edforge:issuerTrusted') is True else 'false'
     }
 
     authResponse['context'] = context

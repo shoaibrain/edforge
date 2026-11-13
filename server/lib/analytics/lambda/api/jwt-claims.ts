@@ -4,8 +4,9 @@
  *
  * The authorizer verifies the token (signature, expiry, issuer, audience)
  * and passes the verified claims as context keys: `sub`, `tenantId`,
- * `email`, `userRole`, `tenantTier`. The raw Authorization header is not
- * decoded here.
+ * `email`, `userRole`, `tenantTier`, plus `issuerTrusted`, which is 'true'
+ * only when the token's issuer and audience are in the trusted set. Requests
+ * without it are refused. The raw Authorization header is not decoded here.
  */
 
 export interface JwtClaims {
@@ -31,6 +32,9 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : v == null ? '' 
 export function claimsFromAuthorizer(authorizer: AuthorizerContext): JwtClaims {
   if (!authorizer || typeof authorizer !== 'object') {
     throw new AuthorizationError('Missing authorizer context');
+  }
+  if (authorizer.issuerTrusted !== 'true') {
+    throw new AuthorizationError('Token issuer is not trusted');
   }
   const userId = str(authorizer.sub) || str(authorizer.principalId);
   const tenantId = str(authorizer.tenantId);

@@ -13,6 +13,8 @@ logger = Logger()
 region = os.environ.get('AWS_REGION') or boto3.session.Session().region_name
 
 TRUSTED_CACHE_SECONDS = 300
+# Set on every validated result, overwriting any same-named token claim.
+ISSUER_TRUSTED_KEY = 'edforge:issuerTrusted'
 METRIC_NAMESPACE = 'EdForge/Auth'
 
 
@@ -53,6 +55,8 @@ class CognitoAuthorizer(IdpAuthorizerAbstractClass):
     `idpDetails.issuerCheck` = `enforce`, a token whose issuer or audience is
     not one of them is refused before any key is fetched; with `warn` it is
     logged and counted (metric AuthorizerIssuerMismatch) and validated as before.
+    Every validated result carries `edforge:issuerTrusted`: True only when the
+    trusted-set check passed, whatever the mode.
     """
 
     def __init__(self, ssm_client=None, fetch_keys=None, now=time.time):
@@ -134,7 +138,12 @@ class CognitoAuthorizer(IdpAuthorizerAbstractClass):
                 logger.error('Failed to fetch JWT keys: {}'.format(str(e)))
                 return False
 
-            return self.__validateCognitoJWT(token, issuer_for(user_pool_id), expected, keys)
+            claims = self.__validateCognitoJWT(token, issuer_for(user_pool_id), expected, keys)
+            if claims is False:
+                return False
+            claims = dict(claims)
+            claims[ISSUER_TRUSTED_KEY] = reason is None
+            return claims
 
         except Exception as e:
             logger.error(f'JWT validation failed: {str(e)}')
