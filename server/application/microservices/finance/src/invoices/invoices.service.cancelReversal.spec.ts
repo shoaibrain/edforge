@@ -148,7 +148,8 @@ describe('InvoicesService.update — #502 A1 cancel/write-off ledger reversal', 
     await service.update(SCHOOL, INVOICE_ID, { status: 'cancelled' } as any, ctx);
 
     const items = transactItems(dynamoDBClient);
-    expect(items).toHaveLength(3); // invoice Update + ledger Put + account Update
+    expect(items).toHaveLength(4); // invoice Update + ledger Put + account Update + audit Put (FIN-4.4)
+    expect(items[3].Put.Item).toMatchObject({ entityType: 'FINANCE_AUDIT', action: 'invoice.cancelled', subjectId: INVOICE_ID });
 
     const ledger = items[1].Put.Item;
     expect(ledger.entityType).toBe('LEDGER_ENTRY');
@@ -229,7 +230,7 @@ describe('InvoicesService.update — #502 A1 cancel/write-off ledger reversal', 
     await service.update(SCHOOL, INVOICE_ID, { status: 'cancelled' } as any, ctx);
 
     const items = transactItems(dynamoDBClient);
-    expect(items).toHaveLength(4);
+    expect(items).toHaveLength(5);
     expect(items[1].Delete.Key.entityKey).toBe(
       `AGREEMENT_TERM_LOCK#${SCHOOL}#${STUDENT}#agr-1`,
     );
@@ -298,8 +299,11 @@ describe('InvoicesService.update — #502 A1 cancel/write-off ledger reversal', 
 
     await service.update(SCHOOL, INVOICE_ID, { status: 'written_off' } as any, ctx);
 
-    expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
-    expect(dynamoDBClient.updateItem).toHaveBeenCalledTimes(1);
+    // FIN-4.4: the write-off carries its audit row, but no ledger entry.
+    expect(dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
+    const items = dynamoDBClient.transactWrite.mock.calls[0][1];
+    expect(items.map((i: any) => i.Put?.Item?.entityType ?? 'update')).toEqual(['update', 'FINANCE_AUDIT']);
+    expect(items[1].Put.Item.action).toBe('invoice.written_off');
   });
 
   it('a non-status update (notes only) touches neither the ledger nor amountDue', async () => {

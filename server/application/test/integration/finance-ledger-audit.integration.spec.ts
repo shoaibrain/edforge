@@ -295,4 +295,41 @@ describe('finance ledger audit rows (real local DynamoDB)', () => {
       await books(s);
     });
   });
+
+  describe('FIN-4.4 issue, cancel and write-off', () => {
+    it('issuing writes invoice.issued with the debit; cancelling a posted invoice writes invoice.cancelled', async () => {
+      const s = await newStudent();
+      const inv = await issuedInvoice(s, 3000);
+      await invoices.update(SCHOOL, inv, { status: 'cancelled', notes: 'Duplicate invoice' } as any, ctx);
+
+      const audit = await auditRows('INVOICE', inv);
+      expect(audit.map(r => r.action)).toEqual(['invoice.issued', 'invoice.cancelled']);
+      expect(audit[0]).toMatchObject({ amount: 3000, after: { status: 'issued' } });
+      expect(audit[1]).toMatchObject({
+        reason: 'Duplicate invoice',
+        amount: 3000,
+        before: { status: 'issued' },
+        after: { status: 'cancelled', ledgerReversed: true },
+      });
+      await books(s);
+    });
+
+    it('a write-off from overdue writes invoice.written_off', async () => {
+      const s = await newStudent();
+      const inv = await issuedInvoice(s, 1500);
+      await invoices.update(SCHOOL, inv, { status: 'overdue' } as any, ctx);
+      await invoices.update(SCHOOL, inv, { status: 'written_off' } as any, ctx);
+
+      const actions = (await auditRows('INVOICE', inv)).map(r => r.action);
+      expect(actions).toEqual(['invoice.issued', 'invoice.written_off']);
+      await books(s);
+    });
+
+    it('cancelling a draft (no money moved) writes no audit row', async () => {
+      const s = await newStudent();
+      const inv = await draftInvoice(s, 700);
+      await invoices.update(SCHOOL, inv, { status: 'cancelled' } as any, ctx);
+      expect(await auditRows('INVOICE', inv)).toHaveLength(0);
+    });
+  });
 });
