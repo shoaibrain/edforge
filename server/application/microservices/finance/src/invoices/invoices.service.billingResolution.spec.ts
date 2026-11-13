@@ -29,6 +29,7 @@ import {
   findBilledAnnualFees,
   findBilledOneTimeFees,
   findPeriodDuplicate,
+  assertNoNegativeAmounts,
 } from './invoices.service';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
 import { buildFeeFamilies } from '../fee-structures/fee-families';
@@ -712,6 +713,28 @@ describe('a manual discount cannot exceed its fee line (FIN-2.1, F-08)', () => {
         ctx,
       ),
     ).rejects.toMatchObject({ response: expect.objectContaining({ code: 'DISCOUNT_EXCEEDS_LINE' }) });
+  });
+});
+
+describe('no negative line or total is saved or issued (FIN-2.2, F-08)', () => {
+  it('assertNoNegativeAmounts refuses a negative line or total with 400 INVOICE_TOTAL_NEGATIVE, and passes zero', () => {
+    expect(() => assertNoNegativeAmounts({ invoiceNumber: 'INV-1', grandTotal: 0, lineItems: [{ total: 0 }] })).not.toThrow();
+    for (const inv of [
+      { invoiceNumber: 'INV-1', grandTotal: -1, lineItems: [{ id: 'a', total: -1 }] },
+      { invoiceNumber: 'INV-2', grandTotal: 100, lineItems: [{ id: 'a', description: 'Refund line', total: -50 }, { id: 'b', total: 150 }] },
+      { invoiceNumber: 'INV-3', grandTotal: -0.01, lineItems: [] },
+    ]) {
+      expect(() => assertNoNegativeAmounts(inv)).toThrow(expect.objectContaining({ response: expect.objectContaining({ code: 'INVOICE_TOTAL_NEGATIVE' }) }));
+    }
+  });
+
+  it('generate refuses an invoice with a negative custom line, writing nothing', async () => {
+    const h = harness();
+    await expect(
+      h.service.generate(SCHOOL_ID, dto({ studentId: S2, feeStructureIds: ['fs-admission'], customLineItems: [{ name: 'Credit', feeType: 'other', amount: -6000 }] }), ctx),
+    ).rejects.toMatchObject({ response: expect.objectContaining({ code: 'INVOICE_TOTAL_NEGATIVE' }) });
+    expect(h.written()).toHaveLength(0);
+    expect(h.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
   });
 });
 
