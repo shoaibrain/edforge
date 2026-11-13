@@ -18,6 +18,7 @@ import { DiscountRulesService } from '../../microservices/finance/src/discount-r
 import { LedgerAuditService } from '../../microservices/finance/src/audit/ledger-audit.service';
 import { DynamoDBClientService } from '../../microservices/finance/src/common/services/dynamodb-client.service';
 import { createInvoiceEntity } from '../../microservices/finance/src/common/entities/invoice.entity';
+import { createPaymentEntity } from '../../microservices/finance/src/common/entities/payment.entity';
 import { localIsoDate } from '../../microservices/finance/src/common/utils/local-date.util';
 import { assertBooks } from './finance-books';
 import { financeEventsStub, financeIdentityStub } from './finance-stubs';
@@ -308,6 +309,44 @@ describe('finance ledger audit rows (real local DynamoDB)', () => {
         after: { status: 'partially_refunded' },
       });
       expect(refunded[0].refs.refundId).toEqual(expect.any(String));
+      await books(s);
+    });
+  });
+
+  describe('FIN-4.1 review fix: a gateway-confirmed payment writes its audit row', () => {
+    it('completing a pending online payment writes payment.completed in the completion transaction', async () => {
+      const s = await newStudent();
+      const inv = await issuedInvoice(s, 4000);
+      const pending = createPaymentEntity(
+        TENANT,
+        SCHOOL,
+        {
+          invoiceId: inv,
+          studentAccountId: s.accountId,
+          studentId: s.studentId,
+          amount: 4000,
+          currency: 'NPR',
+          gateway: 'esewa',
+          gatewaySessionId: 'session-audit-1',
+          paidBy: 'parent-1',
+        } as any,
+        'parent-1',
+      );
+      await docClient.send(new PutCommand({ TableName: TABLE, Item: pending }));
+
+      // No gateway adapter is registered today; drive the shared completion step directly.
+      await (payments as any).completePayment(pending, 'GW-TXN-1', ctx);
+
+      const audit = await auditRows('PAYMENT', pending.paymentId);
+      expect(audit).toHaveLength(1);
+      expect(audit[0]).toMatchObject({
+        action: 'payment.completed',
+        amount: 4000,
+        studentId: s.studentId,
+        refs: expect.objectContaining({ invoiceIds: [inv], gatewayTransactionId: 'GW-TXN-1' }),
+        before: { status: 'pending' },
+        after: { status: 'completed', gateway: 'esewa' },
+      });
       await books(s);
     });
   });
