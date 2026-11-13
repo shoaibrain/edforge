@@ -603,6 +603,48 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
     });
   });
 
+  /**
+   * FIN-2.24 spike (U-7): a per_student agreement covering tuition AND exam,
+   * billed tuition-first. The once-per-term guard keys on the agreement chain,
+   * not on the fee types already billed, so the exam line can never be billed
+   * that term — not by agreement pricing (409 AGREEMENT_ACTIVE), and only at
+   * the standard price by an explicit bypass. Confirmed; follow-up issue filed.
+   */
+  describe('FIN-2.24 spike — per_student lines for a fee type not in the first request (U-7)', () => {
+    beforeEach(() => {
+      agreementResolver.getActiveAgreementForStudent.mockResolvedValue({
+        agreement: perStudentAgreement(),
+        allocationForStudent: 9500,
+      });
+    });
+
+    it('today: after billing tuition this term, billing exam is refused with 409 AGREEMENT_ACTIVE', async () => {
+      await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'] }), ctx);
+      const first = putEntity();
+      expect(first.lineItems.map((li) => li.feeType)).toEqual(['tuition']);
+
+      dynamoDBClient.queryGSI.mockResolvedValue({
+        items: [{ invoiceId: first.invoiceId, invoiceNumber: first.invoiceNumber, agreementId: 'agr-1', agreementChainId: first.agreementChainId, billingPeriod: '2083-03', status: 'issued' }],
+        hasMore: false,
+      });
+      await expect(service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-3'] }), ctx)).rejects.toMatchObject({
+        response: expect.objectContaining({ code: 'AGREEMENT_ACTIVE' }),
+      });
+    });
+
+    it.failing('expected: the exam line the agreement prices is billable later in the term (fixed by the U-7 follow-up)', async () => {
+      await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'] }), ctx);
+      const first = putEntity();
+      dynamoDBClient.queryGSI.mockResolvedValue({
+        items: [{ invoiceId: first.invoiceId, invoiceNumber: first.invoiceNumber, agreementId: 'agr-1', agreementChainId: first.agreementChainId, billingPeriod: '2083-03', status: 'issued' }],
+        hasMore: false,
+      });
+      await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-3'] }), ctx);
+      const second = putEntity();
+      expect(second.lineItems.map((li) => [li.feeType, li.amount])).toEqual([['exam', 500]]);
+    });
+  });
+
   describe('FB-3.4 — overrideAgreement bypass + AGREEMENT_BYPASSED audit', () => {
     it('override with an active agreement → standard fees, no agreement fields, invoice + AGREEMENT_BYPASSED audit written ATOMICALLY in one transactWrite', async () => {
       agreementResolver.getActiveAgreementForStudent.mockResolvedValue({
