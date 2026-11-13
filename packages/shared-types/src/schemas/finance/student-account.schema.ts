@@ -11,7 +11,7 @@
  */
 
 import { z } from 'zod';
-import { ledgerEntryTypeEnum } from './common';
+import { ledgerEntryTypeEnum, moneyAmount } from './common';
 import { uuidSchema } from '../common';
 
 // ============================================================================
@@ -132,7 +132,7 @@ export type StudentAccountSummary = z.infer<typeof studentAccountSummarySchema>;
  */
 export const setOpeningBalanceSchema = z
   .object({
-    amount: z.number().nonnegative().max(10_000_000),
+    amount: moneyAmount({ allowZero: true }),
     asOf: z.string().date(),
     note: z.string().max(500).optional(),
   })

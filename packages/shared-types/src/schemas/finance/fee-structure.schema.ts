@@ -6,7 +6,7 @@
  */
 
 import { z } from 'zod';
-import { feeTypeEnum, feeFrequencyEnum, taxTypeEnum, currencyEnum, amountSchema, taxRateSchema, enrollmentTypeEnum } from './common';
+import { feeTypeEnum, feeFrequencyEnum, taxTypeEnum, currencyEnum, amountSchema, taxRateSchema, enrollmentTypeEnum, moneyAmount } from './common';
 import { uuidSchema, isoDateSchema, dateSchema } from '../common';
 
 // ============================================================================
@@ -66,7 +66,7 @@ export const createFeeStructureSchema = z.object({
   academicYear: z.string().min(1).max(20),
   academicYearId: uuidSchema,
   feeType: feeTypeEnum,
-  amount: amountSchema.positive('Amount must be greater than 0'),
+  amount: moneyAmount(),
   currency: currencyEnum.default('NPR'),
   taxRate: taxRateSchema,
   taxType: taxTypeEnum.default('none'),
@@ -89,7 +89,7 @@ export type CreateFeeStructureDto = z.infer<typeof createFeeStructureSchema>;
 export const updateFeeStructureSchema = z.object({
   name: z.string().min(1).max(200).optional(),
   description: z.string().max(1000).optional(),
-  amount: amountSchema.positive('Amount must be greater than 0').optional(),
+  amount: moneyAmount().optional(),
   taxRate: taxRateSchema.optional(),
   taxType: taxTypeEnum.optional(),
   frequency: feeFrequencyEnum.optional(),
