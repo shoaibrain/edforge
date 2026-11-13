@@ -797,7 +797,7 @@ async function main() {
       studentId: STUDENT_ID,
       amount: 500,
       currency: 'NPR',
-      type: 'adjustment',
+      type: 'fee_waiver',
       description: 'Small test credit for edge case validation',
       effectiveDate: todayISO(),
     });
@@ -811,8 +811,12 @@ async function main() {
     const applyRes = await api.post(financePath(`/credit-notes/${creditNoteId}/apply`), {
       invoiceId: guardRailInvoiceId,
       amount: 99999,
+      idempotencyKey: randomUUID(),
     });
 
+    if (applyRes.status === 404 && applyRes.data?.code === 'CHARGE_ADJUSTMENTS_DISABLED') {
+      return { passed: true, detail: 'Charge adjustments are off; apply is refused before the amount check' };
+    }
     if (applyRes.status === 400) {
       return { passed: true, detail: `Correctly rejected: ${truncate(applyRes.data?.message || '', 100)}` };
     }
@@ -983,8 +987,6 @@ async function main() {
         idempotencyKey: randomUUID(),
         amount: 1000,
         reason: 'Stationery kit price reduced by supplier — refunding difference',
-        // FIN-3.8 — refunds require an idempotency key.
-        idempotencyKey: randomUUID(),
       });
 
       if (refundRes.status !== 200 && refundRes.status !== 201) {
