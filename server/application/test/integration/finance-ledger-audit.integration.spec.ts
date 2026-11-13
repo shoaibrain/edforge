@@ -555,8 +555,13 @@ describe('finance ledger audit rows (real local DynamoDB)', () => {
         ctx,
       );
       const v2 = await fees.update(SCHOOL, fee.id, { amount: 1350, reason: 'Supplier price rise' } as any, ctx);
-      const renamed = await fees.update(SCHOOL, v2.id, { description: 'Science lab consumables' } as any, ctx);
-      expect(renamed.description).toBe('Science lab consumables');
+      const renamed = await fees.update(
+        SCHOOL,
+        v2.id,
+        { name: 'Science lab fee', description: 'Science lab consumables' } as any,
+        ctx,
+      );
+      expect(renamed).toMatchObject({ name: 'Science lab fee', description: 'Science lab consumables', amount: 1350 });
       await fees.delete(SCHOOL, v2.id, ctx);
 
       expect((await auditRows('FEE_STRUCTURE', fee.id)).map(r => [r.action, r.amount])).toEqual([
@@ -584,11 +589,22 @@ describe('finance ledger audit rows (real local DynamoDB)', () => {
       );
       const updated = await discounts.update(SCHOOL, rule.id, { description: 'Second child onward' } as any, ctx);
       expect(updated.description).toBe('Second child onward');
+      const repriced = await discounts.update(SCHOOL, rule.id, { name: 'Sibling 15%', value: 15 } as any, ctx);
+      expect(repriced).toMatchObject({ name: 'Sibling 15%', value: 15 });
       await discounts.delete(SCHOOL, rule.id, ctx);
 
       const audit = await auditRows('DISCOUNT_RULE', rule.id);
-      expect(audit.map(r => r.action)).toEqual(['discount_rule.created', 'discount_rule.updated', 'discount_rule.deleted']);
+      expect(audit.map(r => r.action)).toEqual([
+        'discount_rule.created',
+        'discount_rule.updated',
+        'discount_rule.updated',
+        'discount_rule.deleted',
+      ]);
       expect(audit[1]).toMatchObject({ before: { description: null }, after: { description: 'Second child onward' } });
+      expect(audit[2]).toMatchObject({
+        before: { name: 'Sibling 10%', value: 10 },
+        after: { name: 'Sibling 15%', value: 15 },
+      });
     });
   });
 

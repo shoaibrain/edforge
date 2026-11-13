@@ -262,9 +262,9 @@ export class RefundsService {
     const exprNames: Record<string, string> = { '#s': 'status', '#v': 'version' };
 
     for (const [key, value] of Object.entries(extraFields)) {
-      const attr = `:${key}`;
-      setParts.push(`${key} = ${attr}`);
-      exprValues[attr] = value;
+      setParts.push(`#f_${key} = :f_${key}`);
+      exprNames[`#f_${key}`] = key;
+      exprValues[`:f_${key}`] = value;
     }
 
     const updated = await this.dynamoDBClient.updateItemWithAudit<RefundRequestEntity>(
