@@ -649,6 +649,30 @@ describe('FIN-3.5 — the response says what the invoice still owes', () => {
     expect(result.invoiceAmountDue).toBe(400);
   });
 
+  it('a replayed multi-target payment answers per invoice, with what each owes now', async () => {
+    const { service, ddb } = buildService();
+    const INV_A = 'aaaaaaaa-0000-4000-8000-00000000000a';
+    const INV_B = 'bbbbbbbb-0000-4000-8000-00000000000b';
+    sentinelHit(ddb, makePayment({
+      invoiceId: null as unknown as string,
+      amount: 1500,
+      applications: [
+        { targetType: 'invoice', invoiceId: INV_A, amount: 900 },
+        { targetType: 'invoice', invoiceId: INV_B, amount: 600 },
+      ] as PaymentEntity['applications'],
+    }));
+    (service as unknown as { invoicesService: { getEntity: jest.Mock } }).invoicesService.getEntity
+      .mockImplementation(async (_s: string, id: string) =>
+        makeInvoice({ invoiceId: id, amountDue: id === INV_A ? 600 : 0 }));
+    const result = await service.recordManualPayment(SCHOOL_ID, singleDto({ idempotencyKey: IDEM_KEY }), ctx);
+    expect(result.id).toBe('pay-prior');
+    expect(result.invoiceAmountsDue).toEqual([
+      { invoiceId: INV_A, amountDue: 600 },
+      { invoiceId: INV_B, amountDue: 0 },
+    ]);
+    expect(result.invoiceAmountDue).toBeUndefined();
+  });
+
   it('a replay still answers when the invoice cannot be read: the field is left out', async () => {
     const { service, ddb } = buildService();
     sentinelHit(ddb, makePayment());
