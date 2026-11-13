@@ -64,7 +64,12 @@ describe('InvoicesService — a student of another school is refused (FIN-1.12)'
       getClient: jest.fn().mockResolvedValue({}),
       getItem: jest.fn().mockResolvedValue(null),
       putItem: jest.fn().mockResolvedValue(undefined),
-      claimUniqueKey: jest.fn().mockResolvedValue(undefined),
+      getTableName: jest.fn().mockReturnValue('edforge-finance-test'),
+      transactWrite: jest.fn(async function (this: any, client: unknown, items: any[]) {
+      // The invoice is written in one transaction with its number claim; the
+      // assertions read it back from putItem.
+      for (const it of items ?? []) if (it?.Put?.Item?.entityType === 'INVOICE') await this.putItem(client, it.Put.Item);
+    }),
       query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     };
     identityClient = {
@@ -211,7 +216,6 @@ describe('InvoicesService.generateForBulkWorker — a student of another school 
       getClient: jest.fn().mockResolvedValue({}),
       getItem: jest.fn().mockResolvedValue(null),
       putItem: jest.fn(),
-      claimUniqueKey: jest.fn().mockResolvedValue(undefined),
       query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
       transactWrite: jest.fn(),
     };

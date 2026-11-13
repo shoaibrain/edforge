@@ -129,7 +129,6 @@ function harness(state: {
       return studentId ? { balance: state.balances![studentId] } : null;
     }),
     putItem: jest.fn().mockResolvedValue(undefined),
-    claimUniqueKey: jest.fn().mockResolvedValue(undefined),
     transactWrite: jest.fn().mockResolvedValue(undefined),
     getTableName: jest.fn().mockReturnValue('edforge-finance-test'),
     queryGSI: jest.fn(async (...args: any[]) => {
@@ -194,8 +193,7 @@ function harness(state: {
     agreementResolver as any,
     siblingCountResolver as any,
   );
-  // The one-time guard reads the student's invoices for the year through
-  // listForStudents; serve it from the same fixtures as the GSI2 scan.
+  // Served from the same fixtures as the GSI2 scan.
   jest.spyOn(service, 'listForStudents').mockImplementation(async (_s, ids, _c, opts = {}) => ({
     items: ids
       .flatMap(id => invoices[id] ?? [])
@@ -684,11 +682,17 @@ describe("bulkPreview detail=lines — another school's student (review A8)", ()
 });
 
 describe('invoice-number uniqueness (FIN-2.18, F-10.5)', () => {
+  /** The table's conditional puts, in memory: a claimed number cancels the whole transaction. */
   const claimsInMemory = (h: ReturnType<typeof harness>) => {
     const claimed = new Set<string>();
-    h.dynamoDBClient.claimUniqueKey = jest.fn(async (_c: unknown, item: { entityKey: string }) => {
-      if (claimed.has(item.entityKey)) throw Object.assign(new Error('exists'), { name: 'ConditionalCheckFailedException' });
-      claimed.add(item.entityKey);
+    h.dynamoDBClient.transactWrite = jest.fn(async (_c: unknown, items: any[]) => {
+      const reasons = items.map((it) =>
+        it.Put?.ConditionExpression && claimed.has(it.Put.Item.entityKey) ? { Code: 'ConditionalCheckFailed' } : { Code: 'None' },
+      );
+      if (reasons.some((r) => r.Code !== 'None')) {
+        throw Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException', CancellationReasons: reasons });
+      }
+      for (const it of items) if (it.Put?.Item?.entityType === 'INVOICE_NUMBER') claimed.add(it.Put.Item.entityKey);
     });
     return claimed;
   };
@@ -699,19 +703,44 @@ describe('invoice-number uniqueness (FIN-2.18, F-10.5)', () => {
     await h.service.generate(SCHOOL_ID, dto({ studentId: S2 }), ctx);
     const [e] = h.written();
     expect([...claimed]).toEqual([`INVOICE_NUMBER#${SCHOOL_ID}#${e.invoiceNumber}`]);
-    expect(h.dynamoDBClient.claimUniqueKey.mock.calls[0][1]).toMatchObject({ entityType: 'INVOICE_NUMBER', invoiceId: e.invoiceId });
+    // The claim and the invoice commit in one transaction (review #1 on #751).
+    const items = h.dynamoDBClient.transactWrite.mock.calls[0][1];
+    expect(items.map((it: any) => it.Put.Item.entityType)).toEqual(['INVOICE_NUMBER', 'INVOICE']);
+    expect(items[0].Put.Item).toMatchObject({ invoiceId: e.invoiceId });
   });
 
   it('a number already in use is refused with 409 DUPLICATE_INVOICE_NUMBER and no second invoice is written', async () => {
     const h = harness();
-    claimsInMemory(h);
+    const claimed = claimsInMemory(h);
     h.sequenceService.nextInvoiceNumber.mockResolvedValue('INV-SAME-2611-0001');
     await h.service.generate(SCHOOL_ID, dto({ studentId: S2 }), ctx);
     await expect(h.service.generate(SCHOOL_ID, dto({ studentId: S2, billingPeriod: 'Second Term' }), ctx)).rejects.toMatchObject({
       status: 409,
       response: expect.objectContaining({ code: 'DUPLICATE_INVOICE_NUMBER', params: { invoiceNumber: 'INV-SAME-2611-0001' } }),
     });
-    expect(h.written()).toHaveLength(1);
+    // The second invoice was in the cancelled transaction, so it was never written.
+    expect(h.dynamoDBClient.transactWrite).toHaveBeenCalledTimes(2);
+    expect([...claimed]).toEqual([`INVOICE_NUMBER#${SCHOOL_ID}#INV-SAME-2611-0001`]);
+  });
+
+  it('a throttled write retried by the bulk worker leaves no orphan claim (probe P6)', async () => {
+    const h = harness();
+    const claimed = claimsInMemory(h);
+    const commit = h.dynamoDBClient.transactWrite;
+    h.dynamoDBClient.transactWrite = jest
+      .fn()
+      .mockRejectedValueOnce(Object.assign(new Error('throttled'), { name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'ThrottlingError' }, { Code: 'ThrottlingError' }] }))
+      .mockImplementation(commit);
+    const bulk = (n: string) =>
+      h.service.generateForBulkWorker(
+        SCHOOL_ID,
+        dto({ studentId: S2, preAllocatedInvoiceNumber: n, cachedSchoolName: 'S', cachedCurrency: 'NPR' }),
+        ctx,
+      );
+    await expect(bulk('INV-B-0001')).rejects.toMatchObject({ name: 'TransactionCanceledException' });
+    await bulk('INV-B-0001');
+    expect([...claimed]).toEqual([`INVOICE_NUMBER#${SCHOOL_ID}#INV-B-0001`]);
+    expect(h.dynamoDBClient.transactWrite.mock.calls[1][1].map((it: any) => it.Put.Item.entityType)).toEqual(['INVOICE_NUMBER', 'INVOICE']);
   });
 });
 

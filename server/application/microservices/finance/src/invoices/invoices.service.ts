@@ -1457,104 +1457,108 @@ export class InvoicesService {
   }
 
   /**
-   * EPIC-FB BH-1.1 (epic §3.6 R11) — persist the invoice entity.
-   *
-   * Standard (no-agreement) invoices keep the bare `putItem` so the
-   * byte-identical golden output is preserved (the golden spec asserts a
-   * SINGLE putItem call, no transact). AGREEMENT-priced invoices are written
-   * in ONE `TransactWriteItems` alongside a per-term lock row with
-   * `attribute_not_exists(entityKey)`, making the duplicate-billing guard
-   * atomic: two concurrent generations for the same
-   * (schoolId, studentId, agreementChainId) can't both pass the read-then-put
-   * `findExistingAgreementInvoice` scan and double-bill — the second
-   * transact's lock put fails its condition, DDB cancels the whole transact,
-   * and NO invoice is written. That cancellation surfaces as the SAME 409
-   * `AGREEMENT_ACTIVE` the read-time guard throws (the guard remains the
-   * friendly fast-path; the lock is the race-proof backstop).
+   * Writes a new invoice in ONE `TransactWriteItems` with the rows that must
+   * commit with it or not at all:
+   *   - an agreement-priced invoice's per-term lock (BH-1.1), first, with
+   *     `attribute_not_exists`: two concurrent generations for the same
+   *     (school, student, agreement chain) cannot both bill the term; the
+   *     loser's cancellation is the same 409 AGREEMENT_ACTIVE the read-time
+   *     guard throws;
+   *   - the invoice-number claim (F-10.5), with `attribute_not_exists`: a
+   *     number in use at the school cancels the write as 409
+   *     DUPLICATE_INVOICE_NUMBER. Claimed in the same transaction so a failed
+   *     or retried invoice write never leaves an orphan claim (review #1);
+   *   - the invoice;
+   *   - for a bypass of an active agreement, the queryable
+   *     `finance.agreement.bypassed` audit row (BH-1.2/1.3), so the riskiest
+   *     override is never CloudWatch-only.
+   * Any other cancellation (throughput, a transaction conflict) is rethrown
+   * as is, so the bulk worker's retry applies and a retry writes everything
+   * or nothing again.
    */
-  /**
-   * F-10.5: claims the invoice number at the school before the invoice is
-   * written, so two invoices can never carry the same number (a month
-   * boundary or a counter reset used to reissue numbers). Claim first, then
-   * write: a number whose invoice write then fails stays claimed and is never
-   * reissued, because the sequence only moves forward.
-   */
-  private async claimInvoiceNumber(
+  private async persistInvoice(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
     entity: InvoiceEntity,
+    write: {
+      agreementPlan: AgreementPricingPlan | null;
+      bypassMarker: AgreementBypassMarker | null;
+      context: RequestContext;
+    },
   ): Promise<void> {
-    try {
-      await this.dynamoDBClient.claimUniqueKey(client, {
-        tenantId: entity.tenantId,
-        entityKey: EntityKeyBuilder.invoiceNumber(entity.schoolId, entity.invoiceNumber),
-        entityType: 'INVOICE_NUMBER',
-        invoiceId: entity.invoiceId,
-        createdAt: entity.createdAt,
-      });
-    } catch (error: any) {
-      if (error?.name !== 'ConditionalCheckFailedException') throw error;
-      throw new ConflictException({
-        code: FinanceErrors.DUPLICATE_INVOICE_NUMBER,
-        message: `Invoice number ${entity.invoiceNumber} is already in use at this school; nothing was written`,
-        params: { invoiceNumber: entity.invoiceNumber },
+    const { agreementPlan, bypassMarker, context } = write;
+    const table = this.dynamoDBClient.getTableName();
+    const items: NonNullable<TransactWriteCommandInput['TransactItems']> = [];
+
+    if (agreementPlan) {
+      const lock = createAgreementTermLockEntity(
+        context.tenantId,
+        entity.schoolId,
+        entity.studentId,
+        {
+          agreementChainId: agreementPlan.agreementChainId,
+          agreementId: agreementPlan.agreementId,
+          effectiveTo: agreementPlan.agreementEffectiveTo,
+        },
+        context.userId,
+      );
+      items.push({
+        Put: { TableName: table, Item: lock as unknown as Record<string, unknown>, ConditionExpression: 'attribute_not_exists(entityKey)' },
       });
     }
-  }
-
-  private async persistInvoiceWithAgreementLock(
-    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
-    entity: InvoiceEntity,
-    plan: AgreementPricingPlan,
-    context: RequestContext,
-  ): Promise<void> {
-    const lock = createAgreementTermLockEntity(
-      context.tenantId,
-      entity.schoolId,
-      entity.studentId,
-      {
-        agreementChainId: plan.agreementChainId,
-        agreementId: plan.agreementId,
-        effectiveTo: plan.agreementEffectiveTo,
-      },
-      context.userId,
-    );
-
-    const transactItems: NonNullable<TransactWriteCommandInput['TransactItems']> = [
-      {
-        Put: {
-          TableName: this.dynamoDBClient.getTableName(),
-          Item: lock as unknown as Record<string, unknown>,
-          ConditionExpression: 'attribute_not_exists(entityKey)',
+    const claimIndex = items.length;
+    items.push({
+      Put: {
+        TableName: table,
+        Item: {
+          tenantId: entity.tenantId,
+          entityKey: EntityKeyBuilder.invoiceNumber(entity.schoolId, entity.invoiceNumber),
+          entityType: 'INVOICE_NUMBER',
+          invoiceId: entity.invoiceId,
+          createdAt: entity.createdAt,
         },
+        ConditionExpression: 'attribute_not_exists(entityKey)',
       },
-      {
-        Put: {
-          TableName: this.dynamoDBClient.getTableName(),
-          Item: entity as unknown as Record<string, unknown>,
-        },
-      },
-    ];
+    });
+    items.push({ Put: { TableName: table, Item: entity as unknown as Record<string, unknown> } });
+    if (bypassMarker && this.financeAuditService) {
+      items.push(
+        this.financeAuditService.buildAuditEventTransactItem(
+          'finance.agreement.bypassed',
+          {
+            schoolId: entity.schoolId,
+            studentId: entity.studentId,
+            invoiceId: entity.invoiceId,
+            metadata: {
+              agreementId: bypassMarker.agreementId,
+              ...(bypassMarker.agreementTitle ? { agreementTitle: bypassMarker.agreementTitle } : {}),
+              requestedFeeStructureIds: bypassMarker.requestedFeeStructureIds,
+            },
+          },
+          context,
+        ),
+      );
+    }
 
     try {
-      await this.dynamoDBClient.transactWrite(client, transactItems);
+      await this.dynamoDBClient.transactWrite(client, items);
     } catch (error: any) {
       if (error?.name !== 'TransactionCanceledException') throw error;
-      // TransactWriteItems returns CancellationReasons positionally — index 0
-      // is the lock put. A ConditionalCheckFailed there = a concurrent
-      // generation already priced this term (the TOCTOU the read-time guard
-      // can't close). Map to the SAME 409 shape (agreements.service.ts
-      // executeTransact precedent). Any OTHER cancellation (throughput, a
-      // different condition) re-throws the original error so the bulk
-      // worker's TransactionCanceledException retry envelope still applies.
       const reasons: Array<{ Code?: string }> = error.CancellationReasons ?? [];
-      if (reasons[0]?.Code === 'ConditionalCheckFailed') {
+      if (agreementPlan && reasons[0]?.Code === 'ConditionalCheckFailed') {
         throw new ConflictException({
           code: FinanceErrors.AGREEMENT_ACTIVE,
           message:
             'This agreement already priced an invoice this term; agreements bill once per term. ' +
             'Pass overrideAgreement to bill standard fees anyway.',
-          agreementId: plan.agreementId,
-          coveredFeeTypes: plan.coveredFeeTypes,
+          agreementId: agreementPlan.agreementId,
+          coveredFeeTypes: agreementPlan.coveredFeeTypes,
+        });
+      }
+      if (reasons[claimIndex]?.Code === 'ConditionalCheckFailed') {
+        throw new ConflictException({
+          code: FinanceErrors.DUPLICATE_INVOICE_NUMBER,
+          message: `Invoice number ${entity.invoiceNumber} is already in use at this school; nothing was written`,
+          params: { invoiceNumber: entity.invoiceNumber },
         });
       }
       throw error;
@@ -1564,7 +1568,7 @@ export class InvoicesService {
   /**
    * EPIC-FB BH-1.1 (epic §3.6 R11) — release the per-term lock when an
    * agreement-priced invoice ends its financial life (→ cancelled /
-   * written_off). `persistInvoiceWithAgreementLock` writes the
+   * written_off). `persistInvoice` writes the
    * `AGREEMENT_TERM_LOCK#{schoolId}#{studentId}#{agreementChainId}` row with
    * `attribute_not_exists(entityKey)` but never deleted it; the read-guard
    * (`findExistingAgreementInvoice`) treats cancelled/written_off as DEAD
@@ -1600,67 +1604,6 @@ export class InvoicesService {
   /** A status transition into cancelled / written_off ends an invoice's financial life. */
   private isDeadStatus(status: string): boolean {
     return AGREEMENT_GUARD_DEAD_STATUSES.has(status);
-  }
-
-  /**
-   * EPIC-FB BH-1.2/1.3 — persist the bypass-marked STANDARD invoice + the
-   * QUERYABLE `finance.agreement.bypassed` audit row in ONE `transactWrite`
-   * (atomic — both commit or neither).
-   *
-   * Reviewer option (b): the earlier design persisted the invoice, then wrote
-   * the audit row best-effort via `FinanceAuditService.emit`, which SWALLOWS
-   * DDB failures — so the riskiest override ("operator bypassed an active
-   * agreement, billed standard fees") could end up CloudWatch-only. The
-   * transactional put closes that gap: the audit Put lives in the same
-   * transaction as the invoice Put, so an audit-write failure fails the whole
-   * generation — which would have failed the invoice put anyway → no NEW
-   * failure mode, just atomicity. The audit row carries the real invoiceId +
-   * studentId so provenance can resolve overrides[] by invoice.
-   *
-   * The immediate CloudWatch `AuditLoggerService.log(AGREEMENT_BYPASSED)`
-   * already fired inside `planAgreementPricing` (unchanged) — the queryable
-   * row is the durable, filterable trail.
-   *
-   * When the audit service isn't wired (spec-harness tolerance), degrades to
-   * a bare invoice putItem (same shape the pre-fix standard path used).
-   */
-  private async persistInvoiceWithBypassAudit(
-    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
-    entity: InvoiceEntity,
-    marker: AgreementBypassMarker,
-    schoolId: string,
-    studentId: string,
-    context: RequestContext,
-  ): Promise<void> {
-    if (!this.financeAuditService) {
-      await this.dynamoDBClient.putItem(client, entity);
-      return;
-    }
-
-    const auditPut = this.financeAuditService.buildAuditEventTransactItem(
-      'finance.agreement.bypassed',
-      {
-        schoolId,
-        studentId,
-        invoiceId: entity.invoiceId,
-        metadata: {
-          agreementId: marker.agreementId,
-          ...(marker.agreementTitle ? { agreementTitle: marker.agreementTitle } : {}),
-          requestedFeeStructureIds: marker.requestedFeeStructureIds,
-        },
-      },
-      context,
-    );
-
-    await this.dynamoDBClient.transactWrite(client, [
-      {
-        Put: {
-          TableName: this.dynamoDBClient.getTableName(),
-          Item: entity as unknown as Record<string, unknown>,
-        },
-      },
-      auditPut,
-    ]);
   }
 
   /**
@@ -2276,32 +2219,7 @@ export class InvoicesService {
       context.userId,
     );
 
-    // Three distinct write paths (BH-1.1 lock + BH-1.2/1.3 bypass audit):
-    //   1. agreement-priced → transactWrite([lockPut, invoicePut]) — atomic
-    //      per-term lock is the race-proof duplicate-billing backstop.
-    //   2. bypass marker (override + active agreement) → transactWrite(
-    //      [invoicePut, auditPut]) — the queryable finance.agreement.bypassed
-    //      row commits ATOMICALLY with the invoice, so the riskiest override
-    //      can never end up CloudWatch-only (the swallow in emit() allowed
-    //      exactly that).
-    //   3. plain standard (no agreement, no bypass) → bare putItem — the
-    //      GOLDEN path, byte-identical output (goldens carry zero agreements,
-    //      so no bypass marker → this branch).
-    await this.claimInvoiceNumber(client, entity);
-    if (agreementPlan) {
-      await this.persistInvoiceWithAgreementLock(client, entity, agreementPlan, context);
-    } else if (bypassMarker) {
-      await this.persistInvoiceWithBypassAudit(
-        client,
-        entity,
-        bypassMarker,
-        schoolId,
-        dto.studentId,
-        context,
-      );
-    } else {
-      await this.dynamoDBClient.putItem(client, entity);
-    }
+    await this.persistInvoice(client, entity, { agreementPlan, bypassMarker, context });
 
     this.eventsService.publishInvoiceGenerated(
       context.tenantId,
@@ -5102,32 +5020,9 @@ export class InvoicesService {
       context.userId,
     );
 
-    // Three distinct write paths — same shape as generate() (see there for the
-    // full rationale):
-    //   1. agreement-priced → transactWrite([lockPut, invoicePut]). The lock
-    //      409 (concurrent generation) rejects generateForBulkWorker as a
-    //      ConflictException, which the worker's per-student catch records as a
-    //      failed student (NOT a retryable TransactionCanceledException — the
-    //      lock-ConditionalCheckFailed mapping re-shapes it, so the worker's
-    //      retry envelope skips it and the student lands in failedStudentIds).
-    //   2. bypass marker → transactWrite([invoicePut, auditPut]) — atomic
-    //      queryable finance.agreement.bypassed row (BH-1.2/1.3).
-    //   3. plain standard → bare putItem (golden path).
-    await this.claimInvoiceNumber(client, entity);
-    if (agreementPlan) {
-      await this.persistInvoiceWithAgreementLock(client, entity, agreementPlan, context);
-    } else if (bypassMarker) {
-      await this.persistInvoiceWithBypassAudit(
-        client,
-        entity,
-        bypassMarker,
-        schoolId,
-        dto.studentId,
-        context,
-      );
-    } else {
-      await this.dynamoDBClient.putItem(client, entity);
-    }
+    // A lock 409 (concurrent generation) is a ConflictException, which the
+    // worker records as a failed student rather than retrying it.
+    await this.persistInvoice(client, entity, { agreementPlan, bypassMarker, context });
 
     this.eventsService
       .publishInvoiceGenerated(

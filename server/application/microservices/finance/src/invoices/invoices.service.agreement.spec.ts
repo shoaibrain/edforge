@@ -145,7 +145,6 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       getClient: jest.fn().mockResolvedValue({}),
       getItem: jest.fn().mockResolvedValue(null),
       putItem: jest.fn().mockResolvedValue(undefined),
-      claimUniqueKey: jest.fn().mockResolvedValue(undefined),
       // BH-1.1 — agreement-priced invoices persist via a lock+invoice
       // transactWrite; standard invoices still use the bare putItem.
       transactWrite: jest.fn().mockResolvedValue(undefined),
@@ -748,9 +747,10 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       // (neither the atomic builder nor the legacy best-effort emit fire).
       expect(financeAuditService.emit).not.toHaveBeenCalled();
       expect(financeAuditService.buildAuditEventTransactItem).not.toHaveBeenCalled();
-      // Standard path (no agreement, no bypass) → bare putItem, no transact.
-      expect(dynamoDBClient.putItem).toHaveBeenCalledTimes(1);
-      expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+      // Standard path (no agreement, no bypass): [number claim, invoice], no audit row.
+      expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
+      const items = dynamoDBClient.transactWrite.mock.calls[0][1] as any[];
+      expect(items.map((it) => it.Put.Item.entityType)).toEqual(['INVOICE_NUMBER', 'INVOICE']);
     });
   });
 
@@ -951,19 +951,21 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       });
     });
 
-    it('agreement-priced generate() issues a transactWrite: [lock Put (attribute_not_exists), invoice Put] — NOT a bare putItem', async () => {
+    it('agreement-priced generate() issues a transactWrite: [lock Put, number claim, invoice Put] — NOT a bare putItem', async () => {
       await service.generate(SCHOOL_ID, makeDto(), ctx);
 
       expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
       expect(dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
 
       const items = dynamoDBClient.transactWrite.mock.calls[0][1] as any[];
-      expect(items).toHaveLength(2);
+      expect(items).toHaveLength(3);
       // Lock is first so its CancellationReasons index (0) maps deterministically.
       expect(items[0].Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
       expect(items[0].Put.Item.entityType).toBe('AGREEMENT_TERM_LOCK');
-      expect(items[1].Put.Item.entityType).toBe('INVOICE');
-      expect(items[1].Put.Item).toBe(putEntity());
+      expect(items[1].Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
+      expect(items[1].Put.Item.entityType).toBe('INVOICE_NUMBER');
+      expect(items[2].Put.Item.entityType).toBe('INVOICE');
+      expect(items[2].Put.Item).toBe(putEntity());
     });
 
     it('lock key + fields derive from (schoolId, studentId, agreementChainId); TTL is a positive epoch second', async () => {
@@ -1032,13 +1034,14 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       expect(thrown.name).toBe('TransactionCanceledException');
     });
 
-    it('STANDARD (no-agreement) generate() still uses the bare putItem — transactWrite NOT called', async () => {
+    it('STANDARD (no-agreement) generate() writes [number claim, invoice] and no lock', async () => {
       agreementResolver.getActiveAgreementForStudent.mockResolvedValue(null);
 
       await service.generate(SCHOOL_ID, makeDto(), ctx);
 
-      expect(dynamoDBClient.putItem).toHaveBeenCalledTimes(1);
-      expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+      expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
+      const items = dynamoDBClient.transactWrite.mock.calls[0][1] as any[];
+      expect(items.map((it) => it.Put.Item.entityType)).toEqual(['INVOICE_NUMBER', 'INVOICE']);
     });
 
     it('generateForBulkWorker on the agreement path also writes via the lock transactWrite', async () => {
@@ -1206,10 +1209,10 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
     it('cancel of a STANDARD invoice issues NO lock Delete (bare updateItem, no transact)', async () => {
       agreementResolver.getActiveAgreementForStudent.mockResolvedValue(null);
       const first = await service.generate(SCHOOL_ID, makeDto(), ctx);
-      expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
-      // Standard invoice was stored via the bare putItem, not the transact store.
-      const standard = dynamoDBClient.putItem.mock.calls.at(-1)![1] as InvoiceEntity;
+      const standard = putEntity();
+      expect(dynamoDBClient.transactWrite.mock.calls.at(-1)![1].map((it: any) => it.Put.Item.entityType)).toEqual(['INVOICE_NUMBER', 'INVOICE']);
       invoiceStore.set(standard.entityKey, standard);
+      dynamoDBClient.transactWrite.mockClear();
       dynamoDBClient.updateItem.mockResolvedValue({ ...standard, status: 'cancelled' });
 
       await service.update(SCHOOL_ID, first.id, { status: 'cancelled' } as any, ctx);
