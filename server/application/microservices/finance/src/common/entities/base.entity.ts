@@ -50,7 +50,8 @@ export type FinanceEntityType =
   // EPIC-FB BH-1.1 (epic §3.6 R11) — per-term duplicate-billing lock:
   | 'AGREEMENT_TERM_LOCK'
   // LILI-BUG #501 — per-payment idempotency sentinel:
-  | 'PAYMENT_IDEMPOTENCY';
+  | 'PAYMENT_IDEMPOTENCY'
+  | 'REFUND_IDEMPOTENCY';
 
 /**
  * Entity key builders for consistent key generation
@@ -143,6 +144,9 @@ export const EntityKeyBuilder = {
    */
   paymentIdempotency: (schoolId: string, idempotencyKey: string): string =>
     `PAYMENT_IDEMPOTENCY#${schoolId}#${idempotencyKey}`,
+  /** FIN-3.6 — one refund per key, per school. */
+  refundIdempotency: (schoolId: string, idempotencyKey: string): string =>
+    `REFUND_IDEMPOTENCY#${schoolId}#${idempotencyKey}`,
 
   /**
    * Sprint 0.3 — finance bulk-export audit-event row.

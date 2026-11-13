@@ -232,6 +232,47 @@ export function createPaymentIdempotencySentinel(
   };
 }
 
+/**
+ * FIN-3.6 — idempotency sentinel for a refund, Put in the refund's own
+ * transaction under attribute_not_exists, so a retried refund posts once.
+ * Lean lock row like {@link PaymentIdempotencySentinel}; `ttl` in epoch seconds.
+ */
+export interface RefundIdempotencySentinel {
+  tenantId: string;
+  entityKey: string;
+  entityType: 'REFUND_IDEMPOTENCY';
+  schoolId: string;
+  idempotencyKey: string;
+  paymentId: string;
+  refundId: string;
+  /** sha256 of paymentId, amount and reason. */
+  requestHash: string;
+  createdAt: string;
+  createdBy: string;
+  ttl: number;
+}
+
+export function createRefundIdempotencySentinel(
+  tenantId: string,
+  schoolId: string,
+  data: { idempotencyKey: string; paymentId: string; refundId: string; requestHash: string; userId: string },
+): RefundIdempotencySentinel {
+  const now = new Date();
+  return {
+    tenantId,
+    entityKey: EntityKeyBuilder.refundIdempotency(schoolId, data.idempotencyKey),
+    entityType: 'REFUND_IDEMPOTENCY',
+    schoolId,
+    idempotencyKey: data.idempotencyKey,
+    paymentId: data.paymentId,
+    refundId: data.refundId,
+    requestHash: data.requestHash,
+    createdAt: now.toISOString(),
+    createdBy: data.userId,
+    ttl: Math.floor(now.getTime() / 1000) + PAYMENT_IDEMPOTENCY_TTL_HOURS * 3600,
+  };
+}
+
 export function createPaymentEntity(
   tenantId: string,
   schoolId: string,

@@ -27,7 +27,7 @@
  */
 
 import { Logger } from '@nestjs/common';
-import { PaymentsService, manualPaymentRequestHash } from './payments.service';
+import { PaymentsService, manualPaymentRequestHash, refundRequestHash } from './payments.service';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import type { BillingAccountEntity } from '../common/entities/billing-account.entity';
 import type { PaymentEntity } from '../common/entities/payment.entity';
@@ -657,5 +657,15 @@ describe('FIN-3.5 — the response says what the invoice still owes', () => {
     const result = await service.recordManualPayment(SCHOOL_ID, singleDto(), ctx);
     expect(result.id).toBe('pay-prior');
     expect(result.invoiceAmountDue).toBeUndefined();
+  });
+});
+
+describe('FIN-3.6 — the refund key binds payment, amount and reason', () => {
+  it('differs when any of them differs; key order does not matter', () => {
+    const base = refundRequestHash('pay-1', { amount: 200, reason: 'Uniform returned' });
+    expect(refundRequestHash('pay-1', { reason: 'Uniform returned', amount: 200 })).toBe(base);
+    expect(refundRequestHash('pay-2', { amount: 200, reason: 'Uniform returned' })).not.toBe(base);
+    expect(refundRequestHash('pay-1', { amount: 300, reason: 'Uniform returned' })).not.toBe(base);
+    expect(refundRequestHash('pay-1', { amount: 200, reason: 'Other' })).not.toBe(base);
   });
 });

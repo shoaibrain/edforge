@@ -538,6 +538,12 @@ export type VoidPaymentDto = z.infer<typeof voidPaymentSchema>;
 export const createRefundSchema = z.object({
   amount: z.number().positive().max(10_000_000),
   reason: z.string().min(1).max(500),
+  /**
+   * FIN-3.6 — optional for now (required later, FIN-3.8). One key per
+   * refund intent: a retry with the same key and request posts the refund
+   * once; the same key with a different amount or reason is refused.
+   */
+  idempotencyKey: uuidSchema.optional(),
 });
 
 export type CreateRefundDto = z.infer<typeof createRefundSchema>;

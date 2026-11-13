@@ -33,6 +33,8 @@ import {
   PaymentEntity,
   PaymentApplication,
   PaymentIdempotencySentinel,
+  RefundIdempotencySentinel,
+  createRefundIdempotencySentinel,
   RefundData,
   createPaymentEntity,
   createPaymentIdempotencySentinel,
@@ -83,6 +85,11 @@ function previousBalanceStudentIds(payment: Pick<PaymentEntity, 'applications' |
     .map(a => (a.targetType === 'opening_balance' ? a.studentId ?? payment.studentId : null))
     .filter((id): id is string => !!id);
   return [...new Set(ids)];
+}
+
+/** FIN-3.6 — a refund key is bound to the payment, the amount and the reason. */
+export function refundRequestHash(paymentId: string, dto: { amount: number; reason: string }): string {
+  return requestHash({ paymentId, amount: dto.amount, reason: dto.reason });
 }
 
 /**
@@ -2660,6 +2667,14 @@ export class PaymentsService {
     );
     if (!existing) throw new NotFoundException({ code: FinanceErrors.PAYMENT_NOT_FOUND, message: `Payment ${paymentId} not found` });
 
+    // FIN-3.6 — before the eligibility checks: a retry of a refund that
+    // already emptied the payment must replay, not be refused as ineligible.
+    const refundHash = refundRequestHash(paymentId, dto);
+    if (dto.idempotencyKey) {
+      const replayed = await this.replayRefund(schoolId, dto.idempotencyKey, refundHash, context);
+      if (replayed) return replayed;
+    }
+
     if (existing.status !== 'completed' && existing.status !== 'partially_refunded') {
       throw new BadRequestException({ code: FinanceErrors.PAYMENT_REFUND_NOT_ELIGIBLE, message: `Cannot refund a ${existing.status} payment` });
     }
@@ -2769,6 +2784,7 @@ export class PaymentsService {
       newRefunds,
       newStatus,
       context,
+      dto.idempotencyKey ? { key: dto.idempotencyKey, hash: refundHash } : undefined,
     );
   }
 
@@ -2786,6 +2802,7 @@ export class PaymentsService {
     newRefunds: RefundData[],
     newStatus: string,
     context: RequestContext,
+    idempotency?: { key: string; hash: string },
   ): Promise<Payment> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const now = new Date().toISOString();
@@ -2834,6 +2851,22 @@ export class PaymentsService {
       },
       ...reversal.items,
     ];
+    // FIN-3.6 — the sentinel goes LAST, so its CancellationReasons index is known.
+    if (idempotency) {
+      transactItems.push({
+        Put: {
+          TableName: this.dynamoDBClient.getTableName(),
+          Item: createRefundIdempotencySentinel(context.tenantId, schoolId, {
+            idempotencyKey: idempotency.key,
+            paymentId: existing.paymentId,
+            refundId: refund.id,
+            requestHash: idempotency.hash,
+            userId: context.userId,
+          }) as unknown as Record<string, unknown>,
+          ConditionExpression: 'attribute_not_exists(entityKey)',
+        },
+      });
+    }
     this.assertTransactItemLimit(transactItems.length, `Refunding payment ${existing.paymentId}`);
 
     try {
@@ -2841,6 +2874,11 @@ export class PaymentsService {
     } catch (err: any) {
       if ((err?.name ?? '') === 'TransactionCanceledException') {
         const reasons = (err?.CancellationReasons as { Code?: string }[] | undefined) ?? [];
+        // A concurrent retry with the same key committed first: replay it.
+        if (idempotency && reasons[transactItems.length - 1]?.Code === 'ConditionalCheckFailed') {
+          const replayed = await this.replayRefund(schoolId, idempotency.key, idempotency.hash, context);
+          if (replayed) return replayed;
+        }
         const detail = reasons.map((r, i) => `op_${i}=${r?.Code ?? 'OK'}`).join(', ');
         this.logger.warn({
           action: 'payment.refund_cancelled',
@@ -2871,6 +2909,41 @@ export class PaymentsService {
       version: existing.version + 1,
       updatedAt: now,
     });
+  }
+
+  /**
+   * FIN-3.6 — the response for a refund key already used: the refunded
+   * payment as it stands now. The same key for a different refund (another
+   * payment, amount or reason) is refused. Null when the key is unused.
+   */
+  private async replayRefund(
+    schoolId: string,
+    idempotencyKey: string,
+    hash: string,
+    context: RequestContext,
+  ): Promise<Payment | null> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const sentinel = await this.dynamoDBClient.getItem<RefundIdempotencySentinel>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.refundIdempotency(schoolId, idempotencyKey),
+    );
+    if (!sentinel) return null;
+    if (sentinel.requestHash !== hash) {
+      throw new ConflictException({
+        code: FinanceErrors.IDEMPOTENCY_KEY_REUSED,
+        message: 'This idempotency key already posted a different refund. Send a new key for a changed refund.',
+        params: { paymentId: sentinel.paymentId, refundId: sentinel.refundId },
+      });
+    }
+    const payment = await this.dynamoDBClient.getItem<PaymentEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.payment(schoolId, sentinel.paymentId),
+    );
+    if (!payment) return null;
+    this.logger.log({ action: 'payment.refund_idempotent_replay', schoolId, paymentId: sentinel.paymentId, refundId: sentinel.refundId });
+    return paymentEntityToDto(payment);
   }
 
   async reconcilePayment(
