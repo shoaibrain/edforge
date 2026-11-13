@@ -12,7 +12,7 @@ import { Injectable, Logger, ForbiddenException, ServiceUnavailableException } f
 import { HttpClientService } from '@app/http-client';
 import { RequestContext } from '../entities/base.entity';
 import { FinanceErrors } from '../errors/finance-errors';
-import { classifyFinanceAccess, effectiveRoles, type FinanceAccess } from '../auth/finance-access';
+import { classifyFinanceAccess, effectiveRoles, FINANCE_STAFF_ROLES, type FinanceAccess } from '../auth/finance-access';
 import { isValidTimeZone } from '../utils/local-date.util';
 import {
   getDescriptor,
@@ -636,6 +636,18 @@ export class IdentityClientService {
     if (context.role === 'TenantAdmin') return 'staff';
     return classifyFinanceAccess(await this.getSchoolRoles(context.userId, schoolId, context));
   }
+
+  /**
+   * The finance-staff role that admits the caller at the school (TenantAdmin,
+   * or the first of FINANCE_STAFF_ROLES they hold there), or null. Recorded
+   * on audit rows as the role the change was made under.
+   */
+  async getFinanceStaffRole(schoolId: string, context: RequestContext): Promise<string | null> {
+    if (context.role === 'TenantAdmin') return 'TenantAdmin';
+    const roles = await this.getSchoolRoles(context.userId, schoolId, context);
+    return FINANCE_STAFF_ROLES.find((role) => roles.includes(role)) ?? null;
+  }
+
 
   private async getRoleAssignment(
     userId: string,

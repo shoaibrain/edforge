@@ -11,6 +11,8 @@ export function ledgerAuditEntityToDto(e: LedgerAuditEntity): LedgerAuditEntry {
     ...(e.studentId ? { studentId: e.studentId } : {}),
     actorId: e.actorId,
     ...(e.actorRole ? { actorRole: e.actorRole } : {}),
+    ...(e.actorSchoolRole ? { actorSchoolRole: e.actorSchoolRole } : {}),
+    ...(e.correlationId ? { correlationId: e.correlationId } : {}),
     ...(e.reason ? { reason: e.reason } : {}),
     ...(e.amount !== undefined ? { amount: e.amount } : {}),
     ...(e.refs ? { refs: e.refs } : {}),

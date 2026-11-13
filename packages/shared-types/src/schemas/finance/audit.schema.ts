@@ -56,6 +56,8 @@ export const ledgerAuditEntrySchema = z.object({
   studentId: z.string().optional(),
   actorId: z.string(),
   actorRole: z.string().optional(),
+  actorSchoolRole: z.string().optional(),
+  correlationId: z.string().optional(),
   reason: z.string().optional(),
   amount: z.number().optional(),
   refs: z.record(z.union([z.string(), z.array(z.string())])).optional(),

@@ -295,6 +295,20 @@ describe('finance ledger audit rows (real local DynamoDB)', () => {
       await books(s);
     });
 
+    it('the row records the school role the change was made under and the request correlation id', async () => {
+      const s = await newStudent();
+      const inv = await issuedInvoice(s, 700);
+      const p = await payments.recordManualPayment(SCHOOL, { invoiceId: inv, gateway: 'cash', amount: 700 } as any, ctx);
+      const accountant = { ...ctx, role: 'TenantUser', schoolRole: 'Accountant', correlationId: 'corr-void-1' };
+      await payments.voidPayment(SCHOOL, p.id, 'wrong student', accountant);
+
+      const voided = (await auditRows('PAYMENT', p.id)).find(r => r.action === 'payment.voided');
+      expect(voided).toMatchObject({ actorRole: 'TenantUser', actorSchoolRole: 'Accountant', correlationId: 'corr-void-1' });
+      const page = await auditQuery.list(SCHOOL, { entityType: 'PAYMENT', entityId: p.id } as any, ctx);
+      expect(page.items.find(e => e.action === 'payment.voided')).toMatchObject({ actorSchoolRole: 'Accountant', correlationId: 'corr-void-1' });
+      await books(s);
+    });
+
     it('a refund writes its audit row with the refund id and reason, in the refund transaction', async () => {
       const s = await newStudent();
       const inv = await issuedInvoice(s, 1000);

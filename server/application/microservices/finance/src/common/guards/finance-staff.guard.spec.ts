@@ -113,4 +113,16 @@ describe('FinanceStaffGuard', () => {
       expect(await outcome(failing(notFound), contextFor(user, atSchool))).toBe('403 FINANCE_STAFF_REQUIRED');
     });
   });
+
+  it('records the finance role it admitted the caller under, for the audit trail', async () => {
+    const user = await h.user('u-acc-role', ['Parent', 'Accountant']);
+    const ctx = contextFor(user, atSchool);
+    expect(await outcome(guard, ctx)).toBe('allow');
+    expect((ctx.switchToHttp().getRequest() as any).financeSchoolRole).toBe('Accountant');
+
+    const admin = { ...user, globalRole: 'TenantAdmin' } as Principal;
+    const adminCtx = contextFor(admin, atSchool);
+    expect(await outcome(guard, adminCtx)).toBe('allow');
+    expect((adminCtx.switchToHttp().getRequest() as any).financeSchoolRole).toBe('TenantAdmin');
+  });
 });
