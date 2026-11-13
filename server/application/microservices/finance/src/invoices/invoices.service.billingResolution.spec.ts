@@ -681,6 +681,40 @@ describe("bulkPreview detail=lines — another school's student (review A8)", ()
   });
 });
 
+describe('a manual discount cannot exceed its fee line (FIN-2.1, F-08)', () => {
+  // fs-admission is 5,000 with no tax (ALL_FEES).
+  it('a discount larger than the fee is refused: 400 DISCOUNT_EXCEEDS_LINE on generate, a blocker in preview, nothing written', async () => {
+    const h = harness();
+    const body = dto({ studentId: S2, feeStructureIds: ['fs-admission'], discounts: [{ feeStructureId: 'fs-admission', amount: 5000.01 }] });
+    await expect(h.service.generate(SCHOOL_ID, body, ctx)).rejects.toMatchObject({
+      status: 400,
+      response: expect.objectContaining({ code: 'DISCOUNT_EXCEEDS_LINE', params: { feeStructureIds: ['fs-admission'] } }),
+    });
+    const preview = await h.service.previewInvoice(SCHOOL_ID, body, ctx);
+    expect(preview.blockers).toEqual([expect.objectContaining({ code: 'DISCOUNT_EXCEEDS_LINE', feeStructureIds: ['fs-admission'] })]);
+    expect(h.written()).toHaveLength(0);
+  });
+
+  it('a discount equal to the fee is allowed: the line totals 0', async () => {
+    const h = harness();
+    await h.service.generate(SCHOOL_ID, dto({ studentId: S2, feeStructureIds: ['fs-admission'], discounts: [{ feeStructureId: 'fs-admission', amount: 5000 }] }), ctx);
+    const [e] = h.written();
+    expect(e.lineItems[0]).toMatchObject({ discount: 5000, total: 0 });
+    expect(e.grandTotal).toBe(0);
+  });
+
+  it('the bulk worker refuses an oversized discount too', async () => {
+    const h = harness();
+    await expect(
+      h.service.generateForBulkWorker(
+        SCHOOL_ID,
+        { ...dto({ studentId: S2, feeStructureIds: ['fs-admission'], discounts: [{ feeStructureId: 'fs-admission', amount: 9000 }] }), preAllocatedInvoiceNumber: 'INV-1', cachedSchoolName: 'S', cachedCurrency: 'NPR' },
+        ctx,
+      ),
+    ).rejects.toMatchObject({ response: expect.objectContaining({ code: 'DISCOUNT_EXCEEDS_LINE' }) });
+  });
+});
+
 describe('invoice-number uniqueness (FIN-2.18, F-10.5)', () => {
   /** The table's conditional puts, in memory: a claimed number cancels the whole transaction. */
   const claimsInMemory = (h: ReturnType<typeof harness>) => {
