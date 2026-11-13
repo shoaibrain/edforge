@@ -158,6 +158,15 @@ function period(label: string): string {
 }
 
 /**
+ * Request options carrying a fresh Idempotency-Key. POST /invoices refuses a
+ * request without one (FIN-2.13); call this once per intent and reuse the
+ * returned options when retrying that same intent.
+ */
+function withIdempotencyKey(): { headers: Record<string, string> } {
+  return { headers: { 'Idempotency-Key': randomUUID() } };
+}
+
+/**
  * Create a fee structure, or reuse the identical active one the API names in
  * its 409 FEE_STRUCTURE_DUPLICATE answer. `data.id` is set either way.
  */
@@ -309,7 +318,7 @@ async function main() {
         billingPeriod: period('Library Fee - Baishakh 2082'),
         dueDate: futureDate(-30),
         notes: 'Library and lab fee — already past due for overdue testing',
-      }, { headers: { 'Idempotency-Key': randomUUID() } });
+      }, withIdempotencyKey());
 
       if (res.status === 201 && res.data?.id) {
         overdueInvoiceId = res.data.id;
@@ -514,7 +523,7 @@ async function main() {
       billingPeriod: period('Sports Fee - Jestha 2082'),
       dueDate: futureDate(-15),
       notes: 'Sports activity fee — overdue for aging report test',
-    }, { headers: { 'Idempotency-Key': randomUUID() } });
+    }, withIdempotencyKey());
 
     if (invRes.status !== 201 || !invRes.data?.id) {
       return { passed: false, detail: `Invoice creation failed: status=${invRes.status}` };
@@ -557,7 +566,7 @@ async function main() {
         academicYear: '2082-2083',
         billingPeriod: period('Sports Fee - Jestha 2082'), // Same as step 10
         dueDate: futureDate(30),
-      }, { headers: { 'Idempotency-Key': randomUUID() } });
+      }, withIdempotencyKey());
 
       if (res.status === 201 && res.data?.skipped >= 1) {
         return { passed: true, detail: `generated=${res.data.generated}, skipped=${res.data.skipped} (duplicate detected)` };
@@ -677,7 +686,7 @@ async function main() {
       billingPeriod: period('Computer Lab - Shrawan 2082'),
       dueDate: futureDate(30),
       notes: 'Guard rail test invoice',
-    }, { headers: { 'Idempotency-Key': randomUUID() } });
+    }, withIdempotencyKey());
 
     if (invRes.status !== 201) {
       return { passed: false, detail: `Invoice failed: status=${invRes.status}` };
@@ -720,7 +729,7 @@ async function main() {
       academicYear: '2082-2083',
       billingPeriod: period('Cancelled Test - Bhadra 2082'),
       dueDate: futureDate(30),
-    }, { headers: { 'Idempotency-Key': randomUUID() } });
+    }, withIdempotencyKey());
 
     if (invRes.status !== 201) {
       return { passed: false, detail: `Invoice creation failed: ${invRes.status}` };
@@ -754,7 +763,7 @@ async function main() {
       academicYear: '2082-2083',
       billingPeriod: period('Draft Test - Aswin 2082'),
       dueDate: futureDate(30),
-    });
+    }, withIdempotencyKey());
 
     if (invRes.status !== 201) {
       return { passed: false, detail: `Invoice creation failed: ${invRes.status}` };
@@ -829,7 +838,7 @@ async function main() {
       academicYear: '2082-2083',
       billingPeriod: period('Cancelled Issue Test - Kartik 2082'),
       dueDate: futureDate(30),
-    });
+    }, withIdempotencyKey());
 
     if (invRes.status !== 201) {
       return { passed: false, detail: `Invoice creation failed: ${invRes.status}` };
@@ -919,7 +928,7 @@ async function main() {
       billingPeriod: period('Stationery - Mangsir 2082'),
       dueDate: futureDate(30),
       notes: 'Stationery fee for refund-revert testing',
-    });
+    }, withIdempotencyKey());
 
     if (invRes.status !== 201) {
       return { passed: false, detail: `Invoice failed: ${invRes.status}` };
