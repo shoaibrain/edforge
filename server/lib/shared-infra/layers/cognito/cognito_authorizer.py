@@ -1,5 +1,6 @@
 from abstract_classes.idp_authorizer_abstract_class import IdpAuthorizerAbstractClass
 import json
+import os
 import boto3
 import time
 from jose import jwk, jwt
@@ -9,80 +10,198 @@ from aws_lambda_powertools import Logger
 
 logger = Logger()
 
-region = boto3.session.Session().region_name
+region = os.environ.get('AWS_REGION') or boto3.session.Session().region_name
+
+TRUSTED_CACHE_SECONDS = 300
+# After a failed load, wait this long before asking SSM again.
+FAILURE_BACKOFF_SECONDS = 15
+# A previously loaded set is served at most this long after its load.
+MAX_STALE_SECONDS = 900
+# Set on every validated result, overwriting any same-named token claim.
+ISSUER_TRUSTED_KEY = 'edforge:issuerTrusted'
+METRIC_NAMESPACE = 'EdForge/Auth'
+
+
+def issuer_for(user_pool_id):
+    return 'https://cognito-idp.{}.amazonaws.com/{}'.format(region, user_pool_id)
+
+
+def _fetch_jwks(user_pool_id):
+    keys_url = issuer_for(user_pool_id) + '/.well-known/jwks.json'
+    with urllib.request.urlopen(keys_url) as f:
+        response = f.read()
+    return json.loads(response.decode('utf-8'))['keys']
+
+
+TRUSTED_SET_MISSING_METRIC = 'AuthorizerTrustedSetMissing'
+TRUSTED_SET_MISSING_REASONS = ('trusted identity providers unavailable', 'trusted identity providers empty')
+
+
+def _emit_metric(name, mode, reason):
+    # CloudWatch embedded metric format: one log line, no extra IAM.
+    metrics = [{
+        'Namespace': METRIC_NAMESPACE,
+        'Dimensions': [['Mode'], ['Mode', 'Reason']],
+        'Metrics': [{'Name': name, 'Unit': 'Count'}],
+    }]
+    line = {'Mode': mode, 'Reason': reason, name: 1}
+    if reason in TRUSTED_SET_MISSING_REASONS:
+        # Dimensionless, so one alarm term covers both reasons in both modes.
+        metrics.append({
+            'Namespace': METRIC_NAMESPACE,
+            'Dimensions': [[]],
+            'Metrics': [{'Name': TRUSTED_SET_MISSING_METRIC, 'Unit': 'Count'}],
+        })
+        line[TRUSTED_SET_MISSING_METRIC] = 1
+    print(json.dumps({
+        '_aws': {'Timestamp': int(time.time() * 1000), 'CloudWatchMetrics': metrics},
+        **line,
+    }))
 
 
 class CognitoAuthorizer(IdpAuthorizerAbstractClass):
+    """Validates a Cognito ID token.
+
+    The expected issuers and audiences come from the SSM path named by
+    `idpDetails.trustedIdpParameterPath`: one parameter per tenant-template
+    stack, each `{"userPoolId": ..., "appClientId": ...}`. With
+    `idpDetails.issuerCheck` = `enforce`, a token whose issuer or audience is
+    not one of them is refused before any key is fetched; with `warn` it is
+    logged and counted (metric AuthorizerIssuerMismatch) and validated as before.
+    Every validated result carries `edforge:issuerTrusted`: True only when the
+    trusted-set check passed, whatever the mode.
+    """
+
+    def __init__(self, ssm_client=None, fetch_keys=None, now=time.time):
+        self._ssm = ssm_client
+        self._fetch_keys = fetch_keys or _fetch_jwks
+        self._now = now
+        self._trusted = None
+        self._trusted_at = 0.0
+        self._failed_at = None
+
+    def _ssm_client(self):
+        if self._ssm is None:
+            self._ssm = boto3.client('ssm', region_name=region)
+        return self._ssm
+
+    def _load_trusted(self, path):
+        trusted = {}
+        token = None
+        while True:
+            kwargs = {'Path': path, 'Recursive': True}
+            if token:
+                kwargs['NextToken'] = token
+            page = self._ssm_client().get_parameters_by_path(**kwargs)
+            for p in page.get('Parameters', []):
+                try:
+                    value = json.loads(p['Value'])
+                    pool, client = value['userPoolId'], value['appClientId']
+                except (ValueError, KeyError, TypeError):
+                    logger.warning('Ignoring malformed trusted IdP parameter {}'.format(p.get('Name')))
+                    continue
+                trusted.setdefault(pool, set()).add(client)
+            token = page.get('NextToken')
+            if not token:
+                return trusted
+
+    def trusted_clients(self, path):
+        """Pool id -> expected app client ids; None when no usable set is held.
+
+        A loaded set is reused for TRUSTED_CACHE_SECONDS. A failed reload is
+        not retried for FAILURE_BACKOFF_SECONDS, and meanwhile the last good
+        set is served until it is MAX_STALE_SECONDS old.
+        """
+        now = self._now()
+        if self._trusted is not None and now - self._trusted_at < TRUSTED_CACHE_SECONDS:
+            return self._trusted
+        if self._failed_at is None or now - self._failed_at >= FAILURE_BACKOFF_SECONDS:
+            try:
+                self._trusted = self._load_trusted(path)
+                self._trusted_at = now
+                self._failed_at = None
+                return self._trusted
+            except Exception as e:
+                self._failed_at = now
+                logger.error('Failed to load trusted identity providers: {}'.format(type(e).__name__))
+        if self._trusted is not None and now - self._trusted_at < MAX_STALE_SECONDS:
+            return self._trusted
+        return None
+
     def validateJWT(self, event):
         try:
-            input_details = event
+            idp = event.get('idpDetails') or {}
+            mode = (idp.get('issuerCheck') or 'warn').lower()
+            path = idp.get('trustedIdpParameterPath')
+            token = event['jwtToken']
 
-            token = input_details['jwtToken']
-            payload = jwt.get_unverified_claims(token)
-            user_pool_id = payload['iss'].split('/')[-1]
-            app_client_id = payload['aud']
-            
-            keys_url = 'https://cognito-idp.{}.amazonaws.com/{}/.well-known/jwks.json'.format(
-                region, user_pool_id)
-            
+            claims = jwt.get_unverified_claims(token)
+            # Only ID tokens issued to one client are accepted, in either mode.
+            if claims.get('token_use') != 'id' or not isinstance(claims.get('aud'), str):
+                logger.info('Token is not an ID token for a single client')
+                return False
+            issuer = claims.get('iss', '')
+            user_pool_id = issuer.rstrip('/').split('/')[-1]
+
+            trusted = self.trusted_clients(path) if path else None
+            expected = None
+            reason = None
+            if trusted is None:
+                reason = 'trusted identity providers unavailable'
+            elif not trusted:
+                reason = 'trusted identity providers empty'
+            elif user_pool_id not in trusted or issuer != issuer_for(user_pool_id):
+                reason = 'unexpected issuer'
+            elif claims.get('aud') not in trusted[user_pool_id]:
+                reason = 'unexpected audience'
+            else:
+                expected = trusted[user_pool_id]
+
+            if reason:
+                logger.warning('Token issuer check failed ({}), mode {}'.format(reason, mode))
+                _emit_metric('AuthorizerIssuerMismatch', mode, reason)
+                if mode == 'enforce':
+                    return False
+                expected = {claims.get('aud')}
+
             try:
-                with urllib.request.urlopen(keys_url) as f:
-                    response = f.read()
-                keys = json.loads(response.decode('utf-8'))['keys']
-            except urllib.error.HTTPError as e:
-                logger.error(f'Failed to fetch JWT keys from {keys_url}: HTTP {e.code} - {e.reason}')
-                return False
-            except urllib.error.URLError as e:
-                logger.error(f'Failed to fetch JWT keys from {keys_url}: {e.reason}')
-                return False
+                keys = self._fetch_keys(user_pool_id)
             except Exception as e:
-                logger.error(f'Unexpected error fetching JWT keys: {str(e)}')
+                logger.error('Failed to fetch JWT keys: {}'.format(str(e)))
                 return False
 
-            response = self.__validateCognitoJWT(token, app_client_id, keys)
+            claims = self.__validateCognitoJWT(token, issuer_for(user_pool_id), expected, keys)
+            if claims is False:
+                return False
+            claims = dict(claims)
+            claims[ISSUER_TRUSTED_KEY] = reason is None
+            return claims
 
-            return response
-            
         except Exception as e:
             logger.error(f'JWT validation failed: {str(e)}')
             return False
 
-    def __validateCognitoJWT(self, token, app_client_id, keys):
-        # get the kid from the headers prior to verification
+    def __validateCognitoJWT(self, token, expected_issuer, expected_audiences, keys):
         headers = jwt.get_unverified_headers(token)
         kid = headers['kid']
-        # search for the kid in the downloaded public keys
-        key_index = -1
-        for i in range(len(keys)):
-            if kid == keys[i]['kid']:
-                key_index = i
-                break
-        if key_index == -1:
+        key = next((k for k in keys if k.get('kid') == kid), None)
+        if key is None:
             logger.info('Public key not found in jwks.json')
             return False
-        # construct the public key
-        public_key = jwk.construct(keys[key_index])
-        # get the last two sections of the token,
-        # message and signature (encoded in base64)
+        public_key = jwk.construct(key)
         message, encoded_signature = str(token).rsplit('.', 1)
-        # decode the signature
         decoded_signature = base64url_decode(encoded_signature.encode('utf-8'))
-        # verify the signature
         if not public_key.verify(message.encode("utf8"), decoded_signature):
             logger.info('Signature verification failed')
             return False
-        logger.info('Signature successfully verified')
-        # since we passed the verification, we can now safely
-        # use the unverified claims
         claims = jwt.get_unverified_claims(token)
-        # additionally we can verify the token expiration
-        if time.time() > claims['exp']:
+        if self._now() > claims['exp']:
             logger.info('Token is expired')
             return False
-        # and the Audience  (use claims['client_id'] if verifying an access token)
-        if claims['aud'] != app_client_id:
+        if claims.get('iss') != expected_issuer:
+            logger.info('Token issuer does not match the signing pool')
+            return False
+        if claims.get('aud') not in expected_audiences:
             logger.info('Token was not issued for this audience')
             return False
-        # now we can use the claims
-        logger.info(claims)
         return claims

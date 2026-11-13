@@ -80,3 +80,114 @@ describe('IdentityProvider — SES transport (Sprint 2)', () => {
     });
   });
 });
+
+describe('IdentityProvider — app client attribute permissions (FIN-H.1, S-01)', () => {
+  function client (useFederation: string): Record<string, any> {
+    const app = new App();
+    const stack = new Stack(app, 'TenantStack', {
+      env: { account: '123456789012', region: 'ap-south-1' },
+    });
+    new IdentityProvider(stack, 'IdentityProvider', {
+      tenantId: 'basic',
+      tier: 'BASIC',
+      clientAppUrl: 'https://edforge.app',
+      corsAllowedOrigins: 'https://edforge.app',
+      useFederation,
+      sesEnabled: false,
+      sesFromEmail: 'no-reply@mail.edforge.app',
+      sesFromName: 'EdForge',
+      sesReplyTo: 'support@edforge.app',
+      sesIdentityName: 'mail.edforge.app',
+      sesConfigurationSetName: 'edforge-transactional',
+    });
+    const clients = Template.fromStack(stack).findResources('AWS::Cognito::UserPoolClient');
+    expect(Object.keys(clients)).toHaveLength(1);
+    return Object.values(clients)[0].Properties;
+  }
+
+  it.each(['false', 'true'])('writes no custom attribute (useFederation=%s)', (useFederation) => {
+    const props = client(useFederation);
+    expect(props.WriteAttributes).toEqual(['email']);
+    expect(props.WriteAttributes.some((a: string) => a.startsWith('custom:'))).toBe(false);
+  });
+
+  it('reads email_verified, so ID tokens carry it for the email fallbacks (FIN-H.4)', () => {
+    expect(client('false').ReadAttributes).toContain('email_verified');
+    expect(client('false').WriteAttributes).not.toContain('email_verified');
+  });
+
+  it('still reads every custom attribute, so tokens keep carrying them', () => {
+    expect(client('false').ReadAttributes).toEqual(
+      expect.arrayContaining([
+        'email',
+        'custom:tenantId',
+        'custom:userRole',
+        'custom:apiKey',
+        'custom:tenantTier',
+        'custom:tenantName',
+      ]),
+    );
+  });
+});
+
+describe('IdentityProvider — trusted IdP parameter (FIN-H.3)', () => {
+  it('publishes its pool and client under the tenant IdP path, named by the stack', () => {
+    const app = new App();
+    const stack = new Stack(app, 'tenant-template-stack-basic', { env: { account: '123456789012', region: 'ap-south-1' } });
+    new IdentityProvider(stack, 'IdentityProvider', {
+      tenantId: 'basic',
+      tier: 'BASIC',
+      clientAppUrl: 'https://edforge.app',
+      corsAllowedOrigins: 'https://edforge.app',
+      useFederation: 'false',
+    });
+    const template = Template.fromStack(stack);
+    const params = Object.values(template.findResources('AWS::SSM::Parameter')).map((r) => r.Properties);
+    expect(params).toHaveLength(1);
+    expect(params[0].Name).toBe('/edforge/tenant-idp/tenant-template-stack-basic');
+    const value = JSON.stringify(params[0].Value);
+    const pool = Object.keys(template.findResources('AWS::Cognito::UserPool'))[0];
+    const client = Object.keys(template.findResources('AWS::Cognito::UserPoolClient'))[0];
+    expect(value).toContain(pool);
+    expect(value).toContain(client);
+    expect(value).toContain('userPoolId');
+    expect(value).toContain('appClientId');
+  });
+});
+
+describe('IdentityProvider — email change needs verification (FIN-H.4)', () => {
+  function pool(useFederation: string) {
+    const app = new App();
+    const stack = new Stack(app, 'TenantStack', { env: { account: '123456789012', region: 'ap-south-1' } });
+    new IdentityProvider(stack, 'IdentityProvider', {
+      tenantId: 'basic',
+      tier: 'BASIC',
+      clientAppUrl: 'https://edforge.app',
+      corsAllowedOrigins: 'https://edforge.app',
+      useFederation,
+    });
+    return Object.values(Template.fromStack(stack).findResources('AWS::Cognito::UserPool'))[0].Properties;
+  }
+
+  it.each(['true', 'false'])('keeps the original email until the new one is verified (federation %s)', (useFederation) => {
+    const props = pool(useFederation);
+    expect(props.UserAttributeUpdateSettings).toEqual({ AttributesRequireVerificationBeforeUpdate: ['email'] });
+    expect(props.AutoVerifiedAttributes).toEqual(['email']);
+  });
+});
+
+describe('IdentityProvider — no self sign-up (FIN-H.5)', () => {
+  it.each(['true', 'false'])('only admins create users (federation %s)', (useFederation) => {
+    const app = new App();
+    const stack = new Stack(app, 'TenantStack', { env: { account: '123456789012', region: 'ap-south-1' } });
+    new IdentityProvider(stack, 'IdentityProvider', {
+      tenantId: 'basic',
+      tier: 'BASIC',
+      clientAppUrl: 'https://edforge.app',
+      corsAllowedOrigins: 'https://edforge.app',
+      useFederation,
+    });
+    const pool = Object.values(Template.fromStack(stack).findResources('AWS::Cognito::UserPool'))[0].Properties;
+    expect(pool.AdminCreateUserConfig.AllowAdminCreateUserOnly).toBe(true);
+  });
+});
