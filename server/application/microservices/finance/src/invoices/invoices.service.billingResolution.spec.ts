@@ -268,6 +268,16 @@ describe('duplicate guards', () => {
     expect(findPeriodDuplicate(stored, ['a'], 'FIRST TERM')?.invoiceId).toBe('k');
   });
 
+  it('an admission fee billed at enrollment, stamped with the year label, blocks a manual re-bill that year (FIN-2.11)', () => {
+    const enrollmentInvoice = [
+      { invoiceId: 'enr', academicYear: '2083-84', billingPeriod: 'Enrollment', status: 'issued', lineItems: [{ feeStructureId: 'adm' }] },
+    ];
+    expect(findBilledOneTimeFees(enrollmentInvoice, ['adm'], '2083-84').get('adm')?.invoiceId).toBe('enr');
+    // The id-stamped rows written before were invisible to the label the operator bills under.
+    const idStamped = [{ ...enrollmentInvoice[0], academicYear: 'year-uuid' }];
+    expect(findBilledOneTimeFees(idStamped, ['adm'], '2083-84').get('adm')).toBeUndefined();
+  });
+
   it('a one-time fee is billed once a year whatever the invoice status', () => {
     const rows = [
       { invoiceId: 'x', academicYear: '2083', status: 'cancelled', lineItems: [{ feeStructureId: 'a' }] },

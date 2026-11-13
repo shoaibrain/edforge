@@ -45,6 +45,7 @@ const mockEventsService = {
 
 const mockIdentityClient = {
   getStudentInfo: jest.fn(),
+  getAcademicYears: jest.fn(),
 };
 
 const mockContext: RequestContext = {
@@ -96,6 +97,7 @@ describe('EnrollmentBillingService', () => {
     mockInvoicesService.generate.mockResolvedValue(mockInvoice);
     mockInvoicesService.listForStudents.mockResolvedValue({ items: [], hasMore: false });
     mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([mockFee]);
+    mockIdentityClient.getAcademicYears.mockResolvedValue([{ yearId: 'year-001', name: '2083-84' }]);
     mockIdentityClient.getStudentInfo.mockResolvedValue({ firstName: 'Test', lastName: 'Student' });
 
     const module: TestingModule = await Test.createTestingModule({
@@ -402,5 +404,30 @@ describe('EnrollmentBillingService', () => {
     expect(mockStudentAccountsService.getOrCreate).toHaveBeenCalledWith(
       'school-001', 'student-001', 'Resolved Name', mockContext,
     );
+  });
+
+  // --------------------------------------------------------------------------
+  // F-10.4 — the invoice stores the academic-year LABEL, not academics' id
+  // --------------------------------------------------------------------------
+  describe('academic year label (FIN-2.11)', () => {
+    const generatedYear = () => mockInvoicesService.generate.mock.calls[0][1].academicYear;
+
+    it('the invoice is stamped with the year label identity reports for the id', async () => {
+      await service.handleEnrollment(baseParams, mockContext);
+      expect(generatedYear()).toBe('2083-84');
+    });
+
+    it('falls back to the label on a fee of that year when identity has no row', async () => {
+      mockIdentityClient.getAcademicYears.mockResolvedValue(null);
+      mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([{ ...mockFee, academicYearId: 'year-001', academicYear: '2083-84' }]);
+      await service.handleEnrollment(baseParams, mockContext);
+      expect(generatedYear()).toBe('2083-84');
+    });
+
+    it('keeps the id, with a warning, only when nothing names the year', async () => {
+      mockIdentityClient.getAcademicYears.mockResolvedValue([]);
+      await service.handleEnrollment(baseParams, mockContext);
+      expect(generatedYear()).toBe('year-001');
+    });
   });
 });
