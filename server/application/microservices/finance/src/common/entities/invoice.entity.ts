@@ -256,7 +256,7 @@ export function createInvoiceEntity(
     schoolName: data.schoolName,
     academicYear: data.academicYear,
     billingPeriod: data.billingPeriod,
-    ...(data.billingPeriod ? { billingPeriodKey: normaliseBillingPeriod(data.billingPeriod) } : {}),
+    ...(data.billingPeriod && normaliseBillingPeriod(data.billingPeriod) ? { billingPeriodKey: normaliseBillingPeriod(data.billingPeriod) } : {}),
     lineItems: data.lineItems,
     subtotal: data.subtotal,
     taxTotal: data.taxTotal,

@@ -1,12 +1,17 @@
 /**
  * The comparable form of a billing-period label, so the duplicate guard
- * cannot be passed by a trailing space, a doubled space, a change of case
- * or Devanagari digits ("Shrawan २०८२" is "shrawan 2082").
+ * cannot be passed by a trailing space, a doubled space, a change of case,
+ * Devanagari or full-width digits ("Shrawan २०८२" is "shrawan 2082"),
+ * invisible zero-width characters, an en or em dash, or the spacing around
+ * a dash ("Lab - Shrawan" is "Lab-Shrawan"). A label of only spaces is "".
  */
 export function normaliseBillingPeriod(label: string): string {
   return label
-    .normalize('NFC')
+    .normalize('NFKC')
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
     .replace(/[०-९]/g, d => String(d.charCodeAt(0) - 0x0966))
+    .replace(/[‐-―−]/g, '-')
+    .replace(/\s*-\s*/g, '-')
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
