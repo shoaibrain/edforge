@@ -3104,7 +3104,13 @@ export class PaymentsService {
               amountDue: adjusted.invoice.amountDue,
               amountCredited: adjusted.invoice.amountCredited ?? 0,
             },
-            after: { status: adjusted.newStatus, amountDue: adjusted.newAmountDue, amountCredited: adjusted.newAmountCredited },
+            // The money is on the payment.refunded row; summing both double-counts it.
+            after: {
+              status: adjusted.newStatus,
+              amountDue: adjusted.newAmountDue,
+              amountCredited: adjusted.newAmountCredited,
+              derivedFrom: 'payment.refunded',
+            },
           }, context)]
         : []),
     ];

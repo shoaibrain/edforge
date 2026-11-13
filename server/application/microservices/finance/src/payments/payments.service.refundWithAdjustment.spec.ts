@@ -144,7 +144,11 @@ describe('PaymentsService.refund — price_reduced (FIN-5.7)', () => {
 
     const audits = items.filter(i => i.Put?.Item?.entityType === 'FINANCE_AUDIT').map(i => i.Put.Item);
     expect(audits.map(a => a.action)).toEqual(['payment.refunded', 'invoice.charge_adjusted']);
-    expect(audits[1]).toMatchObject({ subjectId: 'inv-1', amount: 1000, after: { status: 'paid', amountDue: 0, amountCredited: 1000 } });
+    expect(audits[1]).toMatchObject({
+      subjectId: 'inv-1', amount: 1000,
+      after: { status: 'paid', amountDue: 0, amountCredited: 1000, derivedFrom: 'payment.refunded' },
+    });
+    expect(audits[0].after).not.toHaveProperty('derivedFrom');
 
     expect(items.at(-1).Put.Item.entityKey).toBe(`REFUND_IDEMPOTENCY#${SCHOOL}#${KEY}`);
   });
