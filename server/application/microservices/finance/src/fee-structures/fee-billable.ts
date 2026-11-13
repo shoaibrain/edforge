@@ -69,3 +69,24 @@ export function assertFeesBillable(
     params: { fees: refused.map(({ fee, reason }) => ({ feeStructureId: fee.feeStructureId, reason })) },
   });
 }
+
+const PERIODIC = new Set(['monthly', 'quarterly']);
+
+/**
+ * F-10: a monthly or quarterly fee billed with no billing period escapes the
+ * period duplicate guard (it compares periods), so the same month could be
+ * billed again. 400 BILLING_PERIOD_REQUIRED when such a fee has no period.
+ */
+export function assertPeriodForPeriodicFees(
+  fees: ReadonlyArray<{ feeStructureId: string; name: string; frequency?: string }>,
+  billingPeriod: string | undefined,
+): void {
+  if (billingPeriod && billingPeriod.trim()) return;
+  const periodic = fees.filter((fee) => fee.frequency && PERIODIC.has(fee.frequency));
+  if (periodic.length === 0) return;
+  throw new BadRequestException({
+    code: FinanceErrors.BILLING_PERIOD_REQUIRED,
+    message: `${periodic.map((fee) => fee.name).join(', ')} ${periodic.length === 1 ? 'is' : 'are'} billed by period; choose the billing period`,
+    params: { feeStructureIds: periodic.map((fee) => fee.feeStructureId) },
+  });
+}

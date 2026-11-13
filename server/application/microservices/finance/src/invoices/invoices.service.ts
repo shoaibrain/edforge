@@ -38,7 +38,7 @@ import { invoiceEntityToDto, todayIsoDate } from '../common/mappers/invoice.mapp
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
 import { billingPeriodKeyOf, normaliseBillingPeriod } from '../common/utils/billing-period';
-import { assertFeesBillable, sameYear } from '../fee-structures/fee-billable';
+import { assertFeesBillable, assertPeriodForPeriodicFees, sameYear } from '../fee-structures/fee-billable';
 import { addMoney, round2 as roundMoney, subMoney, sumMoney } from '../common/utils/money';
 import { needsProRate, planProRate, type ProRateDiscount, type ProRatePlan, type ProRateRefusal } from '../common/services/pro-rate.service';
 import {
@@ -1694,6 +1694,7 @@ export class InvoicesService {
       throw new NotFoundException(`Fee structures not found: ${missing.join(', ')}`);
     }
     await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
+    assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
 
     // 1b. Applicability. Checked only when the caller names the student's
     // grade (`dto.gradeLevel`); omitting it is the admin override that bills
@@ -4230,6 +4231,7 @@ export class InvoicesService {
       ? await this.feeStructuresService.getByIds(schoolId, dto.feeStructureIds, context)
       : [];
     await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
+    assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
     const gradeMemo = createStudentGradeMemo();
     const enrollmentMemo = createEnrollmentTypeMemo();
     const resolutions: Array<BulkStudentResolution | undefined> = new Array(studentIds.length);
@@ -4794,6 +4796,7 @@ export class InvoicesService {
       throw new BadRequestException('No valid fee structures found');
     }
     await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
+    assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
 
     // Sprint C Phase 1 — skipZeroTotal pre-filter. Compute the projected
     // grand total per fee-structure set (custom lines + fee structures, no
@@ -4957,6 +4960,7 @@ export class InvoicesService {
       throw new NotFoundException(`Fee structures not found: ${missing.join(', ')}`);
     }
     await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
+    assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
     const oversized = discountsExceedingLine(feeStructures, dto.discounts);
     if (oversized) throw oversized.error;
 

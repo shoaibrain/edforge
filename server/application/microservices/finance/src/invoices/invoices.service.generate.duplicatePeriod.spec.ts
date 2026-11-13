@@ -174,8 +174,11 @@ describe('InvoicesService.generate — billing-period duplicate guard (1e)', () 
     expect(dynamoDBClient.putItem).toHaveBeenCalled();
   });
 
-  it('no billingPeriod → guard skipped entirely (no GSI2 scan)', async () => {
-    await service.generate(SCHOOL_ID, makeDto({ billingPeriod: undefined }), ctx);
+  it('no billingPeriod on a monthly fee → 400 BILLING_PERIOD_REQUIRED before any scan (FIN-2.8)', async () => {
+    await expect(service.generate(SCHOOL_ID, makeDto({ billingPeriod: undefined }), ctx)).rejects.toMatchObject({
+      status: 400,
+      response: expect.objectContaining({ code: 'BILLING_PERIOD_REQUIRED' }),
+    });
     expect(guardScans()).toHaveLength(0);
   });
 
