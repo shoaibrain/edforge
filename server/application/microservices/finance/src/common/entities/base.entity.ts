@@ -152,6 +152,9 @@ export const EntityKeyBuilder = {
   /** FIN-3.6 — one refund per key, per school. */
   refundIdempotency: (schoolId: string, idempotencyKey: string): string =>
     `REFUND_IDEMPOTENCY#${schoolId}#${idempotencyKey}`,
+  /** FIN-5.5 — one charge adjustment per key, per school. */
+  adjustmentIdempotency: (schoolId: string, idempotencyKey: string): string =>
+    `ADJUSTMENT_IDEMPOTENCY#${schoolId}#${idempotencyKey}`,
 
   /**
    * Sprint 0.3 — finance bulk-export audit-event row.

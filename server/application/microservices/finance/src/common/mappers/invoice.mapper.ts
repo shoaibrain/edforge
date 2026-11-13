@@ -117,6 +117,7 @@ export function invoiceEntityToDto(entity: InvoiceEntity, options?: InvoiceDtoOp
         }
       : {}),
     statusHistory: entity.statusHistory,
+    ...(entity.adjustments?.length ? { adjustments: entity.adjustments } : {}),
     createdAt: entity.createdAt,
     updatedAt: entity.updatedAt,
   };

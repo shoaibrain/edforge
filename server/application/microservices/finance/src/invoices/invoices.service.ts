@@ -30,8 +30,10 @@ import { FeeStructureEntity } from '../common/entities/fee-structure.entity';
 import { feeFamilyOf, type FeeFamilies } from '../fee-structures/fee-families';
 import { StudentAccountsService } from '../student-accounts/student-accounts.service';
 import {
+  AdjustmentIdempotencySentinel,
   InvoiceEntity,
   InvoiceLineItemData,
+  createAdjustmentIdempotencySentinel,
   createInvoiceEntity,
 } from '../common/entities/invoice.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor, encodeCursor } from '../common/entities/base.entity';
@@ -40,7 +42,8 @@ import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
 import { billingPeriodKeyOf, normaliseBillingPeriod } from '../common/utils/billing-period';
 import { assertFeesBillable, assertPeriodForPeriodicFees, sameYear } from '../fee-structures/fee-billable';
-import { addMoney, round2 as roundMoney, subMoney, sumMoney } from '../common/utils/money';
+import { addMoney, cmpMoney, round2 as roundMoney, subMoney, sumMoney } from '../common/utils/money';
+import { requestHash } from '../common/utils/request-hash';
 import { invoiceAmountCredited, invoiceAmountDue, settledStatus } from '../common/utils/invoice-amounts';
 import { needsProRate, planProRate, type ProRateDiscount, type ProRatePlan, type ProRateRefusal } from '../common/services/pro-rate.service';
 import {
@@ -57,7 +60,9 @@ import type { BillingAgreementEntity } from '../common/entities/billing-agreemen
 import { createAgreementTermLockEntity } from '../common/entities/billing-agreement.entity';
 import type {
   Invoice,
+  CreateChargeAdjustmentDto,
   GenerateInvoiceDto,
+  InvoiceAdjustment,
   UpdateInvoiceDto,
   AdHocFeeType,
   BillableFeesResponse,
@@ -4148,6 +4153,256 @@ export class InvoicesService {
       newAmountPaid: Math.round(newAmountPaid * 100) / 100,
       newAmountDue: lifecycleEnded ? newAmountDue : Math.round(Math.max(0, newAmountDue) * 100) / 100,
     };
+  }
+
+  /**
+   * FIN-5.5 — the invoice Update that lowers a charge: `amountCredited` grows
+   * by the adjustment, `amountPaid` shrinks by `paidReduction` (a refund with
+   * adjustment, FIN-5.7), and `amountDue` and the status follow. A charge
+   * lowered to nothing owing is `paid`; an overdue one still owing stays
+   * overdue. Returned unexecuted, for the caller's transaction.
+   */
+  buildChargeCreditTransactItem(
+    invoice: InvoiceEntity,
+    adjustment: InvoiceAdjustment,
+    context: RequestContext,
+    opts: { paidReduction?: number } = {},
+  ): {
+    item: NonNullable<TransactWriteCommandInput['TransactItems']>[number];
+    newStatus: InvoiceEntity['status'];
+    newAmountPaid: number;
+    newAmountCredited: number;
+    newAmountDue: number;
+  } {
+    const newAmountPaid = subMoney(invoice.amountPaid, opts.paidReduction ?? 0);
+    const newAmountCredited = addMoney(invoiceAmountCredited(invoice), adjustment.amount);
+    const newAmountDue = invoiceAmountDue(invoice.grandTotal, newAmountPaid, newAmountCredited);
+    const newStatus: InvoiceEntity['status'] = cmpMoney(newAmountDue, 0) <= 0
+      ? 'paid'
+      : invoice.status === 'overdue' ? 'overdue' : settledStatus(newAmountPaid, newAmountDue);
+    const statusChanged = newStatus !== invoice.status;
+
+    const values: Record<string, unknown> = {
+      ':amountPaid': newAmountPaid,
+      ':amountCredited': newAmountCredited,
+      ':amountDue': newAmountDue,
+      ':newStatus': newStatus,
+      ':gsi1sk': GSIKeyBuilder.entitySort('INVOICE', `${newStatus}#${invoice.dueDate}`),
+      ':now': adjustment.createdAt,
+      ':one': 1,
+      ':emptyList': [],
+      ':adjustment': [adjustment],
+      ':currentVersion': invoice.version,
+      ':expectedStatus': invoice.status,
+    };
+    if (statusChanged) {
+      values[':historyEntry'] = [
+        { from: invoice.status, to: newStatus, changedAt: adjustment.createdAt, changedBy: context.userId, reason: adjustment.reason },
+      ];
+    }
+
+    return {
+      item: {
+        Update: {
+          TableName: this.dynamoDBClient.getTableName(),
+          Key: { tenantId: invoice.tenantId, entityKey: invoice.entityKey },
+          UpdateExpression:
+            'SET amountPaid = :amountPaid, amountCredited = :amountCredited, amountDue = :amountDue, '
+            + '#status = :newStatus, gsi1sk = :gsi1sk, updatedAt = :now, #v = #v + :one, '
+            + 'adjustments = list_append(if_not_exists(adjustments, :emptyList), :adjustment)'
+            + (statusChanged ? ', statusHistory = list_append(if_not_exists(statusHistory, :emptyList), :historyEntry)' : ''),
+          ExpressionAttributeValues: values,
+          ExpressionAttributeNames: { '#status': 'status', '#v': 'version' },
+          ConditionExpression: '#v = :currentVersion AND #status = :expectedStatus',
+        },
+      },
+      newStatus,
+      newAmountPaid,
+      newAmountCredited,
+      newAmountDue,
+    };
+  }
+
+  /**
+   * FIN-5.5 — lower an issued charge (D-3 "price reduced"). One transaction:
+   * the invoice (`amountCredited += amount`), a ledger `adjustment` with a
+   * NEGATIVE debit (no money moved, so `totalPaid` is untouched), the
+   * account, the audit row and the idempotency sentinel. At most what is
+   * still due can be taken off. Off unless FINANCE_CHARGE_ADJUSTMENTS_ENABLED.
+   */
+  async adjustCharge(
+    schoolId: string,
+    invoiceId: string,
+    dto: CreateChargeAdjustmentDto,
+    context: RequestContext,
+  ): Promise<Invoice> {
+    if (process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED !== 'true') {
+      throw new NotFoundException({
+        code: FinanceErrors.CHARGE_ADJUSTMENTS_DISABLED,
+        message: 'Charge adjustments are not enabled.',
+      });
+    }
+
+    const hash = requestHash({ invoiceId, amount: dto.amount, reason: dto.reason });
+    const replayed = await this.replayChargeAdjustment(schoolId, dto.idempotencyKey, hash, context);
+    if (replayed) return replayed;
+
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const invoice = await this.dynamoDBClient.getItem<InvoiceEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.invoice(schoolId, invoiceId),
+      { consistentRead: true },
+    );
+    if (!invoice) throw new NotFoundException({ code: FinanceErrors.INVOICE_NOT_FOUND, message: `Invoice ${invoiceId} not found` });
+
+    if (!LEDGER_POSTED_STATUSES.has(invoice.status)) {
+      throw new BadRequestException({
+        code: FinanceErrors.INVOICE_NOT_ADJUSTABLE,
+        message: `Cannot adjust the charge of a ${invoice.status} invoice. It must be issued, partially paid or overdue.`,
+        params: { status: invoice.status },
+      });
+    }
+    if (cmpMoney(dto.amount, invoice.amountDue) > 0) {
+      throw new BadRequestException({
+        code: FinanceErrors.ADJUSTMENT_EXCEEDS_AMOUNT_DUE,
+        message: `The adjustment (${dto.amount}) is more than the amount due (${invoice.amountDue}).`,
+        params: { amount: dto.amount, amountDue: invoice.amountDue },
+      });
+    }
+
+    const account = await this.dynamoDBClient.getItem<BillingAccountEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.billingAccount(schoolId, invoice.studentId),
+      { consistentRead: true },
+    );
+    if (!account) {
+      this.logger.error({ action: 'invoice.account_missing_for_posted_invoice', invoiceId, studentId: invoice.studentId });
+      throw new InternalServerErrorException({
+        code: FinanceErrors.ACCOUNT_MISSING_FOR_POSTED_INVOICE,
+        message: `Invoice ${invoice.invoiceNumber} is posted but its billing account is missing; nothing was changed`,
+      });
+    }
+
+    const adjustment: InvoiceAdjustment = {
+      id: uuid(),
+      amount: dto.amount,
+      reason: dto.reason,
+      source: 'charge_adjustment',
+      createdAt: new Date().toISOString(),
+      createdBy: context.userId,
+    };
+    const credit = this.buildChargeCreditTransactItem(invoice, adjustment, context);
+    const ledger = await this.studentAccountsService.buildCompositeLedgerTransactItems(
+      account,
+      [{
+        entryType: 'adjustment',
+        referenceId: invoiceId,
+        description: `Charge on invoice ${invoice.invoiceNumber} lowered: ${dto.reason}`,
+        debit: -dto.amount,
+        credit: 0,
+      }],
+      context,
+    );
+    const items: NonNullable<TransactWriteCommandInput['TransactItems']> = [
+      credit.item,
+      ...ledger.items,
+      buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+        action: 'invoice.charge_adjusted',
+        subjectType: 'INVOICE',
+        subjectId: invoiceId,
+        schoolId,
+        studentId: invoice.studentId,
+        reason: dto.reason,
+        amount: dto.amount,
+        refs: { invoiceNumber: invoice.invoiceNumber, adjustmentId: adjustment.id },
+        before: { status: invoice.status, amountDue: invoice.amountDue, amountCredited: invoiceAmountCredited(invoice) },
+        after: { status: credit.newStatus, amountDue: credit.newAmountDue, amountCredited: credit.newAmountCredited },
+      }, context),
+      {
+        Put: {
+          TableName: this.dynamoDBClient.getTableName(),
+          Item: createAdjustmentIdempotencySentinel(context.tenantId, schoolId, {
+            idempotencyKey: dto.idempotencyKey,
+            invoiceId,
+            adjustmentId: adjustment.id,
+            requestHash: hash,
+            userId: context.userId,
+          }) as unknown as Record<string, unknown>,
+          ConditionExpression: 'attribute_not_exists(entityKey)',
+        },
+      },
+    ];
+
+    try {
+      await this.dynamoDBClient.transactWrite(client, items);
+    } catch (err: any) {
+      if ((err?.name ?? '') !== 'TransactionCanceledException') throw err;
+      const reasons = (err?.CancellationReasons as { Code?: string }[] | undefined) ?? [];
+      if (reasons[items.length - 1]?.Code === 'ConditionalCheckFailed') {
+        const again = await this.replayChargeAdjustment(schoolId, dto.idempotencyKey, hash, context);
+        if (again) return again;
+      }
+      const detail = reasons.map((r, i) => `op_${i}=${r?.Code ?? 'OK'}`).join(', ');
+      this.logger.warn({ action: 'invoice.charge_adjustment_cancelled', invoiceId, schoolId, detail });
+      throw new ConflictException({
+        code: FinanceErrors.CONCURRENT_UPDATE,
+        message: `Adjustment rolled back: nothing was changed. Reasons: ${detail}. Please retry.`,
+      });
+    }
+
+    this.logger.log({ action: 'invoice.charge_adjusted', invoiceId, schoolId, amount: dto.amount, adjustmentId: adjustment.id });
+    if (credit.newStatus !== invoice.status) {
+      this.eventsService.publishInvoiceStatusChanged(context.tenantId, schoolId, invoiceId, invoice.status, credit.newStatus)
+        .catch(e => this.logger.error(`Failed to publish InvoiceStatusChanged: ${e.message}`));
+    }
+
+    return invoiceEntityToDto({
+      ...invoice,
+      amountPaid: credit.newAmountPaid,
+      amountCredited: credit.newAmountCredited,
+      amountDue: credit.newAmountDue,
+      status: credit.newStatus,
+      adjustments: [...(invoice.adjustments ?? []), adjustment],
+      version: invoice.version + 1,
+      updatedAt: adjustment.createdAt,
+    });
+  }
+
+  /**
+   * FIN-5.5 — the response for an adjustment key already used: the invoice
+   * as it stands now. The same key for another invoice, amount or reason is
+   * refused. Null when the key is unused.
+   */
+  private async replayChargeAdjustment(
+    schoolId: string,
+    idempotencyKey: string,
+    hash: string,
+    context: RequestContext,
+  ): Promise<Invoice | null> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const sentinel = await this.dynamoDBClient.getItem<AdjustmentIdempotencySentinel>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.adjustmentIdempotency(schoolId, idempotencyKey),
+    );
+    if (!sentinel) return null;
+    if (sentinel.requestHash !== hash) {
+      throw new ConflictException({
+        code: FinanceErrors.IDEMPOTENCY_KEY_REUSED,
+        message: 'This idempotency key already posted a different adjustment. Send a new key for a changed adjustment.',
+        params: { invoiceId: sentinel.invoiceId, adjustmentId: sentinel.adjustmentId },
+      });
+    }
+    const invoice = await this.dynamoDBClient.getItem<InvoiceEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.invoice(schoolId, sentinel.invoiceId),
+    );
+    if (!invoice) return null;
+    this.logger.log({ action: 'invoice.charge_adjustment_idempotent_replay', schoolId, invoiceId: sentinel.invoiceId, adjustmentId: sentinel.adjustmentId });
+    return invoiceEntityToDto(invoice);
   }
 
   /**
