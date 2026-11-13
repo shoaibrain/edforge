@@ -758,7 +758,7 @@ export class StudentAccountsService {
 
     // ─── Path 2: first-time set OR revision with non-zero delta ───────
     const oldAmount = isRevision ? account.openingBalance! : 0;
-    const delta = amount - oldAmount;
+    const delta = subMoney(amount, oldAmount);
 
     const ledgerInput = isRevision
       ? {
