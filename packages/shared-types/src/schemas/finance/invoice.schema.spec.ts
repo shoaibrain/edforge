@@ -13,6 +13,7 @@ import {
   Invoice,
   bulkGenerateInvoiceSchema,
   generateInvoiceSchema,
+  updateInvoiceSchema,
 } from './invoice.schema';
 
 const VALID_BASE: Record<string, unknown> = {
@@ -389,5 +390,27 @@ describe('balance brought forward', () => {
     expect(field.safeParse(undefined).success).toBe(true);
     expect(field.safeParse(0).success).toBe(false);
     expect(field.safeParse(-1).success).toBe(false);
+  });
+});
+
+
+describe('FIN-3.14 — invoice discount and custom-line amounts have at most two decimals', () => {
+  const studentId = '00000000-0000-4000-8000-000000000002';
+  const fee = '00000000-0000-4000-8000-000000000003';
+  const base = { studentId, academicYear: '2083', feeStructureIds: [fee], dueDate: '2026-12-15', billingPeriod: 'Magh' };
+  it('accepts paisa and refuses sub-paisa manual discounts', () => {
+    expect(generateInvoiceSchema.safeParse({ ...base, discounts: [{ feeStructureId: fee, amount: 10.01 }] }).success).toBe(true);
+    expect(generateInvoiceSchema.safeParse({ ...base, discounts: [{ feeStructureId: fee, amount: 10.005 }] }).success).toBe(false);
+  });
+  it('custom lines: 0 and 12.50 pass, 0.001 does not', () => {
+    const line = (amount: number) => ({ ...base, customLineItems: [{ name: 'Lab kit', amount, feeType: 'exam' }] });
+    expect(generateInvoiceSchema.safeParse(line(0)).success).toBe(true);
+    expect(generateInvoiceSchema.safeParse(line(12.5)).success).toBe(true);
+    expect(generateInvoiceSchema.safeParse(line(0.001)).success).toBe(false);
+  });
+  it('draft discount updates refuse sub-paisa', () => {
+    const lineItemId = '00000000-0000-4000-8000-000000000004';
+    expect(updateInvoiceSchema.safeParse({ discounts: [{ lineItemId, amount: 5.25 }] }).success).toBe(true);
+    expect(updateInvoiceSchema.safeParse({ discounts: [{ lineItemId, amount: 5.255 }] }).success).toBe(false);
   });
 });
