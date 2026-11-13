@@ -121,7 +121,6 @@ function makeService(invoice: InvoiceEntity, account: BillingAccountEntity | nul
   const studentAccounts = new StudentAccountsService(
     dynamoDBClient as any,
     { getTenantTimezone: jest.fn().mockResolvedValue(null) } as any,
-    {} as any,
   );
   const service = new InvoicesService(
     dynamoDBClient as any,

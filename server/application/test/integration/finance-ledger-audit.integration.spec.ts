@@ -16,7 +16,7 @@ import { DynamoDBClientService } from '../../microservices/finance/src/common/se
 import { createInvoiceEntity } from '../../microservices/finance/src/common/entities/invoice.entity';
 import { localIsoDate } from '../../microservices/finance/src/common/utils/local-date.util';
 import { assertBooks } from './finance-books';
-import { financeAuditStub, financeEventsStub, financeIdentityStub } from './finance-stubs';
+import { financeEventsStub, financeIdentityStub } from './finance-stubs';
 
 const ENDPOINT = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566';
 const TABLE = `edforge-finance-ledger-audit-${Date.now()}`;
@@ -159,7 +159,7 @@ describe('finance ledger audit rows (real local DynamoDB)', () => {
       nextInvoiceNumber: jest.fn(),
       nextReceiptNumber: jest.fn(async () => `RCP-LA-${String(++receipt).padStart(4, '0')}`),
     } as any;
-    accounts = new StudentAccountsService(ddb, identity, financeAuditStub());
+    accounts = new StudentAccountsService(ddb, identity);
     invoices = new InvoicesService(
       ddb, events, identity,
       { getSettings: jest.fn().mockResolvedValue(null) } as any,
@@ -330,6 +330,37 @@ describe('finance ledger audit rows (real local DynamoDB)', () => {
       const inv = await draftInvoice(s, 700);
       await invoices.update(SCHOOL, inv, { status: 'cancelled' } as any, ctx);
       expect(await auditRows('INVOICE', inv)).toHaveLength(0);
+    });
+  });
+
+  describe('FIN-4.5 opening balance', () => {
+    it('set and revise each write an audit row with the delta, in the ledger transaction', async () => {
+      const s = await newStudent();
+      await accounts.setOpeningBalance(SCHOOL, s.accountId, 4000, '2026-04-12', 'Carry-forward', ctx);
+      await accounts.setOpeningBalance(SCHOOL, s.accountId, 3500, '2026-04-12', 'Corrected', ctx);
+      await accounts.setOpeningBalance(SCHOOL, s.accountId, 3500, '2026-04-13', 'Date only', ctx);
+
+      const audit = await auditRows('BILLING_ACCOUNT', s.accountId);
+      expect(audit).toHaveLength(2);
+      expect(audit[0]).toMatchObject({
+        action: 'opening_balance.set',
+        studentId: s.studentId,
+        actorId: ctx.userId,
+        reason: 'Carry-forward',
+        amount: 4000,
+        before: { openingBalance: null },
+        after: { openingBalance: 4000 },
+      });
+      expect(audit[1]).toMatchObject({
+        action: 'opening_balance.revised',
+        reason: 'Corrected',
+        amount: -500,
+        before: { openingBalance: 4000 },
+        after: { openingBalance: 3500 },
+      });
+      const ledger = await rows(`LEDGER#${s.accountId}#`);
+      expect(audit.flatMap(r => r.refs.ledgerEntryIds).sort()).toEqual(ledger.map(e => e.entryId).sort());
+      await books(s);
     });
   });
 });

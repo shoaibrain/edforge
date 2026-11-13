@@ -136,7 +136,7 @@ function world(balance: number | null = 22550) {
     {} as any,
     {} as any,
     {} as any,
-    new StudentAccountsService(dynamoDBClient, { getTenantTimezone: jest.fn().mockResolvedValue(null) } as any, {} as any),
+    new StudentAccountsService(dynamoDBClient, { getTenantTimezone: jest.fn().mockResolvedValue(null) } as any),
     {} as any,
   );
   return {

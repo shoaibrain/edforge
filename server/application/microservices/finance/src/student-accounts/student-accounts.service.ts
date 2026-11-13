@@ -9,7 +9,6 @@ import {
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
-import { FinanceAuditService } from '../common/services/finance-audit.service';
 import {
   BillingAccountEntity,
   BillingAccountLookupEntity,
@@ -25,6 +24,7 @@ import {
   encodeCursor,
 } from '../common/entities/base.entity';
 import { inWriteOrder } from '../common/utils/ledger-order.util';
+import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import { billingAccountEntityToDto } from '../common/mappers/billing-account.mapper';
 import { localIsoDate } from '../common/utils/local-date.util';
 import type {
@@ -70,9 +70,6 @@ export class StudentAccountsService {
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly identityClient: IdentityClientService,
-    // Pilot Onboarding Hardening Sprint PD.1.4 — setOpeningBalance
-    // emits `finance.opening_balance.{set,revised}` audit events.
-    private readonly financeAudit: FinanceAuditService,
   ) {}
 
   /**
@@ -570,14 +567,14 @@ export class StudentAccountsService {
    *      • write one `'opening_balance'` ledger entry (debit=amount)
    *      • atomic account Update: balance += amount, set 3 opening-
    *        balance fields, version++
-   *      • emit `finance.opening_balance.set` audit event
+   *      • `opening_balance.set` ledger audit row in the same transaction
    *  - Revision (account.openingBalance != null AND delta != 0):
    *      • write one `'adjustment'` ledger entry with
    *        debit=max(delta,0) / credit=max(-delta,0)
    *      • atomic account Update: balance += delta, update 3 opening-
    *        balance fields, version++
-   *      • emit `finance.opening_balance.revised` audit with
-   *        { oldAmount, newAmount, delta }
+   *      • `opening_balance.revised` ledger audit row in the same transaction
+   *        (amount = delta, before/after opening balance)
    *  - Revision with delta === 0 (operator clicked Save without
    *    changing the amount): idempotent no-op for amount. Single
    *    UpdateItem updates asOf/note only (no ledger entry, no audit,
@@ -801,6 +798,19 @@ export class StudentAccountsService {
       accountUpdateItem.Update.UpdateExpression += ' REMOVE openingBalanceNote';
     }
 
+    items.push(buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+      action: isRevision ? 'opening_balance.revised' : 'opening_balance.set',
+      subjectType: 'BILLING_ACCOUNT',
+      subjectId: account.accountId,
+      schoolId: account.schoolId,
+      studentId: account.studentId,
+      reason: note,
+      amount: delta,
+      refs: { ledgerEntryIds: ledgerEntries.map((e) => e.entryId) },
+      before: { openingBalance: isRevision ? oldAmount : null },
+      after: { openingBalance: amount, asOf },
+    }, context));
+
     try {
       await this.dynamoDBClient.transactWrite(client, items);
     } catch (error: any) {
@@ -817,24 +827,6 @@ export class StudentAccountsService {
       }
       throw error;
     }
-
-    // ─── Emit audit event (best-effort; service swallows errors) ──────
-    await this.financeAudit.emit(
-      isRevision ? 'finance.opening_balance.revised' : 'finance.opening_balance.set',
-      {
-        schoolId: account.schoolId,
-        metadata: {
-          accountId: account.accountId,
-          studentId: account.studentId,
-          asOf,
-          ...(isRevision
-            ? { oldAmount, newAmount: amount, delta }
-            : { amount }),
-          ...(note !== undefined ? { note } : {}),
-        },
-      },
-      context,
-    );
 
     return {
       account: {

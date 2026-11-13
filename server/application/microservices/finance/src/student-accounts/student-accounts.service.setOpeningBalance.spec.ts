@@ -4,7 +4,7 @@
  *
  * Pins the first-time-set + revision + idempotent-no-op + validation
  * + concurrency paths. All side effects (ledger entry, account update,
- * audit emit) verified through mocked DDB + FinanceAuditService.
+ * ledger audit row) verified through mocked DDB.
  */
 
 import {
@@ -77,7 +77,6 @@ function makeCtx(): RequestContext {
 interface Mocks {
   dynamoDBClient: any;
   identityClient: any;
-  financeAudit: any;
 }
 
 function buildService(): { service: StudentAccountsService; mocks: Mocks } {
@@ -89,16 +88,13 @@ function buildService(): { service: StudentAccountsService; mocks: Mocks } {
     transactWrite: jest.fn().mockResolvedValue(undefined),
   };
   const identityClient: any = { getTenantTimezone: jest.fn().mockResolvedValue(null) };
-  const financeAudit: any = {
-    emit: jest.fn().mockResolvedValue(undefined),
-  };
-  const service = new StudentAccountsService(dynamoDBClient, identityClient, financeAudit);
-  return { service, mocks: { dynamoDBClient, identityClient, financeAudit } };
+  const service = new StudentAccountsService(dynamoDBClient, identityClient);
+  return { service, mocks: { dynamoDBClient, identityClient } };
 }
 
 describe('StudentAccountsService.setOpeningBalance — PD.1.4', () => {
   describe('first-time set', () => {
-    it('writes opening_balance ledger entry + updates account + emits audit (the demo path)', async () => {
+    it('writes opening_balance ledger entry + updates account + writes its audit row in the same transaction (the demo path)', async () => {
       const { service, mocks } = buildService();
       mocks.dynamoDBClient.getItem
         .mockResolvedValueOnce(makeLookup())                                  // ACCOUNT#... lookup
@@ -116,8 +112,8 @@ describe('StudentAccountsService.setOpeningBalance — PD.1.4', () => {
       // One TransactWriteItems call
       expect(mocks.dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
       const items = mocks.dynamoDBClient.transactWrite.mock.calls[0][1];
-      // 1 ledger Put + 1 account Update
-      expect(items).toHaveLength(2);
+      // 1 ledger Put + 1 account Update + 1 audit Put
+      expect(items).toHaveLength(3);
       expect(items[0].Put.Item.entryType).toBe('opening_balance');
       expect(items[0].Put.Item.debit).toBe(5000);
       expect(items[0].Put.Item.credit).toBe(0);
@@ -132,22 +128,21 @@ describe('StudentAccountsService.setOpeningBalance — PD.1.4', () => {
       expect(upd.ConditionExpression).toBe('#v = :currentVersion');
       expect(upd.ExpressionAttributeValues[':currentVersion']).toBe(1);
 
-      // Audit emit
-      expect(mocks.financeAudit.emit).toHaveBeenCalledTimes(1);
-      expect(mocks.financeAudit.emit).toHaveBeenCalledWith(
-        'finance.opening_balance.set',
-        expect.objectContaining({
-          schoolId: SCHOOL_ID,
-          metadata: expect.objectContaining({
-            accountId: ACCOUNT_ID,
-            studentId: STUDENT_ID,
-            asOf: '2026-04-12',
-            amount: 5000,
-            note: 'BS 2082 carry-forward',
-          }),
-        }),
-        expect.any(Object),
-      );
+      expect(items[2].Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
+      expect(items[2].Put.Item).toMatchObject({
+        entityType: 'FINANCE_AUDIT',
+        action: 'opening_balance.set',
+        subjectType: 'BILLING_ACCOUNT',
+        subjectId: ACCOUNT_ID,
+        schoolId: SCHOOL_ID,
+        studentId: STUDENT_ID,
+        reason: 'BS 2082 carry-forward',
+        amount: 5000,
+        refs: { ledgerEntryIds: [items[0].Put.Item.entryId] },
+        before: { openingBalance: null },
+        after: { openingBalance: 5000, asOf: '2026-04-12' },
+      });
+      expect(items[2].Put.Item.entityKey.startsWith(`AUDIT#FIN#BILLING_ACCOUNT#${ACCOUNT_ID}#`)).toBe(true);
 
       // Returned shape
       expect(result.isRevision).toBe(false);
@@ -227,17 +222,13 @@ describe('StudentAccountsService.setOpeningBalance — PD.1.4', () => {
       expect(upd.ExpressionAttributeValues[':newBalance']).toBe(6500); // 5000 + 1500
       expect(upd.ExpressionAttributeValues[':ob']).toBe(6500);
 
-      expect(mocks.financeAudit.emit).toHaveBeenCalledWith(
-        'finance.opening_balance.revised',
-        expect.objectContaining({
-          metadata: expect.objectContaining({
-            oldAmount: 5000,
-            newAmount: 6500,
-            delta: 1500,
-          }),
-        }),
-        expect.any(Object),
-      );
+      expect(items[2].Put.Item).toMatchObject({
+        action: 'opening_balance.revised',
+        reason: 'revised upward',
+        amount: 1500,
+        before: { openingBalance: 5000 },
+        after: { openingBalance: 6500, asOf: '2026-04-15' },
+      });
       expect(result.isRevision).toBe(true);
     });
 
@@ -289,8 +280,7 @@ describe('StudentAccountsService.setOpeningBalance — PD.1.4', () => {
       expect(items[0].Put.Item.debit).toBe(0);
       expect(items[0].Put.Item.credit).toBe(50.2);
       expect(items[1].Update.ExpressionAttributeValues[':newBalance']).toBe(50.1);
-      const audit = mocks.financeAudit.emit.mock.calls.at(-1)?.[0];
-      if (audit?.metadata?.delta !== undefined) expect(audit.metadata.delta).toBe(-50.2);
+      expect(items[2].Put.Item.amount).toBe(-50.2);
     });
 
     it('revision down to 0 ⇒ allowed; full credit; openingBalance becomes 0 (not undefined)', async () => {
@@ -342,9 +332,6 @@ describe('StudentAccountsService.setOpeningBalance — PD.1.4', () => {
       expect(updateArgs[3]).toMatch(/openingBalanceNote = :note/);
       // NO version bump
       expect(updateArgs[3]).not.toMatch(/#v = #v \+ :one/);
-
-      // NO audit emit
-      expect(mocks.financeAudit.emit).not.toHaveBeenCalled();
 
       expect(result.ledgerEntryId).toBeNull();
       expect(result.isRevision).toBe(true);
@@ -489,11 +476,10 @@ describe('StudentAccountsService.setOpeningBalance — PD.1.4', () => {
       }
 
       // Zero side effects: no canonical GetItem (we bailed at the
-      // lookup-schoolId check), no transactWrite, no audit emit.
+      // lookup-schoolId check), no transactWrite (so no audit row).
       expect(mocks.dynamoDBClient.getItem).toHaveBeenCalledTimes(1);
       expect(mocks.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
       expect(mocks.dynamoDBClient.updateItem).not.toHaveBeenCalled();
-      expect(mocks.financeAudit.emit).not.toHaveBeenCalled();
     });
 
     it('P1.1: canonical schoolId mismatch (mirror points to A, canonical claims B) ⇒ 404 + WARN log; no write', async () => {
@@ -517,7 +503,6 @@ describe('StudentAccountsService.setOpeningBalance — PD.1.4', () => {
       }
 
       expect(mocks.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
-      expect(mocks.financeAudit.emit).not.toHaveBeenCalled();
     });
   });
 
