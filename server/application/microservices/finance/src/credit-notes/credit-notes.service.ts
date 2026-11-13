@@ -13,6 +13,11 @@ import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { cmpMoney, subMoney } from '../common/utils/money';
 import { localIsoDate } from '../common/utils/local-date.util';
+import { requestHash } from '../common/utils/request-hash';
+import {
+  createAdjustmentIdempotencySentinel,
+  type AdjustmentIdempotencySentinel,
+} from '../common/entities/invoice.entity';
 import { InvoicesService } from '../invoices/invoices.service';
 import { AuditLoggerService, AuditAction } from '@app/logger';
 import { creditNoteCreateTypeEnum } from '@aibrains/shared-types';
@@ -222,6 +227,10 @@ export class CreditNotesService {
       });
     }
 
+    const hash = requestHash({ creditNoteId, invoiceId: dto.invoiceId, amount: dto.amount });
+    const replayed = await this.replayApply(schoolId, dto.idempotencyKey, hash, context);
+    if (replayed) return replayed;
+
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const noteKey = EntityKeyBuilder.creditNote(schoolId, creditNoteId);
     const note = await this.dynamoDBClient.getItem<CreditNoteEntity>(client, context.tenantId, noteKey, { consistentRead: true });
@@ -345,6 +354,20 @@ export class CreditNotesService {
         before: { status: note.status, remainingAmount: note.remainingAmount },
         after: { status, remainingAmount },
       }, context),
+      {
+        Put: {
+          TableName: this.dynamoDBClient.getTableName(),
+          Item: createAdjustmentIdempotencySentinel(context.tenantId, schoolId, {
+            idempotencyKey: dto.idempotencyKey,
+            invoiceId: invoice.invoiceId,
+            adjustmentId: adjustment.id,
+            creditNoteId,
+            requestHash: hash,
+            userId: context.userId,
+          }) as unknown as Record<string, unknown>,
+          ConditionExpression: 'attribute_not_exists(entityKey)',
+        },
+      },
     ];
 
     try {
@@ -352,6 +375,10 @@ export class CreditNotesService {
     } catch (err: any) {
       if ((err?.name ?? '') !== 'TransactionCanceledException') throw err;
       const reasons = (err?.CancellationReasons as { Code?: string }[] | undefined) ?? [];
+      if (reasons[items.length - 1]?.Code === 'ConditionalCheckFailed') {
+        const again = await this.replayApply(schoolId, dto.idempotencyKey, hash, context);
+        if (again) return again;
+      }
       const detail = reasons.map((r, i) => `op_${i}=${r?.Code ?? 'OK'}`).join(', ');
       this.logger.warn({ action: 'credit_note.apply_cancelled', creditNoteId, invoiceId: invoice.invoiceId, schoolId, detail });
       throw new ConflictException({
@@ -376,6 +403,50 @@ export class CreditNotesService {
       version: note.version + 1,
       updatedAt: now,
     });
+  }
+
+  /**
+   * The response for an apply key already used: the credit note as it stands
+   * now. Checked before the note's status and balance, so a retry after the
+   * note was spent still replays. The same key for another note, invoice or
+   * amount, or a key a charge adjustment used, is refused.
+   */
+  private async replayApply(
+    schoolId: string,
+    idempotencyKey: string,
+    hash: string,
+    context: RequestContext,
+  ): Promise<CreditNote | null> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const sentinel = await this.dynamoDBClient.getItem<AdjustmentIdempotencySentinel>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.adjustmentIdempotency(schoolId, idempotencyKey),
+      { consistentRead: true },
+    );
+    if (!sentinel) return null;
+    if (sentinel.requestHash !== hash || !sentinel.creditNoteId) {
+      throw new ConflictException({
+        code: FinanceErrors.IDEMPOTENCY_KEY_REUSED,
+        message: 'This idempotency key already posted a different adjustment. Send a new key for a changed request.',
+        params: { invoiceId: sentinel.invoiceId, adjustmentId: sentinel.adjustmentId },
+      });
+    }
+    const note = await this.dynamoDBClient.getItem<CreditNoteEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.creditNote(schoolId, sentinel.creditNoteId),
+      { consistentRead: true },
+    );
+    if (!note) return null;
+    this.logger.log({
+      action: 'credit_note.apply_idempotent_replay',
+      schoolId,
+      creditNoteId: sentinel.creditNoteId,
+      invoiceId: sentinel.invoiceId,
+      adjustmentId: sentinel.adjustmentId,
+    });
+    return creditNoteEntityToDto(note);
   }
 
   async cancel(

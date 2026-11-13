@@ -63,6 +63,8 @@ export type CreateCreditNoteDto = z.infer<typeof createCreditNoteSchema>;
 export const applyCreditNoteSchema = z.object({
   invoiceId: uuidSchema,
   amount: moneyAmount(),
+  /** A retry with the same key posts once; the same key for another note, invoice or amount is refused. */
+  idempotencyKey: uuidSchema,
 });
 
 export type ApplyCreditNoteDto = z.infer<typeof applyCreditNoteSchema>;
