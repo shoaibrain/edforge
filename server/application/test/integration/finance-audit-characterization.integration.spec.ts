@@ -745,6 +745,33 @@ describe('finance audit characterization (real local DynamoDB)', () => {
     });
   });
 
+  describe('Sprint 6: opening balances', () => {
+    const reconcileStudent = async (s: Student) =>
+      reconcile([(await s.account()) as any], (await s.invoices()) as any, (await s.ledger()) as any, []);
+
+    it('FIN-6.1: a revision racing a payment against the previous balance never leaves settled above the balance', async () => {
+      for (let round = 0; round < 5; round++) {
+        const s = await newStudent();
+        const inv = await issueInvoice(s, 1000);
+        await accounts.setOpeningBalance(SCHOOL, s.accountId, 2000, '2026-10-29', undefined, ctx);
+
+        const [payment, revision] = await Promise.allSettled([
+          pay(inv, 2500),
+          accounts.setOpeningBalance(SCHOOL, s.accountId, 1000, '2026-10-29', undefined, ctx),
+        ]);
+
+        expect(payment.status === 'fulfilled' && revision.status === 'fulfilled').toBe(false);
+        if (revision.status === 'rejected') {
+          expect(['OPENING_BALANCE_BELOW_SETTLED', 'CONCURRENT_UPDATE']).toContain(revision.reason?.response?.code);
+        }
+        const account = await s.account();
+        expect(paisa(account.openingBalanceSettled ?? 0)).toBeLessThanOrEqual(paisa(account.openingBalance ?? 0));
+        await assertBooks({ doc: docClient, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId: s.studentId });
+        expect(await reconcileStudent(s)).toEqual([]);
+      }
+    });
+  });
+
   // ──────────────────────────────────────────────────────────────────────────
   // Findings. Each `it.failing` states the expected behaviour; see the audit.
   // ──────────────────────────────────────────────────────────────────────────
