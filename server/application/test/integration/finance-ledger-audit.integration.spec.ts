@@ -230,4 +230,31 @@ describe('finance ledger audit rows (real local DynamoDB)', () => {
       await books(s);
     });
   });
+
+  describe('FIN-4.2 multi-target payment', () => {
+    it('writes one audit row per student, each with that student\'s share, in the payment transaction', async () => {
+      const a = await newStudent();
+      const b = await newStudent();
+      const invA = await issuedInvoice(a, 1000);
+      const invB = await issuedInvoice(b, 2000);
+      const p = await payments.recordManualPayment(
+        SCHOOL,
+        {
+          gateway: 'cash',
+          amount: 2500,
+          idempotencyKey: 'a4a4a4a4-0000-4000-8000-000000000042',
+          applications: [{ invoiceId: invA, amount: 1000 }, { invoiceId: invB, amount: 1500 }],
+        } as any,
+        ctx,
+      );
+
+      const audit = await auditRows('PAYMENT', p.id);
+      expect(audit).toHaveLength(2);
+      const byStudent = Object.fromEntries(audit.map(r => [r.studentId, r]));
+      expect(byStudent[a.studentId]).toMatchObject({ amount: 1000, refs: expect.objectContaining({ invoiceIds: [invA] }) });
+      expect(byStudent[b.studentId]).toMatchObject({ amount: 1500, refs: expect.objectContaining({ invoiceIds: [invB] }) });
+      await books(a);
+      await books(b);
+    });
+  });
 });

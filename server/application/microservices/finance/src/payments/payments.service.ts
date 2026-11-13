@@ -923,6 +923,32 @@ export class PaymentsService {
       allLedgerEntryIds.push(...composite.ledgerEntries.map(le => le.entryId));
     }
 
+    // FIN-4.2 — one audit row per student the payment touches, so each
+    // student's audit feed (GSI2) shows its share. Same transaction.
+    for (const studentId of orderedStudentIds) {
+      const studentInvoices = plan.filter(p => invoiceById.get(p.invoiceId)!.studentId === studentId);
+      const toOpening = openingAmountByStudentId.get(studentId) ?? 0;
+      transactItems.push(buildAuditPut(tableName, context.tenantId, {
+        action: 'payment.recorded',
+        subjectType: 'PAYMENT',
+        subjectId: paymentEntity.paymentId,
+        schoolId,
+        studentId,
+        amount: addMoney(...studentInvoices.map(p => p.amount), toOpening),
+        refs: {
+          invoiceIds: studentInvoices.map(p => p.invoiceId),
+          receiptNumber: paymentEntity.receiptNumber ?? undefined,
+          familyId: dto.familyId,
+        },
+        after: {
+          gateway: dto.gateway,
+          paymentAmount: dto.amount,
+          ...(toOpening > 0 ? { toOpeningBalance: toOpening } : {}),
+        },
+      }, context));
+      labels.push(`audit_put_${studentId}`);
+    }
+
     // LILI-BUG #501 — idempotency sentinel, LAST item (see the single-target
     // path for the rationale).
     if (dto.idempotencyKey) {
