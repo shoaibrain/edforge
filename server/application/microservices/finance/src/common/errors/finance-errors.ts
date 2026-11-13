@@ -38,6 +38,8 @@ export const FinanceErrors = {
   PAYMENT_IDEMPOTENCY_KEY_VOIDED: 'PAYMENT_IDEMPOTENCY_KEY_VOIDED',
   /** FIN-3.9 / FIN-3.4 / FIN-3.6: an idempotency key reused for a different request. */
   IDEMPOTENCY_KEY_REUSED: 'IDEMPOTENCY_KEY_REUSED',
+  /** FIN-3.3 — a payment dated after the school's today. */
+  PAYMENT_DATE_IN_FUTURE: 'PAYMENT_DATE_IN_FUTURE',
   PAYMENT_REFUND_NOT_ELIGIBLE: 'PAYMENT_REFUND_NOT_ELIGIBLE',
   PAYMENT_REFUND_EXCEEDS_AMOUNT: 'PAYMENT_REFUND_EXCEEDS_AMOUNT',
   // Pilot PD.2 Phase C SPEC-2 fix — split-payment partial refunds

@@ -62,6 +62,7 @@ import { refundWouldStrandMoney } from './payment-shape';
 import { addOpeningSettlement } from './opening-settlement';
 import { gatewayDisplayName } from './gateway-display';
 import { requestHash } from '../common/utils/request-hash';
+import { localIsoDate } from '../common/utils/local-date.util';
 import { addMoney, cmpMoney, subMoney, sumMoney } from '../common/utils/money';
 import { FinanceErrors } from '../common/errors/finance-errors';
 
@@ -159,6 +160,10 @@ export class PaymentsService {
       const existing = await this.findByIdempotencyKey(schoolId, dto.idempotencyKey, context, paymentRequestHash);
       if (existing) return this.withCurrentAmountDue(schoolId, this.replayPayment(existing), context);
     }
+
+    // FIN-3.3 — after the replay check, so a retry of an accepted payment
+    // still replays across the school's midnight.
+    await this.assertPaidDateNotInFuture(dto.paidDate, context);
 
     if (dto.applications) {
       return this.recordMultiTargetManualPayment(schoolId, dto, dto.applications, context);
@@ -2919,6 +2924,23 @@ export class PaymentsService {
       version: existing.version + 1,
       updatedAt: now,
     });
+  }
+
+  /**
+   * FIN-3.3 — a payment cannot be dated after the school's today. "Today"
+   * is the tenant's day (regional settings are tenant-level only); an
+   * unknown zone falls back to the UTC day, as ledger dates do.
+   */
+  private async assertPaidDateNotInFuture(paidDate: string | undefined, context: RequestContext): Promise<void> {
+    if (!paidDate) return;
+    const today = localIsoDate(await this.identityClient.getTenantTimezone(context));
+    if (paidDate > today) {
+      throw new BadRequestException({
+        code: FinanceErrors.PAYMENT_DATE_IN_FUTURE,
+        message: `The payment date ${paidDate} is after the school's today (${today}).`,
+        params: { paidDate, today },
+      });
+    }
   }
 
   /**

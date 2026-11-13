@@ -11,6 +11,13 @@ import { z } from 'zod';
 import { paymentStatusEnum, paymentGatewayEnum, currencyEnum } from './common';
 import { uuidSchema } from '../common';
 
+/** True for a `YYYY-MM-DD` string naming a date that exists (rejects 2026-02-30). */
+function isRealIsoDate(value: string): boolean {
+  const [y, m, d] = value.split('-').map(Number);
+  const date = new Date(Date.UTC(y, m - 1, d));
+  return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d;
+}
+
 // ============================================================================
 // REFUND
 // ============================================================================
@@ -427,7 +434,16 @@ export const recordManualPaymentSchema = z.object({
   currency: currencyEnum.optional(),
   referenceNumber: z.string().max(100).optional(),
   notes: z.string().max(500).optional(),
-  paidDate: z.string().optional(),
+  /**
+   * FIN-3.3 — a calendar date, `YYYY-MM-DD`, that exists. Anything else
+   * (including '' and 'not-a-date') is a 400. Not after the school's
+   * today: checked by the service, which knows the tenant time zone.
+   */
+  paidDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'paidDate must be a date (YYYY-MM-DD)')
+    .refine(isRealIsoDate, 'paidDate is not a real calendar date')
+    .optional(),
   idempotencyKey: z.string().uuid().optional(),
 }).superRefine((dto, ctx) => {
   const hasSingle = dto.invoiceId !== undefined;

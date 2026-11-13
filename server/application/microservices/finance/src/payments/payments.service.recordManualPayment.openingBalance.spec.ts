@@ -155,7 +155,7 @@ function buildService(): { service: PaymentsService; mocks: Mocks } {
     studentAccountsService,
     {} as any,
     {} as any,
-    { getStudentInfo: jest.fn(), resolveRecordedBy: jest.fn() } as any,
+    { getStudentInfo: jest.fn(), resolveRecordedBy: jest.fn(), getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') } as any,
 
     { optimize: jest.fn(async (u) => u) } as any, // pdfLogoOptimizer (Plan §5d)
   );

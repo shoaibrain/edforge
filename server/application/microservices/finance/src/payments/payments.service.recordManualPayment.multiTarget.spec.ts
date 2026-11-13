@@ -189,7 +189,7 @@ function buildService(fixtures: {
     studentAccountsService,
     {} as any,
     {} as any,
-    { getStudentInfo: jest.fn() } as any,
+    { getStudentInfo: jest.fn(), getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') } as any,
     { optimize: jest.fn(async (u: any) => u) } as any,
   );
   return { service, mocks: { dynamoDBClient, invoicesService, studentAccountsService, eventsService } };
