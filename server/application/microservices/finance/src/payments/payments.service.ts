@@ -107,8 +107,26 @@ export function manualPaymentRequestHash(dto: RecordManualPaymentDto): string {
     paidDate: dto.paidDate ?? null,
     invoiceId: dto.invoiceId ?? null,
     familyId: (dto as { familyId?: string }).familyId ?? null,
-    applications: dto.applications ?? null,
+    applications: dto.applications ? normaliseApplications(dto.applications) : null,
   });
+}
+
+/**
+ * The same allocation sent in another order, or with `targetType: 'invoice'`
+ * written out, is the same request: hash what it means, not how it is shaped.
+ */
+function normaliseApplications(applications: NonNullable<RecordManualPaymentDto['applications']>) {
+  return applications
+    .map((a) =>
+      a.targetType === 'opening_balance'
+        ? { targetType: 'opening_balance', target: a.studentId, amount: a.amount }
+        : { targetType: 'invoice', target: a.invoiceId, amount: a.amount },
+    )
+    .sort((x, y) =>
+      x.targetType === y.targetType
+        ? x.target.localeCompare(y.target) || x.amount - y.amount
+        : x.targetType.localeCompare(y.targetType),
+    );
 }
 
 @Injectable()
