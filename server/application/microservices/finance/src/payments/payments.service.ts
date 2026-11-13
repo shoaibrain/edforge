@@ -2658,6 +2658,12 @@ export class PaymentsService {
     dto: CreateRefundDto,
     context: RequestContext,
   ): Promise<Payment> {
+    // FIN-3.8's gate: the key becomes required only after 7 days with no
+    // refund arriving without one, counted from this line.
+    if (!dto.idempotencyKey) {
+      this.logger.warn({ action: 'refund.no_idempotency_key', paymentId, schoolId, tenantId: context.tenantId });
+    }
+
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const entityKey = EntityKeyBuilder.payment(schoolId, paymentId);
 
@@ -2762,6 +2768,7 @@ export class PaymentsService {
       action: 'payment.refunding',
       paymentId,
       schoolId,
+      hasIdempotencyKey: Boolean(dto.idempotencyKey),
       refundId: refund.id,
       refundAmount: dto.amount,
       totalRefunded: newTotalRefunded,
