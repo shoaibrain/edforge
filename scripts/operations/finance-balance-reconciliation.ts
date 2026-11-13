@@ -52,6 +52,11 @@
  *                         received; rows written before FIN-6.2 read this way.
  *                         The balance is right either way, so this needs a
  *                         recorded disposition, not a correction of the balance
+ *   OPENING_EFFECTIVE_DATE_MISSING  a previous balance's ledger entries carry
+ *                         effectiveDate (FIN-6.4); rows written before it are
+ *                         filled by finance-backfill-opening-effective-date.ts,
+ *                         which uses the same predicate, so after its --apply
+ *                         this is 0 (FIN-6.5)
  *                         (FIN-2.19); one row per invoice in each group.
  *                         finance-backfill-invoice-number-claims.ts lists the
  *                         same groups and claims every other number
@@ -106,6 +111,7 @@ import {
 } from '@aws-sdk/lib-dynamodb';
 import { expectedBillingPeriodKey, needsBillingPeriodKey } from './finance-backfill-billing-period-key';
 import { findDuplicateInvoiceNumbers } from './finance-backfill-invoice-number-claims';
+import { needsEffectiveDate } from './finance-backfill-opening-effective-date';
 
 export type Check =
   | 'LEDGER_VS_BALANCE'
@@ -123,7 +129,8 @@ export type Check =
   | 'DUPLICATE_INVOICE_NUMBER'
   | 'PAID_AT_INVALID'
   | 'SUB_PAISA_STORED'
-  | 'OPENING_REVISION_AS_CREDIT';
+  | 'OPENING_REVISION_AS_CREDIT'
+  | 'OPENING_EFFECTIVE_DATE_MISSING';
 
 export interface Violation {
   check: Check;
@@ -173,6 +180,7 @@ export interface LedgerRow {
   studentAccountId: string;
   entryType: string;
   referenceId?: string;
+  effectiveDate?: string;
   debit: number;
   credit: number;
 }
@@ -577,6 +585,7 @@ export function reconcile(
     ...paidAtInvalid(payments ?? [], today),
     ...subPaisaStored(accounts, invoices, ledger, payments ?? []),
     ...openingRevisionAsCredit(accounts, ledger),
+    ...openingEffectiveDateMissing(accounts, ledger),
   );
 
   return violations;
@@ -673,6 +682,23 @@ export function openingRevisionAsCredit(accounts: AccountRow[], ledger: LedgerRo
     });
   }
   return out;
+}
+
+/** FIN-6.5 — a previous-balance ledger entry without effectiveDate. */
+export function openingEffectiveDateMissing(accounts: AccountRow[], ledger: LedgerRow[]): Violation[] {
+  const byId = new Map(accounts.map((a) => [a.accountId, a]));
+  return ledger.filter(needsEffectiveDate).map((e) => ({
+    check: 'OPENING_EFFECTIVE_DATE_MISSING' as const,
+    tenantId: e.tenantId,
+    accountId: e.studentAccountId,
+    schoolId: byId.get(e.studentAccountId)?.schoolId,
+    studentId: byId.get(e.studentAccountId)?.studentId,
+    expected: 1,
+    actual: 0,
+    detail:
+      `${e.entryType} entry ${e.entryId ?? '?'} of the previous balance has no effectiveDate; ` +
+      'finance-backfill-opening-effective-date.ts fills it',
+  }));
 }
 
 /** Count credit notes that have been applied to at least one invoice. */
