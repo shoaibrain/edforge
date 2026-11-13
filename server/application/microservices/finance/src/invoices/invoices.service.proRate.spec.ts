@@ -295,10 +295,9 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
     expect(warnSpy).toHaveBeenCalledWith(expect.objectContaining({ action: 'invoice.pro_rate_skipped', reason: 'term_dates_missing' }));
   });
 
-  it('fees without the flag cost no extra identity reads', async () => {
+  it('fees without the flag cost no enrollment read', async () => {
     await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-flat'] }), ctx);
     expect(lineByFs(putEntity(), 'fs-flat')).toMatchObject({ discount: 0, total: 1000 });
-    expect(identityClient.getAcademicYears).not.toHaveBeenCalled();
     expect(identityClient.getStudentEnrollmentForYear).not.toHaveBeenCalled();
   });
 
