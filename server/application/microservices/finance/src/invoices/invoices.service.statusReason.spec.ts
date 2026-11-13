@@ -1,6 +1,6 @@
 /**
  * FIN-5.2 — a cancel or write-off carries its reason in the status-history
- * entry and the audit row. `notes` changes only when `notes` is sent, so a
+ * entry and the audit row. FIN-5.3 — and cannot be made without one. `notes` changes only when `notes` is sent, so a
  * reason never overwrites what the operator wrote there (S-06).
  */
 
@@ -79,23 +79,26 @@ describe('InvoicesService.update — reason (FIN-5.2)', () => {
     expect(update.ExpressionAttributeValues[':historyEntry'][0].reason).toBe('Wrong student');
   });
 
-  it('without a reason the history entry carries none, and the change is logged for FIN-5.3', async () => {
-    const { service, dynamoDBClient } = makeService('draft');
-    const warn = jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
+  it.each([
+    ['draft', 'cancelled'],
+    ['issued', 'cancelled'],
+    ['overdue', 'written_off'],
+  ])('FIN-5.3: %s → %s without a reason is refused with 400 and nothing is written', async (from, to) => {
+    const { service, dynamoDBClient } = makeService(from);
 
-    await service.update('school-1', 'inv-1', { status: 'cancelled' } as any, ctx);
-
-    const values = dynamoDBClient.updateItem.mock.calls[0][4];
-    expect(values[':historyEntry'][0]).not.toHaveProperty('reason');
-    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ action: 'invoice.status_change_without_reason', to: 'cancelled' }));
+    await expect(service.update('school-1', 'inv-1', { status: to } as any, ctx)).rejects.toMatchObject({
+      status: 400,
+      response: { code: 'STATUS_CHANGE_REASON_REQUIRED' },
+    });
+    expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
+    expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
   });
 
-  it('issued → overdue needs no reason and logs nothing', async () => {
-    const { service } = makeService('issued');
-    const warn = jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
+  it('issued → overdue needs no reason', async () => {
+    const { service, dynamoDBClient } = makeService('issued');
 
     await service.update('school-1', 'inv-1', { status: 'overdue' } as any, ctx);
 
-    expect(warn).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'invoice.status_change_without_reason' }));
+    expect(dynamoDBClient.updateItem).toHaveBeenCalledTimes(1);
   });
 });

@@ -465,13 +465,13 @@ describe('invoice + previous balance payment against local DynamoDB', () => {
     );
     const held = (await invoice(INVOICE_2))!;
 
-    await expect(invoices.update(SCHOOL, INVOICE_2, { status: 'cancelled' } as any, ctx)).rejects.toMatchObject({
+    await expect(invoices.update(SCHOOL, INVOICE_2, { status: 'cancelled', reason: 'Raised in error' } as any, ctx)).rejects.toMatchObject({
       response: expect.objectContaining({ code: 'INVOICE_HAS_PAYMENTS' }),
     });
     expect(await invoice(INVOICE_2)).toEqual(held);
 
     await paymentsService.voidPayment(SCHOOL, paid.id, 'cheque bounced', ctx);
-    await invoices.update(SCHOOL, INVOICE_2, { status: 'cancelled' } as any, ctx);
+    await invoices.update(SCHOOL, INVOICE_2, { status: 'cancelled', reason: 'Raised in error' } as any, ctx);
 
     expect(await invoice(INVOICE_2)).toMatchObject({ status: 'cancelled', amountDue: 0, amountPaid: 0 });
     const after = (await account())!;

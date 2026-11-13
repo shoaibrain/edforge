@@ -621,7 +621,7 @@ async function main() {
     await runStep('Write off overdue sports invoice (overdue → written_off)', async () => {
       const res = await api.patch(financePath(`/invoices/${sportsInvoiceId}`), {
         status: 'written_off',
-        notes: 'Student unable to pay — written off per principal approval',
+        reason: 'Student unable to pay — written off per principal approval',
       });
 
       if (res.status === 200 && res.data?.status === 'written_off') {
@@ -740,7 +740,7 @@ async function main() {
 
     const cancelledId = invRes.data.id;
     // Cancel the draft
-    await api.patch(financePath(`/invoices/${cancelledId}`), { status: 'cancelled' });
+    await api.patch(financePath(`/invoices/${cancelledId}`), { status: 'cancelled', reason: 'Smoke: cancelled-invoice guard' });
 
     // Try to pay it
     const payRes = await api.post(financePath('/payments/manual'), {
@@ -850,7 +850,7 @@ async function main() {
       return { passed: false, detail: `Invoice creation failed: ${invRes.status}` };
     }
 
-    await api.patch(financePath(`/invoices/${invRes.data.id}`), { status: 'cancelled' });
+    await api.patch(financePath(`/invoices/${invRes.data.id}`), { status: 'cancelled', reason: 'Smoke: cleanup' });
 
     const issueRes = await api.post(financePath(`/invoices/${invRes.data.id}/issue`));
     if (issueRes.status === 400) {

@@ -1330,7 +1330,7 @@ async function main() {
     await runStep('Cancel invoice 2', async () => {
       const res = await api.patch(financePath(`/invoices/${invoice2Id}`), {
         status: 'cancelled',
-        notes: 'Student transferred to another school mid-term',
+        reason: 'Student transferred to another school mid-term',
       });
       if (res.status === 200) {
         return {
