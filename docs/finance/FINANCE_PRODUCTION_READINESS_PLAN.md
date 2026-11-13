@@ -874,7 +874,8 @@ balance unchanged; the statement shows the adjustment line; the cancel reason ap
 - **Depends on:** FIN-5.5 deployed.
 - **Change:** `POST …/invoices/:id/adjustments {amount, reason, idempotencyKey}` (finance staff);
   route files + `openapi:generate`; deploy `tenant-template-stack-basic`, then `shared-infra-stack`.
-- **Acceptance:** 401/403 unauthenticated; 201 for an Accountant with the flag on.
+- **Acceptance:** 401/403 unauthenticated; with the flag on, 201 for a Principal (or TenantAdmin) and
+  403 `APPROVER_REQUIRED` for an Accountant (Concessions policy, owner 2026-11-13).
 
 ### FIN-5.7 · BE · Refund with charge adjustment
 - **Finding:** F-01. **Decision:** D-3. **Depends on:** FIN-5.5, FIN-3.6.
@@ -910,7 +911,11 @@ balance unchanged; the statement shows the adjustment line; the cancel reason ap
   **Depends on:** FIN-5.5.
 - **Change:** apply uses FIN-5.5's transaction, with the same-student, `amountDue ≥ x` and note-balance
   checks; `CREDIT_NOTE_APPLY_DISABLED` is removed. If not approved → Later.
-- **Tests:** integration; reconciliation `CREDIT_NOT_REFLECTED` clean.
+  Controls (owner, 2026-11-13): create needs a Principal or TenantAdmin; apply needs `billing:manage`
+  and a required `idempotencyKey` (replay checked before the note's status and balance); the note's
+  effective and expiry dates against the school's today; same currency; V1 types scholarship, grant,
+  fee_waiver.
+- **Tests:** integration; reconciliation `CREDIT_NOT_REFLECTED` and `ADJUSTMENTS_VS_CREDITED` clean.
 
 ---
 
