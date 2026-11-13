@@ -129,9 +129,13 @@ export const FinanceErrors = {
   STATEMENT_INVALID_PERIOD: 'STATEMENT_INVALID_PERIOD',
 
   // Credit note errors
-  // Applying a credit note is refused until the invoice carries an
-  // `amountCredited` that payments respect — see `CreditNotesService.apply`.
-  CREDIT_NOTE_APPLY_DISABLED: 'CREDIT_NOTE_APPLY_DISABLED',
+  CREDIT_NOTE_NOT_FOUND: 'CREDIT_NOTE_NOT_FOUND',
+  // Only an active credit note can be applied.
+  CREDIT_NOTE_NOT_ACTIVE: 'CREDIT_NOTE_NOT_ACTIVE',
+  // More than the note has left.
+  CREDIT_NOTE_BALANCE_EXCEEDED: 'CREDIT_NOTE_BALANCE_EXCEEDED',
+  // A credit note applies only to its own student's invoices.
+  CREDIT_NOTE_STUDENT_MISMATCH: 'CREDIT_NOTE_STUDENT_MISMATCH',
   // FIN-5.5 — charge adjustments are off (FINANCE_CHARGE_ADJUSTMENTS_ENABLED).
   CHARGE_ADJUSTMENTS_DISABLED: 'CHARGE_ADJUSTMENTS_DISABLED',
   // Only an issued, partially paid or overdue invoice's charge can be lowered.

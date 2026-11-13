@@ -1089,10 +1089,10 @@ async function main() {
     return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
   });
 
-  // Step 30: Credit-note apply is disabled on purpose (CREDIT_NOTE_APPLY_DISABLED)
+  // Step 30: Credit-note apply is off until FINANCE_CHARGE_ADJUSTMENTS_ENABLED is "true" (FIN-5.11)
   let invoice2AmountDueBeforeApply: number | undefined;
   if (creditNoteId && invoice2Id) {
-    await runStep('Apply credit note to invoice 2 — refused (CREDIT_NOTE_APPLY_DISABLED)', async () => {
+    await runStep('Apply credit note to invoice 2 — refused (CHARGE_ADJUSTMENTS_DISABLED)', async () => {
       const before = await api.get(financePath(`/invoices/${invoice2Id}`));
       if (before.status !== 200) {
         return { passed: false, detail: `Could not read invoice 2 before apply: status=${before.status}` };
@@ -1107,10 +1107,10 @@ async function main() {
       if (res.status !== 400) {
         return { passed: false, detail: `expected 400, got ${res.status}: ${truncate(JSON.stringify(res.data), 300)}` };
       }
-      if (res.data?.code !== 'CREDIT_NOTE_APPLY_DISABLED') {
-        return { passed: false, detail: `expected code CREDIT_NOTE_APPLY_DISABLED, got ${res.data?.code}` };
+      if (res.data?.code !== 'CHARGE_ADJUSTMENTS_DISABLED') {
+        return { passed: false, detail: `expected code CHARGE_ADJUSTMENTS_DISABLED, got ${res.data?.code}` };
       }
-      return { passed: true, detail: '400 CREDIT_NOTE_APPLY_DISABLED' };
+      return { passed: true, detail: '400 CHARGE_ADJUSTMENTS_DISABLED' };
     });
   } else {
     skipStep('Apply credit note to invoice 2 — refused', 'Credit note or invoice 2 not available');

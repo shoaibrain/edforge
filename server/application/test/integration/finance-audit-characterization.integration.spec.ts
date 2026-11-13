@@ -32,6 +32,9 @@ import { PaymentsService } from '../../microservices/finance/src/payments/paymen
 import { InvoicesService } from '../../microservices/finance/src/invoices/invoices.service';
 import { StudentAccountsService } from '../../microservices/finance/src/student-accounts/student-accounts.service';
 import { StatementsService } from '../../microservices/finance/src/statements/statements.service';
+import { CreditNotesService } from '../../microservices/finance/src/credit-notes/credit-notes.service';
+import { createCreditNoteEntity } from '../../microservices/finance/src/common/entities/credit-note.entity';
+import { reconcile } from '../../../../scripts/operations/finance-balance-reconciliation';
 import { PaymentSweepService } from '../../microservices/finance/src/common/services/payment-sweep.service';
 import { createPaymentEntity } from '../../microservices/finance/src/common/entities/payment.entity';
 import { DynamoDBClientService } from '../../microservices/finance/src/common/services/dynamodb-client.service';
@@ -65,6 +68,7 @@ describe('finance audit characterization (real local DynamoDB)', () => {
   let invoices: InvoicesService;
   let payments: PaymentsService;
   let statements: StatementsService;
+  let creditNotes: CreditNotesService;
   let sweep: PaymentSweepService;
 
   let studentSeq = 0;
@@ -264,6 +268,7 @@ describe('finance audit characterization (real local DynamoDB)', () => {
     payments = new PaymentsService(ddb, events, sequence, invoices, accounts, gatewayRegistry, gatewayConfigs, identity, logo);
     sweep = new PaymentSweepService(ddb, gatewayRegistry, sequence);
     statements = new StatementsService(ddb, accounts, identity, logo);
+    creditNotes = new CreditNotesService(ddb, events, identity, invoices);
   });
 
   afterAll(async () => {
@@ -616,6 +621,40 @@ describe('finance audit characterization (real local DynamoDB)', () => {
       expect(await invoiceRow(inv)).toMatchObject({ amountPaid: 3000, amountCredited: 1000, amountDue: 0, status: 'paid' });
       expect((await invoiceRow(inv)).adjustments).toHaveLength(1);
       await assertBooks({ doc: docClient, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId: s.studentId });
+    });
+
+    it('FIN-5.11: a credit note applied to an invoice survives the next payment; books and reconciliation clean', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 4100);
+      const cn = createCreditNoteEntity(
+        TENANT,
+        SCHOOL,
+        { studentAccountId: s.accountId, studentId: s.studentId, amount: 1000, type: 'scholarship', description: 'Merit scholarship', effectiveDate: '2026-11-01' },
+        ctx.userId,
+      );
+      await docClient.send(new PutCommand({ TableName: TABLE, Item: cn }));
+      await adjust(inv, 100);
+
+      const applied = await creditNotes.apply(SCHOOL, cn.creditNoteId, { invoiceId: inv, amount: 1000 }, ctx);
+      expect(applied).toMatchObject({ remainingAmount: 0, status: 'applied' });
+      expect(await invoiceRow(inv)).toMatchObject({ amountCredited: 1100, amountDue: 3000 });
+      await expect(creditNotes.apply(SCHOOL, cn.creditNoteId, { invoiceId: inv, amount: 1 }, ctx)).rejects.toMatchObject({
+        response: { code: 'CREDIT_NOTE_NOT_ACTIVE' },
+      });
+
+      await pay(inv, 3000);
+      expect(await invoiceRow(inv)).toMatchObject({ status: 'paid', amountPaid: 3000, amountCredited: 1100, amountDue: 0 });
+      expect(await books(s)).toMatchObject({ balance: 0, totalPaid: 300000 });
+      await assertBooks({ doc: docClient, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId: s.studentId });
+
+      const note = await getRow(cn.entityKey);
+      const violations = reconcile(
+        [(await s.account()) as any],
+        (await s.invoices()) as any,
+        (await s.ledger()) as any,
+        [note as any],
+      );
+      expect(violations).toEqual([]);
     });
 
     it('voiding a payment after an adjustment re-opens only what was paid', async () => {

@@ -1,21 +1,16 @@
 /**
- * `CreditNotesService` — apply is disabled; everything else is untouched.
+ * `CreditNotesService` — apply (FIN-5.11) and the rest.
  *
- * Apply used to lower `invoice.amountDue` and write nothing else: no ledger
- * entry, no account update, no version or non-negativity condition. And every
- * payment recomputes `amountDue = grandTotal − amountPaid`, so the next
- * payment on a credited invoice erased the credit and re-billed the family
- * what was waived. It is refused outright until the `amountCredited` model
- * lands (docs/finance/billing-collection-sprint-plan.md, S0.2 + parking lot).
- *
- * The refusal must be total — no read, no write — and surgical: create, list,
- * get and cancel keep working. Both halves are pinned here, because a disable
- * that also broke cancel would leave an operator unable to withdraw a credit
- * note issued in error.
+ * Apply lowers the invoice's charge through FIN-5.5's transaction and the
+ * note's balance in the same write. While FINANCE_CHARGE_ADJUSTMENTS_ENABLED
+ * is not "true" it is refused before any read or write, and create, list, get
+ * and cancel keep working either way.
  */
 
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { CreditNotesService } from './credit-notes.service';
+import { InvoicesService } from '../invoices/invoices.service';
+import { StudentAccountsService } from '../student-accounts/student-accounts.service';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import type { CreditNoteEntity } from '../common/entities/credit-note.entity';
 
@@ -72,7 +67,7 @@ function build() {
   const identity = {
     getStudentInfo: jest.fn(async (studentId: string, c: { schoolId?: string }) => ({ studentId, schoolId: c.schoolId })),
   };
-  const service = new CreditNotesService(ddb as any, {} as any, identity as any);
+  const service = new CreditNotesService(ddb as any, {} as any, identity as any, {} as any);
   jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
   return { service, ddb, identity };
 }
@@ -125,60 +120,124 @@ describe("CreditNotesService.create — another school's student (F-19, FIN-1.14
   });
 });
 
-describe('CreditNotesService.apply — disabled', () => {
+describe('CreditNotesService.apply — off unless FINANCE_CHARGE_ADJUSTMENTS_ENABLED', () => {
   const dto = { invoiceId: 'inv-1', amount: 500 } as any;
+  const flag = process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED;
+  beforeEach(() => { delete process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED; });
+  afterAll(() => { if (flag !== undefined) process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED = flag; });
 
-  it('refuses with CREDIT_NOTE_APPLY_DISABLED', async () => {
+  it('refuses with 400 CHARGE_ADJUSTMENTS_DISABLED and says what still works', async () => {
     const { service } = build();
 
     const err = await service.apply(SCHOOL, NOTE_ID, dto, ctx).catch((e) => e);
 
     expect(err).toBeInstanceOf(BadRequestException);
-    expect(err.getResponse()).toMatchObject({ code: FinanceErrors.CREDIT_NOTE_APPLY_DISABLED });
-  });
-
-  it('touches nothing — no client, no read, no write', async () => {
-    const { service, ddb } = build();
-
-    await expect(service.apply(SCHOOL, NOTE_ID, dto, ctx)).rejects.toThrow();
-
-    // The refusal must come before any IO. A read would be harmless, but a
-    // guard placed after the read invites someone to "just add the write back".
-    expect(ddb.getClient).not.toHaveBeenCalled();
-    expect(ddb.getItem).not.toHaveBeenCalled();
-    expect(ddb.transactWrite).not.toHaveBeenCalled();
-    expect(ddb.updateItemWithAudit).not.toHaveBeenCalled();
-    expect(ddb.putItemWithAudit).not.toHaveBeenCalled();
-  });
-
-  it('refuses identically whether or not the credit note exists', async () => {
-    // Refusing before the lookup means a caller cannot use apply to probe for
-    // note ids, and there is no 404-vs-400 behaviour to keep consistent.
-    const { service, ddb } = build();
-    ddb.getItem.mockResolvedValue(null);
-
-    const err = await service.apply(SCHOOL, 'no-such-note', dto, ctx).catch((e) => e);
-
-    expect(err).toBeInstanceOf(BadRequestException);
-    expect(err).not.toBeInstanceOf(NotFoundException);
-  });
-
-  it('tells the operator what still works', async () => {
-    const { service } = build();
-
-    const err = await service.apply(SCHOOL, NOTE_ID, dto, ctx).catch((e) => e);
-
+    expect(err.getResponse()).toMatchObject({ code: FinanceErrors.CHARGE_ADJUSTMENTS_DISABLED });
     expect(err.getResponse().message).toMatch(/created, viewed and cancelled/);
   });
 
-  it('logs the attempt, so reliance on a switched-off capability is visible', async () => {
-    const { service } = build();
+  it('touches nothing — no client, no read, no write — and logs the attempt', async () => {
+    const { service, ddb } = build();
     const warn = (service as any).logger.warn as jest.Mock;
 
-    await service.apply(SCHOOL, NOTE_ID, dto, ctx).catch(() => undefined);
+    await expect(service.apply(SCHOOL, 'no-such-note', dto, ctx)).rejects.not.toBeInstanceOf(NotFoundException);
 
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`creditNote=${NOTE_ID}`));
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('invoice=inv-1'));
+    expect(ddb.getClient).not.toHaveBeenCalled();
+    expect(ddb.getItem).not.toHaveBeenCalled();
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('creditNote=no-such-note'));
+  });
+});
+
+describe('CreditNotesService.apply — enabled (FIN-5.11)', () => {
+  const INVOICE_KEY = `INVOICE#${SCHOOL}#inv-1`;
+  const ACCOUNT_KEY = `BILLING_ACCOUNT#${SCHOOL}#${STUDENT}`;
+  const flag = process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED;
+  beforeEach(() => { process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED = 'true'; });
+  afterAll(() => {
+    if (flag === undefined) delete process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED;
+    else process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED = flag;
+  });
+
+  function enabled(over: { note?: Partial<CreditNoteEntity>; invoice?: Record<string, unknown> } = {}) {
+    const invoice = {
+      tenantId: 'tenant-1', entityKey: INVOICE_KEY, invoiceId: 'inv-1', invoiceNumber: 'INV-1', studentId: STUDENT,
+      schoolId: SCHOOL, status: 'issued', grandTotal: 4000, amountPaid: 0, amountDue: 4000, dueDate: '2026-12-15',
+      version: 2, lineItems: [], ...over.invoice,
+    };
+    const store = new Map<string, unknown>([
+      [`CREDIT_NOTE#${SCHOOL}#${NOTE_ID}`, note(over.note)],
+      [INVOICE_KEY, invoice],
+      [ACCOUNT_KEY, { tenantId: 'tenant-1', entityKey: ACCOUNT_KEY, accountId: 'acc-1', studentId: STUDENT, balance: 4000, totalPaid: 0, version: 3 }],
+    ]);
+    const ddb = {
+      getClient: jest.fn().mockResolvedValue({}),
+      getTableName: jest.fn().mockReturnValue('t'),
+      getItem: jest.fn(async (_c: unknown, _t: string, key: string) => store.get(key) ?? null),
+      transactWrite: jest.fn().mockResolvedValue(undefined),
+    };
+    const accounts = new StudentAccountsService(ddb as any, { getTenantTimezone: jest.fn().mockResolvedValue(null) } as any);
+    const invoices = new InvoicesService(
+      ddb as any, { publishInvoiceStatusChanged: jest.fn().mockResolvedValue(undefined) } as any,
+      {} as any, {} as any, {} as any, {} as any, accounts, {} as any,
+    );
+    const service = new CreditNotesService(ddb as any, {} as any, {} as any, invoices);
+    return { service, ddb };
+  }
+  const items = (ddb: { transactWrite: jest.Mock }) => ddb.transactWrite.mock.calls[0][1] as any[];
+
+  it('applies 600 of a 1,000 note: one transaction lowers the charge and the note', async () => {
+    const { service, ddb } = enabled();
+
+    const out = await service.apply(SCHOOL, NOTE_ID, { invoiceId: 'inv-1', amount: 600 } as any, ctx);
+
+    expect(out).toMatchObject({ remainingAmount: 400, status: 'active' });
+    const tx = items(ddb);
+    expect(tx).toHaveLength(6);
+    const [inv, ledger, account, invAudit, noteUpdate, noteAudit] = tx;
+    expect(inv.Update.ExpressionAttributeValues).toMatchObject({ ':amountCredited': 600, ':amountDue': 3400, ':newStatus': 'issued' });
+    expect(inv.Update.ExpressionAttributeValues[':adjustment'][0]).toMatchObject({ source: 'credit_note', refId: NOTE_ID, amount: 600 });
+    expect(ledger.Put.Item).toMatchObject({ entryType: 'adjustment', debit: -600, credit: 0 });
+    expect(account.Update.ExpressionAttributeValues).toMatchObject({ ':newBalance': 3400, ':newTotalPaid': 0 });
+    expect(invAudit.Put.Item).toMatchObject({ action: 'invoice.charge_adjusted', refs: { creditNoteId: NOTE_ID } });
+    expect(noteUpdate.Update).toMatchObject({
+      ConditionExpression: '#v = :currentVersion AND #st = :active',
+      ExpressionAttributeValues: { ':remaining': 400, ':status': 'active', ':currentVersion': 1 },
+    });
+    expect(noteAudit.Put.Item).toMatchObject({
+      action: 'credit_note.applied', amount: 600, before: { remainingAmount: 1000 }, after: { remainingAmount: 400 },
+    });
+  });
+
+  it('using the whole note marks it applied', async () => {
+    const { service, ddb } = enabled();
+    const out = await service.apply(SCHOOL, NOTE_ID, { invoiceId: 'inv-1', amount: 1000 } as any, ctx);
+    expect(out.status).toBe('applied');
+    expect(items(ddb)[4].Update.ExpressionAttributeValues).toMatchObject({ ':status': 'applied', ':gsi1sk': 'CREDIT_NOTE#applied#2026-11-01' });
+  });
+
+  it.each([
+    ['more than the note has left', { note: { remainingAmount: 300 } }, 500, 'CREDIT_NOTE_BALANCE_EXCEEDED'],
+    ['a note that is not active', { note: { status: 'cancelled' as const } }, 500, 'CREDIT_NOTE_NOT_ACTIVE'],
+    ["another student's invoice", { invoice: { studentId: 'student-2' } }, 500, 'CREDIT_NOTE_STUDENT_MISMATCH'],
+    ['more than the invoice owes', { invoice: { amountDue: 400 } }, 500, 'ADJUSTMENT_EXCEEDS_AMOUNT_DUE'],
+    ['a paid invoice', { invoice: { status: 'paid', amountDue: 0 } }, 500, 'INVOICE_NOT_ADJUSTABLE'],
+  ])('refuses %s and writes nothing', async (_name, over, amount, code) => {
+    const { service, ddb } = enabled(over as any);
+    await expect(service.apply(SCHOOL, NOTE_ID, { invoiceId: 'inv-1', amount } as any, ctx)).rejects.toMatchObject({
+      response: { code },
+    });
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('a concurrent change rolls back with 409 CONCURRENT_UPDATE', async () => {
+    const { service, ddb } = enabled();
+    ddb.transactWrite.mockRejectedValueOnce(
+      Object.assign(new Error('x'), { name: 'TransactionCanceledException', CancellationReasons: [{}, {}, {}, {}, { Code: 'ConditionalCheckFailed' }, {}] }),
+    );
+    await expect(service.apply(SCHOOL, NOTE_ID, { invoiceId: 'inv-1', amount: 500 } as any, ctx)).rejects.toMatchObject({
+      status: 409, response: { code: 'CONCURRENT_UPDATE' },
+    });
   });
 });
 

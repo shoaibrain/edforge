@@ -389,6 +389,34 @@ describe('reconcile — credit notes', () => {
     expect(v).toEqual([]);
   });
 
+  it('FIN-5.11: compares only the credit-note share when the invoice lists its adjustments', () => {
+    // 4,100 invoice: a 500 charge adjustment, then a 1,000 credit note.
+    const clean = reconcile(
+      [account({ balance: 2600 })],
+      [invoice({
+        amountDue: 2600,
+        amountCredited: 1500,
+        adjustments: [
+          { amount: 500, source: 'charge_adjustment' },
+          { amount: 1000, source: 'credit_note', refId: 'cn-1' },
+        ],
+      })],
+      [entry('invoice', 4100, 0, 'inv-1'), entry('adjustment', -500, 0, 'inv-1'), entry('adjustment', -1000, 0, 'inv-1')],
+      [note(1000)],
+    );
+    expect(clean).toEqual([]);
+
+    // The same 1,000 recorded as a plain adjustment is not the credit note's.
+    const v = reconcile(
+      [account({ balance: 3100 })],
+      [invoice({ amountDue: 3100, amountCredited: 1000, adjustments: [{ amount: 1000, source: 'charge_adjustment' }] })],
+      [entry('invoice', 4100, 0, 'inv-1'), entry('adjustment', -1000, 0, 'inv-1')],
+      [note(1000)],
+    );
+    expect(checks(v)).toEqual(['CREDIT_NOT_REFLECTED']);
+    expect(v[0]).toMatchObject({ expected: 1000, actual: 0 });
+  });
+
   it('sums several credit notes applied to one invoice', () => {
     const v = reconcile(
       [account({ balance: 3600 })],
