@@ -1,0 +1,48 @@
+name: authorizer-python
+
+# Unit tests for the shared API Gateway authorizer (Python layer and the
+# tenant authorizer function). Bytecode is never written, because the layer
+# directory is bundled into the Lambda as it is.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'server/lib/shared-infra/layers/**'
+      - 'server/lib/shared-infra/layers-tests/**'
+      - 'server/lib/shared-infra/Resources/**'
+      - '.github/workflows/authorizer-python.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'server/lib/shared-infra/layers/**'
+      - 'server/lib/shared-infra/layers-tests/**'
+      - 'server/lib/shared-infra/Resources/**'
+      - '.github/workflows/authorizer-python.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  authorizer-python:
+    name: authorizer-python
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Python (the Lambda runtime version)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install test dependencies
+        run: pip install -r server/lib/shared-infra/layers-tests/requirements.txt
+
+      - name: Authorizer tests
+        run: python -B -m pytest -q -p no:cacheprovider server/lib/shared-infra/layers-tests

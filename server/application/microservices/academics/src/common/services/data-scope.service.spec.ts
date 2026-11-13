@@ -13,6 +13,7 @@ describe('DataScopeService', () => {
     userId: 'user-1',
     tenantId: 'tenant-1',
     email: 'user@school.org',
+    emailVerified: true,
     role: 'StandardUser',
     jwtToken: 'test-token',
     username: 'user1',
@@ -350,6 +351,86 @@ describe('DataScopeService', () => {
       expect(scope.role).toBe('Student');
       // portalUserId match is primary, email match is fallback — both are returned
       expect(scope.studentIds).toEqual(['stu-portal', 'stu-email']);
+    });
+
+    it('never matches by email a student record that is linked to another portal user (FIN-H.4)', async () => {
+      identityClient.getUserRole.mockResolvedValue({ role: 'Student' });
+      dynamoDBClient.queryGSI.mockResolvedValueOnce({
+        items: [
+          { studentId: 'stu-linked-elsewhere', portalUserId: 'user-2', email: 'user@school.org' },
+          { studentId: 'stu-own', portalUserId: 'user-1' },
+        ],
+        lastEvaluatedKey: undefined,
+        hasMore: false,
+      });
+
+      const scope = await service.resolveScope('user-1', 'school-1', baseContext);
+      expect(scope.studentIds).toEqual(['stu-own']);
+    });
+
+    it('does not match a student record by an unverified email, and counts the refusal (FIN-H.4)', async () => {
+      const stdout = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      try {
+        identityClient.getUserRole.mockResolvedValue({ role: 'Student' });
+        dynamoDBClient.queryGSI.mockResolvedValueOnce({
+          items: [{ studentId: 'stu-legacy', email: 'user@school.org' }],
+          lastEvaluatedKey: undefined,
+          hasMore: false,
+        });
+        const scope = await service.resolveScope('user-1', 'school-1', { ...baseContext, emailVerified: false });
+        expect(scope.studentIds).toEqual([]);
+        const lines = stdout.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('ScopeEmailFallback'));
+        expect(lines.map((l) => JSON.parse(l).Outcome)).toEqual(['refused_unverified']);
+      } finally {
+        stdout.mockRestore();
+      }
+    });
+
+    it('SCOPE_EMAIL_FALLBACK=off stops student email matches, and counts the refusal', async () => {
+      const stdout = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      process.env.SCOPE_EMAIL_FALLBACK = 'off';
+      try {
+        identityClient.getUserRole.mockResolvedValue({ role: 'Student' });
+        dynamoDBClient.queryGSI.mockResolvedValueOnce({
+          items: [{ studentId: 'stu-legacy', email: 'user@school.org' }, { studentId: 'stu-own', portalUserId: 'user-1' }],
+          lastEvaluatedKey: undefined,
+          hasMore: false,
+        });
+        const scope = await service.resolveScope('user-1', 'school-1', baseContext);
+        expect(scope.studentIds).toEqual(['stu-own']);
+        const lines = stdout.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('ScopeEmailFallback'));
+        expect(lines.map((l) => JSON.parse(l).Outcome)).toEqual(['refused_disabled']);
+      } finally {
+        delete process.env.SCOPE_EMAIL_FALLBACK;
+        stdout.mockRestore();
+      }
+    });
+
+    it('passes the email verification state to the Teacher staff lookup', async () => {
+      identityClient.getUserRole.mockResolvedValue({ role: 'Teacher', staffId: undefined });
+      dynamoDBClient.queryGSI.mockResolvedValue({ items: [], lastEvaluatedKey: undefined, hasMore: false });
+      await service.resolveScope('user-1', 'school-1', { ...baseContext, emailVerified: false });
+      expect(identityClient.getUserRole).toHaveBeenCalledWith('user-1', 'school-1', expect.anything(), 'user@school.org', false);
+    });
+
+    it('counts an email-matched student scope, and not an id-matched one (FIN-H.4)', async () => {
+      const stdout = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      try {
+        identityClient.getUserRole.mockResolvedValue({ role: 'Student' });
+        dynamoDBClient.queryGSI
+          .mockResolvedValueOnce({ items: [{ studentId: 'stu-own', portalUserId: 'user-1' }], lastEvaluatedKey: undefined, hasMore: false })
+          .mockResolvedValueOnce({ items: [{ studentId: 'stu-legacy', email: 'user@school.org' }], lastEvaluatedKey: undefined, hasMore: false });
+
+        await service.resolveScope('user-1', 'school-1', baseContext);
+        const fallback = () => stdout.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('ScopeEmailFallback'));
+        expect(fallback()).toHaveLength(0);
+
+        await service.resolveScope('user-1', 'school-2', baseContext);
+        expect(fallback()).toHaveLength(1);
+        expect(JSON.parse(fallback()[0]).Kind).toBe('student');
+      } finally {
+        stdout.mockRestore();
+      }
     });
   });
 
