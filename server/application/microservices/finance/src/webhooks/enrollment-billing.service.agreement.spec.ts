@@ -129,6 +129,7 @@ describe('EnrollmentBillingService — agreement pricing on the webhook path (FB
         gradeLevel: '5',
       }),
       getSchoolName: jest.fn().mockResolvedValue('Test School'),
+      getAcademicYears: jest.fn().mockResolvedValue(null),
     };
     const studentAccountsService = {
       getOrCreate: jest.fn().mockResolvedValue({

@@ -133,6 +133,26 @@ export class EnrollmentBillingService {
     return this.generateAndPublish(params, account, fees, context);
   }
 
+  /**
+   * The academic-year LABEL the invoice stores (F-10.4). Academics sends the
+   * year id; every billing guard compares `invoice.academicYear` with the
+   * label an operator bills under, so an id-stamped enrollment invoice was
+   * invisible to them and its admission fee could be billed again.
+   */
+  private async academicYearLabel(
+    params: EnrollmentBillingParams,
+    fees: Array<{ academicYear?: string; academicYearId?: string }>,
+    context: RequestContext,
+  ): Promise<string> {
+    const years = await this.identityClient.getAcademicYears(params.schoolId, { ...context, schoolId: params.schoolId });
+    const named = years?.find((y) => y.yearId === params.academicYearId)?.name;
+    if (named) return named;
+    const fromFee = fees.find((f) => f.academicYearId === params.academicYearId && f.academicYear)?.academicYear;
+    if (fromFee) return fromFee;
+    this.logger.warn({ action: 'enrollment_billing.academic_year_unresolved', academicYearId: params.academicYearId });
+    return params.academicYearId;
+  }
+
   private async generateAndPublish(
     params: EnrollmentBillingParams,
     account: { accountId: string; studentId: string },
@@ -141,6 +161,7 @@ export class EnrollmentBillingService {
   ): Promise<{ accountId: string; invoiceId: string; feeCount: number }> {
     // Use the first fee's dueDateRule (all enrollment fees typically share the same rule)
     const dueDateRule = fees[0]?.dueDateRule;
+    const academicYear = await this.academicYearLabel(params, fees, context);
     const dueDate = calculateDueDate(dueDateRule, params.enrollmentDate);
 
     // Calculate pro-rate discounts for mid-term enrollments when term dates are available
@@ -187,7 +208,7 @@ export class EnrollmentBillingService {
       {
         feeStructureIds: fees.map(f => f.feeStructureId),
         studentId: account.studentId,
-        academicYear: params.academicYearId,
+        academicYear,
         billingPeriod: 'Enrollment',
         dueDate,
         notes: `Auto-generated on enrollment (${params.enrollmentDate})`,
