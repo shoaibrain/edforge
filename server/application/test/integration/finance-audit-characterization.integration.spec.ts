@@ -358,7 +358,7 @@ describe('finance audit characterization (real local DynamoDB)', () => {
       const inv = await issueInvoice(s, 3000);
       const p = await pay(inv, 1500);
 
-      await expect(invoices.update(SCHOOL, inv, { status: 'cancelled' } as any, ctx)).rejects.toMatchObject({
+      await expect(invoices.update(SCHOOL, inv, { status: 'cancelled', reason: 'Raised in error' } as any, ctx)).rejects.toMatchObject({
         status: 409,
         response: expect.objectContaining({ code: 'INVOICE_HAS_PAYMENTS' }),
       });
@@ -366,7 +366,7 @@ describe('finance audit characterization (real local DynamoDB)', () => {
       expect(await books(s)).toMatchObject({ balance: 150000, totalPaid: 150000, ledgerVsBalance: 0, documentsVsBalance: 0 });
 
       await payments.voidPayment(SCHOOL, p.id, 'cheque returned', ctx);
-      await invoices.update(SCHOOL, inv, { status: 'cancelled' } as any, ctx);
+      await invoices.update(SCHOOL, inv, { status: 'cancelled', reason: 'Raised in error' } as any, ctx);
       expect(await invoiceRow(inv)).toMatchObject({ status: 'cancelled', amountPaid: 0, amountDue: 0 });
       expect(await books(s)).toMatchObject({ balance: 0, totalPaid: 0, ledgerVsBalance: 0, documentsVsBalance: 0 });
       await assertBooks({ doc: docClient, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId: s.studentId });
@@ -376,7 +376,7 @@ describe('finance audit characterization (real local DynamoDB)', () => {
       const s = await newStudent();
       const inv = await issueInvoice(s, 1500);
       await invoices.update(SCHOOL, inv, { status: 'overdue' } as any, ctx);
-      await invoices.update(SCHOOL, inv, { status: 'written_off' } as any, ctx);
+      await invoices.update(SCHOOL, inv, { status: 'written_off', reason: 'Unrecoverable' } as any, ctx);
 
       expect(await invoiceRow(inv)).toMatchObject({ status: 'written_off', amountDue: 0 });
       expect(await books(s)).toMatchObject({ balance: 0, totalPaid: 0, ledgerVsBalance: 0, documentsVsBalance: 0 });

@@ -144,7 +144,7 @@ describe('InvoicesService.update — #502 A1 cancel/write-off ledger reversal', 
   it('issued → cancelled posts a reversing ledger entry and drops the account balance to zero', async () => {
     const { service, dynamoDBClient } = makeService(makeInvoice(), makeAccount());
 
-    await service.update(SCHOOL, INVOICE_ID, { status: 'cancelled' } as any, ctx);
+    await service.update(SCHOOL, INVOICE_ID, { status: 'cancelled', reason: 'Raised in error' } as any, ctx);
 
     const items = transactItems(dynamoDBClient);
     expect(items).toHaveLength(4); // invoice Update + ledger Put + account Update + audit Put (FIN-4.4)
@@ -171,7 +171,7 @@ describe('InvoicesService.update — #502 A1 cancel/write-off ledger reversal', 
       makeAccount({ balance: 5800, totalPaid: 3000 }),
     );
 
-    await service.update(SCHOOL, INVOICE_ID, { status: 'written_off' } as any, ctx);
+    await service.update(SCHOOL, INVOICE_ID, { status: 'written_off', reason: 'Unrecoverable' } as any, ctx);
 
     const accountUpdate = transactItems(dynamoDBClient)[2].Update;
     expect(accountUpdate.ExpressionAttributeValues[':newTotalPaid']).toBe(3000);
@@ -186,7 +186,7 @@ describe('InvoicesService.update — #502 A1 cancel/write-off ledger reversal', 
       makeAccount({ balance: 5800, totalPaid: 3000 }),
     );
 
-    await service.update(SCHOOL, INVOICE_ID, { status: 'written_off' } as any, ctx);
+    await service.update(SCHOOL, INVOICE_ID, { status: 'written_off', reason: 'Unrecoverable' } as any, ctx);
 
     const ledger = transactItems(dynamoDBClient)[1].Put.Item;
     expect(ledger.debit).toBe(-5800);
@@ -199,7 +199,7 @@ describe('InvoicesService.update — #502 A1 cancel/write-off ledger reversal', 
       makeAccount(),
     );
 
-    await service.update(SCHOOL, INVOICE_ID, { status: 'written_off' } as any, ctx);
+    await service.update(SCHOOL, INVOICE_ID, { status: 'written_off', reason: 'Unrecoverable' } as any, ctx);
 
     const ledger = transactItems(dynamoDBClient)[1].Put.Item;
     expect(ledger.entryType).toBe('write_off');
@@ -210,7 +210,7 @@ describe('InvoicesService.update — #502 A1 cancel/write-off ledger reversal', 
   it('the reversal rides the SAME transactWrite as the status flip (no second write)', async () => {
     const { service, dynamoDBClient } = makeService(makeInvoice(), makeAccount());
 
-    await service.update(SCHOOL, INVOICE_ID, { status: 'cancelled' } as any, ctx);
+    await service.update(SCHOOL, INVOICE_ID, { status: 'cancelled', reason: 'Raised in error' } as any, ctx);
 
     expect(dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
     expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
@@ -226,7 +226,7 @@ describe('InvoicesService.update — #502 A1 cancel/write-off ledger reversal', 
       makeAccount(),
     );
 
-    await service.update(SCHOOL, INVOICE_ID, { status: 'cancelled' } as any, ctx);
+    await service.update(SCHOOL, INVOICE_ID, { status: 'cancelled', reason: 'Raised in error' } as any, ctx);
 
     const items = transactItems(dynamoDBClient);
     expect(items).toHaveLength(5);
@@ -243,7 +243,7 @@ describe('InvoicesService.update — #502 A1 cancel/write-off ledger reversal', 
       makeAccount(),
     );
 
-    await service.update(SCHOOL, INVOICE_ID, { status: 'cancelled' } as any, ctx);
+    await service.update(SCHOOL, INVOICE_ID, { status: 'cancelled', reason: 'Raised in error' } as any, ctx);
 
     expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
     expect(dynamoDBClient.updateItem).toHaveBeenCalledTimes(1);
@@ -255,7 +255,7 @@ describe('InvoicesService.update — #502 A1 cancel/write-off ledger reversal', 
       const invoice = status === 'written_off' ? makeInvoice({ status: 'overdue' } as any) : makeInvoice();
       const { service, dynamoDBClient } = makeService(invoice, null);
 
-      await expect(service.update(SCHOOL, INVOICE_ID, { status } as any, ctx)).rejects.toMatchObject({
+      await expect(service.update(SCHOOL, INVOICE_ID, { status, reason: 'Raised in error' } as any, ctx)).rejects.toMatchObject({
         status: 500,
         response: expect.objectContaining({ code: 'ACCOUNT_MISSING_FOR_POSTED_INVOICE' }),
       });
@@ -266,7 +266,7 @@ describe('InvoicesService.update — #502 A1 cancel/write-off ledger reversal', 
 
   it('reads the account with a consistent read before reversing', async () => {
     const { service, dynamoDBClient } = makeService(makeInvoice(), makeAccount());
-    await service.update(SCHOOL, INVOICE_ID, { status: 'cancelled' } as any, ctx);
+    await service.update(SCHOOL, INVOICE_ID, { status: 'cancelled', reason: 'Raised in error' } as any, ctx);
     const calls = dynamoDBClient.getItem.mock.calls as unknown[][];
     const accountRead = calls.find((c) => String(c[2]).startsWith('BILLING_ACCOUNT#'));
     expect(accountRead?.[3]).toEqual({ consistentRead: true });
@@ -280,7 +280,7 @@ describe('InvoicesService.update — #502 A1 cancel/write-off ledger reversal', 
         makeAccount({ balance: 1600, totalPaid: 400 }),
       );
 
-      await expect(service.update(SCHOOL, INVOICE_ID, { status: 'cancelled' } as any, ctx)).rejects.toMatchObject({
+      await expect(service.update(SCHOOL, INVOICE_ID, { status: 'cancelled', reason: 'Raised in error' } as any, ctx)).rejects.toMatchObject({
         status: 409,
         response: expect.objectContaining({ code: 'INVOICE_HAS_PAYMENTS', params: { amountPaid: 400 } }),
       });
@@ -296,7 +296,7 @@ describe('InvoicesService.update — #502 A1 cancel/write-off ledger reversal', 
       makeAccount({ balance: 0, totalPaid: 8800 }),
     );
 
-    await service.update(SCHOOL, INVOICE_ID, { status: 'written_off' } as any, ctx);
+    await service.update(SCHOOL, INVOICE_ID, { status: 'written_off', reason: 'Unrecoverable' } as any, ctx);
 
     // FIN-4.4: the write-off carries its audit row, but no ledger entry.
     expect(dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
@@ -320,7 +320,7 @@ describe('InvoicesService — #502 A4 amountDue is zeroed on every cancel path',
   it('update() zeroes amountDue on issued → cancelled', async () => {
     const { service, dynamoDBClient } = makeService(makeInvoice(), makeAccount());
 
-    await service.update(SCHOOL, INVOICE_ID, { status: 'cancelled' } as any, ctx);
+    await service.update(SCHOOL, INVOICE_ID, { status: 'cancelled', reason: 'Raised in error' } as any, ctx);
 
     const invoiceUpdate = transactItems(dynamoDBClient)[0].Update;
     expect(invoiceUpdate.UpdateExpression).toContain('amountDue = :zero');
@@ -333,7 +333,7 @@ describe('InvoicesService — #502 A4 amountDue is zeroed on every cancel path',
       makeAccount(),
     );
 
-    await service.update(SCHOOL, INVOICE_ID, { status: 'written_off' } as any, ctx);
+    await service.update(SCHOOL, INVOICE_ID, { status: 'written_off', reason: 'Unrecoverable' } as any, ctx);
 
     const invoiceUpdate = transactItems(dynamoDBClient)[0].Update;
     expect(invoiceUpdate.UpdateExpression).toContain('amountDue = :zero');
@@ -346,7 +346,7 @@ describe('InvoicesService — #502 A4 amountDue is zeroed on every cancel path',
       makeAccount(),
     );
 
-    await service.update(SCHOOL, INVOICE_ID, { status: 'cancelled' } as any, ctx);
+    await service.update(SCHOOL, INVOICE_ID, { status: 'cancelled', reason: 'Raised in error' } as any, ctx);
 
     const [, , , updateExpr, values] = dynamoDBClient.updateItem.mock.calls[0];
     expect(updateExpr).toContain('amountDue = :zero');

@@ -290,7 +290,7 @@ async function main() {
   await runStep('Cancel invoice', async () => {
     const res = await api.patch(financePath(`/invoices/${invoiceId}`), {
       status: 'cancelled',
-      notes: 'Cancelled by smoke test',
+      reason: 'Cancelled by smoke test',
     });
 
     if (res.status === 200 && res.data?.status === 'cancelled') {
