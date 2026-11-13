@@ -450,7 +450,9 @@ export class InvoicesController {
       return this.invoicesService.generateBulk(schoolId, dto, context);
     }
 
-    // Async path — create job, schedule worker, return 202.
+    // Async path — the request-level refusals the sync path makes, before a
+    // job is queued, then create the job, schedule the worker, return 202.
+    await this.invoicesService.assertBulkRequestBillable(schoolId, dto, context);
     const idempotencyKey = (req.headers['idempotency-key'] || req.headers['Idempotency-Key']) as
       | string
       | undefined;
