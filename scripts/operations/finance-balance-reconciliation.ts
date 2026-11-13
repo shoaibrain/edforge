@@ -25,7 +25,10 @@
  *                         of the account's completed payments
  *   ACCOUNT_SCHOOL_MISMATCH  a student has billing accounts at one school only,
  *                         and (given an academics snapshot) it is the school
- *                         academics places them at (F-19)
+ *                         academics places them at (F-19). A transfer is not
+ *                         a mismatch: with the snapshot's enrollment history,
+ *                         an account at a school the student attended before
+ *                         is expected (the old school keeps its documents)
  *
  * The settled counter is the one figure here with no ledger behind it: it is
  * moved by payments and by their reversal. OPENING_COUNTER only bounds it;
@@ -59,7 +62,9 @@
  *
  * `--tenant` is required; pass `--all-tenants` instead to scan the whole
  * pooled table deliberately. `--student-schools <json>` (an academics export,
- * [{ studentId, schoolId }]) adds the academics side of ACCOUNT_SCHOOL_MISMATCH. Output: CSV of violations on stdout, summary on
+ * [{ studentId, schoolId, previousSchoolIds? }], previousSchoolIds from the
+ * student's enrollment history) adds the academics side of
+ * ACCOUNT_SCHOOL_MISMATCH and recognises transfers. Output: CSV of violations on stdout, summary on
  * stderr. Exit 0 clean, 2 violations found, 1 runtime error — the same
  * contract as finance-ledger-integrity-check.ts. Tee raw output to a private
  * path such as ${EDFORGE_DEPLOY_LOG_DIR:-/tmp/edforge-deploys}; it carries
@@ -169,6 +174,34 @@ export function expectedAmountDue(inv: InvoiceRow): number {
   return round2(Math.max(0, inv.grandTotal - inv.amountPaid - (inv.amountCredited ?? 0)));
 }
 
+/** Where academics places a student, and the schools they attended before. */
+export interface StudentPlacement {
+  schoolId: string;
+  previousSchoolIds: string[];
+}
+
+/** Accounts at the current school and at earlier schools only: a transfer, not a mismatch. */
+function explainedByHistory(schools: Iterable<string>, placement: StudentPlacement | undefined): boolean {
+  if (!placement) return false;
+  return [...schools].every((s) => s === placement.schoolId || placement.previousSchoolIds.includes(s));
+}
+
+/** Students with accounts at more than one school that their enrollment history explains. */
+export function countTransfers(accounts: AccountRow[], studentSchools?: Map<string, StudentPlacement>): number {
+  if (!studentSchools) return 0;
+  const schoolsByStudent = new Map<string, Set<string>>();
+  for (const a of accounts) {
+    const set = schoolsByStudent.get(a.studentId) ?? new Set<string>();
+    set.add(a.schoolId);
+    schoolsByStudent.set(a.studentId, set);
+  }
+  let n = 0;
+  for (const [studentId, schools] of schoolsByStudent) {
+    if (schools.size > 1 && explainedByHistory(schools, studentSchools.get(studentId))) n++;
+  }
+  return n;
+}
+
 export function reconcile(
   accounts: AccountRow[],
   invoices: InvoiceRow[],
@@ -176,8 +209,8 @@ export function reconcile(
   creditNotes: CreditNoteRow[] = [],
   /** Omit to skip OPENING_LEGS_VS_COUNTER (the check needs every payment). */
   payments?: PaymentRow[],
-  /** studentId → the school academics places them at; omit to check only multi-school accounts. */
-  studentSchools?: Map<string, string>,
+  /** studentId → where academics places them; omit to check only multi-school accounts. */
+  studentSchools?: Map<string, StudentPlacement>,
 ): Violation[] {
   const violations: Violation[] = [];
 
@@ -189,7 +222,8 @@ export function reconcile(
   }
   for (const a of accounts) {
     const schools = schoolsByStudent.get(a.studentId)!;
-    if (schools.size > 1) {
+    const placement = studentSchools?.get(a.studentId);
+    if (schools.size > 1 && !explainedByHistory(schools, placement)) {
       violations.push({
         check: 'ACCOUNT_SCHOOL_MISMATCH',
         tenantId: a.tenantId,
@@ -198,11 +232,12 @@ export function reconcile(
         studentId: a.studentId,
         expected: 1,
         actual: schools.size,
-        detail: `the student has billing accounts at ${schools.size} schools (${[...schools].sort().join(' ')})`,
+        detail:
+          `the student has billing accounts at ${schools.size} schools (${[...schools].sort().join(' ')})` +
+          (placement ? '; their enrollment history does not explain it' : ''),
       });
     }
-    const academicsSchool = studentSchools?.get(a.studentId);
-    if (academicsSchool && academicsSchool !== a.schoolId) {
+    if (placement && placement.schoolId !== a.schoolId && !placement.previousSchoolIds.includes(a.schoolId)) {
       violations.push({
         check: 'ACCOUNT_SCHOOL_MISMATCH',
         tenantId: a.tenantId,
@@ -211,7 +246,7 @@ export function reconcile(
         studentId: a.studentId,
         expected: 0,
         actual: 1,
-        detail: `academics places the student at school ${academicsSchool}, not at this account's school`,
+        detail: `academics places the student at school ${placement.schoolId}, and they never attended this account's school`,
       });
     }
   }
@@ -469,18 +504,26 @@ interface Args {
   studentSchools?: string;
 }
 
-/** Reads the academics snapshot: [{ studentId, schoolId }] or { [studentId]: schoolId }. */
-export function parseStudentSchools(text: string): Map<string, string> {
+/**
+ * Reads the academics snapshot: [{ studentId, schoolId, previousSchoolIds? }]
+ * or { [studentId]: schoolId | { schoolId, previousSchoolIds? } }.
+ */
+export function parseStudentSchools(text: string): Map<string, StudentPlacement> {
   const raw = JSON.parse(text);
-  const pairs: Array<[unknown, unknown]> = Array.isArray(raw)
-    ? raw.map((r) => [r?.studentId, r?.schoolId])
-    : Object.entries(raw ?? {});
-  const out = new Map<string, string>();
-  for (const [studentId, schoolId] of pairs) {
+  const entries: Array<[unknown, unknown, unknown]> = Array.isArray(raw)
+    ? raw.map((r) => [r?.studentId, r?.schoolId, r?.previousSchoolIds])
+    : Object.entries(raw ?? {}).map(([studentId, v]) =>
+        typeof v === 'string' ? [studentId, v, undefined] : [studentId, (v as any)?.schoolId, (v as any)?.previousSchoolIds],
+      );
+  const out = new Map<string, StudentPlacement>();
+  for (const [studentId, schoolId, previous] of entries) {
     if (typeof studentId !== 'string' || typeof schoolId !== 'string') {
       throw new Error('student-schools file: every entry needs a string studentId and schoolId');
     }
-    out.set(studentId, schoolId);
+    if (previous !== undefined && (!Array.isArray(previous) || previous.some((p) => typeof p !== 'string'))) {
+      throw new Error('student-schools file: previousSchoolIds must be an array of school ids');
+    }
+    out.set(studentId, { schoolId, previousSchoolIds: (previous as string[] | undefined) ?? [] });
   }
   return out;
 }
@@ -578,7 +621,8 @@ async function main(): Promise<void> {
   process.stderr.write(
     `[balance-reconciliation] accounts=${accounts.length} invoices=${invoices.length} ` +
       `ledgerEntries=${ledger.length} payments=${payments.length} ` +
-      `creditNotesApplied=${countAppliedCreditNotes(creditNotes)}\n` +
+      `creditNotesApplied=${countAppliedCreditNotes(creditNotes)} ` +
+      `transfersRecognised=${countTransfers(accounts, studentSchools)}\n` +
       `[balance-reconciliation] violations=${violations.length}` +
       (violations.length ? ` (${[...byCheck].map(([c, n]) => `${c}=${n}`).join(' ')})` : '') +
       '\n',
