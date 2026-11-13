@@ -44,7 +44,7 @@ const enrollmentCompletedSchema = z.object({
   enrollmentDate: z.string().optional(),
   termStartDate: z.string().optional(),
   termEndDate: z.string().optional(),
-  entrySource: z.enum(['import']).optional(),
+  entrySource: z.enum(['admission', 'transfer', 'import']).optional(),
 });
 
 const studentWithdrawnSchema = z.object({

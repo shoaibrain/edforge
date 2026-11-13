@@ -16,7 +16,7 @@ const quarterly: ProRateFee = { feeStructureId: 'q', amount: 9000, frequency: 'q
 const monthly: ProRateFee = { feeStructureId: 'm', amount: 2800, frequency: 'monthly', proRateOnMidTermEntry: true };
 const once: ProRateFee = { feeStructureId: 'once', amount: 5000, frequency: 'one_time', proRateOnMidTermEntry: true };
 
-const joined = (joinDate: string, over: Partial<ProRateJoin> = {}): ProRateJoin => ({ joinDate, enrollmentType: 'new', ...over });
+const joined = (joinDate: string, over: Partial<ProRateJoin> = {}): ProRateJoin => ({ joinDate, enrollmentType: 'new', entrySource: 'admission', ...over });
 const label = (l: string) => ({ kind: 'label' as const, label: l });
 
 describe('planProRate', () => {
@@ -28,7 +28,7 @@ describe('planProRate', () => {
   });
 
   it('a student who joined on or before the first day bills in full', () => {
-    expect(planProRate([annual, quarterly, monthly], YEAR, joined('2026-01-01'), label('Q3'))).toEqual({ discounts: [], refusals: [] });
+    expect(planProRate([annual, quarterly, monthly], YEAR, joined('2026-01-01'), label('Q3'))).toEqual({ discounts: [], refusals: [], notices: [] });
   });
 
   describe('quarterly (review H2)', () => {
@@ -39,7 +39,7 @@ describe('planProRate', () => {
       const q4 = planProRate([quarterly], YEAR, join, label('Fourth Term'));
       expect(q3.discounts).toHaveLength(1);
       expect(q3.discounts[0].amount).toBeGreaterThan(0);
-      expect(q4).toEqual({ discounts: [], refusals: [] });
+      expect(q4).toEqual({ discounts: [], refusals: [], notices: [] });
     });
 
     it('a quarter that ended before the student joined is refused', () => {
@@ -64,14 +64,14 @@ describe('planProRate', () => {
 
     it('later months bill in full; earlier months are refused', () => {
       const join = joined('2026-08-20');
-      expect(planProRate([monthly], year, join, label('September 2026'))).toEqual({ discounts: [], refusals: [] });
+      expect(planProRate([monthly], year, join, label('September 2026'))).toEqual({ discounts: [], refusals: [], notices: [] });
       expect(planProRate([monthly], year, join, label('July 2026')).refusals[0].reason).toBe('BEFORE_JOINING');
     });
 
     it('a BS month label is that BS month', () => {
       const shrawan = { start: bsToGregorian(2083, 4, 1), end: bsToGregorian(2083, 4, 31) };
       const plan = planProRate([monthly], year, joined(shrawan.start), label('Shrawan 2083'));
-      expect(plan).toEqual({ discounts: [], refusals: [] });
+      expect(plan).toEqual({ discounts: [], refusals: [], notices: [] });
       const mid = planProRate([monthly], year, joined(bsToGregorian(2083, 4, 16)), label('Saun'));
       expect(mid.discounts).toHaveLength(1);
     });
@@ -83,7 +83,7 @@ describe('planProRate', () => {
   });
 
   it('one-time fees are always billed in full', () => {
-    expect(planProRate([once], YEAR, joined('2026-07-02'), label('First Term'))).toEqual({ discounts: [], refusals: [] });
+    expect(planProRate([once], YEAR, joined('2026-07-02'), label('First Term'))).toEqual({ discounts: [], refusals: [], notices: [] });
   });
 
   describe('who pro-rates (review H1)', () => {
@@ -92,17 +92,17 @@ describe('planProRate', () => {
     });
 
     it.each(['returning', 're_enrollment', null])('%s does not', (enrollmentType) => {
-      expect(planProRate([annual], YEAR, joined('2026-07-02', { enrollmentType }), label('Q3'))).toEqual({ discounts: [], refusals: [] });
+      expect(planProRate([annual], YEAR, joined('2026-07-02', { enrollmentType }), label('Q3'))).toEqual({ discounts: [], refusals: [], notices: [] });
     });
 
     it('a row a bulk import created bills in full: its date is the import day', () => {
       expect(
         planProRate([annual, quarterly], YEAR, joined('2026-07-02', { entrySource: 'import' }), label('Q3')),
-      ).toEqual({ discounts: [], refusals: [] });
+      ).toEqual({ discounts: [], refusals: [], notices: [] });
     });
 
     it('no enrollment for the year bills in full', () => {
-      expect(planProRate([annual], YEAR, null, label('Q3'))).toEqual({ discounts: [], refusals: [] });
+      expect(planProRate([annual], YEAR, null, label('Q3'))).toEqual({ discounts: [], refusals: [], notices: [] });
     });
 
     it('a join after the year ends is refused, never billed as 0', () => {
@@ -180,5 +180,27 @@ describe('quartersOf', () => {
       const prevEnd = new Date(`${q[i - 1].end}T00:00:00Z`).getTime();
       expect(new Date(`${q[i].start}T00:00:00Z`).getTime() - prevEnd).toBe(86_400_000);
     }
+  });
+  describe('verification N1: only a marked admission or transfer is pro-rated', () => {
+    const fee: ProRateFee = { feeStructureId: 'fs-annual', amount: 12000, frequency: 'annual', proRateOnMidTermEntry: true };
+
+    it('a row with no entry source bills in full and says the join date is unverified', () => {
+      const plan = planProRate([fee], YEAR, joined('2026-07-02', { entrySource: undefined }), label('Q3'));
+      expect(plan.discounts).toEqual([]);
+      expect(plan.notices).toEqual([expect.objectContaining({ code: 'JOIN_DATE_UNVERIFIED', feeStructureIds: ['fs-annual'] })]);
+    });
+
+    it('an imported row bills in full without a notice', () => {
+      expect(planProRate([fee], YEAR, joined('2026-07-02', { entrySource: 'import' }), label('Q3')))
+        .toEqual({ discounts: [], refusals: [], notices: [] });
+    });
+
+    it('admission and transfer rows pro-rate', () => {
+      for (const entrySource of ['admission', 'transfer']) {
+        const plan = planProRate([fee], YEAR, joined('2026-07-02', { entrySource }), label('Q3'));
+        expect(plan.discounts).toHaveLength(1);
+        expect(plan.notices).toEqual([]);
+      }
+    });
   });
 });

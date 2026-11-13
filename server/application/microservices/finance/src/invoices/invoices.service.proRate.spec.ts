@@ -122,7 +122,7 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
       }),
       getSchoolName: jest.fn().mockResolvedValue('Test School'),
       getAcademicYears: jest.fn().mockResolvedValue([YEAR]),
-      getStudentEnrollmentForYear: jest.fn().mockResolvedValue({ enrollmentType: 'new', entryDate: MID_YEAR }),
+      getStudentEnrollmentForYear: jest.fn().mockResolvedValue({ enrollmentType: 'new', entryDate: MID_YEAR, entrySource: 'admission' }),
     };
 
     service = new InvoicesService(
@@ -206,7 +206,7 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
   });
 
   it('a student who joined on or before the term start pays in full', async () => {
-    identityClient.getStudentEnrollmentForYear.mockResolvedValue({ enrollmentType: 'new', entryDate: '2025-12-20' });
+    identityClient.getStudentEnrollmentForYear.mockResolvedValue({ enrollmentType: 'new', entryDate: '2025-12-20', entrySource: 'admission' });
     await service.generate(SCHOOL_ID, makeDto(), ctx);
     expect(lineByFs(putEntity(), 'fs-annual')).toMatchObject({ discount: 0, total: 12000 });
     expect(lineByFs(putEntity(), 'fs-annual').proRateDiscount).toBeUndefined();
@@ -256,9 +256,34 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
       await service.generate(SCHOOL_ID, makeDto(), ctx);
       expect(lineByFs(putEntity(), 'fs-annual')).toMatchObject({ discount: 0, total: 12000 });
     }
-    identityClient.getStudentEnrollmentForYear.mockResolvedValue({ enrollmentType: 'transfer', entryDate: MID_YEAR });
+    identityClient.getStudentEnrollmentForYear.mockResolvedValue({ enrollmentType: 'transfer', entryDate: MID_YEAR, entrySource: 'transfer' });
     await service.generate(SCHOOL_ID, makeDto(), ctx);
     expect(lineByFs(putEntity(), 'fs-annual')).toMatchObject({ discount: 6000, total: 6000 });
+  });
+
+  it('verification N1: a row written before admissions were marked bills in full, and the preview says why', async () => {
+    identityClient.getStudentEnrollmentForYear.mockResolvedValue({ enrollmentType: 'new', entryDate: MID_YEAR });
+
+    await service.generate(SCHOOL_ID, makeDto(), ctx);
+    expect(lineByFs(putEntity(), 'fs-annual')).toMatchObject({ discount: 0, total: 12000 });
+
+    const preview = await service.previewInvoice(SCHOOL_ID, makeDto(), ctx);
+    expect(preview.blockers).toEqual([]);
+    expect(preview.notices).toEqual([
+      expect.objectContaining({ code: 'JOIN_DATE_UNVERIFIED', feeStructureIds: ['fs-annual'] }),
+    ]);
+  });
+
+  it('verification N1: an imported row bills in full with no notice; an admission pro-rates', async () => {
+    identityClient.getStudentEnrollmentForYear.mockResolvedValue({ enrollmentType: 'new', entryDate: MID_YEAR, entrySource: 'import' });
+    const imported = await service.previewInvoice(SCHOOL_ID, makeDto(), ctx);
+    expect(imported.notices).toBeUndefined();
+    expect(imported.total).toBe(12000);
+
+    identityClient.getStudentEnrollmentForYear.mockResolvedValue({ enrollmentType: 'new', entryDate: MID_YEAR, entrySource: 'admission' });
+    const admitted = await service.previewInvoice(SCHOOL_ID, makeDto(), ctx);
+    expect(admitted.notices).toBeUndefined();
+    expect(admitted.total).toBe(6000);
   });
 
   it('review H1: the year\'s enrollment is read, not the student row\'s enrollmentDate', async () => {
@@ -269,7 +294,7 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
   });
 
   it('review H1: a join after the year ends is refused, never billed as 0', async () => {
-    identityClient.getStudentEnrollmentForYear.mockResolvedValue({ enrollmentType: 'new', entryDate: '2027-01-05' });
+    identityClient.getStudentEnrollmentForYear.mockResolvedValue({ enrollmentType: 'new', entryDate: '2027-01-05', entrySource: 'admission' });
     await expect(service.generate(SCHOOL_ID, makeDto(), ctx)).rejects.toMatchObject({
       response: { code: 'JOIN_DATE_OUTSIDE_YEAR' },
     });
@@ -288,7 +313,7 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
     await service.generate(SCHOOL_ID, makeDto(), ctx);
     expect(lineByFs(putEntity(), 'fs-annual')).toMatchObject({ discount: 0, total: 12000 });
 
-    identityClient.getStudentEnrollmentForYear.mockResolvedValue({ enrollmentType: 'new', entryDate: MID_YEAR });
+    identityClient.getStudentEnrollmentForYear.mockResolvedValue({ enrollmentType: 'new', entryDate: MID_YEAR, entrySource: 'admission' });
     identityClient.getAcademicYears.mockResolvedValue([{ yearId: 'ay-uuid', name: '2082-83' }]);
     await service.generate(SCHOOL_ID, makeDto(), ctx);
     expect(warnSpy).toHaveBeenCalledWith(expect.objectContaining({ action: 'invoice.pro_rate_skipped', reason: 'term_dates_missing' }));

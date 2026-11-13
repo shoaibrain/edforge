@@ -67,6 +67,7 @@ import type {
   CustomLineItem,
   FeeEnrollmentType,
   InvoiceBlocker,
+  InvoiceNotice,
   InvoicePreviewLine,
   InvoicePreviewResponse,
 } from '@aibrains/shared-types';
@@ -728,6 +729,8 @@ interface InvoicePlan {
   built: BuiltInvoiceLines;
   /** Always empty in generate mode: there, each one throws instead. */
   blockers: InvoiceBlocker[];
+  /** What the operator should know that does not stop the invoice, such as an unverified join date. */
+  notices: InvoiceNotice[];
 }
 
 /**
@@ -1733,6 +1736,7 @@ export class InvoicesService {
     assertNoReceivableLines(dto.customLineItems);
 
     const blockers: InvoiceBlocker[] = [];
+    const notices: InvoiceNotice[] = [];
     const block = (blocker: InvoiceBlocker, error: Error): void => {
       if (mode === 'generate') throw error;
       blockers.push(blocker);
@@ -1948,6 +1952,7 @@ export class InvoicesService {
         );
       }
       proRate = plan.discounts;
+      notices.push(...plan.notices);
     }
 
     const built = await this.buildInvoiceLines(
@@ -1961,7 +1966,7 @@ export class InvoicesService {
       proRate,
     );
 
-    return { feeStructures, agreementPlan, bypassMarker, built, blockers };
+    return { feeStructures, agreementPlan, bypassMarker, built, blockers, notices };
   }
 
   /**
@@ -1978,7 +1983,7 @@ export class InvoicesService {
     feeStructures: ReadonlyArray<FeeStructureEntity>,
     context: RequestContext,
   ): Promise<ProRatePlan> {
-    const none: ProRatePlan = { discounts: [], refusals: [] };
+    const none: ProRatePlan = { discounts: [], refusals: [], notices: [] };
     if (!needsProRate(feeStructures) || !dto.academicYear) return none;
     const years = await this.identityClient.getAcademicYears(schoolId, context);
     if (!years) throw proRateLookupUnavailable('the school\'s academic years');
@@ -2381,6 +2386,7 @@ export class InvoicesService {
       total: round2(plan.built.grandTotal),
       ...(balanceBroughtForward > 0 ? { balanceBroughtForward } : {}),
       blockers: plan.blockers,
+      ...(plan.notices.length > 0 ? { notices: plan.notices } : {}),
     };
   }
 
