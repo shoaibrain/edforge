@@ -226,6 +226,8 @@ const GOLDEN_ENTITY_DRAFT: Record<string, unknown> = {
   schoolName: 'Test School',
   academicYear: '2082-83',
   billingPeriod: '2083-03',
+  // FIN-2.5: the duplicate guard's comparable key; not in the response DTO.
+  billingPeriodKey: '2083-03',
   lineItems: GOLDEN_LINE_ITEMS,
   subtotal: 1750,
   taxTotal: 117,
