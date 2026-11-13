@@ -205,7 +205,7 @@ describe('voidPayment — multi-target (FB-4.5)', () => {
     expect(h.dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
     const items = h.dynamoDBClient.transactWrite.mock.calls[0][1];
     // 1 payment + 2 invoice restores + (1 ledger + 1 update) × 2 accounts = 7
-    expect(items).toHaveLength(7);
+    expect(items).toHaveLength(9);
 
     expect(items[0].Update.Key.entityKey).toBe(`PAYMENT#${SCHOOL_ID}#${PAYMENT_ID}`);
     expect(items[0].Update.ExpressionAttributeValues[':newStatus']).toBe('cancelled');
@@ -276,7 +276,7 @@ describe('refund — multi-target (FB-4.5)', () => {
 
     expect(h.dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
     const items = h.dynamoDBClient.transactWrite.mock.calls[0][1];
-    expect(items).toHaveLength(7);
+    expect(items).toHaveLength(9);
 
     expect(items[0].Update.ExpressionAttributeValues[':newStatus']).toBe('refunded');
     expect(items[0].Update.ExpressionAttributeValues[':refunds']).toHaveLength(1);

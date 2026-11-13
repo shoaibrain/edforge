@@ -257,4 +257,41 @@ describe('finance ledger audit rows (real local DynamoDB)', () => {
       await books(b);
     });
   });
+
+  describe('FIN-4.3 void and refund', () => {
+    it('a void writes its audit row with the reason, in the void transaction', async () => {
+      const s = await newStudent();
+      const inv = await issuedInvoice(s, 900);
+      const p = await payments.recordManualPayment(SCHOOL, { invoiceId: inv, gateway: 'cash', amount: 900 } as any, ctx);
+      await payments.voidPayment(SCHOOL, p.id, 'cheque returned', ctx);
+
+      const audit = await auditRows('PAYMENT', p.id);
+      expect(audit.map(r => r.action).sort()).toEqual(['payment.recorded', 'payment.voided']);
+      expect(audit.find(r => r.action === 'payment.voided')).toMatchObject({
+        reason: 'cheque returned',
+        amount: 900,
+        studentId: s.studentId,
+        before: { status: 'completed' },
+        after: { status: 'cancelled' },
+      });
+      await books(s);
+    });
+
+    it('a refund writes its audit row with the refund id and reason, in the refund transaction', async () => {
+      const s = await newStudent();
+      const inv = await issuedInvoice(s, 1000);
+      const p = await payments.recordManualPayment(SCHOOL, { invoiceId: inv, gateway: 'cash', amount: 1000 } as any, ctx);
+      await payments.refund(SCHOOL, p.id, { amount: 400, reason: 'Overpaid by mistake, partial return' } as any, ctx);
+
+      const refunded = (await auditRows('PAYMENT', p.id)).filter(r => r.action === 'payment.refunded');
+      expect(refunded).toHaveLength(1);
+      expect(refunded[0]).toMatchObject({
+        amount: 400,
+        reason: 'Overpaid by mistake, partial return',
+        after: { status: 'partially_refunded' },
+      });
+      expect(refunded[0].refs.refundId).toEqual(expect.any(String));
+      await books(s);
+    });
+  });
 });

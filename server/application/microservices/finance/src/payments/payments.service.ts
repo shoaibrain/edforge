@@ -2537,6 +2537,18 @@ export class PaymentsService {
         },
       },
       ...reversal.items,
+      ...reversal.shares.map(share => buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+        action: 'payment.voided',
+        subjectType: 'PAYMENT',
+        subjectId: existing.paymentId,
+        schoolId,
+        studentId: share.studentId,
+        reason,
+        amount: share.amount,
+        refs: { invoiceIds: share.invoiceIds, receiptNumber: existing.receiptNumber ?? undefined },
+        before: { status: existing.status },
+        after: { status: 'cancelled' },
+      }, context)),
     ];
     this.assertTransactItemLimit(transactItems.length, `Voiding payment ${existing.paymentId}`);
 
@@ -2612,6 +2624,7 @@ export class PaymentsService {
   ): Promise<{
     items: Parameters<DynamoDBClientService['transactWrite']>[1];
     studentIds: string[];
+    shares: { studentId: string; amount: number; invoiceIds: string[] }[];
   }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
@@ -2707,7 +2720,16 @@ export class PaymentsService {
       items.push(...composite.items);
     }
 
-    return { items, studentIds };
+    const shares = studentIds.map(studentId => {
+      const legs = invoiceLegs.filter(leg => targetById.get(leg.invoiceId)!.studentId === studentId);
+      return {
+        studentId,
+        amount: addMoney(...legs.map(leg => leg.amount), openingByStudentId.get(studentId) ?? 0),
+        invoiceIds: legs.map(leg => leg.invoiceId),
+      };
+    });
+
+    return { items, studentIds, shares };
   }
 
   /** One transaction holds at most 100 items; a wider entry cap must not pass that silently. */
@@ -2927,6 +2949,18 @@ export class PaymentsService {
         },
       },
       ...reversal.items,
+      ...reversal.shares.map(share => buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+        action: 'payment.refunded',
+        subjectType: 'PAYMENT',
+        subjectId: existing.paymentId,
+        schoolId,
+        studentId: share.studentId,
+        reason: refund.reason,
+        amount: share.amount,
+        refs: { invoiceIds: share.invoiceIds, refundId: refund.id, receiptNumber: existing.receiptNumber ?? undefined },
+        before: { status: existing.status },
+        after: { status: newStatus },
+      }, context)),
     ];
     // FIN-3.6 — the sentinel goes LAST, so its CancellationReasons index is known.
     if (idempotency) {
