@@ -5869,7 +5869,7 @@ export class InvoicesService {
     const escapeCsv = (s: string) => `"${(s || '').replace(/"/g, '""')}"`;
 
     // CSV header
-    yield 'Invoice #,Student,Grand Total,Amount Paid,Amount Due,Status,Due Date,Issued Date,Academic Year\n';
+    yield 'Invoice #,Student,Grand Total,Credits/Adjustments,Amount Paid,Amount Due,Status,Due Date,Issued Date,Academic Year\n';
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
@@ -5895,7 +5895,7 @@ export class InvoicesService {
 
       for (const entity of result.items) {
         if (totalRows >= MAX_ROWS) break;
-        yield `${escapeCsv(entity.invoiceNumber)},${escapeCsv(entity.studentName)},${entity.grandTotal},${entity.amountPaid},${entity.amountDue},${escapeCsv(entity.status)},${escapeCsv(entity.dueDate)},${escapeCsv(entity.issuedDate)},${escapeCsv(entity.academicYear || '')}\n`;
+        yield `${escapeCsv(entity.invoiceNumber)},${escapeCsv(entity.studentName)},${entity.grandTotal},${entity.amountCredited ?? 0},${entity.amountPaid},${entity.amountDue},${escapeCsv(entity.status)},${escapeCsv(entity.dueDate)},${escapeCsv(entity.issuedDate)},${escapeCsv(entity.academicYear || '')}\n`;
         totalRows++;
       }
 

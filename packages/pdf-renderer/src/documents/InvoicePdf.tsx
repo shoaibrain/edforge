@@ -86,6 +86,8 @@ export interface InvoiceDocumentData {
   taxTotal: number;
   discountTotal: number;
   grandTotal: number;
+  /** Charge adjustments and applied credit notes: lowered the charge, no money paid. */
+  amountCredited?: number;
   amountPaid: number;
   amountDue: number;
   currency: string;
@@ -468,6 +470,7 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
                   taxTotal: data.taxTotal,
                   discountTotal: data.discountTotal,
                   grandTotal: data.grandTotal,
+                  amountCredited: data.amountCredited,
                   amountPaid: data.amountPaid,
                   amountDue: data.amountDue,
                 }}
@@ -483,6 +486,7 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
                   taxTotal: buildPrimary('totalTax', langs),
                   discountTotal: buildPrimary('totalDiscount', langs),
                   grandTotal: buildPrimary('grandTotal', langs),
+                  amountCredited: buildPrimary('amountCredited', langs),
                   amountPaid: buildPrimary('amountPaid', langs),
                   amountDue: buildPrimary('amountDue', langs),
                 }}
