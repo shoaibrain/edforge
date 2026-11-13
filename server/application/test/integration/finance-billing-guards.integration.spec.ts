@@ -6,7 +6,7 @@
  */
 import 'reflect-metadata';
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { Logger } from '@nestjs/common';
 import { DynamoDBClientService } from '../../microservices/finance/src/common/services/dynamodb-client.service';
 import { InvoicesService } from '../../microservices/finance/src/invoices/invoices.service';
@@ -142,5 +142,25 @@ describe('billing guards on DynamoDB Local (FIN-2.5, FIN-2.9)', () => {
     await expect(bill(lab.id, 'Kartik 2083')).resolves.toBeDefined();
     await books();
   });
-});
 
+  it('verification N5: concurrent creates billing two ids of one fee family claim one period row', async () => {
+    const lab = await createFee('Art Lab', 250);
+    // A copy stored before create refused identical fees: another id, the same fee.
+    const rows = await doc.send(new QueryCommand({
+      TableName: TABLE,
+      KeyConditionExpression: 'tenantId = :t',
+      FilterExpression: 'feeStructureId = :id',
+      ExpressionAttributeValues: { ':t': TENANT, ':id': lab.id },
+    }));
+    const original = rows.Items!.find((r) => r.entityType === 'FEE_STRUCTURE')!;
+    const copyId = 'ffffffff-6666-4666-8666-6666666666f5';
+    const copy = JSON.parse(JSON.stringify(original).split(lab.id).join(copyId));
+    await doc.send(new PutCommand({ TableName: TABLE, Item: copy }));
+
+    const results = await Promise.allSettled([bill(lab.id, 'Mangsir 2083'), bill(copyId, 'Mangsir 2083')]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const refused = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    expect(refused.reason.response?.code).toBe('DUPLICATE_PERIOD');
+    await books();
+  });
+});

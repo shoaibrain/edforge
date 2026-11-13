@@ -93,6 +93,7 @@ describe('InvoicesService.generate — gradeLevel snapshot (Sprint A.1)', () => 
     };
     feeStructuresService = {
       getByIds: jest.fn().mockResolvedValue([makeFeeStructure()]),
+      getFeeFamilies: jest.fn().mockResolvedValue(new Map()),
     };
     studentAccountsService = {
       getOrCreate: jest.fn().mockResolvedValue({

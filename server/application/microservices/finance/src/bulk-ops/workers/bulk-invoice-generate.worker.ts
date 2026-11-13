@@ -497,6 +497,7 @@ export class BulkInvoiceGenerateWorker {
                     context,
                     agreementMemo,
                     siblingMemo,
+                    families,
                   ),
                 {
                   attempts: 3,

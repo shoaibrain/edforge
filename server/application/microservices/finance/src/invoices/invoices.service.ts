@@ -721,6 +721,15 @@ interface BuiltInvoiceLines {
   taxSummary: Array<{ taxType: string; taxableAmount: number; taxRate: number; taxAmount: number }>;
 }
 
+/**
+ * The fee an INVOICE_PERIOD claim stands for: the least id of the fee's family,
+ * so two creates billing different ids of one fee (a copy, a version, a
+ * re-created fee) claim the same row.
+ */
+export function periodClaimFeeId(feeStructureId: string, families?: FeeFamilies): string {
+  return [...feeFamilyOf(feeStructureId, families)].sort()[0];
+}
+
 /** Everything `generate()` decides before it writes, and what would stop it. */
 interface InvoicePlan {
   feeStructures: FeeStructureEntity[];
@@ -731,6 +740,8 @@ interface InvoicePlan {
   blockers: InvoiceBlocker[];
   /** What the operator should know that does not stop the invoice, such as an unverified join date. */
   notices: InvoiceNotice[];
+  /** The requested fees' families, read at most once per request. */
+  families: () => Promise<FeeFamilies>;
 }
 
 /**
@@ -1551,6 +1562,8 @@ export class InvoicesService {
       context: RequestContext;
       /** The operator overrode an agreement: the period guard is skipped, so no period claims. */
       overrideAgreement?: boolean;
+      /** The billed fees' families; a claim is per family, not per id. */
+      families?: FeeFamilies;
     },
   ): Promise<void> {
     const { agreementPlan, bypassMarker, context } = write;
@@ -1559,14 +1572,19 @@ export class InvoicesService {
 
     // Review #4 on #761: the period guard reads, then writes, so concurrent
     // creates with different idempotency keys could each pass it. One claim
-    // per (student, fee, period) commits with the invoice; a cancel or
-    // write-off releases it, so a corrected re-bill is possible. Keyed by the
-    // fee id billed: a fee family's other ids are still caught by the read
-    // guard, which runs first.
-    const periodClaimKeys = !write.overrideAgreement && entity.billingPeriodKey
-      ? [...new Set((entity.lineItems ?? []).filter(li => !li.isCustom && !li.agreementId).map(li => li.feeStructureId))]
-          .map(id => EntityKeyBuilder.invoicePeriodClaim(entity.schoolId, entity.studentId, id, entity.billingPeriodKey!))
-      : [];
+    // per (student, fee family, period) commits with the invoice; a cancel or
+    // write-off releases it, so a corrected re-bill is possible.
+    const claimed = new Map<string, string>();
+    if (!write.overrideAgreement && entity.billingPeriodKey) {
+      for (const li of entity.lineItems ?? []) {
+        if (li.isCustom || li.agreementId) continue;
+        const key = EntityKeyBuilder.invoicePeriodClaim(
+          entity.schoolId, entity.studentId, periodClaimFeeId(li.feeStructureId, write.families), entity.billingPeriodKey,
+        );
+        if (!claimed.has(key)) claimed.set(key, li.feeStructureId);
+      }
+    }
+    const periodClaimKeys = [...claimed.keys()];
     if (periodClaimKeys.length > 0) entity.periodClaimKeys = periodClaimKeys;
 
     if (agreementPlan) {
@@ -1649,7 +1667,7 @@ export class InvoicesService {
         const message =
           `An invoice for this billing period is already being written for this student and fee; nothing was written. `
           + `Refresh to see it.`;
-        throw new ConflictException({ code: 'DUPLICATE_PERIOD', message, feeStructureIds: [periodClaimKeys[periodHit].split('#')[3]] });
+        throw new ConflictException({ code: 'DUPLICATE_PERIOD', message, feeStructureIds: [claimed.get(periodClaimKeys[periodHit])!] });
       }
       if (reasons[claimIndex]?.Code === 'ConditionalCheckFailed') {
         throw new ConflictException({
@@ -1966,7 +1984,7 @@ export class InvoicesService {
       proRate,
     );
 
-    return { feeStructures, agreementPlan, bypassMarker, built, blockers, notices };
+    return { feeStructures, agreementPlan, bypassMarker, built, blockers, notices, families };
   }
 
   /**
@@ -2213,7 +2231,7 @@ export class InvoicesService {
     siblingMemo?: SiblingDiscountMemo,
     opts?: InvoicePlanOptions,
   ): Promise<Invoice> {
-    const { agreementPlan, bypassMarker, built } = await this.planInvoice(
+    const { agreementPlan, bypassMarker, built, families } = await this.planInvoice(
       schoolId,
       dto,
       context,
@@ -2333,7 +2351,13 @@ export class InvoicesService {
       context.userId,
     );
 
-    await this.persistInvoice(client, entity, { agreementPlan, bypassMarker, context, overrideAgreement: dto.overrideAgreement });
+    await this.persistInvoice(client, entity, {
+      agreementPlan,
+      bypassMarker,
+      context,
+      overrideAgreement: dto.overrideAgreement,
+      families: entity.billingPeriodKey && !dto.overrideAgreement ? await families() : undefined,
+    });
 
     this.eventsService.publishInvoiceGenerated(
       context.tenantId,
@@ -5018,6 +5042,7 @@ export class InvoicesService {
     context: RequestContext,
     agreementMemo?: AgreementResolutionMemo,
     siblingMemo?: SiblingDiscountMemo,
+    families?: FeeFamilies,
   ): Promise<Invoice> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
@@ -5155,7 +5180,14 @@ export class InvoicesService {
     // A lock 409 (concurrent generation) is a ConflictException, which the
     // worker records as a failed student rather than retrying it.
     assertNoNegativeAmounts(entity);
-    await this.persistInvoice(client, entity, { agreementPlan, bypassMarker, context });
+    await this.persistInvoice(client, entity, {
+      agreementPlan,
+      bypassMarker,
+      context,
+      families: families ?? (entity.billingPeriodKey
+        ? await this.feeStructuresService.getFeeFamilies(schoolId, feeStructures, context)
+        : undefined),
+    });
 
     this.eventsService
       .publishInvoiceGenerated(
