@@ -1,4 +1,5 @@
-import { InternalServerErrorException,
+import {
+  InternalServerErrorException,
   Injectable,
   Logger,
   NotFoundException,
@@ -553,8 +554,8 @@ export function findPeriodDuplicate<T extends GuardLineItems & { status: string;
   adHocLines?: ReadonlyArray<{ name: string; feeType: AdHocFeeType }>,
   families?: FeeFamilies,
 ): T | undefined {
-  if (!billingPeriod) return undefined;
-  const periodKey = normaliseBillingPeriod(billingPeriod);
+  const periodKey = billingPeriod ? normaliseBillingPeriod(billingPeriod) : '';
+  if (!periodKey) return undefined;
 
   // Ad-hoc lines carry a DERIVED `feeStructureId` (see `adHocLineId`), so an
   // identical ad-hoc charge has the same id on every invoice. Before it was

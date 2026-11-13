@@ -326,6 +326,9 @@ export class FeeStructuresService {
     if (!existing) {
       throw new NotFoundException(`Fee structure ${feeStructureId} not found`);
     }
+    if (existing.deletedAt) {
+      throw new NotFoundException(`Fee structure ${feeStructureId} has been deleted`);
+    }
 
     const updateFields = Object.entries(dto).filter(([key, v]) => v !== undefined && key !== 'reason');
     const hasFinancialChange = FINANCIAL_FIELDS.some(f => (dto as any)[f] !== undefined);
@@ -521,6 +524,8 @@ export class FeeStructuresService {
     if (!entity) {
       throw new NotFoundException(`Fee structure ${feeStructureId} not found`);
     }
+    // Deleting again keeps the first deletedAt.
+    if (entity.deletedAt) return;
 
     const now = new Date().toISOString();
     await this.dynamoDBClient.updateItem(

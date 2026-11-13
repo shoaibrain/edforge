@@ -50,4 +50,17 @@ describe('FeeStructuresService.delete — always a soft delete', () => {
     expect(filter).toContain('attribute_not_exists(deletedAt)');
     expect(filter).toContain('isActive = :isActive');
   });
+
+  it('deleting a deleted fee is a no-op that keeps the first deletedAt', async () => {
+    const { service, ddb } = harness({ feeStructureId: 'fs-1', version: 1, isActive: false, deletedAt: '2026-08-01T00:00:00.000Z' });
+    await service.delete('school-1', 'fs-1', ctx);
+    expect(ddb.updateItem).not.toHaveBeenCalled();
+  });
+
+  it('a deleted fee cannot be updated', async () => {
+    const { service, ddb } = harness({ feeStructureId: 'fs-1', version: 1, isActive: false, deletedAt: '2026-08-01T00:00:00.000Z' });
+    await expect(service.update('school-1', 'fs-1', { name: 'Renamed' } as any, ctx)).rejects.toThrow('has been deleted');
+    expect(ddb.updateItem).not.toHaveBeenCalled();
+  });
 });
+
