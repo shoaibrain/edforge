@@ -630,3 +630,32 @@ describe('FIN-3.4 — a replay must match the original request (F-11)', () => {
     });
   });
 });
+
+describe('FIN-3.5 — the response says what the invoice still owes', () => {
+  it('a fresh single-invoice payment returns invoiceAmountDue after it applied', async () => {
+    const { service } = buildService();
+    const result = await service.recordManualPayment(SCHOOL_ID, singleDto({ amount: 600 }), ctx);
+    expect(result.invoiceAmountDue).toBe(1400);
+  });
+
+  it("a replay returns the invoice's CURRENT amount due, not the figure at the first attempt", async () => {
+    const { service, ddb } = buildService();
+    sentinelHit(ddb, makePayment({ amount: 1000 }));
+    // A later payment has moved the invoice on since the first attempt.
+    (service as unknown as { invoicesService: { getEntity: jest.Mock } }).invoicesService.getEntity
+      .mockResolvedValue(makeInvoice({ amountPaid: 1600, amountDue: 400 }));
+    const result = await service.recordManualPayment(SCHOOL_ID, singleDto({ amount: 1000, idempotencyKey: IDEM_KEY }), ctx);
+    expect(result.id).toBe('pay-prior');
+    expect(result.invoiceAmountDue).toBe(400);
+  });
+
+  it('a replay still answers when the invoice cannot be read: the field is left out', async () => {
+    const { service, ddb } = buildService();
+    sentinelHit(ddb, makePayment());
+    (service as unknown as { invoicesService: { getEntity: jest.Mock } }).invoicesService.getEntity
+      .mockRejectedValue(new Error('boom'));
+    const result = await service.recordManualPayment(SCHOOL_ID, singleDto(), ctx);
+    expect(result.id).toBe('pay-prior');
+    expect(result.invoiceAmountDue).toBeUndefined();
+  });
+});

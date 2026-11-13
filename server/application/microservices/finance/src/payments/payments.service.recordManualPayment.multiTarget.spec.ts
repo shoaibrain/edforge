@@ -308,6 +308,10 @@ describe('recordManualPayment — FB-4.4 multi-target composition', () => {
     expect(() => paymentResponseSchema.parse(dto)).not.toThrow();
     // Entity-internal denormalization never leaks into the DTO.
     expect((dto as any).applicationInvoiceIds).toBeUndefined();
+    // FIN-3.5: each invoice's remaining due after the payment applied.
+    expect(dto.invoiceAmountsDue).toHaveLength(3);
+    for (const entry of dto.invoiceAmountsDue ?? []) expect(entry.amountDue).toBeGreaterThanOrEqual(0);
+    expect(dto.invoiceAmountDue).toBeUndefined();
   });
 
   it('event published post-commit with invoiceId=null', async () => {
