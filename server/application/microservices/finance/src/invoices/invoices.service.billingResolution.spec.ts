@@ -609,7 +609,7 @@ describe("bulkPreview detail=lines — another school's student (review A8)", ()
     const rows = Object.fromEntries((res.students as any[]).map(r => [r.studentId, r]));
 
     expect(rows[S4]).toMatchObject({ status: 'unavailable', lines: [], total: 0 });
-    expect(rows[S4].error).toContain('another school');
+    expect(rows[S4].error).toContain('not a student of this school');
     expect(rows[S1]).toMatchObject({ status: 'billable' });
     expect(res.totals).toMatchObject({ invoices: 1, students: 2, total: rows[S1].total });
     // S1 is on the roster, so it costs no lookup.
@@ -625,6 +625,19 @@ describe("bulkPreview detail=lines — another school's student (review A8)", ()
 
     expect(row).toMatchObject({ status: 'unavailable', total: 0 });
     expect(res.totals).toMatchObject({ invoices: 1 });
+  });
+
+  it('an academics outage marks the student try-again, asks for the strict lookup, and still previews the rest (review N2)', async () => {
+    const h = harness();
+    h.identityClient.getStudentInfo.mockRejectedValue(new Error('IDENTITY_UNAVAILABLE'));
+
+    const res = await h.service.bulkPreview(SCHOOL_ID, selection, ctx);
+    const row = (res.students as any[]).find(r => r.studentId === S4);
+
+    expect(row).toMatchObject({ status: 'unavailable', total: 0 });
+    expect(row.error).toContain('try again');
+    expect(res.totals).toMatchObject({ invoices: 1 });
+    expect(h.identityClient.getStudentInfo).toHaveBeenCalledWith(S4, expect.anything(), { strict: true });
   });
 });
 

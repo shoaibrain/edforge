@@ -5,8 +5,7 @@
  * idempotency via enrollmentId, withdrawal cancellation.
  */
 
-import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
-import { FinanceErrors } from '../common/errors/finance-errors';
+import { Injectable, Logger } from '@nestjs/common';
 import { FeeStructuresService } from '../fee-structures/fee-structures.service';
 import { InvoicesService } from '../invoices/invoices.service';
 import { StudentAccountsService } from '../student-accounts/student-accounts.service';
@@ -59,17 +58,13 @@ export class EnrollmentBillingService {
     // Academics writes the student's school before sending this event, so a
     // student it places elsewhere is not billed here (F-19).
     let studentName = params.studentName || '';
-    // Nothing is billed for a student academics cannot confirm at this school.
-    let info: Awaited<ReturnType<IdentityClientService['getStudentInfo']>> = null;
-    try {
-      info = await this.identityClient.getStudentInfo(params.studentId, { ...context, schoolId: params.schoolId });
-    } catch (err: any) {
-      this.logger.warn({ action: 'enrollment_billing.student_unverified', studentId: params.studentId, reason: err.message });
-      throw new ServiceUnavailableException({
-        code: FinanceErrors.IDENTITY_UNAVAILABLE,
-        message: `Student ${params.studentId} could not be verified; nothing was billed`,
-      });
-    }
+    // An academics outage throws 503 so academics retries the event; only a
+    // 404 (not at this school) refuses it.
+    const info = await this.identityClient.getStudentInfo(
+      params.studentId,
+      { ...context, schoolId: params.schoolId },
+      { strict: true },
+    );
     if (!info) {
       this.logger.warn({ action: 'enrollment_billing.student_unverified', studentId: params.studentId, reason: 'not found at school' });
     }

@@ -696,9 +696,17 @@ export class IdentityClientService {
     }
   }
 
+  /**
+   * `strict` is for the F-19 checks: null only when academics answers 404
+   * (after FIN-1.15, "not at this school"); any other failure throws 503
+   * IDENTITY_UNAVAILABLE so the caller fails retryably instead of reading an
+   * outage as "not in school". Without it every failure is null (best-effort
+   * callers: receipts, grades, agreements).
+   */
   async getStudentInfo(
     studentId: string,
     context: RequestContext,
+    options: { strict?: boolean } = {},
   ): Promise<{
     studentId: string;
     /** The student's school (academics `primarySchoolId`). */
@@ -727,8 +735,13 @@ export class IdentityClientService {
         emisStudentId: d.emisStudentId || undefined,
         enrollmentDate: d.enrollmentDate || undefined,
       };
-    } catch {
-      return null;
+    } catch (error: any) {
+      if (!options.strict || error?.response?.status === 404) return null;
+      this.logger.warn({ action: 'academics.student_lookup_failed', studentId, status: error?.response?.status, reason: error?.message });
+      throw new ServiceUnavailableException({
+        code: FinanceErrors.IDENTITY_UNAVAILABLE,
+        message: 'The student could not be looked up; try again',
+      });
     }
   }
 

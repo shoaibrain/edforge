@@ -1,3 +1,4 @@
+import { ServiceUnavailableException } from '@nestjs/common';
 /**
  * Enrollment Billing Service Unit Tests
  *
@@ -122,7 +123,11 @@ describe('EnrollmentBillingService', () => {
     await expect(service.handleEnrollment(baseParams, mockContext)).rejects.toMatchObject({
       response: expect.objectContaining({ code: 'STUDENT_NOT_IN_SCHOOL' }),
     });
-    expect(mockIdentityClient.getStudentInfo).toHaveBeenCalledWith('student-001', expect.objectContaining({ schoolId: 'school-001' }));
+    expect(mockIdentityClient.getStudentInfo).toHaveBeenCalledWith(
+      'student-001',
+      expect.objectContaining({ schoolId: 'school-001' }),
+      { strict: true },
+    );
     expect(mockStudentAccountsService.getOrCreate).not.toHaveBeenCalled();
     expect(mockInvoicesService.generate).not.toHaveBeenCalled();
   });
@@ -144,7 +149,10 @@ describe('EnrollmentBillingService', () => {
   });
 
   it('an identity outage bills nothing and answers 503 so the event can be retried', async () => {
-    mockIdentityClient.getStudentInfo.mockRejectedValue(new Error('timeout'));
+    // The strict lookup throws this on any non-404 failure (identity-client.getStudentInfo.spec).
+    mockIdentityClient.getStudentInfo.mockRejectedValue(
+      new ServiceUnavailableException({ code: 'IDENTITY_UNAVAILABLE', message: 'try again' }),
+    );
 
     await expect(service.handleEnrollment({ ...baseParams, studentName: 'Named' }, mockContext)).rejects.toMatchObject({
       status: 503,
@@ -390,7 +398,7 @@ describe('EnrollmentBillingService', () => {
 
     await service.handleEnrollment(noNameParams, mockContext);
 
-    expect(mockIdentityClient.getStudentInfo).toHaveBeenCalledWith('student-001', mockContext);
+    expect(mockIdentityClient.getStudentInfo).toHaveBeenCalledWith('student-001', mockContext, { strict: true });
     expect(mockStudentAccountsService.getOrCreate).toHaveBeenCalledWith(
       'school-001', 'student-001', 'Resolved Name', mockContext,
     );
