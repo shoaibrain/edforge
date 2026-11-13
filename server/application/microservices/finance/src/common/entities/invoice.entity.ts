@@ -102,6 +102,11 @@ export interface InvoiceEntity extends BaseEntity {
   discountTotal: number;
   grandTotal: number;
   amountPaid: number;
+  /**
+   * FIN-5.4 — what the charge was lowered by after issue. Absent on rows
+   * written before it existed; read as 0 (`invoiceAmountCredited`).
+   */
+  amountCredited?: number;
   amountDue: number;
   /**
    * ISO-4217 currency code, sourced from `WorkspaceSettings.regional.defaultCurrency`.

@@ -78,6 +78,7 @@ export function invoiceEntityToDto(entity: InvoiceEntity, options?: InvoiceDtoOp
     discountTotal: entity.discountTotal,
     grandTotal: entity.grandTotal,
     amountPaid: entity.amountPaid,
+    amountCredited: entity.amountCredited ?? 0,
     amountDue: entity.amountDue,
     // P0.12: entity.currency is `string` (widened); DTO `currencyEnum`
     // restricts to NPR/USD/INR/GBP/AUD/CAD. Cast is safe because writes

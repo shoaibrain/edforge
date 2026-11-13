@@ -111,6 +111,12 @@ export const invoiceResponseSchema = z.object({
   discountTotal: z.number(),
   grandTotal: z.number(),
   amountPaid: z.number(),
+  /**
+   * FIN-5.4 — what the charge was lowered by after issue (charge
+   * adjustments, refunds with adjustment, applied credit notes).
+   * `amountDue = max(0, grandTotal − amountPaid − amountCredited)`.
+   */
+  amountCredited: z.number().optional(),
   amountDue: z.number(),
   currency: currencyEnum,
   dueDate: z.string(),
