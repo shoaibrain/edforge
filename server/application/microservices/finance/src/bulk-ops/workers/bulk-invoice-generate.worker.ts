@@ -342,7 +342,8 @@ export class BulkInvoiceGenerateWorker {
       // when duplicates / failures will leave gaps — caller can't
       // know which ones will fail ahead of time, and the cost of a
       // reserved-but-unused number is zero.
-      const sequenceType = this.sequenceService.getInvoiceSequenceType();
+      const reservedMonth = this.sequenceService.currentYYMM();
+      const sequenceType = this.sequenceService.getInvoiceSequenceType(reservedMonth);
       const sequenceClient = await this.dynamoDBClient.getClient(
         context.tenantId,
         context.jwtToken,
@@ -392,6 +393,8 @@ export class BulkInvoiceGenerateWorker {
           const preAllocatedInvoiceNumber = this.sequenceService.formatInvoiceNumber(
             input.schoolId,
             startValue + index,
+            undefined,
+            reservedMonth,
           );
 
           // #345 — per-student dimensions for the timed-stage metrics.
