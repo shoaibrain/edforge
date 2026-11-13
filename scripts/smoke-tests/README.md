@@ -36,6 +36,7 @@ label, default `2082-2083`). `finance-ledger-render` takes its API base from
 |---|---|
 | `rbac-smoke-test` | `TENANT_ADMIN_TOKEN`, `PRINCIPAL_TOKEN`, `TEACHER_TOKEN`, `STAFF_TOKEN`, `COUNSELOR_TOKEN` — one per role. For the teacher scope checks also `TEACHER_SECTION_ID` (a section the teacher is assigned to) and `OUT_OF_SCOPE_STUDENT_ID` (a student outside the teacher's sections). |
 | `parent-portal-smoke` | `ID_TOKEN` of a parent linked to a student on `SCHOOL_ID`. It checks that the parent can open their own child's records and not another's, so an admin token does not exercise it. |
+| `finance-e2e-comprehensive` | `TENANT_ADMIN_TOKEN`. While charge adjustments are on (`FINANCE_CHARGE_ADJUSTMENTS_ENABLED`, found by the script's probe), Phase 11 also needs `PRINCIPAL_TOKEN` and `ACCOUNTANT_TOKEN`: internal-dev users holding only that role at `SCHOOL_ID`. Without them the phase fails; with the flag off it is skipped. |
 | `golden-thread-flow` | A single `ID_TOKEN`; the script reads no per-role variables. Every module runs as that one user, so steps the user's role may not perform fail. |
 
 ## Example
