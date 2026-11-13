@@ -72,13 +72,29 @@ export interface ProRateRefusal {
   message: string;
 }
 
+/** Something the operator should know about the pro-rating that does not stop the invoice. */
+export interface ProRateNotice {
+  code: 'JOIN_DATE_UNVERIFIED';
+  feeStructureIds: string[];
+  message: string;
+}
+
 export interface ProRatePlan {
   discounts: ProRateDiscount[];
   refusals: ProRateRefusal[];
+  notices: ProRateNotice[];
 }
 
 /** Enrollment types that pro-rate, in academics' and the webhook's vocabularies. */
 export const PRO_RATED_ENROLLMENT_TYPES: ReadonlySet<string> = new Set(['new', 'new_admission', 'transfer']);
+
+/**
+ * Entry sources academics writes on an admission or a transfer. Only these
+ * vouch for the entry date being the day the student joined: an imported row
+ * carries the import day, and a row written before academics recorded the
+ * source carries no marker at all, so neither is pro-rated.
+ */
+export const VERIFIED_ENTRY_SOURCES: ReadonlySet<string> = new Set(['admission', 'transfer']);
 
 interface DateRange {
   start: string;
@@ -242,11 +258,12 @@ function billedShare(amount: number, period: DateRange, joinDate: string): numbe
   return round2(Math.max((amount * remaining) / total, amount / total));
 }
 
-function joins(join: ProRateJoin | null): join is ProRateJoin {
-  return !!join
-    && !!join.enrollmentType
-    && PRO_RATED_ENROLLMENT_TYPES.has(join.enrollmentType)
-    && join.entrySource !== 'import';
+function joinsMidYear(join: ProRateJoin | null): join is ProRateJoin {
+  return !!join && !!join.enrollmentType && PRO_RATED_ENROLLMENT_TYPES.has(join.enrollmentType);
+}
+
+function joinVerified(join: ProRateJoin): boolean {
+  return !!join.entrySource && VERIFIED_ENTRY_SOURCES.has(join.entrySource);
 }
 
 /** Whether the plan needs the student's enrollment at all: some fee is flagged and periodic. */
@@ -264,12 +281,25 @@ export function planProRate(
   join: ProRateJoin | null,
   period: ProRatePeriod,
 ): ProRatePlan {
-  const plan: ProRatePlan = { discounts: [], refusals: [] };
+  const plan: ProRatePlan = { discounts: [], refusals: [], notices: [] };
   const flagged = fees.filter(f => f.proRateOnMidTermEntry && f.frequency && f.frequency !== 'one_time');
-  if (flagged.length === 0 || !joins(join)) return plan;
+  if (flagged.length === 0 || !joinsMidYear(join)) return plan;
 
   const joinDate = join.joinDate.slice(0, 10);
   if (joinDate <= year.startDate) return plan;
+  if (!joinVerified(join)) {
+    if (join.entrySource !== 'import') {
+      plan.notices.push({
+        code: 'JOIN_DATE_UNVERIFIED',
+        feeStructureIds: flagged.map(f => f.feeStructureId),
+        message:
+          `The student's enrollment for this year shows an entry date of ${joinDate}, but it was recorded `
+          + `before EdForge marked admissions, so it may be an import date. These fees are billed in full; `
+          + `apply any pro-rate discount manually if the student really joined then.`,
+      });
+    }
+    return plan;
+  }
   if (joinDate > year.endDate) {
     plan.refusals.push({
       reason: 'JOIN_OUTSIDE_YEAR',

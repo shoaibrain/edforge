@@ -90,6 +90,7 @@ const baseParams: EnrollmentBillingParams = {
   studentName: 'Aakriti Sharma',
   enrollmentId: 'enr-1',
   enrollmentType: 'new_admission',
+  entrySource: 'admission',
 };
 
 describe('EnrollmentBillingService — agreement pricing on the webhook path (FB-3.8)', () => {

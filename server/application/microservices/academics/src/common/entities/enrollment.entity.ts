@@ -25,6 +25,8 @@ import type { PromotionDecision } from '@aibrains/shared-types';
 /**
  * Enrollment entity - represents student enrollment in a school for a specific academic year
  */
+export type EnrollmentEntrySource = 'admission' | 'transfer' | 'import';
+
 export interface Enrollment extends BaseEntity {
   entityType: 'ENROLLMENT';
   
@@ -59,11 +61,13 @@ export interface Enrollment extends BaseEntity {
   // Additional info
   enrollmentType: 'new' | 'returning' | 'transfer' | 're_enrollment';
   /**
-   * 'import' when the row came from a bulk import: its entry date is the
-   * import day, not the day the student joined, so finance must not pro-rate
-   * from it. Absent on rows created any other way (and on older rows).
+   * How the row was created, which tells finance whether its entry date is the
+   * day the student joined. 'admission' (enrolled through the app) and
+   * 'transfer' (moved from another school) are; 'import' carries the import
+   * day. Rows written before this field existed have none, and finance does not
+   * pro-rate from them.
    */
-  entrySource?: 'import';
+  entrySource?: EnrollmentEntrySource;
   specialEducation?: boolean;
   eslStatus?: 'none' | 'active' | 'exited' | 'monitoring';
   lunchStatus?: 'regular' | 'free' | 'reduced';

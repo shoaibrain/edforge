@@ -64,6 +64,7 @@ const baseParams: EnrollmentBillingParams = {
   studentName: 'Test Student',
   enrollmentId: 'enrollment-001',
   enrollmentType: 'new_admission',
+  entrySource: 'admission',
 };
 
 const mockFee = {

@@ -30,7 +30,11 @@ export interface EnrollmentBillingParams {
   termStartDate?: string;
   /** Academic year end date — used for pro-rate calculation */
   termEndDate?: string;
-  /** 'import' when a bulk import created the enrollment: its date is the import day, so nothing is pro-rated. */
+  /**
+   * How academics created the enrollment. Only 'admission' and 'transfer' are
+   * pro-rated; 'import' carries the import day, and an absent source (an older
+   * academics, or a row written before the field existed) bills in full.
+   */
   entrySource?: string;
 }
 
