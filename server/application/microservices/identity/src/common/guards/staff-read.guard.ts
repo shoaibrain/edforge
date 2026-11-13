@@ -6,7 +6,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { DynamoDBClientService } from '../services/dynamodb-client.service';
-import { RoleAssignment } from '../entities/role-assignment.entity';
+import { RoleAssignment, effectiveSchoolRoles } from '../entities/role-assignment.entity';
 import { SchoolRole } from '../entities/base.entity';
 
 /**
@@ -69,7 +69,7 @@ export class StaffReadGuard implements CanActivate {
       if (r.expiresAt && new Date(r.expiresAt) <= now) {
         return false;
       }
-      const roles = r.roles && r.roles.length > 0 ? r.roles : [r.role];
+      const roles = effectiveSchoolRoles(r);
       return roles.some((role) => STAFF_ROLES.has(role));
     });
 

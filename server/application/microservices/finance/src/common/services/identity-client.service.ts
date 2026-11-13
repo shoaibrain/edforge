@@ -12,7 +12,7 @@ import { Injectable, Logger, ForbiddenException, ServiceUnavailableException } f
 import { HttpClientService } from '@app/http-client';
 import { RequestContext } from '../entities/base.entity';
 import { FinanceErrors } from '../errors/finance-errors';
-import { classifyFinanceAccess, type FinanceAccess } from '../auth/finance-access';
+import { classifyFinanceAccess, effectiveRoles, type FinanceAccess } from '../auth/finance-access';
 import { isValidTimeZone } from '../utils/local-date.util';
 import {
   getDescriptor,
@@ -628,7 +628,7 @@ export class IdentityClientService {
     const assignment = await this.getRoleAssignment(userId, schoolId, context);
     if (!assignment || assignment.isActive === false) return [];
     if (assignment.expiresAt && new Date(assignment.expiresAt) <= new Date()) return [];
-    return assignment.roles && assignment.roles.length > 0 ? assignment.roles : [assignment.role];
+    return effectiveRoles(assignment.role, assignment.roles);
   }
 
   /** The caller's finance access at the school; see common/auth/finance-access.ts. */

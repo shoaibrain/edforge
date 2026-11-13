@@ -124,6 +124,13 @@ describe('IdentityClientService — finance ownership enforcement', () => {
       expect(await service.getSchoolRoles('u-1', 'school-1', ctx('TenantUser'))).toEqual(['Parent', 'Teacher']);
     });
 
+    it('ignores a stale roles[] that does not contain role (a demoted Accountant keeps no finance access)', async () => {
+      assignment({ role: 'Teacher', roles: ['Accountant'], isActive: true });
+      expect(await service.getSchoolRoles('u-4', 'school-1', ctx('TenantUser'))).toEqual(['Teacher']);
+      assignment({ role: 'Teacher', roles: ['Accountant'], isActive: true });
+      expect(await service.getFinanceAccess('school-1', { ...ctx('TenantUser'), userId: 'u-5' })).toBe('none');
+    });
+
     it('falls back to [role] when identity sends no roles[]', async () => {
       assignment({ role: 'Accountant', isActive: true });
       expect(await service.getSchoolRoles('u-1', 'school-1', ctx('TenantUser'))).toEqual(['Accountant']);
