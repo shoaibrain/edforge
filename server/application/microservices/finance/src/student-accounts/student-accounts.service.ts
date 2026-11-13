@@ -808,6 +808,7 @@ export class StudentAccountsService {
           // is. A credit would count the reduction as money received.
           debit: delta,
           credit: 0,
+          effectiveDate: asOf,
         }
       : {
           entryType: 'opening_balance' as LedgerEntryType,
@@ -815,6 +816,7 @@ export class StudentAccountsService {
           description: `Opening balance — carry-forward as of ${asOf}${note ? ` (${note})` : ''}`,
           debit: amount,
           credit: 0,
+          effectiveDate: asOf,
         };
 
     const { ledgerEntries, items } = await this.buildCompositeLedgerTransactItems(
@@ -1094,6 +1096,7 @@ export class StudentAccountsService {
       description: string;
       debit: number;
       credit: number;
+      effectiveDate?: string;
     }>,
     context: RequestContext,
   ): Promise<{
@@ -1140,6 +1143,7 @@ export class StudentAccountsService {
           credit: input.credit,
           balance: runningBalance,
           date,
+          effectiveDate: input.effectiveDate,
         },
         context.userId,
         { at: nowIso, seq },

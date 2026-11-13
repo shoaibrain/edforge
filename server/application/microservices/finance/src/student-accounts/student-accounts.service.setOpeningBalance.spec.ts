@@ -755,5 +755,29 @@ describe('StudentAccountsService.setOpeningBalance — FIN-6.1 revision floor', 
       expect(mocks.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
     });
   });
+
+  describe('FIN-6.4 effectiveDate', () => {
+    it('a first set carries asOf as the entry effectiveDate', async () => {
+      const { service, mocks } = buildService();
+      mocks.dynamoDBClient.getItem.mockResolvedValueOnce(makeLookup()).mockResolvedValueOnce(makeAccount());
+
+      await service.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 5000, '2026-04-12', undefined, makeCtx());
+
+      const entry = mocks.dynamoDBClient.transactWrite.mock.calls[0][1][0].Put.Item;
+      expect(entry.effectiveDate).toBe('2026-04-12');
+      expect(entry.date).not.toBe('2026-04-12');
+    });
+
+    it('a revision carries the new asOf as its effectiveDate', async () => {
+      const { service, mocks } = buildService();
+      mocks.dynamoDBClient.getItem
+        .mockResolvedValueOnce(makeLookup())
+        .mockResolvedValueOnce(makeAccount({ balance: 5000, openingBalance: 5000, openingBalanceAsOf: '2026-04-12', version: 2 }));
+
+      await service.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 6000, '2026-04-10', undefined, makeCtx());
+
+      expect(mocks.dynamoDBClient.transactWrite.mock.calls[0][1][0].Put.Item.effectiveDate).toBe('2026-04-10');
+    });
+  });
 });
 

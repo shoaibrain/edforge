@@ -203,7 +203,10 @@ export type StudentLedgerEntry = z.infer<typeof studentLedgerEntrySchema>;
  * reconciles to `closingBalance` by construction.
  */
 export const statementLineSchema = z.object({
+  /** The day the entry was posted; statement periods select on it. */
   date: z.string(),
+  /** FIN-6.4: the day the charge belongs to when it differs, e.g. a previous balance's as-of date. */
+  effectiveDate: z.string().optional(),
   entryType: ledgerEntryTypeEnum,
   referenceId: z.string(),
   description: z.string(),
