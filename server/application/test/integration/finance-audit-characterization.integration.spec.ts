@@ -651,7 +651,7 @@ describe('finance audit characterization (real local DynamoDB)', () => {
      * F-05. Balances are IEEE doubles added without rounding. Two invoices of
      * 0.10 and 0.20, each paid in full, leave a balance that is not zero.
      */
-    it.failing('F-05 an account whose invoices are all paid has a balance of exactly zero', async () => {
+    it('F-05 an account whose invoices are all paid has a balance of exactly zero (fixed by FIN-3.10)', async () => {
       const s = await newStudent();
       const a = await issueInvoice(s, 0.1);
       const b = await issueInvoice(s, 0.2);
