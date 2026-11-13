@@ -76,8 +76,8 @@ describe('planProRate', () => {
       expect(mid.discounts).toHaveLength(1);
     });
 
-    it('a term label cannot place a month, so a joiner is refused rather than billed in full', () => {
-      const plan = planProRate([monthly], year, joined('2026-08-20'), label('First Term'));
+    it('a label that names no month or term cannot place a joiner, so it is refused rather than billed in full', () => {
+      const plan = planProRate([monthly], year, joined('2026-08-20'), label('Annual'));
       expect(plan.refusals).toEqual([expect.objectContaining({ reason: 'PERIOD_NOT_MAPPED' })]);
     });
   });
@@ -201,6 +201,71 @@ describe('quartersOf', () => {
         expect(plan.discounts).toHaveLength(1);
         expect(plan.notices).toEqual([]);
       }
+    });
+  });
+  describe('verification N3: the labels operators actually use', () => {
+    // BS 2083 runs from 2026-04-14; the year is the school's BS academic year.
+    const BS_YEAR = { startDate: '2026-04-14', endDate: '2027-04-13' };
+    const SHRAWAN_2083 = { kind: 'month', range: { start: '2026-07-17', end: '2026-08-16' } };
+    const q = (index: number) => ({ kind: 'quarter', index, range: quartersOf(BS_YEAR)[index - 1] });
+
+    it.each([
+      ['Shrawan 2083', SHRAWAN_2083],
+      ['साउन', SHRAWAN_2083],
+      ['Shrawn', SHRAWAN_2083],
+      ['Saun', SHRAWAN_2083],
+      ['श्रावण २०८३', SHRAWAN_2083],
+      ['2083 Shrawan', SHRAWAN_2083],
+      ['Shrawan 2083/84', SHRAWAN_2083],
+      ['Shrawan (2083)', SHRAWAN_2083],
+      ['2083-04', SHRAWAN_2083],
+      ['Magh', { kind: 'month', range: expect.objectContaining({ start: expect.stringMatching(/^2027-01/) }) }],
+      ['कात्तिक', { kind: 'month', range: expect.objectContaining({ start: expect.stringMatching(/^2026-10/) }) }],
+      ['Q1', q(1)],
+      ['Q1 2083', q(1)],
+      ['Term 1', q(1)],
+      ['Term I', q(1)],
+      ['Term-3', q(3)],
+      ['First Term', q(1)],
+      ['First Term 2083', q(1)],
+      ['1st Term', q(1)],
+      ['First Terminal', q(1)],
+      ['Second Quarter', q(2)],
+      ['Q3 (Oct-Dec)', q(3)],
+    ])('%s', (label, expected) => {
+      expect(billedPeriodOf(label, BS_YEAR)).toEqual(expected);
+    });
+
+    it.each([
+      ['Aug 26', { kind: 'month', range: { start: '2026-08-01', end: '2026-08-31' } }],
+      ['Aug 2026', { kind: 'month', range: { start: '2026-08-01', end: '2026-08-31' } }],
+      ['August', { kind: 'month', range: { start: '2026-08-01', end: '2026-08-31' } }],
+    ])('AD %s', (label, expected) => {
+      expect(billedPeriodOf(label, YEAR)).toEqual(expected);
+    });
+
+    it.each(['Annual', 'Lab-Shrawan 2083', 'Q5', 'Term V', 'Shrawan Magh', '   '])('%s is not a period', (label) => {
+      expect(billedPeriodOf(label, BS_YEAR)).toBeUndefined();
+    });
+  });
+
+  describe('verification N3: a monthly fee billed under a term label', () => {
+    const monthly: ProRateFee = { feeStructureId: 'fs-m', amount: 3000, frequency: 'monthly', proRateOnMidTermEntry: true };
+
+    it('in the term the student joined, only the join month is billed, from the join date', () => {
+      // Q3 of 2026 runs Jul 2 to Oct 1; joined 2026-08-17 (15 of August's 31 days remain).
+      const plan = planProRate([monthly], YEAR, joined('2026-08-17'), label('Q3'));
+      expect(plan.refusals).toEqual([]);
+      expect(plan.discounts).toEqual([
+        expect.objectContaining({ feeStructureId: 'fs-m', amount: 1548.39, reason: expect.stringContaining('the join month (2026-08-01 to 2026-08-31) only') }),
+      ]);
+    });
+
+    it('a later term bills in full; an earlier one is before joining', () => {
+      expect(planProRate([monthly], YEAR, joined('2026-08-17'), label('Q4')).discounts).toEqual([]);
+      expect(planProRate([monthly], YEAR, joined('2026-08-17'), label('Q1')).refusals).toEqual([
+        expect.objectContaining({ reason: 'BEFORE_JOINING', feeStructureIds: ['fs-m'] }),
+      ]);
     });
   });
 });
