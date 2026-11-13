@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import type { LedgerAuditPage, LedgerAuditQuery } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
@@ -8,6 +8,7 @@ import {
   ledgerAuditKeyPrefix,
 } from '../common/entities/finance-ledger-audit.entity';
 import { ledgerAuditEntityToDto } from '../common/mappers/ledger-audit.mapper';
+import { FinanceErrors } from '../common/errors/finance-errors';
 
 const DEFAULT_LIMIT = 50;
 
@@ -23,20 +24,21 @@ export class LedgerAuditService {
   async list(schoolId: string, query: LedgerAuditQuery, context: RequestContext): Promise<LedgerAuditPage> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const limit = query.limit ?? DEFAULT_LIMIT;
-    const startKey = decodeCursor(query.cursor);
+    const bySubject = Boolean(query.entityType && query.entityId);
+    const startKey = this.startKeyFor(schoolId, query, bySubject, context);
 
-    const page = query.entityType && query.entityId
-      ? await this.dynamoDBClient.query<LedgerAuditEntity>(
+    const page = await this.withCursorErrorsAs400(() => bySubject
+      ? this.dynamoDBClient.query<LedgerAuditEntity>(
           client,
           context.tenantId,
-          ledgerAuditKeyPrefix(query.entityType, query.entityId),
+          ledgerAuditKeyPrefix(query.entityType!, query.entityId!),
           'schoolId = :schoolId',
           { ':schoolId': schoolId },
           undefined,
           limit,
           startKey,
         )
-      : await this.dynamoDBClient.queryGSI<LedgerAuditEntity>(
+      : this.dynamoDBClient.queryGSI<LedgerAuditEntity>(
           client,
           'GSI1',
           GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
@@ -48,12 +50,53 @@ export class LedgerAuditService {
           limit,
           false,
           startKey,
-        );
+        ));
 
     return {
       items: page.items.map(ledgerAuditEntityToDto),
       ...(page.lastEvaluatedKey ? { lastEvaluatedKey: page.lastEvaluatedKey } : {}),
       hasMore: page.hasMore,
     };
+  }
+
+  /**
+   * A cursor is only valid for the query that produced it: same tenant, and
+   * the same subject (by sort-key prefix) or the same school feed. Anything
+   * else is refused as 400 INVALID_CURSOR instead of reaching DynamoDB.
+   */
+  private startKeyFor(
+    schoolId: string,
+    query: LedgerAuditQuery,
+    bySubject: boolean,
+    context: RequestContext,
+  ): Record<string, any> | undefined {
+    if (!query.cursor) return undefined;
+    const key = decodeCursor(query.cursor);
+    const fits = key && key.tenantId === context.tenantId && (bySubject
+      ? typeof key.entityKey === 'string'
+        && key.entityKey.startsWith(ledgerAuditKeyPrefix(query.entityType!, query.entityId!))
+      : key.gsi1pk === GSIKeyBuilder.schoolScope(context.tenantId, schoolId)
+        && typeof key.gsi1sk === 'string'
+        && key.gsi1sk.startsWith(LEDGER_AUDIT_GSI_PREFIX));
+    if (!fits) throw this.invalidCursor();
+    return key;
+  }
+
+  private async withCursorErrorsAs400<T>(run: () => Promise<T>): Promise<T> {
+    try {
+      return await run();
+    } catch (error: any) {
+      if (error?.name === 'ValidationException' && /starting key|ExclusiveStartKey/i.test(error?.message ?? '')) {
+        throw this.invalidCursor();
+      }
+      throw error;
+    }
+  }
+
+  private invalidCursor(): BadRequestException {
+    return new BadRequestException({
+      code: FinanceErrors.INVALID_CURSOR,
+      message: 'This page cursor does not belong to this list; start again from the first page',
+    });
   }
 }

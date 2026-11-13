@@ -94,7 +94,7 @@ describe('LedgerAuditService.list (FIN-4.7)', () => {
   });
 
   it('passes the cursor through and hands back the next one', async () => {
-    const start = { tenantId: TENANT, entityKey: 'AUDIT#FIN#PAYMENT#x#t#a' };
+    const start = { tenantId: TENANT, entityKey: `AUDIT#FIN#PAYMENT#${PAYMENT}#t#a` };
     const cursor = Buffer.from(JSON.stringify(start)).toString('base64');
     const { ddb, service } = build([row], { hasMore: true, lastEvaluatedKey: 'next' });
 
@@ -110,5 +110,39 @@ describe('LedgerAuditService.list (FIN-4.7)', () => {
     for (const key of ['tenantId', 'entityKey', 'gsi1pk', 'gsi1sk', 'gsi2pk', 'gsi2sk', 'version']) {
       expect(page.items[0]).not.toHaveProperty(key);
     }
+  });
+
+  describe('a cursor from another list is refused with 400 INVALID_CURSOR', () => {
+    const enc = (key: unknown) => Buffer.from(JSON.stringify(key)).toString('base64');
+    const refused = { response: { code: 'INVALID_CURSOR' } };
+
+    it("another subject's cursor on a subject history", async () => {
+      const { ddb, service } = build();
+      const cursor = enc({ tenantId: TENANT, entityKey: 'AUDIT#FIN#PAYMENT#other-payment#t#a' });
+      await expect(service.list(SCHOOL, { entityType: 'PAYMENT', entityId: PAYMENT, cursor }, ctx)).rejects.toMatchObject(refused);
+      expect(ddb.query).not.toHaveBeenCalled();
+    });
+
+    it("another school's feed cursor on this school's feed", async () => {
+      const { ddb, service } = build();
+      const cursor = enc({ tenantId: TENANT, entityKey: 'k', gsi1pk: `TENANT#${TENANT}#SCHOOL#other-school`, gsi1sk: 'FINANCE_AUDIT#t' });
+      await expect(service.list(SCHOOL, { cursor } as any, ctx)).rejects.toMatchObject(refused);
+      expect(ddb.queryGSI).not.toHaveBeenCalled();
+    });
+
+    it("another tenant's cursor, or one that is not a cursor at all", async () => {
+      const { service } = build();
+      const otherTenant = enc({ tenantId: 'tenant-2', entityKey: `AUDIT#FIN#PAYMENT#${PAYMENT}#t#a` });
+      await expect(service.list(SCHOOL, { entityType: 'PAYMENT', entityId: PAYMENT, cursor: otherTenant }, ctx)).rejects.toMatchObject(refused);
+      await expect(service.list(SCHOOL, { cursor: 'not-base64-json' } as any, ctx)).rejects.toMatchObject(refused);
+    });
+
+    it('a cursor DynamoDB still rejects becomes 400, not 500', async () => {
+      const { ddb, service } = build();
+      const err = Object.assign(new Error('The provided starting key does not match the range key predicate'), { name: 'ValidationException' });
+      ddb.queryGSI.mockRejectedValueOnce(err);
+      const cursor = enc({ tenantId: TENANT, entityKey: 'k', gsi1pk: `TENANT#${TENANT}#SCHOOL#${SCHOOL}`, gsi1sk: 'FINANCE_AUDIT#t' });
+      await expect(service.list(SCHOOL, { cursor } as any, ctx)).rejects.toMatchObject(refused);
+    });
   });
 });
