@@ -125,7 +125,9 @@ describe('StudentAccountsService.setOpeningBalance — PD.1.4', () => {
       expect(upd.ExpressionAttributeValues[':ob']).toBe(5000);
       expect(upd.ExpressionAttributeValues[':obAsOf']).toBe('2026-04-12');
       expect(upd.ExpressionAttributeValues[':obNote']).toBe('BS 2082 carry-forward');
-      expect(upd.ConditionExpression).toBe('#v = :currentVersion');
+      expect(upd.ConditionExpression).toBe(
+        '#v = :currentVersion AND (attribute_not_exists(openingBalanceSettled) OR openingBalanceSettled <= :ob)',
+      );
       expect(upd.ExpressionAttributeValues[':currentVersion']).toBe(1);
 
       expect(items[2].Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
@@ -542,5 +544,61 @@ describe('StudentAccountsService.setOpeningBalance — PD.1.4', () => {
         service.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 5000, '2026-04-12', undefined, makeCtx()),
       ).rejects.toThrow(ConflictException);
     });
+  });
+});
+
+describe('StudentAccountsService.setOpeningBalance — FIN-6.1 revision floor', () => {
+  it('a revision below what was collected ⇒ 409 OPENING_BALANCE_BELOW_SETTLED; nothing written', async () => {
+    const { service, mocks } = buildService();
+    mocks.dynamoDBClient.getItem
+      .mockResolvedValueOnce(makeLookup())
+      .mockResolvedValueOnce(makeAccount({
+        balance: 500,
+        totalPaid: 1500,
+        openingBalance: 2000,
+        openingBalanceSettled: 1500,
+        openingBalanceAsOf: '2026-04-12',
+        version: 3,
+      }));
+
+    await expect(
+      service.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 1000, '2026-04-12', undefined, makeCtx()),
+    ).rejects.toMatchObject({
+      status: 409,
+      response: { code: 'OPENING_BALANCE_BELOW_SETTLED', params: { requested: 1000, settled: 1500 } },
+    });
+    expect(mocks.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+    expect(mocks.dynamoDBClient.updateItem).not.toHaveBeenCalled();
+  });
+
+  it('a revision down to exactly what was collected is allowed', async () => {
+    const { service, mocks } = buildService();
+    mocks.dynamoDBClient.getItem
+      .mockResolvedValueOnce(makeLookup())
+      .mockResolvedValueOnce(makeAccount({
+        balance: 500,
+        totalPaid: 1500,
+        openingBalance: 2000,
+        openingBalanceSettled: 1500,
+        openingBalanceAsOf: '2026-04-12',
+        version: 3,
+      }));
+
+    await service.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 1500, '2026-04-12', undefined, makeCtx());
+    expect(mocks.dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
+  });
+
+  it('the account Update is conditional on settled ≤ the new amount (a concurrent settlement cannot slip in)', async () => {
+    const { service, mocks } = buildService();
+    mocks.dynamoDBClient.getItem
+      .mockResolvedValueOnce(makeLookup())
+      .mockResolvedValueOnce(makeAccount({ balance: 2000, openingBalance: 2000, openingBalanceAsOf: '2026-04-12', version: 2 }));
+
+    await service.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 1800, '2026-04-12', undefined, makeCtx());
+    const items = mocks.dynamoDBClient.transactWrite.mock.calls[0][1];
+    const upd = items.find((i: any) => i.Update && i.Update.Key.entityKey.startsWith('BILLING_ACCOUNT#')).Update;
+    expect(upd.ConditionExpression).toContain('#v = :currentVersion');
+    expect(upd.ConditionExpression).toContain('openingBalanceSettled <= :ob');
+    expect(upd.ExpressionAttributeValues[':ob']).toBe(1800);
   });
 });
