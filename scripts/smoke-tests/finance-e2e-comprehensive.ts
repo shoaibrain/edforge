@@ -482,9 +482,13 @@ async function main() {
         return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
       }
       const updated = res.data;
+      // An amount change re-versions the fee: the old id is deactivated and
+      // generation refuses it (FEE_STRUCTURE_NOT_BILLABLE), so bill the new one.
+      const previousId = tuitionFeeId;
+      tuitionFeeId = updated.feeStructureId || updated.id || tuitionFeeId;
       return {
         passed: updated.amount === 55000,
-        detail: `amount=${updated.amount}, version=${updated.version}`,
+        detail: `amount=${updated.amount}, version=${updated.version}, id ${previousId} → ${tuitionFeeId}`,
       };
     });
   }
@@ -509,8 +513,8 @@ async function main() {
   console.log(`  PHASE 2: ${currentPhase}`);
   console.log('═'.repeat(64));
 
-  // Step 8: Create scholarship discount
-  await runStep('Create scholarship discount (25% off tuition)', async () => {
+  // Step 8: Rule types generation does not apply are refused (FIN-2.21)
+  await runStep('Negative: scholarship discount rule — expect 400 DISCOUNT_RULE_TYPE_NOT_SUPPORTED', async () => {
     const res = await api.post(financePath('/discount-rules'), {
       name: 'Merit Scholarship - Top 10%',
       description: 'Awarded to students ranking in top 10% of their class in annual examinations',
@@ -521,19 +525,15 @@ async function main() {
       condition: { type: 'scholarship', scholarshipId: 'E2E-MERIT-001' },
       priority: 1,
     });
-
-    if ((res.status === 200 || res.status === 201) && res.data) {
-      scholarshipDiscountId = res.data.discountRuleId || res.data.id;
-      return { passed: !!scholarshipDiscountId, detail: `id=${scholarshipDiscountId}, 25% off tuition` };
-    }
-    return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
+    return {
+      passed: res.status === 400 && res.data?.code === 'DISCOUNT_RULE_TYPE_NOT_SUPPORTED',
+      detail: `status=${res.status} code=${res.data?.code}`,
+    };
   });
 
-  // Step 9: Create early payment discount
-  await runStep('Create early payment discount (NPR 1000 fixed)', async () => {
+  await runStep('Negative: early-payment discount rule — expect 400 DISCOUNT_RULE_TYPE_NOT_SUPPORTED', async () => {
     const res = await api.post(financePath('/discount-rules'), {
       name: 'Early Payment Discount (15-day)',
-      description: 'NPR 1000 discount for payments received 15 days before due date',
       academicYearId: ACADEMIC_YEAR_ID || 'default',
       type: 'fixed',
       value: 1000,
@@ -541,10 +541,47 @@ async function main() {
       condition: { type: 'early_payment', daysBefore: 15 },
       priority: 2,
     });
+    return {
+      passed: res.status === 400 && res.data?.code === 'DISCOUNT_RULE_TYPE_NOT_SUPPORTED',
+      detail: `status=${res.status} code=${res.data?.code}`,
+    };
+  });
 
+  // Step 9: Create sibling discount rules (the only type generation applies).
+  // minSiblings is set above any family this student has, so the rules exercise
+  // create and list without changing the invoice totals asserted below.
+  await runStep('Create sibling discount rule (25% off tuition)', async () => {
+    const res = await api.post(financePath('/discount-rules'), {
+      name: `Sibling Discount - Tuition #${RUN_ID}`,
+      description: `${SMOKE_MARKER} sibling rule exercised by the regression suite`,
+      academicYearId: ACADEMIC_YEAR_ID || 'default',
+      type: 'percentage',
+      value: 25,
+      applicableFeeTypes: ['tuition'],
+      condition: { type: 'sibling', minSiblings: 9 },
+      priority: 1,
+    });
+    if ((res.status === 200 || res.status === 201) && res.data) {
+      scholarshipDiscountId = res.data.discountRuleId || res.data.id;
+      return { passed: !!scholarshipDiscountId, detail: `id=${scholarshipDiscountId}, 25% off tuition, minSiblings=9` };
+    }
+    return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
+  });
+
+  await runStep('Create sibling discount rule (NPR 1000 fixed)', async () => {
+    const res = await api.post(financePath('/discount-rules'), {
+      name: `Sibling Discount - Fixed #${RUN_ID}`,
+      description: `${SMOKE_MARKER} sibling rule exercised by the regression suite`,
+      academicYearId: ACADEMIC_YEAR_ID || 'default',
+      type: 'fixed',
+      value: 1000,
+      applicableFeeTypes: ['tuition', 'exam'],
+      condition: { type: 'sibling', minSiblings: 9 },
+      priority: 2,
+    });
     if ((res.status === 200 || res.status === 201) && res.data) {
       earlyPaymentDiscountId = res.data.discountRuleId || res.data.id;
-      return { passed: !!earlyPaymentDiscountId, detail: `id=${earlyPaymentDiscountId}, NPR 1000 fixed` };
+      return { passed: !!earlyPaymentDiscountId, detail: `id=${earlyPaymentDiscountId}, NPR 1000 fixed, minSiblings=9` };
     }
     return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
   });
