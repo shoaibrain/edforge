@@ -83,6 +83,11 @@ Each decision gives today's behaviour, the proposed V1 rule, and the plan tasks 
   - Audit rows and finance logs are kept for 7 years (a common requirement for financial records;
     confirm the local legal minimum).
   - The immutability mechanism is chosen in an ADR (FIN-4.10).
+- **Reading the rows:** one money action has one row that carries its amount. A price-reduced refund
+  (D-3) also writes `invoice.charge_adjusted` on the invoice's own trail, marked
+  `after.derivedFrom: 'payment.refunded'`. Its amount is the same money as the `payment.refunded`
+  row, so a report that adds up audit amounts skips rows with `derivedFrom`: summing both counts the
+  refund twice.
 - **Implements:** FIN-4.1–4.11.
 
 ### D-13 — A separate non-production stack
