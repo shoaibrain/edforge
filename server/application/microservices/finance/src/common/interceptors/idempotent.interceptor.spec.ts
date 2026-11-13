@@ -302,6 +302,21 @@ describe('IdempotentInterceptor (Sprint 0.2 — two-phase claim)', () => {
         ).rejects.toMatchObject({ response: { code: 'IDEMPOTENCY_KEY_REUSED' } });
       });
 
+      it('same key + same body with a different query string → 409 IDEMPOTENCY_KEY_REUSED', async () => {
+        dynamoDBClient.getItem.mockResolvedValueOnce(rowFor(null, 'completed'));
+        const asyncReq = { ...reqWith('school-x', { studentId: 's1', amount: 500 }), query: { async: 'true' } };
+        await expect(
+          firstValueFrom(interceptor.intercept(ctxFor(asyncReq, makeRes()), { handle: () => of('') })),
+        ).rejects.toMatchObject({ response: { code: 'IDEMPOTENCY_KEY_REUSED' } });
+      });
+
+      it('an empty query hashes like no query, so ordinary retries still replay', async () => {
+        dynamoDBClient.getItem.mockResolvedValueOnce(rowFor(null, 'completed'));
+        const req = { ...reqWith('school-x', { studentId: 's1', amount: 500 }), query: {} };
+        const result = await lastValueFrom(interceptor.intercept(ctxFor(req, makeRes()), { handle: () => of('never') }));
+        expect(result).toEqual({ id: 'inv-1' });
+      });
+
       it('a pending claim for a different request is REUSED, not IN_FLIGHT', async () => {
         dynamoDBClient.getItem.mockResolvedValueOnce(rowFor(null, 'pending'));
         await expect(

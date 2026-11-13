@@ -175,8 +175,11 @@ export class IdempotentInterceptor implements NestInterceptor {
 
     const routeKey = `${req.method} ${req.route?.path ?? req.url}`;
     // The route pattern alone would let one key replay across schools or
-    // payloads; the hash binds the key to this exact request.
-    const hash = requestHash({ params: req.params ?? {}, body: req.body ?? null });
+    // payloads; the hash binds the key to this exact request. The query is
+    // part of it (bulk-generate's ?async=true answers in another shape), and
+    // is left out when empty so the common case hashes as before.
+    const query = req.query && Object.keys(req.query).length > 0 ? req.query : undefined;
+    const hash = requestHash({ params: req.params ?? {}, query, body: req.body ?? null });
     const client = await this.dynamoDBClient.getClient(tenantId, jwtToken);
     const entityKey = EntityKeyBuilder.idempotencyKey(userId, rawKey);
 
