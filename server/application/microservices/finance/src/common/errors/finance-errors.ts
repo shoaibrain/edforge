@@ -140,6 +140,10 @@ export const FinanceErrors = {
   ADJUSTMENT_EXCEEDS_AMOUNT_DUE: 'ADJUSTMENT_EXCEEDS_AMOUNT_DUE',
   // FIN-5.7 — a "price reduced" refund needs a payment that went to one invoice.
   REFUND_ADJUSTMENT_SINGLE_INVOICE_ONLY: 'REFUND_ADJUSTMENT_SINGLE_INVOICE_ONLY',
+  // A cancel or write-off that must say why (FIN-5.10 part-paid write-off; FIN-5.3 all).
+  STATUS_CHANGE_REASON_REQUIRED: 'STATUS_CHANGE_REASON_REQUIRED',
+  // D-9 — a part-paid write-off needs a Principal or TenantAdmin.
+  WRITE_OFF_APPROVER_REQUIRED: 'WRITE_OFF_APPROVER_REQUIRED',
   // A refund request is completed only after its payment was refunded.
   REFUND_REQUEST_PAYMENT_NOT_REFUNDED: 'REFUND_REQUEST_PAYMENT_NOT_REFUNDED',
 
