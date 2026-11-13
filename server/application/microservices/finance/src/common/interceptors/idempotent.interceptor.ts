@@ -273,6 +273,18 @@ export class IdempotentInterceptor implements NestInterceptor {
         return of(parsed);
       }
 
+      // The handler wrote its resource but the response was lost (a 5xx after
+      // the commit): never run it again under this key.
+      if (existing.committedResourceId) {
+        throw new ConflictException({
+          code: 'IDEMPOTENCY_REQUEST_COMMITTED',
+          message:
+            'The request with this Idempotency-Key was already carried out; its response was lost. '
+            + 'Open the created record instead of sending it again.',
+          resourceId: existing.committedResourceId,
+        });
+      }
+
       // status === 'pending': in flight, unless its invocation is long gone.
       const claimedMs = Date.parse(existing.claimedAt ?? existing.createdAt ?? '');
       const stale = Number.isFinite(claimedMs) && Date.now() - claimedMs > PENDING_TAKEOVER_SECONDS * 1000;
@@ -313,6 +325,10 @@ export class IdempotentInterceptor implements NestInterceptor {
         });
       throw capErr;
     }
+
+    // A handler that writes a resource records its commit on this claim, in
+    // the same transaction (see `IdempotencyKeyEntity.committedResourceId`).
+    req.idempotencyClaim = { entityKey, claimedAt: pending.claimedAt };
 
     // ─── Phase 2: EXECUTE + Phase 3: FINALIZE ───────────────────
     return next.handle().pipe(

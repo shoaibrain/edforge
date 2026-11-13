@@ -61,6 +61,13 @@ export interface IdempotencyKeyEntity extends BaseEntity {
   responseBody: string;
   /** ISO-8601 timestamp recorded when the row was first PUT (claim acquired). */
   claimedAt: string;
+  /**
+   * Set in the same transaction as the resource a handler writes (the invoice
+   * on `POST invoices`): the create committed even if the response was lost,
+   * so a stale claim is never taken over and run a second time.
+   */
+  committedResourceId?: string;
+  committedAt?: string;
   /** Epoch seconds — DDB TTL attribute. MUST be named `ttl` to match `timeToLiveAttribute: 'ttl'` in ecs-dynamodb.ts:40. PR #361 fix-up. */
   ttl: number;
 }

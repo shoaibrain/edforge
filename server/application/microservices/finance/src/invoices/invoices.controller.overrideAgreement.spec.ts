@@ -91,6 +91,19 @@ describe('InvoicesController.generate — overrideAgreement billing:manage gate 
     );
   });
 
+  it('verification N4: the idempotency claim reaches the service, so the create records its commit on it', async () => {
+    const { controller, invoicesService } = makeController();
+    const claim = { entityKey: 'IDEMPOTENCY#u#k', claimedAt: '2026-11-13T00:00:00.000Z' };
+
+    await controller.generate(SCHOOL_ID, dto(), tenant('TenantAdmin'), { ...req, idempotencyClaim: claim });
+
+    expect(invoicesService.generate).toHaveBeenCalledWith(
+      SCHOOL_ID,
+      expect.anything(),
+      expect.objectContaining({ idempotencyClaim: claim }),
+    );
+  });
+
   it('overrideAgreement + TenantAdmin → RBAC bypass, no permission round-trip', async () => {
     const { controller, invoicesService, identityClient } = makeController();
 
