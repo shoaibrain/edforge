@@ -1,7 +1,8 @@
-import { aws_cognito, type StackProps, Tags } from 'aws-cdk-lib';
+import { aws_cognito, aws_ssm, Stack, type StackProps, Tags } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { type IdentityDetails } from '../interfaces/identity-details';
 import { isProdAccount } from '../utilities/account-guards';
+import { tenantIdpParameterName } from '../utilities/tenant-idp-parameter';
 
 interface IdentityProviderStackProps extends StackProps {
   tenantId: string
@@ -251,5 +252,15 @@ export class IdentityProvider extends Construct {
         appClientId: this.tenantUserPoolClient.userPoolClientId
       }
     };
+
+    // FIN-H.3: the shared API authorizer accepts only the pools and clients published here.
+    new aws_ssm.StringParameter(this, 'TrustedIdpParameter', {
+      parameterName: tenantIdpParameterName(Stack.of(this).stackName),
+      stringValue: Stack.of(this).toJsonString({
+        userPoolId: this.tenantUserPool.userPoolId,
+        appClientId: this.tenantUserPoolClient.userPoolClientId,
+      }),
+      description: 'User pool and app client the tenant API authorizer accepts tokens from',
+    });
   }
 }

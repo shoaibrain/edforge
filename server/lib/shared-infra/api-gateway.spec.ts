@@ -12,7 +12,7 @@ import { PythonLayerVersion } from '@aws-cdk/aws-lambda-python-alpha';
 import * as path from 'path';
 import { ApiGateway } from './api-gateway';
 
-function synth() {
+function synth(issuerCheck?: 'warn' | 'enforce') {
   // An empty bundling-stacks list makes CDK stage placeholder assets for the
   // Python function and layer instead of invoking Docker.
   const app = new cdk.App({ context: { 'aws:cdk:bundling-stacks': [] } });
@@ -29,6 +29,7 @@ function synth() {
     apiKeyBasicTier: { apiKeyId: 'basic-key-id', value: 'basic-key' },
     apiKeyAdvancedTier: { apiKeyId: 'advanced-key-id', value: 'advanced-key' },
     apiKeyPremiumTier: { apiKeyId: 'premium-key-id', value: 'premium-key' },
+    ...(issuerCheck ? { issuerCheck } : {}),
   });
   return { construct, template: Template.fromStack(stack) };
 }
@@ -74,5 +75,38 @@ describe('ApiGateway construct — shared tenant authorizer only (C6.3)', () => 
   it('keeps 30-day retention on the authorizer log group and nothing else to retain', () => {
     template.resourceCountIs('Custom::LogRetention', 1);
     template.hasResourceProperties('Custom::LogRetention', { RetentionInDays: 30 });
+  });
+
+  it('tells the authorizer where the trusted pools are published, in warn mode by default (FIN-H.3)', () => {
+    const fn = Object.values(template.findResources('AWS::Lambda::Function'))
+      .map((r) => r.Properties)
+      .find((p) => p.Environment?.Variables?.IDP_DETAILS);
+    expect(JSON.parse(fn.Environment.Variables.IDP_DETAILS)).toEqual({
+      name: 'Cognito',
+      trustedIdpParameterPath: '/edforge/tenant-idp/',
+      issuerCheck: 'warn',
+    });
+  });
+
+  it('lets the authorizer read only the trusted IdP path from SSM', () => {
+    const statements = Object.values(template.findResources('AWS::IAM::Role'))
+      .flatMap((r) => Object.values(r.Properties.Policies ?? []))
+      .flatMap((p: any) => p.PolicyDocument.Statement);
+    const ssm = statements.filter((s: any) => JSON.stringify(s.Action).includes('ssm:'));
+    expect(ssm).toHaveLength(1);
+    expect(ssm[0].Action).toBe('ssm:GetParametersByPath');
+    const resources = JSON.stringify(ssm[0].Resource);
+    expect(resources).toContain(':parameter/edforge/tenant-idp');
+    expect(resources).toContain(':parameter/edforge/tenant-idp/*');
+  });
+});
+
+describe('ApiGateway construct — issuer check mode', () => {
+  it('passes enforce through when asked', () => {
+    const { template } = synth('enforce');
+    const fn = Object.values(template.findResources('AWS::Lambda::Function'))
+      .map((r) => r.Properties)
+      .find((p) => p.Environment?.Variables?.IDP_DETAILS);
+    expect(JSON.parse(fn.Environment.Variables.IDP_DETAILS).issuerCheck).toBe('enforce');
   });
 });

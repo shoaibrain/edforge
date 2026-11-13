@@ -1,23 +1,17 @@
-import { extractClaims, AuthorizationError } from './jwt-claims';
+import { claimsFromAuthorizer, AuthorizationError } from './jwt-claims';
 
-function makeToken(payload: Record<string, unknown>): string {
-  const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
-  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const sig = 'sig';
-  return `${header}.${body}.${sig}`;
-}
+const context = {
+  principalId: 'user-a',
+  sub: 'user-a',
+  tenantId: 'tenant-1',
+  email: 'user@x.com',
+  userRole: 'TenantAdmin',
+  tenantTier: 'BASIC',
+};
 
-describe('extractClaims', () => {
-  it('parses a valid Bearer JWT into typed claims', () => {
-    const token = makeToken({
-      sub: 'user-a',
-      'custom:tenantId': 'tenant-1',
-      email: 'user@x.com',
-      'custom:userRole': 'TenantAdmin',
-      'custom:tenantTier': 'BASIC',
-    });
-    const claims = extractClaims(`Bearer ${token}`);
-    expect(claims).toEqual({
+describe('claimsFromAuthorizer', () => {
+  it('reads the verified claims the authorizer passes in its context', () => {
+    expect(claimsFromAuthorizer(context)).toEqual({
       userId: 'user-a',
       tenantId: 'tenant-1',
       email: 'user@x.com',
@@ -26,33 +20,32 @@ describe('extractClaims', () => {
     });
   });
 
-  it('throws on missing header', () => {
-    expect(() => extractClaims(undefined)).toThrow(AuthorizationError);
+  it('falls back to principalId for the user id', () => {
+    const { sub: _sub, ...noSub } = context;
+    expect(claimsFromAuthorizer(noSub).userId).toBe('user-a');
   });
 
-  it('throws on malformed header (no Bearer)', () => {
-    expect(() => extractClaims('Basic abc')).toThrow(AuthorizationError);
+  it('defaults role and tier, and an absent email to empty', () => {
+    expect(claimsFromAuthorizer({ sub: 'u', tenantId: 't' })).toEqual({
+      userId: 'u',
+      tenantId: 't',
+      email: '',
+      globalRole: 'TenantUser',
+      tenantTier: 'BASIC',
+    });
   });
 
-  it('throws on malformed JWT (not 3 segments)', () => {
-    expect(() => extractClaims('Bearer abc.def')).toThrow(AuthorizationError);
+  it('refuses a request without authorizer context', () => {
+    expect(() => claimsFromAuthorizer(undefined)).toThrow(AuthorizationError);
+    expect(() => claimsFromAuthorizer(null)).toThrow(/Missing authorizer context/);
   });
 
-  it('throws when sub claim is missing', () => {
-    const token = makeToken({ 'custom:tenantId': 't1' });
-    expect(() => extractClaims(`Bearer ${token}`)).toThrow(/sub/);
+  it('refuses context without sub or tenantId', () => {
+    expect(() => claimsFromAuthorizer({ tenantId: 't' })).toThrow(/sub/);
+    expect(() => claimsFromAuthorizer({ sub: 'u' })).toThrow(/tenantId/);
   });
 
-  it('throws when custom:tenantId is missing', () => {
-    const token = makeToken({ sub: 'u1' });
-    expect(() => extractClaims(`Bearer ${token}`)).toThrow(/tenantId/);
-  });
-
-  it('defaults globalRole and tenantTier when unset', () => {
-    const token = makeToken({ sub: 'u1', 'custom:tenantId': 't1' });
-    const claims = extractClaims(`Bearer ${token}`);
-    expect(claims.globalRole).toBe('TenantUser');
-    expect(claims.tenantTier).toBe('BASIC');
-    expect(claims.email).toBe('');
+  it('ignores the Authorization header entirely', () => {
+    expect(() => claimsFromAuthorizer({ Authorization: 'Bearer x.y.z' } as never)).toThrow(AuthorizationError);
   });
 });

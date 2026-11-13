@@ -81,6 +81,7 @@ def lambda_handler(event, context):
         tenant_id = response["custom:tenantId"]
         user_role = response["custom:userRole"]
         tenant_tier = response.get("custom:tenantTier", "basic")
+        email = response.get("email", "")
 
     if (tenant_tier.upper() == utils.TenantTier.PREMIUM.value.upper()):
         api_key = get_api_key_value(premium_tier_api_key_id)
@@ -156,7 +157,13 @@ def lambda_handler(event, context):
         'idpDetials': str(idp_details),
         'apiKey': api_key,
         'userRole': user_role,
-        'corsOrigin': cors_origin
+        'corsOrigin': cors_origin,
+        # Verified claims for integrations that need more than the above
+        # (analytics reads these instead of decoding the token itself).
+        'sub': principal_id,
+        'tenantId': tenant_id,
+        'tenantTier': tenant_tier,
+        'email': email
     }
 
     authResponse['context'] = context
