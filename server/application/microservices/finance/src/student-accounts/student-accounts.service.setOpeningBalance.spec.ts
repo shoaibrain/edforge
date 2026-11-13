@@ -234,12 +234,14 @@ describe('StudentAccountsService.setOpeningBalance — PD.1.4', () => {
       expect(result.isRevision).toBe(true);
     });
 
-    it('new amount < old ⇒ adjustment ledger entry with positive credit, balance -= |delta|', async () => {
+    it('new amount < old ⇒ adjustment with a negative debit, balance -= |delta|, totalPaid and lastPaymentDate untouched (FIN-6.2)', async () => {
       const { service, mocks } = buildService();
       mocks.dynamoDBClient.getItem
         .mockResolvedValueOnce(makeLookup())
         .mockResolvedValueOnce(makeAccount({
           balance: 5000,
+          totalPaid: 700,
+          lastPaymentDate: '2026-04-01',
           openingBalance: 5000,
           openingBalanceAsOf: '2026-04-12',
           version: 2,
@@ -256,16 +258,19 @@ describe('StudentAccountsService.setOpeningBalance — PD.1.4', () => {
 
       const items = mocks.dynamoDBClient.transactWrite.mock.calls[0][1];
       expect(items[0].Put.Item.entryType).toBe('adjustment');
-      expect(items[0].Put.Item.debit).toBe(0);
-      expect(items[0].Put.Item.credit).toBe(2000);
+      expect(items[0].Put.Item.debit).toBe(-2000);
+      expect(items[0].Put.Item.credit).toBe(0);
 
       const upd = items[1].Update;
       expect(upd.ExpressionAttributeValues[':newBalance']).toBe(3000); // 5000 − 2000
+      expect(upd.ExpressionAttributeValues[':newTotalPaid']).toBe(700);
+      expect(upd.UpdateExpression).not.toContain('lastPaymentDate');
+      expect(upd.ExpressionAttributeValues).not.toHaveProperty(':payDate');
       expect(result.account.balance).toBe(3000);
       expect(result.account.openingBalance).toBe(3000);
     });
 
-    it('a revision delta is exact to the paisa: 100.30 → 50.10 stores a credit of exactly 50.2', async () => {
+    it('a revision delta is exact to the paisa: 100.30 → 50.10 stores a debit of exactly -50.2', async () => {
       const { service, mocks } = buildService();
       mocks.dynamoDBClient.getItem
         .mockResolvedValueOnce(makeLookup())
@@ -279,13 +284,13 @@ describe('StudentAccountsService.setOpeningBalance — PD.1.4', () => {
       await service.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 50.1, '2026-04-15', undefined, makeCtx());
 
       const items = mocks.dynamoDBClient.transactWrite.mock.calls[0][1];
-      expect(items[0].Put.Item.debit).toBe(0);
-      expect(items[0].Put.Item.credit).toBe(50.2);
+      expect(items[0].Put.Item.debit).toBe(-50.2);
+      expect(items[0].Put.Item.credit).toBe(0);
       expect(items[1].Update.ExpressionAttributeValues[':newBalance']).toBe(50.1);
       expect(items[2].Put.Item.amount).toBe(-50.2);
     });
 
-    it('revision down to 0 ⇒ allowed; full credit; openingBalance becomes 0 (not undefined)', async () => {
+    it('revision down to 0 ⇒ allowed; the full amount as a negative debit; openingBalance becomes 0 (not undefined)', async () => {
       const { service, mocks } = buildService();
       mocks.dynamoDBClient.getItem
         .mockResolvedValueOnce(makeLookup())
@@ -299,7 +304,8 @@ describe('StudentAccountsService.setOpeningBalance — PD.1.4', () => {
       const result = await service.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 0, '2026-04-15', undefined, makeCtx());
 
       const items = mocks.dynamoDBClient.transactWrite.mock.calls[0][1];
-      expect(items[0].Put.Item.credit).toBe(5000);
+      expect(items[0].Put.Item.debit).toBe(-5000);
+      expect(items[0].Put.Item.credit).toBe(0);
       expect(result.account.openingBalance).toBe(0);
       expect(result.account.balance).toBe(0);
     });

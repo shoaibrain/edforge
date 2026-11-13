@@ -778,8 +778,10 @@ export class StudentAccountsService {
           entryType: 'adjustment' as LedgerEntryType,
           referenceId,
           description: `Opening balance revision: ${oldAmount} to ${amount}${note ? ` (${note})` : ''}`,
-          debit: Math.max(delta, 0),
-          credit: Math.max(-delta, 0),
+          // FIN-6.2 (F-04): a downward revision is a negative debit, as cancel
+          // is. A credit would count the reduction as money received.
+          debit: delta,
+          credit: 0,
         }
       : {
           entryType: 'opening_balance' as LedgerEntryType,

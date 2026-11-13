@@ -770,6 +770,28 @@ describe('finance audit characterization (real local DynamoDB)', () => {
         expect(await reconcileStudent(s)).toEqual([]);
       }
     });
+
+    it('FIN-6.2: revising 2,000 down to 1,800 after 1,500 collected posts a negative debit; totalPaid unchanged', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 1000);
+      await accounts.setOpeningBalance(SCHOOL, s.accountId, 2000, '2026-10-29', undefined, ctx);
+      await pay(inv, 2500);
+      const before = await s.account();
+
+      await expect(
+        accounts.setOpeningBalance(SCHOOL, s.accountId, 1000, '2026-10-29', undefined, ctx),
+      ).rejects.toMatchObject({ response: { code: 'OPENING_BALANCE_BELOW_SETTLED' } });
+      await accounts.setOpeningBalance(SCHOOL, s.accountId, 1800, '2026-10-29', 'Previous school corrected its figure', ctx);
+
+      const after = await s.account();
+      expect(after).toMatchObject({ openingBalance: 1800, openingBalanceSettled: 1500, balance: 300 });
+      expect(after.totalPaid).toBe(before.totalPaid);
+      expect(after.lastPaymentDate).toBe(before.lastPaymentDate);
+      const revision = (await s.ledger()).filter(e => e.entryType === 'adjustment' && e.referenceId === `OPENING#${s.accountId}`);
+      expect(revision).toEqual([expect.objectContaining({ debit: -200, credit: 0 })]);
+      await assertBooks({ doc: docClient, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId: s.studentId });
+      expect(await reconcileStudent(s)).toEqual([]);
+    });
   });
 
   // ──────────────────────────────────────────────────────────────────────────
