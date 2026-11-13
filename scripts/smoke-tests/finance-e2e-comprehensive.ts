@@ -1104,13 +1104,13 @@ async function main() {
         amount: 500,
       });
 
-      if (res.status !== 400) {
-        return { passed: false, detail: `expected 400, got ${res.status}: ${truncate(JSON.stringify(res.data), 300)}` };
+      if (res.status !== 404) {
+        return { passed: false, detail: `expected 404, got ${res.status}: ${truncate(JSON.stringify(res.data), 300)}` };
       }
       if (res.data?.code !== 'CHARGE_ADJUSTMENTS_DISABLED') {
         return { passed: false, detail: `expected code CHARGE_ADJUSTMENTS_DISABLED, got ${res.data?.code}` };
       }
-      return { passed: true, detail: '400 CHARGE_ADJUSTMENTS_DISABLED' };
+      return { passed: true, detail: '404 CHARGE_ADJUSTMENTS_DISABLED' };
     });
   } else {
     skipStep('Apply credit note to invoice 2 — refused', 'Credit note or invoice 2 not available');

@@ -12,9 +12,13 @@ import { creditNoteEntityToDto } from '../common/mappers/credit-note.mapper';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { cmpMoney, subMoney } from '../common/utils/money';
+import { localIsoDate } from '../common/utils/local-date.util';
 import { InvoicesService } from '../invoices/invoices.service';
 import { AuditLoggerService, AuditAction } from '@app/logger';
+import { creditNoteCreateTypeEnum } from '@aibrains/shared-types';
 import type { CreditNote, CreateCreditNoteDto, ApplyCreditNoteDto, InvoiceAdjustment } from '@aibrains/shared-types';
+
+const APPLICABLE_TYPES: ReadonlySet<string> = new Set(creditNoteCreateTypeEnum.options);
 
 @Injectable()
 export class CreditNotesService {
@@ -196,9 +200,10 @@ export class CreditNotesService {
    * the same write, with its own `credit_note.applied` audit row. Payments
    * respect `amountCredited`, so a later payment no longer erases the credit.
    *
-   * Off unless FINANCE_CHARGE_ADJUSTMENTS_ENABLED is "true"; the route stays
-   * registered either way, so a refusal is a domain error, not API Gateway's
-   * opaque 403.
+   * Only a scholarship, grant or fee_waiver note applies, between its
+   * effectiveDate and expiryDate (the school's today), in the invoice's
+   * currency. Off unless FINANCE_CHARGE_ADJUSTMENTS_ENABLED is "true": 404
+   * CHARGE_ADJUSTMENTS_DISABLED, as for a charge adjustment.
    */
   async apply(
     schoolId: string,
@@ -211,7 +216,7 @@ export class CreditNotesService {
         `apply refused (disabled): creditNote=${creditNoteId} invoice=${dto.invoiceId} ` +
           `school=${schoolId} user=${context.userId}`,
       );
-      throw new BadRequestException({
+      throw new NotFoundException({
         code: FinanceErrors.CHARGE_ADJUSTMENTS_DISABLED,
         message: 'Applying a credit note to an invoice is not enabled. Credit notes can still be created, viewed and cancelled.',
       });
@@ -237,6 +242,28 @@ export class CreditNotesService {
         params: { amount: dto.amount, remainingAmount: note.remainingAmount },
       });
     }
+    if (!APPLICABLE_TYPES.has(note.type)) {
+      throw new BadRequestException({
+        code: FinanceErrors.CREDIT_NOTE_TYPE_NOT_APPLICABLE,
+        message: `A ${note.type} credit note cannot be applied to an invoice.`,
+        params: { type: note.type },
+      });
+    }
+    const today = localIsoDate(await this.identityClient.getTenantTimezone(context));
+    if (note.effectiveDate > today) {
+      throw new BadRequestException({
+        code: FinanceErrors.CREDIT_NOTE_NOT_EFFECTIVE,
+        message: `Credit note ${creditNoteId} takes effect on ${note.effectiveDate}.`,
+        params: { effectiveDate: note.effectiveDate, today },
+      });
+    }
+    if (note.expiryDate && note.expiryDate < today) {
+      throw new BadRequestException({
+        code: FinanceErrors.CREDIT_NOTE_EXPIRED,
+        message: `Credit note ${creditNoteId} expired on ${note.expiryDate}.`,
+        params: { expiryDate: note.expiryDate, today },
+      });
+    }
 
     const { invoice, account } = await this.invoicesService.readAdjustableInvoice(
       schoolId,
@@ -248,6 +275,13 @@ export class CreditNotesService {
           throw new BadRequestException({
             code: FinanceErrors.CREDIT_NOTE_STUDENT_MISMATCH,
             message: `Credit note ${creditNoteId} belongs to another student than invoice ${target.invoiceNumber}.`,
+          });
+        }
+        if (target.currency !== note.currency) {
+          throw new BadRequestException({
+            code: FinanceErrors.CREDIT_NOTE_CURRENCY_MISMATCH,
+            message: `Credit note ${creditNoteId} is in ${note.currency}; invoice ${target.invoiceNumber} is in ${target.currency}.`,
+            params: { creditNoteCurrency: note.currency, invoiceCurrency: target.currency },
           });
         }
       },

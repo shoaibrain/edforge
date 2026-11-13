@@ -69,7 +69,7 @@ export class CreditNotesController {
 
   @Post(':id/apply')
   @UseGuards(PermissionGuard, FinanceStaffGuard)
-  @RequirePermission({ resource: 'billing', action: 'edit', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'billing', action: 'manage', schoolIdParam: 'schoolId' })
   async apply(
     @Param('schoolId') schoolId: string,
     @Param('id') creditNoteId: string,

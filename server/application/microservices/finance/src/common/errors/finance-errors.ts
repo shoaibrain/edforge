@@ -136,6 +136,14 @@ export const FinanceErrors = {
   CREDIT_NOTE_BALANCE_EXCEEDED: 'CREDIT_NOTE_BALANCE_EXCEEDED',
   // A credit note applies only to its own student's invoices.
   CREDIT_NOTE_STUDENT_MISMATCH: 'CREDIT_NOTE_STUDENT_MISMATCH',
+  // A credit note applies only in the invoice's currency.
+  CREDIT_NOTE_CURRENCY_MISMATCH: 'CREDIT_NOTE_CURRENCY_MISMATCH',
+  // Before its effectiveDate, in the school's time zone.
+  CREDIT_NOTE_NOT_EFFECTIVE: 'CREDIT_NOTE_NOT_EFFECTIVE',
+  // After its expiryDate, in the school's time zone.
+  CREDIT_NOTE_EXPIRED: 'CREDIT_NOTE_EXPIRED',
+  // V1 applies only scholarship, grant and fee_waiver notes.
+  CREDIT_NOTE_TYPE_NOT_APPLICABLE: 'CREDIT_NOTE_TYPE_NOT_APPLICABLE',
   // FIN-5.5 — charge adjustments are off (FINANCE_CHARGE_ADJUSTMENTS_ENABLED).
   CHARGE_ADJUSTMENTS_DISABLED: 'CHARGE_ADJUSTMENTS_DISABLED',
   // Only an issued, partially paid or overdue invoice's charge can be lowered.
