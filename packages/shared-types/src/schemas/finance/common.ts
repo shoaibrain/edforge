@@ -148,7 +148,9 @@ export function moneyAmount(opts: { allowZero?: boolean } = {}) {
   const base = opts.allowZero ? z.number().nonnegative() : z.number().positive();
   return base
     .max(10_000_000)
-    .refine(isTwoDecimalAmount, 'Amounts can have at most two decimal places (whole paisa).');
+    .refine(isTwoDecimalAmount, 'Amounts can have at most two decimal places (whole paisa).')
+    // Float noise passes the refine (0.1 + 0.2), so store the paisa value.
+    .transform((value) => Math.round(Number((value * 100).toPrecision(12))) / 100);
 }
 
 /** Positive monetary amount (NPR, max 10 million) */
