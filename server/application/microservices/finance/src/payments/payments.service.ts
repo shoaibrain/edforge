@@ -3118,13 +3118,32 @@ export class PaymentsService {
   /**
    * A replayed payment answers with what the invoice owes NOW (FIN-3.5):
    * the cashier must see the truth, not the figure at the first attempt.
-   * Best-effort: a failed read leaves the field out and the client re-reads.
+   * A multi-target payment answers per invoice, as the first response did.
+   * Best-effort: a failed read leaves the fields out and the client re-reads.
    */
   private async withCurrentAmountDue(schoolId: string, payment: Payment, context: RequestContext): Promise<Payment> {
-    if (!payment.invoiceId) return payment;
+    const invoiceIds = payment.invoiceId
+      ? [payment.invoiceId]
+      : [
+          ...new Set(
+            (payment.applications ?? [])
+              .filter((a): a is InvoiceLeg => a.targetType === 'invoice')
+              .map((a) => a.invoiceId),
+          ),
+        ];
+    if (invoiceIds.length === 0) return payment;
     try {
-      const invoice = await this.invoicesService.getEntity(schoolId, payment.invoiceId, context);
-      return { ...payment, invoiceAmountDue: invoice.amountDue };
+      const invoiceAmountsDue = await Promise.all(
+        invoiceIds.map(async (invoiceId) => {
+          const invoice = await this.invoicesService.getEntity(schoolId, invoiceId, context);
+          return { invoiceId, amountDue: invoice.amountDue };
+        }),
+      );
+      return {
+        ...payment,
+        invoiceAmountsDue,
+        ...(invoiceAmountsDue.length === 1 ? { invoiceAmountDue: invoiceAmountsDue[0].amountDue } : {}),
+      };
     } catch {
       return payment;
     }
