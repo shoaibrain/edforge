@@ -599,6 +599,7 @@ describe('one invoice with a previous balance', () => {
       'LEDGER_ENTRY',
       'LEDGER_ENTRY',
       'update:BILLING_ACCOUNT',
+      'FINANCE_AUDIT',
     ]);
     expect(h.invoiceRow(KARTIK)).toMatchObject({ amountPaid: 0, amountDue: 4100 });
     expect(h.elder()).toMatchObject({ balance: 30750, totalPaid: 0, openingBalanceSettled: 0 });
@@ -695,6 +696,7 @@ describe('refund of a plain single-invoice payment', () => {
       'update:INVOICE',
       'LEDGER_ENTRY',
       'update:BILLING_ACCOUNT',
+      'FINANCE_AUDIT',
     ]);
     expect(h.invoiceRow(KARTIK)).toMatchObject({ amountPaid: 0, amountDue: 4100, status: 'issued' });
     expect(h.elder()).toMatchObject({ balance: 30750, totalPaid: 0 });
@@ -759,7 +761,7 @@ describe('reversing a payment on an invoice that was cancelled afterwards', () =
 
     expect(h.invoiceRow(KARTIK)).toMatchObject({ status: 'cancelled', amountPaid: 0, amountDue: 0 });
     expect(h.elder()).toMatchObject({ balance: 26650, totalPaid: 0 });
-    const posted = h.transactions.at(-1)!.filter(i => i.Put).map(i => i.Put.Item);
+    const posted = h.transactions.at(-1)!.filter(i => i.Put?.Item?.entityType === 'LEDGER_ENTRY').map(i => i.Put.Item);
     expect(posted.map(e => [e.entryType, e.referenceId, e.debit, e.credit])).toEqual([
       ['adjustment', dto.id, 0, -1000],
       ['adjustment', KARTIK, -1000, 0],
