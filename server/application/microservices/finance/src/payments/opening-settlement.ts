@@ -1,5 +1,5 @@
 import type { BillingAccountEntity } from '../common/entities/billing-account.entity';
-import { round2 } from './payment-allocation.planner';
+import { subMoney } from '../common/utils/money';
 
 interface AccountUpdate {
   UpdateExpression: string;
@@ -38,6 +38,7 @@ export function addOpeningSettlement(
     ':zero': 0,
     ':toOpening': toOpening,
     ':snapshotOpeningBalance': openingBalance,
-    ':maxSettledBefore': round2(openingBalance - toOpening),
+    // FIN-3.12 — the ceiling in paisa, not a float difference.
+    ':maxSettledBefore': subMoney(openingBalance, toOpening),
   });
 }

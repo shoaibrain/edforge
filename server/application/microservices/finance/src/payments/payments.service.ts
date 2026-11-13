@@ -224,7 +224,8 @@ export class PaymentsService {
     // sprint-plan §PD.2.3).
     const openingTotal = account.openingBalance ?? 0;
     const openingSettled = account.openingBalanceSettled ?? 0;
-    const openingRemaining = Math.max(0, openingTotal - openingSettled);
+    // FIN-3.12 — in paisa.
+    const openingRemaining = Math.max(0, subMoney(openingTotal, openingSettled));
 
     // FIN-3.11 — allocation in paisa, so a leftover of 1e-14 never refuses a payment.
     const toInvoice = Math.min(dto.amount, round2(invoice.amountDue));
@@ -241,12 +242,12 @@ export class PaymentsService {
         message:
           `Payment amount (${dto.amount}) exceeds total allocatable `
           + `(invoice due ${invoice.amountDue} + opening remaining ${openingRemaining}). `
-          + `Reduce the payment to at most ${invoice.amountDue + openingRemaining}.`,
+          + `Reduce the payment to at most ${addMoney(invoice.amountDue, openingRemaining)}.`,
         params: {
           amount: dto.amount,
           invoiceDue: invoice.amountDue,
           openingRemaining,
-          allocatable: invoice.amountDue + openingRemaining,
+          allocatable: addMoney(invoice.amountDue, openingRemaining),
         },
       });
     }
@@ -732,10 +733,8 @@ export class PaymentsService {
     const openingAmountByStudentId = new Map(openingInputs.map(o => [o.studentId, round2(o.amount)]));
     for (const [studentId, amount] of openingAmountByStudentId) {
       const account = accountByStudentId.get(studentId)!;
-      const openingRemaining = round2(
-        Math.max(0, (account.openingBalance ?? 0) - (account.openingBalanceSettled ?? 0)),
-      );
-      if (amount > openingRemaining) {
+      const openingRemaining = Math.max(0, subMoney(account.openingBalance ?? 0, account.openingBalanceSettled ?? 0));
+      if (cmpMoney(amount, openingRemaining) > 0) {
         throw new BadRequestException({
           code: FinanceErrors.PAYMENT_EXCEEDS_ALLOCATABLE,
           message:
