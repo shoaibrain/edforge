@@ -598,7 +598,7 @@ async function main() {
         billingPeriod: period('Baishakh - Chaitra 2082'),
         dueDate: futureDate(30),
         notes: 'Annual tuition and admission charges for academic session 2082-2083',
-      });
+      }, { headers: { 'Idempotency-Key': randomUUID() } });
 
       if ((res.status === 200 || res.status === 201) && res.data) {
         invoice1Id = res.data.invoiceId || res.data.id;
@@ -827,7 +827,7 @@ async function main() {
       feeStructureIds: [tuitionFeeId || 'fake-id'],
       academicYear: '2082-2083',
       dueDate: futureDate(30),
-    });
+    }, { headers: { 'Idempotency-Key': randomUUID() } });
     return {
       passed: res.status >= 400,
       detail: `status=${res.status} (expected 4xx)`,

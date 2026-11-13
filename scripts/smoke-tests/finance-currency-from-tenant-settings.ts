@@ -68,11 +68,11 @@ function check(name: string, ok: boolean, detail?: unknown) {
   }
 }
 
-async function call(method: 'GET' | 'POST', path: string, body?: unknown) {
+async function call(method: 'GET' | 'POST', path: string, body?: unknown, headers: Record<string, string> = {}) {
   const r = await axios({
     method,
     url: `${API_BASE}${path}`,
-    headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json', ...headers },
     data: body,
     validateStatus: () => true,
     timeout: 30_000,
@@ -113,7 +113,7 @@ async function main(): Promise<void> {
       dueDate,
       notes: `S2.A currency smoke ${Date.now().toString().slice(-6)}`,
       autoIssue: true,
-    });
+    }, { 'Idempotency-Key': randomUUID() });
     check('POST /finance/.../invoices returns 2xx', ok2xx(invoiceRes.status), {
       status: invoiceRes.status,
       body: invoiceRes.body,
