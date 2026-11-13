@@ -401,6 +401,30 @@ describe('InvoicesService.bulkPreview — Sprint C Phase 1 segment counters', ()
     );
   });
 
+  it('billed this period compares the normalised period key (review L6 on #737)', async () => {
+    const { service } = buildService({
+      identityClient: { getStudentInfo: jest.fn(), getSchoolName: jest.fn().mockResolvedValue('Test') },
+      studentAccountsService: { getOrCreate: jest.fn(), list: jest.fn().mockResolvedValue({ items: [], hasMore: false }) },
+    });
+    jest.spyOn(service, 'listForStudents').mockResolvedValue({
+      items: [
+        { studentId: STUDENT_ID, billingPeriod: 'Shrawan २०८२ ' },
+        { studentId: STUDENT_ID_2, billingPeriod: 'X', billingPeriodKey: 'shrawan 2082' },
+        { studentId: STUDENT_ID_3, billingPeriod: 'Bhadra 2082' },
+      ] as any,
+      hasMore: false,
+    });
+
+    const result = await service.bulkPreview(
+      SCHOOL_ID,
+      { selectionMode: 'students', studentIds: [STUDENT_ID, STUDENT_ID_2, STUDENT_ID_3], feeStructureIds: [], billingPeriod: 'shrawan  2082' },
+      ctx,
+    );
+
+    // Students 1 and 2 are billed for Shrawan 2082 under a variant label or a stored key.
+    expect(result.studentsNotBilledThisPeriod).toBe(1);
+  });
+
   it('listForStudents throws → studentsNotBilledThisPeriod + studentsNewAdmission undefined; studentsWithBalance still populated', async () => {
     const { service } = buildService({
       identityClient: {
