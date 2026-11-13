@@ -7,6 +7,7 @@ import { FinanceErrors } from '../common/errors/finance-errors';
 import { refundWouldStrandMoney } from '../payments/payment-shape';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import { refundRequestEntityToDto } from '../common/mappers/refund-request.mapper';
+import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import { AuditLoggerService, AuditAction } from '@app/logger';
 import type { RefundRequest, CreateRefundRequestDto } from '@aibrains/shared-types';
 
@@ -125,7 +126,21 @@ export class RefundsService {
       context.userId,
     );
 
-    await this.dynamoDBClient.putItem(client, entity);
+    await this.dynamoDBClient.putItemWithAudit(
+      client,
+      entity,
+      buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+        action: 'refund_request.created',
+        subjectType: 'REFUND_REQUEST',
+        subjectId: entity.refundId,
+        schoolId,
+        studentId,
+        reason: dto.reason,
+        amount: dto.amount,
+        refs: { paymentId: dto.paymentId, invoiceId: dto.invoiceId },
+        after: { status: entity.status },
+      }, context),
+    );
 
     this.auditLogger.log(
       AuditAction.REFUND_REQUESTED,
@@ -226,8 +241,9 @@ export class RefundsService {
     context: RequestContext,
     schoolId: string,
     existing: RefundRequestEntity,
-    targetStatus: RefundStatus,
+    targetStatus: Extract<RefundStatus, 'approved' | 'rejected' | 'processing' | 'completed'>,
     extraFields: Record<string, any> = {},
+    reason?: string,
   ): Promise<RefundRequest> {
     this.validateTransition(existing.status, targetStatus);
 
@@ -251,7 +267,7 @@ export class RefundsService {
       exprValues[attr] = value;
     }
 
-    const updated = await this.dynamoDBClient.updateItem<RefundRequestEntity>(
+    const updated = await this.dynamoDBClient.updateItemWithAudit<RefundRequestEntity>(
       client,
       context.tenantId,
       entityKey,
@@ -259,6 +275,18 @@ export class RefundsService {
       exprValues,
       '#v = :currentVersion AND #s = :expectedStatus',
       exprNames,
+      buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+        action: `refund_request.${targetStatus}` as const,
+        subjectType: 'REFUND_REQUEST',
+        subjectId: existing.refundId,
+        schoolId,
+        studentId: existing.studentId,
+        reason,
+        amount: existing.amount,
+        refs: { paymentId: existing.paymentId, invoiceId: existing.invoiceId },
+        before: { status: existing.status },
+        after: { status: targetStatus },
+      }, context),
     );
 
     return refundRequestEntityToDto(updated);
@@ -285,7 +313,7 @@ export class RefundsService {
       extraFields.approvalNotes = notes;
     }
 
-    const result = await this.applyTransition(client, context, schoolId, existing, 'approved', extraFields);
+    const result = await this.applyTransition(client, context, schoolId, existing, 'approved', extraFields, notes);
 
     this.auditLogger.log(
       AuditAction.REFUND_APPROVED,
@@ -308,7 +336,7 @@ export class RefundsService {
 
     const result = await this.applyTransition(client, context, schoolId, existing, 'rejected', {
       rejectedReason: reason,
-    });
+    }, reason);
 
     this.auditLogger.log(
       AuditAction.REFUND_REJECTED,

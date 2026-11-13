@@ -43,12 +43,13 @@ export type LedgerAuditAction =
   | 'refund_request.created'
   | 'refund_request.approved'
   | 'refund_request.rejected'
-  | 'refund_request.executed'
+  | 'refund_request.processing'
+  | 'refund_request.completed'
   | 'credit_note.created'
-  | 'credit_note.applied'
-  | 'credit_note.voided'
+  | 'credit_note.cancelled'
   | 'fee_structure.created'
   | 'fee_structure.updated'
+  | 'fee_structure.versioned'
   | 'fee_structure.deleted'
   | 'discount_rule.created'
   | 'discount_rule.updated'
@@ -95,6 +96,9 @@ export const ledgerAuditKeyPrefix = (subjectType: LedgerAuditSubjectType, subjec
   `AUDIT#FIN#${subjectType}#${subjectId}#`;
 
 export const LEDGER_AUDIT_GSI_PREFIX = 'FINANCE_AUDIT#';
+
+export const pickAuditFields = (source: object, keys: string[]): Record<string, unknown> =>
+  Object.fromEntries(keys.map((k) => [k, (source as Record<string, unknown>)[k] ?? null]));
 
 export function createLedgerAuditEntity(
   tenantId: string,

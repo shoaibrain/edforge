@@ -27,7 +27,7 @@ const SCHOOL_ID = 'b8f7a7e3-1234-5678-90ab-cdef01234567';
 function makeMockDdb() {
   return {
     getClient: jest.fn().mockResolvedValue({}),
-    putItem: jest.fn().mockResolvedValue(undefined),
+    putItemWithAudit: jest.fn().mockResolvedValue(undefined),
     getTableName: jest.fn().mockReturnValue('edforge-finance-test'),
     // The duplicate guard reads the year's active catalog; empty by default.
     queryGSI: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
@@ -90,7 +90,14 @@ describe('FeeStructuresService.create — P3.4 grade-level soft-warn validator',
     expect(warn.mock.calls[0][0]).toContain('11');
     expect(warn.mock.calls[0][0]).toContain('12');
     expect(warn.mock.calls[0][0]).not.toContain('"1"');  // valid codes not in warn message
-    expect(ddb.putItem).toHaveBeenCalledTimes(1);
+    expect(ddb.putItemWithAudit).toHaveBeenCalledTimes(1);
+    const [, fee, audit] = ddb.putItemWithAudit.mock.calls[0];
+    expect(audit.Put.Item).toMatchObject({
+      action: 'fee_structure.created',
+      subjectType: 'FEE_STRUCTURE',
+      subjectId: fee.feeStructureId,
+      amount: fee.amount,
+    });
   })
 
   it('prefers enabledGradeLevels over gradeRange when both are present', async () => {
@@ -225,7 +232,7 @@ describe('FeeStructuresService — one active copy of each fee', () => {
       code: 'FEE_STRUCTURE_DUPLICATE',
       existingFeeStructureId: 'fs-existing',
     });
-    expect(ddb.putItem).not.toHaveBeenCalled();
+    expect(ddb.putItemWithAudit).not.toHaveBeenCalled();
     // The guard read the year's active catalog.
     expect(ddb.queryGSI.mock.calls[0][5]).toBe('isActive = :isActive AND academicYear = :academicYear');
     expect(ddb.queryGSI.mock.calls[0][6]).toEqual({ ':isActive': true, ':academicYear': '2083' });
@@ -246,7 +253,7 @@ describe('FeeStructuresService — one active copy of each fee', () => {
 
     await svc.create(SCHOOL_ID, dto(change as Partial<CreateFeeStructureDto>), ctx);
 
-    expect(ddb.putItem).toHaveBeenCalledTimes(1);
+    expect(ddb.putItemWithAudit).toHaveBeenCalledTimes(1);
   });
 
   it('a stored row with the create defaults is still the same fee as a DTO that leaves them out', async () => {
@@ -254,7 +261,7 @@ describe('FeeStructuresService — one active copy of each fee', () => {
     const { svc, ddb } = service([stored]);
 
     await expect(svc.create(SCHOOL_ID, dto(), ctx)).rejects.toBeInstanceOf(ConflictException);
-    expect(ddb.putItem).not.toHaveBeenCalled();
+    expect(ddb.putItemWithAudit).not.toHaveBeenCalled();
   });
 
   it('listActiveForYear reads every page, not just the first', async () => {
