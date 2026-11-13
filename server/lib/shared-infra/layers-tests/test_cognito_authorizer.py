@@ -129,7 +129,7 @@ def test_trusted_set_unavailable_fails_closed_in_enforce_and_open_in_warn():
 
 def test_issuer_must_be_the_exact_pool_url():
     bad_iss = jwt.encode(
-        {'iss': 'https://other.example/' + POOL, 'aud': CLIENT, 'sub': 's', 'exp': int(time.time()) + 60},
+        {'iss': 'https://other.example/' + POOL, 'aud': CLIENT, 'sub': 's', 'token_use': 'id', 'exp': int(time.time()) + 60},
         PEM, algorithm='RS256', headers={'kid': 'k1'},
     )
     assert authorizer().validateJWT(event(bad_iss)) is False
@@ -167,3 +167,19 @@ def test_a_token_claim_cannot_set_the_issuer_trusted_flag():
     tok = token(pool=OTHER_POOL, pem=OTHER_PEM, kid='k2', **{ISSUER_TRUSTED_KEY: True})
     claims = authorizer().validateJWT(event(tok, mode='warn'))
     assert claims[ISSUER_TRUSTED_KEY] is False
+
+
+@pytest.mark.parametrize('mode', ['enforce', 'warn'])
+def test_only_id_tokens_for_one_client_are_accepted(mode):
+    access = jwt.encode(
+        {'iss': issuer_for(POOL), 'client_id': CLIENT, 'token_use': 'access', 'sub': 's', 'exp': int(time.time()) + 60},
+        PEM, algorithm='RS256', headers={'kid': 'k1'},
+    )
+    assert authorizer().validateJWT(event(access, mode=mode)) is False
+    assert authorizer().validateJWT(event(token(token_use='access'), mode=mode)) is False
+    assert authorizer().validateJWT(event(token(aud=[CLIENT, 'other']), mode=mode)) is False
+    no_use = jwt.encode(
+        {'iss': issuer_for(POOL), 'aud': CLIENT, 'sub': 's', 'exp': int(time.time()) + 60},
+        PEM, algorithm='RS256', headers={'kid': 'k1'},
+    )
+    assert authorizer().validateJWT(event(no_use, mode=mode)) is False

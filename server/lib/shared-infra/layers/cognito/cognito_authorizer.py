@@ -110,6 +110,10 @@ class CognitoAuthorizer(IdpAuthorizerAbstractClass):
             token = event['jwtToken']
 
             claims = jwt.get_unverified_claims(token)
+            # Only ID tokens issued to one client are accepted, in either mode.
+            if claims.get('token_use') != 'id' or not isinstance(claims.get('aud'), str):
+                logger.info('Token is not an ID token for a single client')
+                return False
             issuer = claims.get('iss', '')
             user_pool_id = issuer.rstrip('/').split('/')[-1]
 
