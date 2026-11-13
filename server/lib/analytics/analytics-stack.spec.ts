@@ -266,7 +266,7 @@ describe('AnalyticsStack — Layer 2 CDK template assertions', () => {
         Metrics: Match.arrayWith([
           Match.objectLike({
             Expression:
-              'FILL(agg, 0) + FILL(dlq, 0) + FILL(rollup, 0) + FILL(report, 0) + IF(FILL(iemis, 0) > 2, 1, 0) + IF(FILL(fin, 0) > 2, 1, 0)',
+              'FILL(agg, 0) + FILL(dlq, 0) + FILL(rollup, 0) + FILL(report, 0) + IF(FILL(iemis, 0) > 2, 1, 0) + IF(FILL(fin, 0) > 2, 1, 0) + FILL(idp, 0)',
           }),
           Match.objectLike({ Id: 'agg' }),
           Match.objectLike({
@@ -280,6 +280,13 @@ describe('AnalyticsStack — Layer 2 CDK template assertions', () => {
           Match.objectLike({ Id: 'report' }),
           Match.objectLike({ Id: 'iemis' }),
           Match.objectLike({ Id: 'fin' }),
+          Match.objectLike({
+            Id: 'idp',
+            MetricStat: Match.objectLike({
+              Stat: 'Sum',
+              Metric: Match.objectLike({ Namespace: 'EdForge/Auth', MetricName: 'AuthorizerTrustedSetMissing' }),
+            }),
+          }),
         ]),
       });
     });
@@ -445,7 +452,7 @@ describe('AnalyticsStack — Layer 2 CDK template assertions', () => {
               ANALYTICS_TABLE_NAME: Match.anyValue(),
               USER_SESSION_EVENTS_TABLE_NAME: Match.anyValue(),
               EXPORT_BUCKET_NAME: Match.anyValue(),
-              SYSTEM_ADMIN_EMAILS: '',
+              SYSTEM_ADMIN_USER_IDS: '',
             }),
           },
         }),
