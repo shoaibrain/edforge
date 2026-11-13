@@ -248,13 +248,27 @@ describe('InvoicesService.update — #502 A1 cancel/write-off ledger reversal', 
     expect(dynamoDBClient.updateItem).toHaveBeenCalledTimes(1);
   });
 
-  it('no billing account on file → the status flip still commits, unreversed', async () => {
-    const { service, dynamoDBClient } = makeService(makeInvoice(), null);
+  it.each(['cancelled', 'written_off'])(
+    'a posted invoice with no billing account → 500 ACCOUNT_MISSING_FOR_POSTED_INVOICE and nothing written (FIN-2.16, F-15) → %s',
+    async (status) => {
+      const invoice = status === 'written_off' ? makeInvoice({ status: 'overdue' } as any) : makeInvoice();
+      const { service, dynamoDBClient } = makeService(invoice, null);
 
+      await expect(service.update(SCHOOL, INVOICE_ID, { status } as any, ctx)).rejects.toMatchObject({
+        status: 500,
+        response: expect.objectContaining({ code: 'ACCOUNT_MISSING_FOR_POSTED_INVOICE' }),
+      });
+      expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+      expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
+    },
+  );
+
+  it('reads the account with a consistent read before reversing', async () => {
+    const { service, dynamoDBClient } = makeService(makeInvoice(), makeAccount());
     await service.update(SCHOOL, INVOICE_ID, { status: 'cancelled' } as any, ctx);
-
-    expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
-    expect(dynamoDBClient.updateItem).toHaveBeenCalledTimes(1);
+    const calls = dynamoDBClient.getItem.mock.calls as unknown[][];
+    const accountRead = calls.find((c) => String(c[2]).startsWith('BILLING_ACCOUNT#'));
+    expect(accountRead?.[3]).toEqual({ consistentRead: true });
   });
 
   it('nothing outstanding → no zero-value ledger noise', async () => {
