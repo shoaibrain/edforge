@@ -10,6 +10,7 @@ import type { BillingAccountEntity } from '../common/entities/billing-account.en
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import { creditNoteEntityToDto } from '../common/mappers/credit-note.mapper';
 import { FinanceErrors } from '../common/errors/finance-errors';
+import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { cmpMoney, subMoney } from '../common/utils/money';
 import { InvoicesService } from '../invoices/invoices.service';
 import { AuditLoggerService, AuditAction } from '@app/logger';
@@ -32,6 +33,7 @@ export class CreditNotesService {
     dto: CreateCreditNoteDto,
     context: RequestContext,
   ): Promise<CreditNote> {
+    await assertConcessionApprover(this.identityClient, schoolId, context, 'credit_note_create');
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     // Verify the student's billing account exists

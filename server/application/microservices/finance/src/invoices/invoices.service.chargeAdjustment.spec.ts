@@ -64,7 +64,11 @@ function account(): BillingAccountEntity {
   } as BillingAccountEntity;
 }
 
-function makeService(inv: InvoiceEntity | null = invoice(), acct: BillingAccountEntity | null = account()) {
+function makeService(
+  inv: InvoiceEntity | null = invoice(),
+  acct: BillingAccountEntity | null = account(),
+  roles: string[] = ['Principal'],
+) {
   const store = new Map<string, unknown>();
   if (inv) store.set(INVOICE_KEY, inv);
   if (acct) store.set(ACCOUNT_KEY, acct);
@@ -76,10 +80,11 @@ function makeService(inv: InvoiceEntity | null = invoice(), acct: BillingAccount
   };
   const events = { publishInvoiceStatusChanged: jest.fn().mockResolvedValue(undefined) };
   const accounts = new StudentAccountsService(dynamoDBClient as any, { getTenantTimezone: jest.fn().mockResolvedValue(null) } as any);
+  const identity = { getSchoolRoles: jest.fn().mockResolvedValue(roles) };
   const service = new InvoicesService(
-    dynamoDBClient as any, events as any, {} as any, {} as any, {} as any, {} as any, accounts, {} as any,
+    dynamoDBClient as any, events as any, identity as any, {} as any, {} as any, {} as any, accounts, {} as any,
   );
-  return { service, dynamoDBClient, events, store };
+  return { service, dynamoDBClient, events, store, identity };
 }
 
 const items = (ddb: { transactWrite: jest.Mock }) => ddb.transactWrite.mock.calls.at(-1)![1] as any[];
@@ -112,6 +117,23 @@ describe('InvoicesService.adjustCharge (FIN-5.5)', () => {
       response: { code: 'CHARGE_ADJUSTMENTS_DISABLED' },
     });
     expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it.each([['Accountant'], ['VicePrincipal']])('%s is refused with 403 APPROVER_REQUIRED before any read', async (role) => {
+    const { service, dynamoDBClient } = makeService(invoice(), account(), [role]);
+    await expect(service.adjustCharge(SCHOOL, 'inv-1', dto(1000), ctx)).rejects.toMatchObject({
+      status: 403,
+      response: { code: 'APPROVER_REQUIRED', params: { action: 'charge_adjustment' } },
+    });
+    expect(dynamoDBClient.getItem).not.toHaveBeenCalled();
+    expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('a TenantAdmin needs no school role', async () => {
+    const { service, identity, dynamoDBClient } = makeService(invoice(), account(), []);
+    await service.adjustCharge(SCHOOL, 'inv-1', dto(1000), { ...ctx, role: 'TenantAdmin' });
+    expect(identity.getSchoolRoles).not.toHaveBeenCalled();
+    expect(dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
   });
 
   it('4,000 invoice, 1,000 paid, adjust 1,000 → due 2,000; balance −1,000; totalPaid unchanged', async () => {

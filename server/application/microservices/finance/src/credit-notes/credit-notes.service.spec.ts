@@ -53,7 +53,7 @@ function note(over: Partial<CreditNoteEntity> = {}): CreditNoteEntity {
   } as CreditNoteEntity;
 }
 
-function build() {
+function build(roles: string[] = ['Principal']) {
   const ddb = {
     getClient: jest.fn().mockResolvedValue({}),
     getItem: jest.fn(),
@@ -66,6 +66,7 @@ function build() {
   // Academics places the student at whatever school is asked about, unless a test says otherwise.
   const identity = {
     getStudentInfo: jest.fn(async (studentId: string, c: { schoolId?: string }) => ({ studentId, schoolId: c.schoolId })),
+    getSchoolRoles: jest.fn().mockResolvedValue(roles),
   };
   const service = new CreditNotesService(ddb as any, {} as any, identity as any, {} as any);
   jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
@@ -117,6 +118,28 @@ describe("CreditNotesService.create — another school's student (F-19, FIN-1.14
       studentId: 'student-1',
       amount: note.amount,
     });
+  });
+});
+
+describe('CreditNotesService.create — concessions need an approver', () => {
+  const dto = { studentId: STUDENT, amount: 500, currency: 'NPR', type: 'scholarship', description: 'Merit' } as any;
+  const staff = (role: string) => ({ tenantId: 'tenant-1', userId: 'u-1', email: 'a@b.c', role, jwtToken: 'jwt' }) as any;
+
+  it('an Accountant is refused with 403 APPROVER_REQUIRED before any read', async () => {
+    const { service, ddb } = build(['Accountant']);
+    await expect(service.create(SCHOOL, dto, staff('Accountant'))).rejects.toMatchObject({
+      status: 403,
+      response: { code: 'APPROVER_REQUIRED', params: { action: 'credit_note_create' } },
+    });
+    expect(ddb.getItem).not.toHaveBeenCalled();
+    expect(ddb.putItemWithAudit).not.toHaveBeenCalled();
+  });
+
+  it('a Principal creates it', async () => {
+    const { service, ddb } = build(['Principal']);
+    ddb.getItem.mockResolvedValue({ accountId: 'acc-1', studentId: STUDENT });
+    await service.create(SCHOOL, dto, staff('Principal'));
+    expect(ddb.putItemWithAudit).toHaveBeenCalledTimes(1);
   });
 });
 

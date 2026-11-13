@@ -67,6 +67,7 @@ import { requestHash } from '../common/utils/request-hash';
 import { localIsoDate } from '../common/utils/local-date.util';
 import { addMoney, cmpMoney, subMoney, sumMoney } from '../common/utils/money';
 import { FinanceErrors } from '../common/errors/finance-errors';
+import { assertConcessionApprover } from '../common/utils/concession-approver';
 
 /**
  * LILI-BUG #501 — bounds for the `findPendingForInvoice` exhaustion loop.
@@ -2654,6 +2655,9 @@ export class PaymentsService {
     const targets = invoiceLegs.length > 0
       ? await this.getTargetInvoiceEntities(schoolId, invoiceLegs.map(a => a.invoiceId), context)
       : [];
+    if (targets.some(t => t.status === 'written_off')) {
+      await assertConcessionApprover(this.identityClient, schoolId, context, 'reversal_on_written_off');
+    }
     const targetById = new Map(targets.map(t => [t.invoiceId, t]));
 
     const openingByStudentId = new Map<string, number>();
@@ -2839,6 +2843,9 @@ export class PaymentsService {
         code: FinanceErrors.CHARGE_ADJUSTMENTS_DISABLED,
         message: 'Refunds that lower the charge are not enabled.',
       });
+    }
+    if (priceReduced) {
+      await assertConcessionApprover(this.identityClient, schoolId, context, 'price_reduced_refund');
     }
     // FIN-3.8's gate: the key becomes required only after 7 days with no
     // refund arriving without one, counted from this line.

@@ -61,7 +61,7 @@ function payment(overrides: Partial<PaymentEntity> = {}): PaymentEntity {
 
 const account = { tenantId: 'tenant-1', entityKey: `BILLING_ACCOUNT#${SCHOOL}#stu-1`, accountId: 'acct-1', studentId: 'stu-1', balance: 0, totalPaid: 4000, version: 9 } as BillingAccountEntity;
 
-function makeService(pay: PaymentEntity = payment(), inv: InvoiceEntity = invoice()) {
+function makeService(pay: PaymentEntity = payment(), inv: InvoiceEntity = invoice(), roles: string[] = ['Principal']) {
   const store = new Map<string, unknown>([[pay.entityKey, pay], [inv.entityKey, inv], [account.entityKey, account]]);
   const dynamoDBClient = {
     getClient: jest.fn().mockResolvedValue({}),
@@ -72,6 +72,7 @@ function makeService(pay: PaymentEntity = payment(), inv: InvoiceEntity = invoic
   };
   const accounts = new StudentAccountsService(dynamoDBClient as any, { getTenantTimezone: jest.fn().mockResolvedValue(null) } as any);
   const invoices = new InvoicesService(dynamoDBClient as any, {} as any, {} as any, {} as any, {} as any, {} as any, accounts, {} as any);
+  const identity = { getSchoolRoles: jest.fn().mockResolvedValue(roles) };
   const service = new PaymentsService(
     dynamoDBClient as any,
     { publishRefundProcessed: jest.fn().mockResolvedValue(undefined) } as any,
@@ -80,10 +81,10 @@ function makeService(pay: PaymentEntity = payment(), inv: InvoiceEntity = invoic
     accounts,
     {} as any,
     {} as any,
-    {} as any,
+    identity as any,
     {} as any,
   );
-  return { service, dynamoDBClient };
+  return { service, dynamoDBClient, identity };
 }
 
 const tx = (ddb: { transactWrite: jest.Mock }) => ddb.transactWrite.mock.calls.at(-1)![1] as any[];
@@ -163,6 +164,22 @@ describe('PaymentsService.refund — price_reduced (FIN-5.7)', () => {
       status: 404, response: { code: 'CHARGE_ADJUSTMENTS_DISABLED' },
     });
     expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('an Accountant is refused with 403 APPROVER_REQUIRED before the payment is read', async () => {
+    const { service, dynamoDBClient } = makeService(payment(), invoice(), ['Accountant']);
+    await expect(service.refund(SCHOOL, 'pay-1', req(), ctx)).rejects.toMatchObject({
+      status: 403, response: { code: 'APPROVER_REQUIRED', params: { action: 'price_reduced_refund' } },
+    });
+    expect(dynamoDBClient.getItem).not.toHaveBeenCalled();
+    expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('an Accountant may still refund with return_money', async () => {
+    const { service, dynamoDBClient, identity } = makeService(payment(), invoice(), ['Accountant']);
+    await service.refund(SCHOOL, 'pay-1', req({ mode: 'return_money' }), ctx);
+    expect(identity.getSchoolRoles).not.toHaveBeenCalled();
+    expect(dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
   });
 
   it('is refused for a payment that went to several invoices', async () => {
