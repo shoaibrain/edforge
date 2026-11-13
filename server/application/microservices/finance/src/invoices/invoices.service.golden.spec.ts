@@ -228,6 +228,10 @@ const GOLDEN_ENTITY_DRAFT: Record<string, unknown> = {
   billingPeriod: '2083-03',
   // FIN-2.5: the duplicate guard's comparable key; not in the response DTO.
   billingPeriodKey: '2083-03',
+  periodClaimKeys: [
+    'INVOICE_PERIOD#school-uuid#student-uuid#fs-1#2083-03',
+    'INVOICE_PERIOD#school-uuid#student-uuid#fs-2#2083-03',
+  ],
   lineItems: GOLDEN_LINE_ITEMS,
   subtotal: 1750,
   taxTotal: 117,
@@ -355,12 +359,13 @@ describe('InvoicesService.generate — GOLDEN no-agreement output (FB-3.3)', () 
 
   /**
    * A new invoice is written in ONE transaction with its invoice-number
-   * claim (review #1 on #751): [claim, invoice], nothing else, no bare put.
+   * claim and one period claim per fee: [number, period × 2, invoice], no bare put.
    */
   function putEntity(): InvoiceEntity {
     expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
     const items = dynamoDBClient.transactWrite.mock.calls[0][1];
-    expect(items).toHaveLength(2);
+    expect(items).toHaveLength(4);
+    expect(items.slice(1, 3).map((it: any) => it.Put.Item.entityKey)).toEqual(GOLDEN_ENTITY_DRAFT.periodClaimKeys);
     expect(items[0].Put).toEqual({
       TableName: 't',
       Item: {
@@ -372,7 +377,7 @@ describe('InvoicesService.generate — GOLDEN no-agreement output (FB-3.3)', () 
       },
       ConditionExpression: 'attribute_not_exists(entityKey)',
     });
-    return items[1].Put.Item as InvoiceEntity;
+    return items[3].Put.Item as InvoiceEntity;
   }
 
   it('draft variant — entity + DTO match the pinned golden objects exactly', async () => {

@@ -86,7 +86,7 @@ import {
   createSiblingDiscountMemo,
   createStudentGradeMemo,
 } from '../../invoices/invoices.service';
-import { agreementBlockedSkip, proRateRefusalSkip, studentNotInSchoolSkip, type BulkGenerateResult } from '../../invoices/bulk-generate-result';
+import { agreementBlockedSkip, periodClaimSkip, proRateRefusalSkip, studentNotInSchoolSkip, type BulkGenerateResult } from '../../invoices/bulk-generate-result';
 
 /**
  * The worker's input shape. Augmented from the controller's DTO with
@@ -513,7 +513,8 @@ export class BulkInvoiceGenerateWorker {
           } catch (err: unknown) {
             const skip = agreementBlockedSkip(studentId, err)
               ?? studentNotInSchoolSkip(studentId, err)
-              ?? proRateRefusalSkip(studentId, err);
+              ?? proRateRefusalSkip(studentId, err)
+              ?? periodClaimSkip(studentId, err);
             if (skip) {
               await recordSkip(skip);
               return;

@@ -71,7 +71,7 @@ import type {
   InvoicePreviewResponse,
 } from '@aibrains/shared-types';
 import { renderInvoiceToPdfBuffer } from './invoice-pdf.renderer';
-import { agreementBlockedSkip, proRateRefusalSkip, studentNotInSchoolSkip, type BulkPreviewDuplicate } from './bulk-generate-result';
+import { agreementBlockedSkip, periodClaimSkip, proRateRefusalSkip, studentNotInSchoolSkip, type BulkPreviewDuplicate } from './bulk-generate-result';
 import { withConcurrencyLimit } from '../bulk-ops/util/concurrency-limit';
 import type {
   InvoiceTemplateConfig,
@@ -1546,11 +1546,25 @@ export class InvoicesService {
       agreementPlan: AgreementPricingPlan | null;
       bypassMarker: AgreementBypassMarker | null;
       context: RequestContext;
+      /** The operator overrode an agreement: the period guard is skipped, so no period claims. */
+      overrideAgreement?: boolean;
     },
   ): Promise<void> {
     const { agreementPlan, bypassMarker, context } = write;
     const table = this.dynamoDBClient.getTableName();
     const items: NonNullable<TransactWriteCommandInput['TransactItems']> = [];
+
+    // Review #4 on #761: the period guard reads, then writes, so concurrent
+    // creates with different idempotency keys could each pass it. One claim
+    // per (student, fee, period) commits with the invoice; a cancel or
+    // write-off releases it, so a corrected re-bill is possible. Keyed by the
+    // fee id billed: a fee family's other ids are still caught by the read
+    // guard, which runs first.
+    const periodClaimKeys = !write.overrideAgreement && entity.billingPeriodKey
+      ? [...new Set((entity.lineItems ?? []).filter(li => !li.isCustom && !li.agreementId).map(li => li.feeStructureId))]
+          .map(id => EntityKeyBuilder.invoicePeriodClaim(entity.schoolId, entity.studentId, id, entity.billingPeriodKey!))
+      : [];
+    if (periodClaimKeys.length > 0) entity.periodClaimKeys = periodClaimKeys;
 
     if (agreementPlan) {
       const lock = createAgreementTermLockEntity(
@@ -1582,6 +1596,16 @@ export class InvoicesService {
         ConditionExpression: 'attribute_not_exists(entityKey)',
       },
     });
+    const periodClaimStart = items.length;
+    for (const key of periodClaimKeys) {
+      items.push({
+        Put: {
+          TableName: table,
+          Item: { tenantId: entity.tenantId, entityKey: key, entityType: 'INVOICE_PERIOD', invoiceId: entity.invoiceId, createdAt: entity.createdAt },
+          ConditionExpression: 'attribute_not_exists(entityKey)',
+        },
+      });
+    }
     items.push({ Put: { TableName: table, Item: entity as unknown as Record<string, unknown> } });
     if (bypassMarker && this.financeAuditService) {
       items.push(
@@ -1616,6 +1640,13 @@ export class InvoicesService {
           agreementId: agreementPlan.agreementId,
           coveredFeeTypes: agreementPlan.coveredFeeTypes,
         });
+      }
+      const periodHit = periodClaimKeys.findIndex((_, i) => reasons[periodClaimStart + i]?.Code === 'ConditionalCheckFailed');
+      if (periodHit >= 0) {
+        const message =
+          `An invoice for this billing period is already being written for this student and fee; nothing was written. `
+          + `Refresh to see it.`;
+        throw new ConflictException({ code: 'DUPLICATE_PERIOD', message, feeStructureIds: [periodClaimKeys[periodHit].split('#')[3]] });
       }
       if (reasons[claimIndex]?.Code === 'ConditionalCheckFailed') {
         throw new ConflictException({
@@ -1662,6 +1693,15 @@ export class InvoicesService {
         },
       },
     };
+  }
+
+  /** Deletes of the period claims an invoice wrote, for the transaction that ends it. */
+  private periodClaimDeleteItems(
+    invoice: InvoiceEntity,
+  ): NonNullable<TransactWriteCommandInput['TransactItems']> {
+    return (invoice.periodClaimKeys ?? []).map(key => ({
+      Delete: { TableName: this.dynamoDBClient.getTableName(), Key: { tenantId: invoice.tenantId, entityKey: key } },
+    }));
   }
 
   /** A status transition into cancelled / written_off ends an invoice's financial life. */
@@ -2288,7 +2328,7 @@ export class InvoicesService {
       context.userId,
     );
 
-    await this.persistInvoice(client, entity, { agreementPlan, bypassMarker, context });
+    await this.persistInvoice(client, entity, { agreementPlan, bypassMarker, context, overrideAgreement: dto.overrideAgreement });
 
     this.eventsService.publishInvoiceGenerated(
       context.tenantId,
@@ -3520,14 +3560,12 @@ export class InvoicesService {
     };
 
     let updated: InvoiceEntity | null = null;
-    if (existing.agreementChainId && dto.status && this.isDeadStatus(dto.status)) {
-      await this.dynamoDBClient.transactWrite(client, [
-        invoiceUpdateItem,
-        this.agreementLockDeleteItem(existing),
-        ...reversalItems,
-      ]);
-    } else if (reversalItems.length > 0) {
-      await this.dynamoDBClient.transactWrite(client, [invoiceUpdateItem, ...reversalItems]);
+    const ending = !!dto.status && this.isDeadStatus(dto.status);
+    const releaseItems = ending
+      ? [...(existing.agreementChainId ? [this.agreementLockDeleteItem(existing)] : []), ...this.periodClaimDeleteItems(existing)]
+      : [];
+    if (releaseItems.length > 0 || reversalItems.length > 0) {
+      await this.dynamoDBClient.transactWrite(client, [invoiceUpdateItem, ...releaseItems, ...reversalItems]);
     } else {
       updated = await this.dynamoDBClient.updateItem<InvoiceEntity>(
         client,
@@ -4913,7 +4951,8 @@ export class InvoicesService {
           } catch (err) {
             const skip = agreementBlockedSkip(studentId, err)
               ?? studentNotInSchoolSkip(studentId, err)
-              ?? proRateRefusalSkip(studentId, err);
+              ?? proRateRefusalSkip(studentId, err)
+              ?? periodClaimSkip(studentId, err);
             if (skip) return { skip };
             throw err;
           }
@@ -5312,7 +5351,7 @@ export class InvoicesService {
     // BH-1.1 — agreement invoices release their per-term lock atomically with
     // the cancel (draft→cancelled is a DEAD transition). Standard invoices
     // (no agreementChainId) keep the bare updateItem — byte-identical path.
-    if (invoice.agreementChainId) {
+    if (invoice.agreementChainId || invoice.periodClaimKeys?.length) {
       await this.dynamoDBClient.transactWrite(client, [
         {
           Update: {
@@ -5324,7 +5363,8 @@ export class InvoicesService {
             ConditionExpression: conditionExpression,
           },
         },
-        this.agreementLockDeleteItem(invoice),
+        ...(invoice.agreementChainId ? [this.agreementLockDeleteItem(invoice)] : []),
+        ...this.periodClaimDeleteItems(invoice),
       ]);
     } else {
       await this.dynamoDBClient.updateItem(

@@ -813,7 +813,7 @@ describe('invoice-number uniqueness (FIN-2.18, F-10.5)', () => {
     expect([...claimed]).toEqual([`INVOICE_NUMBER#${SCHOOL_ID}#${e.invoiceNumber}`]);
     // The claim and the invoice commit in one transaction (review #1 on #751).
     const items = h.dynamoDBClient.transactWrite.mock.calls[0][1];
-    expect(items.map((it: any) => it.Put.Item.entityType)).toEqual(['INVOICE_NUMBER', 'INVOICE']);
+    expect(items.map((it: any) => it.Put.Item.entityType)).toEqual(['INVOICE_NUMBER', 'INVOICE_PERIOD', 'INVOICE']);
     expect(items[0].Put.Item).toMatchObject({ invoiceId: e.invoiceId });
   });
 
@@ -848,7 +848,7 @@ describe('invoice-number uniqueness (FIN-2.18, F-10.5)', () => {
     await expect(bulk('INV-B-0001')).rejects.toMatchObject({ name: 'TransactionCanceledException' });
     await bulk('INV-B-0001');
     expect([...claimed]).toEqual([`INVOICE_NUMBER#${SCHOOL_ID}#INV-B-0001`]);
-    expect(h.dynamoDBClient.transactWrite.mock.calls[1][1].map((it: any) => it.Put.Item.entityType)).toEqual(['INVOICE_NUMBER', 'INVOICE']);
+    expect(h.dynamoDBClient.transactWrite.mock.calls[1][1].map((it: any) => it.Put.Item.entityType)).toEqual(['INVOICE_NUMBER', 'INVOICE_PERIOD', 'INVOICE']);
   });
 });
 

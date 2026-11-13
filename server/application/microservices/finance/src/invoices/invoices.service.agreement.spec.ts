@@ -754,7 +754,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       // (neither the atomic builder nor the legacy best-effort emit fire).
       expect(financeAuditService.emit).not.toHaveBeenCalled();
       expect(financeAuditService.buildAuditEventTransactItem).not.toHaveBeenCalled();
-      // Standard path (no agreement, no bypass): [number claim, invoice], no audit row.
+      // Override skips the period guard, so no period claims; no audit row.
       expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
       const items = dynamoDBClient.transactWrite.mock.calls[0][1] as any[];
       expect(items.map((it) => it.Put.Item.entityType)).toEqual(['INVOICE_NUMBER', 'INVOICE']);
@@ -965,14 +965,12 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       expect(dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
 
       const items = dynamoDBClient.transactWrite.mock.calls[0][1] as any[];
-      expect(items).toHaveLength(3);
-      // Lock is first so its CancellationReasons index (0) maps deterministically.
-      expect(items[0].Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
-      expect(items[0].Put.Item.entityType).toBe('AGREEMENT_TERM_LOCK');
-      expect(items[1].Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
-      expect(items[1].Put.Item.entityType).toBe('INVOICE_NUMBER');
-      expect(items[2].Put.Item.entityType).toBe('INVOICE');
-      expect(items[2].Put.Item).toBe(putEntity());
+      // Lock first so its CancellationReasons index (0) maps deterministically;
+      // the agreement line itself takes no period claim, the standard fee does.
+      expect(items.map((it) => it.Put.Item.entityType)).toEqual(['AGREEMENT_TERM_LOCK', 'INVOICE_NUMBER', 'INVOICE_PERIOD', 'INVOICE']);
+      expect(items.slice(0, 3).every((it) => it.Put.ConditionExpression === 'attribute_not_exists(entityKey)')).toBe(true);
+      expect(items[2].Put.Item.entityKey).toBe(`INVOICE_PERIOD#${SCHOOL_ID}#${STUDENT_ID}#fs-2#2083-03`);
+      expect(items[3].Put.Item).toBe(putEntity());
     });
 
     it('lock key + fields derive from (schoolId, studentId, agreementChainId); TTL is a positive epoch second', async () => {
@@ -1041,14 +1039,14 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       expect(thrown.name).toBe('TransactionCanceledException');
     });
 
-    it('STANDARD (no-agreement) generate() writes [number claim, invoice] and no lock', async () => {
+    it('STANDARD (no-agreement) generate() writes [number claim, period claims, invoice] and no lock', async () => {
       agreementResolver.getActiveAgreementForStudent.mockResolvedValue(null);
 
       await service.generate(SCHOOL_ID, makeDto(), ctx);
 
       expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
       const items = dynamoDBClient.transactWrite.mock.calls[0][1] as any[];
-      expect(items.map((it) => it.Put.Item.entityType)).toEqual(['INVOICE_NUMBER', 'INVOICE']);
+      expect(items.map((it) => it.Put.Item.entityType)).toEqual(['INVOICE_NUMBER', 'INVOICE_PERIOD', 'INVOICE_PERIOD', 'INVOICE']);
     });
 
     it('generateForBulkWorker on the agreement path also writes via the lock transactWrite', async () => {
@@ -1213,21 +1211,22 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       await expect(service.generate(SCHOOL_ID, makeDto(), ctx)).resolves.toBeDefined();
     });
 
-    it('cancel of a STANDARD invoice issues NO lock Delete (bare updateItem, no transact)', async () => {
+    it('cancel of a STANDARD invoice releases its period claims and issues NO lock Delete', async () => {
       agreementResolver.getActiveAgreementForStudent.mockResolvedValue(null);
       const first = await service.generate(SCHOOL_ID, makeDto(), ctx);
       const standard = putEntity();
-      expect(dynamoDBClient.transactWrite.mock.calls.at(-1)![1].map((it: any) => it.Put.Item.entityType)).toEqual(['INVOICE_NUMBER', 'INVOICE']);
+      expect(dynamoDBClient.transactWrite.mock.calls.at(-1)![1].map((it: any) => it.Put.Item.entityType)).toEqual(['INVOICE_NUMBER', 'INVOICE_PERIOD', 'INVOICE_PERIOD', 'INVOICE']);
       invoiceStore.set(standard.entityKey, standard);
       dynamoDBClient.transactWrite.mockClear();
       dynamoDBClient.updateItem.mockResolvedValue({ ...standard, status: 'cancelled' });
 
       await service.update(SCHOOL_ID, first.id, { status: 'cancelled' } as any, ctx);
 
-      // A standard cancel takes the bare updateItem branch — no transactWrite,
-      // hence no lock Delete for a non-agreement invoice.
-      expect(dynamoDBClient.updateItem).toHaveBeenCalled();
-      expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+      // One transaction: the status update and the period-claim deletes; no lock Delete.
+      const items = dynamoDBClient.transactWrite.mock.calls.at(-1)![1] as any[];
+      expect(items[0].Update).toBeDefined();
+      expect(items.slice(1).map((it) => it.Delete.Key.entityKey)).toEqual(standard.periodClaimKeys);
+      expect(items.some((it) => it.Delete?.Key?.entityKey?.startsWith('AGREEMENT_TERM_LOCK'))).toBe(false);
     });
 
     it('the draft cancel path (cancelDraftInvoice) releases the lock via transactWrite Delete', async () => {

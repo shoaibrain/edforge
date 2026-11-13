@@ -126,4 +126,21 @@ describe('billing guards on DynamoDB Local (FIN-2.5, FIN-2.9)', () => {
     await expect(bill(replacement.id, 'Ashwin 2083')).resolves.toBeDefined();
     await books();
   });
+
+  it('review #4: six concurrent creates for one period bill once; a cancel releases the period for a corrected re-bill', async () => {
+    const lab = await createFee('Music', 300);
+    const results = await Promise.allSettled(Array.from({ length: 6 }, () => bill(lab.id, 'Kartik 2083')));
+    const won = results.filter((r) => r.status === 'fulfilled');
+    expect(won).toHaveLength(1);
+    for (const r of results) {
+      if (r.status === 'rejected') expect((r.reason as any).response?.code).toBe('DUPLICATE_PERIOD');
+    }
+    await books();
+
+    const invoiceId = (won[0] as PromiseFulfilledResult<any>).value.id;
+    await invoices.update(SCHOOL, invoiceId, { status: 'cancelled' } as any, ctx);
+    await expect(bill(lab.id, 'Kartik 2083')).resolves.toBeDefined();
+    await books();
+  });
 });
+

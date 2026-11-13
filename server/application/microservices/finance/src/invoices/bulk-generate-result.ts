@@ -62,3 +62,16 @@ export function proRateRefusalSkip(studentId: string, err: unknown): BulkSkipped
   if (typeof body !== 'object' || !body?.code || !PRO_RATE_REFUSALS.has(body.code)) return null;
   return { studentId, reason: 'no_applicable_fees' };
 }
+
+/**
+ * The skip for a generation the period claim refused (another invoice for
+ * the same student, fee and period committed first, review #4), or null for
+ * any other error: the student is already billed, as a duplicate is.
+ */
+export function periodClaimSkip(studentId: string, err: unknown): BulkSkippedStudent | null {
+  if (!(err instanceof ConflictException)) return null;
+  const body = err.getResponse() as { code?: string } | string;
+  if (typeof body !== 'object' || body?.code !== 'DUPLICATE_PERIOD') return null;
+  return { studentId, reason: 'duplicate' };
+}
+
