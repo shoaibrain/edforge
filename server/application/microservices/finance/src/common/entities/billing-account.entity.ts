@@ -33,10 +33,12 @@ export interface BillingAccountEntity extends BaseEntity {
   // through the response mapper unchanged (back-compat).
   //
   // CURRENT-VALUE-ONLY design: we store ONLY the effective opening
-  // balance after any revisions. The FULL revision history is
-  // reconstructible from the audit trail (`finance.opening_balance.set`
-  // + `finance.opening_balance.revised` events carry `{ oldAmount,
-  // newAmount, delta }` in metadata). Keeping the entity narrow and
+  // balance after any revisions. The FULL revision history is the
+  // account's ledger audit rows (`opening_balance.set` /
+  // `opening_balance.revised`, subject BILLING_ACCOUNT, `amount` = the
+  // delta, `before`/`after.openingBalance`). History from before Sprint 4
+  // stays in the `AUDIT#FINANCE_BULK#` events and is not migrated.
+  // Keeping the entity narrow and
   // the audit trail authoritative matches the append-only ledger
   // invariant (revisions emit `'adjustment'` ledger entries; the
   // original `'opening_balance'` entry is never mutated).
