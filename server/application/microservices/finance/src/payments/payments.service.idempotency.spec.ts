@@ -684,6 +684,39 @@ describe('FIN-3.5 — the response says what the invoice still owes', () => {
   });
 });
 
+describe('FIN-3.4 review — the manual-payment hash is about meaning, not shape', () => {
+  const A = 'aaaaaaaa-0000-4000-8000-00000000000a';
+  const B = 'bbbbbbbb-0000-4000-8000-00000000000b';
+  const S = 'cccccccc-0000-4000-8000-00000000000c';
+  const base = { gateway: 'cash', amount: 1500 } as const;
+
+  it('the same allocation in another order hashes the same', () => {
+    const one = manualPaymentRequestHash({ ...base, applications: [
+      { invoiceId: A, amount: 900 }, { invoiceId: B, amount: 600 },
+    ] } as any);
+    const two = manualPaymentRequestHash({ ...base, applications: [
+      { invoiceId: B, amount: 600 }, { invoiceId: A, amount: 900 },
+    ] } as any);
+    expect(two).toBe(one);
+  });
+
+  it("an explicit targetType: 'invoice' hashes like an omitted one", () => {
+    const implicit = manualPaymentRequestHash({ ...base, applications: [{ invoiceId: A, amount: 1500 }] } as any);
+    const explicit = manualPaymentRequestHash({ ...base, applications: [{ targetType: 'invoice', invoiceId: A, amount: 1500 }] } as any);
+    expect(explicit).toBe(implicit);
+  });
+
+  it('a different allocation still hashes differently', () => {
+    const one = manualPaymentRequestHash({ ...base, applications: [
+      { invoiceId: A, amount: 900 }, { targetType: 'opening_balance', studentId: S, amount: 600 },
+    ] } as any);
+    const two = manualPaymentRequestHash({ ...base, applications: [
+      { invoiceId: A, amount: 600 }, { targetType: 'opening_balance', studentId: S, amount: 900 },
+    ] } as any);
+    expect(two).not.toBe(one);
+  });
+});
+
 describe('FIN-3.6 — the refund key binds payment, amount and reason', () => {
   it('differs when any of them differs; key order does not matter', () => {
     const base = refundRequestHash('pay-1', { amount: 200, reason: 'Uniform returned' });

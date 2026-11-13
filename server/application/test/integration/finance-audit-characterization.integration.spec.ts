@@ -686,7 +686,7 @@ describe('finance audit characterization (real local DynamoDB)', () => {
      * manual payment's `paidDate` is any string at all; it is stored as
      * `paidAt` and becomes part of an index sort key.
      */
-    it.failing('F-06 amounts finer than one paisa are refused at the boundary', () => {
+    it('F-06 amounts finer than one paisa are refused at the boundary (payments and refunds: FIN-3.13)', () => {
       const base = { invoiceId: '00000000-0000-4000-8000-000000000001', gateway: 'cash' };
       expect(recordManualPaymentSchema.safeParse({ ...base, amount: 10.005 }).success).toBe(false);
       expect(createRefundSchema.safeParse({ amount: 0.001, reason: 'x' }).success).toBe(false);
@@ -697,7 +697,7 @@ describe('finance audit characterization (real local DynamoDB)', () => {
      * ledger dates and statements use the school's day. From midnight to 05:45
      * in Kathmandu the two differ, and the operator's own today is "the future".
      */
-    it.failing('F-07 a previous balance as of the school\'s own today is accepted just after local midnight', async () => {
+    it('F-07 a previous balance as of the school\'s own today is accepted just after local midnight (fixed by FIN-3.16)', async () => {
       const s = await newStudent();
       const timersNotFaked = [
         'hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate',
@@ -714,10 +714,20 @@ describe('finance audit characterization (real local DynamoDB)', () => {
       expect(await books(s)).toMatchObject({ balance: 200000 });
     });
 
-    it.failing('F-06 a manual payment refuses a paidDate that is not a date, or lies in the future', () => {
+    it('F-06 a manual payment refuses a paidDate that is not a date, or lies in the future (fixed by FIN-3.3)', async () => {
       const base = { invoiceId: '00000000-0000-4000-8000-000000000001', gateway: 'cash', amount: 100 };
-      expect(recordManualPaymentSchema.safeParse({ ...base, paidDate: 'yesterday-ish' }).success).toBe(false);
-      expect(recordManualPaymentSchema.safeParse({ ...base, paidDate: '2099-01-01' }).success).toBe(false);
+      for (const paidDate of ['yesterday-ish', 'not-a-date', '', '2026-02-30', '2026-1-5']) {
+        expect(recordManualPaymentSchema.safeParse({ ...base, paidDate }).success).toBe(false);
+      }
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 900);
+      await expect(pay(inv, 100, { paidDate: '2099-01-01' })).rejects.toMatchObject({
+        response: { code: 'PAYMENT_DATE_IN_FUTURE' },
+      });
+      const today = localIsoDate(TIME_ZONE);
+      const ok = await pay(inv, 100, { paidDate: today });
+      expect(ok.paidAt).toBe(today);
+      expect(await books(s)).toMatchObject({ balance: 80000, ledgerVsBalance: 0, documentsVsBalance: 0 });
     });
   });
 });
