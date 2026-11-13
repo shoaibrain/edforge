@@ -17,6 +17,7 @@ import { PaymentEntity } from '../common/entities/payment.entity';
 import { BillingAgreementEntity } from '../common/entities/billing-agreement.entity';
 import { GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
 import { todayIsoDate } from '../common/mappers/invoice.mapper';
+import { subMoney } from '../common/utils/money';
 
 export interface DashboardFilters {
   from?: string;   // ISO date YYYY-MM-DD
@@ -278,9 +279,14 @@ export class DashboardService {
         agreementInvoiceAmount += inv.grandTotal;
       }
 
+      // A charge adjustment or applied credit note lowers what is owed with no
+      // cash (FIN-5.5): invoiced is the charge net of it, or the collection
+      // rate of a credited invoice paid in full would stay below 100%.
+      const netCharge = subMoney(inv.grandTotal, inv.amountCredited ?? 0);
+
       // Only count issued/active invoices for financial totals
       if (isActive) {
-        totalInvoiced += inv.grandTotal;
+        totalInvoiced += netCharge;
         totalCollected += inv.amountPaid;
 
         if (inv.status === 'overdue' || isPastDuePartial) {
@@ -298,7 +304,7 @@ export class DashboardService {
           gradeLevel: grade, invoiceCount: 0, totalInvoiced: 0, totalCollected: 0, outstanding: 0,
         };
         existing.invoiceCount++;
-        existing.totalInvoiced += inv.grandTotal;
+        existing.totalInvoiced += netCharge;
         existing.totalCollected += inv.amountPaid;
         if (inv.status !== 'paid') existing.outstanding += inv.amountDue;
         gradeMap.set(grade, existing);
@@ -380,7 +386,7 @@ export class DashboardService {
       if (['issued', 'partially_paid', 'paid', 'overdue'].includes(inv.status) && inv.issuedDate) {
         const month = inv.issuedDate.substring(0, 7);
         const existing = monthlyMap.get(month) || { month, collected: 0, invoiced: 0, paymentCount: 0 };
-        existing.invoiced += inv.grandTotal;
+        existing.invoiced += subMoney(inv.grandTotal, inv.amountCredited ?? 0);
         monthlyMap.set(month, existing);
       }
     }
