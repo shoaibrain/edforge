@@ -51,7 +51,8 @@ export type FinanceEntityType =
   | 'AGREEMENT_TERM_LOCK'
   // LILI-BUG #501 — per-payment idempotency sentinel:
   | 'PAYMENT_IDEMPOTENCY'
-  | 'REFUND_IDEMPOTENCY';
+  | 'REFUND_IDEMPOTENCY'
+  | 'TENANT_TIMEZONE';
 
 /**
  * Entity key builders for consistent key generation
@@ -144,6 +145,8 @@ export const EntityKeyBuilder = {
    */
   paymentIdempotency: (schoolId: string, idempotencyKey: string): string =>
     `PAYMENT_IDEMPOTENCY#${schoolId}#${idempotencyKey}`,
+  /** FIN-3.16 — the tenant's time zone as finance last resolved it (one row per tenant). */
+  tenantTimezone: (): string => 'TENANT_TIMEZONE',
   /** FIN-3.6 — one refund per key, per school. */
   refundIdempotency: (schoolId: string, idempotencyKey: string): string =>
     `REFUND_IDEMPOTENCY#${schoolId}#${idempotencyKey}`,

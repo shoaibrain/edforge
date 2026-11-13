@@ -5,7 +5,7 @@
  */
 
 import { z } from 'zod';
-import { amountSchema, currencyEnum } from './common';
+import { amountSchema, currencyEnum, moneyAmount } from './common';
 import { uuidSchema } from '../common';
 
 export const refundStatusEnum = z.enum([
@@ -39,7 +39,7 @@ export type RefundRequest = z.infer<typeof refundRequestResponseSchema>;
 export const createRefundRequestSchema = z.object({
   paymentId: uuidSchema,
   invoiceId: uuidSchema,
-  amount: amountSchema.positive('Refund amount must be greater than 0'),
+  amount: moneyAmount(),
   reason: z.string().min(1).max(500),
 });
 

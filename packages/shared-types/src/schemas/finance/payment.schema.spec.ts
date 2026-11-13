@@ -9,6 +9,8 @@
 import {
   paymentResponseSchema,
   recordManualPaymentSchema,
+  createRefundSchema,
+  initiatePaymentSchema,
   Payment,
 } from './payment.schema';
 
@@ -726,5 +728,29 @@ describe('recordManualPaymentSchema — FB-4.1 single-target back-compat + multi
       applications: [{ invoiceId: INVOICE_1, amount: base.amount }],
     });
     expect(res.success).toBe(false);
+  });
+});
+
+describe('FIN-3.13 — payment and refund amounts have at most two decimals', () => {
+  const invoiceId = '00000000-0000-4000-8000-000000000001';
+  const studentId = '00000000-0000-4000-8000-000000000002';
+  it.each([10.01, 100.3, 0.3, 0.1 + 0.2, 10_000_000])('accepts %p', (amount) => {
+    expect(recordManualPaymentSchema.safeParse({ invoiceId, gateway: 'cash', amount }).success).toBe(true);
+    expect(createRefundSchema.safeParse({ amount, reason: 'x' }).success).toBe(true);
+    expect(initiatePaymentSchema.safeParse({ invoiceId, gateway: 'khalti', amount, returnUrl: 'https://x.test/r', cancelUrl: 'https://x.test/c' }).success).toBe(true);
+  });
+  it.each([10.005, 0.001, 1e-7, Number.NaN])('refuses %p', (amount) => {
+    expect(recordManualPaymentSchema.safeParse({ invoiceId, gateway: 'cash', amount }).success).toBe(false);
+    expect(createRefundSchema.safeParse({ amount, reason: 'x' }).success).toBe(false);
+    expect(initiatePaymentSchema.safeParse({ invoiceId, gateway: 'khalti', amount, returnUrl: 'https://x.test/r', cancelUrl: 'https://x.test/c' }).success).toBe(false);
+  });
+  it('refuses sub-paisa in explicit applications', () => {
+    const r = recordManualPaymentSchema.safeParse({
+      gateway: 'cash',
+      amount: 10.005,
+      idempotencyKey: '3f1d0a34-9f47-4a3b-8b3c-2f4f4d1c9e01',
+      applications: [{ targetType: 'opening_balance', studentId, amount: 10.005 }],
+    });
+    expect(r.success).toBe(false);
   });
 });

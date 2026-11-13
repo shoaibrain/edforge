@@ -131,6 +131,28 @@ export type LedgerEntryType = z.infer<typeof ledgerEntryTypeEnum>;
 export const currencyEnum = z.enum(['NPR', 'USD', 'INR', 'GBP', 'AUD', 'CAD']);
 export type Currency = z.infer<typeof currencyEnum>;
 
+/**
+ * FIN-3.13 — true when `value` is a whole number of paisa (at most two
+ * decimals). Float noise from `x * 100` is tolerated; 10.005 is not.
+ */
+export function isTwoDecimalAmount(value: number): boolean {
+  return Number.isFinite(value) && Number.isInteger(Number((value * 100).toPrecision(12)));
+}
+
+/**
+ * FIN-3.13 — a request money amount: positive (or non-negative with
+ * `allowZero`), at most 10 million, at most two decimals. For REQUEST
+ * schemas only; response schemas accept what is already stored.
+ */
+export function moneyAmount(opts: { allowZero?: boolean } = {}) {
+  const base = opts.allowZero ? z.number().nonnegative() : z.number().positive();
+  return base
+    .max(10_000_000)
+    .refine(isTwoDecimalAmount, 'Amounts can have at most two decimal places (whole paisa).')
+    // Float noise passes the refine (0.1 + 0.2), so store the paisa value.
+    .transform((value) => Math.round(Number((value * 100).toPrecision(12))) / 100);
+}
+
 /** Positive monetary amount (NPR, max 10 million) */
 export const amountSchema = z.number().min(0).max(10_000_000);
 

@@ -152,7 +152,7 @@ describe('PaymentsService.recordManualPayment — gradeLevel snapshot (Sprint A.
       studentAccountsService as any,
       {} as any, // gatewayRegistry
       {} as any, // gatewayConfigService
-      { getStudentInfo: jest.fn(), resolveRecordedBy: jest.fn() } as any, // identityClient
+      { getStudentInfo: jest.fn(), resolveRecordedBy: jest.fn(), getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') } as any, // identityClient
       { optimize: jest.fn(async (u) => u) } as any, // pdfLogoOptimizer (Plan §5d)
     );
 

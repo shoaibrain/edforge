@@ -627,7 +627,9 @@ export class StudentAccountsService {
         message: `asOf must be a YYYY-MM-DD string; got "${asOf}".`,
       });
     }
-    const today = new Date().toISOString().slice(0, 10);
+    // FIN-3.16 — the school's today, not the UTC day (F-07: between 00:00
+    // and 05:45 in Kathmandu the school's own today was refused as future).
+    const today = localIsoDate(await this.tenantTimezone(context));
     if (asOf > today) {
       throw new BadRequestException({
         code: 'OPENING_BALANCE_ASOF_FUTURE',
@@ -860,7 +862,39 @@ export class StudentAccountsService {
    * `createdAt`, even for a write that straddles midnight.
    */
   private async ledgerDate(context: RequestContext, at: string): Promise<string> {
-    return localIsoDate(await this.identityClient.getTenantTimezone(context), new Date(at));
+    return localIsoDate(await this.tenantTimezone(context), new Date(at));
+  }
+
+  /** Last zone snapshotted per tenant in this process: one write per change, not per entry. */
+  private readonly snapshottedTimezone = new Map<string, string>();
+
+  /**
+   * The tenant's zone (null → UTC day). FIN-3.16: a resolved zone is also
+   * kept on the tenant's own finance partition (`TENANT_TIMEZONE`), so jobs
+   * that run without a user's token (overdue detection) date by the
+   * school's day too. Best-effort: a failed snapshot never blocks a write.
+   */
+  async tenantTimezone(context: RequestContext): Promise<string | null> {
+    const timeZone = await this.identityClient.getTenantTimezone(context);
+    if (timeZone && this.snapshottedTimezone.get(context.tenantId) !== timeZone) {
+      this.snapshottedTimezone.set(context.tenantId, timeZone);
+      Promise.resolve()
+        .then(() => this.dynamoDBClient.getClient(context.tenantId, context.jwtToken))
+        .then((client) =>
+          this.dynamoDBClient.putItem(client, {
+            tenantId: context.tenantId,
+            entityKey: EntityKeyBuilder.tenantTimezone(),
+            entityType: 'TENANT_TIMEZONE',
+            timeZone,
+            updatedAt: new Date().toISOString(),
+          }),
+        )
+        .catch((err: unknown) => {
+          this.snapshottedTimezone.delete(context.tenantId);
+          this.logger.warn(`TENANT_TIMEZONE snapshot failed for tenant ${context.tenantId}: ${err instanceof Error ? err.message : String(err)}`);
+        });
+    }
+    return timeZone;
   }
 
   /**

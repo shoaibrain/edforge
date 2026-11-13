@@ -52,17 +52,12 @@ describe('setOpeningBalanceSchema — PD.0.4', () => {
     ).toThrow();
   });
 
-  it('rejects future asOf date (carry-forward cannot project into the future)', () => {
-    // Build a date 30 days ahead — works regardless of when this spec runs.
-    const future = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
-      .toISOString()
-      .slice(0, 10);
-    expect(() =>
-      setOpeningBalanceSchema.parse({
-        amount: 5000,
-        asOf: future,
-      }),
-    ).toThrow(/asOf must be on or before today/);
+  it('leaves the future-date check to the service, which knows the tenant time zone (FIN-3.16)', () => {
+    // The schema used to compare with the UTC day, refusing the school's own
+    // today between 00:00 and 05:45 in Kathmandu (F-07). The service now
+    // refuses a future asOf with OPENING_BALANCE_ASOF_FUTURE.
+    const future = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    expect(setOpeningBalanceSchema.safeParse({ amount: 5000, asOf: future }).success).toBe(true);
   });
 
   it('rejects malformed asOf date string', () => {

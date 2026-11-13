@@ -8,8 +8,15 @@
  */
 
 import { z } from 'zod';
-import { paymentStatusEnum, paymentGatewayEnum, currencyEnum } from './common';
+import { paymentStatusEnum, paymentGatewayEnum, currencyEnum, moneyAmount } from './common';
 import { uuidSchema } from '../common';
+
+/** True for a `YYYY-MM-DD` string naming a date that exists (rejects 2026-02-30). */
+function isRealIsoDate(value: string): boolean {
+  const [y, m, d] = value.split('-').map(Number);
+  const date = new Date(Date.UTC(y, m - 1, d));
+  return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d;
+}
 
 // ============================================================================
 // REFUND
@@ -329,7 +336,7 @@ export type Payment = z.infer<typeof paymentResponseSchema>;
 export const initiatePaymentSchema = z.object({
   invoiceId: uuidSchema,
   gateway: paymentGatewayEnum,
-  amount: z.number().positive().max(10_000_000),
+  amount: moneyAmount(),
   currency: currencyEnum.optional(),
   returnUrl: z.string().url(),
   cancelUrl: z.string().url(),
@@ -362,7 +369,7 @@ export type InitiatePaymentResponse = z.infer<typeof initiatePaymentResponseSche
 export const manualPaymentInvoiceApplicationInputSchema = z.object({
   targetType: z.literal('invoice').optional(),
   invoiceId: uuidSchema,
-  amount: z.number().positive().max(10_000_000),
+  amount: moneyAmount(),
 });
 
 /**
@@ -374,7 +381,7 @@ export const manualPaymentOpeningBalanceApplicationInputSchema = z
   .object({
     targetType: z.literal('opening_balance'),
     studentId: uuidSchema,
-    amount: z.number().positive().max(10_000_000),
+    amount: moneyAmount(),
   })
   .strict();
 
@@ -418,7 +425,7 @@ export const recordManualPaymentSchema = z.object({
   /** EPIC-FB FB-4.1 — optional family stamp for reporting/rollups. */
   familyId: uuidSchema.optional(),
   gateway: z.enum(['cash', 'bank_transfer', 'cheque']),
-  amount: z.number().positive().max(10_000_000),
+  amount: moneyAmount(),
   /**
    * Optional. Always inherited from the referenced invoice(s); when
    * supplied, MUST match `invoice.currency` or backend rejects with
@@ -427,7 +434,16 @@ export const recordManualPaymentSchema = z.object({
   currency: currencyEnum.optional(),
   referenceNumber: z.string().max(100).optional(),
   notes: z.string().max(500).optional(),
-  paidDate: z.string().optional(),
+  /**
+   * FIN-3.3 — a calendar date, `YYYY-MM-DD`, that exists. Anything else
+   * (including '' and 'not-a-date') is a 400. Not after the school's
+   * today: checked by the service, which knows the tenant time zone.
+   */
+  paidDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'paidDate must be a date (YYYY-MM-DD)')
+    .refine(isRealIsoDate, 'paidDate is not a real calendar date')
+    .optional(),
   idempotencyKey: z.string().uuid().optional(),
 }).superRefine((dto, ctx) => {
   const hasSingle = dto.invoiceId !== undefined;
@@ -536,7 +552,7 @@ export type VoidPaymentDto = z.infer<typeof voidPaymentSchema>;
 // ============================================================================
 
 export const createRefundSchema = z.object({
-  amount: z.number().positive().max(10_000_000),
+  amount: moneyAmount(),
   reason: z.string().min(1).max(500),
   /**
    * FIN-3.6 — optional for now (required later, FIN-3.8). One key per

@@ -73,6 +73,8 @@ function makeService(scanPages: Array<{ Items: InvoiceEntity[]; LastEvaluatedKey
     getSystemClient: jest.fn().mockReturnValue({ send }),
     getTableName: jest.fn().mockReturnValue('edforge-finance-basic'),
     updateItem: jest.fn().mockResolvedValue({}),
+    // FIN-3.16: no TENANT_TIMEZONE snapshot by default → UTC day.
+    getItem: jest.fn().mockResolvedValue(null),
   };
   const eventsService = {
     publishInvoiceStatusChanged: jest.fn().mockResolvedValue(undefined),
@@ -200,5 +202,47 @@ describe('OverdueDetectionService.detectOverdue — FB-0.1 issued-only sweep', (
     expect(dto.isOverdue).toBe(true);
     expect(dto.amountPaid).toBe(400);
     expect(dto.amountDue).toBe(600);
+  });
+});
+
+
+describe('FIN-3.16 — overdue uses each tenant\'s own day', () => {
+  const doNotFake = ['nextTick', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout'] as const;
+  afterEach(() => jest.useRealTimers());
+
+  it('at 00:45 Kathmandu (19:00 UTC the day before), an invoice due "yesterday" in Kathmandu is overdue', async () => {
+    jest.useFakeTimers({ doNotFake: [...doNotFake], now: new Date('2026-11-12T19:00:00.000Z') });
+    const { service, dynamoDBClient } = makeService([{ Items: [makeInvoice({ dueDate: '2026-11-12' })] }]);
+    dynamoDBClient.getItem.mockResolvedValue({ timeZone: 'Asia/Kathmandu' });
+    const result = await service.detectOverdue();
+    expect(result.marked).toBe(1);
+  });
+
+  it('with no snapshot the same invoice waits for the UTC day (previous behaviour)', async () => {
+    jest.useFakeTimers({ doNotFake: [...doNotFake], now: new Date('2026-11-12T19:00:00.000Z') });
+    const { service } = makeService([{ Items: [makeInvoice({ dueDate: '2026-11-12' })] }]);
+    const result = await service.detectOverdue();
+    expect(result.marked).toBe(0);
+  });
+
+  it('a tenant behind UTC is not marked early: 03:00 UTC is still the due date in Chicago', async () => {
+    jest.useFakeTimers({ doNotFake: [...doNotFake], now: new Date('2026-11-13T03:00:00.000Z') });
+    const { service, dynamoDBClient } = makeService([{ Items: [makeInvoice({ dueDate: '2026-11-12' })] }]);
+    dynamoDBClient.getItem.mockResolvedValue({ timeZone: 'America/Chicago' });
+    const result = await service.detectOverdue();
+    expect(result.marked).toBe(0);
+  });
+
+  it('the scan bound is the UTC day after today, so zones ahead of UTC are covered', async () => {
+    jest.useFakeTimers({ doNotFake: [...doNotFake], now: new Date('2026-11-12T19:00:00.000Z') });
+    const { service, send } = makeService([{ Items: [] }]);
+    await service.detectOverdue();
+    expect(commandInput(send.mock.calls[0][0]).ExpressionAttributeValues[':today']).toBe('2026-11-13');
+  });
+
+  it('reads each tenant\'s zone once per run', async () => {
+    const { service, dynamoDBClient } = makeService([{ Items: [makeInvoice({ invoiceId: 'a' }), makeInvoice({ invoiceId: 'b' })] }]);
+    await service.detectOverdue();
+    expect(dynamoDBClient.getItem).toHaveBeenCalledTimes(1);
   });
 });

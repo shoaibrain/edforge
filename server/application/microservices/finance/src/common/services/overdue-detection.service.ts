@@ -28,7 +28,8 @@ import { DynamoDBDocumentClient, ScanCommand } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from './dynamodb-client.service';
 import { FinanceEventsService } from './finance-events.service';
 import { InvoiceEntity } from '../entities/invoice.entity';
-import { GSIKeyBuilder } from '../entities/base.entity';
+import { EntityKeyBuilder, GSIKeyBuilder } from '../entities/base.entity';
+import { isValidTimeZone, localIsoDate } from '../utils/local-date.util';
 import { isLambdaRuntime } from '@app/common-utils';
 
 /** Check interval: every 60 minutes */
@@ -94,8 +95,20 @@ export class OverdueDetectionService implements OnModuleInit, OnModuleDestroy {
     let scanned = 0;
 
     try {
-      const today = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
+      // FIN-3.16 — each tenant's own today. The scan bound is the UTC day
+      // after today (no zone is more than a day ahead of UTC); each row is
+      // then compared with its tenant's local day.
+      const utcTomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
       const client = this.dynamoDBClient.getSystemClient();
+      const todayByTenant = new Map<string, string>();
+      const tenantToday = async (tenantId: string): Promise<string> => {
+        let today = todayByTenant.get(tenantId);
+        if (!today) {
+          today = localIsoDate(await this.tenantTimezone(client, tenantId));
+          todayByTenant.set(tenantId, today);
+        }
+        return today;
+      };
       const tableName = this.dynamoDBClient.getTableName();
 
       // Scan GSI1 for issued invoices with dueDate < today.
@@ -112,7 +125,7 @@ export class OverdueDetectionService implements OnModuleInit, OnModuleDestroy {
             'begins_with(gsi1sk, :issuedPrefix) AND dueDate < :today',
           ExpressionAttributeValues: {
             ':issuedPrefix': 'INVOICE#issued',
-            ':today': today,
+            ':today': utcTomorrow,
           },
           // Only fetch fields needed for the update — minimizes RCU
           ProjectionExpression: 'tenantId, entityKey, entityType, invoiceId, schoolId, dueDate, #status, #v, gsi1pk, gsi1sk',
@@ -136,6 +149,7 @@ export class OverdueDetectionService implements OnModuleInit, OnModuleDestroy {
           // flipped (the markOverdue version condition is the hard guard;
           // this skip avoids even attempting the write).
           if (invoice.status !== 'issued') continue;
+          if (!(invoice.dueDate < (await tenantToday(invoice.tenantId)))) continue;
 
           try {
             await this.markOverdue(client, invoice);
@@ -183,6 +197,20 @@ export class OverdueDetectionService implements OnModuleInit, OnModuleDestroy {
     }
 
     return { marked, scanned };
+  }
+
+  /**
+   * FIN-3.16 — the zone snapshotted on the tenant's finance partition by
+   * request paths (StudentAccountsService.tenantTimezone). Absent or
+   * unreadable → null, which dates by the UTC day as before.
+   */
+  private async tenantTimezone(client: DynamoDBDocumentClient, tenantId: string): Promise<string | null> {
+    try {
+      const row = await this.dynamoDBClient.getItem<{ timeZone?: string }>(client, tenantId, EntityKeyBuilder.tenantTimezone());
+      return isValidTimeZone(row?.timeZone) ? row!.timeZone! : null;
+    } catch {
+      return null;
+    }
   }
 
   private async markOverdue(
