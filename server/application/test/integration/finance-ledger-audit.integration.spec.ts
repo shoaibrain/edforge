@@ -6,6 +6,7 @@
  * Run: npm run test:integration -- finance-ledger-audit
  */
 import 'reflect-metadata';
+import { randomUUID } from 'crypto';
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient, ListTablesCommand } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { PaymentsService } from '../../microservices/finance/src/payments/payments.service';
@@ -281,7 +282,7 @@ describe('finance ledger audit rows (real local DynamoDB)', () => {
       const s = await newStudent();
       const inv = await issuedInvoice(s, 1000);
       const p = await payments.recordManualPayment(SCHOOL, { invoiceId: inv, gateway: 'cash', amount: 1000 } as any, ctx);
-      await payments.refund(SCHOOL, p.id, { amount: 400, reason: 'Overpaid by mistake, partial return' } as any, ctx);
+      await payments.refund(SCHOOL, p.id, { amount: 400, reason: 'Overpaid by mistake, partial return', idempotencyKey: randomUUID() }, ctx);
 
       const refunded = (await auditRows('PAYMENT', p.id)).filter(r => r.action === 'payment.refunded');
       expect(refunded).toHaveLength(1);
