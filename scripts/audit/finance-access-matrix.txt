@@ -40,6 +40,7 @@ staff PATCH /finance/schools/:schoolId/invoices/:id
 staff POST /finance/schools/:schoolId/agreements
 staff POST /finance/schools/:schoolId/agreements/:agreementId/activate
 staff POST /finance/schools/:schoolId/agreements/:agreementId/cancel
+staff POST /finance/schools/:schoolId/invoices/:id/adjustments
 staff POST /finance/schools/:schoolId/invoices/:id/issue
 staff POST /finance/schools/:schoolId/invoices/bulk-cancel-drafts
 staff POST /finance/schools/:schoolId/invoices/bulk-issue

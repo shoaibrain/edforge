@@ -19,7 +19,7 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { FinanceErrors } from '../common/errors/finance-errors';
-import { GenerateInvoiceDtoZ, BulkGenerateInvoiceDtoZ, UpdateInvoiceDtoZ } from '../common/dto/zod-dtos';
+import { GenerateInvoiceDtoZ, BulkGenerateInvoiceDtoZ, UpdateInvoiceDtoZ, CreateChargeAdjustmentDtoZ } from '../common/dto/zod-dtos';
 import { ZodValidationPipe } from 'nestjs-zod';
 import { z } from 'zod';
 import { bulkPdfExportSchema, customLineItemSchema, type BulkPdfExportDto } from '@aibrains/shared-types';
@@ -734,6 +734,25 @@ export class InvoicesController {
   ): Promise<Invoice> {
     const context = buildRequestContext(tenant, req, schoolId);
     return this.invoicesService.issue(schoolId, invoiceId, context);
+  }
+
+  /**
+   * FIN-5.6 — lower an issued charge (D-3 "price reduced"). `billing:manage`,
+   * as for refunds: it changes what a family owes. 404
+   * CHARGE_ADJUSTMENTS_DISABLED while FINANCE_CHARGE_ADJUSTMENTS_ENABLED is off.
+   */
+  @Post(':id/adjustments')
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
+  @RequirePermission({ resource: 'billing', action: 'manage', schoolIdParam: 'schoolId' })
+  async adjustCharge(
+    @Param('schoolId') schoolId: string,
+    @Param('id') invoiceId: string,
+    @Body() dto: CreateChargeAdjustmentDtoZ,
+    @TenantCredentials() tenant: any,
+    @Req() req: Request,
+  ): Promise<Invoice> {
+    const context = buildRequestContext(tenant, req, schoolId);
+    return this.invoicesService.adjustCharge(schoolId, invoiceId, dto, context);
   }
 
   /**
