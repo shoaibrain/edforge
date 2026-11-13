@@ -417,6 +417,48 @@ describe('finance audit characterization (real local DynamoDB)', () => {
       expect(await books(s)).toMatchObject({ balance: 40000, totalPaid: 50000, ledgerVsBalance: 0, documentsVsBalance: 0 });
     });
 
+    it('FIN-3.6: a refund retried with its key posts once; the same key for another amount is refused (F-11)', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 900);
+      const p = await pay(inv, 900);
+      const idempotencyKey = '77777777-7777-4777-8777-777777777777';
+      const req = { amount: 200, reason: 'Uniform returned', idempotencyKey };
+      const first = await payments.refund(SCHOOL, p.id, req as any, ctx);
+      const retry = await payments.refund(SCHOOL, p.id, req as any, ctx);
+      expect(retry.id).toBe(first.id);
+      expect(retry.refunds).toHaveLength(1);
+      await expect(
+        payments.refund(SCHOOL, p.id, { ...req, amount: 300 } as any, ctx),
+      ).rejects.toMatchObject({ response: { code: 'IDEMPOTENCY_KEY_REUSED' } });
+      expect(await books(s)).toMatchObject({ balance: 20000, totalPaid: 70000, ledgerVsBalance: 0, documentsVsBalance: 0 });
+    });
+
+    it('FIN-3.6: two concurrent refunds with one key post one refund', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 900);
+      const p = await pay(inv, 900);
+      const req = { amount: 100, reason: 'Concurrent retry', idempotencyKey: '66666666-6666-4666-8666-666666666666' };
+      const results = await Promise.allSettled([
+        payments.refund(SCHOOL, p.id, req as any, ctx),
+        payments.refund(SCHOOL, p.id, req as any, ctx),
+      ]);
+      expect(results.some(r => r.status === 'fulfilled')).toBe(true);
+      const payment = await getRow(EntityKeyBuilder.payment(SCHOOL, p.id));
+      expect(payment.refunds).toHaveLength(1);
+      expect(await books(s)).toMatchObject({ balance: 10000, totalPaid: 80000, ledgerVsBalance: 0, documentsVsBalance: 0 });
+    });
+
+    it('FIN-3.6: a retry after the refund emptied the payment replays instead of refusing as ineligible', async () => {
+      const s = await newStudent();
+      const inv = await issueInvoice(s, 500);
+      const p = await pay(inv, 500);
+      const req = { amount: 500, reason: 'Full refund', idempotencyKey: '55555555-5555-4555-8555-555555555555' };
+      await payments.refund(SCHOOL, p.id, req as any, ctx);
+      const retry = await payments.refund(SCHOOL, p.id, req as any, ctx);
+      expect(retry.status).toBe('refunded');
+      expect(retry.refunds).toHaveLength(1);
+    });
+
     it('two cashiers paying one invoice in full at the same instant: one payment lands, never two', async () => {
       const s = await newStudent();
       const inv = await issueInvoice(s, 4000);
