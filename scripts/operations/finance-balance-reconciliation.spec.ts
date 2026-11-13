@@ -454,6 +454,46 @@ describe('reconcile — credit notes', () => {
  * separate write whose failure was only logged — leaving a family's remaining
  * previous balance understated with every other check still clean.
  */
+describe('reconcile — ADJUSTMENTS_VS_CREDITED', () => {
+  const credited = (amountCredited: number | undefined, adjustments: InvoiceRow['adjustments']) =>
+    reconcile(
+      [account({ balance: 3100 })],
+      [invoice({ amountCredited, amountDue: 3100, adjustments })],
+      [entry('invoice', 4100, 0, 'inv-1'), entry('adjustment', -1000, 0, 'inv-1')],
+    );
+
+  it('is clean when the itemised adjustments add up to amountCredited', () => {
+    const v = credited(1000, [
+      { amount: 600, source: 'charge_adjustment' },
+      { amount: 400, source: 'credit_note', refId: 'cn-1' },
+    ]);
+    expect(checks(v)).not.toContain('ADJUSTMENTS_VS_CREDITED');
+  });
+
+  it('names an invoice whose adjustments and amountCredited disagree', () => {
+    const v = credited(1000, [{ amount: 600, source: 'charge_adjustment' }]);
+    expect(v.filter((x) => x.check === 'ADJUSTMENTS_VS_CREDITED')).toEqual([
+      expect.objectContaining({ invoiceId: 'inv-1', expected: 600, actual: 1000 }),
+    ]);
+  });
+
+  it('names an adjustment with no amountCredited at all', () => {
+    const v = credited(undefined, [{ amount: 1000, source: 'refund' }]);
+    expect(v.filter((x) => x.check === 'ADJUSTMENTS_VS_CREDITED')).toEqual([
+      expect.objectContaining({ expected: 1000, actual: 0 }),
+    ]);
+  });
+
+  it('skips a row written before adjustments were listed', () => {
+    expect(checks(credited(1000, undefined))).not.toContain('ADJUSTMENTS_VS_CREDITED');
+  });
+
+  it('tolerates float noise', () => {
+    const v = credited(0.3, [{ amount: 0.1, source: 'refund' }, { amount: 0.2, source: 'refund' }]);
+    expect(checks(v)).not.toContain('ADJUSTMENTS_VS_CREDITED');
+  });
+});
+
 describe('reconcile — OPENING_LEGS_VS_COUNTER', () => {
   const pay = (over: Partial<PaymentRow>): PaymentRow => ({
     tenantId: T,
