@@ -177,7 +177,8 @@
           "ANALYTICS_ENABLED": "true",
           "FAMILY_GROUPS_ENABLED": "true",
           "JOBS_TRANSPORT": "sqs",
-          "ACADEMICS_JOBS_QUEUE_URL": "https://sqs.<REGION>.amazonaws.com/<ACCOUNT_ID>/edforge-academics-jobs-<TIER>"
+          "ACADEMICS_JOBS_QUEUE_URL": "https://sqs.<REGION>.amazonaws.com/<ACCOUNT_ID>/edforge-academics-jobs-<TIER>",
+          "SCOPE_EMAIL_FALLBACK": "on"
         }
       },
       {
