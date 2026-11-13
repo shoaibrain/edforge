@@ -13,7 +13,7 @@ import { AuditLoggerService, AuditAction } from '@app/logger';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { FinanceEventsService } from '../common/services/finance-events.service';
 import { FinanceAuditService } from '../common/services/finance-audit.service';
-import { IdentityClientService } from '../common/services/identity-client.service';
+import { IdentityClientService, proRateLookupUnavailable } from '../common/services/identity-client.service';
 import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.service';
 import { TenantSettingsService } from '../common/services/tenant-settings.service';
 import { SequenceService } from '../common/services/sequence.service';
@@ -39,7 +39,7 @@ import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
 import { billingPeriodKeyOf, normaliseBillingPeriod } from '../common/utils/billing-period';
 import { assertFeesBillable } from '../fee-structures/fee-billable';
 import { addMoney, round2 as roundMoney, subMoney, sumMoney } from '../common/utils/money';
-import { proRateDiscounts, type ProRateDiscount } from '../common/services/pro-rate.service';
+import { needsProRate, planProRate, type ProRateDiscount, type ProRatePlan, type ProRateRefusal } from '../common/services/pro-rate.service';
 import {
   AgreementResolverService,
   AgreementResolutionMemo,
@@ -70,7 +70,7 @@ import type {
   InvoicePreviewResponse,
 } from '@aibrains/shared-types';
 import { renderInvoiceToPdfBuffer } from './invoice-pdf.renderer';
-import { agreementBlockedSkip, studentNotInSchoolSkip, type BulkPreviewDuplicate } from './bulk-generate-result';
+import { agreementBlockedSkip, proRateRefusalSkip, studentNotInSchoolSkip, type BulkPreviewDuplicate } from './bulk-generate-result';
 import { withConcurrencyLimit } from '../bulk-ops/util/concurrency-limit';
 import type {
   InvoiceTemplateConfig,
@@ -675,18 +675,19 @@ interface InvoicePlan {
   blockers: InvoiceBlocker[];
 }
 
-/** Per-call inputs to the planner that are not part of the request body. */
 /**
  * What generation accepts from callers inside finance. `proRateDiscounts` is
- * set by the enrollment webhook, which knows the term from its event; other
- * paths look the term and enrollment date up (`resolveProRateDiscounts`).
- * HTTP bodies cannot carry either extra field: the controller's schema strips them.
+ * set by the enrollment webhook, which prices the period the student joined
+ * in; other paths look the year and the student's enrollment up
+ * (`resolveProRate`). HTTP bodies cannot carry it (the schema strips it), and
+ * the controller drops `enrollmentId`, which only the webhook may send.
  */
 export type GenerateInvoiceInput = GenerateInvoiceDto & {
   overrideAgreement?: boolean;
   proRateDiscounts?: ProRateDiscount[];
 };
 
+/** Per-call inputs to the planner that are not part of the request body. */
 export interface InvoicePlanOptions {
   /**
    * The student's enrollment type, when the caller already resolved it (the
@@ -1845,11 +1846,17 @@ export class InvoicesService {
       }
     }
 
-    const proRate = dto.proRateDiscounts
-      ? dto.proRateDiscounts
-      : dto.enrollmentId
-        ? []
-        : await this.resolveProRateDiscounts(schoolId, dto.studentId, dto.academicYear, feeStructures, context);
+    let proRate: ReadonlyArray<ProRateDiscount> = dto.proRateDiscounts ?? [];
+    if (!dto.proRateDiscounts && !dto.enrollmentId) {
+      const plan = await this.resolveProRate(schoolId, dto, feeStructures, context);
+      for (const refusal of plan.refusals) {
+        block(
+          { code: 'NOT_APPLICABLE', message: refusal.message, feeStructureIds: refusal.feeStructureIds },
+          proRateRefusalError(refusal),
+        );
+      }
+      proRate = plan.discounts;
+    }
 
     const built = await this.buildInvoiceLines(
       schoolId,
@@ -1866,41 +1873,56 @@ export class InvoicesService {
   }
 
   /**
-   * Pro-rate discounts for a student who joined after the term began, on the
-   * paths that are not the enrollment webhook (manual, preview, bulk). The
-   * term is the invoice's academic year; the join date is the student's
-   * enrollment date. Either missing means no pro-rating, as on the webhook
-   * path without term dates.
+   * The pro-rating for a mid-year joiner on the paths that are not the
+   * enrollment webhook (manual, preview, bulk), from the invoice's academic
+   * year, the student's enrollment for that year and the billing period. A
+   * read that fails while a flagged fee is billed is a 503, never a full bill.
+   * No academic year on the request, or one the school doesn't know, bills in
+   * full, as before.
    */
-  private async resolveProRateDiscounts(
+  private async resolveProRate(
     schoolId: string,
-    studentId: string,
-    academicYear: string | undefined,
+    dto: { studentId: string; academicYear?: string; billingPeriod?: string },
     feeStructures: ReadonlyArray<FeeStructureEntity>,
     context: RequestContext,
-  ): Promise<ProRateDiscount[]> {
-    if (!feeStructures.some(fs => fs.proRateOnMidTermEntry)) return [];
-    const [years, student] = await Promise.all([
-      this.identityClient.getAcademicYears(schoolId, context),
-      this.identityClient.getStudentInfo(studentId, { ...context, schoolId }),
-    ]);
-    const year = academicYear
-      ? years?.find(y => y.name === academicYear || y.yearId === academicYear)
-      : undefined;
-    if (!year?.startDate || !year.endDate || !student?.enrollmentDate) {
+  ): Promise<ProRatePlan> {
+    const none: ProRatePlan = { discounts: [], refusals: [] };
+    if (!needsProRate(feeStructures) || !dto.academicYear) return none;
+    const years = await this.identityClient.getAcademicYears(schoolId, context);
+    if (!years) throw proRateLookupUnavailable('the school\'s academic years');
+    const wanted = dto.academicYear.trim().toLowerCase();
+    const year = years.find(y => y.yearId === dto.academicYear || y.name.trim().toLowerCase() === wanted);
+    if (!year?.startDate || !year.endDate) {
       this.logger.warn({
         action: 'invoice.pro_rate_skipped',
         schoolId,
-        studentId,
-        reason: !year ? 'academic_year_unknown' : !year.startDate || !year.endDate ? 'term_dates_missing' : 'enrollment_date_missing',
+        studentId: dto.studentId,
+        reason: !year ? 'academic_year_unknown' : 'term_dates_missing',
       });
-      return [];
+      return none;
     }
-    return proRateDiscounts(feeStructures, {
-      termStartDate: year.startDate,
-      termEndDate: year.endDate,
-      enrollmentDate: student.enrollmentDate.slice(0, 10),
-    });
+    const enrollment = await this.identityClient.getStudentEnrollmentForYear(
+      schoolId, year.yearId, dto.studentId, context,
+    );
+    if (!enrollment) return none;
+    return planProRate(
+      feeStructures,
+      { startDate: year.startDate, endDate: year.endDate },
+      { joinDate: enrollment.entryDate, enrollmentType: enrollment.enrollmentType, entrySource: enrollment.entrySource },
+      { kind: 'label', label: dto.billingPeriod },
+    );
+  }
+
+  /** The bulk worker's pro-rating: a refusal throws, and the worker records it as a skip. */
+  private async proRateOrRefuse(
+    schoolId: string,
+    dto: { studentId: string; academicYear?: string; billingPeriod?: string },
+    feeStructures: ReadonlyArray<FeeStructureEntity>,
+    context: RequestContext,
+  ): Promise<ProRateDiscount[]> {
+    const plan = await this.resolveProRate(schoolId, dto, feeStructures, context);
+    if (plan.refusals.length > 0) throw proRateRefusalError(plan.refusals[0]);
+    return plan.discounts;
   }
 
   /**
@@ -4831,7 +4853,9 @@ export class InvoicesService {
             );
             return { invoiceId: invoice.id };
           } catch (err) {
-            const skip = agreementBlockedSkip(studentId, err) ?? studentNotInSchoolSkip(studentId, err);
+            const skip = agreementBlockedSkip(studentId, err)
+              ?? studentNotInSchoolSkip(studentId, err)
+              ?? proRateRefusalSkip(studentId, err);
             if (skip) return { skip };
             throw err;
           }
@@ -4952,7 +4976,7 @@ export class InvoicesService {
         dto,
         context,
         siblingMemo,
-        await this.resolveProRateDiscounts(schoolId, dto.studentId, dto.academicYear, feeStructures, context),
+        await this.proRateOrRefuse(schoolId, dto, feeStructures, context),
       );
 
     // 4. Resolve student + account. The studentInfo HTTP call is per-
@@ -5455,4 +5479,18 @@ export class InvoicesService {
       });
     }
   }
+}
+
+const PRO_RATE_REFUSAL_CODES: Record<ProRateRefusal['reason'], string> = {
+  BEFORE_JOINING: FinanceErrors.BILLED_BEFORE_JOINING,
+  JOIN_OUTSIDE_YEAR: FinanceErrors.JOIN_DATE_OUTSIDE_YEAR,
+  PERIOD_NOT_MAPPED: FinanceErrors.BILLING_PERIOD_NOT_MAPPED,
+};
+
+function proRateRefusalError(refusal: ProRateRefusal): BadRequestException {
+  return new BadRequestException({
+    code: PRO_RATE_REFUSAL_CODES[refusal.reason],
+    message: refusal.message,
+    feeStructureIds: refusal.feeStructureIds,
+  });
 }

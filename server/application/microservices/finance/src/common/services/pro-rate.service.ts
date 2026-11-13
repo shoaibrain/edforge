@@ -1,123 +1,349 @@
 /**
- * Pro-Rate Service
+ * Pro-rating for a student who joins after the academic year began.
  *
- * Calculates proportional amounts for mid-term enrollment.
+ * Owner rule (2026-11-13, "only the joining period"):
+ *   - annual:    billed for the remaining share of the year from the join date;
+ *   - quarterly: only the quarter that contains the join date is pro-rated,
+ *                later quarters bill in full, a quarter that ended before the
+ *                join date is refused;
+ *   - monthly:   the join month is pro-rated by the days left in it, later
+ *                months bill in full, an earlier month is refused;
+ *   - one-time:  always billed in full.
+ *
+ * Only new admissions and transfers pro-rate. A returning or re-enrolled
+ * student, and a row a bulk import created (its entry date is the import day),
+ * bill in full. A join date after the year's last day is refused, never billed
+ * as 0.
+ *
+ * Days are counted inclusively: a student who joins on a period's last day is
+ * billed for one day of it.
  */
 
 import { Injectable } from '@nestjs/common';
-import type { FeeFrequency } from '@aibrains/shared-types';
+import {
+  bsToGregorian,
+  getBsMonthDays,
+  getBsMonthNames,
+  gregorianToBs,
+  isBsYearSupported,
+  type FeeFrequency,
+} from '@aibrains/shared-types';
+import { round2, subMoney } from '../utils/money';
+import { normaliseBillingPeriod } from '../utils/billing-period';
 
-export interface ProRateParams {
-  fullAmount: number;
-  termStartDate: string;
-  termEndDate: string;
-  enrollmentDate: string;
-  frequency: FeeFrequency;
-  proRateEnabled: boolean;
-}
-
-/**
- * Calculate pro-rated amount for mid-term enrollment.
- *
- * - one_time fees: always full amount
- * - monthly fees: full month amount (no partial months)
- * - quarterly/annual fees: proportional to remaining days
- * - If proRateEnabled is false, always return full amount
- */
-export function calculateProRatedAmount(params: ProRateParams): number {
-  const { fullAmount, termStartDate, termEndDate, enrollmentDate, frequency, proRateEnabled } = params;
-
-  // No pro-rating for one-time fees or when disabled
-  if (!proRateEnabled || frequency === 'one_time') {
-    return fullAmount;
-  }
-
-  // Monthly: charge full month (no partial month pro-rating)
-  if (frequency === 'monthly') {
-    return fullAmount;
-  }
-
-  // Quarterly/Annual: pro-rate based on remaining days
-  const start = new Date(termStartDate);
-  const end = new Date(termEndDate);
-  const enrollment = new Date(enrollmentDate);
-
-  // Validate date boundaries
-  if (end <= start) {
-    return fullAmount;
-  }
-
-  // If enrolled on or before start, full amount
-  if (enrollment <= start) {
-    return fullAmount;
-  }
-
-  // If enrolled after end, no charge (edge case)
-  if (enrollment >= end) {
-    return 0;
-  }
-
-  const totalDays = Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24));
-  const remainingDays = Math.ceil((end.getTime() - enrollment.getTime()) / (1000 * 60 * 60 * 24));
-
-  if (totalDays <= 0) return fullAmount;
-
-  // Pro-rate and round to nearest integer (NPR has no decimals)
-  const proRated = Math.round(fullAmount * (remainingDays / totalDays));
-
-  // Minimum 1-day charge
-  return Math.max(proRated, Math.round(fullAmount / totalDays));
-}
-
-/** When a student joined, against the term a fee is priced for. */
-export interface ProRateWindow {
-  termStartDate: string;
-  termEndDate: string;
-  enrollmentDate: string;
-}
-
-/** The part of a fee a mid-term joiner is not billed for. */
+/** The part of a fee a mid-period joiner is not billed for. */
 export interface ProRateDiscount {
   feeStructureId: string;
   amount: number;
   reason: string;
 }
 
+export interface ProRateFee {
+  feeStructureId: string;
+  name?: string;
+  amount: number;
+  frequency?: FeeFrequency;
+  proRateOnMidTermEntry?: boolean;
+}
+
+export interface ProRateYear {
+  startDate: string;
+  endDate: string;
+}
+
+/** The student's enrollment for the invoice's academic year. */
+export interface ProRateJoin {
+  joinDate: string;
+  enrollmentType: string | null;
+  entrySource?: string | null;
+}
+
 /**
- * The pro-rate discount for each fee with `proRateOnMidTermEntry`, given when
- * the student joined. Fees billed in full (not pro-rated, one-time, monthly,
- * or joined on or before the term start) get no entry.
+ * The period an invoice bills: the one the student joined in (the enrollment
+ * invoice), or the operator's billing-period label.
  */
-export function proRateDiscounts(
-  fees: ReadonlyArray<{ feeStructureId: string; amount: number; frequency?: FeeFrequency; proRateOnMidTermEntry?: boolean }>,
-  window: ProRateWindow,
-): ProRateDiscount[] {
-  const out: ProRateDiscount[] = [];
-  for (const fee of fees) {
-    if (!fee.proRateOnMidTermEntry || !fee.frequency) continue;
-    const proRated = calculateProRatedAmount({
-      fullAmount: fee.amount,
-      termStartDate: window.termStartDate,
-      termEndDate: window.termEndDate,
-      enrollmentDate: window.enrollmentDate,
-      frequency: fee.frequency,
-      proRateEnabled: true,
+export type ProRatePeriod = { kind: 'joining' } | { kind: 'label'; label: string | undefined };
+
+export type ProRateRefusalReason = 'BEFORE_JOINING' | 'JOIN_OUTSIDE_YEAR' | 'PERIOD_NOT_MAPPED';
+
+export interface ProRateRefusal {
+  reason: ProRateRefusalReason;
+  feeStructureIds: string[];
+  message: string;
+}
+
+export interface ProRatePlan {
+  discounts: ProRateDiscount[];
+  refusals: ProRateRefusal[];
+}
+
+/** Enrollment types that pro-rate, in academics' and the webhook's vocabularies. */
+export const PRO_RATED_ENROLLMENT_TYPES: ReadonlySet<string> = new Set(['new', 'new_admission', 'transfer']);
+
+interface DateRange {
+  start: string;
+  end: string;
+}
+
+const DAY_MS = 86_400_000;
+
+function dayNumber(isoDate: string): number {
+  return Math.floor(Date.parse(`${isoDate.slice(0, 10)}T00:00:00Z`) / DAY_MS);
+}
+
+function isoOfDay(day: number): string {
+  return new Date(day * DAY_MS).toISOString().slice(0, 10);
+}
+
+function daysInclusive(range: DateRange): number {
+  return dayNumber(range.end) - dayNumber(range.start) + 1;
+}
+
+/** The year split into four equal runs of days; the first quarters take any remainder last. */
+export function quartersOf(year: ProRateYear): DateRange[] {
+  const first = dayNumber(year.startDate);
+  const total = dayNumber(year.endDate) - first + 1;
+  return [0, 1, 2, 3].map(i => ({
+    start: isoOfDay(first + Math.floor((i * total) / 4)),
+    end: isoOfDay(first + Math.floor(((i + 1) * total) / 4) - 1),
+  }));
+}
+
+const AD_MONTHS = [
+  'january', 'february', 'march', 'april', 'may', 'june',
+  'july', 'august', 'september', 'october', 'november', 'december',
+];
+
+/** Spellings schools use for the BS months, besides the converter's own names. */
+const BS_MONTH_ALIASES: Record<string, number> = {
+  baisakh: 1, baisak: 1, vaishakh: 1, baishak: 1,
+  jeth: 2, jyeshtha: 2, jestha: 2,
+  asar: 3, ashar: 3, asadh: 3, ashad: 3,
+  saun: 4, sawan: 4, shravan: 4, srawan: 4, sharwan: 4,
+  bhadau: 5, bhadra: 5,
+  asoj: 6, ashoj: 6, aswin: 6,
+  kartik: 7, kartick: 7,
+  mansir: 8, mangshir: 8, marga: 8,
+  push: 9, paush: 9, pous: 9, poush: 9,
+  magh: 10,
+  phagun: 11, fagun: 11, phalgun: 11,
+  chait: 12, chaitra: 12, chaitr: 12,
+};
+
+function bsMonthIndex(word: string): number | undefined {
+  const names = [...getBsMonthNames('en'), ...getBsMonthNames('ne')].map(n => n.normalize('NFC').toLowerCase());
+  const at = names.indexOf(word);
+  if (at >= 0) return (at % 12) + 1;
+  return BS_MONTH_ALIASES[word];
+}
+
+function bsMonthRange(year: number, month: number): DateRange | undefined {
+  if (!isBsYearSupported(year)) return undefined;
+  return { start: bsToGregorian(year, month, 1), end: bsToGregorian(year, month, getBsMonthDays(year, month)) };
+}
+
+function adMonthRange(year: number, month: number): DateRange {
+  const start = `${year}-${String(month).padStart(2, '0')}-01`;
+  const end = isoOfDay(dayNumber(month === 12 ? `${year + 1}-01-01` : `${year}-${String(month + 1).padStart(2, '0')}-01`) - 1);
+  return { start, end };
+}
+
+function overlaps(a: DateRange, b: DateRange): boolean {
+  return a.start <= b.end && b.start <= a.end;
+}
+
+const QUARTER_WORDS: Record<string, number> = {
+  'first term': 1, 'second term': 2, 'third term': 3, 'fourth term': 4,
+  'term 1': 1, 'term 2': 2, 'term 3': 3, 'term 4': 4,
+  'q1': 1, 'q2': 2, 'q3': 3, 'q4': 4,
+  'quarter 1': 1, 'quarter 2': 2, 'quarter 3': 3, 'quarter 4': 4,
+  'first quarter': 1, 'second quarter': 2, 'third quarter': 3, 'fourth quarter': 4,
+};
+
+export type BilledPeriod =
+  | { kind: 'quarter'; index: number; range: DateRange }
+  | { kind: 'month'; range: DateRange };
+
+/**
+ * The calendar range a billing-period label names, within the academic year:
+ * a term ("First Term", "Q2", "Quarter 3") is that quarter of the year; a BS
+ * month ("Shrawan 2082", "श्रावण", "Saun") or an AD month ("August 2026",
+ * "Aug") is that month, the occurrence inside the year when no year is given.
+ * Anything else is undefined.
+ */
+export function billedPeriodOf(label: string | undefined, year: ProRateYear): BilledPeriod | undefined {
+  if (!label) return undefined;
+  const text = normaliseBillingPeriod(label).replace(/[–—]/g, '-');
+  if (!text) return undefined;
+
+  const quarter = QUARTER_WORDS[text];
+  if (quarter) return { kind: 'quarter', index: quarter, range: quartersOf(year)[quarter - 1] };
+
+  // "2083-03" / "2026/08": a year from 2070 is a BS year (BS 2070 is AD
+  // 2013), an earlier one an AD year.
+  const numeric = /^(\d{4})\s*[-/.]\s*(\d{1,2})$/.exec(text);
+  if (numeric) {
+    const [y, m] = [Number(numeric[1]), Number(numeric[2])];
+    if (m < 1 || m > 12) return undefined;
+    const range = y >= 2070 ? bsMonthRange(y, m) : adMonthRange(y, m);
+    return range && { kind: 'month', range };
+  }
+
+  const match = /^(\S+?)[\s,/-]*(\d{4})?$/u.exec(text);
+  if (!match) return undefined;
+  const [, word, yearText] = match;
+  const window: DateRange = { start: year.startDate, end: year.endDate };
+
+  const bs = bsMonthIndex(word);
+  if (bs) {
+    const candidates = yearText
+      ? [Number(yearText)]
+      : [gregorianToBs(year.startDate).year, gregorianToBs(year.endDate).year];
+    for (const y of candidates) {
+      const range = bsMonthRange(y, bs);
+      if (range && (yearText || overlaps(range, window))) return { kind: 'month', range };
+    }
+    return undefined;
+  }
+
+  const adWord = AD_MONTHS.findIndex(m => m === word || (word.length >= 3 && m.startsWith(word)));
+  if (adWord >= 0) {
+    const month = adWord + 1;
+    const candidates = yearText
+      ? [Number(yearText)]
+      : [Number(year.startDate.slice(0, 4)), Number(year.endDate.slice(0, 4))];
+    for (const y of candidates) {
+      const range = adMonthRange(y, month);
+      if (yearText || overlaps(range, window)) return { kind: 'month', range };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The month that contains a date, in the calendar the academic year is kept
+ * in: a year that starts on the first of a BS month is a BS-calendar year.
+ */
+function monthContaining(date: string, year: ProRateYear): DateRange {
+  const startsBs = isBsYearSupported(gregorianToBs(year.startDate).year) && gregorianToBs(year.startDate).day === 1;
+  const startsAd = year.startDate.slice(8, 10) === '01';
+  if (startsBs && !startsAd) {
+    const { year: y, month } = gregorianToBs(date);
+    return bsMonthRange(y, month)!;
+  }
+  return adMonthRange(Number(date.slice(0, 4)), Number(date.slice(5, 7)));
+}
+
+/** The billed share of a fee for a joiner within one period, to the paisa, never less than one day. */
+function billedShare(amount: number, period: DateRange, joinDate: string): number {
+  const total = daysInclusive(period);
+  const remaining = dayNumber(period.end) - dayNumber(joinDate) + 1;
+  if (total <= 0 || remaining >= total) return amount;
+  return round2(Math.max((amount * remaining) / total, amount / total));
+}
+
+function joins(join: ProRateJoin | null): join is ProRateJoin {
+  return !!join
+    && !!join.enrollmentType
+    && PRO_RATED_ENROLLMENT_TYPES.has(join.enrollmentType)
+    && join.entrySource !== 'import';
+}
+
+/** Whether the plan needs the student's enrollment at all: some fee is flagged and periodic. */
+export function needsProRate(fees: ReadonlyArray<ProRateFee>): boolean {
+  return fees.some(f => f.proRateOnMidTermEntry && f.frequency && f.frequency !== 'one_time');
+}
+
+/**
+ * What each flagged fee is discounted, or why it is refused, for this
+ * student's join and the period the invoice bills.
+ */
+export function planProRate(
+  fees: ReadonlyArray<ProRateFee>,
+  year: ProRateYear,
+  join: ProRateJoin | null,
+  period: ProRatePeriod,
+): ProRatePlan {
+  const plan: ProRatePlan = { discounts: [], refusals: [] };
+  const flagged = fees.filter(f => f.proRateOnMidTermEntry && f.frequency && f.frequency !== 'one_time');
+  if (flagged.length === 0 || !joins(join)) return plan;
+
+  const joinDate = join.joinDate.slice(0, 10);
+  if (joinDate <= year.startDate) return plan;
+  if (joinDate > year.endDate) {
+    plan.refusals.push({
+      reason: 'JOIN_OUTSIDE_YEAR',
+      feeStructureIds: flagged.map(f => f.feeStructureId),
+      message:
+        `The student's enrollment for this academic year starts on ${joinDate}, after the year ends `
+        + `(${year.endDate}). Check the enrollment, or bill the year the student is enrolled in.`,
     });
-    const amount = fee.amount - proRated;
+    return plan;
+  }
+
+  const labelled = period.kind === 'label' ? billedPeriodOf(period.label, year) : undefined;
+  const refuse = (reason: ProRateRefusalReason, fee: ProRateFee, message: string): void => {
+    const same = plan.refusals.find(r => r.reason === reason && r.message === message);
+    if (same) same.feeStructureIds.push(fee.feeStructureId);
+    else plan.refusals.push({ reason, feeStructureIds: [fee.feeStructureId], message });
+  };
+
+  for (const fee of flagged) {
+    let window: DateRange | undefined;
+    if (fee.frequency === 'annual') {
+      window = { start: year.startDate, end: year.endDate };
+    } else if (fee.frequency === 'quarterly') {
+      const quarters = quartersOf(year);
+      if (period.kind === 'joining') window = quarters.find(q => q.start <= joinDate && joinDate <= q.end);
+      else if (labelled?.kind === 'quarter') window = labelled.range;
+      else if (labelled?.kind === 'month') window = quarters.find(q => q.start <= labelled.range.start && labelled.range.start <= q.end);
+    } else if (fee.frequency === 'monthly') {
+      if (period.kind === 'joining') window = monthContaining(joinDate, year);
+      else if (labelled?.kind === 'month') window = labelled.range;
+    }
+
+    if (!window) {
+      refuse(
+        'PERIOD_NOT_MAPPED',
+        fee,
+        `The student joined on ${joinDate}, so a ${fee.frequency} fee is pro-rated for the period it bills, `
+          + `but the billing period "${period.kind === 'label' ? period.label ?? '' : ''}" is not one EdForge `
+          + `can place in the year. Use a term ("First Term") or a month ("Shrawan 2082", "August 2026").`,
+      );
+      continue;
+    }
+    if (window.end < joinDate) {
+      refuse(
+        'BEFORE_JOINING',
+        fee,
+        `The student joined on ${joinDate}, after this billing period ended (${window.end}). `
+          + `Nothing is owed for a period before joining.`,
+      );
+      continue;
+    }
+    if (window.start >= joinDate) continue;
+
+    const billed = billedShare(fee.amount, window, joinDate);
+    const amount = subMoney(fee.amount, billed);
     if (amount > 0) {
-      out.push({
+      plan.discounts.push({
         feeStructureId: fee.feeStructureId,
         amount,
-        reason: `Pro-rated for mid-term enrollment (${window.enrollmentDate})`,
+        reason: `Pro-rated: joined ${joinDate}, billed ${window.start} to ${window.end} from the join date`,
       });
     }
   }
-  return out;
+  return plan;
 }
 
 @Injectable()
 export class ProRateService {
-  calculateProRatedAmount(params: ProRateParams): number {
-    return calculateProRatedAmount(params);
+  plan(
+    fees: ReadonlyArray<ProRateFee>,
+    year: ProRateYear,
+    join: ProRateJoin | null,
+    period: ProRatePeriod,
+  ): ProRatePlan {
+    return planProRate(fees, year, join, period);
   }
 }

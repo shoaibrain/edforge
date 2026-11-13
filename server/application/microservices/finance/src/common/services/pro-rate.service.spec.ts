@@ -1,174 +1,184 @@
 /**
- * Pro-Rate Service Unit Tests
- *
- * Tests proportional amount calculations for mid-term enrollment
- * across all fee frequency types and edge cases.
+ * Pro-rating, owner rule 2026-11-13 ("only the joining period"):
+ * annual = the remaining share of the year; quarterly = only the join
+ * quarter, later quarters in full, earlier ones refused; monthly = the join
+ * month by days remaining, later months in full, earlier ones refused. Only
+ * new admissions and transfers pro-rate; imports and returning students bill
+ * in full; a join after the year ends is refused, never billed as 0.
  */
 
-import { ProRateService, ProRateParams } from './pro-rate.service';
+import { bsToGregorian } from '@aibrains/shared-types';
+import { billedPeriodOf, planProRate, quartersOf, type ProRateFee, type ProRateJoin } from './pro-rate.service';
 
-describe('ProRateService', () => {
-  let service: ProRateService;
+const YEAR = { startDate: '2026-01-01', endDate: '2026-12-31' };
+const annual: ProRateFee = { feeStructureId: 'annual', amount: 12000, frequency: 'annual', proRateOnMidTermEntry: true };
+const quarterly: ProRateFee = { feeStructureId: 'q', amount: 9000, frequency: 'quarterly', proRateOnMidTermEntry: true };
+const monthly: ProRateFee = { feeStructureId: 'm', amount: 2800, frequency: 'monthly', proRateOnMidTermEntry: true };
+const once: ProRateFee = { feeStructureId: 'once', amount: 5000, frequency: 'one_time', proRateOnMidTermEntry: true };
 
-  beforeEach(() => {
-    service = new ProRateService();
+const joined = (joinDate: string, over: Partial<ProRateJoin> = {}): ProRateJoin => ({ joinDate, enrollmentType: 'new', ...over });
+const label = (l: string) => ({ kind: 'label' as const, label: l });
+
+describe('planProRate', () => {
+  it('annual: billed for the remaining share of the year, to the paisa', () => {
+    // 2026-07-02 → 183 of 365 days remain.
+    const plan = planProRate([annual], YEAR, joined('2026-07-02'), label('First Term'));
+    expect(plan.refusals).toEqual([]);
+    expect(plan.discounts).toEqual([expect.objectContaining({ feeStructureId: 'annual', amount: 5983.56 })]);
   });
 
-  const baseParams: ProRateParams = {
-    fullAmount: 12000,
-    termStartDate: '2026-01-01',
-    termEndDate: '2026-12-31',
-    enrollmentDate: '2026-07-01',
-    frequency: 'annual',
-    proRateEnabled: true,
-  };
+  it('a student who joined on or before the first day bills in full', () => {
+    expect(planProRate([annual, quarterly, monthly], YEAR, joined('2026-01-01'), label('Q3'))).toEqual({ discounts: [], refusals: [] });
+  });
 
-  // --------------------------------------------------------------------------
-  // one_time: always full amount
-  // --------------------------------------------------------------------------
-
-  it('should return full amount for one_time fees regardless of enrollment date', () => {
-    const result = service.calculateProRatedAmount({
-      ...baseParams,
-      frequency: 'one_time',
+  describe('quarterly (review H2)', () => {
+    it('only the join quarter is pro-rated; later quarters bill in full', () => {
+      // Q3 of 2026 runs 2026-07-02 to 2026-09-30.
+      const join = joined('2026-08-01');
+      const q3 = planProRate([quarterly], YEAR, join, label('Third Term'));
+      const q4 = planProRate([quarterly], YEAR, join, label('Fourth Term'));
+      expect(q3.discounts).toHaveLength(1);
+      expect(q3.discounts[0].amount).toBeGreaterThan(0);
+      expect(q4).toEqual({ discounts: [], refusals: [] });
     });
-    expect(result).toBe(12000);
-  });
 
-  // --------------------------------------------------------------------------
-  // proRateEnabled: false → always full amount
-  // --------------------------------------------------------------------------
-
-  it('should return full amount when proRateEnabled is false', () => {
-    const result = service.calculateProRatedAmount({
-      ...baseParams,
-      proRateEnabled: false,
+    it('a quarter that ended before the student joined is refused', () => {
+      const plan = planProRate([quarterly], YEAR, joined('2026-07-02'), label('First Term'));
+      expect(plan.discounts).toEqual([]);
+      expect(plan.refusals).toEqual([expect.objectContaining({ reason: 'BEFORE_JOINING', feeStructureIds: ['q'] })]);
     });
-    expect(result).toBe(12000);
-  });
 
-  // --------------------------------------------------------------------------
-  // monthly: always full month (no partial)
-  // --------------------------------------------------------------------------
-
-  it('should return full amount for monthly frequency', () => {
-    const result = service.calculateProRatedAmount({
-      ...baseParams,
-      frequency: 'monthly',
+    it('a month label bills the quarter that contains it', () => {
+      const plan = planProRate([quarterly], YEAR, joined('2026-08-01'), label('August 2026'));
+      expect(plan.discounts[0].feeStructureId).toBe('q');
     });
-    expect(result).toBe(12000);
   });
 
-  // --------------------------------------------------------------------------
-  // annual: pro-rate by remaining days
-  // --------------------------------------------------------------------------
+  describe('monthly (#505)', () => {
+    const year = { startDate: '2026-04-14', endDate: '2027-04-13' };
 
-  it('should pro-rate annual fee for mid-year enrollment', () => {
-    const result = service.calculateProRatedAmount(baseParams);
-    // 365 total days, enrolled July 1 → ~184 remaining days
-    // 12000 * (184/365) ≈ 6049
-    expect(result).toBeGreaterThan(5000);
-    expect(result).toBeLessThan(7000);
-  });
-
-  it('should return full amount when enrolled on or before term start', () => {
-    const result = service.calculateProRatedAmount({
-      ...baseParams,
-      enrollmentDate: '2026-01-01',
+    it('#505: 2,800 a month, joined 20 Aug — August is pro-rated by the 12 days left', () => {
+      const plan = planProRate([monthly], year, joined('2026-08-20'), label('August 2026'));
+      expect(plan.discounts).toEqual([expect.objectContaining({ amount: 1716.13 })]);
     });
-    expect(result).toBe(12000);
-  });
 
-  it('should return full amount when enrolled before term start', () => {
-    const result = service.calculateProRatedAmount({
-      ...baseParams,
-      enrollmentDate: '2025-12-15',
+    it('later months bill in full; earlier months are refused', () => {
+      const join = joined('2026-08-20');
+      expect(planProRate([monthly], year, join, label('September 2026'))).toEqual({ discounts: [], refusals: [] });
+      expect(planProRate([monthly], year, join, label('July 2026')).refusals[0].reason).toBe('BEFORE_JOINING');
     });
-    expect(result).toBe(12000);
-  });
 
-  it('should return 0 when enrolled on or after term end', () => {
-    const result = service.calculateProRatedAmount({
-      ...baseParams,
-      enrollmentDate: '2026-12-31',
+    it('a BS month label is that BS month', () => {
+      const shrawan = { start: bsToGregorian(2083, 4, 1), end: bsToGregorian(2083, 4, 31) };
+      const plan = planProRate([monthly], year, joined(shrawan.start), label('Shrawan 2083'));
+      expect(plan).toEqual({ discounts: [], refusals: [] });
+      const mid = planProRate([monthly], year, joined(bsToGregorian(2083, 4, 16)), label('Saun'));
+      expect(mid.discounts).toHaveLength(1);
     });
-    expect(result).toBe(0);
-  });
 
-  it('should return 0 when enrolled after term end', () => {
-    const result = service.calculateProRatedAmount({
-      ...baseParams,
-      enrollmentDate: '2027-01-15',
+    it('a term label cannot place a month, so a joiner is refused rather than billed in full', () => {
+      const plan = planProRate([monthly], year, joined('2026-08-20'), label('First Term'));
+      expect(plan.refusals).toEqual([expect.objectContaining({ reason: 'PERIOD_NOT_MAPPED' })]);
     });
-    expect(result).toBe(0);
   });
 
-  // --------------------------------------------------------------------------
-  // quarterly: pro-rate by remaining days
-  // --------------------------------------------------------------------------
+  it('one-time fees are always billed in full', () => {
+    expect(planProRate([once], YEAR, joined('2026-07-02'), label('First Term'))).toEqual({ discounts: [], refusals: [] });
+  });
 
-  it('should pro-rate quarterly fee for mid-quarter enrollment', () => {
-    const result = service.calculateProRatedAmount({
-      ...baseParams,
-      frequency: 'quarterly',
-      fullAmount: 3000,
-      termStartDate: '2026-04-01',
-      termEndDate: '2026-06-30',
-      enrollmentDate: '2026-05-15',
+  describe('who pro-rates (review H1)', () => {
+    it.each(['new', 'new_admission', 'transfer'])('%s does', (enrollmentType) => {
+      expect(planProRate([annual], YEAR, joined('2026-07-02', { enrollmentType }), label('Q3')).discounts).toHaveLength(1);
     });
-    // 91 total days, enrolled May 15 → ~46 remaining days
-    // 3000 * (46/91) ≈ 1516
-    expect(result).toBeGreaterThan(1000);
-    expect(result).toBeLessThan(2000);
-  });
 
-  it('should return full quarterly amount when enrolled on term start', () => {
-    const result = service.calculateProRatedAmount({
-      ...baseParams,
-      frequency: 'quarterly',
-      fullAmount: 3000,
-      termStartDate: '2026-04-01',
-      termEndDate: '2026-06-30',
-      enrollmentDate: '2026-04-01',
+    it.each(['returning', 're_enrollment', null])('%s does not', (enrollmentType) => {
+      expect(planProRate([annual], YEAR, joined('2026-07-02', { enrollmentType }), label('Q3'))).toEqual({ discounts: [], refusals: [] });
     });
-    expect(result).toBe(3000);
-  });
 
-  // --------------------------------------------------------------------------
-  // Edge cases
-  // --------------------------------------------------------------------------
-
-  it('should return full amount when term end <= term start (invalid range)', () => {
-    const result = service.calculateProRatedAmount({
-      ...baseParams,
-      termStartDate: '2026-12-31',
-      termEndDate: '2026-01-01',
+    it('a row a bulk import created bills in full: its date is the import day', () => {
+      expect(
+        planProRate([annual, quarterly], YEAR, joined('2026-07-02', { entrySource: 'import' }), label('Q3')),
+      ).toEqual({ discounts: [], refusals: [] });
     });
-    expect(result).toBe(12000);
-  });
 
-  it('should enforce minimum 1-day charge', () => {
-    // Enroll on the second-to-last day: should get at least 1 day's worth
-    const result = service.calculateProRatedAmount({
-      ...baseParams,
-      enrollmentDate: '2026-12-30',
+    it('no enrollment for the year bills in full', () => {
+      expect(planProRate([annual], YEAR, null, label('Q3'))).toEqual({ discounts: [], refusals: [] });
     });
-    expect(result).toBeGreaterThan(0);
-    // Minimum is fullAmount / totalDays = 12000 / 365 ≈ 33
-    expect(result).toBeGreaterThanOrEqual(Math.round(12000 / 365));
-  });
 
-  it('should handle small amounts without going negative', () => {
-    const result = service.calculateProRatedAmount({
-      ...baseParams,
-      fullAmount: 100,
-      enrollmentDate: '2026-12-29',
+    it('a join after the year ends is refused, never billed as 0', () => {
+      const plan = planProRate([annual, quarterly], YEAR, joined('2027-01-05'), label('Q3'));
+      expect(plan.discounts).toEqual([]);
+      expect(plan.refusals).toEqual([
+        expect.objectContaining({ reason: 'JOIN_OUTSIDE_YEAR', feeStructureIds: ['annual', 'q'] }),
+      ]);
     });
-    expect(result).toBeGreaterThan(0);
   });
 
-  it('should round to nearest integer (NPR has no decimals)', () => {
-    const result = service.calculateProRatedAmount(baseParams);
-    expect(Number.isInteger(result)).toBe(true);
+  describe('the enrollment invoice bills the joining period', () => {
+    it('quarterly and monthly are priced for the period the join date falls in', () => {
+      const plan = planProRate([quarterly, monthly], YEAR, joined('2026-08-20'), { kind: 'joining' });
+      expect(plan.refusals).toEqual([]);
+      expect(plan.discounts.map((d) => d.feeStructureId)).toEqual(['q', 'm']);
+    });
+
+    it('a BS-calendar year prices the join month in BS', () => {
+      const year = { startDate: bsToGregorian(2083, 1, 1), endDate: bsToGregorian(2083, 12, 30) };
+      const join = bsToGregorian(2083, 4, 16);
+      const plan = planProRate([monthly], year, joined(join), { kind: 'joining' });
+      expect(plan.discounts[0].reason).toContain(`billed ${bsToGregorian(2083, 4, 1)} to`);
+    });
+  });
+
+  it('amounts stay whole paisa (review L3)', () => {
+    const plan = planProRate([{ ...annual, amount: 2800.55 }], YEAR, joined('2026-07-02'), label('Q3'));
+    expect(Number.isInteger(Math.round(plan.discounts[0].amount * 100) * 1)).toBe(true);
+    expect(plan.discounts[0].amount.toString()).toMatch(/^\d+(\.\d{1,2})?$/);
+  });
+});
+
+describe('billedPeriodOf', () => {
+  it('terms and quarters name a quarter of the year', () => {
+    const quarters = quartersOf(YEAR);
+    expect(billedPeriodOf('Second Term', YEAR)).toEqual({ kind: 'quarter', index: 2, range: quarters[1] });
+    expect(billedPeriodOf(' q4 ', YEAR)?.range).toEqual(quarters[3]);
+  });
+
+  it('AD months, with or without a year, inside the academic year', () => {
+    expect(billedPeriodOf('Aug 2026', YEAR)).toEqual({ kind: 'month', range: { start: '2026-08-01', end: '2026-08-31' } });
+    expect(billedPeriodOf('February', YEAR)).toEqual({ kind: 'month', range: { start: '2026-02-01', end: '2026-02-28' } });
+  });
+
+  it('BS months in Devanagari, with Devanagari digits', () => {
+    expect(billedPeriodOf('श्रावण २०८३', YEAR)).toEqual({
+      kind: 'month',
+      range: { start: bsToGregorian(2083, 4, 1), end: bsToGregorian(2083, 4, 31) },
+    });
+  });
+
+  it('a numeric year-month is BS from 2070, AD before', () => {
+    expect(billedPeriodOf('2083-03', YEAR)).toEqual({
+      kind: 'month',
+      range: { start: bsToGregorian(2083, 3, 1), end: bsToGregorian(2083, 3, 32) },
+    });
+    expect(billedPeriodOf('2026/08', YEAR)).toEqual({ kind: 'month', range: { start: '2026-08-01', end: '2026-08-31' } });
+    expect(billedPeriodOf('2026-13', YEAR)).toBeUndefined();
+  });
+
+  it('free text maps to nothing', () => {
+    expect(billedPeriodOf('Lab fee top-up', YEAR)).toBeUndefined();
+    expect(billedPeriodOf('', YEAR)).toBeUndefined();
+    expect(billedPeriodOf(undefined, YEAR)).toBeUndefined();
+  });
+});
+
+describe('quartersOf', () => {
+  it('splits the year into four contiguous runs covering every day', () => {
+    const q = quartersOf(YEAR);
+    expect(q[0].start).toBe('2026-01-01');
+    expect(q[3].end).toBe('2026-12-31');
+    for (let i = 1; i < 4; i++) {
+      const prevEnd = new Date(`${q[i - 1].end}T00:00:00Z`).getTime();
+      expect(new Date(`${q[i].start}T00:00:00Z`).getTime() - prevEnd).toBe(86_400_000);
+    }
   });
 });
