@@ -1181,7 +1181,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       expect(lockStore.has(lockKey)).toBe(true);
 
       // Cancel the agreement invoice (issued→cancelled) — must release the lock.
-      await service.update(SCHOOL_ID, first.id, { status: 'cancelled' } as any, ctx);
+      await service.update(SCHOOL_ID, first.id, { status: 'cancelled', reason: 'Raised in error' } as any, ctx);
       expect(lockStore.has(lockKey)).toBe(false);
 
       // Re-bill the same term: passes the read-guard (cancelled = dead) AND the
@@ -1205,7 +1205,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
         version: 1,
       } as any);
 
-      await service.update(SCHOOL_ID, first.id, { status: 'written_off' } as any, ctx);
+      await service.update(SCHOOL_ID, first.id, { status: 'written_off', reason: 'Unrecoverable' } as any, ctx);
       expect(lockStore.has(lockKey)).toBe(false);
 
       await expect(service.generate(SCHOOL_ID, makeDto(), ctx)).resolves.toBeDefined();
@@ -1220,7 +1220,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       dynamoDBClient.transactWrite.mockClear();
       dynamoDBClient.updateItem.mockResolvedValue({ ...standard, status: 'cancelled' });
 
-      await service.update(SCHOOL_ID, first.id, { status: 'cancelled' } as any, ctx);
+      await service.update(SCHOOL_ID, first.id, { status: 'cancelled', reason: 'Raised in error' } as any, ctx);
 
       // One transaction: the status update and the period-claim deletes; no lock Delete.
       const items = dynamoDBClient.transactWrite.mock.calls.at(-1)![1] as any[];

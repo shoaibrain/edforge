@@ -287,7 +287,7 @@ describe('finance books hold under random operation sequences (real local Dynamo
       async cancel() {
         const inv = r.pick((await readBooks(loc)).invoices as any[]);
         if (!inv) return 'cancel: no invoice';
-        await invoices.update(SCHOOL, inv.invoiceId, { status: 'cancelled' } as any, ctx);
+        await invoices.update(SCHOOL, inv.invoiceId, { status: 'cancelled', reason: 'Raised in error' } as any, ctx);
         return `cancel ${inv.invoiceNumber}`;
       },
       async writeOff() {
@@ -296,7 +296,7 @@ describe('finance books hold under random operation sequences (real local Dynamo
         if (inv.status === 'issued' || inv.status === 'partially_paid') {
           await invoices.update(SCHOOL, inv.invoiceId, { status: 'overdue' } as any, ctx);
         }
-        await invoices.update(SCHOOL, inv.invoiceId, { status: 'written_off' } as any, ctx);
+        await invoices.update(SCHOOL, inv.invoiceId, { status: 'written_off', reason: 'Unrecoverable' } as any, ctx);
         return `writeOff ${inv.invoiceNumber}`;
       },
     };

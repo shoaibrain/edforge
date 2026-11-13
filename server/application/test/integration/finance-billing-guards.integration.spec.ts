@@ -138,7 +138,7 @@ describe('billing guards on DynamoDB Local (FIN-2.5, FIN-2.9)', () => {
     await books();
 
     const invoiceId = (won[0] as PromiseFulfilledResult<any>).value.id;
-    await invoices.update(SCHOOL, invoiceId, { status: 'cancelled' } as any, ctx);
+    await invoices.update(SCHOOL, invoiceId, { status: 'cancelled', reason: 'Raised in error' } as any, ctx);
     await expect(bill(lab.id, 'Kartik 2083')).resolves.toBeDefined();
     await books();
   });

@@ -3544,6 +3544,15 @@ export class InvoicesService {
     // Validate status transitions
     if (dto.status) {
       this.validateStatusTransition(existing.status, dto.status);
+      // FIN-5.3 — a cancel or write-off says why; the reason goes into the
+      // status history and the audit row.
+      if (this.isDeadStatus(dto.status) && !dto.reason) {
+        throw new BadRequestException({
+          code: FinanceErrors.STATUS_CHANGE_REASON_REQUIRED,
+          message: `A reason is required to change invoice ${existing.invoiceNumber} to ${dto.status}.`,
+          params: { to: dto.status },
+        });
+      }
       // F-18 (D-2): cancelling keeps the money a family paid against a charge
       // that no longer exists, and nothing records that it is owed back.
       // Payments are voided or refunded first. Write-off follows D-9 (FIN-5.10).
@@ -3557,12 +3566,6 @@ export class InvoicesService {
         });
       }
       if (dto.status === 'written_off') {
-        if (existing.status === 'partially_paid' && !dto.reason) {
-          throw new BadRequestException({
-            code: FinanceErrors.STATUS_CHANGE_REASON_REQUIRED,
-            message: 'Writing off a part-paid invoice needs a reason.',
-          });
-        }
         await assertConcessionApprover(this.identityClient, schoolId, context, 'write_off');
       }
       if (dto.status === 'cancelled' && existing.status === 'overdue') {
@@ -3598,17 +3601,6 @@ export class InvoicesService {
         changedBy: context.userId,
         ...(dto.reason ? { reason: dto.reason } : {}),
       }];
-      // FIN-5.3's gate: the reason becomes required once 7 days pass with no
-      // cancel or write-off arriving without one, counted from this line.
-      if ((dto.status === 'cancelled' || dto.status === 'written_off') && !dto.reason) {
-        this.logger.warn({
-          action: 'invoice.status_change_without_reason',
-          invoiceId,
-          schoolId,
-          tenantId: context.tenantId,
-          to: dto.status,
-        });
-      }
     }
     if (dto.status && this.isDeadStatus(dto.status)) {
       setParts.push('amountDue = :zero');
@@ -3707,7 +3699,7 @@ export class InvoicesService {
           subjectId: invoiceId,
           schoolId,
           studentId: existing.studentId,
-          reason: dto.reason ?? dto.notes,
+          reason: dto.reason,
           amount: existing.amountDue,
           refs: { invoiceNumber: existing.invoiceNumber },
           before: { status: existing.status, amountDue: existing.amountDue, amountPaid: existing.amountPaid },

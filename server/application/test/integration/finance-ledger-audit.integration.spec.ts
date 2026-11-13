@@ -386,7 +386,7 @@ describe('finance ledger audit rows (real local DynamoDB)', () => {
       );
       for (const l of legs) {
         await invoices.update(SCHOOL, l.invoiceId, { status: 'overdue' } as any, ctx);
-        await invoices.update(SCHOOL, l.invoiceId, { status: 'written_off', notes: 'Uncollectable' } as any, ctx);
+        await invoices.update(SCHOOL, l.invoiceId, { status: 'written_off', reason: 'Uncollectable' } as any, ctx);
       }
       return { p, legs };
     }
@@ -441,7 +441,7 @@ describe('finance ledger audit rows (real local DynamoDB)', () => {
     it('issuing writes invoice.issued with the debit; cancelling a posted invoice writes invoice.cancelled', async () => {
       const s = await newStudent();
       const inv = await issuedInvoice(s, 3000);
-      await invoices.update(SCHOOL, inv, { status: 'cancelled', notes: 'Duplicate invoice' } as any, ctx);
+      await invoices.update(SCHOOL, inv, { status: 'cancelled', reason: 'Duplicate invoice' } as any, ctx);
 
       const audit = await auditRows('INVOICE', inv);
       expect(audit.map(r => r.action)).toEqual(['invoice.issued', 'invoice.cancelled']);
@@ -459,7 +459,7 @@ describe('finance ledger audit rows (real local DynamoDB)', () => {
       const s = await newStudent();
       const inv = await issuedInvoice(s, 1500);
       await invoices.update(SCHOOL, inv, { status: 'overdue' } as any, ctx);
-      await invoices.update(SCHOOL, inv, { status: 'written_off' } as any, ctx);
+      await invoices.update(SCHOOL, inv, { status: 'written_off', reason: 'Unrecoverable' } as any, ctx);
 
       const actions = (await auditRows('INVOICE', inv)).map(r => r.action);
       expect(actions).toEqual(['invoice.issued', 'invoice.written_off']);
@@ -469,7 +469,7 @@ describe('finance ledger audit rows (real local DynamoDB)', () => {
     it('cancelling a draft (no money moved) writes no audit row', async () => {
       const s = await newStudent();
       const inv = await draftInvoice(s, 700);
-      await invoices.update(SCHOOL, inv, { status: 'cancelled' } as any, ctx);
+      await invoices.update(SCHOOL, inv, { status: 'cancelled', reason: 'Raised in error' } as any, ctx);
       expect(await auditRows('INVOICE', inv)).toHaveLength(0);
     });
   });
