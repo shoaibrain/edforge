@@ -58,6 +58,12 @@ export interface Enrollment extends BaseEntity {
   
   // Additional info
   enrollmentType: 'new' | 'returning' | 'transfer' | 're_enrollment';
+  /**
+   * 'import' when the row came from a bulk import: its entry date is the
+   * import day, not the day the student joined, so finance must not pro-rate
+   * from it. Absent on rows created any other way (and on older rows).
+   */
+  entrySource?: 'import';
   specialEducation?: boolean;
   eslStatus?: 'none' | 'active' | 'exited' | 'monitoring';
   lunchStatus?: 'regular' | 'free' | 'reduced';

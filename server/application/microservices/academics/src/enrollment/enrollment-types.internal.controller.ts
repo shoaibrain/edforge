@@ -41,8 +41,8 @@ export class EnrollmentTypesInternalController {
     @Param('yearId') yearId: string,
     @Param('studentId') studentId: string,
     @Req() req: Request,
-  ): Promise<{ studentId: string; enrollmentType: string | null }> {
-    const enrollmentType = await this.enrollmentService.getEnrollmentType(
+  ): Promise<{ studentId: string; enrollmentType: string | null; entryDate?: string; entrySource?: string }> {
+    const enrollment = await this.enrollmentService.getEnrollmentType(
       schoolId,
       yearId,
       studentId,
@@ -50,7 +50,8 @@ export class EnrollmentTypesInternalController {
     );
     // Not enrolled is an answer, not a 404: the caller treats any 404 as the
     // route being absent (e.g. finance deployed before this code).
-    return { studentId, enrollmentType };
+    if (!enrollment) return { studentId, enrollmentType: null };
+    return { studentId, ...enrollment };
   }
 
   /**
