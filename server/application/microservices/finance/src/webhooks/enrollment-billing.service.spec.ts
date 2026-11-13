@@ -29,6 +29,7 @@ const mockInvoicesService = {
   generate: jest.fn(),
   listForStudents: jest.fn(),
   issue: jest.fn(),
+  feesClaimedForPeriod: jest.fn(),
 };
 
 const mockStudentAccountsService = {
@@ -93,6 +94,7 @@ describe('EnrollmentBillingService', () => {
 
     mockStudentAccountsService.getOrCreate.mockResolvedValue(mockAccount);
     mockInvoicesService.generate.mockResolvedValue(mockInvoice);
+    mockInvoicesService.feesClaimedForPeriod.mockResolvedValue(new Set());
     mockInvoicesService.listForStudents.mockResolvedValue({ items: [], hasMore: false });
     mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([mockFee]);
     mockIdentityClient.getAcademicYears.mockResolvedValue([{ yearId: 'year-001', name: '2083-84' }]);
@@ -175,6 +177,47 @@ describe('EnrollmentBillingService', () => {
   // --------------------------------------------------------------------------
   // Happy path
   // --------------------------------------------------------------------------
+
+  it('verification N2: fees an earlier enrollment invoice claimed are left out, never failing the invoice', async () => {
+    const second = { ...mockFee, feeStructureId: 'fs-002', name: 'Uniform' };
+    mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([mockFee, second]);
+    mockInvoicesService.feesClaimedForPeriod.mockResolvedValue(new Set([mockFee.feeStructureId]));
+
+    await service.handleEnrollment(baseParams, mockContext);
+
+    expect(mockInvoicesService.feesClaimedForPeriod).toHaveBeenCalledWith(
+      baseParams.schoolId, mockAccount.studentId, [mockFee, second], 'Enrollment',
+      { enrollmentInvoice: true, academicYear: '2083-84' }, mockContext,
+    );
+    expect(mockInvoicesService.generate).toHaveBeenCalledWith(
+      baseParams.schoolId, expect.objectContaining({ feeStructureIds: ['fs-002'] }), mockContext,
+    );
+  });
+
+  it('verification N2: every fee already claimed bills nothing', async () => {
+    mockInvoicesService.feesClaimedForPeriod.mockResolvedValue(new Set([mockFee.feeStructureId]));
+    const result = await service.handleEnrollment(baseParams, mockContext);
+    expect(result).toMatchObject({ feeCount: 0 });
+    expect(mockInvoicesService.generate).not.toHaveBeenCalled();
+  });
+
+  it('verification N2: a claim taken between the read and the write is read again, and the rest is billed', async () => {
+    const second = { ...mockFee, feeStructureId: 'fs-002', name: 'Uniform' };
+    mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([mockFee, second]);
+    mockInvoicesService.feesClaimedForPeriod
+      .mockResolvedValueOnce(new Set())
+      .mockResolvedValueOnce(new Set([mockFee.feeStructureId]));
+    mockInvoicesService.generate
+      .mockRejectedValueOnce(Object.assign(new Error('conflict'), { response: { code: 'DUPLICATE_PERIOD' } }))
+      .mockResolvedValueOnce(mockInvoice);
+
+    await service.handleEnrollment(baseParams, mockContext);
+
+    expect(mockInvoicesService.generate).toHaveBeenCalledTimes(2);
+    expect(mockInvoicesService.generate).toHaveBeenLastCalledWith(
+      baseParams.schoolId, expect.objectContaining({ feeStructureIds: ['fs-002'] }), mockContext,
+    );
+  });
 
   it('should generate an invoice for a matching fee structure', async () => {
     const result = await service.handleEnrollment(baseParams, mockContext);

@@ -730,6 +730,16 @@ export function periodClaimFeeId(feeStructureId: string, families?: FeeFamilies)
   return [...feeFamilyOf(feeStructureId, families)].sort()[0];
 }
 
+/**
+ * The period part of an INVOICE_PERIOD claim. Every enrollment invoice bills
+ * the period "Enrollment", so its claim is per academic year: a student
+ * enrolled again the next year is billed again.
+ */
+export function periodClaimPeriod(billingPeriodKey: string, enrollmentInvoice: boolean, academicYear?: string): string {
+  const year = enrollmentInvoice && academicYear ? normaliseBillingPeriod(academicYear) : '';
+  return year ? `${billingPeriodKey}@${year}` : billingPeriodKey;
+}
+
 /** Everything `generate()` decides before it writes, and what would stop it. */
 interface InvoicePlan {
   feeStructures: FeeStructureEntity[];
@@ -1579,7 +1589,10 @@ export class InvoicesService {
       for (const li of entity.lineItems ?? []) {
         if (li.isCustom || li.agreementId) continue;
         const key = EntityKeyBuilder.invoicePeriodClaim(
-          entity.schoolId, entity.studentId, periodClaimFeeId(li.feeStructureId, write.families), entity.billingPeriodKey,
+          entity.schoolId,
+          entity.studentId,
+          periodClaimFeeId(li.feeStructureId, write.families),
+          periodClaimPeriod(entity.billingPeriodKey, !!entity.enrollmentId, entity.academicYear),
         );
         if (!claimed.has(key)) claimed.set(key, li.feeStructureId);
       }
@@ -2376,6 +2389,36 @@ export class InvoicesService {
     }
 
     return invoiceEntityToDto(entity);
+  }
+
+  /**
+   * The fees an earlier invoice already claimed for this student and billing
+   * period. The enrollment webhook bills only the rest, so a student enrolled
+   * again in the same year is billed for what the first enrollment did not
+   * bill, and the whole invoice is not refused over the rest.
+   */
+  async feesClaimedForPeriod(
+    schoolId: string,
+    studentId: string,
+    feeStructures: FeeStructureEntity[],
+    billingPeriod: string,
+    claim: { enrollmentInvoice: boolean; academicYear?: string },
+    context: RequestContext,
+  ): Promise<Set<string>> {
+    const periodKey = normaliseBillingPeriod(billingPeriod);
+    const claimed = new Set<string>();
+    if (!periodKey || feeStructures.length === 0) return claimed;
+    const families = await this.feeStructuresService.getFeeFamilies(schoolId, feeStructures, context);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const period = periodClaimPeriod(periodKey, claim.enrollmentInvoice, claim.academicYear);
+    await Promise.all(
+      feeStructures.map(async (fee) => {
+        const key = EntityKeyBuilder.invoicePeriodClaim(schoolId, studentId, periodClaimFeeId(fee.feeStructureId, families), period);
+        const row = await this.dynamoDBClient.getItem(client, context.tenantId, key, { consistentRead: true });
+        if (row) claimed.add(fee.feeStructureId);
+      }),
+    );
+    return claimed;
   }
 
   /**
