@@ -965,6 +965,8 @@ async function main() {
       const refundRes = await api.post(financePath(`/payments/${refundTestPaymentId}/refund`), {
         amount: 1000,
         reason: 'Stationery kit price reduced by supplier — refunding difference',
+        // FIN-3.8 — refunds require an idempotency key.
+        idempotencyKey: randomUUID(),
       });
 
       if (refundRes.status !== 200 && refundRes.status !== 201) {
