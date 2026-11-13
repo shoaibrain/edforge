@@ -410,6 +410,8 @@ export interface RequestContext {
   userId: string;
   tenantId: string;
   email: string;
+  /** From the token's email_verified; email-based scope fallbacks require true. */
+  emailVerified?: boolean;
   role: string;
   schoolId?: string;
   jwtToken: string;

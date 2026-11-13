@@ -158,6 +158,15 @@ function period(label: string): string {
 }
 
 /**
+ * Request options carrying a fresh Idempotency-Key. POST /invoices refuses a
+ * request without one (FIN-2.13); call this once per intent and reuse the
+ * returned options when retrying that same intent.
+ */
+function withIdempotencyKey(): { headers: Record<string, string> } {
+  return { headers: { 'Idempotency-Key': randomUUID() } };
+}
+
+/**
  * Create a fee structure, or reuse the identical active one the API names in
  * its 409 FEE_STRUCTURE_DUPLICATE answer. `data.id` is set either way.
  */
@@ -309,7 +318,7 @@ async function main() {
         billingPeriod: period('Library Fee - Baishakh 2082'),
         dueDate: futureDate(-30),
         notes: 'Library and lab fee — already past due for overdue testing',
-      }, { headers: { 'Idempotency-Key': randomUUID() } });
+      }, withIdempotencyKey());
 
       if (res.status === 201 && res.data?.id) {
         overdueInvoiceId = res.data.id;
@@ -418,6 +427,7 @@ async function main() {
 
     await runStep(`Partial payment NPR ${halfAmount} on overdue invoice → partially_paid`, async () => {
       const res = await api.post(financePath('/payments/manual'), {
+        idempotencyKey: randomUUID(),
         invoiceId: overdueInvoiceId,
         gateway: 'cash',
         amount: halfAmount,
@@ -449,6 +459,7 @@ async function main() {
     const remaining = overdueInvoiceGrandTotal - halfAmount;
     await runStep(`Pay remaining NPR ${remaining} → paid`, async () => {
       const res = await api.post(financePath('/payments/manual'), {
+        idempotencyKey: randomUUID(),
         invoiceId: overdueInvoiceId,
         gateway: 'cash',
         amount: remaining,
@@ -514,7 +525,7 @@ async function main() {
       billingPeriod: period('Sports Fee - Jestha 2082'),
       dueDate: futureDate(-15),
       notes: 'Sports activity fee — overdue for aging report test',
-    }, { headers: { 'Idempotency-Key': randomUUID() } });
+    }, withIdempotencyKey());
 
     if (invRes.status !== 201 || !invRes.data?.id) {
       return { passed: false, detail: `Invoice creation failed: status=${invRes.status}` };
@@ -557,7 +568,7 @@ async function main() {
         academicYear: '2082-2083',
         billingPeriod: period('Sports Fee - Jestha 2082'), // Same as step 10
         dueDate: futureDate(30),
-      }, { headers: { 'Idempotency-Key': randomUUID() } });
+      }, withIdempotencyKey());
 
       if (res.status === 201 && res.data?.skipped >= 1) {
         return { passed: true, detail: `generated=${res.data.generated}, skipped=${res.data.skipped} (duplicate detected)` };
@@ -677,7 +688,7 @@ async function main() {
       billingPeriod: period('Computer Lab - Shrawan 2082'),
       dueDate: futureDate(30),
       notes: 'Guard rail test invoice',
-    }, { headers: { 'Idempotency-Key': randomUUID() } });
+    }, withIdempotencyKey());
 
     if (invRes.status !== 201) {
       return { passed: false, detail: `Invoice failed: status=${invRes.status}` };
@@ -694,6 +705,7 @@ async function main() {
 
     await runStep('Overpayment rejection — pay more than amountDue', async () => {
       const res = await api.post(financePath('/payments/manual'), {
+        idempotencyKey: randomUUID(),
         invoiceId: guardRailInvoiceId,
         gateway: 'cash',
         amount: 999999,
@@ -720,7 +732,7 @@ async function main() {
       academicYear: '2082-2083',
       billingPeriod: period('Cancelled Test - Bhadra 2082'),
       dueDate: futureDate(30),
-    }, { headers: { 'Idempotency-Key': randomUUID() } });
+    }, withIdempotencyKey());
 
     if (invRes.status !== 201) {
       return { passed: false, detail: `Invoice creation failed: ${invRes.status}` };
@@ -732,6 +744,7 @@ async function main() {
 
     // Try to pay it
     const payRes = await api.post(financePath('/payments/manual'), {
+      idempotencyKey: randomUUID(),
       invoiceId: cancelledId,
       gateway: 'cash',
       amount: 100,
@@ -754,13 +767,15 @@ async function main() {
       academicYear: '2082-2083',
       billingPeriod: period('Draft Test - Aswin 2082'),
       dueDate: futureDate(30),
-    });
+    }, withIdempotencyKey());
 
     if (invRes.status !== 201) {
       return { passed: false, detail: `Invoice creation failed: ${invRes.status}` };
     }
 
     const payRes = await api.post(financePath('/payments/manual'), {
+
+      idempotencyKey: randomUUID(),
       invoiceId: invRes.data.id,
       gateway: 'cash',
       amount: invRes.data.grandTotal,
@@ -829,7 +844,7 @@ async function main() {
       academicYear: '2082-2083',
       billingPeriod: period('Cancelled Issue Test - Kartik 2082'),
       dueDate: futureDate(30),
-    });
+    }, withIdempotencyKey());
 
     if (invRes.status !== 201) {
       return { passed: false, detail: `Invoice creation failed: ${invRes.status}` };
@@ -849,6 +864,7 @@ async function main() {
     await runStep('Refund more than paid — expect rejection', async () => {
       // Pay the guard rail invoice first
       const payRes = await api.post(financePath('/payments/manual'), {
+        idempotencyKey: randomUUID(),
         invoiceId: guardRailInvoiceId,
         gateway: 'cash',
         amount: 2000,
@@ -919,7 +935,7 @@ async function main() {
       billingPeriod: period('Stationery - Mangsir 2082'),
       dueDate: futureDate(30),
       notes: 'Stationery fee for refund-revert testing',
-    });
+    }, withIdempotencyKey());
 
     if (invRes.status !== 201) {
       return { passed: false, detail: `Invoice failed: ${invRes.status}` };
@@ -934,6 +950,7 @@ async function main() {
 
     // Pay fully
     const payRes = await api.post(financePath('/payments/manual'), {
+      idempotencyKey: randomUUID(),
       invoiceId: refundTestInvoiceId,
       gateway: 'bank_transfer',
       amount: 4000,
@@ -963,6 +980,7 @@ async function main() {
   if (refundTestPaymentId && refundTestInvoiceId) {
     await runStep('Direct partial refund NPR 1000 on paid invoice → status reverts', async () => {
       const refundRes = await api.post(financePath(`/payments/${refundTestPaymentId}/refund`), {
+        idempotencyKey: randomUUID(),
         amount: 1000,
         reason: 'Stationery kit price reduced by supplier — refunding difference',
         // FIN-3.8 — refunds require an idempotency key.

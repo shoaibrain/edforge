@@ -28,6 +28,7 @@ import { RequestContext, GSIKeyBuilder } from '../entities';
 import type { CourseSection } from '../entities/course.entity';
 import type { SectionEnrollment } from '../entities/section-enrollment.entity';
 import type { Student } from '../entities/student.entity';
+import { recordScopeEmailFallback, scopeEmailFallbackEnabled } from '../utils/scope-metrics';
 
 /**
  * Data scope describing what rows a user can access
@@ -119,7 +120,7 @@ export class DataScopeService {
 
       // Look up the user's role at this school via identity service
       const roleResponse = await this.identityClient.getUserRole(
-        userId, schoolId, httpContext, context.email,
+        userId, schoolId, httpContext, context.email, context.emailVerified,
       );
 
       if (!roleResponse) {
@@ -359,7 +360,7 @@ export class DataScopeService {
    *
    * Matches the logged-in user to a student record by:
    *   1. portalUserId === userId (direct link set during portal provisioning)
-   *   2. email match (fallback for legacy records without portalUserId)
+   *   2. email match, only for records with no portalUserId (counted)
    *
    * Fail-closed: if resolution fails, returns empty student scope.
    */
@@ -383,20 +384,29 @@ export class DataScopeService {
         1000,
       );
 
-      // Match by portalUserId (preferred) or email (fallback)
+      // Match by portalUserId; email only for records with no portal link and
+      // only for a verified email (FIN-H.4). Each email match, or refusal, is counted.
       const email = context.email;
       const studentIds: string[] = [];
+      let byEmail = false;
+      let refused: 'refused_unverified' | 'refused_disabled' | undefined;
+      const fallbackOn = scopeEmailFallbackEnabled();
       for (const student of studentsResult.items) {
-        // Direct link: portalUserId was set during student portal provisioning
-        if (student.portalUserId && student.portalUserId === userId) {
-          studentIds.push(student.studentId);
+        if (student.portalUserId) {
+          if (student.portalUserId === userId) studentIds.push(student.studentId);
           continue;
         }
-        // Fallback: email match for records without portalUserId
         if (student.email && email && student.email.toLowerCase() === email.toLowerCase()) {
+          if (!fallbackOn || context.emailVerified !== true) {
+            refused = fallbackOn ? 'refused_unverified' : 'refused_disabled';
+            continue;
+          }
           studentIds.push(student.studentId);
+          byEmail = true;
         }
       }
+      if (byEmail) recordScopeEmailFallback('student');
+      if (refused) recordScopeEmailFallback('student', refused);
 
       this.logger.debug(
         `Student ${userId} scope: ${studentIds.length} student record(s) at school ${schoolId}`,

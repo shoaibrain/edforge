@@ -1,0 +1,3 @@
+# Test-only dependencies for the authorizer layer tests (not bundled).
+-r ../layers/requirements.txt
+pytest==9.2.0
