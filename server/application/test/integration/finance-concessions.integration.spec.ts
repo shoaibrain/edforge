@@ -12,6 +12,7 @@ import { DynamoDBDocumentClient, GetCommand, PutCommand } from '@aws-sdk/lib-dyn
 import { PaymentsService } from '../../microservices/finance/src/payments/payments.service';
 import { InvoicesService } from '../../microservices/finance/src/invoices/invoices.service';
 import { StudentAccountsService } from '../../microservices/finance/src/student-accounts/student-accounts.service';
+import { CreditNotesService } from '../../microservices/finance/src/credit-notes/credit-notes.service';
 import { DynamoDBClientService } from '../../microservices/finance/src/common/services/dynamodb-client.service';
 import { createInvoiceEntity } from '../../microservices/finance/src/common/entities/invoice.entity';
 import { localIsoDate } from '../../microservices/finance/src/common/utils/local-date.util';
@@ -36,6 +37,7 @@ describe('finance concessions need an approver (real local DynamoDB)', () => {
   let accounts: StudentAccountsService;
   let invoices: InvoicesService;
   let payments: PaymentsService;
+  let creditNotes: CreditNotesService;
   let studentSeq = 0;
   let invoiceSeq = 0;
 
@@ -129,6 +131,7 @@ describe('finance concessions need an approver (real local DynamoDB)', () => {
     const identity = financeIdentityStub({
       getTenantTimezone: jest.fn().mockResolvedValue(TIME_ZONE),
       getSchoolRoles: jest.fn(async (userId: string) => SCHOOL_ROLES[userId] ?? []),
+      getStudentInfo: jest.fn(async (studentId: string) => ({ studentId, schoolId: SCHOOL })),
     });
     const events = financeEventsStub();
     const logo = { optimize: jest.fn(async (u: any) => u) } as any;
@@ -148,6 +151,7 @@ describe('finance concessions need an approver (real local DynamoDB)', () => {
     const gatewayRegistry = { hasAdapter: jest.fn().mockReturnValue(false) } as any;
     const gatewayConfigs = { getEntity: jest.fn().mockResolvedValue(null) } as any;
     payments = new PaymentsService(ddb, events, sequence, invoices, accounts, gatewayRegistry, gatewayConfigs, identity, logo);
+    creditNotes = new CreditNotesService(ddb, events, identity, invoices);
   });
 
   afterAll(async () => {
@@ -220,5 +224,70 @@ describe('finance concessions need an approver (real local DynamoDB)', () => {
     expect((await read(`PAYMENT#${SCHOOL}#${p.id}`)).status).toBe('cancelled');
     expect((await accountRow(s)).balance).toBe(0);
     await books(s);
+  });
+
+  describe('credit notes, with charge adjustments on', () => {
+    const flag = process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED;
+    beforeAll(() => { process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED = 'true'; });
+    afterAll(() => {
+      if (flag === undefined) delete process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED;
+      else process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED = flag;
+    });
+
+    const scholarship = (s: Student, amount: number) => ({
+      studentId: s.studentId, amount, currency: 'NPR', type: 'scholarship', description: 'Merit scholarship',
+      effectiveDate: localIsoDate(TIME_ZONE),
+    }) as any;
+
+    it('an Accountant cannot create one; a Principal can', async () => {
+      const s = await newStudent();
+      await expect(creditNotes.create(SCHOOL, scholarship(s, 1000), accountant)).rejects.toMatchObject({
+        status: 403, response: { code: 'APPROVER_REQUIRED', params: { action: 'credit_note_create' } },
+      });
+      await expect(creditNotes.create(SCHOOL, scholarship(s, 1000), principal)).resolves.toMatchObject({ status: 'active' });
+    });
+
+    it('created by the Principal, applied by the Accountant, retried with the same key: posts once', async () => {
+      const s = await newStudent();
+      const inv = await issuedInvoice(s, 4000);
+      const note = await creditNotes.create(SCHOOL, scholarship(s, 1000), principal);
+      const key = randomUUID();
+
+      const first = await creditNotes.apply(SCHOOL, note.id, { invoiceId: inv, amount: 1000, idempotencyKey: key }, accountant);
+      const again = await creditNotes.apply(SCHOOL, note.id, { invoiceId: inv, amount: 1000, idempotencyKey: key }, accountant);
+
+      expect(first).toMatchObject({ status: 'applied', remainingAmount: 0 });
+      expect(again).toMatchObject({ status: 'applied', remainingAmount: 0 });
+      const row = await invoiceRow(inv);
+      expect(row).toMatchObject({ amountCredited: 1000, amountDue: 3000 });
+      expect(row.adjustments).toHaveLength(1);
+      expect((await accountRow(s)).balance).toBe(3000);
+      await books(s);
+
+      await expect(
+        creditNotes.apply(SCHOOL, note.id, { invoiceId: inv, amount: 500, idempotencyKey: key }, accountant),
+      ).rejects.toMatchObject({ status: 409, response: { code: 'IDEMPOTENCY_KEY_REUSED' } });
+    });
+
+    it('two concurrent applies with the same key post once', async () => {
+      const s = await newStudent();
+      const inv = await issuedInvoice(s, 4000);
+      const note = await creditNotes.create(SCHOOL, scholarship(s, 1000), principal);
+      const body = { invoiceId: inv, amount: 400, idempotencyKey: randomUUID() };
+
+      const results = await Promise.allSettled([
+        creditNotes.apply(SCHOOL, note.id, body, accountant),
+        creditNotes.apply(SCHOOL, note.id, body, accountant),
+      ]);
+
+      const ok = results.filter(r => r.status === 'fulfilled');
+      expect(ok.length).toBeGreaterThanOrEqual(1);
+      for (const r of results) {
+        if (r.status === 'rejected') expect(r.reason).toMatchObject({ status: 409, response: { code: 'CONCURRENT_UPDATE' } });
+      }
+      expect(await invoiceRow(inv)).toMatchObject({ amountCredited: 400, amountDue: 3600 });
+      expect(await read(`CREDIT_NOTE#${SCHOOL}#${note.id}`)).toMatchObject({ remainingAmount: 600 });
+      await books(s);
+    });
   });
 });

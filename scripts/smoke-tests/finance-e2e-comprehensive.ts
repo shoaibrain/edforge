@@ -1102,6 +1102,7 @@ async function main() {
       const res = await api.post(financePath(`/credit-notes/${creditNoteId}/apply`), {
         invoiceId: invoice2Id,
         amount: 500,
+        idempotencyKey: randomUUID(),
       });
 
       if (res.status !== 404) {

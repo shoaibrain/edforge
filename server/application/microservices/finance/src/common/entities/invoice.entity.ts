@@ -324,9 +324,9 @@ export function createInvoiceEntity(
 }
 
 /**
- * FIN-5.5 — idempotency sentinel for a charge adjustment, Put last in the
- * adjustment's own transaction under attribute_not_exists, so a retried
- * adjustment posts once. `ttl` in epoch seconds.
+ * FIN-5.5 — idempotency sentinel for a charge adjustment or a credit-note
+ * apply, Put last in its own transaction under attribute_not_exists, so a
+ * retry posts once. `ttl` in epoch seconds.
  */
 export interface AdjustmentIdempotencySentinel {
   tenantId: string;
@@ -336,7 +336,9 @@ export interface AdjustmentIdempotencySentinel {
   idempotencyKey: string;
   invoiceId: string;
   adjustmentId: string;
-  /** sha256 of invoiceId, amount and reason. */
+  /** Set when a credit-note apply wrote the sentinel. */
+  creditNoteId?: string;
+  /** sha256 of invoiceId, amount and reason (an apply: creditNoteId, invoiceId and amount). */
   requestHash: string;
   createdAt: string;
   createdBy: string;
@@ -346,7 +348,14 @@ export interface AdjustmentIdempotencySentinel {
 export function createAdjustmentIdempotencySentinel(
   tenantId: string,
   schoolId: string,
-  data: { idempotencyKey: string; invoiceId: string; adjustmentId: string; requestHash: string; userId: string },
+  data: {
+    idempotencyKey: string;
+    invoiceId: string;
+    adjustmentId: string;
+    requestHash: string;
+    userId: string;
+    creditNoteId?: string;
+  },
 ): AdjustmentIdempotencySentinel {
   const now = new Date();
   return {
@@ -357,6 +366,7 @@ export function createAdjustmentIdempotencySentinel(
     idempotencyKey: data.idempotencyKey,
     invoiceId: data.invoiceId,
     adjustmentId: data.adjustmentId,
+    ...(data.creditNoteId ? { creditNoteId: data.creditNoteId } : {}),
     requestHash: data.requestHash,
     createdAt: now.toISOString(),
     createdBy: data.userId,

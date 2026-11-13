@@ -8,7 +8,7 @@
  */
 
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { createCreditNoteSchema } from '@aibrains/shared-types';
+import { applyCreditNoteSchema, createCreditNoteSchema } from '@aibrains/shared-types';
 import { CreditNotesService } from './credit-notes.service';
 import { InvoicesService } from '../invoices/invoices.service';
 import { StudentAccountsService } from '../student-accounts/student-accounts.service';
@@ -16,6 +16,9 @@ import { FinanceErrors } from '../common/errors/finance-errors';
 import type { CreditNoteEntity } from '../common/entities/credit-note.entity';
 
 const SCHOOL = 'school-1';
+const APPLY_KEY = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
+const applyDto = (amount: number, extra: Record<string, unknown> = {}) =>
+  ({ invoiceId: 'inv-1', amount, idempotencyKey: APPLY_KEY, ...extra }) as any;
 const STUDENT = 'student-1';
 const NOTE_ID = 'cn-1';
 
@@ -145,7 +148,7 @@ describe('CreditNotesService.create — concessions need an approver', () => {
 });
 
 describe('CreditNotesService.apply — off unless FINANCE_CHARGE_ADJUSTMENTS_ENABLED', () => {
-  const dto = { invoiceId: 'inv-1', amount: 500 } as any;
+  const dto = applyDto(500);
   const flag = process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED;
   beforeEach(() => { delete process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED; });
   afterAll(() => { if (flag !== undefined) process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED = flag; });
@@ -216,12 +219,12 @@ describe('CreditNotesService.apply — enabled (FIN-5.11)', () => {
   it('applies 600 of a 1,000 note: one transaction lowers the charge and the note', async () => {
     const { service, ddb } = enabled();
 
-    const out = await service.apply(SCHOOL, NOTE_ID, { invoiceId: 'inv-1', amount: 600 } as any, ctx);
+    const out = await service.apply(SCHOOL, NOTE_ID, applyDto(600), ctx);
 
     expect(out).toMatchObject({ remainingAmount: 400, status: 'active' });
     const tx = items(ddb);
-    expect(tx).toHaveLength(6);
-    const [inv, ledger, account, invAudit, noteUpdate, noteAudit] = tx;
+    expect(tx).toHaveLength(7);
+    const [inv, ledger, account, invAudit, noteUpdate, noteAudit, sentinel] = tx;
     expect(inv.Update.ExpressionAttributeValues).toMatchObject({ ':amountCredited': 600, ':amountDue': 3400, ':newStatus': 'issued' });
     expect(inv.Update.ExpressionAttributeValues[':adjustment'][0]).toMatchObject({ source: 'credit_note', refId: NOTE_ID, amount: 600 });
     expect(ledger.Put.Item).toMatchObject({ entryType: 'adjustment', debit: -600, credit: 0 });
@@ -234,11 +237,15 @@ describe('CreditNotesService.apply — enabled (FIN-5.11)', () => {
     expect(noteAudit.Put.Item).toMatchObject({
       action: 'credit_note.applied', amount: 600, before: { remainingAmount: 1000 }, after: { remainingAmount: 400 },
     });
+    expect(sentinel.Put).toMatchObject({
+      ConditionExpression: 'attribute_not_exists(entityKey)',
+      Item: { entityKey: `ADJUSTMENT_IDEMPOTENCY#${SCHOOL}#${APPLY_KEY}`, creditNoteId: NOTE_ID, invoiceId: 'inv-1' },
+    });
   });
 
   it('using the whole note marks it applied', async () => {
     const { service, ddb } = enabled();
-    const out = await service.apply(SCHOOL, NOTE_ID, { invoiceId: 'inv-1', amount: 1000 } as any, ctx);
+    const out = await service.apply(SCHOOL, NOTE_ID, applyDto(1000), ctx);
     expect(out.status).toBe('applied');
     expect(items(ddb)[4].Update.ExpressionAttributeValues).toMatchObject({ ':status': 'applied', ':gsi1sk': 'CREDIT_NOTE#applied#2026-11-01' });
   });
@@ -256,7 +263,7 @@ describe('CreditNotesService.apply — enabled (FIN-5.11)', () => {
     ['a legacy adjustment-type note', { note: { type: 'adjustment' as const } }, 500, 'CREDIT_NOTE_TYPE_NOT_APPLICABLE'],
   ])('refuses %s and writes nothing', async (_name, over, amount, code) => {
     const { service, ddb } = enabled(over as any);
-    await expect(service.apply(SCHOOL, NOTE_ID, { invoiceId: 'inv-1', amount } as any, ctx)).rejects.toMatchObject({
+    await expect(service.apply(SCHOOL, NOTE_ID, applyDto(amount), ctx)).rejects.toMatchObject({
       response: { code },
     });
     expect(ddb.transactWrite).not.toHaveBeenCalled();
@@ -265,11 +272,120 @@ describe('CreditNotesService.apply — enabled (FIN-5.11)', () => {
   it('a concurrent change rolls back with 409 CONCURRENT_UPDATE', async () => {
     const { service, ddb } = enabled();
     ddb.transactWrite.mockRejectedValueOnce(
-      Object.assign(new Error('x'), { name: 'TransactionCanceledException', CancellationReasons: [{}, {}, {}, {}, { Code: 'ConditionalCheckFailed' }, {}] }),
+      Object.assign(new Error('x'), { name: 'TransactionCanceledException', CancellationReasons: [{}, {}, {}, {}, { Code: 'ConditionalCheckFailed' }, {}, {}] }),
     );
-    await expect(service.apply(SCHOOL, NOTE_ID, { invoiceId: 'inv-1', amount: 500 } as any, ctx)).rejects.toMatchObject({
+    await expect(service.apply(SCHOOL, NOTE_ID, applyDto(500), ctx)).rejects.toMatchObject({
       status: 409, response: { code: 'CONCURRENT_UPDATE' },
     });
+  });
+});
+
+describe('CreditNotesService.apply — idempotency key', () => {
+  const INVOICE_KEY = `INVOICE#${SCHOOL}#inv-1`;
+  const ACCOUNT_KEY = `BILLING_ACCOUNT#${SCHOOL}#${STUDENT}`;
+  const SENTINEL_KEY = `ADJUSTMENT_IDEMPOTENCY#${SCHOOL}#${APPLY_KEY}`;
+  const flag = process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED;
+  beforeEach(() => { process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED = 'true'; });
+  afterAll(() => {
+    if (flag === undefined) delete process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED;
+    else process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED = flag;
+  });
+
+  function harness(noteOver: Partial<CreditNoteEntity> = {}) {
+    const store = new Map<string, unknown>([
+      [`CREDIT_NOTE#${SCHOOL}#${NOTE_ID}`, note(noteOver)],
+      [INVOICE_KEY, {
+        tenantId: 'tenant-1', entityKey: INVOICE_KEY, invoiceId: 'inv-1', invoiceNumber: 'INV-1', studentId: STUDENT,
+        schoolId: SCHOOL, status: 'issued', grandTotal: 4000, amountPaid: 0, amountDue: 4000, dueDate: '2026-12-15',
+        currency: 'NPR', version: 2, lineItems: [],
+      }],
+      [ACCOUNT_KEY, { tenantId: 'tenant-1', entityKey: ACCOUNT_KEY, accountId: 'acc-1', studentId: STUDENT, balance: 4000, totalPaid: 0, version: 3 }],
+    ]);
+    const ddb = {
+      getClient: jest.fn().mockResolvedValue({}),
+      getTableName: jest.fn().mockReturnValue('t'),
+      getItem: jest.fn(async (_c: unknown, _t: string, key: string) => store.get(key) ?? null),
+      transactWrite: jest.fn(async (_c: unknown, items: any[]) => {
+        const sentinel = items.at(-1).Put.Item;
+        if (store.has(sentinel.entityKey)) {
+          throw Object.assign(new Error('x'), {
+            name: 'TransactionCanceledException',
+            CancellationReasons: items.map((_, i) => (i === items.length - 1 ? { Code: 'ConditionalCheckFailed' } : {})),
+          });
+        }
+        store.set(sentinel.entityKey, sentinel);
+        store.set(`CREDIT_NOTE#${SCHOOL}#${NOTE_ID}`, {
+          ...(store.get(`CREDIT_NOTE#${SCHOOL}#${NOTE_ID}`) as object),
+          remainingAmount: items[4].Update.ExpressionAttributeValues[':remaining'],
+          status: items[4].Update.ExpressionAttributeValues[':status'],
+        });
+      }),
+    };
+    const accounts = new StudentAccountsService(ddb as any, { getTenantTimezone: jest.fn().mockResolvedValue(null) } as any);
+    const invoices = new InvoicesService(
+      ddb as any, { publishInvoiceStatusChanged: jest.fn().mockResolvedValue(undefined) } as any,
+      {} as any, {} as any, {} as any, {} as any, accounts, {} as any,
+    );
+    const identity = { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') };
+    const service = new CreditNotesService(ddb as any, {} as any, identity as any, invoices);
+    return { service, ddb, store };
+  }
+
+  it('the schema requires a uuid key', () => {
+    expect(applyCreditNoteSchema.safeParse({ invoiceId: '3f1d0a34-9f47-4a3b-8b3c-2f4f4d1c9e01', amount: 10 }).success).toBe(false);
+    expect(
+      applyCreditNoteSchema.safeParse({ invoiceId: '3f1d0a34-9f47-4a3b-8b3c-2f4f4d1c9e01', amount: 10, idempotencyKey: APPLY_KEY }).success,
+    ).toBe(true);
+  });
+
+  it('a retry with the same key posts once and returns the note as it stands', async () => {
+    const { service, ddb } = harness();
+    const first = await service.apply(SCHOOL, NOTE_ID, applyDto(600), ctx);
+    const again = await service.apply(SCHOOL, NOTE_ID, applyDto(600), ctx);
+    expect(ddb.transactWrite).toHaveBeenCalledTimes(1);
+    expect(again).toMatchObject({ id: NOTE_ID, remainingAmount: 400 });
+    expect(first.remainingAmount).toBe(400);
+  });
+
+  it('a retry after the note was spent replays instead of refusing it as not active', async () => {
+    const { service, ddb } = harness();
+    await service.apply(SCHOOL, NOTE_ID, applyDto(1000), ctx);
+    const again = await service.apply(SCHOOL, NOTE_ID, applyDto(1000), ctx);
+    expect(ddb.transactWrite).toHaveBeenCalledTimes(1);
+    expect(again).toMatchObject({ status: 'applied', remainingAmount: 0 });
+  });
+
+  it('the same key for another amount is refused with 409 IDEMPOTENCY_KEY_REUSED', async () => {
+    const { service, ddb } = harness();
+    await service.apply(SCHOOL, NOTE_ID, applyDto(600), ctx);
+    await expect(service.apply(SCHOOL, NOTE_ID, applyDto(300), ctx)).rejects.toMatchObject({
+      status: 409, response: { code: 'IDEMPOTENCY_KEY_REUSED' },
+    });
+    expect(ddb.transactWrite).toHaveBeenCalledTimes(1);
+  });
+
+  it("a key a charge adjustment used is refused, even for the same invoice", async () => {
+    const { service, store, ddb } = harness();
+    store.set(SENTINEL_KEY, { entityKey: SENTINEL_KEY, invoiceId: 'inv-1', adjustmentId: 'adj-1', requestHash: 'x' });
+    await expect(service.apply(SCHOOL, NOTE_ID, applyDto(600), ctx)).rejects.toMatchObject({
+      status: 409, response: { code: 'IDEMPOTENCY_KEY_REUSED' },
+    });
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('losing the race to a concurrent request with the same key replays its result', async () => {
+    const { service, ddb, store } = harness();
+    const real = ddb.transactWrite.getMockImplementation()!;
+    ddb.transactWrite.mockImplementationOnce(async (c: unknown, items: any[]) => {
+      await real(c, items);
+      throw Object.assign(new Error('x'), {
+        name: 'TransactionCanceledException',
+        CancellationReasons: items.map((_, i) => (i === items.length - 1 ? { Code: 'ConditionalCheckFailed' } : {})),
+      });
+    });
+    const out = await service.apply(SCHOOL, NOTE_ID, applyDto(600), ctx);
+    expect(out).toMatchObject({ remainingAmount: 400 });
+    expect(store.has(SENTINEL_KEY)).toBe(true);
   });
 });
 
