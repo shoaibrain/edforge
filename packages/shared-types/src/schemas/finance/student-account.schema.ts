@@ -245,6 +245,26 @@ export const accountStatementResponseSchema = z.object({
   closingBalance: z.number(),
 
   /**
+   * FIN-8.1 (D-11): the period totals split by kind, signed as on the ledger
+   * (a reversal is negative on the side it reverses), so
+   *
+   *     periodCharges  = grossCharges  + adjustments + writeOffs
+   *     periodPayments = grossReceipts + voids       + refunds
+   *
+   * hold to the paisa. `grossCharges` is invoices issued plus any opening
+   * balance posted in the period; `adjustments` is every other change to a
+   * charge (cancellations, charge reductions, credit notes, opening-balance
+   * revisions), usually negative. `voids` and `refunds` are zero or negative.
+   * Absent from servers older than FIN-8.1.
+   */
+  grossCharges: z.number().optional(),
+  adjustments: z.number().optional(),
+  writeOffs: z.number().optional(),
+  grossReceipts: z.number().optional(),
+  voids: z.number().optional(),
+  refunds: z.number().optional(),
+
+  /**
    * How much of the pre-EdForge carry-forward is still unsettled. Sparse —
    * absent on accounts that never had an opening balance set.
    */
