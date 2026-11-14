@@ -2,8 +2,9 @@
  * The term rehearsal (scripts/smoke-tests/finance-term-rehearsal.ts) run
  * locally: the same `Rehearsal` sequence, driven through the real finance
  * services against DynamoDB Local instead of the deployed API. After every
- * step the rehearsal runs `reconcile()` on its students' rows, and this spec
- * adds `assertBooks()` for each of them.
+ * step the rehearsal runs `reconcile()` on its students' rows (and, from the
+ * corrections on, checks their statements), and this spec adds
+ * `assertBooks()` for each of them.
  */
 import 'reflect-metadata';
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient, ListTablesCommand } from '@aws-sdk/client-dynamodb';
@@ -15,6 +16,7 @@ import { FeeStructuresService } from '../../microservices/finance/src/fee-struct
 import { PaymentsService } from '../../microservices/finance/src/payments/payments.service';
 import { StudentAccountsService } from '../../microservices/finance/src/student-accounts/student-accounts.service';
 import { SequenceService } from '../../microservices/finance/src/common/services/sequence.service';
+import { StatementsService } from '../../microservices/finance/src/statements/statements.service';
 import { localIsoDate } from '../../microservices/finance/src/common/utils/local-date.util';
 import { loadRows } from '../../../../scripts/operations/finance-balance-reconciliation';
 import {
@@ -27,10 +29,12 @@ import {
   type BulkGenerateOutput,
   type FeeStructureInput,
   type InvoiceView,
+  type OpeningBalanceInput,
   type PaymentInput,
   type PaymentView,
   type RehearsalDriver,
   type Role,
+  type StatementView,
 } from '../../../../scripts/smoke-tests/finance-term-rehearsal';
 import { assertBooks } from './finance-books';
 import { STUB_TIME_ZONE, financeEventsStub, financeIdentityStub } from './finance-stubs';
@@ -40,7 +44,7 @@ const TABLE = `edforge-finance-rehearsal-${Date.now()}`;
 const TENANT = 'aaaaaaaa-1111-4111-8111-1111111110a1';
 const SCHOOL = 'bbbbbbbb-2222-4222-8222-2222222220a1';
 const YEAR_ID = 'eeeeeeee-5555-4555-8555-5555555550a1';
-const STUDENTS = [1, 2, 3].map((n) => `cccccccc-3333-4333-8333-${String(n).padStart(12, '0')}`);
+const studentsOf = (set: number) => [1, 2, 3].map((n) => `cccccccc-3333-4333-8333-${String(set * 10 + n).padStart(12, '0')}`);
 
 const ctx = (role: Role) =>
   ({
@@ -51,6 +55,7 @@ const ctx = (role: Role) =>
     jwtToken: 't',
     schoolId: SCHOOL,
   }) as any;
+const ALL_ROLES: ReadonlySet<Role> = new Set<Role>(['admin', 'principal', 'accountant']);
 const SCHOOL_ROLES: Record<string, string[]> = { 'principal-1': ['Principal'], 'accountant-1': ['Accountant'] };
 
 /** Service errors as the API would answer them. */
@@ -73,7 +78,8 @@ class ServiceDriver implements RehearsalDriver {
     readonly invoices: InvoicesService,
     readonly payments: PaymentsService,
     readonly accounts: StudentAccountsService,
-    readonly roles: ReadonlySet<Role>,
+    readonly statements: StatementsService,
+    public roles: ReadonlySet<Role>,
   ) {}
 
   has(role: Role): boolean {
@@ -117,6 +123,42 @@ class ServiceDriver implements RehearsalDriver {
     return refusals(() => this.payments.recordManualPayment(SCHOOL, input as any, ctx('admin'))) as Promise<PaymentView>;
   }
 
+  async chargeAdjustmentsEnabled(): Promise<boolean> {
+    return process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED === 'true';
+  }
+
+  async adjustCharge(as: Role, invoiceId: string, input: { amount: number; reason: string; idempotencyKey: string }): Promise<void> {
+    await refusals(() => this.invoices.adjustCharge(SCHOOL, invoiceId, input, ctx(as)));
+  }
+
+  async refund(
+    as: Role,
+    paymentId: string,
+    input: { amount: number; reason: string; idempotencyKey: string; mode: 'return_money' | 'price_reduced' },
+  ): Promise<void> {
+    await refusals(() => this.payments.refund(SCHOOL, paymentId, input, ctx(as)));
+  }
+
+  async voidPayment(as: Role, paymentId: string, reason: string): Promise<void> {
+    await refusals(() => this.payments.voidPayment(SCHOOL, paymentId, reason, ctx(as)));
+  }
+
+  async setInvoiceStatus(as: Role, invoiceId: string, status: string, reason: string): Promise<void> {
+    await refusals(() => this.invoices.update(SCHOOL, invoiceId, { status, reason } as any, ctx(as)));
+  }
+
+  async setOpeningBalance(as: Role, accountId: string, input: OpeningBalanceInput): Promise<void> {
+    await refusals(() =>
+      this.accounts.setOpeningBalance(SCHOOL, accountId, input.amount, input.asOf, input.note, ctx(as), {
+        confirmExistingHistory: input.confirmExistingHistory,
+      }),
+    );
+  }
+
+  getStatement(accountId: string): Promise<StatementView> {
+    return refusals(() => this.statements.getStatement(SCHOOL, accountId, ctx('admin'))) as Promise<StatementView>;
+  }
+
   async loadBooks(): Promise<BooksSnapshot> {
     const rows = await loadRows(this.doc, { table: TABLE, region: 'local', tenant: TENANT, allTenants: false } as never);
     return {
@@ -129,7 +171,7 @@ class ServiceDriver implements RehearsalDriver {
   }
 }
 
-describe('finance term rehearsal on DynamoDB Local (FIN-10.1)', () => {
+describe('finance term rehearsal on DynamoDB Local (FIN-10.1, FIN-10.2)', () => {
   let raw: DynamoDBClient;
   let doc: DynamoDBDocumentClient;
   let driver: ServiceDriver;
@@ -178,7 +220,7 @@ describe('finance term rehearsal on DynamoDB Local (FIN-10.1)', () => {
 
     const identity = financeIdentityStub({
       getStudentInfo: jest.fn(async (id: string) => ({
-        studentId: id, schoolId: SCHOOL, firstName: 'Rehearsal', lastName: `Student ${STUDENTS.indexOf(id) + 1}`, gradeLevel: '5',
+        studentId: id, schoolId: SCHOOL, firstName: 'Rehearsal', lastName: 'Student', gradeLevel: '5',
       })),
       getSchoolName: jest.fn().mockResolvedValue('Rehearsal School'),
       validateSchoolExists: jest.fn().mockResolvedValue(true),
@@ -202,7 +244,8 @@ describe('finance term rehearsal on DynamoDB Local (FIN-10.1)', () => {
       { getEntity: jest.fn().mockResolvedValue(null) } as any,
       identity, logo,
     );
-    driver = new ServiceDriver(doc, fees, invoices, payments, accounts, new Set<Role>(['admin', 'principal', 'accountant']));
+    const statements = new StatementsService(ddb, accounts, identity, logo);
+    driver = new ServiceDriver(doc, fees, invoices, payments, accounts, statements, ALL_ROLES);
   });
 
   afterAll(async () => {
@@ -215,51 +258,108 @@ describe('finance term rehearsal on DynamoDB Local (FIN-10.1)', () => {
     jest.restoreAllMocks();
   });
 
-  const books = async () => {
-    for (const studentId of STUDENTS) {
-      if (!(await driver.getAccount(studentId))) continue;
-      await assertBooks({ doc, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId });
-    }
-  };
+  const flag = process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED;
+  beforeEach(() => {
+    process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED = 'true';
+    driver.roles = ALL_ROLES;
+  });
+  afterAll(() => {
+    if (flag === undefined) delete process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED;
+    else process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED = flag;
+  });
 
-  const rehearsal = (runId = newRunId()) =>
+  const rehearsal = (students: string[], runId = newRunId(), extra: { requireSecondRoles?: boolean } = {}) =>
     new Rehearsal(driver, {
       runId,
       schoolId: SCHOOL,
-      studentIds: STUDENTS,
+      studentIds: students,
       academicYear: '2083',
       academicYearId: YEAR_ID,
       today: localIsoDate(STUB_TIME_ZONE),
-      afterStep: books,
+      afterStep: async () => {
+        for (const studentId of students) {
+          if (!(await driver.getAccount(studentId))) continue;
+          await assertBooks({ doc, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId });
+        }
+      },
       log: () => {},
+      ...extra,
     });
 
-  it('setup, bulk bill and collect: every step passes and reconciles to zero', async () => {
-    const r = rehearsal();
+  it('the whole term: setup, bulk bill, collect, corrections and statements all pass and reconcile to zero', async () => {
+    const students = studentsOf(1);
+    const r = rehearsal(students);
     const summary = await r.run();
 
     expect(summary.steps.filter((s) => s.status !== 'PASS')).toEqual([]);
     expect(summary.result).toBe('PASS');
     expect(summary.counts).toMatchObject({
       feeStructures: 2, invoicesGenerated: 3, invoicesIssued: 3, paymentsCash: 1, paymentsCheque: 1, paymentsFamily: 1,
+      chargeAdjustments: 1, refundsReturnMoney: 1, refundsPriceReduced: 1, voids: 1, writeOffs: 1, openingBalanceChanges: 2, statements: 3,
     });
-    expect(summary.totals.billed).toBe(3 * 5200);
-    const [a, b, c] = STUDENTS;
+    expect(summary.totals).toMatchObject({
+      billed: 3 * 5200,
+      collected: 5200 + 2080 + 3120 + 2600,
+      adjusted: 500 + 400,
+      refunded: 600 + 400,
+      voided: 2080,
+      writtenOff: 2080,
+      openingBalanceNet: 2000,
+    });
+    const steps = summary.steps.map((s) => s.step);
+    expect(steps).toEqual(expect.arrayContaining([
+      'Charge adjustment refused to an Accountant',
+      'Refund, price_reduced, refused to an Accountant',
+      'Write-off refused to an Accountant',
+      'Write-off of the unpaid remainder (Principal)',
+      'Opening balance on an account with history needs the confirmation',
+    ]));
+
+    const [a, b, c] = students;
+    // A: paid by cheque and family; the cheque voided, the rest written off.
     expect((await r.account(a)).balance).toBe(0);
-    expect((await r.account(b)).balance).toBe(5200 - 2600);
-    expect((await r.account(c)).balance).toBe(0);
-    expect(summary.totals.collected).toBe(5200 + 2080 + 3120 + 2600);
+    // B: half paid, then 500 adjusted away.
+    expect((await r.account(b)).balance).toBe(5200 - 2600 - 500);
+    // C: 600 due again after the return-money refund, plus the revised previous balance.
+    expect((await r.account(c)).balance).toBe(600 + 2000);
     expect(await driver.listFeeStructureNames('2083')).toEqual([]);
+  });
+
+  it('with only the TenantAdmin token the Accountant checks are skipped loudly and the rest still passes', async () => {
+    driver.roles = new Set<Role>(['admin']);
+    const summary = await rehearsal(studentsOf(2)).run();
+    const skipped = summary.steps.filter((s) => s.status === 'SKIP').map((s) => s.step);
+    expect(skipped).toEqual([
+      'Charge adjustment refused to an Accountant',
+      'Refund, price_reduced, refused to an Accountant',
+      'Write-off refused to an Accountant',
+    ]);
+    expect(summary.steps.filter((s) => s.status === 'FAIL')).toEqual([]);
+    expect(summary.steps.map((s) => s.step)).toContain('Write-off of the unpaid remainder (TenantAdmin)');
+    expect(summary.result).toBe('PASS');
+  });
+
+  it('REQUIRE_SECOND_ROLES turns a missing role token into a failure', async () => {
+    driver.roles = new Set<Role>(['admin']);
+    const summary = await rehearsal(studentsOf(3), newRunId(), { requireSecondRoles: true }).run();
+    expect(summary.result).toBe('FAIL');
+    expect(summary.steps.filter((s) => s.status === 'FAIL').map((s) => s.step)).toContain('Write-off refused to an Accountant');
+  });
+
+  it('with charge adjustments off, the adjustment and the price-reduced refund are skipped loudly', async () => {
+    process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED = 'false';
+    const summary = await rehearsal(studentsOf(4)).run();
+    expect(summary.steps.filter((s) => s.status === 'SKIP').map((s) => s.step)).toEqual(['Charge adjustment', 'Refund, price_reduced']);
+    expect(summary.steps.filter((s) => s.status === 'FAIL')).toEqual([]);
+    expect(summary.counts.chargeAdjustments).toBeUndefined();
   });
 
   it('a run id already used at the school is refused before anything is written', async () => {
     const runId = newRunId();
-    const first = rehearsal(runId);
-    await first.setup();
+    await rehearsal(studentsOf(5), runId).setup();
     const before = (await driver.loadBooks()).invoices.length;
 
-    const again = rehearsal(runId);
-    const summary = await again.run();
+    const summary = await rehearsal(studentsOf(5), runId).run();
     expect(summary.result).toBe('FAIL');
     expect(summary.steps[0]).toMatchObject({ status: 'FAIL', detail: expect.stringContaining('already been used') });
     expect((await driver.loadBooks()).invoices.length).toBe(before);
