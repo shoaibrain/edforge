@@ -57,11 +57,12 @@ export class ApiGateway extends Construct {
             `arn:aws:logs:${cdk.Stack.of(this).region}:${cdk.Stack.of(this).account}:log-group:/aws/lambda/*:*`
           ]
         }),
+        // GetApiKey is a control-plane read: its resource is the key's apigateway ARN, not execute-api.
         new cdk.aws_iam.PolicyStatement({
           actions: ['apigateway:GET'],
-          resources: [
-            `arn:aws:execute-api:${cdk.Stack.of(this).region}:${cdk.Stack.of(this).account}:*`
-          ]
+          resources: [props.apiKeyBasicTier, props.apiKeyAdvancedTier, props.apiKeyPremiumTier].map(
+            (key) => `arn:aws:apigateway:${cdk.Stack.of(this).region}::/apikeys/${key.apiKeyId}`
+          )
         }),
         new cdk.aws_iam.PolicyStatement({
           actions: ['ssm:GetParametersByPath'],
