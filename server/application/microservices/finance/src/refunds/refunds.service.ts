@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { RefundRequestEntity, RefundStatus, createRefundRequestEntity } from '../common/entities/refund-request.entity';
 import { PaymentEntity, PaymentApplication } from '../common/entities/payment.entity';
@@ -304,6 +304,13 @@ export class RefundsService {
   ): Promise<RefundRequest> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const existing = await this.getExistingEntity(client, context.tenantId, schoolId, refundId);
+    if (existing.requestedBy === context.userId) {
+      throw new ForbiddenException({
+        code: FinanceErrors.SELF_APPROVAL,
+        message: 'You asked for this refund, so another finance user must approve it.',
+        params: { refundRequestId: refundId, conflict: 'requester' },
+      });
+    }
 
     const extraFields: Record<string, any> = {
       approvedBy: context.userId,
