@@ -1,4 +1,4 @@
-import { createScheduledHandler, SCHEDULED_JOBS } from './scheduled';
+import { createScheduledHandler, SCHEDULED_JOB_METRIC, SCHEDULED_JOBS } from './scheduled';
 import { DynamoDBClientService } from './common/services/dynamodb-client.service';
 import { OverdueDetectionService } from './common/services/overdue-detection.service';
 
@@ -79,9 +79,63 @@ describe('scheduledHandler (C3.3)', () => {
   });
 
   it('registers the four timers with a lease shorter than their period', () => {
-    expect(Object.keys(SCHEDULED_JOBS).sort()).toEqual(['billing-reconciliation', 'overdue-detection', 'payment-sweep', 'recurring-billing']);
+    expect(Object.keys(SCHEDULED_JOBS).sort()).toEqual(['overdue-detection', 'payment-sweep', 'recurring-billing', 'unbilled-accounts-check']);
     expect(SCHEDULED_JOBS['recurring-billing'].leaseTtlSeconds).toBeLessThan(24 * 3600);
     expect(SCHEDULED_JOBS['overdue-detection'].leaseTtlSeconds).toBeLessThan(3600);
     expect(SCHEDULED_JOBS['payment-sweep'].leaseTtlSeconds).toBeLessThan(1800);
+  });
+});
+
+describe('scheduledHandler reports a window that did not run (FIN-9.5, F-16)', () => {
+  const event = { job: 'overdue-detection', scheduledTime: '2026-09-04T19:00:00Z' };
+  const logger = { log: jest.fn(), error: jest.fn(), warn: jest.fn() } as never;
+  const metric = (lines: string[]) => lines.map((l) => JSON.parse(l)).map((l) => ({ job: l.Job, reason: l.Reason, value: l[SCHEDULED_JOB_METRIC], dims: l._aws.CloudWatchMetrics[0].Dimensions }));
+
+  function setup(runResult: unknown, env: Record<string, string> = {}) {
+    const send = jest.fn().mockResolvedValue({});
+    const { app, runOnce } = fakeApp(send);
+    runOnce.mockResolvedValue(runResult);
+    const lines: string[] = [];
+    const handler = createScheduledHandler({ getApp: async () => app as never, logger, env, write: (l) => lines.push(l) });
+    return { handler, send, runOnce, lines };
+  }
+
+  it('a job that caught its own error is ran: false, reason failed, and its lease is given back', async () => {
+    const { handler, send, runOnce, lines } = setup({ marked: 0, scanned: 0, error: 'scan throttled' });
+    const r = await handler(event);
+    expect(r).toMatchObject({ job: 'overdue-detection', ran: false, reason: 'failed', error: 'scan throttled' });
+    const cmds = send.mock.calls.map((c) => c[0] as { input?: Record<string, unknown>; params?: Record<string, unknown> }).map((c) => c.input ?? c.params!);
+    expect(cmds[1]).toEqual({ TableName: 'edforge-finance-test', Key: { tenantId: 'SYSTEM#overdue-detection', entityKey: 'LEASE#202609041900' } });
+    expect(metric(lines)).toEqual([{ job: 'overdue-detection', reason: 'failed', value: 1, dims: [['Job', 'Reason'], ['Job']] }]);
+    runOnce.mockResolvedValueOnce({ marked: 1, scanned: 1 });
+    expect((await handler(event)).ran).toBe(true);
+  });
+
+  it('a run that succeeds is unchanged and publishes 0', async () => {
+    const { handler, lines } = setup({ marked: 2, scanned: 10 });
+    expect(await handler(event)).toEqual({ job: 'overdue-detection', windowKey: '202609041900', ran: true, result: { marked: 2, scanned: 10 } });
+    expect(metric(lines)).toEqual([{ job: 'overdue-detection', reason: 'ran', value: 0, dims: [['Job', 'Reason'], ['Job']] }]);
+  });
+
+  it('every skip publishes 1 with its reason', async () => {
+    const disabled = setup({}, { DISABLE_OVERDUE_DETECTION: 'true' });
+    await disabled.handler(event);
+    const unknown = setup({});
+    await unknown.handler({ job: 'nope' });
+    expect([...metric(disabled.lines), ...metric(unknown.lines)].map((m) => [m.job, m.reason, m.value])).toEqual([
+      ['overdue-detection', 'disabled', 1],
+      ['unknown', 'unknown-job', 1],
+    ]);
+  });
+
+  it('a throw publishes 1 (error) and still throws, so Scheduler retries', async () => {
+    const { handler, runOnce, lines } = setup({});
+    runOnce.mockRejectedValueOnce(new Error('boom'));
+    await expect(handler(event)).rejects.toThrow('boom');
+    expect(metric(lines).map((m) => [m.reason, m.value])).toEqual([['error', 1]]);
+  });
+
+  it('the old job name is not a job any more: "billing reconciliation" reconciled no balance', () => {
+    expect(SCHEDULED_JOBS['billing-reconciliation']).toBeUndefined();
   });
 });

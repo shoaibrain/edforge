@@ -2,15 +2,14 @@ import { QueryCommand, ScanCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
 import {
   applyOne,
   buildUpdate,
-  expectedBillingPeriodKey,
-  needsBillingPeriodKey,
   parseArgs,
   planBackfill,
   readInvoices,
   toCsv,
   type InvoicePeriodRow,
 } from './finance-backfill-billing-period-key';
-import { reconcile, type InvoiceRow } from './finance-balance-reconciliation';
+import { reconcile, type InvoiceRow } from '../../server/lib/finance-reconciliation/reconcile';
+import { expectedBillingPeriodKey, needsBillingPeriodKey } from '../../server/lib/finance-reconciliation/predicates';
 import { normaliseBillingPeriod } from '../../server/application/microservices/finance/src/common/utils/billing-period';
 
 const T = 'tenant-1';
