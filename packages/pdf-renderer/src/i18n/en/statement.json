@@ -9,6 +9,7 @@
   "activity": "Account activity",
   "date": "Date",
   "description": "Description",
+  "effectiveAsOf": "Amount as of {date}",
   "charges": "Charges",
   "payments": "Payments",
   "balance": "Balance",

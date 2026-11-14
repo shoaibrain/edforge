@@ -325,6 +325,45 @@ describe('<StatementPdf> — FIN-8.3 wording (D-11)', () => {
   });
 });
 
+describe('<StatementPdf> — FIN-8.4 dates', () => {
+  const base = () => statementDescriptor.sampleData('GENERIC', 'en-US');
+  const template = () => statementDescriptor.defaults('GENERIC', 'en-US');
+
+  it('prints the school\'s statement date, not the UTC day of generatedAt', () => {
+    const text = render(
+      { ...base(), generatedAt: '2026-11-30T18:15:30Z', statementDate: '2026-12-01' },
+      template(),
+      settingsGENERIC,
+    );
+    expect(text).toContain('Statement Date 2026-12-01');
+  });
+
+  it('falls back to the UTC day for a statement without a statementDate', () => {
+    const text = render({ ...base(), generatedAt: '2026-11-30T18:15:30Z' }, template(), settingsGENERIC);
+    expect(text).toContain('Statement Date 2026-11-30');
+  });
+
+  it('shows a line\'s effective date under its description when it differs from the posting date', () => {
+    const text = render({
+      ...base(),
+      lines: [
+        { date: '2026-11-10', effectiveDate: '2026-10-29', description: 'Opening balance', debit: 2000, credit: 0, balance: 2000 },
+        { date: '2026-11-11', effectiveDate: '2026-11-11', description: 'Tuition', debit: 100, credit: 0, balance: 2100 },
+      ],
+    }, template(), settingsGENERIC);
+    expect(text).toContain('Amount as of 2026-10-29');
+    expect(text).not.toContain('Amount as of 2026-11-11');
+  });
+
+  it('prints the as-of date in Nepali for a Nepali-first template', () => {
+    const text = render({
+      ...base(),
+      lines: [{ date: '2026-11-10', effectiveDate: '2026-10-29', description: 'x', debit: 1, credit: 0, balance: 1 }],
+    }, { ...statementDescriptor.defaults('PABSON', 'ne-NP'), labelLanguages: ['ne', 'en'] }, settingsPABSON);
+    expect(text).toContain('सम्मको रकम');
+  });
+});
+
 describe('statement descriptor registration', () => {
   it('registers under the reserved FEE_STATEMENT docType', () => {
     expect(statementDescriptor.docType).toBe('FEE_STATEMENT');

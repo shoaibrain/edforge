@@ -110,7 +110,8 @@ export class StatementsService {
       }
     }
 
-    const today = await this.schoolToday(context);
+    const generatedAt = new Date();
+    const today = localIsoDate(await this.identityClient.getTenantTimezone(context), generatedAt);
     const to = options.to ?? today;
     const from = options.from ?? firstOfMonth(to);
     if (from > to) {
@@ -203,7 +204,8 @@ export class StatementsService {
       // figure. That is a worse lie than a short `lines` array, so it counts
       // as truncated too.
       truncated: !complete,
-      generatedAt: new Date().toISOString(),
+      generatedAt: generatedAt.toISOString(),
+      statementDate: today,
     };
   }
 
@@ -443,15 +445,6 @@ export class StatementsService {
         `statement marked truncated`,
     );
     return { delta: round2(delta), complete: false };
-  }
-
-  /**
-   * Today in the school's timezone, so the default period ends on the same
-   * day the ledger dates its entries by. Falls back to the UTC day when
-   * identity cannot say.
-   */
-  private async schoolToday(context: RequestContext): Promise<string> {
-    return localIsoDate(await this.identityClient.getTenantTimezone(context));
   }
 
   /**
