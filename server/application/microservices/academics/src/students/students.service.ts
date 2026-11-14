@@ -57,6 +57,9 @@ import { IemisImportJobsService } from './iemis-import-jobs.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { normalizeGender } from '../common/utils/import-normalize';
 import {
+  decodeKey, encodeKey, gsiItemKey, LIST_MAX_READS, LIST_READ_PAGE_SIZE, readMatchingPage,
+} from '../common/utils/read-matching-page';
+import {
   transformIemisRow,
   IemisRow,
   IemisFinding,
@@ -416,28 +419,25 @@ export class StudentsService {
     // alphabetically, which are then post-filtered by scope — almost certainly
     // excluding the student's own record when N is small (e.g. limit=1).
     if (scope.type === 'student' && scope.studentIds?.length) {
+      const offset = Number(decodeKey(lastEvaluatedKey)?.scopeOffset) || 0;
+      const ids = scope.studentIds.slice(offset, offset + limit);
       const items: Student[] = [];
-      for (const sid of scope.studentIds) {
+      for (const sid of ids) {
         const s = await this.dynamoDBClient.getItem<Student>(
           client, context.tenantId, EntityKeyBuilder.student(sid),
         );
         if (s) items.push(s);
       }
+      const next = offset + ids.length;
+      const hasMore = next < scope.studentIds.length;
       return {
-        items: items.slice(0, limit).map(s => this.toStudentListItem(s)),
-        lastEvaluatedKey: undefined,
-        hasMore: items.length > limit,
+        items: items.map(s => this.toStudentListItem(s)),
+        lastEvaluatedKey: hasMore ? encodeKey({ scopeOffset: next }) : undefined,
+        hasMore,
       };
     }
 
-    let exclusiveStartKey: any;
-    if (lastEvaluatedKey) {
-      try {
-        exclusiveStartKey = JSON.parse(Buffer.from(lastEvaluatedKey, 'base64').toString());
-      } catch {
-        // Invalid key, ignore
-      }
-    }
+    const exclusiveStartKey = decodeKey(lastEvaluatedKey);
 
     // Query by school using GSI1
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
@@ -458,18 +458,36 @@ export class StudentsService {
       expressionValues[':status'] = filters.status;
     }
 
-    // When search filter is active, we need to paginate through DynamoDB internally
-    // because DynamoDB's Limit applies before our in-memory search filter, which can
-    // return fewer items than requested while more matching items exist in later pages.
     const searchTerm = normalizeForSearch(filters?.search);
-    if (searchTerm) {
-      const matched: Student[] = [];
-      let currentStartKey = exclusiveStartKey;
-      let lastKey: string | undefined;
-      let hasMore = false;
+    const sectionIds = scope.type === 'section' ? new Set(scope.studentIds ?? []) : undefined;
 
-      while (matched.length < limit) {
-        const page = await this.dynamoDBClient.queryGSI<Student>(
+    if (!searchTerm && !sectionIds) {
+      const result = await this.dynamoDBClient.queryGSI<Student>(
+        client,
+        'GSI1',
+        gsi1pk,
+        'STUDENT#',
+        'begins_with',
+        filterExpression,
+        expressionValues,
+        filters?.status ? { '#status': 'status' } : undefined,
+        limit,
+        true,
+        exclusiveStartKey
+      );
+      const scopedItems = this.dataScopeService.filterByStudentScope(scope, result.items);
+      return {
+        items: scopedItems.map(s => this.toStudentListItem(s)),
+        lastEvaluatedKey: result.lastEvaluatedKey,
+        hasMore: result.hasMore,
+      };
+    }
+
+    // DynamoDB's Limit applies before the in-memory search and scope checks,
+    // so read on until `limit` rows match and resume after the last one.
+    const page = await readMatchingPage<Student>({
+      read: async (startKey, pageSize) => {
+        const result = await this.dynamoDBClient.queryGSI<Student>(
           client,
           'GSI1',
           gsi1pk,
@@ -478,75 +496,30 @@ export class StudentsService {
           filterExpression,
           expressionValues,
           filters?.status ? { '#status': 'status' } : undefined,
-          limit,
+          pageSize,
           true,
-          currentStartKey
+          startKey,
         );
+        return { items: result.items, lastEvaluatedKey: decodeKey(result.lastEvaluatedKey) };
+      },
+      keyOf: (s) => gsiItemKey('GSI1', s),
+      match: (s) =>
+        (!sectionIds || sectionIds.has(s.studentId)) &&
+        (!searchTerm || studentMatchesSearch(s, searchTerm)),
+      limit,
+      startKey: exclusiveStartKey,
+      pageSize: LIST_READ_PAGE_SIZE,
+      maxReads: LIST_MAX_READS,
+    });
 
-        const matches = page.items.filter(s => studentMatchesSearch(s, searchTerm));
-        matched.push(...matches);
-
-        if (!page.hasMore) {
-          // Exhausted the index
-          lastKey = undefined;
-          hasMore = false;
-          break;
-        }
-
-        // Decode the key for the next iteration
-        lastKey = page.lastEvaluatedKey;
-        hasMore = true;
-        currentStartKey = lastKey
-          ? JSON.parse(Buffer.from(lastKey, 'base64').toString())
-          : undefined;
-      }
-
-      // If we collected more than `limit`, trim and keep hasMore true
-      const trimmed = matched.slice(0, limit);
-      if (matched.length > limit) {
-        hasMore = true;
-      }
-
-      // Apply data scope filter (Teacher → section-scoped students only)
-      const scopedItems = this.dataScopeService.filterByStudentScope(scope, trimmed);
-
-      this.logger.debug(
-        `listStudents: search path, preFilter=${trimmed.length}, postFilter=${scopedItems.length}`,
-      );
-
-      return {
-        items: scopedItems.map(s => this.toStudentListItem(s)),
-        lastEvaluatedKey: lastKey,
-        hasMore,
-      };
-    }
-
-    // No search filter — single DynamoDB query is sufficient
-    // For section-scoped queries, over-fetch to compensate for post-filter reduction
-    const fetchLimit = scope.type === 'section' ? limit * 3 : limit;
-
-    const result = await this.dynamoDBClient.queryGSI<Student>(
-      client,
-      'GSI1',
-      gsi1pk,
-      'STUDENT#',
-      'begins_with',
-      filterExpression,
-      expressionValues,
-      filters?.status ? { '#status': 'status' } : undefined,
-      fetchLimit,
-      true,
-      exclusiveStartKey
+    this.logger.debug(
+      `listStudents: filtered path, scope=${scope.type}, hasSearch=${!!searchTerm}, returned=${page.items.length}, hasMore=${page.hasMore}`,
     );
 
-    // Apply data scope filter (Teacher → section-scoped students only)
-    const scopedItems = this.dataScopeService.filterByStudentScope(scope, result.items);
-    const pagedItems = scopedItems.slice(0, limit);
-
     return {
-      items: pagedItems.map(s => this.toStudentListItem(s)),
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: scopedItems.length > limit || result.hasMore,
+      items: page.items.map(s => this.toStudentListItem(s)),
+      lastEvaluatedKey: encodeKey(page.lastEvaluatedKey),
+      hasMore: page.hasMore,
     };
   }
 
