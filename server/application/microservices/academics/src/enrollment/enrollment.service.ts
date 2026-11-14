@@ -43,6 +43,9 @@ import {
   transferDtoToTransferData,
 } from '../common/mappers';
 import { validateTransition } from '../common/utils/enrollment-state-machine';
+import {
+  decodeKey, encodeKey, gsiItemKey, LIST_MAX_READS, LIST_READ_PAGE_SIZE, readMatchingPage,
+} from '../common/utils/read-matching-page';
 
 @Injectable()
 export class EnrollmentService {
@@ -541,26 +544,50 @@ export class EnrollmentService {
     // Resolve data scope for row-level security (Teacher → section-scoped)
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
 
-    // Over-fetch for section-scoped users to compensate for post-filter reduction
-    const fetchLimit = scope.type === 'section' ? limit * 3 : limit;
+    const filterNames = Object.keys(expressionNames).length > 0 ? expressionNames : undefined;
+    const readPage = (startKey: Record<string, unknown> | undefined, pageSize: number) =>
+      this.dynamoDBClient.queryGSI<Enrollment>(
+        client,
+        'GSI1',
+        gsi1pk,
+        `ENROLLMENT#${academicYearId}`,
+        'begins_with',
+        filterExpression,
+        expressionValues,
+        filterNames,
+        pageSize,
+        true,
+        startKey,
+      );
 
-    const result = await this.dynamoDBClient.queryGSI<Enrollment>(
-      client,
-      'GSI1',
-      gsi1pk,
-      `ENROLLMENT#${academicYearId}`,
-      'begins_with',
-      filterExpression,
-      expressionValues,
-      Object.keys(expressionNames).length > 0 ? expressionNames : undefined,
-      fetchLimit,
-      true,
-      exclusiveStartKey
-    );
-
-    // Apply data scope filter (Teacher → only their students' enrollments)
-    const scopedItems = this.dataScopeService.filterByStudentScope(scope, result.items);
-    const pagedItems = scopedItems.slice(0, limit);
+    let pagedItems: Enrollment[];
+    let nextKey: string | undefined;
+    let hasMore: boolean;
+    if (scope.type === 'school') {
+      const result = await readPage(exclusiveStartKey, limit);
+      pagedItems = result.items;
+      nextKey = result.lastEvaluatedKey;
+      hasMore = result.hasMore;
+    } else {
+      // Limit applies before the scope check; read on until `limit` rows are
+      // in scope and resume after the last one returned.
+      const inScope = new Set(scope.studentIds ?? []);
+      const page = await readMatchingPage<Enrollment>({
+        read: async (startKey, pageSize) => {
+          const result = await readPage(startKey, pageSize);
+          return { items: result.items, lastEvaluatedKey: decodeKey(result.lastEvaluatedKey) };
+        },
+        keyOf: (e) => gsiItemKey('GSI1', e),
+        match: (e) => !!e.studentId && inScope.has(e.studentId),
+        limit,
+        startKey: exclusiveStartKey,
+        pageSize: LIST_READ_PAGE_SIZE,
+        maxReads: LIST_MAX_READS,
+      });
+      pagedItems = page.items;
+      nextKey = encodeKey(page.lastEvaluatedKey);
+      hasMore = page.hasMore;
+    }
 
     // Hydrate student names for enrollments missing denormalized studentName
     const needsName = pagedItems.filter(e => !e.studentName);
@@ -580,11 +607,11 @@ export class EnrollmentService {
       }
     }
 
-    this.logger.debug(`listEnrollments: returning ${pagedItems.length} enrollments (${result.items.length} raw, ${scopedItems.length} after scope filter)`);
+    this.logger.debug(`listEnrollments: returning ${pagedItems.length} enrollments, scope=${scope.type}, hasMore=${hasMore}`);
     return {
       items: pagedItems.map(e => this.toEnrollmentResponse(e)),
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: scopedItems.length > limit || result.hasMore,
+      lastEvaluatedKey: nextKey,
+      hasMore,
     };
   }
 
