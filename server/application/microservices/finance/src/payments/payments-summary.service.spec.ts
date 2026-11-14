@@ -77,11 +77,12 @@ describe('PaymentsSummaryService.getSummary', () => {
       netCollected: 8900.5,
       totalRefunded: 1900,
       totalCount: 9,
+      truncated: false,
     });
     expect(res).not.toHaveProperty('from');
   });
 
-  it('reads every page, with no item ceiling', async () => {
+  it('reads every page of an unbounded summary within the budget', async () => {
     const pages = 30;
     for (let i = 0; i < pages; i++) {
       ddb.queryGSI.mockResolvedValueOnce({
@@ -95,15 +96,65 @@ describe('PaymentsSummaryService.getSummary', () => {
 
     expect(ddb.queryGSI).toHaveBeenCalledTimes(pages);
     expect(res.completed).toEqual({ count: 15_000, amount: 15_000 });
+    expect(res.truncated).toBe(false);
     expect(ddb.queryGSI.mock.calls[1][10]).toEqual({ n: 0 });
   });
 
-  it('queries only PAYMENT rows of the school partition', async () => {
+  it('stops at the page budget and says the totals are partial', async () => {
+    service.limits = { ...service.limits, maxPages: 3 };
+    ddb.queryGSI.mockResolvedValue({ items: [payment({ amount: 1 })], lastEvaluatedKey: cursorOf(1), hasMore: true });
+
+    const res = await service.getSummary(SCHOOL, ctx);
+
+    expect(ddb.queryGSI).toHaveBeenCalledTimes(3);
+    expect(res.truncated).toBe(true);
+    expect(res.completed.count).toBe(3);
+  });
+
+  it('stops at the time budget', async () => {
+    service.limits = { ...service.limits, timeBudgetMs: 0 };
+
+    const res = await service.getSummary(SCHOOL, ctx, { from: '2026-11-01', to: '2026-11-30' });
+
+    expect(ddb.queryGSI).not.toHaveBeenCalled();
+    expect(res.truncated).toBe(true);
+  });
+
+  it('an unbounded summary reads the whole PAYMENT prefix of the school partition, projected', async () => {
     await service.getSummary(SCHOOL, ctx);
-    const [, index, pk, sk, op, filter, values] = ddb.queryGSI.mock.calls[0];
-    expect([index, pk, sk, op]).toEqual(['GSI1', `TENANT#tenant-x#SCHOOL#${SCHOOL}`, 'PAYMENT#', 'begins_with']);
-    expect(filter).toBe('entityType = :entityType');
+    expect(ddb.queryGSI).toHaveBeenCalledTimes(1);
+    const [, index, pk, sk, , filter, values, names, limit, forward, , between, projection] = ddb.queryGSI.mock.calls[0];
+    expect([index, pk, sk]).toEqual(['GSI1', `TENANT#tenant-x#SCHOOL#${SCHOOL}`, undefined]);
+    expect(between).toEqual({ lower: 'PAYMENT#', upper: 'PAYMENT#~' });
+    expect(filter).toBe('#entityType = :entityType');
     expect(values).toEqual({ ':entityType': 'PAYMENT' });
+    expect([limit, forward]).toEqual([500, true]);
+    expect(projection).toBe('#entityType, #status, #amount, #paidAt, #createdAt, #refunds');
+    expect(names).toMatchObject({ '#status': 'status', '#refunds': 'refunds' });
+  });
+
+  it('a ranged summary reads each status slice, a day wider each side, and voids with no upper bound', async () => {
+    await service.getSummary(SCHOOL, ctx, { from: '2026-11-01', to: '2026-11-30' });
+
+    const between = ddb.queryGSI.mock.calls.map((c) => c[11]);
+    expect(between).toEqual([
+      { lower: 'PAYMENT#completed#2026-10-31', upper: 'PAYMENT#completed#2026-12-01~' },
+      { lower: 'PAYMENT#pending#2026-10-31', upper: 'PAYMENT#pending#2026-12-01~' },
+      { lower: 'PAYMENT#processing#2026-10-31', upper: 'PAYMENT#processing#2026-12-01~' },
+      { lower: 'PAYMENT#failed#2026-10-31', upper: 'PAYMENT#failed#2026-12-01~' },
+      { lower: 'PAYMENT#refunded#2026-10-31', upper: 'PAYMENT#refunded#2026-12-01~' },
+      { lower: 'PAYMENT#partially_refunded#2026-10-31', upper: 'PAYMENT#partially_refunded#2026-12-01~' },
+      { lower: 'PAYMENT#cancelled#2026-10-31', upper: 'PAYMENT#cancelled#~' },
+    ]);
+  });
+
+  it('a one-sided range leaves the other side open', async () => {
+    await service.getSummary(SCHOOL, ctx, { to: '2026-11-30' });
+    expect(ddb.queryGSI.mock.calls[0][11]).toEqual({ lower: 'PAYMENT#completed#', upper: 'PAYMENT#completed#2026-12-01~' });
+
+    ddb.queryGSI.mockClear();
+    await service.getSummary(SCHOOL, ctx, { from: '2026-11-01' });
+    expect(ddb.queryGSI.mock.calls[0][11]).toEqual({ lower: 'PAYMENT#completed#2026-10-31', upper: 'PAYMENT#completed#~' });
   });
 
   it('selects by the school day of payment, inclusive at both ends', async () => {

@@ -9,7 +9,29 @@ import { localIsoDate } from '../common/utils/local-date.util';
 import { fromPaisa, toPaisa } from '../common/utils/money';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
-const PAGE_SIZE = 500;
+
+/**
+ * GSI1SK is `PAYMENT#{status}#{instant}`. The instant is `paidAt` for a
+ * completed payment, kept through partial and full refunds. It is
+ * `createdAt` for a pending or failed one, and the void time for a voided one.
+ */
+const CLOSED_RANGE_STATUSES = ['completed', 'pending', 'processing', 'failed', 'refunded', 'partially_refunded'];
+
+const PROJECTION = '#entityType, #status, #amount, #paidAt, #createdAt, #refunds';
+const PROJECTION_NAMES = {
+  '#entityType': 'entityType',
+  '#status': 'status',
+  '#amount': 'amount',
+  '#paidAt': 'paidAt',
+  '#createdAt': 'createdAt',
+  '#refunds': 'refunds',
+};
+
+function shiftDay(date: string, days: number): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
 
 interface Bucket {
   count: number;
@@ -22,11 +44,17 @@ interface Bucket {
  * only `completed` ones, so "Collected" moved as the operator paged and
  * dropped partially refunded payments altogether.
  *
- * The walk has no page or item ceiling: a total that silently stops short is
- * the defect being fixed. At school volumes this is a few thousand rows.
+ * With a range, each status prefix is read only over its slice of the sort
+ * key, widened by a day each side because the key is a UTC instant and the
+ * range is in school days. The voided prefix has no upper bound: a void is
+ * keyed by when it happened, which can be after the range. The read stops at
+ * a page and time budget, well inside the API's 29 s, and then says so with
+ * `truncated` rather than returning a short total as if it were whole.
  */
 @Injectable()
 export class PaymentsSummaryService {
+  limits = { pageSize: 500, maxPages: 40, timeBudgetMs: 15_000 };
+
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly identityClient: IdentityClientService,
@@ -68,58 +96,82 @@ export class PaymentsSummaryService {
       b.paisa += toPaisa(amount);
     };
 
-    let cursor: Record<string, any> | undefined;
-    do {
-      const result = await this.dynamoDBClient.queryGSI<PaymentEntity>(
-        client,
-        'GSI1',
-        gsi1pk,
-        'PAYMENT#',
-        'begins_with',
-        'entityType = :entityType',
-        { ':entityType': 'PAYMENT' },
-        undefined,
-        PAGE_SIZE,
-        true,
-        cursor,
-      );
-
-      for (const p of result.items) {
-        const day = localIsoDate(timeZone, new Date(p.paidAt ?? p.createdAt));
-        if ((range.from && day < range.from) || (range.to && day > range.to)) continue;
-
-        const refundedPaisa = (p.refunds ?? []).reduce(
-          (sum, r) => (r.status === 'completed' ? sum + toPaisa(r.amount) : sum),
-          0,
-        );
-        switch (p.status) {
-          case 'completed':
-            add(completed, p.amount);
-            break;
-          case 'partially_refunded':
-            add(partial, p.amount);
-            partial.refundedPaisa += refundedPaisa;
-            break;
-          case 'refunded':
-            refunded.count++;
-            refunded.paisa += refundedPaisa;
-            break;
-          case 'cancelled':
-            add(p.paidAt ? voided : failed, p.amount);
-            break;
-          case 'pending':
-          case 'processing':
-            add(pending, p.amount);
-            break;
-          default:
-            add(failed, p.amount);
-        }
+    const ranges: Array<{ lower: string; upper: string }> = [];
+    if (!range.from && !range.to) {
+      ranges.push({ lower: 'PAYMENT#', upper: 'PAYMENT#~' });
+    } else {
+      const lowerDay = range.from ? shiftDay(range.from, -1) : '';
+      const upperDay = range.to ? `${shiftDay(range.to, 1)}~` : '~';
+      for (const status of CLOSED_RANGE_STATUSES) {
+        ranges.push({ lower: `PAYMENT#${status}#${lowerDay}`, upper: `PAYMENT#${status}#${upperDay}` });
       }
+      ranges.push({ lower: `PAYMENT#cancelled#${lowerDay}`, upper: 'PAYMENT#cancelled#~' });
+    }
 
-      cursor = result.lastEvaluatedKey
-        ? JSON.parse(Buffer.from(result.lastEvaluatedKey, 'base64').toString('utf8'))
-        : undefined;
-    } while (cursor);
+    const startedAt = Date.now();
+    let pages = 0;
+    let truncated = false;
+    read: for (const keyRange of ranges) {
+      let cursor: Record<string, any> | undefined;
+      do {
+        if (pages >= this.limits.maxPages || Date.now() - startedAt >= this.limits.timeBudgetMs) {
+          truncated = true;
+          break read;
+        }
+        const result = await this.dynamoDBClient.queryGSI<PaymentEntity>(
+          client,
+          'GSI1',
+          gsi1pk,
+          undefined,
+          'eq',
+          '#entityType = :entityType',
+          { ':entityType': 'PAYMENT' },
+          PROJECTION_NAMES,
+          this.limits.pageSize,
+          true,
+          cursor,
+          keyRange,
+          PROJECTION,
+        );
+        pages++;
+
+        for (const p of result.items) {
+          const day = localIsoDate(timeZone, new Date(p.paidAt ?? p.createdAt));
+          if ((range.from && day < range.from) || (range.to && day > range.to)) continue;
+
+          const refundedPaisa = (p.refunds ?? []).reduce(
+            (sum, r) => (r.status === 'completed' ? sum + toPaisa(r.amount) : sum),
+            0,
+          );
+          switch (p.status) {
+            case 'completed':
+              add(completed, p.amount);
+              break;
+            case 'partially_refunded':
+              add(partial, p.amount);
+              partial.refundedPaisa += refundedPaisa;
+              break;
+            case 'refunded':
+              refunded.count++;
+              refunded.paisa += refundedPaisa;
+              break;
+            case 'cancelled':
+              add(p.paidAt ? voided : failed, p.amount);
+              break;
+            case 'pending':
+            case 'processing':
+              add(pending, p.amount);
+              break;
+            default:
+              add(failed, p.amount);
+          }
+        }
+
+        cursor = result.lastEvaluatedKey
+          ? JSON.parse(Buffer.from(result.lastEvaluatedKey, 'base64').toString('utf8'))
+          : undefined;
+      } while (cursor);
+    }
 
     const out = (b: Bucket) => ({ count: b.count, amount: fromPaisa(b.paisa) });
     const partialNetPaisa = partial.paisa - partial.refundedPaisa;
@@ -141,6 +193,7 @@ export class PaymentsSummaryService {
       totalRefunded: fromPaisa(refunded.paisa + partial.refundedPaisa),
       totalCount:
         completed.count + partial.count + refunded.count + voided.count + pending.count + failed.count,
+      truncated,
       generatedAt: new Date().toISOString(),
     };
   }
