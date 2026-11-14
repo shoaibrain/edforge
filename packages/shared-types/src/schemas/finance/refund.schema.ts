@@ -29,6 +29,8 @@ export const refundRequestResponseSchema = z.object({
   approvedAt: z.string().optional().nullable(),
   rejectedReason: z.string().optional().nullable(),
   processedAt: z.string().optional().nullable(),
+  /** FIN-7.2 — the refund on the payment that completed this request. */
+  paymentRefundId: z.string().optional().nullable(),
   gatewayRefundId: z.string().optional().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),

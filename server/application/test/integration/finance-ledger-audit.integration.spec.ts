@@ -515,9 +515,11 @@ describe('finance ledger audit rows (real local DynamoDB)', () => {
       const approved = await refundRequests.approve(SCHOOL, req.id, { ...ctx, userId: 'approver-1' }, 'Principal approved');
       expect(approved.status).toBe('approved');
       await refundRequests.process(SCHOOL, req.id, ctx);
-      await payments.refund(SCHOOL, p.id, { amount: 500, reason: 'Fee waived after payment', idempotencyKey: randomUUID() }, ctx);
-      const done = await refundRequests.complete(SCHOOL, req.id, ctx);
-      expect(done.status).toBe('completed');
+      // FIN-7.2 — the refund made from the request completes it in the same write.
+      await payments.refund(
+        SCHOOL, p.id, { amount: 500, reason: 'Fee waived after payment', idempotencyKey: randomUUID(), refundRequestId: req.id }, ctx,
+      );
+      expect((await refundRequests.get(SCHOOL, req.id, ctx)).status).toBe('completed');
 
       const audit = await auditRows('REFUND_REQUEST', req.id);
       expect(audit.map(r => r.action)).toEqual([

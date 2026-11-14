@@ -169,6 +169,12 @@ export const FinanceErrors = {
   REFUND_REQUEST_PAYMENT_NOT_REFUNDED: 'REFUND_REQUEST_PAYMENT_NOT_REFUNDED',
   // FIN-7.1 — the user who asked for a refund cannot approve it.
   SELF_APPROVAL: 'SELF_APPROVAL',
+  // FIN-7.2 — a refund made from a request: the request must exist, be
+  // approved (or processing), be for this payment and cover the amount.
+  REFUND_REQUEST_NOT_FOUND: 'REFUND_REQUEST_NOT_FOUND',
+  REFUND_REQUEST_NOT_APPROVED: 'REFUND_REQUEST_NOT_APPROVED',
+  REFUND_REQUEST_PAYMENT_MISMATCH: 'REFUND_REQUEST_PAYMENT_MISMATCH',
+  REFUND_REQUEST_AMOUNT_EXCEEDED: 'REFUND_REQUEST_AMOUNT_EXCEEDED',
 
   // Billing agreement errors — EPIC-FB Sprint FB-2/FB-3
   AGREEMENT_NOT_FOUND: 'AGREEMENT_NOT_FOUND',

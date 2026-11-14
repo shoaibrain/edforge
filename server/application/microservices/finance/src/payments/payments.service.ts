@@ -42,6 +42,7 @@ import {
 } from '../common/entities/payment.entity';
 import { InvoiceEntity } from '../common/entities/invoice.entity';
 import { BillingAccountEntity } from '../common/entities/billing-account.entity';
+import type { RefundRequestEntity } from '../common/entities/refund-request.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import { paymentEntityToDto } from '../common/mappers/payment.mapper';
 import type {
@@ -97,20 +98,24 @@ const ADJUSTABLE_BY_REFUND = new Set(['issued', 'partially_paid', 'overdue', 'pa
 
 /**
  * FIN-3.6 — a refund key is bound to the payment, the amount and the reason;
- * FIN-5.7 — and to a `price_reduced` mode. A `return_money` refund hashes as
- * it did before modes existed.
+ * FIN-5.7 — and to a `price_reduced` mode; FIN-7.2 — and to the refund
+ * request it carries out. A refund with neither hashes as it did before.
  */
 export function refundRequestHash(
   paymentId: string,
-  dto: { amount: number; reason: string; mode?: CreateRefundWithModeDto['mode'] },
+  dto: { amount: number; reason: string; mode?: CreateRefundWithModeDto['mode']; refundRequestId?: string },
 ): string {
   return requestHash({
     paymentId,
     amount: dto.amount,
     reason: dto.reason,
     mode: dto.mode === 'price_reduced' ? dto.mode : undefined,
+    refundRequestId: dto.refundRequestId || undefined,
   });
 }
+
+/** FIN-7.2 — a request can be carried out once it is approved, or while it is being processed. */
+const REFUND_REQUEST_EXECUTABLE = new Set(['approved', 'processing']);
 
 /**
  * What an idempotency key promises not to change for a manual payment
@@ -2948,11 +2953,16 @@ export class PaymentsService {
       });
     }
 
+    const refundRequest = dto.refundRequestId
+      ? await this.loadExecutableRefundRequest(schoolId, existing, dto.refundRequestId, dto.amount, context)
+      : undefined;
+
     const refund: RefundData = {
       id: uuid(),
       paymentId: existing.paymentId,
       amount: dto.amount,
       reason: dto.reason,
+      ...(refundRequest ? { refundRequestId: refundRequest.refundId } : {}),
       status: 'completed',
       refundedAt: new Date().toISOString(),
       createdAt: new Date().toISOString(),
@@ -3005,7 +3015,56 @@ export class PaymentsService {
       context,
       dto.idempotencyKey ? { key: dto.idempotencyKey, hash: refundHash } : undefined,
       chargeAdjustment,
+      refundRequest,
     );
+  }
+
+  /**
+   * FIN-7.2 — the refund request a refund carries out: approved (or being
+   * processed), for this payment, and for at least the refund's amount.
+   */
+  private async loadExecutableRefundRequest(
+    schoolId: string,
+    payment: PaymentEntity,
+    refundRequestId: string,
+    amount: number,
+    context: RequestContext,
+  ): Promise<RefundRequestEntity> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const request = await this.dynamoDBClient.getItem<RefundRequestEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.refundRequest(schoolId, refundRequestId),
+    );
+    if (!request) {
+      throw new NotFoundException({
+        code: FinanceErrors.REFUND_REQUEST_NOT_FOUND,
+        message: `Refund request ${refundRequestId} not found`,
+        params: { refundRequestId },
+      });
+    }
+    if (!REFUND_REQUEST_EXECUTABLE.has(request.status)) {
+      throw new ConflictException({
+        code: FinanceErrors.REFUND_REQUEST_NOT_APPROVED,
+        message: `This refund request is ${request.status}; only an approved request can be refunded.`,
+        params: { refundRequestId, status: request.status },
+      });
+    }
+    if (request.paymentId !== payment.paymentId) {
+      throw new BadRequestException({
+        code: FinanceErrors.REFUND_REQUEST_PAYMENT_MISMATCH,
+        message: 'This refund request is for a different payment.',
+        params: { refundRequestId, requestPaymentId: request.paymentId, paymentId: payment.paymentId },
+      });
+    }
+    if (cmpMoney(amount, request.amount) > 0) {
+      throw new BadRequestException({
+        code: FinanceErrors.REFUND_REQUEST_AMOUNT_EXCEEDED,
+        message: `The refund (${amount}) is more than the approved request (${request.amount}).`,
+        params: { refundRequestId, approvedAmount: request.amount, refundAmount: amount },
+      });
+    }
+    return request;
   }
 
   /**
@@ -3024,6 +3083,7 @@ export class PaymentsService {
     context: RequestContext,
     idempotency?: { key: string; hash: string },
     chargeAdjustment?: InvoiceAdjustment,
+    refundRequest?: RefundRequestEntity,
   ): Promise<Payment> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const now = new Date().toISOString();
@@ -3113,6 +3173,7 @@ export class PaymentsService {
             },
           }, context)]
         : []),
+      ...(refundRequest ? this.refundRequestCompletionItems(schoolId, refundRequest, refund, now, context) : []),
     ];
     // FIN-3.6 — the sentinel goes LAST, so its CancellationReasons index is known.
     if (idempotency) {
@@ -3172,6 +3233,54 @@ export class PaymentsService {
       version: existing.version + 1,
       updatedAt: now,
     });
+  }
+
+  /**
+   * FIN-7.2 — completing the request in the refund's own transaction. The
+   * status and version conditions make a second refund from the same request
+   * (or one racing an approval change) roll back whole.
+   */
+  private refundRequestCompletionItems(
+    schoolId: string,
+    request: RefundRequestEntity,
+    refund: RefundData,
+    now: string,
+    context: RequestContext,
+  ): Parameters<DynamoDBClientService['transactWrite']>[1] {
+    return [
+      {
+        Update: {
+          TableName: this.dynamoDBClient.getTableName(),
+          Key: { tenantId: request.tenantId, entityKey: request.entityKey },
+          UpdateExpression:
+            'SET #s = :completed, processedAt = :now, paymentRefundId = :refundId, updatedAt = :now, '
+            + 'updatedBy = :userId, gsi1sk = :gsi1sk, #v = #v + :one',
+          ConditionExpression: '#v = :currentVersion AND #s = :expectedStatus',
+          ExpressionAttributeNames: { '#s': 'status', '#v': 'version' },
+          ExpressionAttributeValues: {
+            ':completed': 'completed',
+            ':now': now,
+            ':refundId': refund.id,
+            ':userId': context.userId,
+            ':gsi1sk': `REFUND#completed#${request.requestedAt}`,
+            ':one': 1,
+            ':currentVersion': request.version,
+            ':expectedStatus': request.status,
+          },
+        },
+      },
+      buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+        action: 'refund_request.completed',
+        subjectType: 'REFUND_REQUEST',
+        subjectId: request.refundId,
+        schoolId,
+        studentId: request.studentId,
+        amount: refund.amount,
+        refs: { paymentId: request.paymentId, invoiceId: request.invoiceId, refundId: refund.id },
+        before: { status: request.status },
+        after: { status: 'completed', derivedFrom: 'payment.refunded' },
+      }, context),
+    ];
   }
 
   /**

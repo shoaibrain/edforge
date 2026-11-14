@@ -31,6 +31,7 @@ export function paymentEntityToDto(
       amount: r.amount,
       reason: r.reason,
       gatewayRefundId: r.gatewayRefundId,
+      ...(r.refundRequestId ? { refundRequestId: r.refundRequestId } : {}),
       status: r.status,
       refundedAt: r.refundedAt,
       createdAt: r.createdAt,

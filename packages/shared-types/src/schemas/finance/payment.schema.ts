@@ -28,6 +28,8 @@ export const refundResponseSchema = z.object({
   amount: z.number().positive(),
   reason: z.string(),
   gatewayRefundId: z.string().optional(),
+  /** FIN-7.2 — the refund request this refund carried out, when it was made from one. */
+  refundRequestId: uuidSchema.optional(),
   status: z.enum(['pending', 'completed', 'failed']),
   refundedAt: z.string().nullable(),
   createdAt: z.string(),
@@ -576,6 +578,12 @@ export type RefundMode = z.infer<typeof refundModeEnum>;
 
 export const createRefundWithModeSchema = createRefundSchema.extend({
   mode: refundModeEnum.optional(),
+  /**
+   * FIN-7.2 — the approved refund request this refund carries out. It must be
+   * for this payment and for at least the amount; the request is completed in
+   * the same transaction as the refund.
+   */
+  refundRequestId: uuidSchema.optional(),
 });
 
 export type CreateRefundWithModeDto = z.infer<typeof createRefundWithModeSchema>;

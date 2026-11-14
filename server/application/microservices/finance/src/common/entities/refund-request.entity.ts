@@ -31,6 +31,8 @@ export interface RefundRequestEntity extends BaseEntity {
   approvedAt?: string;
   rejectedReason?: string;
   processedAt?: string;
+  /** FIN-7.2 — the refund on the payment that completed this request. */
+  paymentRefundId?: string;
   gatewayRefundId?: string;
   gsi1pk: string;
   gsi1sk: string;
