@@ -325,6 +325,26 @@ describe('finance term rehearsal on DynamoDB Local (FIN-10.1, FIN-10.2)', () => 
     expect(await driver.listFeeStructureNames('2083')).toEqual([]);
   });
 
+  it('the statements of three new students read as docs/operations/finance-accountant-review.md predicts', async () => {
+    const students = studentsOf(6);
+    const r = rehearsal(students);
+    expect((await r.run()).result).toBe('PASS');
+    const expected = {
+      A: { grossCharges: 5200, adjustments: 0, writeOffs: -2080, periodCharges: 3120, grossReceipts: 5200, creditAdjustments: 0, voids: -2080, refunds: 0, periodPayments: 3120, closingBalance: 0 },
+      B: { grossCharges: 5200, adjustments: -500, writeOffs: 0, periodCharges: 4700, grossReceipts: 2600, creditAdjustments: 0, voids: 0, refunds: 0, periodPayments: 2600, closingBalance: 2100 },
+      C: { grossCharges: 8200, adjustments: -1400, writeOffs: 0, periodCharges: 6800, grossReceipts: 5200, creditAdjustments: 0, voids: 0, refunds: -1000, periodPayments: 4200, closingBalance: 2600 },
+    };
+    for (const [i, label] of (['A', 'B', 'C'] as const).entries()) {
+      const st = await driver.getStatement((await r.account(students[i])).id);
+      expect({ label, previousBalance: st.previousBalance, ...expected[label] }).toEqual({
+        label,
+        previousBalance: 0,
+        ...Object.fromEntries(Object.keys(expected[label]).map((k) => [k, (st as any)[k]])),
+      });
+    }
+    expect((await r.account(students[2])).openingBalanceRemaining).toBe(2000);
+  });
+
   it('with only the TenantAdmin token the Accountant checks are skipped loudly and the rest still passes', async () => {
     driver.roles = new Set<Role>(['admin']);
     const summary = await rehearsal(studentsOf(2)).run();
