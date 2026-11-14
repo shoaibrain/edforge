@@ -61,6 +61,13 @@ export const FinanceErrors = {
   // back-dating that would record a payment BEFORE the account's
   // opening-balance effective date (operator-supplied `openingBalanceAsOf`).
   PAYMENT_PAID_DATE_BEFORE_OPENING_AS_OF: 'PAYMENT_PAID_DATE_BEFORE_OPENING_AS_OF',
+  // FIN-6.1 (F-04): a previous balance cannot be revised below what has
+  // already been collected against it.
+  OPENING_BALANCE_BELOW_SETTLED: 'OPENING_BALANCE_BELOW_SETTLED',
+  // FIN-6.3 (D-10, F-13): setting a previous balance on an account EdForge has
+  // already invoiced or collected on needs confirmExistingHistory and a note.
+  OPENING_BALANCE_HAS_HISTORY: 'OPENING_BALANCE_HAS_HISTORY',
+  OPENING_BALANCE_NOTE_REQUIRED: 'OPENING_BALANCE_NOTE_REQUIRED',
   PAYMENT_SESSION_NOT_FOUND: 'PAYMENT_SESSION_NOT_FOUND',
   // EPIC-FB FB-4.4 — multi-target amountDue coherence. Raised as a 409
   // when a requested per-invoice allocation exceeds that invoice's

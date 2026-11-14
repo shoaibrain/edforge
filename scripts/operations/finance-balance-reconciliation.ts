@@ -46,6 +46,12 @@
  *                         (FIN-3.18, F-06: "not-a-date" and 2099-01-01 were stored)
  *   SUB_PAISA_STORED      no stored money figure is finer than one paisa
  *                         (FIN-3.18, F-05: 2.78e-17 balances)
+ *   OPENING_REVISION_AS_CREDIT  a downward previous-balance revision is a
+ *                         negative debit, not a credit (FIN-6.7, F-04). A
+ *                         credit was also counted in totalPaid as money
+ *                         received; rows written before FIN-6.2 read this way.
+ *                         The balance is right either way, so this needs a
+ *                         recorded disposition, not a correction of the balance
  *                         (FIN-2.19); one row per invoice in each group.
  *                         finance-backfill-invoice-number-claims.ts lists the
  *                         same groups and claims every other number
@@ -116,7 +122,8 @@ export type Check =
   | 'BILLING_PERIOD_KEY_MISSING'
   | 'DUPLICATE_INVOICE_NUMBER'
   | 'PAID_AT_INVALID'
-  | 'SUB_PAISA_STORED';
+  | 'SUB_PAISA_STORED'
+  | 'OPENING_REVISION_AS_CREDIT';
 
 export interface Violation {
   check: Check;
@@ -161,6 +168,8 @@ export interface InvoiceRow {
 
 export interface LedgerRow {
   tenantId: string;
+  entryId?: string;
+  date?: string;
   studentAccountId: string;
   entryType: string;
   referenceId?: string;
@@ -564,7 +573,11 @@ export function reconcile(
     }
   }
 
-  violations.push(...paidAtInvalid(payments ?? [], today), ...subPaisaStored(accounts, invoices, ledger, payments ?? []));
+  violations.push(
+    ...paidAtInvalid(payments ?? [], today),
+    ...subPaisaStored(accounts, invoices, ledger, payments ?? []),
+    ...openingRevisionAsCredit(accounts, ledger),
+  );
 
   return violations;
 }
@@ -635,6 +648,29 @@ export function subPaisaStored(
   for (const p of payments) {
     check(p as unknown as Record<string, unknown>, ['amount'],
       { schoolId: p.schoolId, studentId: p.studentId ?? undefined }, `payment ${p.receiptNumber ?? p.paymentId ?? '?'}`);
+  }
+  return out;
+}
+
+/** FIN-6.7 (F-04) — a previous-balance revision posted as a credit. */
+export function openingRevisionAsCredit(accounts: AccountRow[], ledger: LedgerRow[]): Violation[] {
+  const byId = new Map(accounts.map((a) => [a.accountId, a]));
+  const out: Violation[] = [];
+  for (const e of ledger) {
+    if (e.entryType !== 'adjustment' || !e.referenceId?.startsWith('OPENING#') || !((e.credit ?? 0) > 0)) continue;
+    const a = byId.get(e.studentAccountId);
+    out.push({
+      check: 'OPENING_REVISION_AS_CREDIT',
+      tenantId: e.tenantId,
+      accountId: e.studentAccountId,
+      schoolId: a?.schoolId,
+      studentId: a?.studentId,
+      expected: 0,
+      actual: round2(e.credit),
+      detail:
+        `previous-balance revision ${e.entryId ?? '?'}${e.date ? ` on ${e.date}` : ''} lowered the balance by ` +
+        `${round2(e.credit)} as a credit, so totalPaid counts it as received; a revision is a negative debit since FIN-6.2`,
+    });
   }
   return out;
 }

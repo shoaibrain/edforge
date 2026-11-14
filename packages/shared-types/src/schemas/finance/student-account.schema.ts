@@ -129,11 +129,14 @@ export type StudentAccountSummary = z.infer<typeof studentAccountSummarySchema>;
  *   - asOf must parse as YYYY-MM-DD; "≤ the school's today" is checked
  *     by the service (FIN-3.16)
  *   - note ≤ 500 chars
+ *   - confirmExistingHistory (FIN-6.3, D-10): required, with a note, when the
+ *     account already has EdForge invoices or payments
  */
 export const setOpeningBalanceSchema = z.object({
   amount: moneyAmount({ allowZero: true }),
   asOf: z.string().date(),
   note: z.string().max(500).optional(),
+  confirmExistingHistory: z.boolean().optional(),
 });
 // FIN-3.16 — "asOf must not be in the future" moved to the service: only
 // the server knows the tenant's time zone, and the UTC day refused the
@@ -200,7 +203,10 @@ export type StudentLedgerEntry = z.infer<typeof studentLedgerEntrySchema>;
  * reconciles to `closingBalance` by construction.
  */
 export const statementLineSchema = z.object({
+  /** The day the entry was posted; statement periods select on it. */
   date: z.string(),
+  /** FIN-6.4: the day the charge belongs to when it differs, e.g. a previous balance's as-of date. */
+  effectiveDate: z.string().optional(),
   entryType: ledgerEntryTypeEnum,
   referenceId: z.string(),
   description: z.string(),

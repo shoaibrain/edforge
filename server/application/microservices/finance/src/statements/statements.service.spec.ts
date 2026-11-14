@@ -156,6 +156,20 @@ describe('StatementsService.getStatement', () => {
     expect(res.lines[0].debit).toBe(4100);
   });
 
+  it('FIN-6.4: a line carries the entry effectiveDate when it has one, and only then', async () => {
+    mockLedger(ddb, [
+      entry({ entryId: 'ob', date: '2026-11-10', debit: 2000, entryType: 'opening_balance', effectiveDate: '2026-04-12' }),
+      entry({ entryId: 'k1', date: '2026-11-10', debit: 4100, entryType: 'invoice' }),
+    ]);
+    accounts.getByAccountId.mockResolvedValue(account({ balance: 6100 }));
+
+    const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, { from: '2026-11-01', to: '2026-11-30' });
+
+    const byId = new Map(res.lines.map((l) => [l.entryId, l]));
+    expect(byId.get('ob')).toMatchObject({ date: '2026-11-10', effectiveDate: '2026-04-12' });
+    expect(byId.get('k1')).not.toHaveProperty('effectiveDate');
+  });
+
   it('recomputes each line balance forward, ignoring stored per-entry balances', async () => {
     // Same-date entries come back in uuid order, which need not be write
     // order, so their STORED running balances can read out of sequence.
