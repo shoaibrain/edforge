@@ -1,7 +1,7 @@
 import { RecurringBillingService } from './recurring-billing.service';
 import { PaymentSweepService } from './payment-sweep.service';
 import { OverdueDetectionService } from './overdue-detection.service';
-import { BillingReconciliationService } from './billing-reconciliation.service';
+import { UnbilledAccountsCheckService } from './unbilled-accounts-check.service';
 import { FinanceMetricsService } from './finance-metrics.service';
 import { StaleFinanceJobSweeper } from '../../bulk-ops/stale-finance-job-sweeper.service';
 
@@ -53,7 +53,7 @@ describe('finance background work under the Lambda runtime (C1.2)', () => {
     ['RecurringBillingService', () => new RecurringBillingService({} as never, {} as never)],
     ['PaymentSweepService', () => new PaymentSweepService({} as never, {} as never, {} as never)],
     ['OverdueDetectionService', () => new OverdueDetectionService({} as never, {} as never)],
-    ['BillingReconciliationService', () => new BillingReconciliationService({} as never)],
+    ['UnbilledAccountsCheckService', () => new UnbilledAccountsCheckService({} as never)],
     ['FinanceMetricsService', () => new FinanceMetricsService()],
   ];
 

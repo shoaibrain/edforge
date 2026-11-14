@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { RecurringBillingService } from './recurring-billing.service';
 import { OverdueDetectionService } from './overdue-detection.service';
-import { BillingReconciliationService } from './billing-reconciliation.service';
+import { UnbilledAccountsCheckService } from './unbilled-accounts-check.service';
 import { PaymentSweepService } from './payment-sweep.service';
 
 /**
@@ -23,7 +23,7 @@ const GATES = ['DISABLE_RECURRING_BILLING', 'DISABLE_OVERDUE_DETECTION', 'DISABL
 describe.each([
   ['RecurringBillingService', RecurringBillingService, 'generateRecurringInvoices', 24 * 60 * 60 * 1000],
   ['OverdueDetectionService', OverdueDetectionService, 'detectOverdue', 60 * 60 * 1000],
-  ['BillingReconciliationService', BillingReconciliationService, 'reconcile', 60 * 60 * 1000],
+  ['UnbilledAccountsCheckService', UnbilledAccountsCheckService, 'findUnbilledAccounts', 60 * 60 * 1000],
   ['PaymentSweepService', PaymentSweepService, 'sweep', 30 * 60 * 1000],
 ] as const)('%s (C3.2)', (_name, ctor, method, intervalMs) => {
   const saved: Record<string, string | undefined> = {};

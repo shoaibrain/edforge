@@ -1,5 +1,6 @@
 /**
- * Billing Reconciliation Service
+ * Unbilled accounts check (was "billing reconciliation"; renamed by FIN-9.5,
+ * since it reconciles no balance — that is the scheduled reconciliation, FIN-9.3)
  *
  * Periodically scans for students with billing accounts but no invoices,
  * which indicates a failed enrollment-to-billing webhook. V1: log-only,
@@ -18,7 +19,7 @@ import { DynamoDBClientService } from './dynamodb-client.service';
 import { isLambdaRuntime } from '@app/common-utils';
 
 /** Check interval: every 60 minutes */
-const RECONCILIATION_INTERVAL_MS = 60 * 60 * 1000;
+const CHECK_INTERVAL_MS = 60 * 60 * 1000;
 
 /** Only flag accounts created more than 10 minutes ago — avoids false positives from in-flight enrollments */
 const ACCOUNT_AGE_THRESHOLD_MS = 10 * 60 * 1000;
@@ -27,8 +28,8 @@ const ACCOUNT_AGE_THRESHOLD_MS = 10 * 60 * 1000;
 const MAX_ITEMS = 50_000;
 
 @Injectable()
-export class BillingReconciliationService implements OnModuleInit, OnModuleDestroy {
-  private readonly logger = new Logger(BillingReconciliationService.name);
+export class UnbilledAccountsCheckService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(UnbilledAccountsCheckService.name);
   private intervalHandle: ReturnType<typeof setInterval> | null = null;
 
   constructor(
@@ -37,20 +38,20 @@ export class BillingReconciliationService implements OnModuleInit, OnModuleDestr
 
   onModuleInit() {
     if (isLambdaRuntime()) {
-      this.logger.log('Billing reconciliation timer not started: Lambda runtime (EventBridge Scheduler owns this cadence)');
+      this.logger.log('Unbilled accounts check timer not started: Lambda runtime (EventBridge Scheduler owns this cadence)');
       return;
     }
     if (process.env.DISABLE_BILLING_RECONCILIATION === 'true') {
-      this.logger.log('Billing reconciliation disabled by DISABLE_BILLING_RECONCILIATION env var');
+      this.logger.log('Unbilled accounts check disabled by DISABLE_BILLING_RECONCILIATION env var');
       return;
     }
 
-    this.logger.log(`Billing reconciliation scheduled every ${RECONCILIATION_INTERVAL_MS / 60000} minutes`);
+    this.logger.log(`Unbilled accounts check scheduled every ${CHECK_INTERVAL_MS / 60000} minutes`);
     this.intervalHandle = setInterval(() => {
       this.runOnce().catch(err =>
-        this.logger.error({ action: 'billing_reconciliation.error', error: err.message }),
+        this.logger.error({ action: 'unbilled_accounts.error', error: err.message }),
       );
-    }, RECONCILIATION_INTERVAL_MS);
+    }, CHECK_INTERVAL_MS);
   }
 
   onModuleDestroy() {
@@ -121,7 +122,7 @@ export class BillingReconciliationService implements OnModuleInit, OnModuleDestr
     }
 
     this.logger.warn({
-      action: 'billing_reconciliation.student_check_capped',
+      action: 'unbilled_accounts.student_check_capped',
       tenantId,
       studentId,
       schoolId,
@@ -132,12 +133,12 @@ export class BillingReconciliationService implements OnModuleInit, OnModuleDestr
     return true;
   }
 
-  runOnce(): ReturnType<BillingReconciliationService['reconcile']> {
-    return this.reconcile();
+  runOnce(): ReturnType<UnbilledAccountsCheckService['findUnbilledAccounts']> {
+    return this.findUnbilledAccounts();
   }
 
-  async reconcile(): Promise<{ scanned: number; unbilled: number }> {
-    this.logger.log({ action: 'billing_reconciliation.start' });
+  async findUnbilledAccounts(): Promise<{ scanned: number; unbilled: number; error?: string }> {
+    this.logger.log({ action: 'unbilled_accounts.start' });
     let scanned = 0;
     let unbilled = 0;
 
@@ -184,7 +185,7 @@ export class BillingReconciliationService implements OnModuleInit, OnModuleDestr
           if (!studentHasInvoices) {
             unbilled++;
             this.logger.warn({
-              action: 'billing_reconciliation.unbilled_student',
+              action: 'unbilled_accounts.unbilled_student',
               tenantId: account.tenantId,
               studentId: account.studentId,
               schoolId: account.schoolId,
@@ -199,21 +200,22 @@ export class BillingReconciliationService implements OnModuleInit, OnModuleDestr
 
       if (scanned >= MAX_ITEMS) {
         this.logger.warn({
-          action: 'billing_reconciliation.limit_reached',
+          action: 'unbilled_accounts.limit_reached',
           maxItems: MAX_ITEMS,
         });
       }
 
       this.logger.log({
-        action: 'billing_reconciliation.complete',
+        action: 'unbilled_accounts.complete',
         scanned,
         unbilled,
       });
     } catch (err: any) {
       this.logger.error({
-        action: 'billing_reconciliation.failed',
+        action: 'unbilled_accounts.failed',
         error: err.message,
       });
+      return { scanned, unbilled, error: String(err?.message ?? err) };
     }
 
     return { scanned, unbilled };
