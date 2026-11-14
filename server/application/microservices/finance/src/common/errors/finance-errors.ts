@@ -167,6 +167,8 @@ export const FinanceErrors = {
   APPROVER_REQUIRED: 'APPROVER_REQUIRED',
   // A refund request is completed only after its payment was refunded.
   REFUND_REQUEST_PAYMENT_NOT_REFUNDED: 'REFUND_REQUEST_PAYMENT_NOT_REFUNDED',
+  // FIN-7.1 — the user who asked for a refund cannot approve it.
+  SELF_APPROVAL: 'SELF_APPROVAL',
 
   // Billing agreement errors — EPIC-FB Sprint FB-2/FB-3
   AGREEMENT_NOT_FOUND: 'AGREEMENT_NOT_FOUND',

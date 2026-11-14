@@ -1214,23 +1214,40 @@ async function main() {
     skipStep('Create refund request', 'Payment 1 not available');
   }
 
-  // Step 34: Approve refund
+  // Step 34: FIN-7.1 — the requester (the tenant admin) cannot approve it.
   if (refundId) {
-    await runStep('Approve refund request', async () => {
+    await runStep('Requester cannot approve their own refund request (SELF_APPROVAL)', async () => {
       const res = await api.post(financePath(`/refunds/${refundId}/approve`), {
+        notes: 'E2E self-approval attempt',
+      });
+      if (res.status === 403 && res.data?.code === 'SELF_APPROVAL') {
+        return { passed: true, detail: '403 SELF_APPROVAL' };
+      }
+      return { passed: false, detail: `expected 403 SELF_APPROVAL, got ${res.status}: ${truncate(JSON.stringify(res.data), 300)}` };
+    });
+  } else {
+    skipStep('Requester cannot approve their own refund request (SELF_APPROVAL)', 'Refund not created');
+  }
+
+  // Step 34b: another user approves it (PRINCIPAL_TOKEN: a second internal-dev user).
+  let refundApproved = false;
+  if (refundId && PRINCIPAL_TOKEN) {
+    await runStep('Another user approves the refund request', async () => {
+      const res = await makeClient(PRINCIPAL_TOKEN).post(financePath(`/refunds/${refundId}/approve`), {
         notes: 'E2E test approval',
       });
       if (res.status === 200 || res.status === 201) {
+        refundApproved = true;
         return { passed: true, detail: `status=${res.data?.status}` };
       }
       return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
     });
   } else {
-    skipStep('Approve refund', 'Refund not created');
+    skipStep('Another user approves the refund request', refundId ? 'PRINCIPAL_TOKEN not set (#826)' : 'Refund not created');
   }
 
   // Step 35: Process refund
-  if (refundId) {
+  if (refundApproved) {
     await runStep('Process approved refund', async () => {
       const res = await api.post(financePath(`/refunds/${refundId}/process`));
       if (res.status === 200 || res.status === 201) {
@@ -1239,12 +1256,12 @@ async function main() {
       return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
     });
   } else {
-    skipStep('Process refund', 'Refund not created');
+    skipStep('Process refund', 'Refund request not approved');
   }
 
   // Step 36: Completing a request records a refund already made on the payment;
   // it does not make one. Before the payment is refunded it is refused.
-  if (refundId) {
+  if (refundApproved) {
     await runStep('Complete refund before the payment is refunded — refused', async () => {
       const res = await api.post(financePath(`/refunds/${refundId}/complete`));
       if (res.status !== 400) {
@@ -1256,12 +1273,12 @@ async function main() {
       return { passed: true, detail: '400 REFUND_REQUEST_PAYMENT_NOT_REFUNDED' };
     });
   } else {
-    skipStep('Complete refund before the payment is refunded — refused', 'Refund not created');
+    skipStep('Complete refund before the payment is refunded — refused', 'Refund request not approved');
   }
 
   // Step 37: Refund the payment itself for the requested amount
   let payment1Refunded = false;
-  if (refundId && payment1Id) {
+  if (refundApproved && payment1Id) {
     await runStep('Refund payment 1 for the requested amount', async () => {
       const res = await api.post(financePath(`/payments/${payment1Id}/refund`), {
         idempotencyKey: randomUUID(),
