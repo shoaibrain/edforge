@@ -23,6 +23,7 @@ import {
   Rehearsal,
   RehearsalRefusal,
   newRunId,
+  runLabel,
   type AccountView,
   type BooksSnapshot,
   type BulkGenerateInput,
@@ -82,6 +83,16 @@ class ServiceDriver implements RehearsalDriver {
     public roles: ReadonlySet<Role>,
   ) {}
 
+  /** Stands in for the API's @Idempotent interceptor on the routes that have it: a retried key replays. */
+  private readonly replays = new Map<string, unknown>();
+  private async idempotent<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    if (this.replays.has(key)) return this.replays.get(key) as T;
+    const out = await fn();
+    this.replays.set(key, out);
+    return out;
+  }
+  readonly calls: string[] = [];
+
   has(role: Role): boolean {
     return this.roles.has(role);
   }
@@ -101,8 +112,11 @@ class ServiceDriver implements RehearsalDriver {
     await refusals(() => this.fees.delete(SCHOOL, id, ctx('admin')));
   }
 
-  bulkGenerate(input: BulkGenerateInput): Promise<BulkGenerateOutput> {
-    return refusals(() => this.invoices.generateBulk(SCHOOL, { selectionMode: 'students', ...input }, ctx('admin')));
+  bulkGenerate(input: BulkGenerateInput, idempotencyKey: string): Promise<BulkGenerateOutput> {
+    this.calls.push('bulkGenerate');
+    return this.idempotent(idempotencyKey, () =>
+      refusals(() => this.invoices.generateBulk(SCHOOL, { selectionMode: 'students', ...input }, ctx('admin'))),
+    );
   }
 
   issueInvoices(invoiceIds: string[]): Promise<{ issued: number; failed: number }> {
@@ -120,6 +134,7 @@ class ServiceDriver implements RehearsalDriver {
   }
 
   recordPayment(input: PaymentInput): Promise<PaymentView> {
+    this.calls.push('recordPayment');
     return refusals(() => this.payments.recordManualPayment(SCHOOL, input as any, ctx('admin'))) as Promise<PaymentView>;
   }
 
@@ -136,6 +151,7 @@ class ServiceDriver implements RehearsalDriver {
     paymentId: string,
     input: { amount: number; reason: string; idempotencyKey: string; mode: 'return_money' | 'price_reduced' },
   ): Promise<void> {
+    this.calls.push('refund');
     await refusals(() => this.payments.refund(SCHOOL, paymentId, input, ctx(as)));
   }
 
@@ -147,11 +163,14 @@ class ServiceDriver implements RehearsalDriver {
     await refusals(() => this.invoices.update(SCHOOL, invoiceId, { status, reason } as any, ctx(as)));
   }
 
-  async setOpeningBalance(as: Role, accountId: string, input: OpeningBalanceInput): Promise<void> {
-    await refusals(() =>
-      this.accounts.setOpeningBalance(SCHOOL, accountId, input.amount, input.asOf, input.note, ctx(as), {
-        confirmExistingHistory: input.confirmExistingHistory,
-      }),
+  async setOpeningBalance(as: Role, accountId: string, input: OpeningBalanceInput, idempotencyKey: string): Promise<void> {
+    this.calls.push('setOpeningBalance');
+    await this.idempotent(idempotencyKey, () =>
+      refusals(() =>
+        this.accounts.setOpeningBalance(SCHOOL, accountId, input.amount, input.asOf, input.note, ctx(as), {
+          confirmExistingHistory: input.confirmExistingHistory,
+        }),
+      ),
     );
   }
 
@@ -345,7 +364,7 @@ describe('finance term rehearsal on DynamoDB Local (FIN-10.1, FIN-10.2)', () => 
     expect((await r.account(students[2])).openingBalanceRemaining).toBe(2000);
   });
 
-  it('with only the TenantAdmin token the Accountant checks are skipped loudly and the rest still passes', async () => {
+  it('with only the TenantAdmin token the Accountant checks and the Principal write-off are skipped loudly', async () => {
     driver.roles = new Set<Role>(['admin']);
     const summary = await rehearsal(studentsOf(2)).run();
     const skipped = summary.steps.filter((s) => s.status === 'SKIP').map((s) => s.step);
@@ -353,17 +372,43 @@ describe('finance term rehearsal on DynamoDB Local (FIN-10.1, FIN-10.2)', () => 
       'Charge adjustment refused to an Accountant',
       'Refund, price_reduced, refused to an Accountant',
       'Write-off refused to an Accountant',
+      'Write-off of the unpaid remainder (Principal)',
     ]);
     expect(summary.steps.filter((s) => s.status === 'FAIL')).toEqual([]);
-    expect(summary.steps.map((s) => s.step)).toContain('Write-off of the unpaid remainder (TenantAdmin)');
+    expect(summary.counts.writeOffs).toBeUndefined();
     expect(summary.result).toBe('PASS');
+  });
+
+  it('every keyed write is sent twice and posts once', async () => {
+    const before = driver.calls.length;
+    const students = studentsOf(7);
+    const summary = await rehearsal(students).run();
+    expect(summary.result).toBe('PASS');
+    const calls = driver.calls.slice(before);
+    const n = (name: string) => calls.filter((c) => c === name).length;
+    // cash, cheque, family; return-money and price-reduced (+ the Accountant's refused try); set and revise (+ the refused unconfirmed try)
+    expect(n('recordPayment')).toBe(6);
+    expect(n('refund')).toBe(5);
+    expect(n('setOpeningBalance')).toBe(5);
+    expect(n('bulkGenerate')).toBe(2);
+    const books = await driver.loadBooks();
+    const ids = new Set(students);
+    const invoiceIds = new Set(books.invoices.filter((i) => ids.has(i.studentId)).map((i) => i.invoiceId));
+    expect(invoiceIds.size).toBe(3);
+    const payments = books.payments.filter((p: any) => (p.applications ?? []).some((a: any) => invoiceIds.has(a.invoiceId)));
+    expect(payments).toHaveLength(3);
+    const refunds = payments.flatMap((p: any) => p.refunds ?? []);
+    expect(refunds).toHaveLength(2);
+    expect(summary.totals).toMatchObject({ collected: 5200 + 2080 + 3120 + 2600, refunded: 1000, openingBalanceNet: 2000 });
   });
 
   it('REQUIRE_SECOND_ROLES turns a missing role token into a failure', async () => {
     driver.roles = new Set<Role>(['admin']);
     const summary = await rehearsal(studentsOf(3), newRunId(), { requireSecondRoles: true }).run();
     expect(summary.result).toBe('FAIL');
-    expect(summary.steps.filter((s) => s.status === 'FAIL').map((s) => s.step)).toContain('Write-off refused to an Accountant');
+    const failed = summary.steps.filter((s) => s.status === 'FAIL').map((s) => s.step);
+    expect(failed).toContain('Write-off refused to an Accountant');
+    expect(failed).toContain('Write-off of the unpaid remainder (Principal)');
   });
 
   it('with charge adjustments off, the adjustment and the price-reduced refund are skipped loudly', async () => {
@@ -383,5 +428,22 @@ describe('finance term rehearsal on DynamoDB Local (FIN-10.1, FIN-10.2)', () => 
     expect(summary.result).toBe('FAIL');
     expect(summary.steps[0]).toMatchObject({ status: 'FAIL', detail: expect.stringContaining('already been used') });
     expect((await driver.loadBooks()).invoices.length).toBe(before);
+  });
+
+  it('a run id is refused again after a full run whose cleanup removed its fee structures', async () => {
+    const runId = newRunId();
+    const students = studentsOf(8);
+    const ours = async () => (await driver.listFeeStructureNames('2083')).filter((n) => n.includes(runLabel(runId)));
+    expect((await rehearsal(students, runId).run()).result).toBe('PASS');
+    expect(await ours()).toEqual([]);
+    const before = driver.calls.length;
+    const rows = (await driver.loadBooks()).invoices.length;
+
+    const summary = await rehearsal(students, runId).run();
+    expect(summary.result).toBe('FAIL');
+    expect(summary.steps[0]).toMatchObject({ step: 'Fee structures for the term', status: 'FAIL', detail: expect.stringContaining('already been used') });
+    expect(driver.calls.slice(before)).toEqual([]);
+    expect((await driver.loadBooks()).invoices.length).toBe(rows);
+    expect(await ours()).toEqual([]);
   });
 });

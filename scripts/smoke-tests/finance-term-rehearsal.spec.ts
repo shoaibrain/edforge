@@ -4,6 +4,7 @@ import {
   RehearsalRefusal,
   assertOneTenant,
   assertRehearsalTenant,
+  assertRoleClaims,
   assertRunId,
   assertSanitised,
   chequePart,
@@ -332,5 +333,97 @@ describe('HttpDriver.chargeAdjustmentsEnabled', () => {
     await expect(answer('CHARGE_ADJUSTMENTS_DISABLED').chargeAdjustmentsEnabled()).resolves.toBe(false);
     await expect(answer('CREDIT_NOTE_NOT_FOUND').chargeAdjustmentsEnabled()).resolves.toBe(true);
     await expect(answer('SOMETHING_ELSE').chargeAdjustmentsEnabled()).rejects.toBeInstanceOf(RehearsalRefusal);
+  });
+});
+
+describe('sanitising AWS error text', () => {
+  const samples: Array<[string, string, string[]]> = [
+    [
+      'an access-denied message',
+      'User: arn:aws:sts::123456789012:assumed-role/edforge-finance-abac-role/session-tenant-x is not authorized to perform: dynamodb:Query on resource: arn:aws:dynamodb:ap-south-1:123456789012:table/edforge-finance-basic',
+      ['arn:aws', '123456789012', 'edforge-finance-abac-role', 'session-tenant-x', 'table/edforge-finance-basic'],
+    ],
+    ['an AWS hostname', 'connect ETIMEDOUT dynamodb.ap-south-1.amazonaws.com:443', ['amazonaws.com', 'dynamodb.ap-south-1']],
+    ['a user pool id', 'pool ap-south-1_AbC123xYz rejected the token', ['ap-south-1_AbC123xYz']],
+    ['a ULID', 'job 01HZX3QK8V9M2N4P6R7S8T9W0Y failed', ['01HZX3QK8V9M2N4P6R7S8T9W0Y']],
+    ['a role name without an ARN', 'assumed-role/SomeRole/some-session denied', ['SomeRole', 'some-session']],
+    ['a URL with a path', 'GET https://abc.example/finance/x failed', ['abc.example', '/finance/x']],
+  ];
+
+  it.each(samples)('redacts %s', (_what, text, secrets) => {
+    const out = sanitiseDetail(text);
+    for (const secret of secrets) expect(out).not.toContain(secret);
+    expect(out).toContain('<redacted>');
+    expect(() => assertSanitised(text)).toThrow();
+    expect(() => assertSanitised(out)).not.toThrow();
+  });
+
+  it('keeps finance codes, amounts and the run id', () => {
+    const text = 'POST → 403 APPROVER_REQUIRED; OPENING_BALANCE_HAS_HISTORY; cash 5200.00; reh-20261114-abcdef';
+    expect(sanitiseDetail(text)).toBe(text);
+  });
+});
+
+describe('assertRoleClaims', () => {
+  it('accepts each token with the role claim of the role it is passed as', () => {
+    expect(() =>
+      assertRoleClaims({
+        admin: jwt({ 'custom:userRole': 'TenantAdmin' }),
+        principal: jwt({ 'custom:userRole': 'TenantUser' }),
+        accountant: jwt({ 'custom:userRole': 'TenantUser' }),
+      }),
+    ).not.toThrow();
+  });
+
+  it.each([
+    ['a TenantAdmin passed as the Principal', { admin: jwt({ 'custom:userRole': 'TenantAdmin' }), principal: jwt({ 'custom:userRole': 'TenantAdmin' }) }, /principal token/],
+    ['a TenantAdmin passed as the Accountant', { admin: jwt({ 'custom:userRole': 'TenantAdmin' }), accountant: jwt({ 'custom:userRole': 'TenantAdmin' }) }, /accountant token/],
+    ['a TenantUser passed as the TenantAdmin', { admin: jwt({ 'custom:userRole': 'TenantUser' }) }, /admin token/],
+    ['no role claim', { admin: jwt({}) }, /missing/],
+  ])('refuses %s', (_what, tokens, message) => {
+    expect(() => assertRoleClaims(tokens)).toThrow(message);
+  });
+});
+
+describe('Rehearsal.run', () => {
+  it('records an unexpected error as a FAIL and still cleans up', async () => {
+    const deleted: string[] = [];
+    const driver = {
+      listFeeStructureNames: async () => [],
+      listInvoices: async () => [],
+      createFeeStructure: async (f: { name: string }) => ({ id: `fee-${f.name.length}` }),
+      deleteFeeStructure: async (id: string) => {
+        deleted.push(id);
+      },
+      bulkGenerate: async () => {
+        throw new TypeError('boom');
+      },
+      loadBooks: async () => ({ accounts: [], invoices: [], ledger: [], creditNotes: [], payments: [] }),
+    } as unknown as RehearsalDriver;
+    const r = new Rehearsal(driver, {
+      runId: 'reh-20261114-abcdef', schoolId: 's', studentIds: ['a', 'b', 'c'], academicYear: '2083', academicYearId: 'y',
+      today: '2026-11-14', log: () => {},
+    });
+    const summary = await r.run();
+    expect(summary.result).toBe('FAIL');
+    expect(summary.finishedAt).toBeDefined();
+    expect(deleted).toHaveLength(2);
+    expect(summary.steps.map((x) => [x.step, x.status])).toContainEqual(["Soft-delete the run's fee structures", 'PASS']);
+  });
+
+  it('catches an error thrown outside a step', async () => {
+    const driver = {
+      listFeeStructureNames: async () => [],
+      listInvoices: async () => [],
+      loadBooks: async () => ({ accounts: [], invoices: [], ledger: [], creditNotes: [], payments: [] }),
+    } as unknown as RehearsalDriver;
+    const r = new Rehearsal(driver, {
+      runId: 'reh-20261114-abcdef', schoolId: 's', studentIds: ['a', 'b', 'c'], academicYear: '2083', academicYearId: 'y',
+      today: '2026-11-14', log: () => {},
+    });
+    jest.spyOn(r, 'setup').mockRejectedValue(new Error('arn:aws:iam::123456789012:role/x lost'));
+    const summary = await r.run();
+    expect(summary.steps.at(-1)).toMatchObject({ step: 'Run aborted', status: 'FAIL' });
+    expect(summary.steps.at(-1)!.detail).not.toContain('123456789012');
   });
 });
