@@ -45,6 +45,7 @@ import { StudentAccountsModule } from '../student-accounts/student-accounts.modu
 import { StatementsService } from '../statements/statements.service';
 import { InvoicesModule } from '../invoices/invoices.module';
 import { PaymentsModule } from '../payments/payments.module';
+import { PaymentsSummaryService } from '../payments/payments-summary.service';
 import { FamilyBillingController } from '../family-billing/family-billing.controller';
 import { FamilyBillingService } from '../family-billing/family-billing.service';
 import { PaymentGatewaysModule } from '../payment-gateways/payment-gateways.module';
@@ -1071,6 +1072,20 @@ describe('Finance module wiring — DI graph completeness', () => {
       expect(providers).toContain(InvoicesService);
       expect(providers).toContain(DynamoDBClientService);
       expect(providers).toContain(AgreementResolverService);
+    });
+  });
+  // FIN-8.7 — the payments summary read is a separate provider.
+  describe('PaymentsModule provides PaymentsSummaryService with its constructor deps', () => {
+    it('provides PaymentsSummaryService, DynamoDBClientService and IdentityClientService', () => {
+      const providers = getModuleProviders(PaymentsModule);
+      expect(providers).toContain(PaymentsSummaryService);
+      expect(providers).toContain(DynamoDBClientService);
+      expect(providers).toContain(IdentityClientService);
+    });
+
+    it('PaymentsSummaryService injects exactly those two', () => {
+      const deps: any[] = Reflect.getMetadata('design:paramtypes', PaymentsSummaryService) ?? [];
+      expect(deps).toEqual([DynamoDBClientService, IdentityClientService]);
     });
   });
 });
