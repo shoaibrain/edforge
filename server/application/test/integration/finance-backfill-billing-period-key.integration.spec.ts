@@ -8,11 +8,11 @@ import { CreateTableCommand, DeleteTableCommand, DynamoDBClient } from '@aws-sdk
 import { DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import {
   applyOne,
-  needsBillingPeriodKey,
   planBackfill,
   readInvoices,
   type InvoicePeriodRow,
 } from '../../../../scripts/operations/finance-backfill-billing-period-key';
+import { needsBillingPeriodKey } from '../../../lib/finance-reconciliation/predicates';
 
 const ENDPOINT = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566';
 const TABLE = `edforge-finance-period-key-${Date.now()}`;

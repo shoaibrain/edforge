@@ -12,7 +12,7 @@ import {
   readRows,
   type OpeningRow,
 } from '../../../../scripts/operations/finance-backfill-opening-effective-date';
-import { openingEffectiveDateMissing } from '../../../../scripts/operations/finance-balance-reconciliation';
+import { openingEffectiveDateMissing } from '../../../lib/finance-reconciliation/reconcile';
 
 const ENDPOINT = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566';
 const TABLE = `edforge-finance-opening-date-${Date.now()}`;

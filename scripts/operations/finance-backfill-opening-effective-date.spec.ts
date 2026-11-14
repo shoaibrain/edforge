@@ -7,8 +7,6 @@ import { QueryCommand, ScanCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
 import {
   applyOne,
   buildUpdate,
-  isOpeningEntry,
-  needsEffectiveDate,
   planBackfill,
   readRows,
   run,
@@ -16,6 +14,7 @@ import {
   type OpeningRow,
 } from './finance-backfill-opening-effective-date';
 import { parseArgs } from './finance-backfill-billing-period-key';
+import { isOpeningEntry, needsEffectiveDate } from '../../server/lib/finance-reconciliation/predicates';
 
 const T = 'tenant-1';
 const ACC = 'acc-1';
