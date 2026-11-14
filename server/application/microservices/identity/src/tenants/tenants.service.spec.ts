@@ -8,6 +8,7 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import { RequestContext, GlobalRole } from '../common/entities/base.entity';
 import { updateWorkspaceSettingsSchema } from '@aibrains/shared-types';
+import { AuditAction, AuditLoggerService } from '@app/logger';
 
 describe('TenantsService', () => {
   let service: TenantsService;
@@ -380,6 +381,40 @@ describe('TenantsService', () => {
           refundApprovalThreshold: 1000,
         });
         expect(result.policies).toMatchObject({ refundApprovalEnabled: true, refundApprovalThreshold: 1000 });
+      });
+
+      it('audits the change with before and after; an unrelated policy edit is not audited as one', async () => {
+        const audit = jest.spyOn(AuditLoggerService.prototype, 'log').mockImplementation(() => undefined);
+        mockDynamoDBClientService.getItem.mockResolvedValueOnce(existingSettings);
+        mockDynamoDBClientService.updateItem.mockResolvedValueOnce(existingSettings);
+
+        await service.updateWorkspaceSettings(
+          'tenant-123',
+          { policies: { refundApprovalEnabled: true, refundApprovalThreshold: 1000 } },
+          mockContext,
+        );
+
+        expect(audit).toHaveBeenCalledWith(
+          AuditAction.TENANT_UPDATED,
+          expect.objectContaining({ tenantId: 'tenant-123', userId: 'admin-user-id' }),
+          { type: 'WORKSPACE_SETTINGS', id: 'tenant-123' },
+          {
+            setting: 'policies.refundApproval',
+            before: { refundApprovalEnabled: null, refundApprovalThreshold: null },
+            after: { refundApprovalEnabled: true, refundApprovalThreshold: 1000 },
+          },
+        );
+
+        audit.mockClear();
+        mockDynamoDBClientService.getItem.mockResolvedValueOnce(existingSettings);
+        mockDynamoDBClientService.updateItem.mockResolvedValueOnce(existingSettings);
+        await service.updateWorkspaceSettings(
+          'tenant-123',
+          { policies: { defaultAttendancePolicy: 'per_section_granular' } },
+          mockContext,
+        );
+        expect(audit).not.toHaveBeenCalled();
+        audit.mockRestore();
       });
     });
   });

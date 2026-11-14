@@ -131,9 +131,27 @@ Each decision gives today's behaviour, the proposed V1 rule, and the plan tasks 
   `policies.refundApprovalThreshold` (tenant currency; absent means 0), changed by a TenantAdmin with
   `PATCH /tenants/:tenantId/settings` and readable by any tenant user at `GET /tenants/my/settings`.
   - Finance re-reads it within a minute.
-  - When identity cannot answer, a refund without a request is refused with 503 (fails closed).
+  - The threshold counts per payment: the refunds already made on the payment without a request, plus
+    this one. Ten refunds of 5,000 on one payment cannot pass a 5,000 threshold.
+  - When identity cannot answer, finance uses the last value it read for the tenant (up to 24 hours
+    old, logged as `refund_approval_policy.stale`). With no value in that instance, refunds up to
+    NPR 5,000 on the payment go through and larger ones are refused with 503
+    `REFUND_APPROVAL_POLICY_UNAVAILABLE`.
   - The approver must differ from the requester and from the user who makes the refund, whether the
     setting is on or off.
+  - A refund for less than the approved amount still completes the request. The rest is not
+    refundable from that request; a further refund needs a new request.
+  - A request refunded without its id is closed by `POST /refunds/:id/complete`. That claims one refund
+    on the payment, made without a request, that covers it, so one refund closes at most one request.
+    An approval whose money was already returned this way cannot be used to refund again.
+  - Before the setting is switched on for a tenant, the owner runs
+    `scripts/operations/finance-close-legacy-refund-requests.ts` (dry run first, then `--apply`) to
+    close that tenant's requests refunded before FIN-7.2.
+- **Accepted V1 gaps (owner to confirm):**
+  - Splitting across payments: the threshold is per payment, so refunds on several payments of one
+    family are not added together.
+  - Voids are not covered: voiding a payment returns its full amount without a refund request. Voids
+    keep their own controls (the concession rule on written-off invoices).
 
 ### Credit-note apply
 

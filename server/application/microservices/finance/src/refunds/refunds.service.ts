@@ -1,10 +1,10 @@
-import { Injectable, Logger, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { RefundRequestEntity, RefundStatus, createRefundRequestEntity } from '../common/entities/refund-request.entity';
 import { PaymentEntity, PaymentApplication } from '../common/entities/payment.entity';
-import { cmpMoney, sumMoney } from '../common/utils/money';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { refundWouldStrandMoney } from '../payments/payment-shape';
+import { findClaimableRefund, untaggedCompletedRefunds } from './refund-claim';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import { refundRequestEntityToDto } from '../common/mappers/refund-request.mapper';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
@@ -367,14 +367,15 @@ export class RefundsService {
   }
 
   /**
-   * Closes a request whose money has actually been returned.
+   * Closes a request whose money was returned by a refund made without it.
    *
    * Completing never moves money: the refund is made on the payment itself
-   * (`PaymentsService.refund`), which reverses the payment, its invoice and
-   * the ledger in one transaction. A refund made with this request's id
-   * completes the request in that same transaction (FIN-7.2); this route
-   * records it otherwise, and refuses unless the payment's completed refunds
-   * made for this request cover it.
+   * (`PaymentsService.refund`). A refund made with this request's id
+   * completes the request in its own transaction (FIN-7.2). Otherwise this
+   * claims ONE untagged completed refund on the payment that covers the
+   * request: it tags that refund with the request's id and completes the
+   * request in the same transaction, so one refund closes at most one
+   * request (#536).
    */
   async complete(
     schoolId: string,
@@ -383,7 +384,9 @@ export class RefundsService {
   ): Promise<RefundRequest> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const existing = await this.getExistingEntity(client, context.tenantId, schoolId, refundId);
-    this.validateTransition(existing.status, 'completed');
+    if (existing.status !== 'approved' && existing.status !== 'processing') {
+      throw new BadRequestException(`Cannot transition from ${existing.status} to completed`);
+    }
 
     const payment = await this.dynamoDBClient.getItem<PaymentEntity>(
       client,
@@ -397,32 +400,100 @@ export class RefundsService {
       });
     }
 
-    // FIN-7.2 (#536) — only refunds made for THIS request count; another
-    // request's refund on the same payment does not complete this one.
-    const refunded = sumMoney(payment.refunds ?? [], r =>
-      r.status === 'completed' && r.refundRequestId === existing.refundId ? r.amount : 0,
-    );
-    if (cmpMoney(refunded, existing.amount) < 0) {
+    const claim = findClaimableRefund(payment, existing.amount);
+    if (!claim) {
+      const unclaimed = untaggedCompletedRefunds(payment).map(({ refund }) => refund.amount);
+      const refunded = unclaimed.length ? Math.max(...unclaimed) : 0;
       throw new BadRequestException({
         code: FinanceErrors.REFUND_REQUEST_PAYMENT_NOT_REFUNDED,
         message:
-          `This request is for ${existing.amount}, and ${refunded} has been refunded on the payment. `
-          + 'Refund the payment first, then complete the request.',
+          `This request is for ${existing.amount}, and no refund of at least that amount on the payment `
+          + 'is free to close it. Refund the payment first, then complete the request.',
         params: { requested: existing.amount, refunded },
       });
     }
 
-    const result = await this.applyTransition(client, context, schoolId, existing, 'completed', {
-      processedAt: new Date().toISOString(),
-    });
+    const now = new Date().toISOString();
+    const table = this.dynamoDBClient.getTableName();
+    const path = `refunds[${claim.index}]`;
+    try {
+      await this.dynamoDBClient.transactWrite(client, [
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: payment.tenantId, entityKey: payment.entityKey },
+            UpdateExpression: `SET ${path}.refundRequestId = :requestId, updatedAt = :now, #v = #v + :one`,
+            ConditionExpression:
+              `#v = :paymentVersion AND ${path}.id = :claimedRefundId AND attribute_not_exists(${path}.refundRequestId)`,
+            ExpressionAttributeNames: { '#v': 'version' },
+            ExpressionAttributeValues: {
+              ':requestId': existing.refundId,
+              ':now': now,
+              ':one': 1,
+              ':paymentVersion': payment.version,
+              ':claimedRefundId': claim.refund.id,
+            },
+          },
+        },
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: existing.tenantId, entityKey: existing.entityKey },
+            UpdateExpression:
+              'SET #s = :completed, processedAt = :now, paymentRefundId = :claimedRefundId, updatedAt = :now, '
+              + 'updatedBy = :userId, gsi1sk = :gsi1sk, #v = #v + :one',
+            ConditionExpression: '#v = :requestVersion AND #s = :expectedStatus',
+            ExpressionAttributeNames: { '#s': 'status', '#v': 'version' },
+            ExpressionAttributeValues: {
+              ':completed': 'completed',
+              ':now': now,
+              ':claimedRefundId': claim.refund.id,
+              ':userId': context.userId,
+              ':gsi1sk': `REFUND#completed#${existing.requestedAt}`,
+              ':one': 1,
+              ':requestVersion': existing.version,
+              ':expectedStatus': existing.status,
+            },
+          },
+        },
+        buildAuditPut(table, context.tenantId, {
+          action: 'refund_request.completed',
+          subjectType: 'REFUND_REQUEST',
+          subjectId: existing.refundId,
+          schoolId,
+          studentId: existing.studentId,
+          amount: existing.amount,
+          refs: { paymentId: existing.paymentId, invoiceId: existing.invoiceId, refundId: claim.refund.id },
+          before: { status: existing.status },
+          after: { status: 'completed', claimedRefundAmount: claim.refund.amount },
+        }, context),
+      ]);
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'TransactionCanceledException') {
+        throw new ConflictException({
+          code: FinanceErrors.CONCURRENT_UPDATE,
+          message: 'The payment or the request changed while completing it. Nothing was changed; please retry.',
+        });
+      }
+      throw err;
+    }
 
     this.auditLogger.log(
       AuditAction.REFUND_COMPLETED,
       { tenantId: context.tenantId, userId: context.userId, userEmail: context.email, userRole: context.role },
       { type: 'REFUND_REQUEST', id: refundId },
-      { schoolId, amount: existing.amount, paymentId: existing.paymentId },
+      { schoolId, amount: existing.amount, paymentId: existing.paymentId, paymentRefundId: claim.refund.id },
     );
 
-    return result;
+    return refundRequestEntityToDto({
+      ...existing,
+      status: 'completed',
+      processedAt: now,
+      paymentRefundId: claim.refund.id,
+      gsi1sk: `REFUND#completed#${existing.requestedAt}`,
+      updatedAt: now,
+      updatedBy: context.userId,
+      version: existing.version + 1,
+    });
   }
 }

@@ -21,6 +21,7 @@ import { createInvoiceEntity } from '../../microservices/finance/src/common/enti
 import { localIsoDate } from '../../microservices/finance/src/common/utils/local-date.util';
 import { assertBooks } from './finance-books';
 import { financeEventsStub, financeIdentityStub } from './finance-stubs';
+import { run as closeLegacyRequests, parseArgs as legacyArgs } from '../../../../scripts/operations/finance-close-legacy-refund-requests';
 
 const ENDPOINT = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566';
 const TABLE = `edforge-finance-refund-requests-${Date.now()}`;
@@ -222,16 +223,62 @@ describe('refunds made from refund requests (real local DynamoDB)', () => {
     await books(s);
   });
 
-  it('a refund made without the request does not complete it either', async () => {
+  it('a refund made without the request is claimed by /complete, once: it cannot close a second request', async () => {
     const s = await newStudent();
-    const target = await paidInvoice(s, 2000);
-    const requestId = await approvedRequest(target, 2000);
+    const target = await paidInvoice(s, 4000);
+    const first = await approvedRequest(target, 2000);
+    const second = await approvedRequest(target, 2000);
 
-    await payments.refund(SCHOOL, target.paymentId, refundBody(2000), refunder);
-    await refunds.process(SCHOOL, requestId, approver);
-    await expect(refunds.complete(SCHOOL, requestId, approver)).rejects.toMatchObject({
-      response: { code: 'REFUND_REQUEST_PAYMENT_NOT_REFUNDED' },
+    const direct = await payments.refund(SCHOOL, target.paymentId, refundBody(2000), refunder);
+    const versionAfterRefund = (await paymentRow(target.paymentId)).version;
+    const done = await refunds.complete(SCHOOL, first, approver);
+
+    expect(done).toMatchObject({ status: 'completed', paymentRefundId: direct.refunds[0].id });
+    const pay = await paymentRow(target.paymentId);
+    expect(pay.refunds[0].refundRequestId).toBe(first);
+    expect(pay.version).toBe(versionAfterRefund + 1);
+    await expect(refunds.complete(SCHOOL, second, approver)).rejects.toMatchObject({
+      status: 400, response: { code: 'REFUND_REQUEST_PAYMENT_NOT_REFUNDED' },
     });
+    expect((await requestRow(second)).status).toBe('approved');
+    await books(s);
+  });
+
+  it('the legacy-close script closes a pre-7.2 request by claiming its direct refund; a re-run writes nothing', async () => {
+    const s = await newStudent();
+    const target = await paidInvoice(s, 4000);
+    const requestId = await approvedRequest(target, 1500);
+    await refunds.process(SCHOOL, requestId, approver);
+    await payments.refund(SCHOOL, target.paymentId, refundBody(1500), refunder);
+    const args = legacyArgs(['--table', TABLE, '--region', 'us-east-1', '--tenant', TENANT]);
+
+    const dry = await closeLegacyRequests(docClient, args, () => undefined);
+    expect(dry.counts.would_close).toBeGreaterThanOrEqual(1);
+    expect((await requestRow(requestId)).status).toBe('processing');
+
+    const applied = await closeLegacyRequests(docClient, { ...args, apply: true }, () => undefined);
+    expect(applied.counts.closed).toBeGreaterThanOrEqual(1);
+    const req = await requestRow(requestId);
+    const pay = await paymentRow(target.paymentId);
+    expect(req).toMatchObject({ status: 'completed', paymentRefundId: pay.refunds[0].id });
+    expect(pay.refunds[0].refundRequestId).toBe(requestId);
+    await books(s);
+
+    const again = await closeLegacyRequests(docClient, { ...args, apply: true }, () => undefined);
+    expect(again.plan.some(p => p.request.refundId === requestId)).toBe(false);
+  });
+
+  it('an approval whose money a direct refund already returned cannot be used to refund again', async () => {
+    const s = await newStudent();
+    const target = await paidInvoice(s, 4000);
+    const requestId = await approvedRequest(target, 1000);
+    await payments.refund(SCHOOL, target.paymentId, refundBody(1000), refunder);
+
+    await expect(payments.refund(SCHOOL, target.paymentId, refundBody(1000, requestId), refunder)).rejects.toMatchObject({
+      status: 409, response: { code: 'REFUND_REQUEST_ALREADY_REFUNDED' },
+    });
+    expect((await paymentRow(target.paymentId)).refunds).toHaveLength(1);
+    expect((await accountRow(s)).balance).toBe(1000);
     await books(s);
   });
 
@@ -299,6 +346,20 @@ describe('refunds made from refund requests (real local DynamoDB)', () => {
       expect((await requestRow(requestId)).status).toBe('completed');
       expect((await paymentRow(target.paymentId)).refunds).toHaveLength(2);
       expect((await accountRow(s)).balance).toBe(2000);
+      await books(s);
+    });
+
+    it('review HIGH-1 — 600 then 600 on one payment: the second is refused', async () => {
+      const s = await newStudent();
+      const target = await paidInvoice(s, 4000);
+
+      await payments.refund(SCHOOL, target.paymentId, refundBody(600), refunder);
+      await expect(payments.refund(SCHOOL, target.paymentId, refundBody(600), refunder)).rejects.toMatchObject({
+        status: 403,
+        response: { code: 'REFUND_APPROVAL_REQUIRED', params: { amount: 600, threshold: 1000, refundedWithoutRequest: 600 } },
+      });
+      expect((await paymentRow(target.paymentId)).refunds).toHaveLength(1);
+      expect((await accountRow(s)).balance).toBe(600);
       await books(s);
     });
 

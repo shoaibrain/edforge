@@ -246,14 +246,65 @@ describe('PaymentsService.refund with refund approval (FIN-7.3)', () => {
     expect(dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
   });
 
-  it('an unreadable setting fails closed: the 503 propagates and nothing is written', async () => {
-    const { service, dynamoDBClient, identity } = makeService(null, payment(), ON);
-    identity.getRefundApprovalPolicy.mockRejectedValueOnce(
-      Object.assign(new Error('unavailable'), { status: 503, response: { code: 'REFUND_APPROVAL_POLICY_UNAVAILABLE' } }),
-    );
+  it('review HIGH-1 — counted per payment: 600 then 600 under a 1,000 threshold, the second is refused', async () => {
+    const paid = payment({ status: 'partially_refunded', refunds: [{ id: 'r-1', paymentId: 'pay-1', amount: 600, reason: 'x', status: 'completed', refundedAt: 'x', createdAt: 'x' }] });
+    const { service, dynamoDBClient } = makeService(null, paid, ON);
     await expect(
-      service.refund(SCHOOL, 'pay-1', body({ amount: 100, refundRequestId: undefined }), ctx),
-    ).rejects.toMatchObject({ status: 503 });
+      service.refund(SCHOOL, 'pay-1', body({ amount: 600, refundRequestId: undefined }), ctx),
+    ).rejects.toMatchObject({
+      status: 403,
+      response: { code: 'REFUND_APPROVAL_REQUIRED', params: { amount: 600, threshold: 1000, refundedWithoutRequest: 600 } },
+    });
     expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('refunds made from requests and failed refunds do not count toward the threshold', async () => {
+    const paid = payment({
+      status: 'partially_refunded',
+      refunds: [
+        { id: 'r-1', paymentId: 'pay-1', amount: 2000, reason: 'x', status: 'completed', refundRequestId: 'req-0', refundedAt: 'x', createdAt: 'x' },
+        { id: 'r-2', paymentId: 'pay-1', amount: 900, reason: 'x', status: 'failed', refundedAt: null, createdAt: 'x' },
+      ],
+    });
+    const { service, dynamoDBClient } = makeService(null, paid, ON);
+    await service.refund(SCHOOL, 'pay-1', body({ amount: 1000, refundRequestId: undefined }), ctx);
+    expect(dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
+  });
+
+  it('a request whose money a direct refund already returned ⇒ 409 REFUND_REQUEST_ALREADY_REFUNDED', async () => {
+    const paid = payment({ status: 'partially_refunded', refunds: [{ id: 'r-1', paymentId: 'pay-1', amount: 1500, reason: 'x', status: 'completed', refundedAt: 'x', createdAt: 'x' }] });
+    const { service, dynamoDBClient } = makeService(request(), paid, ON);
+    await expect(service.refund(SCHOOL, 'pay-1', body(), ctx)).rejects.toMatchObject({
+      status: 409,
+      response: { code: 'REFUND_REQUEST_ALREADY_REFUNDED', params: { refundRequestId: REQUEST_ID, paymentRefundId: 'r-1', refundedAmount: 1500 } },
+    });
+    expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('an approved request with no approver recorded ⇒ 409 REFUND_REQUEST_APPROVER_MISSING', async () => {
+    const { service, dynamoDBClient } = makeService(request({ approvedBy: undefined }), payment(), ON);
+    await expect(service.refund(SCHOOL, 'pay-1', body(), ctx)).rejects.toMatchObject({
+      status: 409, response: { code: 'REFUND_REQUEST_APPROVER_MISSING', params: { refundRequestId: REQUEST_ID, status: 'approved' } },
+    });
+    expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  describe('setting unknown (identity down, never read in this instance)', () => {
+    it('up to the NPR 5,000 floor on the payment passes', async () => {
+      const { service, dynamoDBClient, identity } = makeService(null, payment(), ON);
+      identity.getRefundApprovalPolicy.mockResolvedValueOnce(null);
+      await service.refund(SCHOOL, 'pay-1', body({ amount: 4000, refundRequestId: undefined }), ctx);
+      expect(dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
+    });
+
+    it('above the floor (with earlier refunds counted) ⇒ 503 REFUND_APPROVAL_POLICY_UNAVAILABLE', async () => {
+      const paid = payment({ amount: 8000, status: 'partially_refunded', refunds: [{ id: 'r-1', paymentId: 'pay-1', amount: 3000, reason: 'x', status: 'completed', refundedAt: 'x', createdAt: 'x' }] });
+      const { service, dynamoDBClient, identity } = makeService(null, paid, ON);
+      identity.getRefundApprovalPolicy.mockResolvedValueOnce(null);
+      await expect(
+        service.refund(SCHOOL, 'pay-1', body({ amount: 2500, refundRequestId: undefined }), ctx),
+      ).rejects.toMatchObject({ status: 503, response: { code: 'REFUND_APPROVAL_POLICY_UNAVAILABLE', params: { amount: 2500, floor: 5000 } } });
+      expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+    });
   });
 });

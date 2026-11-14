@@ -74,6 +74,8 @@ const TENANT_TIMEZONE_CACHE_TTL_MS = 5 * 60 * 1000;
 
 /** FIN-7.3 — short, so switching refund approval off (the rollback) lands within a minute. */
 const REFUND_APPROVAL_POLICY_CACHE_TTL_MS = 60 * 1000;
+/** While identity cannot answer, the last value read is used for up to a day. */
+const REFUND_APPROVAL_POLICY_STALE_MS = 24 * 60 * 60 * 1000;
 
 export interface RefundApprovalPolicy {
   enabled: boolean;
@@ -1320,10 +1322,11 @@ export class IdentityClientService {
    * a TenantAdmin changes it with `PATCH /tenants/:tenantId/settings`).
    * Absent means off; an absent threshold means 0.
    *
-   * Fails closed: when identity cannot answer, the refund is refused with
-   * 503 rather than made without the check. Only successes are cached.
+   * When identity cannot answer, the last value read for the tenant (up to
+   * 24 h old) is used and logged as `refund_approval_policy.stale`; with none,
+   * null ("unknown"), and the caller decides. Errors are never cached.
    */
-  async getRefundApprovalPolicy(context: RequestContext): Promise<RefundApprovalPolicy> {
+  async getRefundApprovalPolicy(context: RequestContext): Promise<RefundApprovalPolicy | null> {
     const cached = this.refundApprovalPolicyCache.get(context.tenantId);
     if (cached && Date.now() - cached.cachedAt < REFUND_APPROVAL_POLICY_CACHE_TTL_MS) {
       return cached.policy;
@@ -1340,14 +1343,15 @@ export class IdentityClientService {
       }
       policies = response.data.policies;
     } catch (error) {
-      this.logger.warn(
-        `getRefundApprovalPolicy: identity settings unavailable for tenant ${context.tenantId} ` +
-          `(${error instanceof Error ? error.message : String(error)})`,
-      );
-      throw new ServiceUnavailableException({
-        code: FinanceErrors.REFUND_APPROVAL_POLICY_UNAVAILABLE,
-        message: "The school's refund approval setting could not be read. Try again shortly.",
+      const ageMs = cached ? Date.now() - cached.cachedAt : null;
+      const stale = cached && ageMs! < REFUND_APPROVAL_POLICY_STALE_MS ? cached.policy : null;
+      this.logger.warn({
+        metric: stale ? 'refund_approval_policy.stale' : 'refund_approval_policy.unknown',
+        tenantId: context.tenantId,
+        ageMs,
+        error: error instanceof Error ? error.message : String(error),
       });
+      return stale;
     }
     const threshold = Number(policies?.refundApprovalThreshold);
     const policy: RefundApprovalPolicy = {
