@@ -6,6 +6,8 @@ import {
   checkCrossSchool,
   checkCrossTenant,
   checkParentWrites,
+  classifyBody,
+  refused,
   evaluateSimulation,
   main,
   parentWriteProbes,
@@ -57,46 +59,107 @@ describe('route matrix', () => {
   });
 });
 
+const nest404 = (message = 'School x not found') => respond(404, { statusCode: 404, message, error: 'Not Found' });
+const staff403 = () => respond(403, { statusCode: 403, code: 'FINANCE_STAFF_REQUIRED', message: 'needs finance staff' });
+const gateway403 = () => respond(403, { message: 'Missing Authentication Token' });
+
+describe('classifyBody', () => {
+  it('counts only refusals from the finance guards', () => {
+    expect(classifyBody(403, JSON.stringify({ statusCode: 403, code: 'FINANCE_STAFF_REQUIRED' }))).toMatchObject({ guardRefusal: true });
+    expect(classifyBody(403, JSON.stringify({ statusCode: 403, message: 'Permission denied: billing:create' }))).toMatchObject({ guardRefusal: true });
+    expect(classifyBody(404, JSON.stringify({ statusCode: 404, message: 'School x not found' }))).toMatchObject({ guardRefusal: true });
+    expect(classifyBody(404, JSON.stringify({ statusCode: 404, code: 'BILLING_ACCOUNT_NOT_FOUND' }))).toMatchObject({ guardRefusal: true });
+    expect(classifyBody(403, JSON.stringify({ message: 'Missing Authentication Token' }))).toEqual({ code: undefined, fromService: false, guardRefusal: false });
+    expect(classifyBody(403, 'not json')).toMatchObject({ fromService: false, guardRefusal: false });
+    expect(classifyBody(400, JSON.stringify({ statusCode: 400, code: 'VALIDATION_ERROR' }))).toMatchObject({ fromService: true, guardRefusal: false });
+  });
+
+  it('refused needs the status and a guard body', () => {
+    expect(refused({ status: 403, guardRefusal: true }, [403])).toBe('PASS');
+    expect(refused({ status: 403, guardRefusal: false }, [403])).toBe('FAIL');
+    expect(refused({ status: 404, guardRefusal: true }, [403])).toBe('FAIL');
+  });
+});
+
 describe('cross-tenant check', () => {
   const cfg = {
     base: 'https://api',
     crossTenantToken: jwt({ 'custom:tenantId': 'tenant-a' }),
+    crossTenantOwnSchoolId: 'school-a',
     otherTenantId: 'tenant-b',
     otherTenantSchoolId: 'school-b',
     otherTenantAccountId: 'acct-b',
   };
+  const ownOk = (url: string) => url.includes('/schools/school-a/');
 
-  it('passes on 403/404 and fails on any 2xx', async () => {
-    const pass = await checkCrossTenant(cfg, fakeFetch(() => respond(404, { code: 'SCHOOL_NOT_FOUND' })).f);
-    expect(pass.every((r) => r.status === 'PASS')).toBe(true);
-    const { f, calls } = fakeFetch((url) => (url.endsWith('/invoices') ? respond(200, { items: [] }) : respond(403)));
-    const out = await checkCrossTenant(cfg, f);
-    expect(out.find((r) => r.probe === 'GET invoices')?.status).toBe('FAIL');
-    const spoof = calls.find((c) => (c.init.headers as Record<string, string>)['x-tenant-id']);
-    expect((spoof!.init.headers as Record<string, string>)['x-tenant-id']).toBe('tenant-b');
+  it('passes when its own tenant answers 200 and every read of the other is a guard 404', async () => {
+    const out = await checkCrossTenant(cfg, fakeFetch((url) => (ownOk(url) ? respond(200, { items: [] }) : nest404())).f);
+    expect(out[0]).toMatchObject({ probe: 'control: own school student accounts', status: 'PASS' });
+    expect(out).toHaveLength(5);
+    expect(out.every((r) => r.status === 'PASS')).toBe(true);
   });
 
-  it('refuses a token from the tenant it is meant to probe', async () => {
-    const out = await checkCrossTenant({ ...cfg, otherTenantId: 'tenant-a' }, fakeFetch(() => respond(404)).f);
-    expect(out[0].status).toBe('FAIL');
+  it('fails a 2xx, a gateway 403, and a failed control', async () => {
+    const { f, calls } = fakeFetch((url) =>
+      ownOk(url) ? respond(200) : url.endsWith('/invoices') ? respond(200, { items: [] }) : url.endsWith('/statement') ? gateway403() : nest404(),
+    );
+    const out = await checkCrossTenant(cfg, f);
+    expect(out.find((r) => r.probe === 'GET invoices')?.status).toBe('FAIL');
+    expect(out.find((r) => r.probe === 'GET statement')).toMatchObject({ status: 'FAIL', observed: '403 (not from the finance service)' });
+    const spoof = calls.find((c) => (c.init.headers as Record<string, string>)['x-tenant-id']);
+    expect((spoof!.init.headers as Record<string, string>)['x-tenant-id']).toBe('tenant-b');
+
+    const noControl = await checkCrossTenant(cfg, fakeFetch(() => nest404()).f);
+    expect(noControl[0]).toMatchObject({ status: 'FAIL', probe: expect.stringContaining('control') });
+  });
+
+  it('refuses a token from the tenant it is meant to probe, and skips without its own school', async () => {
+    expect((await checkCrossTenant({ ...cfg, otherTenantId: 'tenant-a' }, fakeFetch(() => nest404()).f))[0].status).toBe('FAIL');
+    expect((await checkCrossTenant({ ...cfg, crossTenantOwnSchoolId: undefined }, fakeFetch(() => nest404()).f))[0]).toMatchObject({
+      status: 'SKIP', observed: expect.stringContaining('crossTenantOwnSchoolId'),
+    });
   });
 });
 
 describe('parent check', () => {
-  const cfg = { base: 'https://api', parentToken: jwt({ 'custom:userRole': 'Parent' }), parentSchoolId: 'school-p', matrixPath: MATRIX };
+  const cfg = { base: 'https://api', parentToken: jwt({ 'custom:userRole': 'TenantUser' }), parentSchoolId: 'school-p', matrixPath: MATRIX };
+  const rule = (url: string, init: RequestInit) =>
+    init.method === 'GET' && url.includes('/invoices?') ? respond(200, { items: [] }) : staff403();
 
-  it('passes only when every write is 403, and sends empty bodies', async () => {
-    const { f, calls } = fakeFetch(() => respond(403, { code: 'FINANCE_STAFF_ONLY' }));
+  it('passes when the family read works, a staff read is refused, and every write is a guard 403', async () => {
+    const { f, calls } = fakeFetch(rule);
     const out = await checkParentWrites(cfg, f);
+    expect(out.slice(0, 2).map((r) => r.status)).toEqual(['PASS', 'PASS']);
     expect(out.every((r) => r.status === 'PASS')).toBe(true);
     for (const c of calls) if (c.init.body !== undefined) expect(c.init.body).toBe('{}');
     expect(out.every((r) => !r.probe.includes('school-p') && !r.probe.includes(NO_SUCH_ID))).toBe(true);
   });
 
-  it('a 400 means the guard let the request through: fail', async () => {
-    const { f } = fakeFetch((url, init) => (init.method === 'POST' && url.endsWith('/fee-structures') ? respond(400) : respond(403)));
+  it('a 400, or a gateway 403, means the request was not refused by the guard: fail', async () => {
+    const { f } = fakeFetch((url, init) =>
+      init.method === 'POST' && url.endsWith('/fee-structures') ? respond(400, { statusCode: 400 })
+        : init.method === 'DELETE' && url.includes('/credit-notes/') ? gateway403()
+        : rule(url, init),
+    );
     const out = await checkParentWrites(cfg, f);
-    expect(out.filter((r) => r.status === 'FAIL').map((r) => r.probe)).toEqual(['POST /finance/schools/:schoolId/fee-structures']);
+    expect(out.filter((r) => r.status === 'FAIL').map((r) => r.probe)).toEqual([
+      'DELETE /finance/schools/:schoolId/credit-notes/:id',
+      'POST /finance/schools/:schoolId/fee-structures',
+    ]);
+  });
+
+  it('a token with a TenantAdmin role claim is refused before any request', async () => {
+    const { f, calls } = fakeFetch(rule);
+    const out = await checkParentWrites({ ...cfg, parentToken: jwt({ 'custom:userRole': 'TenantAdmin' }) }, f);
+    expect(out).toEqual([expect.objectContaining({ status: 'FAIL', probe: 'PARENT_TOKEN role claim' })]);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('fails when the family read is refused or the token can read school-wide', async () => {
+    const out = await checkParentWrites(cfg, fakeFetch((url, init) => (init.method === 'GET' ? respond(200, { items: [] }) : staff403())).f);
+    expect(out[1]).toMatchObject({ status: 'FAIL', probe: expect.stringContaining('not finance staff') });
+    const blind = await checkParentWrites(cfg, fakeFetch(() => staff403()).f);
+    expect(blind[0]).toMatchObject({ status: 'FAIL', probe: expect.stringContaining('control') });
   });
 });
 
@@ -109,16 +172,22 @@ describe('cross-school check', () => {
     schoolBStudentId: 'st-b',
     schoolBAccountId: 'acct-b',
   };
+  const control = (url: string) => url.endsWith('/schools/a/student-accounts?limit=1');
 
-  it('every read of school B is refused', async () => {
-    const out = await checkCrossSchool(cfg, fakeFetch(() => respond(404, { code: 'BILLING_ACCOUNT_NOT_FOUND' })).f);
-    expect(out).toHaveLength(6);
+  it('school A answers its own read; every read of school B is refused by a guard', async () => {
+    const out = await checkCrossSchool(
+      cfg,
+      fakeFetch((url) => (control(url) ? respond(200, { items: [] }) : respond(404, { statusCode: 404, code: 'BILLING_ACCOUNT_NOT_FOUND' }))).f,
+    );
+    expect(out).toHaveLength(7);
     expect(out.every((r) => r.status === 'PASS')).toBe(true);
   });
 
-  it('a TenantAdmin token proves nothing and fails', async () => {
-    const out = await checkCrossSchool({ ...cfg, crossSchoolToken: jwt({ 'custom:userRole': 'TenantAdmin' }) }, fakeFetch(() => respond(404)).f);
-    expect(out[0].status).toBe('FAIL');
+  it('a token whose role claim is not TenantUser proves nothing and fails', async () => {
+    for (const role of ['TenantAdmin', undefined]) {
+      const out = await checkCrossSchool({ ...cfg, crossSchoolToken: jwt(role ? { 'custom:userRole': role } : {}) }, fakeFetch(() => nest404()).f);
+      expect(out[0].status).toBe('FAIL');
+    }
   });
 });
 
@@ -166,7 +235,11 @@ describe('IAM simulation', () => {
     );
     expect(code).toBe(0);
     expect(exec).not.toHaveBeenCalled();
-    expect(log.mock.calls.map((c) => String(c[0]))).toEqual([expect.stringMatching(/^aws iam simulate-principal-policy/), expect.any(String)]);
+    const lines = log.mock.calls.map((c) => String(c[0]));
+    expect(lines).toEqual([expect.stringMatching(/^aws iam simulate-principal-policy/), expect.any(String)]);
+    expect(lines.join('\n')).toContain('--policy-source-arn <role-arn>');
+    expect(lines.join('\n')).toContain('ContextKeyValues=<other-tenant>');
+    expect(lines.join(' ')).not.toMatch(/ r | t | (a|b)\b/);
     log.mockRestore();
   });
 });

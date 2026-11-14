@@ -16,6 +16,10 @@
  * `allowed`, otherwise the result proves nothing. A read-only IAM call; the
  * owner runs it (`--print-only` prints the commands instead).
  *
+ * Every API check starts with a control the same token must be allowed (200),
+ * and a refusal counts only when its body comes from the finance guards, never
+ * from API Gateway (a missing route answers 403 too).
+ *
  * Nothing here should write. Probes send empty bodies and non-existent ids, so
  * a missing guard shows as a 400 or 404 and fails the check rather than
  * writing.
@@ -100,6 +104,46 @@ export function parentWriteProbes(routes: MatrixRoute[], schoolId: string): Arra
 
 export type Fetch = typeof fetch;
 
+export interface ProbeResult {
+  status: number;
+  code?: string;
+  /** The body is a finance service error, not an API Gateway one. */
+  fromService: boolean;
+  /** The refusal came from the finance guards (staff, permission, ownership). */
+  guardRefusal: boolean;
+}
+
+/** Finance codes that are an authorisation refusal. */
+export const GUARD_CODES: ReadonlySet<string> = new Set([
+  'FINANCE_STAFF_REQUIRED',
+  'APPROVER_REQUIRED',
+  'STUDENT_NOT_IN_SCHOOL',
+  'BILLING_ACCOUNT_NOT_FOUND',
+]);
+
+/**
+ * Reads a refusal body. A Nest error carries `statusCode`, and a finance one a
+ * `code` too; API Gateway's own answers (`Missing Authentication Token`,
+ * `Forbidden` from the authorizer) carry only `message`, and never count.
+ */
+export function classifyBody(status: number, text: string): Omit<ProbeResult, 'status'> {
+  let body: { code?: unknown; statusCode?: unknown; message?: unknown } = {};
+  try {
+    body = JSON.parse(text) as typeof body;
+  } catch {
+    body = {};
+  }
+  const code = typeof body.code === 'string' ? body.code : undefined;
+  const message = typeof body.message === 'string' ? body.message : '';
+  const fromService = code !== undefined || typeof body.statusCode === 'number';
+  const guardRefusal =
+    fromService &&
+    ((code !== undefined && GUARD_CODES.has(code)) ||
+      (status === 403 && message.startsWith('Permission denied')) ||
+      (status === 404 && code === undefined && /not found/i.test(message)));
+  return { code, fromService, guardRefusal };
+}
+
 export async function probe(
   fetchImpl: Fetch,
   base: string,
@@ -107,7 +151,7 @@ export async function probe(
   method: string,
   p: string,
   headers: Record<string, string> = {},
-): Promise<{ status: number; code?: string }> {
+): Promise<ProbeResult> {
   const hasBody = method !== 'GET' && method !== 'DELETE';
   const res = await fetchImpl(`${base.replace(/\/$/, '')}${p}`, {
     method,
@@ -119,18 +163,32 @@ export async function probe(
     },
     body: hasBody ? '{}' : undefined,
   });
-  let code: string | undefined;
-  try {
-    code = (JSON.parse(await res.text()) as { code?: string }).code;
-  } catch {
-    code = undefined;
-  }
-  return { status: res.status, code };
+  return { status: res.status, ...classifyBody(res.status, await res.text()) };
 }
 
-/** Refused means one of the expected statuses; anything else, a 2xx above all, fails. */
-export function refused(status: number, expected: readonly number[]): Status {
-  return expected.includes(status) ? 'PASS' : 'FAIL';
+/**
+ * Refused means one of the expected statuses AND a body from the finance
+ * guards. A 2xx, a 400 (the guard let it through) or a gateway answer fails.
+ */
+export function refused(r: Pick<ProbeResult, 'status' | 'guardRefusal'>, expected: readonly number[]): Status {
+  return expected.includes(r.status) && r.guardRefusal ? 'PASS' : 'FAIL';
+}
+
+function observed(r: ProbeResult): string {
+  return `${r.status}${r.code ? ` ${r.code}` : ''}${r.fromService ? '' : ' (not from the finance service)'}`;
+}
+
+/** A request the same token must be allowed: without it a refusal proves nothing. */
+async function control(
+  fetchImpl: Fetch,
+  base: string,
+  token: string,
+  check: string,
+  label: string,
+  p: string,
+): Promise<CheckResult> {
+  const r = await probe(fetchImpl, base, token, 'GET', p);
+  return { check, probe: `control: ${label}`, status: r.status === 200 ? 'PASS' : 'FAIL', observed: observed(r) };
 }
 
 // ---------------------------------------------------------------------------
@@ -141,6 +199,7 @@ export interface ApiConfig {
   base?: string;
   /** cross-tenant */
   crossTenantToken?: string;
+  crossTenantOwnSchoolId?: string;
   otherTenantId?: string;
   otherTenantSchoolId?: string;
   otherTenantAccountId?: string;
@@ -160,6 +219,7 @@ export function apiConfigFromEnv(env: NodeJS.ProcessEnv): ApiConfig {
   return {
     base: env.EDFORGE_API_BASE,
     crossTenantToken: env.CROSS_TENANT_TOKEN,
+    crossTenantOwnSchoolId: env.CROSS_TENANT_OWN_SCHOOL_ID,
     otherTenantId: env.OTHER_TENANT_ID,
     otherTenantSchoolId: env.OTHER_TENANT_SCHOOL_ID,
     otherTenantAccountId: env.OTHER_TENANT_ACCOUNT_ID,
@@ -178,7 +238,7 @@ function missing(cfg: ApiConfig, keys: (keyof ApiConfig)[]): string[] {
 }
 
 export async function checkCrossTenant(cfg: ApiConfig, fetchImpl: Fetch): Promise<CheckResult[]> {
-  const need = missing(cfg, ['base', 'crossTenantToken', 'otherTenantId', 'otherTenantSchoolId', 'otherTenantAccountId']);
+  const need = missing(cfg, ['base', 'crossTenantToken', 'crossTenantOwnSchoolId', 'otherTenantId', 'otherTenantSchoolId', 'otherTenantAccountId']);
   if (need.length) return [{ check: 'cross-tenant', probe: 'read another tenant', status: 'SKIP', observed: `not set: ${need.join(', ')}` }];
   if (claim(cfg.crossTenantToken!, 'custom:tenantId') === cfg.otherTenantId) {
     return [{ check: 'cross-tenant', probe: 'read another tenant', status: 'FAIL', observed: 'CROSS_TENANT_TOKEN belongs to OTHER_TENANT_ID; use a token of a different tenant' }];
@@ -190,10 +250,12 @@ export async function checkCrossTenant(cfg: ApiConfig, fetchImpl: Fetch): Promis
     ['GET invoices', `${s}/invoices`, {}],
     ['GET student accounts, with x-tenant-id naming the other tenant', `${s}/student-accounts`, { 'x-tenant-id': cfg.otherTenantId! }],
   ];
-  const out: CheckResult[] = [];
+  const out: CheckResult[] = [
+    await control(fetchImpl, cfg.base!, cfg.crossTenantToken!, 'cross-tenant', 'own school student accounts', `/finance/schools/${cfg.crossTenantOwnSchoolId}/student-accounts?limit=1`),
+  ];
   for (const [label, p, headers] of probes) {
     const r = await probe(fetchImpl, cfg.base!, cfg.crossTenantToken!, 'GET', p, headers);
-    out.push({ check: 'cross-tenant', probe: label, status: refused(r.status, [403, 404]), observed: `${r.status}${r.code ? ` ${r.code}` : ''}` });
+    out.push({ check: 'cross-tenant', probe: label, status: refused(r, [403, 404]), observed: observed(r) });
   }
   return out;
 }
@@ -201,12 +263,26 @@ export async function checkCrossTenant(cfg: ApiConfig, fetchImpl: Fetch): Promis
 export async function checkParentWrites(cfg: ApiConfig, fetchImpl: Fetch): Promise<CheckResult[]> {
   const need = missing(cfg, ['base', 'parentToken', 'parentSchoolId']);
   if (need.length) return [{ check: 'parent', probe: 'staff-only writes', status: 'SKIP', observed: `not set: ${need.join(', ')}` }];
+  const role = claim(cfg.parentToken!, 'custom:userRole');
+  if (role !== 'TenantUser') {
+    return [{ check: 'parent', probe: 'PARENT_TOKEN role claim', status: 'FAIL', observed: `role claim is '${role ?? 'missing'}', not TenantUser` }];
+  }
+  const s = `/finance/schools/${cfg.parentSchoolId}`;
+  const out: CheckResult[] = [
+    await control(fetchImpl, cfg.base!, cfg.parentToken!, 'parent', "the family's own invoices", `${s}/invoices?limit=1`),
+  ];
+  const staffRead = await probe(fetchImpl, cfg.base!, cfg.parentToken!, 'GET', `${s}/student-accounts?limit=1`);
+  out.push({
+    check: 'parent',
+    probe: 'control: the token is not finance staff (school-wide read)',
+    status: staffRead.status === 403 && staffRead.code === 'FINANCE_STAFF_REQUIRED' ? 'PASS' : 'FAIL',
+    observed: observed(staffRead),
+  });
   const matrix = fs.readFileSync(cfg.matrixPath ?? path.resolve(__dirname, '../audit/finance-access-matrix.txt'), 'utf8');
-  const out: CheckResult[] = [];
   for (const p of parentWriteProbes(parseMatrix(matrix), cfg.parentSchoolId!)) {
     const r = await probe(fetchImpl, cfg.base!, cfg.parentToken!, p.method, p.path);
     const label = `${p.method} ${p.path.replace(cfg.parentSchoolId!, ':schoolId').split(NO_SUCH_ID).join(':id')}`;
-    out.push({ check: 'parent', probe: label, status: refused(r.status, [403]), observed: `${r.status}${r.code ? ` ${r.code}` : ''}` });
+    out.push({ check: 'parent', probe: label, status: refused(r, [403]), observed: observed(r) });
   }
   return out;
 }
@@ -214,8 +290,8 @@ export async function checkParentWrites(cfg: ApiConfig, fetchImpl: Fetch): Promi
 export async function checkCrossSchool(cfg: ApiConfig, fetchImpl: Fetch): Promise<CheckResult[]> {
   const need = missing(cfg, ['base', 'crossSchoolToken', 'schoolAId', 'schoolBId', 'schoolBStudentId', 'schoolBAccountId']);
   if (need.length) return [{ check: 'cross-school', probe: "another school's student", status: 'SKIP', observed: `not set: ${need.join(', ')}` }];
-  if (claim(cfg.crossSchoolToken!, 'custom:userRole') === 'TenantAdmin') {
-    return [{ check: 'cross-school', probe: "another school's student", status: 'FAIL', observed: 'CROSS_SCHOOL_TOKEN is a TenantAdmin, who sees every school; use staff of school A only' }];
+  if (claim(cfg.crossSchoolToken!, 'custom:userRole') !== 'TenantUser') {
+    return [{ check: 'cross-school', probe: "another school's student", status: 'FAIL', observed: 'CROSS_SCHOOL_TOKEN is not a TenantUser (a TenantAdmin sees every school); use staff of school A only' }];
   }
   const a = `/finance/schools/${cfg.schoolAId}`;
   const b = `/finance/schools/${cfg.schoolBId}`;
@@ -227,10 +303,12 @@ export async function checkCrossSchool(cfg: ApiConfig, fetchImpl: Fetch): Promis
     ["GET school B's statement under school A", `${a}/student-accounts/${cfg.schoolBAccountId}/statement`, [403, 404]],
     ["GET school B's student's billable fees under school A", `${a}/students/${cfg.schoolBStudentId}/billable-fees`, [403, 404]],
   ];
-  const out: CheckResult[] = [];
+  const out: CheckResult[] = [
+    await control(fetchImpl, cfg.base!, cfg.crossSchoolToken!, 'cross-school', "school A's student accounts", `${a}/student-accounts?limit=1`),
+  ];
   for (const [label, p, expected] of probes) {
     const r = await probe(fetchImpl, cfg.base!, cfg.crossSchoolToken!, 'GET', p);
-    out.push({ check: 'cross-school', probe: label, status: refused(r.status, expected), observed: `${r.status}${r.code ? ` ${r.code}` : ''}` });
+    out.push({ check: 'cross-school', probe: label, status: refused(r, expected), observed: observed(r) });
   }
   return out;
 }
@@ -363,7 +441,9 @@ export function parseArgs(argv: string[]): { mode: 'api' | 'iam'; printOnly: boo
 export async function main(argv = process.argv.slice(2), env = process.env, fetchImpl: Fetch = fetch, exec: Exec = execAws): Promise<number> {
   const args = parseArgs(argv);
   if (args.mode === 'iam' && args.printOnly) {
-    for (const key of [args.iam!.otherTenant, args.iam!.ownTenant]) console.log(['aws', ...simulateArgs(args.iam!, key)].join(' '));
+    // Masked, so the output can be pasted into the report; the values are the ones passed in.
+    const masked: IamConfig = { roleArn: '<role-arn>', tableArn: '<table-arn>', ownTenant: '<own-tenant>', otherTenant: '<other-tenant>' };
+    for (const key of [masked.otherTenant, masked.ownTenant]) console.log(['aws', ...simulateArgs(masked, key)].join(' '));
     return 0;
   }
   const results = args.mode === 'iam' ? await runIamChecks(args.iam!, exec) : await runApiChecks(apiConfigFromEnv(env), fetchImpl);
