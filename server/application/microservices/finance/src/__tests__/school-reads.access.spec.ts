@@ -22,7 +22,7 @@ const GUARDED: Array<[any, string[]]> = [
   [DashboardController, ['getSummary']],
   [CreditNotesController, ['list', 'get']],
   [RefundsController, ['list', 'get']],
-  [PaymentsController, ['recordManualPayment', 'listSchoolPayments', 'exportPaymentsCsv', 'bulkReceiptPdfExport']],
+  [PaymentsController, ['recordManualPayment', 'listSchoolPayments', 'exportPaymentsCsv', 'getPaymentsSummary', 'bulkReceiptPdfExport']],
   [BillableFeesController, ['getBillableFees']],
   [FamilyBillingController, ['getFamilyOpenInvoices', 'getFamilySummary']],
 ];
