@@ -621,4 +621,43 @@ describe('StatementsService.getStatement', () => {
     const withOpening = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx);
     expect(withOpening.openingBalanceRemaining).toBe(22550);
   });
+  it('FIN-8.1: splits the period totals by kind, and the parts add up to them', async () => {
+    // The F-12 shape: receipts net of a void and a refund, charges net of a
+    // write-off and a cancellation, plus an opening balance posted in the period.
+    mockLedger(ddb, [
+      entry({ entryId: 'ob', debit: 5000, entryType: 'opening_balance', effectiveDate: '2026-10-29' }),
+      entry({ entryId: 'i1', debit: 4100, entryType: 'invoice' }),
+      entry({ entryId: 'i2', debit: 3000, entryType: 'invoice' }),
+      entry({ entryId: 'wo', debit: -3000, entryType: 'write_off' }),
+      entry({ entryId: 'cx', debit: -500, entryType: 'adjustment' }),
+      entry({ entryId: 'p1', credit: 4100, entryType: 'payment' }),
+      entry({ entryId: 'p2', credit: 1000, entryType: 'payment' }),
+      entry({ entryId: 'vd', credit: -1000, entryType: 'adjustment' }),
+      entry({ entryId: 'rf', credit: -250.5, entryType: 'refund' }),
+    ]);
+    accounts.getByAccountId.mockResolvedValue(account({ balance: 4750.5 }));
+
+    const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, { from: '2026-11-01', to: '2026-11-30' });
+
+    expect(res).toMatchObject({
+      grossCharges: 12100,
+      adjustments: -500,
+      writeOffs: -3000,
+      grossReceipts: 5100,
+      voids: -1000,
+      refunds: -250.5,
+      periodCharges: 8600,
+      periodPayments: 3849.5,
+      closingBalance: 4750.5,
+    });
+    expect(res.grossCharges! + res.adjustments! + res.writeOffs!).toBe(res.periodCharges);
+    expect(res.grossReceipts! + res.voids! + res.refunds!).toBe(res.periodPayments);
+  });
+
+  it('FIN-8.1: an empty period reports every breakdown field as zero', async () => {
+    const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, { from: '2026-11-01', to: '2026-11-30' });
+    expect(res).toMatchObject({
+      grossCharges: 0, adjustments: 0, writeOffs: 0, grossReceipts: 0, voids: 0, refunds: 0,
+    });
+  });
 });
