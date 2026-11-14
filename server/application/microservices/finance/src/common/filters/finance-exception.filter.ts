@@ -4,6 +4,7 @@ import { FinanceErrors } from '../errors/finance-errors';
 
 export const FINANCE_METRIC_NAMESPACE = 'EdForge/Finance';
 export const FINANCE_DOMAIN_ERROR_METRIC = 'FinanceDomainError';
+export const FINANCE_SERVER_ERROR_METRIC = 'FinanceServerError';
 
 const KNOWN_CODES: ReadonlySet<string> = new Set(Object.values(FinanceErrors));
 
@@ -21,6 +22,8 @@ export function financeErrorCode(exception: unknown): string | undefined {
  * dimensioned by `Code`. Lambda extracts metrics from EMF log lines with no
  * PutMetricData call, so this needs no IAM grant and cannot slow or fail the
  * request. `Code` is bounded by `FinanceErrors`, so the cardinality is fixed.
+ * It also publishes with no dimension (FIN-9.10): the total is one series an
+ * alarm can read, since alarms cannot SEARCH across codes.
  */
 export function domainErrorEmf(code: string, status: number, at: number = Date.now()): string {
   return JSON.stringify({
@@ -29,7 +32,7 @@ export function domainErrorEmf(code: string, status: number, at: number = Date.n
       CloudWatchMetrics: [
         {
           Namespace: FINANCE_METRIC_NAMESPACE,
-          Dimensions: [['Code']],
+          Dimensions: [['Code'], []],
           Metrics: [{ Name: FINANCE_DOMAIN_ERROR_METRIC, Unit: 'Count' }],
         },
       ],
@@ -38,6 +41,34 @@ export function domainErrorEmf(code: string, status: number, at: number = Date.n
     HttpStatus: status,
     [FINANCE_DOMAIN_ERROR_METRIC]: 1,
   });
+}
+
+/**
+ * FIN-9.10 — `FinanceServerError` = 1 for a response the filter sends with a
+ * 5xx status, by `HttpStatus`, and in total. A thrown non-HTTP error is the
+ * 500 the GlobalExceptionFilter turns it into. Under serverless-express such
+ * a response is not a Lambda error, so the functions-errors alarm misses it.
+ */
+export function serverErrorEmf(status: number, at: number = Date.now()): string {
+  return JSON.stringify({
+    _aws: {
+      Timestamp: at,
+      CloudWatchMetrics: [
+        {
+          Namespace: FINANCE_METRIC_NAMESPACE,
+          Dimensions: [['HttpStatus'], []],
+          Metrics: [{ Name: FINANCE_SERVER_ERROR_METRIC, Unit: 'Count' }],
+        },
+      ],
+    },
+    HttpStatus: String(status),
+    [FINANCE_SERVER_ERROR_METRIC]: 1,
+  });
+}
+
+/** The status the GlobalExceptionFilter answers with. */
+function responseStatus(exception: unknown): number {
+  return exception instanceof HttpException ? exception.getStatus() : 500;
 }
 
 /**
@@ -52,13 +83,13 @@ export class FinanceExceptionFilter extends GlobalExceptionFilter {
   }
 
   override catch(exception: unknown, host: ArgumentsHost): void {
-    const code = financeErrorCode(exception);
-    if (code) {
-      try {
-        this.writeLine(domainErrorEmf(code, (exception as HttpException).getStatus()));
-      } catch {
-        // Instrumentation never changes the response.
-      }
+    try {
+      const code = financeErrorCode(exception);
+      if (code) this.writeLine(domainErrorEmf(code, (exception as HttpException).getStatus()));
+      const status = responseStatus(exception);
+      if (status >= 500) this.writeLine(serverErrorEmf(status));
+    } catch {
+      // Instrumentation never changes the response.
     }
     super.catch(exception, host);
   }
