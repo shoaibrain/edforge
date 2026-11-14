@@ -20,6 +20,7 @@ import {
   paidAtInvalid,
   subPaisaStored,
   openingRevisionAsCredit,
+  openingEffectiveDateMissing,
   isWholePaisa,
   expectedAmountDue,
   parseArgs,
@@ -37,6 +38,7 @@ import {
   type PaymentRow,
   type Check,
 } from './finance-balance-reconciliation';
+import { needsEffectiveDate } from './finance-backfill-opening-effective-date';
 
 const T = 'tenant-1';
 const SCHOOL = 'school-1';
@@ -62,8 +64,10 @@ function invoice(over: Partial<InvoiceRow> = {}): InvoiceRow {
   };
 }
 
+/** A previous balance's own entries carry their as-of date, as written since FIN-6.4. */
 function entry(entryType: string, debit: number, credit = 0, referenceId?: string): LedgerRow {
-  return { tenantId: T, studentAccountId: ACC, entryType, referenceId, debit, credit };
+  const row: LedgerRow = { tenantId: T, studentAccountId: ACC, entryType, referenceId, debit, credit };
+  return needsEffectiveDate(row) ? { ...row, effectiveDate: '2026-04-12' } : row;
 }
 
 function checks(v: { check: Check }[]): Check[] {
@@ -865,6 +869,33 @@ describe('FIN-6.7 — OPENING_REVISION_AS_CREDIT (F-04)', () => {
       [entry('opening_balance', 50000, 0, opening), entry('adjustment', -45000, 0, opening)],
     );
     expect(asDebit).toEqual([]);
+  });
+});
+
+describe('FIN-6.5 — OPENING_EFFECTIVE_DATE_MISSING', () => {
+  const opening = `OPENING#${ACC}`;
+  const legacy = (row: LedgerRow): LedgerRow => ({ ...row, effectiveDate: undefined, entryId: 'e-old' });
+
+  it('flags previous-balance entries written without effectiveDate, and nothing else', () => {
+    const v = openingEffectiveDateMissing([account()], [
+      legacy(entry('opening_balance', 5000, 0, opening)),
+      legacy(entry('adjustment', 1000, 0, opening)),
+      entry('opening_balance', 5000, 0, opening),
+      entry('invoice', 4100, 0, 'inv-1'),
+      entry('adjustment', -500, 0, 'inv-1'),
+    ]);
+    expect(v.map((x) => [x.check, x.accountId, x.schoolId])).toEqual([
+      ['OPENING_EFFECTIVE_DATE_MISSING', ACC, SCHOOL],
+      ['OPENING_EFFECTIVE_DATE_MISSING', ACC, SCHOOL],
+    ]);
+    expect(v[0].detail).toContain('opening_balance entry e-old');
+  });
+
+  it('reconcile reports a legacy entry and is clean once it carries the date', () => {
+    const books = (e: LedgerRow) =>
+      reconcile([account({ balance: 5000, openingBalance: 5000 })], [], [e]);
+    expect(checks(books(legacy(entry('opening_balance', 5000, 0, opening))))).toEqual(['OPENING_EFFECTIVE_DATE_MISSING']);
+    expect(books(entry('opening_balance', 5000, 0, opening))).toEqual([]);
   });
 });
 
