@@ -53,6 +53,14 @@ export const dashboardSummarySchema = z.object({
   // from a backend older than this field.
   previousBalanceCollected: z.number().optional(),
   outstanding: z.number(),
+  // FIN-8.10: what `outstanding` sums. 'invoices' = Σ amountDue of issued
+  // invoices; it excludes previous dues (opening balances), which the Student
+  // Accounts summary's `totalOutstanding` includes. Label it "Invoiced
+  // outstanding". Optional: absent from a backend older than FIN-8.10.
+  outstandingSource: z.literal('invoices').optional(),
+  // FIN-8.10: the server stopped reading at its row ceiling; every figure
+  // is partial. Optional: absent from a backend older than FIN-8.10.
+  truncated: z.boolean().optional(),
   overdue: z.number(),
   collectionRate: z.number(),
   invoicesByStatus: z.record(z.number()),

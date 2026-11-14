@@ -132,7 +132,7 @@ describe('<StatementPdf> — the restatement disclaimer', () => {
 
     expect(template.showRestatementNotice).toBe(true);
     expect(text).toContain('not an additional charge');
-    expect(text).toContain('Previous balance (carry-forward)');
+    expect(text).toContain('Balance brought forward');
   });
 
   it('prints the disclaimer in both languages for a dual-language template', () => {
@@ -184,13 +184,209 @@ describe('<StatementPdf> — period edges', () => {
 
   it('shows the pre-EdForge carry-forward only when some of it is unsettled', () => {
     const shown = render({ ...base(), openingBalanceRemaining: 17550 }, template(), settingsGENERIC);
-    expect(shown).toContain('Carried forward from prior records');
+    expect(shown).toContain('Previous dues not yet paid');
 
     const settled = render({ ...base(), openingBalanceRemaining: 0 }, template(), settingsGENERIC);
-    expect(settled).not.toContain('Carried forward from prior records');
+    expect(settled).not.toContain('Previous dues not yet paid');
 
     const never = render({ ...base(), openingBalanceRemaining: undefined }, template(), settingsGENERIC);
-    expect(never).not.toContain('Carried forward from prior records');
+    expect(never).not.toContain('Previous dues not yet paid');
+  });
+});
+
+describe('<StatementPdf> — FIN-8.1 breakdown rows', () => {
+  const base = () => statementDescriptor.sampleData('GENERIC', 'en-US');
+  const template = () => statementDescriptor.defaults('GENERIC', 'en-US');
+  const breakdown = {
+    grossCharges: 12100,
+    adjustments: -500,
+    writeOffs: -3000,
+    grossReceipts: 5100,
+    voids: -1000,
+    refunds: -250.5,
+  };
+
+  it('prints each part of the period totals on its own row', () => {
+    const text = render(
+      { ...base(), breakdown, periodCharges: 8600, periodPayments: 3849.5 },
+      template(),
+      settingsGENERIC,
+    );
+
+    for (const label of [
+      'Charges raised',
+      'Adjustments',
+      'Written off',
+      'Payments received',
+      'Payments voided',
+      'Refunds',
+      'Charges this period (net)',
+      'Payments this period (net)',
+    ]) {
+      expect(text).toContain(label);
+    }
+    expect(text).toContain('12,100.00');
+    expect(text).toContain('3,000.00');
+    expect(text).toContain('250.50');
+    expect(text).toContain('3,849.50');
+  });
+
+  it('prints an old opening reduction as a previous-dues reduction, not a payment', () => {
+    const text = render(
+      { ...base(), breakdown: { ...breakdown, creditAdjustments: 2550 }, periodPayments: 6399.5 },
+      template(),
+      settingsGENERIC,
+    );
+    expect(text).toContain('Previous-dues reduction (credit) 2,550.00');
+    expect(text).toContain('Payments received 5,100.00');
+  });
+
+  it('hides detail lines that are zero, but always prints the gross lines', () => {
+    const text = render(
+      {
+        ...base(),
+        breakdown: { grossCharges: 0, adjustments: 0, writeOffs: 0, grossReceipts: 0, creditAdjustments: 0, voids: 0, refunds: 0 },
+      },
+      template(),
+      settingsGENERIC,
+    );
+    expect(text).toContain('Charges raised 0.00');
+    expect(text).toContain('Payments received 0.00');
+    for (const hidden of ['Adjustments', 'Written off', 'Previous-dues reduction', 'Payments voided', 'Refunds']) {
+      expect(text).not.toContain(hidden);
+    }
+  });
+
+  it('prints the totals alone for a statement without a breakdown', () => {
+    const text = render({ ...base(), breakdown: undefined }, template(), settingsGENERIC);
+
+    expect(text).toContain('Charges this period (net)');
+    expect(text).not.toContain('Written off');
+    expect(text).not.toContain('Payments voided');
+  });
+
+  it('hides a section\'s parts with its total when the operator turns it off', () => {
+    const text = render({ ...base(), breakdown }, {
+      ...template(),
+      totalsSection: { showPreviousBalance: true, showPeriodCharges: false, showPeriodPayments: true },
+    }, settingsGENERIC);
+
+    expect(text).not.toContain('Written off');
+    expect(text).not.toContain('Charges this period (net)');
+    expect(text).toContain('Payments voided');
+  });
+
+  it(
+    'renders a PDF with the breakdown in both archetypes',
+    async () => {
+      for (const [arch, loc, settings] of [
+        ['PABSON', 'ne-NP', settingsPABSON],
+        ['GENERIC', 'en-US', settingsGENERIC],
+      ] as const) {
+        expectValidPdf(
+          await renderToBuffer(
+            <StatementPdf
+              data={{ ...statementDescriptor.sampleData(arch, loc), breakdown }}
+              template={statementDescriptor.defaults(arch, loc)}
+              branding={branding}
+              settings={settings}
+            />,
+          ),
+        );
+      }
+    },
+    30_000,
+  );
+});
+
+describe('<StatementPdf> — FIN-8.3 wording (D-11)', () => {
+  const enTemplate = () => statementDescriptor.defaults('GENERIC', 'en-US');
+  const neTemplate = (): StatementTemplateConfig => ({
+    ...statementDescriptor.defaults('PABSON', 'ne-NP'),
+    labelLanguages: ['ne', 'en'],
+  });
+  const withBreakdown = (lang: 'en' | 'ne'): StatementDocumentData => ({
+    ...statementDescriptor.sampleData(lang === 'en' ? 'GENERIC' : 'PABSON', lang === 'en' ? 'en-US' : 'ne-NP'),
+    openingBalanceRemaining: 17550,
+  });
+
+  it('names the two carry-forward figures differently', () => {
+    const text = render(withBreakdown('en'), enTemplate(), settingsGENERIC);
+    expect(text).toContain('Balance brought forward');
+    expect(text).toContain('Previous dues not yet paid');
+    expect(text).not.toContain('carry-forward');
+    expect(text).not.toContain('Carried forward');
+  });
+
+  it('prints a negative closing balance as a credit, without a minus sign', () => {
+    const data = { ...withBreakdown('en'), previousBalance: -1000, closingBalance: -1900, openingBalanceRemaining: 0 };
+    const text = render(data, enTemplate(), settingsGENERIC);
+    expect(text).toContain('Credit');
+    expect(text).not.toContain('Total due');
+    expect(text).toContain('1,900.00');
+    expect(text).not.toContain('-1,900.00');
+  });
+
+  it('keeps "Total due" for a zero or positive closing balance', () => {
+    const zero = render({ ...withBreakdown('en'), closingBalance: 0 }, enTemplate(), settingsGENERIC);
+    expect(zero).toContain('Total due');
+    expect(zero).not.toContain('Credit');
+  });
+
+  it('EN snapshot', () => {
+    expect(render(withBreakdown('en'), enTemplate(), settingsGENERIC)).toMatchSnapshot();
+    expect(
+      render({ ...withBreakdown('en'), closingBalance: -1900 }, enTemplate(), settingsGENERIC),
+    ).toMatchSnapshot();
+  });
+
+  it('NE snapshot', () => {
+    const text = render(withBreakdown('ne'), neTemplate(), settingsPABSON);
+    expect(text).toContain('अघिल्लो अवधिबाट सारिएको बाँकी');
+    expect(text).toContain('भुक्तानी हुन बाँकी पुरानो बक्यौता');
+    expect(text).toMatchSnapshot();
+    const credit = render({ ...withBreakdown('ne'), closingBalance: -1900 }, neTemplate(), settingsPABSON);
+    expect(credit).toContain('क्रेडिट (अग्रिम जम्मा)');
+    expect(credit).toMatchSnapshot();
+  });
+});
+
+describe('<StatementPdf> — FIN-8.4 dates', () => {
+  const base = () => statementDescriptor.sampleData('GENERIC', 'en-US');
+  const template = () => statementDescriptor.defaults('GENERIC', 'en-US');
+
+  it('prints the school\'s statement date, not the UTC day of generatedAt', () => {
+    const text = render(
+      { ...base(), generatedAt: '2026-11-30T18:15:30Z', statementDate: '2026-12-01' },
+      template(),
+      settingsGENERIC,
+    );
+    expect(text).toContain('Statement Date 2026-12-01');
+  });
+
+  it('falls back to the UTC day for a statement without a statementDate', () => {
+    const text = render({ ...base(), generatedAt: '2026-11-30T18:15:30Z' }, template(), settingsGENERIC);
+    expect(text).toContain('Statement Date 2026-11-30');
+  });
+
+  it('shows a line\'s effective date under its description when it differs from the posting date', () => {
+    const text = render({
+      ...base(),
+      lines: [
+        { date: '2026-11-10', effectiveDate: '2026-10-29', description: 'Opening balance', debit: 2000, credit: 0, balance: 2000 },
+        { date: '2026-11-11', effectiveDate: '2026-11-11', description: 'Tuition', debit: 100, credit: 0, balance: 2100 },
+      ],
+    }, template(), settingsGENERIC);
+    expect(text).toContain('Amount as of 2026-10-29');
+    expect(text).not.toContain('Amount as of 2026-11-11');
+  });
+
+  it('prints the as-of date in Nepali for a Nepali-first template', () => {
+    const text = render({
+      ...base(),
+      lines: [{ date: '2026-11-10', effectiveDate: '2026-10-29', description: 'x', debit: 1, credit: 0, balance: 1 }],
+    }, { ...statementDescriptor.defaults('PABSON', 'ne-NP'), labelLanguages: ['ne', 'en'] }, settingsPABSON);
+    expect(text).toContain('सम्मको रकम');
   });
 });
 

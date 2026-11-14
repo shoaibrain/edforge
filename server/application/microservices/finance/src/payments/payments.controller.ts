@@ -12,6 +12,7 @@ import {
 import { Request, Response } from 'express';
 import { Readable } from 'stream';
 import { PaymentsService } from './payments.service';
+import { PaymentsSummaryService } from './payments-summary.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
@@ -31,7 +32,7 @@ import {
   bulkReceiptPdfExportSchema,
   type BulkReceiptPdfExportDto,
 } from '@aibrains/shared-types';
-import type { Payment, Receipt, InitiatePaymentResponse, VerifyPaymentResponse } from '@aibrains/shared-types';
+import type { Payment, PaymentsSummary, Receipt, InitiatePaymentResponse, VerifyPaymentResponse } from '@aibrains/shared-types';
 
 @Controller('finance')
 @UseGuards(JwtAuthGuard)
@@ -51,6 +52,7 @@ export class PaymentsController {
     private readonly bulkReceiptPdfExportWorker: BulkReceiptPdfExportWorker,
 
     private readonly jobsDispatcher: JobsDispatcherService,
+    private readonly paymentsSummaryService: PaymentsSummaryService,
   ) {}
 
   // =========================================================================
@@ -152,6 +154,24 @@ export class PaymentsController {
       status, gateway,
       limit: limit ? parseInt(limit, 10) : 50,
       cursor,
+    });
+  }
+
+  /** FIN-8.8: the payments page tiles, from every payment row (FIN-8.7). */
+  @Get('schools/:schoolId/payments/summary')
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
+  @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
+  async getPaymentsSummary(
+    @Param('schoolId') schoolId: string,
+    @Query('from') from: string | undefined,
+    @Query('to') to: string | undefined,
+    @TenantCredentials() tenant: any,
+    @Req() req: Request,
+  ): Promise<PaymentsSummary> {
+    const context = buildRequestContext(tenant, req, schoolId);
+    return this.paymentsSummaryService.getSummary(schoolId, context, {
+      ...(from ? { from } : {}),
+      ...(to ? { to } : {}),
     });
   }
 
