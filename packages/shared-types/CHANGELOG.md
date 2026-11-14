@@ -6,7 +6,26 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
-### Added
+## [0.94.0] — prepared 2026-11-14 (publish is an owner action)
+
+The registry's latest is 0.93.0, published before most of the finance hardening
+work; this release is the first to carry it. Consumers on `^0.93.0` must bump:
+a caret on 0.x does not cross minors.
+
+### Added (finance Sprint 8)
+- `accountStatementResponseSchema` (FIN-8.1, D-11): optional `grossCharges`, `adjustments`, `writeOffs`, `grossReceipts`, `voids`, `refunds`. They are signed as on the ledger, so `periodCharges = grossCharges + adjustments + writeOffs` and `periodPayments = grossReceipts + voids + refunds`.
+- `accountStatementResponseSchema.statementDate` (FIN-8.4): the school's calendar day of generation (tenant timezone).
+- `paymentsSummaryResponseSchema` / `PaymentsSummary` (FIN-8.7) for `GET /finance/schools/:schoolId/payments/summary` (FIN-8.8).
+- `dashboardSummarySchema` (FIN-8.10): optional `outstandingSource: 'invoices'` and `truncated`.
+
+### Also first published here (already in main since 0.93.0)
+- Statement lines and ledger entries carry `effectiveDate` (FIN-6.4); `setOpeningBalanceSchema.confirmExistingHistory` (FIN-6.3).
+- Invoice `amountCredited`, `balanceBroughtForward` / `balanceBroughtForwardAsOf`; charge adjustment and refund-with-adjustment contracts (FIN-5.x).
+- Required idempotency keys on refunds (FIN-3.8) and credit-note apply.
+- Request money amounts are limited to two decimals (FIN-3.13–3.15). A payment's `paidDate` must be a real date, not in the future (FIN-3.3).
+- Previous-balance payment legs name their student; the dashboard reports `previousBalanceCollected`.
+
+### Added (billing resolution)
 - `schemas/finance/billing-resolution.schema.ts`: response contracts for server-side billing resolution — `billableFeesResponseSchema` (GET `students/:studentId/billable-fees`), `invoicePreviewResponseSchema` with `invoiceBlockerSchema` (POST `invoices/preview`), `bulkPreviewStudentDetailSchema` and `bulkPreviewTotalsSchema` (`bulk-preview?detail=lines`), and `bulkGenerateSyncResultSchema` with `bulkSkippedStudentSchema`.
 
 ### Changed
@@ -15,7 +34,8 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 - `createCreditNoteSchema.type` accepts only `scholarship`, `grant` and `fee_waiver` (`creditNoteCreateTypeEnum`). `creditNoteTypeEnum` keeps `refund` and `adjustment`, so older notes still parse.
 
 ### Notes for consumers
-- Not published yet: the finance service resolves the workspace copy. A frontend that imports these types needs the next minor published first.
+- Breaking for request builders: refunds and credit-note applies must send `idempotencyKey`, and amounts must have at most two decimals. The finance FE bump is FIN-8.11.
+- The finance service resolves the workspace copy; this publish is for the frontend and other registry consumers.
 
 ## [0.39.0] — 2026-05-07
 
