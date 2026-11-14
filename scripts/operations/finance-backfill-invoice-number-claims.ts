@@ -53,19 +53,9 @@ import {
   ScanCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { EntityKeyBuilder } from '../../server/application/microservices/finance/src/common/entities/base.entity';
+import { claimKeyOf, findDuplicateInvoiceNumbers, type DuplicateGroup, type InvoiceNumberRow } from '../../server/lib/finance-reconciliation/predicates';
 
 export const BACKFILL_ACTOR = 'backfill-fin-2-19';
-
-export interface InvoiceNumberRow {
-  tenantId: string;
-  entityKey?: string;
-  invoiceId: string;
-  invoiceNumber?: string;
-  schoolId: string;
-  status?: string;
-  isActive?: boolean;
-  createdAt?: string;
-}
 
 export interface ClaimRow {
   tenantId: string;
@@ -73,39 +63,7 @@ export interface ClaimRow {
   invoiceId?: string;
 }
 
-export interface DuplicateGroup<T extends InvoiceNumberRow = InvoiceNumberRow> {
-  tenantId: string;
-  schoolId: string;
-  invoiceNumber: string;
-  invoices: T[];
-}
-
 const groupKey = (tenantId: string, entityKey: string) => `${tenantId}|${entityKey}`;
-
-export function claimKeyOf(inv: Pick<InvoiceNumberRow, 'schoolId' | 'invoiceNumber'>): string | undefined {
-  if (!inv.invoiceNumber || !inv.schoolId) return undefined;
-  return EntityKeyBuilder.invoiceNumber(inv.schoolId, inv.invoiceNumber);
-}
-
-/** Invoice numbers held by more than one invoice at the same school, oldest invoice first. */
-export function findDuplicateInvoiceNumbers<T extends InvoiceNumberRow>(invoices: T[]): DuplicateGroup<T>[] {
-  const groups = new Map<string, T[]>();
-  for (const inv of invoices) {
-    const key = claimKeyOf(inv);
-    if (!key) continue;
-    const k = groupKey(inv.tenantId, key);
-    groups.set(k, [...(groups.get(k) ?? []), inv]);
-  }
-  const out: DuplicateGroup<T>[] = [];
-  for (const rows of groups.values()) {
-    if (rows.length < 2) continue;
-    const sorted = [...rows].sort(
-      (a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? '') || a.invoiceId.localeCompare(b.invoiceId),
-    );
-    out.push({ tenantId: sorted[0].tenantId, schoolId: sorted[0].schoolId, invoiceNumber: sorted[0].invoiceNumber!, invoices: sorted });
-  }
-  return out.sort((a, b) => `${a.tenantId}${a.schoolId}${a.invoiceNumber}`.localeCompare(`${b.tenantId}${b.schoolId}${b.invoiceNumber}`));
-}
 
 export interface PlannedClaim {
   tenantId: string;

@@ -45,7 +45,7 @@ import {
   ScanCommand,
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
-import { normaliseBillingPeriod } from '../../server/application/microservices/finance/src/common/utils/billing-period';
+import { expectedBillingPeriodKey, needsBillingPeriodKey } from '../../server/lib/finance-reconciliation/predicates';
 
 export interface InvoicePeriodRow {
   tenantId: string;
@@ -55,18 +55,6 @@ export interface InvoicePeriodRow {
   schoolId?: string;
   billingPeriod?: unknown;
   billingPeriodKey?: unknown;
-}
-
-/** The key the service would store for this row, or undefined when it has no usable label. */
-export function expectedBillingPeriodKey(row: { billingPeriod?: unknown }): string | undefined {
-  if (typeof row.billingPeriod !== 'string') return undefined;
-  return normaliseBillingPeriod(row.billingPeriod) || undefined;
-}
-
-/** True when the row has a label but no stored key: what the backfill fills and the check reports. */
-export function needsBillingPeriodKey(row: { billingPeriod?: unknown; billingPeriodKey?: unknown }): boolean {
-  if (expectedBillingPeriodKey(row) === undefined) return false;
-  return typeof row.billingPeriodKey !== 'string' || row.billingPeriodKey === '';
 }
 
 export interface PlannedKey {

@@ -25,7 +25,7 @@ import {
   type AccountRow,
   type InvoiceRow,
   type LedgerRow,
-} from '../../../../../../scripts/operations/finance-balance-reconciliation';
+} from '../../../../../lib/finance-reconciliation/reconcile';
 
 const TENANT = 'tenant-1';
 const SCHOOL = 'school-1';
