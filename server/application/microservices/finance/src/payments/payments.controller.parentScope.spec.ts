@@ -95,7 +95,8 @@ function buildController(overrides: {
     financeJobsService,
     bulkReceiptPdfExportWorker,
     new JobsDispatcherService({}), // C3.7 — inline transport, as before
-  );
+  {} as any,
+);
   return { controller, paymentsService, identityClient, financeJobsService };
 }
 
