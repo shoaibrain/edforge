@@ -1,0 +1,267 @@
+/**
+ * The term rehearsal (scripts/smoke-tests/finance-term-rehearsal.ts) run
+ * locally: the same `Rehearsal` sequence, driven through the real finance
+ * services against DynamoDB Local instead of the deployed API. After every
+ * step the rehearsal runs `reconcile()` on its students' rows, and this spec
+ * adds `assertBooks()` for each of them.
+ */
+import 'reflect-metadata';
+import { CreateTableCommand, DeleteTableCommand, DynamoDBClient, ListTablesCommand } from '@aws-sdk/client-dynamodb';
+import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { HttpException, Logger } from '@nestjs/common';
+import { DynamoDBClientService } from '../../microservices/finance/src/common/services/dynamodb-client.service';
+import { InvoicesService } from '../../microservices/finance/src/invoices/invoices.service';
+import { FeeStructuresService } from '../../microservices/finance/src/fee-structures/fee-structures.service';
+import { PaymentsService } from '../../microservices/finance/src/payments/payments.service';
+import { StudentAccountsService } from '../../microservices/finance/src/student-accounts/student-accounts.service';
+import { SequenceService } from '../../microservices/finance/src/common/services/sequence.service';
+import { localIsoDate } from '../../microservices/finance/src/common/utils/local-date.util';
+import { loadRows } from '../../../../scripts/operations/finance-balance-reconciliation';
+import {
+  Rehearsal,
+  RehearsalRefusal,
+  newRunId,
+  type AccountView,
+  type BooksSnapshot,
+  type BulkGenerateInput,
+  type BulkGenerateOutput,
+  type FeeStructureInput,
+  type InvoiceView,
+  type PaymentInput,
+  type PaymentView,
+  type RehearsalDriver,
+  type Role,
+} from '../../../../scripts/smoke-tests/finance-term-rehearsal';
+import { assertBooks } from './finance-books';
+import { STUB_TIME_ZONE, financeEventsStub, financeIdentityStub } from './finance-stubs';
+
+const ENDPOINT = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566';
+const TABLE = `edforge-finance-rehearsal-${Date.now()}`;
+const TENANT = 'aaaaaaaa-1111-4111-8111-1111111110a1';
+const SCHOOL = 'bbbbbbbb-2222-4222-8222-2222222220a1';
+const YEAR_ID = 'eeeeeeee-5555-4555-8555-5555555550a1';
+const STUDENTS = [1, 2, 3].map((n) => `cccccccc-3333-4333-8333-${String(n).padStart(12, '0')}`);
+
+const ctx = (role: Role) =>
+  ({
+    tenantId: TENANT,
+    userId: `${role}-1`,
+    email: `${role}@example.test`,
+    role: role === 'admin' ? 'TenantAdmin' : 'TenantUser',
+    jwtToken: 't',
+    schoolId: SCHOOL,
+  }) as any;
+const SCHOOL_ROLES: Record<string, string[]> = { 'principal-1': ['Principal'], 'accountant-1': ['Accountant'] };
+
+/** Service errors as the API would answer them. */
+async function refusals<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (e instanceof HttpException) {
+      const body = e.getResponse() as { code?: string };
+      throw new RehearsalRefusal(e.getStatus(), typeof body === 'object' ? body?.code : undefined, `${e.getStatus()} ${typeof body === 'object' ? body?.code : body}`);
+    }
+    throw e;
+  }
+}
+
+class ServiceDriver implements RehearsalDriver {
+  constructor(
+    readonly doc: DynamoDBDocumentClient,
+    readonly fees: FeeStructuresService,
+    readonly invoices: InvoicesService,
+    readonly payments: PaymentsService,
+    readonly accounts: StudentAccountsService,
+    readonly roles: ReadonlySet<Role>,
+  ) {}
+
+  has(role: Role): boolean {
+    return this.roles.has(role);
+  }
+
+  async listFeeStructureNames(academicYear: string): Promise<string[]> {
+    const page = await this.fees.list(SCHOOL, ctx('admin'), { academicYear, limit: 100 });
+    return page.items.map((f) => f.name);
+  }
+
+  createFeeStructure(input: FeeStructureInput): Promise<{ id: string }> {
+    return refusals(() =>
+      this.fees.create(SCHOOL, { ...input, currency: 'NPR', taxRate: 0, taxType: 'none', gradeLevels: [], enrollmentTypes: [] } as any, ctx('admin')),
+    );
+  }
+
+  async deleteFeeStructure(id: string): Promise<void> {
+    await refusals(() => this.fees.delete(SCHOOL, id, ctx('admin')));
+  }
+
+  bulkGenerate(input: BulkGenerateInput): Promise<BulkGenerateOutput> {
+    return refusals(() => this.invoices.generateBulk(SCHOOL, { selectionMode: 'students', ...input }, ctx('admin')));
+  }
+
+  issueInvoices(invoiceIds: string[]): Promise<{ issued: number; failed: number }> {
+    return refusals(() => this.invoices.bulkIssue(SCHOOL, invoiceIds, ctx('admin')));
+  }
+
+  async listInvoices(studentId: string): Promise<InvoiceView[]> {
+    const page = await this.invoices.list(SCHOOL, ctx('admin'), { studentId, limit: 100 } as any);
+    return page.items as unknown as InvoiceView[];
+  }
+
+  async getAccount(studentId: string): Promise<AccountView | undefined> {
+    const page = await this.accounts.list(SCHOOL, ctx('admin'), { studentId } as any);
+    return page.items[0] as unknown as AccountView | undefined;
+  }
+
+  recordPayment(input: PaymentInput): Promise<PaymentView> {
+    return refusals(() => this.payments.recordManualPayment(SCHOOL, input as any, ctx('admin'))) as Promise<PaymentView>;
+  }
+
+  async loadBooks(): Promise<BooksSnapshot> {
+    const rows = await loadRows(this.doc, { table: TABLE, region: 'local', tenant: TENANT, allTenants: false } as never);
+    return {
+      accounts: rows.BILLING_ACCOUNT as any,
+      invoices: rows.INVOICE as any,
+      ledger: rows.LEDGER_ENTRY as any,
+      creditNotes: rows.CREDIT_NOTE as any,
+      payments: rows.PAYMENT as any,
+    };
+  }
+}
+
+describe('finance term rehearsal on DynamoDB Local (FIN-10.1)', () => {
+  let raw: DynamoDBClient;
+  let doc: DynamoDBDocumentClient;
+  let driver: ServiceDriver;
+
+  beforeAll(async () => {
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    raw = new DynamoDBClient({ endpoint: ENDPOINT, region: 'us-east-1', credentials: { accessKeyId: 'test', secretAccessKey: 'test' } });
+    try {
+      await raw.send(new ListTablesCommand({ Limit: 1 }));
+    } catch (error) {
+      throw new Error(`Local DynamoDB is not reachable at ${ENDPOINT}: ${(error as Error).message}`);
+    }
+    const gsi = (n: number) => ({
+      IndexName: `GSI${n}`,
+      KeySchema: [
+        { AttributeName: `gsi${n}pk`, KeyType: 'HASH' as const },
+        { AttributeName: `gsi${n}sk`, KeyType: 'RANGE' as const },
+      ],
+      Projection: { ProjectionType: 'ALL' as const },
+    });
+    await raw.send(
+      new CreateTableCommand({
+        TableName: TABLE,
+        BillingMode: 'PAY_PER_REQUEST',
+        KeySchema: [
+          { AttributeName: 'tenantId', KeyType: 'HASH' },
+          { AttributeName: 'entityKey', KeyType: 'RANGE' },
+        ],
+        AttributeDefinitions: [
+          { AttributeName: 'tenantId', AttributeType: 'S' },
+          { AttributeName: 'entityKey', AttributeType: 'S' },
+          ...[1, 2].flatMap((n) => [
+            { AttributeName: `gsi${n}pk`, AttributeType: 'S' as const },
+            { AttributeName: `gsi${n}sk`, AttributeType: 'S' as const },
+          ]),
+        ],
+        GlobalSecondaryIndexes: [gsi(1), gsi(2)],
+      }),
+    );
+    doc = DynamoDBDocumentClient.from(raw, { marshallOptions: { removeUndefinedValues: true } });
+    process.env.TABLE_NAME = TABLE;
+    const ddb = new DynamoDBClientService();
+    jest.spyOn(ddb, 'getClient').mockResolvedValue(doc);
+    jest.spyOn(ddb, 'getSystemClient').mockReturnValue(doc);
+
+    const identity = financeIdentityStub({
+      getStudentInfo: jest.fn(async (id: string) => ({
+        studentId: id, schoolId: SCHOOL, firstName: 'Rehearsal', lastName: `Student ${STUDENTS.indexOf(id) + 1}`, gradeLevel: '5',
+      })),
+      getSchoolName: jest.fn().mockResolvedValue('Rehearsal School'),
+      validateSchoolExists: jest.fn().mockResolvedValue(true),
+      getSchoolDetails: jest.fn().mockResolvedValue(null),
+      getAcademicYears: jest.fn().mockResolvedValue([{ yearId: YEAR_ID, name: '2083', startDate: '2026-04-14', endDate: '2027-04-13' }]),
+      getSchoolRoles: jest.fn(async (userId: string) => SCHOOL_ROLES[userId] ?? []),
+    });
+    const events = financeEventsStub();
+    const logo = { optimize: jest.fn(async (u: any) => u) } as any;
+    const fees = new FeeStructuresService(ddb, events, identity);
+    const accounts = new StudentAccountsService(ddb, identity);
+    const sequence = new SequenceService();
+    const invoices = new InvoicesService(
+      ddb, events, identity,
+      { getCurrency: jest.fn().mockResolvedValue('NPR'), getSettings: jest.fn().mockResolvedValue(null) } as any,
+      sequence, fees, accounts, logo,
+    );
+    const payments = new PaymentsService(
+      ddb, events, sequence, invoices, accounts,
+      { hasAdapter: jest.fn().mockReturnValue(false) } as any,
+      { getEntity: jest.fn().mockResolvedValue(null) } as any,
+      identity, logo,
+    );
+    driver = new ServiceDriver(doc, fees, invoices, payments, accounts, new Set<Role>(['admin', 'principal', 'accountant']));
+  });
+
+  afterAll(async () => {
+    try {
+      await raw?.send(new DeleteTableCommand({ TableName: TABLE }));
+    } catch {
+      // best-effort cleanup
+    }
+    raw?.destroy();
+    jest.restoreAllMocks();
+  });
+
+  const books = async () => {
+    for (const studentId of STUDENTS) {
+      if (!(await driver.getAccount(studentId))) continue;
+      await assertBooks({ doc, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId });
+    }
+  };
+
+  const rehearsal = (runId = newRunId()) =>
+    new Rehearsal(driver, {
+      runId,
+      schoolId: SCHOOL,
+      studentIds: STUDENTS,
+      academicYear: '2083',
+      academicYearId: YEAR_ID,
+      today: localIsoDate(STUB_TIME_ZONE),
+      afterStep: books,
+      log: () => {},
+    });
+
+  it('setup, bulk bill and collect: every step passes and reconciles to zero', async () => {
+    const r = rehearsal();
+    const summary = await r.run();
+
+    expect(summary.steps.filter((s) => s.status !== 'PASS')).toEqual([]);
+    expect(summary.result).toBe('PASS');
+    expect(summary.counts).toMatchObject({
+      feeStructures: 2, invoicesGenerated: 3, invoicesIssued: 3, paymentsCash: 1, paymentsCheque: 1, paymentsFamily: 1,
+    });
+    expect(summary.totals.billed).toBe(3 * 5200);
+    const [a, b, c] = STUDENTS;
+    expect((await r.account(a)).balance).toBe(0);
+    expect((await r.account(b)).balance).toBe(5200 - 2600);
+    expect((await r.account(c)).balance).toBe(0);
+    expect(summary.totals.collected).toBe(5200 + 2080 + 3120 + 2600);
+    expect(await driver.listFeeStructureNames('2083')).toEqual([]);
+  });
+
+  it('a run id already used at the school is refused before anything is written', async () => {
+    const runId = newRunId();
+    const first = rehearsal(runId);
+    await first.setup();
+    const before = (await driver.loadBooks()).invoices.length;
+
+    const again = rehearsal(runId);
+    const summary = await again.run();
+    expect(summary.result).toBe('FAIL');
+    expect(summary.steps[0]).toMatchObject({ status: 'FAIL', detail: expect.stringContaining('already been used') });
+    expect((await driver.loadBooks()).invoices.length).toBe(before);
+  });
+});
