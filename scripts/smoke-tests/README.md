@@ -50,12 +50,27 @@ ACADEMIC_YEAR_ID="<yearId>" \
 npx ts-node scripts/smoke-tests/finance-e2e-comprehensive.ts
 ```
 
-## Finance term rehearsal (`finance-term-rehearsal.ts`, FIN-10.1)
+## Finance term rehearsal (`finance-term-rehearsal.ts`, FIN-10.1, FIN-10.2)
 
 One term's money end to end: fee structures → bulk bill → collect (cash, a
-cheque, one family payment across two students), with `reconcile()` over the
-rehearsal students' rows after every step. Any violation, or a balance that did
-not move by the step's amount, fails the run.
+cheque, one family payment across two students) → corrections (charge
+adjustment, a `return_money` and a `price_reduced` refund, a void, a write-off,
+an opening balance set and revised downward with `confirmExistingHistory` and a
+note) → statements. `reconcile()` runs over the rehearsal students' rows after
+every step. Any violation, or a balance that did not move by the step's amount,
+fails the run. From the corrections on, every step also checks each student's
+statement: the FIN-8.1 breakdown identities, closing balance = account balance,
+and a regenerated statement repeating the same figures.
+
+- **Roles.** Concessions run as the TenantAdmin (`APPROVER_REQUIRED`); the
+  write-off runs as the Principal when `PRINCIPAL_TOKEN` is set. With
+  `ACCOUNTANT_TOKEN` set, each concession is first tried as the Accountant and
+  must be refused with 403 `APPROVER_REQUIRED`. Without it those checks are
+  skipped loudly (test users: #826); `REQUIRE_SECOND_ROLES=1` fails instead.
+- **Charge adjustments.** The script probes `FINANCE_CHARGE_ADJUSTMENTS_ENABLED`
+  without writing. While it is off, the adjustment and the `price_reduced`
+  refund are skipped loudly; `REQUIRE_CHARGE_ADJUSTMENTS=1` fails instead.
+- Refund approval (Sprint 7) is not exercised.
 
 - **Tag-gated.** The tenant of `TENANT_ADMIN_TOKEN` must carry `tenantTag`
   `internal-dev` or `internal-dev-rehearsal` in its identity METADATA row

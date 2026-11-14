@@ -17,6 +17,9 @@ import {
   sanitiseDetail,
   scopeBooks,
   stableKey,
+  statementErrors,
+  statementFigures,
+  type StatementView,
   type BooksSnapshot,
   type RehearsalDriver,
   type RehearsalSummary,
@@ -269,5 +272,65 @@ describe('parseArgs', () => {
   it('refuses fewer than three students and a malformed run id', () => {
     expect(() => parseArgs(['--school', 's', '--students', 'a,b', '--academic-year', '1', '--academic-year-id', 'y'])).toThrow(/three/);
     expect(() => parseArgs([...base, '--run-id', 'bad'])).toThrow(/reh-/);
+  });
+});
+
+describe('statementErrors', () => {
+  const good: StatementView = {
+    previousBalance: 1000,
+    periodCharges: 5200 - 500 - 2080,
+    periodPayments: 7800 - 2080 - 1000,
+    closingBalance: 1000 + (5200 - 500 - 2080) - (7800 - 2080 - 1000),
+    grossCharges: 5200,
+    adjustments: -500,
+    writeOffs: -2080,
+    grossReceipts: 7800,
+    creditAdjustments: 0,
+    voids: -2080,
+    refunds: -1000,
+    lines: [
+      { debit: 5200 - 500 - 2080, credit: 0, balance: 1000 + 2620 },
+      { debit: 0, credit: 4720, balance: 1000 + 2620 - 4720 },
+    ],
+    truncated: false,
+  };
+
+  it('passes a statement whose breakdown, lines and closing agree with the account', () => {
+    expect(statementErrors(good, -1100)).toEqual([]);
+  });
+
+  it('names each broken identity', () => {
+    expect(statementErrors({ ...good, writeOffs: -2000 }, -1100)).toEqual([expect.stringContaining('periodCharges')]);
+    expect(statementErrors({ ...good, refunds: 0 }, -1100)).toEqual([expect.stringContaining('periodPayments')]);
+    expect(statementErrors(good, 0)).toEqual([expect.stringContaining('account balance')]);
+    expect(statementErrors({ ...good, truncated: true }, -1100)).toEqual(['the statement is truncated']);
+    expect(statementErrors({ ...good, lines: good.lines.slice(0, 1) }, -1100).join()).toMatch(/lines add up/);
+  });
+
+  it('refuses a statement without the Sprint 8 breakdown', () => {
+    const { voids: _v, ...old } = good;
+    expect(statementErrors(old as StatementView, -1100).join()).toMatch(/predates FIN-8.1/);
+  });
+
+  it('a regenerated statement must repeat the figures, not the generation time', () => {
+    expect(statementFigures({ ...good, generatedAt: 'x' } as never)).toBe(statementFigures({ ...good, generatedAt: 'y' } as never));
+    expect(statementFigures({ ...good, closingBalance: 1 })).not.toBe(statementFigures(good));
+  });
+});
+
+describe('HttpDriver.chargeAdjustmentsEnabled', () => {
+  const answer = (code: string) =>
+    new HttpDriver({
+      base: 'https://x',
+      schoolId: 's',
+      tokens: { admin: 'jwt' },
+      books: jest.fn(),
+      fetchImpl: (async () => ({ ok: false, status: 404, text: async () => JSON.stringify({ code }) })) as never,
+    });
+
+  it('reads the switch from the 404 code of a note that does not exist', async () => {
+    await expect(answer('CHARGE_ADJUSTMENTS_DISABLED').chargeAdjustmentsEnabled()).resolves.toBe(false);
+    await expect(answer('CREDIT_NOTE_NOT_FOUND').chargeAdjustmentsEnabled()).resolves.toBe(true);
+    await expect(answer('SOMETHING_ELSE').chargeAdjustmentsEnabled()).rejects.toBeInstanceOf(RehearsalRefusal);
   });
 });

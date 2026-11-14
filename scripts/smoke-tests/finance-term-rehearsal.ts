@@ -1,15 +1,32 @@
 /// <reference types="node" />
 /**
- * Finance term rehearsal (FIN-10.1): one term's money, end to end, with the
- * books reconciled after every step.
+ * Finance term rehearsal (FIN-10.1, FIN-10.2): one term's money, end to end,
+ * with the books reconciled after every step.
  *
- *   setup       two fee structures for the term, labelled with the run id
- *   bulk bill   one bulk-generate for the rehearsal students, then issue the drafts
- *   collect     a cash payment, a cheque, and one family payment across two students
+ *   setup        two fee structures for the term, labelled with the run id
+ *   bulk bill    one bulk-generate for the rehearsal students, then issue the drafts
+ *   collect      a cash payment, a cheque, and one family payment across two students
+ *   corrections  a charge adjustment, a refund in each mode (return_money,
+ *                price_reduced), a void, a write-off, an opening balance set and
+ *                revised downward (with the history confirmation and a note)
+ *   statements   every rehearsal student's statement, generated twice
  *
  * After every step `reconcile()` (scripts/operations/finance-balance-reconciliation.ts)
  * runs over the rehearsal students' rows and any violation fails the run, as
- * does a balance that did not move by the step's amount.
+ * does a balance that did not move by the step's amount. From the corrections
+ * on, every step also checks each student's statement: the Sprint 8 breakdown
+ * identities, the closing balance against the account, and that a
+ * regenerated statement gives the same figures.
+ *
+ * Roles. Concessions (adjustment, price-reduced refund, write-off) need a
+ * Principal or a TenantAdmin (APPROVER_REQUIRED): they run as the TenantAdmin,
+ * and the write-off as the Principal when PRINCIPAL_TOKEN is set. With
+ * ACCOUNTANT_TOKEN set, each concession is first tried as the Accountant and
+ * must be refused with 403 APPROVER_REQUIRED. A step that needs a role whose
+ * token is missing is skipped loudly (test users: #826); REQUIRE_SECOND_ROLES=1
+ * makes that a failure. Steps that need FINANCE_CHARGE_ADJUSTMENTS_ENABLED are
+ * skipped loudly while it is off (REQUIRE_CHARGE_ADJUSTMENTS=1 fails instead).
+ * Refund approval (Sprint 7) is not exercised.
  *
  * It writes through the API, like every other finance smoke. The books are read
  * from DynamoDB with Query on the token's tenant partition only, the same read
@@ -37,6 +54,8 @@
  * Owner run (internal-dev only, after the human gate; nothing is committed):
  *   export EDFORGE_API_BASE=<api gateway invoke url>
  *   export TENANT_ADMIN_TOKEN=<TenantAdmin ID token>
+ *   export PRINCIPAL_TOKEN=<Principal ID token>        # optional
+ *   export ACCOUNTANT_TOKEN=<Accountant ID token>      # optional
  *   AWS_PROFILE=<profile> npx ts-node --compiler-options '{"module":"commonjs"}' \
  *     scripts/smoke-tests/finance-term-rehearsal.ts \
  *     --school <schoolId> --students <id>,<id>,<id> \
@@ -210,6 +229,29 @@ export interface PaymentView {
   status: string;
 }
 
+export interface StatementView {
+  previousBalance: number;
+  periodCharges: number;
+  periodPayments: number;
+  closingBalance: number;
+  grossCharges?: number;
+  adjustments?: number;
+  writeOffs?: number;
+  grossReceipts?: number;
+  creditAdjustments?: number;
+  voids?: number;
+  refunds?: number;
+  lines: Array<{ debit: number; credit: number; balance: number }>;
+  truncated: boolean;
+}
+
+export interface OpeningBalanceInput {
+  amount: number;
+  asOf: string;
+  note: string;
+  confirmExistingHistory?: boolean;
+}
+
 export interface BooksSnapshot {
   accounts: AccountRow[];
   invoices: InvoiceRow[];
@@ -228,6 +270,17 @@ export interface RehearsalDriver {
   listInvoices(studentId: string): Promise<InvoiceView[]>;
   getAccount(studentId: string): Promise<AccountView | undefined>;
   recordPayment(input: PaymentInput): Promise<PaymentView>;
+  chargeAdjustmentsEnabled(): Promise<boolean>;
+  adjustCharge(as: Role, invoiceId: string, input: { amount: number; reason: string; idempotencyKey: string }): Promise<void>;
+  refund(
+    as: Role,
+    paymentId: string,
+    input: { amount: number; reason: string; idempotencyKey: string; mode: 'return_money' | 'price_reduced' },
+  ): Promise<void>;
+  voidPayment(as: Role, paymentId: string, reason: string): Promise<void>;
+  setInvoiceStatus(as: Role, invoiceId: string, status: string, reason: string): Promise<void>;
+  setOpeningBalance(as: Role, accountId: string, input: OpeningBalanceInput, idempotencyKey: string): Promise<void>;
+  getStatement(accountId: string): Promise<StatementView>;
   /** The tenant's finance rows; the rehearsal scopes them to its students. */
   loadBooks(): Promise<BooksSnapshot>;
 }
@@ -275,6 +328,55 @@ export function sameMoney(a: number, b: number): boolean {
   return Math.abs(money(a) - money(b)) < 0.005;
 }
 
+const BREAKDOWN = ['grossCharges', 'adjustments', 'writeOffs', 'grossReceipts', 'creditAdjustments', 'voids', 'refunds'] as const;
+
+/**
+ * What is wrong with one statement, given the account's balance today:
+ *
+ *   periodCharges  = grossCharges + adjustments + writeOffs        (FIN-8.1)
+ *   periodPayments = grossReceipts + creditAdjustments + voids + refunds
+ *   closingBalance = previousBalance + periodCharges − periodPayments
+ *   Σ lines = the period's charges and payments; the last line ends at closing
+ *   closingBalance = account.balance (the statement runs through today)
+ */
+export function statementErrors(st: StatementView, accountBalance: number): string[] {
+  const out: string[] = [];
+  if (st.truncated) out.push('the statement is truncated');
+  const missing = BREAKDOWN.filter((k) => typeof st[k] !== 'number');
+  if (missing.length) return [...out, `the statement has no breakdown (${missing.join(', ')}); the server predates FIN-8.1`];
+  const b = st as Required<StatementView>;
+  if (!sameMoney(st.periodCharges, b.grossCharges + b.adjustments + b.writeOffs)) {
+    out.push(`periodCharges ${st.periodCharges} != grossCharges + adjustments + writeOffs ${money(b.grossCharges + b.adjustments + b.writeOffs)}`);
+  }
+  if (!sameMoney(st.periodPayments, b.grossReceipts + b.creditAdjustments + b.voids + b.refunds)) {
+    out.push(
+      `periodPayments ${st.periodPayments} != grossReceipts + creditAdjustments + voids + refunds ` +
+        `${money(b.grossReceipts + b.creditAdjustments + b.voids + b.refunds)}`,
+    );
+  }
+  if (!sameMoney(st.closingBalance, st.previousBalance + st.periodCharges - st.periodPayments)) {
+    out.push(`closingBalance ${st.closingBalance} != previous + charges − payments`);
+  }
+  const debits = st.lines.reduce((s, l) => s + l.debit, 0);
+  const credits = st.lines.reduce((s, l) => s + l.credit, 0);
+  if (!sameMoney(debits, st.periodCharges) || !sameMoney(credits, st.periodPayments)) {
+    out.push(`the lines add up to ${money(debits)} / ${money(credits)}, not the period totals`);
+  }
+  const last = st.lines[st.lines.length - 1];
+  if (last && !sameMoney(last.balance, st.closingBalance)) out.push(`the last line ends at ${last.balance}, not ${st.closingBalance}`);
+  if (!sameMoney(st.closingBalance, accountBalance)) out.push(`closingBalance ${st.closingBalance} != account balance ${accountBalance}`);
+  return out;
+}
+
+/** The figures a regenerated statement must repeat (audit §13 invariant 10). */
+export function statementFigures(st: StatementView): string {
+  return JSON.stringify([
+    st.previousBalance, st.periodCharges, st.periodPayments, st.closingBalance,
+    ...BREAKDOWN.map((k) => st[k] ?? null),
+    st.lines.map((l) => [l.debit, l.credit, l.balance]),
+  ]);
+}
+
 // ---------------------------------------------------------------------------
 // Plan
 // ---------------------------------------------------------------------------
@@ -292,6 +394,15 @@ export function chequePart(amountDue: number): number {
 export function familyLegs(dueA: number, dueB: number): { a: number; b: number } {
   return { a: money(dueA), b: Math.max(1, Math.floor(dueB / 2)) };
 }
+
+/** The corrections, in whole rupees. */
+export const CORRECTIONS = {
+  adjustment: 500,
+  refundReturnMoney: 600,
+  refundPriceReduced: 400,
+  openingRaise: 3000,
+  openingLower: 1000,
+} as const;
 
 export function isoDaysFrom(day: string, days: number): string {
   const d = new Date(`${day}T00:00:00Z`);
@@ -400,6 +511,10 @@ export interface RehearsalOptions {
   /** The school's calendar day. */
   today: string;
   keepFees?: boolean;
+  /** A skipped role step fails the run instead (REQUIRE_SECOND_ROLES=1). */
+  requireSecondRoles?: boolean;
+  /** Charge adjustments off fails the run instead of skipping (REQUIRE_CHARGE_ADJUSTMENTS=1). */
+  requireChargeAdjustments?: boolean;
   /** Called after every step's books check, e.g. for `assertBooks` in the integration test. */
   afterStep?: (step: string) => Promise<void>;
   log?: (line: string) => void;
@@ -463,7 +578,13 @@ export class Rehearsal {
     this.log(`\n== ${name}`);
   }
 
-  skip(step: string, why: string): void {
+  skip(step: string, why: string, required = false): void {
+    if (required) {
+      this.summary.steps.push({ phase: this.phase, step, status: 'FAIL', detail: `required, but ${why}`, violations: 0 });
+      this.summary.result = 'FAIL';
+      this.log(`  [FAIL] ${step}: required, but ${why}`);
+      return;
+    }
     this.summary.steps.push({ phase: this.phase, step, status: 'SKIP', detail: why, violations: 0 });
     this.log(`  [SKIP] ${step}: ${why}`);
     this.log('  !!!!! SKIPPED — this step did not run; the rehearsal is incomplete without it !!!!!');
@@ -665,6 +786,206 @@ export class Rehearsal {
     return cash && cheque && family;
   }
 
+  // --- FIN-10.2 -------------------------------------------------------------
+
+  /** Every rehearsal student's statement holds its identities and regenerates the same. */
+  async checkStatements(): Promise<void> {
+    for (const id of this.opts.studentIds) {
+      const account = await this.account(id);
+      const first = await this.driver.getStatement(account.id);
+      const errors = statementErrors(first, account.balance);
+      if (errors.length) throw new Error(`statement: ${errors.join('; ')}`);
+      const again = await this.driver.getStatement(account.id);
+      if (statementFigures(again) !== statementFigures(first)) throw new Error('a regenerated statement gave different figures');
+    }
+  }
+
+  /** A step whose books check also covers the statements. */
+  private stepWithStatements(step: string, fn: () => Promise<string>): Promise<boolean> {
+    return this.step(step, async () => {
+      const detail = await fn();
+      await this.checkStatements();
+      return detail;
+    });
+  }
+
+  /** With ACCOUNTANT_TOKEN, a concession tried as the Accountant must be refused and change nothing. */
+  async accountantRefused(step: string, action: string, studentId: string, fn: () => Promise<void>): Promise<boolean> {
+    if (!this.driver.has('accountant')) {
+      this.skip(step, 'ACCOUNTANT_TOKEN is not set (#826)', this.opts.requireSecondRoles);
+      return !this.opts.requireSecondRoles;
+    }
+    return this.step(step, async () => {
+      await this.expectBalances({ [studentId]: 0 }, async () => {
+        try {
+          await fn();
+        } catch (e) {
+          if (e instanceof RehearsalRefusal && e.status === 403 && e.code === 'APPROVER_REQUIRED') return;
+          throw e;
+        }
+        throw new Error(`the Accountant was allowed a ${action}`);
+      });
+      return `403 APPROVER_REQUIRED (${action})`;
+    });
+  }
+
+  async corrections(): Promise<boolean> {
+    this.beginPhase('Corrections');
+    const [a, b, c] = this.opts.studentIds;
+    const { cash, cheque } = this.state.payments;
+    if (!cash || !cheque) throw new Error('corrections need the collection payments');
+    let ok = true;
+
+    const adjustments = await this.driver.chargeAdjustmentsEnabled();
+    if (!adjustments) {
+      const why = 'FINANCE_CHARGE_ADJUSTMENTS_ENABLED is off on the server';
+      this.skip('Charge adjustment', why, this.opts.requireChargeAdjustments);
+      this.skip('Refund, price_reduced', why, this.opts.requireChargeAdjustments);
+      if (this.opts.requireChargeAdjustments) ok = false;
+    } else {
+      const invB = await this.invoiceOf(b);
+      const amount = Math.min(CORRECTIONS.adjustment, Math.floor(invB.amountDue));
+      const body = { amount, reason: `${this.label} adjustment`, idempotencyKey: this.key('adjustment') };
+      ok = (await this.accountantRefused('Charge adjustment refused to an Accountant', 'charge_adjustment', b, () =>
+        this.driver.adjustCharge('accountant', invB.id, { ...body, idempotencyKey: this.key('adjustment-accountant') }),
+      )) && ok;
+      ok = (await this.stepWithStatements('Charge adjustment (TenantAdmin), retried once', async () => {
+        await this.expectBalances({ [b]: -amount }, async () => {
+          await this.driver.adjustCharge('admin', invB.id, body);
+          await this.driver.adjustCharge('admin', invB.id, body);
+        });
+        const after = await this.invoiceOf(b);
+        if (!sameMoney((after.amountCredited ?? 0) - (invB.amountCredited ?? 0), amount)) {
+          throw new Error(`amountCredited moved by ${money((after.amountCredited ?? 0) - (invB.amountCredited ?? 0))}`);
+        }
+        this.count('chargeAdjustments');
+        this.total('adjusted', amount);
+        return `lowered ${money(amount).toFixed(2)}; the retry posted nothing`;
+      })) && ok;
+    }
+
+    ok = (await this.stepWithStatements('Refund, return_money: the charge stands', async () => {
+      const amount = CORRECTIONS.refundReturnMoney;
+      await this.expectBalances({ [c]: amount }, () =>
+        this.driver.refund('admin', cash.id, {
+          amount, reason: `${this.label} return money`, idempotencyKey: this.key('refund-return'), mode: 'return_money',
+        }),
+      );
+      const inv = await this.invoiceOf(c);
+      if (inv.status !== 'partially_paid' || !sameMoney(inv.amountDue, amount)) {
+        throw new Error(`the invoice is '${inv.status}' owing ${inv.amountDue}; expected ${amount} due again`);
+      }
+      this.count('refundsReturnMoney');
+      this.total('refunded', amount);
+      return `refunded ${amount.toFixed(2)}, due again`;
+    })) && ok;
+
+    if (adjustments) {
+      const amount = CORRECTIONS.refundPriceReduced;
+      const body = { amount, reason: `${this.label} price reduced`, mode: 'price_reduced' as const };
+      ok = (await this.accountantRefused('Refund, price_reduced, refused to an Accountant', 'price_reduced_refund', c, () =>
+        this.driver.refund('accountant', cash.id, { ...body, idempotencyKey: this.key('refund-price-accountant') }),
+      )) && ok;
+      ok = (await this.stepWithStatements('Refund, price_reduced (TenantAdmin): the balance is unchanged', async () => {
+        const before = await this.invoiceOf(c);
+        await this.expectBalances({ [c]: 0 }, () =>
+          this.driver.refund('admin', cash.id, { ...body, idempotencyKey: this.key('refund-price') }),
+        );
+        const after = await this.invoiceOf(c);
+        if (!sameMoney((after.amountCredited ?? 0) - (before.amountCredited ?? 0), amount) || !sameMoney(after.amountDue, before.amountDue)) {
+          throw new Error(`credited ${money((after.amountCredited ?? 0) - (before.amountCredited ?? 0))}, due ${before.amountDue} → ${after.amountDue}`);
+        }
+        this.count('refundsPriceReduced');
+        this.total('refunded', amount);
+        this.total('adjusted', amount);
+        return `refunded ${amount.toFixed(2)} and lowered the charge by it`;
+      })) && ok;
+    }
+
+    ok = (await this.stepWithStatements('Void: the cheque bounced', async () => {
+      await this.expectBalances({ [a]: cheque.amount }, () => this.driver.voidPayment('admin', cheque.id, `${this.label} cheque returned`));
+      const inv = await this.invoiceOf(a);
+      if (inv.status !== 'partially_paid') throw new Error(`the invoice is '${inv.status}' after the void`);
+      this.count('voids');
+      this.total('voided', cheque.amount);
+      return `voided ${money(cheque.amount).toFixed(2)}`;
+    })) && ok;
+
+    const invA = await this.invoiceOf(a);
+    ok = (await this.accountantRefused('Write-off refused to an Accountant', 'write_off', a, () =>
+      this.driver.setInvoiceStatus('accountant', invA.id, 'written_off', `${this.label} write-off`),
+    )) && ok;
+    const writer: Role = this.driver.has('principal') ? 'principal' : 'admin';
+    if (writer === 'admin') this.log('  note: PRINCIPAL_TOKEN is not set; the write-off runs as the TenantAdmin');
+    ok = (await this.stepWithStatements(`Write-off of the unpaid remainder (${writer === 'principal' ? 'Principal' : 'TenantAdmin'})`, async () => {
+      const due = invA.amountDue;
+      await this.expectBalances({ [a]: -due }, () => this.driver.setInvoiceStatus(writer, invA.id, 'written_off', `${this.label} write-off`));
+      const inv = await this.invoiceOf(a);
+      if (inv.status !== 'written_off' || !sameMoney(inv.amountDue, 0)) throw new Error(`the invoice is '${inv.status}' owing ${inv.amountDue}`);
+      this.count('writeOffs');
+      this.total('writtenOff', due);
+      return `wrote off ${money(due).toFixed(2)}`;
+    })) && ok;
+
+    ok = (await this.openingBalance(c)) && ok;
+    return ok;
+  }
+
+  async openingBalance(studentId: string): Promise<boolean> {
+    const account = await this.account(studentId);
+    const current = account.openingBalance ?? 0;
+    const raised = money(current + CORRECTIONS.openingRaise);
+    const lowered = money(raised - CORRECTIONS.openingLower);
+    const asOf = isoDaysFrom(this.opts.today, -30);
+    const note = `${this.label} previous dues`;
+
+    const refused = await this.step('Opening balance on an account with history needs the confirmation', async () => {
+      await this.expectBalances({ [studentId]: 0 }, async () => {
+        try {
+          await this.driver.setOpeningBalance('admin', account.id, { amount: raised, asOf, note }, this.key('opening-unconfirmed'));
+        } catch (e) {
+          if (e instanceof RehearsalRefusal && e.code === 'OPENING_BALANCE_HAS_HISTORY') return;
+          throw e;
+        }
+        throw new Error('an opening balance was set on an account with history without the confirmation');
+      });
+      return 'refused OPENING_BALANCE_HAS_HISTORY';
+    });
+    const set = await this.stepWithStatements('Opening balance set, with the history confirmation and a note', async () => {
+      await this.expectBalances({ [studentId]: CORRECTIONS.openingRaise }, () =>
+        this.driver.setOpeningBalance('admin', account.id, { amount: raised, asOf, note, confirmExistingHistory: true }, this.key('opening-set')),
+      );
+      this.count('openingBalanceChanges');
+      this.total('openingBalanceNet', CORRECTIONS.openingRaise);
+      return `raised by ${CORRECTIONS.openingRaise.toFixed(2)}`;
+    });
+    if (!set) return false;
+    const revised = await this.stepWithStatements('Opening balance revised downward', async () => {
+      await this.expectBalances({ [studentId]: -CORRECTIONS.openingLower }, () =>
+        this.driver.setOpeningBalance(
+          'admin', account.id,
+          { amount: lowered, asOf, note: `${note}, revised`, confirmExistingHistory: true },
+          this.key('opening-revise'),
+        ),
+      );
+      const after = await this.account(studentId);
+      if (!sameMoney(after.openingBalance ?? 0, lowered)) throw new Error(`the opening balance reads ${after.openingBalance}`);
+      this.count('openingBalanceChanges');
+      this.total('openingBalanceNet', -CORRECTIONS.openingLower);
+      return `lowered by ${CORRECTIONS.openingLower.toFixed(2)}`;
+    });
+    return refused && revised;
+  }
+
+  async statements(): Promise<boolean> {
+    this.beginPhase('Statements');
+    return this.step('Regenerate every rehearsal statement', async () => {
+      await this.checkStatements();
+      this.count('statements', this.opts.studentIds.length);
+      return `${this.opts.studentIds.length} statements: breakdown identities hold, closing = balance, regenerated identically`;
+    });
+  }
+
   async cleanup(): Promise<void> {
     if (this.opts.keepFees || this.state.feeIds.length === 0) return;
     this.beginPhase('Cleanup');
@@ -674,9 +995,12 @@ export class Rehearsal {
     });
   }
 
-  /** FIN-10.1: setup through collection. */
+  /** Setup through collection (FIN-10.1), then corrections and statements (FIN-10.2). */
   async run(): Promise<RehearsalSummary> {
-    if ((await this.setup()) && (await this.bill())) await this.collect();
+    if ((await this.setup()) && (await this.bill()) && (await this.collect())) {
+      await this.corrections();
+      await this.statements();
+    }
     await this.cleanup();
     this.summary.finishedAt = new Date().toISOString();
     if (this.failed) this.summary.result = 'FAIL';
@@ -810,6 +1134,50 @@ export class HttpDriver implements RehearsalDriver {
     return this.as('admin')('POST', `${this.s}/payments/manual`, input, { 'Idempotency-Key': input.idempotencyKey });
   }
 
+  async chargeAdjustmentsEnabled(): Promise<boolean> {
+    // A note that does not exist answers 404 either way; the code says whether the switch is on. Nothing is written.
+    try {
+      await this.as('admin')('POST', `${this.s}/credit-notes/${stableKey('probe', 'credit-note')}/apply`, {
+        invoiceId: stableKey('probe', 'invoice'),
+        amount: 1,
+        idempotencyKey: stableKey('probe', String(Date.now())),
+      });
+    } catch (e) {
+      if (e instanceof RehearsalRefusal && e.status === 404 && e.code === 'CHARGE_ADJUSTMENTS_DISABLED') return false;
+      if (e instanceof RehearsalRefusal && e.status === 404 && e.code === 'CREDIT_NOTE_NOT_FOUND') return true;
+      throw e;
+    }
+    throw new Error('the charge-adjustment probe was answered with success');
+  }
+
+  async adjustCharge(as: Role, invoiceId: string, input: { amount: number; reason: string; idempotencyKey: string }): Promise<void> {
+    await this.as(as)('POST', `${this.s}/invoices/${invoiceId}/adjustments`, input);
+  }
+
+  async refund(
+    as: Role,
+    paymentId: string,
+    input: { amount: number; reason: string; idempotencyKey: string; mode: 'return_money' | 'price_reduced' },
+  ): Promise<void> {
+    await this.as(as)('POST', `${this.s}/payments/${paymentId}/refund`, input);
+  }
+
+  async voidPayment(as: Role, paymentId: string, reason: string): Promise<void> {
+    await this.as(as)('POST', `${this.s}/payments/${paymentId}/void`, { reason });
+  }
+
+  async setInvoiceStatus(as: Role, invoiceId: string, status: string, reason: string): Promise<void> {
+    await this.as(as)('PATCH', `${this.s}/invoices/${invoiceId}`, { status, reason });
+  }
+
+  async setOpeningBalance(as: Role, accountId: string, input: OpeningBalanceInput, idempotencyKey: string): Promise<void> {
+    await this.as(as)('PUT', `${this.s}/student-accounts/${accountId}/opening-balance`, input, { 'Idempotency-Key': idempotencyKey });
+  }
+
+  getStatement(accountId: string): Promise<StatementView> {
+    return this.as('admin')('GET', `${this.s}/student-accounts/${accountId}/statement`);
+  }
+
   loadBooks(): Promise<BooksSnapshot> {
     return this.cfg.books();
   }
@@ -913,6 +1281,8 @@ export async function main(argv: string[] = process.argv.slice(2), env: NodeJS.P
     academicYearId: args.academicYearId,
     today: localDay(args.timeZone),
     keepFees: args.keepFees,
+    requireSecondRoles: env.REQUIRE_SECOND_ROLES === '1',
+    requireChargeAdjustments: env.REQUIRE_CHARGE_ADJUSTMENTS === '1',
   });
   const summary = await rehearsal.run();
 
