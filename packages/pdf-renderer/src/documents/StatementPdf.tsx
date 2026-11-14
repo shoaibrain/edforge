@@ -30,7 +30,7 @@ import { KeyValueTable, type KeyValueEntry } from '../components/KeyValueTable';
 import { LedgerTable } from '../components/LedgerTable';
 import type { LedgerCell, LedgerColumn, LedgerRow } from '../components/ledger-layout';
 import { SignatureLine } from '../components/SignatureLine';
-import { t, type Lang } from '../core/i18n';
+import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
 import { formatDate, formatCurrency, type DateFormat } from '../core/format';
 import { contentHeightPt, contentWidthPt } from '../core/measure';
 import { pickFontFamily } from '../core/fonts';
@@ -236,7 +236,7 @@ function secondary(key: string, langs: readonly Lang[]): string | undefined {
 export const StatementPdf: React.FC<
   DocumentComponentProps<StatementDocumentData, StatementTemplateConfig>
 > = ({ data, template, branding, settings }) => {
-  const langs = template.labelLanguages;
+  const langs = resolveLabelLanguages(template.labelLanguages);
   const isDualLang = langs.length >= 2;
 
   const renderCurrency = (v: number): string =>

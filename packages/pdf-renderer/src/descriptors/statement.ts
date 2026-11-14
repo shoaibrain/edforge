@@ -16,6 +16,7 @@
  * an operator decision.
  */
 
+import { DEFAULT_LABEL_LANGUAGES } from '../core/i18n';
 import {
   StatementPdf,
   type StatementTemplateConfig,
@@ -47,7 +48,7 @@ function statementDefaults(archetype: Archetype, _locale: string): StatementTemp
     dateFormat: isPabson ? 'dual' : 'gregorian',
     numberFormat: isPabson ? 'south-asian' : 'western',
     currencyDisplay: 'iso-code',
-    labelLanguages: isPabson ? (['en', 'ne'] as const) : (['en'] as const),
+    labelLanguages: isPabson ? (['en', 'ne'] as const) : DEFAULT_LABEL_LANGUAGES,
     columns: {
       date: true,
       description: true,
