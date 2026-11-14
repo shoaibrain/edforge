@@ -6,11 +6,8 @@
  */
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, PutCommand } from '@aws-sdk/lib-dynamodb';
-import {
-  runReconciliation,
-  TRUNCATED_METRIC,
-  VIOLATIONS_METRIC,
-} from '../../../lib/finance-reconciliation/lambda/handler';
+import { runReconciliation } from '../../../lib/finance-reconciliation/lambda/handler';
+import { TRUNCATED_METRIC, VIOLATIONS_METRIC } from '../../../lib/finance-reconciliation/metrics';
 import { CHECKS } from '../../../lib/finance-reconciliation/reconcile';
 
 const ENDPOINT = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566';
