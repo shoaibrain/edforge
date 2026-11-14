@@ -213,4 +213,25 @@ describe('PaymentsSummaryService.getSummary', () => {
     expect(res.completed.amount).toBe(0.3);
     expect(res.netCollected).toBe(0.3);
   });
+
+  describe('a payment with an invalid paidAt', () => {
+    const rows = () => [
+      payment({ paymentId: 'ok', amount: 100 }),
+      payment({ paymentId: 'bad-paid', amount: 200, paidAt: 'not-a-date' }),
+      payment({ paymentId: 'bad-both', amount: 400, paidAt: 'not-a-date', createdAt: 'also-bad' }),
+    ];
+
+    it('is still counted when no range is given', async () => {
+      ddb.queryGSI.mockResolvedValueOnce({ items: rows(), hasMore: false });
+      const res = await service.getSummary(SCHOOL, ctx);
+      expect(res.completed).toEqual({ count: 3, amount: 700 });
+    });
+
+    it('falls back to createdAt in a range, and is skipped when neither date is valid', async () => {
+      ddb.queryGSI.mockResolvedValue({ items: [], hasMore: false });
+      ddb.queryGSI.mockResolvedValueOnce({ items: rows(), hasMore: false });
+      const res = await service.getSummary(SCHOOL, ctx, { from: '2026-11-01', to: '2026-11-30' });
+      expect(res.completed).toEqual({ count: 2, amount: 300 });
+    });
+  });
 });
