@@ -230,7 +230,9 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
   branding,
   settings,
 }) => {
-  const langs = template.labelLanguages;
+  // A stored template row can lack labelLanguages; fall back to the
+  // GENERIC descriptor default rather than failing every receipt.
+  const langs: readonly Lang[] = template.labelLanguages?.length ? template.labelLanguages : ['en'];
   const isDualLang = langs.length >= 2;
 
   const renderCurrency = (v: number): string =>
