@@ -21,6 +21,7 @@ import { grantApiBInvoke } from "../utilities/api-b-invoke";
 import { FinanceSchedules, FunctionsErrorsAlarm, apiFunctionEnvironment, scheduledFunctionEnvironment, workerFunctionEnvironment } from "./finance-schedules";
 import { ServiceJobsQueue, JobsDlqAlarm } from "./service-jobs-queue";
 import { FinanceReconciliation, parseTenantList } from "../finance-reconciliation/finance-reconciliation";
+import { FinanceErrorRateAlarm } from "./finance-alarms";
 import * as lambdaEventSources from "aws-cdk-lib/aws-lambda-event-sources";
 import { withApiBServiceUrls } from "../utilities/service-urls";
 import { API_B_URL_EXPORT } from "../utilities/function-names";
@@ -385,6 +386,11 @@ export class TenantTemplateStack extends cdk.Stack {
               description: "A finance function (HTTP, scheduled or worker) errored in the last 5 minutes. Check /aws/lambda/edforge-finance-*; a scheduled job that fails leaves its window un-run; a worker error leaves the job for the janitor.",
               functions: { api: svc.fn, scheduled: scheduled.fn, worker: worker.fn },
             });
+            // FIN-9.10 — the alarm budget is full: the error-rate alarm exists
+            // only once the owner opts in.
+            if (process.env.CDK_PARAM_FINANCE_ALARMS === "true") {
+              new FinanceErrorRateAlarm(this, "FinanceErrorRateAlarm", { tier: props.tier, operatorTopicArn: process.env.CDK_PARAM_OPERATOR_TOPIC_ARN });
+            }
           }
           TenantTemplateStack.applyServicePrincipalGrants(this, {
             info,
