@@ -58,6 +58,17 @@ describe('UsersService.searchUsers', () => {
     expect(decode(res.lastEvaluatedKey)).toEqual({ tenantId: 'tenant-a', entityKey: 'USER#a' });
   });
 
+  it('tenant-wide filter without a search: a read with a LastEvaluatedKey has more', async () => {
+    const { svc, query } = build();
+    const lek = Buffer.from(JSON.stringify({ tenantId: 'tenant-a', entityKey: 'USER#z' })).toString('base64');
+    query.mockResolvedValueOnce({ items: [SITA], hasMore: false, lastEvaluatedKey: lek });
+
+    const res = await svc.searchUsers(ctx, { status: 'active' }, 20);
+
+    expect(res.hasMore).toBe(true);
+    expect(decode(res.lastEvaluatedKey)).toEqual({ tenantId: 'tenant-a', entityKey: 'USER#z' });
+  });
+
   it('school path: hasMore comes with a cursor that resumes at the next user', async () => {
     const { svc, queryGSI, getItem } = build();
     const roles = { items: [{ userId: 'a' }, { userId: 'b' }], hasMore: false };
