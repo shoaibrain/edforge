@@ -321,6 +321,8 @@ export const StatementPdf: React.FC<
   );
 
   const b = data.breakdown;
+  // D-11: money the school holds for the family is a credit, not a negative due.
+  const closingKey = data.closingBalance < 0 ? 'credit' : 'totalDue';
   const totals = (
     <View style={styles.totals}>
       {template.totalsSection.showPreviousBalance && totalsRow('previousBalance', data.previousBalance)}
@@ -340,12 +342,12 @@ export const StatementPdf: React.FC<
         <Text
           style={[
             styles.totalsLabelDue,
-            { fontFamily: pickFontFamily(primary('totalDue', langs)) },
+            { fontFamily: pickFontFamily(primary(closingKey, langs)) },
           ]}
         >
-          {primary('totalDue', langs)}
+          {primary(closingKey, langs)}
         </Text>
-        <Text style={styles.totalsValueDue}>{renderCurrency(data.closingBalance)}</Text>
+        <Text style={styles.totalsValueDue}>{renderCurrency(Math.abs(data.closingBalance))}</Text>
       </View>
       {data.openingBalanceRemaining != null &&
         data.openingBalanceRemaining > 0 &&
