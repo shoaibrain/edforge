@@ -14,7 +14,7 @@ describe('FinanceSchedules (C3.4)', () => {
   it('creates the four schedules with their cron, Kathmandu time zone and the job input carrying the scheduled-time attribute', () => {
     const t = synth(true);
     t.resourceCountIs('AWS::Scheduler::Schedule', 4);
-    for (const [job, cron] of [['recurring-billing', 'cron(30 1 * * ? *)'], ['overdue-detection', 'cron(0 * * * ? *)'], ['billing-reconciliation', 'cron(30 * * * ? *)'], ['payment-sweep', 'cron(*/30 * * * ? *)']]) {
+    for (const [job, cron] of [['recurring-billing', 'cron(30 1 * * ? *)'], ['overdue-detection', 'cron(0 * * * ? *)'], ['unbilled-accounts-check', 'cron(30 * * * ? *)'], ['payment-sweep', 'cron(*/30 * * * ? *)']]) {
       t.hasResourceProperties('AWS::Scheduler::Schedule', Match.objectLike({
         ScheduleExpression: cron, ScheduleExpressionTimezone: 'Asia/Kathmandu',
         Target: Match.objectLike({ Input: `{"job":"${job}","scheduledTime":"<aws.scheduler.scheduled-time>"}` }),
@@ -27,7 +27,7 @@ describe('FinanceSchedules (C3.4)', () => {
     expect(Object.values(off.findResources('AWS::Scheduler::Schedule')).every((r) => r.Properties.State === 'DISABLED')).toBe(true);
     const on = synth(true);
     const states = Object.values(on.findResources('AWS::Scheduler::Schedule')).map((r) => [JSON.parse(r.Properties.Target.Input).job, r.Properties.State]);
-    expect(Object.fromEntries(states)).toEqual({ 'recurring-billing': 'ENABLED', 'overdue-detection': 'ENABLED', 'billing-reconciliation': 'ENABLED', 'payment-sweep': 'DISABLED' });
+    expect(Object.fromEntries(states)).toEqual({ 'recurring-billing': 'ENABLED', 'overdue-detection': 'ENABLED', 'unbilled-accounts-check': 'ENABLED', 'payment-sweep': 'DISABLED' });
     expect(Object.fromEntries(Object.values(synth(true, true).findResources('AWS::Scheduler::Schedule')).map((r) => [JSON.parse(r.Properties.Target.Input).job, r.Properties.State]))['payment-sweep']).toBe('ENABLED');
   });
 });

@@ -312,7 +312,7 @@ export class TenantTemplateStack extends cdk.Stack {
               nameSuffix: "scheduled",
               logRetention: serviceLogRetention(info.name),
               timeout: cdk.Duration.seconds(300),
-              description: `finance timers on EventBridge Scheduler (recurring billing, overdue, reconciliation, sweep), ${props.tier} tier`,
+              description: `finance timers on EventBridge Scheduler (recurring billing, overdue, unbilled-accounts check, sweep), ${props.tier} tier`,
             });
             TenantTemplateStack.applyServicePrincipalGrants(this, {
               info,
