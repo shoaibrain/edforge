@@ -512,7 +512,7 @@ describe('finance ledger audit rows (real local DynamoDB)', () => {
       const p = await payments.recordManualPayment(SCHOOL, { invoiceId: inv, gateway: 'cash', amount: 2000 } as any, ctx);
 
       const req = await refundRequests.create(SCHOOL, { paymentId: p.id, invoiceId: inv, amount: 500, reason: 'Fee waived after payment' }, ctx);
-      const approved = await refundRequests.approve(SCHOOL, req.id, ctx, 'Principal approved');
+      const approved = await refundRequests.approve(SCHOOL, req.id, { ...ctx, userId: 'approver-1' }, 'Principal approved');
       expect(approved.status).toBe('approved');
       await refundRequests.process(SCHOOL, req.id, ctx);
       await payments.refund(SCHOOL, p.id, { amount: 500, reason: 'Fee waived after payment', idempotencyKey: randomUUID() }, ctx);
