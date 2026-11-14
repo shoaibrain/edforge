@@ -184,6 +184,8 @@ export const WORKSPACE_FIELD_LOCK_CLASS: Readonly<Record<string, WorkspaceFieldL
 
   // Policies — operational, never locked
   'policies.defaultAttendancePolicy': 'alwaysEditable',
+  'policies.refundApprovalEnabled': 'alwaysEditable',
+  'policies.refundApprovalThreshold': 'alwaysEditable',
 } as const;
 
 /**

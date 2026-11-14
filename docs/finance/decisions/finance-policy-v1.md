@@ -127,6 +127,13 @@ Each decision gives today's behaviour, the proposed V1 rule, and the plan tasks 
   - A tenant setting `REFUND_APPROVAL_ENABLED` (default **off**) with a threshold (suggested NPR 5,000);
     when on, larger refunds need a request approved by another finance-staff user.
 - **Implements:** FIN-7.1–7.6.
+- **Where it lives (FIN-7.3):** workspace settings `policies.refundApprovalEnabled` and
+  `policies.refundApprovalThreshold` (tenant currency; absent means 0), changed by a TenantAdmin with
+  `PATCH /tenants/:tenantId/settings` and readable by any tenant user at `GET /tenants/my/settings`.
+  - Finance re-reads it within a minute.
+  - When identity cannot answer, a refund without a request is refused with 503 (fails closed).
+  - The approver must differ from the requester and from the user who makes the refund, whether the
+    setting is on or off.
 
 ### Credit-note apply
 

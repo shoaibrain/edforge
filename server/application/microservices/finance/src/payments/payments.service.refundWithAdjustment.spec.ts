@@ -72,7 +72,7 @@ function makeService(pay: PaymentEntity = payment(), inv: InvoiceEntity = invoic
   };
   const accounts = new StudentAccountsService(dynamoDBClient as any, { getTenantTimezone: jest.fn().mockResolvedValue(null) } as any);
   const invoices = new InvoicesService(dynamoDBClient as any, {} as any, {} as any, {} as any, {} as any, {} as any, accounts, {} as any);
-  const identity = { getSchoolRoles: jest.fn().mockResolvedValue(roles) };
+  const identity = { getSchoolRoles: jest.fn().mockResolvedValue(roles), getRefundApprovalPolicy: jest.fn().mockResolvedValue({ enabled: false, threshold: 0 }) };
   const service = new PaymentsService(
     dynamoDBClient as any,
     { publishRefundProcessed: jest.fn().mockResolvedValue(undefined) } as any,

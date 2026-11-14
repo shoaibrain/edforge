@@ -195,6 +195,13 @@ export type WorkspaceBrandingDto = z.infer<typeof workspaceBrandingSchema>;
 
 export const policySettingsSchema = z.object({
   defaultAttendancePolicy: attendancePolicySchema.default('daily_presence'),
+  /**
+   * FIN-7.3 — refund approval (REFUND_APPROVAL_ENABLED). Absent means off.
+   * When on, a refund above `refundApprovalThreshold` (tenant currency;
+   * absent means 0) needs an approved refund request.
+   */
+  refundApprovalEnabled: z.boolean().optional(),
+  refundApprovalThreshold: z.number().finite().nonnegative().optional(),
 });
 
 export type PolicySettingsDto = z.infer<typeof policySettingsSchema>;

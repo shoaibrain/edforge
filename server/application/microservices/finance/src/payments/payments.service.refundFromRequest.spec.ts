@@ -2,6 +2,8 @@
  * FIN-7.2 — a refund made from a refund request: the request must be
  * approved (or processing), for this payment and for at least the amount, and
  * it is completed in the refund's own transaction.
+ * FIN-7.3 — with refund approval on, a refund above the threshold needs such
+ * a request, approved by someone other than the requester and the refunder.
  */
 
 import { Logger } from '@nestjs/common';
@@ -40,7 +42,11 @@ const request = (overrides: Partial<RefundRequestEntity> = {}) => ({
 
 const account = { tenantId: 'tenant-1', entityKey: `BILLING_ACCOUNT#${SCHOOL}#stu-1`, accountId: 'acct-1', studentId: 'stu-1', balance: 0, totalPaid: 4000, version: 9 } as BillingAccountEntity;
 
-function makeService(req: RefundRequestEntity | null = request(), pay: PaymentEntity = payment()) {
+function makeService(
+  req: RefundRequestEntity | null = request(),
+  pay: PaymentEntity = payment(),
+  policy = { enabled: false, threshold: 0 },
+) {
   const store = new Map<string, unknown>([[pay.entityKey, pay], [invoice.entityKey, invoice], [account.entityKey, account]]);
   if (req) store.set(`REFUND#${SCHOOL}#${REQUEST_ID}`, req);
   const dynamoDBClient = {
@@ -52,14 +58,18 @@ function makeService(req: RefundRequestEntity | null = request(), pay: PaymentEn
   };
   const accounts = new StudentAccountsService(dynamoDBClient as any, { getTenantTimezone: jest.fn().mockResolvedValue(null) } as any);
   const invoices = new InvoicesService(dynamoDBClient as any, {} as any, {} as any, {} as any, {} as any, {} as any, accounts, {} as any);
+  const identity = {
+    getSchoolRoles: jest.fn().mockResolvedValue([]),
+    getRefundApprovalPolicy: jest.fn().mockResolvedValue(policy),
+  };
   const service = new PaymentsService(
     dynamoDBClient as any,
     { publishRefundProcessed: jest.fn().mockResolvedValue(undefined) } as any,
     {} as any, invoices, accounts, {} as any, {} as any,
-    { getSchoolRoles: jest.fn().mockResolvedValue([]) } as any,
+    identity as any,
     {} as any,
   );
-  return { service, dynamoDBClient };
+  return { service, dynamoDBClient, identity };
 }
 
 const tx = (ddb: { transactWrite: jest.Mock }) => ddb.transactWrite.mock.calls.at(-1)![1] as any[];
@@ -177,5 +187,73 @@ describe('PaymentsService.refund from a refund request (FIN-7.2)', () => {
     await expect(service.refund(SCHOOL, 'pay-1', body(), ctx)).rejects.toMatchObject({
       status: 409, response: { code: 'CONCURRENT_UPDATE' },
     });
+  });
+});
+
+describe('PaymentsService.refund with refund approval (FIN-7.3)', () => {
+  const ON = { enabled: true, threshold: 1000 };
+
+  it('setting off: a large refund without a request goes through', async () => {
+    const { service, dynamoDBClient, identity } = makeService(null, payment(), { enabled: false, threshold: 1000 });
+    await service.refund(SCHOOL, 'pay-1', body({ amount: 4000, refundRequestId: undefined }), ctx);
+    expect(identity.getRefundApprovalPolicy).toHaveBeenCalledTimes(1);
+    expect(dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([500, 1000])('setting on, threshold 1,000: a %s refund without a request passes', async (amount) => {
+    const { service, dynamoDBClient } = makeService(null, payment(), ON);
+    await service.refund(SCHOOL, 'pay-1', body({ amount, refundRequestId: undefined }), ctx);
+    expect(dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
+  });
+
+  it('setting on, threshold 1,000: a 1,500 refund without a request ⇒ 403 REFUND_APPROVAL_REQUIRED; nothing written', async () => {
+    const { service, dynamoDBClient } = makeService(null, payment(), ON);
+    await expect(
+      service.refund(SCHOOL, 'pay-1', body({ amount: 1500, refundRequestId: undefined }), ctx),
+    ).rejects.toMatchObject({
+      status: 403,
+      response: { code: 'REFUND_APPROVAL_REQUIRED', params: { amount: 1500, threshold: 1000, currency: 'NPR' } },
+    });
+    expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('setting on: a 1,500 refund from a request another user approved passes, without reading the setting', async () => {
+    const { service, dynamoDBClient, identity } = makeService(request(), payment(), ON);
+    await service.refund(SCHOOL, 'pay-1', body({ amount: 1500 }), ctx);
+    expect(identity.getRefundApprovalPolicy).not.toHaveBeenCalled();
+    expect(dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
+  });
+
+  it('a request approved by its requester ⇒ 403 SELF_APPROVAL (requester)', async () => {
+    const { service, dynamoDBClient } = makeService(request({ approvedBy: 'requester-1' }), payment(), ON);
+    await expect(service.refund(SCHOOL, 'pay-1', body(), ctx)).rejects.toMatchObject({
+      status: 403, response: { code: 'SELF_APPROVAL', params: { refundRequestId: REQUEST_ID, conflict: 'requester' } },
+    });
+    expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('the approver making the refund ⇒ 403 SELF_APPROVAL (refunder), whatever the setting', async () => {
+    const { service, dynamoDBClient } = makeService(request({ approvedBy: 'refunder-1' }));
+    await expect(service.refund(SCHOOL, 'pay-1', body(), ctx)).rejects.toMatchObject({
+      status: 403, response: { code: 'SELF_APPROVAL', params: { conflict: 'refunder' } },
+    });
+    expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('the requester may make the refund once someone else approved it', async () => {
+    const { service, dynamoDBClient } = makeService(request(), payment(), ON);
+    await service.refund(SCHOOL, 'pay-1', body(), { ...ctx, userId: 'requester-1' });
+    expect(dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
+  });
+
+  it('an unreadable setting fails closed: the 503 propagates and nothing is written', async () => {
+    const { service, dynamoDBClient, identity } = makeService(null, payment(), ON);
+    identity.getRefundApprovalPolicy.mockRejectedValueOnce(
+      Object.assign(new Error('unavailable'), { status: 503, response: { code: 'REFUND_APPROVAL_POLICY_UNAVAILABLE' } }),
+    );
+    await expect(
+      service.refund(SCHOOL, 'pay-1', body({ amount: 100, refundRequestId: undefined }), ctx),
+    ).rejects.toMatchObject({ status: 503 });
+    expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
   });
 });

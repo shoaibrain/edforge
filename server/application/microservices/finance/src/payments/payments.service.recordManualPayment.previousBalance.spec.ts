@@ -186,6 +186,7 @@ function family() {
   const identityClient: any = {
     getWorkspaceSettings: jest.fn().mockResolvedValue({ regional: { defaultCurrency: 'NPR' } }),
     getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
+    getRefundApprovalPolicy: jest.fn().mockResolvedValue({ enabled: false, threshold: 0 }),
   };
   let receipt = 0;
   const service = new PaymentsService(

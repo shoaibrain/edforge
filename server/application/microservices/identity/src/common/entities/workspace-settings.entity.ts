@@ -58,6 +58,9 @@ export interface BrandingSettings {
  */
 export interface PolicySettings {
   defaultAttendancePolicy: 'daily_presence' | 'per_section_granular';
+  /** FIN-7.3 — read by finance; absent means off. */
+  refundApprovalEnabled?: boolean;
+  refundApprovalThreshold?: number;
 }
 
 /**

@@ -72,6 +72,14 @@ const STUDENT_DIRECTORY_CACHE_TTL_MS = 5 * 60 * 1000;
 /** A timezone edit in workspace settings reaches ledger dates within five minutes. */
 const TENANT_TIMEZONE_CACHE_TTL_MS = 5 * 60 * 1000;
 
+/** FIN-7.3 — short, so switching refund approval off (the rollback) lands within a minute. */
+const REFUND_APPROVAL_POLICY_CACHE_TTL_MS = 60 * 1000;
+
+export interface RefundApprovalPolicy {
+  enabled: boolean;
+  threshold: number;
+}
+
 /** One student in `getStudentDirectoryBySchool`; any field may be unknown. */
 export interface StudentDirectoryEntry {
   fullName?: string;
@@ -205,6 +213,7 @@ export class IdentityClientService {
    */
   private readonly pendingPdfTemplateRequests = new Map<string, Promise<PdfTemplateCurrentResponse>>();
   private readonly tenantTimezoneCache = new Map<string, { timeZone: string; cachedAt: number }>();
+  private readonly refundApprovalPolicyCache = new Map<string, { policy: RefundApprovalPolicy; cachedAt: number }>();
   private readonly REQUEST_TIMEOUT = 5000;
   private readonly MAX_RETRIES = 2;
 
@@ -1303,6 +1312,50 @@ export class IdentityClientService {
       );
       return null;
     }
+  }
+
+  /**
+   * FIN-7.3 — the tenant's refund approval setting, from `policies` in
+   * `GET /tenants/my/settings` (any authenticated tenant user may read it;
+   * a TenantAdmin changes it with `PATCH /tenants/:tenantId/settings`).
+   * Absent means off; an absent threshold means 0.
+   *
+   * Fails closed: when identity cannot answer, the refund is refused with
+   * 503 rather than made without the check. Only successes are cached.
+   */
+  async getRefundApprovalPolicy(context: RequestContext): Promise<RefundApprovalPolicy> {
+    const cached = this.refundApprovalPolicyCache.get(context.tenantId);
+    if (cached && Date.now() - cached.cachedAt < REFUND_APPROVAL_POLICY_CACHE_TTL_MS) {
+      return cached.policy;
+    }
+    let policies: { refundApprovalEnabled?: unknown; refundApprovalThreshold?: unknown } | undefined;
+    try {
+      const response = await this.httpClient.get<{ policies?: typeof policies }>(
+        `${this.identityServiceUrl}/tenants/my/settings`,
+        {},
+        { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
+      );
+      if (!response.data || typeof response.data !== 'object') {
+        throw new Error('workspace settings response is empty');
+      }
+      policies = response.data.policies;
+    } catch (error) {
+      this.logger.warn(
+        `getRefundApprovalPolicy: identity settings unavailable for tenant ${context.tenantId} ` +
+          `(${error instanceof Error ? error.message : String(error)})`,
+      );
+      throw new ServiceUnavailableException({
+        code: FinanceErrors.REFUND_APPROVAL_POLICY_UNAVAILABLE,
+        message: "The school's refund approval setting could not be read. Try again shortly.",
+      });
+    }
+    const threshold = Number(policies?.refundApprovalThreshold);
+    const policy: RefundApprovalPolicy = {
+      enabled: policies?.refundApprovalEnabled === true,
+      threshold: Number.isFinite(threshold) && threshold > 0 ? threshold : 0,
+    };
+    this.refundApprovalPolicyCache.set(context.tenantId, { policy, cachedAt: Date.now() });
+    return policy;
   }
 
   /**
