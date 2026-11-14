@@ -85,6 +85,16 @@ describe('StaffService list search', () => {
     });
   });
 
+  it('without a term, tenant-wide: a trimmed read resumes after the last row returned', async () => {
+    const { svc, query } = build();
+    query.mockResolvedValueOnce({ items: [SITA, RAM], hasMore: true, lastEvaluatedKey: key({ tenantId: 'tenant-a', entityKey: 'STAFF#c' }) });
+
+    const res = await svc.listStaff(ctx, { limit: 2 } as any);
+
+    expect(res.hasMore).toBe(true);
+    expect(decode(res.lastEvaluatedKey)).toEqual({ tenantId: 'tenant-a', entityKey: 'STAFF#b' });
+  });
+
   it('without a term, still one read of `limit` rows', async () => {
     const { svc, query } = build();
     query.mockResolvedValueOnce({ items: [SITA, RAM], hasMore: false });
