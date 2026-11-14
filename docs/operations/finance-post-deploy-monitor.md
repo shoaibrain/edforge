@@ -51,12 +51,13 @@ so it is **not** a Lambda error. That is why `FinanceServerError` exists.
 |---|---|---|
 | `edforge-finance-functions-errors-<tier>` | live | Any finance function invocation error (api, scheduled, worker) |
 | `edforge-jobs-dlq-<tier>` | live | A bulk job reached a jobs DLQ |
-| `edforge-finance-error-rate-<tier>` (FIN-9.10) | **not created**: needs `CDK_PARAM_FINANCE_ALARMS=true` | Any 5xx, or more than 25 domain refusals, in 5 minutes |
-| `edforge-finance-reconciliation-<tier>` (FIN-9.4) | **not created**: needs `CDK_PARAM_FINANCE_ALARMS=true` | Daily violations + truncated runs > 0 |
+| `edforge-finance-error-rate-<tier>` (FIN-9.10) | **not created**: needs `CDK_PARAM_FINANCE_ERROR_RATE_ALARM=true` (1 slot) | Any 5xx, or more than 25 domain refusals, in 5 minutes |
+| `edforge-finance-reconciliation-<tier>` (FIN-9.4) | **not created**: needs `CDK_PARAM_FINANCE_RECONCILIATION_ALARM=true` (1 slot) | Daily violations + truncated runs > 0 |
 
-The account holds ten alarms and the budget is full. The two flag-gated alarms
-need an owner budget decision: free two slots, or fold the signals into one
-composite. Until then, the signals above are checked by hand in each window.
+The account holds ten alarms and the budget is full. Each flag-gated alarm has
+its own flag and takes one slot, so the owner can turn on one without the
+other once a slot is free. Until then, the signals above are checked by hand
+in each window.
 The spike line (25 per 5 minutes) has no baseline yet. Set it from a week of
 `FinanceDomainError` totals before turning the alarm on (`DOMAIN_ERROR_SPIKE_PER_5_MIN`
 in `server/lib/tenant-template/finance-alarms.ts`).

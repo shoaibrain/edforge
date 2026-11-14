@@ -329,14 +329,14 @@ export class TenantTemplateStack extends cdk.Stack {
             // FIN-9.3 — read-only reconciliation, its own function and role
             // (Query on this table only). Schedules synthesize DISABLED unless
             // CDK_PARAM_FINANCE_RECONCILIATION_SCHEDULE=true; its alarm exists
-            // only with CDK_PARAM_FINANCE_ALARMS=true (FIN-9.4, alarm budget).
+            // only with CDK_PARAM_FINANCE_RECONCILIATION_ALARM=true (FIN-9.4, one alarm slot).
             new FinanceReconciliation(this, "FinanceReconciliation", {
               tier: props.tier,
               tableName: storage.table.tableName,
               tableArn: storage.table.tableArn,
               tenantIds: parseTenantList(process.env.CDK_PARAM_FINANCE_RECONCILIATION_TENANTS),
               scheduleEnabled: process.env.CDK_PARAM_FINANCE_RECONCILIATION_SCHEDULE === "true",
-              alarmEnabled: process.env.CDK_PARAM_FINANCE_ALARMS === "true",
+              alarmEnabled: process.env.CDK_PARAM_FINANCE_RECONCILIATION_ALARM === "true",
               operatorTopicArn: process.env.CDK_PARAM_OPERATOR_TOPIC_ARN,
             });
             // C3.7 — the bulk jobs queue and its worker (index.workerHandler, 3,008 MB,
@@ -388,7 +388,7 @@ export class TenantTemplateStack extends cdk.Stack {
             });
             // FIN-9.10 — the alarm budget is full: the error-rate alarm exists
             // only once the owner opts in.
-            if (process.env.CDK_PARAM_FINANCE_ALARMS === "true") {
+            if (process.env.CDK_PARAM_FINANCE_ERROR_RATE_ALARM === "true") {
               new FinanceErrorRateAlarm(this, "FinanceErrorRateAlarm", { tier: props.tier, operatorTopicArn: process.env.CDK_PARAM_OPERATOR_TOPIC_ARN });
             }
           }
