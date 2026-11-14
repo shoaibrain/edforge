@@ -589,6 +589,32 @@ describe('StatementsService.getStatement', () => {
       expect(res.periodFrom).toBe('2026-12-01');
     });
 
+    it('FIN-8.4: dates the statement on the Kathmandu day just after midnight', async () => {
+      // 18:15:30Z is 00:00:30 on 1 December in Kathmandu; UTC is still 30 November.
+      jest.setSystemTime(new Date('2026-11-30T18:15:30Z'));
+      identity.getTenantTimezone.mockResolvedValue('Asia/Kathmandu');
+      mockLedger(ddb, [
+        entry({ entryId: 'ob', date: '2026-12-01', debit: 2000, entryType: 'opening_balance', effectiveDate: '2026-10-29' }),
+      ]);
+      accounts.getByAccountId.mockResolvedValue(account({ balance: 2000 }));
+
+      const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx);
+
+      expect(res.statementDate).toBe('2026-12-01');
+      expect(res.generatedAt).toBe('2026-11-30T18:15:30.000Z');
+      expect(res.periodTo).toBe('2026-12-01');
+      expect(res.lines[0]).toMatchObject({ date: '2026-12-01', effectiveDate: '2026-10-29' });
+    });
+
+    it('FIN-8.4: one minute before Kathmandu midnight is still the previous day', async () => {
+      jest.setSystemTime(new Date('2026-11-30T18:14:00Z'));
+      identity.getTenantTimezone.mockResolvedValue('Asia/Kathmandu');
+
+      const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx);
+
+      expect(res.statementDate).toBe('2026-11-30');
+    });
+
     it('falls back to the UTC day when the tenant timezone is unknown', async () => {
       identity.getTenantTimezone.mockResolvedValue(null);
 
@@ -596,6 +622,7 @@ describe('StatementsService.getStatement', () => {
 
       expect(res.periodTo).toBe('2026-11-30');
       expect(res.periodFrom).toBe('2026-11-01');
+      expect(res.statementDate).toBe('2026-11-30');
     });
   });
 
@@ -620,5 +647,67 @@ describe('StatementsService.getStatement', () => {
     accounts.getByAccountId.mockResolvedValue(account({ openingBalanceRemaining: 22550 }));
     const withOpening = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx);
     expect(withOpening.openingBalanceRemaining).toBe(22550);
+  });
+  it('FIN-8.1: splits the period totals by kind, and the parts add up to them', async () => {
+    // The F-12 shape: receipts net of a void and a refund, charges net of a
+    // write-off and a cancellation, plus an opening balance posted in the period.
+    mockLedger(ddb, [
+      entry({ entryId: 'ob', debit: 5000, entryType: 'opening_balance', effectiveDate: '2026-10-29' }),
+      entry({ entryId: 'i1', debit: 4100, entryType: 'invoice' }),
+      entry({ entryId: 'i2', debit: 3000, entryType: 'invoice' }),
+      entry({ entryId: 'wo', debit: -3000, entryType: 'write_off' }),
+      entry({ entryId: 'cx', debit: -500, entryType: 'adjustment' }),
+      entry({ entryId: 'p1', credit: 4100, entryType: 'payment' }),
+      entry({ entryId: 'p2', credit: 1000, entryType: 'payment' }),
+      entry({ entryId: 'vd', credit: -1000, entryType: 'adjustment' }),
+      entry({ entryId: 'rf', credit: -250.5, entryType: 'refund' }),
+    ]);
+    accounts.getByAccountId.mockResolvedValue(account({ balance: 4750.5 }));
+
+    const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, { from: '2026-11-01', to: '2026-11-30' });
+
+    expect(res).toMatchObject({
+      grossCharges: 12100,
+      adjustments: -500,
+      writeOffs: -3000,
+      grossReceipts: 5100,
+      creditAdjustments: 0,
+      voids: -1000,
+      refunds: -250.5,
+      periodCharges: 8600,
+      periodPayments: 3849.5,
+      closingBalance: 4750.5,
+    });
+    expect(res.grossCharges! + res.adjustments! + res.writeOffs!).toBe(res.periodCharges);
+    expect(res.grossReceipts! + res.creditAdjustments! + res.voids! + res.refunds!).toBe(res.periodPayments);
+  });
+
+  it('FIN-8.1 review M1: an old opening reduction written as a credit is not a receipt', async () => {
+    // Before FIN-6.2 a downward opening revision was a positive `adjustment`
+    // credit (OPENING_REVISION_AS_CREDIT in the reconciliation).
+    mockLedger(ddb, [
+      entry({ entryId: 'ob', debit: 22550, entryType: 'opening_balance' }),
+      entry({ entryId: 'rv', credit: 2550, entryType: 'adjustment', description: 'Opening balance revision: 22550 to 20000' }),
+      entry({ entryId: 'p1', credit: 5000, entryType: 'payment' }),
+    ]);
+    accounts.getByAccountId.mockResolvedValue(account({ balance: 15000 }));
+
+    const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, { from: '2026-11-01', to: '2026-11-30' });
+
+    expect(res).toMatchObject({
+      grossReceipts: 5000,
+      creditAdjustments: 2550,
+      voids: 0,
+      refunds: 0,
+      periodPayments: 7550,
+      closingBalance: 15000,
+    });
+  });
+
+  it('FIN-8.1: an empty period reports every breakdown field as zero', async () => {
+    const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, { from: '2026-11-01', to: '2026-11-30' });
+    expect(res).toMatchObject({
+      grossCharges: 0, adjustments: 0, writeOffs: 0, grossReceipts: 0, creditAdjustments: 0, voids: 0, refunds: 0,
+    });
   });
 });

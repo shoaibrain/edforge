@@ -495,3 +495,127 @@ describe('DashboardService — money collected against previous balances', () =>
     expect(summary.collectionRate).toBe(100);
   });
 });
+
+describe('DashboardService — FIN-8.10 truncation flag and outstanding definition', () => {
+  let ddb: ReturnType<typeof makeMockDdb>;
+  let service: DashboardService;
+
+  const invoice = (n: number) => ({
+    invoiceId: `inv-${n}`,
+    status: 'issued',
+    grandTotal: 100,
+    amountDue: 100,
+    amountPaid: 0,
+    dueDate: '2099-01-01',
+    issuedDate: '2026-11-01',
+    createdAt: '2026-11-01T00:00:00Z',
+  });
+
+  beforeEach(() => {
+    ddb = makeMockDdb();
+    service = new DashboardService(ddb as never);
+  });
+
+  it('says what outstanding sums, and is not truncated when every row was read', async () => {
+    ddb.queryGSI.mockImplementation(async (...args: AnyArgs) =>
+      args[3] === 'INVOICE' ? { items: [invoice(1)], hasMore: false } : { items: [], hasMore: false },
+    );
+
+    const res = await service.getSummary(SCHOOL, CTX);
+
+    expect(res.outstandingSource).toBe('invoices');
+    expect(res.outstanding).toBe(100);
+    expect(res.truncated).toBe(false);
+  });
+
+  it('flags truncated when a read stops at the row ceiling with rows left', async () => {
+    const page = Array.from({ length: 500 }, (_, i) => invoice(i));
+    ddb.queryGSI.mockImplementation(async (...args: AnyArgs) =>
+      args[3] === 'INVOICE'
+        ? { items: page, lastEvaluatedKey: encodeCursor({ k: 'more' }), hasMore: true }
+        : { items: [], hasMore: false },
+    );
+
+    const res = await service.getSummary(SCHOOL, CTX);
+
+    expect(res.truncated).toBe(true);
+    expect(ddb.queryGSI.mock.calls.filter((c) => c[3] === 'INVOICE')).toHaveLength(20);
+  });
+
+  it('is not truncated when the last page lands exactly on the ceiling', async () => {
+    const page = Array.from({ length: 500 }, (_, i) => invoice(i));
+    let call = 0;
+    ddb.queryGSI.mockImplementation(async (...args: AnyArgs) => {
+      if (args[3] !== 'PAYMENT') return { items: [], hasMore: false };
+      call++;
+      return call < 20
+        ? { items: page, lastEvaluatedKey: encodeCursor({ k: String(call) }), hasMore: true }
+        : { items: page, hasMore: false };
+    });
+
+    const res = await service.getSummary(SCHOOL, CTX);
+
+    expect(res.truncated).toBe(false);
+  });
+
+  it('a failed agreement read does not mark the summary truncated', async () => {
+    ddb.queryGSI.mockImplementation(async (...args: AnyArgs) => {
+      if (args[3] === 'AGREEMENT#active#') throw new Error('boom');
+      return { items: [], hasMore: false };
+    });
+
+    const res = await service.getSummary(SCHOOL, CTX);
+
+    expect(res.truncated).toBe(false);
+  });
+});
+
+describe('DashboardService — FIN-8.14 invoiced keyed on the day of issue', () => {
+  let ddb: ReturnType<typeof makeMockDdb>;
+  let service: DashboardService;
+
+  const invoice = (over: Record<string, unknown>) => ({
+    invoiceId: 'inv',
+    status: 'issued',
+    grandTotal: 100,
+    amountDue: 100,
+    amountPaid: 0,
+    dueDate: '2099-01-01',
+    createdAt: '2026-10-30T00:00:00Z',
+    ...over,
+  });
+
+  beforeEach(() => {
+    ddb = makeMockDdb();
+    service = new DashboardService(ddb as never);
+    ddb.queryGSI.mockImplementation(async (...args: AnyArgs) =>
+      args[3] === 'INVOICE'
+        ? {
+            items: [
+              // Drafted 30 Oct, issued (posted) 2 Nov: November's.
+              invoice({ invoiceId: 'a', issuedDate: '2026-10-30', postedDate: '2026-11-02' }),
+              // Issued before FIN-8.14: no postedDate, keeps its issuedDate.
+              invoice({ invoiceId: 'b', issuedDate: '2026-10-15', grandTotal: 40, amountDue: 40 }),
+            ],
+            hasMore: false,
+          }
+        : { items: [], hasMore: false },
+    );
+  });
+
+  it('puts an invoice in the month it was issued, not the month it was drafted', async () => {
+    const res = await service.getSummary(SCHOOL, CTX);
+    expect(res.monthlyCollections).toEqual([
+      { month: '2026-10', collected: 0, invoiced: 40, paymentCount: 0 },
+      { month: '2026-11', collected: 0, invoiced: 100, paymentCount: 0 },
+    ]);
+  });
+
+  it('filters the date range on the day of issue', async () => {
+    const nov = await service.getSummary(SCHOOL, CTX, { from: '2026-11-01', to: '2026-11-30' });
+    expect(nov.totalInvoiced).toBe(100);
+
+    const oct = await service.getSummary(SCHOOL, CTX, { from: '2026-10-01', to: '2026-10-31' });
+    expect(oct.totalInvoiced).toBe(40);
+  });
+});
