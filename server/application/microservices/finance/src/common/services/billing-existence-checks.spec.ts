@@ -1,5 +1,5 @@
 import { RecurringBillingService } from './recurring-billing.service';
-import { BillingReconciliationService } from './billing-reconciliation.service';
+import { UnbilledAccountsCheckService } from './unbilled-accounts-check.service';
 
 /**
  * Issue #467 — the two scheduled money-integrity checks decided a boolean
@@ -101,10 +101,10 @@ describe('RecurringBillingService.hasInvoiceForBillingPeriod (#467)', () => {
   });
 });
 
-describe('BillingReconciliationService.studentHasInvoices (#467)', () => {
+describe('UnbilledAccountsCheckService.studentHasInvoices (#467)', () => {
   function build(rows: Array<Record<string, any>>) {
     const client = fakeClient(rows, 100);
-    const service = new BillingReconciliationService(
+    const service = new UnbilledAccountsCheckService(
       { getSystemClient: () => client, getTableName: () => 'tbl' } as any,
     );
     return { service, client };
