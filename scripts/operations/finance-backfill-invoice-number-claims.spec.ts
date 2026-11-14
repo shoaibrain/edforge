@@ -3,17 +3,15 @@ import {
   BACKFILL_ACTOR,
   buildClaimPut,
   claimCsv,
-  claimKeyOf,
   claimOne,
-  findDuplicateInvoiceNumbers,
   findingsCsv,
   loadRows,
   parseArgs,
   planClaims,
   type ClaimRow,
-  type InvoiceNumberRow,
 } from './finance-backfill-invoice-number-claims';
-import { reconcile, type InvoiceRow } from './finance-balance-reconciliation';
+import { reconcile, type InvoiceRow } from '../../server/lib/finance-reconciliation/reconcile';
+import { claimKeyOf, findDuplicateInvoiceNumbers, type InvoiceNumberRow } from '../../server/lib/finance-reconciliation/predicates';
 import { EntityKeyBuilder } from '../../server/application/microservices/finance/src/common/entities/base.entity';
 
 const T = 'tenant-1';
