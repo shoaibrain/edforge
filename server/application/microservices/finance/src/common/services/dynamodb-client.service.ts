@@ -285,7 +285,9 @@ export class DynamoDBClientService implements OnApplicationShutdown {
      * Mutually exclusive with `skValue`; if both arrive, this one wins and a
      * warning is logged.
      */
-    skBetween?: { lower: string; upper: string }
+    skBetween?: { lower: string; upper: string },
+    /** Attributes to return; their names go in `expressionAttributeNames`. */
+    projectionExpression?: string,
   ): Promise<PaginatedResult<T>> {
     // Sprint A.3 — generalize the indexName → pk/sk attribute mapping
     // so the helper supports any GSI slot declared on the table
@@ -338,6 +340,7 @@ export class DynamoDBClientService implements OnApplicationShutdown {
       Limit: limit,
       ScanIndexForward: scanIndexForward,
       ExclusiveStartKey: exclusiveStartKey,
+      ...(projectionExpression ? { ProjectionExpression: projectionExpression } : {}),
     }));
 
     return {

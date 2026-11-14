@@ -63,6 +63,7 @@ staff GET /finance/schools/:schoolId/invoices/bulk-preview
 staff GET /finance/schools/:schoolId/invoices/export
 staff GET /finance/schools/:schoolId/payments
 staff GET /finance/schools/:schoolId/payments/export
+staff GET /finance/schools/:schoolId/payments/summary
 staff GET /finance/schools/:schoolId/refunds
 staff GET /finance/schools/:schoolId/refunds/:id
 staff GET /finance/schools/:schoolId/student-accounts

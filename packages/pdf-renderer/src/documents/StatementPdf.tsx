@@ -63,7 +63,10 @@ export interface StatementTemplateConfig extends PdfTemplateConfig {
 }
 
 export interface StatementLineItem {
+  /** The day the entry was posted. */
   date: string;
+  /** The day the amount belongs to when it is not `date`, e.g. a previous balance's as-of date. */
+  effectiveDate?: string;
   description: string;
   debit: number;
   credit: number;
@@ -78,16 +81,34 @@ export interface StatementDocumentData {
   periodFrom: string;
   periodTo: string;
   generatedAt: string;
+  /** The school's day of generation (tenant timezone); `generatedAt` is a UTC instant. */
+  statementDate?: string;
   previousBalance: number;
   lines: StatementLineItem[];
   periodCharges: number;
   periodPayments: number;
   closingBalance: number;
+  /**
+   * FIN-8.1 split of the period totals, signed as on the ledger. When present,
+   * each total is printed under the lines that make it up.
+   */
+  breakdown?: StatementBreakdown;
   /** Unsettled portion of the pre-EdForge carry-forward, when the account has one. */
   openingBalanceRemaining?: number;
   /** Period activity exceeded the server's page ceiling; `lines` is incomplete. */
   truncated: boolean;
   currency: string;
+}
+
+export interface StatementBreakdown {
+  grossCharges: number;
+  adjustments: number;
+  writeOffs: number;
+  grossReceipts: number;
+  /** A reduction on the credit side that is not a payment (pre-FIN-6.2 opening revisions). */
+  creditAdjustments?: number;
+  voids: number;
+  refunds: number;
 }
 
 const styles = StyleSheet.create({
@@ -153,6 +174,18 @@ const styles = StyleSheet.create({
   totalsValue: {
     fontSize: DEFAULT_FONT_SIZE.sm,
     color: DEFAULT_COLORS.text,
+  },
+  totalsLabelDetail: {
+    flexGrow: 1,
+    flexBasis: 0,
+    paddingLeft: DEFAULT_SPACING.sm,
+    paddingRight: DEFAULT_SPACING.sm,
+    fontSize: DEFAULT_FONT_SIZE.sm * 0.9,
+    color: DEFAULT_COLORS.textMuted,
+  },
+  totalsValueDetail: {
+    fontSize: DEFAULT_FONT_SIZE.sm * 0.9,
+    color: DEFAULT_COLORS.textMuted,
   },
   totalsLabelDue: {
     flexGrow: 1,
@@ -240,7 +273,10 @@ export const StatementPdf: React.FC<
       label: primary('period', langs),
       value: `${fmt(data.periodFrom)} — ${fmt(data.periodTo)}`,
     },
-    { label: primary('statementDate', langs), value: fmt(data.generatedAt.slice(0, 10)) },
+    {
+      label: primary('statementDate', langs),
+      value: fmt(data.statementDate ?? data.generatedAt.slice(0, 10)),
+    },
   ];
 
   // Same letterhead rule as the invoice: an operator letterhead already carries
@@ -272,79 +308,69 @@ export const StatementPdf: React.FC<
   // A ledger row is one-sided: the unused Charges or Payments cell stays blank.
   const rows: LedgerRow[] = data.lines.map((line) => ({
     date: dateCell(line.date, template.dateFormat),
-    description: { primary: line.description },
+    description: {
+      primary: line.description,
+      ...(line.effectiveDate && line.effectiveDate !== line.date
+        ? { secondary: t('statement', 'effectiveAsOf', langs[0], { date: fmt(line.effectiveDate) }) }
+        : {}),
+    },
     charges: line.debit ? { primary: renderMoney(line.debit) } : undefined,
     payments: line.credit ? { primary: renderMoney(line.credit) } : undefined,
     balance: { primary: renderMoney(line.balance) },
   }));
 
+  const totalsRow = (key: string, value: number, detail = false) => (
+    <View key={key} style={styles.totalsRow}>
+      <Text
+        style={[
+          detail ? styles.totalsLabelDetail : styles.totalsLabel,
+          { fontFamily: pickFontFamily(primary(key, langs)) },
+        ]}
+      >
+        {primary(key, langs)}
+      </Text>
+      <Text style={detail ? styles.totalsValueDetail : styles.totalsValue}>
+        {renderCurrency(value)}
+      </Text>
+    </View>
+  );
+
+  // Gross lines always print; a detail line prints only when it moved money.
+  const detailRow = (key: string, value: number | undefined) =>
+    value ? totalsRow(key, value, true) : null;
+  const b = data.breakdown;
+  // D-11: money the school holds for the family is a credit, not a negative due.
+  const closingKey = data.closingBalance < 0 ? 'credit' : 'totalDue';
   const totals = (
     <View style={styles.totals}>
-      {template.totalsSection.showPreviousBalance && (
-        <View style={styles.totalsRow}>
-          <Text
-            style={[
-              styles.totalsLabel,
-              { fontFamily: pickFontFamily(primary('previousBalance', langs)) },
-            ]}
-          >
-            {primary('previousBalance', langs)}
-          </Text>
-          <Text style={styles.totalsValue}>{renderCurrency(data.previousBalance)}</Text>
-        </View>
-      )}
-      {template.totalsSection.showPeriodCharges && (
-        <View style={styles.totalsRow}>
-          <Text
-            style={[
-              styles.totalsLabel,
-              { fontFamily: pickFontFamily(primary('periodCharges', langs)) },
-            ]}
-          >
-            {primary('periodCharges', langs)}
-          </Text>
-          <Text style={styles.totalsValue}>{renderCurrency(data.periodCharges)}</Text>
-        </View>
-      )}
-      {template.totalsSection.showPeriodPayments && (
-        <View style={styles.totalsRow}>
-          <Text
-            style={[
-              styles.totalsLabel,
-              { fontFamily: pickFontFamily(primary('periodPayments', langs)) },
-            ]}
-          >
-            {primary('periodPayments', langs)}
-          </Text>
-          <Text style={styles.totalsValue}>{renderCurrency(data.periodPayments)}</Text>
-        </View>
-      )}
+      {template.totalsSection.showPreviousBalance && totalsRow('previousBalance', data.previousBalance)}
+      {template.totalsSection.showPeriodCharges && b && [
+        totalsRow('grossCharges', b.grossCharges, true),
+        detailRow('adjustments', b.adjustments),
+        detailRow('writeOffs', b.writeOffs),
+      ]}
+      {template.totalsSection.showPeriodCharges && totalsRow('periodCharges', data.periodCharges)}
+      {template.totalsSection.showPeriodPayments && b && [
+        totalsRow('grossReceipts', b.grossReceipts, true),
+        detailRow('creditAdjustments', b.creditAdjustments),
+        detailRow('voids', b.voids),
+        detailRow('refunds', b.refunds),
+      ]}
+      {template.totalsSection.showPeriodPayments && totalsRow('periodPayments', data.periodPayments)}
       <View style={styles.totalsRowDue}>
         <Text
           style={[
             styles.totalsLabelDue,
-            { fontFamily: pickFontFamily(primary('totalDue', langs)) },
+            { fontFamily: pickFontFamily(primary(closingKey, langs)) },
           ]}
         >
-          {primary('totalDue', langs)}
+          {primary(closingKey, langs)}
         </Text>
-        <Text style={styles.totalsValueDue}>{renderCurrency(data.closingBalance)}</Text>
+        <Text style={styles.totalsValueDue}>{renderCurrency(Math.abs(data.closingBalance))}</Text>
       </View>
-      {data.openingBalanceRemaining != null && data.openingBalanceRemaining > 0 && (
-        <View style={styles.totalsRow}>
-          <Text
-            style={[
-              styles.totalsLabel,
-              { fontFamily: pickFontFamily(primary('openingBalanceRemaining', langs)) },
-            ]}
-          >
-            {primary('openingBalanceRemaining', langs)}
-          </Text>
-          <Text style={styles.totalsValue}>
-            {renderCurrency(data.openingBalanceRemaining)}
-          </Text>
-        </View>
-      )}
+      {data.openingBalanceRemaining != null &&
+        data.openingBalanceRemaining > 0 &&
+        totalsRow('openingBalanceRemaining', data.openingBalanceRemaining)}
     </View>
   );
 
