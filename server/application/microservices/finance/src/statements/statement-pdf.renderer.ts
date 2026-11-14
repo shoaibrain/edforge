@@ -58,9 +58,11 @@ export async function renderStatementToPdfBuffer(
     periodFrom: statement.periodFrom,
     periodTo: statement.periodTo,
     generatedAt: statement.generatedAt,
+    statementDate: statement.statementDate,
     previousBalance: statement.previousBalance,
     lines: statement.lines.map((line) => ({
       date: line.date,
+      effectiveDate: line.effectiveDate,
       description: line.description,
       debit: line.debit,
       credit: line.credit,

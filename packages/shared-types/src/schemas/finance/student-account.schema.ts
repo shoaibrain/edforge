@@ -280,6 +280,12 @@ export const accountStatementResponseSchema = z.object({
    */
   truncated: z.boolean(),
   generatedAt: z.string(),
+  /**
+   * FIN-8.4: the school's calendar day (`YYYY-MM-DD`, tenant timezone) on
+   * which the statement was generated — the date a parent should read, where
+   * `generatedAt` is a UTC instant. Absent from servers older than FIN-8.4.
+   */
+  statementDate: z.string().optional(),
 });
 
 export type AccountStatement = z.infer<typeof accountStatementResponseSchema>;

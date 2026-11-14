@@ -9,6 +9,7 @@
   "activity": "खाता कारोबार",
   "date": "मिति",
   "description": "विवरण",
+  "effectiveAsOf": "{date} सम्मको रकम",
   "charges": "शुल्क",
   "payments": "भुक्तानी",
   "balance": "बाँकी",

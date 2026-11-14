@@ -63,7 +63,10 @@ export interface StatementTemplateConfig extends PdfTemplateConfig {
 }
 
 export interface StatementLineItem {
+  /** The day the entry was posted. */
   date: string;
+  /** The day the amount belongs to when it is not `date`, e.g. a previous balance's as-of date. */
+  effectiveDate?: string;
   description: string;
   debit: number;
   credit: number;
@@ -78,6 +81,8 @@ export interface StatementDocumentData {
   periodFrom: string;
   periodTo: string;
   generatedAt: string;
+  /** The school's day of generation (tenant timezone); `generatedAt` is a UTC instant. */
+  statementDate?: string;
   previousBalance: number;
   lines: StatementLineItem[];
   periodCharges: number;
@@ -266,7 +271,10 @@ export const StatementPdf: React.FC<
       label: primary('period', langs),
       value: `${fmt(data.periodFrom)} — ${fmt(data.periodTo)}`,
     },
-    { label: primary('statementDate', langs), value: fmt(data.generatedAt.slice(0, 10)) },
+    {
+      label: primary('statementDate', langs),
+      value: fmt(data.statementDate ?? data.generatedAt.slice(0, 10)),
+    },
   ];
 
   // Same letterhead rule as the invoice: an operator letterhead already carries
@@ -298,7 +306,12 @@ export const StatementPdf: React.FC<
   // A ledger row is one-sided: the unused Charges or Payments cell stays blank.
   const rows: LedgerRow[] = data.lines.map((line) => ({
     date: dateCell(line.date, template.dateFormat),
-    description: { primary: line.description },
+    description: {
+      primary: line.description,
+      ...(line.effectiveDate && line.effectiveDate !== line.date
+        ? { secondary: t('statement', 'effectiveAsOf', langs[0], { date: fmt(line.effectiveDate) }) }
+        : {}),
+    },
     charges: line.debit ? { primary: renderMoney(line.debit) } : undefined,
     payments: line.credit ? { primary: renderMoney(line.credit) } : undefined,
     balance: { primary: renderMoney(line.balance) },

@@ -589,6 +589,32 @@ describe('StatementsService.getStatement', () => {
       expect(res.periodFrom).toBe('2026-12-01');
     });
 
+    it('FIN-8.4: dates the statement on the Kathmandu day just after midnight', async () => {
+      // 18:15:30Z is 00:00:30 on 1 December in Kathmandu; UTC is still 30 November.
+      jest.setSystemTime(new Date('2026-11-30T18:15:30Z'));
+      identity.getTenantTimezone.mockResolvedValue('Asia/Kathmandu');
+      mockLedger(ddb, [
+        entry({ entryId: 'ob', date: '2026-12-01', debit: 2000, entryType: 'opening_balance', effectiveDate: '2026-10-29' }),
+      ]);
+      accounts.getByAccountId.mockResolvedValue(account({ balance: 2000 }));
+
+      const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx);
+
+      expect(res.statementDate).toBe('2026-12-01');
+      expect(res.generatedAt).toBe('2026-11-30T18:15:30.000Z');
+      expect(res.periodTo).toBe('2026-12-01');
+      expect(res.lines[0]).toMatchObject({ date: '2026-12-01', effectiveDate: '2026-10-29' });
+    });
+
+    it('FIN-8.4: one minute before Kathmandu midnight is still the previous day', async () => {
+      jest.setSystemTime(new Date('2026-11-30T18:14:00Z'));
+      identity.getTenantTimezone.mockResolvedValue('Asia/Kathmandu');
+
+      const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx);
+
+      expect(res.statementDate).toBe('2026-11-30');
+    });
+
     it('falls back to the UTC day when the tenant timezone is unknown', async () => {
       identity.getTenantTimezone.mockResolvedValue(null);
 
@@ -596,6 +622,7 @@ describe('StatementsService.getStatement', () => {
 
       expect(res.periodTo).toBe('2026-11-30');
       expect(res.periodFrom).toBe('2026-11-01');
+      expect(res.statementDate).toBe('2026-11-30');
     });
   });
 
