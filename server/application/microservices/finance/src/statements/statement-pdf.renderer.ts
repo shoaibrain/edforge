@@ -58,9 +58,11 @@ export async function renderStatementToPdfBuffer(
     periodFrom: statement.periodFrom,
     periodTo: statement.periodTo,
     generatedAt: statement.generatedAt,
+    statementDate: statement.statementDate,
     previousBalance: statement.previousBalance,
     lines: statement.lines.map((line) => ({
       date: line.date,
+      effectiveDate: line.effectiveDate,
       description: line.description,
       debit: line.debit,
       credit: line.credit,
@@ -69,6 +71,19 @@ export async function renderStatementToPdfBuffer(
     periodCharges: statement.periodCharges,
     periodPayments: statement.periodPayments,
     closingBalance: statement.closingBalance,
+    ...(statement.grossCharges !== undefined
+      ? {
+          breakdown: {
+            grossCharges: statement.grossCharges,
+            adjustments: statement.adjustments ?? 0,
+            writeOffs: statement.writeOffs ?? 0,
+            grossReceipts: statement.grossReceipts ?? 0,
+            creditAdjustments: statement.creditAdjustments ?? 0,
+            voids: statement.voids ?? 0,
+            refunds: statement.refunds ?? 0,
+          },
+        }
+      : {}),
     openingBalanceRemaining: statement.openingBalanceRemaining,
     truncated: statement.truncated,
     currency: statement.currency,
