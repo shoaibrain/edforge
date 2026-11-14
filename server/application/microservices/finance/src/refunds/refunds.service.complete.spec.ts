@@ -1,7 +1,7 @@
 /**
  * Completing a refund request records that the money was returned; it never
  * returns it. The refund is made on the payment, so completion is allowed
- * only once the payment's completed refunds cover the request.
+ * only once the payment's completed refunds made for this request cover it.
  */
 
 import { Logger } from '@nestjs/common';
@@ -40,7 +40,12 @@ function build(opts: { requestStatus?: string; payment?: Record<string, unknown>
   return { service: new RefundsService(dynamoDBClient as any), dynamoDBClient };
 }
 
-const refund = (amount: number, status = 'completed') => ({ id: `r-${amount}`, amount, status });
+const refund = (amount: number, status = 'completed', refundRequestId: string | null = 'refund-1') => ({
+  id: `r-${amount}`,
+  amount,
+  status,
+  refundRequestId: refundRequestId ?? undefined,
+});
 
 beforeEach(() => {
   jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
@@ -93,6 +98,17 @@ describe('RefundsService.complete', () => {
       before: { status: 'processing' },
       after: { status: 'completed' },
     });
+  });
+
+  it('#536 — refunds made without this request, or for another request, do not complete it', async () => {
+    const { service, dynamoDBClient } = build({
+      payment: { refunds: [refund(1000, 'completed', null), refund(2000, 'completed', 'refund-2')] },
+    });
+
+    await expect(service.complete(SCHOOL, 'refund-1', ctx)).rejects.toMatchObject({
+      response: { code: FinanceErrors.REFUND_REQUEST_PAYMENT_NOT_REFUNDED, params: { requested: 1000, refunded: 0 } },
+    });
+    expect(dynamoDBClient.updateItemWithAudit).not.toHaveBeenCalled();
   });
 
   it('writes only the request: no credit note, no money moved', async () => {

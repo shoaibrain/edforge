@@ -1276,14 +1276,15 @@ async function main() {
     skipStep('Complete refund before the payment is refunded — refused', 'Refund request not approved');
   }
 
-  // Step 37: Refund the payment itself for the requested amount
+  // Step 37: Refund the payment from the request (FIN-7.2)
   let payment1Refunded = false;
   if (refundApproved && payment1Id) {
-    await runStep('Refund payment 1 for the requested amount', async () => {
+    await runStep('Refund payment 1 from the approved request', async () => {
       const res = await api.post(financePath(`/payments/${payment1Id}/refund`), {
         idempotencyKey: randomUUID(),
         amount: 5000,
         reason: 'Fee structure revision - excess amount collected',
+        refundRequestId: refundId,
       });
       if (res.status === 200 || res.status === 201) {
         payment1Refunded = true;
@@ -1292,20 +1293,20 @@ async function main() {
       return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
     });
   } else {
-    skipStep('Refund payment 1 for the requested amount', 'Refund request or payment 1 not available');
+    skipStep('Refund payment 1 from the approved request', 'Refund request not approved or payment 1 not available');
   }
 
-  // Step 38: Complete refund — now allowed
+  // Step 38: the refund completed the request in the same write (FIN-7.2)
   if (refundId && payment1Refunded) {
-    await runStep('Complete refund', async () => {
-      const res = await api.post(financePath(`/refunds/${refundId}/complete`));
-      if ((res.status === 200 || res.status === 201) && res.data?.status === 'completed') {
-        return { passed: true, detail: `status=${res.data.status}` };
+    await runStep('Refund request is completed by its refund', async () => {
+      const res = await api.get(financePath(`/refunds/${refundId}`));
+      if (res.status === 200 && res.data?.status === 'completed' && res.data?.paymentRefundId) {
+        return { passed: true, detail: `status=completed paymentRefundId=${res.data.paymentRefundId}` };
       }
       return { passed: false, detail: `status=${res.status} body=${truncate(JSON.stringify(res.data), 300)}` };
     });
   } else {
-    skipStep('Complete refund', 'Payment 1 was not refunded');
+    skipStep('Refund request is completed by its refund', 'Payment 1 was not refunded');
   }
 
   // ════════════════════════════════════════════════════════════════

@@ -371,10 +371,10 @@ export class RefundsService {
    *
    * Completing never moves money: the refund is made on the payment itself
    * (`PaymentsService.refund`), which reverses the payment, its invoice and
-   * the ledger in one transaction. This records that it happened, and
-   * refuses when the payment's completed refunds do not cover the request.
-   * (It used to mark the request done and write a credit note while the
-   * payment stayed as it was.)
+   * the ledger in one transaction. A refund made with this request's id
+   * completes the request in that same transaction (FIN-7.2); this route
+   * records it otherwise, and refuses unless the payment's completed refunds
+   * made for this request cover it.
    */
   async complete(
     schoolId: string,
@@ -397,7 +397,11 @@ export class RefundsService {
       });
     }
 
-    const refunded = sumMoney(payment.refunds ?? [], r => (r.status === 'completed' ? r.amount : 0));
+    // FIN-7.2 (#536) — only refunds made for THIS request count; another
+    // request's refund on the same payment does not complete this one.
+    const refunded = sumMoney(payment.refunds ?? [], r =>
+      r.status === 'completed' && r.refundRequestId === existing.refundId ? r.amount : 0,
+    );
     if (cmpMoney(refunded, existing.amount) < 0) {
       throw new BadRequestException({
         code: FinanceErrors.REFUND_REQUEST_PAYMENT_NOT_REFUNDED,

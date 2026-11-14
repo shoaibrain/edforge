@@ -29,6 +29,8 @@ export interface RefundData {
   amount: number;
   reason: string;
   gatewayRefundId?: string;
+  /** FIN-7.2 — set when the refund carried out a refund request. */
+  refundRequestId?: string;
   status: 'pending' | 'completed' | 'failed';
   refundedAt: string | null;
   createdAt: string;
