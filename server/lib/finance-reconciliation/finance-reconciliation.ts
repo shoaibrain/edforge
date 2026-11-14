@@ -32,7 +32,7 @@ export interface FinanceReconciliationProps {
   /** Stop reading a tenant after this many items and report it truncated. */
   readonly maxItems?: number;
   /**
-   * FIN-9.4 — CDK_PARAM_FINANCE_ALARMS=true. Off by default: the account's
+   * FIN-9.4 — CDK_PARAM_FINANCE_RECONCILIATION_ALARM=true (one alarm slot). Off by default: the account's
    * alarm budget is full, so the alarm exists only after the owner frees a slot.
    */
   readonly alarmEnabled?: boolean;
