@@ -34,10 +34,15 @@ import type {
   FieldLockViolation,
 } from '@aibrains/shared-types';
 import { classifyWorkspaceUpdate, coerceAttendancePolicy } from '@aibrains/shared-types';
+import { AuditAction, AuditLoggerService } from '@app/logger';
+
+/** FIN-7.3 — the finance refund-approval control, audited when it changes. */
+const REFUND_APPROVAL_POLICY_KEYS = ['refundApprovalEnabled', 'refundApprovalThreshold'] as const;
 
 @Injectable()
 export class TenantsService {
   private readonly logger = new Logger(TenantsService.name);
+  private readonly auditLogger = new AuditLoggerService('identity-service');
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
@@ -508,6 +513,22 @@ export class TenantsService {
     );
 
     this.logger.log(`Workspace settings updated for tenant: ${tenantId}`);
+
+    const policyDiff = (effectiveDiff.policies ?? {}) as Record<string, unknown>;
+    if (REFUND_APPROVAL_POLICY_KEYS.some((k) => k in policyDiff)) {
+      const pick = (p: Record<string, unknown> | undefined) =>
+        Object.fromEntries(REFUND_APPROVAL_POLICY_KEYS.map((k) => [k, p?.[k] ?? null]));
+      this.auditLogger.log(
+        AuditAction.TENANT_UPDATED,
+        { tenantId, userId: context.userId, userEmail: context.email, userRole: context.globalRole },
+        { type: 'WORKSPACE_SETTINGS', id: tenantId },
+        {
+          setting: 'policies.refundApproval',
+          before: pick(current.policies as Record<string, unknown>),
+          after: pick(values[':policies']),
+        },
+      );
+    }
 
     // A-WS2.T1: emit WorkspaceSettingsUpdated so subscribers (analytics
     // aggregator, finance, future consumers) can invalidate their caches.

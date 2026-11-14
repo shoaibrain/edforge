@@ -1,5 +1,5 @@
 import { HttpClientService } from '@app/http-client';
-import { Logger, ServiceUnavailableException } from '@nestjs/common';
+import { Logger } from '@nestjs/common';
 import { IdentityClientService } from './identity-client.service';
 import type { RequestContext } from '../entities/base.entity';
 
@@ -47,14 +47,41 @@ describe('finance IdentityClientService.getRefundApprovalPolicy (FIN-7.3)', () =
     expect(httpClient.get).toHaveBeenCalledTimes(2);
   });
 
-  it('fails closed with 503 REFUND_APPROVAL_POLICY_UNAVAILABLE and does not cache the failure', async () => {
+  it('identity down with nothing read before ⇒ null (unknown), logged; the failure is not cached', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
     httpClient.get.mockRejectedValueOnce(new Error('timeout'));
 
-    const err = await service.getRefundApprovalPolicy(ctx()).catch(e => e);
-    expect(err).toBeInstanceOf(ServiceUnavailableException);
-    expect(err.getResponse()).toMatchObject({ code: 'REFUND_APPROVAL_POLICY_UNAVAILABLE' });
+    await expect(service.getRefundApprovalPolicy(ctx())).resolves.toBeNull();
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ metric: 'refund_approval_policy.unknown' }));
 
     httpClient.get.mockResolvedValueOnce({ data: { policies: {} } });
     await expect(service.getRefundApprovalPolicy(ctx())).resolves.toEqual({ enabled: false, threshold: 0 });
+  });
+
+  describe('identity down after a successful read', () => {
+    beforeEach(() => jest.useFakeTimers({ now: new Date('2026-11-14T00:00:00Z') }));
+    afterEach(() => jest.useRealTimers());
+
+    it('uses the last value for up to 24 h (logged as stale), then null', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+      httpClient.get.mockResolvedValueOnce({ data: { policies: { refundApprovalEnabled: true, refundApprovalThreshold: 1000 } } });
+      await service.getRefundApprovalPolicy(ctx());
+
+      jest.advanceTimersByTime(2 * 60 * 1000);
+      httpClient.get.mockRejectedValueOnce(new Error('timeout'));
+      await expect(service.getRefundApprovalPolicy(ctx())).resolves.toEqual({ enabled: true, threshold: 1000 });
+      expect(warn).toHaveBeenCalledWith(expect.objectContaining({ metric: 'refund_approval_policy.stale', tenantId: 'tenant-a-uuid' }));
+
+      jest.advanceTimersByTime(24 * 60 * 60 * 1000);
+      httpClient.get.mockRejectedValueOnce(new Error('timeout'));
+      await expect(service.getRefundApprovalPolicy(ctx())).resolves.toBeNull();
+    });
+
+    it('a stale value is never served to another tenant', async () => {
+      httpClient.get.mockResolvedValueOnce({ data: { policies: { refundApprovalEnabled: true } } });
+      await service.getRefundApprovalPolicy(ctx());
+      httpClient.get.mockRejectedValueOnce(new Error('timeout'));
+      await expect(service.getRefundApprovalPolicy(ctx('tenant-b-uuid'))).resolves.toBeNull();
+    });
   });
 });

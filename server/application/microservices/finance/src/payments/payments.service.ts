@@ -1,5 +1,8 @@
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
-import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
+import {
+  Injectable, Logger, NotFoundException, BadRequestException, ConflictException, ForbiddenException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { FinanceEventsService } from '../common/services/finance-events.service';
@@ -43,6 +46,7 @@ import {
 import { InvoiceEntity } from '../common/entities/invoice.entity';
 import { BillingAccountEntity } from '../common/entities/billing-account.entity';
 import type { RefundRequestEntity } from '../common/entities/refund-request.entity';
+import { findClaimableRefund, untaggedCompletedRefunds } from '../refunds/refund-claim';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import { paymentEntityToDto } from '../common/mappers/payment.mapper';
 import type {
@@ -116,6 +120,14 @@ export function refundRequestHash(
 
 /** FIN-7.2 — a request can be carried out once it is approved, or while it is being processed. */
 const REFUND_REQUEST_EXECUTABLE = new Set(['approved', 'processing']);
+
+/**
+ * FIN-7.3 review — while the tenant's refund approval setting has never been
+ * read in this instance and identity cannot answer, refunds above this amount
+ * (tenant currency; the NPR 5,000 the policy suggests) are refused with 503
+ * and smaller ones go through. A setting read before is used for 24 hours.
+ */
+export const REFUND_APPROVAL_UNKNOWN_FLOOR = 5000;
 
 /**
  * What an idempotency key promises not to change for a manual payment
@@ -3067,9 +3079,28 @@ export class PaymentsService {
         params: { refundRequestId, approvedAmount: request.amount, refundAmount: amount },
       });
     }
+    // A request whose money a direct refund already returned is completed by
+    // claiming that refund, not carried out a second time on an old approval.
+    const claimable = findClaimableRefund(payment, request.amount);
+    if (claimable) {
+      throw new ConflictException({
+        code: FinanceErrors.REFUND_REQUEST_ALREADY_REFUNDED,
+        message:
+          `A refund of ${claimable.refund.amount} on this payment was made without this request. `
+          + 'Complete the request instead of refunding again.',
+        params: { refundRequestId, paymentRefundId: claimable.refund.id, refundedAmount: claimable.refund.amount },
+      });
+    }
+    if (!request.approvedBy) {
+      throw new ConflictException({
+        code: FinanceErrors.REFUND_REQUEST_APPROVER_MISSING,
+        message: 'This refund request records no approver. Ask for a new request.',
+        params: { refundRequestId, status: request.status },
+      });
+    }
     // FIN-7.3 — the approver is neither the requester nor the refunder.
     // Re-checked here because requests approved before FIN-7.1 may be self-approved.
-    const conflict = !request.approvedBy || request.approvedBy === request.requestedBy
+    const conflict = request.approvedBy === request.requestedBy
       ? 'requester'
       : request.approvedBy === context.userId
         ? 'refunder'
@@ -3091,14 +3122,26 @@ export class PaymentsService {
    * threshold must be made from an approved request.
    */
   private async assertRefundNeedsNoApproval(payment: PaymentEntity, amount: number, context: RequestContext): Promise<void> {
+    // Review HIGH-1 — counted per payment, so ten refunds of 5,000 cannot slip
+    // a 50,000 refund under a 5,000 threshold.
+    const refundedWithoutRequest = sumMoney(untaggedCompletedRefunds(payment), ({ refund }) => refund.amount);
+    const total = addMoney(refundedWithoutRequest, amount);
     const policy = await this.identityClient.getRefundApprovalPolicy(context);
-    if (!policy.enabled || cmpMoney(amount, policy.threshold) <= 0) return;
+    if (!policy) {
+      if (cmpMoney(total, REFUND_APPROVAL_UNKNOWN_FLOOR) <= 0) return;
+      throw new ServiceUnavailableException({
+        code: FinanceErrors.REFUND_APPROVAL_POLICY_UNAVAILABLE,
+        message: "The school's refund approval setting could not be read. Try again shortly.",
+        params: { amount, floor: REFUND_APPROVAL_UNKNOWN_FLOOR },
+      });
+    }
+    if (!policy.enabled || cmpMoney(total, policy.threshold) <= 0) return;
     throw new ForbiddenException({
       code: FinanceErrors.REFUND_APPROVAL_REQUIRED,
       message:
-        `Refunds above ${policy.threshold} need an approved refund request. `
+        `Refunds above ${policy.threshold} on one payment need an approved refund request. `
         + 'Ask for one, and make the refund from it once another finance user approves it.',
-      params: { amount, threshold: policy.threshold, currency: payment.currency },
+      params: { amount, threshold: policy.threshold, refundedWithoutRequest, currency: payment.currency },
     });
   }
 

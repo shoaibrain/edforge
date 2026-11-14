@@ -175,6 +175,11 @@ export const FinanceErrors = {
   REFUND_REQUEST_NOT_APPROVED: 'REFUND_REQUEST_NOT_APPROVED',
   REFUND_REQUEST_PAYMENT_MISMATCH: 'REFUND_REQUEST_PAYMENT_MISMATCH',
   REFUND_REQUEST_AMOUNT_EXCEEDED: 'REFUND_REQUEST_AMOUNT_EXCEEDED',
+  // An approved-status request that records no approver (refused rather than trusted).
+  REFUND_REQUEST_APPROVER_MISSING: 'REFUND_REQUEST_APPROVER_MISSING',
+  // The request's money was already returned by a refund made without it:
+  // complete the request (POST /refunds/:id/complete) instead of refunding again.
+  REFUND_REQUEST_ALREADY_REFUNDED: 'REFUND_REQUEST_ALREADY_REFUNDED',
   // FIN-7.3 — refund approval is on for the tenant and the refund is above
   // its threshold: it must be made from an approved refund request.
   REFUND_APPROVAL_REQUIRED: 'REFUND_APPROVAL_REQUIRED',
