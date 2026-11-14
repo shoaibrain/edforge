@@ -47,6 +47,7 @@ import {
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { parseArgs, type Args } from './finance-backfill-billing-period-key';
+import { needsEffectiveDate } from '../../server/lib/finance-reconciliation/predicates';
 
 export interface OpeningRow {
   tenantId: string;
@@ -59,17 +60,6 @@ export interface OpeningRow {
   entryType?: string;
   referenceId?: string;
   effectiveDate?: unknown;
-}
-
-/** A previous balance's own ledger entry: the first set, or one of its revisions. */
-export function isOpeningEntry(row: { entryType?: string; referenceId?: string }): boolean {
-  return row.entryType === 'opening_balance'
-    || (row.entryType === 'adjustment' && (row.referenceId ?? '').startsWith('OPENING#'));
-}
-
-/** What the backfill fills and the reconciliation check reports. */
-export function needsEffectiveDate(row: { entryType?: string; referenceId?: string; effectiveDate?: unknown }): boolean {
-  return isOpeningEntry(row) && (typeof row.effectiveDate !== 'string' || row.effectiveDate === '');
 }
 
 const AS_OF = /^\d{4}-\d{2}-\d{2}$/;

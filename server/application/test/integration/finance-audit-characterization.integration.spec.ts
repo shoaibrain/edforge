@@ -34,7 +34,7 @@ import { StudentAccountsService } from '../../microservices/finance/src/student-
 import { StatementsService } from '../../microservices/finance/src/statements/statements.service';
 import { CreditNotesService } from '../../microservices/finance/src/credit-notes/credit-notes.service';
 import { createCreditNoteEntity } from '../../microservices/finance/src/common/entities/credit-note.entity';
-import { reconcile } from '../../../../scripts/operations/finance-balance-reconciliation';
+import { reconcile } from '../../../lib/finance-reconciliation/reconcile';
 import { PaymentSweepService } from '../../microservices/finance/src/common/services/payment-sweep.service';
 import { createPaymentEntity } from '../../microservices/finance/src/common/entities/payment.entity';
 import { DynamoDBClientService } from '../../microservices/finance/src/common/services/dynamodb-client.service';

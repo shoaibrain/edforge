@@ -22,7 +22,7 @@ import { transactConditionProblems } from './dynamo-condition.spec-helper';
 import {
   reconcile,
   type LedgerRow,
-} from '../../../../../../scripts/operations/finance-balance-reconciliation';
+} from '../../../../../lib/finance-reconciliation/reconcile';
 
 const TENANT = 'tenant-1';
 const SCHOOL = '44444444-4444-4444-8444-444444444444';
