@@ -569,3 +569,53 @@ describe('DashboardService — FIN-8.10 truncation flag and outstanding definiti
     expect(res.truncated).toBe(false);
   });
 });
+
+describe('DashboardService — FIN-8.14 invoiced keyed on the day of issue', () => {
+  let ddb: ReturnType<typeof makeMockDdb>;
+  let service: DashboardService;
+
+  const invoice = (over: Record<string, unknown>) => ({
+    invoiceId: 'inv',
+    status: 'issued',
+    grandTotal: 100,
+    amountDue: 100,
+    amountPaid: 0,
+    dueDate: '2099-01-01',
+    createdAt: '2026-10-30T00:00:00Z',
+    ...over,
+  });
+
+  beforeEach(() => {
+    ddb = makeMockDdb();
+    service = new DashboardService(ddb as never);
+    ddb.queryGSI.mockImplementation(async (...args: AnyArgs) =>
+      args[3] === 'INVOICE'
+        ? {
+            items: [
+              // Drafted 30 Oct, issued (posted) 2 Nov: November's.
+              invoice({ invoiceId: 'a', issuedDate: '2026-10-30', postedDate: '2026-11-02' }),
+              // Issued before FIN-8.14: no postedDate, keeps its issuedDate.
+              invoice({ invoiceId: 'b', issuedDate: '2026-10-15', grandTotal: 40, amountDue: 40 }),
+            ],
+            hasMore: false,
+          }
+        : { items: [], hasMore: false },
+    );
+  });
+
+  it('puts an invoice in the month it was issued, not the month it was drafted', async () => {
+    const res = await service.getSummary(SCHOOL, CTX);
+    expect(res.monthlyCollections).toEqual([
+      { month: '2026-10', collected: 0, invoiced: 40, paymentCount: 0 },
+      { month: '2026-11', collected: 0, invoiced: 100, paymentCount: 0 },
+    ]);
+  });
+
+  it('filters the date range on the day of issue', async () => {
+    const nov = await service.getSummary(SCHOOL, CTX, { from: '2026-11-01', to: '2026-11-30' });
+    expect(nov.totalInvoiced).toBe(100);
+
+    const oct = await service.getSummary(SCHOOL, CTX, { from: '2026-10-01', to: '2026-10-31' });
+    expect(oct.totalInvoiced).toBe(40);
+  });
+});
