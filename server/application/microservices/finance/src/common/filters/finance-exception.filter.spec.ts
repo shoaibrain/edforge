@@ -4,6 +4,7 @@ import { FinanceErrors } from '../errors/finance-errors';
 import {
   FINANCE_DOMAIN_ERROR_METRIC,
   FINANCE_METRIC_NAMESPACE,
+  FINANCE_SERVER_ERROR_METRIC,
   FinanceExceptionFilter,
   domainErrorEmf,
   financeErrorCode,
@@ -38,7 +39,7 @@ describe('FinanceExceptionFilter', () => {
         CloudWatchMetrics: [
           {
             Namespace: FINANCE_METRIC_NAMESPACE,
-            Dimensions: [['Code']],
+            Dimensions: [['Code'], []],
             Metrics: [{ Name: FINANCE_DOMAIN_ERROR_METRIC, Unit: 'Count' }],
           },
         ],
@@ -51,8 +52,6 @@ describe('FinanceExceptionFilter', () => {
   it.each([
     ['an uncoded HTTP error', new NotFoundException('Invoice not found')],
     ['a code that is not a finance code', new BadRequestException({ code: 'SOMETHING_ELSE' })],
-    ['a plain Error', new Error('boom')],
-    ['a non-error value', 'boom'],
   ])('emits nothing for %s, and still delegates', (_label, error) => {
     filter.catch(error, host);
     expect(lines).toHaveLength(0);
@@ -81,7 +80,7 @@ describe('FinanceExceptionFilter', () => {
         CloudWatchMetrics: [
           {
             Namespace: 'EdForge/Finance',
-            Dimensions: [['Code']],
+            Dimensions: [['Code'], []],
             Metrics: [{ Name: 'FinanceDomainError', Unit: 'Count' }],
           },
         ],
@@ -89,6 +88,34 @@ describe('FinanceExceptionFilter', () => {
       Code: 'INVOICE_NOT_FOUND',
       HttpStatus: 404,
       FinanceDomainError: 1,
+    });
+  });
+
+  describe('FinanceServerError (FIN-9.10)', () => {
+    const server = () => lines.map((l) => JSON.parse(l)).filter((r) => FINANCE_SERVER_ERROR_METRIC in r);
+
+    it.each([
+      ['a plain Error', new Error('boom'), '500'],
+      ['a non-error value', 'boom', '500'],
+      ['a 503 HttpException', new HttpException('down', 503), '503'],
+    ])('counts %s as a 5xx, by status and in total', (_label, error, status) => {
+      filter.catch(error, host);
+      expect(server()).toEqual([
+        expect.objectContaining({
+          HttpStatus: status,
+          [FINANCE_SERVER_ERROR_METRIC]: 1,
+          _aws: expect.objectContaining({
+            CloudWatchMetrics: [{ Namespace: FINANCE_METRIC_NAMESPACE, Dimensions: [['HttpStatus'], []], Metrics: [{ Name: FINANCE_SERVER_ERROR_METRIC, Unit: 'Count' }] }],
+          }),
+        }),
+      ]);
+      expect(superCatch).toHaveBeenCalledWith(error, host);
+    });
+
+    it('a 4xx, coded or not, is not a server error', () => {
+      filter.catch(new NotFoundException('x'), host);
+      filter.catch(new ConflictException({ code: FinanceErrors.CONCURRENT_UPDATE }), host);
+      expect(server()).toEqual([]);
     });
   });
 });
