@@ -78,6 +78,33 @@ export const paymentApplicationSchema = z.discriminatedUnion('targetType', [
 
 export type PaymentApplication = z.infer<typeof paymentApplicationSchema>;
 
+/**
+ * What a payment went to, resolved by the server for display: an invoice, or
+ * a student's previous (carried-forward) balance. Response-only; never stored.
+ * Labels are the client's to format from `kind` and `asOf`.
+ */
+export const paymentTargetSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('invoice'),
+    invoiceId: uuidSchema,
+    invoiceNumber: z.string(),
+    studentId: uuidSchema,
+    studentName: z.string(),
+    amount: z.number(),
+  }),
+  z.object({
+    kind: z.literal('previous_balance'),
+    studentId: uuidSchema,
+    /** Empty only when the student's billing account is gone. */
+    studentName: z.string(),
+    /** The account's opening-balance effective date (YYYY-MM-DD), when it has one. */
+    asOf: z.string().optional(),
+    amount: z.number(),
+  }),
+]);
+
+export type PaymentTarget = z.infer<typeof paymentTargetSchema>;
+
 export const paymentResponseSchema = z.object({
   id: uuidSchema,
   /**
@@ -113,8 +140,21 @@ export const paymentResponseSchema = z.object({
   receiptNumber: z.string().nullable(),
   metadata: z.record(z.unknown()).default({}),
   refunds: z.array(refundResponseSchema).default([]),
+  /** The student, when the payment touched exactly one. */
+  studentId: uuidSchema.optional(),
+  /** Every student the payment touched, joined with ", ". */
   studentName: z.string().optional(),
-  invoiceNumber: z.string().optional(),
+  /**
+   * The invoice number when the payment went to exactly one invoice; null when
+   * it went to none or to several (`targets` says what instead).
+   */
+  invoiceNumber: z.string().nullable().optional(),
+  /**
+   * What the payment went to, in application order. Absent when the server
+   * could not resolve it (a referenced row is missing); clients then fall
+   * back to `studentName` / `invoiceNumber`.
+   */
+  targets: z.array(paymentTargetSchema).optional(),
   /**
    * Sprint A.2 — snapshot from parent invoice's gradeLevel at
    * payment-creation time. Denormalized so list-by-grade queries
