@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { OverdueDetectionService } from './overdue-detection.service';
 import { PaymentSweepService } from './payment-sweep.service';
+import { RecurringBillingService } from './recurring-billing.service';
 import { UnbilledAccountsCheckService } from './unbilled-accounts-check.service';
 
 /**
@@ -50,5 +51,16 @@ describe('UnbilledAccountsCheckService.runOnce', () => {
   });
   it('a clean run is unchanged', async () => {
     expect(await svc(empty()).runOnce()).toEqual({ scanned: 0, unbilled: 0 });
+  });
+});
+
+describe('RecurringBillingService.runOnce', () => {
+  const svc = (send: jest.Mock) => new RecurringBillingService(ddb(send), {} as never);
+
+  it('reports a failed scan', async () => {
+    expect(await svc(throttled()).runOnce()).toEqual({ scanned: 0, pending: 0, error: 'Rate exceeded' });
+  });
+  it('a clean run is unchanged', async () => {
+    expect(await svc(empty()).runOnce()).toEqual({ scanned: 0, pending: 0 });
   });
 });

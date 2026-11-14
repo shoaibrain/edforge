@@ -34,7 +34,7 @@ export interface FinanceErrorRateAlarmProps {
   readonly spike?: number;
 }
 
-/** Created only with CDK_PARAM_FINANCE_ALARMS=true: the account's alarm budget is full. */
+/** Created only with CDK_PARAM_FINANCE_ERROR_RATE_ALARM=true: the account's alarm budget is full (one slot). */
 export class FinanceErrorRateAlarm extends Construct {
   public readonly alarm: cloudwatch.Alarm;
 

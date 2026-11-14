@@ -329,14 +329,14 @@ export class TenantTemplateStack extends cdk.Stack {
             // FIN-9.3 — read-only reconciliation, its own function and role
             // (Query on this table only). Schedules synthesize DISABLED unless
             // CDK_PARAM_FINANCE_RECONCILIATION_SCHEDULE=true; its alarm exists
-            // only with CDK_PARAM_FINANCE_ALARMS=true (FIN-9.4, alarm budget).
-            new FinanceReconciliation(this, "FinanceReconciliation", {
+            // only with CDK_PARAM_FINANCE_RECONCILIATION_ALARM=true (FIN-9.4, one alarm slot).
+            const reconciliation = new FinanceReconciliation(this, "FinanceReconciliation", {
               tier: props.tier,
               tableName: storage.table.tableName,
               tableArn: storage.table.tableArn,
               tenantIds: parseTenantList(process.env.CDK_PARAM_FINANCE_RECONCILIATION_TENANTS),
               scheduleEnabled: process.env.CDK_PARAM_FINANCE_RECONCILIATION_SCHEDULE === "true",
-              alarmEnabled: process.env.CDK_PARAM_FINANCE_ALARMS === "true",
+              alarmEnabled: process.env.CDK_PARAM_FINANCE_RECONCILIATION_ALARM === "true",
               operatorTopicArn: process.env.CDK_PARAM_OPERATOR_TOPIC_ARN,
             });
             // C3.7 — the bulk jobs queue and its worker (index.workerHandler, 3,008 MB,
@@ -383,12 +383,12 @@ export class TenantTemplateStack extends cdk.Stack {
 
             new FunctionsErrorsAlarm(this, "FinanceFunctionsErrorsAlarm", {
               alarmName: `edforge-finance-functions-errors-${props.tier.toLowerCase()}`,
-              description: "A finance function (HTTP, scheduled or worker) errored in the last 5 minutes. Check /aws/lambda/edforge-finance-*; a scheduled job that fails leaves its window un-run; a worker error leaves the job for the janitor.",
-              functions: { api: svc.fn, scheduled: scheduled.fn, worker: worker.fn },
+              description: "A finance function (HTTP, scheduled, worker or reconciliation) errored in the last 5 minutes. Check /aws/lambda/edforge-finance-*; a scheduled job that fails leaves its window un-run; a worker error leaves the job for the janitor.",
+              functions: { api: svc.fn, scheduled: scheduled.fn, worker: worker.fn, reconciliation: reconciliation.fn },
             });
             // FIN-9.10 — the alarm budget is full: the error-rate alarm exists
             // only once the owner opts in.
-            if (process.env.CDK_PARAM_FINANCE_ALARMS === "true") {
+            if (process.env.CDK_PARAM_FINANCE_ERROR_RATE_ALARM === "true") {
               new FinanceErrorRateAlarm(this, "FinanceErrorRateAlarm", { tier: props.tier, operatorTopicArn: process.env.CDK_PARAM_OPERATOR_TOPIC_ARN });
             }
           }

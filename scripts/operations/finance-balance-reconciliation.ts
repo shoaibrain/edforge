@@ -43,6 +43,34 @@ import {
   type PaymentRow,
 } from '../../server/lib/finance-reconciliation/reconcile';
 
+// Other scripts import the checks from here, as they did before FIN-9.2.
+export {
+  CSV_HEADER,
+  countAppliedCreditNotes,
+  countTransfers,
+  csvRow,
+  expectedAmountDue,
+  isWholePaisa,
+  openingEffectiveDateMissing,
+  openingRevisionAsCredit,
+  paidAtInvalid,
+  parseStudentSchools,
+  reconcile,
+  round2,
+  subPaisaStored,
+  violationToCsv,
+} from '../../server/lib/finance-reconciliation/reconcile';
+export type {
+  AccountRow,
+  Check,
+  CreditNoteRow,
+  InvoiceRow,
+  LedgerRow,
+  PaymentRow,
+  StudentPlacement,
+  Violation,
+} from '../../server/lib/finance-reconciliation/reconcile';
+
 interface Args {
   table: string;
   region: string;
