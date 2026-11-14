@@ -667,6 +667,56 @@ export const bulkReceiptPdfExportSchema = z.object({
 export type BulkReceiptPdfExportDto = z.infer<typeof bulkReceiptPdfExportSchema>;
 
 // ============================================================================
+// PAYMENTS SUMMARY (FIN-8.7)
+// ============================================================================
+
+const paymentsSummaryBucketSchema = z.object({
+  count: z.number().int(),
+  amount: z.number(),
+});
+
+/**
+ * School-wide payment totals for `[from, to]`, read from every payment row
+ * (no page or item ceiling), for the payments page tiles.
+ *
+ * A payment is in the range by the school's calendar day (tenant timezone)
+ * of `paidAt`, or of `createdAt` when it was never paid. Each bucket reports
+ * the payment's CURRENT status, so a payment taken in the range and voided
+ * later counts under `voided`.
+ *
+ *   - `completed`: status `completed`, at full amount.
+ *   - `partiallyRefunded`: `amount` is the original payments, `refundedAmount`
+ *     the completed refunds on them, `netAmount` the difference.
+ *   - `refunded`: refunded in full; `amount` is the refunded money.
+ *   - `voided`: a completed payment voided afterwards.
+ *   - `pending`: `pending` or `processing`.
+ *   - `failed`: `failed`, or `cancelled` before it ever completed.
+ *   - `netCollected` = `completed.amount + partiallyRefunded.netAmount`: the
+ *     money the school still holds from these payments.
+ *   - `totalRefunded` = `refunded.amount + partiallyRefunded.refundedAmount`.
+ */
+export const paymentsSummaryResponseSchema = z.object({
+  schoolId: z.string(),
+  from: z.string().optional(),
+  to: z.string().optional(),
+  completed: paymentsSummaryBucketSchema,
+  partiallyRefunded: paymentsSummaryBucketSchema.extend({
+    refundedAmount: z.number(),
+    netAmount: z.number(),
+  }),
+  refunded: paymentsSummaryBucketSchema,
+  voided: paymentsSummaryBucketSchema,
+  pending: paymentsSummaryBucketSchema,
+  failed: paymentsSummaryBucketSchema,
+  netCollected: z.number(),
+  totalRefunded: z.number(),
+  totalCount: z.number().int(),
+  generatedAt: z.string(),
+});
+
+export type PaymentsSummary = z.infer<typeof paymentsSummaryResponseSchema>;
+
+// ============================================================================
 // CURRENCY FORMATTING
 // ============================================================================
 

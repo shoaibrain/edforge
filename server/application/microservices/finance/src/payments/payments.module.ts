@@ -3,6 +3,7 @@ import { AuthModule } from '@app/auth';
 import { HttpClientModule } from '@app/http-client';
 import { PaymentsController } from './payments.controller';
 import { PaymentsService } from './payments.service';
+import { PaymentsSummaryService } from './payments-summary.service';
 import { FamilyBillingController } from '../family-billing/family-billing.controller';
 import { FamilyBillingService } from '../family-billing/family-billing.service';
 import { PaymentGatewaysModule } from '../payment-gateways/payment-gateways.module';
@@ -41,6 +42,7 @@ import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.s
   controllers: [PaymentsController, FamilyBillingController],
   providers: [
     PaymentsService,
+    PaymentsSummaryService,
     FamilyBillingService,
     InvoicesService,
     // EPIC-FB FB-3.3 — ctor dep of the locally-provided InvoicesService
