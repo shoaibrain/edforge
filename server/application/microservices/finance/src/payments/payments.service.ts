@@ -1,5 +1,5 @@
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
-import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { FinanceEventsService } from '../common/services/finance-events.service';
@@ -2956,6 +2956,9 @@ export class PaymentsService {
     const refundRequest = dto.refundRequestId
       ? await this.loadExecutableRefundRequest(schoolId, existing, dto.refundRequestId, dto.amount, context)
       : undefined;
+    if (!refundRequest) {
+      await this.assertRefundNeedsNoApproval(existing, dto.amount, context);
+    }
 
     const refund: RefundData = {
       id: uuid(),
@@ -3064,7 +3067,39 @@ export class PaymentsService {
         params: { refundRequestId, approvedAmount: request.amount, refundAmount: amount },
       });
     }
+    // FIN-7.3 — the approver is neither the requester nor the refunder.
+    // Re-checked here because requests approved before FIN-7.1 may be self-approved.
+    const conflict = !request.approvedBy || request.approvedBy === request.requestedBy
+      ? 'requester'
+      : request.approvedBy === context.userId
+        ? 'refunder'
+        : null;
+    if (conflict) {
+      throw new ForbiddenException({
+        code: FinanceErrors.SELF_APPROVAL,
+        message: conflict === 'requester'
+          ? 'This refund request was approved by the user who asked for it. Another finance user must approve it.'
+          : 'You approved this refund request, so another finance user must make the refund.',
+        params: { refundRequestId, conflict },
+      });
+    }
     return request;
+  }
+
+  /**
+   * FIN-7.3 — with refund approval on for the tenant, a refund above the
+   * threshold must be made from an approved request.
+   */
+  private async assertRefundNeedsNoApproval(payment: PaymentEntity, amount: number, context: RequestContext): Promise<void> {
+    const policy = await this.identityClient.getRefundApprovalPolicy(context);
+    if (!policy.enabled || cmpMoney(amount, policy.threshold) <= 0) return;
+    throw new ForbiddenException({
+      code: FinanceErrors.REFUND_APPROVAL_REQUIRED,
+      message:
+        `Refunds above ${policy.threshold} need an approved refund request. `
+        + 'Ask for one, and make the refund from it once another finance user approves it.',
+      params: { amount, threshold: policy.threshold, currency: payment.currency },
+    });
   }
 
   /**

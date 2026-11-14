@@ -7,6 +7,7 @@ import { TenantsService } from './tenants.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import { RequestContext, GlobalRole } from '../common/entities/base.entity';
+import { updateWorkspaceSettingsSchema } from '@aibrains/shared-types';
 
 describe('TenantsService', () => {
   let service: TenantsService;
@@ -349,6 +350,37 @@ describe('TenantsService', () => {
           mockContext,
         ),
       ).resolves.toBeDefined();
+    });
+
+    describe('FIN-7.3 refund approval policy', () => {
+      it('the PATCH body accepts the two fields and refuses a negative threshold', () => {
+        expect(
+          updateWorkspaceSettingsSchema.parse({ policies: { refundApprovalEnabled: true, refundApprovalThreshold: 1000 } }).policies,
+        ).toEqual({ refundApprovalEnabled: true, refundApprovalThreshold: 1000 });
+        expect(updateWorkspaceSettingsSchema.safeParse({ policies: { refundApprovalThreshold: -1 } }).success).toBe(false);
+      });
+
+      it('is merged into policies without wiping the attendance policy, even while the workspace is locked', async () => {
+        mockDynamoDBClientService.getItem.mockResolvedValueOnce({ ...existingSettings, isLocked: true });
+        mockDynamoDBClientService.updateItem.mockResolvedValueOnce({
+          ...existingSettings,
+          policies: { defaultAttendancePolicy: 'daily_presence', refundApprovalEnabled: true, refundApprovalThreshold: 1000 },
+        });
+
+        const result = await service.updateWorkspaceSettings(
+          'tenant-123',
+          { policies: { refundApprovalEnabled: true, refundApprovalThreshold: 1000 } },
+          mockContext,
+        );
+
+        const values = mockDynamoDBClientService.updateItem.mock.calls[0][4];
+        expect(values[':policies']).toEqual({
+          defaultAttendancePolicy: 'daily_presence',
+          refundApprovalEnabled: true,
+          refundApprovalThreshold: 1000,
+        });
+        expect(result.policies).toMatchObject({ refundApprovalEnabled: true, refundApprovalThreshold: 1000 });
+      });
     });
   });
 });

@@ -86,7 +86,7 @@ function build(status: InvoiceEntity['status'], roles: string[]) {
   };
   const accounts = new StudentAccountsService(dynamoDBClient, { getTenantTimezone: jest.fn().mockResolvedValue(null) } as any);
   const invoices = new InvoicesService(dynamoDBClient, {} as any, {} as any, {} as any, {} as any, {} as any, accounts, {} as any);
-  const identity = { getSchoolRoles: jest.fn().mockResolvedValue(roles) };
+  const identity = { getSchoolRoles: jest.fn().mockResolvedValue(roles), getRefundApprovalPolicy: jest.fn().mockResolvedValue({ enabled: false, threshold: 0 }) };
   const service = new PaymentsService(
     dynamoDBClient,
     { publishRefundProcessed: jest.fn().mockResolvedValue(undefined), publishPaymentVoided: jest.fn() } as any,

@@ -182,7 +182,7 @@ function buildHarness(payment: PaymentEntity): Harness {
     studentAccountsService,
     {} as any,
     {} as any,
-    { getStudentInfo: jest.fn() } as any,
+    { getStudentInfo: jest.fn(), getRefundApprovalPolicy: jest.fn().mockResolvedValue({ enabled: false, threshold: 0 }) } as any,
     { optimize: jest.fn(async (u: any) => u) } as any,
   );
   return { service, dynamoDBClient, invoicesService, studentAccountsService, eventsService };

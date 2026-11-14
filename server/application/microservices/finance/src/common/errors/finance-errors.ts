@@ -175,6 +175,11 @@ export const FinanceErrors = {
   REFUND_REQUEST_NOT_APPROVED: 'REFUND_REQUEST_NOT_APPROVED',
   REFUND_REQUEST_PAYMENT_MISMATCH: 'REFUND_REQUEST_PAYMENT_MISMATCH',
   REFUND_REQUEST_AMOUNT_EXCEEDED: 'REFUND_REQUEST_AMOUNT_EXCEEDED',
+  // FIN-7.3 — refund approval is on for the tenant and the refund is above
+  // its threshold: it must be made from an approved refund request.
+  REFUND_APPROVAL_REQUIRED: 'REFUND_APPROVAL_REQUIRED',
+  // The refund approval setting could not be read from identity (fails closed).
+  REFUND_APPROVAL_POLICY_UNAVAILABLE: 'REFUND_APPROVAL_POLICY_UNAVAILABLE',
 
   // Billing agreement errors — EPIC-FB Sprint FB-2/FB-3
   AGREEMENT_NOT_FOUND: 'AGREEMENT_NOT_FOUND',

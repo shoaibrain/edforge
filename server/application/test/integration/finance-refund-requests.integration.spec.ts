@@ -1,7 +1,9 @@
 /**
  * FIN-7.2 — a refund made from a refund request completes that request in the
  * refund's own transaction, and only refunds made for a request complete it
- * (#536). Real services against a local DynamoDB; the books are checked
+ * (#536). FIN-7.3 — with refund approval on, a refund above the threshold
+ * needs such a request, approved by someone other than the requester and the
+ * refunder. Real services against a local DynamoDB; the books are checked
  * independently with `assertBooks`.
  *
  * Run: npm run test:integration -- finance-refund-requests
@@ -31,6 +33,7 @@ const as = (userId: string) =>
 const requester = as('accountant-1');
 const approver = as('principal-1');
 const refunder = as('accountant-2');
+let approvalPolicy = { enabled: false, threshold: 0 };
 
 describe('refunds made from refund requests (real local DynamoDB)', () => {
   let rawClient: DynamoDBClient;
@@ -146,6 +149,7 @@ describe('refunds made from refund requests (real local DynamoDB)', () => {
 
     const identity = financeIdentityStub({
       getStudentInfo: jest.fn(async (studentId: string) => ({ studentId, schoolId: SCHOOL })),
+      getRefundApprovalPolicy: jest.fn(async () => approvalPolicy),
     });
     const events = financeEventsStub();
     const logo = { optimize: jest.fn(async (u: any) => u) } as any;
@@ -268,5 +272,59 @@ describe('refunds made from refund requests (real local DynamoDB)', () => {
     expect((await paymentRow(a.paymentId)).status).toBe('completed');
     expect((await accountRow(s)).balance).toBe(0);
     await books(s);
+  });
+
+  describe('FIN-7.3 refund approval on, threshold 1,000', () => {
+    beforeEach(() => { approvalPolicy = { enabled: true, threshold: 1000 }; });
+    afterAll(() => { approvalPolicy = { enabled: false, threshold: 0 }; });
+
+    it('500 passes; 1,500 without a request is refused; 1,500 from a request another user approved passes', async () => {
+      const s = await newStudent();
+      const target = await paidInvoice(s, 4000);
+
+      await payments.refund(SCHOOL, target.paymentId, refundBody(500), refunder);
+      expect((await accountRow(s)).balance).toBe(500);
+      await books(s);
+
+      await expect(payments.refund(SCHOOL, target.paymentId, refundBody(1500), refunder)).rejects.toMatchObject({
+        status: 403,
+        response: { code: 'REFUND_APPROVAL_REQUIRED', params: { amount: 1500, threshold: 1000, currency: 'NPR' } },
+      });
+      expect((await paymentRow(target.paymentId)).refunds).toHaveLength(1);
+      expect((await accountRow(s)).balance).toBe(500);
+      await books(s);
+
+      const requestId = await approvedRequest(target, 1500);
+      await payments.refund(SCHOOL, target.paymentId, refundBody(1500, requestId), refunder);
+      expect((await requestRow(requestId)).status).toBe('completed');
+      expect((await paymentRow(target.paymentId)).refunds).toHaveLength(2);
+      expect((await accountRow(s)).balance).toBe(2000);
+      await books(s);
+    });
+
+    it('the approver cannot make the refund; the requester can', async () => {
+      const s = await newStudent();
+      const target = await paidInvoice(s, 3000);
+      const requestId = await approvedRequest(target, 2000);
+
+      await expect(payments.refund(SCHOOL, target.paymentId, refundBody(2000, requestId), approver)).rejects.toMatchObject({
+        status: 403, response: { code: 'SELF_APPROVAL', params: { conflict: 'refunder' } },
+      });
+      expect((await requestRow(requestId)).status).toBe('approved');
+      await books(s);
+
+      await payments.refund(SCHOOL, target.paymentId, refundBody(2000, requestId), requester);
+      expect((await requestRow(requestId)).status).toBe('completed');
+      await books(s);
+    });
+
+    it('rollback: with the setting off again, 1,500 without a request passes', async () => {
+      approvalPolicy = { enabled: false, threshold: 1000 };
+      const s = await newStudent();
+      const target = await paidInvoice(s, 4000);
+      await payments.refund(SCHOOL, target.paymentId, refundBody(1500), refunder);
+      expect((await accountRow(s)).balance).toBe(1500);
+      await books(s);
+    });
   });
 });
