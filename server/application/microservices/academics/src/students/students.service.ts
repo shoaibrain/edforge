@@ -57,7 +57,8 @@ import { IemisImportJobsService } from './iemis-import-jobs.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { normalizeGender } from '../common/utils/import-normalize';
 import {
-  decodeKey, encodeKey, gsiItemKey, LIST_MAX_READS, LIST_READ_PAGE_SIZE, readMatchingPage,
+  clampLimit, decodeKey, decodeOffset, encodeKey, gsiItemKey,
+  LIST_MAX_READS, LIST_MAX_READS_UNTIL_MATCH, LIST_READ_PAGE_SIZE, readMatchingPage,
 } from '../common/utils/read-matching-page';
 import {
   transformIemisRow,
@@ -418,18 +419,27 @@ export class StudentsService {
     // A school-wide GSI scan with limit=N would return the first N students
     // alphabetically, which are then post-filtered by scope — almost certainly
     // excluding the student's own record when N is small (e.g. limit=1).
+    // Fail closed: any non-school scope sees only its own student ids, and an
+    // empty one (no linked children, or a failed scope resolve) sees nobody.
+    const scopeIds = scope.type === 'school' ? undefined : new Set(scope.studentIds ?? []);
+    if (scopeIds && scopeIds.size === 0) {
+      return { items: [], lastEvaluatedKey: undefined, hasMore: false };
+    }
+    const pageLimit = clampLimit(limit);
+
     if (scope.type === 'student' && scope.studentIds?.length) {
-      const offset = Number(decodeKey(lastEvaluatedKey)?.scopeOffset) || 0;
-      const ids = scope.studentIds.slice(offset, offset + limit);
-      const items: Student[] = [];
-      for (const sid of ids) {
+      const linkedTerm = normalizeForSearch(filters?.search);
+      const linked: Student[] = [];
+      for (const sid of scope.studentIds) {
         const s = await this.dynamoDBClient.getItem<Student>(
           client, context.tenantId, EntityKeyBuilder.student(sid),
         );
-        if (s) items.push(s);
+        if (s && (!linkedTerm || studentMatchesSearch(s, linkedTerm))) linked.push(s);
       }
-      const next = offset + ids.length;
-      const hasMore = next < scope.studentIds.length;
+      const offset = decodeOffset(lastEvaluatedKey, 'scopeOffset');
+      const items = linked.slice(offset, offset + pageLimit);
+      const next = offset + items.length;
+      const hasMore = next < linked.length;
       return {
         items: items.map(s => this.toStudentListItem(s)),
         lastEvaluatedKey: hasMore ? encodeKey({ scopeOffset: next }) : undefined,
@@ -437,10 +447,9 @@ export class StudentsService {
       };
     }
 
-    const exclusiveStartKey = decodeKey(lastEvaluatedKey);
-
     // Query by school using GSI1
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+    const exclusiveStartKey = decodeKey(lastEvaluatedKey, { tenantId: context.tenantId, gsi1pk });
     
     // Build filter expression
     let filterExpression = 'entityType = :entityType';
@@ -459,9 +468,8 @@ export class StudentsService {
     }
 
     const searchTerm = normalizeForSearch(filters?.search);
-    const sectionIds = scope.type === 'section' ? new Set(scope.studentIds ?? []) : undefined;
 
-    if (!searchTerm && !sectionIds) {
+    if (!searchTerm && !scopeIds) {
       const result = await this.dynamoDBClient.queryGSI<Student>(
         client,
         'GSI1',
@@ -471,13 +479,12 @@ export class StudentsService {
         filterExpression,
         expressionValues,
         filters?.status ? { '#status': 'status' } : undefined,
-        limit,
+        pageLimit,
         true,
         exclusiveStartKey
       );
-      const scopedItems = this.dataScopeService.filterByStudentScope(scope, result.items);
       return {
-        items: scopedItems.map(s => this.toStudentListItem(s)),
+        items: result.items.map(s => this.toStudentListItem(s)),
         lastEvaluatedKey: result.lastEvaluatedKey,
         hasMore: result.hasMore,
       };
@@ -504,12 +511,13 @@ export class StudentsService {
       },
       keyOf: (s) => gsiItemKey('GSI1', s),
       match: (s) =>
-        (!sectionIds || sectionIds.has(s.studentId)) &&
+        (!scopeIds || scopeIds.has(s.studentId)) &&
         (!searchTerm || studentMatchesSearch(s, searchTerm)),
-      limit,
+      limit: pageLimit,
       startKey: exclusiveStartKey,
       pageSize: LIST_READ_PAGE_SIZE,
       maxReads: LIST_MAX_READS,
+      maxReadsUntilMatch: LIST_MAX_READS_UNTIL_MATCH,
     });
 
     this.logger.debug(

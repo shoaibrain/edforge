@@ -8,6 +8,7 @@
  * student and enrollment lists over-read and sliced the same way.
  */
 import 'reflect-metadata';
+import { BadRequestException } from '@nestjs/common';
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { BatchWriteCommand, DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { randomUUID } from 'crypto';
@@ -16,7 +17,6 @@ import { EnrollmentService } from '../../microservices/academics/src/enrollment/
 import { DynamoDBClientService } from '../../microservices/academics/src/common/services/dynamodb-client.service';
 import { createStudentEntity, Student } from '../../microservices/academics/src/common/entities/student.entity';
 import { createEnrollmentEntity } from '../../microservices/academics/src/common/entities/enrollment.entity';
-import { LIST_MAX_READS } from '../../microservices/academics/src/common/utils/read-matching-page';
 import { names } from './realistic-names';
 
 const ENDPOINT = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566';
@@ -168,15 +168,44 @@ describe('academics list paging (DynamoDB Local)', () => {
     expect(new Set([...first.items, ...second.items].map((s) => s.studentId)).size).toBe(30);
   });
 
-  it('a search with no match is bounded per request and still reaches the end', async () => {
+  it('a search with no match on a 2,500-student school ends in one bounded request', async () => {
     const spy = jest.spyOn(ddb, 'queryGSI');
     const first = await students().listStudents(BIG_SCHOOL, ctx, FE_LIMIT, undefined, { search: 'yogesh' });
-    expect(spy.mock.calls.length).toBeLessThanOrEqual(LIST_MAX_READS);
+    expect(spy.mock.calls.length).toBeLessThanOrEqual(25);
     expect(first.items).toEqual([]);
-    expect(first.hasMore).toBe(true);
-    expect(first.lastEvaluatedKey).toBeDefined();
+    expect(first.hasMore).toBe(false);
     spy.mockRestore();
-    expect(await searchAll(BIG_SCHOOL, 'yogesh')).toEqual([]);
+  });
+
+  it('a late-alphabet surname on a 2,500-student school fills its first page', async () => {
+    const first = await students().listStudents(BIG_SCHOOL, ctx, FE_LIMIT, undefined, { search: 'yadav' });
+    expect(first.items.length).toBeGreaterThan(0);
+  });
+
+  it('a malformed or foreign cursor is a 400', async () => {
+    await expect(students().listStudents(SCHOOL, ctx, FE_LIMIT, 'not-a-cursor', { search: 'thapa' }))
+      .rejects.toBeInstanceOf(BadRequestException);
+    const foreign = Buffer.from(JSON.stringify({ tenantId: 'other-tenant', entityKey: 'x', gsi1pk: 'y', gsi1sk: 'z' })).toString('base64');
+    await expect(students().listStudents(SCHOOL, ctx, FE_LIMIT, foreign, { search: 'thapa' }))
+      .rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it.each([
+    ['student (no linked children)', { type: 'student', studentIds: [] }],
+    ['section (no students)', { type: 'section', studentIds: [] }],
+  ])('an empty %s scope sees nobody, with or without a search', async (_c, empty) => {
+    scope = empty;
+    expect(await searchAll(SCHOOL, 'thapa')).toEqual([]);
+    expect(await searchAll(SCHOOL)).toEqual([]);
+    expect(await pageAll((cursor) => enrollments().listEnrollments(SCHOOL, YEAR, ctx, FE_LIMIT, cursor) as any)).toEqual([]);
+  });
+
+  it('a parent with one child sees only that child when searching', async () => {
+    const child = roster.find((s) => s.lastName === 'Thapa')!;
+    scope = { type: 'student', studentIds: [child.studentId] };
+    expect(await searchAll(SCHOOL, 'thapa')).toEqual([child.studentId]);
+    expect(await searchAll(SCHOOL, 'gurung')).toEqual([]);
+    expect(await searchAll(SCHOOL)).toEqual([child.studentId]);
   });
 
   it('teacher (section) scope without a search returns every in-scope student exactly once', async () => {
