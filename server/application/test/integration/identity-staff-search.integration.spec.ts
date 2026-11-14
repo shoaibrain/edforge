@@ -5,10 +5,9 @@
 import 'reflect-metadata';
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { BatchWriteCommand, DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { StaffService, staffMatchesSearch } from '../../microservices/identity/src/staff/staff.service';
+import { StaffService } from '../../microservices/identity/src/staff/staff.service';
 import { DynamoDBClientService } from '../../microservices/identity/src/common/services/dynamodb-client.service';
 import { createStaffEntity, Staff } from '../../microservices/identity/src/common/entities/staff.entity';
-import { LIST_MAX_READS } from '../../microservices/identity/src/common/utils/read-matching-page';
 import { names } from './realistic-names';
 
 const ENDPOINT = process.env.LOCALSTACK_ENDPOINT || 'http://localhost:4566';
@@ -18,6 +17,13 @@ const SCHOOL_A = 'bbbbbbbb-2222-4222-8222-222222222222';
 const SCHOOL_B = 'cccccccc-3333-4333-8333-333333333333';
 const FE_LIMIT = 20;
 const ctx = { tenantId: TENANT, userId: 'op', jwtToken: 'jwt' } as any;
+
+/** The spec's own ground truth: a case-insensitive match on any name part, the full name or the email. */
+function staffMatchesSearch(s: Staff, term: string): boolean {
+  const norm = (v?: string) => (v ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return [`${s.firstName} ${s.middleName ?? ''} ${s.lastSurname}`, `${s.firstName} ${s.lastSurname}`, s.email]
+    .some((c) => norm(c).includes(norm(term)));
+}
 
 type Page = { items: Array<{ staffId: string }>; lastEvaluatedKey?: string; hasMore: boolean };
 
@@ -135,7 +141,7 @@ describe('identity staff search (DynamoDB Local)', () => {
     const spy = jest.spyOn(ddb, 'query');
     const got = await pageAll((cursor) => service().listStaff(ctx, { search: 'zzz-none', limit: FE_LIMIT, cursor } as any));
     expect(got).toEqual([]);
-    expect(spy.mock.calls.length).toBeLessThanOrEqual(LIST_MAX_READS);
+    expect(spy.mock.calls.length).toBeLessThanOrEqual(25);
     spy.mockRestore();
   });
 });

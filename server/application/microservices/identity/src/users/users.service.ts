@@ -52,7 +52,8 @@ import { Tenant } from '../common/entities/tenant.entity';
 import { School } from '../common/entities/school.entity';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
-  decodeKey, DynamoKey, encodeKey, exactQueryPage, LIST_MAX_READS, LIST_READ_PAGE_SIZE, readMatchingPage,
+  clampLimit, decodeKey, decodeOffset, encodeKey, exactQueryPage,
+  LIST_MAX_READS, LIST_MAX_READS_UNTIL_MATCH, LIST_READ_PAGE_SIZE, readMatchingPage,
 } from '../common/utils/read-matching-page';
 import { StaffRole } from '../common/entities/staff.entity';
 import type {
@@ -320,31 +321,9 @@ export class UsersService {
   ): Promise<PaginatedResult<UserResponseDto>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-    let exclusiveStartKey: any;
-    if (lastEvaluatedKey) {
-      try {
-        exclusiveStartKey = JSON.parse(Buffer.from(lastEvaluatedKey, 'base64').toString());
-      } catch {
-        // Invalid key, ignore
-      }
-    }
-
-    const result = await this.dynamoDBClient.query<User>(
-      client,
-      context.tenantId,
-      'USER#',
-      'entityType = :type',
-      { ':type': 'USER' },
-      undefined,
-      limit,
-      exclusiveStartKey
+    return this.fillUsersPage(
+      context, client, 'entityType = :type', { ':type': 'USER' }, undefined, undefined, limit, lastEvaluatedKey,
     );
-
-    return {
-      items: result.items.map(u => this.toUserResponse(u)),
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
-    };
   }
 
   /**
@@ -975,8 +954,8 @@ export class UsersService {
         filtered = filtered.filter(u => userMatchesSearch(u, schoolTerm));
       }
 
-      const offset = Number(decodeKey(lastEvaluatedKey)?.offset) || 0;
-      const next = offset + limit;
+      const offset = decodeOffset(lastEvaluatedKey, 'offset');
+      const next = offset + clampLimit(limit);
       const hasMore = next < filtered.length;
       return {
         items: filtered.slice(offset, next).map(u => this.toUserResponse(u)),
@@ -1001,48 +980,50 @@ export class UsersService {
       values[':globalRole'] = filters.globalRole;
     }
 
-    const exclusiveStartKey = decodeKey(lastEvaluatedKey);
-    const read = async (startKey: DynamoKey | undefined, pageSize: number) =>
-      exactQueryPage(await this.dynamoDBClient.query<User>(
-        client,
-        context.tenantId,
-        'USER#',
-        filterParts.join(' AND '),
-        values,
-        Object.keys(names).length > 0 ? names : undefined,
-        pageSize,
-        startKey,
-      ));
+    return this.fillUsersPage(
+      context, client, filterParts.join(' AND '), values,
+      Object.keys(names).length > 0 ? names : undefined,
+      filters.search, limit, lastEvaluatedKey,
+    );
+  }
 
-    // DynamoDB's contains() is case-sensitive, so the term is matched in
-    // memory, reading on past Limit and resuming after the last row returned.
-    const term = normalizeUserSearch(filters.search);
-    if (term) {
-      const page = await readMatchingPage<User>({
-        read: async (key, pageSize) => {
-          const r = await read(key, pageSize);
-          return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
-        },
-        keyOf: (u) => ({ tenantId: u.tenantId, entityKey: u.entityKey }),
-        match: (u) => userMatchesSearch(u, term),
-        limit,
-        startKey: exclusiveStartKey,
-        pageSize: LIST_READ_PAGE_SIZE,
-        maxReads: LIST_MAX_READS,
-      });
-      return {
-        items: page.items.map(u => this.toUserResponse(u)),
-        lastEvaluatedKey: encodeKey(page.lastEvaluatedKey),
-        hasMore: page.hasMore,
-      };
-    }
-
-    const result = await read(exclusiveStartKey, limit);
-
+  /**
+   * One page of the tenant's users passing `filterExpression` and matching
+   * `search` (when given). Role and preference rows share the USER# prefix,
+   * and DynamoDB's contains() is case-sensitive, so the term is matched in
+   * memory and reads go on past Limit until the page fills, resuming after
+   * the last user returned.
+   */
+  private async fillUsersPage(
+    context: RequestContext,
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    filterExpression: string,
+    values: Record<string, any>,
+    names: Record<string, string> | undefined,
+    search: string | undefined,
+    limit: number,
+    cursor: string | undefined,
+  ): Promise<PaginatedResult<UserResponseDto>> {
+    const term = normalizeUserSearch(search);
+    const page = await readMatchingPage<User>({
+      read: async (startKey, pageSize) => {
+        const r = exactQueryPage(await this.dynamoDBClient.query<User>(
+          client, context.tenantId, 'USER#', filterExpression, values, names, pageSize, startKey,
+        ));
+        return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+      },
+      keyOf: (u) => ({ tenantId: u.tenantId, entityKey: u.entityKey }),
+      match: (u) => !term || userMatchesSearch(u, term),
+      limit,
+      startKey: decodeKey(cursor, { tenantId: context.tenantId }),
+      pageSize: term ? LIST_READ_PAGE_SIZE : Math.max(clampLimit(limit), UNSEARCHED_READ_PAGE_SIZE),
+      maxReads: LIST_MAX_READS,
+      maxReadsUntilMatch: LIST_MAX_READS_UNTIL_MATCH,
+    });
     return {
-      items: result.items.map(u => this.toUserResponse(u)),
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
+      items: page.items.map(u => this.toUserResponse(u)),
+      lastEvaluatedKey: encodeKey(page.lastEvaluatedKey),
+      hasMore: page.hasMore,
     };
   }
 
@@ -1403,6 +1384,10 @@ export class UsersService {
     };
   }
 }
+
+// An unsearched list only drops rows the FilterExpression rejects, so it
+// reads in smaller pages than a search does.
+const UNSEARCHED_READ_PAGE_SIZE = 100;
 
 function normalizeUserSearch(value: string | undefined): string {
   return (value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();

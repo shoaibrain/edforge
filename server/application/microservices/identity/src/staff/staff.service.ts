@@ -20,7 +20,8 @@ import { StaffEmploymentHistoryService } from './staff-employment-history.servic
 import { StaffAssignmentService } from './staff-assignment.service';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
-  decodeKey, DynamoKey, encodeKey, exactQueryPage, gsiItemKey, LIST_MAX_READS, LIST_READ_PAGE_SIZE, readMatchingPage,
+  clampLimit, decodeKey, DynamoKey, encodeKey, exactQueryPage, gsiItemKey,
+  LIST_MAX_READS, LIST_MAX_READS_UNTIL_MATCH, LIST_READ_PAGE_SIZE, readMatchingPage,
 } from '../common/utils/read-matching-page';
 import {
   Staff,
@@ -306,14 +307,8 @@ export class StaffService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const limit = filter?.limit || 20;
 
-    let exclusiveStartKey: Record<string, any> | undefined;
-    if (filter?.cursor) {
-      try {
-        exclusiveStartKey = JSON.parse(Buffer.from(filter.cursor, 'base64').toString());
-      } catch {
-        // Invalid cursor, ignore
-      }
-    }
+    const schoolPk = StaffKeyBuilder.schoolLookup(context.tenantId, schoolId);
+    const exclusiveStartKey = decodeKey(filter?.cursor, { tenantId: context.tenantId, gsi1pk: schoolPk });
 
     const filterParts: string[] = ['entityType = :entityType'];
     const expressionValues: Record<string, any> = { ':entityType': 'STAFF' };
@@ -332,7 +327,7 @@ export class StaffService {
       this.dynamoDBClient.queryGSI<Staff>(
         client,
         'GSI1',
-        StaffKeyBuilder.schoolLookup(context.tenantId, schoolId),
+        schoolPk,
         'STAFF#',
         'begins_with',
         filterParts.join(' AND '),
@@ -342,17 +337,7 @@ export class StaffService {
         startKey,
       );
 
-    const term = normalizeStaffSearch(filter?.search);
-    if (term) {
-      return this.searchStaffPage(read, (s) => gsiItemKey('GSI1', s), term, limit, exclusiveStartKey);
-    }
-
-    const result = await read(exclusiveStartKey, limit);
-    return {
-      items: result.items.map(s => this.toStaffResponse(s)),
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
-    };
+    return this.searchStaffPage(read, (s) => gsiItemKey('GSI1', s), filter?.search, limit, exclusiveStartKey);
   }
 
   // ============================================
@@ -366,14 +351,7 @@ export class StaffService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const limit = filter?.limit || 20;
 
-    let exclusiveStartKey: Record<string, any> | undefined;
-    if (filter?.cursor) {
-      try {
-        exclusiveStartKey = JSON.parse(Buffer.from(filter.cursor, 'base64').toString());
-      } catch {
-        // Invalid cursor, ignore
-      }
-    }
+    const exclusiveStartKey = decodeKey(filter?.cursor, { tenantId: context.tenantId });
 
     const filterParts: string[] = ['entityType = :entityType'];
     const expressionValues: Record<string, any> = { ':entityType': 'STAFF' };
@@ -407,43 +385,37 @@ export class StaffService {
         startKey,
       ));
 
-    const term = normalizeStaffSearch(filter?.search);
-    if (term) {
-      return this.searchStaffPage(
-        read, (s) => ({ tenantId: s.tenantId, entityKey: s.entityKey }), term, limit, exclusiveStartKey,
-      );
-    }
-
-    const result = await read(exclusiveStartKey, limit);
-    return {
-      items: result.items.map(s => this.toStaffResponse(s)),
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
-    };
+    return this.searchStaffPage(
+      read, (s) => ({ tenantId: s.tenantId, entityKey: s.entityKey }), filter?.search, limit, exclusiveStartKey,
+    );
   }
 
   /**
-   * `limit` staff matching `term`, read past DynamoDB's Limit (which applies
-   * before this in-memory match) and resumed after the last row returned.
+   * `limit` staff passing the read's filter and matching `search` (when
+   * given). DynamoDB's Limit applies before the FilterExpression and this
+   * in-memory match, so read on until the page fills and resume after the
+   * last row returned.
    */
   private async searchStaffPage(
     read: (startKey: DynamoKey | undefined, pageSize: number) => Promise<PaginatedResult<Staff>>,
     keyOf: (s: Staff) => DynamoKey,
-    term: string,
+    search: string | undefined,
     limit: number,
     startKey: DynamoKey | undefined,
   ): Promise<PaginatedResult<StaffResponseDto>> {
+    const term = normalizeStaffSearch(search);
     const page = await readMatchingPage<Staff>({
       read: async (key, pageSize) => {
         const result = await read(key, pageSize);
         return { items: result.items, lastEvaluatedKey: decodeKey(result.lastEvaluatedKey) };
       },
       keyOf,
-      match: (s) => staffMatchesSearch(s, term),
+      match: (s) => !term || staffMatchesSearch(s, term),
       limit,
       startKey,
-      pageSize: LIST_READ_PAGE_SIZE,
+      pageSize: term ? LIST_READ_PAGE_SIZE : Math.max(clampLimit(limit), UNSEARCHED_READ_PAGE_SIZE),
       maxReads: LIST_MAX_READS,
+      maxReadsUntilMatch: LIST_MAX_READS_UNTIL_MATCH,
     });
     return {
       items: page.items.map(s => this.toStaffResponse(s)),
@@ -962,6 +934,10 @@ export class StaffService {
     return staffEntityToDto(staff);
   }
 }
+
+// An unsearched list only drops rows the FilterExpression rejects, so it
+// reads in smaller pages than a search does.
+const UNSEARCHED_READ_PAGE_SIZE = 100;
 
 function normalizeStaffSearch(value: string | undefined): string {
   return (value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();

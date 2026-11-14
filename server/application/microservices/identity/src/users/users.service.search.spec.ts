@@ -1,8 +1,10 @@
 /**
  * `GET /users?search=` lowercased the term into a case-sensitive DynamoDB
- * contains(), so "Sita" never matched a user stored as "Sita".
+ * contains(), so "Sita" never matched a user stored as "Sita". Behavioural
+ * only: these tests import nothing the old service lacked.
  */
-import { UsersService, userMatchesSearch } from './users.service';
+import { BadRequestException } from '@nestjs/common';
+import { UsersService } from './users.service';
 
 const ctx = { tenantId: 'tenant-a', userId: 'u', jwtToken: 'jwt' } as any;
 
@@ -23,29 +25,18 @@ function build() {
   return { svc, query, queryGSI, getItem };
 }
 
+const enc = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64');
 const decode = (c?: string) => (c ? JSON.parse(Buffer.from(c, 'base64').toString()) : undefined);
-
-describe('userMatchesSearch', () => {
-  it.each(['sita', 'thapa', 'sita thapa', 'st@'])('matches "%s" on a capitalised record', (term) => {
-    expect(userMatchesSearch(SITA as any, term)).toBe(true);
-  });
-  it('does not match an unrelated user', () => {
-    expect(userMatchesSearch(RAM as any, 'sita')).toBe(false);
-  });
-});
+const ids = (r: { items: Array<{ userId: string }> }) => r.items.map((u) => u.userId);
 
 describe('UsersService.searchUsers', () => {
-  it('tenant-wide: matches a capitalised name in memory, not with a case-sensitive contains()', async () => {
-    const { svc, query } = build();
-    query.mockResolvedValueOnce({ items: [RAM, SITA], hasMore: false });
-
-    const res = await svc.searchUsers(ctx, { search: 'Sita' }, 50);
-
-    expect(query.mock.calls[0][3]).toBe('entityType = :type');
-    expect(query.mock.calls[0][4]).toEqual({ ':type': 'USER' });
-    expect(res.items.map((u) => u.userId)).toEqual(['a']);
-    expect(res.hasMore).toBe(false);
-  });
+  it.each([['Sita'], ['sita'], ['THAPA'], ['sita thapa'], ['st@']])(
+    'tenant-wide: "%s" finds a capitalised record', async (search) => {
+      const { svc, query } = build();
+      query.mockResolvedValueOnce({ items: [RAM, SITA], hasMore: false });
+      expect(ids(await svc.searchUsers(ctx, { search }, 50))).toEqual(['a']);
+    },
+  );
 
   it('tenant-wide: the cursor is the key of the last user returned', async () => {
     const { svc, query } = build();
@@ -53,36 +44,66 @@ describe('UsersService.searchUsers', () => {
 
     const res = await svc.searchUsers(ctx, { search: 'THAPA' }, 1);
 
-    expect(res.items.map((u) => u.userId)).toEqual(['a']);
+    expect(ids(res)).toEqual(['a']);
     expect(res.hasMore).toBe(true);
     expect(decode(res.lastEvaluatedKey)).toEqual({ tenantId: 'tenant-a', entityKey: 'USER#a' });
   });
 
-  it('tenant-wide filter without a search: a read with a LastEvaluatedKey has more', async () => {
+  it('tenant-wide filter without a search reads past role rows until the page fills', async () => {
     const { svc, query } = build();
-    const lek = Buffer.from(JSON.stringify({ tenantId: 'tenant-a', entityKey: 'USER#z' })).toString('base64');
-    query.mockResolvedValueOnce({ items: [SITA], hasMore: false, lastEvaluatedKey: lek });
+    query
+      .mockResolvedValueOnce({ items: [SITA], hasMore: false, lastEvaluatedKey: enc({ tenantId: 'tenant-a', entityKey: 'USER#a#ROLE#s' }) })
+      .mockResolvedValueOnce({ items: [RAM], hasMore: false });
 
     const res = await svc.searchUsers(ctx, { status: 'active' }, 20);
 
-    expect(res.hasMore).toBe(true);
-    expect(decode(res.lastEvaluatedKey)).toEqual({ tenantId: 'tenant-a', entityKey: 'USER#z' });
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(ids(res)).toEqual(['a', 'b']);
+    expect(res.hasMore).toBe(false);
+  });
+
+  it('a malformed or foreign-tenant cursor is a 400', async () => {
+    const { svc } = build();
+    await expect(svc.searchUsers(ctx, { search: 'sita' }, 20, 'junk')).rejects.toBeInstanceOf(BadRequestException);
+    await expect(svc.searchUsers(ctx, { search: 'sita' }, 20, enc({ tenantId: 'tenant-b', entityKey: 'USER#a' })))
+      .rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('school path: hasMore comes with a cursor that resumes at the next user', async () => {
     const { svc, queryGSI, getItem } = build();
-    const roles = { items: [{ userId: 'a' }, { userId: 'b' }], hasMore: false };
-    queryGSI.mockResolvedValue(roles);
+    queryGSI.mockResolvedValue({ items: [{ userId: 'a' }, { userId: 'b' }], hasMore: false });
     getItem.mockImplementation(async (_c: unknown, _t: string, key: string) => (key === 'USER#a' ? SITA : RAM));
 
     const first = await svc.searchUsers(ctx, { schoolId: 's1' }, 1);
-    expect(first.items.map((u) => u.userId)).toEqual(['a']);
+    expect(ids(first)).toEqual(['a']);
     expect(first.hasMore).toBe(true);
     expect(first.lastEvaluatedKey).toBeDefined();
 
     const second = await svc.searchUsers(ctx, { schoolId: 's1' }, 1, first.lastEvaluatedKey);
-    expect(second.items.map((u) => u.userId)).toEqual(['b']);
+    expect(ids(second)).toEqual(['b']);
     expect(second.hasMore).toBe(false);
     expect(second.lastEvaluatedKey).toBeUndefined();
+  });
+
+  it('school path: a negative offset cursor starts from the first user', async () => {
+    const { svc, queryGSI, getItem } = build();
+    queryGSI.mockResolvedValue({ items: [{ userId: 'a' }, { userId: 'b' }], hasMore: false });
+    getItem.mockImplementation(async (_c: unknown, _t: string, key: string) => (key === 'USER#a' ? SITA : RAM));
+    expect(ids(await svc.searchUsers(ctx, { schoolId: 's1' }, 1, enc({ offset: -3 })))).toEqual(['a']);
+  });
+});
+
+describe('UsersService.listUsers', () => {
+  it('fills the page past role rows and resumes after the last user returned', async () => {
+    const { svc, query } = build();
+    query
+      .mockResolvedValueOnce({ items: [SITA], hasMore: false, lastEvaluatedKey: enc({ tenantId: 'tenant-a', entityKey: 'USER#a#ROLE#s' }) })
+      .mockResolvedValueOnce({ items: [RAM, { ...RAM, userId: 'c', entityKey: 'USER#c' }], hasMore: false });
+
+    const res = await svc.listUsers(ctx, 2);
+
+    expect(ids(res)).toEqual(['a', 'b']);
+    expect(res.hasMore).toBe(true);
+    expect(decode(res.lastEvaluatedKey)).toEqual({ tenantId: 'tenant-a', entityKey: 'USER#b' });
   });
 });
