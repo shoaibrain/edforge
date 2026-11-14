@@ -44,7 +44,8 @@ import {
 } from '../common/mappers';
 import { validateTransition } from '../common/utils/enrollment-state-machine';
 import {
-  decodeKey, encodeKey, gsiItemKey, LIST_MAX_READS, LIST_READ_PAGE_SIZE, readMatchingPage,
+  clampLimit, decodeKey, encodeKey, gsiItemKey,
+  LIST_MAX_READS, LIST_MAX_READS_UNTIL_MATCH, LIST_READ_PAGE_SIZE, readMatchingPage,
 } from '../common/utils/read-matching-page';
 
 @Injectable()
@@ -513,16 +514,9 @@ export class EnrollmentService {
     this.logger.debug(`listEnrollments: entry, schoolId=${schoolId}, yearId=${academicYearId}, limit=${limit}, filters=${JSON.stringify({ gradeLevel: filters?.gradeLevel, status: filters?.status })}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-    let exclusiveStartKey: Record<string, any> | undefined;
-    if (lastEvaluatedKey) {
-      try {
-        exclusiveStartKey = JSON.parse(Buffer.from(lastEvaluatedKey, 'base64').toString());
-      } catch {
-        // Invalid key, ignore
-      }
-    }
-
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+    const exclusiveStartKey = decodeKey(lastEvaluatedKey, { tenantId: context.tenantId, gsi1pk });
+    const pageLimit = clampLimit(limit);
 
     let filterExpression = 'entityType = :entityType';
     const expressionValues: Record<string, any> = {
@@ -564,7 +558,7 @@ export class EnrollmentService {
     let nextKey: string | undefined;
     let hasMore: boolean;
     if (scope.type === 'school') {
-      const result = await readPage(exclusiveStartKey, limit);
+      const result = await readPage(exclusiveStartKey, pageLimit);
       pagedItems = result.items;
       nextKey = result.lastEvaluatedKey;
       hasMore = result.hasMore;
@@ -572,6 +566,9 @@ export class EnrollmentService {
       // Limit applies before the scope check; read on until `limit` rows are
       // in scope and resume after the last one returned.
       const inScope = new Set(scope.studentIds ?? []);
+      if (inScope.size === 0) {
+        return { items: [], lastEvaluatedKey: undefined, hasMore: false };
+      }
       const page = await readMatchingPage<Enrollment>({
         read: async (startKey, pageSize) => {
           const result = await readPage(startKey, pageSize);
@@ -579,10 +576,11 @@ export class EnrollmentService {
         },
         keyOf: (e) => gsiItemKey('GSI1', e),
         match: (e) => !!e.studentId && inScope.has(e.studentId),
-        limit,
+        limit: pageLimit,
         startKey: exclusiveStartKey,
         pageSize: LIST_READ_PAGE_SIZE,
         maxReads: LIST_MAX_READS,
+        maxReadsUntilMatch: LIST_MAX_READS_UNTIL_MATCH,
       });
       pagedItems = page.items;
       nextKey = encodeKey(page.lastEvaluatedKey);

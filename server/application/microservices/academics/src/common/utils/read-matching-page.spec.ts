@@ -1,4 +1,5 @@
-import { decodeKey, encodeKey, gsiItemKey, readMatchingPage } from './read-matching-page';
+import { BadRequestException } from '@nestjs/common';
+import { clampLimit, decodeKey, decodeOffset, encodeKey, gsiItemKey, readMatchingPage } from './read-matching-page';
 
 type Row = { id: number; hit: boolean };
 
@@ -82,6 +83,27 @@ describe('readMatchingPage', () => {
     expect(page.lastEvaluatedKey).toEqual({ id: 299 });
   });
 
+  it('before the first match, reads on to maxReadsUntilMatch; after one, stops at maxReads', async () => {
+    const late = index(rows(3000, (i) => i >= 2500));
+    const first = await readMatchingPage({ ...late, limit: 20, pageSize: 100, maxReads: 3, maxReadsUntilMatch: 30 });
+    expect(first.items.map((r) => r.id)).toEqual(Array.from({ length: 20 }, (_, i) => 2500 + i));
+    expect(late.read).toHaveBeenCalledTimes(26);
+
+    const sparse = index(rows(3000, (i) => i === 50));
+    const page = await readMatchingPage({ ...sparse, limit: 20, pageSize: 100, maxReads: 3, maxReadsUntilMatch: 30 });
+    expect(sparse.read).toHaveBeenCalledTimes(3);
+    expect(page.items.map((r) => r.id)).toEqual([50]);
+    expect(page.lastEvaluatedKey).toEqual({ id: 299 });
+  });
+
+  it('clamps a zero or negative limit to one row', async () => {
+    for (const limit of [0, -5, Number.NaN]) {
+      const page = await readMatchingPage({ ...index(rows(10, () => true)), limit, pageSize: 5, maxReads: 3 });
+      expect(page.items).toHaveLength(1);
+      expect(page.lastEvaluatedKey).toEqual({ id: 0 });
+    }
+  });
+
   it.each([
     ['sparse', (i: number) => i % 7 === 0],
     ['dense', (i: number) => i % 3 !== 0],
@@ -95,10 +117,35 @@ describe('readMatchingPage', () => {
 });
 
 describe('cursor helpers', () => {
-  it('round-trips a key and ignores a malformed cursor', () => {
+  it('round-trips a key', () => {
     expect(decodeKey(encodeKey({ a: 'x' }))).toEqual({ a: 'x' });
     expect(encodeKey(undefined)).toBeUndefined();
-    expect(decodeKey('%%%not-base64-json')).toBeUndefined();
+    expect(decodeKey(undefined)).toBeUndefined();
+  });
+
+  it.each([
+    ['not base64 JSON', '%%%not-base64-json'],
+    ['a JSON array', Buffer.from('[1,2]').toString('base64')],
+    ['a JSON string', Buffer.from('"x"').toString('base64')],
+    ['an empty object', Buffer.from('{}').toString('base64')],
+    ['a nested value', Buffer.from('{"a":{"b":1}}').toString('base64')],
+  ])('a cursor that is %s is a 400', (_c, cursor) => {
+    expect(() => decodeKey(cursor)).toThrow(BadRequestException);
+  });
+
+  it('a cursor for another tenant or partition is a 400', () => {
+    const cursor = encodeKey({ tenantId: 'other', gsi1pk: 'p' });
+    expect(() => decodeKey(cursor, { tenantId: 't', gsi1pk: 'p' })).toThrow(BadRequestException);
+    expect(decodeKey(encodeKey({ tenantId: 't', gsi1pk: 'p' }), { tenantId: 't', gsi1pk: 'p' })).toEqual({ tenantId: 't', gsi1pk: 'p' });
+  });
+
+  it('offsets are clamped to non-negative integers', () => {
+    expect(decodeOffset(undefined, 'o')).toBe(0);
+    expect(decodeOffset(encodeKey({ o: 3 }), 'o')).toBe(3);
+    expect(decodeOffset(encodeKey({ o: 2.7 }), 'o')).toBe(2);
+    expect(decodeOffset(encodeKey({ o: -4 }), 'o')).toBe(0);
+    expect(decodeOffset(encodeKey({ o: 'x' }), 'o')).toBe(0);
+    expect(clampLimit(0)).toBe(1);
   });
 
   it('gsiItemKey picks the table key and the index key', () => {
