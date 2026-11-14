@@ -52,7 +52,7 @@ import { Tenant } from '../common/entities/tenant.entity';
 import { School } from '../common/entities/school.entity';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
-  decodeKey, DynamoKey, encodeKey, LIST_MAX_READS, LIST_READ_PAGE_SIZE, readMatchingPage,
+  decodeKey, DynamoKey, encodeKey, exactQueryPage, LIST_MAX_READS, LIST_READ_PAGE_SIZE, readMatchingPage,
 } from '../common/utils/read-matching-page';
 import { StaffRole } from '../common/entities/staff.entity';
 import type {
@@ -1002,8 +1002,8 @@ export class UsersService {
     }
 
     const exclusiveStartKey = decodeKey(lastEvaluatedKey);
-    const read = (startKey: DynamoKey | undefined, pageSize: number) =>
-      this.dynamoDBClient.query<User>(
+    const read = async (startKey: DynamoKey | undefined, pageSize: number) =>
+      exactQueryPage(await this.dynamoDBClient.query<User>(
         client,
         context.tenantId,
         'USER#',
@@ -1012,7 +1012,7 @@ export class UsersService {
         Object.keys(names).length > 0 ? names : undefined,
         pageSize,
         startKey,
-      );
+      ));
 
     // DynamoDB's contains() is case-sensitive, so the term is matched in
     // memory, reading on past Limit and resuming after the last row returned.

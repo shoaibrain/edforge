@@ -5,7 +5,6 @@
 import 'reflect-metadata';
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { BatchWriteCommand, DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { randomUUID } from 'crypto';
 import { UsersService, userMatchesSearch } from '../../microservices/identity/src/users/users.service';
 import { DynamoDBClientService } from '../../microservices/identity/src/common/services/dynamodb-client.service';
 import { createUserEntity, User } from '../../microservices/identity/src/common/entities/user.entity';
@@ -58,7 +57,7 @@ describe('identity users search (DynamoDB Local)', () => {
 
     const rows: Record<string, unknown>[] = [];
     names(400, 11).forEach(({ first, last }, i) => {
-      const id = randomUUID();
+      const id = `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
       const u = createUserEntity(TENANT, id, {
         email: `user${i}@example.test`, cognitoUsername: `user${i}`, firstName: first, lastName: last,
         globalRole: 'User', status: 'active',
@@ -99,6 +98,20 @@ describe('identity users search (DynamoDB Local)', () => {
   it('a capitalised first name finds the user at limit 100, the settings page call', async () => {
     const got = await pageAll('Sita', 100);
     expect(got.length).toBe(users.filter((u) => /sita/i.test(u.firstName)).length);
+  });
+
+  it('a status filter without a search pages past role rows to every user', async () => {
+    const got: string[] = [];
+    let cursor: string | undefined;
+    for (let requests = 1; requests <= 500; requests++) {
+      const res = await service().searchUsers(ctx, { status: 'active' }, 20, cursor);
+      got.push(...res.items.map((u) => u.userId));
+      if (res.hasMore) expect(res.lastEvaluatedKey).toBeDefined();
+      if (!res.hasMore) break;
+      cursor = res.lastEvaluatedKey;
+    }
+    expect(got.length).toBe(new Set(got).size);
+    expect([...got].sort()).toEqual(users.map((u) => u.userId).sort());
   });
 
   it('school path: search is case-insensitive and paging carries a cursor', async () => {
