@@ -245,6 +245,29 @@ export const accountStatementResponseSchema = z.object({
   closingBalance: z.number(),
 
   /**
+   * FIN-8.1 (D-11): the period totals split by kind, signed as on the ledger
+   * (a reversal is negative on the side it reverses), so
+   *
+   *     periodCharges  = grossCharges  + adjustments + writeOffs
+   *     periodPayments = grossReceipts + creditAdjustments + voids + refunds
+   *
+   * hold to the paisa. `grossCharges` is invoices issued plus any opening
+   * balance posted in the period; `adjustments` is every other change to a
+   * charge (cancellations, charge reductions, credit notes, opening-balance
+   * revisions), usually negative. `creditAdjustments` is a reduction written
+   * on the credit side that is not a payment: a downward opening-balance
+   * revision from before FIN-6.2. `voids` and `refunds` are zero or negative.
+   * Absent from servers older than FIN-8.1.
+   */
+  grossCharges: z.number().optional(),
+  adjustments: z.number().optional(),
+  writeOffs: z.number().optional(),
+  grossReceipts: z.number().optional(),
+  creditAdjustments: z.number().optional(),
+  voids: z.number().optional(),
+  refunds: z.number().optional(),
+
+  /**
    * How much of the pre-EdForge carry-forward is still unsettled. Sparse —
    * absent on accounts that never had an opening balance set.
    */
@@ -260,6 +283,12 @@ export const accountStatementResponseSchema = z.object({
    */
   truncated: z.boolean(),
   generatedAt: z.string(),
+  /**
+   * FIN-8.4: the school's calendar day (`YYYY-MM-DD`, tenant timezone) on
+   * which the statement was generated — the date a parent should read, where
+   * `generatedAt` is a UTC instant. Absent from servers older than FIN-8.4.
+   */
+  statementDate: z.string().optional(),
 });
 
 export type AccountStatement = z.infer<typeof accountStatementResponseSchema>;
