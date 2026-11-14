@@ -152,7 +152,8 @@ export interface AccountRow {
  * FIN-9.7 — an owner's recorded decision on a row a check names
  * (finance-record-dispositions.ts writes it). A check that a row's
  * disposition names does not report that row again: it is explained.
- * Only ACCOUNT_SCHOOL_MISMATCH and PAID_AT_INVALID honour one.
+ * Only ACCOUNT_SCHOOL_MISMATCH and PAID_AT_INVALID honour one. It is keyed
+ * by row and check: it explains that row for that check only.
  */
 export interface Disposition {
   check: string;
