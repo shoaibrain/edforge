@@ -14,6 +14,7 @@ import type { AccountStatement, StatementLine } from '@aibrains/shared-types';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { localIsoDate } from '../common/utils/local-date.util';
 import { inWriteOrder } from '../common/utils/ledger-order.util';
+import { statementBreakdown } from './statement-breakdown';
 
 const STATEMENT_PAGE_SIZE = 250;
 /**
@@ -109,7 +110,8 @@ export class StatementsService {
       }
     }
 
-    const today = await this.schoolToday(context);
+    const generatedAt = new Date();
+    const today = localIsoDate(await this.identityClient.getTenantTimezone(context), generatedAt);
     const to = options.to ?? today;
     const from = options.from ?? firstOfMonth(to);
     if (from > to) {
@@ -131,8 +133,7 @@ export class StatementsService {
     );
     const before = await this.sumBefore(client, partition, accountId, from);
 
-    const periodCharges = round2(entries.reduce((s, e) => s + e.debit, 0));
-    const periodPayments = round2(entries.reduce((s, e) => s + e.credit, 0));
+    const { periodCharges, periodPayments, ...breakdown } = statementBreakdown(entries);
 
     // Built FORWARD from the ledger, never backwards from `account.balance`.
     const previousBalance = before.delta;
@@ -194,6 +195,7 @@ export class StatementsService {
       periodCharges,
       periodPayments,
       closingBalance,
+      ...breakdown,
       ...(account.openingBalanceRemaining != null
         ? { openingBalanceRemaining: account.openingBalanceRemaining }
         : {}),
@@ -202,7 +204,8 @@ export class StatementsService {
       // figure. That is a worse lie than a short `lines` array, so it counts
       // as truncated too.
       truncated: !complete,
-      generatedAt: new Date().toISOString(),
+      generatedAt: generatedAt.toISOString(),
+      statementDate: today,
     };
   }
 
@@ -442,15 +445,6 @@ export class StatementsService {
         `statement marked truncated`,
     );
     return { delta: round2(delta), complete: false };
-  }
-
-  /**
-   * Today in the school's timezone, so the default period ends on the same
-   * day the ledger dates its entries by. Falls back to the UTC day when
-   * identity cannot say.
-   */
-  private async schoolToday(context: RequestContext): Promise<string> {
-    return localIsoDate(await this.identityClient.getTenantTimezone(context));
   }
 
   /**
