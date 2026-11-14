@@ -788,3 +788,25 @@ describe('FIN-6.5 — OPENING_EFFECTIVE_DATE_MISSING', () => {
   });
 });
 
+
+describe('FIN-9.7 — a recorded disposition explains a row', () => {
+  const placement = new Map([[STUDENT, { schoolId: SCHOOL, previousSchoolIds: [] }]]);
+  const disposition = (check: string) => [{ check, decision: 'test_data', note: 'n' }];
+
+  it('ACCOUNT_SCHOOL_MISMATCH skips an account whose disposition names the check, and still reports its sibling', () => {
+    const accounts = [account(), account({ accountId: 'acc-2', schoolId: 'school-2', dispositions: disposition('ACCOUNT_SCHOOL_MISMATCH') })];
+    const v = reconcile(accounts, [], [], [], undefined, placement).filter((x) => x.check === 'ACCOUNT_SCHOOL_MISMATCH');
+    expect(v.map((x) => x.accountId)).toEqual([ACC]);
+  });
+
+  it('a disposition for another check explains nothing', () => {
+    const accounts = [account(), account({ accountId: 'acc-2', schoolId: 'school-2', dispositions: disposition('PAID_AT_INVALID') })];
+    expect(reconcile(accounts, [], [], []).filter((x) => x.check === 'ACCOUNT_SCHOOL_MISMATCH')).toHaveLength(2);
+  });
+
+  it('PAID_AT_INVALID names the payment and skips one with a disposition', () => {
+    const pay = (paymentId: string, over: Partial<PaymentRow> = {}): PaymentRow => ({ tenantId: T, schoolId: SCHOOL, paymentId, status: 'voided', paidAt: 'not-a-date', ...over });
+    const v = paidAtInvalid([pay('p-1'), pay('p-2', { dispositions: disposition('PAID_AT_INVALID') })], '2026-11-14');
+    expect(v.map((x) => x.paymentId)).toEqual(['p-1']);
+  });
+});
