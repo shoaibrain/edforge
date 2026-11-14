@@ -51,6 +51,9 @@ import { RoleAssignment, effectiveSchoolRoles } from '../common/entities/role-as
 import { Tenant } from '../common/entities/tenant.entity';
 import { School } from '../common/entities/school.entity';
 import { RoleSyncService } from '../roles/role-sync.service';
+import {
+  decodeKey, DynamoKey, encodeKey, LIST_MAX_READS, LIST_READ_PAGE_SIZE, readMatchingPage,
+} from '../common/utils/read-matching-page';
 import { StaffRole } from '../common/entities/staff.entity';
 import type {
   CreateUserDto,
@@ -967,19 +970,18 @@ export class UsersService {
       if (filters.globalRole) {
         filtered = filtered.filter(u => u.globalRole === filters.globalRole);
       }
-      if (filters.search) {
-        const search = filters.search.toLowerCase();
-        filtered = filtered.filter(u =>
-          u.email.toLowerCase().includes(search) ||
-          u.firstName?.toLowerCase().includes(search) ||
-          u.lastName?.toLowerCase().includes(search) ||
-          u.displayName?.toLowerCase().includes(search)
-        );
+      const schoolTerm = normalizeUserSearch(filters.search);
+      if (schoolTerm) {
+        filtered = filtered.filter(u => userMatchesSearch(u, schoolTerm));
       }
 
+      const offset = Number(decodeKey(lastEvaluatedKey)?.offset) || 0;
+      const next = offset + limit;
+      const hasMore = next < filtered.length;
       return {
-        items: filtered.slice(0, limit).map(u => this.toUserResponse(u)),
-        hasMore: filtered.length > limit,
+        items: filtered.slice(offset, next).map(u => this.toUserResponse(u)),
+        lastEvaluatedKey: hasMore ? encodeKey({ offset: next }) : undefined,
+        hasMore,
       };
     }
 
@@ -999,32 +1001,43 @@ export class UsersService {
       values[':globalRole'] = filters.globalRole;
     }
 
-    if (filters.search) {
-      filterParts.push(
-        '(contains(email, :search) OR contains(firstName, :search) OR contains(lastName, :search))'
+    const exclusiveStartKey = decodeKey(lastEvaluatedKey);
+    const read = (startKey: DynamoKey | undefined, pageSize: number) =>
+      this.dynamoDBClient.query<User>(
+        client,
+        context.tenantId,
+        'USER#',
+        filterParts.join(' AND '),
+        values,
+        Object.keys(names).length > 0 ? names : undefined,
+        pageSize,
+        startKey,
       );
-      values[':search'] = filters.search.toLowerCase();
+
+    // DynamoDB's contains() is case-sensitive, so the term is matched in
+    // memory, reading on past Limit and resuming after the last row returned.
+    const term = normalizeUserSearch(filters.search);
+    if (term) {
+      const page = await readMatchingPage<User>({
+        read: async (key, pageSize) => {
+          const r = await read(key, pageSize);
+          return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+        },
+        keyOf: (u) => ({ tenantId: u.tenantId, entityKey: u.entityKey }),
+        match: (u) => userMatchesSearch(u, term),
+        limit,
+        startKey: exclusiveStartKey,
+        pageSize: LIST_READ_PAGE_SIZE,
+        maxReads: LIST_MAX_READS,
+      });
+      return {
+        items: page.items.map(u => this.toUserResponse(u)),
+        lastEvaluatedKey: encodeKey(page.lastEvaluatedKey),
+        hasMore: page.hasMore,
+      };
     }
 
-    let exclusiveStartKey: any;
-    if (lastEvaluatedKey) {
-      try {
-        exclusiveStartKey = JSON.parse(Buffer.from(lastEvaluatedKey, 'base64').toString());
-      } catch {
-        // Invalid key, ignore
-      }
-    }
-
-    const result = await this.dynamoDBClient.query<User>(
-      client,
-      context.tenantId,
-      'USER#',
-      filterParts.join(' AND '),
-      values,
-      Object.keys(names).length > 0 ? names : undefined,
-      limit,
-      exclusiveStartKey
-    );
+    const result = await read(exclusiveStartKey, limit);
 
     return {
       items: result.items.map(u => this.toUserResponse(u)),
@@ -1389,4 +1402,22 @@ export class UsersService {
       updatedAt: user.updatedAt,
     };
   }
+}
+
+function normalizeUserSearch(value: string | undefined): string {
+  return (value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/** Whether `user` matches an already-normalised term on email, name parts, full name or display name. */
+export function userMatchesSearch(
+  user: Pick<User, 'email' | 'firstName' | 'lastName' | 'displayName'>,
+  term: string,
+): boolean {
+  return [
+    user.email,
+    user.firstName,
+    user.lastName,
+    `${user.firstName ?? ''} ${user.lastName ?? ''}`,
+    user.displayName,
+  ].some(candidate => normalizeUserSearch(candidate).includes(term));
 }
