@@ -40,6 +40,17 @@ are the companions the emitters publish for alarms.
 | Reconciliation truncated | `FinanceReconciliationTruncated`, no dimension, Max, 86400 s | 0 |
 | Reconciliation not clean (the FIN-9.4 alarm's math) | `FILL(violations, 0) + FILL(truncated, 0)`, Sum, 86400 s | 0 |
 
+The scheduled reconciliation reads each entity type with its own paged Query,
+so a run is **not a point-in-time snapshot**. A payment or cancel that commits
+while it reads can show as a one-off violation on that account (for example
+LEDGER_VS_BALANCE, if the ledger page was read before the write and the account
+page after). Before acting on a violation, re-run the reconciliation for the
+tenant (`finance-balance-reconciliation.ts --tenant <id>`, or invoke the
+function again). A violation that is gone on the re-run was a read during a
+write; one that stays is real. A crashed run (an error, not a violation) fires
+`edforge-finance-functions-errors-<tier>`, which covers the reconciliation
+function too.
+
 Lambda's own metrics for `edforge-finance-<tier>-api`, `-scheduled`, `-worker` and
 `-reconciliation` (Errors, Throttles, Duration p95) are on the function's
 Monitoring tab. A finance 5xx is a handled response under serverless-express,
@@ -49,7 +60,7 @@ so it is **not** a Lambda error. That is why `FinanceServerError` exists.
 
 | Alarm | State today | Fires on |
 |---|---|---|
-| `edforge-finance-functions-errors-<tier>` | live | Any finance function invocation error (api, scheduled, worker) |
+| `edforge-finance-functions-errors-<tier>` | live | Any finance function invocation error (api, scheduled, worker, reconciliation) |
 | `edforge-jobs-dlq-<tier>` | live | A bulk job reached a jobs DLQ |
 | `edforge-finance-error-rate-<tier>` (FIN-9.10) | **not created**: needs `CDK_PARAM_FINANCE_ERROR_RATE_ALARM=true` (1 slot) | Any 5xx, or more than 25 domain refusals, in 5 minutes |
 | `edforge-finance-reconciliation-<tier>` (FIN-9.4) | **not created**: needs `CDK_PARAM_FINANCE_RECONCILIATION_ALARM=true` (1 slot) | Daily violations + truncated runs > 0 |
