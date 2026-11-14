@@ -671,6 +671,7 @@ describe('StatementsService.getStatement', () => {
       adjustments: -500,
       writeOffs: -3000,
       grossReceipts: 5100,
+      creditAdjustments: 0,
       voids: -1000,
       refunds: -250.5,
       periodCharges: 8600,
@@ -678,13 +679,35 @@ describe('StatementsService.getStatement', () => {
       closingBalance: 4750.5,
     });
     expect(res.grossCharges! + res.adjustments! + res.writeOffs!).toBe(res.periodCharges);
-    expect(res.grossReceipts! + res.voids! + res.refunds!).toBe(res.periodPayments);
+    expect(res.grossReceipts! + res.creditAdjustments! + res.voids! + res.refunds!).toBe(res.periodPayments);
+  });
+
+  it('FIN-8.1 review M1: an old opening reduction written as a credit is not a receipt', async () => {
+    // Before FIN-6.2 a downward opening revision was a positive `adjustment`
+    // credit (OPENING_REVISION_AS_CREDIT in the reconciliation).
+    mockLedger(ddb, [
+      entry({ entryId: 'ob', debit: 22550, entryType: 'opening_balance' }),
+      entry({ entryId: 'rv', credit: 2550, entryType: 'adjustment', description: 'Opening balance revision: 22550 to 20000' }),
+      entry({ entryId: 'p1', credit: 5000, entryType: 'payment' }),
+    ]);
+    accounts.getByAccountId.mockResolvedValue(account({ balance: 15000 }));
+
+    const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, { from: '2026-11-01', to: '2026-11-30' });
+
+    expect(res).toMatchObject({
+      grossReceipts: 5000,
+      creditAdjustments: 2550,
+      voids: 0,
+      refunds: 0,
+      periodPayments: 7550,
+      closingBalance: 15000,
+    });
   });
 
   it('FIN-8.1: an empty period reports every breakdown field as zero', async () => {
     const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, { from: '2026-11-01', to: '2026-11-30' });
     expect(res).toMatchObject({
-      grossCharges: 0, adjustments: 0, writeOffs: 0, grossReceipts: 0, voids: 0, refunds: 0,
+      grossCharges: 0, adjustments: 0, writeOffs: 0, grossReceipts: 0, creditAdjustments: 0, voids: 0, refunds: 0,
     });
   });
 });

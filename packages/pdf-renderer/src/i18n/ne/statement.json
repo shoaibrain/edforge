@@ -19,6 +19,7 @@
   "writeOffs": "मिनाहा",
   "periodCharges": "यस अवधिको शुल्क (खुद)",
   "grossReceipts": "प्राप्त भुक्तानी",
+  "creditAdjustments": "पुरानो बक्यौता घटाइएको (क्रेडिट)",
   "voids": "रद्द गरिएको भुक्तानी",
   "refunds": "फिर्ता",
   "periodPayments": "यस अवधिको भुक्तानी (खुद)",
