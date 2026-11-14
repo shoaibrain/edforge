@@ -5,7 +5,6 @@
 import 'reflect-metadata';
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { BatchWriteCommand, DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { randomUUID } from 'crypto';
 import { StaffService, staffMatchesSearch } from '../../microservices/identity/src/staff/staff.service';
 import { DynamoDBClientService } from '../../microservices/identity/src/common/services/dynamodb-client.service';
 import { createStaffEntity, Staff } from '../../microservices/identity/src/common/entities/staff.entity';
@@ -62,9 +61,12 @@ describe('identity staff search (DynamoDB Local)', () => {
     ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(doc as any);
 
-    names(600, 6).forEach(({ first, last }, i) => {
+    // Rows 200 and 401 are the ones a 200-row read used to drop (it reads
+    // one extra row and resumed after it); make them search matches.
+    names(600, 6).forEach(({ first, last: seeded }, i) => {
+      const last = i === 200 || i === 401 ? 'Neupane' : seeded;
       const schoolId = i % 3 === 0 ? SCHOOL_B : SCHOOL_A;
-      all.push(createStaffEntity(TENANT, randomUUID(), {
+      all.push(createStaffEntity(TENANT, `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, {
         staffUniqueId: `EMP-${i}`, firstName: first, lastSurname: last,
         email: `${first.toLowerCase()}.${i}@school.example.test`,
         primarySchoolId: schoolId, schoolAssignments: [], role: 'teacher',
@@ -96,9 +98,21 @@ describe('identity staff search (DynamoDB Local)', () => {
     },
   );
 
-  it('tenant-wide across schools: every match exactly once', async () => {
-    const expected = truth((s) => staffMatchesSearch(s, 'thapa'));
-    const got = await pageAll((cursor) => service().listStaff(ctx, { search: 'thapa', limit: FE_LIMIT, cursor } as any));
+  it('tenant-wide, filtered to a school, no search: every staff member exactly once', async () => {
+    const expected = truth((s) => s.primarySchoolId === SCHOOL_A);
+    const got = await pageAll((cursor) => service().listStaff(ctx, { schoolId: SCHOOL_A, limit: FE_LIMIT, cursor } as any));
+    expect(got.length).toBe(new Set(got).size);
+    expect([...got].sort()).toEqual(expected);
+  });
+
+  it('tenant-wide, no filter, no search: every staff member exactly once', async () => {
+    const got = await pageAll((cursor) => service().listStaff(ctx, { limit: FE_LIMIT, cursor } as any));
+    expect([...got].sort()).toEqual(truth(() => true));
+  });
+
+  it.each(['thapa', 'neupane'])('tenant-wide across schools: "%s" every match exactly once', async (term) => {
+    const expected = truth((s) => staffMatchesSearch(s, term));
+    const got = await pageAll((cursor) => service().listStaff(ctx, { search: term, limit: FE_LIMIT, cursor } as any));
     expect([...got].sort()).toEqual(expected);
   });
 
