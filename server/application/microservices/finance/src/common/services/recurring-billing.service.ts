@@ -173,7 +173,7 @@ export class RecurringBillingService implements OnModuleInit, OnModuleDestroy {
     return this.generateRecurringInvoices();
   }
 
-  async generateRecurringInvoices(): Promise<{ scanned: number; pending: number }> {
+  async generateRecurringInvoices(): Promise<{ scanned: number; pending: number; error?: string }> {
     this.logger.log({ action: 'recurring_billing.start' });
     let scanned = 0;
     let pending = 0;
@@ -256,6 +256,7 @@ export class RecurringBillingService implements OnModuleInit, OnModuleDestroy {
         action: 'recurring_billing.failed',
         error: err.message,
       });
+      return { scanned, pending, error: String(err?.message ?? err) };
     }
 
     return { scanned, pending };
