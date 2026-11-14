@@ -231,6 +231,32 @@ describe('<StatementPdf> — FIN-8.1 breakdown rows', () => {
     expect(text).toContain('3,849.50');
   });
 
+  it('prints an old opening reduction as a previous-dues reduction, not a payment', () => {
+    const text = render(
+      { ...base(), breakdown: { ...breakdown, creditAdjustments: 2550 }, periodPayments: 6399.5 },
+      template(),
+      settingsGENERIC,
+    );
+    expect(text).toContain('Previous-dues reduction (credit) 2,550.00');
+    expect(text).toContain('Payments received 5,100.00');
+  });
+
+  it('hides detail lines that are zero, but always prints the gross lines', () => {
+    const text = render(
+      {
+        ...base(),
+        breakdown: { grossCharges: 0, adjustments: 0, writeOffs: 0, grossReceipts: 0, creditAdjustments: 0, voids: 0, refunds: 0 },
+      },
+      template(),
+      settingsGENERIC,
+    );
+    expect(text).toContain('Charges raised 0.00');
+    expect(text).toContain('Payments received 0.00');
+    for (const hidden of ['Adjustments', 'Written off', 'Previous-dues reduction', 'Payments voided', 'Refunds']) {
+      expect(text).not.toContain(hidden);
+    }
+  });
+
   it('prints the totals alone for a statement without a breakdown', () => {
     const text = render({ ...base(), breakdown: undefined }, template(), settingsGENERIC);
 

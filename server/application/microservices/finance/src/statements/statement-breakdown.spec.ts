@@ -40,7 +40,9 @@ describe('statementBreakdown (property)', () => {
     const b = statementBreakdown(entries);
 
     expect(toPaisa(b.periodCharges)).toBe(toPaisa(addMoney(b.grossCharges, b.adjustments, b.writeOffs)));
-    expect(toPaisa(b.periodPayments)).toBe(toPaisa(addMoney(b.grossReceipts, b.voids, b.refunds)));
+    expect(toPaisa(b.periodPayments)).toBe(
+      toPaisa(addMoney(b.grossReceipts, b.creditAdjustments, b.voids, b.refunds)),
+    );
     expect(b.periodCharges).toBe(sumMoney(entries, (e) => e.debit));
     expect(b.periodPayments).toBe(sumMoney(entries, (e) => e.credit));
   });
@@ -57,8 +59,23 @@ describe('statementBreakdown (property)', () => {
     ]);
     expect(b).toEqual({
       grossCharges: 150, adjustments: -20, writeOffs: -30,
-      grossReceipts: 80, voids: -10, refunds: -5,
+      grossReceipts: 80, creditAdjustments: 0, voids: -10, refunds: -5,
       periodCharges: 100, periodPayments: 65,
+    });
+  });
+
+  it('keeps a pre-FIN-6.2 opening reduction (a positive adjustment credit) out of receipts', () => {
+    const b = statementBreakdown([
+      { entryType: 'opening_balance', debit: 5000, credit: 0 },
+      { entryType: 'payment', debit: 0, credit: 1000 },
+      { entryType: 'adjustment', debit: 0, credit: 1500 },
+      { entryType: 'adjustment', debit: 0, credit: -1000 },
+    ]);
+    expect(b).toMatchObject({
+      grossReceipts: 1000,
+      creditAdjustments: 1500,
+      voids: -1000,
+      periodPayments: 1500,
     });
   });
 });

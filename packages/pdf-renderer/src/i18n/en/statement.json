@@ -19,6 +19,7 @@
   "writeOffs": "Written off",
   "periodCharges": "Charges this period (net)",
   "grossReceipts": "Payments received",
+  "creditAdjustments": "Previous-dues reduction (credit)",
   "voids": "Payments voided",
   "refunds": "Refunds",
   "periodPayments": "Payments this period (net)",

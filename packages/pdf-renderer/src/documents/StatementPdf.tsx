@@ -105,6 +105,8 @@ export interface StatementBreakdown {
   adjustments: number;
   writeOffs: number;
   grossReceipts: number;
+  /** A reduction on the credit side that is not a payment (pre-FIN-6.2 opening revisions). */
+  creditAdjustments?: number;
   voids: number;
   refunds: number;
 }
@@ -333,6 +335,9 @@ export const StatementPdf: React.FC<
     </View>
   );
 
+  // Gross lines always print; a detail line prints only when it moved money.
+  const detailRow = (key: string, value: number | undefined) =>
+    value ? totalsRow(key, value, true) : null;
   const b = data.breakdown;
   // D-11: money the school holds for the family is a credit, not a negative due.
   const closingKey = data.closingBalance < 0 ? 'credit' : 'totalDue';
@@ -341,14 +346,15 @@ export const StatementPdf: React.FC<
       {template.totalsSection.showPreviousBalance && totalsRow('previousBalance', data.previousBalance)}
       {template.totalsSection.showPeriodCharges && b && [
         totalsRow('grossCharges', b.grossCharges, true),
-        totalsRow('adjustments', b.adjustments, true),
-        totalsRow('writeOffs', b.writeOffs, true),
+        detailRow('adjustments', b.adjustments),
+        detailRow('writeOffs', b.writeOffs),
       ]}
       {template.totalsSection.showPeriodCharges && totalsRow('periodCharges', data.periodCharges)}
       {template.totalsSection.showPeriodPayments && b && [
         totalsRow('grossReceipts', b.grossReceipts, true),
-        totalsRow('voids', b.voids, true),
-        totalsRow('refunds', b.refunds, true),
+        detailRow('creditAdjustments', b.creditAdjustments),
+        detailRow('voids', b.voids),
+        detailRow('refunds', b.refunds),
       ]}
       {template.totalsSection.showPeriodPayments && totalsRow('periodPayments', data.periodPayments)}
       <View style={styles.totalsRowDue}>

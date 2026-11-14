@@ -6,12 +6,13 @@ export interface StatementBreakdown {
   adjustments: number;
   writeOffs: number;
   grossReceipts: number;
+  creditAdjustments: number;
   voids: number;
   refunds: number;
 }
 
 type ChargeBucket = 'grossCharges' | 'adjustments' | 'writeOffs';
-type PaymentBucket = 'grossReceipts' | 'voids' | 'refunds';
+type PaymentBucket = 'grossReceipts' | 'creditAdjustments' | 'voids' | 'refunds';
 
 function chargeBucket(entryType: LedgerEntryType): ChargeBucket {
   if (entryType === 'invoice' || entryType === 'opening_balance') return 'grossCharges';
@@ -21,13 +22,14 @@ function chargeBucket(entryType: LedgerEntryType): ChargeBucket {
 
 /**
  * A void is written as a negative `adjustment` credit and a refund as a
- * negative `refund` credit. A positive credit of any other type is money
- * received, which is also where legacy downward opening-balance revisions
- * (written as credits before FIN-6.2) have always been counted.
+ * negative `refund` credit. A positive `adjustment` credit is not money
+ * received: it is a downward opening-balance revision written before FIN-6.2,
+ * which wrote it as a credit instead of a negative debit.
  */
 function paymentBucket(entryType: LedgerEntryType, credit: number): PaymentBucket {
   if (entryType === 'refund') return 'refunds';
-  return credit < 0 ? 'voids' : 'grossReceipts';
+  if (credit < 0) return 'voids';
+  return entryType === 'adjustment' ? 'creditAdjustments' : 'grossReceipts';
 }
 
 /**
@@ -43,6 +45,7 @@ export function statementBreakdown(
     adjustments: 0,
     writeOffs: 0,
     grossReceipts: 0,
+    creditAdjustments: 0,
     voids: 0,
     refunds: 0,
   };
@@ -55,12 +58,18 @@ export function statementBreakdown(
     adjustments: fromPaisa(paisa.adjustments),
     writeOffs: fromPaisa(paisa.writeOffs),
     grossReceipts: fromPaisa(paisa.grossReceipts),
+    creditAdjustments: fromPaisa(paisa.creditAdjustments),
     voids: fromPaisa(paisa.voids),
     refunds: fromPaisa(paisa.refunds),
   };
   return {
     ...breakdown,
     periodCharges: addMoney(breakdown.grossCharges, breakdown.adjustments, breakdown.writeOffs),
-    periodPayments: addMoney(breakdown.grossReceipts, breakdown.voids, breakdown.refunds),
+    periodPayments: addMoney(
+      breakdown.grossReceipts,
+      breakdown.creditAdjustments,
+      breakdown.voids,
+      breakdown.refunds,
+    ),
   };
 }

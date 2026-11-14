@@ -78,6 +78,7 @@ export async function renderStatementToPdfBuffer(
             adjustments: statement.adjustments ?? 0,
             writeOffs: statement.writeOffs ?? 0,
             grossReceipts: statement.grossReceipts ?? 0,
+            creditAdjustments: statement.creditAdjustments ?? 0,
             voids: statement.voids ?? 0,
             refunds: statement.refunds ?? 0,
           },
