@@ -87,6 +87,7 @@ const debit = (accountId: string, entryType: string, amount: number, referenceId
   referenceId,
   debit: amount,
   credit: 0,
+  ...(entryType === 'opening_balance' ? { effectiveDate: '2026-04-12' } : {}),
 });
 
 type Item = { Update?: any; Put?: any };
