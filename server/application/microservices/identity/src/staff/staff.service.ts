@@ -20,6 +20,9 @@ import { StaffEmploymentHistoryService } from './staff-employment-history.servic
 import { StaffAssignmentService } from './staff-assignment.service';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
+  decodeKey, DynamoKey, encodeKey, gsiItemKey, LIST_MAX_READS, LIST_READ_PAGE_SIZE, readMatchingPage,
+} from '../common/utils/read-matching-page';
+import {
   Staff,
   StaffRole,
   StaffSchoolAssignment,
@@ -325,19 +328,26 @@ export class StaffService {
       expressionValues[':employmentStatus'] = filter.employmentStatus;
     }
 
-    const result = await this.dynamoDBClient.queryGSI<Staff>(
-      client,
-      'GSI1',
-      StaffKeyBuilder.schoolLookup(context.tenantId, schoolId),
-      'STAFF#',
-      'begins_with',
-      filterParts.join(' AND '),
-      expressionValues,
-      filter?.role ? { '#role': 'role' } : undefined,
-      limit,
-      exclusiveStartKey
-    );
+    const read = (startKey: DynamoKey | undefined, pageSize: number) =>
+      this.dynamoDBClient.queryGSI<Staff>(
+        client,
+        'GSI1',
+        StaffKeyBuilder.schoolLookup(context.tenantId, schoolId),
+        'STAFF#',
+        'begins_with',
+        filterParts.join(' AND '),
+        expressionValues,
+        filter?.role ? { '#role': 'role' } : undefined,
+        pageSize,
+        startKey,
+      );
 
+    const term = normalizeStaffSearch(filter?.search);
+    if (term) {
+      return this.searchStaffPage(read, (s) => gsiItemKey('GSI1', s), term, limit, exclusiveStartKey);
+    }
+
+    const result = await read(exclusiveStartKey, limit);
     return {
       items: result.items.map(s => this.toStaffResponse(s)),
       lastEvaluatedKey: result.lastEvaluatedKey,
@@ -385,21 +395,60 @@ export class StaffService {
       expressionValues[':employmentStatus'] = filter.employmentStatus;
     }
 
-    const result = await this.dynamoDBClient.query<Staff>(
-      client,
-      context.tenantId,
-      'STAFF#',
-      filterParts.join(' AND '),
-      expressionValues,
-      Object.keys(expressionNames).length > 0 ? expressionNames : undefined,
-      limit,
-      exclusiveStartKey
-    );
+    const read = (startKey: DynamoKey | undefined, pageSize: number) =>
+      this.dynamoDBClient.query<Staff>(
+        client,
+        context.tenantId,
+        'STAFF#',
+        filterParts.join(' AND '),
+        expressionValues,
+        Object.keys(expressionNames).length > 0 ? expressionNames : undefined,
+        pageSize,
+        startKey,
+      );
 
+    const term = normalizeStaffSearch(filter?.search);
+    if (term) {
+      return this.searchStaffPage(
+        read, (s) => ({ tenantId: s.tenantId, entityKey: s.entityKey }), term, limit, exclusiveStartKey,
+      );
+    }
+
+    const result = await read(exclusiveStartKey, limit);
     return {
       items: result.items.map(s => this.toStaffResponse(s)),
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
+    };
+  }
+
+  /**
+   * `limit` staff matching `term`, read past DynamoDB's Limit (which applies
+   * before this in-memory match) and resumed after the last row returned.
+   */
+  private async searchStaffPage(
+    read: (startKey: DynamoKey | undefined, pageSize: number) => Promise<PaginatedResult<Staff>>,
+    keyOf: (s: Staff) => DynamoKey,
+    term: string,
+    limit: number,
+    startKey: DynamoKey | undefined,
+  ): Promise<PaginatedResult<StaffResponseDto>> {
+    const page = await readMatchingPage<Staff>({
+      read: async (key, pageSize) => {
+        const result = await read(key, pageSize);
+        return { items: result.items, lastEvaluatedKey: decodeKey(result.lastEvaluatedKey) };
+      },
+      keyOf,
+      match: (s) => staffMatchesSearch(s, term),
+      limit,
+      startKey,
+      pageSize: LIST_READ_PAGE_SIZE,
+      maxReads: LIST_MAX_READS,
+    });
+    return {
+      items: page.items.map(s => this.toStaffResponse(s)),
+      lastEvaluatedKey: encodeKey(page.lastEvaluatedKey),
+      hasMore: page.hasMore,
     };
   }
 
@@ -912,4 +961,22 @@ export class StaffService {
   private toStaffResponse(staff: Staff): StaffResponseDto {
     return staffEntityToDto(staff);
   }
+}
+
+function normalizeStaffSearch(value: string | undefined): string {
+  return (value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/** Whether `staff` matches an already-normalised term on name (any part, or the full name) or email. */
+export function staffMatchesSearch(
+  staff: Pick<Staff, 'firstName' | 'middleName' | 'lastSurname' | 'email'>,
+  term: string,
+): boolean {
+  const first = staff.firstName ?? '';
+  const last = staff.lastSurname ?? '';
+  return [
+    `${first} ${staff.middleName ?? ''} ${last}`,
+    `${first} ${last}`,
+    staff.email,
+  ].some(candidate => normalizeStaffSearch(candidate).includes(term));
 }
