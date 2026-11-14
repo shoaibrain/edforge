@@ -75,6 +75,16 @@ describe('setOpeningBalanceSchema — PD.0.4', () => {
     ).toThrow();
   });
 
+  it('accepts confirmExistingHistory as an optional boolean (FIN-6.3)', () => {
+    expect(
+      setOpeningBalanceSchema.parse({ amount: 5000, asOf: '2026-04-12', note: 'checked', confirmExistingHistory: true }),
+    ).toMatchObject({ confirmExistingHistory: true });
+    expect(setOpeningBalanceSchema.parse({ amount: 5000, asOf: '2026-04-12' }).confirmExistingHistory).toBeUndefined();
+    expect(
+      setOpeningBalanceSchema.safeParse({ amount: 5000, asOf: '2026-04-12', confirmExistingHistory: 'yes' }).success,
+    ).toBe(false);
+  });
+
   it('rejects note > 500 chars', () => {
     expect(() =>
       setOpeningBalanceSchema.parse({

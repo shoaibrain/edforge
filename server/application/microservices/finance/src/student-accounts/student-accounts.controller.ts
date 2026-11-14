@@ -143,6 +143,7 @@ export class StudentAccountsController {
       dto.asOf,
       dto.note,
       context,
+      { confirmExistingHistory: dto.confirmExistingHistory },
     );
 
     // PD.1.6 mapper passes through opening-balance fields + computes

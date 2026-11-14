@@ -55,3 +55,29 @@ describe('createLedgerEntryEntity — PD.1.2 opening_balance support', () => {
     expect(entry.gsi2pk).toBe(`TENANT#${TENANT_ID}#STUDENT#${STUDENT_ID}`);
   });
 });
+
+describe('createLedgerEntryEntity — FIN-6.4 effectiveDate', () => {
+  const base = {
+    studentAccountId: ACCOUNT_ID,
+    studentId: STUDENT_ID,
+    entryType: 'opening_balance' as const,
+    referenceId: `OPENING#${ACCOUNT_ID}`,
+    description: 'Opening balance',
+    debit: 5000,
+    credit: 0,
+    balance: 5000,
+    date: '2026-11-13',
+  };
+
+  it('carries effectiveDate when given; date and the GSI2 sort key stay on the posting day', () => {
+    const entry = createLedgerEntryEntity(TENANT_ID, { ...base, effectiveDate: '2026-04-12' }, USER_ID);
+    expect(entry.effectiveDate).toBe('2026-04-12');
+    expect(entry.date).toBe('2026-11-13');
+    expect(entry.gsi2sk.startsWith('LEDGER#2026-11-13#')).toBe(true);
+  });
+
+  it('omits the attribute entirely when not given', () => {
+    const entry = createLedgerEntryEntity(TENANT_ID, base, USER_ID);
+    expect(entry).not.toHaveProperty('effectiveDate');
+  });
+});

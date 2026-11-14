@@ -108,6 +108,7 @@ describe('StudentAccountsController.setOpeningBalance — PD.1.5', () => {
         userId: USER_ID,
         schoolId: SCHOOL_ID,
       }),
+      { confirmExistingHistory: undefined },
     );
 
     // DTO carries all 4 opening-balance fields (PD.1.6 mapper passthrough)
@@ -191,6 +192,28 @@ describe('StudentAccountsController.setOpeningBalance — PD.1.5', () => {
       '2026-04-12',
       undefined,
       expect.any(Object),
+      { confirmExistingHistory: undefined },
+    );
+  });
+
+  it('passes confirmExistingHistory through to the service (FIN-6.3)', async () => {
+    service.setOpeningBalance.mockResolvedValue({
+      account: makeAccountEntity(),
+      ledgerEntryId: 'ledger-uuid',
+      isRevision: false,
+    });
+
+    const dto = { amount: 5000, asOf: '2026-04-12', note: 'checked against invoices', confirmExistingHistory: true };
+    await controller.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, dto as any, makeTenant(), makeReq());
+
+    expect(service.setOpeningBalance).toHaveBeenCalledWith(
+      SCHOOL_ID,
+      ACCOUNT_ID,
+      5000,
+      '2026-04-12',
+      'checked against invoices',
+      expect.any(Object),
+      { confirmExistingHistory: true },
     );
   });
 });

@@ -1,4 +1,4 @@
-import { addMoney, subMoney } from '../common/utils/money';
+import { addMoney, cmpMoney, subMoney } from '../common/utils/money';
 import {
   BadRequestException,
   ConflictException,
@@ -25,6 +25,8 @@ import {
 } from '../common/entities/base.entity';
 import { inWriteOrder } from '../common/utils/ledger-order.util';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
+import { FinanceErrors } from '../common/errors/finance-errors';
+import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { billingAccountEntityToDto } from '../common/mappers/billing-account.mapper';
 import { localIsoDate } from '../common/utils/local-date.util';
 import type {
@@ -604,6 +606,7 @@ export class StudentAccountsService {
     asOf: string,
     note: string | undefined,
     context: RequestContext,
+    options: { confirmExistingHistory?: boolean } = {},
   ): Promise<{
     account: BillingAccountEntity;
     ledgerEntryId: string | null;
@@ -755,6 +758,43 @@ export class StudentAccountsService {
       };
     }
 
+    // FIN-6.2: lowering the previous balance lowers what the family owes.
+    if (isRevision && cmpMoney(amount, account.openingBalance!) < 0) {
+      await assertConcessionApprover(this.identityClient, schoolId, context, 'opening_balance_reduction');
+    }
+
+    // FIN-6.1 (F-04): never revise below what has already been collected
+    // against the previous balance; the paid part would turn negative.
+    const settled = account.openingBalanceSettled ?? 0;
+    if (isRevision && cmpMoney(amount, settled) < 0) {
+      throw new ConflictException({
+        code: FinanceErrors.OPENING_BALANCE_BELOW_SETTLED,
+        message:
+          `The previous balance cannot go below ${settled}, the amount already collected against it. `
+          + 'Void or refund those payments first.',
+        params: { requested: amount, settled },
+      });
+    }
+
+    // FIN-6.3 (D-10, F-13): once EdForge has invoiced or collected on this
+    // account, the previous balance may already include some of it.
+    if (await this.hasLedgerHistory(client, context.tenantId, account.accountId, referenceId)) {
+      if (options.confirmExistingHistory !== true) {
+        throw new ConflictException({
+          code: FinanceErrors.OPENING_BALANCE_HAS_HISTORY,
+          message:
+            'This account already has invoices or payments in EdForge. Check that the previous balance '
+            + 'does not include any of them, then confirm and add a note.',
+        });
+      }
+      if (!note?.trim()) {
+        throw new BadRequestException({
+          code: FinanceErrors.OPENING_BALANCE_NOTE_REQUIRED,
+          message: 'A note is required to set the previous balance on an account with EdForge history.',
+        });
+      }
+    }
+
     // ─── Path 2: first-time set OR revision with non-zero delta ───────
     const oldAmount = isRevision ? account.openingBalance! : 0;
     const delta = subMoney(amount, oldAmount);
@@ -764,8 +804,11 @@ export class StudentAccountsService {
           entryType: 'adjustment' as LedgerEntryType,
           referenceId,
           description: `Opening balance revision: ${oldAmount} to ${amount}${note ? ` (${note})` : ''}`,
-          debit: Math.max(delta, 0),
-          credit: Math.max(-delta, 0),
+          // FIN-6.2 (F-04): a downward revision is a negative debit, as cancel
+          // is. A credit would count the reduction as money received.
+          debit: delta,
+          credit: 0,
+          effectiveDate: asOf,
         }
       : {
           entryType: 'opening_balance' as LedgerEntryType,
@@ -773,6 +816,7 @@ export class StudentAccountsService {
           description: `Opening balance — carry-forward as of ${asOf}${note ? ` (${note})` : ''}`,
           debit: amount,
           credit: 0,
+          effectiveDate: asOf,
         };
 
     const { ledgerEntries, items } = await this.buildCompositeLedgerTransactItems(
@@ -790,6 +834,10 @@ export class StudentAccountsService {
       ', openingBalance = :ob, openingBalanceAsOf = :obAsOf';
     accountUpdateItem.Update.ExpressionAttributeValues[':ob'] = amount;
     accountUpdateItem.Update.ExpressionAttributeValues[':obAsOf'] = asOf;
+    // FIN-6.1: a payment settling the previous balance between our read and
+    // this write must not leave settled above the new amount.
+    accountUpdateItem.Update.ConditionExpression +=
+      ' AND (attribute_not_exists(openingBalanceSettled) OR openingBalanceSettled <= :ob)';
     if (note !== undefined) {
       accountUpdateItem.Update.UpdateExpression += ', openingBalanceNote = :obNote';
       accountUpdateItem.Update.ExpressionAttributeValues[':obNote'] = note;
@@ -841,6 +889,31 @@ export class StudentAccountsService {
       ledgerEntryId: ledgerEntries[0].entryId,
       isRevision,
     };
+  }
+
+  /** Any ledger entry on the account other than the previous balance and its revisions. */
+  private async hasLedgerHistory(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    tenantId: string,
+    accountId: string,
+    openingReferenceId: string,
+  ): Promise<boolean> {
+    let startKey: Record<string, any> | undefined;
+    do {
+      const page = await this.dynamoDBClient.query<LedgerEntryEntity>(
+        client,
+        tenantId,
+        EntityKeyBuilder.ledgerEntry(accountId, ''),
+        'referenceId <> :opening',
+        { ':opening': openingReferenceId },
+        undefined,
+        100,
+        startKey,
+      );
+      if (page.items.length > 0) return true;
+      startKey = page.hasMore ? decodeCursor(page.lastEvaluatedKey) : undefined;
+    } while (startKey);
+    return false;
   }
 
   /**
@@ -1023,6 +1096,7 @@ export class StudentAccountsService {
       description: string;
       debit: number;
       credit: number;
+      effectiveDate?: string;
     }>,
     context: RequestContext,
   ): Promise<{
@@ -1069,6 +1143,7 @@ export class StudentAccountsService {
           credit: input.credit,
           balance: runningBalance,
           date,
+          effectiveDate: input.effectiveDate,
         },
         context.userId,
         { at: nowIso, seq },

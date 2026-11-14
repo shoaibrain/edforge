@@ -2,15 +2,14 @@
  * Books property test: seeded random sequences of finance operations against a
  * real local DynamoDB, with `assertBooks()` after every step.
  *
- * Each sequence works one student's account: a previous balance, invoices,
- * part and full payments (spilling over onto the previous balance), payments
+ * Each sequence works one student's account: a previous balance and its
+ * revisions up and down, invoices, part and full payments (spilling over onto the previous balance), payments
  * of the previous balance alone, voids, refunds, cancellations and
  * write-offs. A step the service refuses with a finance error code is fine;
  * the books must hold whatever it decides. Any other error fails the test.
  *
  * Kept out of the generator, because they are known findings with their own
  * `it.failing` reproductions in finance-audit-characterization:
- *   - F-04 revising a previous balance: set once, never revised.
  *   - F-05 amounts with paisa: every amount is whole rupees.
  *   - F-02 online payments confirmed by the sweep: only cash is recorded.
  *
@@ -268,6 +267,16 @@ describe('finance books hold under random operation sequences (real local Dynamo
         paymentIds.push(p.id);
         return `payPrevious ${amount}`;
       },
+      async revise() {
+        const { account: a } = await readBooks(loc);
+        if (a.openingBalance == null) return 'revise: no previous balance';
+        // From a little below what was collected (refused) to well above the current figure.
+        const amount = Math.max(0, (a.openingBalanceSettled ?? 0) + r.int(-5, 30) * 100);
+        await accounts.setOpeningBalance(SCHOOL, account.accountId, amount, '2026-10-29', 'Corrected previous due', ctx, {
+          confirmExistingHistory: true,
+        });
+        return `revise to ${amount}`;
+      },
       async void() {
         const id = r.pick(paymentIds);
         if (!id) return 'void: no payment';
@@ -300,7 +309,7 @@ describe('finance books hold under random operation sequences (real local Dynamo
         return `writeOff ${inv.invoiceNumber}`;
       },
     };
-    const weighted = ['issue', 'issue', 'issue', 'pay', 'pay', 'pay', 'payPrevious', 'void', 'refund', 'cancel', 'writeOff'];
+    const weighted = ['issue', 'issue', 'issue', 'pay', 'pay', 'pay', 'payPrevious', 'revise', 'void', 'refund', 'cancel', 'writeOff'];
 
     for (let step = 0; step < STEPS; step++) {
       const name = r.pick(weighted)!;
