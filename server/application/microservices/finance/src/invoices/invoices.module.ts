@@ -16,7 +16,7 @@ import { FeeStructuresService } from '../fee-structures/fee-structures.service';
 import { StudentAccountsService } from '../student-accounts/student-accounts.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { OverdueDetectionService } from '../common/services/overdue-detection.service';
-import { BillingReconciliationService } from '../common/services/billing-reconciliation.service';
+import { UnbilledAccountsCheckService } from '../common/services/unbilled-accounts-check.service';
 import { RecurringBillingService } from '../common/services/recurring-billing.service';
 import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.service';
 import { AgreementResolverService } from '../agreements/agreement-resolver.service';
@@ -68,7 +68,7 @@ import { BulkOperationsModule } from '../bulk-ops/bulk-ops.module';
     PermissionGuard,
     FinanceStaffGuard,
     OverdueDetectionService,
-    BillingReconciliationService,
+    UnbilledAccountsCheckService,
     RecurringBillingService,
     // Plan §5d — PdfLogoOptimizerService is injected by InvoicesService.getPdf.
     PdfLogoOptimizerService,

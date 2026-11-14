@@ -10,7 +10,7 @@ import { ScheduledTarget } from '../cdk-patterns/scheduled-target';
 export const FINANCE_SCHEDULES = {
   'recurring-billing': { schedule: 'cron(30 1 * * ? *)', description: 'Recurring invoices for the current billing period, daily 01:30 NPT' },
   'overdue-detection': { schedule: 'cron(0 * * * ? *)', description: 'Mark issued invoices past their due date, hourly' },
-  'billing-reconciliation': { schedule: 'cron(30 * * * ? *)', description: 'Flag student accounts without invoices, hourly at :30' },
+  'unbilled-accounts-check': { schedule: 'cron(30 * * * ? *)', description: 'Flag student accounts without invoices, hourly at :30' },
   'payment-sweep': { schedule: 'cron(*/30 * * * ? *)', description: 'Reconcile pending gateway payments, every 30 min (disabled: DISABLE_PAYMENT_SWEEP)' },
 } as const;
 

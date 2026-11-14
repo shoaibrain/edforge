@@ -89,7 +89,7 @@ export class OverdueDetectionService implements OnModuleInit, OnModuleDestroy {
     return this.detectOverdue();
   }
 
-  async detectOverdue(): Promise<{ marked: number; scanned: number }> {
+  async detectOverdue(): Promise<{ marked: number; scanned: number; error?: string }> {
     this.logger.log({ action: 'overdue.detection_start' });
     let marked = 0;
     let scanned = 0;
@@ -194,6 +194,7 @@ export class OverdueDetectionService implements OnModuleInit, OnModuleDestroy {
         action: 'overdue.detection_failed',
         error: err.message,
       });
+      return { marked, scanned, error: String(err?.message ?? err) };
     }
 
     return { marked, scanned };

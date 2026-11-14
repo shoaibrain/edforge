@@ -97,7 +97,7 @@ export class PaymentSweepService implements OnModuleInit, OnModuleDestroy {
     return this.sweep();
   }
 
-  async sweep(): Promise<{ processed: number; expired: number; completed: number }> {
+  async sweep(): Promise<{ processed: number; expired: number; completed: number; error?: string }> {
     this.logger.log({ action: 'payment.sweep_start' });
     let processed = 0;
     let expired = 0;
@@ -209,6 +209,7 @@ export class PaymentSweepService implements OnModuleInit, OnModuleDestroy {
         action: 'payment.sweep_failed',
         error: err.message,
       });
+      return { processed, expired, completed, error: String(err?.message ?? err) };
     }
 
     return { processed, expired, completed };

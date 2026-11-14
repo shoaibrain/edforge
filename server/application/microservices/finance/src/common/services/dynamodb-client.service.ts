@@ -66,7 +66,7 @@ export class DynamoDBClientService implements OnApplicationShutdown {
   /**
    * Returns the system DynamoDB client using the ECS task role directly.
    * Bypasses TVM/ABAC tenant isolation — must ONLY be used in background jobs
-   * (OverdueDetectionService, PaymentSweepService, BillingReconciliationService),
+   * (OverdueDetectionService, PaymentSweepService, UnbilledAccountsCheckService),
    * never in request-scoped handlers. For user-initiated requests, use
    * getClient(tenantId, jwtToken) which enforces tenant isolation via STS session tags.
    */
