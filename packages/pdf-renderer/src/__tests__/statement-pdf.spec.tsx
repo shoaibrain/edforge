@@ -121,6 +121,24 @@ describe('<StatementPdf> — render canaries', () => {
   );
 });
 
+describe('<StatementPdf> — a stored template without labelLanguages', () => {
+  it.each([['missing', undefined], ['empty', []]])(
+    'renders a valid PDF when labelLanguages is %s',
+    async (_case, labelLanguages) => {
+      const template = { ...statementDescriptor.defaults('PABSON', 'ne-NP'), labelLanguages } as unknown as StatementTemplateConfig;
+      expectValidPdf(await renderToBuffer(
+        <StatementPdf
+          data={statementDescriptor.sampleData('PABSON', 'ne-NP')}
+          template={template}
+          branding={branding}
+          settings={settingsPABSON}
+        />,
+      ));
+    },
+    30_000,
+  );
+});
+
 describe('<StatementPdf> — the restatement disclaimer', () => {
   it('tells the reader this is not an additional charge', () => {
     const template = statementDescriptor.defaults('GENERIC', 'en-US');

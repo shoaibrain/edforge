@@ -157,6 +157,24 @@ describe('<InvoicePdf> — Sprint C.1.1 render canaries', () => {
   );
 });
 
+describe('<InvoicePdf> — a stored template without labelLanguages', () => {
+  it.each([['missing', undefined], ['empty', []]])(
+    'renders a valid PDF when labelLanguages is %s',
+    async (_case, labelLanguages) => {
+      const template = { ...invoiceDescriptor.defaults('PABSON', 'ne-NP'), labelLanguages } as unknown as InvoiceTemplateConfig;
+      expectValidPdf(await renderToBuffer(
+        <InvoicePdf
+          data={invoiceDescriptor.sampleData('PABSON', 'ne-NP')}
+          template={template}
+          branding={sampleBranding}
+          settings={settingsPABSON}
+        />,
+      ));
+    },
+    30_000,
+  );
+});
+
 describe('invoiceDescriptor — registry self-registration', () => {
   it("getDescriptor('INVOICE') returns the registered invoice descriptor", () => {
     const fromRegistry = getDescriptor('INVOICE');

@@ -236,6 +236,59 @@ function collectText(instance: TestRenderer.ReactTestInstance): string {
   return parts.join(' ');
 }
 
+describe('<ReceiptPdf> — a stored template without labelLanguages', () => {
+  // A persisted template row can lack labelLanguages; that used to throw
+  // "Cannot read properties of undefined (reading 'length')" on every receipt.
+  const withoutLabelLanguages = (archetype: 'PABSON' | 'GENERIC', locale: string): ReceiptTemplateConfig =>
+    ({ ...receiptDescriptor.defaults(archetype, locale), labelLanguages: undefined }) as unknown as ReceiptTemplateConfig;
+
+  it.each([
+    ['missing', (t: ReceiptTemplateConfig) => t],
+    ['empty', (t: ReceiptTemplateConfig) => ({ ...t, labelLanguages: [] as unknown as ReceiptTemplateConfig['labelLanguages'] })],
+  ])(
+    'renders a valid PDF when labelLanguages is %s',
+    async (_case, shape) => {
+      const template = shape(withoutLabelLanguages('PABSON', 'ne-NP'));
+      const buffer = await renderToBuffer(
+        <ReceiptPdf
+          data={receiptDescriptor.sampleData('PABSON', 'ne-NP')}
+          template={template}
+          branding={sampleBranding}
+          settings={settingsPABSON}
+        />,
+      );
+      expectValidPdf(buffer);
+    },
+    30_000,
+  );
+
+  it('falls back to English-only labels, as the GENERIC descriptor default does', () => {
+    const data = receiptDescriptor.sampleData('GENERIC', 'en-US');
+    const tree = TestRenderer.create(
+      <ReceiptPdf
+        data={data}
+        template={withoutLabelLanguages('GENERIC', 'en-US')}
+        branding={sampleBranding}
+        settings={settingsGENERIC}
+      />,
+    );
+    const reference = TestRenderer.create(
+      <ReceiptPdf
+        data={data}
+        template={receiptDescriptor.defaults('GENERIC', 'en-US')}
+        branding={sampleBranding}
+        settings={settingsGENERIC}
+      />,
+    );
+    try {
+      expect(collectText(tree.root)).toBe(collectText(reference.root));
+    } finally {
+      tree.unmount();
+      reference.unmount();
+    }
+  });
+});
+
 describe('<ReceiptPdf> — governance student identifier (school number + EMIS, never UUID)', () => {
   // The exact internal UUID from the 2026-06-03 PABSON receipt leak — the
   // value that must NEVER reach a customer-facing financial document.

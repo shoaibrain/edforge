@@ -14,6 +14,7 @@
  * the C.2.4 generic editor renders form sections from. 13 fields for V1.
  */
 
+import { DEFAULT_LABEL_LANGUAGES } from '../core/i18n';
 import { InvoicePdf, type InvoiceTemplateConfig, type InvoiceDocumentData } from '../documents/InvoicePdf';
 import { registerDescriptor } from './registry';
 import type {
@@ -49,7 +50,7 @@ function invoiceDefaults(archetype: Archetype, _locale: string): InvoiceTemplate
     dateFormat: isPabson ? 'dual' : 'gregorian',
     numberFormat: isPabson ? 'south-asian' : 'western',
     currencyDisplay: 'iso-code',
-    labelLanguages: isPabson ? (['en', 'ne'] as const) : (['en'] as const),
+    labelLanguages: isPabson ? (['en', 'ne'] as const) : DEFAULT_LABEL_LANGUAGES,
     lineItemColumns: {
       description: true,
       quantity: true,
