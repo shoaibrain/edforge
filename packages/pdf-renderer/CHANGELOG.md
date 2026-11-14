@@ -16,7 +16,9 @@ consumer. The two functions the renderer uses (`formatCurrency`,
 - `<StatementPdf>` breakdown rows (FIN-8.2): `StatementDocumentData.breakdown`
   (exported type `StatementBreakdown`) prints charges raised, adjustments and
   write-offs above "Charges this period (net)", and payments received, voided
-  payments and refunds above "Payments this period (net)".
+  payments and refunds above "Payments this period (net)". An optional
+  `creditAdjustments` prints as "Previous-dues reduction (credit)". Detail
+  lines that are zero are hidden; the gross lines always print.
 - `StatementDocumentData.statementDate` (FIN-8.4): printed as the Statement
   Date, falling back to the UTC day of `generatedAt`.
 - `StatementLineItem.effectiveDate` (FIN-8.4): a line whose effective date
