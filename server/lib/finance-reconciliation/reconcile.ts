@@ -38,7 +38,8 @@
  *                         academics places them at (F-19). A transfer is not
  *                         a mismatch: with the snapshot's enrollment history,
  *                         an account at a school the student attended before
- *                         is expected (the old school keeps its documents)
+ *                         is expected (the old school keeps its documents).
+ *                         An account with a recorded disposition (FIN-9.7) is explained
  *   BILLING_PERIOD_KEY_MISSING  an invoice with a billing-period label stores
  *                         its `billingPeriodKey` (FIN-2.5); a row written
  *                         before it is filled by
@@ -47,7 +48,8 @@
  *   DUPLICATE_INVOICE_NUMBER  no two invoices at a school share a number
  *   PAID_AT_INVALID       a payment's paidAt is a real date (YYYY-MM-DD or an
  *                         ISO timestamp) and not after the run's today
- *                         (FIN-3.18, F-06: "not-a-date" and 2099-01-01 were stored)
+ *                         (FIN-3.18, F-06: "not-a-date" and 2099-01-01 were stored).
+ *                         A payment with a recorded disposition (FIN-9.7) is explained
  *   SUB_PAISA_STORED      no stored money figure is finer than one paisa
  *                         (FIN-3.18, F-05: 2.78e-17 balances)
  *   OPENING_REVISION_AS_CREDIT  a downward previous-balance revision is a
@@ -126,6 +128,8 @@ export interface Violation {
   tenantId: string;
   accountId?: string;
   invoiceId?: string;
+  /** PAID_AT_INVALID names its payment (not a CSV column; the CLI output is unchanged). */
+  paymentId?: string;
   schoolId?: string;
   studentId?: string;
   expected: number;
@@ -141,7 +145,26 @@ export interface AccountRow {
   balance: number;
   openingBalance?: number;
   openingBalanceSettled?: number;
+  dispositions?: Disposition[];
 }
+
+/**
+ * FIN-9.7 — an owner's recorded decision on a row a check names
+ * (finance-record-dispositions.ts writes it). A check that a row's
+ * disposition names does not report that row again: it is explained.
+ * Only ACCOUNT_SCHOOL_MISMATCH and PAID_AT_INVALID honour one. It is keyed
+ * by row and check: it explains that row for that check only.
+ */
+export interface Disposition {
+  check: string;
+  decision: string;
+  note?: string;
+  at?: string;
+  by?: string;
+}
+
+const explained = (row: { dispositions?: unknown }, check: Check): boolean =>
+  Array.isArray(row.dispositions) && row.dispositions.some((d) => (d as Disposition | null)?.check === check);
 
 export interface InvoiceRow {
   tenantId: string;
@@ -191,6 +214,7 @@ export interface PaymentRow {
   studentId?: string | null;
   status: string;
   applications?: Array<{ targetType: string; amount: number; studentId?: string }>;
+  dispositions?: Disposition[];
 }
 
 const DEAD_STATUSES = new Set(['cancelled', 'written_off']);
@@ -270,6 +294,7 @@ export function reconcile(
     schoolsByStudent.set(a.studentId, set);
   }
   for (const a of accounts) {
+    if (explained(a, 'ACCOUNT_SCHOOL_MISMATCH')) continue;
     const schools = schoolsByStudent.get(a.studentId)!;
     const placement = studentSchools?.get(a.studentId);
     if (schools.size > 1 && !explainedByHistory(schools, placement)) {
@@ -587,12 +612,14 @@ export function paidAtInvalid(payments: PaymentRow[], today: string): Violation[
   const out: Violation[] = [];
   for (const p of payments) {
     if (p.paidAt === undefined || p.paidAt === null) continue;
+    if (explained(p, 'PAID_AT_INVALID')) continue;
     const valid = typeof p.paidAt === 'string' && ISO_DATE.test(p.paidAt) && !Number.isNaN(Date.parse(p.paidAt));
     const day = valid ? p.paidAt.slice(0, 10) : undefined;
     if (valid && day! <= today) continue;
     out.push({
       check: 'PAID_AT_INVALID',
       tenantId: p.tenantId,
+      paymentId: p.paymentId,
       schoolId: p.schoolId,
       studentId: p.studentId ?? undefined,
       expected: 0,
