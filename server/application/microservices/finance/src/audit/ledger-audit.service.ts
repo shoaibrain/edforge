@@ -2,11 +2,8 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import type { LedgerAuditPage, LedgerAuditQuery } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
-import {
-  LEDGER_AUDIT_GSI_PREFIX,
-  LedgerAuditEntity,
-  ledgerAuditKeyPrefix,
-} from '../common/entities/finance-ledger-audit.entity';
+import type { LedgerAuditEntity } from '../common/entities/finance-ledger-audit.entity';
+import { LEDGER_AUDIT_GSI_PREFIX, ledgerAuditKeyPrefix } from '../common/entities/finance-ledger-audit.builder';
 import { ledgerAuditEntityToDto } from '../common/mappers/ledger-audit.mapper';
 import { FinanceErrors } from '../common/errors/finance-errors';
 

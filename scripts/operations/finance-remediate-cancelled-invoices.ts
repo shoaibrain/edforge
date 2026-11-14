@@ -12,15 +12,21 @@
  *                       `adjustment` (write-off: `write_off`) ledger entry
  *                       with a NEGATIVE debit of the amount, the account
  *                       balance lowered by it, amountDue 0, and an
- *                       `invoice.cancelled` / `invoice.written_off` audit row.
- *                       Same transaction.
+ *                       `invoice.cancelled` / `invoice.written_off` audit row,
+ *                       in one transaction (at most 100 items; an account with
+ *                       more changes gets a chain of them). The ledger line
+ *                       reads as the service's own reversal ("Invoice … cancelled"),
+ *                       because parents see it on their statement.
+ *                       Also INVOICE_IDENTITY on a posted dead invoice whose
+ *                       reversal was undone (its reversal debits net to 0).
  *   reverse_zeroed      DOCUMENTS_VS_BALANCE on an account, explained exactly
  *                       by posted, unreversed dead invoices whose amountDue
  *                       was already 0: the balance still counts what they owed
  *                       at the cancel (grandTotal − amountPaid − amountCredited).
  *                       The same writes, with amountDue left at 0.
  *   zero_amount_due     INVOICE_IDENTITY on a dead invoice that never posted
- *                       (or was already reversed): amountDue 0. No ledger
+ *                       (or was reversed in full: its adjustment / write-off
+ *                       debits net to −(what it owed at the cancel)): amountDue 0. No ledger
  *                       entry and no balance change, because none was owed.
  *
  * Nothing is deleted or overwritten. Each touched invoice gets an entry in
@@ -28,16 +34,18 @@
  * entry id). That list is what `--undo` reads.
  *
  * Before anything is written, the plan is applied to an in-memory copy and
- * reconciled again. Unless every targeted violation goes and no new one
- * appears, the run stops (exit 2) and writes nothing. A violation the
- * script does not handle is listed as `untouched`, for the owner.
+ * reconciled again. Unless every targeted violation goes, no new one
+ * appears, and every violation it does not handle keeps exactly its expected
+ * and actual values, the run stops (exit 2) and writes nothing. A violation
+ * the script does not handle is listed as `untouched`, for the owner.
  *
  * --undo writes the opposite compensating entry for each remediation not yet
  * undone: a positive `adjustment` debit, the balance raised by it, amountDue
- * back to its previous value, and an audit row. Balances and amounts return
- * exactly to where they were. The reconciliation then names those invoices
- * INVOICE_IDENTITY instead of CANCELLED_STILL_OWED, because a reversal entry
- * now exists. The money is the same.
+ * back to its previous value, and an `invoice.issued` audit row (the action
+ * that posts a receivable). Balances and amounts return exactly to where they
+ * were. The reconciliation then names those invoices INVOICE_IDENTITY instead
+ * of CANCELLED_STILL_OWED (a negative entry exists), and a later remediate
+ * run plans them as reverse_receivable again.
  *
  * Usage (dry run, the default, writes nothing):
  *   AWS_PROFILE=<profile> npx ts-node --compiler-options '{"module":"commonjs"}' \
@@ -62,7 +70,6 @@
 
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, TransactWriteCommand, type TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
-import { v4 as uuid } from 'uuid';
 import {
   expectedAmountDue,
   reconcile,
@@ -77,7 +84,7 @@ import {
 } from '../../server/lib/finance-reconciliation/reconcile';
 import { loadTenantRows } from '../../server/lib/finance-reconciliation/lambda/handler';
 import { createLedgerEntryEntity } from '../../server/application/microservices/finance/src/common/entities/ledger-entry.entity';
-import { GSIKeyBuilder } from '../../server/application/microservices/finance/src/common/entities/base.entity';
+import { buildAuditEntity, type LedgerAuditInput } from '../../server/application/microservices/finance/src/common/entities/finance-ledger-audit.builder';
 
 export const TASK = 'FIN-9.1';
 export const UNDO_TASK = 'FIN-9.1-undo';
@@ -169,39 +176,60 @@ const violationId = (v: Pick<Violation, 'check' | 'invoiceId' | 'accountId'>) =>
 const targetOf = (f: Fix) =>
   f.check === 'DOCUMENTS_VS_BALANCE' ? violationId({ check: f.check, accountId: f.account!.accountId }) : violationId({ check: f.check, invoiceId: f.invoice.invoiceId });
 
+/** Net of the adjustment / write-off debits referencing each invoice (a reversal is negative; an undo adds it back). */
 function ledgerFacts(ledger: LedgerRow[]) {
   const posted = new Set<string>();
-  const reversed = new Set<string>();
+  const reversalNet = new Map<string, number>();
   for (const e of ledger) {
     if (!e.referenceId) continue;
     if (e.entryType === 'invoice') posted.add(e.referenceId);
-    if ((e.entryType === 'adjustment' || e.entryType === 'write_off') && (e.debit ?? 0) < 0) reversed.add(e.referenceId);
+    if (e.entryType === 'adjustment' || e.entryType === 'write_off') {
+      reversalNet.set(e.referenceId, round2((reversalNet.get(e.referenceId) ?? 0) + (e.debit ?? 0)));
+    }
   }
-  return { posted, reversed };
+  return { posted, reversalNet };
 }
 
 /** What a dead invoice still owed when it was cancelled. */
 const owedAtCancel = (inv: InvoiceRow) => round2(Math.max(0, inv.grandTotal - inv.amountPaid - (inv.amountCredited ?? 0)));
 
+const near = (a: number, b: number) => Math.abs(round2(a) - round2(b)) <= TOLERANCE;
+
 export function planRemediation(rows: Rows, violations: Violation[] = reconcileRows(rows)): Plan {
   const invoiceById = new Map(rows.invoices.map((i) => [i.invoiceId, i]));
   const accountByKey = new Map(rows.accounts.map((a) => [key(a.schoolId, a.studentId), a]));
   const accountById = new Map(rows.accounts.map((a) => [a.accountId, a]));
-  const { posted, reversed } = ledgerFacts(rows.ledger);
+  const { posted, reversalNet } = ledgerFacts(rows.ledger);
+  const net = (inv: InvoiceRow) => reversalNet.get(inv.invoiceId) ?? 0;
+  /** Reversed in full: its reversal debits net to −(what it owed at the cancel). */
+  const reversed = (inv: InvoiceRow) => owedAtCancel(inv) > 0 && near(net(inv), -owedAtCancel(inv));
+  /** Posted, and nothing (or only a reversal that was undone) has taken it off the balance. */
+  const unreversed = (inv: InvoiceRow) => posted.has(inv.invoiceId) && near(net(inv), 0);
   const fixes: Fix[] = [];
   const untouched: Violation[] = [];
   const handled = new Set<string>();
+  const reverse = (v: Violation, inv: InvoiceRow & Row) => {
+    const account = accountByKey.get(key(inv.schoolId, inv.studentId));
+    if (!account || !near(inv.amountDue, owedAtCancel(inv))) { untouched.push(v); return; }
+    fixes.push({ kind: 'reverse_receivable', check: v.check, invoice: inv, account, amount: round2(inv.amountDue), previousAmountDue: inv.amountDue, newAmountDue: 0 });
+    handled.add(inv.invoiceId);
+  };
 
   for (const v of violations) {
     const inv = v.invoiceId ? invoiceById.get(v.invoiceId) : undefined;
-    if (v.check === 'CANCELLED_STILL_OWED' && inv) {
-      const account = accountByKey.get(key(inv.schoolId, inv.studentId));
-      if (!account) { untouched.push(v); continue; }
-      fixes.push({ kind: 'reverse_receivable', check: v.check, invoice: inv, account, amount: round2(inv.amountDue), previousAmountDue: inv.amountDue, newAmountDue: 0 });
-      handled.add(inv.invoiceId);
-    } else if (v.check === 'INVOICE_IDENTITY' && inv && DEAD.has(inv.status) && (!posted.has(inv.invoiceId) || reversed.has(inv.invoiceId))) {
-      fixes.push({ kind: 'zero_amount_due', check: v.check, invoice: inv, amount: 0, previousAmountDue: inv.amountDue, newAmountDue: expectedAmountDue(inv) });
-      handled.add(inv.invoiceId);
+    if (!inv || !DEAD.has(inv.status)) continue;
+    if (v.check === 'CANCELLED_STILL_OWED') {
+      reverse(v, inv);
+    } else if (v.check === 'INVOICE_IDENTITY') {
+      if (!posted.has(inv.invoiceId) || reversed(inv)) {
+        fixes.push({ kind: 'zero_amount_due', check: v.check, invoice: inv, amount: 0, previousAmountDue: inv.amountDue, newAmountDue: expectedAmountDue(inv) });
+        handled.add(inv.invoiceId);
+      } else if (unreversed(inv) && inv.amountDue > TOLERANCE) {
+        // A reversal that was undone: the receivable is back in the balance.
+        reverse(v, inv);
+      } else {
+        untouched.push(v);
+      }
     }
   }
 
@@ -212,11 +240,10 @@ export function planRemediation(rows: Rows, violations: Violation[] = reconcileR
     const zeroed = account
       ? rows.invoices.filter((i) =>
           i.schoolId === account.schoolId && i.studentId === account.studentId && DEAD.has(i.status) &&
-          posted.has(i.invoiceId) && !reversed.has(i.invoiceId) && !handled.has(i.invoiceId) &&
-          i.amountDue <= TOLERANCE && owedAtCancel(i) > 0)
+          unreversed(i) && !handled.has(i.invoiceId) && i.amountDue <= TOLERANCE && owedAtCancel(i) > 0)
       : [];
     const explained = round2(zeroed.reduce((s, i) => s + owedAtCancel(i), 0));
-    if (!account || zeroed.length === 0 || Math.abs(explained - gap) > TOLERANCE) { untouched.push(v); continue; }
+    if (!account || zeroed.length === 0 || !near(explained, gap)) { untouched.push(v); continue; }
     for (const inv of zeroed) {
       fixes.push({ kind: 'reverse_zeroed', check: v.check, invoice: inv, account, amount: owedAtCancel(inv), previousAmountDue: inv.amountDue, newAmountDue: inv.amountDue });
       handled.add(inv.invoiceId);
@@ -255,52 +282,41 @@ export interface Verification {
   remaining: Violation[];
   /** Violations the plan would create. */
   introduced: Violation[];
+  /** Untouched violations whose expected or actual value the plan would move. */
+  changed: Violation[];
 }
 
+const valueOf = (v: Violation) => `${round2(v.expected)}|${round2(v.actual)}`;
+
+/**
+ * The plan must clear every violation it targets, create none, and leave
+ * every violation it does not handle exactly as it was: same expected, same
+ * actual. A plan that moves an untouched figure (an account's
+ * DOCUMENTS_VS_BALANCE gap, say) is refused.
+ */
 export function verifyPlan(rows: Rows, plan: Plan): Verification {
   const before = reconcileRows(rows);
   const after = reconcileRows(simulate(rows, plan.fixes));
   const untouched = new Set(plan.untouched.map(violationId));
   const beforeIds = new Set(before.map(violationId));
+  const values = (list: Violation[], id: string) => list.filter((v) => violationId(v) === id).map(valueOf).sort().join(';');
   const remaining = after.filter((v) => beforeIds.has(violationId(v)) && !untouched.has(violationId(v)));
   const introduced = after.filter((v) => !beforeIds.has(violationId(v)));
-  return { ok: remaining.length === 0 && introduced.length === 0, remaining, introduced };
+  const changed = plan.untouched.filter((v, i, all) =>
+    all.findIndex((w) => violationId(w) === violationId(v)) === i && values(before, violationId(v)) !== values(after, violationId(v)));
+  return { ok: remaining.length === 0 && introduced.length === 0 && changed.length === 0, remaining, introduced, changed };
 }
 
 interface Actor { userId: string }
 
-function auditPut(table: string, inv: InvoiceRow & Row, actor: Actor, now: string, input: {
-  action: 'invoice.cancelled' | 'invoice.written_off'; amount: number; reason: string;
-  refs: Record<string, string>; before: Row; after: Row;
-}): Tx[number] {
-  const auditId = uuid();
+function auditPut(table: string, inv: InvoiceRow & Row, actor: Actor, now: string, input: Omit<LedgerAuditInput, 'subjectType' | 'subjectId' | 'schoolId' | 'studentId'>): Tx[number] {
   return {
     Put: {
       TableName: table,
       ConditionExpression: 'attribute_not_exists(entityKey)',
-      Item: {
-        tenantId: inv.tenantId,
-        entityKey: `AUDIT#FIN#INVOICE#${inv.invoiceId}#${now}#${auditId}`,
-        entityType: 'FINANCE_AUDIT',
-        auditId,
-        action: input.action,
-        subjectType: 'INVOICE',
-        subjectId: inv.invoiceId,
-        schoolId: inv.schoolId,
-        studentId: inv.studentId,
-        actorId: actor.userId,
-        reason: input.reason,
-        amount: input.amount,
-        refs: input.refs,
-        before: input.before,
-        after: input.after,
-        occurredAt: now,
-        gsi1pk: GSIKeyBuilder.schoolScope(inv.tenantId, inv.schoolId),
-        gsi1sk: `FINANCE_AUDIT#${now}`,
-        gsi2pk: GSIKeyBuilder.studentScope(inv.tenantId, inv.studentId),
-        gsi2sk: `FINANCE_AUDIT#${now}`,
-        createdAt: now, createdBy: actor.userId, updatedAt: now, updatedBy: actor.userId, version: 1,
-      },
+      Item: buildAuditEntity(inv.tenantId, {
+        ...input, subjectType: 'INVOICE', subjectId: inv.invoiceId, schoolId: inv.schoolId, studentId: inv.studentId,
+      }, { userId: actor.userId }, now),
     },
   };
 }
@@ -323,7 +339,7 @@ function invoiceUpdate(table: string, inv: InvoiceRow & Row, newAmountDue: numbe
   };
 }
 
-function accountUpdate(table: string, acc: AccountRow & Row, newBalance: number, now: string): Tx[number] {
+function accountUpdate(table: string, acc: AccountRow & Row, version: number, prevBalance: number, newBalance: number, now: string): Tx[number] {
   return {
     Update: {
       TableName: table,
@@ -331,17 +347,69 @@ function accountUpdate(table: string, acc: AccountRow & Row, newBalance: number,
       UpdateExpression: 'SET balance = :bal, updatedAt = :now, #v = #v + :one',
       ConditionExpression: '#v = :version AND balance = :prevBal',
       ExpressionAttributeNames: { '#v': 'version' },
-      ExpressionAttributeValues: { ':bal': newBalance, ':now': now, ':one': 1, ':version': acc.version, ':prevBal': acc.balance },
+      ExpressionAttributeValues: { ':bal': newBalance, ':now': now, ':one': 1, ':version': version, ':prevBal': prevBalance },
     },
   };
 }
 
 export interface Ctx { table: string; actor: Actor; now: string; date: string }
 
+/** DynamoDB's TransactWriteItems limit. */
+export const MAX_TRANSACTION_ITEMS = 100;
+/** Each money change is a ledger Put, an invoice Update and an audit Put; the account Update is shared. */
+const CHANGES_PER_TRANSACTION = Math.floor((MAX_TRANSACTION_ITEMS - 1) / 3);
+
+interface MoneyChange<T> {
+  source: T;
+  invoice: InvoiceRow & Row;
+  /** Signed: negative takes the amount off the balance. */
+  debit: number;
+  newAmountDue: number;
+  description: string;
+  note: Omit<Annotation, 'ledgerEntryId'>;
+  audit: (entryId: string, before: number, after: number) => Omit<LedgerAuditInput, 'subjectType' | 'subjectId' | 'schoolId' | 'studentId'>;
+}
+
 /**
- * One transaction per account (DynamoDB refuses two writes to one item in a
- * transaction): each invoice's ledger entry, invoice update and audit row, and
- * one account update with the summed change. zero_amount_due fixes go alone.
+ * One account's changes, in transactions of at most 100 items: each holds
+ * its changes' ledger entries, invoice updates and audit rows, and one
+ * account update. A later transaction is conditional on the version and
+ * balance the earlier one leaves, so the chain stops at the first lost race.
+ */
+function accountTransactions<T>(acc: AccountRow & Row, changes: MoneyChange<T>[], ctx: Ctx): { sources: T[]; items: Tx }[] {
+  const out: { sources: T[]; items: Tx }[] = [];
+  let balance = acc.balance;
+  let version = acc.version as number;
+  for (let i = 0; i < changes.length; i += CHANGES_PER_TRANSACTION) {
+    const chunk = changes.slice(i, i + CHANGES_PER_TRANSACTION);
+    const start = balance;
+    const items: Tx = [];
+    for (const c of chunk) {
+      const before = balance;
+      balance = round2(balance + c.debit);
+      const entry = createLedgerEntryEntity(c.invoice.tenantId, {
+        studentAccountId: acc.accountId, studentId: acc.studentId,
+        entryType: c.debit < 0 && c.invoice.status === 'written_off' ? 'write_off' : 'adjustment',
+        referenceId: c.invoice.invoiceId, description: c.description, debit: c.debit, credit: 0, balance, date: ctx.date,
+      }, ctx.actor.userId, { at: ctx.now });
+      items.push({ Put: { TableName: ctx.table, Item: entry, ConditionExpression: 'attribute_not_exists(entityKey)' } });
+      items.push(invoiceUpdate(ctx.table, c.invoice, c.newAmountDue, { ...c.note, ledgerEntryId: entry.entryId }, ctx.now));
+      items.push(auditPut(ctx.table, c.invoice, ctx.actor, ctx.now, c.audit(entry.entryId, before, balance)));
+    }
+    items.push(accountUpdate(ctx.table, acc, version, start, balance, ctx.now));
+    version += 1;
+    out.push({ sources: chunk.map((c) => c.source), items });
+  }
+  return out;
+}
+
+const labelOf = (inv: InvoiceRow) => `${inv.invoiceNumber ?? inv.invoiceId}`;
+
+/**
+ * Transactions for the plan: per account, the reversals (see
+ * accountTransactions); a zero_amount_due fix is one invoice update alone.
+ * The ledger line reads as the service's own cancel reversal does, because
+ * parents see it on their statement.
  */
 export function buildTransactions(fixes: Fix[], ctx: Ctx): { fixes: Fix[]; items: Tx }[] {
   const out: { fixes: Fix[]; items: Tx }[] = [];
@@ -355,32 +423,26 @@ export function buildTransactions(fixes: Fix[], ctx: Ctx): { fixes: Fix[]; items
     byAccount.set(f.account.accountId, [...(byAccount.get(f.account.accountId) ?? []), f]);
   }
   for (const group of byAccount.values()) {
-    const acc = group[0].account!;
-    let balance = acc.balance;
-    const items: Tx = [];
-    for (const f of group) {
-      balance = round2(balance - f.amount);
+    const changes: MoneyChange<Fix>[] = group.map((f) => {
       const writeOff = f.invoice.status === 'written_off';
-      const label = `${f.invoice.invoiceNumber ?? f.invoice.invoiceId}`;
-      const entry = createLedgerEntryEntity(f.invoice.tenantId, {
-        studentAccountId: acc.accountId, studentId: acc.studentId,
-        entryType: writeOff ? 'write_off' : 'adjustment', referenceId: f.invoice.invoiceId,
-        description: `Invoice ${label} ${writeOff ? 'written off' : 'cancelled'}: reversal posted by ${TASK} (cancelled before #502)`,
-        debit: -f.amount, credit: 0, balance, date: ctx.date,
-      }, ctx.actor.userId, { at: ctx.now });
-      items.push({ Put: { TableName: ctx.table, Item: entry, ConditionExpression: 'attribute_not_exists(entityKey)' } });
-      const note: Annotation = { task: TASK, kind: f.kind, amount: f.amount, previousAmountDue: f.previousAmountDue, ledgerEntryId: entry.entryId, at: ctx.now, by: ctx.actor.userId };
-      items.push(invoiceUpdate(ctx.table, f.invoice, f.newAmountDue, note, ctx.now));
-      items.push(auditPut(ctx.table, f.invoice, ctx.actor, ctx.now, {
-        action: writeOff ? 'invoice.written_off' : 'invoice.cancelled', amount: f.amount,
-        reason: `${TASK}: the reversal this ${writeOff ? 'write-off' : 'cancel'} did not post before #502`,
-        refs: { invoiceNumber: label, ledgerEntryId: entry.entryId, remediation: TASK },
-        before: { amountDue: f.previousAmountDue, balance: round2(balance + f.amount) },
-        after: { amountDue: f.newAmountDue, balance, ledgerReversed: true },
-      }));
-    }
-    items.push(accountUpdate(ctx.table, acc, balance, ctx.now));
-    out.push({ fixes: group, items });
+      return {
+        source: f,
+        invoice: f.invoice,
+        debit: -f.amount,
+        newAmountDue: f.newAmountDue,
+        description: `Invoice ${labelOf(f.invoice)} ${writeOff ? 'written off' : 'cancelled'}`,
+        note: { task: TASK, kind: f.kind, amount: f.amount, previousAmountDue: f.previousAmountDue, at: ctx.now, by: ctx.actor.userId },
+        audit: (entryId, before, after) => ({
+          action: writeOff ? 'invoice.written_off' : 'invoice.cancelled',
+          amount: f.amount,
+          reason: `${TASK}: the reversal this ${writeOff ? 'write-off' : 'cancel'} did not post before #502`,
+          refs: { invoiceNumber: labelOf(f.invoice), ledgerEntryIds: [entryId], remediation: TASK },
+          before: { amountDue: f.previousAmountDue, balance: before },
+          after: { amountDue: f.newAmountDue, balance: after, ledgerReversed: true },
+        }),
+      };
+    });
+    for (const tx of accountTransactions(group[0].account!, changes, ctx)) out.push({ fixes: tx.sources, items: tx.items });
   }
   return out;
 }
@@ -391,7 +453,7 @@ export interface UndoFix {
   note: Annotation;
 }
 
-/** Remediations by this script not yet undone, newest per invoice. */
+/** Remediations by this script not yet undone. */
 export function planUndo(rows: Rows): UndoFix[] {
   const accountByKey = new Map(rows.accounts.map((a) => [key(a.schoolId, a.studentId), a]));
   const out: UndoFix[] = [];
@@ -406,9 +468,15 @@ export function planUndo(rows: Rows): UndoFix[] {
   return out;
 }
 
+/**
+ * The undo puts the receivable back: a positive adjustment debit, the
+ * balance raised and amountDue restored. Its audit row is `invoice.issued`,
+ * the action that posts an invoice's receivable to the ledger; `reason` and
+ * `refs.undoes` say it reverses a remediation.
+ */
 export function buildUndoTransactions(undos: UndoFix[], ctx: Ctx): { undos: UndoFix[]; items: Tx }[] {
   const out: { undos: UndoFix[]; items: Tx }[] = [];
-  const note = (u: UndoFix): Annotation => ({
+  const note = (u: UndoFix): Omit<Annotation, 'ledgerEntryId'> => ({
     task: UNDO_TASK, kind: 'undo', amount: u.note.amount, previousAmountDue: u.invoice.amountDue, at: ctx.now, by: ctx.actor.userId, undoes: u.note.at,
   });
   const byAccount = new Map<string, UndoFix[]>();
@@ -420,32 +488,23 @@ export function buildUndoTransactions(undos: UndoFix[], ctx: Ctx): { undos: Undo
     byAccount.set(u.account.accountId, [...(byAccount.get(u.account.accountId) ?? []), u]);
   }
   for (const group of byAccount.values()) {
-    const acc = group[0].account!;
-    let balance = acc.balance;
-    const items: Tx = [];
-    for (const u of group) {
-      const before = balance;
-      balance = round2(balance + u.note.amount);
-      const writeOff = u.invoice.status === 'written_off';
-      const label = `${u.invoice.invoiceNumber ?? u.invoice.invoiceId}`;
-      const entry = createLedgerEntryEntity(u.invoice.tenantId, {
-        studentAccountId: acc.accountId, studentId: acc.studentId,
-        entryType: 'adjustment', referenceId: u.invoice.invoiceId,
-        description: `Invoice ${label}: ${TASK} reversal undone`,
-        debit: u.note.amount, credit: 0, balance, date: ctx.date,
-      }, ctx.actor.userId, { at: ctx.now });
-      items.push({ Put: { TableName: ctx.table, Item: entry, ConditionExpression: 'attribute_not_exists(entityKey)' } });
-      items.push(invoiceUpdate(ctx.table, u.invoice, u.note.previousAmountDue, { ...note(u), ledgerEntryId: entry.entryId }, ctx.now));
-      items.push(auditPut(ctx.table, u.invoice, ctx.actor, ctx.now, {
-        action: writeOff ? 'invoice.written_off' : 'invoice.cancelled', amount: u.note.amount,
-        reason: `${UNDO_TASK}: the ${TASK} reversal is undone`,
-        refs: { invoiceNumber: label, ledgerEntryId: entry.entryId, undoes: u.note.ledgerEntryId ?? '', remediation: UNDO_TASK },
+    const changes: MoneyChange<UndoFix>[] = group.map((u) => ({
+      source: u,
+      invoice: u.invoice,
+      debit: u.note.amount,
+      newAmountDue: u.note.previousAmountDue,
+      description: `Invoice ${labelOf(u.invoice)}: charge restored`,
+      note: note(u),
+      audit: (entryId, before, after) => ({
+        action: 'invoice.issued',
+        amount: u.note.amount,
+        reason: `${UNDO_TASK}: the ${TASK} reversal is undone and the receivable posted again`,
+        refs: { invoiceNumber: labelOf(u.invoice), ledgerEntryIds: [entryId], undoes: u.note.ledgerEntryId ?? '', remediation: UNDO_TASK },
         before: { amountDue: u.invoice.amountDue, balance: before },
-        after: { amountDue: u.note.previousAmountDue, balance, ledgerReversed: false },
-      }));
-    }
-    items.push(accountUpdate(ctx.table, acc, balance, ctx.now));
-    out.push({ undos: group, items });
+        after: { amountDue: u.note.previousAmountDue, balance: after, ledgerReversed: false },
+      }),
+    }));
+    for (const tx of accountTransactions(group[0].account!, changes, ctx)) out.push({ undos: tx.sources, items: tx.items });
   }
   return out;
 }
@@ -531,8 +590,9 @@ async function main(): Promise<void> {
   );
   if (verification && !verification.ok) {
     process.stderr.write(
-      `[remediate-cancelled] REFUSED: after the plan ${verification.remaining.length} targeted violation(s) remain and ` +
-        `${verification.introduced.length} would be introduced; nothing was written\n`,
+      `[remediate-cancelled] REFUSED: after the plan ${verification.remaining.length} targeted violation(s) remain, ` +
+        `${verification.introduced.length} would be introduced and ${verification.changed.length} untouched one(s) would move; ` +
+        'nothing was written\n',
     );
   }
   process.exit(exitCode);

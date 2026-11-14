@@ -148,4 +148,16 @@ describe('FIN-9.1 cancelled-invoice remediation (real local DynamoDB)', () => {
     // nothing left to undo
     expect((await run(doc, args({ apply: true, undo: true }), silent)).counts.written).toBe(0);
   });
+
+  it('remediate again after the undo: the reconciliation reads 0 and the books hold', async () => {
+    const r = await run(doc, args({ apply: true }), silent);
+    expect(r).toMatchObject({ exitCode: 0, counts: { written: 4 } });
+    expect(reconcileRows(await loadRows(doc, TABLE, TENANT))).toEqual([]);
+    for (const s of ['1', '2', '3', '4']) await books(s);
+    const rows = await dump();
+    const audits = rows.filter((x) => x.entityType === 'FINANCE_AUDIT');
+    expect(audits.filter((a) => a.action === 'invoice.issued')).toHaveLength(3);
+    const lines = rows.filter((x) => x.entityType === 'LEDGER_ENTRY' && x.entryType === 'adjustment').map((e) => e.description as string);
+    expect(lines.every((d) => !/FIN-|#\d/.test(d))).toBe(true);
+  });
 });
