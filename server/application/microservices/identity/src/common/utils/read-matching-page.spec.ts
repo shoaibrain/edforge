@@ -1,4 +1,4 @@
-import { decodeKey, encodeKey, gsiItemKey, readMatchingPage } from './read-matching-page';
+import { decodeKey, encodeKey, exactQueryPage, gsiItemKey, readMatchingPage } from './read-matching-page';
 
 type Row = { id: number; hit: boolean };
 
@@ -104,5 +104,25 @@ describe('cursor helpers', () => {
   it('gsiItemKey picks the table key and the index key', () => {
     const item = { tenantId: 't', entityKey: 'e', gsi1pk: 'p', gsi1sk: 's', gsi2pk: 'q', name: 'n' };
     expect(gsiItemKey('GSI1', item)).toEqual({ tenantId: 't', entityKey: 'e', gsi1pk: 'p', gsi1sk: 's' });
+  });
+});
+
+describe('exactQueryPage', () => {
+  const row = (id: string) => ({ tenantId: 't', entityKey: `STAFF#${id}`, other: 'x' });
+
+  it('after a trimmed read, resumes after the last row returned, not after the dropped one', () => {
+    const page = exactQueryPage({ items: [row('a'), row('b')], hasMore: true, lastEvaluatedKey: encodeKey({ tenantId: 't', entityKey: 'STAFF#c' }) });
+    expect(page.hasMore).toBe(true);
+    expect(decodeKey(page.lastEvaluatedKey)).toEqual({ tenantId: 't', entityKey: 'STAFF#b' });
+  });
+
+  it('a filtered read that did not trim but has a LastEvaluatedKey still has more', () => {
+    const page = exactQueryPage({ items: [row('a')], hasMore: false, lastEvaluatedKey: encodeKey({ tenantId: 't', entityKey: 'STAFF#z' }) });
+    expect(page.hasMore).toBe(true);
+    expect(decodeKey(page.lastEvaluatedKey)).toEqual({ tenantId: 't', entityKey: 'STAFF#z' });
+  });
+
+  it('the end of the partition', () => {
+    expect(exactQueryPage({ items: [row('a')], hasMore: false })).toEqual({ items: [row('a')], lastEvaluatedKey: undefined, hasMore: false });
   });
 });

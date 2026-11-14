@@ -20,7 +20,7 @@ import { StaffEmploymentHistoryService } from './staff-employment-history.servic
 import { StaffAssignmentService } from './staff-assignment.service';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
-  decodeKey, DynamoKey, encodeKey, gsiItemKey, LIST_MAX_READS, LIST_READ_PAGE_SIZE, readMatchingPage,
+  decodeKey, DynamoKey, encodeKey, exactQueryPage, gsiItemKey, LIST_MAX_READS, LIST_READ_PAGE_SIZE, readMatchingPage,
 } from '../common/utils/read-matching-page';
 import {
   Staff,
@@ -395,8 +395,8 @@ export class StaffService {
       expressionValues[':employmentStatus'] = filter.employmentStatus;
     }
 
-    const read = (startKey: DynamoKey | undefined, pageSize: number) =>
-      this.dynamoDBClient.query<Staff>(
+    const read = async (startKey: DynamoKey | undefined, pageSize: number) =>
+      exactQueryPage(await this.dynamoDBClient.query<Staff>(
         client,
         context.tenantId,
         'STAFF#',
@@ -405,7 +405,7 @@ export class StaffService {
         Object.keys(expressionNames).length > 0 ? expressionNames : undefined,
         pageSize,
         startKey,
-      );
+      ));
 
     const term = normalizeStaffSearch(filter?.search);
     if (term) {
