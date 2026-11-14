@@ -3826,13 +3826,27 @@ export class InvoicesService {
           ? { balanceBroughtForward: broughtForward, balanceBroughtForwardAsOf: now }
           : {};
 
+      // Items (2) + (3): ledger Put + account Update via the canonical
+      // builder so the account-version check + balance math stay in one place.
+      const { ledgerEntry, items: ledgerItems } =
+        await this.studentAccountsService.buildLedgerEntryTransactItems(
+          account,
+          'invoice',
+          invoiceId,
+          `Invoice ${entity.invoiceNumber} issued`,
+          entity.grandTotal,
+          0,
+          context,
+        );
+      const postedDate = ledgerEntry.date;
+
       // Item (1): Invoice status flip, version-guarded + status-guarded.
       const invoiceUpdate: NonNullable<TransactWriteCommandInput['TransactItems']>[number] = {
         Update: {
           TableName: this.dynamoDBClient.getTableName(),
           Key: { tenantId: entity.tenantId, entityKey: entity.entityKey },
           UpdateExpression:
-            'SET #status = :issued, gsi1sk = :gsi1sk, updatedAt = :now, updatedBy = :by, ' +
+            'SET #status = :issued, gsi1sk = :gsi1sk, postedDate = :postedDate, updatedAt = :now, updatedBy = :by, ' +
             'statusHistory = list_append(if_not_exists(statusHistory, :emptyList), :historyEntry), ' +
             '#v = #v + :one' +
             (broughtForward > 0
@@ -3842,6 +3856,7 @@ export class InvoicesService {
             ':issued': newStatus,
             ':draft': 'draft',
             ':gsi1sk': GSIKeyBuilder.entitySort('INVOICE', `${newStatus}#${entity.dueDate}`),
+            ':postedDate': postedDate,
             ':now': now,
             ':by': context.userId,
             ':one': 1,
@@ -3855,19 +3870,6 @@ export class InvoicesService {
         },
       };
 
-      // Items (2) + (3): ledger Put + account Update via the canonical
-      // builder so the account-version check + balance math stay in one place.
-      const ledgerItems = (
-        await this.studentAccountsService.buildLedgerEntryTransactItems(
-          account,
-          'invoice',
-          invoiceId,
-          `Invoice ${entity.invoiceNumber} issued`,
-          entity.grandTotal,
-          0,
-          context,
-        )
-      ).items;
 
       const auditItem = buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
         action: 'invoice.issued',
@@ -3900,6 +3902,7 @@ export class InvoicesService {
         ...entity,
         ...memo,
         status: newStatus,
+        postedDate,
         version: entity.version + 1,
         updatedAt: now,
         updatedBy: context.userId,
