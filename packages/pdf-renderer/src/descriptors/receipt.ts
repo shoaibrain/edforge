@@ -19,6 +19,7 @@
  * that invoices don't have.
  */
 
+import { DEFAULT_LABEL_LANGUAGES } from '../core/i18n';
 import {
   ReceiptPdf,
   type ReceiptTemplateConfig,
@@ -59,7 +60,7 @@ function receiptDefaults(archetype: Archetype, _locale: string): ReceiptTemplate
     dateFormat: isPabson ? 'dual' : 'gregorian',
     numberFormat: isPabson ? 'south-asian' : 'western',
     currencyDisplay: 'iso-code',
-    labelLanguages: isPabson ? (['en', 'ne'] as const) : (['en'] as const),
+    labelLanguages: isPabson ? (['en', 'ne'] as const) : DEFAULT_LABEL_LANGUAGES,
     lineItemColumns: {
       description: true,
       amount: true,

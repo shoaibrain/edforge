@@ -27,7 +27,7 @@ import { LineItemTable, type LineItem } from '../components/LineItemTable';
 import { TOTALS_FOOTER_HEIGHT_PT } from '../components/ledger-layout';
 import { TotalsBlock } from '../components/TotalsBlock';
 import { SignatureLine } from '../components/SignatureLine';
-import { t, type Lang } from '../core/i18n';
+import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
 import { formatDate, formatCurrency } from '../core/format';
 import { contentHeightPt, contentWidthPt } from '../core/measure';
 import { pickFontFamily } from '../core/fonts';
@@ -322,7 +322,7 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
   branding,
   settings,
 }) => {
-  const langs = template.labelLanguages;
+  const langs = resolveLabelLanguages(template.labelLanguages);
   const isDualLang = langs.length >= 2;
   // Currency display: shared-types `formatCurrency` exposes `showSymbol` only;
   // map V1 `'symbol'` → showSymbol:true and `'iso-code'`/`'name'` → false (the

@@ -32,7 +32,7 @@ import { KeyValueTable, type KeyValueEntry } from '../components/KeyValueTable';
 import { LineItemTable, type LineItem } from '../components/LineItemTable';
 import { TotalsBlock } from '../components/TotalsBlock';
 import { SignatureLine } from '../components/SignatureLine';
-import { t, type Lang } from '../core/i18n';
+import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
 import { formatDate, formatCurrency } from '../core/format';
 import { contentHeightPt, contentWidthPt } from '../core/measure';
 import { pickFontFamily } from '../core/fonts';
@@ -230,9 +230,7 @@ export const ReceiptPdf: React.FC<DocumentComponentProps<ReceiptDocumentData, Re
   branding,
   settings,
 }) => {
-  // A stored template row can lack labelLanguages; fall back to the
-  // GENERIC descriptor default rather than failing every receipt.
-  const langs: readonly Lang[] = template.labelLanguages?.length ? template.labelLanguages : ['en'];
+  const langs = resolveLabelLanguages(template.labelLanguages);
   const isDualLang = langs.length >= 2;
 
   const renderCurrency = (v: number): string =>

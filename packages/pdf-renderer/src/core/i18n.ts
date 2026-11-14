@@ -33,6 +33,18 @@ import neStatement from '../i18n/ne/statement.json';
 /** Supported document languages in V1. */
 export type Lang = 'en' | 'ne';
 
+/** The GENERIC descriptors' `labelLanguages`; also what a document uses when a stored template has none. */
+export const DEFAULT_LABEL_LANGUAGES: readonly [Lang] = ['en'];
+
+/**
+ * A template's `labelLanguages`, or DEFAULT_LABEL_LANGUAGES when a stored
+ * row lacks it or holds an empty list (which would otherwise fail every
+ * render of that document type for the school).
+ */
+export function resolveLabelLanguages(langs: readonly Lang[] | undefined): readonly Lang[] {
+  return Array.isArray(langs) && langs.length > 0 ? langs : DEFAULT_LABEL_LANGUAGES;
+}
+
 /**
  * Supported translation namespaces in V1. New doc types append here AND
  * add a bundle entry to BUNDLES below; the loader is otherwise additive.
