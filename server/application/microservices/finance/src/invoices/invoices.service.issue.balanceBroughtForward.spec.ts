@@ -66,7 +66,7 @@ class Cancelled extends Error {
 }
 
 /** 22,550 owed from before; Kartik's 4,100 and Mangsir's 4,100 are drafts. */
-function world(balance: number | null = 22550) {
+function world(balance: number | null = 22550, timeZone: string | null = null) {
   const rows = new Map<string, any>();
   const ledger: any[] = [];
   rows.set(EntityKeyBuilder.invoice(SCHOOL, KARTIK), draft(KARTIK, 4100));
@@ -109,6 +109,7 @@ function world(balance: number | null = 22550) {
       const v = item.Update.ExpressionAttributeValues;
       if (row.entityType === 'INVOICE') {
         row.status = v[':issued'];
+        row.postedDate = v[':postedDate'];
         if (':broughtForward' in v) {
           row.balanceBroughtForward = v[':broughtForward'];
           row.balanceBroughtForwardAsOf = v[':now'];
@@ -136,7 +137,7 @@ function world(balance: number | null = 22550) {
     {} as any,
     {} as any,
     {} as any,
-    new StudentAccountsService(dynamoDBClient, { getTenantTimezone: jest.fn().mockResolvedValue(null) } as any),
+    new StudentAccountsService(dynamoDBClient, { getTenantTimezone: jest.fn().mockResolvedValue(timeZone) } as any),
     {} as any,
   );
   return {
@@ -332,5 +333,31 @@ describe('issue() never posts a negative invoice (FIN-2.2)', () => {
     });
     expect(w.transactions).toHaveLength(0);
     expect(w.ledger).toHaveLength(0);
+  });
+});
+
+describe('FIN-8.14: issuing records the school day of issue', () => {
+  // 18:20Z on 13 Nov is 00:05 on 14 Nov in Kathmandu.
+  beforeEach(() => {
+    jest.useFakeTimers({ now: new Date('2026-11-13T18:20:00Z'), doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] });
+  });
+  afterEach(() => jest.useRealTimers());
+
+  it('sets postedDate to the ledger debit day and keeps the draft billing date', async () => {
+    const w = world(22550, 'Asia/Kathmandu');
+
+    const dto = await w.service.issue(SCHOOL, KARTIK, ctx);
+
+    expect(w.ledger[0].date).toBe('2026-11-14');
+    expect(w.invoice(KARTIK)).toMatchObject({ postedDate: '2026-11-14', issuedDate: '2026-11-11' });
+    expect(dto.issuedDate).toBe('2026-11-11');
+  });
+
+  it('falls back to the UTC day with no tenant timezone', async () => {
+    const w = world(22550, null);
+
+    await w.service.issue(SCHOOL, KARTIK, ctx);
+
+    expect(w.invoice(KARTIK).postedDate).toBe('2026-11-13');
   });
 });

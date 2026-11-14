@@ -197,11 +197,16 @@ export class DashboardService {
     const activeAgreementRows = agreementRead.items;
     const truncated = invoiceRead.truncated || paymentRead.truncated || agreementRead.truncated;
 
+    // FIN-8.14 (F-14): "invoiced" is keyed on the school's day of issue (the
+    // ledger debit's date), not the billing date a draft was created with.
+    // Invoices issued before FIN-8.14 carry no `postedDate` and keep theirs.
+    const invoicedOn = (inv: InvoiceEntity) => inv.postedDate ?? inv.issuedDate;
+
     // Apply filters
     const invoices = allInvoices.filter(inv => {
       if (filters.academicYear && inv.academicYear !== filters.academicYear) return false;
-      if (filters.from && inv.issuedDate < filters.from) return false;
-      if (filters.to && inv.issuedDate > filters.to + 'T23:59:59.999Z') return false;
+      if (filters.from && invoicedOn(inv) < filters.from) return false;
+      if (filters.to && invoicedOn(inv) > filters.to + 'T23:59:59.999Z') return false;
       return true;
     });
 
@@ -400,8 +405,8 @@ export class DashboardService {
 
     // Fill in monthly invoiced amounts
     for (const inv of invoices) {
-      if (['issued', 'partially_paid', 'paid', 'overdue'].includes(inv.status) && inv.issuedDate) {
-        const month = inv.issuedDate.substring(0, 7);
+      if (['issued', 'partially_paid', 'paid', 'overdue'].includes(inv.status) && invoicedOn(inv)) {
+        const month = invoicedOn(inv).substring(0, 7);
         const existing = monthlyMap.get(month) || { month, collected: 0, invoiced: 0, paymentCount: 0 };
         existing.invoiced += subMoney(inv.grandTotal, inv.amountCredited ?? 0);
         monthlyMap.set(month, existing);

@@ -392,7 +392,7 @@ describe('InvoicesService.generate — GOLDEN no-agreement output (FB-3.3)', () 
     const billingAccount = { accountId: 'account-uuid', studentId: 'student-uuid', balance: 0, version: 1 };
     dynamoDBClient.getItem.mockResolvedValue(billingAccount);
     const ledgerItems = [{ Put: { Item: { entityType: 'LEDGER_ENTRY' } } }, { Update: { Key: 'account' } }];
-    studentAccountsService.buildLedgerEntryTransactItems = jest.fn().mockReturnValue({ items: ledgerItems });
+    studentAccountsService.buildLedgerEntryTransactItems = jest.fn().mockReturnValue({ ledgerEntry: { date: '2026-11-14' }, items: ledgerItems });
     (service as any).eventsService.publishInvoiceStatusChanged = jest.fn().mockResolvedValue(undefined);
 
     const dto = await service.generate('school-uuid', makeDto({ autoIssue: true }), ctx);
@@ -428,6 +428,11 @@ describe('InvoicesService.generate — GOLDEN no-agreement output (FB-3.3)', () 
     expect(items[3].Put.Item).toMatchObject({ entityType: 'FINANCE_AUDIT', action: 'invoice.issued' });
     expect(items[0].Update.ConditionExpression).toBe('#status = :draft AND #v = :currentVersion');
     expect(items.slice(1, 3)).toEqual(ledgerItems);
+    // FIN-8.14: issuing records the ledger debit's day, and leaves the
+    // draft's billing date alone.
+    expect(items[0].Update.UpdateExpression).toContain('postedDate = :postedDate');
+    expect(items[0].Update.ExpressionAttributeValues[':postedDate']).toBe('2026-11-14');
+    expect(items[0].Update.UpdateExpression).not.toContain('issuedDate');
   });
 
   it('resolver wired and returning null → output identical to the pin (flag on)', async () => {

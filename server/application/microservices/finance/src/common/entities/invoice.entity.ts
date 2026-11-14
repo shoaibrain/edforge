@@ -117,7 +117,14 @@ export interface InvoiceEntity extends BaseEntity {
    */
   currency: string;
   dueDate: string;
+  /** The billing date chosen when the invoice was created; a draft carries it too. */
   issuedDate: string;
+  /**
+   * FIN-8.14: the school's day (tenant timezone) the invoice was issued,
+   * the same as the date of its ledger debit. Written by issuing; absent on
+   * drafts and on invoices issued before FIN-8.14, which keep `issuedDate`.
+   */
+  postedDate?: string;
   status: InvoiceStatus;
   notes?: string;
   taxSummary?: TaxSummaryItem[];
