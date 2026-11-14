@@ -89,6 +89,8 @@ export class FinanceReconciliation extends Construct {
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
       architecture: lambda.Architecture.X86_64,
+      // Measured at the 100k-item budget (invoices with 4 lines, ledger rows):
+      // rows ~100 MB, after reconcile() ~115 MB, RSS ~220 MB. 1024 MB leaves >4x headroom.
       memorySize: 1024,
       timeout: cdk.Duration.minutes(10),
       role: this.role,

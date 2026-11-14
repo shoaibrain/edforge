@@ -18,6 +18,9 @@
  * the item budget or the time budget, whichever comes first, and a stopped
  * read is NOT reconciled: it emits `FinanceReconciliationTruncated` = 1 and
  * no violation counts. Every complete run emits Truncated = 0.
+ *
+ * The five Queries are not one snapshot: a write that commits mid-run can
+ * show as a one-off violation. The runbook says to re-run before acting.
  */
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, QueryCommand } from '@aws-sdk/lib-dynamodb';
