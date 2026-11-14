@@ -132,7 +132,7 @@ describe('<StatementPdf> — the restatement disclaimer', () => {
 
     expect(template.showRestatementNotice).toBe(true);
     expect(text).toContain('not an additional charge');
-    expect(text).toContain('Previous balance (carry-forward)');
+    expect(text).toContain('Balance brought forward');
   });
 
   it('prints the disclaimer in both languages for a dual-language template', () => {
@@ -184,13 +184,13 @@ describe('<StatementPdf> — period edges', () => {
 
   it('shows the pre-EdForge carry-forward only when some of it is unsettled', () => {
     const shown = render({ ...base(), openingBalanceRemaining: 17550 }, template(), settingsGENERIC);
-    expect(shown).toContain('Carried forward from prior records');
+    expect(shown).toContain('Previous dues not yet paid');
 
     const settled = render({ ...base(), openingBalanceRemaining: 0 }, template(), settingsGENERIC);
-    expect(settled).not.toContain('Carried forward from prior records');
+    expect(settled).not.toContain('Previous dues not yet paid');
 
     const never = render({ ...base(), openingBalanceRemaining: undefined }, template(), settingsGENERIC);
-    expect(never).not.toContain('Carried forward from prior records');
+    expect(never).not.toContain('Previous dues not yet paid');
   });
 });
 
@@ -271,6 +271,58 @@ describe('<StatementPdf> — FIN-8.1 breakdown rows', () => {
     },
     30_000,
   );
+});
+
+describe('<StatementPdf> — FIN-8.3 wording (D-11)', () => {
+  const enTemplate = () => statementDescriptor.defaults('GENERIC', 'en-US');
+  const neTemplate = (): StatementTemplateConfig => ({
+    ...statementDescriptor.defaults('PABSON', 'ne-NP'),
+    labelLanguages: ['ne', 'en'],
+  });
+  const withBreakdown = (lang: 'en' | 'ne'): StatementDocumentData => ({
+    ...statementDescriptor.sampleData(lang === 'en' ? 'GENERIC' : 'PABSON', lang === 'en' ? 'en-US' : 'ne-NP'),
+    openingBalanceRemaining: 17550,
+  });
+
+  it('names the two carry-forward figures differently', () => {
+    const text = render(withBreakdown('en'), enTemplate(), settingsGENERIC);
+    expect(text).toContain('Balance brought forward');
+    expect(text).toContain('Previous dues not yet paid');
+    expect(text).not.toContain('carry-forward');
+    expect(text).not.toContain('Carried forward');
+  });
+
+  it('prints a negative closing balance as a credit, without a minus sign', () => {
+    const data = { ...withBreakdown('en'), previousBalance: -1000, closingBalance: -1900, openingBalanceRemaining: 0 };
+    const text = render(data, enTemplate(), settingsGENERIC);
+    expect(text).toContain('Credit');
+    expect(text).not.toContain('Total due');
+    expect(text).toContain('1,900.00');
+    expect(text).not.toContain('-1,900.00');
+  });
+
+  it('keeps "Total due" for a zero or positive closing balance', () => {
+    const zero = render({ ...withBreakdown('en'), closingBalance: 0 }, enTemplate(), settingsGENERIC);
+    expect(zero).toContain('Total due');
+    expect(zero).not.toContain('Credit');
+  });
+
+  it('EN snapshot', () => {
+    expect(render(withBreakdown('en'), enTemplate(), settingsGENERIC)).toMatchSnapshot();
+    expect(
+      render({ ...withBreakdown('en'), closingBalance: -1900 }, enTemplate(), settingsGENERIC),
+    ).toMatchSnapshot();
+  });
+
+  it('NE snapshot', () => {
+    const text = render(withBreakdown('ne'), neTemplate(), settingsPABSON);
+    expect(text).toContain('अघिल्लो अवधिबाट सारिएको बाँकी');
+    expect(text).toContain('भुक्तानी हुन बाँकी पुरानो बक्यौता');
+    expect(text).toMatchSnapshot();
+    const credit = render({ ...withBreakdown('ne'), closingBalance: -1900 }, neTemplate(), settingsPABSON);
+    expect(credit).toContain('क्रेडिट (अग्रिम जम्मा)');
+    expect(credit).toMatchSnapshot();
+  });
 });
 
 describe('statement descriptor registration', () => {
