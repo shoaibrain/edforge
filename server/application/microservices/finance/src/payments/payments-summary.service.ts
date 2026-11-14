@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import type { PaymentsSummary } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -33,6 +33,16 @@ function shiftDay(date: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+/** The school's day of a payment, from `paidAt`, else `createdAt`; null when neither is a valid date. */
+export function schoolDayOf(timeZone: string, paidAt?: string | null, createdAt?: string | null): string | null {
+  for (const value of [paidAt, createdAt]) {
+    if (!value) continue;
+    const at = new Date(value);
+    if (!Number.isNaN(at.getTime())) return localIsoDate(timeZone, at);
+  }
+  return null;
+}
+
 interface Bucket {
   count: number;
   paisa: number;
@@ -54,6 +64,7 @@ interface Bucket {
 @Injectable()
 export class PaymentsSummaryService {
   limits = { pageSize: 500, maxPages: 40, timeBudgetMs: 15_000 };
+  private readonly logger = new Logger(PaymentsSummaryService.name);
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
@@ -111,6 +122,7 @@ export class PaymentsSummaryService {
     const startedAt = Date.now();
     let pages = 0;
     let truncated = false;
+    let undated = 0;
     read: for (const keyRange of ranges) {
       let cursor: Record<string, any> | undefined;
       do {
@@ -136,8 +148,14 @@ export class PaymentsSummaryService {
         pages++;
 
         for (const p of result.items) {
-          const day = localIsoDate(timeZone, new Date(p.paidAt ?? p.createdAt));
-          if ((range.from && day < range.from) || (range.to && day > range.to)) continue;
+          if (range.from || range.to) {
+            const day = schoolDayOf(timeZone, p.paidAt, p.createdAt);
+            if (!day) {
+              undated++;
+              continue;
+            }
+            if ((range.from && day < range.from) || (range.to && day > range.to)) continue;
+          }
 
           const refundedPaisa = (p.refunds ?? []).reduce(
             (sum, r) => (r.status === 'completed' ? sum + toPaisa(r.amount) : sum),
@@ -171,6 +189,10 @@ export class PaymentsSummaryService {
           ? JSON.parse(Buffer.from(result.lastEvaluatedKey, 'base64').toString('utf8'))
           : undefined;
       } while (cursor);
+    }
+
+    if (undated) {
+      this.logger.warn(`payments summary skipped ${undated} payment(s) with no valid date (school ${schoolId})`);
     }
 
     const out = (b: Bucket) => ({ count: b.count, amount: fromPaisa(b.paisa) });
