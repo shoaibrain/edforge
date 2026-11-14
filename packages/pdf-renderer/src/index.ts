@@ -58,6 +58,7 @@ export type {
   StatementTemplateConfig,
   StatementDocumentData,
   StatementLineItem,
+  StatementBreakdown,
 } from './documents/StatementPdf';
 export { statementDescriptor } from './descriptors/statement';
 

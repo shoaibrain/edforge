@@ -69,6 +69,18 @@ export async function renderStatementToPdfBuffer(
     periodCharges: statement.periodCharges,
     periodPayments: statement.periodPayments,
     closingBalance: statement.closingBalance,
+    ...(statement.grossCharges !== undefined
+      ? {
+          breakdown: {
+            grossCharges: statement.grossCharges,
+            adjustments: statement.adjustments ?? 0,
+            writeOffs: statement.writeOffs ?? 0,
+            grossReceipts: statement.grossReceipts ?? 0,
+            voids: statement.voids ?? 0,
+            refunds: statement.refunds ?? 0,
+          },
+        }
+      : {}),
     openingBalanceRemaining: statement.openingBalanceRemaining,
     truncated: statement.truncated,
     currency: statement.currency,
