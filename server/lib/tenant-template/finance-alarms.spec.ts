@@ -58,9 +58,15 @@ describe('FinanceErrorRateAlarm (FIN-9.10)', () => {
     expect(evaluate(a, Array.from({ length: 25 }, () => domainErrorEmf()))).toBe(0);
   });
 
-  it('the tenant stack creates it only with CDK_PARAM_FINANCE_ALARMS=true', () => {
+  it('the tenant stack creates it only with its own flag, CDK_PARAM_FINANCE_ERROR_RATE_ALARM=true', () => {
     const src = fs.readFileSync(path.join(__dirname, 'tenant-template-stack.ts'), 'utf8');
-    expect(src).toMatch(/if \(process\.env\.CDK_PARAM_FINANCE_ALARMS === "true"\) \{\s*new FinanceErrorRateAlarm\(/);
+    expect(src).toMatch(/if \(process\.env\.CDK_PARAM_FINANCE_ERROR_RATE_ALARM === "true"\) \{\s*new FinanceErrorRateAlarm\(/);
     expect(src.match(/new FinanceErrorRateAlarm\(/g)).toHaveLength(1);
+  });
+
+  it('each flag-gated finance alarm has its own flag: one flag never creates two alarms', () => {
+    const src = fs.readFileSync(path.join(__dirname, 'tenant-template-stack.ts'), 'utf8');
+    expect(src).toContain('alarmEnabled: process.env.CDK_PARAM_FINANCE_RECONCILIATION_ALARM === "true"');
+    expect(src).not.toContain('CDK_PARAM_FINANCE_ALARMS');
   });
 });

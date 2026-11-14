@@ -46,6 +46,24 @@ describe('FunctionsErrorsAlarm (C3.4)', () => {
   });
 });
 
+describe('FunctionsErrorsAlarm covers the reconciliation function (FIN-9.3 review)', () => {
+  it('a crashed reconciliation run fires the existing finance errors alarm: no new alarm', () => {
+    const stack = new cdk.Stack(new cdk.App(), 'T', { env: { account: '111111111111', region: 'ap-south-1' } });
+    const mk = (id: string) => new lambda.Function(stack, id, { runtime: lambda.Runtime.NODEJS_22_X, handler: 'i.h', code: lambda.Code.fromInline('x') });
+    new FunctionsErrorsAlarm(stack, 'A', { alarmName: 'edforge-finance-functions-errors-basic', description: 'd', functions: { api: mk('Api'), scheduled: mk('Sched'), worker: mk('Worker'), reconciliation: mk('Recon') } });
+    const t = Template.fromStack(stack);
+    t.resourceCountIs('AWS::CloudWatch::Alarm', 1);
+    t.hasResourceProperties('AWS::CloudWatch::Alarm', Match.objectLike({
+      Metrics: Match.arrayWith([Match.objectLike({ Expression: 'FILL(api, 0) + FILL(scheduled, 0) + FILL(worker, 0) + FILL(reconciliation, 0)' })]),
+    }));
+  });
+
+  it('the tenant stack passes the reconciliation function to that alarm', () => {
+    const src = require('fs').readFileSync(require('path').join(__dirname, 'tenant-template-stack.ts'), 'utf8') as string;
+    expect(src).toContain('functions: { api: svc.fn, scheduled: scheduled.fn, worker: worker.fn, reconciliation: reconciliation.fn }');
+  });
+});
+
 describe('function environments vs the task definition (C3.5)', () => {
   it('the scheduled function runs the three timers even when ECS has them off; the sweep flag is untouched', () => {
     const env = { TABLE_NAME: 't', DISABLE_RECURRING_BILLING: 'true', DISABLE_OVERDUE_DETECTION: 'true', DISABLE_BILLING_RECONCILIATION: 'true', DISABLE_PAYMENT_SWEEP: 'true', JOBS_TRANSPORT: 'sqs' };
