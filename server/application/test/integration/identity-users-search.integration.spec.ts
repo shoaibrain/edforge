@@ -5,7 +5,7 @@
 import 'reflect-metadata';
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { BatchWriteCommand, DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { UsersService, userMatchesSearch } from '../../microservices/identity/src/users/users.service';
+import { UsersService } from '../../microservices/identity/src/users/users.service';
 import { DynamoDBClientService } from '../../microservices/identity/src/common/services/dynamodb-client.service';
 import { createUserEntity, User } from '../../microservices/identity/src/common/entities/user.entity';
 import { createRoleAssignment } from '../../microservices/identity/src/common/entities/role-assignment.entity';
@@ -16,6 +16,12 @@ const TABLE = `identity-users-search-${Date.now()}`;
 const TENANT = 'aaaaaaaa-1111-4111-8111-111111111111';
 const SCHOOL = 'bbbbbbbb-2222-4222-8222-222222222222';
 const ctx = { tenantId: TENANT, userId: 'op', jwtToken: 'jwt' } as any;
+
+/** The spec's own ground truth: case-insensitive on email, name parts, full name, display name. */
+function userMatchesSearch(u: User, term: string): boolean {
+  const norm = (v?: string) => (v ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return [u.email, u.firstName, u.lastName, `${u.firstName} ${u.lastName}`, u.displayName].some((c) => norm(c).includes(norm(term)));
+}
 
 describe('identity users search (DynamoDB Local)', () => {
   let raw: DynamoDBClient;
@@ -112,6 +118,23 @@ describe('identity users search (DynamoDB Local)', () => {
     }
     expect(got.length).toBe(new Set(got).size);
     expect([...got].sort()).toEqual(users.map((u) => u.userId).sort());
+  });
+
+  it('the unfiltered users list fills every page and reaches every user once', async () => {
+    const got: string[] = [];
+    let cursor: string | undefined;
+    const sizes: number[] = [];
+    for (let requests = 1; requests <= 500; requests++) {
+      const res = await service().listUsers(ctx, 20, cursor);
+      got.push(...res.items.map((u) => u.userId));
+      sizes.push(res.items.length);
+      if (res.hasMore) expect(res.lastEvaluatedKey).toBeDefined();
+      if (!res.hasMore) break;
+      cursor = res.lastEvaluatedKey;
+    }
+    expect(got.length).toBe(new Set(got).size);
+    expect([...got].sort()).toEqual(users.map((u) => u.userId).sort());
+    expect(sizes.slice(0, -1).every((n) => n === 20)).toBe(true);
   });
 
   it('school path: search is case-insensitive and paging carries a cursor', async () => {
