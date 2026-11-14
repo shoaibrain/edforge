@@ -78,6 +78,19 @@ export interface DashboardSummary {
   previousBalanceCollected: number;
   outstanding: number;
   /**
+   * FIN-8.10 (F-14): `outstanding` is Σ `amountDue` of issued invoices. It
+   * leaves out previous dues (opening balances); the Student Accounts
+   * summary's `totalOutstanding` (Σ account balance) includes them. The FE
+   * labels this one "Invoiced outstanding".
+   */
+  outstandingSource: 'invoices';
+  /**
+   * FIN-8.10 (F-14): a read stopped at `MAX_ITEMS` with rows left, so every
+   * figure is partial. The walk is newest sort key first, so the oldest rows
+   * are the ones missing.
+   */
+  truncated: boolean;
+  /**
    * EPIC-FB FB-0.1(d) — overdue EXPOSURE: stored-`overdue` amountDue PLUS
    * past-due `partially_paid` amountDue. The sweep no longer erases the
    * partial-payment signal, so the exposure figure derives it read-side.
@@ -174,11 +187,15 @@ export class DashboardService {
 
     // Fetch all invoices, payments, and (FB-5.5) stored-active agreement
     // rows in parallel
-    const [allInvoices, allPayments, activeAgreementRows] = await Promise.all([
+    const [invoiceRead, paymentRead, agreementRead] = await Promise.all([
       this.fetchAllEntities<InvoiceEntity>(client, gsi1pk, 'INVOICE'),
       this.fetchAllEntities<PaymentEntity>(client, gsi1pk, 'PAYMENT'),
       this.fetchActiveAgreements(client, gsi1pk),
     ]);
+    const allInvoices = invoiceRead.items;
+    const allPayments = paymentRead.items;
+    const activeAgreementRows = agreementRead.items;
+    const truncated = invoiceRead.truncated || paymentRead.truncated || agreementRead.truncated;
 
     // Apply filters
     const invoices = allInvoices.filter(inv => {
@@ -428,6 +445,8 @@ export class DashboardService {
       totalCollected: roundMoney(totalCollected),
       previousBalanceCollected: roundMoney(previousBalanceCollected),
       outstanding: roundMoney(outstanding),
+      outstandingSource: 'invoices',
+      truncated,
       overdue: roundMoney(overdue),
       collectionRate,
       invoicesByStatus,
@@ -498,7 +517,7 @@ export class DashboardService {
   private async fetchActiveAgreements(
     client: any,
     gsi1pk: string,
-  ): Promise<BillingAgreementEntity[]> {
+  ): Promise<{ items: BillingAgreementEntity[]; truncated: boolean }> {
     try {
       return await this.fetchAllEntities<BillingAgreementEntity>(
         client,
@@ -510,7 +529,7 @@ export class DashboardService {
       this.logger.warn(
         `fetchActiveAgreements failed: ${message.slice(0, 200)} — agreementCoverage reports zeros`,
       );
-      return [];
+      return { items: [], truncated: false };
     }
   }
 
@@ -518,7 +537,7 @@ export class DashboardService {
     client: any,
     gsi1pk: string,
     entityPrefix: string,
-  ): Promise<T[]> {
+  ): Promise<{ items: T[]; truncated: boolean }> {
     const allItems: T[] = [];
     let lastKey: Record<string, any> | undefined;
 
@@ -539,9 +558,9 @@ export class DashboardService {
 
       allItems.push(...result.items);
 
-      if (allItems.length >= MAX_ITEMS) {
-        this.logger.warn(`Hit ${MAX_ITEMS} item limit for ${entityPrefix} aggregation`);
-        break;
+      if (allItems.length >= MAX_ITEMS && result.lastEvaluatedKey) {
+        this.logger.warn(`Hit ${MAX_ITEMS} item limit for ${entityPrefix} aggregation — summary marked truncated`);
+        return { items: allItems, truncated: true };
       }
 
       // Hotfix 2026-05-24 — DDB client wrapper base64-encodes
@@ -555,6 +574,6 @@ export class DashboardService {
         : undefined;
     } while (lastKey);
 
-    return allItems;
+    return { items: allItems, truncated: false };
   }
 }
