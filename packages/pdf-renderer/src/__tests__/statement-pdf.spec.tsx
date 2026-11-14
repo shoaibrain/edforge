@@ -194,6 +194,85 @@ describe('<StatementPdf> — period edges', () => {
   });
 });
 
+describe('<StatementPdf> — FIN-8.1 breakdown rows', () => {
+  const base = () => statementDescriptor.sampleData('GENERIC', 'en-US');
+  const template = () => statementDescriptor.defaults('GENERIC', 'en-US');
+  const breakdown = {
+    grossCharges: 12100,
+    adjustments: -500,
+    writeOffs: -3000,
+    grossReceipts: 5100,
+    voids: -1000,
+    refunds: -250.5,
+  };
+
+  it('prints each part of the period totals on its own row', () => {
+    const text = render(
+      { ...base(), breakdown, periodCharges: 8600, periodPayments: 3849.5 },
+      template(),
+      settingsGENERIC,
+    );
+
+    for (const label of [
+      'Charges raised',
+      'Adjustments',
+      'Written off',
+      'Payments received',
+      'Payments voided',
+      'Refunds',
+      'Charges this period (net)',
+      'Payments this period (net)',
+    ]) {
+      expect(text).toContain(label);
+    }
+    expect(text).toContain('12,100.00');
+    expect(text).toContain('3,000.00');
+    expect(text).toContain('250.50');
+    expect(text).toContain('3,849.50');
+  });
+
+  it('prints the totals alone for a statement without a breakdown', () => {
+    const text = render({ ...base(), breakdown: undefined }, template(), settingsGENERIC);
+
+    expect(text).toContain('Charges this period (net)');
+    expect(text).not.toContain('Written off');
+    expect(text).not.toContain('Payments voided');
+  });
+
+  it('hides a section\'s parts with its total when the operator turns it off', () => {
+    const text = render({ ...base(), breakdown }, {
+      ...template(),
+      totalsSection: { showPreviousBalance: true, showPeriodCharges: false, showPeriodPayments: true },
+    }, settingsGENERIC);
+
+    expect(text).not.toContain('Written off');
+    expect(text).not.toContain('Charges this period (net)');
+    expect(text).toContain('Payments voided');
+  });
+
+  it(
+    'renders a PDF with the breakdown in both archetypes',
+    async () => {
+      for (const [arch, loc, settings] of [
+        ['PABSON', 'ne-NP', settingsPABSON],
+        ['GENERIC', 'en-US', settingsGENERIC],
+      ] as const) {
+        expectValidPdf(
+          await renderToBuffer(
+            <StatementPdf
+              data={{ ...statementDescriptor.sampleData(arch, loc), breakdown }}
+              template={statementDescriptor.defaults(arch, loc)}
+              branding={branding}
+              settings={settings}
+            />,
+          ),
+        );
+      }
+    },
+    30_000,
+  );
+});
+
 describe('statement descriptor registration', () => {
   it('registers under the reserved FEE_STATEMENT docType', () => {
     expect(statementDescriptor.docType).toBe('FEE_STATEMENT');
