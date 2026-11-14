@@ -13,7 +13,8 @@ money.
 1. Run the term rehearsal on internal-dev after the human gate (FIN-10.1/10.2; see
    [scripts/smoke-tests/README.md](../../scripts/smoke-tests/README.md)). Use three students kept for
    rehearsals and **new** to billing: no earlier invoices, payments or previous dues. That way the
-   figures below apply as they stand.
+   figures below apply as they stand. Run it with `PRINCIPAL_TOKEN` set: without it the write-off is
+   skipped, and student A's figures differ from the table.
 2. Note the run id and the day it ran. Keep the printed summary in the private evidence directory.
 3. For each of the three students, download the statement PDF for a period that covers the rehearsal
    day (`GET …/student-accounts/:accountId/statement/pdf?from=<first of month>&to=<rehearsal day>`, or
@@ -65,7 +66,7 @@ is what makes it independent. Use one workbook with two sheets.
 | E `Document no.` | Invoice or receipt number from the source PDF |
 | F `Charge (Dr)` | Amounts that raise what the family owes. **Signed**: a reduction of a charge is negative here |
 | G `Payment (Cr)` | Money received. **Signed**: a void or refund is negative here |
-| H `Category` | One of the nine below |
+| H `Category` | One of the seven below |
 | I `Running balance` | `=I(prev) + F − G`, starting from 0 for a new student |
 | J `Source` | Which PDF or table row the figure came from |
 

@@ -8,9 +8,11 @@ Every item there appears below.
 
 **State as written:** 2026-11-14. In production (main == prod) are Sprint H and Sprints 0–6. Not deployed:
 - Sprint 8: deploy PRs #851 and #852;
-- Sprint 9: in progress, #854–#865;
-- Sprint 10: #862, #864, #866, #868 and this PR;
-- Sprint 7: **parked** by the owner, with #833, #834, #836, #837, #839 and #853 drafted.
+- Sprint 9: PRs #854–#861, #863, #865, #867 and #869; deploy PRs #871–#873;
+- Sprint 10: #862, #864, #866, #868, #870 and the review fixes;
+- Sprint 7: **parked**; the owner intends to defer it to a future release. Drafted: #834 (FIN-7.1),
+  #836 (FIN-7.2), #837 (FIN-7.3), #841 (review fixes), #839 (deploy), #853 (FIN-7.1 standalone), and
+  #833 (FIN-7.7, the authorizer `GetApiKey` grant).
 
 Before sign-off, update each status, and each kill-switch's live value, from the deployed state.
 
@@ -33,7 +35,7 @@ Evidence numbers are PRs and issues in `shoaibrain/edforge` unless marked FE
 | 1.3 | F-01 A refund cannot reduce a charge | done | FIN-5.4 #808, 5.5 #809, 5.7 #811, route 5.6 #814; deploys #816, #817; switch on #825 | Exercised by the rehearsal (#864), in both refund modes |
 | 1.4 | F-08 / F-09 Negative and over-billed invoices | done | FIN-2.1 #757, 2.2 #759, 2.3 #735, 2.4 #736; deploys #758, #765 | — |
 | 1.5a | S-04 No durable audit record | done (rows); immutability pending | FIN-4.1–4.7 #793–#799, retention 7 years #802, deploys #804/#805; ADR #801 | Implementing the immutability ADR is #800 (roadmap: "Later") |
-| 1.5b | S-05 The refund approval workflow gates nothing; no segregation of duties | **pending owner decision (fix via Sprint 7, or accept the risk)** | Sprint 7 parked: #834 (7.1), #836 (7.2), #837 (7.3), #841 (review fixes), #839, #853 (7.1 standalone), all drafted | The owner either un-parks Sprint 7 (review fixes, then deploy) or signs S-05 as accepted-risk below. Until then, self-approval of a refund request is not refused |
+| 1.5b | S-05 The refund approval workflow gates nothing; no segregation of duties | **deferred to a future release (owner decision pending sign-off)** | Sprint 7 parked: #834 (7.1), #836 (7.2), #837 (7.3), #841 (review fixes), #839 (deploy), #853 (7.1 standalone), all drafted | **V1 mitigation:** refund requests and their approval are not used in the UI. A refund is recorded directly by finance staff, with an audit row in the same transaction naming the actor (FIN-4.3 #795, deployed #804), and is listed in the audit query (FIN-4.8 #803). Self-approval of a refund request is still not refused, so the request routes stay unused. Sign below |
 | 1.5c | S-06 Cancel and write-off need only `billing:edit` and no reason | done | FIN-5.2 #807, 5.3 #815, 5.10 #812; approver rule (Concessions policy); deploys #816, #827 | The rehearsal (#864) checks an Accountant is refused a write-off |
 
 ## 2. Invariants EdForge must always enforce (audit §13)
@@ -71,7 +73,7 @@ and the test helpers: `assertBooks` (FIN-0.4 #687) and the property test (FIN-0.
 | 4.1 | Deployed identity configuration inspected and S-01 closed | done; verification pending | #714 (deployed 2026-11-13; forensics #713/#721 run at that deploy) | Attach the FIN-10.3 report (#866) |
 | 4.2 | All `it.failing` markers removed, with the tests passing | pending: 1 left | `finance-audit-characterization.integration.spec.ts`: only **F-02** (an online payment confirmed by the sweep) is still `it.failing` | F-02 matters only with online gateways on. Go-live with gateways off (§5), and sign F-02 as accepted-risk until the gateway prerequisites (roadmap) are done |
 | 4.3 | Finance unit and integration suites green in CI on every change | pending | Workflows exist: FIN-0.3 #688, FIN-0.5 #689 (`.github/workflows/finance-tests.yml`) | GitHub Actions is blocked by account billing (owner). Until then the evidence is the local gates in each PR and the Deployer's full run on the deploy tree |
-| 4.4 | Reconciliation zero on non-production for a sustained period, with an explanation for every historical row | pending | Script with all checks (Sprints 0–6); scheduled read-only run FIN-9.3 #855 (default off: `CDK_PARAM_FINANCE_RECONCILIATION_SCHEDULE`); baseline FIN-9.1 #863; dispositions FIN-9.7 #865. Known: `PAID_AT_INVALID` = 2 at the CP6 deploy | Land Sprint 9, enable the schedule for internal-dev, record the dispositions, and agree the length of "sustained" (owner) |
+| 4.4 | Reconciliation zero on non-production for a sustained period, with an explanation for every historical row | pending | Script with all checks (Sprints 0–6); scheduled read-only run FIN-9.3 #855 (default off: `CDK_PARAM_FINANCE_RECONCILIATION_SCHEDULE`); baseline FIN-9.1 #863; dispositions FIN-9.7 #865; Sprint 9 deploy PRs #871–#873. Known: `PAID_AT_INVALID` = 2 at the CP6 deploy | Land Sprint 9, enable the schedule for internal-dev, record the dispositions, and agree the length of "sustained" (owner) |
 | 4.5 | A full term rehearsed on a non-production tenant (bill, collect, refund, adjust, write off, year-end), with statements checked by a school accountant against an independent spreadsheet | pending | Rehearsal scripts FIN-10.1 #862, FIN-10.2 #864 (passing on DynamoDB Local); accountant materials FIN-10.4 #868 | After Sprint 8 is deployed: run the rehearsal on internal-dev (owner), add its summary to `docs/deploys/INDEX.md`, then complete [the accountant review](finance-accountant-review.md). **Year-end:** no period close in V1 (D-4), and the rehearsal does not cover a year rollover. Sign it as accepted-risk, or add a year-end step first |
 | 4.6 | Written answers to D-1 … D-12 | done | [finance-policy-v1](../finance/decisions/finance-policy-v1.md), accepted 2026-11-12 (#693), amended 2026-11-13 (Concessions) | — |
 
@@ -87,9 +89,15 @@ Read each live value from the deployed configuration before sign-off. "In repo" 
 | `CDK_PARAM_AUTHORIZER_ISSUER_CHECK` (`warn` / `enforce`) | Operator `.env`, `shared-infra-stack` (FIN-H.3 #728) | default `warn` | owner decision: `enforce` once the mismatch count has stayed at 0 | Change `.env`, deploy `shared-infra-stack` |
 | Refund approval (`REFUND_APPROVAL_ENABLED`, per tenant) | Sprint 7 (FIN-7.3 #837) | **not in main** (Sprint 7 parked) | n/a until Sprint 7 ships | See 1.5b |
 | Online gateways | `DISABLE_PAYMENT_SWEEP=true` in `service-info.txt`; the sweep schedule is DISABLED; FIN-9.8 #860 pins the adapters unregistered (Sprint 9) | off | **off** | Must stay off at go-live: F-02 is open, and its prerequisites are on the roadmap. Do not enable a school's gateway (`PUT …/payment-gateways/:gateway`) |
-| `CDK_PARAM_FINANCE_RECONCILIATION_SCHEDULE`, `CDK_PARAM_FINANCE_RECONCILIATION_TENANTS` | Operator `.env` (FIN-9.3 #855) | default off | on for internal-dev, then the pilot | `.env`, deploy `tenant-template-stack-basic` |
-| `CDK_PARAM_FINANCE_ALARMS`, `CDK_PARAM_OPERATOR_TOPIC_ARN` | Operator `.env` (FIN-9.4 #857, FIN-9.10 #861) | default off | **owner decision**: the account's alarm budget (10) is full | Free or buy alarm slots, then `.env` and deploy |
+| `CDK_PARAM_FINANCE_RECONCILIATION_SCHEDULE` | Operator `.env`, `tenant-template-stack-basic` (FIN-9.3 #855; Sprint 9, not deployed) | not `true`, so the daily schedules synthesize DISABLED | on, after Sprint 9 is deployed | Set `true` (or unset to turn off) in `.env`, deploy `tenant-template-stack-basic`. Read-only: off loses only the metric |
+| `CDK_PARAM_FINANCE_RECONCILIATION_TENANTS` | Operator `.env` (FIN-9.3 #855) | empty, so no schedules | internal-dev first, then the pilot tenant | A comma-separated tenant list in `.env` (never committed), deploy `tenant-template-stack-basic` |
+| `CDK_PARAM_FINANCE_ALARMS` | Operator `.env` (FIN-9.4 #857, FIN-9.10 #861) | not `true`, so no alarm is created | **owner decision**: the account's alarm budget (10) is full | Free or buy alarm slots, set `true`, deploy `tenant-template-stack-basic`. Unset it to remove the alarms |
+| `CDK_PARAM_OPERATOR_TOPIC_ARN` | Operator `.env` | owner-set | the ops topic, so alarms and job failures (FIN-9.5) notify | `.env`, deploy `tenant-template-stack-basic` |
 | Refund idempotency key | FIN-3.8 #784 (deploy #791) | required (no toggle) | required | — |
+| `BILLING_AGREEMENTS_ENABLED` | Finance function env, `server/service-info.txt` | `"true"` | on (owner to confirm) | `"false"` makes generation take the standard fee path (agreement pricing is skipped; existing invoices keep their lines). Deploy `tenant-template-stack-basic` |
+| `DISABLE_RECURRING_BILLING`, `DISABLE_OVERDUE_DETECTION`, `DISABLE_BILLING_RECONCILIATION` | `server/service-info.txt` (`"true"`); the scheduled function's copy is forced to `"false"` (`server/lib/tenant-template/finance-schedules.ts`) | in-process timers off; the EventBridge schedules run the jobs (`enabled: true`) | jobs run on their schedules | These flags do **not** stop the scheduled jobs. To stop one, disable its schedule in `FinanceSchedules` and deploy `tenant-template-stack-basic`. Disabling it in the console is an emergency step only, with owner approval, and the code must follow |
+| `DISABLE_STALE_JOB_SWEEPER` | Finance function env | not set, so the sweeper runs | on | Set `"true"` in `service-info.txt`, deploy `tenant-template-stack-basic`. Stale `running` bulk jobs are then left as they are |
+| `JOBS_TRANSPORT` | `server/service-info.txt` | `"sqs"`; the worker function always uses `sqs` | `sqs` | Any other value runs bulk jobs in process with the in-memory school lock. Do not change it in production without a bulk-ops test; deploy `tenant-template-stack-basic` |
 
 ## 6. Rollback plan
 
@@ -118,7 +126,7 @@ Read each live value from the deployed configuration before sign-off. "In repo" 
 
 Every row must be **done**, or **accepted-risk** with the owner's initials. The accepted-risk
 candidates as written:
-- S-05 (1.5b), unless Sprint 7 ships;
+- S-05 (1.5b), deferred to a future release with the V1 mitigation;
 - ledger immutability (2.8);
 - integer-paisa storage (2.9, 3.2);
 - a credit balance (3.4);
@@ -127,7 +135,7 @@ candidates as written:
 
 | Item | Decision | Owner initials | Date |
 |---|---|---|---|
-| 1.5b S-05: fix via Sprint 7, or accept the risk | ____ | ____ | ____ |
+| 1.5b S-05 deferred to a future release (refund requests unused in the UI; refunds audited) | ____ | ____ | ____ |
 | 2.8 Ledger immutability by convention until #800 | ____ | ____ | ____ |
 | 2.9 / 3.2 Two-decimal rupee storage | ____ | ____ | ____ |
 | 3.4 No credit balance (D-1 deferred) | ____ | ____ | ____ |
