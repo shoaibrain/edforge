@@ -13,9 +13,9 @@ work; this release is the first to carry it. Consumers on `^0.93.0` must bump:
 a caret on 0.x does not cross minors.
 
 ### Added (finance Sprint 8)
-- `accountStatementResponseSchema` (FIN-8.1, D-11): optional `grossCharges`, `adjustments`, `writeOffs`, `grossReceipts`, `voids`, `refunds`. They are signed as on the ledger, so `periodCharges = grossCharges + adjustments + writeOffs` and `periodPayments = grossReceipts + voids + refunds`.
+- `accountStatementResponseSchema` (FIN-8.1, D-11): optional `grossCharges`, `adjustments`, `writeOffs`, `grossReceipts`, `creditAdjustments`, `voids`, `refunds`. They are signed as on the ledger, so `periodCharges = grossCharges + adjustments + writeOffs` and `periodPayments = grossReceipts + creditAdjustments + voids + refunds`. `creditAdjustments` is a credit-side reduction that is not a payment (pre-FIN-6.2 opening revisions).
 - `accountStatementResponseSchema.statementDate` (FIN-8.4): the school's calendar day of generation (tenant timezone).
-- `paymentsSummaryResponseSchema` / `PaymentsSummary` (FIN-8.7) for `GET /finance/schools/:schoolId/payments/summary` (FIN-8.8).
+- `paymentsSummaryResponseSchema` / `PaymentsSummary` (FIN-8.7) for `GET /finance/schools/:schoolId/payments/summary` (FIN-8.8); `truncated` is true when the server's read budget stopped it short.
 - `dashboardSummarySchema` (FIN-8.10): optional `outstandingSource: 'invoices'` and `truncated`.
 
 ### Also first published here (already in main since 0.93.0)
