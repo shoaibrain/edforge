@@ -676,8 +676,7 @@ const paymentsSummaryBucketSchema = z.object({
 });
 
 /**
- * School-wide payment totals for `[from, to]`, read from every payment row
- * (no page or item ceiling), for the payments page tiles.
+ * School-wide payment totals for `[from, to]`, for the payments page tiles.
  *
  * A payment is in the range by the school's calendar day (tenant timezone)
  * of `paidAt`, or of `createdAt` when it was never paid. Each bucket reports
@@ -694,6 +693,8 @@ const paymentsSummaryBucketSchema = z.object({
  *   - `netCollected` = `completed.amount + partiallyRefunded.netAmount`: the
  *     money the school still holds from these payments.
  *   - `totalRefunded` = `refunded.amount + partiallyRefunded.refundedAmount`.
+ *   - `truncated`: the server stopped at its read budget before every row in
+ *     the range was read, so every figure is partial. Narrow the range.
  */
 export const paymentsSummaryResponseSchema = z.object({
   schoolId: z.string(),
@@ -711,6 +712,7 @@ export const paymentsSummaryResponseSchema = z.object({
   netCollected: z.number(),
   totalRefunded: z.number(),
   totalCount: z.number().int(),
+  truncated: z.boolean(),
   generatedAt: z.string(),
 });
 

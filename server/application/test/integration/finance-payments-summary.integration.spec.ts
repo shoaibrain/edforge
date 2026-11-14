@@ -210,5 +210,27 @@ describe('payments summary over real payment rows (local DynamoDB)', () => {
 
     const elsewhere = await summary.getSummary(SCHOOL, ctx, { to: '2000-01-01' });
     expect(elsewhere.totalCount).toBe(0);
+    expect(res.truncated).toBe(false);
+  });
+
+  it('pages through the index with a page smaller than the result, ranged and unbounded', async () => {
+    const today = localIsoDate(STUB_TIME_ZONE);
+    const whole = await summary.getSummary(SCHOOL, ctx, { from: today, to: today });
+    const unbounded = await summary.getSummary(SCHOOL, ctx);
+
+    const small = new PaymentsSummaryService((summary as any).dynamoDBClient, (summary as any).identityClient);
+    small.limits = { ...small.limits, pageSize: 1 };
+    const paged = await small.getSummary(SCHOOL, ctx, { from: today, to: today });
+    const pagedUnbounded = await small.getSummary(SCHOOL, ctx);
+
+    const strip = (r: any) => ({ ...r, generatedAt: undefined });
+    expect(strip(paged)).toEqual(strip(whole));
+    expect(strip(pagedUnbounded)).toEqual(strip(unbounded));
+    expect(paged.totalCount).toBe(4);
+
+    small.limits = { ...small.limits, maxPages: 2 };
+    const cut = await small.getSummary(SCHOOL, ctx);
+    expect(cut.truncated).toBe(true);
+    expect(cut.totalCount).toBeLessThan(4);
   });
 });
