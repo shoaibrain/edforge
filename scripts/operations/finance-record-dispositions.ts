@@ -20,6 +20,14 @@
  * a row the check reports today and use a known decision. Any bad entry
  * refuses the whole file and writes nothing.
  *
+ * A disposition is keyed by row and check: it explains that one account (or
+ * payment) for that one check, and nothing else. A second account of the
+ * same student needs its own entry. A row that later fails a different check
+ * is reported for it. If the row's facts change after the decision (the
+ * student is billed at the school again, a payment's date is corrected),
+ * the disposition still stands: remove it by hand, or re-decide, and record
+ * why.
+ *
  * Decisions:
  *   ACCOUNT_SCHOOL_MISMATCH  transfer | billed_in_error | test_data | keep_both
  *   PAID_AT_INVALID          test_data | voided_keep
