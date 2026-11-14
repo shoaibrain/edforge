@@ -1,6 +1,7 @@
 import * as cdk from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import { FinanceReconciliation, parseTenantList, RECONCILIATION_SCHEDULE } from './finance-reconciliation';
+import { runReconciliation } from './lambda/handler';
 
 const TABLE_ARN = 'arn:aws:dynamodb:ap-south-1:111111111111:table/edforge-finance-basic';
 
@@ -71,6 +72,72 @@ describe('FinanceReconciliation (FIN-9.3)', () => {
   it('a schedule id does not move when the tenant list is reordered', () => {
     const ids = (t: Template) => Object.keys(t.findResources('AWS::Scheduler::Schedule')).sort();
     expect(ids(synth({ tenantIds: ['tenant-b', 'tenant-a'] }))).toEqual(ids(off));
+  });
+});
+
+describe('reconciliation alarm (FIN-9.4)', () => {
+  const TOPIC = 'arn:aws:sns:ap-south-1:111111111111:ops';
+  const on = synth({ alarmEnabled: true, operatorTopicArn: TOPIC });
+  const alarm = () => Object.values(on.findResources('AWS::CloudWatch::Alarm'))[0].Properties;
+
+  it('is created only with the flag: the default synth has no alarm', () => {
+    synth().resourceCountIs('AWS::CloudWatch::Alarm', 0);
+    on.resourceCountIs('AWS::CloudWatch::Alarm', 1);
+    synth({ alarmEnabled: true }).resourceCountIs('AWS::CloudWatch::Alarm', 1);
+  });
+
+  it('fires above 0 on violations + truncated over a day, quiet when no run reported, to the ops topic', () => {
+    const a = alarm();
+    expect(a).toMatchObject({
+      AlarmName: 'edforge-finance-reconciliation-basic',
+      Threshold: 0,
+      EvaluationPeriods: 1,
+      ComparisonOperator: 'GreaterThanThreshold',
+      TreatMissingData: 'notBreaching',
+      AlarmActions: [TOPIC],
+    });
+    expect(a.Metrics.find((m: any) => m.Expression).Expression).toBe('FILL(violations, 0) + FILL(truncated, 0)');
+    expect(synth({ alarmEnabled: true }).findResources('AWS::CloudWatch::Alarm')).not.toHaveProperty('AlarmActions');
+  });
+
+  /** What the alarm would read from the handler's EMF lines: Sum of each metric it names, under its exact dimensions. */
+  function evaluate(lines: string[]): number {
+    const records = lines.map((l) => JSON.parse(l)).filter((l) => l._aws);
+    const a = alarm();
+    const values = new Map<string, number>();
+    for (const m of a.Metrics.filter((x: any) => x.MetricStat)) {
+      const { Namespace, MetricName, Dimensions } = m.MetricStat.Metric;
+      const want = (Dimensions ?? []).map((d: any) => d.Name).sort().join(',');
+      let sum = 0;
+      for (const r of records) {
+        const def = r._aws.CloudWatchMetrics[0];
+        const published = def.Namespace === Namespace && def.Metrics.some((x: any) => x.Name === MetricName)
+          && def.Dimensions.some((set: string[]) => [...set].sort().join(',') === want);
+        if (published) sum += r[MetricName];
+      }
+      values.set(m.Id, sum);
+    }
+    return (values.get('violations') ?? 0) + (values.get('truncated') ?? 0);
+  }
+
+  const run = async (items: Record<string, Record<string, unknown>[]>, maxItems = 1000) => {
+    const lines: string[] = [];
+    const send = jest.fn(async (cmd: any) => {
+      const rows = items[cmd.input.ExpressionAttributeValues[':prefix']] ?? [];
+      return { Items: rows, ScannedCount: rows.length };
+    });
+    await runReconciliation('tenant-a', { doc: { send } as any, table: 't', budget: { maxItems, deadline: Number.MAX_SAFE_INTEGER }, write: (l) => lines.push(l) });
+    return evaluate(lines);
+  };
+  const account = { entityType: 'BILLING_ACCOUNT', tenantId: 'tenant-a', accountId: 'a', schoolId: 's', studentId: 'u', balance: 0 };
+
+  it('fires on a seeded violation, and on a truncated run', async () => {
+    expect(await run({ 'BILLING_ACCOUNT#': [{ ...account, balance: 100 }] })).toBeGreaterThan(alarm().Threshold);
+    expect(await run({ 'BILLING_ACCOUNT#': [account, account] }, 1)).toBeGreaterThan(alarm().Threshold);
+  });
+
+  it('stays quiet on clean books', async () => {
+    expect(await run({ 'BILLING_ACCOUNT#': [account] })).toBe(0);
   });
 });
 

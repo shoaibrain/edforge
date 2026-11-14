@@ -32,10 +32,8 @@ import {
   type PaymentRow,
   type Violation,
 } from '../reconcile';
+import { METRIC_NAMESPACE, TRUNCATED_METRIC, VIOLATIONS_METRIC } from '../metrics';
 
-export const METRIC_NAMESPACE = 'EdForge/Finance';
-export const VIOLATIONS_METRIC = 'FinanceReconciliationViolations';
-export const TRUNCATED_METRIC = 'FinanceReconciliationTruncated';
 
 /** Sort-key prefix per entity type. `entityType` is matched exactly as well: a prefix alone never decides. */
 export const SOURCES = [
@@ -94,11 +92,17 @@ export async function loadTenantRows(
   return { rows, itemsRead, truncated: false };
 }
 
+/**
+ * Each line also publishes under the empty dimension set, so Sum of the
+ * dimensionless metric is the run's total: one series an alarm can read
+ * (a metric-math alarm takes at most 10 metrics; there are 17 checks).
+ */
 function emf(metric: string, value: number, dimensions: Record<string, string>, at: number, extra: Record<string, unknown>): string {
+  const names = Object.keys(dimensions);
   return JSON.stringify({
     _aws: {
       Timestamp: at,
-      CloudWatchMetrics: [{ Namespace: METRIC_NAMESPACE, Dimensions: [Object.keys(dimensions)], Metrics: [{ Name: metric, Unit: 'Count' }] }],
+      CloudWatchMetrics: [{ Namespace: METRIC_NAMESPACE, Dimensions: names.length ? [names, []] : [[]], Metrics: [{ Name: metric, Unit: 'Count' }] }],
     },
     ...extra,
     ...dimensions,
@@ -106,7 +110,7 @@ function emf(metric: string, value: number, dimensions: Record<string, string>, 
   });
 }
 
-/** One EMF line per check (zeros included), dimension `Check` only, so cardinality is fixed at CHECKS.length. */
+/** One EMF line per check (zeros included), by `Check` and in total, so cardinality is fixed at CHECKS.length + 1. */
 export function violationsEmf(violations: Violation[], tenantId: string, at: number): string[] {
   const byCheck = new Map<Check, number>(CHECKS.map((c) => [c, 0]));
   for (const v of violations) byCheck.set(v.check, (byCheck.get(v.check) ?? 0) + 1);

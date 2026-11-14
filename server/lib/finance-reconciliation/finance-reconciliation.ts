@@ -1,14 +1,18 @@
 import * as crypto from 'crypto';
 import * as path from 'path';
 import * as cdk from 'aws-cdk-lib';
+import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
+import * as cwActions from 'aws-cdk-lib/aws-cloudwatch-actions';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as lambdaNodejs from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import type * as scheduler from 'aws-cdk-lib/aws-scheduler';
+import * as sns from 'aws-cdk-lib/aws-sns';
 import { Construct } from 'constructs';
 import { attachSchedule } from '../cdk-patterns/scheduled-target';
 import { serviceFunctionName } from '../utilities/function-names';
+import { METRIC_NAMESPACE, TRUNCATED_METRIC, VIOLATIONS_METRIC } from './metrics';
 
 /** Daily, 02:15 Asia/Kathmandu: after recurring billing (01:30), before the school day. */
 export const RECONCILIATION_SCHEDULE = 'cron(15 2 * * ? *)';
@@ -27,6 +31,29 @@ export interface FinanceReconciliationProps {
   readonly scheduleEnabled: boolean;
   /** Stop reading a tenant after this many items and report it truncated. */
   readonly maxItems?: number;
+  /**
+   * FIN-9.4 — CDK_PARAM_FINANCE_ALARMS=true. Off by default: the account's
+   * alarm budget is full, so the alarm exists only after the owner frees a slot.
+   */
+  readonly alarmEnabled?: boolean;
+  /** The ops topic (CDK_PARAM_OPERATOR_TOPIC_ARN) the alarm notifies, when set. */
+  readonly operatorTopicArn?: string;
+}
+
+/**
+ * The composite-ready signal: the day's total violations across every check
+ * and tenant, plus the truncated runs. 0 means every scheduled run read its
+ * whole tenant and found nothing; anything above 0 needs a look. The
+ * dimensionless series are the ones the handler publishes beside the per-check ones.
+ */
+export function reconciliationNotCleanSignal(period: cdk.Duration = cdk.Duration.days(1)): cloudwatch.MathExpression {
+  const metric = (metricName: string) => new cloudwatch.Metric({ namespace: METRIC_NAMESPACE, metricName, statistic: 'Sum', period });
+  return new cloudwatch.MathExpression({
+    expression: 'FILL(violations, 0) + FILL(truncated, 0)',
+    usingMetrics: { violations: metric(VIOLATIONS_METRIC), truncated: metric(TRUNCATED_METRIC) },
+    period,
+    label: 'finance reconciliation violations + truncated runs',
+  });
 }
 
 /**
@@ -40,6 +67,7 @@ export class FinanceReconciliation extends Construct {
   public readonly role: iam.Role;
   public readonly fn: lambdaNodejs.NodejsFunction;
   public readonly schedules: scheduler.CfnSchedule[] = [];
+  public readonly alarm?: cloudwatch.Alarm;
 
   constructor(scope: Construct, id: string, props: FinanceReconciliationProps) {
     super(scope, id);
@@ -85,6 +113,24 @@ export class FinanceReconciliation extends Construct {
           input: { tenantId },
         }),
       );
+    }
+
+    if (props.alarmEnabled) {
+      this.alarm = new cloudwatch.Alarm(this, 'NotCleanAlarm', {
+        alarmName: `edforge-finance-reconciliation-${props.tier.toLowerCase()}`,
+        alarmDescription:
+          'The daily finance reconciliation found violations, or could not read a whole tenant (truncated). ' +
+          'Logs: /aws/lambda/' + serviceFunctionName('finance', props.tier, 'reconciliation') +
+          ' (action finance.reconciliation.violation). Runbook: docs/operations/finance-post-deploy-monitor.md.',
+        metric: reconciliationNotCleanSignal(),
+        threshold: 0,
+        evaluationPeriods: 1,
+        comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      });
+      if (props.operatorTopicArn) {
+        this.alarm.addAlarmAction(new cwActions.SnsAction(sns.Topic.fromTopicArn(this, 'OperatorTopic', props.operatorTopicArn)));
+      }
     }
   }
 }

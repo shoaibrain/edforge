@@ -1,6 +1,7 @@
 import { QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { CHECKS } from '../reconcile';
-import { handler, loadTenantRows, runReconciliation, SOURCES, TRUNCATED_METRIC, VIOLATIONS_METRIC, violationsEmf } from './handler';
+import { handler, loadTenantRows, runReconciliation, SOURCES, violationsEmf } from './handler';
+import { TRUNCATED_METRIC, VIOLATIONS_METRIC } from '../metrics';
 
 const T = 'tenant-1';
 const budget = (over = {}) => ({ maxItems: 1000, deadline: Number.MAX_SAFE_INTEGER, ...over });
@@ -45,11 +46,11 @@ describe('loadTenantRows', () => {
 });
 
 describe('metrics', () => {
-  it('one line per check, zeros included, dimensioned by Check only', () => {
+  it('one line per check, zeros included, by Check and in total', () => {
     const lines = violationsEmf([{ check: 'LEDGER_VS_BALANCE', tenantId: T, expected: 0, actual: 1, detail: '' }], T, 1).map((l) => JSON.parse(l));
     expect(lines).toHaveLength(CHECKS.length);
     for (const l of lines) {
-      expect(l._aws.CloudWatchMetrics).toEqual([{ Namespace: 'EdForge/Finance', Dimensions: [['Check']], Metrics: [{ Name: VIOLATIONS_METRIC, Unit: 'Count' }] }]);
+      expect(l._aws.CloudWatchMetrics).toEqual([{ Namespace: 'EdForge/Finance', Dimensions: [['Check'], []], Metrics: [{ Name: VIOLATIONS_METRIC, Unit: 'Count' }] }]);
     }
     expect(lines.find((l) => l.Check === 'LEDGER_VS_BALANCE')[VIOLATIONS_METRIC]).toBe(1);
     expect(lines.filter((l) => l[VIOLATIONS_METRIC] === 0)).toHaveLength(CHECKS.length - 1);

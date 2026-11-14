@@ -327,13 +327,16 @@ export class TenantTemplateStack extends cdk.Stack {
             new FinanceSchedules(this, "FinanceSchedules", { fn: scheduled.fn, enabled: true });
             // FIN-9.3 — read-only reconciliation, its own function and role
             // (Query on this table only). Schedules synthesize DISABLED unless
-            // CDK_PARAM_FINANCE_RECONCILIATION_SCHEDULE=true.
+            // CDK_PARAM_FINANCE_RECONCILIATION_SCHEDULE=true; its alarm exists
+            // only with CDK_PARAM_FINANCE_ALARMS=true (FIN-9.4, alarm budget).
             new FinanceReconciliation(this, "FinanceReconciliation", {
               tier: props.tier,
               tableName: storage.table.tableName,
               tableArn: storage.table.tableArn,
               tenantIds: parseTenantList(process.env.CDK_PARAM_FINANCE_RECONCILIATION_TENANTS),
               scheduleEnabled: process.env.CDK_PARAM_FINANCE_RECONCILIATION_SCHEDULE === "true",
+              alarmEnabled: process.env.CDK_PARAM_FINANCE_ALARMS === "true",
+              operatorTopicArn: process.env.CDK_PARAM_OPERATOR_TOPIC_ARN,
             });
             // C3.7 — the bulk jobs queue and its worker (index.workerHandler, 3,008 MB,
             // 900 s, sharp for the PDF exports). The API function and the ECS task
