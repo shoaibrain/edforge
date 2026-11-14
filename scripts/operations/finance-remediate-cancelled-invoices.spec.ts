@@ -1,6 +1,8 @@
 import { TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
 import {
   buildTransactions,
+  buildUndoTransactions,
+  MAX_TRANSACTION_ITEMS,
   parseArgs,
   planRemediation,
   planUndo,
@@ -172,5 +174,74 @@ describe('planUndo', () => {
       { task: 'FIN-9.1-undo', kind: 'undo', amount: 0, previousAmountDue: 0, at: 't2', by: 'op', undoes: 't1' },
     ];
     expect(planUndo(rows).map((u) => [u.invoice.invoiceId, u.account?.accountId])).toEqual([['still-owed', 'a1']]);
+  });
+});
+
+describe('review fixes (FIN-9.1)', () => {
+  const ctx = { table: 'tbl', actor: { userId: 'op' }, now: '2026-11-14T00:00:00.000Z', date: '2026-11-14' };
+  const one = (over: Record<string, unknown>, ledger: Record<string, unknown>[], balance: number): Rows => ({
+    accounts: [{ tenantId: T, entityKey: `BILLING_ACCOUNT#${S}#u1`, entityType: 'BILLING_ACCOUNT', accountId: 'a1', schoolId: S, studentId: 'u1', balance, totalPaid: 0, version: 3 }] as any,
+    invoices: [{ tenantId: T, entityKey: `INVOICE#${S}#c1`, entityType: 'INVOICE', invoiceId: 'c1', invoiceNumber: 'N-c1', schoolId: S, studentId: 'u1', status: 'cancelled', grandTotal: 1000, amountPaid: 0, amountDue: 1000, version: 2, ...over }] as any,
+    ledger: [{ tenantId: T, studentAccountId: 'a1', entryType: 'invoice', referenceId: 'c1', debit: 1000, credit: 0 }, ...ledger] as any,
+    creditNotes: [], payments: [],
+  });
+
+  it('a partial reversal is not "reversed": the invoice is left untouched', () => {
+    const rows = one({}, [{ tenantId: T, studentAccountId: 'a1', entryType: 'adjustment', referenceId: 'c1', debit: -500, credit: 0 }], 500);
+    const plan = planRemediation(rows);
+    expect(plan.fixes).toEqual([]);
+    expect(plan.untouched.map((v) => v.check).sort()).toEqual(['DOCUMENTS_VS_BALANCE', 'INVOICE_IDENTITY']);
+  });
+
+  it('a plan that moves an untouched DOCUMENTS_VS_BALANCE gap is refused, though no violation appears or disappears', () => {
+    const rows = one({}, [{ tenantId: T, studentAccountId: 'a1', entryType: 'adjustment', referenceId: 'c1', debit: -500, credit: 0 }], 500);
+    const plan = planRemediation(rows);
+    // What the old "any negative debit is a reversal" rule planned: zero amountDue.
+    plan.fixes.push({ kind: 'zero_amount_due', check: 'INVOICE_IDENTITY', invoice: rows.invoices[0] as any, amount: 0, previousAmountDue: 1000, newAmountDue: 0 });
+    plan.untouched = plan.untouched.filter((v) => v.check !== 'INVOICE_IDENTITY');
+    const v = verifyPlan(rows, plan);
+    expect(v.ok).toBe(false);
+    expect(v.changed.map((x) => x.check)).toEqual(['DOCUMENTS_VS_BALANCE']);
+    expect(v.introduced).toEqual([]);
+  });
+
+  it('remediate, undo, remediate: an undone reversal (net 0) is planned as reverse_receivable again', () => {
+    const undone = one({}, [
+      { tenantId: T, studentAccountId: 'a1', entryType: 'adjustment', referenceId: 'c1', debit: -1000, credit: 0 },
+      { tenantId: T, studentAccountId: 'a1', entryType: 'adjustment', referenceId: 'c1', debit: 1000, credit: 0 },
+    ], 1000);
+    expect(reconcileRows(undone).map((v) => v.check)).toEqual(['INVOICE_IDENTITY']);
+    const plan = planRemediation(undone);
+    expect(plan.fixes.map((f) => [f.kind, f.amount, f.newAmountDue])).toEqual([['reverse_receivable', 1000, 0]]);
+    expect(verifyPlan(undone, plan).ok).toBe(true);
+    expect(reconcileRows(simulate(undone, plan.fixes))).toEqual([]);
+  });
+
+  it('the ledger line reads as the service reversal does (it is on parents\' statements); the undo is audited as invoice.issued', () => {
+    const rows = one({}, [], 1000);
+    const [tx] = buildTransactions(planRemediation(rows).fixes, ctx);
+    const entry = (tx.items[0] as any).Put.Item;
+    expect(entry.description).toBe('Invoice N-c1 cancelled');
+    expect(entry.description).not.toMatch(/FIN-|#\d/);
+    const fixed = { ...rows.invoices[0], amountDue: 0, version: 3, remediations: [{ task: 'FIN-9.1', kind: 'reverse_receivable', amount: 1000, previousAmountDue: 1000, at: 't1', by: 'op', ledgerEntryId: 'e1' }] };
+    const [undo] = buildUndoTransactions(planUndo({ ...rows, accounts: [{ ...rows.accounts[0], balance: 0, version: 4 }] as any, invoices: [fixed] as any }), ctx);
+    expect((undo.items[0] as any).Put.Item.description).toBe('Invoice N-c1: charge restored');
+    expect((undo.items[2] as any).Put.Item).toMatchObject({ entityType: 'FINANCE_AUDIT', action: 'invoice.issued', amount: 1000, refs: expect.objectContaining({ undoes: 'e1' }) });
+  });
+
+  it('an account with many reversals is split into transactions of at most 100 items, each chained on the last', () => {
+    const n = 40;
+    const rows: Rows = {
+      accounts: [{ tenantId: T, entityKey: `BILLING_ACCOUNT#${S}#u1`, entityType: 'BILLING_ACCOUNT', accountId: 'a1', schoolId: S, studentId: 'u1', balance: n * 100, totalPaid: 0, version: 7 }] as any,
+      invoices: Array.from({ length: n }, (_, i) => ({ tenantId: T, entityKey: `INVOICE#${S}#c${i}`, entityType: 'INVOICE', invoiceId: `c${i}`, schoolId: S, studentId: 'u1', status: 'cancelled', grandTotal: 100, amountPaid: 0, amountDue: 100, version: 1 })) as any,
+      ledger: Array.from({ length: n }, (_, i) => ({ tenantId: T, studentAccountId: 'a1', entryType: 'invoice', referenceId: `c${i}`, debit: 100, credit: 0 })) as any,
+      creditNotes: [], payments: [],
+    };
+    const txs = buildTransactions(planRemediation(rows).fixes, ctx);
+    expect(txs.map((t) => t.items.length)).toEqual([100, 22]);
+    expect(txs.every((t) => t.items.length <= MAX_TRANSACTION_ITEMS)).toBe(true);
+    const acct = (t: { items: any[] }) => t.items.find((i) => i.Update?.Key.entityKey.startsWith('BILLING_ACCOUNT#')).Update.ExpressionAttributeValues;
+    expect(acct(txs[0])).toMatchObject({ ':version': 7, ':prevBal': 4000, ':bal': 700 });
+    expect(acct(txs[1])).toMatchObject({ ':version': 8, ':prevBal': 700, ':bal': 0 });
   });
 });
