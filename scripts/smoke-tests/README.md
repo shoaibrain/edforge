@@ -63,10 +63,15 @@ statement: the FIN-8.1 breakdown identities, closing balance = account balance,
 and a regenerated statement repeating the same figures.
 
 - **Roles.** Concessions run as the TenantAdmin (`APPROVER_REQUIRED`); the
-  write-off runs as the Principal when `PRINCIPAL_TOKEN` is set. With
-  `ACCOUNTANT_TOKEN` set, each concession is first tried as the Accountant and
-  must be refused with 403 `APPROVER_REQUIRED`. Without it those checks are
-  skipped loudly (test users: #826); `REQUIRE_SECOND_ROLES=1` fails instead.
+  write-off runs as the Principal. Each token's role claim must match the role
+  it is passed as (`TenantAdmin` for `TENANT_ADMIN_TOKEN`, `TenantUser` for
+  `PRINCIPAL_TOKEN` and `ACCOUNTANT_TOKEN`). With `ACCOUNTANT_TOKEN` set, each
+  concession is first tried as the Accountant and must be refused with 403
+  `APPROVER_REQUIRED`. Without `ACCOUNTANT_TOKEN` those checks, and without
+  `PRINCIPAL_TOKEN` the write-off, are skipped loudly (test users: #826);
+  `REQUIRE_SECOND_ROLES=1` fails instead.
+- **Retries.** Every keyed write is sent twice with the same key, and the
+  retry must post nothing.
 - **Charge adjustments.** The script probes `FINANCE_CHARGE_ADJUSTMENTS_ENABLED`
   without writing. While it is off, the adjustment and the `price_reduced`
   refund are skipped loudly; `REQUIRE_CHARGE_ADJUSTMENTS=1` fails instead.
@@ -82,7 +87,8 @@ and a regenerated statement repeating the same figures.
   rehearsals (`--students a,b,c`; the first two are paid as one family). The
   run leaves its invoices and payments on them, labelled `REH <runId>`.
 - **Unique per run.** A new run id (`reh-YYYYMMDD-xxxxxx`) is made each time;
-  `--run-id` reuses one, and a run id already used at the school is refused.
+  `--run-id` reuses one, and a run id already used at the school is refused,
+  also after cleanup.
   Every keyed write derives its key from the run id and step, so a retried
   request posts once. The run's fee structures are soft-deleted at the end
   unless `--keep-fees` is passed.

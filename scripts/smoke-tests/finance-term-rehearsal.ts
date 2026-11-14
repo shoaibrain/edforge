@@ -20,7 +20,8 @@
  *
  * Roles. Concessions (adjustment, price-reduced refund, write-off) need a
  * Principal or a TenantAdmin (APPROVER_REQUIRED): they run as the TenantAdmin,
- * and the write-off as the Principal when PRINCIPAL_TOKEN is set. With
+ * and the write-off as the Principal (skipped loudly without PRINCIPAL_TOKEN).
+ * Each token's role claim must match the role it is passed as. With
  * ACCOUNTANT_TOKEN set, each concession is first tried as the Accountant and
  * must be refused with 403 APPROVER_REQUIRED. A step that needs a role whose
  * token is missing is skipped loudly (test users: #826); REQUIRE_SECOND_ROLES=1
@@ -37,12 +38,16 @@
  *     internal-dev or internal-dev-rehearsal in its identity METADATA row.
  *     `production`, any other tag, a missing tag or a missing row is refused
  *     before any write. `--confirm <tenant name>` must match METADATA.
- *   - Every optional role token must belong to the same tenant.
+ *   - Every optional role token must belong to the same tenant, and carry the
+ *     role claim of the role it is passed as.
  *   - Unique per run: every record carries the run label (`REH <runId>`), and a
- *     run id already used at the school is refused. A failed run is not
- *     resumed; start a new one.
- *   - Every keyed write derives its key from the run id and the step, so a
- *     retried request posts once.
+ *     run id already used at the school is refused, also after cleanup (its
+ *     invoices keep the label). A failed run is not resumed; start a new one.
+ *   - Every keyed write derives its key from the run id and the step, and is
+ *     sent twice: the retry must post nothing (payments, refunds, the
+ *     adjustment, the opening balance, bulk-generate).
+ *   - Cleanup runs whatever happens: run() records an unexpected error as a
+ *     FAIL and still soft-deletes the fees.
  *   - The run's fee structures are soft-deleted at the end (`--keep-fees`
  *     keeps them). Invoices and payments stay, labelled; use students kept
  *     for rehearsals, never a real family.
@@ -68,6 +73,7 @@
 
 import { createHash, randomBytes } from 'crypto';
 import * as fs from 'fs';
+import * as path from 'path';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
 import {
@@ -113,6 +119,25 @@ export function tenantOfToken(jwt: string): string {
   const tenantId = claims['custom:tenantId'];
   if (typeof tenantId !== 'string' || !tenantId) throw new Error('A role token carries no tenant claim');
   return tenantId;
+}
+
+/** The global role claim each token must carry for the role it is passed as. */
+export const ROLE_CLAIMS: Readonly<Record<Role, string>> = { admin: 'TenantAdmin', principal: 'TenantUser', accountant: 'TenantUser' };
+
+/**
+ * A Principal or Accountant token that is really a TenantAdmin would pass every
+ * concession, so the approver checks would prove nothing.
+ */
+export function assertRoleClaims(tokens: Partial<Record<Role, string>>): void {
+  for (const [role, token] of Object.entries(tokens) as [Role, string | undefined][]) {
+    if (!token) continue;
+    const parts = token.split('.');
+    if (parts.length !== 3) throw new Error('A role token is not a JWT');
+    const claim = (JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as Record<string, unknown>)['custom:userRole'];
+    if (claim !== ROLE_CLAIMS[role]) {
+      throw new Error(`Refusing: the ${role} token's role claim is '${String(claim ?? 'missing')}', not ${ROLE_CLAIMS[role]}`);
+    }
+  }
 }
 
 /** Every token must name the same tenant: the guard reads one METADATA row. */
@@ -441,13 +466,18 @@ export interface RehearsalSummary {
   result: 'PASS' | 'FAIL';
 }
 
+/** In redaction order: a whole ARN goes before the account id inside it. */
 const IDENTIFIER_PATTERNS: ReadonlyArray<[string, RegExp]> = [
+  ['an ARN', /arn:aws[^\s"']*/i],
+  ['a role or session name', /(?:assumed-role|role|user)\/[A-Za-z0-9+=,.@_/-]+/],
+  ['an AWS hostname', /[A-Za-z0-9.-]*amazonaws\.com/i],
+  ['a user pool id', /[a-z]{2}-[a-z]+-\d_[A-Za-z0-9]+/],
   ['a UUID', /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i],
-  ['an ARN', /arn:aws[a-z-]*:/i],
+  ['a ULID', /(?<![0-9A-Za-z])[0-9A-HJKMNP-TV-Z]{26}(?![0-9A-Za-z])/],
   ['an email address', /[^\s@"]+@[^\s@"]+\.[a-z]{2,}/i],
   ['an account id', /(?<!\d)\d{12}(?!\d)/],
   ['a token', /eyJ[A-Za-z0-9_-]{10,}/],
-  ['a URL', /https?:\/\//i],
+  ['a URL', /https?:\/\/\S*/i],
 ];
 
 /** Throws if the text carries anything that identifies a tenant, a person or an environment. */
@@ -644,6 +674,22 @@ export class Rehearsal {
     }
   }
 
+  /** Exactly one live invoice per student carries the run's period. */
+  async expectOneInvoiceEach(): Promise<void> {
+    for (const id of this.opts.studentIds) {
+      const n = (await this.driver.listInvoices(id)).filter((i) => i.billingPeriod === this.label && i.status !== 'cancelled').length;
+      if (n !== 1) throw new Error(`a student has ${n} invoices for this run's period; expected 1`);
+    }
+  }
+
+  /** Sends a keyed payment twice: the retry must return the same payment. */
+  async payOnce(input: PaymentInput): Promise<PaymentView> {
+    const first = await this.driver.recordPayment(input);
+    const again = await this.driver.recordPayment(input);
+    if (again.id !== first.id) throw new Error('a retried payment with the same key posted a second payment');
+    return first;
+  }
+
   // --- FIN-10.1 -------------------------------------------------------------
 
   async setup(): Promise<boolean> {
@@ -652,6 +698,12 @@ export class Rehearsal {
       const existing = await this.driver.listFeeStructureNames(this.opts.academicYear);
       if (existing.some((n) => n.includes(this.label))) {
         throw new Error('this run id has already been used at the school; start a new run');
+      }
+      // The fee list hides the run's fees once cleanup soft-deletes them; its invoices stay.
+      for (const id of this.opts.studentIds) {
+        if ((await this.driver.listInvoices(id)).some((i) => i.billingPeriod === this.label)) {
+          throw new Error('this run id has already been used at the school; start a new run');
+        }
       }
       for (const fee of FEES) {
         const created = await this.driver.createFeeStructure({
@@ -673,22 +725,25 @@ export class Rehearsal {
   async bill(): Promise<boolean> {
     this.beginPhase('Bulk bill');
     const generated = await this.step('Bulk-generate the term for every rehearsal student', async () => {
-      const out = await this.driver.bulkGenerate(
-        {
-          studentIds: this.opts.studentIds,
-          feeStructureIds: this.state.feeIds,
-          academicYear: this.opts.academicYear,
-          billingPeriod: this.label,
-          dueDate: isoDaysFrom(this.opts.today, 15),
-          notes: this.label,
-        },
-        this.key('bulk-generate'),
-      );
+      const input = {
+        studentIds: this.opts.studentIds,
+        feeStructureIds: this.state.feeIds,
+        academicYear: this.opts.academicYear,
+        billingPeriod: this.label,
+        dueDate: isoDaysFrom(this.opts.today, 15),
+        notes: this.label,
+      };
+      const out = await this.driver.bulkGenerate(input, this.key('bulk-generate'));
       if (out.generated !== this.opts.studentIds.length || out.skipped !== 0 || out.errors.length !== 0) {
         throw new Error(`generated ${out.generated}, skipped ${out.skipped}, errors ${out.errors.length}; expected every student billed`);
       }
+      const replay = await this.driver.bulkGenerate(input, this.key('bulk-generate'));
+      if ([...replay.invoiceIds].sort().join() !== [...out.invoiceIds].sort().join()) {
+        throw new Error('a retried bulk-generate did not replay the first result');
+      }
+      await this.expectOneInvoiceEach();
       this.count('invoicesGenerated', out.generated);
-      return `${out.generated} drafts`;
+      return `${out.generated} drafts; the retry replayed`;
     });
     if (!generated) return false;
 
@@ -722,7 +777,7 @@ export class Rehearsal {
     const cash = await this.step('Cash: one invoice paid in full', async () => {
       const inv = await this.invoiceOf(c);
       await this.expectBalances({ [c]: -inv.amountDue }, async () => {
-        this.state.payments.cash = await this.driver.recordPayment({
+        this.state.payments.cash = await this.payOnce({
           gateway: 'cash',
           amount: inv.amountDue,
           invoiceId: inv.id,
@@ -734,14 +789,14 @@ export class Rehearsal {
       if (after.status !== 'paid' || !sameMoney(after.amountDue, 0)) throw new Error(`the invoice is '${after.status}', owing ${after.amountDue}`);
       this.count('paymentsCash');
       this.total('collected', inv.amountDue);
-      return `cash ${money(inv.amountDue).toFixed(2)}`;
+      return `cash ${money(inv.amountDue).toFixed(2)}; the retry replayed`;
     });
 
     const cheque = await this.step('Cheque: part of one invoice', async () => {
       const inv = await this.invoiceOf(a);
       const amount = chequePart(inv.amountDue);
       await this.expectBalances({ [a]: -amount }, async () => {
-        this.state.payments.cheque = await this.driver.recordPayment({
+        this.state.payments.cheque = await this.payOnce({
           gateway: 'cheque',
           amount,
           invoiceId: inv.id,
@@ -754,7 +809,7 @@ export class Rehearsal {
       if (after.status !== 'partially_paid') throw new Error(`the invoice is '${after.status}' after a part payment`);
       this.count('paymentsCheque');
       this.total('collected', amount);
-      return `cheque ${money(amount).toFixed(2)}`;
+      return `cheque ${money(amount).toFixed(2)}; the retry replayed`;
     });
 
     const family = await this.step('Family payment: one receipt across two students', async () => {
@@ -763,7 +818,7 @@ export class Rehearsal {
       const legs = familyLegs(invA.amountDue, invB.amountDue);
       const amount = money(legs.a + legs.b);
       await this.expectBalances({ [a]: -legs.a, [b]: -legs.b }, async () => {
-        this.state.payments.family = await this.driver.recordPayment({
+        this.state.payments.family = await this.payOnce({
           gateway: 'bank_transfer',
           amount,
           applications: [
@@ -780,7 +835,7 @@ export class Rehearsal {
       if (afterB.status !== 'partially_paid') throw new Error(`the second family invoice is '${afterB.status}'`);
       this.count('paymentsFamily');
       this.total('collected', amount);
-      return `family ${money(amount).toFixed(2)} over 2 invoices`;
+      return `family ${money(amount).toFixed(2)} over 2 invoices; the retry replayed`;
     });
 
     return cash && cheque && family;
@@ -866,18 +921,18 @@ export class Rehearsal {
 
     ok = (await this.stepWithStatements('Refund, return_money: the charge stands', async () => {
       const amount = CORRECTIONS.refundReturnMoney;
-      await this.expectBalances({ [c]: amount }, () =>
-        this.driver.refund('admin', cash.id, {
-          amount, reason: `${this.label} return money`, idempotencyKey: this.key('refund-return'), mode: 'return_money',
-        }),
-      );
+      const body = { amount, reason: `${this.label} return money`, idempotencyKey: this.key('refund-return'), mode: 'return_money' as const };
+      await this.expectBalances({ [c]: amount }, async () => {
+        await this.driver.refund('admin', cash.id, body);
+        await this.driver.refund('admin', cash.id, body);
+      });
       const inv = await this.invoiceOf(c);
       if (inv.status !== 'partially_paid' || !sameMoney(inv.amountDue, amount)) {
         throw new Error(`the invoice is '${inv.status}' owing ${inv.amountDue}; expected ${amount} due again`);
       }
       this.count('refundsReturnMoney');
       this.total('refunded', amount);
-      return `refunded ${amount.toFixed(2)}, due again`;
+      return `refunded ${amount.toFixed(2)}, due again; the retry posted nothing`;
     })) && ok;
 
     if (adjustments) {
@@ -888,9 +943,10 @@ export class Rehearsal {
       )) && ok;
       ok = (await this.stepWithStatements('Refund, price_reduced (TenantAdmin): the balance is unchanged', async () => {
         const before = await this.invoiceOf(c);
-        await this.expectBalances({ [c]: 0 }, () =>
-          this.driver.refund('admin', cash.id, { ...body, idempotencyKey: this.key('refund-price') }),
-        );
+        await this.expectBalances({ [c]: 0 }, async () => {
+          await this.driver.refund('admin', cash.id, { ...body, idempotencyKey: this.key('refund-price') });
+          await this.driver.refund('admin', cash.id, { ...body, idempotencyKey: this.key('refund-price') });
+        });
         const after = await this.invoiceOf(c);
         if (!sameMoney((after.amountCredited ?? 0) - (before.amountCredited ?? 0), amount) || !sameMoney(after.amountDue, before.amountDue)) {
           throw new Error(`credited ${money((after.amountCredited ?? 0) - (before.amountCredited ?? 0))}, due ${before.amountDue} → ${after.amountDue}`);
@@ -898,7 +954,7 @@ export class Rehearsal {
         this.count('refundsPriceReduced');
         this.total('refunded', amount);
         this.total('adjusted', amount);
-        return `refunded ${amount.toFixed(2)} and lowered the charge by it`;
+        return `refunded ${amount.toFixed(2)} and lowered the charge by it; the retry posted nothing`;
       })) && ok;
     }
 
@@ -915,17 +971,20 @@ export class Rehearsal {
     ok = (await this.accountantRefused('Write-off refused to an Accountant', 'write_off', a, () =>
       this.driver.setInvoiceStatus('accountant', invA.id, 'written_off', `${this.label} write-off`),
     )) && ok;
-    const writer: Role = this.driver.has('principal') ? 'principal' : 'admin';
-    if (writer === 'admin') this.log('  note: PRINCIPAL_TOKEN is not set; the write-off runs as the TenantAdmin');
-    ok = (await this.stepWithStatements(`Write-off of the unpaid remainder (${writer === 'principal' ? 'Principal' : 'TenantAdmin'})`, async () => {
-      const due = invA.amountDue;
-      await this.expectBalances({ [a]: -due }, () => this.driver.setInvoiceStatus(writer, invA.id, 'written_off', `${this.label} write-off`));
-      const inv = await this.invoiceOf(a);
-      if (inv.status !== 'written_off' || !sameMoney(inv.amountDue, 0)) throw new Error(`the invoice is '${inv.status}' owing ${inv.amountDue}`);
-      this.count('writeOffs');
-      this.total('writtenOff', due);
-      return `wrote off ${money(due).toFixed(2)}`;
-    })) && ok;
+    if (!this.driver.has('principal')) {
+      this.skip('Write-off of the unpaid remainder (Principal)', 'PRINCIPAL_TOKEN is not set (#826)', this.opts.requireSecondRoles);
+      if (this.opts.requireSecondRoles) ok = false;
+    } else {
+      ok = (await this.stepWithStatements('Write-off of the unpaid remainder (Principal)', async () => {
+        const due = invA.amountDue;
+        await this.expectBalances({ [a]: -due }, () => this.driver.setInvoiceStatus('principal', invA.id, 'written_off', `${this.label} write-off`));
+        const inv = await this.invoiceOf(a);
+        if (inv.status !== 'written_off' || !sameMoney(inv.amountDue, 0)) throw new Error(`the invoice is '${inv.status}' owing ${inv.amountDue}`);
+        this.count('writeOffs');
+        this.total('writtenOff', due);
+        return `wrote off ${money(due).toFixed(2)}`;
+      })) && ok;
+    }
 
     ok = (await this.openingBalance(c)) && ok;
     return ok;
@@ -952,27 +1011,27 @@ export class Rehearsal {
       return 'refused OPENING_BALANCE_HAS_HISTORY';
     });
     const set = await this.stepWithStatements('Opening balance set, with the history confirmation and a note', async () => {
-      await this.expectBalances({ [studentId]: CORRECTIONS.openingRaise }, () =>
-        this.driver.setOpeningBalance('admin', account.id, { amount: raised, asOf, note, confirmExistingHistory: true }, this.key('opening-set')),
-      );
+      const body = { amount: raised, asOf, note, confirmExistingHistory: true };
+      await this.expectBalances({ [studentId]: CORRECTIONS.openingRaise }, async () => {
+        await this.driver.setOpeningBalance('admin', account.id, body, this.key('opening-set'));
+        await this.driver.setOpeningBalance('admin', account.id, body, this.key('opening-set'));
+      });
       this.count('openingBalanceChanges');
       this.total('openingBalanceNet', CORRECTIONS.openingRaise);
-      return `raised by ${CORRECTIONS.openingRaise.toFixed(2)}`;
+      return `raised by ${CORRECTIONS.openingRaise.toFixed(2)}; the retry replayed`;
     });
     if (!set) return false;
     const revised = await this.stepWithStatements('Opening balance revised downward', async () => {
-      await this.expectBalances({ [studentId]: -CORRECTIONS.openingLower }, () =>
-        this.driver.setOpeningBalance(
-          'admin', account.id,
-          { amount: lowered, asOf, note: `${note}, revised`, confirmExistingHistory: true },
-          this.key('opening-revise'),
-        ),
-      );
+      const body = { amount: lowered, asOf, note: `${note}, revised`, confirmExistingHistory: true };
+      await this.expectBalances({ [studentId]: -CORRECTIONS.openingLower }, async () => {
+        await this.driver.setOpeningBalance('admin', account.id, body, this.key('opening-revise'));
+        await this.driver.setOpeningBalance('admin', account.id, body, this.key('opening-revise'));
+      });
       const after = await this.account(studentId);
       if (!sameMoney(after.openingBalance ?? 0, lowered)) throw new Error(`the opening balance reads ${after.openingBalance}`);
       this.count('openingBalanceChanges');
       this.total('openingBalanceNet', -CORRECTIONS.openingLower);
-      return `lowered by ${CORRECTIONS.openingLower.toFixed(2)}`;
+      return `lowered by ${CORRECTIONS.openingLower.toFixed(2)}; the retry replayed`;
     });
     return refused && revised;
   }
@@ -997,13 +1056,21 @@ export class Rehearsal {
 
   /** Setup through collection (FIN-10.1), then corrections and statements (FIN-10.2). */
   async run(): Promise<RehearsalSummary> {
-    if ((await this.setup()) && (await this.bill()) && (await this.collect())) {
-      await this.corrections();
-      await this.statements();
+    try {
+      if ((await this.setup()) && (await this.bill()) && (await this.collect())) {
+        await this.corrections();
+        await this.statements();
+      }
+    } catch (e) {
+      this.summary.steps.push({
+        phase: this.phase, step: 'Run aborted', status: 'FAIL', detail: sanitiseDetail((e as Error)?.message ?? String(e)), violations: 0,
+      });
+      this.log(`  [FAIL] Run aborted: ${sanitiseDetail((e as Error)?.message ?? String(e))}`);
+    } finally {
+      await this.cleanup();
+      this.summary.finishedAt = new Date().toISOString();
+      if (this.failed) this.summary.result = 'FAIL';
     }
-    await this.cleanup();
-    this.summary.finishedAt = new Date().toISOString();
-    if (this.failed) this.summary.result = 'FAIL';
     return this.summary;
   }
 }
@@ -1252,6 +1319,7 @@ export async function main(argv: string[] = process.argv.slice(2), env: NodeJS.P
   const tokens = roleTokens(env);
   if (!tokens.admin) throw new Error('Set TENANT_ADMIN_TOKEN in the environment');
   const tenantId = assertOneTenant(tokens);
+  assertRoleClaims(tokens);
 
   const doc = DynamoDBDocumentClient.from(new DynamoDBClient({ region: args.region }));
   const meta = await doc.send(new GetCommand({ TableName: args.identityTable, Key: { tenantId, entityKey: 'METADATA' } }));
@@ -1290,6 +1358,7 @@ export async function main(argv: string[] = process.argv.slice(2), env: NodeJS.P
   if (args.summaryFile) {
     const json = JSON.stringify(summary, null, 2);
     assertSanitised(json);
+    fs.mkdirSync(path.dirname(args.summaryFile), { recursive: true });
     fs.writeFileSync(args.summaryFile, `${json}\n`);
   }
   if (args.indexEntry) console.log(`\n${renderIndexEntry(summary, localDay(args.timeZone))}`);
