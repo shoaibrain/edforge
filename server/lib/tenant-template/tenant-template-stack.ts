@@ -20,6 +20,7 @@ import { defaultServiceEnvironment } from "../utilities/ecs-utils";
 import { grantApiBInvoke } from "../utilities/api-b-invoke";
 import { FinanceSchedules, FunctionsErrorsAlarm, apiFunctionEnvironment, scheduledFunctionEnvironment, workerFunctionEnvironment } from "./finance-schedules";
 import { ServiceJobsQueue, JobsDlqAlarm } from "./service-jobs-queue";
+import { FinanceReconciliation, parseTenantList } from "../finance-reconciliation/finance-reconciliation";
 import * as lambdaEventSources from "aws-cdk-lib/aws-lambda-event-sources";
 import { withApiBServiceUrls } from "../utilities/service-urls";
 import { API_B_URL_EXPORT } from "../utilities/function-names";
@@ -324,6 +325,16 @@ export class TenantTemplateStack extends cdk.Stack {
               additionalPolicyId: `${info.name}ScheduledAdditionalPolicy`,
             });
             new FinanceSchedules(this, "FinanceSchedules", { fn: scheduled.fn, enabled: true });
+            // FIN-9.3 — read-only reconciliation, its own function and role
+            // (Query on this table only). Schedules synthesize DISABLED unless
+            // CDK_PARAM_FINANCE_RECONCILIATION_SCHEDULE=true.
+            new FinanceReconciliation(this, "FinanceReconciliation", {
+              tier: props.tier,
+              tableName: storage.table.tableName,
+              tableArn: storage.table.tableArn,
+              tenantIds: parseTenantList(process.env.CDK_PARAM_FINANCE_RECONCILIATION_TENANTS),
+              scheduleEnabled: process.env.CDK_PARAM_FINANCE_RECONCILIATION_SCHEDULE === "true",
+            });
             // C3.7 — the bulk jobs queue and its worker (index.workerHandler, 3,008 MB,
             // 900 s, sharp for the PDF exports). The API function and the ECS task
             // send; the worker consumes; JOBS_TRANSPORT (task definition) decides
