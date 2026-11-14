@@ -79,3 +79,23 @@ export function gsiItemKey(indexName: string, item: unknown): DynamoKey {
     [`gsi${slot}sk`]: row[`gsi${slot}sk`],
   };
 }
+
+/**
+ * An exact cursor for a DynamoDBClientService.query page. That method reads
+ * `limit + 1` rows, returns the first `limit` and hands back the read's
+ * LastEvaluatedKey, which sits after the row it dropped; and with a
+ * FilterExpression it reports hasMore false while the read had a
+ * LastEvaluatedKey. Resume after the last row returned when it trimmed,
+ * otherwise from the read's own key.
+ */
+export function exactQueryPage<T>(page: { items: T[]; lastEvaluatedKey?: string; hasMore: boolean }): {
+  items: T[];
+  lastEvaluatedKey?: string;
+  hasMore: boolean;
+} {
+  const last = page.items[page.items.length - 1] as Record<string, unknown> | undefined;
+  const next = page.hasMore && last
+    ? { tenantId: last.tenantId, entityKey: last.entityKey }
+    : decodeKey(page.lastEvaluatedKey);
+  return { items: page.items, lastEvaluatedKey: encodeKey(next), hasMore: !!next };
+}
