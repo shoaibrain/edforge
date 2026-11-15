@@ -18,6 +18,14 @@
  * The totals stay local: `TotalsBlock`'s entries are `subtotal/taxTotal/…`,
  * while a statement's are previous/charges/payments/due, and mapping one onto
  * the other would mean field names that lie.
+ *
+ * **One `<Page>` per page of rows.** A statement can run to hundreds of lines.
+ * react-pdf paginates a single long flow by laying out the whole remainder
+ * again at every page break, so one flow costs pages × rows: 587 lines took
+ * 14 s and timed out behind the 29 s gateway on the 1-vCPU function. The rows
+ * are chunked up front (`paginateLedger`) against generous estimates of what
+ * the first page (letterhead, title, metadata) and the last page (totals,
+ * notices, signature) carry besides the table, which keeps the cost linear.
  */
 
 import * as React from 'react';
@@ -28,11 +36,18 @@ import { BrandedHeader } from '../primitives/BrandedHeader';
 import { BrandedFooter } from '../primitives/BrandedFooter';
 import { KeyValueTable, type KeyValueEntry } from '../components/KeyValueTable';
 import { LedgerTable } from '../components/LedgerTable';
-import type { LedgerCell, LedgerColumn, LedgerRow } from '../components/ledger-layout';
+import {
+  BODY_LINE_HEIGHT,
+  paginateLedger,
+  planLedger,
+  type LedgerCell,
+  type LedgerColumn,
+  type LedgerRow,
+} from '../components/ledger-layout';
 import { SignatureLine } from '../components/SignatureLine';
 import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
 import { formatDate, formatCurrency, type DateFormat } from '../core/format';
-import { contentHeightPt, contentWidthPt } from '../core/measure';
+import { contentHeightPt, contentWidthPt, textWidthPt } from '../core/measure';
 import { pickFontFamily } from '../core/fonts';
 import { DEFAULT_COLORS, DEFAULT_FONT_SIZE, DEFAULT_SPACING } from '../core/theme';
 import type { DocumentComponentProps, PdfTemplateConfig } from '../descriptors/types';
@@ -233,6 +248,16 @@ function secondary(key: string, langs: readonly Lang[]): string | undefined {
   return langs.length >= 2 ? t('statement', key, langs[1]) : undefined;
 }
 
+/** Lines `text` wraps to at `size` in `width` points, erring high. */
+function wrappedLines(text: string, size: number, width: number): number {
+  return Math.max(1, Math.ceil((textWidthPt(text, size) * 1.1) / Math.max(width, 1)));
+}
+
+const lineHeight = (size: number) => size * BODY_LINE_HEIGHT;
+
+/** Room kept on the last page so a short estimate does not push the totals onto a page of their own. */
+const TRAILER_SLACK_PT = 24;
+
 export const StatementPdf: React.FC<
   DocumentComponentProps<StatementDocumentData, StatementTemplateConfig>
 > = ({ data, template, branding, settings }) => {
@@ -374,116 +399,190 @@ export const StatementPdf: React.FC<
     </View>
   );
 
-  return (
-    <Document title={`Statement ${data.accountId}`} subject="Statement of Account">
-      <Page
-        size={template.pageSize}
-        orientation={template.orientation}
-        margins={margins}
-        letterheadBackgroundSrc={branding.letterheadBackgroundSrc}
-      >
-        {!hasLetterhead && <BrandedHeader branding={headerBranding} config={headerConfig} />}
+  const contentWidth = contentWidthPt(template.pageSize, template.orientation, margins);
+  const contentHeight = contentHeightPt(template.pageSize, template.orientation, margins);
 
-        <View style={styles.metaBlock}>
+  const visibleMetadata = metadataEntries.filter((e) => e.value != null && String(e.value).trim() !== '');
+  const brandedHeaderHeight = (() => {
+    if (hasLetterhead) return 0;
+    const text =
+      (headerConfig.showSchoolName !== false && headerBranding.schoolName ? lineHeight(DEFAULT_FONT_SIZE.lg) + 2 : 0) +
+      (headerConfig.tagline ? lineHeight(DEFAULT_FONT_SIZE.xs) + 4 : 0) +
+      (headerConfig.showSchoolAddress !== false ? (headerBranding.addressLines?.length ?? 0) * DEFAULT_FONT_SIZE.xs * 1.3 : 0) +
+      (headerConfig.showContact !== false && (headerBranding.phone || headerBranding.email) ? 2 * DEFAULT_FONT_SIZE.xs * 1.3 : 0);
+    const logo = headerConfig.showLogo !== false && headerBranding.logoSrc ? 64 : 0;
+    return Math.max(logo, text) + DEFAULT_SPACING.md + 1 + DEFAULT_SPACING.lg;
+  })();
+  const metadataHeight =
+    DEFAULT_SPACING.md * 3 +
+    lineHeight(DEFAULT_FONT_SIZE.md) +
+    DEFAULT_SPACING.xs +
+    (isDualLang ? lineHeight(DEFAULT_FONT_SIZE.sm) + DEFAULT_SPACING.sm : 0) +
+    visibleMetadata.reduce(
+      (h, e) => h + 4 + wrappedLines(String(e.value), DEFAULT_FONT_SIZE.sm, (contentWidth * 2) / 3) * lineHeight(DEFAULT_FONT_SIZE.sm),
+      0,
+    );
+  const activityTitleHeight = lineHeight(DEFAULT_FONT_SIZE.sm) + DEFAULT_SPACING.xs;
+
+  const totalsRowCount =
+    (template.totalsSection.showPreviousBalance ? 1 : 0) +
+    (template.totalsSection.showPeriodCharges ? 1 + (b ? 1 + (b.adjustments ? 1 : 0) + (b.writeOffs ? 1 : 0) : 0) : 0) +
+    (template.totalsSection.showPeriodPayments
+      ? 1 + (b ? 1 + (b.creditAdjustments ? 1 : 0) + (b.voids ? 1 : 0) + (b.refunds ? 1 : 0) : 0)
+      : 0) +
+    (data.openingBalanceRemaining != null && data.openingBalanceRemaining > 0 ? 1 : 0);
+  const totalsHeight =
+    DEFAULT_SPACING.sm + totalsRowCount * (lineHeight(DEFAULT_FONT_SIZE.sm) + 5) + lineHeight(DEFAULT_FONT_SIZE.md) + 14 + DEFAULT_SPACING.md * 2;
+  const noticeHeight = (texts: string[]) =>
+    DEFAULT_SPACING.sm * 3 +
+    texts.reduce(
+      (h, text) => h + wrappedLines(text, DEFAULT_FONT_SIZE.sm * 0.9, contentWidth - DEFAULT_SPACING.sm * 2 - 3) * lineHeight(DEFAULT_FONT_SIZE.sm * 0.9),
+      0,
+    );
+  const trailerHeight =
+    totalsHeight +
+    (data.truncated ? noticeHeight([primary('truncatedNotice', langs)]) : 0) +
+    (template.showRestatementNotice
+      ? noticeHeight([primary('restatementNotice', langs), ...(isDualLang ? [secondary('restatementNotice', langs) ?? ''] : [])])
+      : 0) +
+    (template.footer.showSignatureLine ? DEFAULT_SPACING.lg + (branding.principalSignatureSrc ? 34 : 0) + 26 + lineHeight(DEFAULT_FONT_SIZE.xs) : 0) +
+    TRAILER_SLACK_PT;
+
+  const plan = planLedger(columns, rows, contentWidth);
+  const pages: LedgerRow[][] =
+    data.lines.length === 0
+      ? [[]]
+      : paginateLedger(plan, {
+          firstPage: contentHeight - brandedHeaderHeight - metadataHeight - activityTitleHeight,
+          otherPages: contentHeight,
+          trailer: trailerHeight,
+        });
+  const lastPage = pages.length - 1;
+
+  const notices = (
+    <>
+      {data.truncated && (
+        <View style={styles.notice} wrap={false}>
           <Text
-            style={[styles.sectionTitle, { fontFamily: pickFontFamily(primary('title', langs)) }]}
+            style={[
+              styles.noticeText,
+              { fontFamily: pickFontFamily(primary('truncatedNotice', langs)) },
+            ]}
           >
-            {primary('title', langs)}
+            {primary('truncatedNotice', langs)}
+          </Text>
+        </View>
+      )}
+
+      {template.showRestatementNotice && (
+        <View style={styles.notice} wrap={false}>
+          <Text
+            style={[
+              styles.noticeText,
+              { fontFamily: pickFontFamily(primary('restatementNotice', langs)) },
+            ]}
+          >
+            {primary('restatementNotice', langs)}
           </Text>
           {isDualLang && (
             <Text
               style={[
-                styles.sectionTitleSecondary,
-                { fontFamily: pickFontFamily(secondary('title', langs) ?? '') },
+                styles.noticeText,
+                { fontFamily: pickFontFamily(secondary('restatementNotice', langs) ?? '') },
               ]}
             >
-              {secondary('title', langs)}
+              {secondary('restatementNotice', langs)}
             </Text>
           )}
-          <KeyValueTable entries={metadataEntries} />
         </View>
+      )}
 
-        <Text
-          minPresenceAhead={60}
-          style={[styles.activityTitle, { fontFamily: pickFontFamily(primary('activity', langs)) }]}
+      {template.footer.showSignatureLine && (
+        <SignatureLine
+          caption={branding.formalName ?? branding.schoolName ?? ''}
+          signatureSrc={branding.principalSignatureSrc}
+          align="right"
+        />
+      )}
+    </>
+  );
+
+  return (
+    <Document title={`Statement ${data.accountId}`} subject="Statement of Account">
+      {pages.map((pageRows, pageIndex) => (
+        <Page
+          key={pageIndex}
+          size={template.pageSize}
+          orientation={template.orientation}
+          margins={margins}
+          letterheadBackgroundSrc={branding.letterheadBackgroundSrc}
         >
-          {primary('activity', langs)}
-        </Text>
+          {pageIndex === 0 && (
+            <>
+              {!hasLetterhead && <BrandedHeader branding={headerBranding} config={headerConfig} />}
 
-        {data.lines.length === 0 ? (
-          <>
-            <Text
-              style={[
-                styles.emptyNotice,
-                { fontFamily: pickFontFamily(primary('noActivity', langs)) },
-              ]}
-            >
-              {primary('noActivity', langs)}
-            </Text>
-            {totals}
-          </>
-        ) : (
-          <LedgerTable
-            columns={columns}
-            rows={rows}
-            contentWidth={contentWidthPt(template.pageSize, template.orientation, margins)}
-            contentHeight={contentHeightPt(template.pageSize, template.orientation, margins)}
-            footer={totals}
-          />
-        )}
+              <View style={styles.metaBlock}>
+                <Text
+                  style={[styles.sectionTitle, { fontFamily: pickFontFamily(primary('title', langs)) }]}
+                >
+                  {primary('title', langs)}
+                </Text>
+                {isDualLang && (
+                  <Text
+                    style={[
+                      styles.sectionTitleSecondary,
+                      { fontFamily: pickFontFamily(secondary('title', langs) ?? '') },
+                    ]}
+                  >
+                    {secondary('title', langs)}
+                  </Text>
+                )}
+                <KeyValueTable entries={metadataEntries} />
+              </View>
 
-        {data.truncated && (
-          <View style={styles.notice} wrap={false}>
-            <Text
-              style={[
-                styles.noticeText,
-                { fontFamily: pickFontFamily(primary('truncatedNotice', langs)) },
-              ]}
-            >
-              {primary('truncatedNotice', langs)}
-            </Text>
-          </View>
-        )}
+              <Text
+                minPresenceAhead={60}
+                style={[styles.activityTitle, { fontFamily: pickFontFamily(primary('activity', langs)) }]}
+              >
+                {primary('activity', langs)}
+              </Text>
+            </>
+          )}
 
-        {template.showRestatementNotice && (
-          <View style={styles.notice} wrap={false}>
-            <Text
-              style={[
-                styles.noticeText,
-                { fontFamily: pickFontFamily(primary('restatementNotice', langs)) },
-              ]}
-            >
-              {primary('restatementNotice', langs)}
-            </Text>
-            {isDualLang && (
+          {data.lines.length === 0 ? (
+            <>
               <Text
                 style={[
-                  styles.noticeText,
-                  { fontFamily: pickFontFamily(secondary('restatementNotice', langs) ?? '') },
+                  styles.emptyNotice,
+                  { fontFamily: pickFontFamily(primary('noActivity', langs)) },
                 ]}
               >
-                {secondary('restatementNotice', langs)}
+                {primary('noActivity', langs)}
               </Text>
-            )}
-          </View>
-        )}
+              {totals}
+            </>
+          ) : (
+            <LedgerTable
+              columns={columns}
+              rows={pageRows}
+              plan={plan}
+              contentWidth={contentWidth}
+              contentHeight={contentHeight}
+              footer={pageIndex === lastPage ? totals : undefined}
+            />
+          )}
 
-        {template.footer.showSignatureLine && (
-          <SignatureLine
-            caption={branding.formalName ?? branding.schoolName ?? ''}
-            signatureSrc={branding.principalSignatureSrc}
-            align="right"
-          />
-        )}
+          {pageIndex === lastPage && notices}
 
-        {!hasLetterhead && (
-          <BrandedFooter
-            text={template.footer.text}
-            showPageNumbers={template.footer.showPageNumbers}
-            lang={langs[0]}
-          />
-        )}
-      </Page>
+          {!hasLetterhead && (
+            <BrandedFooter
+              text={template.footer.text}
+              showPageNumbers={template.footer.showPageNumbers}
+              lang={langs[0]}
+            />
+          )}
+        </Page>
+      ))}
     </Document>
   );
 };
