@@ -12,29 +12,46 @@ import { GSIKeyBuilder } from '../entities/base.entity';
  */
 export const SEARCH_STUDENTS_PER_REQUEST = 20;
 
-/** A searchable name: what the school roster (or, without it, a billing account) calls the student. */
+/** A searchable name: what the school roster or a billing account calls the student. */
 export interface SearchableStudent {
   fullName?: string;
   firstLastName?: string;
   studentNumber?: string;
 }
 
-/**
- * The ids of the students whose name (any part, full or first-plus-last) or
- * student number contains `term`, in name order, so the walk is the same
- * from page to page.
- */
-export function matchStudents(students: Map<string, SearchableStudent>, term: string): string[] {
-  return [...students]
-    .filter(([, s]) => matchesSearch(term, s.fullName, s.firstLastName, s.studentNumber))
-    .map(([id, s]) => ({ id, key: normalizeSearch(s.fullName) }))
-    .sort((a, b) => a.key.localeCompare(b.key) || a.id.localeCompare(b.id))
-    .map((s) => s.id);
+/** A matched student and its place in the walk: ordered by (`key`, `id`). */
+export interface MatchedStudent {
+  id: string;
+  key: string;
 }
 
 /**
- * The searchable students of a school: the academics roster, or, when it is
- * unavailable (fail-soft empty), the names on the school's billing accounts.
+ * The students whose name (any part, full or first-plus-last) or student
+ * number contains `term`, in (normalized name, id) order. A cursor names a
+ * position in that order, not an index, so a roster that changes between
+ * pages neither skips nor repeats a student.
+ */
+export function matchStudents(students: Map<string, SearchableStudent>, term: string): MatchedStudent[] {
+  return [...students]
+    .filter(([, s]) => matchesSearch(term, s.fullName, s.firstLastName, s.studentNumber))
+    .map(([id, s]) => ({ id, key: normalizeSearch(s.fullName) }))
+    .sort(compareWalkKeys);
+}
+
+export function compareWalkKeys(a: { key: string; id: string }, b: { key: string; id: string }): number {
+  if (a.key !== b.key) return a.key < b.key ? -1 : 1;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/** How long a school's billing-account names are reused across searches. */
+const ACCOUNT_NAMES_TTL_MS = 60_000;
+const ACCOUNT_NAMES_MAX_SCHOOLS = 200;
+const accountNamesCache = new Map<string, { names: Map<string, SearchableStudent>; at: number }>();
+
+/**
+ * The searchable students of a school: the academics roster, plus the name on
+ * every billing account of the school whose student the roster no longer
+ * lists (transferred out, withdrawn), so their finance records stay findable.
  */
 export async function searchableStudents(
   directory: () => Promise<Map<string, StudentDirectoryEntry>>,
@@ -43,8 +60,21 @@ export async function searchableStudents(
   tenantId: string,
   schoolId: string,
 ): Promise<Map<string, SearchableStudent>> {
-  const roster = await directory();
-  if (roster.size > 0) return roster;
+  const [roster, accounts] = await Promise.all([directory(), accountNames(db, client, tenantId, schoolId)]);
+  const all = new Map<string, SearchableStudent>(roster);
+  for (const [id, s] of accounts) if (!all.has(id)) all.set(id, s);
+  return all;
+}
+
+async function accountNames(
+  db: DynamoDBClientService,
+  client: DynamoDBDocumentClient,
+  tenantId: string,
+  schoolId: string,
+): Promise<Map<string, SearchableStudent>> {
+  const cacheKey = `${tenantId}:${schoolId}`;
+  const cached = accountNamesCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < ACCOUNT_NAMES_TTL_MS) return cached.names;
   const names = new Map<string, SearchableStudent>();
   let startKey: Record<string, unknown> | undefined;
   for (let page = 0; page < 50; page++) {
@@ -56,7 +86,14 @@ export async function searchableStudents(
     if (!r.lastEvaluatedKey) break;
     startKey = decodeKey(r.lastEvaluatedKey);
   }
+  if (accountNamesCache.size >= ACCOUNT_NAMES_MAX_SCHOOLS) accountNamesCache.delete(accountNamesCache.keys().next().value!);
+  accountNamesCache.set(cacheKey, { names, at: Date.now() });
   return names;
+}
+
+/** Test seam: forget the cached billing-account names. */
+export function clearAccountNamesCache(): void {
+  accountNamesCache.clear();
 }
 
 /** A document-number search: a receipt (`RCP-…`) or invoice (`INV-…`) number prefix. */
@@ -69,36 +106,86 @@ export function numberSearch(raw: string | undefined): { kind: 'receipt' | 'invo
 }
 
 /**
- * Cursor of a walk over matched students: `i` is the next student's index in
- * the matched list, `o` how many of that student's rows were already returned,
- * `c` an inner cursor for that position (a per-student cursor map).
+ * Cursor of a walk over ordered subjects (matched students, or invoices):
+ * the subject to resume at, by its (`k`, `id`) order key. `o` is how many of
+ * its rows were already returned; `x` means it is done and the walk resumes
+ * after it.
  */
 export interface WalkCursor {
-  i: number;
+  k: string;
+  id: string;
   o?: number;
-  c?: string;
+  x?: boolean;
 }
 
 export function encodeWalk(cursor: WalkCursor): string {
-  return encodeKey({ w: 1, i: cursor.i, ...(cursor.o ? { o: cursor.o } : {}), ...(cursor.c ? { c: cursor.c } : {}) })!;
+  return encodeKey({
+    w: 1, k: cursor.k, id: cursor.id, ...(cursor.o ? { o: cursor.o } : {}), ...(cursor.x ? { x: 1 } : {}),
+  })!;
 }
 
-/** True for a cursor this module wrote; a key cursor (an index position) is not one. */
-export function isWalkCursor(cursor: string | undefined): boolean {
-  if (!cursor) return false;
-  return decodeKey(cursor)?.w === 1;
-}
-
-export function decodeWalk(cursor: string | undefined): WalkCursor {
-  if (!cursor) return { i: 0 };
+export function decodeWalk(cursor: string | undefined): WalkCursor | undefined {
+  if (!cursor) return undefined;
   const key = decodeKey(cursor) ?? {};
-  const allowed = new Set(['w', 'i', 'o', 'c']);
-  const nonNegInt = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+  const allowed = new Set(['w', 'k', 'id', 'o', 'x']);
   const valid =
-    key.w === 1 && nonNegInt(key.i) &&
-    (key.o === undefined || nonNegInt(key.o)) &&
-    (key.c === undefined || typeof key.c === 'string') &&
+    key.w === 1 && typeof key.k === 'string' && typeof key.id === 'string' && key.id.length > 0 &&
+    (key.o === undefined || (typeof key.o === 'number' && Number.isInteger(key.o) && key.o > 0)) &&
+    (key.x === undefined || key.x === 1) &&
+    !(key.o !== undefined && key.x !== undefined) &&
     Object.keys(key).every((k) => allowed.has(k));
   if (!valid) throw new BadRequestException('Invalid cursor');
-  return { i: key.i as number, o: key.o as number | undefined, c: key.c as string | undefined };
+  return { k: key.k as string, id: key.id as string, o: key.o as number | undefined, x: key.x === 1 };
+}
+
+/** The first subject the walk reads from `cursor` on, and how many of its rows to skip. */
+export function resumeAt(subjects: readonly MatchedStudent[], cursor: WalkCursor | undefined): { index: number; offset: number } {
+  if (!cursor) return { index: 0, offset: 0 };
+  const at = { key: cursor.k, id: cursor.id };
+  const index = subjects.findIndex((s) => {
+    const c = compareWalkKeys(s, at);
+    return cursor.x ? c > 0 : c >= 0;
+  });
+  if (index === -1) return { index: subjects.length, offset: 0 };
+  return { index, offset: !cursor.x && subjects[index].id === cursor.id ? cursor.o ?? 0 : 0 };
+}
+
+export interface WalkSubject<R> extends MatchedStudent {
+  /** The subject's rows, in a stable order. */
+  rows: () => Promise<R[]>;
+}
+
+/**
+ * Up to `limit` rows from `subjects` in order, the first skipping `offset`
+ * rows. `moreAfter` says whether subjects past the given ones exist. The
+ * cursor names the subject to resume at; hasMore always carries one.
+ */
+export async function walkSubjects<R>(
+  subjects: readonly WalkSubject<R>[],
+  offset: number,
+  limit: number,
+  moreAfter: boolean,
+): Promise<{ items: R[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
+  const items: R[] = [];
+  let skip = offset;
+  for (const subject of subjects) {
+    const rows = await subject.rows();
+    const take = rows.slice(skip, skip + (limit - items.length));
+    items.push(...take);
+    if (skip + take.length < rows.length) {
+      return { items, lastEvaluatedKey: encodeWalk({ k: subject.key, id: subject.id, o: skip + take.length }), hasMore: true };
+    }
+    skip = 0;
+    if (items.length >= limit && subject !== subjects[subjects.length - 1]) {
+      return { items, lastEvaluatedKey: encodeWalk({ k: subject.key, id: subject.id, x: true }), hasMore: true };
+    }
+  }
+  const last = subjects[subjects.length - 1];
+  if (!moreAfter || !last) return { items, hasMore: false };
+  return {
+    items,
+    lastEvaluatedKey: encodeWalk({ k: last.key, id: last.id, x: true }),
+    hasMore: true,
+    ...(items.length < limit ? { partial: true } : {}),
+  };
 }

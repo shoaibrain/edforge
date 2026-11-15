@@ -31,7 +31,7 @@ import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { billingAccountEntityToDto } from '../common/mappers/billing-account.mapper';
 import { localIsoDate } from '../common/utils/local-date.util';
 import { clampLimit, searchTerm } from '@app/common-utils';
-import { decodeWalk, encodeWalk, matchStudents, searchableStudents } from '../common/search/finance-search';
+import { decodeWalk, encodeWalk, matchStudents, resumeAt, searchableStudents } from '../common/search/finance-search';
 import type {
   BillingAccount,
   StudentAccountSummary,
@@ -280,8 +280,8 @@ export class StudentAccountsService {
 
   /**
    * Accounts of the students whose name or student number matches `term`:
-   * matched on the school roster, then read by key in roster name order.
-   * The cursor is the position in that matched list.
+   * matched on the school roster and billing-account names, then read by key
+   * in name order. The cursor is the last student examined, by name and id.
    */
   private async searchAccounts(
     schoolId: string,
@@ -290,7 +290,7 @@ export class StudentAccountsService {
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
     options: { hasOutstandingBalance?: boolean; limit: number; cursor?: string },
   ): Promise<{ items: BillingAccount[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
-    const studentIds = matchStudents(
+    const students = matchStudents(
       await searchableStudents(
         () => this.identityClient.getStudentDirectoryBySchool(schoolId, context),
         this.dynamoDBClient, client, context.tenantId, schoolId,
@@ -298,27 +298,28 @@ export class StudentAccountsService {
       term,
     );
     const items: BillingAccountEntity[] = [];
-    let next = decodeWalk(options.cursor).i;
+    let next = resumeAt(students, decodeWalk(options.cursor)).index;
     let examined = 0;
-    while (items.length < options.limit && next < studentIds.length && examined < ACCOUNT_SEARCH_MAX_EXAMINED) {
-      const chunk = studentIds.slice(next, next + ACCOUNT_SEARCH_CHUNK);
+    while (items.length < options.limit && next < students.length && examined < ACCOUNT_SEARCH_MAX_EXAMINED) {
+      const chunk = students.slice(next, next + ACCOUNT_SEARCH_CHUNK);
       const rows = await this.dynamoDBClient.batchGetItems<BillingAccountEntity>(
         client,
-        chunk.map(id => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.billingAccount(schoolId, id) })),
+        chunk.map(s => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.billingAccount(schoolId, s.id) })),
       );
       const byStudent = new Map(rows.map(r => [r.studentId, r]));
-      for (const id of chunk) {
+      for (const s of chunk) {
         next += 1;
         examined += 1;
-        const account = byStudent.get(id);
+        const account = byStudent.get(s.id);
         if (account && (!options.hasOutstandingBalance || (account.balance ?? 0) > 0)) items.push(account);
         if (items.length >= options.limit) break;
       }
     }
-    const hasMore = next < studentIds.length;
+    const hasMore = next < students.length;
+    const last = students[next - 1];
     return {
       items: await this.enrichWithStudentDirectory(items.map(billingAccountEntityToDto), schoolId, context),
-      lastEvaluatedKey: hasMore ? encodeWalk({ i: next }) : undefined,
+      lastEvaluatedKey: hasMore && last ? encodeWalk({ k: last.key, id: last.id, x: true }) : undefined,
       hasMore,
       ...(hasMore && items.length < options.limit ? { partial: true } : {}),
     };

@@ -365,7 +365,7 @@ export class AgreementsService {
           this.dynamoDBClient, client, context.tenantId, schoolId,
         ),
         term,
-      ))
+      ).map((m) => m.id))
       : undefined;
     if (matched && matched.size === 0) return { items: [], hasMore: false };
 

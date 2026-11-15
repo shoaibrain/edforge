@@ -48,7 +48,8 @@ import { paymentEntityToDto } from '../common/mappers/payment.mapper';
 import { clampLimit, QUERY_PAGE_SIZE, searchTerm } from '@app/common-utils';
 import { queryGSIMatches } from '../common/services/query-gsi-matches';
 import {
-  decodeWalk, encodeWalk, matchStudents, numberSearch, searchableStudents, SEARCH_STUDENTS_PER_REQUEST,
+  compareWalkKeys, decodeWalk, matchStudents, numberSearch, resumeAt, searchableStudents, SEARCH_STUDENTS_PER_REQUEST,
+  walkSubjects, type MatchedStudent,
 } from '../common/search/finance-search';
 import type {
   Payment,
@@ -101,8 +102,7 @@ function previousBalanceStudentIds(payment: Pick<PaymentEntity, 'applications' |
   return [...new Set(ids)];
 }
 
-/** Invoices an `INV…` payment search reads, and the most of a student's GSI2 a search reads per range. */
-const PAYMENT_SEARCH_MAX_INVOICES = 50;
+/** The most of a student's GSI2 a payment search reads per range. */
 const STUDENT_PAYMENT_MAX_PAGES = 10;
 
 export interface PaymentListOptions {
@@ -155,11 +155,23 @@ function paymentListFilter(options: { status?: string; gateway?: string; gradeLe
   };
 }
 
-/** The lowest `rank` among the students a payment names (its own, its previous-balance legs, its invoices'). */
-function firstOwner(p: PaymentEntity, targets: PaymentTarget[] | undefined, rank: Map<string, number>): number {
-  const owners = [p.studentId, ...previousBalanceStudentIds(p), ...(targets ?? []).map(t => t.studentId)];
-  const ranks = owners.map(id => (id ? rank.get(id) : undefined)).filter((r): r is number => r !== undefined);
-  return ranks.length ? Math.min(...ranks) : Number.MAX_SAFE_INTEGER;
+/** Every student a payment names: its own, its previous-balance legs', its invoices'. */
+function paymentStudentIds(p: PaymentEntity, targets: PaymentTarget[] | undefined): string[] {
+  return [...new Set([p.studentId, ...previousBalanceStudentIds(p), ...(targets ?? []).map(t => t.studentId)]
+    .filter((id): id is string => !!id))];
+}
+
+/** The first of `subjects` in walk order, ignoring absent ones. */
+function firstInOrder<T extends MatchedStudent>(subjects: Array<T | undefined>): T | undefined {
+  return subjects.filter((s): s is T => !!s).sort(compareWalkKeys)[0];
+}
+
+interface PaymentWalkPage {
+  items: PaymentEntity[];
+  targets: (PaymentTarget[] | undefined)[];
+  lastEvaluatedKey?: string;
+  hasMore: boolean;
+  partial?: boolean;
 }
 
 /** The CSV Invoice # cell: the invoice number or "N invoices", and/or "Previous balance" or "N previous balances". */
@@ -1375,17 +1387,7 @@ export class PaymentsService {
         { skPrefix: GSIKeyBuilder.receiptNumber(number.prefix), ...filter.expression, limit, cursor: options.cursor },
       );
     } else if (number?.kind === 'invoice') {
-      const invoices = await queryGSIMatches<InvoiceEntity>(
-        this.dynamoDBClient, client, 'GSI3', GSIKeyBuilder.invoiceLookup(context.tenantId, schoolId),
-        { skPrefix: GSIKeyBuilder.invoiceNumber(number.prefix), limit: PAYMENT_SEARCH_MAX_INVOICES },
-      );
-      const invoiceIds = new Set(invoices.items.map(i => i.invoiceId));
-      const touches = (p: PaymentEntity) =>
-        (!!p.invoiceId && invoiceIds.has(p.invoiceId)) || (p.applicationInvoiceIds ?? []).some(id => invoiceIds.has(id));
-      page = await this.paymentsOfStudents(
-        schoolId, [...new Set(invoices.items.map(i => i.studentId))], context, client,
-        p => filter.match(p) && touches(p), limit, options.cursor,
-      );
+      page = await this.paymentsOfInvoices(schoolId, number.prefix, context, client, filter.match, limit, options.cursor);
     } else if (term) {
       const students = matchStudents(
         await searchableStudents(
@@ -1416,56 +1418,98 @@ export class PaymentsService {
   }
 
   /**
-   * Up to `limit` payments of `studentIds`, student by student in that order,
-   * newest first within each, read by key: the student's GSI2 `PAYMENT#` rows
-   * (single-target payments, pending ones included) and the paymentIds of its
-   * `payment` ledger entries (every completed shape: previous balance, family,
-   * siblings), then the payment rows of this school. A payment that touches
-   * several of the students is listed once, under the first of them. At most
-   * SEARCH_STUDENTS_PER_REQUEST students per request; the cursor is the next
-   * student and how many of its payments were already returned.
+   * Up to `limit` payments of the matched `students`, student by student in
+   * name order, newest first within each, read by key (`studentPayments`). A
+   * payment that touches several matched students is listed once, under the
+   * first of them in that order. At most SEARCH_STUDENTS_PER_REQUEST students
+   * per request; the cursor names the student to resume at by name and id.
    */
   private async paymentsOfStudents(
     schoolId: string,
-    studentIds: string[],
+    students: MatchedStudent[],
     context: RequestContext,
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
     match: (p: PaymentEntity) => boolean,
     limit: number,
     cursor: string | undefined,
-  ): Promise<{ items: PaymentEntity[]; targets: (PaymentTarget[] | undefined)[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
-    const rank = new Map(studentIds.map((id, k) => [id, k]));
+  ): Promise<PaymentWalkPage> {
+    const byId = new Map(students.map(s => [s.id, s]));
+    const { index, offset } = resumeAt(students, decodeWalk(cursor));
+    const slice = students.slice(index, index + SEARCH_STUDENTS_PER_REQUEST);
+    const walked = await walkSubjects(
+      slice.map(student => ({
+        ...student,
+        rows: () => this.paymentsWithTargets(schoolId, student.id, context, client, (p, t) => {
+          if (!match(p)) return false;
+          const first = firstInOrder(paymentStudentIds(p, t).map(id => byId.get(id)));
+          return !first || first.id === student.id;
+        }),
+      })),
+      offset,
+      limit,
+      index + slice.length < students.length,
+    );
+    return { ...walked, items: walked.items.map(r => r.p), targets: walked.items.map(r => r.t) };
+  }
+
+  /**
+   * Up to `limit` payments touching the school's invoices whose number starts
+   * with `prefix`, invoice by invoice in number order (GSI3 INVNUM#). A
+   * payment on several such invoices is listed once, under the first. The
+   * cursor names the invoice to resume at by number and id.
+   */
+  private async paymentsOfInvoices(
+    schoolId: string,
+    prefix: string,
+    context: RequestContext,
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    match: (p: PaymentEntity) => boolean,
+    limit: number,
+    cursor: string | undefined,
+  ): Promise<PaymentWalkPage> {
     const walk = decodeWalk(cursor);
-    let next = walk.i;
-    let offset = walk.o ?? 0;
-    const items: PaymentEntity[] = [];
-    const targets: (PaymentTarget[] | undefined)[] = [];
-    for (let read = 0; items.length < limit && next < studentIds.length && read < SEARCH_STUDENTS_PER_REQUEST; read++) {
-      const candidates = (await this.studentPayments(schoolId, studentIds[next], context, client)).filter(match);
-      const resolved = await this.resolveTargets(schoolId, candidates, context);
-      const own = candidates
-        .map((p, k) => ({ p, t: resolved[k] }))
-        .filter(({ p, t }) => firstOwner(p, t, rank) >= next);
-      const take = own.slice(offset, offset + (limit - items.length));
-      for (const { p, t } of take) {
-        items.push(p);
-        targets.push(t);
-      }
-      if (offset + take.length < own.length) {
-        offset += take.length;
-        break;
-      }
-      next += 1;
-      offset = 0;
-    }
-    const hasMore = next < studentIds.length;
-    return {
-      items,
-      targets,
-      lastEvaluatedKey: hasMore ? encodeWalk({ i: next, o: offset }) : undefined,
-      hasMore,
-      ...(hasMore && items.length < limit ? { partial: true } : {}),
-    };
+    const lower = GSIKeyBuilder.invoiceNumber(walk ? walk.k : prefix);
+    const upper = GSIKeyBuilder.invoiceNumber(`${prefix}\uffff`);
+    if (walk && !walk.k.startsWith(prefix)) throw new BadRequestException('Invalid cursor');
+    const read = await this.dynamoDBClient.queryGSI<InvoiceEntity>(
+      client, 'GSI3', GSIKeyBuilder.invoiceLookup(context.tenantId, schoolId), undefined, 'begins_with',
+      undefined, undefined, undefined, SEARCH_STUDENTS_PER_REQUEST + 5, true, undefined, { lower, upper },
+    );
+    const invoices = read.items.map(inv => ({ id: inv.invoiceId, key: inv.invoiceNumber, inv }));
+    const { index, offset } = resumeAt(invoices, walk);
+    const slice = invoices.slice(index, index + SEARCH_STUDENTS_PER_REQUEST);
+    const owner = (t: PaymentTarget[] | undefined) => firstInOrder(
+      (t ?? []).flatMap(x => (x.kind === 'invoice' && x.invoiceNumber.startsWith(prefix) ? [{ id: x.invoiceId, key: x.invoiceNumber }] : [])),
+    );
+    const walked = await walkSubjects(
+      slice.map(({ id, key, inv }) => ({
+        id,
+        key,
+        rows: () => this.paymentsWithTargets(schoolId, inv.studentId, context, client, (p, t) => {
+          if (!match(p)) return false;
+          if (p.invoiceId !== id && !(p.applicationInvoiceIds ?? []).includes(id)) return false;
+          const first = owner(t);
+          return !first || first.id === id;
+        }),
+      })),
+      offset,
+      limit,
+      index + slice.length < invoices.length || read.hasMore,
+    );
+    return { ...walked, items: walked.items.map(r => r.p), targets: walked.items.map(r => r.t) };
+  }
+
+  /** `studentPayments` with their resolved targets, kept where `keep` says. */
+  private async paymentsWithTargets(
+    schoolId: string,
+    studentId: string,
+    context: RequestContext,
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    keep: (p: PaymentEntity, t: PaymentTarget[] | undefined) => boolean,
+  ): Promise<Array<{ p: PaymentEntity; t: PaymentTarget[] | undefined }>> {
+    const payments = await this.studentPayments(schoolId, studentId, context, client);
+    const targets = await this.resolveTargets(schoolId, payments, context);
+    return payments.map((p, k) => ({ p, t: targets[k] })).filter(({ p, t }) => keep(p, t));
   }
 
   /** Every payment of this school that names `studentId`, newest first. */
