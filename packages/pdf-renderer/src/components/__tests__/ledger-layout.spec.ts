@@ -8,8 +8,10 @@ import {
   FLOOR_TEXT_WIDTH_PT,
   MIN_TEXT_WIDTH_PT,
   NUMERIC_BUDGET,
+  estimateHeaderHeight,
   estimateRowHeight,
   pageBreakLimits,
+  paginateLedger,
   planLedger,
   type LedgerColumn,
   type LedgerRow,
@@ -227,5 +229,68 @@ describe('pageBreakLimits', () => {
     expect(limits.unsplitRowMax).toBeLessThan(height - 60);
     expect(limits.keepWithFooterMax).toBeLessThan(0);
     expect(limits.keepFooterWhole).toBe(false);
+  });
+});
+
+describe('paginateLedger', () => {
+  const HEIGHT = contentHeightPt('A4', 'portrait', { top: 15, bottom: 15 });
+  const rowsOf = (n: number): LedgerRow[] =>
+    Array.from({ length: n }, (_, i) => ({
+      ...statementRow('1,500.00', undefined, `${i}.00`),
+      description: { primary: i % 4 === 0 ? `Tuition ${'and laboratory charges '.repeat(4)}${i}` : `Invoice ${i}` },
+    }));
+  const room = { firstPage: HEIGHT - 260, otherPages: HEIGHT, trailer: 300 };
+
+  it('puts every row on exactly one page, in order', () => {
+    const plan = planLedger(STATEMENT_COLUMNS, rowsOf(500), A4);
+    const pages = paginateLedger(plan, room);
+    expect(pages.length).toBeGreaterThan(10);
+    expect(pages.flat()).toEqual(plan.rows);
+    expect(pages.every((p) => p.length > 0)).toBe(true);
+  });
+
+  it('fills each page with no more rows than its estimated room', () => {
+    const plan = planLedger(STATEMENT_COLUMNS, rowsOf(500), A4);
+    const pages = paginateLedger(plan, room);
+    const header = estimateHeaderHeight(plan);
+    pages.forEach((p, i) => {
+      const used = p.reduce((h, row) => h + estimateRowHeight(plan, row) + 0.5, 0);
+      expect(used).toBeLessThanOrEqual((i === 0 ? room.firstPage : room.otherPages) - header);
+    });
+  });
+
+  it('leaves the last page room for the totals, with at least one row above them', () => {
+    for (let n = 1; n <= 120; n += 1) {
+      const plan = planLedger(STATEMENT_COLUMNS, rowsOf(n), A4);
+      const pages = paginateLedger(plan, room);
+      const last = pages[pages.length - 1];
+      const used = last.reduce((h, row) => h + estimateRowHeight(plan, row) + 0.5, 0);
+      expect(last.length).toBeGreaterThan(0);
+      const pageRoom = pages.length === 1 ? room.firstPage : room.otherPages;
+      if (last.length > 1) expect(used + room.trailer).toBeLessThanOrEqual(pageRoom - estimateHeaderHeight(plan));
+      expect(pages.flat()).toEqual(plan.rows);
+    }
+  });
+
+  it('moves only the last row to the totals page, so the page before stays full', () => {
+    const plan = planLedger(STATEMENT_COLUMNS, rowsOf(40), A4);
+    const pages = paginateLedger(plan, { firstPage: HEIGHT, otherPages: HEIGHT, trailer: HEIGHT - 120 });
+    expect(pages[pages.length - 1]).toHaveLength(1);
+  });
+
+  it('keeps a short table on one page, and the first page never empty', () => {
+    const plan = planLedger(STATEMENT_COLUMNS, rowsOf(3), A4);
+    expect(paginateLedger(plan, room)).toEqual([plan.rows]);
+    const crowded = paginateLedger(plan, { ...room, trailer: HEIGHT });
+    expect(crowded[0].length).toBeGreaterThan(0);
+    expect(crowded.flat()).toEqual(plan.rows);
+  });
+
+  it('gives a row taller than a page a page of its own rather than dropping it', () => {
+    const tall: LedgerRow = { ...statementRow('1.00'), description: { primary: 'word '.repeat(3000) } };
+    const plan = planLedger(STATEMENT_COLUMNS, [...rowsOf(2), tall, ...rowsOf(2)], A4);
+    const pages = paginateLedger(plan, room);
+    expect(pages.flat()).toEqual(plan.rows);
+    expect(pages.some((p) => p.length === 1 && p[0] === plan.rows[2])).toBe(true);
   });
 });

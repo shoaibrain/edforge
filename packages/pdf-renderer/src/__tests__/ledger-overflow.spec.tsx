@@ -353,6 +353,64 @@ describe('long statements across pages', () => {
     expect(allText).toContain('re-presented');
     expect(overflows(layout)).toEqual([]);
   }, 60_000);
+
+  describe('a statement long enough to be laid out one page of rows at a time', () => {
+    const LINES = 160;
+    const ledger = Array.from({ length: LINES }, (_, i) => {
+      const ref = String(i + 1).padStart(4, '0');
+      if (i % 9 === 4) return { date: '2026-11-11', description: `Line ${ref} ${HOSTILE_LEDGER[1].description}`, debit: 1000, credit: 0 };
+      if (i % 3 === 2) return { date: '2026-11-12', description: `Line ${ref} payment received in cash`, debit: 0, credit: 1500 };
+      return { date: '2026-11-10', description: `Line ${ref} monthly tuition`, debit: 1500, credit: 0 };
+    });
+    let layout: LayoutNode;
+    let pages: string[];
+
+    beforeAll(async () => {
+      layout = await layoutOf(StatementPdf as React.FC<never>, {
+        data: statementData(ledger),
+        template: statementDescriptor.defaults('PABSON', 'ne-NP'),
+        branding,
+        settings,
+      });
+      pages = [...Array(pageCount(layout)).keys()].map((p) => textsOnPage(layout, p));
+    }, 120_000);
+
+    it('prints every line exactly once across the pages', () => {
+      expect(pages.length).toBeGreaterThan(5);
+      const all = pages.join(' ');
+      for (let i = 1; i <= LINES; i += 1) {
+        const ref = `Line ${String(i).padStart(4, '0')} `;
+        expect(all.split(ref).length - 1).toBe(1);
+      }
+      const order = [...all.matchAll(/Line (\d{4}) /g)].map((m) => Number(m[1]));
+      expect(order).toEqual(Array.from({ length: LINES }, (_, i) => i + 1));
+    });
+
+    it('prints the totals once, on the last page, with a line above them', () => {
+      const withTotals = pages.flatMap((text, p) => (text.includes('Total due') ? [p] : []));
+      expect(withTotals).toEqual([pages.length - 1]);
+      expect(pages[pages.length - 1].split('Total due').length - 1).toBe(1);
+      expect(pages[pages.length - 1]).toContain(`Line ${String(LINES).padStart(4, '0')} `);
+    });
+
+    it('prints the letterhead and title on the first page, the column header on every page', () => {
+      expect(pages[0]).toContain('Saraswati Higher Secondary School');
+      pages.forEach((text, p) => {
+        if (p > 0) expect(text).not.toContain('Saraswati Higher Secondary School');
+        expect(text).toContain('Description');
+        expect(text).toContain('Balance');
+      });
+    });
+
+    it('fills the pages it plans, so no page is a spill of a few rows', () => {
+      const rowsPerPage = pages.map((text) => (text.match(/Line \d{4} /g) ?? []).length);
+      rowsPerPage.slice(1, -1).forEach((n) => expect(n).toBeGreaterThanOrEqual(10));
+    });
+
+    it('paints nothing outside its box', () => {
+      expect(overflows(layout)).toEqual([]);
+    });
+  });
 });
 
 describe('narrow and short pages', () => {
