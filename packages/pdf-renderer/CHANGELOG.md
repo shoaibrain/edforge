@@ -5,6 +5,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 
 ## [Unreleased]
 
+## [0.12.2] — prepared 2026-11-15 (publish is an owner action)
+
+Publish **after** `@aibrains/shared-types@0.96.0`: the dependency moves to
+`^0.96.0` so consumers keep a single shared-types copy. No rendering changes.
+
 ## [0.12.1] — prepared 2026-11-15 (publish is an owner action)
 
 Publish **after** `@aibrains/shared-types@0.95.0`: the dependency moves to
