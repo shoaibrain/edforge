@@ -53,7 +53,7 @@ import { School } from '../common/entities/school.entity';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
   clampLimit, decodeKey, decodeOffset, encodeKey,
-  QUERY_PAGE_SIZE, queryMatches, TABLE_KEY_NAMES, tableItemKey,
+  QUERY_PAGE_SIZE, queryMatches, TABLE_KEY_NAMES, tableItemKey, normalizeSearch, searchTerm,
 } from '@app/common-utils';
 import { StaffRole } from '../common/entities/staff.entity';
 import type {
@@ -949,7 +949,7 @@ export class UsersService {
       if (filters.globalRole) {
         filtered = filtered.filter(u => u.globalRole === filters.globalRole);
       }
-      const schoolTerm = normalizeUserSearch(filters.search);
+      const schoolTerm = searchTerm(filters.search);
       if (schoolTerm) {
         filtered = filtered.filter(u => userMatchesSearch(u, schoolTerm));
       }
@@ -1004,7 +1004,7 @@ export class UsersService {
     limit: number,
     cursor: string | undefined,
   ): Promise<PaginatedResult<UserResponseDto>> {
-    const term = normalizeUserSearch(search);
+    const term = searchTerm(search);
     const page = await queryMatches<User>({
       read: async (startKey, pageSize) => {
         const r = await this.dynamoDBClient.query<User>(
@@ -1388,9 +1388,6 @@ export class UsersService {
 // reads in smaller pages than a search does.
 const UNSEARCHED_READ_PAGE_SIZE = 100;
 
-function normalizeUserSearch(value: string | undefined): string {
-  return (value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
-}
 
 /** Whether `user` matches an already-normalised term on email, name parts, full name or display name. */
 export function userMatchesSearch(
@@ -1403,5 +1400,5 @@ export function userMatchesSearch(
     user.lastName,
     `${user.firstName ?? ''} ${user.lastName ?? ''}`,
     user.displayName,
-  ].some(candidate => normalizeUserSearch(candidate).includes(term));
+  ].some(candidate => normalizeSearch(candidate).includes(term));
 }

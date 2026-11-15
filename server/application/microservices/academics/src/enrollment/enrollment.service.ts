@@ -21,6 +21,7 @@ import {
   createEnrollmentEntity,
 } from '../common/entities/enrollment.entity';
 import { Student } from '../common/entities/student.entity';
+import { studentMatchesSearch } from '../students/student-search';
 import { SectionEnrollment } from '../common/entities/section-enrollment.entity';
 import { 
   EntityKeyBuilder, 
@@ -45,7 +46,7 @@ import {
 import { validateTransition } from '../common/utils/enrollment-state-machine';
 import {
   clampLimit, decodeKey, encodeKey, gsiItemKey, gsiKeyNames,
-  queryMatches,
+  matchesSearch, queryMatches, searchTerm,
 } from '@app/common-utils';
 
 @Injectable()
@@ -509,6 +510,8 @@ export class EnrollmentService {
     filters?: {
       gradeLevel?: string;
       status?: string;
+      /** Student name or number, case- and diacritic-insensitive substring. */
+      search?: string;
     }
   ): Promise<PaginatedResult<EnrollmentResponseDto>> {
     this.logger.debug(`listEnrollments: entry, schoolId=${schoolId}, yearId=${academicYearId}, limit=${limit}, filters=${JSON.stringify({ gradeLevel: filters?.gradeLevel, status: filters?.status })}`);
@@ -554,34 +557,51 @@ export class EnrollmentService {
         startKey,
       );
 
+    const term = searchTerm(filters?.search);
+    const inScope = scope.type === 'school' ? undefined : new Set(scope.studentIds ?? []);
+    if (inScope && inScope.size === 0) {
+      return { items: [], lastEvaluatedKey: undefined, hasMore: false };
+    }
+
     let pagedItems: Enrollment[];
     let nextKey: string | undefined;
     let hasMore: boolean;
-    if (scope.type === 'school') {
+    let partial = false;
+    if (!inScope && !term) {
       const result = await readPage(exclusiveStartKey, pageLimit);
       pagedItems = result.items;
       nextKey = result.lastEvaluatedKey;
       hasMore = result.hasMore;
     } else {
-      // Limit applies before the scope check; read on until `limit` rows are
-      // in scope and resume after the last one returned.
-      const inScope = new Set(scope.studentIds ?? []);
-      if (inScope.size === 0) {
-        return { items: [], lastEvaluatedKey: undefined, hasMore: false };
-      }
+      // Limit applies before the scope check and the in-memory search; read
+      // on until `limit` rows match and resume after the last one returned.
+      // A search matches the student record (all name parts, student number)
+      // and falls back to the enrollment's own name snapshot.
+      const students = new Map<string, Student>();
       const page = await queryMatches<Enrollment>({
         read: async (startKey, pageSize) => {
           const result = await readPage(startKey, pageSize);
+          if (term) await this.loadStudents(client, context.tenantId, result.items, students);
           return { items: result.items, lastEvaluatedKey: decodeKey(result.lastEvaluatedKey) };
         },
         keyOf: (e) => gsiItemKey('GSI1', e),
-        match: (e) => !!e.studentId && inScope.has(e.studentId),
+        match: (e) => {
+          if (inScope && !(e.studentId && inScope.has(e.studentId))) return false;
+          if (!term) return true;
+          const student = students.get(e.studentId);
+          return student ? studentMatchesSearch(student, term) : matchesSearch(term, e.studentName);
+        },
         limit: pageLimit,
         startKey: exclusiveStartKey,
-              });
+      });
       pagedItems = page.items;
       nextKey = encodeKey(page.lastEvaluatedKey);
       hasMore = page.hasMore;
+      partial = page.partial;
+      for (const e of pagedItems) {
+        const student = students.get(e.studentId);
+        if (!e.studentName && student) e.studentName = `${student.firstName} ${student.lastName}`;
+      }
     }
 
     // Hydrate student names for enrollments missing denormalized studentName
@@ -607,7 +627,24 @@ export class EnrollmentService {
       items: pagedItems.map(e => this.toEnrollmentResponse(e)),
       lastEvaluatedKey: nextKey,
       hasMore,
+      ...(partial ? { partial } : {}),
     };
+  }
+
+  /** Student rows for `enrollments` not yet in `into`, read by key. */
+  private async loadStudents(
+    client: DynamoDBDocumentClient,
+    tenantId: string,
+    enrollments: Enrollment[],
+    into: Map<string, Student>,
+  ): Promise<void> {
+    const ids = [...new Set(enrollments.map(e => e.studentId).filter(id => id && !into.has(id)))];
+    if (ids.length === 0) return;
+    const rows = await this.dynamoDBClient.batchGetItems<Student>(
+      client,
+      ids.map(id => ({ tenantId, entityKey: EntityKeyBuilder.student(id) })),
+    );
+    for (const row of rows) into.set(row.studentId, row);
   }
 
   /**

@@ -56,9 +56,10 @@ import { StudentIdService } from './student-id.service';
 import { IemisImportJobsService } from './iemis-import-jobs.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { normalizeGender } from '../common/utils/import-normalize';
+import { studentMatchesSearch } from './student-search';
 import {
   clampLimit, decodeKey, decodeOffset, encodeKey, gsiItemKey, gsiKeyNames,
-  queryMatches,
+  queryMatches, searchTerm as toSearchTerm,
 } from '@app/common-utils';
 import {
   transformIemisRow,
@@ -428,7 +429,7 @@ export class StudentsService {
     const pageLimit = clampLimit(limit);
 
     if (scope.type === 'student' && scope.studentIds?.length) {
-      const linkedTerm = normalizeForSearch(filters?.search);
+      const linkedTerm = toSearchTerm(filters?.search);
       const linked: Student[] = [];
       for (const sid of scope.studentIds) {
         const s = await this.dynamoDBClient.getItem<Student>(
@@ -467,7 +468,7 @@ export class StudentsService {
       expressionValues[':status'] = filters.status;
     }
 
-    const searchTerm = normalizeForSearch(filters?.search);
+    const searchTerm = toSearchTerm(filters?.search);
 
     // A grade or status filter applies after Limit, so it reads through the
     // filling path below too.
@@ -2102,28 +2103,3 @@ export class StudentsService {
   }
 }
 
-function normalizeForSearch(value: string | undefined): string {
-  return (value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
-}
-
-/**
- * Whether `student` matches an already-normalised search term.
- *
- * The term may be a full name ("abishek kumar", "abishek thakur"), so it is
- * compared with the joined name as well as each part. Stored names are
- * normalised the same way: imported rows carry padded parts, and a field typed
- * as required can still be absent at runtime — which must not fail the whole
- * school's search.
- */
-export function studentMatchesSearch(
-  student: Pick<Student, 'firstName' | 'middleName' | 'lastName' | 'studentNumber'>,
-  term: string,
-): boolean {
-  return [
-    student.firstName,
-    student.lastName,
-    student.studentNumber,
-    buildFullName(student),
-    `${student.firstName ?? ''} ${student.lastName ?? ''}`,
-  ].some(candidate => normalizeForSearch(candidate).includes(term));
-}
