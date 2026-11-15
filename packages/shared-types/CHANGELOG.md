@@ -6,6 +6,17 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.95.0] — prepared 2026-11-15 (publish is an owner action)
+
+Consumers on `^0.94.0` must bump: a caret on 0.x does not cross minors.
+
+### Added (finance Sprint 11 Phase 1)
+- `paymentTargetSchema` / `PaymentTarget`: what a payment went to, resolved by the server — an invoice (`kind: 'invoice'`, with number, student and amount) or a student's previous balance (`kind: 'previous_balance'`, with student, optional `asOf` and amount). Response-only.
+- Payment response `targets` (optional, in application order) and `studentId` (when the payment touched exactly one student). Clients fall back to `studentName` / `invoiceNumber` when `targets` is absent.
+
+### Changed
+- Payment response `invoiceNumber` is now nullable: null when the payment went to no invoice or to several.
+
 ## [0.94.0] — prepared 2026-11-14 (publish is an owner action)
 
 The registry's latest is 0.93.0, published before most of the finance hardening
