@@ -10,7 +10,8 @@
  * Permissions: EVERY route — including reads — requires `billing:manage`
  * (owner decision FB-2.0b, 2026-07-04: negotiated pricing is sensitive;
  * `billing:view` alone does NOT expose agreement terms). Do NOT "fix"
- * reads down to billing:view.
+ * reads down to billing:view. The one exception is the redacted student
+ * summary (AG-D7): finance staff + billing:view.
  *
  * Feature flag: BillingAgreementsFlagGuard 404s every route when
  * `BILLING_AGREEMENTS_ENABLED === 'false'`.
@@ -46,7 +47,13 @@ import {
   UpdateBillingAgreementDtoZ,
 } from '../common/dto/zod-dtos';
 import { buildRequestContext } from '../common/entities/base.entity';
-import type { AgreementStatus, BillingAgreement } from '@aibrains/shared-types';
+import type {
+  AgreementStatus,
+  BillingAgreement,
+  BillingAgreementDetail,
+  BillingAgreementListCounts,
+  StudentAgreementSummaryResponse,
+} from '@aibrains/shared-types';
 
 @Controller('finance/schools/:schoolId/agreements')
 @UseGuards(JwtAuthGuard, BillingAgreementsFlagGuard)
@@ -81,7 +88,13 @@ export class AgreementsController {
     @Req() req: Request,
     // A student name or number; matches agreements naming that student.
     @Query('search') search?: string,
-  ): Promise<{ items: BillingAgreement[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
+  ): Promise<{
+    items: BillingAgreement[];
+    lastEvaluatedKey?: string;
+    hasMore: boolean;
+    partial?: boolean;
+    summary?: BillingAgreementListCounts;
+  }> {
     const context = buildRequestContext(tenant, req, schoolId);
     return this.agreementsService.list(schoolId, context, {
       status,
@@ -101,9 +114,9 @@ export class AgreementsController {
     @Param('agreementId') agreementId: string,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
-  ): Promise<BillingAgreement> {
+  ): Promise<BillingAgreementDetail> {
     const context = buildRequestContext(tenant, req, schoolId);
-    return this.agreementsService.get(schoolId, agreementId, context);
+    return this.agreementsService.getDetail(schoolId, agreementId, context);
   }
 
   @Get(':agreementId/versions')
@@ -193,5 +206,28 @@ export class StudentAgreementsController {
     }
     const context = buildRequestContext(tenant, req, schoolId);
     return this.agreementsService.listForStudent(studentId, schoolId, context, { status });
+  }
+
+  /**
+   * FIN-AG.10 — GET /finance/students/:studentId/agreements/summary?schoolId=
+   * AG-D7: finance staff AND billing:view (Staff, Parent and Student also
+   * hold billing:view, so FinanceStaffGuard is what keeps them out). The
+   * response is redacted to this student's share; full terms stay at
+   * billing:manage on the route above.
+   */
+  @Get('summary')
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
+  @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
+  async summaryForStudent(
+    @Param('studentId') studentId: string,
+    @Query('schoolId') schoolId: string,
+    @TenantCredentials() tenant: any,
+    @Req() req: Request,
+  ): Promise<StudentAgreementSummaryResponse> {
+    if (!schoolId) {
+      throw new BadRequestException('schoolId query parameter is required');
+    }
+    const context = buildRequestContext(tenant, req, schoolId);
+    return this.agreementsService.getStudentSummary(studentId, schoolId, context);
   }
 }

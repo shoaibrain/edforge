@@ -50,6 +50,8 @@ export type FinanceEntityType =
   | 'AGREEMENT_ACTIVE_LOCK'
   // EPIC-FB BH-1.1 (epic §3.6 R11) — per-term duplicate-billing lock:
   | 'AGREEMENT_TERM_LOCK'
+  // FIN-AG.12 — durable agreement lifecycle audit:
+  | 'AGREEMENT_AUDIT'
   // LILI-BUG #501 — per-payment idempotency sentinel:
   | 'PAYMENT_IDEMPOTENCY'
   | 'REFUND_IDEMPOTENCY'
@@ -235,6 +237,14 @@ export const EntityKeyBuilder = {
     agreementChainId: string,
   ): string =>
     `AGREEMENT_TERM_LOCK#${schoolId}#${studentId}#${agreementChainId}`,
+
+  /**
+   * FIN-AG.12 — prefix of an agreement chain's lifecycle audit rows; the
+   * full key appends `{occurredAt}#{auditId}`, so a prefix query reads the
+   * chain's history in time order.
+   */
+  agreementAuditPrefix: (schoolId: string, agreementChainId: string): string =>
+    `AGREEMENT_AUDIT#${schoolId}#${agreementChainId}#`,
 
   /**
    * Active-export sentinel (Sprint §5d MVP.5). One row per school —
