@@ -1976,7 +1976,8 @@ export class InvoicesService {
     opts: InvoicePlanOptions = {},
   ): Promise<InvoicePlan> {
     assertNoReceivableLines(dto.customLineItems);
-    if (mode === 'generate') assertOverrideReason(dto);
+    // A preview refuses an unexplained override too, so it never shows a bill generation would reject.
+    assertOverrideReason(dto);
 
     const blockers: InvoiceBlocker[] = [];
     const notices: InvoiceNotice[] = [];
