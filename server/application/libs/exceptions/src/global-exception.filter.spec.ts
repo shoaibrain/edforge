@@ -168,6 +168,31 @@ describe('GlobalExceptionFilter', () => {
       );
     });
 
+    it('promotes a custom issue\'s params.code to the response code and message', () => {
+      const parsed = z
+        .object({ effectiveFrom: z.string() })
+        .superRefine((v, ctx) =>
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['effectiveFrom'],
+            message: `effectiveFrom ${v.effectiveFrom} is not a supported date.`,
+            params: { code: 'AGREEMENT_DATE_OUT_OF_RANGE' },
+          }),
+        )
+        .safeParse({ effectiveFrom: '2083-07-23' });
+      if (parsed.success) throw new Error('fixture must fail validation');
+      const { status, body } = runFilter(new ZodValidationException(parsed.error));
+
+      expect(status).toBe(400);
+      expect(body).toMatchObject({
+        statusCode: 400,
+        errorCode: 'BAD_REQUEST',
+        code: 'AGREEMENT_DATE_OUT_OF_RANGE',
+        message: 'effectiveFrom 2083-07-23 is not a supported date.',
+        errors: [expect.objectContaining({ path: ['effectiveFrom'], code: 'custom' })],
+      });
+    });
+
     it('keeps the BusinessException shape (errorCode + details)', () => {
       const { status, body } = runFilter(
         new BusinessException('EMIS code required', 400, 'EMIS_CODE_REQUIRED', { country: 'NPL' }),

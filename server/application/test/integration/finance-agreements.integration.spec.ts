@@ -185,6 +185,7 @@ describe('FB-2.7 — agreement lifecycle against local DynamoDB', () => {
         gradeLevel: '5',
       })),
       getStudentFamily: jest.fn().mockResolvedValue({ family: null }),
+      getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
     } as any;
 
     const eventsStub = {

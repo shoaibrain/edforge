@@ -716,12 +716,25 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     else expect(lock).toBeUndefined();
   });
 
-  it.failing('T26 [FIN-AG.1] a BS date typed as AD is refused with AGREEMENT_DATE_OUT_OF_RANGE and nothing is written', async () => {
+  it('T26 [FIN-AG.1] a BS date typed as AD is refused with AGREEMENT_DATE_OUT_OF_RANGE and nothing is written', async () => {
     const s = await scenario();
     await expect(s.createG({ effectiveFrom: '2083-07-23', effectiveTo: '2083-12-30' })).rejects.toMatchObject({
       response: { code: 'AGREEMENT_DATE_OUT_OF_RANGE' },
     });
     expect(await rowsWithPrefix(`AGREEMENT#${s.school}#`)).toEqual([]);
+    expect(await rowsWithPrefix(`AGREEMENT_MEMBER#${s.school}#`)).toEqual([]);
+  });
+
+  it('T26 [FIN-AG.1] a draft stored with BS-typed dates cannot activate; its title can still be fixed', async () => {
+    const s = await scenario();
+    const draft = await s.createG();
+    await restampDates(s, draft, '2083-07-23', '2083-12-30');
+    await expect(agreements.activate(s.school, draft.id, { version: draft.version } as any, s.ctx)).rejects.toMatchObject({
+      response: { code: 'AGREEMENT_DATE_OUT_OF_RANGE', field: 'effectiveFrom' },
+    });
+    expect(await row(EntityKeyBuilder.agreementActiveLock(s.school, s.a1))).toBeUndefined();
+    await expect(agreements.update(s.school, draft.id, { version: draft.version, title: 'Dates to fix' } as any, s.ctx))
+      .resolves.toMatchObject({ title: 'Dates to fix' });
   });
 
   // ── T32–T33: statement, receipt, flag off ───────────────────────────────

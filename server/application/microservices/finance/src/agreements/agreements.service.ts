@@ -52,9 +52,12 @@ import {
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import { billingAgreementEntityToDto } from '../common/mappers/billing-agreement.mapper';
 import { FinanceErrors } from '../common/errors/finance-errors';
+import { localIsoDate } from '../common/utils/local-date.util';
 import type { ActivateAgreementDtoZ, CancelAgreementDtoZ } from '../common/dto/zod-dtos';
 import { AuditLoggerService, AuditAction } from '@app/logger';
+import { agreementDateRefusal, agreementDateWarnings } from '@aibrains/shared-types';
 import type {
+  AgreementDateWarning,
   AgreementStatus,
   BillingAgreement,
   CreateBillingAgreementDto,
@@ -99,9 +102,13 @@ export function assertAgreementInvariants(a: {
   coveredFeeTypes?: string[];
 }): void {
   if (a.effectiveFrom >= a.effectiveTo) {
-    throw new BadRequestException(
-      `effectiveFrom (${a.effectiveFrom}) must be strictly before effectiveTo (${a.effectiveTo}).`,
-    );
+    throw new BadRequestException({
+      code: FinanceErrors.AGREEMENT_DATE_ORDER,
+      message: `effectiveFrom (${a.effectiveFrom}) must be strictly before effectiveTo (${a.effectiveTo}).`,
+      field: 'effectiveTo',
+      effectiveFrom: a.effectiveFrom,
+      effectiveTo: a.effectiveTo,
+    });
   }
   if (a.terms.agreementType !== a.agreementType) {
     throw new BadRequestException(
@@ -187,6 +194,40 @@ export function assertAgreementInvariants(a: {
   }
 }
 
+/**
+ * FIN-AG.1 (AG-D8): refuse a term that breaks a hard date rule (400 with the
+ * rule's code), and hold one more than two years from the school's today
+ * until the caller acknowledges it (409 AGREEMENT_DATE_WARNING). Returns the
+ * acknowledged warnings for the audit line.
+ */
+export function assertAgreementDates(
+  a: { effectiveFrom: string; effectiveTo: string },
+  today: string,
+  acknowledgeDateWarning: boolean | undefined,
+): AgreementDateWarning[] {
+  const refusal = agreementDateRefusal(a, today);
+  if (refusal) {
+    throw new BadRequestException({
+      code: refusal.code,
+      message: refusal.message,
+      field: refusal.field,
+      effectiveFrom: a.effectiveFrom,
+      effectiveTo: a.effectiveTo,
+      ...(refusal.termDays !== undefined && { termDays: refusal.termDays }),
+      ...(refusal.code === 'AGREEMENT_ALREADY_ENDED' && { today }),
+    });
+  }
+  const warnings = agreementDateWarnings(a, today);
+  if (warnings.length > 0 && acknowledgeDateWarning !== true) {
+    throw new ConflictException({
+      code: FinanceErrors.AGREEMENT_DATE_WARNING,
+      message: `${warnings.map((w) => w.message).join(' ')} Check the dates, or re-submit with acknowledgeDateWarning: true.`,
+      warnings,
+    });
+  }
+  return warnings;
+}
+
 /** Fields whose change on an ACTIVE agreement forces a new version (FB-3.6). */
 const FINANCIAL_FIELDS: Array<keyof UpdateBillingAgreementDto> = [
   'agreementType',
@@ -258,6 +299,7 @@ export class AgreementsService {
     }
 
     assertAgreementInvariants(dto);
+    const dateWarnings = assertAgreementDates(dto, await this.schoolToday(context), dto.acknowledgeDateWarning);
     await this.validateEnrollment(dto.studentIds, schoolId, context);
     if (dto.familyId) {
       await this.validateFamilyMembership(dto.familyId, dto.studentIds, schoolId, context);
@@ -313,6 +355,7 @@ export class AgreementsService {
         effectiveTo: entity.effectiveTo,
         studentCount: entity.studentIds.length,
         familyId: entity.familyId,
+        ...(dateWarnings.length > 0 && { acknowledgedDateWarnings: dateWarnings }),
       },
     );
 
@@ -484,7 +527,10 @@ export class AgreementsService {
     }
 
     const changedFields = Object.keys(dto).filter(
-      (key) => key !== 'version' && (dto as Record<string, unknown>)[key] !== undefined,
+      (key) =>
+        key !== 'version' &&
+        key !== 'acknowledgeDateWarning' &&
+        (dto as Record<string, unknown>)[key] !== undefined,
     );
     const financialChanges = changedFields.filter((f) =>
       (FINANCIAL_FIELDS as string[]).includes(f),
@@ -498,6 +544,12 @@ export class AgreementsService {
     // Active: only non-financial fields reach here (title/payer/notes/familyId).
     const merged = this.mergeEntity(existing, dto, context);
     assertAgreementInvariants(merged);
+    // A stored row's dates are re-checked only when this edit changes them:
+    // a title fix on an already mis-dated agreement is left alone (FIN-AG.3 reports it).
+    const datesChanged = dto.effectiveFrom !== undefined || dto.effectiveTo !== undefined;
+    const dateWarnings = datesChanged
+      ? assertAgreementDates(merged, await this.schoolToday(context), dto.acknowledgeDateWarning)
+      : [];
 
     if (dto.studentIds !== undefined) {
       await this.validateEnrollment(merged.studentIds, schoolId, context);
@@ -526,10 +578,7 @@ export class AgreementsService {
 
     // Pointer reconcile (FB-2.4): rewrite when membership or the dates
     // duplicated into the pointer rows changed; delete removed members.
-    const pointersDirty =
-      dto.studentIds !== undefined ||
-      dto.effectiveFrom !== undefined ||
-      dto.effectiveTo !== undefined;
+    const pointersDirty = dto.studentIds !== undefined || datesChanged;
     if (pointersDirty) {
       const mergedSet = new Set(merged.studentIds);
       for (const removed of existing.studentIds.filter((id) => !mergedSet.has(id))) {
@@ -558,7 +607,12 @@ export class AgreementsService {
       AuditAction.AGREEMENT_UPDATED,
       { tenantId: context.tenantId, userId: context.userId, userEmail: context.email, userRole: context.role },
       { type: 'AGREEMENT', id: agreementId, name: merged.title },
-      { schoolId, updatedFields: changedFields, status: existing.status },
+      {
+        schoolId,
+        updatedFields: changedFields,
+        status: existing.status,
+        ...(dateWarnings.length > 0 && { acknowledgedDateWarnings: dateWarnings }),
+      },
     );
 
     return billingAgreementEntityToDto(merged);
@@ -692,13 +746,10 @@ export class AgreementsService {
     // pricing invoices.
     assertAgreementInvariants(existing);
 
-    const today = new Date().toISOString().slice(0, 10);
-    if (existing.effectiveTo < today) {
-      throw new BadRequestException({
-        code: FinanceErrors.AGREEMENT_TERM_EXPIRED,
-        message: `Agreement term ended ${existing.effectiveTo}; cannot activate an expired term.`,
-      });
-    }
+    // FIN-AG.1 — the STORED dates, so a draft saved with BS-typed dates
+    // cannot start holding locks.
+    const today = await this.schoolToday(context);
+    const dateWarnings = assertAgreementDates(existing, today, dto.acknowledgeDateWarning);
 
     await this.validateEnrollment(existing.studentIds, schoolId, context);
 
@@ -799,6 +850,7 @@ export class AgreementsService {
         effectiveTo: existing.effectiveTo,
         // Operator saw the warning and proceeded — record what they acknowledged.
         ...(conflicts.length > 0 && { acknowledgedOpenInvoices: conflicts }),
+        ...(dateWarnings.length > 0 && { acknowledgedDateWarnings: dateWarnings }),
       },
     );
 
@@ -841,6 +893,11 @@ export class AgreementsService {
   // ==========================================================================
   // Private helpers
   // ==========================================================================
+
+  /** The school's calendar day (tenant timezone; UTC when unknown). */
+  private async schoolToday(context: RequestContext): Promise<string> {
+    return localIsoDate(await this.identityClient.getTenantTimezone(context));
+  }
 
   private async loadAgreement(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
@@ -1273,6 +1330,9 @@ export class AgreementsService {
   ): Promise<BillingAgreement> {
     const merged = this.mergeEntity(existing, dto, context);
     assertAgreementInvariants(merged);
+    // A new version is a new set of terms: its dates are checked even when
+    // the edit leaves them unchanged.
+    const dateWarnings = assertAgreementDates(merged, await this.schoolToday(context), dto.acknowledgeDateWarning);
 
     if (dto.studentIds !== undefined) {
       await this.validateEnrollment(merged.studentIds, schoolId, context);
@@ -1498,6 +1558,7 @@ export class AgreementsService {
         newVersion,
         versionParentId: newEntity.versionParentId,
         changedFields,
+        ...(dateWarnings.length > 0 && { acknowledgedDateWarnings: dateWarnings }),
       },
     );
 

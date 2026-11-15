@@ -21,6 +21,8 @@ import {
   createBillingAgreementSchema,
   updateBillingAgreementSchema,
   billingAgreementFilterSchema,
+  agreementDateRefusal,
+  agreementDateWarnings,
   type BillingAgreement,
 } from './billing-agreement.schema';
 
@@ -908,5 +910,71 @@ describe('billingAgreementFilterSchema', () => {
     expect(billingAgreementFilterSchema.safeParse({ status: 'voided' }).success).toBe(false);
     expect(billingAgreementFilterSchema.safeParse({ studentId: 'nope' }).success).toBe(false);
     expect(billingAgreementFilterSchema.safeParse({ familyId: 'nope' }).success).toBe(false);
+  });
+});
+
+describe('FIN-AG.1 agreement date rules (AG-D8)', () => {
+  const refusalCode = (effectiveFrom?: string, effectiveTo?: string, today?: string) =>
+    agreementDateRefusal({ effectiveFrom, effectiveTo }, today)?.code;
+
+  it.each([
+    ['a BS date typed as AD (beyond the BS table)', '2083-07-23', '2083-12-30', 'AGREEMENT_DATE_OUT_OF_RANGE'],
+    ['before the BS table', '1943-04-13', '1943-06-01', 'AGREEMENT_DATE_OUT_OF_RANGE'],
+    ['a day that does not exist', '2026-02-30', '2026-06-30', 'AGREEMENT_DATE_OUT_OF_RANGE'],
+    ['from after to', '2027-06-30', '2026-09-01', 'AGREEMENT_DATE_ORDER'],
+    ['from equal to to', '2026-09-01', '2026-09-01', 'AGREEMENT_DATE_ORDER'],
+    ['a 401-day term', '2026-01-01', '2027-02-05', 'AGREEMENT_TERM_TOO_LONG'],
+  ])('refuses %s', (_label, from, to, code) => {
+    expect(refusalCode(from, to)).toBe(code);
+  });
+
+  it.each([
+    ['a school year', '2026-09-01', '2027-06-30'],
+    ['a 400-day term', '2026-01-01', '2027-02-04'],
+    ['the BS table edges', '1943-04-14', '1943-06-01'],
+  ])('accepts %s', (_label, from, to) => {
+    expect(refusalCode(from, to)).toBeUndefined();
+  });
+
+  it('refuses a term that ended before the school\'s today only when today is given', () => {
+    expect(refusalCode('2026-01-01', '2026-11-14')).toBeUndefined();
+    expect(refusalCode('2026-01-01', '2026-11-14', '2026-11-15')).toBe('AGREEMENT_ALREADY_ENDED');
+    expect(refusalCode('2026-01-01', '2026-11-15', '2026-11-15')).toBeUndefined();
+  });
+
+  it('reports the term length on AGREEMENT_TERM_TOO_LONG', () => {
+    expect(agreementDateRefusal({ effectiveFrom: '2026-01-01', effectiveTo: '2027-02-05' })).toMatchObject({ termDays: 401 });
+  });
+
+  it('warns, without refusing, about dates more than two years from today', () => {
+    expect(agreementDateWarnings({ effectiveFrom: '2026-09-01', effectiveTo: '2027-06-30' }, '2026-11-15')).toEqual([]);
+    expect(agreementDateWarnings({ effectiveFrom: '2028-10-01', effectiveTo: '2028-12-30' }, '2026-11-15')).toEqual([
+      expect.objectContaining({ code: 'AGREEMENT_DATE_FAR_FROM_TODAY', field: 'effectiveTo', date: '2028-12-30', today: '2026-11-15' }),
+    ]);
+    expect(agreementDateWarnings({ effectiveFrom: '2028-11-15', effectiveTo: '2029-01-01' }, '2026-11-15')).toHaveLength(1);
+  });
+
+  it('the create schema refuses with the rule code in the issue params', () => {
+    const res = createBillingAgreementSchema.safeParse({ ...VALID_CREATE, effectiveFrom: '2083-07-23', effectiveTo: '2083-12-30' });
+    expect(res.success).toBe(false);
+    if (!res.success) {
+      expect(res.error.issues).toEqual([
+        expect.objectContaining({ path: ['effectiveFrom'], params: { code: 'AGREEMENT_DATE_OUT_OF_RANGE' } }),
+      ]);
+    }
+    const tooLong = createBillingAgreementSchema.safeParse({ ...VALID_CREATE, effectiveFrom: '2026-01-01', effectiveTo: '2027-06-30' });
+    expect(tooLong.success).toBe(false);
+  });
+
+  it('the update schema checks a single date on its own, and carries acknowledgeDateWarning', () => {
+    expect(updateBillingAgreementSchema.safeParse({ version: 1, effectiveTo: '2083-12-30' }).success).toBe(false);
+    const ok = updateBillingAgreementSchema.safeParse({ version: 1, effectiveTo: '2027-06-30', acknowledgeDateWarning: true });
+    expect(ok.success && ok.data.acknowledgeDateWarning).toBe(true);
+  });
+
+  it('the response schema still reads a stored mis-dated agreement', () => {
+    expect(
+      billingAgreementResponseSchema.safeParse({ ...VALID_RESPONSE, effectiveFrom: '2083-07-23', effectiveTo: '2083-12-30' }).success,
+    ).toBe(true);
   });
 });
