@@ -75,6 +75,7 @@ describe('InvoicesService.bulkPreview — billingSource (FB-3.7)', () => {
       {
         getStudentInfo: jest.fn(),
         getSchoolName: jest.fn().mockResolvedValue('Test School'),
+        getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
         getStudentIdsByGrade: jest.fn(),
       } as any,
       { getCurrency: jest.fn().mockResolvedValue('NPR') } as any,

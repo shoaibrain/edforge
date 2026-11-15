@@ -40,6 +40,7 @@ import {
 } from '../common/entities/invoice.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor, encodeCursor } from '../common/entities/base.entity';
 import { invoiceEntityToDto, todayIsoDate } from '../common/mappers/invoice.mapper';
+import { localIsoDate } from '../common/utils/local-date.util';
 import { clampLimit, encodeKey, gsiItemKey, matchesSearch, searchTerm } from '@app/common-utils';
 import {
   decodeWalk, matchStudents, numberSearch, resumeAt, searchableStudents, SEARCH_STUDENTS_PER_REQUEST, walkSubjects,
@@ -1070,7 +1071,7 @@ export class InvoicesService {
   private async planAgreementPricing(
     schoolId: string,
     studentId: string,
-    billingDate: string,
+    billingDateOrToday: string | undefined,
     feeStructures: Array<{ feeStructureId: string; feeType?: string }>,
     overrideAgreement: boolean | undefined,
     context: RequestContext,
@@ -1083,6 +1084,9 @@ export class InvoicesService {
     // wires the resolver in production.
     if (!this.agreementResolver) return none;
 
+    // FIN-AG.17 — D is the invoice's issue date, or the school's today
+    // (tenant timezone), never UTC's: the day can differ around midnight.
+    const billingDate = billingDateOrToday || await this.schoolToday(context);
     const resolved = await this.agreementResolver.getActiveAgreementForStudent(
       studentId,
       schoolId,
@@ -2031,7 +2035,8 @@ export class InvoicesService {
     // gradeLevel snapshot block (PR-CA convention) so snapshotting runs
     // identically on agreement invoices. `null` plan = standard path,
     // byte-identical output (golden spec).
-    const billingDate = dto.issuedDate || new Date().toISOString().split('T')[0];
+    // FIN-AG.17 — undefined: the planner takes the school's today.
+    const billingDate = dto.issuedDate;
     const decision = await this.planAgreementPricing(
       schoolId,
       dto.studentId,
@@ -4063,7 +4068,7 @@ export class InvoicesService {
     const decision = await this.planAgreementPricing(
       entity.schoolId,
       entity.studentId,
-      entity.issuedDate || todayIsoDate(),
+      entity.issuedDate,
       lines,
       opts.overrideAgreement,
       context,
@@ -5352,7 +5357,7 @@ export class InvoicesService {
 
     try {
       const memo: AgreementResolutionMemo = new Map();
-      const today = todayIsoDate();
+      const today = await this.schoolToday(context);
       const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
       return await Promise.all(
@@ -5826,7 +5831,8 @@ export class InvoicesService {
     // as generate(); the worker passes ONE memo per job. Runs before the
     // step-4 gradeLevel snapshot (PR-CA convention). A 409 AGREEMENT_ACTIVE
     // thrown here is recorded by the worker as an agreement_blocked skip.
-    const billingDate = dto.issuedDate || new Date().toISOString().split('T')[0];
+    // FIN-AG.17 — undefined: the planner takes the school's today.
+    const billingDate = dto.issuedDate;
     // The worker never bypasses (overrideAgreement is a manual-path affordance
     // only), so planAgreementPricing returns a plan or null here — but handle
     // the marker defensively for symmetry with generate().
@@ -6289,6 +6295,11 @@ export class InvoicesService {
   }
 
   /** Every invoice row for the student (GSI2, read to exhaustion). */
+  /** FIN-AG.17 — today in the tenant's timezone (UTC when it is unknown; never throws). */
+  private async schoolToday(context: RequestContext): Promise<string> {
+    return localIsoDate(await this.identityClient.getTenantTimezone(context));
+  }
+
   private async scanStudentInvoices(studentId: string, context: RequestContext): Promise<InvoiceEntity[]> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     return this.queryStudentInvoicesExhaustive(client, studentId, undefined, undefined, undefined, false, context);

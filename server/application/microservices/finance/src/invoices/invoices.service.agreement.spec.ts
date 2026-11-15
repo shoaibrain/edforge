@@ -198,6 +198,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
         // The FIN-AG.8 guard resolves the year id when a student has an
         // agreement invoice; no sibling rules reach it otherwise.
         getAcademicYears: jest.fn().mockResolvedValue([]),
+        getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
       } as any,
       { getCurrency: jest.fn().mockResolvedValue('NPR') } as any,
       { nextInvoiceNumber: jest.fn().mockResolvedValue('INV-2026-0001') } as any,
@@ -253,6 +254,24 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
   describe('FB-3.3 — suppression + replacement on generate()', () => {
     it('resolves on the billing date (dto.issuedDate) with the studentId + schoolId', async () => {
       await service.generate(SCHOOL_ID, makeDto(), ctx);
+
+      expect(agreementResolver.getActiveAgreementForStudent).toHaveBeenCalledWith(
+        STUDENT_ID,
+        SCHOOL_ID,
+        '2026-07-10',
+        ctx,
+        undefined,
+      );
+    });
+
+    it('FIN-AG.17 — with no issue date, resolves on the school\'s day (tenant timezone), not UTC\'s', async () => {
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval', 'queueMicrotask'] });
+      jest.setSystemTime(new Date('2026-07-09T20:00:00Z')); // 01:45 on 10 July in Kathmandu
+      try {
+        await service.generate(SCHOOL_ID, makeDto({ issuedDate: undefined }), ctx);
+      } finally {
+        jest.useRealTimers();
+      }
 
       expect(agreementResolver.getActiveAgreementForStudent).toHaveBeenCalledWith(
         STUDENT_ID,

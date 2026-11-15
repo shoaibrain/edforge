@@ -143,6 +143,7 @@ function harness(state: {
       grades[id] ? { studentId: id, firstName: 'Student', lastName: id.slice(0, 2), gradeLevel: grades[id] } : null,
     ),
     getSchoolName: jest.fn().mockResolvedValue('Saraswati School'),
+    getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
     getAcademicYears: jest.fn().mockResolvedValue([{ yearId: 'ay-2083', name: '2083' }]),
     getStudentGradesBySchool: jest.fn(async () => new Map(Object.entries(grades))),
     getStudentDirectoryBySchool: jest.fn(async () =>
