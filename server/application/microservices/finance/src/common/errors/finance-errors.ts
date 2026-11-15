@@ -78,6 +78,9 @@ export const FinanceErrors = {
   PAYMENT_APPLICATION_EXCEEDS_DUE: 'PAYMENT_APPLICATION_EXCEEDS_DUE',
   INVALID_PAYMENT_APPLICATIONS: 'INVALID_PAYMENT_APPLICATIONS',
   AGREEMENT_VERSION_TOO_LARGE: 'AGREEMENT_VERSION_TOO_LARGE',
+  // A financial re-version of a billed fixed_total that covers more fee
+  // types or raises a student's amount: the term lock would refuse it.
+  AGREEMENT_REVERSION_AFTER_BILLING: 'AGREEMENT_REVERSION_AFTER_BILLING',
   // EPIC-FB FB-4.5 — refunds on multi-target family payments are
   // all-or-nothing in V1 (pro-rata partials across N invoices are V1.5).
   PAYMENT_REFUND_MULTI_TARGET_PARTIAL_UNSUPPORTED: 'PAYMENT_REFUND_MULTI_TARGET_PARTIAL_UNSUPPORTED',

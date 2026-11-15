@@ -273,6 +273,17 @@ const OPEN_INVOICE_STATUSES = ['draft', 'issued', 'partially_paid', 'overdue'];
 /** FIN-AG.10 — an invoice in these statuses has billed nothing. */
 const UNBILLED_INVOICE_STATUSES = new Set(['draft', 'cancelled']);
 
+/** Each student's amount under the terms: their allocation, or the sum of their lines. */
+function studentAmounts(terms: BillingAgreementEntity['terms']): Map<string, number> {
+  const out = new Map<string, number>();
+  if (terms.agreementType === 'fixed_total') {
+    for (const e of terms.allocation) out.set(e.studentId, (out.get(e.studentId) ?? 0) + e.amount);
+  } else {
+    for (const l of terms.lines) out.set(l.studentId, (out.get(l.studentId) ?? 0) + l.amount);
+  }
+  return out;
+}
+
 const GSI1_COUNT_PAGE_SIZE = 200;
 const GSI1_COUNT_MAX_PAGES = 50;
 
@@ -1717,6 +1728,54 @@ export class AgreementsService {
     });
   }
 
+  /**
+   * A fixed total prices a student's whole term on their first invoice, so
+   * once a student has a live agreement invoice on the chain, a new version
+   * that covers more fee types or raises that student's amount could never
+   * be billed to them (the term lock refuses it). Refused up front instead
+   * of leaving terms nobody can bill. Raising an unbilled student is fine.
+   */
+  private async assertNoWideningAfterBilling(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    schoolId: string,
+    existing: BillingAgreementEntity,
+    merged: BillingAgreementEntity,
+    context: RequestContext,
+  ): Promise<void> {
+    if (existing.terms.agreementType !== 'fixed_total') return;
+    const oldTypes = new Set<string>(existing.coveredFeeTypes);
+    const widenedTypes = merged.coveredFeeTypes.some((t) => !oldTypes.has(t));
+    const before = studentAmounts(existing.terms);
+    const after = studentAmounts(merged.terms);
+    const raised = merged.studentIds.filter((id) => (after.get(id) ?? 0) > (before.get(id) ?? 0));
+    const affected = widenedTypes ? existing.studentIds : raised.filter((id) => existing.studentIds.includes(id));
+    if (affected.length === 0) return;
+
+    const chainId = existing.versionParentId || existing.agreementId;
+    for (const studentId of affected) {
+      const invoices = await this.queryStudentInvoicesExhaustive(
+        client,
+        studentId,
+        'schoolId = :schoolId AND agreementChainId = :chainId',
+        { ':schoolId': schoolId, ':chainId': chainId },
+        undefined,
+        context,
+      );
+      const live = invoices.find((inv) =>
+        (inv as { isActive?: boolean }).isActive !== false && inv.status !== 'cancelled' && inv.status !== 'written_off');
+      if (!live) continue;
+      throw new ConflictException({
+        code: FinanceErrors.AGREEMENT_REVERSION_AFTER_BILLING,
+        message:
+          `Invoice ${live.invoiceNumber} already priced this fixed-total agreement for the term, so a new version ` +
+          'that covers more fee types or raises a student\'s amount could never be billed. ' +
+          'Cancel the agreement and create a new one, or use a charge adjustment on the invoice.',
+        invoiceId: live.invoiceId,
+        invoiceNumber: live.invoiceNumber,
+      });
+    }
+  }
+
   private async versionActiveAgreement(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
     schoolId: string,
@@ -1731,6 +1790,7 @@ export class AgreementsService {
     // the edit leaves them unchanged.
     const dateWarnings = assertAgreementDates(merged, await this.schoolToday(context), dto.acknowledgeDateWarning);
     await this.assertCoversNoTaxedFee(schoolId, merged.coveredFeeTypes, context);
+    await this.assertNoWideningAfterBilling(client, schoolId, existing, merged, context);
 
     if (dto.studentIds !== undefined) {
       await this.validateEnrollment(merged.studentIds, schoolId, context);
