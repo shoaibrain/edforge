@@ -14,6 +14,7 @@
  */
 
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { localIsoDate } from '../common/utils/local-date.util';
 import {
   AGREEMENT_TRANSITIONS,
   AgreementsService,
@@ -1632,7 +1633,8 @@ describe('AgreementsService — FB-3.6 versioning of active agreements', () => {
       TENANT,
       lockKeyC,
       'effectiveTo < :today',
-      { ':today': expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) },
+      // The school's day (tenant timezone), not UTC's.
+      { ':today': localIsoDate('Asia/Kathmandu') },
     );
 
     // The conditional lock Put for C still rides in the transact.
