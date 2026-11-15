@@ -1470,7 +1470,9 @@ export class PaymentsService {
     const walk = decodeWalk(cursor);
     const lower = GSIKeyBuilder.invoiceNumber(walk ? walk.k : prefix);
     const upper = GSIKeyBuilder.invoiceNumber(`${prefix}\uffff`);
-    if (walk && !walk.k.startsWith(prefix)) throw new BadRequestException('Invalid cursor');
+    // The cursor's invoice number must lie inside this search's range, or the
+    // BETWEEN inverts and DynamoDB rejects it.
+    if (walk && (!walk.k.startsWith(prefix) || lower > upper)) throw new BadRequestException('Invalid cursor');
     const read = await this.dynamoDBClient.queryGSI<InvoiceEntity>(
       client, 'GSI3', GSIKeyBuilder.invoiceLookup(context.tenantId, schoolId), undefined, 'begins_with',
       undefined, undefined, undefined, SEARCH_STUDENTS_PER_REQUEST + 5, true, undefined, { lower, upper },

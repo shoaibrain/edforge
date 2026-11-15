@@ -146,4 +146,16 @@ describe('IdentityClientService.getStudentDirectoryBySchool', () => {
     await service.getStudentDirectoryBySchool(SCHOOL_ID, as('accountant'));
     expect(httpClient.get.mock.calls.filter(([url]) => String(url).endsWith('/academics/students'))).toHaveLength(4);
   });
+
+  it('a failed role lookup is not school-wide: the roster is fetched for the caller, uncached, and nothing throws', async () => {
+    httpClient.get.mockImplementation(async (url: string) => {
+      if (/\/users\/[^/]+\/roles\//.test(url)) throw Object.assign(new Error('identity down'), { response: { status: 503 } });
+      return { data: { items: [{ studentId: 's1', fullName: 'A B' }], hasMore: false } };
+    });
+    const accountant = { tenantId: 't', userId: 'u', jwtToken: 'j', role: 'Accountant' } as unknown as RequestContext;
+
+    expect([...(await service.getStudentDirectoryBySchool(SCHOOL_ID, accountant)).keys()]).toEqual(['s1']);
+    await service.getStudentDirectoryBySchool(SCHOOL_ID, accountant);
+    expect(httpClient.get.mock.calls.filter(([url]) => String(url).endsWith('/academics/students'))).toHaveLength(2);
+  });
 });
