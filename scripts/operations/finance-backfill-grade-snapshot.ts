@@ -58,6 +58,9 @@
  *     unresolved / skipped per above
  *   - PAYMENT: parent invoice from in-memory map → snapshot copy.
  *     Falls back to DDB only when parent isn't in our scan scope.
+ *     A previous-balance payment for one student (no invoice) takes the
+ *     student's grade from academics (`paymentGradeSource`); a payment
+ *     across several students is skipped, never written.
  *
  * Idempotency
  * -----------
@@ -305,6 +308,23 @@ export function resolvePaymentGradeLevel(
         reason: `parent_invoice_skipped:${parentInvoiceResolution.reason}`,
       };
   }
+}
+
+/**
+ * Where a PAYMENT row's grade comes from. A payment with an invoice copies
+ * that invoice's snapshot. A previous-balance payment for one student (no
+ * invoice, `studentId` set) takes the student's grade from academics, as an
+ * invoice does at issue; that is the student's grade NOW, the same value the
+ * payment would have taken at record time unless the student has been
+ * promoted since. A payment across several students (no invoice, no
+ * `studentId`) has no single grade and is never written.
+ */
+export function paymentGradeSource(payment: {
+  invoiceId?: string;
+  studentId?: string;
+}): 'parent_invoice' | 'student' | 'none' {
+  if (payment.invoiceId) return 'parent_invoice';
+  return payment.studentId ? 'student' : 'none';
 }
 
 /**
@@ -649,7 +669,9 @@ async function main(): Promise<void> {
       const entityKey = item.entityKey?.S as string;
       const schoolId = item.schoolId?.S as string;
       const invoiceId = item.invoiceId?.S as string;
+      const paymentStudentId = item.studentId?.S as string | undefined;
       const paidAt = (item.paidAt?.S as string) || (item.createdAt?.S as string);
+      const source = paymentGradeSource({ invoiceId, studentId: paymentStudentId });
 
       // Codex P1/P2 — prefer the in-memory map from Pass 1. Falls
       // back to a DDB read ONLY when the parent invoice was outside
@@ -657,9 +679,9 @@ async function main(): Promise<void> {
       // resolved invoice that Pass 1's `attribute_not_exists` filter
       // already excluded).
       let parentResolution: ResolutionDecision | null =
-        invoiceResolutionMap.get(invoiceId) ?? null;
+        source === 'parent_invoice' ? invoiceResolutionMap.get(invoiceId) ?? null : null;
 
-      if (!parentResolution) {
+      if (source === 'parent_invoice' && !parentResolution) {
         try {
           const invKey = `INVOICE#${schoolId}#${invoiceId}`;
           const invResult: any = await ddb.send(
@@ -694,13 +716,19 @@ async function main(): Promise<void> {
         }
       }
 
-      const resolution = resolvePaymentGradeLevel(parentResolution);
+      const resolution: ResolutionDecision =
+        source === 'student'
+          ? resolveInvoiceGradeLevel(await academics.lookupStudent(paymentStudentId!, schoolId))
+          : source === 'none'
+            ? { status: 'skipped', reason: 'payment_spans_several_students' }
+            : resolvePaymentGradeLevel(parentResolution);
 
       findings.push({
         tenantId,
         entityType: 'PAYMENT',
         entityKey,
         schoolId,
+        studentId: source === 'student' ? paymentStudentId : undefined,
         invoiceId,
         resolution: resolution.status,
         resolvedGradeLevel: resolution.status === 'resolved' ? resolution.gradeLevel : undefined,
