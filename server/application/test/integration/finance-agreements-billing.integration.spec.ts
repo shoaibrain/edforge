@@ -563,7 +563,7 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
 
   // ── T12–T15: drafts and cancellation (FIN-AG.7, FIN-AG.8) ───────────────
 
-  it.failing('T12 [FIN-AG.7] activation lists a covering standard draft, and issuing that draft is refused', async () => {
+  it('T12 [FIN-AG.7] activation lists a covering standard draft, and issuing that draft is refused', async () => {
     const s = await scenario();
     const draft = await s.bill(s.a1, [s.tuition], 'Kartik 2083', { autoIssue: false });
     const g = await s.createG();
@@ -836,8 +836,11 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
   it('T34 S6: a standard draft issued after activation — one CATALOG_LINE_UNDER_AGREEMENT, and the agreement never priced', async () => {
     const s = await scenario();
     const draft = await s.bill(s.a1, [s.tuition], 'Kartik 2083', { autoIssue: false });
-    await s.activeG({ studentIds: [s.a1], terms: { agreementType: 'fixed_total', totalAmount: 9000, allocation: [{ studentId: s.a1, amount: 9000 }] } } as any);
-    await invoices.issue(s.school, draft.id, s.ctx);
+    const g = await s.createG({ studentIds: [s.a1], terms: { agreementType: 'fixed_total', totalAmount: 9000, allocation: [{ studentId: s.a1, amount: 9000 }] } } as any);
+    await agreements.activate(s.school, g.id, { version: g.version, acknowledgeOpenInvoices: true } as any, s.ctx);
+    await expect(invoices.issue(s.school, draft.id, s.ctx)).rejects.toMatchObject({ response: { code: 'AGREEMENT_COVERS_DRAFT' } });
+    // FIN-AG.7: only the override issues it now; the report still flags it.
+    await invoices.issue(s.school, draft.id, s.ctx, { overrideAgreement: true, overrideReason: 'Family asked for catalog billing' });
     await s.books(s.a1);
     expect(await report(s)).toEqual({
       AGREEMENT_DATE_OUT_OF_RANGE: 0,

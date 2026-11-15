@@ -3931,6 +3931,7 @@ export class InvoicesService {
     schoolId: string,
     invoiceId: string,
     context: RequestContext,
+    opts: { overrideAgreement?: boolean; overrideReason?: string } = {},
   ): Promise<Invoice> {
     const entity = await this.getEntity(schoolId, invoiceId, context);
 
@@ -3939,8 +3940,72 @@ export class InvoicesService {
         `Cannot issue invoice in '${entity.status}' status. Only draft invoices can be issued.`,
       );
     }
+    await this.assertDraftNotCoveredByAgreement(entity, context, opts);
 
     return this.issueDraft(entity, context);
+  }
+
+  /**
+   * FIN-AG.7 (ADR-AG-1 rule 6) — a catalog-priced draft whose fee types an
+   * active agreement now covers would bill the family the catalog price
+   * for fees the agreement prices. Issuing it is refused with 409
+   * AGREEMENT_COVERS_DRAFT; the bypass is `overrideAgreement` under the
+   * FIN-AG.6 rules (a reason, and never once the term is priced).
+   */
+  private async assertDraftNotCoveredByAgreement(
+    entity: InvoiceEntity,
+    context: RequestContext,
+    opts: { overrideAgreement?: boolean; overrideReason?: string },
+  ): Promise<void> {
+    if (entity.agreementId) return;
+    const lines = (entity.lineItems ?? [])
+      .filter((li) => !li.isCustom && !li.agreementId && li.feeType)
+      .map((li) => ({ feeStructureId: li.feeStructureId, feeType: li.feeType as string }));
+    if (lines.length === 0) return;
+    assertOverrideReason(opts);
+    const decision = await this.planAgreementPricing(
+      entity.schoolId,
+      entity.studentId,
+      entity.issuedDate || todayIsoDate(),
+      lines,
+      opts.overrideAgreement,
+      context,
+      undefined,
+      opts.overrideReason?.trim(),
+    );
+    if (decision.bypass) {
+      await this.financeAuditService?.emit(
+        'finance.agreement.bypassed',
+        {
+          schoolId: entity.schoolId,
+          studentId: entity.studentId,
+          invoiceId: entity.invoiceId,
+          metadata: {
+            agreementId: decision.bypass.agreementId,
+            requestedFeeStructureIds: decision.bypass.requestedFeeStructureIds,
+            ...(decision.bypass.overrideReason ? { overrideReason: decision.bypass.overrideReason } : {}),
+            on: 'issue',
+          },
+        },
+        context,
+      );
+      return;
+    }
+    const coveredIds = new Set([
+      ...(decision.plan?.suppressedFeeStructureIds ?? []),
+      ...(decision.alreadyPriced?.feeStructureIds ?? []),
+    ]);
+    if (coveredIds.size === 0) return;
+    const agreementId = decision.plan?.agreementId ?? decision.alreadyPriced!.agreementId;
+    throw new ConflictException({
+      code: FinanceErrors.AGREEMENT_COVERS_DRAFT,
+      message:
+        `Draft ${entity.invoiceNumber} bills fees at the catalog price that an active family agreement now covers. ` +
+        'Cancel the draft and generate the invoice again, or pass overrideAgreement with a reason.',
+      agreementId,
+      invoiceId: entity.invoiceId,
+      feeStructureIds: [...coveredIds],
+    });
   }
 
   /**

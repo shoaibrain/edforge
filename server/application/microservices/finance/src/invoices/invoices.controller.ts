@@ -744,9 +744,16 @@ export class InvoicesController {
     @Param('id') invoiceId: string,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
+    @Body() body?: { overrideAgreement?: unknown; overrideReason?: unknown },
   ): Promise<Invoice> {
     const context = buildRequestContext(tenant, req, schoolId);
-    return this.invoicesService.issue(schoolId, invoiceId, context);
+    // FIN-AG.7 — the bypass for a draft an active agreement now covers.
+    const opts = {
+      overrideAgreement: body?.overrideAgreement === true,
+      overrideReason: typeof body?.overrideReason === 'string' ? body.overrideReason.slice(0, 500) : undefined,
+    };
+    await this.assertCanOverrideAgreement(opts, tenant, schoolId, context);
+    return this.invoicesService.issue(schoolId, invoiceId, context, opts);
   }
 
   /**
