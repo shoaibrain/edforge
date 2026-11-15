@@ -340,7 +340,13 @@ describe('InvoicesService — sibling discount evaluator (FB-5.2)', () => {
       allocationForStudent: 12000,
     });
 
-    await service.generate(SCHOOL_ID, makeDto(), ctx);
+    // An agreement may not replace a taxed fee (AG-D11), so tuition is untaxed here.
+    ALL_FS['fs-1'] = { ...FS_TUITION, taxRate: 0, taxType: undefined };
+    try {
+      await service.generate(SCHOOL_ID, makeDto(), ctx);
+    } finally {
+      ALL_FS['fs-1'] = FS_TUITION;
+    }
 
     const entity = putEntity();
     // No standard tuition line exists (suppressed).

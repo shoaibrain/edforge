@@ -591,6 +591,21 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     await s.books(s.a1);
   });
 
+  it('[AG-D11] a covered fee taxed after activation is refused, not billed without its tax', async () => {
+    const s = await scenario();
+    await s.activeG();
+    await doc.send(new UpdateCommand({
+      TableName: TABLE,
+      Key: { tenantId: TENANT, entityKey: EntityKeyBuilder.feeStructure(s.school, s.tuition) },
+      UpdateExpression: 'SET taxRate = :r',
+      ExpressionAttributeValues: { ':r': 13 },
+    }));
+    await expect(s.bill(s.a1, [s.tuition], 'Kartik 2083')).rejects.toMatchObject({
+      response: { code: 'AGREEMENT_COVERS_TAXED_FEE' },
+    });
+    expect(await studentInvoices(s, s.a1)).toEqual([]);
+  });
+
   // ── T10–T11: override (FIN-AG.6) ────────────────────────────────────────
 
   it('T10 [FIN-AG.6] an override after the term is priced is refused and writes nothing', async () => {
