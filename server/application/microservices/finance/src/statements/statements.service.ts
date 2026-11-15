@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, UnprocessableEntityException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { StudentAccountsService } from '../student-accounts/student-accounts.service';
@@ -26,6 +26,13 @@ const STATEMENT_PAGE_SIZE = 250;
  */
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const STATEMENT_MAX_PAGES = 20;
+/**
+ * Most lines one statement PDF may carry. The render is linear at about 7 ms
+ * a line on a 4-core dev box (10 ms with long and Devanagari descriptions);
+ * the 1-vCPU finance function is taken as twice as slow. 1,000 lines is then
+ * about 14–20 s of render plus the reads, under the 29 s gateway timeout.
+ */
+export const STATEMENT_PDF_MAX_LINES = 1000;
 
 /** Sorts strictly after every `LEDGER#{date}#{uuid}` for the same date. */
 function afterDateKey(date: string): string {
@@ -224,6 +231,16 @@ export class StatementsService {
     options: { from?: string; to?: string } = {},
   ): Promise<{ buffer: Buffer; statement: AccountStatement }> {
     const statement = await this.getStatement(schoolId, accountId, context, options);
+    if (statement.lines.length > STATEMENT_PDF_MAX_LINES) {
+      throw new UnprocessableEntityException({
+        code: FinanceErrors.STATEMENT_TOO_LONG,
+        message:
+          `This statement has ${statement.lines.length} lines; a PDF can hold at most `
+          + `${STATEMENT_PDF_MAX_LINES}. Choose a shorter period.`,
+        lineCount: statement.lines.length,
+        maxLines: STATEMENT_PDF_MAX_LINES,
+      });
+    }
 
     const brandingPromise = this.identityClient
       .getBranding(schoolId, context)
