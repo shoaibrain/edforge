@@ -6,10 +6,8 @@
  * statement, jobs and bulk-worker services; only the identity edge is
  * stubbed. `assertBooks()` runs after every money step.
  *
- * Each case builds its own school, so cases are independent. Rows whose
- * correct behaviour is Wave 2 work are `it.failing` with the ticket in the
- * name: they pass while the defect is there and fail, to be flipped to `it`,
- * once the ticket lands.
+ * Each case builds its own school, so cases are independent. The Wave 2
+ * rows (FIN-AG.5–AG.9) carry the ticket in the name; none is `it.failing`.
  *
  * T34 runs the FIN-AG.3 report on the S4, S5 and S6 fixtures of the spike's
  * repro (docs/finance/FINANCE_AGREEMENTS_AUDIT.md §3).
@@ -612,7 +610,7 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
 
   // ── T16–T17: versioning (FIN-AG.9) ──────────────────────────────────────
 
-  it.failing('T16 [FIN-AG.9] a title edit keeps the terms version the invoice pinned', async () => {
+  it('T16 [FIN-AG.9] a title edit keeps the terms version the invoice pinned', async () => {
     const s = await scenario();
     const g = await s.activeG();
     const inv = await s.bill(s.a1, [s.tuition], 'Kartik 2083');
@@ -646,7 +644,7 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     await s.books(s.a1, s.a2);
   });
 
-  it.failing('T17/T31 [FIN-AG.9] an agreement invoice pins the terms version, terms hash and approver', async () => {
+  it('T17/T31 [FIN-AG.9] an agreement invoice pins the terms version, terms hash and approver', async () => {
     const s = await scenario();
     await s.activeG();
     const inv = await s.bill(s.a1, [s.tuition], 'Kartik 2083');
