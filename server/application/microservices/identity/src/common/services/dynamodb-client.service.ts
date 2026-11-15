@@ -5,7 +5,7 @@
  * Uses Token Vending Machine (TVM) for scoped credentials.
  */
 
-import { Injectable, Logger, ForbiddenException } from '@nestjs/common';
+import { Injectable, Logger, ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import {
   DynamoDBClient,
 } from '@aws-sdk/client-dynamodb';
@@ -36,6 +36,9 @@ const tenantClients = new TenantClientCache((credentials) =>
   )
 );
 
+
+/** Read budgets (of up to 5,000 rows each) an existence check spends before it gives up. */
+const EXISTENCE_MAX_PAGES = 20;
 @Injectable()
 export class DynamoDBClientService {
   private readonly logger = new Logger(DynamoDBClientService.name);
@@ -254,6 +257,32 @@ export class DynamoDBClientService {
       hasMore: page.hasMore,
       partial: page.partial,
     };
+  }
+
+  /**
+   * The first row under `skPrefix` passing the filter, or undefined when
+   * there is none. For an existence check: it reads on past each read budget
+   * until it has an answer, so a long prefix of other rows is never taken for
+   * "none"; past EXISTENCE_MAX_PAGES budgets it fails (503) rather than guess.
+   */
+  async firstMatch<T>(
+    client: DynamoDBDocumentClient,
+    tenantId: string,
+    skPrefix: string,
+    opts: {
+      filterExpression?: string;
+      expressionAttributeValues?: Record<string, any>;
+      expressionAttributeNames?: Record<string, string>;
+    },
+  ): Promise<T | undefined> {
+    let cursor: string | undefined;
+    for (let page = 0; page < EXISTENCE_MAX_PAGES; page++) {
+      const r = await this.queryFilled<T>(client, tenantId, skPrefix, { ...opts, limit: 1, cursor });
+      if (r.items.length > 0) return r.items[0];
+      if (!r.hasMore) return undefined;
+      cursor = r.lastEvaluatedKey;
+    }
+    throw new ServiceUnavailableException(`Could not finish checking ${skPrefix} rows; retry`);
   }
 
   /**

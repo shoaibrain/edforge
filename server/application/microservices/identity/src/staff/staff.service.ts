@@ -909,18 +909,12 @@ export class StaffService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     
     // For MVP, do a simple query with filter
-    const result = await this.dynamoDBClient.queryFilled<Staff>(
-      client,
-      context.tenantId,
-      'STAFF#',
-      {
-        filterExpression: 'entityType = :entityType AND staffUniqueId = :staffUniqueId',
-        expressionAttributeValues: { ':entityType': 'STAFF', ':staffUniqueId': staffUniqueId },
-        limit: 1,
-      },
-    );
+    const existing = await this.dynamoDBClient.firstMatch<Staff>(client, context.tenantId, 'STAFF#', {
+      filterExpression: 'entityType = :entityType AND staffUniqueId = :staffUniqueId',
+      expressionAttributeValues: { ':entityType': 'STAFF', ':staffUniqueId': staffUniqueId },
+    });
 
-    if (result.items.length > 0) {
+    if (existing) {
       throw new ConflictException('A staff member with this unique ID already exists');
     }
   }

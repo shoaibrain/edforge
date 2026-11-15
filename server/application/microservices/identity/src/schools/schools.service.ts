@@ -713,8 +713,12 @@ export class SchoolsService {
     const overrideReason = (updateDto as any).overrideReason as string | undefined;
     if (locked.length > 0) {
       // Query for active academic years
-      const academicYears = await this.dynamoDBClient.queryFilled(        client,        context.tenantId,        `SCHOOL#${schoolId}#YEAR#`,        { filterExpression: 'entityType = :et AND #s = :active', expressionAttributeValues: { ':et': 'ACADEMIC_YEAR', ':active': 'active' }, expressionAttributeNames: { '#s': 'status' }, limit: 1 },      );
-      const hasActiveYear = academicYears.items.length > 0;
+      const academicYears = await this.dynamoDBClient.firstMatch(client, context.tenantId, `SCHOOL#${schoolId}#YEAR#`, {
+        filterExpression: 'entityType = :et AND #s = :active',
+        expressionAttributeValues: { ':et': 'ACADEMIC_YEAR', ':active': 'active' },
+        expressionAttributeNames: { '#s': 'status' },
+      });
+      const hasActiveYear = academicYears !== undefined;
 
       if (hasActiveYear) {
         if (!forceOverride) {
@@ -1081,8 +1085,12 @@ export class SchoolsService {
 
     if (newStatus === 'closed') {
       // active→closed: requires no active academic year
-      const activeYears = await this.dynamoDBClient.queryFilled(        client,        context.tenantId,        `SCHOOL#${schoolId}#YEAR#`,        { filterExpression: 'entityType = :et AND #s = :active', expressionAttributeValues: { ':et': 'ACADEMIC_YEAR', ':active': 'active' }, expressionAttributeNames: { '#s': 'status' }, limit: 1 },      );
-      if (activeYears.items.length > 0) {
+      const activeYears = await this.dynamoDBClient.firstMatch(client, context.tenantId, `SCHOOL#${schoolId}#YEAR#`, {
+        filterExpression: 'entityType = :et AND #s = :active',
+        expressionAttributeValues: { ':et': 'ACADEMIC_YEAR', ':active': 'active' },
+        expressionAttributeNames: { '#s': 'status' },
+      });
+      if (activeYears !== undefined) {
         throw new BadRequestException(
           'Cannot close school: complete or archive all active academic years first'
         );
@@ -1577,8 +1585,12 @@ export class SchoolsService {
     const overrideReason = (updateDto as any).overrideReason as string | undefined;
 
     if (lockedFieldsInUpdate.length > 0) {
-      const academicYears = await this.dynamoDBClient.queryFilled(        client,        context.tenantId,        `SCHOOL#${schoolId}#YEAR#`,        { filterExpression: 'entityType = :et AND #s = :active', expressionAttributeValues: { ':et': 'ACADEMIC_YEAR', ':active': 'active' }, expressionAttributeNames: { '#s': 'status' }, limit: 1 },      );
-      const hasActiveYear = academicYears.items.length > 0;
+      const academicYears = await this.dynamoDBClient.firstMatch(client, context.tenantId, `SCHOOL#${schoolId}#YEAR#`, {
+        filterExpression: 'entityType = :et AND #s = :active',
+        expressionAttributeValues: { ':et': 'ACADEMIC_YEAR', ':active': 'active' },
+        expressionAttributeNames: { '#s': 'status' },
+      });
+      const hasActiveYear = academicYears !== undefined;
 
       if (hasActiveYear) {
         if (!forceOverride) {
