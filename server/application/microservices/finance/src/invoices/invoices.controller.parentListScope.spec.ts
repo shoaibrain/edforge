@@ -279,6 +279,14 @@ describe('InvoicesController — agreement provenance is finance-staff only (LOW
     }
   });
 
+  it('a caller with no finance access (a Staff user reading their own linked invoice) gets the family view too', async () => {
+    const { controller, invoicesService } = buildController({ schoolRole: 'Staff' });
+    invoicesService.get = jest.fn().mockResolvedValue(priced);
+    const one = await controller.get(SCHOOL_ID, 'inv-1', tenant('TenantUser'), req);
+    expect(one).not.toHaveProperty('agreementApprovedBy');
+    expect(one).not.toHaveProperty('agreementTermsHash');
+  });
+
   it('finance staff keep them', async () => {
     const { controller, invoicesService } = buildController({ schoolRole: 'Accountant' });
     invoicesService.get = jest.fn().mockResolvedValue(priced);
