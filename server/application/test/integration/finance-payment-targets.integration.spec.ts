@@ -248,7 +248,7 @@ describe('payment targets: every payment shape, every surface', () => {
       openingOnly: ['Sunita Rai', 'Previous balance'],
       mixed: ['Bikash Thapa', 'INV-2083-0101 + Previous balance'],
       family: ['Asha Gurung, Anil Gurung', '2 invoices'],
-      siblingsOpening: ['Asha Gurung, Anil Gurung', 'Previous balance'],
+      siblingsOpening: ['Asha Gurung, Anil Gurung', '2 previous balances'],
       plain: ['Ramesh Shrestha', 'INV-2083-0104'],
       voidedOpening: ['Sunita Rai', 'Previous balance'],
       refunded: ['Ramesh Shrestha', 'INV-2083-0104'],

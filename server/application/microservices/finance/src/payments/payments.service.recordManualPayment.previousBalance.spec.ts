@@ -395,6 +395,31 @@ describe('a previous balance on its own, with no invoice', () => {
     expect(h.paymentRow(dto.id).gsi14pk).toBeUndefined();
   });
 
+  it('does not wait more than 1.5 s for a slow grade lookup: the payment is taken, the grade unresolved', async () => {
+    const h = family();
+    h.identityClient.getStudentInfo.mockImplementation(() => new Promise(() => {}));
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    try {
+      const pending = pay(h);
+      await jest.advanceTimersByTimeAsync(1500);
+      const dto = await pending;
+
+      expect(h.paymentRow(dto.id)).toMatchObject({ gradeLevelResolutionStatus: 'unresolved' });
+      expect(h.paymentRow(dto.id).gsi14pk).toBeUndefined();
+      expect(h.elder()).toMatchObject({ openingBalanceSettled: 10000 });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('records the grade as unresolved when the grade lookup throws', async () => {
+    const h = family();
+    h.identityClient.getStudentInfo.mockRejectedValue(new Error('academics down'));
+    const dto = await pay(h);
+
+    expect(h.paymentRow(dto.id)).toMatchObject({ gradeLevelResolutionStatus: 'unresolved' });
+  });
+
   it('takes the currency from the workspace, and refuses a different one', async () => {
     const h = family();
     await expect(

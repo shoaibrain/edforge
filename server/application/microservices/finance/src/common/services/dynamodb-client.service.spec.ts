@@ -391,3 +391,47 @@ describe('DynamoDBClientService — writes with a ledger audit row (FIN-4.6)', (
     ).rejects.toBe(err);
   });
 });
+
+describe('DynamoDBClientService.batchGetItems — unprocessed keys', () => {
+  let service: DynamoDBClientService;
+  let mockClient: { send: jest.Mock };
+  const key = (n: number) => ({ tenantId: 't', entityKey: `INVOICE#s#${n}` });
+
+  beforeEach(() => {
+    service = Object.create(DynamoDBClientService.prototype) as DynamoDBClientService;
+    (service as any).tableName = 'edforge-finance-test';
+    mockClient = { send: jest.fn() };
+  });
+
+  it('retries the keys DynamoDB did not process and returns every row', async () => {
+    mockClient.send
+      .mockResolvedValueOnce({
+        Responses: { 'edforge-finance-test': [{ id: 1 }] },
+        UnprocessedKeys: { 'edforge-finance-test': { Keys: [key(2)] } },
+      })
+      .mockResolvedValueOnce({ Responses: { 'edforge-finance-test': [{ id: 2 }] } });
+
+    const rows = await service.batchGetItems<{ id: number }>(mockClient as any, [key(1), key(2)]);
+
+    expect(rows.map(r => r.id)).toEqual([1, 2]);
+    expect(mockClient.send).toHaveBeenCalledTimes(2);
+    expect(sentInputOf(mockClient.send.mock.calls[1][0]).RequestItems['edforge-finance-test'].Keys).toEqual([key(2)]);
+  });
+
+  it('gives up after six attempts instead of returning a silently short page', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    try {
+      mockClient.send.mockResolvedValue({
+        Responses: { 'edforge-finance-test': [] },
+        UnprocessedKeys: { 'edforge-finance-test': { Keys: [key(1)] } },
+      });
+      const pending = service.batchGetItems(mockClient as any, [key(1)]);
+      const assertion = expect(pending).rejects.toThrow(/1 keys remained unprocessed after 6 retries/);
+      await jest.advanceTimersByTimeAsync(30_000);
+      await assertion;
+      expect(mockClient.send).toHaveBeenCalledTimes(6);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
