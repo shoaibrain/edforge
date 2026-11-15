@@ -59,3 +59,20 @@ Each of these is reproduced on DynamoDB Local ([audit §3](../FINANCE_AGREEMENTS
 - **Refuse whole requests (today).** It under-bills uncovered fees.
 - **Split the `fixed_total` allocation across covered fee types automatically.** That is arbitrary allocation
   without a contract basis; it needs AG-D2 first.
+
+## Policy review amendments (2026-11-15, proposed; not approved)
+
+From the [policy decision review](../FINANCE_AGREEMENTS_POLICY_DECISION_REVIEW.md):
+
+- **AG-D2, modified.** Every agreement line carries a `feeType`. A `fixed_total` agreement covering more
+  than one fee type must state each student's split by fee type at create (Σ = the allocation). There is
+  still no automatic proportional split. Agreements already active with several types are grandfathered as
+  one line and listed by FIN-AG.3. "Dropped, not refused" (rule 3) is unchanged.
+- **AG-D3, approved as proposed** (rule 4). Under ADR-AG-5 the unit is (fee type, instalment period).
+  A cancel is prospective: unbilled instalments may then bill at catalog.
+- **AG-D4, approved, with one addition** (rule 5). Every override carries a typed reason (≥ 10 characters),
+  stored on the durable bypass audit row.
+- **AG-D10.** At go-live, one active agreement per student per school. Invariant: two agreements never price
+  the same (student, fee type, date). A follow-up (pre-activating a non-overlapping next window, then
+  agreements for disjoint fee types) is built only if the school confirms the need.
+- **Lock key** gains a period component under ADR-AG-5 (`…#{feeType|ALL}#{periodKey|ALL}`).

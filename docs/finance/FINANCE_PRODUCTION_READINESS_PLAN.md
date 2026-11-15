@@ -1485,6 +1485,10 @@ Also:
 
 **Owner decisions needed:** AG-D1 … AG-D10 ([billing rules §7](FINANCE_AGREEMENTS_BILLING_RULES.md#7-open-policy-decisions-owner)).
 
+**Pending policy review:** AG-D1 … AG-D11 are reviewed in
+[FINANCE_AGREEMENTS_POLICY_DECISION_REVIEW.md](FINANCE_AGREEMENTS_POLICY_DECISION_REVIEW.md) (proposed, not
+approved). The tickets above are unchanged until the owner decides.
+
 ---
 
 # Later (roadmap, not scheduled)
