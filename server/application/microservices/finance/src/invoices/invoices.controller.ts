@@ -222,12 +222,15 @@ export class InvoicesController {
     @Req() req: Request,
     // Student name or number, or an invoice number (`INV…`); pages through every match.
     @Query('search') search?: string,
+    // Invoices priced by one agreement version chain (a filter, pages filled).
+    @Query('agreementChainId') agreementChainIdRaw?: string,
   ): Promise<{ items: Invoice[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
     const context = buildRequestContext(tenant, req, schoolId);
     const billingSource = (billingSourceRaw || undefined) as
       | 'agreement'
       | 'standard'
       | undefined;
+    const agreementChainId = agreementChainIdRaw?.trim() || undefined;
 
     // Parent/Student callers ONLY ever see their linked students' invoices,
     // regardless of which query params they pass. The gradeLevel/GSI14
@@ -252,7 +255,7 @@ export class InvoicesController {
         if (scopedStudentId) {
           await this.identityClient.enforceStudentOwnership(scopedStudentId, schoolId, context);
           return this.invoicesService.listForStudents(schoolId, [scopedStudentId], context, {
-            status, academicYear, billingSource, invoiceNumber: numberPrefix, gradeLevel,
+            status, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel,
             limit: limit ? parseInt(limit, 10) : 50,
             cursor,
           });
@@ -268,7 +271,7 @@ export class InvoicesController {
         }
         // Query per-student via GSI2 and merge results
         return this.invoicesService.listForStudents(schoolId, linkedStudentIds, context, {
-          status, academicYear, billingSource, invoiceNumber: numberPrefix, gradeLevel,
+          status, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel,
           limit: limit ? parseInt(limit, 10) : 50,
           cursor,
         });
@@ -289,14 +292,14 @@ export class InvoicesController {
     // grade is a filter, so it does not route to GSI14.
     if (gradeLevel && gradeLevel.trim() && !scopedStudentId && !nameTerm) {
       return this.invoicesService.listBySchoolAndGrade(schoolId, gradeLevel, context, {
-        status, academicYear, billingSource, invoiceNumber: numberPrefix,
+        status, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix,
         limit: limit ? parseInt(limit, 10) : 50,
         cursor,
       });
     }
 
     return this.invoicesService.list(schoolId, context, {
-      status, studentId: scopedStudentId, academicYear, billingSource, invoiceNumber: numberPrefix, gradeLevel,
+      status, studentId: scopedStudentId, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel,
       search: nameTerm,
       limit: limit ? parseInt(limit, 10) : 50,
       cursor,
