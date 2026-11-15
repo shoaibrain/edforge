@@ -21,7 +21,7 @@ import { StaffAssignmentService } from './staff-assignment.service';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
   clampLimit, decodeKey, DynamoKey, encodeKey, gsiItemKey, gsiKeyNames,
-  QUERY_PAGE_SIZE, queryMatches, TABLE_KEY_NAMES, tableItemKey,
+  QUERY_PAGE_SIZE, queryMatches, TABLE_KEY_NAMES, tableItemKey, normalizeSearch, searchTerm,
 } from '@app/common-utils';
 import {
   Staff,
@@ -401,7 +401,7 @@ export class StaffService {
     limit: number,
     startKey: DynamoKey | undefined,
   ): Promise<PaginatedResult<StaffResponseDto>> {
-    const term = normalizeStaffSearch(search);
+    const term = searchTerm(search);
     const page = await queryMatches<Staff>({
       read: async (key, pageSize) => {
         const result = await read(key, pageSize);
@@ -934,9 +934,6 @@ export class StaffService {
 // reads in smaller pages than a search does.
 const UNSEARCHED_READ_PAGE_SIZE = 100;
 
-function normalizeStaffSearch(value: string | undefined): string {
-  return (value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
-}
 
 /** Whether `staff` matches an already-normalised term on name (any part, or the full name) or email. */
 export function staffMatchesSearch(
@@ -949,5 +946,5 @@ export function staffMatchesSearch(
     `${first} ${staff.middleName ?? ''} ${last}`,
     `${first} ${last}`,
     staff.email,
-  ].some(candidate => normalizeStaffSearch(candidate).includes(term));
+  ].some(candidate => normalizeSearch(candidate).includes(term));
 }

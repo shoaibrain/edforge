@@ -79,6 +79,7 @@ export class EnrollmentController {
     @Query('cursor') cursor: string,
     @Query('gradeLevel') gradeLevel: string,
     @Query('status') status: string,
+    @Query('search') search: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<EnrollmentListResponseDto> {
@@ -92,13 +93,14 @@ export class EnrollmentController {
       context,
       limit ? parseInt(limit, 10) : 50,
       cursor,
-      { gradeLevel, status }
+      { gradeLevel, status, search }
     );
 
     return {
       items: result.items,
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
+      ...(result.partial ? { partial: true } : {}),
     };
   }
 

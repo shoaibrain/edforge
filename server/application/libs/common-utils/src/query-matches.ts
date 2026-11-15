@@ -170,7 +170,7 @@ function sameKeys(actual: string[], wanted: readonly string[]): boolean {
  * substring matching in memory (DynamoDB `contains` is case-sensitive).
  */
 export function normalizeSearch(value: string | null | undefined): string {
-  return (value ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().trim();
+  return (value ?? '').normalize('NFKD').replace(/\p{M}/gu, '').replace(/\s+/g, ' ').toLowerCase().trim();
 }
 
 /** The normalized search term, or undefined when it is shorter than two characters. */
