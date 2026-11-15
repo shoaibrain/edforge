@@ -19,6 +19,17 @@ import { Request, Response } from 'express';
 import { ErrorResponseDto } from './error-response.dto';
 import { BusinessException } from './exceptions';
 
+/**
+ * A custom Zod issue can name a domain code in `params.code` (shared-types
+ * does this for the agreement date rules), so a refusal made by the
+ * validation pipe carries the same stable `code` as one the service throws.
+ */
+export function zodIssueDomainCode(errors: unknown): { code: string; message: string } | undefined {
+  if (!Array.isArray(errors)) return undefined;
+  const issue = errors.find((e) => typeof e?.params?.code === 'string');
+  return issue ? { code: issue.params.code, message: issue.message } : undefined;
+}
+
 const ENVELOPE_KEYS = new Set([
   'statusCode',
   'errorCode',
@@ -78,6 +89,12 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         domain = Object.fromEntries(
           Object.entries(responseObj).filter(([key]) => !ENVELOPE_KEYS.has(key)),
         );
+
+        const issueCode = code ? undefined : zodIssueDomainCode(responseObj.errors);
+        if (issueCode) {
+          code = issueCode.code;
+          message = issueCode.message;
+        }
 
         // Extract Zod validation errors (nestjs-zod puts them in 'errors')
         if (!details && responseObj.errors) {

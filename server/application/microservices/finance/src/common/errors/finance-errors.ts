@@ -176,7 +176,14 @@ export const FinanceErrors = {
   AGREEMENT_INVALID_TRANSITION: 'AGREEMENT_INVALID_TRANSITION',
   AGREEMENT_STUDENT_NOT_ENROLLED: 'AGREEMENT_STUDENT_NOT_ENROLLED',
   AGREEMENT_STUDENT_NOT_IN_FAMILY: 'AGREEMENT_STUDENT_NOT_IN_FAMILY',
-  AGREEMENT_TERM_EXPIRED: 'AGREEMENT_TERM_EXPIRED',
+  // FIN-AG.1 (AG-D8) — refused agreement dates, on create, amend, version and activate.
+  AGREEMENT_DATE_OUT_OF_RANGE: 'AGREEMENT_DATE_OUT_OF_RANGE',
+  AGREEMENT_DATE_ORDER: 'AGREEMENT_DATE_ORDER',
+  AGREEMENT_TERM_TOO_LONG: 'AGREEMENT_TERM_TOO_LONG',
+  AGREEMENT_ALREADY_ENDED: 'AGREEMENT_ALREADY_ENDED',
+  // A date more than two years from the school's today: re-submit with
+  // acknowledgeDateWarning: true (warning-with-acknowledgement, not a refusal).
+  AGREEMENT_DATE_WARNING: 'AGREEMENT_DATE_WARNING',
   // Raised (a) advisorily at draft-create when a member student already has
   // a non-terminal agreement with an overlapping window (FB-2.5), and
   // (b) bindingly at activation when a lock conditional put fails (FB-3.5).
