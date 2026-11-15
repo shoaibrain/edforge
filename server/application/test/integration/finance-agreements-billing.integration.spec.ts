@@ -495,6 +495,22 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     await s.books(s.a1);
   });
 
+  it('R1 [FIN-AG.8] cross-chain: a recreated agreement does not price again a fee the cancelled one priced', async () => {
+    const s = await scenario();
+    const g = await s.activeG();
+    const first = await s.bill(s.a1, [s.tuition], 'Kartik 2083');
+    expect(first.grandTotal).toBe(12000);
+    await agreements.cancel(s.school, g.id, { version: g.version, reason: 'recreate with corrected terms' } as any, s.ctx);
+    await s.activeG({ title: 'Recreated' });
+    await expect(s.bill(s.a1, [s.tuition], 'Kartik 2083')).rejects.toMatchObject({
+      response: { code: 'FEE_PRICED_BY_AGREEMENT', invoiceId: first.id },
+    });
+    const { result } = await runBulkWorker(s, [s.a1], [s.tuition], 'Kartik 2083');
+    expect(result?.invoiceIds ?? []).toEqual([]);
+    expect((await studentInvoices(s, s.a1)).map((i) => i.invoiceId)).toEqual([first.id]);
+    await s.books(s.a1);
+  });
+
   it('T07 [FIN-AG.5] a bulk run after the first agreement invoice bills everyone; nobody is skipped for uncovered fees', async () => {
     const s = await scenario();
     await s.activeG();

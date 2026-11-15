@@ -861,6 +861,21 @@ export function findAgreementPricedFee<T extends {
   return undefined;
 }
 
+/**
+ * The student's agreement invoices the FIN-AG.8 guard checks: every chain's
+ * but the one pricing this invoice, whose own invoices the FIN-AG.5 already
+ * priced check handles. A covered fee another chain already priced (an
+ * agreement cancelled and recreated, say) is refused, not priced again.
+ */
+function otherChainAgreementInvoices<T extends { agreementChainId?: string; lineItems?: ReadonlyArray<{ agreementId?: string }> }>(
+  invoices: readonly T[],
+  agreementPlan: { agreementChainId: string } | null | undefined,
+): T[] {
+  return invoices.filter(
+    (inv) => inv.lineItems?.some((li) => li.agreementId) && (!agreementPlan || inv.agreementChainId !== agreementPlan.agreementChainId),
+  );
+}
+
 function feePricedByAgreementError(priced: { invoice: { invoiceId: string; invoiceNumber: string }; feeStructureIds: string[] }): ConflictException {
   return new ConflictException({
     code: FinanceErrors.FEE_PRICED_BY_AGREEMENT,
@@ -2185,11 +2200,10 @@ export class InvoicesService {
     // The bulk preview's `duplicatesChecked` covers the period and annual
     // guards only, so this one runs there too: the run applies it.
     if (this.agreementResolver && dto.academicYear) {
-      const suppressed = new Set(agreementPlan?.suppressedFeeStructureIds ?? []);
-      const invoices = (await studentInvoices()).filter((inv) => inv.lineItems?.some((li) => li.agreementId));
+      const invoices = otherChainAgreementInvoices(await studentInvoices(), agreementPlan);
       const priced = invoices.length === 0 ? undefined : findAgreementPricedFee(
         invoices,
-        feeStructures.filter((fs) => !suppressed.has(fs.feeStructureId)),
+        feeStructures,
         {
           academicYear: dto.academicYear,
           academicYearId: await this.academicYearIdOf(schoolId, dto.academicYear, context, siblingMemo),
@@ -5965,13 +5979,12 @@ export class InvoicesService {
       }
     }
     const agreementInvoices = this.agreementResolver && dto.academicYear
-      ? (await this.scanStudentInvoices(dto.studentId, context)).filter((inv) => inv.lineItems?.some((li) => li.agreementId))
+      ? otherChainAgreementInvoices(await this.scanStudentInvoices(dto.studentId, context), agreementPlan)
       : [];
     if (agreementInvoices.length > 0) {
-      const suppressed = new Set(agreementPlan?.suppressedFeeStructureIds ?? []);
       const pricedFee = findAgreementPricedFee(
         agreementInvoices,
-        feeStructures.filter((fs) => !suppressed.has(fs.feeStructureId)),
+        feeStructures,
         {
           academicYear: dto.academicYear,
           academicYearId: await this.academicYearIdOf(schoolId, dto.academicYear, context, siblingMemo),
