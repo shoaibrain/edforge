@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 /**
  * Billing Agreement Entities — EPIC-FB Sprint FB-2.2
  *
@@ -34,6 +35,7 @@ import { v4 as uuid } from 'uuid';
 import { BaseEntity, EntityKeyBuilder, GSIKeyBuilder } from './base.entity';
 import type { StatusHistoryEntry } from './invoice.entity';
 import type {
+  AgreementAuditAction,
   AgreementPayer,
   AgreementStatus,
   AgreementTerms,
@@ -66,6 +68,14 @@ export interface BillingAgreementEntity extends BaseEntity {
   status: AgreementStatus;
   versionParentId?: string;
   approvedBy?: string;
+  /** FIN-AG.9 — when `approvedBy` approved these terms (activation or a financial re-version). */
+  approvedAt?: string;
+  /**
+   * FIN-AG.9 — the terms' position in the version chain: 1 at activation,
+   * +1 per financial re-version; a title or notes edit keeps it. Absent on
+   * rows written before FIN-AG.9: read as `agreementTermsVersionOf`.
+   */
+  termsVersion?: number;
   notes?: string;
   /** Soft-delete axis, orthogonal to `status` (P1d — never in response DTOs). */
   isActive: boolean;
@@ -282,6 +292,42 @@ export function createAgreementActiveLockEntity(
   };
 }
 
+/** FIN-AG.9 — a row written before FIN-AG.9 is the first terms of its chain unless it is a re-version. */
+export function agreementTermsVersionOf(agreement: Pick<BillingAgreementEntity, 'termsVersion' | 'versionParentId'>): number {
+  return agreement.termsVersion ?? (agreement.versionParentId ? 2 : 1);
+}
+
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.keys(value as Record<string, unknown>).sort().map((k) => [k, canonical((value as Record<string, unknown>)[k])]),
+    );
+  }
+  return value;
+}
+
+/**
+ * FIN-AG.9 (ADR-AG-2) — sha256 over the financial terms (what prices an
+ * invoice), canonical JSON with sorted keys and sorted students. A title
+ * or notes edit does not change it.
+ */
+export function agreementTermsHash(
+  agreement: Pick<BillingAgreementEntity, 'agreementType' | 'terms' | 'coveredFeeTypes' | 'studentIds' | 'effectiveFrom' | 'effectiveTo' | 'currency' | 'billingFrequency'>,
+): string {
+  const body = canonical({
+    agreementType: agreement.agreementType,
+    terms: agreement.terms,
+    coveredFeeTypes: [...agreement.coveredFeeTypes].sort(),
+    studentIds: [...agreement.studentIds].sort(),
+    effectiveFrom: agreement.effectiveFrom,
+    effectiveTo: agreement.effectiveTo,
+    currency: agreement.currency,
+    billingFrequency: agreement.billingFrequency,
+  });
+  return createHash('sha256').update(JSON.stringify(body)).digest('hex');
+}
+
 export function createAgreementTermLockEntity(
   tenantId: string,
   schoolId: string,
@@ -290,12 +336,15 @@ export function createAgreementTermLockEntity(
     agreementChainId: string;
     agreementId: string;
     effectiveTo: string;
+    /** FIN-AG.5 — a per-student agreement locks fee type by fee type; absent = the whole term (fixed_total). */
+    feeType?: string;
   },
   userId: string,
 ): AgreementTermLockEntity {
+  const chainKey = EntityKeyBuilder.agreementTermLock(schoolId, studentId, data.agreementChainId);
   return {
     tenantId,
-    entityKey: EntityKeyBuilder.agreementTermLock(schoolId, studentId, data.agreementChainId),
+    entityKey: data.feeType ? `${chainKey}#${data.feeType}` : chainKey,
     entityType: 'AGREEMENT_TERM_LOCK',
     agreementChainId: data.agreementChainId,
     agreementId: data.agreementId,
@@ -305,4 +354,103 @@ export function createAgreementTermLockEntity(
     createdAt: new Date().toISOString(),
     createdBy: userId,
   };
+}
+
+/**
+ * FIN-AG.12 — one durable lifecycle audit row, written in the same
+ * transaction as the change it records. Keyed under the agreement chain
+ * (`AGREEMENT_AUDIT#{schoolId}#{chainId}#{occurredAt}#{auditId}`), populates
+ * no GSI, never updated or deleted.
+ */
+export interface AgreementAuditEntity {
+  tenantId: string;
+  entityKey: string;
+  entityType: 'AGREEMENT_AUDIT';
+  auditId: string;
+  schoolId: string;
+  agreementChainId: string;
+  agreementId: string;
+  action: AgreementAuditAction;
+  actorId: string;
+  /** Fallback display for the actor when identity cannot name them at read time. */
+  actorEmail?: string;
+  actorRole?: string;
+  occurredAt: string;
+  reason?: string;
+  termsHash: string;
+  termsVersion?: number;
+  studentId?: string;
+  invoiceId?: string;
+  createdAt: string;
+  createdBy: string;
+}
+
+export function agreementChainIdOf(agreement: Pick<BillingAgreementEntity, 'agreementId' | 'versionParentId'>): string {
+  return agreement.versionParentId || agreement.agreementId;
+}
+
+export function createAgreementAuditEntity(
+  tenantId: string,
+  data: {
+    schoolId: string;
+    agreementChainId: string;
+    agreementId: string;
+    action: AgreementAuditAction;
+    actorId: string;
+    actorEmail?: string;
+    actorRole?: string;
+    termsHash: string;
+    termsVersion?: number;
+    reason?: string;
+    studentId?: string;
+    invoiceId?: string;
+    occurredAt?: string;
+  },
+): AgreementAuditEntity {
+  const occurredAt = data.occurredAt ?? new Date().toISOString();
+  const auditId = uuid();
+  return {
+    tenantId,
+    entityKey: `${EntityKeyBuilder.agreementAuditPrefix(data.schoolId, data.agreementChainId)}${occurredAt}#${auditId}`,
+    entityType: 'AGREEMENT_AUDIT',
+    auditId,
+    schoolId: data.schoolId,
+    agreementChainId: data.agreementChainId,
+    agreementId: data.agreementId,
+    action: data.action,
+    actorId: data.actorId,
+    ...(data.actorEmail ? { actorEmail: data.actorEmail } : {}),
+    ...(data.actorRole ? { actorRole: data.actorRole } : {}),
+    occurredAt,
+    ...(data.reason ? { reason: data.reason } : {}),
+    termsHash: data.termsHash,
+    ...(data.termsVersion !== undefined ? { termsVersion: data.termsVersion } : {}),
+    ...(data.studentId ? { studentId: data.studentId } : {}),
+    ...(data.invoiceId ? { invoiceId: data.invoiceId } : {}),
+    createdAt: occurredAt,
+    createdBy: data.actorId,
+  };
+}
+
+/** An audit row for `agreement` (the version row in force after the action). */
+export function agreementAuditFor(
+  tenantId: string,
+  agreement: BillingAgreementEntity,
+  action: AgreementAuditAction,
+  actor: { userId: string; email?: string; role?: string },
+  extra: { reason?: string; studentId?: string; invoiceId?: string; occurredAt?: string } = {},
+): AgreementAuditEntity {
+  return createAgreementAuditEntity(tenantId, {
+    schoolId: agreement.schoolId,
+    agreementChainId: agreementChainIdOf(agreement),
+    agreementId: agreement.agreementId,
+    action,
+    actorId: actor.userId,
+    actorEmail: actor.email,
+    actorRole: actor.role,
+    termsHash: agreementTermsHash(agreement),
+    // A never-activated draft has no terms version yet.
+    ...(agreement.approvedBy ? { termsVersion: agreementTermsVersionOf(agreement) } : {}),
+    ...extra,
+  });
 }

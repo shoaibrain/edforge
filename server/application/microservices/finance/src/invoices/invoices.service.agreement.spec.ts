@@ -195,8 +195,10 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
           gradeLevel: '4',
         }),
         getSchoolName: jest.fn().mockResolvedValue('Test School'),
-        // No sibling rules reach the AY resolver in this suite (queryGSI
-        // returns [] for DISCOUNT_RULE), so getAcademicYears is unused.
+        // The FIN-AG.8 guard resolves the year id when a student has an
+        // agreement invoice; no sibling rules reach it otherwise.
+        getAcademicYears: jest.fn().mockResolvedValue([]),
+        getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
       } as any,
       { getCurrency: jest.fn().mockResolvedValue('NPR') } as any,
       { nextInvoiceNumber: jest.fn().mockResolvedValue('INV-2026-0001') } as any,
@@ -252,6 +254,24 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
   describe('FB-3.3 — suppression + replacement on generate()', () => {
     it('resolves on the billing date (dto.issuedDate) with the studentId + schoolId', async () => {
       await service.generate(SCHOOL_ID, makeDto(), ctx);
+
+      expect(agreementResolver.getActiveAgreementForStudent).toHaveBeenCalledWith(
+        STUDENT_ID,
+        SCHOOL_ID,
+        '2026-07-10',
+        ctx,
+        undefined,
+      );
+    });
+
+    it('FIN-AG.17 — with no issue date, resolves on the school\'s day (tenant timezone), not UTC\'s', async () => {
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval', 'queueMicrotask'] });
+      jest.setSystemTime(new Date('2026-07-09T20:00:00Z')); // 01:45 on 10 July in Kathmandu
+      try {
+        await service.generate(SCHOOL_ID, makeDto({ issuedDate: undefined }), ctx);
+      } finally {
+        jest.useRealTimers();
+      }
 
       expect(agreementResolver.getActiveAgreementForStudent).toHaveBeenCalledWith(
         STUDENT_ID,
@@ -487,7 +507,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
 
       let thrown: any;
       try {
-        await service.generate(SCHOOL_ID, makeDto(), ctx);
+        await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'] }), ctx);
       } catch (err) {
         thrown = err;
       }
@@ -509,7 +529,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
     it('guard queries the student GSI2 invoice partition', async () => {
       dynamoDBClient.queryGSI.mockResolvedValue({ items: [existingInvoice()], hasMore: false });
 
-      await expect(service.generate(SCHOOL_ID, makeDto(), ctx)).rejects.toThrow(ConflictException);
+      await expect(service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'] }), ctx)).rejects.toThrow(ConflictException);
 
       expect(dynamoDBClient.queryGSI).toHaveBeenCalledWith(
         expect.anything(),
@@ -534,7 +554,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
         hasMore: false,
       });
 
-      await expect(service.generate(SCHOOL_ID, makeDto(), ctx)).rejects.toThrow(ConflictException);
+      await expect(service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'] }), ctx)).rejects.toThrow(ConflictException);
       expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
     });
 
@@ -544,7 +564,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
         .mockResolvedValueOnce({ items: [], hasMore: true, lastEvaluatedKey: page2Cursor })
         .mockResolvedValueOnce({ items: [existingInvoice()], hasMore: false });
 
-      await expect(service.generate(SCHOOL_ID, makeDto(), ctx)).rejects.toThrow(ConflictException);
+      await expect(service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'] }), ctx)).rejects.toThrow(ConflictException);
       expect(dynamoDBClient.queryGSI).toHaveBeenCalledTimes(2);
       // Page 2 was requested with the decoded ExclusiveStartKey.
       expect(dynamoDBClient.queryGSI.mock.calls[1][10]).toEqual({ entityKey: 'INVOICE#page-1-end' });
@@ -557,7 +577,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
 
       let thrown: any;
       try {
-        await service.generate(SCHOOL_ID, makeDto(), ctx);
+        await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'] }), ctx);
       } catch (err) {
         thrown = err;
       }
@@ -565,6 +585,15 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       expect(thrown.getResponse().code).toBe('INVOICE_SCAN_LIMIT_EXCEEDED');
       expect(dynamoDBClient.queryGSI).toHaveBeenCalledTimes(25);
       expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
+    });
+
+    it('FIN-AG.5 — a mixed request drops the already-priced covered fee and bills the rest, with a notice', async () => {
+      dynamoDBClient.queryGSI.mockResolvedValue({ items: [existingInvoice()], hasMore: false });
+
+      await service.generate(SCHOOL_ID, makeDto(), ctx);
+      const entity = putEntity();
+      expect(entity.lineItems.map((li) => li.feeStructureId)).toEqual(['fs-2']);
+      expect(entity.agreementId).toBeUndefined();
     });
 
     it('cancelled + written_off rows never conflict', async () => {
@@ -576,7 +605,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
         hasMore: false,
       });
 
-      await service.generate(SCHOOL_ID, makeDto(), ctx);
+      await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'] }), ctx);
       expect(putEntity().feeOverrideMode).toBe('agreement');
     });
 
@@ -586,7 +615,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
         hasMore: false,
       });
 
-      await service.generate(SCHOOL_ID, makeDto(), ctx);
+      await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'] }), ctx);
       expect(putEntity().feeOverrideMode).toBe('agreement');
     });
 
@@ -599,7 +628,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       });
 
       await expect(
-        service.generate(SCHOOL_ID, makeDto({ billingPeriod: 'Some other label' }), ctx),
+        service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'], billingPeriod: 'Some other label' }), ctx),
       ).rejects.toThrow(ConflictException);
     });
   });
@@ -624,21 +653,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       });
     });
 
-    it('today: after billing tuition this term, billing exam is refused with 409 AGREEMENT_ACTIVE', async () => {
-      await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'] }), ctx);
-      const first = putEntity();
-      expect(first.lineItems.map((li) => li.feeType)).toEqual(['tuition']);
-
-      dynamoDBClient.queryGSI.mockResolvedValue({
-        items: [{ invoiceId: first.invoiceId, invoiceNumber: first.invoiceNumber, agreementId: 'agr-1', agreementChainId: first.agreementChainId, billingPeriod: '2083-03', status: 'issued' }],
-        hasMore: false,
-      });
-      await expect(service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-3'] }), ctx)).rejects.toMatchObject({
-        response: expect.objectContaining({ code: 'AGREEMENT_ACTIVE' }),
-      });
-    });
-
-    it.failing('expected: the exam line the agreement prices is billable later in the term (fixed by the U-7 follow-up)', async () => {
+    it('FIN-AG.5 #753 — the exam line the agreement prices is billable later in the term', async () => {
       await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'] }), ctx);
       const first = putEntity();
       dynamoDBClient.queryGSI.mockResolvedValue({
@@ -658,7 +673,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
         allocationForStudent: 12000,
       });
 
-      await service.generate(SCHOOL_ID, makeDto({ overrideAgreement: true }), ctx);
+      await service.generate(SCHOOL_ID, makeDto({ overrideAgreement: true, overrideReason: 'Family asked for catalog billing' }), ctx);
 
       const entity = putEntity();
       expect(entity.lineItems.map((li) => li.feeStructureId)).toEqual(['fs-1', 'fs-2']);
@@ -710,43 +725,59 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       expect(auditPut.Put.Item.eventType).toBe('finance.agreement.bypassed');
       expect(auditPut.Put.Item.invoiceId).toBe(entity.invoiceId);
       expect(auditPut.Put.Item.studentId).toBe(STUDENT_ID);
+      // FIN-AG.12 — and the durable `overridden` row on the agreement chain.
+      const agreementAudit = items.find((it) => it.Put?.Item?.entityType === 'AGREEMENT_AUDIT');
+      expect(agreementAudit.Put.Item).toMatchObject({
+        action: 'overridden',
+        agreementId: 'agr-1',
+        agreementChainId: 'agr-1',
+        invoiceId: entity.invoiceId,
+        studentId: STUDENT_ID,
+        actorId: 'user-1',
+        termsHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+      });
+      expect(agreementAudit.Put.Item.entityKey.startsWith(`AGREEMENT_AUDIT#${SCHOOL_ID}#agr-1#`)).toBe(true);
       // No bare putItem on the bypass path — the write is the atomic transact.
       expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
 
-      // Override precedes the partition + guard — no duplicate-billing GUARD
-      // query fired (the GSI2 INVOICE scan). (An orthogonal sibling-rule GSI1
-      // DISCOUNT_RULE query may fire now that siblingCountResolver is wired;
-      // it's a no-op here — no rules — so scope the assertion to the guard.)
+      // FIN-AG.6: the override reads the student's invoices (already-priced
+      // check, then the period duplicate guard) like any other generation.
       const guardScans = dynamoDBClient.queryGSI.mock.calls.filter(
         (c: unknown[]) => c[1] === 'GSI2' && c[3] === 'INVOICE',
       );
-      expect(guardScans).toHaveLength(0);
+      expect(guardScans.length).toBeGreaterThan(0);
     });
 
-    it('override bypasses the duplicate guard even when a conflicting invoice exists', async () => {
+    it('FIN-AG.6 — override once the term is priced → 409 AGREEMENT_ALREADY_PRICED, nothing written', async () => {
       agreementResolver.getActiveAgreementForStudent.mockResolvedValue({
         agreement: fixedTotalAgreement(),
         allocationForStudent: 12000,
       });
       dynamoDBClient.queryGSI.mockResolvedValue({
-        items: [
-          {
-            invoiceId: 'inv-9',
-            invoiceNumber: 'INV-2026-0009',
-            agreementId: 'agr-1',
-            billingPeriod: '2083-03',
-            status: 'issued',
-          },
-        ],
+        items: [{ invoiceId: 'inv-9', invoiceNumber: 'INV-2026-0009', agreementId: 'agr-1', billingPeriod: '2083-03', status: 'issued' }],
         hasMore: false,
       });
 
-      await service.generate(SCHOOL_ID, makeDto({ overrideAgreement: true }), ctx);
-      expect(putEntity().feeOverrideMode).toBeUndefined();
+      await expect(service.generate(SCHOOL_ID, makeDto({ overrideAgreement: true, overrideReason: 'Family asked for catalog billing' }), ctx)).rejects.toMatchObject({
+        response: expect.objectContaining({ code: 'AGREEMENT_ALREADY_PRICED', existingInvoiceId: 'inv-9' }),
+      });
+      expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+    });
+
+    it('FIN-AG.6 — an override without a 10-character reason → 400 AGREEMENT_OVERRIDE_REASON_REQUIRED', async () => {
+      await expect(service.generate(SCHOOL_ID, makeDto({ overrideAgreement: true, overrideReason: 'short' }), ctx)).rejects.toMatchObject({
+        response: expect.objectContaining({ code: 'AGREEMENT_OVERRIDE_REASON_REQUIRED' }),
+      });
+    });
+
+    it('an override preview without a 10-character reason → 400 AGREEMENT_OVERRIDE_REASON_REQUIRED', async () => {
+      await expect(service.previewInvoice(SCHOOL_ID, makeDto({ overrideAgreement: true }), ctx)).rejects.toMatchObject({
+        response: expect.objectContaining({ code: 'AGREEMENT_OVERRIDE_REASON_REQUIRED' }),
+      });
     });
 
     it('override with NO active agreement → standard path, no audit noise', async () => {
-      await service.generate(SCHOOL_ID, makeDto({ overrideAgreement: true }), ctx);
+      await service.generate(SCHOOL_ID, makeDto({ overrideAgreement: true, overrideReason: 'Family asked for catalog billing' }), ctx);
 
       expect(putEntity().feeOverrideMode).toBeUndefined();
       expect(auditLogSpy).not.toHaveBeenCalled();
@@ -754,10 +785,10 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       // (neither the atomic builder nor the legacy best-effort emit fire).
       expect(financeAuditService.emit).not.toHaveBeenCalled();
       expect(financeAuditService.buildAuditEventTransactItem).not.toHaveBeenCalled();
-      // Override skips the period guard, so no period claims; no audit row.
+      // FIN-AG.6: an override runs the period guard and claims the period; no audit row.
       expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
       const items = dynamoDBClient.transactWrite.mock.calls[0][1] as any[];
-      expect(items.map((it) => it.Put.Item.entityType)).toEqual(['INVOICE_NUMBER', 'INVOICE']);
+      expect(items.map((it) => it.Put.Item.entityType)).toEqual(['INVOICE_NUMBER', 'INVOICE_PERIOD', 'INVOICE_PERIOD', 'INVOICE']);
     });
   });
 
@@ -823,7 +854,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       });
 
       await expect(
-        service.generateForBulkWorker(SCHOOL_ID, workerDto(STUDENT_ID), ctx, new Map()),
+        service.generateForBulkWorker(SCHOOL_ID, { ...workerDto(STUDENT_ID), feeStructureIds: ['fs-1'] }, ctx, new Map()),
       ).rejects.toThrow(ConflictException);
       expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
     });
@@ -884,7 +915,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
 
       let thrown: any;
       try {
-        await service.generate(SCHOOL_ID, makeDto(), ctx);
+        await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'] }), ctx);
       } catch (err) {
         thrown = err;
       }
@@ -912,7 +943,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
         hasMore: false,
       });
 
-      await expect(service.generate(SCHOOL_ID, makeDto(), ctx)).rejects.toThrow(ConflictException);
+      await expect(service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'] }), ctx)).rejects.toThrow(ConflictException);
       expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
     });
 
@@ -966,11 +997,14 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
 
       const items = dynamoDBClient.transactWrite.mock.calls[0][1] as any[];
       // Lock first so its CancellationReasons index (0) maps deterministically;
-      // the agreement line itself takes no period claim, the standard fee does.
-      expect(items.map((it) => it.Put.Item.entityType)).toEqual(['AGREEMENT_TERM_LOCK', 'INVOICE_NUMBER', 'INVOICE_PERIOD', 'INVOICE']);
-      expect(items.slice(0, 3).every((it) => it.Put.ConditionExpression === 'attribute_not_exists(entityKey)')).toBe(true);
-      expect(items[2].Put.Item.entityKey).toBe(`INVOICE_PERIOD#${SCHOOL_ID}#${STUDENT_ID}#fs-2#2083-03`);
-      expect(items[3].Put.Item).toBe(putEntity());
+      // the standard fee and the fee the agreement replaces each take a period claim.
+      expect(items.map((it) => it.Put.Item.entityType)).toEqual(['AGREEMENT_TERM_LOCK', 'INVOICE_NUMBER', 'INVOICE_PERIOD', 'INVOICE_PERIOD', 'INVOICE']);
+      expect(items.slice(0, 4).every((it) => it.Put.ConditionExpression === 'attribute_not_exists(entityKey)')).toBe(true);
+      expect(items.slice(2, 4).map((it) => it.Put.Item.entityKey).sort()).toEqual([
+        `INVOICE_PERIOD#${SCHOOL_ID}#${STUDENT_ID}#fs-1#2083-03`,
+        `INVOICE_PERIOD#${SCHOOL_ID}#${STUDENT_ID}#fs-2#2083-03`,
+      ]);
+      expect(items[4].Put.Item).toBe(putEntity());
     });
 
     it('lock key + fields derive from (schoolId, studentId, agreementChainId); TTL is a positive epoch second', async () => {

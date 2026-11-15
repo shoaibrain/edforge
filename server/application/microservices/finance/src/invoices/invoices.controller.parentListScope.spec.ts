@@ -253,3 +253,43 @@ describe('InvoicesController.list — staff studentId + gradeLevel', () => {
     expect(invoicesService.listForStudents.mock.calls[0][3]).toMatchObject({ gradeLevel: '5' });
   });
 });
+
+describe('InvoicesController — agreement provenance is finance-staff only (LOW-4)', () => {
+  const priced = {
+    id: 'inv-1',
+    studentId: OWN_CHILD,
+    agreementId: 'ag-1',
+    agreementTermsVersion: 2,
+    agreementTermsHash: 'a'.repeat(64),
+    agreementApprovedBy: 'admin-1',
+    agreementApprovedAt: '2026-04-01T00:00:00.000Z',
+  };
+
+  it.each(['Parent', 'Student'])('a %s reads the invoice and the list without the approver or terms hash', async (role) => {
+    const { controller, invoicesService } = buildController({ schoolRole: role });
+    invoicesService.get = jest.fn().mockResolvedValue(priced);
+    invoicesService.listForStudents.mockResolvedValue({ items: [priced], hasMore: false });
+
+    const one = await controller.get(SCHOOL_ID, 'inv-1', tenant('TenantUser'), req);
+    const page = await callList(controller, tenant('TenantUser'));
+    for (const inv of [one, page.items[0]]) {
+      expect(inv).toMatchObject({ agreementId: 'ag-1', agreementTermsVersion: 2 });
+      expect(inv).not.toHaveProperty('agreementApprovedBy');
+      expect(inv).not.toHaveProperty('agreementTermsHash');
+    }
+  });
+
+  it('a caller with no finance access (a Staff user reading their own linked invoice) gets the family view too', async () => {
+    const { controller, invoicesService } = buildController({ schoolRole: 'Staff' });
+    invoicesService.get = jest.fn().mockResolvedValue(priced);
+    const one = await controller.get(SCHOOL_ID, 'inv-1', tenant('TenantUser'), req);
+    expect(one).not.toHaveProperty('agreementApprovedBy');
+    expect(one).not.toHaveProperty('agreementTermsHash');
+  });
+
+  it('finance staff keep them', async () => {
+    const { controller, invoicesService } = buildController({ schoolRole: 'Accountant' });
+    invoicesService.get = jest.fn().mockResolvedValue(priced);
+    expect(await controller.get(SCHOOL_ID, 'inv-1', tenant('TenantUser'), req)).toEqual(priced);
+  });
+});

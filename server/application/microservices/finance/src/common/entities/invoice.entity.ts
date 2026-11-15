@@ -97,6 +97,8 @@ export interface InvoiceEntity extends BaseEntity {
   billingPeriodKey?: string;
   /** The INVOICE_PERIOD claim rows written with this invoice; released when it is cancelled or written off. */
   periodClaimKeys?: string[];
+  /** FIN-AG.5 — the AGREEMENT_TERM_LOCK rows written with this invoice; absent = the legacy chain-wide key only. */
+  agreementLockKeys?: string[];
   lineItems: InvoiceLineItemData[];
   subtotal: number;
   taxTotal: number;
@@ -185,6 +187,11 @@ export interface InvoiceEntity extends BaseEntity {
   agreementId?: string;
   /** EPIC-FB FB-3.2 — companion to `agreementId`; the agreement version applied. */
   agreementVersion?: number;
+  /** FIN-AG.9 — the pricing agreement's terms version (chain position), hash and approval, pinned at generation. */
+  agreementTermsVersion?: number;
+  agreementTermsHash?: string;
+  agreementApprovedBy?: string;
+  agreementApprovedAt?: string;
   /**
    * Round-3 fix A (review F4 residual) — the agreement version CHAIN that
    * priced this invoice: `versionParentId || agreementId` of the RESOLVED
@@ -252,6 +259,10 @@ export function createInvoiceEntity(
     agreementId?: string;
     agreementVersion?: number;
     agreementChainId?: string;
+    agreementTermsVersion?: number;
+    agreementTermsHash?: string;
+    agreementApprovedBy?: string;
+    agreementApprovedAt?: string;
     statusHistory?: StatusHistoryEntry[];
     currency: string;
   },
@@ -302,6 +313,10 @@ export function createInvoiceEntity(
           agreementId: data.agreementId,
           agreementVersion: data.agreementVersion,
           agreementChainId: data.agreementChainId,
+          ...(data.agreementTermsVersion !== undefined ? { agreementTermsVersion: data.agreementTermsVersion } : {}),
+          ...(data.agreementTermsHash ? { agreementTermsHash: data.agreementTermsHash } : {}),
+          ...(data.agreementApprovedBy ? { agreementApprovedBy: data.agreementApprovedBy } : {}),
+          ...(data.agreementApprovedAt ? { agreementApprovedAt: data.agreementApprovedAt } : {}),
         }
       : {}),
     statusHistory: data.statusHistory ?? [],

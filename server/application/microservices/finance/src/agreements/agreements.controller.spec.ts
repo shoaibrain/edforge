@@ -181,3 +181,22 @@ describe('permissions — EVERY route requires billing:manage (FB-2.0b owner dec
     expect(guardNames).toContain('PermissionGuard');
   });
 });
+
+describe('FIN-AG.10 — student summary (AG-D7: finance staff + billing:view)', () => {
+  const handler = StudentAgreementsController.prototype.summaryForStudent;
+
+  it('handles GET summary under finance/students/:studentId/agreements', () => {
+    expect(Reflect.getMetadata('path', handler)).toBe('summary');
+    expect(Reflect.getMetadata('method', handler)).toBe(RequestMethod.GET);
+  });
+
+  it('requires billing:view with schoolId from the query, and FinanceStaffGuard keeps Staff/Parent/Student out', () => {
+    expect(Reflect.getMetadata(PERMISSION_KEY, handler)).toEqual({
+      resource: 'billing',
+      action: 'view',
+      schoolIdParam: 'schoolId',
+    });
+    const guardNames = Reflect.getMetadata('__guards__', handler).map((g: { name: string }) => g.name);
+    expect(guardNames).toEqual(['PermissionGuard', 'FinanceStaffGuard']);
+  });
+});

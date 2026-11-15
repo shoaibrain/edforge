@@ -181,6 +181,13 @@ export const invoiceResponseSchema = z.object({
   agreementId: uuidSchema.optional(),
   /** EPIC-FB FB-3.2 — companion to `agreementId`; the agreement version applied. */
   agreementVersion: z.number().int().optional(),
+  /** FIN-AG.9 — the pricing agreement's terms version (chain position: 1 at activation, +1 per financial re-version). */
+  agreementTermsVersion: z.number().int().min(1).optional(),
+  /** FIN-AG.9 — sha256 (hex) of the agreement's financial terms as priced. */
+  agreementTermsHash: z.string().optional(),
+  /** FIN-AG.9 — who approved those terms (activation or re-version), and when. */
+  agreementApprovedBy: z.string().optional(),
+  agreementApprovedAt: z.string().optional(),
   /**
    * What the student's account owed immediately before this invoice was
    * issued: earlier unpaid invoices plus any remaining previous (opening)

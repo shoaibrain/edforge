@@ -10,6 +10,12 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 - Agreement date rules (AG-D8): `agreementDateRefusal(dates, today?)` returns the first hard rule a term breaks (`AGREEMENT_DATE_OUT_OF_RANGE`: not a real day, or outside the BS converter's range 1943-04-14..2034-04-14, which catches a BS date typed as AD; `AGREEMENT_DATE_ORDER`; `AGREEMENT_TERM_TOO_LONG`, more than `AGREEMENT_MAX_TERM_DAYS` = 400 days counting both ends; `AGREEMENT_ALREADY_ENDED`, only when the school's `today` is given). `agreementDateWarnings(dates, today)` lists dates more than `AGREEMENT_DATE_WARNING_YEARS` = 2 years from today; a warning is not a refusal.
 - `createBillingAgreementSchema` / `updateBillingAgreementSchema`: the clock-free rules are refined in (each date on its own, order and term length when both are present); the custom issue carries `params.code`. Both gain optional `acknowledgeDateWarning`. The response schema is unchanged, so stored mis-dated agreements still parse.
 
+### Added (finance Sprint AG Wave 2)
+- `invoiceNoticeSchema.code` gains `ALREADY_PRICED_BY_AGREEMENT` (FIN-AG.5): covered fees the family agreement already priced this term are left out of the invoice, which still bills the rest.
+- `invoiceBlockerCodeEnum` gains `FEE_PRICED_BY_AGREEMENT` (FIN-AG.8): a live agreement invoice already covers the fee for the year (annual, one-time) or the period, so it is not billed again at catalog, even after the agreement is cancelled.
+- Billing agreement response: optional `termsVersion` (chain position of the terms: 1 at activation, +1 per financial re-version; a title edit keeps it) and `approvedAt` (FIN-AG.9).
+- Invoice response: optional `agreementTermsVersion`, `agreementTermsHash` (sha256 hex of the financial terms as priced), `agreementApprovedBy`, `agreementApprovedAt` on agreement-priced invoices (FIN-AG.9).
+
 ## [0.96.0] — prepared 2026-11-15 (publish is an owner action)
 
 Consumers on `^0.95.0` must bump: a caret on 0.x does not cross minors.
