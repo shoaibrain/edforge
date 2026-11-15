@@ -597,7 +597,7 @@ describe('bulkPreview — detail=lines', () => {
     expect(res).toMatchObject({ duplicateCount: 1, agreementBlockedCount: 0, eligibleCount: 3 });
   });
 
-  it('prices billable students without reading their invoices again: the bulk duplicate check already did', async () => {
+  it('prices billable students reading their invoices once more, for the agreement-priced guard only (FIN-AG.8)', async () => {
     const invoiceScans = (h: ReturnType<typeof harness>) =>
       h.dynamoDBClient.queryGSI.mock.calls.filter((c: any[]) => c[1] === 'GSI2' && c[3] === 'INVOICE').length;
     // Tuition (period), admission (one-time) and the kit (annual): every guard has fees to check.
@@ -609,7 +609,10 @@ describe('bulkPreview — detail=lines', () => {
     const res = await detailed.service.bulkPreview(SCHOOL_ID, selection(fees), ctx);
 
     expect((res.students as any[]).map(r => r.status)).toEqual(['billable', 'billable']);
-    expect(invoiceScans(detailed)).toBe(invoiceScans(plain));
+    // The bulk duplicate check covers the period and annual guards; the run
+    // also refuses a fee an agreement already priced, so the preview reads
+    // each student's invoices once for that.
+    expect(invoiceScans(detailed)).toBe(invoiceScans(plain) + fees.studentIds.length);
     // One call each: the preview's segment counters, never the planner's one-time guard.
     expect(jest.mocked(detailed.service.listForStudents).mock.calls).toHaveLength(
       jest.mocked(plain.service.listForStudents).mock.calls.length,

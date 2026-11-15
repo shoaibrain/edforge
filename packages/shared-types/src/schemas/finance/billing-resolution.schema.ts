@@ -160,6 +160,10 @@ export const bulkPreviewStudentDetailSchema = z.object({
   /** The invoice total; 0 unless `status` is billable. */
   total: z.number().optional(),
   error: z.string().optional(),
+  /** Set once the student was priced: the one-student preview's blockers (e.g. FEE_PRICED_BY_AGREEMENT). */
+  blockers: z.array(invoiceBlockerSchema).optional(),
+  /** e.g. ALREADY_PRICED_BY_AGREEMENT; absent when there is nothing to say. */
+  notices: z.array(invoiceNoticeSchema).optional(),
 });
 export type BulkPreviewStudentDetail = z.infer<typeof bulkPreviewStudentDetailSchema>;
 

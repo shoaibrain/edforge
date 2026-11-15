@@ -579,7 +579,48 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     await s.bill(s.a1, [s.tuition], 'Kartik 2083');
     await agreements.cancel(s.school, g.id, { version: g.version, reason: 'family withdrew' } as any, s.ctx);
     await expect(s.bill(s.a1, [s.tuition], 'Mangsir 2083')).rejects.toMatchObject({ response: { code: 'FEE_PRICED_BY_AGREEMENT' } });
+    // The bulk preview says the same, naming the invoice that priced it.
+    const bulk = await invoices.bulkPreview(
+      s.school,
+      { selectionMode: 'students', studentIds: [s.a1], feeStructureIds: [s.tuition], academicYear: YEAR, billingPeriod: 'Mangsir 2083', detail: 'lines' },
+      s.ctx,
+    );
+    const [rowA1] = bulk.students as any[];
+    expect(rowA1.status).toBe('duplicate');
+    expect(rowA1.blockers).toEqual([expect.objectContaining({ code: 'FEE_PRICED_BY_AGREEMENT', invoiceId: expect.any(String), invoiceNumber: expect.any(String) })]);
+    expect(bulk.totals.invoices).toBe(0);
     await s.books(s.a1);
+  });
+
+  it('[FIN-AG.10/12/14/15] summary, list counts, detail and the durable audit trail', async () => {
+    const s = await scenario();
+    const g = await s.activeG();
+    const inv = await s.bill(s.a1, [s.tuition, s.transport], 'Kartik 2083');
+    const draft = await s.createG({ studentIds: [s.c], terms: { agreementType: 'fixed_total', totalAmount: 5000, allocation: [{ studentId: s.c, amount: 5000 }] } } as any);
+    await agreements.cancel(s.school, draft.id, { version: draft.version, reason: 'raised by mistake' } as any, s.ctx);
+    await s.createG({ studentIds: [s.c], terms: { agreementType: 'fixed_total', totalAmount: 5000, allocation: [{ studentId: s.c, amount: 5000 }] } } as any);
+
+    const summary = await agreements.getStudentSummary(s.a1, s.school, s.ctx);
+    expect(summary.items).toEqual([expect.objectContaining({
+      agreementId: g.id, status: 'active', termsVersion: 1, allocation: 12000, billed: 12000, notYetBilled: 0, invoiceCount: 1,
+    })]);
+    expect((await agreements.getStudentSummary(s.a2, s.school, s.ctx)).items[0]).toMatchObject({ allocation: 8000, billed: 0, notYetBilled: 8000 });
+
+    const list = await agreements.list(s.school, s.ctx);
+    expect(list.summary).toMatchObject({ studentsCovered: 2, activeCount: 1, draftCount: 1 });
+
+    const detail = await agreements.getDetail(s.school, g.id, s.ctx);
+    expect(detail.students.map((st) => st.studentId).sort()).toEqual([s.a1, s.a2].sort());
+    // The roster stub names nobody: A1 is named by the billing account its invoice opened; A2 stays unresolved.
+    const byId = new Map(detail.students.map((st) => [st.studentId, st]));
+    expect(byId.get(s.a1)).toMatchObject({ resolved: true, atSchool: false, name: expect.any(String) });
+    expect(byId.get(s.a2)).toEqual({ studentId: s.a2, resolved: false, atSchool: false });
+    expect(detail.relatedInvoices).toEqual([expect.objectContaining({ invoiceId: inv.id, invoiceNumber: inv.invoiceNumber, amount: inv.grandTotal })]);
+    expect(detail.auditTrail.map((e) => e.action)).toEqual(['created', 'activated']);
+    expect(detail.auditTrail[1]).toMatchObject({ actor: 'Operator One', termsVersion: 1, termsHash: expect.stringMatching(/^[0-9a-f]{64}$/) });
+
+    const cancelledTrail = (await agreements.getDetail(s.school, draft.id, s.ctx)).auditTrail;
+    expect(cancelledTrail.map((e) => [e.action, e.reason])).toEqual([['created', undefined], ['cancelled', 'raised by mistake']]);
   });
 
   it('T14 cancelling before anything is billed frees the locks; tuition bills at catalog', async () => {

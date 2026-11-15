@@ -64,7 +64,12 @@ import {
 import type { BillingAccountEntity } from '../common/entities/billing-account.entity';
 import type { DiscountRuleEntity } from '../common/entities/discount-rule.entity';
 import type { BillingAgreementEntity } from '../common/entities/billing-agreement.entity';
-import { agreementTermsHash, agreementTermsVersionOf, createAgreementTermLockEntity } from '../common/entities/billing-agreement.entity';
+import {
+  agreementTermsHash,
+  agreementTermsVersionOf,
+  createAgreementAuditEntity,
+  createAgreementTermLockEntity,
+} from '../common/entities/billing-agreement.entity';
 import type {
   Invoice,
   CreateChargeAdjustmentDto,
@@ -188,6 +193,10 @@ interface AgreementDecision {
 export interface AgreementBypassMarker {
   bypassed: true;
   agreementId: string;
+  /** FIN-AG.12 — where the `overridden` audit row is keyed, and the terms it bypassed. */
+  agreementChainId: string;
+  agreementTermsHash: string;
+  agreementTermsVersion?: number;
   agreementTitle?: string;
   requestedFeeStructureIds: string[];
   overrideReason?: string;
@@ -1068,6 +1077,30 @@ export class InvoicesService {
    * (PR-CA convention) so snapshotting runs identically on agreement
    * invoices.
    */
+  /** FIN-AG.12 — the `overridden` row on the bypassed agreement's chain. */
+  private agreementOverrideAudit(
+    bypass: AgreementBypassMarker,
+    schoolId: string,
+    studentId: string,
+    invoiceId: string,
+    context: RequestContext,
+  ) {
+    return createAgreementAuditEntity(context.tenantId, {
+      schoolId,
+      agreementChainId: bypass.agreementChainId,
+      agreementId: bypass.agreementId,
+      action: 'overridden',
+      actorId: context.userId,
+      actorEmail: context.email,
+      actorRole: context.role,
+      termsHash: bypass.agreementTermsHash,
+      termsVersion: bypass.agreementTermsVersion,
+      reason: bypass.overrideReason,
+      studentId,
+      invoiceId,
+    });
+  }
+
   private async planAgreementPricing(
     schoolId: string,
     studentId: string,
@@ -1151,6 +1184,9 @@ export class InvoicesService {
         bypass: {
           bypassed: true,
           agreementId: agreement.agreementId,
+          agreementChainId: agreement.versionParentId || agreement.agreementId,
+          agreementTermsHash: agreementTermsHash(agreement),
+          ...(agreement.approvedBy ? { agreementTermsVersion: agreementTermsVersionOf(agreement) } : {}),
           agreementTitle: agreement.title,
           requestedFeeStructureIds,
           ...(overrideReason ? { overrideReason } : {}),
@@ -1823,6 +1859,14 @@ export class InvoicesService {
         ),
       );
     }
+    if (bypassMarker) {
+      items.push({
+        Put: {
+          TableName: table,
+          Item: this.agreementOverrideAudit(bypassMarker, entity.schoolId, entity.studentId, entity.invoiceId, context) as unknown as Record<string, unknown>,
+        },
+      });
+    }
 
     try {
       await this.dynamoDBClient.transactWrite(client, items);
@@ -2107,7 +2151,9 @@ export class InvoicesService {
     // the same invoice twice.
     // Spec-harness tolerance as in planAgreementPricing: production always
     // wires the resolver, so this always runs there.
-    if (this.agreementResolver && !opts.duplicatesChecked && dto.academicYear) {
+    // The bulk preview's `duplicatesChecked` covers the period and annual
+    // guards only, so this one runs there too: the run applies it.
+    if (this.agreementResolver && dto.academicYear) {
       const suppressed = new Set(agreementPlan?.suppressedFeeStructureIds ?? []);
       const invoices = (await studentInvoices()).filter((inv) => inv.lineItems?.some((li) => li.agreementId));
       const priced = invoices.length === 0 ? undefined : findAgreementPricedFee(
@@ -4091,6 +4137,13 @@ export class InvoicesService {
         },
         context,
       );
+      const auditRow = this.agreementOverrideAudit(decision.bypass, entity.schoolId, entity.studentId, entity.invoiceId, context);
+      try {
+        const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+        await this.dynamoDBClient.putItem(client, auditRow);
+      } catch (err) {
+        this.logger.warn(`Agreement override audit row not written for invoice ${entity.invoiceId}: ${err instanceof Error ? err.message : String(err)}`);
+      }
       return;
     }
     const coveredIds = new Set([
@@ -5306,6 +5359,10 @@ export class InvoicesService {
           { enrollmentType: enrollmentMemo.get(studentId) ?? null, feeStructures, families, duplicatesChecked: true },
         );
         const [blocker] = plan.blockers;
+        // Shaped like the one-student preview's, so a row can name the invoice
+        // that already priced a fee (FIN-AG.5 notice, FIN-AG.8 blocker).
+        if (plan.blockers.length > 0) base.blockers = plan.blockers;
+        if (plan.notices.length > 0) base.notices = plan.notices;
         if (!blocker) {
           rows[i] = { ...base, status: 'billable', lines: toPreviewLines(plan), total: round2(plan.built.grandTotal) };
         } else if (blocker.code === 'AGREEMENT_ACTIVE') {

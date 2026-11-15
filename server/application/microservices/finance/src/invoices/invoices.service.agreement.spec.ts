@@ -725,6 +725,18 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       expect(auditPut.Put.Item.eventType).toBe('finance.agreement.bypassed');
       expect(auditPut.Put.Item.invoiceId).toBe(entity.invoiceId);
       expect(auditPut.Put.Item.studentId).toBe(STUDENT_ID);
+      // FIN-AG.12 — and the durable `overridden` row on the agreement chain.
+      const agreementAudit = items.find((it) => it.Put?.Item?.entityType === 'AGREEMENT_AUDIT');
+      expect(agreementAudit.Put.Item).toMatchObject({
+        action: 'overridden',
+        agreementId: 'agr-1',
+        agreementChainId: 'agr-1',
+        invoiceId: entity.invoiceId,
+        studentId: STUDENT_ID,
+        actorId: 'user-1',
+        termsHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+      });
+      expect(agreementAudit.Put.Item.entityKey.startsWith(`AGREEMENT_AUDIT#${SCHOOL_ID}#agr-1#`)).toBe(true);
       // No bare putItem on the bypass path — the write is the atomic transact.
       expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
 

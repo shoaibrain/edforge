@@ -23,9 +23,11 @@ import {
 import {
   BillingAgreementEntity,
   agreementLockTtl,
+  agreementTermsHash,
 } from '../common/entities/billing-agreement.entity';
 import { EntityKeyBuilder, GSIKeyBuilder } from '../common/entities/base.entity';
 import { FinanceErrors } from '../common/errors/finance-errors';
+import { clearAccountNamesCache } from '../common/search/finance-search';
 import type { CreateBillingAgreementDto } from '@aibrains/shared-types';
 
 const TENANT    = '11111111-1111-1111-1111-111111111111';
@@ -531,7 +533,17 @@ describe('AgreementsService.create', () => {
 
     expect(ddb.transactWrite).toHaveBeenCalledTimes(1);
     const items = ddb.transactWrite.mock.calls[0][1];
-    expect(items).toHaveLength(3);
+    expect(items).toHaveLength(4);
+    expect(items[3].Put.Item).toMatchObject({
+      entityType: 'AGREEMENT_AUDIT',
+      action: 'created',
+      actorId: ctx.userId,
+      actorEmail: ctx.email,
+      agreementId: result.id,
+      agreementChainId: result.id,
+    });
+    expect(items[3].Put.Item.entityKey.startsWith(`AGREEMENT_AUDIT#${SCHOOL}#${result.id}#`)).toBe(true);
+    expect(items[3].Put.Item.termsVersion).toBeUndefined();
 
     const agreementItem = items[0].Put.Item;
     expect(agreementItem.entityType).toBe('AGREEMENT');
@@ -540,7 +552,7 @@ describe('AgreementsService.create', () => {
     expect(agreementItem.gsi1pk).toBe(`TENANT#${TENANT}#SCHOOL#${SCHOOL}`);
     expect(agreementItem.gsi1sk).toBe(`AGREEMENT#draft#${FUTURE_FROM}`);
 
-    const pointerItems = items.slice(1).map((i: any) => i.Put.Item);
+    const pointerItems = items.slice(1, 3).map((i: any) => i.Put.Item);
     expect(pointerItems.map((p: any) => p.studentId).sort()).toEqual(
       [STUDENT_A, STUDENT_B].sort(),
     );
@@ -713,8 +725,9 @@ describe('AgreementsService.list', () => {
 
       expect((await svc.list(SCHOOL, ctx, { search: 'adhikari' })).items.map((i) => i.id)).toEqual(['ag-live']);
       ddb.queryGSI.mockClear();
-      expect(await svc.list(SCHOOL, ctx, { search: 'nobody' })).toEqual({ items: [], hasMore: false });
-      expect(ddb.queryGSI).not.toHaveBeenCalled();
+      expect(await svc.list(SCHOOL, ctx, { search: 'nobody' })).toMatchObject({ items: [], hasMore: false });
+      // Only the FIN-AG.14 counts are read; no agreement page.
+      expect(ddb.queryGSI.mock.calls.map((c: any[]) => c[3]).sort()).toEqual(['AGREEMENT#active#', 'AGREEMENT#draft#']);
     });
   });
 });
@@ -915,14 +928,16 @@ describe('AgreementsService.cancel', () => {
     const result = await svc.cancel(SCHOOL, 'ag-1', { version: 1, reason: 'operator mistake' } as any, ctx);
 
     const items = ddb.transactWrite.mock.calls[0][1];
-    expect(items).toHaveLength(3); // agreement + 2 pointers, no locks for draft
+    expect(items).toHaveLength(4); // agreement + 2 pointers + audit, no locks for draft
+    expect(items[3].Put.Item).toMatchObject({ action: 'cancelled', reason: 'operator mistake' });
+    expect(items[3].Put.Item.termsVersion).toBeUndefined();
     expect(items[0].Put.Item.status).toBe('cancelled');
     expect(items[0].Put.Item.gsi1sk).toBe(`AGREEMENT#cancelled#${FUTURE_FROM}`);
     const history = items[0].Put.Item.statusHistory;
     expect(history).toHaveLength(1);
     expect(history[0]).toMatchObject({ from: 'draft', to: 'cancelled', reason: 'operator mistake' });
 
-    const pointerPuts = items.slice(1);
+    const pointerPuts = items.slice(1, 3);
     for (const p of pointerPuts) {
       expect(p.Put.Item.status).toBe('cancelled');
       expect(p.Put.Item.gsi2sk).toBe(`AGREEMENT#cancelled#${FUTURE_TO}`);
@@ -942,7 +957,8 @@ describe('AgreementsService.cancel', () => {
     await svc.cancel(SCHOOL, 'ag-1', { version: 2 } as any, ctx);
 
     const items = ddb.transactWrite.mock.calls[0][1];
-    expect(items).toHaveLength(5); // agreement + 2 pointers + 2 lock deletes
+    expect(items).toHaveLength(6); // agreement + 2 pointers + 2 lock deletes + audit
+    expect(items[5].Put.Item.action).toBe('cancelled');
     const lockDeletes = items.filter((i: any) => i.Delete);
     expect(lockDeletes).toHaveLength(2);
     for (const d of lockDeletes) {
@@ -1191,7 +1207,15 @@ describe('AgreementsService.activate', () => {
 
     expect(ddb.transactWrite).toHaveBeenCalledTimes(1);
     const items = ddb.transactWrite.mock.calls[0][1];
-    expect(items).toHaveLength(5); // agreement + 2 pointers + 2 locks
+    expect(items).toHaveLength(6); // agreement + 2 pointers + 2 locks + audit
+    expect(items[5].Put.Item).toMatchObject({
+      entityType: 'AGREEMENT_AUDIT',
+      action: 'activated',
+      agreementId: 'ag-1',
+      agreementChainId: 'ag-1',
+      termsVersion: 1,
+      termsHash: agreementTermsHash(items[0].Put.Item),
+    });
 
     const agreementPut = items[0].Put;
     expect(agreementPut.Item.status).toBe('active');
@@ -1207,7 +1231,7 @@ describe('AgreementsService.activate', () => {
       expect(p.Put.Item.gsi2sk).toBe(`AGREEMENT#active#${FUTURE_TO}`);
     }
 
-    const lockPuts = items.slice(3);
+    const lockPuts = items.slice(3, 5);
     for (const l of lockPuts) {
       expect(l.Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
       expect(l.Put.Item.entityType).toBe('AGREEMENT_ACTIVE_LOCK');
@@ -1433,8 +1457,15 @@ describe('AgreementsService — FB-3.6 versioning of active agreements', () => {
     expect(ddb.transactWrite).toHaveBeenCalledTimes(1);
     const items = ddb.transactWrite.mock.calls[0][1];
     // new agreement + superseded old + per kept student (2): pointer delete,
-    // pointer put, lock update → 2 + 2*3 = 8
-    expect(items).toHaveLength(8);
+    // pointer put, lock update, + audit → 2 + 2*3 + 1 = 9
+    expect(items).toHaveLength(9);
+    expect(items[8].Put.Item).toMatchObject({
+      action: 'versioned',
+      agreementId: items[0].Put.Item.agreementId,
+      agreementChainId: 'ag-1',
+      termsVersion: 2,
+      termsHash: agreementTermsHash(items[0].Put.Item),
+    });
 
     const newPut = items[0].Put;
     expect(newPut.Item.agreementId).not.toBe('ag-1');
@@ -1533,8 +1564,8 @@ describe('AgreementsService — FB-3.6 versioning of active agreements', () => {
     );
 
     const items = ddb.transactWrite.mock.calls[0][1];
-    // 2 agreements + removed B (pointer del + lock del) + kept A (del+put+update) + added C (put+lockput)
-    expect(items).toHaveLength(9);
+    // 2 agreements + removed B (pointer del + lock del) + kept A (del+put+update) + added C (put+lockput) + audit
+    expect(items).toHaveLength(10);
 
     const lockDeleteB = items.find(
       (i: any) => i.Delete?.Key?.entityKey === EntityKeyBuilder.agreementActiveLock(SCHOOL, STUDENT_B),
@@ -1810,5 +1841,217 @@ describe('FIN-AG.1 — agreement date rules on create, amend, version and activa
     );
     expect(body.code).toBe('AGREEMENT_DATE_OUT_OF_RANGE');
     expect(ddb.transactWrite).not.toHaveBeenCalled();
+  });
+});
+
+// ============================================================================
+// FIN-AG.14 — list counts · FIN-AG.15 — detail · FIN-AG.10 — student summary
+// ============================================================================
+
+describe('AgreementsService — FIN-AG.14 list counts', () => {
+  it('counts unique students on in-effect active agreements, active (not lapsed) and drafts; first page only', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const inEffect = makeAgreementEntity({ agreementId: 'ag-a', status: 'active', effectiveFrom: '2020-01-01', effectiveTo: '2099-12-31' });
+    const overlapStudent = makeAgreementEntity({
+      agreementId: 'ag-b', status: 'active', effectiveFrom: '2020-01-01', effectiveTo: '2099-12-31', studentIds: [STUDENT_A],
+    });
+    const lapsed = makeAgreementEntity({ agreementId: 'ag-c', status: 'active', effectiveFrom: '2020-01-01', effectiveTo: '2020-12-31', studentIds: ['s-lapsed'] });
+    const future = makeAgreementEntity({ agreementId: 'ag-d', status: 'active', effectiveFrom: '2099-01-01', effectiveTo: '2099-12-31', studentIds: ['s-future'] });
+    const draft = makeAgreementEntity({ agreementId: 'ag-e', status: 'draft' });
+    const ddb = makeMockDdb({
+      queryGSI: jest.fn().mockImplementation((_c, _i, _pk, sk: string) => Promise.resolve({
+        items: sk === 'AGREEMENT#active#' ? [inEffect, overlapStudent, lapsed, future] : sk === 'AGREEMENT#draft#' ? [draft] : [],
+        hasMore: false,
+      })),
+    });
+    const { svc } = makeService({ ddb });
+
+    const first = await svc.list(SCHOOL, ctx);
+    expect(first.summary).toEqual({ studentsCovered: 2, activeCount: 3, draftCount: 1, asOf: expect.any(String) });
+    expect(first.summary!.asOf >= today.slice(0, 8)).toBe(true);
+
+    const countsSpy = jest.spyOn(svc as any, 'listCounts');
+    await svc.list(SCHOOL, ctx, { cursor: 'not-a-cursor' }).catch(() => undefined);
+    expect(countsSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('AgreementsService — FIN-AG.15 detail', () => {
+  beforeEach(() => clearAccountNamesCache());
+
+  it('resolves students (roster, billing-account fallback, unresolved), chain invoices and the audit trail', async () => {
+    const v2 = makeAgreementEntity({
+      agreementId: 'ag-2', versionParentId: 'ag-1', status: 'active', approvedBy: 'admin', termsVersion: 2,
+      studentIds: [STUDENT_A, STUDENT_B, 'ghost'],
+      terms: {
+        agreementType: 'fixed_total', totalAmount: 40000,
+        allocation: [{ studentId: STUDENT_A, amount: 20000 }, { studentId: STUDENT_B, amount: 15000 }, { studentId: 'ghost', amount: 5000 }],
+      },
+    });
+    const v1 = makeAgreementEntity({ agreementId: 'ag-1', status: 'superseded', studentIds: [STUDENT_A, 'gone'] });
+    const auditRow = {
+      entityType: 'AGREEMENT_AUDIT', auditId: 'au-1', action: 'activated', agreementId: 'ag-1', agreementChainId: 'ag-1',
+      actorId: 'admin', occurredAt: '2026-07-01T00:00:00.000Z', termsHash: 'h1', termsVersion: 1,
+    };
+    const invoice = (id: string, studentId: string, issuedDate: string) => ({
+      invoiceId: id, invoiceNumber: `INV-${id}`, studentId, status: 'issued', grandTotal: 100, issuedDate, dueDate: '2099-01-01',
+      agreementId: 'ag-1', agreementTermsVersion: 1, agreementChainId: 'ag-1',
+    });
+    const ddb = makeMockDdb({
+      getItem: jest.fn().mockResolvedValue(v2),
+      query: jest.fn().mockImplementation((_c, _t, prefix: string) => Promise.resolve({
+        items: prefix.startsWith('AGREEMENT_AUDIT#') ? [auditRow] : [v1, v2],
+        hasMore: false,
+      })),
+      queryGSI: jest.fn().mockImplementation((_c, _i, pk: string, sk: string, _op, filter: string, values: any) => {
+        if (sk === 'BILLING_ACCOUNT') return Promise.resolve({ items: [{ studentId: STUDENT_B, studentName: 'Hari Adhikari' }], hasMore: false });
+        if (sk === 'INVOICE') {
+          expect(filter).toContain('agreementChainId = :chainId');
+          expect(values[':chainId']).toBe('ag-1');
+          if (pk.endsWith(STUDENT_A)) return Promise.resolve({ items: [invoice('1', STUDENT_A, '2026-08-01')], hasMore: false });
+          if (pk.endsWith('gone')) return Promise.resolve({ items: [invoice('2', 'gone', '2026-09-01')], hasMore: false });
+        }
+        return Promise.resolve({ items: [], hasMore: false });
+      }),
+    });
+    const identity = makeMockIdentity({
+      getUserDisplayName: jest.fn().mockResolvedValue('Asha Admin'),
+      getStudentDirectoryBySchool: jest.fn().mockResolvedValue(new Map([[STUDENT_A, { fullName: 'Sita Adhikari', studentNumber: 'S-1', gradeLevel: '5' }]])),
+    });
+    const { svc } = makeService({ ddb, identity });
+
+    const detail = await svc.getDetail(SCHOOL, 'ag-2', ctx);
+
+    expect(detail.id).toBe('ag-2');
+    expect(detail.agreementChainId).toBe('ag-1');
+    expect(detail.students).toEqual([
+      { studentId: STUDENT_A, resolved: true, atSchool: true, name: 'Sita Adhikari', studentNumber: 'S-1', gradeLevel: '5' },
+      { studentId: STUDENT_B, resolved: true, atSchool: false, name: 'Hari Adhikari' },
+      { studentId: 'ghost', resolved: false, atSchool: false },
+    ]);
+    expect(detail.relatedInvoices.map((i) => i.invoiceId)).toEqual(['2', '1']);
+    expect(detail.relatedInvoices[0]).toMatchObject({ invoiceNumber: 'INV-2', status: 'issued', isOverdue: false, amount: 100, agreementTermsVersion: 1 });
+    expect(detail.auditTrail).toEqual([{
+      id: 'au-1', action: 'activated', agreementId: 'ag-1', agreementChainId: 'ag-1', actor: 'Asha Admin', actorId: 'admin',
+      at: '2026-07-01T00:00:00.000Z', termsHash: 'h1', termsVersion: 1,
+    }]);
+    expect(identity.getStudentDirectoryBySchool).toHaveBeenCalledTimes(1);
+  });
+
+  it("audit actor falls back to the recorded email, never the user id", async () => {
+    const ddb = makeMockDdb({
+      getItem: jest.fn().mockResolvedValue(makeAgreementEntity()),
+      query: jest.fn().mockImplementation((_c, _t, prefix: string) => Promise.resolve({
+        items: prefix.startsWith('AGREEMENT_AUDIT#')
+          ? [
+            { auditId: 'a', action: 'created', agreementId: 'ag-1', agreementChainId: 'ag-1', actorId: 'u-1', actorEmail: 'x@school.test', occurredAt: 't', termsHash: 'h' },
+            { auditId: 'b', action: 'cancelled', agreementId: 'ag-1', agreementChainId: 'ag-1', actorId: 'u-2', occurredAt: 't', termsHash: 'h' },
+          ]
+          : [],
+        hasMore: false,
+      })),
+    });
+    const identity = makeMockIdentity({
+      getUserDisplayName: jest.fn().mockResolvedValue(null),
+      getStudentDirectoryBySchool: jest.fn().mockResolvedValue(new Map()),
+    });
+    const { svc } = makeService({ ddb, identity });
+    const detail = await svc.getDetail(SCHOOL, 'ag-1', ctx);
+    expect(detail.auditTrail.map((e) => e.actor)).toEqual(['x@school.test', 'Unknown user']);
+    expect(detail.students.every((st) => !st.resolved && !st.name)).toBe(true);
+  });
+
+  it('404s an unknown agreement', async () => {
+    const { svc } = makeService();
+    await expect(svc.getDetail(SCHOOL, 'nope', ctx)).rejects.toBeInstanceOf(NotFoundException);
+  });
+});
+
+describe('AgreementsService — FIN-AG.10 student summary', () => {
+  it("returns this student's share and what the chain billed them; drafts and cancelled invoices bill nothing", async () => {
+    const active = makeAgreementEntity({
+      agreementId: 'ag-2', versionParentId: 'ag-1', status: 'active', approvedBy: 'admin', termsVersion: 2,
+      effectiveFrom: '2020-01-01', effectiveTo: '2099-12-31',
+    });
+    const superseded = makeAgreementEntity({ agreementId: 'ag-1', status: 'superseded' });
+    const line = (total: number, agreementId?: string) => ({ total, ...(agreementId && { agreementId }) });
+    const ddb = makeMockDdb({
+      queryGSI: jest.fn().mockImplementation((_c, _i, _pk, sk: string) => {
+        if (sk === 'AGREEMENT#') {
+          return Promise.resolve({
+            items: [
+              { agreementId: 'ag-2', schoolId: SCHOOL },
+              { agreementId: 'ag-1', schoolId: SCHOOL },
+            ],
+            hasMore: false,
+          });
+        }
+        if (sk === 'INVOICE') {
+          return Promise.resolve({
+            items: [
+              { invoiceId: 'i1', status: 'partially_paid', agreementChainId: 'ag-1', lineItems: [line(10000, 'ag-1'), line(500)] },
+              { invoiceId: 'i2', status: 'draft', agreementChainId: 'ag-1', lineItems: [line(9999, 'ag-2')] },
+              { invoiceId: 'i3', status: 'cancelled', agreementChainId: 'ag-1', lineItems: [line(9999, 'ag-2')] },
+              { invoiceId: 'i4', status: 'paid', agreementChainId: 'other', lineItems: [line(9999, 'other')] },
+            ],
+            hasMore: false,
+          });
+        }
+        return Promise.resolve({ items: [], hasMore: false });
+      }),
+      batchGetItems: jest.fn().mockResolvedValue([active, superseded]),
+    });
+    const { svc } = makeService({ ddb });
+
+    const summary = await svc.getStudentSummary(STUDENT_A, SCHOOL, ctx);
+
+    expect(summary).toEqual({
+      studentId: STUDENT_A,
+      schoolId: SCHOOL,
+      items: [{
+        agreementId: 'ag-2',
+        agreementChainId: 'ag-1',
+        title: 'Adhikari family deal',
+        status: 'active',
+        agreementType: 'fixed_total',
+        termsVersion: 2,
+        effectiveFrom: '2020-01-01',
+        effectiveTo: '2099-12-31',
+        coveredFeeTypes: ['tuition', 'admission'],
+        currency: 'NPR',
+        allocation: 25000,
+        billed: 10000,
+        notYetBilled: 15000,
+        invoiceCount: 1,
+      }],
+    });
+    expect(JSON.stringify(summary)).not.toContain('Ram Adhikari');
+    expect(JSON.stringify(summary)).not.toContain(STUDENT_B);
+  });
+
+  it('per_student: only this student\'s lines', async () => {
+    const perStudent = makeAgreementEntity({
+      status: 'active', agreementType: 'per_student', effectiveFrom: '2020-01-01', effectiveTo: '2099-12-31',
+      terms: {
+        agreementType: 'per_student',
+        lines: [
+          { studentId: STUDENT_A, feeType: 'tuition', amount: 1000 },
+          { studentId: STUDENT_A, feeType: 'admission', amount: 200 },
+          { studentId: STUDENT_B, feeType: 'tuition', amount: 900 },
+        ],
+      },
+    });
+    const ddb = makeMockDdb({
+      queryGSI: jest.fn().mockImplementation((_c, _i, _pk, sk: string) => Promise.resolve({
+        items: sk === 'AGREEMENT#' ? [{ agreementId: 'ag-1', schoolId: SCHOOL }] : [],
+        hasMore: false,
+      })),
+      batchGetItems: jest.fn().mockResolvedValue([perStudent]),
+    });
+    const { svc } = makeService({ ddb });
+
+    const [item] = (await svc.getStudentSummary(STUDENT_A, SCHOOL, ctx)).items;
+    expect(item.lines).toEqual([{ feeType: 'tuition', amount: 1000 }, { feeType: 'admission', amount: 200 }]);
+    expect(item).toMatchObject({ allocation: 1200, billed: 0, notYetBilled: 1200, invoiceCount: 0 });
   });
 });

@@ -35,6 +35,7 @@ import { v4 as uuid } from 'uuid';
 import { BaseEntity, EntityKeyBuilder, GSIKeyBuilder } from './base.entity';
 import type { StatusHistoryEntry } from './invoice.entity';
 import type {
+  AgreementAuditAction,
   AgreementPayer,
   AgreementStatus,
   AgreementTerms,
@@ -353,4 +354,103 @@ export function createAgreementTermLockEntity(
     createdAt: new Date().toISOString(),
     createdBy: userId,
   };
+}
+
+/**
+ * FIN-AG.12 — one durable lifecycle audit row, written in the same
+ * transaction as the change it records. Keyed under the agreement chain
+ * (`AGREEMENT_AUDIT#{schoolId}#{chainId}#{occurredAt}#{auditId}`), populates
+ * no GSI, never updated or deleted.
+ */
+export interface AgreementAuditEntity {
+  tenantId: string;
+  entityKey: string;
+  entityType: 'AGREEMENT_AUDIT';
+  auditId: string;
+  schoolId: string;
+  agreementChainId: string;
+  agreementId: string;
+  action: AgreementAuditAction;
+  actorId: string;
+  /** Fallback display for the actor when identity cannot name them at read time. */
+  actorEmail?: string;
+  actorRole?: string;
+  occurredAt: string;
+  reason?: string;
+  termsHash: string;
+  termsVersion?: number;
+  studentId?: string;
+  invoiceId?: string;
+  createdAt: string;
+  createdBy: string;
+}
+
+export function agreementChainIdOf(agreement: Pick<BillingAgreementEntity, 'agreementId' | 'versionParentId'>): string {
+  return agreement.versionParentId || agreement.agreementId;
+}
+
+export function createAgreementAuditEntity(
+  tenantId: string,
+  data: {
+    schoolId: string;
+    agreementChainId: string;
+    agreementId: string;
+    action: AgreementAuditAction;
+    actorId: string;
+    actorEmail?: string;
+    actorRole?: string;
+    termsHash: string;
+    termsVersion?: number;
+    reason?: string;
+    studentId?: string;
+    invoiceId?: string;
+    occurredAt?: string;
+  },
+): AgreementAuditEntity {
+  const occurredAt = data.occurredAt ?? new Date().toISOString();
+  const auditId = uuid();
+  return {
+    tenantId,
+    entityKey: `${EntityKeyBuilder.agreementAuditPrefix(data.schoolId, data.agreementChainId)}${occurredAt}#${auditId}`,
+    entityType: 'AGREEMENT_AUDIT',
+    auditId,
+    schoolId: data.schoolId,
+    agreementChainId: data.agreementChainId,
+    agreementId: data.agreementId,
+    action: data.action,
+    actorId: data.actorId,
+    ...(data.actorEmail ? { actorEmail: data.actorEmail } : {}),
+    ...(data.actorRole ? { actorRole: data.actorRole } : {}),
+    occurredAt,
+    ...(data.reason ? { reason: data.reason } : {}),
+    termsHash: data.termsHash,
+    ...(data.termsVersion !== undefined ? { termsVersion: data.termsVersion } : {}),
+    ...(data.studentId ? { studentId: data.studentId } : {}),
+    ...(data.invoiceId ? { invoiceId: data.invoiceId } : {}),
+    createdAt: occurredAt,
+    createdBy: data.actorId,
+  };
+}
+
+/** An audit row for `agreement` (the version row in force after the action). */
+export function agreementAuditFor(
+  tenantId: string,
+  agreement: BillingAgreementEntity,
+  action: AgreementAuditAction,
+  actor: { userId: string; email?: string; role?: string },
+  extra: { reason?: string; studentId?: string; invoiceId?: string; occurredAt?: string } = {},
+): AgreementAuditEntity {
+  return createAgreementAuditEntity(tenantId, {
+    schoolId: agreement.schoolId,
+    agreementChainId: agreementChainIdOf(agreement),
+    agreementId: agreement.agreementId,
+    action,
+    actorId: actor.userId,
+    actorEmail: actor.email,
+    actorRole: actor.role,
+    termsHash: agreementTermsHash(agreement),
+    // A never-activated draft has no terms version yet.
+    ...(agreement.approvedBy ? { termsVersion: agreementTermsVersionOf(agreement) } : {}),
+    ...extra,
+  });
 }
