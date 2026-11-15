@@ -42,7 +42,7 @@ import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor, encodeCu
 import { invoiceEntityToDto, todayIsoDate } from '../common/mappers/invoice.mapper';
 import { clampLimit, encodeKey, gsiItemKey, matchesSearch, searchTerm } from '@app/common-utils';
 import {
-  decodeWalk, encodeWalk, matchStudents, numberSearch, searchableStudents, SEARCH_STUDENTS_PER_REQUEST,
+  decodeWalk, matchStudents, numberSearch, resumeAt, searchableStudents, SEARCH_STUDENTS_PER_REQUEST, walkSubjects,
 } from '../common/search/finance-search';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
@@ -238,8 +238,9 @@ const ISSUE_MAX_ATTEMPTS = 5;
 // Review F2 — per-student GSI2 invoice scans paginate to exhaustion with
 // this page size and a hard safety cap (2,500 rows) before aborting to
 // manual review.
-/** Per-student reads (chunks of matched students) one searched page makes before returning a cursor. */
-const SEARCH_MAX_STUDENT_READS = 3;
+/** A searched student's invoices, read whole (newest first) so a cursor can count into them. */
+const SEARCH_STUDENT_INVOICE_PAGE = 200;
+const SEARCH_STUDENT_INVOICE_MAX_PAGES = 10;
 const GSI2_INVOICE_SCAN_PAGE_SIZE = 100;
 const GSI2_INVOICE_SCAN_MAX_PAGES = 25;
 
@@ -2763,9 +2764,11 @@ export class InvoicesService {
 
   /**
    * Invoices of the students whose name or student number matches `term`,
-   * matched on the school roster and read from each student's own partition
-   * (GSI2), SEARCH_STUDENTS_PER_REQUEST students at a time. The cursor holds
-   * the position in the matched list and the per-student cursors.
+   * matched on the school roster and billing-account names and read from each
+   * student's own partition (GSI2), SEARCH_STUDENTS_PER_REQUEST students per
+   * request, student by student in name order, newest first within each. The
+   * cursor names the student (by name and id) and how many of its invoices
+   * were returned.
    */
   private async searchByStudent(
     schoolId: string,
@@ -2781,7 +2784,7 @@ export class InvoicesService {
       cursor?: string;
     },
   ): Promise<{ items: Invoice[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
-    const studentIds = matchStudents(
+    const students = matchStudents(
       await searchableStudents(
         () => this.identityClient.getStudentDirectoryBySchool(schoolId, context),
         this.dynamoDBClient, client, context.tenantId, schoolId,
@@ -2789,35 +2792,35 @@ export class InvoicesService {
       term,
     );
     const limit = clampLimit(options.limit ?? 50);
-    const walk = decodeWalk(options.cursor);
-    let next = walk.i;
-    let inner = walk.c;
-    const items: Invoice[] = [];
-    for (let reads = 0; items.length < limit && next < studentIds.length && reads < SEARCH_MAX_STUDENT_READS; reads++) {
-      const chunk = studentIds.slice(next, next + SEARCH_STUDENTS_PER_REQUEST);
-      const page = await this.listForStudents(schoolId, chunk, context, {
-        status: options.status,
-        academicYear: options.academicYear,
-        billingSource: options.billingSource,
-        gradeLevel: options.gradeLevel,
-        limit: limit - items.length,
-        cursor: inner,
-      });
-      items.push(...page.items);
-      if (page.hasMore) {
-        inner = page.lastEvaluatedKey;
-      } else {
-        next += chunk.length;
-        inner = undefined;
-      }
-    }
-    const hasMore = next < studentIds.length;
-    return {
-      items,
-      lastEvaluatedKey: hasMore ? encodeWalk({ i: next, c: inner }) : undefined,
-      hasMore,
-      ...(hasMore && items.length < limit ? { partial: true } : {}),
-    };
+    const filter = this.buildStudentListFilter(options);
+    const expression = ['schoolId = :schoolId', filter.expression].filter(Boolean).join(' AND ');
+    const values = { ...filter.values, ':schoolId': schoolId };
+    const { index, offset } = resumeAt(students, decodeWalk(options.cursor));
+    const slice = students.slice(index, index + SEARCH_STUDENTS_PER_REQUEST);
+    const currentSchoolName = await this.resolveCurrentSchoolName(schoolId, context);
+    return walkSubjects(
+      slice.map(student => ({
+        ...student,
+        rows: async () => {
+          const rows: Invoice[] = [];
+          let cursor: string | undefined;
+          for (let page = 0; page < SEARCH_STUDENT_INVOICE_MAX_PAGES; page++) {
+            const r = await this.queryInvoicesPage(
+              client, 'GSI2', GSIKeyBuilder.studentScope(context.tenantId, student.id),
+              { expression, values, names: filter.names }, SEARCH_STUDENT_INVOICE_PAGE, cursor,
+            );
+            rows.push(...r.items.map(e => invoiceEntityToDto(e, { currentSchoolName })));
+            if (!r.hasMore) return rows;
+            cursor = r.lastEvaluatedKey;
+          }
+          this.logger.warn(`searchByStudent: studentId=${student.id} has invoices past ${SEARCH_STUDENT_INVOICE_MAX_PAGES} pages`);
+          return rows;
+        },
+      })),
+      offset,
+      limit,
+      index + slice.length < students.length,
+    );
   }
 
   /**

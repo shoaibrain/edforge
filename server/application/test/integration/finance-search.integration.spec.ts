@@ -26,6 +26,7 @@ import { createBillingAccountEntity } from '../../microservices/finance/src/comm
 import { localIsoDate } from '../../microservices/finance/src/common/utils/local-date.util';
 import * as receiptRenderer from '../../microservices/finance/src/payments/receipt-pdf.renderer';
 import type { StudentDirectoryEntry } from '../../microservices/finance/src/common/services/identity-client.service';
+import { clearAccountNamesCache } from '../../microservices/finance/src/common/search/finance-search';
 import { STUB_TIME_ZONE, financeEventsStub, financeIdentityStub } from './finance-stubs';
 import { names } from './realistic-names';
 
@@ -198,6 +199,10 @@ describe('finance search and filled pages against local DynamoDB', () => {
     await payments.refund(SCHOOL, pay.refunded, { amount: 400, reason: 'overpaid', idempotencyKey: randomUUID() } as any, ctx);
     await record('partlyRefunded', { invoiceId: inv.ramesh.invoiceId, gateway: 'cash', amount: 500 });
     await payments.refund(SCHOOL, pay.partlyRefunded, { amount: 100, reason: 'overpaid', idempotencyKey: randomUUID() } as any, ctx);
+
+    // Bikash has transferred out: the roster no longer lists him, his finance records stay.
+    directory.delete(S.bikash.id);
+    clearAccountNamesCache();
   }, 120_000);
 
   afterAll(async () => {
@@ -258,6 +263,31 @@ describe('finance search and filled pages against local DynamoDB', () => {
     });
   });
 
+  describe('a roster that changes', () => {
+    it('a transferred-out student is still found by name, on every list', async () => {
+      expect((await accounts.list(SCHOOL, ctx, { search: 'bikash thapa' })).items.map(a => a.studentId)).toEqual([S.bikash.id]);
+      expect(matching('bikash thapa')).toEqual([S.bikash.id]);
+      expect((await invoices.list(SCHOOL, ctx, { search: 'bikash thapa' })).items.map(i => i.invoiceNumber)).toEqual(['INV-2083-0101']);
+      expect((await payments.listBySchool(SCHOOL, ctx, { search: 'bikash thapa' })).items.map(p => label(p.id))).toEqual(['mixed']);
+    });
+
+    it('a matching student admitted before the cursor between pages: nothing skipped, nothing repeated', async () => {
+      const first = await accounts.list(SCHOOL, ctx, { search: 'thapa', limit: 10 });
+      const added = '30000000-0000-4000-8000-000000000001';
+      directory.set(added, { fullName: 'Aaa Thapa' });
+      const acct = await accounts.getOrCreate(SCHOOL, added, 'Aaa Thapa', ctx);
+      try {
+        const rest = await drain(c => accounts.list(SCHOOL, ctx, { search: 'thapa', limit: 10, cursor: c ?? first.lastEvaluatedKey }));
+        const ids = [...first.items, ...rest].map(a => a.studentId);
+        expect(new Set(ids).size).toBe(ids.length);
+        expect(new Set(ids)).toEqual(new Set(matching('thapa')));
+      } finally {
+        directory.delete(added);
+        expect(acct.studentId).toBe(added);
+      }
+    });
+  });
+
   describe('payments', () => {
     const search = async (term: string, extra: Record<string, unknown> = {}) =>
       (await drain(c => payments.listBySchool(SCHOOL, ctx, { search: term, limit: 2, cursor: c, ...extra }))).map(p => label(p.id));
@@ -274,6 +304,20 @@ describe('finance search and filled pages against local DynamoDB', () => {
       expect(await search(receipts.family.toLowerCase())).toEqual(['family']);
       expect((await search('INV-2083-0104')).sort()).toEqual(['partlyRefunded', 'plain', 'refunded']);
       expect(await search('INV-2083-0102')).toEqual(['family']);
+    });
+
+    it('an invoice-number search pages past the first invoices instead of stopping', async () => {
+      // 200 matching invoices, none paid: every page is a cursor to the next invoices, then the end.
+      let pages = 0;
+      const none = await drain(async c => {
+        pages++;
+        const page = await payments.listBySchool(SCHOOL, ctx, { search: 'INV-SCH-2611', limit: 5, cursor: c });
+        if (page.hasMore) expect(page.partial).toBe(true);
+        return page;
+      });
+      expect(none).toEqual([]);
+      expect(pages).toBeGreaterThanOrEqual(10);
+      expect((await search('INV-2083')).sort()).toEqual(['family', 'mixed', 'partlyRefunded', 'plain', 'refunded']);
     });
 
     it('a status filter fills its page from the whole list (Refunded shows every refunded payment)', async () => {
