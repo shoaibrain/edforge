@@ -97,6 +97,8 @@ export interface InvoiceEntity extends BaseEntity {
   billingPeriodKey?: string;
   /** The INVOICE_PERIOD claim rows written with this invoice; released when it is cancelled or written off. */
   periodClaimKeys?: string[];
+  /** FIN-AG.5 — the AGREEMENT_TERM_LOCK rows written with this invoice; absent = the legacy chain-wide key only. */
+  agreementLockKeys?: string[];
   lineItems: InvoiceLineItemData[];
   subtotal: number;
   taxTotal: number;

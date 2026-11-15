@@ -104,7 +104,7 @@ export type InvoiceBlocker = z.infer<typeof invoiceBlockerSchema>;
 
 /** Something the operator should know about the invoice that does not stop it. */
 export const invoiceNoticeSchema = z.object({
-  code: z.enum(['JOIN_DATE_UNVERIFIED']),
+  code: z.enum(['JOIN_DATE_UNVERIFIED', 'ALREADY_PRICED_BY_AGREEMENT']),
   message: z.string(),
   feeStructureIds: z.array(z.string()).optional(),
 });

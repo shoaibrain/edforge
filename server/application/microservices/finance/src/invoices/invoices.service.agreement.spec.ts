@@ -487,7 +487,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
 
       let thrown: any;
       try {
-        await service.generate(SCHOOL_ID, makeDto(), ctx);
+        await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'] }), ctx);
       } catch (err) {
         thrown = err;
       }
@@ -509,7 +509,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
     it('guard queries the student GSI2 invoice partition', async () => {
       dynamoDBClient.queryGSI.mockResolvedValue({ items: [existingInvoice()], hasMore: false });
 
-      await expect(service.generate(SCHOOL_ID, makeDto(), ctx)).rejects.toThrow(ConflictException);
+      await expect(service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'] }), ctx)).rejects.toThrow(ConflictException);
 
       expect(dynamoDBClient.queryGSI).toHaveBeenCalledWith(
         expect.anything(),
@@ -534,7 +534,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
         hasMore: false,
       });
 
-      await expect(service.generate(SCHOOL_ID, makeDto(), ctx)).rejects.toThrow(ConflictException);
+      await expect(service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'] }), ctx)).rejects.toThrow(ConflictException);
       expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
     });
 
@@ -544,7 +544,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
         .mockResolvedValueOnce({ items: [], hasMore: true, lastEvaluatedKey: page2Cursor })
         .mockResolvedValueOnce({ items: [existingInvoice()], hasMore: false });
 
-      await expect(service.generate(SCHOOL_ID, makeDto(), ctx)).rejects.toThrow(ConflictException);
+      await expect(service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'] }), ctx)).rejects.toThrow(ConflictException);
       expect(dynamoDBClient.queryGSI).toHaveBeenCalledTimes(2);
       // Page 2 was requested with the decoded ExclusiveStartKey.
       expect(dynamoDBClient.queryGSI.mock.calls[1][10]).toEqual({ entityKey: 'INVOICE#page-1-end' });
@@ -557,7 +557,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
 
       let thrown: any;
       try {
-        await service.generate(SCHOOL_ID, makeDto(), ctx);
+        await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'] }), ctx);
       } catch (err) {
         thrown = err;
       }
@@ -565,6 +565,15 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       expect(thrown.getResponse().code).toBe('INVOICE_SCAN_LIMIT_EXCEEDED');
       expect(dynamoDBClient.queryGSI).toHaveBeenCalledTimes(25);
       expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
+    });
+
+    it('FIN-AG.5 — a mixed request drops the already-priced covered fee and bills the rest, with a notice', async () => {
+      dynamoDBClient.queryGSI.mockResolvedValue({ items: [existingInvoice()], hasMore: false });
+
+      await service.generate(SCHOOL_ID, makeDto(), ctx);
+      const entity = putEntity();
+      expect(entity.lineItems.map((li) => li.feeStructureId)).toEqual(['fs-2']);
+      expect(entity.agreementId).toBeUndefined();
     });
 
     it('cancelled + written_off rows never conflict', async () => {
@@ -576,7 +585,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
         hasMore: false,
       });
 
-      await service.generate(SCHOOL_ID, makeDto(), ctx);
+      await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'] }), ctx);
       expect(putEntity().feeOverrideMode).toBe('agreement');
     });
 
@@ -586,7 +595,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
         hasMore: false,
       });
 
-      await service.generate(SCHOOL_ID, makeDto(), ctx);
+      await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'] }), ctx);
       expect(putEntity().feeOverrideMode).toBe('agreement');
     });
 
@@ -599,7 +608,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       });
 
       await expect(
-        service.generate(SCHOOL_ID, makeDto({ billingPeriod: 'Some other label' }), ctx),
+        service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'], billingPeriod: 'Some other label' }), ctx),
       ).rejects.toThrow(ConflictException);
     });
   });
@@ -624,21 +633,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       });
     });
 
-    it('today: after billing tuition this term, billing exam is refused with 409 AGREEMENT_ACTIVE', async () => {
-      await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'] }), ctx);
-      const first = putEntity();
-      expect(first.lineItems.map((li) => li.feeType)).toEqual(['tuition']);
-
-      dynamoDBClient.queryGSI.mockResolvedValue({
-        items: [{ invoiceId: first.invoiceId, invoiceNumber: first.invoiceNumber, agreementId: 'agr-1', agreementChainId: first.agreementChainId, billingPeriod: '2083-03', status: 'issued' }],
-        hasMore: false,
-      });
-      await expect(service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-3'] }), ctx)).rejects.toMatchObject({
-        response: expect.objectContaining({ code: 'AGREEMENT_ACTIVE' }),
-      });
-    });
-
-    it.failing('expected: the exam line the agreement prices is billable later in the term (fixed by the U-7 follow-up)', async () => {
+    it('FIN-AG.5 #753 — the exam line the agreement prices is billable later in the term', async () => {
       await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'] }), ctx);
       const first = putEntity();
       dynamoDBClient.queryGSI.mockResolvedValue({
@@ -823,7 +818,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       });
 
       await expect(
-        service.generateForBulkWorker(SCHOOL_ID, workerDto(STUDENT_ID), ctx, new Map()),
+        service.generateForBulkWorker(SCHOOL_ID, { ...workerDto(STUDENT_ID), feeStructureIds: ['fs-1'] }, ctx, new Map()),
       ).rejects.toThrow(ConflictException);
       expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
     });
@@ -884,7 +879,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
 
       let thrown: any;
       try {
-        await service.generate(SCHOOL_ID, makeDto(), ctx);
+        await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'] }), ctx);
       } catch (err) {
         thrown = err;
       }
@@ -912,7 +907,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
         hasMore: false,
       });
 
-      await expect(service.generate(SCHOOL_ID, makeDto(), ctx)).rejects.toThrow(ConflictException);
+      await expect(service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-1'] }), ctx)).rejects.toThrow(ConflictException);
       expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
     });
 

@@ -418,7 +418,7 @@ describe('previewInvoice — generate() as a dry run', () => {
     expect(h.identityClient.getStudentEnrollmentType).not.toHaveBeenCalled();
   });
 
-  it('an agreement that already priced the term is an AGREEMENT_ACTIVE blocker; lines show what it replaces', async () => {
+  it('an agreement that already priced the term is an AGREEMENT_ACTIVE blocker when nothing else is left to bill', async () => {
     const h = harness({
       agreements: { [S3]: AGREEMENT },
       invoices: { [S3]: [invoice(S3, { invoiceId: 'inv-agr', billingPeriod: 'Kartik', agreementId: 'agr-1', agreementChainId: 'agr-1', fees: ['synthetic'] })] },
@@ -428,11 +428,8 @@ describe('previewInvoice — generate() as a dry run', () => {
     const preview = await h.service.previewInvoice(SCHOOL_ID, body, ctx);
 
     expect(preview.blockers).toEqual([expect.objectContaining({ code: 'AGREEMENT_ACTIVE', invoiceId: 'inv-agr' })]);
-    expect(preview.lines).toEqual([
-      { feeStructureId: 'fs-tuition', kind: 'fee', name: 'Tuition', amount: 1000, discount: 0, taxAmount: 130, total: 1130, suppressed: true },
-      { kind: 'agreement', name: 'Shrestha Family 2083 (family agreement)', amount: 800, discount: 0, taxAmount: 0, total: 800 },
-    ]);
-    expect(preview.total).toBe(800);
+    expect(preview.lines).toEqual([]);
+    expect(preview.total).toBe(0);
     const err = await h.service.generate(SCHOOL_ID, body, ctx).catch(e => e);
     expect(err).toBeInstanceOf(ConflictException);
     expect(err.getResponse()).toMatchObject({ code: 'AGREEMENT_ACTIVE', existingInvoiceId: 'inv-agr' });
@@ -544,14 +541,15 @@ describe('bulkPreview — detail=lines', () => {
       lines: [],
       total: 0,
     });
-    // The agreement already priced this term.
-    expect(rows[S3]).toMatchObject({ status: 'agreement_blocked', agreementBlocked: true, total: 0 });
+    // FIN-AG.5: the agreement already priced tuition this term, so it is
+    // dropped and the uncovered lab fee still bills.
+    expect(rows[S3]).toMatchObject({ status: 'billable', total: 300 });
     // Transfer in grade 5: tuition only — no admission fee, no grade-2 lab.
     expect(rows[S4]).toMatchObject({ status: 'billable', enrollmentType: 'transfer', total: 1130 });
     expect(rows[S4].lines.map((l: any) => l.feeStructureId)).toEqual(['fs-tuition']);
 
-    expect(res.totals).toEqual({ invoices: 2, students: 4, total: 7447 });
-    expect(res).toMatchObject({ duplicateCount: 1, agreementBlockedCount: 1, eligibleCount: 2, noApplicableFeesCount: 0 });
+    expect(res.totals).toEqual({ invoices: 3, students: 4, total: 7747 });
+    expect(res).toMatchObject({ duplicateCount: 1, agreementBlockedCount: 0, eligibleCount: 3, noApplicableFeesCount: 0 });
     // One enrollment read for the whole selection, for the restricted fee's year.
     expect(h.identityClient.getEnrollmentTypesForYear).toHaveBeenCalledTimes(1);
     expect(h.identityClient.getEnrollmentTypesForYear).toHaveBeenCalledWith(SCHOOL_ID, 'ay-2083', ctx);
@@ -595,7 +593,7 @@ describe('bulkPreview — detail=lines', () => {
       expect(row).not.toHaveProperty('lines');
     }
     // The counts follow the same per-student rules.
-    expect(res).toMatchObject({ duplicateCount: 1, agreementBlockedCount: 1, eligibleCount: 2 });
+    expect(res).toMatchObject({ duplicateCount: 1, agreementBlockedCount: 0, eligibleCount: 3 });
   });
 
   it('prices billable students without reading their invoices again: the bulk duplicate check already did', async () => {
