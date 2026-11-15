@@ -1144,7 +1144,7 @@ export class InvoicesService {
     schoolId: string,
     studentId: string,
     billingDateOrToday: string | undefined,
-    feeStructures: Array<{ feeStructureId: string; feeType?: string }>,
+    feeStructures: Array<{ feeStructureId: string; feeType?: string; taxRate?: number }>,
     overrideAgreement: boolean | undefined,
     context: RequestContext,
     memo?: AgreementResolutionMemo,
@@ -1253,6 +1253,20 @@ export class InvoicesService {
           }
         : null;
     if (suppressed.length === 0) return { ...none, alreadyPriced };
+
+    // AG-D11: activation refuses a covered fee type the school taxes, but a
+    // fee structure taxed after activation must not have its tax stripped.
+    const taxed = suppressed.filter((fs) => (fs.taxRate ?? 0) > 0);
+    if (taxed.length > 0) {
+      const feeTypes = [...new Set(taxed.map((fs) => fs.feeType as string))];
+      throw new BadRequestException({
+        code: FinanceErrors.AGREEMENT_COVERS_TAXED_FEE,
+        message:
+          `The family agreement covers ${feeTypes.join(', ')}, which this fee structure taxes. ` +
+          'Agreement lines carry no tax: set the tax rate to 0, or remove the fee type from the agreement.',
+        params: { feeTypes, feeStructureIds: taxed.map((fs) => fs.feeStructureId) },
+      });
+    }
 
     const suppressedFeeStructureIds = suppressed.map((fs) => fs.feeStructureId);
     const coveredFeeTypes = [...new Set(suppressed.map((fs) => fs.feeType as string))];
