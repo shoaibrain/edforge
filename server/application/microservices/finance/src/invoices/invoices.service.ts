@@ -1796,6 +1796,18 @@ export class InvoicesService {
         );
         if (!claimed.has(key)) claimed.set(key, li.feeStructureId);
       }
+      // An agreement invoice claims the fees it replaces under the same keys
+      // a catalog or override invoice would, so the two cannot both commit
+      // for one period (an override racing the agreement invoice).
+      for (const feeStructureId of agreementPlan?.suppressedFeeStructureIds ?? []) {
+        const key = EntityKeyBuilder.invoicePeriodClaim(
+          entity.schoolId,
+          entity.studentId,
+          periodClaimFeeId(feeStructureId, write.families),
+          periodClaimPeriod(entity.billingPeriodKey, !!entity.enrollmentId, entity.academicYear),
+        );
+        if (!claimed.has(key)) claimed.set(key, feeStructureId);
+      }
     }
     const periodClaimKeys = [...claimed.keys()];
     if (periodClaimKeys.length > 0) entity.periodClaimKeys = periodClaimKeys;
