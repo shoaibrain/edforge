@@ -19,6 +19,7 @@ import {
   resolveInvoiceGradeLevel,
   resolvePaymentGradeLevel,
   paymentGradeSource,
+  resolveTenantScope,
   buildUpdateExpression,
   extractTenantIdFromJwt,
   withConcurrencyLimit,
@@ -130,6 +131,20 @@ describe('paymentGradeSource — previous-balance payments (Sprint 11 Phase 1)',
       ':gsi14pk': { S: `TENANT#${TENANT}#SCHOOL#${SCHOOL}#GRADE#5` },
       ':gsi14sk': { S: 'PAYMENT#2026-07-01' },
     });
+  });
+});
+
+describe('resolveTenantScope — one tenant per run', () => {
+  it('defaults to the JWT\'s tenant', () => {
+    expect(resolveTenantScope(undefined, 'tenant-a')).toEqual({ tenantId: 'tenant-a' });
+  });
+
+  it('accepts the JWT\'s own tenant', () => {
+    expect(resolveTenantScope('tenant-a', 'tenant-a')).toEqual({ tenantId: 'tenant-a' });
+  });
+
+  it('refuses another tenant', () => {
+    expect(resolveTenantScope('tenant-b', 'tenant-a')).toEqual({ error: expect.stringContaining('not the JWT') });
   });
 });
 
