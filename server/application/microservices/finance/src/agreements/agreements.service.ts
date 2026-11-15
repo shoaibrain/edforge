@@ -638,6 +638,17 @@ export class AgreementsService {
       }
     }
 
+    items.push({
+      Put: {
+        TableName: tableName,
+        Item: agreementAuditFor(context.tenantId, merged, 'updated', this.actor(context), {
+          reason: `Edited: ${changedFields.join(', ')}`,
+          occurredAt: merged.updatedAt,
+        }) as any,
+      },
+    });
+    descriptors.push({ kind: 'audit' });
+
     await this.executeTransact(client, items, descriptors);
 
     this.auditLogger.log(
