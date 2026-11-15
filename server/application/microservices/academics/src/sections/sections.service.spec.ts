@@ -306,6 +306,16 @@ describe('SectionsService', () => {
       expect(third.hasMore).toBe(false);
     });
 
+    it('search matches the section number too', async () => {
+      const row = (i: number, sectionNumber: string) => ({
+        tenantId: 'tenant-001', entityKey: `SECTION#${i}`, gsi1pk: GSIKeyBuilder.schoolScope('tenant-001', 'school-001'), gsi1sk: `SECTION#${i}`,
+        sectionId: `sec-${i}`, courseId: 'c', sectionNumber, sectionName: 'Grade 5', courseName: 'Maths', schoolId: 'school-001',
+      });
+      mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [row(1, '001'), row(2, 'B-07'), row(3, '003')], hasMore: false });
+      const page = await service.listSections('school-001', mockContext, 10, undefined, { search: 'b-07' });
+      expect(page.items.map(s => s.sectionId)).toEqual(['sec-2']);
+    });
+
     it('should return a dense paginated list with an authoritative total', async () => {
       mockDynamoDBClient.queryGSIFilled.mockResolvedValue({
         items: [

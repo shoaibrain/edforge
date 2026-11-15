@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import {
   clampLimit, decodeKey, decodeOffset, encodeKey, gsiItemKey, gsiKeyNames, invalidStartKeyError,
-  matchesSearch, queryMatches, searchTerm,
+  matchesSearch, normalizeSearch, queryMatches, searchTerm,
 } from './query-matches';
 
 type Row = { id: number; hit: boolean };
@@ -241,5 +241,20 @@ describe('search terms', () => {
     expect(matchesSearch('sita', 'Sītā Rai')).toBe(true);
     expect(matchesSearch(searchTerm('SĪTA')!, 'sita')).toBe(true);
     expect(matchesSearch('ram', undefined, null, 'Shyam')).toBe(false);
+  });
+});
+
+describe('search terms in Devanagari', () => {
+  it('keeps vowel signs, so a name matches itself and not a different name', () => {
+    expect(normalizeSearch('सीता')).toBe('सीता');
+    expect(matchesSearch(searchTerm('सीता')!, 'सीता राई')).toBe(true);
+    expect(matchesSearch(searchTerm('सीता')!, 'सत्य')).toBe(false);
+    expect(searchTerm('रा')).toBe('रा');
+    expect(searchTerm('र')).toBeUndefined();
+    expect(matchesSearch(searchTerm('राई')!, 'सीता राई')).toBe(true);
+  });
+
+  it('still folds Latin diacritics', () => {
+    expect(normalizeSearch('Sītā Ṛai')).toBe('sita rai');
   });
 });

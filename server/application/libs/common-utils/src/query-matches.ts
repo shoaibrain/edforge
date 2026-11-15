@@ -168,15 +168,21 @@ function sameKeys(actual: string[], wanted: readonly string[]): boolean {
 /**
  * Case- and diacritic-insensitive form of a search term or a field, for
  * substring matching in memory (DynamoDB `contains` is case-sensitive).
+ * Only Latin combining diacritics (U+0300–U+036F) are dropped: the vowel
+ * signs of Devanagari and other scripts are letters of the name, so
+ * "सीता" stays "सीता" rather than collapsing to "सत".
  */
 export function normalizeSearch(value: string | null | undefined): string {
-  return (value ?? '').normalize('NFKD').replace(/\p{M}/gu, '').replace(/\s+/g, ' ').toLowerCase().trim();
+  return (value ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').toLowerCase().trim();
 }
 
-/** The normalized search term, or undefined when it is shorter than two characters. */
+/**
+ * The normalized search term, or undefined when it is shorter than two code
+ * points ("रा", a consonant with its vowel sign, is two; "r" is one).
+ */
 export function searchTerm(raw: string | null | undefined): string | undefined {
   const term = normalizeSearch(raw);
-  return term.length >= 2 ? term : undefined;
+  return [...term].length >= 2 ? term : undefined;
 }
 
 /** True when any of `fields` contains the normalized `term`. */
