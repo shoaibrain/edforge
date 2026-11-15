@@ -653,7 +653,7 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
         allocationForStudent: 12000,
       });
 
-      await service.generate(SCHOOL_ID, makeDto({ overrideAgreement: true }), ctx);
+      await service.generate(SCHOOL_ID, makeDto({ overrideAgreement: true, overrideReason: 'Family asked for catalog billing' }), ctx);
 
       const entity = putEntity();
       expect(entity.lineItems.map((li) => li.feeStructureId)).toEqual(['fs-1', 'fs-2']);
@@ -708,40 +708,38 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       // No bare putItem on the bypass path — the write is the atomic transact.
       expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
 
-      // Override precedes the partition + guard — no duplicate-billing GUARD
-      // query fired (the GSI2 INVOICE scan). (An orthogonal sibling-rule GSI1
-      // DISCOUNT_RULE query may fire now that siblingCountResolver is wired;
-      // it's a no-op here — no rules — so scope the assertion to the guard.)
+      // FIN-AG.6: the override reads the student's invoices (already-priced
+      // check, then the period duplicate guard) like any other generation.
       const guardScans = dynamoDBClient.queryGSI.mock.calls.filter(
         (c: unknown[]) => c[1] === 'GSI2' && c[3] === 'INVOICE',
       );
-      expect(guardScans).toHaveLength(0);
+      expect(guardScans.length).toBeGreaterThan(0);
     });
 
-    it('override bypasses the duplicate guard even when a conflicting invoice exists', async () => {
+    it('FIN-AG.6 — override once the term is priced → 409 AGREEMENT_ALREADY_PRICED, nothing written', async () => {
       agreementResolver.getActiveAgreementForStudent.mockResolvedValue({
         agreement: fixedTotalAgreement(),
         allocationForStudent: 12000,
       });
       dynamoDBClient.queryGSI.mockResolvedValue({
-        items: [
-          {
-            invoiceId: 'inv-9',
-            invoiceNumber: 'INV-2026-0009',
-            agreementId: 'agr-1',
-            billingPeriod: '2083-03',
-            status: 'issued',
-          },
-        ],
+        items: [{ invoiceId: 'inv-9', invoiceNumber: 'INV-2026-0009', agreementId: 'agr-1', billingPeriod: '2083-03', status: 'issued' }],
         hasMore: false,
       });
 
-      await service.generate(SCHOOL_ID, makeDto({ overrideAgreement: true }), ctx);
-      expect(putEntity().feeOverrideMode).toBeUndefined();
+      await expect(service.generate(SCHOOL_ID, makeDto({ overrideAgreement: true, overrideReason: 'Family asked for catalog billing' }), ctx)).rejects.toMatchObject({
+        response: expect.objectContaining({ code: 'AGREEMENT_ALREADY_PRICED', existingInvoiceId: 'inv-9' }),
+      });
+      expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+    });
+
+    it('FIN-AG.6 — an override without a 10-character reason → 400 AGREEMENT_OVERRIDE_REASON_REQUIRED', async () => {
+      await expect(service.generate(SCHOOL_ID, makeDto({ overrideAgreement: true, overrideReason: 'short' }), ctx)).rejects.toMatchObject({
+        response: expect.objectContaining({ code: 'AGREEMENT_OVERRIDE_REASON_REQUIRED' }),
+      });
     });
 
     it('override with NO active agreement → standard path, no audit noise', async () => {
-      await service.generate(SCHOOL_ID, makeDto({ overrideAgreement: true }), ctx);
+      await service.generate(SCHOOL_ID, makeDto({ overrideAgreement: true, overrideReason: 'Family asked for catalog billing' }), ctx);
 
       expect(putEntity().feeOverrideMode).toBeUndefined();
       expect(auditLogSpy).not.toHaveBeenCalled();
@@ -749,10 +747,10 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       // (neither the atomic builder nor the legacy best-effort emit fire).
       expect(financeAuditService.emit).not.toHaveBeenCalled();
       expect(financeAuditService.buildAuditEventTransactItem).not.toHaveBeenCalled();
-      // Override skips the period guard, so no period claims; no audit row.
+      // FIN-AG.6: an override runs the period guard and claims the period; no audit row.
       expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
       const items = dynamoDBClient.transactWrite.mock.calls[0][1] as any[];
-      expect(items.map((it) => it.Put.Item.entityType)).toEqual(['INVOICE_NUMBER', 'INVOICE']);
+      expect(items.map((it) => it.Put.Item.entityType)).toEqual(['INVOICE_NUMBER', 'INVOICE_PERIOD', 'INVOICE_PERIOD', 'INVOICE']);
     });
   });
 

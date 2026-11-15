@@ -513,12 +513,12 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
 
   // ── T10–T11: override (FIN-AG.6) ────────────────────────────────────────
 
-  it.failing('T10 [FIN-AG.6] an override after the term is priced is refused and writes nothing', async () => {
+  it('T10 [FIN-AG.6] an override after the term is priced is refused and writes nothing', async () => {
     const s = await scenario();
     await s.activeG();
     await s.bill(s.a2, [s.tuition], 'Kartik 2083');
     const before = await readBooks({ doc, table: TABLE, tenantId: TENANT, schoolId: s.school, studentId: s.a2 });
-    await expect(s.bill(s.a2, [s.tuition], 'Kartik 2083', { overrideAgreement: true }))
+    await expect(s.bill(s.a2, [s.tuition], 'Kartik 2083', { overrideAgreement: true, overrideReason: 'Family asked for catalog billing' }))
       .rejects.toMatchObject({ response: { code: 'AGREEMENT_ALREADY_PRICED' } });
     const after = await readBooks({ doc, table: TABLE, tenantId: TENANT, schoolId: s.school, studentId: s.a2 });
     expect(after.account.balance).toBe(before.account.balance);
@@ -528,7 +528,7 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
   it('T11 an override before the term is priced bills catalog and leaves a durable bypass row', async () => {
     const s = await scenario();
     const g = await s.activeG();
-    const inv = await s.bill(s.a1, [s.tuition], 'Kartik 2083', { overrideAgreement: true });
+    const inv = await s.bill(s.a1, [s.tuition], 'Kartik 2083', { overrideAgreement: true, overrideReason: 'Family asked for catalog billing' });
     expect(inv.grandTotal).toBe(18000);
     expect(inv.agreementId).toBeUndefined();
     const bypass = (await rowsWithPrefix('AUDIT#FINANCE_BULK#')).filter(
@@ -536,14 +536,26 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     );
     expect(bypass).toHaveLength(1);
     expect(JSON.stringify(bypass[0])).toContain(g.id);
+    expect(JSON.stringify(bypass[0])).toContain('Family asked for catalog billing');
     await s.books(s.a1);
   });
 
-  it.failing('T11 [FIN-AG.6] an override still runs the annual and period duplicate guards', async () => {
+  it('T11 [FIN-AG.6] an override needs a reason of at least 10 characters', async () => {
     const s = await scenario();
     await s.activeG();
-    await s.bill(s.a1, [s.tuition], 'Kartik 2083', { overrideAgreement: true });
-    await expect(s.bill(s.a1, [s.tuition], 'Kartik 2083', { overrideAgreement: true })).rejects.toMatchObject({
+    for (const extra of [{ overrideAgreement: true }, { overrideAgreement: true, overrideReason: ' too short ' }]) {
+      await expect(s.bill(s.a1, [s.tuition], 'Kartik 2083', extra)).rejects.toMatchObject({
+        response: { code: 'AGREEMENT_OVERRIDE_REASON_REQUIRED' },
+      });
+    }
+    expect(await studentInvoices(s, s.a1)).toEqual([]);
+  });
+
+  it('T11 [FIN-AG.6] an override still runs the annual and period duplicate guards', async () => {
+    const s = await scenario();
+    await s.activeG();
+    await s.bill(s.a1, [s.tuition], 'Kartik 2083', { overrideAgreement: true, overrideReason: 'Family asked for catalog billing' });
+    await expect(s.bill(s.a1, [s.tuition], 'Kartik 2083', { overrideAgreement: true, overrideReason: 'Family asked for catalog billing' })).rejects.toMatchObject({
       response: { code: expect.stringMatching(/DUPLICATE/) },
     });
     await s.books(s.a1);

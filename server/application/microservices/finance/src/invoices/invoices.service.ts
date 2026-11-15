@@ -182,6 +182,7 @@ export interface AgreementBypassMarker {
   agreementId: string;
   agreementTitle?: string;
   requestedFeeStructureIds: string[];
+  overrideReason?: string;
 }
 
 
@@ -474,6 +475,20 @@ export function agreementPricedFees(
     feeStructureIds,
     ...(first ? { invoice: { invoiceId: first.invoiceId, invoiceNumber: first.invoiceNumber } } : {}),
   };
+}
+
+/** FIN-AG.6 (AG-D4) — the shortest reason an agreement override accepts. */
+export const OVERRIDE_REASON_MIN_LENGTH = 10;
+
+/** Every agreement override carries a typed reason, kept on the bypass audit row. */
+export function assertOverrideReason(dto: { overrideAgreement?: boolean; overrideReason?: string }): void {
+  if (dto.overrideAgreement !== true) return;
+  if ((dto.overrideReason ?? '').trim().length >= OVERRIDE_REASON_MIN_LENGTH) return;
+  throw new BadRequestException({
+    code: FinanceErrors.AGREEMENT_OVERRIDE_REASON_REQUIRED,
+    message: `An agreement override needs a reason of at least ${OVERRIDE_REASON_MIN_LENGTH} characters.`,
+    field: 'overrideReason',
+  });
 }
 
 /** The 409 generation throws when the student's agreement already priced this term. */
@@ -833,6 +848,8 @@ interface InvoicePlan {
  */
 export type GenerateInvoiceInput = GenerateInvoiceDto & {
   overrideAgreement?: boolean;
+  /** FIN-AG.6 — why the operator bills catalog prices over the agreement; at least 10 characters. */
+  overrideReason?: string;
   proRateDiscounts?: ProRateDiscount[];
 };
 
@@ -1000,6 +1017,7 @@ export class InvoicesService {
     overrideAgreement: boolean | undefined,
     context: RequestContext,
     memo?: AgreementResolutionMemo,
+    overrideReason?: string,
   ): Promise<AgreementDecision> {
     const none: AgreementDecision = { plan: null, bypass: null, alreadyPriced: null };
     if (process.env.BILLING_AGREEMENTS_ENABLED === 'false') return none;
@@ -1017,7 +1035,35 @@ export class InvoicesService {
     if (!resolved) return none;
     const { agreement, allocationForStudent } = resolved;
 
+    const agreementChainId = agreement.versionParentId || agreement.agreementId;
+    const coveredTypeSet = new Set<string>(agreement.coveredFeeTypes as string[]);
+    const covered = feeStructures.filter(
+      (fs) => fs.feeType !== undefined && coveredTypeSet.has(fs.feeType),
+    );
+    const pricedFees = () =>
+      this.findAgreementPricedFees(studentId, agreement.agreementId, agreementChainId, agreement.terms.agreementType, context);
+
     if (overrideAgreement === true) {
+      // FIN-AG.6 (AG-D4) — once the chain priced a covered fee this term, a
+      // catalog bill for it would charge the family twice.
+      if (covered.length > 0) {
+        const priced = await pricedFees();
+        const hit = covered.filter(
+          (fs) => priced.all || priced.feeTypes.has(fs.feeType as string) || priced.feeStructureIds.has(fs.feeStructureId),
+        );
+        if (hit.length > 0 && priced.invoice) {
+          throw new ConflictException({
+            code: FinanceErrors.AGREEMENT_ALREADY_PRICED,
+            message:
+              `Invoice ${priced.invoice.invoiceNumber} already priced these fees under the family agreement this term. ` +
+              'An override cannot bill them again at the catalog price.',
+            agreementId: agreement.agreementId,
+            existingInvoiceId: priced.invoice.invoiceId,
+            existingInvoiceNumber: priced.invoice.invoiceNumber,
+            feeStructureIds: hit.map((fs) => fs.feeStructureId),
+          });
+        }
+      }
       const requestedFeeStructureIds = feeStructures.map((fs) => fs.feeStructureId);
       // Immediate SIEM CloudWatch line (unchanged — pinned by
       // agreement.spec.ts). The QUERYABLE FinanceAuditService row can't be
@@ -1045,27 +1091,16 @@ export class InvoicesService {
           agreementId: agreement.agreementId,
           agreementTitle: agreement.title,
           requestedFeeStructureIds,
+          ...(overrideReason ? { overrideReason } : {}),
         },
       };
     }
 
-    const coveredTypeSet = new Set<string>(agreement.coveredFeeTypes as string[]);
-    const covered = feeStructures.filter(
-      (fs) => fs.feeType !== undefined && coveredTypeSet.has(fs.feeType),
-    );
     if (covered.length === 0) return none;
 
     // Round-3 fix A — the per-term guard keys on the version CHAIN, not the
     // per-version agreementId (FB-3.6 mints a new id per version).
-    const agreementChainId = agreement.versionParentId || agreement.agreementId;
-
-    const priced = await this.findAgreementPricedFees(
-      studentId,
-      agreement.agreementId,
-      agreementChainId,
-      agreement.terms.agreementType,
-      context,
-    );
+    const priced = await pricedFees();
     const isPriced = (fs: { feeStructureId: string; feeType?: string }) =>
       priced.all || priced.feeTypes.has(fs.feeType as string) || priced.feeStructureIds.has(fs.feeStructureId);
     const dropped = covered.filter(isPriced);
@@ -1593,8 +1628,6 @@ export class InvoicesService {
       agreementPlan: AgreementPricingPlan | null;
       bypassMarker: AgreementBypassMarker | null;
       context: RequestContext;
-      /** The operator overrode an agreement: the period guard is skipped, so no period claims. */
-      overrideAgreement?: boolean;
       /** The billed fees' families; a claim is per family, not per id. */
       families?: FeeFamilies;
     },
@@ -1608,7 +1641,7 @@ export class InvoicesService {
     // per (student, fee family, period) commits with the invoice; a cancel or
     // write-off releases it, so a corrected re-bill is possible.
     const claimed = new Map<string, string>();
-    if (!write.overrideAgreement && entity.billingPeriodKey) {
+    if (entity.billingPeriodKey) {
       for (const li of entity.lineItems ?? []) {
         if (li.isCustom || li.agreementId) continue;
         const key = EntityKeyBuilder.invoicePeriodClaim(
@@ -1715,6 +1748,7 @@ export class InvoicesService {
               agreementId: bypassMarker.agreementId,
               ...(bypassMarker.agreementTitle ? { agreementTitle: bypassMarker.agreementTitle } : {}),
               requestedFeeStructureIds: bypassMarker.requestedFeeStructureIds,
+              ...(bypassMarker.overrideReason ? { overrideReason: bypassMarker.overrideReason } : {}),
             },
           },
           context,
@@ -1830,6 +1864,7 @@ export class InvoicesService {
     opts: InvoicePlanOptions = {},
   ): Promise<InvoicePlan> {
     assertNoReceivableLines(dto.customLineItems);
+    if (mode === 'generate') assertOverrideReason(dto);
 
     const blockers: InvoiceBlocker[] = [];
     const notices: InvoiceNotice[] = [];
@@ -1939,6 +1974,7 @@ export class InvoicesService {
       dto.overrideAgreement,
       context,
       agreementMemo,
+      dto.overrideReason?.trim(),
     );
     const bypassMarker = decision.bypass;
     const agreementPlan = decision.plan;
@@ -1990,10 +2026,8 @@ export class InvoicesService {
     // field is blank — the single-invoice form leaves it optional, and
     // leaving it empty forfeits this protection.
     //
-    // `overrideAgreement` skips it entirely, matching the established
-    // contract for that flag: it is the operator's explicit "bill this
-    // anyway" escape hatch, and FB-3.4 already specifies that it bypasses
-    // the duplicate guard without even issuing the scan.
+    // FIN-AG.6 — an agreement override runs it too: the override bills
+    // catalog prices, never the same fee twice.
     //
     // An annual fee's period is the academic year: one the guard counts on
     // any invoice that year, under any billing period (or none), is already
@@ -2001,7 +2035,7 @@ export class InvoicesService {
     // period check then leaves those fees out, so a preview does not report
     // the same invoice twice.
     const annualBilledIds = new Set<string>();
-    if (checkDuplicates && !dto.overrideAgreement && dto.academicYear) {
+    if (checkDuplicates && dto.academicYear) {
       const annualFees = feeStructures.filter(fs => fs.frequency === 'annual');
       if (annualFees.length > 0) {
         const annualBilled = findBilledAnnualFees(
@@ -2031,7 +2065,7 @@ export class InvoicesService {
       }
     }
 
-    if (checkDuplicates && dto.billingPeriod && !dto.overrideAgreement) {
+    if (checkDuplicates && dto.billingPeriod) {
       const duplicate = await this.findDuplicateInvoice(
         schoolId,
         dto.studentId,
@@ -2459,8 +2493,7 @@ export class InvoicesService {
       agreementPlan,
       bypassMarker,
       context,
-      overrideAgreement: dto.overrideAgreement,
-      families: entity.billingPeriodKey && !dto.overrideAgreement ? await families() : undefined,
+      families: entity.billingPeriodKey ? await families() : undefined,
     });
 
     this.eventsService.publishInvoiceGenerated(

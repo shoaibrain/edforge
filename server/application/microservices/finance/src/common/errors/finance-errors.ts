@@ -198,6 +198,10 @@ export const FinanceErrors = {
   // conflicts, regardless of billingPeriod label. Pass overrideAgreement
   // to bill standard fees anyway (billing:manage).
   AGREEMENT_ACTIVE: 'AGREEMENT_ACTIVE',
+  // FIN-AG.6 (AG-D4) — an override once the chain priced the fee this term
+  // would bill it twice; and every override needs a typed reason.
+  AGREEMENT_ALREADY_PRICED: 'AGREEMENT_ALREADY_PRICED',
+  AGREEMENT_OVERRIDE_REASON_REQUIRED: 'AGREEMENT_OVERRIDE_REASON_REQUIRED',
   // Review F2 — the per-student GSI2 invoice scan hit the pagination
   // safety cap (25 pages × 100 rows) before exhausting the partition;
   // automated conflict/duplicate checking cannot be trusted, so the
