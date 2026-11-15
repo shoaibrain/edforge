@@ -234,20 +234,94 @@ function scaled(d: LedgerDensity, factor: number): LedgerDensity {
  * ends — which is why `pageBreakLimits` keeps a reserve below the page height.
  */
 export function estimateRowHeight(plan: LedgerPlan, row: LedgerRow): number {
-  const lines = (text: string, size: number, width: number) =>
-    text
-      .split('\n')
-      .reduce((n, part) => n + Math.max(1, Math.ceil(textWidthPt(part, size) / Math.max(width, 1))), 0);
   const cellHeights = plan.columns.map((c) => {
     const cell = row[c.key];
     if (!cell) return 0;
     const d = c.width === undefined ? plan.density : plan.numericDensity;
-    const width = c.width === undefined ? plan.textWidth : c.width - d.padX * 2;
-    const primary = lines(cell.primary, d.body, width) * d.body * BODY_LINE_HEIGHT;
-    const secondary = cell.secondary ? lines(cell.secondary, d.meta, width) * d.meta * META_LINE_HEIGHT + 1 : 0;
+    const width = innerWidth(plan, c);
+    const primary = lineCount(cell.primary, d.body, width) * d.body * BODY_LINE_HEIGHT;
+    const secondary = cell.secondary ? lineCount(cell.secondary, d.meta, width) * d.meta * META_LINE_HEIGHT + 1 : 0;
     return primary + secondary;
   });
   return Math.max(0, ...cellHeights) + plan.density.padY * 2;
+}
+
+/** Estimate of the column-header row's height, in points. Bold labels wrap between words. */
+export function estimateHeaderHeight(plan: LedgerPlan): number {
+  const cellHeights = plan.columns.map((c) => {
+    const d = c.width === undefined ? plan.density : plan.numericDensity;
+    return lineCount(c.header, d.header, innerWidth(plan, c), BOLD_WIDTH_FACTOR) * d.header * BODY_LINE_HEIGHT;
+  });
+  return Math.max(0, ...cellHeights) + plan.density.padY * 2 + 1;
+}
+
+/** The space a page leaves for its part of the table, in points. */
+export interface LedgerPageRoom {
+  /** Height the first page leaves for the table, its column header included. */
+  firstPage: number;
+  /** Height every later page leaves for the table. */
+  otherPages: number;
+  /** Generous height of what follows the last row on the last page: totals, notices, signature. */
+  trailer: number;
+}
+
+/**
+ * Room left unplanned on every page. Row estimates can run low by a line, and
+ * a row that does not fit makes react-pdf spill it onto an extra page.
+ */
+const PAGE_SLACK_PT = 24;
+/** The rule under every row, which `estimateRowHeight` leaves out. */
+const ROW_RULE_PT = 0.5;
+
+/**
+ * Splits the planned rows into one chunk per page, so a document can give each
+ * chunk its own `<Page>`. react-pdf paginates one long flow by laying out the
+ * whole remainder again at every page break, which costs pages × rows; a page
+ * per chunk costs rows. Every row lands in exactly one chunk, in order. When
+ * an estimate runs low, the chunk's page spills onto one more page and nothing
+ * is lost. When the totals do not fit under the last page's rows, the last
+ * row moves to a page of its own with them, so the totals never stand alone.
+ */
+export function paginateLedger(plan: LedgerPlan, room: LedgerPageRoom): LedgerRow[][] {
+  const header = estimateHeaderHeight(plan);
+  const capacity = (page: number) => (page === 0 ? room.firstPage : room.otherPages) - header - PAGE_SLACK_PT;
+  const heights = plan.rows.map((row) => estimateRowHeight(plan, row) + ROW_RULE_PT);
+
+  const chunks: number[][] = [];
+  let current: number[] = [];
+  let used = 0;
+  heights.forEach((h, i) => {
+    if (current.length > 0 && used + h > capacity(chunks.length)) {
+      chunks.push(current);
+      current = [];
+      used = 0;
+    }
+    current.push(i);
+    used += h;
+  });
+
+  if (current.length > 1 && used + room.trailer > capacity(chunks.length)) {
+    const lastRow = current.pop() as number;
+    chunks.push(current);
+    current = [lastRow];
+  }
+  if (current.length > 0) chunks.push(current);
+
+  return chunks.map((chunk) => chunk.map((i) => plan.rows[i]));
+}
+
+function innerWidth(plan: LedgerPlan, c: PlannedColumn): number {
+  const d = c.width === undefined ? plan.density : plan.numericDensity;
+  return c.width === undefined ? plan.textWidth : c.width - d.padX * 2;
+}
+
+function lineCount(text: string, size: number, width: number, widthFactor = 1): number {
+  return text
+    .split('\n')
+    .reduce(
+      (n, part) => n + Math.max(1, Math.ceil((textWidthPt(part, size) * widthFactor) / Math.max(width, 1))),
+      0,
+    );
 }
 
 function foldRow(row: LedgerRow, folding: readonly LedgerColumn[]): LedgerRow {
