@@ -754,3 +754,40 @@ describe('FIN-3.13 — payment and refund amounts have at most two decimals', ()
     expect(r.success).toBe(false);
   });
 });
+
+describe('paymentResponseSchema — resolved payment targets', () => {
+  const STUDENT = '55555555-5555-4555-8555-555555555555';
+
+  it('accepts a previous-balance payment with targets, a student and no single invoice number', () => {
+    const parsed = paymentResponseSchema.parse({
+      ...VALID_BASE,
+      invoiceId: null,
+      studentId: STUDENT,
+      studentName: 'Sunita Rai',
+      invoiceNumber: null,
+      applications: [{ targetType: 'opening_balance', studentId: STUDENT, amount: 1000 }],
+      targets: [{ kind: 'previous_balance', studentId: STUDENT, studentName: 'Sunita Rai', asOf: '2026-04-14', amount: 1000 }],
+    });
+    expect(parsed.targets?.[0]).toMatchObject({ kind: 'previous_balance', asOf: '2026-04-14' });
+    expect(parsed.invoiceNumber).toBeNull();
+  });
+
+  it('accepts an invoice target and a row without targets (old servers)', () => {
+    const parsed = paymentResponseSchema.parse({
+      ...VALID_BASE,
+      targets: [{
+        kind: 'invoice', invoiceId: VALID_BASE.invoiceId, invoiceNumber: 'INV-0001',
+        studentId: STUDENT, studentName: 'Ramesh', amount: 1000,
+      }],
+    });
+    expect(parsed.targets).toHaveLength(1);
+    expect(paymentResponseSchema.parse(VALID_BASE).targets).toBeUndefined();
+  });
+
+  it('rejects an unknown target kind', () => {
+    expect(() => paymentResponseSchema.parse({
+      ...VALID_BASE,
+      targets: [{ kind: 'fee', studentId: STUDENT, studentName: 'x', amount: 1 }],
+    })).toThrow();
+  });
+});

@@ -58,6 +58,9 @@
  *     unresolved / skipped per above
  *   - PAYMENT: parent invoice from in-memory map → snapshot copy.
  *     Falls back to DDB only when parent isn't in our scan scope.
+ *     A previous-balance payment for one student (no invoice) takes the
+ *     student's grade from academics (`paymentGradeSource`); a payment
+ *     across several students is skipped, never written.
  *
  * Idempotency
  * -----------
@@ -84,7 +87,7 @@
  *   export OPERATOR_JWT=<admin jwt for the target tenant>
  *   npx ts-node scripts/operations/finance-backfill-grade-snapshot.ts             # dry-run
  *   npx ts-node scripts/operations/finance-backfill-grade-snapshot.ts --apply     # destructive
- *   npx ts-node scripts/operations/finance-backfill-grade-snapshot.ts --tenant <id>
+ *   npx ts-node scripts/operations/finance-backfill-grade-snapshot.ts --tenant <id>   # defaults to the JWT's tenant; another tenant is refused
  *   npx ts-node scripts/operations/finance-backfill-grade-snapshot.ts --limit 100
  *
  * Auth requirements
@@ -308,6 +311,23 @@ export function resolvePaymentGradeLevel(
 }
 
 /**
+ * Where a PAYMENT row's grade comes from. A payment with an invoice copies
+ * that invoice's snapshot. A previous-balance payment for one student (no
+ * invoice, `studentId` set) takes the student's grade from academics, as an
+ * invoice does at issue; that is the student's grade NOW, the same value the
+ * payment would have taken at record time unless the student has been
+ * promoted since. A payment across several students (no invoice, no
+ * `studentId`) has no single grade and is never written.
+ */
+export function paymentGradeSource(payment: {
+  invoiceId?: string;
+  studentId?: string;
+}): 'parent_invoice' | 'student' | 'none' {
+  if (payment.invoiceId) return 'parent_invoice';
+  return payment.studentId ? 'student' : 'none';
+}
+
+/**
  * Build the UpdateItem expression for filling the snapshot.
  * Returns `null` when the resolution is `skipped` (no DDB write).
  */
@@ -355,6 +375,25 @@ export function buildUpdateExpression(
     // gets corrected in academics — gated by absence of gradeLevel.)
     ConditionExpression: 'attribute_not_exists(gradeLevel)',
   };
+}
+
+/**
+ * The one tenant a run touches: `--tenant`, or the JWT's tenant when it is
+ * omitted. A different tenant is refused: its rows would be resolved with
+ * this tenant's academics scope, and the scan would otherwise cover every
+ * tenant in the table.
+ */
+export function resolveTenantScope(
+  argTenantId: string | undefined,
+  jwtTenantId: string,
+): { tenantId: string } | { error: string } {
+  if (!argTenantId) return { tenantId: jwtTenantId };
+  if (argTenantId !== jwtTenantId) {
+    return {
+      error: `--tenant=${argTenantId} is not the JWT's tenant (${jwtTenantId}); use a JWT for that tenant.`,
+    };
+  }
+  return { tenantId: argTenantId };
 }
 
 /**
@@ -461,6 +500,13 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  const scope = resolveTenantScope(args.tenantId, jwtTenantId);
+  if ('error' in scope) {
+    console.error(`\x1b[31mERROR\x1b[0m: ${scope.error}`);
+    process.exit(1);
+  }
+  args.tenantId = scope.tenantId;
+
   console.log('finance-backfill-grade-snapshot (Sprint A.5 — Codex round-1 hardening)');
   console.log(`  region=${region} table=${tableName}`);
   console.log(`  mode=${args.apply ? '\x1b[31mAPPLY\x1b[0m' : 'DRY-RUN'}`);
@@ -468,13 +514,6 @@ async function main(): Promise<void> {
   if (args.tenantId) console.log(`  tenant=${args.tenantId}`);
   if (args.limit) console.log(`  limit=${args.limit}`);
   console.log('');
-
-  if (args.tenantId && args.tenantId !== jwtTenantId) {
-    console.warn(
-      `\x1b[33mWARN\x1b[0m: --tenant=${args.tenantId} but JWT tenantId=${jwtTenantId}. ` +
-        `Academics lookups will use the JWT's tenant scope — they may 403 on cross-tenant rows.`,
-    );
-  }
 
   const ddb = new DynamoDBClient({ region });
   const academics = makeAcademicsClient(academicsUrl, jwt, jwtTenantId);
@@ -649,7 +688,9 @@ async function main(): Promise<void> {
       const entityKey = item.entityKey?.S as string;
       const schoolId = item.schoolId?.S as string;
       const invoiceId = item.invoiceId?.S as string;
+      const paymentStudentId = item.studentId?.S as string | undefined;
       const paidAt = (item.paidAt?.S as string) || (item.createdAt?.S as string);
+      const source = paymentGradeSource({ invoiceId, studentId: paymentStudentId });
 
       // Codex P1/P2 — prefer the in-memory map from Pass 1. Falls
       // back to a DDB read ONLY when the parent invoice was outside
@@ -657,9 +698,9 @@ async function main(): Promise<void> {
       // resolved invoice that Pass 1's `attribute_not_exists` filter
       // already excluded).
       let parentResolution: ResolutionDecision | null =
-        invoiceResolutionMap.get(invoiceId) ?? null;
+        source === 'parent_invoice' ? invoiceResolutionMap.get(invoiceId) ?? null : null;
 
-      if (!parentResolution) {
+      if (source === 'parent_invoice' && !parentResolution) {
         try {
           const invKey = `INVOICE#${schoolId}#${invoiceId}`;
           const invResult: any = await ddb.send(
@@ -694,13 +735,19 @@ async function main(): Promise<void> {
         }
       }
 
-      const resolution = resolvePaymentGradeLevel(parentResolution);
+      const resolution: ResolutionDecision =
+        source === 'student'
+          ? resolveInvoiceGradeLevel(await academics.lookupStudent(paymentStudentId!, schoolId))
+          : source === 'none'
+            ? { status: 'skipped', reason: 'payment_spans_several_students' }
+            : resolvePaymentGradeLevel(parentResolution);
 
       findings.push({
         tenantId,
         entityType: 'PAYMENT',
         entityKey,
         schoolId,
+        studentId: source === 'student' ? paymentStudentId : undefined,
         invoiceId,
         resolution: resolution.status,
         resolvedGradeLevel: resolution.status === 'resolved' ? resolution.gradeLevel : undefined,

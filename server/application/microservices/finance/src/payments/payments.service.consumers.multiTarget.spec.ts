@@ -291,9 +291,11 @@ describe('list consumers — null-invoiceId tolerance (FB-4.5)', () => {
 
     const result = await service.listBySchool(SCHOOL_ID, ctx);
 
+    expect(dynamoDBClient.batchGetItems).toHaveBeenCalledTimes(1);
     const keys = dynamoDBClient.batchGetItems.mock.calls[0][1];
-    expect(keys).toHaveLength(1);
-    expect(keys[0].entityKey).toBe(`INVOICE#${SCHOOL_ID}#${INVOICE_A}`);
+    expect(keys.map((k: any) => k.entityKey).sort()).toEqual(
+      [`INVOICE#${SCHOOL_ID}#${INVOICE_A}`, `INVOICE#${SCHOOL_ID}#${INVOICE_B}`].sort(),
+    );
 
     const singleDto = result.items.find(i => i.id === 'single-pay-uuid')!;
     expect(singleDto.invoiceNumber).toBe('INV-2083-0041');
@@ -303,9 +305,11 @@ describe('list consumers — null-invoiceId tolerance (FB-4.5)', () => {
     expect(multiDto.invoiceId).toBeNull();
     expect(multiDto.studentAccountId).toBeNull();
     expect(multiDto.familyId).toBe('55555555-dddd-4ddd-8ddd-555555555555');
-    expect(multiDto.invoiceNumber).toBeUndefined();
-    expect(multiDto.studentName).toBeUndefined();
     expect(multiDto.applications).toHaveLength(2);
+    // INVOICE_B's row is missing: the page still lists, that row unnamed.
+    expect(multiDto.targets).toBeUndefined();
+    expect(multiDto.studentName).toBeUndefined();
+    expect(multiDto.invoiceNumber).toBeUndefined();
   });
 
   it('listByInvoice: filter matches the scalar OR the denormalized applicationInvoiceIds list', async () => {
@@ -317,17 +321,19 @@ describe('list consumers — null-invoiceId tolerance (FB-4.5)', () => {
     expect(call[6]).toEqual({ ':invoiceId': INVOICE_A });
   });
 
-  it('CSV export: multi row renders a "multiple (2)" invoice cell instead of crashing on null.slice', async () => {
+  it('CSV export: a family row names both students and "2 invoices"', async () => {
     const rows = new Map<string, any>([
       [`INVOICE#${SCHOOL_ID}#${INVOICE_A}`, invoiceEntity(INVOICE_A, 'student-1-uuid', 'Sunita Rai', 'INV-2083-0041')],
+      [`INVOICE#${SCHOOL_ID}#${INVOICE_B}`, invoiceEntity(INVOICE_B, 'student-2-uuid', 'Bikash Rai', 'INV-2083-0042')],
     ]);
-    const { service } = buildService(rows, [singlePaymentEntity(), multiPaymentEntity()]);
+    const { service, dynamoDBClient } = buildService(rows, [singlePaymentEntity(), multiPaymentEntity()]);
 
     const csvRows: string[] = [];
     for await (const row of service.streamPaymentsCsvRows(SCHOOL_ID, ctx)) {
       csvRows.push(row);
     }
-    expect(csvRows.join('')).toContain('"multiple (2)"');
+    expect(csvRows.join('')).toContain('"Sunita Rai, Bikash Rai","2 invoices"');
+    expect(dynamoDBClient.batchGetItems).toHaveBeenCalledTimes(1);
     expect(csvRows.join('')).toContain('"INV-2083-0041"');
   });
 });
@@ -506,8 +512,8 @@ describe('getWithOwnershipTargets — round-3 B1 payment-detail ownership', () =
     );
 
     expect(ownershipStudentIds).toEqual(['student-1-uuid']);
-    // No target-invoice fetch on the single path.
-    expect(dynamoDBClient.batchGetItems).not.toHaveBeenCalled();
+    // One batched read, for the display targets.
+    expect(dynamoDBClient.batchGetItems).toHaveBeenCalledTimes(1);
   });
 
   it("round-3 B1 — single-target with MISSING studentId → [''] not-owned sentinel (falsy-skip hardened)", async () => {
@@ -612,6 +618,54 @@ describe('listByInvoice — round-3 B2 parent-scope multi-target redaction', () 
     expect(whole[0].applications).toHaveLength(3);
   });
 
+  it('a redacted row names only the parent\'s own student: targets, studentName and studentId are limited', async () => {
+    const { service, identityClient } = buildService(invoiceRows(), [multiPaymentEntity()]);
+    identityClient.getLinkedStudentIds.mockResolvedValue(['student-1-uuid']);
+
+    const [row] = await service.listByInvoice(SCHOOL_ID, INVOICE_A, ctx, { parentScoped: true });
+
+    expect(row.targets).toEqual([
+      expect.objectContaining({ kind: 'invoice', invoiceId: INVOICE_A, studentId: 'student-1-uuid', studentName: 'Sunita Rai' }),
+    ]);
+    expect(row.studentName).toBe('Sunita Rai');
+    expect(row.studentId).toBe('student-1-uuid');
+    expect(row.invoiceNumber).toBe('INV-2083-0041');
+    expect(JSON.stringify(row)).not.toContain('student-2-uuid');
+    expect(JSON.stringify(row)).not.toContain('Bikash');
+  });
+
+  it('a parent owning every target sees every target and the joined names', async () => {
+    const { service, identityClient } = buildService(invoiceRows(), [multiPaymentEntity()]);
+    identityClient.getLinkedStudentIds.mockResolvedValue(['student-1-uuid', 'student-2-uuid']);
+
+    const [row] = await service.listByInvoice(SCHOOL_ID, INVOICE_A, ctx, { parentScoped: true });
+
+    expect(row.targets).toHaveLength(2);
+    expect(row.studentName).toBe('Sunita Rai, Bikash Rai');
+    expect(row.invoiceNumber).toBeNull();
+  });
+
+  it('a linked-students failure fails closed: no sibling target or name survives', async () => {
+    const { service, identityClient } = buildService(invoiceRows(), [multiPaymentEntity()]);
+    identityClient.getLinkedStudentIds.mockResolvedValue([]);
+
+    const [row] = await service.listByInvoice(SCHOOL_ID, INVOICE_A, ctx, { parentScoped: true });
+
+    expect(row.targets).toBeUndefined();
+    expect(row.studentName).toBeUndefined();
+    expect(row.studentId).toBeUndefined();
+    expect(row.invoiceNumber).toBeNull();
+  });
+
+  it('staff see the full targets of a family row', async () => {
+    const { service, identityClient } = buildService(invoiceRows(), [multiPaymentEntity()]);
+
+    const [row] = await service.listByInvoice(SCHOOL_ID, INVOICE_A, ctx);
+
+    expect(row.targets?.map(t => t.studentName)).toEqual(['Sunita Rai', 'Bikash Rai']);
+    expect(identityClient.getLinkedStudentIds).not.toHaveBeenCalled();
+  });
+
   it('round-3 B2 — unresolvable target invoice fails CLOSED to redaction', async () => {
     const r = invoiceRows();
     r.delete(`INVOICE#${SCHOOL_ID}#${INVOICE_B}`);
@@ -637,6 +691,36 @@ describe('a payment that settled a previous balance and has no invoice of its ow
     applications: [{ targetType: 'opening_balance', amount: 1000, studentId: STUDENT }],
   });
   const paymentRow = (p: PaymentEntity) => new Map<string, any>([[`PAYMENT#${SCHOOL_ID}#${PAYMENT_ID}`, p]]);
+
+  it('detail names the student and what was paid, from the billing account', async () => {
+    const rows = paymentRow(previousBalanceOnly());
+    rows.set(`BILLING_ACCOUNT#${SCHOOL_ID}#${STUDENT}`, { studentId: STUDENT, studentName: 'Chandra Rai', openingBalanceAsOf: '2026-04-14' });
+    const { service } = buildService(rows);
+
+    const { payment, ownershipStudentIds } = await service.getWithOwnershipTargets(SCHOOL_ID, PAYMENT_ID, ctx);
+
+    expect(payment).toMatchObject({
+      studentId: STUDENT,
+      studentName: 'Chandra Rai',
+      invoiceNumber: null,
+      targets: [{ kind: 'previous_balance', studentId: STUDENT, studentName: 'Chandra Rai', asOf: '2026-04-14', amount: 1000 }],
+    });
+    expect(ownershipStudentIds).toEqual([STUDENT]);
+  });
+
+  it('detail of siblings\' previous balances needs ownership of both students', async () => {
+    const p = { ...previousBalanceOnly(), studentId: null, studentAccountId: null, applications: [
+      { targetType: 'opening_balance' as const, amount: 400, studentId: STUDENT },
+      { targetType: 'opening_balance' as const, amount: 600, studentId: SIBLING },
+    ] };
+    const { service } = buildService(paymentRow(p));
+
+    const { payment, ownershipStudentIds } = await service.getWithOwnershipTargets(SCHOOL_ID, PAYMENT_ID, ctx);
+
+    expect(ownershipStudentIds).toEqual([STUDENT, SIBLING]);
+    expect(payment.studentId).toBeUndefined();
+    expect(payment.targets?.map(t => t.studentId)).toEqual([STUDENT, SIBLING]);
+  });
 
   it('refund is refused before anything is written, and says to void instead', async () => {
     const { service, dynamoDBClient } = buildService(paymentRow(previousBalanceOnly()));
@@ -701,8 +785,9 @@ describe('a payment that settled a previous balance and has no invoice of its ow
     const csv: string[] = [];
     for await (const row of service.streamPaymentsCsvRows(SCHOOL_ID, ctx)) csv.push(row);
 
-    expect(csv.join('')).toContain('"previous balance"');
-    expect(csv.join('')).toContain('"multiple (2) + previous balance"');
-    expect(csv.join('')).not.toContain('multiple (0)');
+    expect(csv.join('')).toContain('"Previous balance"');
+    // The family row's invoices are missing here: the cell falls back to what the row records.
+    expect(csv.join('')).toContain('"2 invoices + Previous balance"');
+    expect(csv.join('')).not.toContain('0 invoices');
   });
 });

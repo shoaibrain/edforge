@@ -1,16 +1,25 @@
 import { PaymentEntity } from '../entities/payment.entity';
-import type { Payment } from '@aibrains/shared-types';
+import type { Payment, PaymentTarget } from '@aibrains/shared-types';
+
+export interface PaymentEnrichment {
+  studentId?: string;
+  studentName?: string;
+  invoiceNumber?: string | null;
+  targets?: PaymentTarget[];
+}
 
 export function paymentEntityToDto(
   entity: PaymentEntity,
-  enrichment?: { studentName?: string; invoiceNumber?: string },
+  enrichment?: PaymentEnrichment,
 ): Payment {
+  const studentId = enrichment?.studentId ?? entity.studentId ?? undefined;
   return {
     id: entity.paymentId,
     // EPIC-FB FB-4.1 — null on multi-target family payments; the response
     // schema's representation matrix ties these scalars to applications[].
     invoiceId: entity.invoiceId,
     studentAccountId: entity.studentAccountId,
+    ...(studentId ? { studentId } : {}),
     // FB-4.1 — optional family reporting stamp (multi-target only).
     ...(entity.familyId ? { familyId: entity.familyId } : {}),
     schoolId: entity.schoolId,
@@ -36,7 +45,8 @@ export function paymentEntityToDto(
       createdAt: r.createdAt,
     })),
     ...(enrichment?.studentName ? { studentName: enrichment.studentName } : {}),
-    ...(enrichment?.invoiceNumber ? { invoiceNumber: enrichment.invoiceNumber } : {}),
+    ...(enrichment?.invoiceNumber !== undefined ? { invoiceNumber: enrichment.invoiceNumber || null } : {}),
+    ...(enrichment?.targets ? { targets: enrichment.targets } : {}),
     // Sprint A.2 Codex round-2 — pass both grade-snapshot fields
     // through to the response DTO. Plan A.2 acceptance ("Mapper
     // passes through") was previously not honored on Payment at all;

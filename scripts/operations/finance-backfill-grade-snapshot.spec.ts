@@ -18,6 +18,8 @@
 import {
   resolveInvoiceGradeLevel,
   resolvePaymentGradeLevel,
+  paymentGradeSource,
+  resolveTenantScope,
   buildUpdateExpression,
   extractTenantIdFromJwt,
   withConcurrencyLimit,
@@ -106,6 +108,43 @@ describe('resolvePaymentGradeLevel — Codex P1/P2 in-memory invoice map', () =>
       status: 'skipped',
       reason: 'parent_invoice_outside_backfill_scope',
     });
+  });
+});
+
+describe('paymentGradeSource — previous-balance payments (Sprint 11 Phase 1)', () => {
+  it('a payment with an invoice copies the invoice snapshot', () => {
+    expect(paymentGradeSource({ invoiceId: 'inv-1', studentId: 'stu-1' })).toBe('parent_invoice');
+  });
+
+  it('a previous-balance payment for one student takes that student\'s grade', () => {
+    expect(paymentGradeSource({ studentId: 'stu-1' })).toBe('student');
+  });
+
+  it('a payment across several students has no single grade', () => {
+    expect(paymentGradeSource({})).toBe('none');
+  });
+
+  it('a student lookup for a previous-balance payment writes the same shape an invoice does', () => {
+    const resolution = resolveInvoiceGradeLevel({ kind: 'found', gradeLevel: '5' });
+    expect(buildUpdateExpression(TENANT, SCHOOL, 'PAYMENT', resolution, '2026-07-01')?.ExpressionAttributeValues).toMatchObject({
+      ':gl': { S: '5' },
+      ':gsi14pk': { S: `TENANT#${TENANT}#SCHOOL#${SCHOOL}#GRADE#5` },
+      ':gsi14sk': { S: 'PAYMENT#2026-07-01' },
+    });
+  });
+});
+
+describe('resolveTenantScope — one tenant per run', () => {
+  it('defaults to the JWT\'s tenant', () => {
+    expect(resolveTenantScope(undefined, 'tenant-a')).toEqual({ tenantId: 'tenant-a' });
+  });
+
+  it('accepts the JWT\'s own tenant', () => {
+    expect(resolveTenantScope('tenant-a', 'tenant-a')).toEqual({ tenantId: 'tenant-a' });
+  });
+
+  it('refuses another tenant', () => {
+    expect(resolveTenantScope('tenant-b', 'tenant-a')).toEqual({ error: expect.stringContaining('not the JWT') });
   });
 });
 
