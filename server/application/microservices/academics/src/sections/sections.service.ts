@@ -386,7 +386,7 @@ export class SectionsService {
         keyOf: (s) => gsiItemKey('GSI1', s),
         match: (s) =>
           (scope.type !== 'section' || this.dataScopeService.isSectionInScope(scope, s.sectionId)) &&
-          matchesSearch(term, s.sectionName, s.courseName, s.courseCode, s.primaryTeacherName),
+          matchesSearch(term, s.sectionName, s.sectionNumber, s.courseName, s.courseCode, s.primaryTeacherName),
         limit,
         startKey: decodeKey(cursor, {
           expected: { tenantId: context.tenantId, gsi1pk: GSIKeyBuilder.schoolScope(context.tenantId, schoolId) },
