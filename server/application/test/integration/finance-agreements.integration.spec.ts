@@ -98,6 +98,7 @@ describe('FB-2.7 — agreement lifecycle against local DynamoDB', () => {
   let rawClient: DynamoDBClient;
   let docClient: DynamoDBDocumentClient;
   let service: AgreementsService;
+  let feeStructuresStub: { getByIds: jest.Mock; list: jest.Mock };
 
   let agreementA: BillingAgreement;
   let agreementB: BillingAgreement;
@@ -195,9 +196,12 @@ describe('FB-2.7 — agreement lifecycle against local DynamoDB', () => {
       publishAgreementVersioned: jest.fn().mockResolvedValue(undefined),
     } as any;
 
-    const feeStructuresStub = { getByIds: jest.fn().mockResolvedValue([]) } as any;
+    feeStructuresStub = {
+      getByIds: jest.fn().mockResolvedValue([]),
+      list: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
+    };
 
-    service = new AgreementsService(ddbService, eventsStub, identityStub, feeStructuresStub);
+    service = new AgreementsService(ddbService, eventsStub, identityStub, feeStructuresStub as any);
   });
 
   afterAll(async () => {
@@ -355,5 +359,13 @@ describe('FB-2.7 — agreement lifecycle against local DynamoDB', () => {
 
     const afterTerm = await pointersOnDate(isoDaysFromNow(121));
     expect(afterTerm).toEqual([]);
+  });
+
+  it('9. activation is refused when a covered fee type has a taxed fee structure (AG-D11)', async () => {
+    const draft = await service.create(SCHOOL, makeDto(isoDaysFromNow(130), isoDaysFromNow(160)), ctx);
+    feeStructuresStub.list.mockResolvedValueOnce({ items: [{ id: 'fs-taxed', taxRate: 13 }], hasMore: false });
+    await expect(service.activate(SCHOOL, draft.id, { version: 1 } as any, ctx)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'AGREEMENT_COVERS_TAXED_FEE' }),
+    });
   });
 });
