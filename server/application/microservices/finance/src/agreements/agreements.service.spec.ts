@@ -1989,7 +1989,14 @@ describe('AgreementsService — FIN-AG.10 student summary', () => {
         if (sk === 'INVOICE') {
           return Promise.resolve({
             items: [
-              { invoiceId: 'i1', status: 'partially_paid', agreementChainId: 'ag-1', lineItems: [line(10000, 'ag-1'), line(500)] },
+              {
+                invoiceId: 'i1', status: 'partially_paid', agreementChainId: 'ag-1', lineItems: [line(10000, 'ag-1'), line(500)],
+                grandTotal: 10500, amountPaid: 2100, amountDue: 8400,
+              },
+              {
+                invoiceId: 'i5', status: 'written_off', agreementChainId: 'ag-1', lineItems: [line(1000, 'ag-2')],
+                grandTotal: 1000, amountPaid: 0, amountDue: 1000,
+              },
               { invoiceId: 'i2', status: 'draft', agreementChainId: 'ag-1', lineItems: [line(9999, 'ag-2')] },
               { invoiceId: 'i3', status: 'cancelled', agreementChainId: 'ag-1', lineItems: [line(9999, 'ag-2')] },
               { invoiceId: 'i4', status: 'paid', agreementChainId: 'other', lineItems: [line(9999, 'other')] },
@@ -2020,9 +2027,12 @@ describe('AgreementsService — FIN-AG.10 student summary', () => {
         coveredFeeTypes: ['tuition', 'admission'],
         currency: 'NPR',
         allocation: 25000,
-        billed: 10000,
-        notYetBilled: 15000,
-        invoiceCount: 1,
+        billed: 11000,
+        // Pro-rated: 2,100 paid on 10,500 is 2,000 of the 10,000 agreement line; the write-off owes nothing.
+        paid: 2000,
+        outstanding: 8000,
+        notYetBilled: 14000,
+        invoiceCount: 2,
       }],
     });
     expect(JSON.stringify(summary)).not.toContain('Ram Adhikari');
@@ -2052,6 +2062,6 @@ describe('AgreementsService — FIN-AG.10 student summary', () => {
 
     const [item] = (await svc.getStudentSummary(STUDENT_A, SCHOOL, ctx)).items;
     expect(item.lines).toEqual([{ feeType: 'tuition', amount: 1000 }, { feeType: 'admission', amount: 200 }]);
-    expect(item).toMatchObject({ allocation: 1200, billed: 0, notYetBilled: 1200, invoiceCount: 0 });
+    expect(item).toMatchObject({ allocation: 1200, billed: 0, paid: 0, outstanding: 0, notYetBilled: 1200, invoiceCount: 0 });
   });
 });

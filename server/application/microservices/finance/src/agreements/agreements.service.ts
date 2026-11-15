@@ -1073,10 +1073,20 @@ export class AgreementsService {
         inv.agreementChainId === chainId
         && (inv as { isActive?: boolean }).isActive !== false
         && !UNBILLED_INVOICE_STATUSES.has(inv.status));
-      const billedAmount = billedInvoices.reduce(
-        (sum, inv) => sum + (inv.lineItems ?? []).filter((li) => li.agreementId).reduce((s, li) => s + li.total, 0),
-        0,
-      );
+      // Payments land on the invoice, not on a line (there is no line-level
+      // allocation), so each invoice's amountPaid and amountDue are pro-rated
+      // to its agreement lines by their share of grandTotal. A written-off
+      // invoice owes nothing, so its outstanding share is 0.
+      let billedAmount = 0;
+      let paidAmount = 0;
+      let outstandingAmount = 0;
+      for (const inv of billedInvoices) {
+        const agreementTotal = (inv.lineItems ?? []).filter((li) => li.agreementId).reduce((s, li) => s + li.total, 0);
+        const share = inv.grandTotal > 0 ? Math.min(1, agreementTotal / inv.grandTotal) : 0;
+        billedAmount += agreementTotal;
+        paidAmount += round2((inv.amountPaid ?? 0) * share);
+        if (inv.status !== 'written_off') outstandingAmount += round2(Math.max(0, inv.amountDue ?? 0) * share);
+      }
 
       return {
         agreementId: a.id,
@@ -1092,6 +1102,8 @@ export class AgreementsService {
         allocation: round2(allocationAmount),
         ...(lines && { lines }),
         billed: round2(billedAmount),
+        paid: round2(paidAmount),
+        outstanding: round2(outstandingAmount),
         notYetBilled: round2(Math.max(0, allocationAmount - billedAmount)),
         invoiceCount: billedInvoices.length,
       };

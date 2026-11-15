@@ -648,11 +648,13 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     await agreements.cancel(s.school, draft.id, { version: draft.version, reason: 'raised by mistake' } as any, s.ctx);
     await s.createG({ studentIds: [s.c], terms: { agreementType: 'fixed_total', totalAmount: 5000, allocation: [{ studentId: s.c, amount: 5000 }] } } as any);
 
+    // 12,900 invoice (12,000 agreement + 900 transport): 2,580 paid is 2,400 of the agreement share.
+    await payments.recordManualPayment(s.school, { invoiceId: inv.id, gateway: 'cash', amount: 2580 } as any, s.ctx);
     const summary = await agreements.getStudentSummary(s.a1, s.school, s.ctx);
     expect(summary.items).toEqual([expect.objectContaining({
-      agreementId: g.id, status: 'active', termsVersion: 1, allocation: 12000, billed: 12000, notYetBilled: 0, invoiceCount: 1,
+      agreementId: g.id, status: 'active', termsVersion: 1, allocation: 12000, billed: 12000, paid: 2400, outstanding: 9600, notYetBilled: 0, invoiceCount: 1,
     })]);
-    expect((await agreements.getStudentSummary(s.a2, s.school, s.ctx)).items[0]).toMatchObject({ allocation: 8000, billed: 0, notYetBilled: 8000 });
+    expect((await agreements.getStudentSummary(s.a2, s.school, s.ctx)).items[0]).toMatchObject({ allocation: 8000, billed: 0, paid: 0, outstanding: 0, notYetBilled: 8000 });
 
     const list = await agreements.list(s.school, s.ctx);
     expect(list.summary).toMatchObject({ studentsCovered: 2, activeCount: 1, draftCount: 1 });
