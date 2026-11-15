@@ -85,6 +85,7 @@ describe('EducationOrganizationsService', () => {
       updateItem: jest.fn(),
       query: jest.fn(),
     };
+    mockDynamoDBClient.queryFilled = DynamoDBClientService.prototype.queryFilled.bind(mockDynamoDBClient);
 
     mockEventsService = {
       publishSEACreated: jest.fn().mockResolvedValue(undefined),

@@ -44,9 +44,9 @@ import {
 } from '../common/mappers';
 import { validateTransition } from '../common/utils/enrollment-state-machine';
 import {
-  clampLimit, decodeKey, encodeKey, gsiItemKey,
-  LIST_MAX_READS, LIST_MAX_READS_UNTIL_MATCH, LIST_READ_PAGE_SIZE, readMatchingPage,
-} from '../common/utils/read-matching-page';
+  clampLimit, decodeKey, encodeKey, gsiItemKey, gsiKeyNames,
+  queryMatches,
+} from '@app/common-utils';
 
 @Injectable()
 export class EnrollmentService {
@@ -515,7 +515,7 @@ export class EnrollmentService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
-    const exclusiveStartKey = decodeKey(lastEvaluatedKey, { tenantId: context.tenantId, gsi1pk });
+    const exclusiveStartKey = decodeKey(lastEvaluatedKey, { expected: { tenantId: context.tenantId, gsi1pk }, keys: gsiKeyNames('GSI1') });
     const pageLimit = clampLimit(limit);
 
     let filterExpression = 'entityType = :entityType';
@@ -569,7 +569,7 @@ export class EnrollmentService {
       if (inScope.size === 0) {
         return { items: [], lastEvaluatedKey: undefined, hasMore: false };
       }
-      const page = await readMatchingPage<Enrollment>({
+      const page = await queryMatches<Enrollment>({
         read: async (startKey, pageSize) => {
           const result = await readPage(startKey, pageSize);
           return { items: result.items, lastEvaluatedKey: decodeKey(result.lastEvaluatedKey) };
@@ -578,10 +578,7 @@ export class EnrollmentService {
         match: (e) => !!e.studentId && inScope.has(e.studentId),
         limit: pageLimit,
         startKey: exclusiveStartKey,
-        pageSize: LIST_READ_PAGE_SIZE,
-        maxReads: LIST_MAX_READS,
-        maxReadsUntilMatch: LIST_MAX_READS_UNTIL_MATCH,
-      });
+              });
       pagedItems = page.items;
       nextKey = encodeKey(page.lastEvaluatedKey);
       hasMore = page.hasMore;

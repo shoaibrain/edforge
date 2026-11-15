@@ -713,15 +713,7 @@ export class SchoolsService {
     const overrideReason = (updateDto as any).overrideReason as string | undefined;
     if (locked.length > 0) {
       // Query for active academic years
-      const academicYears = await this.dynamoDBClient.query(
-        client,
-        context.tenantId,
-        `SCHOOL#${schoolId}#YEAR#`,
-        'entityType = :et AND #s = :active',
-        { ':et': 'ACADEMIC_YEAR', ':active': 'active' },
-        { '#s': 'status' },
-        1,
-      );
+      const academicYears = await this.dynamoDBClient.queryFilled(        client,        context.tenantId,        `SCHOOL#${schoolId}#YEAR#`,        { filterExpression: 'entityType = :et AND #s = :active', expressionAttributeValues: { ':et': 'ACADEMIC_YEAR', ':active': 'active' }, expressionAttributeNames: { '#s': 'status' }, limit: 1 },      );
       const hasActiveYear = academicYears.items.length > 0;
 
       if (hasActiveYear) {
@@ -1089,15 +1081,7 @@ export class SchoolsService {
 
     if (newStatus === 'closed') {
       // active→closed: requires no active academic year
-      const activeYears = await this.dynamoDBClient.query(
-        client,
-        context.tenantId,
-        `SCHOOL#${schoolId}#YEAR#`,
-        'entityType = :et AND #s = :active',
-        { ':et': 'ACADEMIC_YEAR', ':active': 'active' },
-        { '#s': 'status' },
-        1,
-      );
+      const activeYears = await this.dynamoDBClient.queryFilled(        client,        context.tenantId,        `SCHOOL#${schoolId}#YEAR#`,        { filterExpression: 'entityType = :et AND #s = :active', expressionAttributeValues: { ':et': 'ACADEMIC_YEAR', ':active': 'active' }, expressionAttributeNames: { '#s': 'status' }, limit: 1 },      );
       if (activeYears.items.length > 0) {
         throw new BadRequestException(
           'Cannot close school: complete or archive all active academic years first'
@@ -1405,21 +1389,17 @@ export class SchoolsService {
       names['#action'] = 'action';
     }
 
-    const result = await this.dynamoDBClient.query<AuditLogEntry>(
+    return this.dynamoDBClient.queryFilled<AuditLogEntry>(
       client,
       context.tenantId,
       `SCHOOL#${schoolId}#AUDIT#`,
-      filterParts.join(' AND '),
-      exprValues,
-      Object.keys(names).length > 0 ? names : undefined,
-      limit,
+      {
+        filterExpression: filterParts.join(' AND '),
+        expressionAttributeValues: exprValues,
+        expressionAttributeNames: Object.keys(names).length > 0 ? names : undefined,
+        limit,
+      },
     );
-
-    return {
-      items: result.items,
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
-    };
   }
 
   /**
@@ -1597,15 +1577,7 @@ export class SchoolsService {
     const overrideReason = (updateDto as any).overrideReason as string | undefined;
 
     if (lockedFieldsInUpdate.length > 0) {
-      const academicYears = await this.dynamoDBClient.query(
-        client,
-        context.tenantId,
-        `SCHOOL#${schoolId}#YEAR#`,
-        'entityType = :et AND #s = :active',
-        { ':et': 'ACADEMIC_YEAR', ':active': 'active' },
-        { '#s': 'status' },
-        1,
-      );
+      const academicYears = await this.dynamoDBClient.queryFilled(        client,        context.tenantId,        `SCHOOL#${schoolId}#YEAR#`,        { filterExpression: 'entityType = :et AND #s = :active', expressionAttributeValues: { ':et': 'ACADEMIC_YEAR', ':active': 'active' }, expressionAttributeNames: { '#s': 'status' }, limit: 1 },      );
       const hasActiveYear = academicYears.items.length > 0;
 
       if (hasActiveYear) {
@@ -1847,21 +1819,18 @@ export class SchoolsService {
     limit: number = 50
   ): Promise<PaginatedResult<DepartmentResponseDto>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const result = await this.dynamoDBClient.query<Department>(
+    const result = await this.dynamoDBClient.queryFilled<Department>(
       client,
       context.tenantId,
       `SCHOOL#${schoolId}#DEPT#`,
-      'entityType = :entityType',
-      { ':entityType': 'DEPARTMENT' },
-      undefined,
-      limit
+      {
+        filterExpression: 'entityType = :entityType',
+        expressionAttributeValues: { ':entityType': 'DEPARTMENT' },
+        limit,
+      },
     );
 
-    return {
-      items: result.items.map(d => this.toDepartmentResponse(d)),
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
-    };
+    return { ...result, items: result.items.map(d => this.toDepartmentResponse(d)) };
   }
 
   /**

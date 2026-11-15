@@ -168,32 +168,22 @@ export class LeaveService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const limit = filter?.limit || 20;
 
-    const result = await this.dynamoDBClient.query<Leave>(
+    const result = await this.dynamoDBClient.queryFilled<Leave>(
       client,
       context.tenantId,
       LeaveKeyBuilder.leavesPrefix(staffId),
-      'entityType = :entityType',
-      { ':entityType': 'LEAVE' },
-      undefined,
-      limit
+      {
+        filterExpression: 'entityType = :entityType',
+        expressionAttributeValues: { ':entityType': 'LEAVE' },
+        match: (l) =>
+          (!filter?.leaveType || l.leaveType === filter.leaveType) &&
+          (!filter?.status || l.status === filter.status),
+        limit,
+        cursor: filter?.cursor,
+      },
     );
 
-    // Apply filters in memory
-    let filtered = result.items;
-
-    if (filter?.leaveType) {
-      filtered = filtered.filter(l => l.leaveType === filter.leaveType);
-    }
-
-    if (filter?.status) {
-      filtered = filtered.filter(l => l.status === filter.status);
-    }
-
-    return {
-      items: filtered.map(l => this.toLeaveResponse(l)),
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
-    };
+    return { ...result, items: result.items.map(l => this.toLeaveResponse(l)) };
   }
 
   // ============================================

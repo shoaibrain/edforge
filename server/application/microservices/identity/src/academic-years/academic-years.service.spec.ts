@@ -56,6 +56,7 @@ describe('AcademicYearsService', () => {
       deleteItem: jest.fn().mockResolvedValue(undefined),
       query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     };
+    mockDynamoDBClient.queryFilled = DynamoDBClientService.prototype.queryFilled.bind(mockDynamoDBClient);
     mockAcademicSessionService = {
       createSession: jest.fn().mockResolvedValue({ academicSessionId: 'sess-1' }),
     };

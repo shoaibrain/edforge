@@ -184,40 +184,24 @@ export class CredentialsService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const limit = filter?.limit || 20;
 
-    const result = await this.dynamoDBClient.query<Credential>(
+    const result = await this.dynamoDBClient.queryFilled<Credential>(
       client,
       context.tenantId,
       CredentialKeyBuilder.credentialsPrefix(staffId),
-      'entityType = :entityType',
-      { ':entityType': 'CREDENTIAL' },
-      undefined,
-      limit
+      {
+        filterExpression: 'entityType = :entityType',
+        expressionAttributeValues: { ':entityType': 'CREDENTIAL' },
+        match: (c) =>
+          (!filter?.credentialType || c.credentialTypeDescriptor === filter.credentialType) &&
+          (!filter?.verificationStatus || c.verificationStatus === filter.verificationStatus) &&
+          (filter?.isExpired === undefined || isCredentialExpired(c) === filter.isExpired) &&
+          (filter?.isExpiringSoon === undefined || isCredentialExpiringSoon(c) === filter.isExpiringSoon),
+        limit,
+        cursor: filter?.cursor,
+      },
     );
 
-    // Apply filters in memory (for MVP)
-    let filtered = result.items;
-
-    if (filter?.credentialType) {
-      filtered = filtered.filter(c => c.credentialTypeDescriptor === filter.credentialType);
-    }
-
-    if (filter?.verificationStatus) {
-      filtered = filtered.filter(c => c.verificationStatus === filter.verificationStatus);
-    }
-
-    if (filter?.isExpired !== undefined) {
-      filtered = filtered.filter(c => isCredentialExpired(c) === filter.isExpired);
-    }
-
-    if (filter?.isExpiringSoon !== undefined) {
-      filtered = filtered.filter(c => isCredentialExpiringSoon(c) === filter.isExpiringSoon);
-    }
-
-    return {
-      items: filtered.map(c => this.toCredentialResponse(c)),
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
-    };
+    return { ...result, items: result.items.map(c => this.toCredentialResponse(c)) };
   }
 
   // ============================================

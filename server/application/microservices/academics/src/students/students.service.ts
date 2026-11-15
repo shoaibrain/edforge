@@ -57,9 +57,9 @@ import { IemisImportJobsService } from './iemis-import-jobs.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { normalizeGender } from '../common/utils/import-normalize';
 import {
-  clampLimit, decodeKey, decodeOffset, encodeKey, gsiItemKey,
-  LIST_MAX_READS, LIST_MAX_READS_UNTIL_MATCH, LIST_READ_PAGE_SIZE, readMatchingPage,
-} from '../common/utils/read-matching-page';
+  clampLimit, decodeKey, decodeOffset, encodeKey, gsiItemKey, gsiKeyNames,
+  queryMatches,
+} from '@app/common-utils';
 import {
   transformIemisRow,
   IemisRow,
@@ -449,7 +449,7 @@ export class StudentsService {
 
     // Query by school using GSI1
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
-    const exclusiveStartKey = decodeKey(lastEvaluatedKey, { tenantId: context.tenantId, gsi1pk });
+    const exclusiveStartKey = decodeKey(lastEvaluatedKey, { expected: { tenantId: context.tenantId, gsi1pk }, keys: gsiKeyNames('GSI1') });
     
     // Build filter expression
     let filterExpression = 'entityType = :entityType';
@@ -469,7 +469,9 @@ export class StudentsService {
 
     const searchTerm = normalizeForSearch(filters?.search);
 
-    if (!searchTerm && !scopeIds) {
+    // A grade or status filter applies after Limit, so it reads through the
+    // filling path below too.
+    if (!searchTerm && !scopeIds && !filters?.gradeLevel && !filters?.status) {
       const result = await this.dynamoDBClient.queryGSI<Student>(
         client,
         'GSI1',
@@ -492,7 +494,7 @@ export class StudentsService {
 
     // DynamoDB's Limit applies before the in-memory search and scope checks,
     // so read on until `limit` rows match and resume after the last one.
-    const page = await readMatchingPage<Student>({
+    const page = await queryMatches<Student>({
       read: async (startKey, pageSize) => {
         const result = await this.dynamoDBClient.queryGSI<Student>(
           client,
@@ -515,10 +517,7 @@ export class StudentsService {
         (!searchTerm || studentMatchesSearch(s, searchTerm)),
       limit: pageLimit,
       startKey: exclusiveStartKey,
-      pageSize: LIST_READ_PAGE_SIZE,
-      maxReads: LIST_MAX_READS,
-      maxReadsUntilMatch: LIST_MAX_READS_UNTIL_MATCH,
-    });
+          });
 
     this.logger.debug(
       `listStudents: filtered path, scope=${scope.type}, hasSearch=${!!searchTerm}, returned=${page.items.length}, hasMore=${page.hasMore}`,
@@ -528,6 +527,7 @@ export class StudentsService {
       items: page.items.map(s => this.toStudentListItem(s)),
       lastEvaluatedKey: encodeKey(page.lastEvaluatedKey),
       hasMore: page.hasMore,
+      partial: page.partial,
     };
   }
 

@@ -350,5 +350,7 @@ export interface PaginatedResult<T> {
   lastEvaluatedKey?: string;
   hasMore: boolean;
   total?: number;
+  /** The read budget ran out before the page filled; resume with the cursor. */
+  partial?: boolean;
 }
 

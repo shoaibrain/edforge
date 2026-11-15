@@ -98,6 +98,7 @@ describe('SchoolsService', () => {
       queryGSI: jest.fn().mockResolvedValue({ items: [] }),
       batchWrite: jest.fn().mockResolvedValue(undefined),
     };
+    mockDynamoDBClient.queryFilled = DynamoDBClientService.prototype.queryFilled.bind(mockDynamoDBClient);
 
     mockRolesService = {
       getUserRoles: jest.fn().mockResolvedValue({ userId: 'user-1', globalRole: 'TenantUser', schoolRoles: [] }),

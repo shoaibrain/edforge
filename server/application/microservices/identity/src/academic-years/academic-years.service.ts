@@ -307,21 +307,20 @@ export class AcademicYearsService {
     limit: number = 20
   ): Promise<PaginatedResult<AcademicYearResponseDto>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const result = await this.dynamoDBClient.query<AcademicYear>(
+    // Terms and holidays share the SCHOOL#…#YEAR# prefix, so a plain Limit
+    // read returned fewer years than exist.
+    const result = await this.dynamoDBClient.queryFilled<AcademicYear>(
       client,
       context.tenantId,
       `SCHOOL#${schoolId}#YEAR#`,
-      'entityType = :entityType',
-      { ':entityType': 'ACADEMIC_YEAR' },
-      undefined,
-      limit
+      {
+        filterExpression: 'entityType = :entityType',
+        expressionAttributeValues: { ':entityType': 'ACADEMIC_YEAR' },
+        limit,
+      },
     );
 
-    return {
-      items: result.items.map(y => this.toAcademicYearResponse(y)),
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
-    };
+    return { ...result, items: result.items.map(y => this.toAcademicYearResponse(y)) };
   }
 
   /**

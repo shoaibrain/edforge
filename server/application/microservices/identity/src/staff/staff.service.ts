@@ -20,9 +20,9 @@ import { StaffEmploymentHistoryService } from './staff-employment-history.servic
 import { StaffAssignmentService } from './staff-assignment.service';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
-  clampLimit, decodeKey, DynamoKey, encodeKey, exactQueryPage, gsiItemKey,
-  LIST_MAX_READS, LIST_MAX_READS_UNTIL_MATCH, LIST_READ_PAGE_SIZE, readMatchingPage,
-} from '../common/utils/read-matching-page';
+  clampLimit, decodeKey, DynamoKey, encodeKey, gsiItemKey, gsiKeyNames,
+  QUERY_PAGE_SIZE, queryMatches, TABLE_KEY_NAMES, tableItemKey,
+} from '@app/common-utils';
 import {
   Staff,
   StaffRole,
@@ -308,7 +308,7 @@ export class StaffService {
     const limit = filter?.limit || 20;
 
     const schoolPk = StaffKeyBuilder.schoolLookup(context.tenantId, schoolId);
-    const exclusiveStartKey = decodeKey(filter?.cursor, { tenantId: context.tenantId, gsi1pk: schoolPk });
+    const exclusiveStartKey = decodeKey(filter?.cursor, { expected: { tenantId: context.tenantId, gsi1pk: schoolPk }, keys: gsiKeyNames('GSI1') });
 
     const filterParts: string[] = ['entityType = :entityType'];
     const expressionValues: Record<string, any> = { ':entityType': 'STAFF' };
@@ -351,7 +351,7 @@ export class StaffService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const limit = filter?.limit || 20;
 
-    const exclusiveStartKey = decodeKey(filter?.cursor, { tenantId: context.tenantId });
+    const exclusiveStartKey = decodeKey(filter?.cursor, { expected: { tenantId: context.tenantId }, keys: TABLE_KEY_NAMES });
 
     const filterParts: string[] = ['entityType = :entityType'];
     const expressionValues: Record<string, any> = { ':entityType': 'STAFF' };
@@ -373,8 +373,8 @@ export class StaffService {
       expressionValues[':employmentStatus'] = filter.employmentStatus;
     }
 
-    const read = async (startKey: DynamoKey | undefined, pageSize: number) =>
-      exactQueryPage(await this.dynamoDBClient.query<Staff>(
+    const read = (startKey: DynamoKey | undefined, pageSize: number) =>
+      this.dynamoDBClient.query<Staff>(
         client,
         context.tenantId,
         'STAFF#',
@@ -383,11 +383,9 @@ export class StaffService {
         Object.keys(expressionNames).length > 0 ? expressionNames : undefined,
         pageSize,
         startKey,
-      ));
+      );
 
-    return this.searchStaffPage(
-      read, (s) => ({ tenantId: s.tenantId, entityKey: s.entityKey }), filter?.search, limit, exclusiveStartKey,
-    );
+    return this.searchStaffPage(read, tableItemKey, filter?.search, limit, exclusiveStartKey);
   }
 
   /**
@@ -404,7 +402,7 @@ export class StaffService {
     startKey: DynamoKey | undefined,
   ): Promise<PaginatedResult<StaffResponseDto>> {
     const term = normalizeStaffSearch(search);
-    const page = await readMatchingPage<Staff>({
+    const page = await queryMatches<Staff>({
       read: async (key, pageSize) => {
         const result = await read(key, pageSize);
         return { items: result.items, lastEvaluatedKey: decodeKey(result.lastEvaluatedKey) };
@@ -413,14 +411,13 @@ export class StaffService {
       match: (s) => !term || staffMatchesSearch(s, term),
       limit,
       startKey,
-      pageSize: term ? LIST_READ_PAGE_SIZE : Math.max(clampLimit(limit), UNSEARCHED_READ_PAGE_SIZE),
-      maxReads: LIST_MAX_READS,
-      maxReadsUntilMatch: LIST_MAX_READS_UNTIL_MATCH,
+      pageSize: term ? QUERY_PAGE_SIZE : Math.max(clampLimit(limit), UNSEARCHED_READ_PAGE_SIZE),
     });
     return {
       items: page.items.map(s => this.toStaffResponse(s)),
       lastEvaluatedKey: encodeKey(page.lastEvaluatedKey),
       hasMore: page.hasMore,
+      partial: page.partial,
     };
   }
 
@@ -912,17 +909,15 @@ export class StaffService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     
     // For MVP, do a simple query with filter
-    const result = await this.dynamoDBClient.query<Staff>(
+    const result = await this.dynamoDBClient.queryFilled<Staff>(
       client,
       context.tenantId,
       'STAFF#',
-      'entityType = :entityType AND staffUniqueId = :staffUniqueId',
-      { 
-        ':entityType': 'STAFF',
-        ':staffUniqueId': staffUniqueId,
+      {
+        filterExpression: 'entityType = :entityType AND staffUniqueId = :staffUniqueId',
+        expressionAttributeValues: { ':entityType': 'STAFF', ':staffUniqueId': staffUniqueId },
+        limit: 1,
       },
-      undefined,
-      1
     );
 
     if (result.items.length > 0) {

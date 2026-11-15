@@ -19,6 +19,7 @@ import {
   TransactWriteCommandInput,
 } from '@aws-sdk/lib-dynamodb';
 import { TenantClientCache } from '@app/auth/tenant-client-cache';
+import { invalidStartKeyError } from '@app/common-utils';
 import { PaginatedResult } from '../entities/base.entity';
 
 // One cache per service process: DynamoDBClientService is provided in many
@@ -166,18 +167,20 @@ export class DynamoDBClientService implements OnApplicationShutdown {
         FilterExpression: filterExpression,
         ExpressionAttributeValues: attrValues,
         ExpressionAttributeNames: expressionAttributeNames,
-        Limit: limit ? limit + 1 : undefined,
+        // Exactly `limit`: the LastEvaluatedKey then sits after the last row
+        // returned, so it resumes without skipping one, and it is the only
+        // signal of more rows when a FilterExpression drops some.
+        Limit: limit,
         ExclusiveStartKey: exclusiveStartKey,
       }));
 
       const items = (result.Items || []) as T[];
-      const hasMore = limit ? items.length > limit : false;
-      const returnItems = hasMore ? items.slice(0, limit) : items;
+      const hasMore = !!result.LastEvaluatedKey;
 
-      this.logger.debug(`query: skPrefix=${skPrefix || 'none'} ${returnItems.length} items returned hasMore=${hasMore} ${Date.now() - start}ms`);
+      this.logger.debug(`query: skPrefix=${skPrefix || 'none'} ${items.length} items returned hasMore=${hasMore} ${Date.now() - start}ms`);
 
       return {
-        items: returnItems,
+        items,
         lastEvaluatedKey: result.LastEvaluatedKey
           ? Buffer.from(JSON.stringify(result.LastEvaluatedKey)).toString('base64')
           : undefined,
@@ -185,7 +188,7 @@ export class DynamoDBClientService implements OnApplicationShutdown {
       };
     } catch (error: any) {
       this.logger.error(`query FAILED: skPrefix=${skPrefix || 'none'} ${Date.now() - start}ms — ${error.message}`);
-      throw error;
+      throw invalidStartKeyError(error, exclusiveStartKey) ?? error;
     }
   }
 
@@ -317,7 +320,7 @@ export class DynamoDBClientService implements OnApplicationShutdown {
       this.logger.error(
         `queryGSI FAILED: index=${indexName} PK=${pkValue} SK=${skValue || 'none'} ${Date.now() - start}ms — ${error.message}`,
       );
-      throw error;
+      throw invalidStartKeyError(error, exclusiveStartKey) ?? error;
     }
   }
 
