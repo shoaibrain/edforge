@@ -1788,7 +1788,8 @@ export class AgreementsService {
     assertAgreementInvariants(merged);
     // A new version is a new set of terms: its dates are checked even when
     // the edit leaves them unchanged.
-    const dateWarnings = assertAgreementDates(merged, await this.schoolToday(context), dto.acknowledgeDateWarning);
+    const today = await this.schoolToday(context);
+    const dateWarnings = assertAgreementDates(merged, today, dto.acknowledgeDateWarning);
     await this.assertCoversNoTaxedFee(schoolId, merged.coveredFeeTypes, context);
     await this.assertNoWideningAfterBilling(client, schoolId, existing, merged, context);
 
@@ -1899,7 +1900,6 @@ export class AgreementsService {
     // are lock Updates (not conditional Puts) and need no reclaim.
     const addedStudentIds = merged.studentIds.filter((id) => !oldSet.has(id));
     if (addedStudentIds.length > 0) {
-      const today = new Date().toISOString().slice(0, 10);
       await this.reclaimExpiredLocks(client, schoolId, addedStudentIds, today, context);
     }
 
