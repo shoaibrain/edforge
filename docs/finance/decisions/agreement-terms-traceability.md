@@ -52,3 +52,20 @@ What exists today:
 - The existing `agreementVersion` remains for back-compat, read-only.
 - The backfill is not needed for pre-change invoices, because their `agreementId` remains the proof. The hash
   is computed at read for rows that lack it.
+
+## Policy review amendments (2026-11-15, proposed; not approved)
+
+From the [policy decision review](../FINANCE_AGREEMENTS_POLICY_DECISION_REVIEW.md):
+
+- **AG-D5:** approved as proposed (rules 1, 2 and 5).
+- **AG-D6, modified** (replaces rule 3's approver clause):
+  - Activation and every financial version are **concessions**. They require `assertConcessionApprover`
+    (Principal at the school, or TenantAdmin; `common/utils/concession-approver.ts`) under a new
+    `ConcessionAction` `agreement_activate`.
+  - A second Accountant is **not** sufficient. It would let an agreement lower what a family owes where a
+    charge adjustment of the same size cannot (Concessions, 2026-11-13).
+  - Self-approval by the approver role is allowed, recorded, and shown in FIN-AG.3. This is the COSO
+    small-entity compensating control.
+  - Draft create and edit stay at `billing:manage`. So do non-financial edits and cancellation; a
+    cancellation needs a reason.
+- The ADR-AG-5 instalment schedule is part of the terms hash.

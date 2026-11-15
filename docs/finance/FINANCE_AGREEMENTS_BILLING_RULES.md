@@ -99,6 +99,9 @@ Reconciliation invariants for every step:
 
 ## 7. Open policy decisions (owner)
 
+**Pending policy review:** see [FINANCE_AGREEMENTS_POLICY_DECISION_REVIEW.md](FINANCE_AGREEMENTS_POLICY_DECISION_REVIEW.md),
+which recommends approving, modifying or validating each row (proposed, not approved).
+
 | ID | Question | Today | Proposed default |
 |---|---|---|---|
 | AG-D1 | Is the agreement amount a per-term total billed once (2026-07-05 decision), or split by `billingFrequency`? | Once per term | Keep "once per term". Show "billed / not yet billed" (FIN-AG.10) |
