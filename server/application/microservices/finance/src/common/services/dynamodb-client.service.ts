@@ -20,6 +20,7 @@ import {
   TransactWriteCommandInput,
 } from '@aws-sdk/lib-dynamodb';
 import { TenantClientCache } from '@app/auth/tenant-client-cache';
+import { invalidStartKeyError } from '@app/common-utils';
 import { PaginatedResult } from '../entities/base.entity';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
@@ -241,7 +242,9 @@ export class DynamoDBClientService implements OnApplicationShutdown {
       ExpressionAttributeNames: expressionAttributeNames,
       Limit: limit,
       ExclusiveStartKey: exclusiveStartKey,
-    }));
+    })).catch((error: unknown) => {
+      throw invalidStartKeyError(error, exclusiveStartKey) ?? error;
+    });
 
     const items = (result.Items || []) as T[];
     const hasMore = !!result.LastEvaluatedKey;
@@ -341,7 +344,9 @@ export class DynamoDBClientService implements OnApplicationShutdown {
       ScanIndexForward: scanIndexForward,
       ExclusiveStartKey: exclusiveStartKey,
       ...(projectionExpression ? { ProjectionExpression: projectionExpression } : {}),
-    }));
+    })).catch((error: unknown) => {
+      throw invalidStartKeyError(error, exclusiveStartKey) ?? error;
+    });
 
     return {
       items: (result.Items || []) as T[],

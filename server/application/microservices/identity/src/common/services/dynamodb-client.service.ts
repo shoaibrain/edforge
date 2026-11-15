@@ -22,6 +22,9 @@ import {
   TransactWriteCommandInput,
 } from '@aws-sdk/lib-dynamodb';
 import { TenantClientCache } from '@app/auth/tenant-client-cache';
+import {
+  decodeKey, encodeKey, invalidStartKeyError, queryMatches, TABLE_KEY_NAMES, tableItemKey,
+} from '@app/common-utils';
 import { PaginatedResult } from '../entities/base.entity';
 
 // One cache per service process: DynamoDBClientService is provided in many
@@ -88,10 +91,13 @@ export class DynamoDBClientService {
   private async withTenantGuard<T>(
     op: () => Promise<T>,
     requestedTenantId?: string,
+    exclusiveStartKey?: Record<string, unknown>,
   ): Promise<T> {
     try {
       return await op();
     } catch (err) {
+      const badCursor = invalidStartKeyError(err, exclusiveStartKey);
+      if (badCursor) throw badCursor;
       if ((err as { name?: string })?.name === 'AccessDeniedException') {
         this.logger.warn(
           `Cross-tenant access denied${requestedTenantId ? ` (requested tenant ${requestedTenantId})` : ''}`,
@@ -189,24 +195,64 @@ export class DynamoDBClientService {
         FilterExpression: filterExpression,
         ExpressionAttributeValues: attrValues,
         ExpressionAttributeNames: expressionAttributeNames,
-        Limit: limit ? limit + 1 : undefined,
+        // Exactly `limit`: the LastEvaluatedKey then sits after the last row
+        // returned, so it resumes without skipping one, and it is the only
+        // signal of more rows when a FilterExpression drops some.
+        Limit: limit,
         ExclusiveStartKey: exclusiveStartKey,
         ScanIndexForward: scanIndexForward,
         ConsistentRead: consistentRead,
       })),
       tenantId,
+      exclusiveStartKey,
     );
 
-    const items = (result.Items || []) as T[];
-    const hasMore = limit ? items.length > limit : false;
-    const returnItems = hasMore ? items.slice(0, limit) : items;
-
     return {
-      items: returnItems,
+      items: (result.Items || []) as T[],
       lastEvaluatedKey: result.LastEvaluatedKey
         ? Buffer.from(JSON.stringify(result.LastEvaluatedKey)).toString('base64')
         : undefined,
-      hasMore,
+      hasMore: !!result.LastEvaluatedKey,
+    };
+  }
+
+  /**
+   * `limit` rows under `skPrefix` passing the FilterExpression and `match`,
+   * read on past DynamoDB's Limit (applied before both) until the page fills,
+   * resuming after the last row returned. `cursor` is a previous page's
+   * `lastEvaluatedKey`; one for another tenant or of another shape is a 400.
+   */
+  async queryFilled<T>(
+    client: DynamoDBDocumentClient,
+    tenantId: string,
+    skPrefix: string,
+    opts: {
+      filterExpression?: string;
+      expressionAttributeValues?: Record<string, any>;
+      expressionAttributeNames?: Record<string, string>;
+      match?: (item: T) => boolean;
+      limit: number;
+      cursor?: string;
+    },
+  ): Promise<PaginatedResult<T>> {
+    const page = await queryMatches<T>({
+      read: async (startKey, pageSize) => {
+        const r = await this.query<T>(
+          client, tenantId, skPrefix, opts.filterExpression, opts.expressionAttributeValues,
+          opts.expressionAttributeNames, pageSize, startKey,
+        );
+        return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+      },
+      keyOf: tableItemKey,
+      match: opts.match,
+      limit: opts.limit,
+      startKey: decodeKey(opts.cursor, { expected: { tenantId }, keys: TABLE_KEY_NAMES }),
+    });
+    return {
+      items: page.items,
+      lastEvaluatedKey: encodeKey(page.lastEvaluatedKey),
+      hasMore: page.hasMore,
+      partial: page.partial,
     };
   }
 
@@ -256,6 +302,8 @@ export class DynamoDBClientService {
         Limit: limit,
         ExclusiveStartKey: exclusiveStartKey,
       })),
+      undefined,
+      exclusiveStartKey,
     );
 
     return {
