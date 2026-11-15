@@ -75,6 +75,7 @@ describe('InvoicesService.bulkPreview — billingSource (FB-3.7)', () => {
       {
         getStudentInfo: jest.fn(),
         getSchoolName: jest.fn().mockResolvedValue('Test School'),
+        getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
         getStudentIdsByGrade: jest.fn(),
       } as any,
       { getCurrency: jest.fn().mockResolvedValue('NPR') } as any,
@@ -142,7 +143,7 @@ describe('InvoicesService.bulkPreview — billingSource (FB-3.7)', () => {
   });
 
   it('resolves on TODAY (bulk paths have no issuedDate input) and shares ONE memo across the preview', async () => {
-    const today = new Date().toISOString().split('T')[0];
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu' }).format(new Date());
 
     await service.bulkPreview(SCHOOL_ID, previewDto, ctx);
 

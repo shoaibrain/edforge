@@ -6,10 +6,8 @@
  * statement, jobs and bulk-worker services; only the identity edge is
  * stubbed. `assertBooks()` runs after every money step.
  *
- * Each case builds its own school, so cases are independent. Rows whose
- * correct behaviour is Wave 2 work are `it.failing` with the ticket in the
- * name: they pass while the defect is there and fail, to be flipped to `it`,
- * once the ticket lands.
+ * Each case builds its own school, so cases are independent. The Wave 2
+ * rows (FIN-AG.5–AG.9) carry the ticket in the name; none is `it.failing`.
  *
  * T34 runs the FIN-AG.3 report on the S4, S5 and S6 fixtures of the spike's
  * repro (docs/finance/FINANCE_AGREEMENTS_AUDIT.md §3).
@@ -20,7 +18,7 @@
 import 'reflect-metadata';
 import { randomUUID } from 'crypto';
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient, ListTablesCommand } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, GetCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { Logger } from '@nestjs/common';
 import type { BillingAgreement, CreateBillingAgreementDto, Invoice } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../../microservices/finance/src/common/services/dynamodb-client.service';
@@ -417,7 +415,7 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
 
   // ── T05–T07: the second invoice of the term (FIN-AG.5, #753) ────────────
 
-  it.failing('T05 [FIN-AG.5] the second invoice of the term bills transport and drops already-priced tuition', async () => {
+  it('T05 [FIN-AG.5] the second invoice of the term bills transport and drops already-priced tuition', async () => {
     const s = await scenario();
     await s.activeG();
     await s.bill(s.a1, [s.tuition, s.transport], 'Kartik 2083');
@@ -430,7 +428,7 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     await s.books(s.a1);
   });
 
-  it.failing('T06 [FIN-AG.5 #753] per_student: another covered fee type billed later prices at the agreed amount', async () => {
+  it('T06 [FIN-AG.5 #753] per_student: another covered fee type billed later prices at the agreed amount', async () => {
     const s = await scenario();
     const exam = (await fees.create(
       s.school,
@@ -456,7 +454,108 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     await s.books(s.a1);
   });
 
-  it.failing('T07 [FIN-AG.5] a bulk run after the first agreement invoice bills everyone; nobody is skipped for uncovered fees', async () => {
+  it('T06b [FIN-AG.5] per_student: a legacy chain-wide lock blocks only the fee types its invoice priced', async () => {
+    const s = await scenario();
+    const exam = (await fees.create(
+      s.school,
+      { name: 'Exam', feeType: 'exam', amount: 2500, currency: 'NPR', frequency: 'one_time', gradeLevels: [], academicYear: YEAR, academicYearId: YEAR_ID } as any,
+      s.ctx,
+    )).id;
+    const g = await s.activeG({
+      studentIds: [s.a1],
+      agreementType: 'per_student',
+      terms: {
+        agreementType: 'per_student',
+        lines: [
+          { studentId: s.a1, feeType: 'tuition', amount: 15000 },
+          { studentId: s.a1, feeType: 'exam', amount: 2000 },
+        ],
+      },
+      coveredFeeTypes: ['tuition', 'exam'],
+    } as any);
+    const first = await s.bill(s.a1, [s.tuition], 'Kartik 2083');
+    // Rewind the first invoice to its pre-Wave-2 shape: one chain-wide lock, no lock keys.
+    const lockPrefix = `AGREEMENT_TERM_LOCK#${s.school}#${s.a1}#${g.id}`;
+    const [typed] = await rowsWithPrefix(`${lockPrefix}#`);
+    await doc.send(new DeleteCommand({ TableName: TABLE, Key: { tenantId: TENANT, entityKey: typed.entityKey } }));
+    await doc.send(new PutCommand({ TableName: TABLE, Item: { ...typed, entityKey: lockPrefix } }));
+    await doc.send(new UpdateCommand({
+      TableName: TABLE,
+      Key: { tenantId: TENANT, entityKey: EntityKeyBuilder.invoice(s.school, first.id) },
+      UpdateExpression: 'REMOVE agreementLockKeys',
+    }));
+
+    const later = await s.bill(s.a1, [exam], 'Mangsir 2083');
+    expect(agreementLines(later).map((li: any) => [li.feeType, li.total])).toEqual([['exam', 2000]]);
+    expect(later.lineItems.every((li: any) => li.feeType !== 'tuition')).toBe(true);
+    // Tuition, the fee type the legacy invoice priced, is still refused.
+    await expect(s.bill(s.a1, [s.tuition], 'Poush 2083')).rejects.toMatchObject({
+      response: { code: 'AGREEMENT_ACTIVE' },
+    });
+    await s.books(s.a1);
+  });
+
+  it('R1 [FIN-AG.8] cross-chain: a recreated agreement does not price again a fee the cancelled one priced', async () => {
+    const s = await scenario();
+    const g = await s.activeG();
+    const first = await s.bill(s.a1, [s.tuition], 'Kartik 2083');
+    expect(first.grandTotal).toBe(12000);
+    await agreements.cancel(s.school, g.id, { version: g.version, reason: 'recreate with corrected terms' } as any, s.ctx);
+    await s.activeG({ title: 'Recreated' });
+    await expect(s.bill(s.a1, [s.tuition], 'Kartik 2083')).rejects.toMatchObject({
+      response: { code: 'FEE_PRICED_BY_AGREEMENT', invoiceId: first.id },
+    });
+    const { result } = await runBulkWorker(s, [s.a1], [s.tuition], 'Kartik 2083');
+    expect(result?.invoiceIds ?? []).toEqual([]);
+    expect((await studentInvoices(s, s.a1)).map((i) => i.invoiceId)).toEqual([first.id]);
+    await s.books(s.a1);
+  });
+
+  it('R5 a re-version that widens a billed fixed total is refused; a narrowing one is allowed', async () => {
+    const s = await scenario();
+    const g = await s.activeG();
+    await s.bill(s.a1, [s.tuition], 'Kartik 2083');
+    await expect(agreements.update(s.school, g.id, {
+      version: g.version, coveredFeeTypes: ['tuition', 'transport'], agreementType: 'fixed_total',
+      terms: { agreementType: 'fixed_total', totalAmount: 25000, allocation: [{ studentId: s.a1, amount: 15000 }, { studentId: s.a2, amount: 10000 }] },
+    } as any, s.ctx)).rejects.toMatchObject({ response: { code: 'AGREEMENT_REVERSION_AFTER_BILLING' } });
+    // Raising the billed student alone is refused too.
+    await expect(agreements.update(s.school, g.id, {
+      version: g.version, agreementType: 'fixed_total',
+      terms: { agreementType: 'fixed_total', totalAmount: 21000, allocation: [{ studentId: s.a1, amount: 13000 }, { studentId: s.a2, amount: 8000 }] },
+    } as any, s.ctx)).rejects.toMatchObject({ response: { code: 'AGREEMENT_REVERSION_AFTER_BILLING' } });
+    expect((await agreements.get(s.school, g.id, s.ctx)).status).toBe('active');
+    const v2 = await agreements.update(s.school, g.id, {
+      version: g.version, agreementType: 'fixed_total',
+      terms: { agreementType: 'fixed_total', totalAmount: 19000, allocation: [{ studentId: s.a1, amount: 12000 }, { studentId: s.a2, amount: 7000 }] },
+    } as any, s.ctx);
+    expect(v2.id).not.toBe(g.id);
+    await s.books(s.a1);
+  });
+
+  it('R6 [FIN-AG.8] a recreated wider fixed total is refused while the earlier agreement invoice is live', async () => {
+    const s = await scenario();
+    const g = await s.activeG();
+    const first = await s.bill(s.a1, [s.tuition], 'Kartik 2083');
+    await agreements.cancel(s.school, g.id, { version: g.version, reason: 'widen to transport' } as any, s.ctx);
+    await s.activeG({
+      coveredFeeTypes: ['tuition', 'transport'],
+      terms: { agreementType: 'fixed_total', totalAmount: 25000, allocation: [{ studentId: s.a1, amount: 15000 }, { studentId: s.a2, amount: 10000 }] },
+    } as any);
+    await expect(s.bill(s.a1, [s.transport], 'Kartik 2083')).rejects.toMatchObject({
+      response: { code: 'FEE_PRICED_BY_AGREEMENT', invoiceId: first.id },
+    });
+    const { result } = await runBulkWorker(s, [s.a1], [s.transport], 'Kartik 2083');
+    expect(result?.invoiceIds ?? []).toEqual([]);
+    expect((await studentInvoices(s, s.a1)).map((i) => i.invoiceId)).toEqual([first.id]);
+    // Once the earlier invoice is cancelled, the new agreement prices the term.
+    await invoices.update(s.school, first.id, { status: 'cancelled', reason: 'Re-billed under the new agreement' } as any, s.ctx);
+    const rebilled = await s.bill(s.a1, [s.transport], 'Kartik 2083');
+    expect(agreementLines(rebilled).map((li: any) => li.total)).toEqual([15000]);
+    await s.books(s.a1);
+  });
+
+  it('T07 [FIN-AG.5] a bulk run after the first agreement invoice bills everyone; nobody is skipped for uncovered fees', async () => {
     const s = await scenario();
     await s.activeG();
     await s.bill(s.a1, [s.tuition, s.transport], 'Kartik 2083');
@@ -511,14 +610,54 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     await s.books(s.a1);
   });
 
+  it('R2 [FIN-AG.6] an agreement invoice and an override for the same fee and period: exactly one commits', async () => {
+    const s = await scenario();
+    await s.activeG();
+    const res = await Promise.allSettled([
+      s.bill(s.a1, [s.tuition], 'Kartik 2083'),
+      s.bill(s.a1, [s.tuition], 'Kartik 2083', { overrideAgreement: true, overrideReason: 'family asked for catalog billing' }),
+    ]);
+    expect(res.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    for (const r of res) {
+      if (r.status === 'rejected') expect(['DUPLICATE_PERIOD', 'AGREEMENT_ALREADY_PRICED', 'CONCURRENT_UPDATE']).toContain(codeOf(r.reason));
+    }
+    expect((await studentInvoices(s, s.a1)).filter((i) => i.status !== 'cancelled')).toHaveLength(1);
+    await s.books(s.a1);
+  });
+
+  it('R2b cancelling the agreement invoice releases the period claim on the fee it replaced', async () => {
+    const s = await scenario();
+    await s.activeG();
+    const inv = await s.bill(s.a1, [s.tuition], 'Kartik 2083');
+    await invoices.update(s.school, inv.id, { status: 'cancelled', reason: 'Billed in error' } as any, s.ctx);
+    const again = await s.bill(s.a1, [s.tuition], 'Kartik 2083');
+    expect(again.grandTotal).toBe(12000);
+    await s.books(s.a1);
+  });
+
+  it('[AG-D11] a covered fee taxed after activation is refused, not billed without its tax', async () => {
+    const s = await scenario();
+    await s.activeG();
+    await doc.send(new UpdateCommand({
+      TableName: TABLE,
+      Key: { tenantId: TENANT, entityKey: EntityKeyBuilder.feeStructure(s.school, s.tuition) },
+      UpdateExpression: 'SET taxRate = :r',
+      ExpressionAttributeValues: { ':r': 13 },
+    }));
+    await expect(s.bill(s.a1, [s.tuition], 'Kartik 2083')).rejects.toMatchObject({
+      response: { code: 'AGREEMENT_COVERS_TAXED_FEE' },
+    });
+    expect(await studentInvoices(s, s.a1)).toEqual([]);
+  });
+
   // ── T10–T11: override (FIN-AG.6) ────────────────────────────────────────
 
-  it.failing('T10 [FIN-AG.6] an override after the term is priced is refused and writes nothing', async () => {
+  it('T10 [FIN-AG.6] an override after the term is priced is refused and writes nothing', async () => {
     const s = await scenario();
     await s.activeG();
     await s.bill(s.a2, [s.tuition], 'Kartik 2083');
     const before = await readBooks({ doc, table: TABLE, tenantId: TENANT, schoolId: s.school, studentId: s.a2 });
-    await expect(s.bill(s.a2, [s.tuition], 'Kartik 2083', { overrideAgreement: true }))
+    await expect(s.bill(s.a2, [s.tuition], 'Kartik 2083', { overrideAgreement: true, overrideReason: 'Family asked for catalog billing' }))
       .rejects.toMatchObject({ response: { code: 'AGREEMENT_ALREADY_PRICED' } });
     const after = await readBooks({ doc, table: TABLE, tenantId: TENANT, schoolId: s.school, studentId: s.a2 });
     expect(after.account.balance).toBe(before.account.balance);
@@ -528,7 +667,7 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
   it('T11 an override before the term is priced bills catalog and leaves a durable bypass row', async () => {
     const s = await scenario();
     const g = await s.activeG();
-    const inv = await s.bill(s.a1, [s.tuition], 'Kartik 2083', { overrideAgreement: true });
+    const inv = await s.bill(s.a1, [s.tuition], 'Kartik 2083', { overrideAgreement: true, overrideReason: 'Family asked for catalog billing' });
     expect(inv.grandTotal).toBe(18000);
     expect(inv.agreementId).toBeUndefined();
     const bypass = (await rowsWithPrefix('AUDIT#FINANCE_BULK#')).filter(
@@ -536,14 +675,33 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     );
     expect(bypass).toHaveLength(1);
     expect(JSON.stringify(bypass[0])).toContain(g.id);
+    expect(JSON.stringify(bypass[0])).toContain('Family asked for catalog billing');
     await s.books(s.a1);
   });
 
-  it.failing('T11 [FIN-AG.6] an override still runs the annual and period duplicate guards', async () => {
+  it('T11 [FIN-AG.6] an override needs a reason of at least 10 characters', async () => {
     const s = await scenario();
     await s.activeG();
-    await s.bill(s.a1, [s.tuition], 'Kartik 2083', { overrideAgreement: true });
-    await expect(s.bill(s.a1, [s.tuition], 'Kartik 2083', { overrideAgreement: true })).rejects.toMatchObject({
+    for (const extra of [{ overrideAgreement: true }, { overrideAgreement: true, overrideReason: ' too short ' }]) {
+      await expect(s.bill(s.a1, [s.tuition], 'Kartik 2083', extra)).rejects.toMatchObject({
+        response: { code: 'AGREEMENT_OVERRIDE_REASON_REQUIRED' },
+      });
+      await expect(
+        invoices.previewInvoice(
+          s.school,
+          { studentId: s.a1, feeStructureIds: [s.tuition], academicYear: YEAR, billingPeriod: 'Kartik 2083', dueDate: isoDay(30), issuedDate: TODAY, ...extra } as any,
+          s.ctx,
+        ),
+      ).rejects.toMatchObject({ response: { code: 'AGREEMENT_OVERRIDE_REASON_REQUIRED' } });
+    }
+    expect(await studentInvoices(s, s.a1)).toEqual([]);
+  });
+
+  it('T11 [FIN-AG.6] an override still runs the annual and period duplicate guards', async () => {
+    const s = await scenario();
+    await s.activeG();
+    await s.bill(s.a1, [s.tuition], 'Kartik 2083', { overrideAgreement: true, overrideReason: 'Family asked for catalog billing' });
+    await expect(s.bill(s.a1, [s.tuition], 'Kartik 2083', { overrideAgreement: true, overrideReason: 'Family asked for catalog billing' })).rejects.toMatchObject({
       response: { code: expect.stringMatching(/DUPLICATE/) },
     });
     await s.books(s.a1);
@@ -551,7 +709,7 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
 
   // ── T12–T15: drafts and cancellation (FIN-AG.7, FIN-AG.8) ───────────────
 
-  it.failing('T12 [FIN-AG.7] activation lists a covering standard draft, and issuing that draft is refused', async () => {
+  it('T12 [FIN-AG.7] activation lists a covering standard draft, and issuing that draft is refused', async () => {
     const s = await scenario();
     const draft = await s.bill(s.a1, [s.tuition], 'Kartik 2083', { autoIssue: false });
     const g = await s.createG();
@@ -563,13 +721,72 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     await s.books(s.a1);
   });
 
-  it.failing('T13 [FIN-AG.8] after cancelling a billed agreement, the same year\'s tuition is not billed again at catalog', async () => {
+  it('T13 [FIN-AG.8] after cancelling a billed agreement, the same year\'s tuition is not billed again at catalog', async () => {
     const s = await scenario();
     const g = await s.activeG();
     await s.bill(s.a1, [s.tuition], 'Kartik 2083');
     await agreements.cancel(s.school, g.id, { version: g.version, reason: 'family withdrew' } as any, s.ctx);
     await expect(s.bill(s.a1, [s.tuition], 'Mangsir 2083')).rejects.toMatchObject({ response: { code: 'FEE_PRICED_BY_AGREEMENT' } });
+    // The bulk preview says the same, naming the invoice that priced it.
+    const bulk = await invoices.bulkPreview(
+      s.school,
+      { selectionMode: 'students', studentIds: [s.a1], feeStructureIds: [s.tuition], academicYear: YEAR, billingPeriod: 'Mangsir 2083', detail: 'lines' },
+      s.ctx,
+    );
+    const [rowA1] = bulk.students as any[];
+    expect(rowA1.status).toBe('duplicate');
+    expect(rowA1.blockers).toEqual([expect.objectContaining({ code: 'FEE_PRICED_BY_AGREEMENT', invoiceId: expect.any(String), invoiceNumber: expect.any(String) })]);
+    expect(bulk.totals.invoices).toBe(0);
     await s.books(s.a1);
+  });
+
+  it('[FIN-AG.10/12/14/15] summary, list counts, detail and the durable audit trail', async () => {
+    const s = await scenario();
+    const g = await s.activeG();
+    const inv = await s.bill(s.a1, [s.tuition, s.transport], 'Kartik 2083');
+    const draft = await s.createG({ studentIds: [s.c], terms: { agreementType: 'fixed_total', totalAmount: 5000, allocation: [{ studentId: s.c, amount: 5000 }] } } as any);
+    await agreements.cancel(s.school, draft.id, { version: draft.version, reason: 'raised by mistake' } as any, s.ctx);
+    await s.createG({ studentIds: [s.c], terms: { agreementType: 'fixed_total', totalAmount: 5000, allocation: [{ studentId: s.c, amount: 5000 }] } } as any);
+
+    // 12,900 invoice (12,000 agreement + 900 transport): 2,580 paid is 2,400 of the agreement share.
+    await payments.recordManualPayment(s.school, { invoiceId: inv.id, gateway: 'cash', amount: 2580 } as any, s.ctx);
+    const summary = await agreements.getStudentSummary(s.a1, s.school, s.ctx);
+    expect(summary.items).toEqual([expect.objectContaining({
+      agreementId: g.id, status: 'active', termsVersion: 1, allocation: 12000, billed: 12000, paid: 2400, outstanding: 9600, notYetBilled: 0, invoiceCount: 1,
+    })]);
+    expect((await agreements.getStudentSummary(s.a2, s.school, s.ctx)).items[0]).toMatchObject({ allocation: 8000, billed: 0, paid: 0, outstanding: 0, notYetBilled: 8000 });
+
+    const list = await agreements.list(s.school, s.ctx);
+    expect(list.summary).toMatchObject({ studentsCovered: 2, activeCount: 1, draftCount: 1 });
+
+    const detail = await agreements.getDetail(s.school, g.id, s.ctx);
+    expect(detail.students.map((st) => st.studentId).sort()).toEqual([s.a1, s.a2].sort());
+    // The roster stub names nobody: A1 is named by the billing account its invoice opened; A2 stays unresolved.
+    const byId = new Map(detail.students.map((st) => [st.studentId, st]));
+    expect(byId.get(s.a1)).toMatchObject({ resolved: true, atSchool: false, name: expect.any(String) });
+    expect(byId.get(s.a2)).toEqual({ studentId: s.a2, resolved: false, atSchool: false });
+    expect(detail.relatedInvoices).toEqual([expect.objectContaining({ invoiceId: inv.id, invoiceNumber: inv.invoiceNumber, amount: inv.grandTotal })]);
+    expect(detail.auditTrail.map((e) => e.action)).toEqual(['created', 'activated']);
+    expect(detail.auditTrail[1]).toMatchObject({ actor: 'Operator One', termsVersion: 1, termsHash: expect.stringMatching(/^[0-9a-f]{64}$/) });
+
+    const renamed = await agreements.update(s.school, g.id, { version: (await agreements.get(s.school, g.id, s.ctx)).version, title: 'Renamed agreement' } as any, s.ctx);
+    expect(renamed.id).toBe(g.id);
+    const editedTrail = (await agreements.getDetail(s.school, g.id, s.ctx)).auditTrail;
+    expect(editedTrail.map((e) => [e.action, e.reason])).toEqual([['created', undefined], ['activated', undefined], ['updated', 'Edited: title']]);
+
+    const cancelledTrail = (await agreements.getDetail(s.school, draft.id, s.ctx)).auditTrail;
+    expect(cancelledTrail.map((e) => [e.action, e.reason])).toEqual([['created', undefined], ['cancelled', 'raised by mistake']]);
+  });
+
+  it('[FIN-AG.15] the invoice list filters by agreement chain, and a page holds its matches', async () => {
+    const s = await scenario();
+    const g = await s.activeG();
+    const priced = await s.bill(s.a1, [s.tuition], 'Kartik 2083');
+    await s.bill(s.c, [s.tuition], 'Kartik 2083');
+    await s.bill(s.c, [s.transport], 'Kartik 2083');
+    const page = await invoices.list(s.school, s.ctx, { agreementChainId: g.id, limit: 1 });
+    expect(page.items.map((i) => i.id)).toEqual([priced.id]);
+    expect((await invoices.list(s.school, s.ctx, { agreementChainId: randomUUID() })).items).toEqual([]);
   });
 
   it('T14 cancelling before anything is billed frees the locks; tuition bills at catalog', async () => {
@@ -600,7 +817,7 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
 
   // ── T16–T17: versioning (FIN-AG.9) ──────────────────────────────────────
 
-  it.failing('T16 [FIN-AG.9] a title edit keeps the terms version the invoice pinned', async () => {
+  it('T16 [FIN-AG.9] a title edit keeps the terms version the invoice pinned', async () => {
     const s = await scenario();
     const g = await s.activeG();
     const inv = await s.bill(s.a1, [s.tuition], 'Kartik 2083');
@@ -634,7 +851,7 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     await s.books(s.a1, s.a2);
   });
 
-  it.failing('T17/T31 [FIN-AG.9] an agreement invoice pins the terms version, terms hash and approver', async () => {
+  it('T17/T31 [FIN-AG.9] an agreement invoice pins the terms version, terms hash and approver', async () => {
     const s = await scenario();
     await s.activeG();
     const inv = await s.bill(s.a1, [s.tuition], 'Kartik 2083');
@@ -644,6 +861,39 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
       agreementApprovedBy: 'operator-1',
       agreementApprovedAt: expect.any(String),
     });
+  });
+
+  it('AG-D6 activation and a financial re-version are TenantAdmin only (403 AGREEMENT_ACTIVATION_TENANT_ADMIN_ONLY)', async () => {
+    const s = await scenario();
+    const staff = { ...s.ctx, role: 'SchoolAdmin', userId: 'staff-1' };
+    const draft = await s.createG();
+    await expect(agreements.activate(s.school, draft.id, { version: draft.version } as any, staff)).rejects.toMatchObject({
+      response: { code: 'AGREEMENT_ACTIVATION_TENANT_ADMIN_ONLY' },
+    });
+    expect(await row(EntityKeyBuilder.agreementActiveLock(s.school, s.a1))).toBeUndefined();
+    const g = await agreements.activate(s.school, draft.id, { version: draft.version } as any, s.ctx);
+    await expect(agreements.update(
+      s.school,
+      g.id,
+      { version: g.version, agreementType: 'fixed_total', terms: { agreementType: 'fixed_total', totalAmount: 21000, allocation: [{ studentId: s.a1, amount: 12000 }, { studentId: s.a2, amount: 9000 }] } } as any,
+      staff,
+    )).rejects.toMatchObject({ response: { code: 'AGREEMENT_ACTIVATION_TENANT_ADMIN_ONLY' } });
+    await expect(agreements.update(s.school, g.id, { version: g.version, title: 'Renamed by staff' } as any, staff))
+      .resolves.toMatchObject({ title: 'Renamed by staff' });
+  });
+
+  it('AG-D11 an agreement covering a fee type the school taxes cannot activate (400 AGREEMENT_COVERS_TAXED_FEE)', async () => {
+    const s = await scenario();
+    await fees.create(
+      s.school,
+      { name: 'Taxed tuition', feeType: 'tuition', amount: 5000, currency: 'NPR', frequency: 'annual', gradeLevels: [], academicYear: YEAR, academicYearId: YEAR_ID, taxRate: 13 } as any,
+      s.ctx,
+    );
+    const g = await s.createG();
+    await expect(agreements.activate(s.school, g.id, { version: g.version } as any, s.ctx)).rejects.toMatchObject({
+      response: { code: 'AGREEMENT_COVERS_TAXED_FEE' },
+    });
+    expect(await row(EntityKeyBuilder.agreementActiveLock(s.school, s.a1))).toBeUndefined();
   });
 
   // ── T18–T22: dates, overlap and school ──────────────────────────────────
@@ -790,17 +1040,23 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     return out.counts;
   }
 
-  it('T34 S4: cancel after billing, then catalog tuition — one CATALOG_LINE_UNDER_AGREEMENT', async () => {
+  it('T34 S4 [FIN-AG.8]: cancel after billing — the catalog re-bill is refused while the agreement invoice is live, and the report stays clean', async () => {
     const s = await scenario();
     const g = await s.activeG();
-    await s.bill(s.a1, [s.tuition], 'Kartik 2083');
+    const priced = await s.bill(s.a1, [s.tuition], 'Kartik 2083');
     await agreements.cancel(s.school, g.id, { version: g.version, reason: 'family withdrew' } as any, s.ctx);
+    // FIN-AG.8 refuses the catalog re-bill while the agreement invoice is
+    // live. Once that invoice is cancelled the catalog invoice bills, and
+    // nothing is under an agreement any more: the S4 state cannot be made
+    // through the API (the rule itself is unit-tested in lib).
+    await expect(s.bill(s.a1, [s.tuition], 'Mangsir 2083')).rejects.toMatchObject({ response: { code: 'FEE_PRICED_BY_AGREEMENT' } });
+    await invoices.update(s.school, priced.id, { status: 'cancelled', reason: 'Re-billed at catalog' } as any, s.ctx);
     await s.bill(s.a1, [s.tuition], 'Mangsir 2083');
     await s.books(s.a1);
     expect(await report(s)).toEqual({
       AGREEMENT_DATE_OUT_OF_RANGE: 0,
       AGREEMENT_NEVER_PRICED: 0,
-      CATALOG_LINE_UNDER_AGREEMENT: 1,
+      CATALOG_LINE_UNDER_AGREEMENT: 0,
       AGREEMENT_LOCK_ORPHANED: 0,
     });
   });
@@ -824,8 +1080,11 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
   it('T34 S6: a standard draft issued after activation — one CATALOG_LINE_UNDER_AGREEMENT, and the agreement never priced', async () => {
     const s = await scenario();
     const draft = await s.bill(s.a1, [s.tuition], 'Kartik 2083', { autoIssue: false });
-    await s.activeG({ studentIds: [s.a1], terms: { agreementType: 'fixed_total', totalAmount: 9000, allocation: [{ studentId: s.a1, amount: 9000 }] } } as any);
-    await invoices.issue(s.school, draft.id, s.ctx);
+    const g = await s.createG({ studentIds: [s.a1], terms: { agreementType: 'fixed_total', totalAmount: 9000, allocation: [{ studentId: s.a1, amount: 9000 }] } } as any);
+    await agreements.activate(s.school, g.id, { version: g.version, acknowledgeOpenInvoices: true } as any, s.ctx);
+    await expect(invoices.issue(s.school, draft.id, s.ctx)).rejects.toMatchObject({ response: { code: 'AGREEMENT_COVERS_DRAFT' } });
+    // FIN-AG.7: only the override issues it now; the report still flags it.
+    await invoices.issue(s.school, draft.id, s.ctx, { overrideAgreement: true, overrideReason: 'Family asked for catalog billing' });
     await s.books(s.a1);
     expect(await report(s)).toEqual({
       AGREEMENT_DATE_OUT_OF_RANGE: 0,
@@ -833,6 +1092,30 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
       CATALOG_LINE_UNDER_AGREEMENT: 1,
       AGREEMENT_LOCK_ORPHANED: 0,
     });
+  });
+
+  it('[FIN-AG.7/12] an overridden draft issue writes its audit row and period claims in the issuing transaction', async () => {
+    const s = await scenario();
+    const draft = await s.bill(s.a1, [s.tuition], 'Kartik 2083', { autoIssue: false });
+    // A draft from before period claims existed: no claim rows, no claim keys.
+    for (const claim of await rowsWithPrefix(`INVOICE_PERIOD#${s.school}#${s.a1}#`)) {
+      await doc.send(new DeleteCommand({ TableName: TABLE, Key: { tenantId: TENANT, entityKey: claim.entityKey } }));
+    }
+    await doc.send(new UpdateCommand({
+      TableName: TABLE,
+      Key: { tenantId: TENANT, entityKey: EntityKeyBuilder.invoice(s.school, draft.id) },
+      UpdateExpression: 'REMOVE periodClaimKeys',
+    }));
+    const g = await s.createG({ studentIds: [s.a1], terms: { agreementType: 'fixed_total', totalAmount: 9000, allocation: [{ studentId: s.a1, amount: 9000 }] } } as any);
+    await agreements.activate(s.school, g.id, { version: g.version, acknowledgeOpenInvoices: true } as any, s.ctx);
+    await invoices.issue(s.school, draft.id, s.ctx, { overrideAgreement: true, overrideReason: 'Family asked for catalog billing' });
+
+    const stored = await row(EntityKeyBuilder.invoice(s.school, draft.id));
+    expect(stored).toMatchObject({ status: 'issued', periodClaimKeys: [expect.stringContaining(`INVOICE_PERIOD#${s.school}#${s.a1}#`)] });
+    expect(await row(stored!.periodClaimKeys[0])).toMatchObject({ invoiceId: draft.id });
+    const audit = (await rowsWithPrefix(`AGREEMENT_AUDIT#${s.school}#${g.id}#`)).filter((r) => r.action === 'overridden');
+    expect(audit).toEqual([expect.objectContaining({ invoiceId: draft.id, reason: 'Family asked for catalog billing' })]);
+    await s.books(s.a1);
   });
 
   it('T34 a lock left behind by an agreement that is no longer active is reported once per student', async () => {

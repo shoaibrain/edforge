@@ -15,6 +15,7 @@ import { CreditNotesController } from '../credit-notes/credit-notes.controller';
 import { RefundsController } from '../refunds/refunds.controller';
 import { PaymentsController } from '../payments/payments.controller';
 import { FamilyBillingController } from '../family-billing/family-billing.controller';
+import { StudentAgreementsController } from '../agreements/agreements.controller';
 
 const GUARDED: Array<[any, string[]]> = [
   [StudentAccountsController, ['list', 'summary']],
@@ -25,6 +26,8 @@ const GUARDED: Array<[any, string[]]> = [
   [PaymentsController, ['recordManualPayment', 'listSchoolPayments', 'exportPaymentsCsv', 'getPaymentsSummary', 'bulkReceiptPdfExport']],
   [BillableFeesController, ['getBillableFees']],
   [FamilyBillingController, ['getFamilyOpenInvoices', 'getFamilySummary']],
+  // FIN-AG.10 (AG-D7) — the redacted student agreement summary.
+  [StudentAgreementsController, ['summaryForStudent']],
 ];
 
 const routes = GUARDED.flatMap(([controller, names]) =>

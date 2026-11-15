@@ -25,7 +25,7 @@
  */
 
 import { z } from 'zod';
-import { feeTypeEnum, feeFrequencyEnum, currencyEnum } from './common';
+import { feeTypeEnum, feeFrequencyEnum, currencyEnum, invoiceStatusEnum } from './common';
 import { statusHistoryEntrySchema } from './invoice.schema';
 import { uuidSchema, dateSchema } from '../common';
 import { gregorianToBs } from '../../utils/bikram-sambat';
@@ -529,6 +529,10 @@ export const billingAgreementResponseSchema = z
     version: z.number().int().min(1),
     versionParentId: uuidSchema.optional(),
     approvedBy: z.string().optional(),
+    /** FIN-AG.9 — when `approvedBy` approved these terms. */
+    approvedAt: z.string().optional(),
+    /** FIN-AG.9 — chain position of the terms: 1 at activation, +1 per financial re-version; a title edit keeps it. */
+    termsVersion: z.number().int().min(1).optional(),
     notes: z.string().optional(),
 
     // P1d — `isActive` (soft-delete flag) is intentionally NOT in the
@@ -663,3 +667,136 @@ export const billingAgreementFilterSchema = z.object({
 });
 
 export type BillingAgreementFilterDto = z.infer<typeof billingAgreementFilterSchema>;
+
+// ============================================================================
+// FIN-AG.12 — durable lifecycle audit
+// ============================================================================
+
+export const agreementAuditActionEnum = z.enum([
+  'created',
+  'activated',
+  'versioned',
+  /** An in-place edit: a draft's fields, or an active agreement's title, payer, notes or family. */
+  'updated',
+  'cancelled',
+  /** An operator billed standard fees on a covered student despite this agreement. */
+  'overridden',
+]);
+export type AgreementAuditAction = z.infer<typeof agreementAuditActionEnum>;
+
+export const agreementAuditEntrySchema = z.object({
+  id: z.string(),
+  action: agreementAuditActionEnum,
+  /** The version row the action concerns (a version mints a new id). */
+  agreementId: z.string(),
+  agreementChainId: z.string(),
+  /** Display name, resolved at read time (the recorded email when identity cannot name the user). */
+  actor: z.string(),
+  actorId: z.string(),
+  actorRole: z.string().optional(),
+  /** ISO timestamp. */
+  at: z.string(),
+  reason: z.string().optional(),
+  /** sha256 of the financial terms in force after the action. */
+  termsHash: z.string(),
+  termsVersion: z.number().int().min(1).optional(),
+  /** `overridden` only. */
+  studentId: z.string().optional(),
+  invoiceId: z.string().optional(),
+});
+export type AgreementAuditEntry = z.infer<typeof agreementAuditEntrySchema>;
+
+// ============================================================================
+// FIN-AG.15 — agreement detail (resolved students, related invoices, audit)
+// ============================================================================
+
+export const agreementDetailStudentSchema = z.object({
+  studentId: z.string(),
+  /** false: neither the school roster nor a billing account names the student; no name is shown. */
+  resolved: z.boolean(),
+  /** true when the school roster lists the student today. */
+  atSchool: z.boolean(),
+  name: z.string().optional(),
+  studentNumber: z.string().optional(),
+  gradeLevel: z.string().optional(),
+});
+export type AgreementDetailStudent = z.infer<typeof agreementDetailStudentSchema>;
+
+export const agreementRelatedInvoiceSchema = z.object({
+  invoiceId: z.string(),
+  invoiceNumber: z.string(),
+  studentId: z.string(),
+  status: invoiceStatusEnum,
+  /** Read-side: `dueDate < today` and not settled. */
+  isOverdue: z.boolean(),
+  /** The invoice's grand total. */
+  amount: z.number(),
+  issuedDate: z.string(),
+  /** The version of the chain that priced it. */
+  agreementId: z.string().optional(),
+  agreementTermsVersion: z.number().int().optional(),
+});
+export type AgreementRelatedInvoice = z.infer<typeof agreementRelatedInvoiceSchema>;
+
+export const billingAgreementDetailExtrasSchema = z.object({
+  /** The version chain id (`versionParentId ?? id`). */
+  agreementChainId: z.string(),
+  students: z.array(agreementDetailStudentSchema),
+  /** Invoices priced by any version of this chain, newest first. */
+  relatedInvoices: z.array(agreementRelatedInvoiceSchema),
+  /** Lifecycle audit of the chain, oldest first. */
+  auditTrail: z.array(agreementAuditEntrySchema),
+});
+export type BillingAgreementDetail = BillingAgreement & z.infer<typeof billingAgreementDetailExtrasSchema>;
+
+// ============================================================================
+// FIN-AG.14 — school list counts
+// ============================================================================
+
+export const billingAgreementListCountsSchema = z.object({
+  /** Unique students on ACTIVE agreements in effect on `asOf` (cancelled and superseded excluded). */
+  studentsCovered: z.number().int().min(0),
+  /** Agreements `status=active` lists on `asOf`: stored active and not lapsed (may start later). */
+  activeCount: z.number().int().min(0),
+  draftCount: z.number().int().min(0),
+  /** The school's day the counts are for (YYYY-MM-DD). */
+  asOf: z.string(),
+});
+export type BillingAgreementListCounts = z.infer<typeof billingAgreementListCountsSchema>;
+
+// ============================================================================
+// FIN-AG.10 — student agreement summary (finance staff + billing:view, AG-D7)
+// ============================================================================
+
+export const studentAgreementSummaryItemSchema = z.object({
+  agreementId: z.string(),
+  agreementChainId: z.string(),
+  title: z.string(),
+  status: agreementStatusEnum,
+  agreementType: agreementTypeEnum,
+  termsVersion: z.number().int().min(1),
+  effectiveFrom: z.string(),
+  effectiveTo: z.string(),
+  coveredFeeTypes: z.array(feeTypeEnum),
+  currency: currencyEnum,
+  /** This student's share only: the whole allocation (fixed_total) or the sum of their lines. */
+  allocation: z.number(),
+  /** per_student only: this student's lines. */
+  lines: z.array(z.object({ feeType: feeTypeEnum.optional(), amount: z.number() })).optional(),
+  /** Agreement-priced line totals on this student's issued (non-draft, non-cancelled) invoices of the chain. */
+  billed: z.number(),
+  /** The part of `billed` paid: each invoice's amountPaid pro-rated to its agreement lines. */
+  paid: z.number(),
+  /** The part of `billed` still owed: each invoice's amountDue pro-rated the same way; 0 once written off. */
+  outstanding: z.number(),
+  notYetBilled: z.number(),
+  invoiceCount: z.number().int().min(0),
+});
+export type StudentAgreementSummaryItem = z.infer<typeof studentAgreementSummaryItemSchema>;
+
+export const studentAgreementSummaryResponseSchema = z.object({
+  studentId: z.string(),
+  schoolId: z.string(),
+  items: z.array(studentAgreementSummaryItemSchema),
+});
+export type StudentAgreementSummaryResponse = z.infer<typeof studentAgreementSummaryResponseSchema>;

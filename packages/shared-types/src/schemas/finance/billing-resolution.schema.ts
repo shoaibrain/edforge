@@ -89,6 +89,7 @@ export const invoiceBlockerCodeEnum = z.enum([
   'AGREEMENT_ACTIVE',
   'NOT_APPLICABLE',
   'DISCOUNT_EXCEEDS_LINE',
+  'FEE_PRICED_BY_AGREEMENT',
 ]);
 export type InvoiceBlockerCode = z.infer<typeof invoiceBlockerCodeEnum>;
 
@@ -104,7 +105,7 @@ export type InvoiceBlocker = z.infer<typeof invoiceBlockerSchema>;
 
 /** Something the operator should know about the invoice that does not stop it. */
 export const invoiceNoticeSchema = z.object({
-  code: z.enum(['JOIN_DATE_UNVERIFIED']),
+  code: z.enum(['JOIN_DATE_UNVERIFIED', 'ALREADY_PRICED_BY_AGREEMENT']),
   message: z.string(),
   feeStructureIds: z.array(z.string()).optional(),
 });
@@ -159,6 +160,10 @@ export const bulkPreviewStudentDetailSchema = z.object({
   /** The invoice total; 0 unless `status` is billable. */
   total: z.number().optional(),
   error: z.string().optional(),
+  /** Set once the student was priced: the one-student preview's blockers (e.g. FEE_PRICED_BY_AGREEMENT). */
+  blockers: z.array(invoiceBlockerSchema).optional(),
+  /** e.g. ALREADY_PRICED_BY_AGREEMENT; absent when there is nothing to say. */
+  notices: z.array(invoiceNoticeSchema).optional(),
 });
 export type BulkPreviewStudentDetail = z.infer<typeof bulkPreviewStudentDetailSchema>;
 

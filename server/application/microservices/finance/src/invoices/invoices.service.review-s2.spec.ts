@@ -54,6 +54,7 @@ function makeService(student: Record<string, any>, rules: any[] = [], years: any
   const identity: any = {
     getStudentInfo: jest.fn().mockResolvedValue({ studentId: STUDENT_ID, firstName: 'A', lastName: 'B', gradeLevel: '4', ...student }),
     getSchoolName: jest.fn().mockResolvedValue('S'),
+    getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
     getAcademicYears: jest.fn().mockResolvedValue(years),
     getStudentEnrollmentForYear: jest.fn().mockResolvedValue({ enrollmentType: 'returning', entryDate: '2026-01-01' }),
   };

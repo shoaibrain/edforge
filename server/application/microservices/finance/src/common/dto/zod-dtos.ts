@@ -44,7 +44,7 @@ export class UpdateFeeStructureDtoZ extends createZodDto(updateFeeStructureSchem
 // zod's addQuestionMarks would degrade a re-derived object type to
 // all-optional; the intersection keeps the dist-baked required keys.
 export class GenerateInvoiceDtoZ extends createZodDto(
-  generateInvoiceSchema.and(z.object({ overrideAgreement: z.boolean().optional() })),
+  generateInvoiceSchema.and(z.object({ overrideAgreement: z.boolean().optional(), overrideReason: z.string().max(500).optional() })),
 ) {}
 export class BulkGenerateInvoiceDtoZ extends createZodDto(bulkGenerateInvoiceSchema) {}
 export class UpdateInvoiceDtoZ extends createZodDto(updateInvoiceSchema) {}

@@ -78,6 +78,9 @@ export const FinanceErrors = {
   PAYMENT_APPLICATION_EXCEEDS_DUE: 'PAYMENT_APPLICATION_EXCEEDS_DUE',
   INVALID_PAYMENT_APPLICATIONS: 'INVALID_PAYMENT_APPLICATIONS',
   AGREEMENT_VERSION_TOO_LARGE: 'AGREEMENT_VERSION_TOO_LARGE',
+  // A financial re-version of a billed fixed_total that covers more fee
+  // types or raises a student's amount: the term lock would refuse it.
+  AGREEMENT_REVERSION_AFTER_BILLING: 'AGREEMENT_REVERSION_AFTER_BILLING',
   // EPIC-FB FB-4.5 — refunds on multi-target family payments are
   // all-or-nothing in V1 (pro-rata partials across N invoices are V1.5).
   PAYMENT_REFUND_MULTI_TARGET_PARTIAL_UNSUPPORTED: 'PAYMENT_REFUND_MULTI_TARGET_PARTIAL_UNSUPPORTED',
@@ -201,6 +204,19 @@ export const FinanceErrors = {
   // conflicts, regardless of billingPeriod label. Pass overrideAgreement
   // to bill standard fees anyway (billing:manage).
   AGREEMENT_ACTIVE: 'AGREEMENT_ACTIVE',
+  // FIN-AG.6 (AG-D4) — an override once the chain priced the fee this term
+  // would bill it twice; and every override needs a typed reason.
+  AGREEMENT_ALREADY_PRICED: 'AGREEMENT_ALREADY_PRICED',
+  AGREEMENT_OVERRIDE_REASON_REQUIRED: 'AGREEMENT_OVERRIDE_REASON_REQUIRED',
+  // FIN-AG.7 — issuing a catalog-priced draft whose fee types an active agreement covers.
+  AGREEMENT_COVERS_DRAFT: 'AGREEMENT_COVERS_DRAFT',
+  // FIN-AG.8 (AG-D3) — a live agreement invoice already covers the fee for the
+  // year (or period); it is not billed again at catalog, even after a cancel.
+  FEE_PRICED_BY_AGREEMENT: 'FEE_PRICED_BY_AGREEMENT',
+  // AG-D6 (ADR-AG-3) — activation and financial re-version are TenantAdmin only (403).
+  AGREEMENT_ACTIVATION_TENANT_ADMIN_ONLY: 'AGREEMENT_ACTIVATION_TENANT_ADMIN_ONLY',
+  // AG-D11 — the agreement covers a fee type the school taxes (400).
+  AGREEMENT_COVERS_TAXED_FEE: 'AGREEMENT_COVERS_TAXED_FEE',
   // Review F2 — the per-student GSI2 invoice scan hit the pagination
   // safety cap (25 pages × 100 rows) before exhausting the partition;
   // automated conflict/duplicate checking cannot be trusted, so the

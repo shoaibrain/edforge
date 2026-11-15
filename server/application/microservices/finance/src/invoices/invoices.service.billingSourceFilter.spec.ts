@@ -163,4 +163,28 @@ describe('InvoicesService — billingSource list filter (FB-5.5)', () => {
     });
   });
 
+  describe('agreementChainId — every list path', () => {
+    const chainFilter = 'agreementChainId = :agreementChainId';
+
+    it('school GSI1: composes with billingSource', async () => {
+      await service.list(SCHOOL_ID, ctx, { billingSource: 'agreement', agreementChainId: 'chain-1' });
+      const args = lastQueryArgs();
+      expect(args[1]).toBe('GSI1');
+      expect(args[5]).toBe(`attribute_exists(agreementId) AND ${chainFilter}`);
+      expect(args[6]).toEqual({ ':agreementChainId': 'chain-1' });
+    });
+
+    it('student GSI2, grade GSI14 and the family path', async () => {
+      await service.list(SCHOOL_ID, ctx, { studentId: STUDENT_ID, agreementChainId: 'chain-1' });
+      await service.listBySchoolAndGrade(SCHOOL_ID, '4', ctx, { agreementChainId: 'chain-1' });
+      await service.listForStudents(SCHOOL_ID, [STUDENT_ID], ctx, { agreementChainId: 'chain-1' });
+      const calls = dynamoDBClient.queryGSI.mock.calls as unknown[][];
+      expect(calls.map((c) => [c[1], c[5]])).toEqual([
+        ['GSI2', `schoolId = :schoolId AND ${chainFilter}`],
+        ['GSI14', chainFilter],
+        ['GSI2', `schoolId = :schoolId AND ${chainFilter}`],
+      ]);
+    });
+  });
+
 });

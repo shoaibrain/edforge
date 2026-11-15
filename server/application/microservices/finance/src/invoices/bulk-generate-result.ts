@@ -71,7 +71,8 @@ export function proRateRefusalSkip(studentId: string, err: unknown): BulkSkipped
 export function periodClaimSkip(studentId: string, err: unknown): BulkSkippedStudent | null {
   if (!(err instanceof ConflictException)) return null;
   const body = err.getResponse() as { code?: string } | string;
-  if (typeof body !== 'object' || body?.code !== 'DUPLICATE_PERIOD') return null;
-  return { studentId, reason: 'duplicate' };
+  if (typeof body !== 'object' || (body?.code !== 'DUPLICATE_PERIOD' && body?.code !== FinanceErrors.FEE_PRICED_BY_AGREEMENT)) return null;
+  const invoiceId = (body as { invoiceId?: string }).invoiceId;
+  return { studentId, reason: 'duplicate', ...(invoiceId ? { invoiceId } : {}) };
 }
 

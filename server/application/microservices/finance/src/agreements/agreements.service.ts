@@ -34,11 +34,16 @@ import { searchTerm } from '@app/common-utils';
 import { FinanceEventsService } from '../common/services/finance-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { FeeStructuresService } from '../fee-structures/fee-structures.service';
+import { assertConcessionApprover } from '../common/utils/concession-approver';
 import {
   AgreementActiveLockEntity,
+  AgreementAuditEntity,
   AgreementMemberEntity,
   BillingAgreementEntity,
+  agreementAuditFor,
+  agreementChainIdOf,
   agreementGsi1sk,
+  agreementTermsVersionOf,
   createAgreementActiveLockEntity,
   createAgreementMemberEntity,
   createBillingAgreementEntity,
@@ -51,15 +56,23 @@ import {
 } from '../common/entities/base.entity';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import { billingAgreementEntityToDto } from '../common/mappers/billing-agreement.mapper';
+import { isInvoiceOverdue } from '../common/mappers/invoice.mapper';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { localIsoDate } from '../common/utils/local-date.util';
 import type { ActivateAgreementDtoZ, CancelAgreementDtoZ } from '../common/dto/zod-dtos';
 import { AuditLoggerService, AuditAction } from '@app/logger';
 import { agreementDateRefusal, agreementDateWarnings } from '@aibrains/shared-types';
 import type {
+  AgreementAuditEntry,
   AgreementDateWarning,
+  AgreementDetailStudent,
+  AgreementRelatedInvoice,
   AgreementStatus,
   BillingAgreement,
+  BillingAgreementDetail,
+  BillingAgreementListCounts,
+  StudentAgreementSummaryItem,
+  StudentAgreementSummaryResponse,
   CreateBillingAgreementDto,
   UpdateBillingAgreementDto,
 } from '@aibrains/shared-types';
@@ -245,15 +258,36 @@ export interface AgreementInvoiceConflict {
   invoiceNumber: string;
   grandTotal: number;
   matchedFeeTypes: string[];
+  /** FIN-AG.7 — a standard draft; issuing it after activation is refused (AGREEMENT_COVERS_DRAFT). */
+  isDraft?: boolean;
 }
 
 /** Descriptor for mapping TransactWriteItems CancellationReasons back to intent. */
 interface TransactItemDescriptor {
-  kind: 'agreement' | 'pointer-put' | 'pointer-delete' | 'lock-put' | 'lock-update' | 'lock-delete';
+  kind: 'agreement' | 'pointer-put' | 'pointer-delete' | 'lock-put' | 'lock-update' | 'lock-delete' | 'audit';
   studentId?: string;
 }
 
-const OPEN_INVOICE_STATUSES = ['issued', 'partially_paid', 'overdue'];
+const OPEN_INVOICE_STATUSES = ['draft', 'issued', 'partially_paid', 'overdue'];
+
+/** FIN-AG.10 — an invoice in these statuses has billed nothing. */
+const UNBILLED_INVOICE_STATUSES = new Set(['draft', 'cancelled']);
+
+/** Each student's amount under the terms: their allocation, or the sum of their lines. */
+function studentAmounts(terms: BillingAgreementEntity['terms']): Map<string, number> {
+  const out = new Map<string, number>();
+  if (terms.agreementType === 'fixed_total') {
+    for (const e of terms.allocation) out.set(e.studentId, (out.get(e.studentId) ?? 0) + e.amount);
+  } else {
+    for (const l of terms.lines) out.set(l.studentId, (out.get(l.studentId) ?? 0) + l.amount);
+  }
+  return out;
+}
+
+const GSI1_COUNT_PAGE_SIZE = 200;
+const GSI1_COUNT_MAX_PAGES = 50;
+
+const round2 = (n: number): number => Math.round(n * 100) / 100;
 
 // Review F2 — per-student GSI2 invoice scans paginate to exhaustion with
 // this page size and a hard safety cap (2,500 rows) before aborting to
@@ -337,6 +371,7 @@ export class AgreementsService {
           ) as any,
         },
       })),
+      { Put: { TableName: tableName, Item: agreementAuditFor(context.tenantId, entity, 'created', this.actor(context)) as any } },
     ]);
 
     this.eventsService
@@ -397,9 +432,17 @@ export class AgreementsService {
       limit?: number;
       cursor?: string;
     } = {},
-  ): Promise<{ items: BillingAgreement[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
+  ): Promise<{
+    items: BillingAgreement[];
+    lastEvaluatedKey?: string;
+    hasMore: boolean;
+    partial?: boolean;
+    summary?: BillingAgreementListCounts;
+  }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+    // FIN-AG.14 — school-wide, independent of the page's filters; first page only.
+    const counts = async () => (options.cursor ? {} : { summary: await this.listCounts(client, gsi1pk, context) });
     const term = searchTerm(options.search);
     const matched = term
       ? new Set(matchStudents(
@@ -410,7 +453,7 @@ export class AgreementsService {
         term,
       ).map((m) => m.id))
       : undefined;
-    if (matched && matched.size === 0) return { items: [], hasMore: false };
+    if (matched && matched.size === 0) return { items: [], hasMore: false, ...(await counts()) };
 
     // Status filter is key-level (gsi1sk = AGREEMENT#{status}#{effectiveFrom}).
     // Review NOTE-A: 'expired' is lazy/display-only — rows past effectiveTo
@@ -444,7 +487,11 @@ export class AgreementsService {
       cursor: options.cursor,
     });
 
-    return { ...result, items: result.items.map((entity) => billingAgreementEntityToDto(entity)) };
+    return {
+      ...result,
+      items: result.items.map((entity) => billingAgreementEntityToDto(entity)),
+      ...(await counts()),
+    };
   }
 
   /**
@@ -537,6 +584,7 @@ export class AgreementsService {
     );
 
     if (existing.status === 'active' && financialChanges.length > 0) {
+      await assertConcessionApprover(this.identityClient, schoolId, context, 'agreement_activate');
       return this.versionActiveAgreement(client, schoolId, existing, dto, changedFields, context);
     }
 
@@ -600,6 +648,17 @@ export class AgreementsService {
         descriptors.push({ kind: 'pointer-put', studentId });
       }
     }
+
+    items.push({
+      Put: {
+        TableName: tableName,
+        Item: agreementAuditFor(context.tenantId, merged, 'updated', this.actor(context), {
+          reason: `Edited: ${changedFields.join(', ')}`,
+          occurredAt: merged.updatedAt,
+        }) as any,
+      },
+    });
+    descriptors.push({ kind: 'audit' });
 
     await this.executeTransact(client, items, descriptors);
 
@@ -701,6 +760,14 @@ export class AgreementsService {
       }
     }
 
+    items.push({
+      Put: {
+        TableName: tableName,
+        Item: agreementAuditFor(context.tenantId, cancelled, 'cancelled', this.actor(context), { reason: dto.reason, occurredAt: now }) as any,
+      },
+    });
+    descriptors.push({ kind: 'audit' });
+
     await this.executeTransact(client, items, descriptors);
 
     this.eventsService
@@ -738,6 +805,7 @@ export class AgreementsService {
 
     this.assertVersionMatch(existing, dto.version);
     assertAgreementTransition(existing.status, 'active');
+    await assertConcessionApprover(this.identityClient, schoolId, context, 'agreement_activate');
 
     // Round-3 C1 — re-assert the cross-field invariants on the STORED
     // draft before any lock work: a draft persisted before an invariant
@@ -750,6 +818,7 @@ export class AgreementsService {
     // cannot start holding locks.
     const today = await this.schoolToday(context);
     const dateWarnings = assertAgreementDates(existing, today, dto.acknowledgeDateWarning);
+    await this.assertCoversNoTaxedFee(schoolId, existing.coveredFeeTypes, context);
 
     await this.validateEnrollment(existing.studentIds, schoolId, context);
 
@@ -783,6 +852,8 @@ export class AgreementsService {
       status: 'active',
       version: existing.version + 1,
       approvedBy: context.userId,
+      approvedAt: now,
+      termsVersion: agreementTermsVersionOf(existing),
       statusHistory: [
         ...(existing.statusHistory ?? []),
         { from: 'draft', to: 'active', changedAt: now, changedBy: context.userId },
@@ -832,6 +903,14 @@ export class AgreementsService {
       });
       descriptors.push({ kind: 'lock-put', studentId });
     }
+
+    items.push({
+      Put: {
+        TableName: tableName,
+        Item: agreementAuditFor(context.tenantId, activated, 'activated', this.actor(context), { occurredAt: now }) as any,
+      },
+    });
+    descriptors.push({ kind: 'audit' });
 
     await this.executeTransact(client, items, descriptors);
 
@@ -891,8 +970,307 @@ export class AgreementsService {
   }
 
   // ==========================================================================
+  // FIN-AG.15 — detail · FIN-AG.10 — student summary
+  // ==========================================================================
+
+  /**
+   * The agreement plus its students resolved through the school roster (a
+   * student the roster no longer lists falls back to their billing-account
+   * name; neither → `resolved: false`, no name), the invoices any version of
+   * its chain priced, and the chain's lifecycle audit.
+   */
+  async getDetail(
+    schoolId: string,
+    agreementId: string,
+    context: RequestContext,
+  ): Promise<BillingAgreementDetail> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const entity = await this.loadAgreement(client, context.tenantId, schoolId, agreementId);
+    if (!entity) {
+      throw new NotFoundException({
+        code: FinanceErrors.AGREEMENT_NOT_FOUND,
+        message: `Agreement ${agreementId} not found`,
+      });
+    }
+    const chainId = agreementChainIdOf(entity);
+
+    const rosterRead = this.identityClient.getStudentDirectoryBySchool(schoolId, context);
+    const [chain, auditTrail, roster, known] = await Promise.all([
+      this.loadChain(client, schoolId, chainId, context),
+      this.loadAuditTrail(client, schoolId, chainId, context),
+      rosterRead,
+      searchableStudents(() => rosterRead, this.dynamoDBClient, client, context.tenantId, schoolId),
+    ]);
+
+    const students: AgreementDetailStudent[] = entity.studentIds.map((studentId) => {
+      const onRoster = roster.get(studentId);
+      const named = onRoster ?? known.get(studentId);
+      if (!named?.fullName) return { studentId, resolved: false, atSchool: !!onRoster };
+      return {
+        studentId,
+        resolved: true,
+        atSchool: !!onRoster,
+        name: named.fullName,
+        ...(named.studentNumber && { studentNumber: named.studentNumber }),
+        ...(onRoster?.gradeLevel && { gradeLevel: onRoster.gradeLevel }),
+      };
+    });
+
+    const chainStudentIds = [...new Set([entity, ...chain].flatMap((a) => a.studentIds ?? []))];
+    const today = await this.schoolToday(context);
+    const relatedInvoices: AgreementRelatedInvoice[] = [];
+    for (const studentId of chainStudentIds) {
+      const invoices = await this.queryStudentInvoicesExhaustive(
+        client,
+        studentId,
+        'schoolId = :schoolId AND agreementChainId = :chainId',
+        { ':schoolId': schoolId, ':chainId': chainId },
+        undefined,
+        context,
+      );
+      for (const invoice of invoices) {
+        if ((invoice as { isActive?: boolean }).isActive === false) continue;
+        relatedInvoices.push({
+          invoiceId: invoice.invoiceId,
+          invoiceNumber: invoice.invoiceNumber,
+          studentId: invoice.studentId,
+          status: invoice.status as AgreementRelatedInvoice['status'],
+          isOverdue: isInvoiceOverdue(invoice, today),
+          amount: invoice.grandTotal,
+          issuedDate: invoice.issuedDate,
+          ...(invoice.agreementId && { agreementId: invoice.agreementId }),
+          ...(invoice.agreementTermsVersion !== undefined && { agreementTermsVersion: invoice.agreementTermsVersion }),
+        });
+      }
+    }
+    relatedInvoices.sort((a, b) => b.issuedDate.localeCompare(a.issuedDate) || a.invoiceNumber.localeCompare(b.invoiceNumber));
+
+    return {
+      ...billingAgreementEntityToDto(entity, today),
+      agreementChainId: chainId,
+      students,
+      relatedInvoices,
+      auditTrail,
+    };
+  }
+
+  /**
+   * AG-D7 redacted view for finance staff at `billing:view`: per agreement
+   * naming the student, this student's share and what the chain has billed
+   * them so far. No payer, notes, family total or other students' terms.
+   * Superseded versions are left out (their successor carries the chain).
+   */
+  async getStudentSummary(
+    studentId: string,
+    schoolId: string,
+    context: RequestContext,
+  ): Promise<StudentAgreementSummaryResponse> {
+    const { items: agreements } = await this.listForStudent(studentId, schoolId, context);
+    const shown = agreements.filter((a) => a.status !== 'superseded');
+    if (shown.length === 0) return { studentId, schoolId, items: [] };
+
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const invoices = await this.queryStudentInvoicesExhaustive(
+      client,
+      studentId,
+      'schoolId = :schoolId AND attribute_exists(agreementChainId)',
+      { ':schoolId': schoolId },
+      undefined,
+      context,
+    );
+
+    const items: StudentAgreementSummaryItem[] = shown.map((a) => {
+      const chainId = a.versionParentId ?? a.id;
+      const lines = a.terms.agreementType === 'per_student'
+        ? a.terms.lines.filter((l) => l.studentId === studentId).map((l) => ({
+          ...(l.feeType && { feeType: l.feeType }),
+          amount: l.amount,
+        }))
+        : undefined;
+      const allocationAmount = a.terms.agreementType === 'fixed_total'
+        ? a.terms.allocation.find((e) => e.studentId === studentId)?.amount ?? 0
+        : (lines ?? []).reduce((sum, l) => sum + l.amount, 0);
+
+      const billedInvoices = invoices.filter((inv) =>
+        inv.agreementChainId === chainId
+        && (inv as { isActive?: boolean }).isActive !== false
+        && !UNBILLED_INVOICE_STATUSES.has(inv.status));
+      // Payments land on the invoice, not on a line (there is no line-level
+      // allocation), so each invoice's amountPaid and amountDue are pro-rated
+      // to its agreement lines by their share of grandTotal. A written-off
+      // invoice owes nothing, so its outstanding share is 0.
+      let billedAmount = 0;
+      let paidAmount = 0;
+      let outstandingAmount = 0;
+      for (const inv of billedInvoices) {
+        const agreementTotal = (inv.lineItems ?? []).filter((li) => li.agreementId).reduce((s, li) => s + li.total, 0);
+        const share = inv.grandTotal > 0 ? Math.min(1, agreementTotal / inv.grandTotal) : 0;
+        billedAmount += agreementTotal;
+        paidAmount += round2((inv.amountPaid ?? 0) * share);
+        if (inv.status !== 'written_off') outstandingAmount += round2(Math.max(0, inv.amountDue ?? 0) * share);
+      }
+
+      return {
+        agreementId: a.id,
+        agreementChainId: chainId,
+        title: a.title,
+        status: a.status,
+        agreementType: a.agreementType,
+        termsVersion: a.termsVersion ?? 1,
+        effectiveFrom: a.effectiveFrom,
+        effectiveTo: a.effectiveTo,
+        coveredFeeTypes: a.coveredFeeTypes,
+        currency: a.currency,
+        allocation: round2(allocationAmount),
+        ...(lines && { lines }),
+        billed: round2(billedAmount),
+        paid: round2(paidAmount),
+        outstanding: round2(outstandingAmount),
+        notYetBilled: round2(Math.max(0, allocationAmount - billedAmount)),
+        invoiceCount: billedInvoices.length,
+      };
+    });
+
+    return { studentId, schoolId, items };
+  }
+
+  // ==========================================================================
   // Private helpers
   // ==========================================================================
+
+  private async loadChain(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    schoolId: string,
+    chainId: string,
+    context: RequestContext,
+  ): Promise<BillingAgreementEntity[]> {
+    const rows: BillingAgreementEntity[] = [];
+    let startKey: Record<string, any> | undefined;
+    for (let page = 0; page < GSI1_COUNT_MAX_PAGES; page++) {
+      const result = await this.dynamoDBClient.query<BillingAgreementEntity>(
+        client,
+        context.tenantId,
+        `AGREEMENT#${schoolId}#`,
+        'entityType = :et AND (versionParentId = :parentId OR agreementId = :parentId)',
+        { ':et': 'AGREEMENT', ':parentId': chainId },
+        undefined,
+        undefined,
+        startKey,
+      );
+      rows.push(...result.items);
+      if (!result.lastEvaluatedKey) break;
+      startKey = decodeCursor(result.lastEvaluatedKey);
+    }
+    return rows;
+  }
+
+  private async loadAuditTrail(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    schoolId: string,
+    chainId: string,
+    context: RequestContext,
+  ): Promise<AgreementAuditEntry[]> {
+    const rows: AgreementAuditEntity[] = [];
+    let startKey: Record<string, any> | undefined;
+    for (let page = 0; page < GSI1_COUNT_MAX_PAGES; page++) {
+      const result = await this.dynamoDBClient.query<AgreementAuditEntity>(
+        client,
+        context.tenantId,
+        EntityKeyBuilder.agreementAuditPrefix(schoolId, chainId),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        startKey,
+      );
+      rows.push(...result.items);
+      if (!result.lastEvaluatedKey) break;
+      startKey = decodeCursor(result.lastEvaluatedKey);
+    }
+    const names = new Map<string, string | null>();
+    await Promise.all([...new Set(rows.map((r) => r.actorId))].map(async (id) => {
+      names.set(id, await this.identityClient.getUserDisplayName(id, context));
+    }));
+    return rows.map((r) => ({
+      id: r.auditId,
+      action: r.action,
+      agreementId: r.agreementId,
+      agreementChainId: r.agreementChainId,
+      // Never the bare user id: the FE shows `actor` as sent.
+      actor: names.get(r.actorId) || r.actorEmail || 'Unknown user',
+      actorId: r.actorId,
+      ...(r.actorRole && { actorRole: r.actorRole }),
+      at: r.occurredAt,
+      ...(r.reason && { reason: r.reason }),
+      termsHash: r.termsHash,
+      ...(r.termsVersion !== undefined && { termsVersion: r.termsVersion }),
+      ...(r.studentId && { studentId: r.studentId }),
+      ...(r.invoiceId && { invoiceId: r.invoiceId }),
+    }));
+  }
+
+  /**
+   * FIN-AG.14 — `studentsCovered`: unique students on stored-active
+   * agreements in effect today (cancelled and superseded rows sit under
+   * other gsi1sk prefixes). `activeCount` matches `status=active` (not lapsed).
+   */
+  private async listCounts(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    gsi1pk: string,
+    context: RequestContext,
+  ): Promise<BillingAgreementListCounts> {
+    const today = await this.schoolToday(context);
+    const [active, drafts] = await Promise.all([
+      this.queryGsi1All(client, gsi1pk, 'AGREEMENT#active#'),
+      this.queryGsi1All(client, gsi1pk, 'AGREEMENT#draft#'),
+    ]);
+    const presentedActive = active.filter((a) => a.effectiveTo >= today);
+    const covered = new Set(
+      presentedActive.filter((a) => a.effectiveFrom <= today).flatMap((a) => a.studentIds ?? []),
+    );
+    return {
+      studentsCovered: covered.size,
+      activeCount: presentedActive.length,
+      draftCount: drafts.length,
+      asOf: today,
+    };
+  }
+
+  private async queryGsi1All(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    gsi1pk: string,
+    skPrefix: string,
+  ): Promise<BillingAgreementEntity[]> {
+    const rows: BillingAgreementEntity[] = [];
+    let startKey: Record<string, any> | undefined;
+    for (let page = 0; page < GSI1_COUNT_MAX_PAGES; page++) {
+      const result = await this.dynamoDBClient.queryGSI<BillingAgreementEntity>(
+        client,
+        'GSI1',
+        gsi1pk,
+        skPrefix,
+        'begins_with',
+        'isActive <> :false',
+        { ':false': false },
+        undefined,
+        GSI1_COUNT_PAGE_SIZE,
+        true,
+        startKey,
+      );
+      rows.push(...result.items);
+      if (!result.lastEvaluatedKey) break;
+      startKey = decodeCursor(result.lastEvaluatedKey);
+    }
+    return rows;
+  }
+
+  private actor(context: RequestContext): { userId: string; email?: string; role?: string } {
+    return {
+      userId: context.userId,
+      ...(context.email ? { email: context.email } : {}),
+      ...(context.role ? { role: context.role } : {}),
+    };
+  }
 
   /** The school's calendar day (tenant timezone; UTC when unknown). */
   private async schoolToday(context: RequestContext): Promise<string> {
@@ -1199,7 +1577,7 @@ export class AgreementsService {
     studentId: string,
     filterExpression: string,
     expressionAttributeValues: Record<string, any>,
-    expressionAttributeNames: Record<string, string>,
+    expressionAttributeNames: Record<string, string> | undefined,
     context: RequestContext,
   ): Promise<InvoiceEntity[]> {
     const items: InvoiceEntity[] = [];
@@ -1256,8 +1634,9 @@ export class AgreementsService {
       const invoices = await this.queryStudentInvoicesExhaustive(
         client,
         studentId,
-        '#st IN (:issued, :partiallyPaid, :overdue) AND schoolId = :schoolId',
+        '#st IN (:draft, :issued, :partiallyPaid, :overdue) AND schoolId = :schoolId',
         {
+          ':draft': 'draft',
           ':issued': 'issued',
           ':partiallyPaid': 'partially_paid',
           ':overdue': 'overdue',
@@ -1280,7 +1659,7 @@ export class AgreementsService {
         const lineFeeTypes = new Set<string>();
         const unresolvedFeeStructureIds: string[] = [];
         for (const line of invoice.lineItems ?? []) {
-          if (line.isCustom) continue;
+          if (line.isCustom || line.agreementId) continue;
           if (line.feeType) lineFeeTypes.add(line.feeType);
           else if (line.feeStructureId) unresolvedFeeStructureIds.push(line.feeStructureId);
         }
@@ -1301,6 +1680,7 @@ export class AgreementsService {
             invoiceNumber: invoice.invoiceNumber,
             grandTotal: invoice.grandTotal,
             matchedFeeTypes,
+            ...(invoice.status === 'draft' ? { isDraft: true } : {}),
           });
         }
       }
@@ -1320,6 +1700,83 @@ export class AgreementsService {
    * pinning (agreementId, agreementVersion) still resolves to the exact
    * terms it was priced from.
    */
+  /**
+   * AG-D11 — agreement lines carry no tax, so an agreement may not replace a
+   * fee the school taxes: activating it would silently strip the tax. Refused
+   * with 400 AGREEMENT_COVERS_TAXED_FEE when any of the school's live fee
+   * structures of a covered fee type has a non-zero tax rate.
+   */
+  private async assertCoversNoTaxedFee(schoolId: string, coveredFeeTypes: string[], context: RequestContext): Promise<void> {
+    const taxed: Array<{ feeStructureId: string; feeType: string; taxRate: number }> = [];
+    for (const feeType of coveredFeeTypes) {
+      let cursor: string | undefined;
+      do {
+        const page = await this.feeStructuresService.list(schoolId, context, { feeType, isActive: true, limit: 100, cursor });
+        for (const fs of page.items) {
+          if ((fs.taxRate ?? 0) > 0) taxed.push({ feeStructureId: fs.id, feeType, taxRate: fs.taxRate as number });
+        }
+        cursor = page.hasMore ? page.lastEvaluatedKey : undefined;
+      } while (cursor);
+    }
+    if (taxed.length === 0) return;
+    throw new BadRequestException({
+      code: FinanceErrors.AGREEMENT_COVERS_TAXED_FEE,
+      message:
+        `This agreement covers ${[...new Set(taxed.map((t) => t.feeType))].join(', ')}, which the school's fee structures tax. ` +
+        'Agreement lines carry no tax, so it cannot be activated: remove the fee type from the agreement, or set its tax rate to 0.',
+      params: { feeTypes: [...new Set(taxed.map((t) => t.feeType))], feeStructureIds: taxed.map((t) => t.feeStructureId) },
+    });
+  }
+
+  /**
+   * A fixed total prices a student's whole term on their first invoice, so
+   * once a student has a live agreement invoice on the chain, a new version
+   * that covers more fee types or raises that student's amount could never
+   * be billed to them (the term lock refuses it). Refused up front instead
+   * of leaving terms nobody can bill. Raising an unbilled student is fine.
+   */
+  private async assertNoWideningAfterBilling(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    schoolId: string,
+    existing: BillingAgreementEntity,
+    merged: BillingAgreementEntity,
+    context: RequestContext,
+  ): Promise<void> {
+    if (existing.terms.agreementType !== 'fixed_total') return;
+    const oldTypes = new Set<string>(existing.coveredFeeTypes);
+    const widenedTypes = merged.coveredFeeTypes.some((t) => !oldTypes.has(t));
+    const before = studentAmounts(existing.terms);
+    const after = studentAmounts(merged.terms);
+    const raised = merged.studentIds.filter((id) => (after.get(id) ?? 0) > (before.get(id) ?? 0));
+    const affected = widenedTypes ? existing.studentIds : raised.filter((id) => existing.studentIds.includes(id));
+    if (affected.length === 0) return;
+
+    const chainId = existing.versionParentId || existing.agreementId;
+    for (const studentId of affected) {
+      const invoices = await this.queryStudentInvoicesExhaustive(
+        client,
+        studentId,
+        'schoolId = :schoolId AND agreementChainId = :chainId',
+        { ':schoolId': schoolId, ':chainId': chainId },
+        undefined,
+        context,
+      );
+      const live = invoices.find((inv) =>
+        (inv as { isActive?: boolean }).isActive !== false && inv.status !== 'cancelled' && inv.status !== 'written_off');
+      if (!live) continue;
+      throw new ConflictException({
+        code: FinanceErrors.AGREEMENT_REVERSION_AFTER_BILLING,
+        message:
+          `Invoice ${live.invoiceNumber} already priced this fixed-total agreement for the term, so a new version ` +
+          'that covers more fee types or raises a student\'s amount could never be billed. ' +
+          `Cancel (or write off) invoice ${live.invoiceNumber} first, then cancel this agreement and create the new one; ` +
+          'a new agreement does not price fees an earlier agreement invoice already priced.',
+        invoiceId: live.invoiceId,
+        invoiceNumber: live.invoiceNumber,
+      });
+    }
+  }
+
   private async versionActiveAgreement(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
     schoolId: string,
@@ -1332,7 +1789,10 @@ export class AgreementsService {
     assertAgreementInvariants(merged);
     // A new version is a new set of terms: its dates are checked even when
     // the edit leaves them unchanged.
-    const dateWarnings = assertAgreementDates(merged, await this.schoolToday(context), dto.acknowledgeDateWarning);
+    const today = await this.schoolToday(context);
+    const dateWarnings = assertAgreementDates(merged, today, dto.acknowledgeDateWarning);
+    await this.assertCoversNoTaxedFee(schoolId, merged.coveredFeeTypes, context);
+    await this.assertNoWideningAfterBilling(client, schoolId, existing, merged, context);
 
     if (dto.studentIds !== undefined) {
       await this.validateEnrollment(merged.studentIds, schoolId, context);
@@ -1341,7 +1801,7 @@ export class AgreementsService {
       await this.validateFamilyMembership(merged.familyId, merged.studentIds, schoolId, context);
     }
 
-    // Review P2-2: 2 base Puts + 2/removed + 3/kept + 2/added transact items;
+    // Review P2-2: 2 base Puts + 1 audit Put + 2/removed + 3/kept + 2/added transact items;
     // 30-out/30-in composes 122 — over DDB's 100-item transactWrite ceiling.
     // Fail fast with an operator-actionable 400 instead of a raw
     // ValidationException 500 mid-transact.
@@ -1351,7 +1811,7 @@ export class AgreementsService {
       const removed = existing.studentIds.filter((id) => !newIds.has(id)).length;
       const kept = existing.studentIds.filter((id) => newIds.has(id)).length;
       const added = merged.studentIds.filter((id) => !oldIds.has(id)).length;
-      const projected = 2 + 2 * removed + 3 * kept + 2 * added;
+      const projected = 3 + 2 * removed + 3 * kept + 2 * added;
       if (projected > 100) {
         throw new BadRequestException({
           code: FinanceErrors.AGREEMENT_VERSION_TOO_LARGE,
@@ -1373,6 +1833,9 @@ export class AgreementsService {
       versionParentId: existing.versionParentId || existing.agreementId,
       version: newVersion,
       status: 'active',
+      approvedBy: context.userId,
+      approvedAt: now,
+      termsVersion: agreementTermsVersionOf(existing) + 1,
       statusHistory: [
         {
           from: 'active',
@@ -1438,7 +1901,6 @@ export class AgreementsService {
     // are lock Updates (not conditional Puts) and need no reclaim.
     const addedStudentIds = merged.studentIds.filter((id) => !oldSet.has(id));
     if (addedStudentIds.length > 0) {
-      const today = new Date().toISOString().slice(0, 10);
       await this.reclaimExpiredLocks(client, schoolId, addedStudentIds, today, context);
     }
 
@@ -1533,6 +1995,17 @@ export class AgreementsService {
         descriptors.push({ kind: 'lock-put', studentId });
       }
     }
+
+    items.push({
+      Put: {
+        TableName: tableName,
+        Item: agreementAuditFor(context.tenantId, newEntity, 'versioned', this.actor(context), {
+          reason: `Versioned from ${existing.agreementId}: ${changedFields.join(', ')}`,
+          occurredAt: now,
+        }) as any,
+      },
+    });
+    descriptors.push({ kind: 'audit' });
 
     await this.executeTransact(client, items, descriptors);
 

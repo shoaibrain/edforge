@@ -115,6 +115,21 @@ function listQueryParts(raw: unknown): string[] | undefined {
   return items?.every((item) => typeof item === 'string') ? items : undefined;
 }
 
+/**
+ * A family (Parent/Student) caller's view of an invoice: who approved the
+ * agreement terms and their hash are finance-staff provenance, not theirs.
+ */
+function forFamily(invoice: Invoice): Invoice {
+  const view: Invoice & { agreementApprovedBy?: string; agreementTermsHash?: string } = { ...invoice };
+  delete view.agreementApprovedBy;
+  delete view.agreementTermsHash;
+  return view;
+}
+
+function familyPage<P extends { items: Invoice[] }>(page: P): P {
+  return { ...page, items: page.items.map(forFamily) };
+}
+
 @Controller('finance/schools/:schoolId/invoices')
 @UseGuards(JwtAuthGuard)
 export class InvoicesController {
@@ -222,12 +237,15 @@ export class InvoicesController {
     @Req() req: Request,
     // Student name or number, or an invoice number (`INV…`); pages through every match.
     @Query('search') search?: string,
+    // Invoices priced by one agreement version chain (a filter, pages filled).
+    @Query('agreementChainId') agreementChainIdRaw?: string,
   ): Promise<{ items: Invoice[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
     const context = buildRequestContext(tenant, req, schoolId);
     const billingSource = (billingSourceRaw || undefined) as
       | 'agreement'
       | 'standard'
       | undefined;
+    const agreementChainId = agreementChainIdRaw?.trim() || undefined;
 
     // Parent/Student callers ONLY ever see their linked students' invoices,
     // regardless of which query params they pass. The gradeLevel/GSI14
@@ -251,11 +269,11 @@ export class InvoicesController {
       if (access === 'family') {
         if (scopedStudentId) {
           await this.identityClient.enforceStudentOwnership(scopedStudentId, schoolId, context);
-          return this.invoicesService.listForStudents(schoolId, [scopedStudentId], context, {
-            status, academicYear, billingSource, invoiceNumber: numberPrefix, gradeLevel,
+          return familyPage(await this.invoicesService.listForStudents(schoolId, [scopedStudentId], context, {
+            status, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel,
             limit: limit ? parseInt(limit, 10) : 50,
             cursor,
-          });
+          }));
         }
         const linked = await this.identityClient.getLinkedStudentIds(
           tenant.userId, schoolId, context,
@@ -267,11 +285,11 @@ export class InvoicesController {
           return { items: [], hasMore: false };
         }
         // Query per-student via GSI2 and merge results
-        return this.invoicesService.listForStudents(schoolId, linkedStudentIds, context, {
-          status, academicYear, billingSource, invoiceNumber: numberPrefix, gradeLevel,
+        return familyPage(await this.invoicesService.listForStudents(schoolId, linkedStudentIds, context, {
+          status, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel,
           limit: limit ? parseInt(limit, 10) : 50,
           cursor,
-        });
+        }));
       }
 
       if (scopedStudentId) {
@@ -289,14 +307,14 @@ export class InvoicesController {
     // grade is a filter, so it does not route to GSI14.
     if (gradeLevel && gradeLevel.trim() && !scopedStudentId && !nameTerm) {
       return this.invoicesService.listBySchoolAndGrade(schoolId, gradeLevel, context, {
-        status, academicYear, billingSource, invoiceNumber: numberPrefix,
+        status, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix,
         limit: limit ? parseInt(limit, 10) : 50,
         cursor,
       });
     }
 
     return this.invoicesService.list(schoolId, context, {
-      status, studentId: scopedStudentId, academicYear, billingSource, invoiceNumber: numberPrefix, gradeLevel,
+      status, studentId: scopedStudentId, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel,
       search: nameTerm,
       limit: limit ? parseInt(limit, 10) : 50,
       cursor,
@@ -719,6 +737,10 @@ export class InvoicesController {
     // Entity-level ownership enforcement
     await this.identityClient.enforceStudentOwnership(invoice.studentId, schoolId, context);
 
+    // Approver and terms hash are finance-staff provenance: anyone else gets the family view.
+    if (tenant.globalRole !== 'TenantAdmin' && (await this.identityClient.getFinanceAccess(schoolId, context)) !== 'staff') {
+      return forFamily(invoice);
+    }
     return invoice;
   }
 
@@ -744,9 +766,16 @@ export class InvoicesController {
     @Param('id') invoiceId: string,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
+    @Body() body?: { overrideAgreement?: unknown; overrideReason?: unknown },
   ): Promise<Invoice> {
     const context = buildRequestContext(tenant, req, schoolId);
-    return this.invoicesService.issue(schoolId, invoiceId, context);
+    // FIN-AG.7 — the bypass for a draft an active agreement now covers.
+    const opts = {
+      overrideAgreement: body?.overrideAgreement === true,
+      overrideReason: typeof body?.overrideReason === 'string' ? body.overrideReason.slice(0, 500) : undefined,
+    };
+    await this.assertCanOverrideAgreement(opts, tenant, schoolId, context);
+    return this.invoicesService.issue(schoolId, invoiceId, context, opts);
   }
 
   /**
