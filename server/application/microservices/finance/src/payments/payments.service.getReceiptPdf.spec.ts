@@ -211,12 +211,30 @@ describe('PaymentsService.getReceiptPdf (Sprint C.1.6)', () => {
       expect(renderReceiptToPdfBuffer).not.toHaveBeenCalled();
     });
 
-    it('400 when payment status is "refunded" (receipts only for completed payments)', async () => {
-      dynamoDBClient.getItem.mockResolvedValue(fixturePayment({ status: 'refunded' }));
+    it('a refunded payment renders its receipt, marked refunded', async () => {
+      dynamoDBClient.getItem.mockResolvedValue(fixturePayment({
+        status: 'refunded',
+        refunds: [{ id: 'r1', paymentId: PAYMENT_ID, amount: 100, reason: 'x', status: 'completed', refundedAt: '2026-05-02T00:00:00.000Z', createdAt: '2026-05-02T00:00:00.000Z' }],
+      }));
 
-      await expect(
-        service.getReceiptPdf(SCHOOL_ID, PAYMENT_ID, ctx),
-      ).rejects.toThrow(BadRequestException);
+      await service.getReceiptPdf(SCHOOL_ID, PAYMENT_ID, ctx);
+
+      expect(renderReceiptToPdfBuffer).toHaveBeenCalledWith(expect.objectContaining({
+        state: { status: 'refunded', refundedAmount: 100, refundedAt: '2026-05-02T00:00:00.000Z' },
+      }));
+    });
+
+    it('a voided payment renders its receipt; one cancelled before it was paid has none', async () => {
+      dynamoDBClient.getItem.mockResolvedValue(fixturePayment({
+        status: 'cancelled', metadata: { voidReason: 'keyed twice', voidedAt: '2026-05-03T00:00:00.000Z' },
+      }));
+      await service.getReceiptPdf(SCHOOL_ID, PAYMENT_ID, ctx);
+      expect(renderReceiptToPdfBuffer).toHaveBeenLastCalledWith(expect.objectContaining({
+        state: { status: 'cancelled', voidedAt: '2026-05-03T00:00:00.000Z', voidReason: 'keyed twice' },
+      }));
+
+      dynamoDBClient.getItem.mockResolvedValue(fixturePayment({ status: 'cancelled', receiptNumber: null }));
+      await expect(service.getReceiptPdf(SCHOOL_ID, PAYMENT_ID, ctx)).rejects.toThrow(BadRequestException);
     });
   });
 

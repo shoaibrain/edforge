@@ -53,7 +53,7 @@ describe('IdentityClientService.getStudentDirectoryBySchool', () => {
     expect(dir.get('s1')).toEqual({ fullName: 'ABISHEK KUMAR THAKUR', gradeLevel: '9' });
     // The middle name must survive the fallback path too — that is the whole
     // reason finance stopped trusting its own snapshot.
-    expect(dir.get('s2')).toEqual({ fullName: 'AAKASH THAPA KSHETRI', gradeLevel: '4' });
+    expect(dir.get('s2')).toEqual({ fullName: 'AAKASH THAPA KSHETRI', firstLastName: 'AAKASH KSHETRI', gradeLevel: '4' });
   });
 
   it('caches per tenant+school — a second call issues no new request', async () => {
@@ -100,5 +100,28 @@ describe('IdentityClientService.getStudentDirectoryBySchool', () => {
     expect(grades.get('s1')).toBe('9');
     // A student with no grade is simply absent, not mapped to ''.
     expect(grades.has('s2')).toBe(false);
+  });
+
+  it('pages to the end of the roster instead of stopping at the first 1,000', async () => {
+    const page = (from: number, n: number) => Array.from({ length: n }, (_, i) => ({ studentId: `s${from + i}`, fullName: `N ${from + i}` }));
+    httpClient.get
+      .mockResolvedValueOnce({ data: { items: page(0, 1000), hasMore: true, lastEvaluatedKey: 'c1' } })
+      .mockResolvedValueOnce({ data: { items: page(1000, 1000), hasMore: true, lastEvaluatedKey: 'c2' } })
+      .mockResolvedValueOnce({ data: { items: page(2000, 7), hasMore: false } });
+
+    const dir = await service.getStudentDirectoryBySchool(SCHOOL_ID, ctx());
+
+    expect(dir.size).toBe(2007);
+    expect(httpClient.get.mock.calls.map((c) => c[1].params.cursor)).toEqual([undefined, 'c1', 'c2']);
+  });
+
+  it('a failure part-way through returns an empty map, not a partial roster, and is not cached', async () => {
+    httpClient.get
+      .mockResolvedValueOnce({ data: { items: [{ studentId: 's1', fullName: 'A B' }], hasMore: true, lastEvaluatedKey: 'c1' } })
+      .mockRejectedValueOnce(new Error('academics unreachable'));
+    expect((await service.getStudentDirectoryBySchool(SCHOOL_ID, ctx())).size).toBe(0);
+
+    httpClient.get.mockResolvedValueOnce({ data: { items: [{ studentId: 's1', fullName: 'A B' }], hasMore: true } });
+    expect((await service.getStudentDirectoryBySchool(SCHOOL_ID, ctx())).size).toBe(0);
   });
 });

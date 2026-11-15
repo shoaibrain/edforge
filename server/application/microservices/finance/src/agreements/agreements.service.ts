@@ -28,6 +28,9 @@ import {
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { queryGSIMatches } from '../common/services/query-gsi-matches';
+import { matchStudents, searchableStudents } from '../common/search/finance-search';
+import { searchTerm } from '@app/common-utils';
 import { FinanceEventsService } from '../common/services/finance-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { FeeStructuresService } from '../fee-structures/fee-structures.service';
@@ -335,12 +338,11 @@ export class AgreementsService {
   /**
    * School-scoped agreement list (GSI1, key-level status prefix).
    *
-   * CLIENT CONTRACT (round-3 C5, review NOTE-A): pages filtered by
-   * `status=active` or `status=expired` are POST-filtered after the key
-   * query (lazy expiry — see the NOTE-A comment below), so a page can come
-   * back SHORT or even EMPTY while `hasMore: true`. Clients must keep
-   * following `lastEvaluatedKey` until `hasMore: false` — an empty page is
-   * NOT the end of the list.
+   * `status=active` / `status=expired` (lazy expiry — see NOTE-A below) and
+   * `search` (a student name or number, matched on the school roster against
+   * the agreement's students) are in-memory predicates read through
+   * common-utils `queryMatches`, so a page fills to `limit`; `partial` marks
+   * a page cut short by the read budget.
    */
   async list(
     schoolId: string,
@@ -348,12 +350,24 @@ export class AgreementsService {
     options: {
       status?: AgreementStatus;
       familyId?: string;
+      search?: string;
       limit?: number;
       cursor?: string;
     } = {},
-  ): Promise<{ items: BillingAgreement[]; lastEvaluatedKey?: string; hasMore: boolean }> {
+  ): Promise<{ items: BillingAgreement[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+    const term = searchTerm(options.search);
+    const matched = term
+      ? new Set(matchStudents(
+        await searchableStudents(
+          () => this.identityClient.getStudentDirectoryBySchool(schoolId, context),
+          this.dynamoDBClient, client, context.tenantId, schoolId,
+        ),
+        term,
+      ))
+      : undefined;
+    if (matched && matched.size === 0) return { items: [], hasMore: false };
 
     // Status filter is key-level (gsi1sk = AGREEMENT#{status}#{effectiveFrom}).
     // Review NOTE-A: 'expired' is lazy/display-only — rows past effectiveTo
@@ -375,30 +389,19 @@ export class AgreementsService {
       filterValues[':familyId'] = options.familyId;
     }
 
-    const result = await this.dynamoDBClient.queryGSI<BillingAgreementEntity>(
-      client,
-      'GSI1',
-      gsi1pk,
+    const presented = options.status === 'active' || options.status === 'expired' ? options.status : undefined;
+    const result = await queryGSIMatches<BillingAgreementEntity>(this.dynamoDBClient, client, 'GSI1', gsi1pk, {
       skPrefix,
-      'begins_with',
-      filterParts.join(' AND '),
-      filterValues,
-      undefined,
-      options.limit || 50,
-      true,
-      decodeCursor(options.cursor),
-    );
+      filterExpression: filterParts.join(' AND '),
+      expressionAttributeValues: filterValues,
+      match: (entity) =>
+        (!presented || billingAgreementEntityToDto(entity).status === presented) &&
+        (!matched || (entity.studentIds ?? []).some((id) => matched.has(id))),
+      limit: options.limit || 50,
+      cursor: options.cursor,
+    });
 
-    let items = result.items.map((entity) => billingAgreementEntityToDto(entity));
-    if (options.status === 'active' || options.status === 'expired') {
-      items = items.filter((dto) => dto.status === options.status);
-    }
-
-    return {
-      items,
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
-    };
+    return { ...result, items: result.items.map((entity) => billingAgreementEntityToDto(entity)) };
   }
 
   /**

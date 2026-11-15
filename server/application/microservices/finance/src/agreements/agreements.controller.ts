@@ -79,11 +79,14 @@ export class AgreementsController {
     @Query('cursor') cursor: string | undefined,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
-  ): Promise<{ items: BillingAgreement[]; lastEvaluatedKey?: string; hasMore: boolean }> {
+    // A student name or number; matches agreements naming that student.
+    @Query('search') search?: string,
+  ): Promise<{ items: BillingAgreement[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
     const context = buildRequestContext(tenant, req, schoolId);
     return this.agreementsService.list(schoolId, context, {
       status,
       familyId,
+      search,
       limit: limit ? parseInt(limit, 10) : 50,
       cursor,
     });

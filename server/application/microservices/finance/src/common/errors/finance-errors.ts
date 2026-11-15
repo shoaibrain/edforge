@@ -35,6 +35,8 @@ export const FinanceErrors = {
   PAYMENT_EXCEEDS_ALLOCATABLE: 'PAYMENT_EXCEEDS_ALLOCATABLE',
   PAYMENT_CURRENCY_MISMATCH: 'PAYMENT_CURRENCY_MISMATCH',
   PAYMENT_VOID_NOT_COMPLETED: 'PAYMENT_VOID_NOT_COMPLETED',
+  /** A receipt was asked for a payment that never completed (pending, failed, or cancelled unpaid). */
+  RECEIPT_NOT_AVAILABLE: 'RECEIPT_NOT_AVAILABLE',
   PAYMENT_IDEMPOTENCY_KEY_VOIDED: 'PAYMENT_IDEMPOTENCY_KEY_VOIDED',
   /** FIN-3.9 / FIN-3.4 / FIN-3.6: an idempotency key reused for a different request. */
   IDEMPOTENCY_KEY_REUSED: 'IDEMPOTENCY_KEY_REUSED',

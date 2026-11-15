@@ -40,22 +40,21 @@ export class StudentAccountsController {
     @Param('schoolId') schoolId: string,
     /**
      * Resolves THIS student's account by key — one GetItem, independent of
-     * page size and alphabetical position. Callers that hold a studentId
-     * should use it rather than `searchTerm`, which only filters the rows
-     * already fetched for the current page.
+     * page size and alphabetical position.
      */
     @Query('studentId') studentId: string,
-    @Query('searchTerm') searchTerm: string,
     @Query('hasOutstandingBalance') hasOutstandingBalance: string,
     @Query('limit') limit: string,
     @Query('cursor') cursor: string,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
-  ): Promise<{ items: BillingAccount[]; lastEvaluatedKey?: string; hasMore: boolean }> {
+    /** Student name or student number (at least two characters); pages through every match. */
+    @Query('search') search?: string,
+  ): Promise<{ items: BillingAccount[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
     const context = buildRequestContext(tenant, req, schoolId);
     return this.studentAccountsService.list(schoolId, context, {
       studentId: studentId || undefined,
-      searchTerm,
+      search,
       hasOutstandingBalance: hasOutstandingBalance === 'true' ? true : undefined,
       limit: limit ? parseInt(limit, 10) : 50,
       cursor,

@@ -173,11 +173,21 @@ describe('getReceipt — multi-target JSON breakdown (FB-4.5)', () => {
     await expect(service.getReceipt(SCHOOL_ID, PAYMENT_ID, ctx)).rejects.toThrow(NotFoundException);
   });
 
-  it('still 400s for non-completed multi payments (shared guard)', async () => {
+  it('still 400s for a multi payment that never completed (shared guard)', async () => {
     const r = rows();
-    r.set(`PAYMENT#${SCHOOL_ID}#${PAYMENT_ID}`, multiPaymentEntity({ status: 'cancelled' }));
+    r.set(`PAYMENT#${SCHOOL_ID}#${PAYMENT_ID}`, multiPaymentEntity({ status: 'pending', receiptNumber: null }));
     const { service } = buildService(r);
     await expect(service.getReceipt(SCHOOL_ID, PAYMENT_ID, ctx)).rejects.toThrow(BadRequestException);
+  });
+
+  it('a voided multi payment has a receipt that says so', async () => {
+    const r = rows();
+    r.set(`PAYMENT#${SCHOOL_ID}#${PAYMENT_ID}`, multiPaymentEntity({
+      status: 'cancelled', metadata: { voidReason: 'wrong family', voidedAt: '2026-05-03T00:00:00.000Z' },
+    }));
+    const { service } = buildService(r);
+    const receipt = await service.getReceipt(SCHOOL_ID, PAYMENT_ID, ctx);
+    expect(receipt).toMatchObject({ status: 'cancelled', voidedAt: '2026-05-03T00:00:00.000Z', voidReason: 'wrong family' });
   });
 
   it('review F3 — multi-target ownership targets: EVERY DISTINCT target studentId, in application order', async () => {

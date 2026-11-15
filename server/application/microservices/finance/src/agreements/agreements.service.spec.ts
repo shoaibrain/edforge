@@ -690,6 +690,28 @@ describe('AgreementsService.list', () => {
       expect(ddb.queryGSI.mock.calls[0][3]).toBe('AGREEMENT#');
       expect(result.items.map((i) => i.status).sort()).toEqual(['active', 'expired']);
     });
+
+    it('search keeps the agreements naming a matching student; no matching student reads nothing', async () => {
+      const other = '99999999-9999-4999-8999-999999999999';
+      const ddb = makeMockDdb({
+        queryGSI: jest.fn().mockResolvedValue({
+          items: [inTerm(), makeAgreementEntity({ agreementId: 'ag-other', studentIds: [other], gsi1sk: 'AGREEMENT#active#x' })],
+          hasMore: false,
+        }),
+      });
+      const identity = makeMockIdentity({
+        getStudentDirectoryBySchool: jest.fn().mockResolvedValue(new Map([
+          [STUDENT_A, { fullName: 'Sita Adhikari' }],
+          [other, { fullName: 'Hari Thapa' }],
+        ])),
+      });
+      const { svc } = makeService({ ddb, identity });
+
+      expect((await svc.list(SCHOOL, ctx, { search: 'adhikari' })).items.map((i) => i.id)).toEqual(['ag-live']);
+      ddb.queryGSI.mockClear();
+      expect(await svc.list(SCHOOL, ctx, { search: 'nobody' })).toEqual({ items: [], hasMore: false });
+      expect(ddb.queryGSI).not.toHaveBeenCalled();
+    });
   });
 });
 
