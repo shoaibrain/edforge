@@ -43,8 +43,10 @@ const ctx = {
   jwtToken: 'jwt-x',
 } as any;
 
-const FUTURE_FROM = '2099-01-01';
-const FUTURE_TO = '2099-12-31';
+// Next calendar year: inside the AG-D8 date rules whenever the suite runs.
+const NEXT_YEAR = new Date().getUTCFullYear() + 1;
+const FUTURE_FROM = `${NEXT_YEAR}-01-01`;
+const FUTURE_TO = `${NEXT_YEAR}-12-31`;
 
 function makeCreateDto(overrides: Partial<CreateBillingAgreementDto> = {}): CreateBillingAgreementDto {
   return {
@@ -145,6 +147,7 @@ function makeMockIdentity(overrides: Record<string, unknown> = {}) {
       gradeLevel: '5',
     }),
     getStudentFamily: jest.fn().mockResolvedValue({ family: { id: FAMILY } }),
+    getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
     ...overrides,
   } as any;
 }
@@ -231,8 +234,8 @@ describe('assertAgreementInvariants — server-side re-assert (FB-2.3)', () => {
     expect(() =>
       assertAgreementInvariants({
         ...makeCreateDto(),
-        effectiveFrom: '2099-12-31',
-        effectiveTo: '2099-01-01',
+        effectiveFrom: `${NEXT_YEAR}-12-31`,
+        effectiveTo: `${NEXT_YEAR}-01-01`,
       } as any),
     ).toThrow(BadRequestException);
   });
@@ -452,8 +455,8 @@ describe('AgreementsService.create', () => {
         schoolId: SCHOOL,
         studentId: STUDENT_A,
         status: 'draft',
-        effectiveFrom: '2099-03-01',
-        effectiveTo: '2099-06-30',
+        effectiveFrom: `${NEXT_YEAR}-03-01`,
+        effectiveTo: `${NEXT_YEAR}-06-30`,
         ...overrides,
       };
     }
@@ -503,19 +506,19 @@ describe('AgreementsService.create', () => {
 
     it('allows disjoint windows', async () => {
       const { promise } = await createWith(
-        [pointerFor({ effectiveFrom: '2099-01-01', effectiveTo: '2099-01-31' })],
-        { from: '2099-02-01', to: '2099-03-01' },
+        [pointerFor({ effectiveFrom: `${NEXT_YEAR}-01-01`, effectiveTo: `${NEXT_YEAR}-01-31` })],
+        { from: `${NEXT_YEAR}-02-01`, to: `${NEXT_YEAR}-03-01` },
       );
       await expect(promise).resolves.toBeDefined();
     });
 
     it('review F8 — touching windows (shared boundary day) NOW conflict (closed [from..to] intervals, matching the resolver)', async () => {
       // Existing ends exactly where the new one starts — both windows
-      // are billable ON 2099-02-01 (the resolver's date bound is closed),
+      // are billable ON the shared day (the resolver's date bound is closed),
       // so the overlap check is closed/inclusive too.
       const { promise } = await createWith(
-        [pointerFor({ effectiveFrom: '2099-01-01', effectiveTo: '2099-02-01' })],
-        { from: '2099-02-01', to: '2099-03-01' },
+        [pointerFor({ effectiveFrom: `${NEXT_YEAR}-01-01`, effectiveTo: `${NEXT_YEAR}-02-01` })],
+        { from: `${NEXT_YEAR}-02-01`, to: `${NEXT_YEAR}-03-01` },
       );
       await expect(promise).rejects.toThrow(ConflictException);
     });
@@ -856,7 +859,7 @@ describe('AgreementsService.update', () => {
     await svc.update(
       SCHOOL,
       'ag-1',
-      { version: 1, effectiveTo: '2099-11-30' } as any,
+      { version: 1, effectiveTo: `${NEXT_YEAR}-11-30` } as any,
       ctx,
     );
 
@@ -864,7 +867,7 @@ describe('AgreementsService.update', () => {
     expect(items).toHaveLength(3); // agreement + 2 pointer rewrites
     const pointerPuts = items.filter((i: any) => i.Put?.Item?.entityType === 'AGREEMENT_MEMBER');
     for (const p of pointerPuts) {
-      expect(p.Put.Item.gsi2sk).toBe('AGREEMENT#draft#2099-11-30');
+      expect(p.Put.Item.gsi2sk).toBe(`AGREEMENT#draft#${NEXT_YEAR}-11-30`);
     }
   });
 
@@ -980,7 +983,7 @@ describe('AgreementsService.activate', () => {
     }
   });
 
-  it('400s AGREEMENT_TERM_EXPIRED when effectiveTo is already past', async () => {
+  it('400s AGREEMENT_ALREADY_ENDED when effectiveTo is already past', async () => {
     const { svc } = makeService({
       ddb: activatableDdb({ effectiveFrom: '2020-01-01', effectiveTo: '2020-12-31' }),
     });
@@ -988,7 +991,7 @@ describe('AgreementsService.activate', () => {
       await svc.activate(SCHOOL, 'ag-1', { version: 1 } as any, ctx);
       fail('expected BadRequestException');
     } catch (e: any) {
-      expect(e.getResponse().code).toBe(FinanceErrors.AGREEMENT_TERM_EXPIRED);
+      expect(e.getResponse().code).toBe(FinanceErrors.AGREEMENT_ALREADY_ENDED);
     }
   });
 
@@ -1054,8 +1057,8 @@ describe('AgreementsService.activate', () => {
       schoolId: SCHOOL,
       status: 'issued',
       grandTotal: 12000,
-      issuedDate: '2099-02-01',
-      dueDate: '2099-03-01',
+      issuedDate: `${NEXT_YEAR}-02-01`,
+      dueDate: `${NEXT_YEAR}-03-01`,
       lineItems: [
         { feeStructureId: 'fs-1', feeType: 'tuition', description: 'Tuition', amount: 12000 },
       ],
@@ -1694,5 +1697,117 @@ describe('AgreementsService.getVersionHistory', () => {
 
     expect(history.map((h) => h.version)).toEqual([1, 2]);
     expect(history[0].status).toBe('superseded');
+  });
+});
+
+describe('FIN-AG.1 — agreement date rules on create, amend, version and activate', () => {
+  const FAR_FROM = `${NEXT_YEAR + 2}-03-01`;
+  const FAR_TO = `${NEXT_YEAR + 2}-12-31`;
+
+  const responseOf = async (p: Promise<unknown>) => {
+    try {
+      await p;
+    } catch (e: any) {
+      return { status: e.getStatus(), body: e.getResponse() };
+    }
+    throw new Error('expected a refusal');
+  };
+
+  it.each([
+    ['a BS date typed as AD', '2083-07-23', '2083-12-30', 'AGREEMENT_DATE_OUT_OF_RANGE'],
+    ['from after to', `${NEXT_YEAR}-06-30`, `${NEXT_YEAR}-01-01`, 'AGREEMENT_DATE_ORDER'],
+    ['a term over 400 days', `${NEXT_YEAR}-01-01`, `${NEXT_YEAR + 1}-03-31`, 'AGREEMENT_TERM_TOO_LONG'],
+    ['a term already ended', '2020-01-01', '2020-12-31', 'AGREEMENT_ALREADY_ENDED'],
+  ])('create refuses %s with 400 and writes nothing', async (_label, from, to, code) => {
+    const ddb = makeMockDdb();
+    const { svc } = makeService({ ddb });
+    const { status, body } = await responseOf(
+      svc.create(SCHOOL, makeCreateDto({ effectiveFrom: from, effectiveTo: to }), ctx),
+    );
+    expect(status).toBe(400);
+    expect(body).toMatchObject({ code, message: expect.any(String), effectiveFrom: from, effectiveTo: to });
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('create holds a date more than two years out until acknowledged', async () => {
+    const ddb = makeMockDdb();
+    const { svc } = makeService({ ddb });
+    const dto = makeCreateDto({ effectiveFrom: FAR_FROM, effectiveTo: FAR_TO });
+    const { status, body } = await responseOf(svc.create(SCHOOL, dto, ctx));
+    expect(status).toBe(409);
+    expect(body).toMatchObject({
+      code: 'AGREEMENT_DATE_WARNING',
+      warnings: expect.arrayContaining([
+        expect.objectContaining({ code: 'AGREEMENT_DATE_FAR_FROM_TODAY', field: 'effectiveTo', date: FAR_TO }),
+      ]),
+    });
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+
+    await expect(svc.create(SCHOOL, { ...dto, acknowledgeDateWarning: true }, ctx)).resolves.toMatchObject({ status: 'draft' });
+    const stored = ddb.transactWrite.mock.calls[0][1][0].Put.Item;
+    expect(stored).not.toHaveProperty('acknowledgeDateWarning');
+  });
+
+  it("dates by the school's day, from the tenant timezone", async () => {
+    const identity = makeMockIdentity();
+    const { svc } = makeService({ identity });
+    await svc.create(SCHOOL, makeCreateDto(), ctx);
+    expect(identity.getTenantTimezone).toHaveBeenCalled();
+  });
+
+  it('activation re-checks the STORED dates: a BS-dated draft cannot activate', async () => {
+    const ddb = makeMockDdb({
+      getItem: jest.fn().mockResolvedValue(makeAgreementEntity({ effectiveFrom: '2082-04-01', effectiveTo: '2083-03-31' })),
+    });
+    const { svc } = makeService({ ddb });
+    const { status, body } = await responseOf(svc.activate(SCHOOL, 'ag-1', { version: 1 } as any, ctx));
+    expect(status).toBe(400);
+    expect(body.code).toBe('AGREEMENT_DATE_OUT_OF_RANGE');
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('activation of a far-dated draft needs acknowledgeDateWarning', async () => {
+    const ddb = makeMockDdb({
+      getItem: jest.fn().mockResolvedValue(makeAgreementEntity({ effectiveFrom: FAR_FROM, effectiveTo: FAR_TO })),
+    });
+    const { svc } = makeService({ ddb });
+    expect((await responseOf(svc.activate(SCHOOL, 'ag-1', { version: 1 } as any, ctx))).body.code).toBe('AGREEMENT_DATE_WARNING');
+    await expect(svc.activate(SCHOOL, 'ag-1', { version: 1, acknowledgeDateWarning: true } as any, ctx)).resolves.toMatchObject({
+      status: 'active',
+    });
+  });
+
+  it('a draft edit that changes a date is checked against the merged term', async () => {
+    const ddb = makeMockDdb({ getItem: jest.fn().mockResolvedValue(makeAgreementEntity()) });
+    const { svc } = makeService({ ddb });
+    const { body } = await responseOf(
+      svc.update(SCHOOL, 'ag-1', { version: 1, effectiveTo: `${NEXT_YEAR + 1}-06-30` } as any, ctx),
+    );
+    expect(body.code).toBe('AGREEMENT_TERM_TOO_LONG');
+    expect(body.termDays).toBeGreaterThan(400);
+  });
+
+  it('a title edit on an already mis-dated row is not refused (FIN-AG.3 reports it)', async () => {
+    const ddb = makeMockDdb({
+      getItem: jest.fn().mockResolvedValue(makeAgreementEntity({ effectiveFrom: '2082-04-01', effectiveTo: '2083-03-31' })),
+    });
+    const { svc } = makeService({ ddb });
+    await expect(svc.update(SCHOOL, 'ag-1', { version: 1, title: 'Renamed' } as any, ctx)).resolves.toMatchObject({
+      title: 'Renamed',
+    });
+  });
+
+  it('a financial re-version of an active mis-dated row is refused, even without a date change', async () => {
+    const ddb = makeMockDdb({
+      getItem: jest.fn().mockResolvedValue(
+        makeAgreementEntity({ status: 'active', effectiveFrom: '2082-04-01', effectiveTo: '2083-03-31' }),
+      ),
+    });
+    const { svc } = makeService({ ddb });
+    const { body } = await responseOf(
+      svc.update(SCHOOL, 'ag-1', { version: 1, billingFrequency: 'monthly' } as any, ctx),
+    );
+    expect(body.code).toBe('AGREEMENT_DATE_OUT_OF_RANGE');
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
   });
 });

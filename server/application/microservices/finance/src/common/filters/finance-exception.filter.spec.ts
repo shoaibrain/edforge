@@ -73,6 +73,15 @@ describe('FinanceExceptionFilter', () => {
     }
   });
 
+  it('counts a validation-pipe refusal whose issue names a finance code (FIN-AG.1)', () => {
+    const exception = new BadRequestException({
+      statusCode: 400,
+      message: 'Validation failed',
+      errors: [{ code: 'custom', path: ['effectiveFrom'], message: 'm', params: { code: 'AGREEMENT_DATE_OUT_OF_RANGE' } }],
+    });
+    expect(financeErrorCode(exception)).toBe('AGREEMENT_DATE_OUT_OF_RANGE');
+  });
+
   it('builds a stable record', () => {
     expect(JSON.parse(domainErrorEmf('INVOICE_NOT_FOUND', 404, 1_700_000_000_000))).toEqual({
       _aws: {

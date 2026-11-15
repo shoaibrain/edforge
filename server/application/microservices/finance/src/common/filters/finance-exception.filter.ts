@@ -1,5 +1,5 @@
 import { ArgumentsHost, Catch, HttpException } from '@nestjs/common';
-import { GlobalExceptionFilter } from '@app/exceptions';
+import { GlobalExceptionFilter, zodIssueDomainCode } from '@app/exceptions';
 import { FinanceErrors } from '../errors/finance-errors';
 
 export const FINANCE_METRIC_NAMESPACE = 'EdForge/Finance';
@@ -13,7 +13,8 @@ export function financeErrorCode(exception: unknown): string | undefined {
   if (!(exception instanceof HttpException)) return undefined;
   const body = exception.getResponse();
   if (typeof body !== 'object' || body === null) return undefined;
-  const code = (body as { code?: unknown }).code;
+  const { code: own, errors } = body as { code?: unknown; errors?: unknown };
+  const code = typeof own === 'string' ? own : zodIssueDomainCode(errors)?.code;
   return typeof code === 'string' && KNOWN_CODES.has(code) ? code : undefined;
 }
 

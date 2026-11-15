@@ -28,6 +28,7 @@ import { z } from 'zod';
 import { feeTypeEnum, feeFrequencyEnum, currencyEnum } from './common';
 import { statusHistoryEntrySchema } from './invoice.schema';
 import { uuidSchema, dateSchema } from '../common';
+import { gregorianToBs } from '../../utils/bikram-sambat';
 
 // ============================================================================
 // ENUMS
@@ -325,6 +326,152 @@ const termDatesInvariant = (
 };
 
 // ============================================================================
+// AGREEMENT DATE RULES (FIN-AG.1, AG-D8)
+// ============================================================================
+
+/** Longest accepted term, both ends counted. Fees are re-approved yearly. */
+export const AGREEMENT_MAX_TERM_DAYS = 400;
+/** Dates further than this from the school's today need `acknowledgeDateWarning: true`. */
+export const AGREEMENT_DATE_WARNING_YEARS = 2;
+
+export type AgreementDateRefusalCode =
+  | 'AGREEMENT_DATE_OUT_OF_RANGE'
+  | 'AGREEMENT_DATE_ORDER'
+  | 'AGREEMENT_TERM_TOO_LONG'
+  | 'AGREEMENT_ALREADY_ENDED';
+
+export interface AgreementDateRefusal {
+  code: AgreementDateRefusalCode;
+  field: 'effectiveFrom' | 'effectiveTo';
+  message: string;
+  /** AGREEMENT_TERM_TOO_LONG only: the term's length, both ends counted. */
+  termDays?: number;
+}
+
+export interface AgreementDateWarning {
+  code: 'AGREEMENT_DATE_FAR_FROM_TODAY';
+  field: 'effectiveFrom' | 'effectiveTo';
+  date: string;
+  /** The school's today the date was compared with. */
+  today: string;
+  message: string;
+}
+
+const DAY_MS = 86_400_000;
+
+function utcDay(date: string): number | undefined {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return undefined;
+  const [y, m, d] = date.split('-').map(Number);
+  const t = Date.UTC(y, m - 1, d);
+  const back = new Date(t);
+  return back.getUTCFullYear() === y && back.getUTCMonth() === m - 1 && back.getUTCDate() === d ? t : undefined;
+}
+
+function convertsToBs(date: string): boolean {
+  try {
+    gregorianToBs(date);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function shiftYears(date: string, years: number): string {
+  const t = new Date(utcDay(date)!);
+  t.setUTCFullYear(t.getUTCFullYear() + years);
+  return t.toISOString().slice(0, 10);
+}
+
+/**
+ * The first hard date rule an agreement term breaks, or undefined. `today`
+ * (the school's calendar day) enables the "already ended" rule; without it
+ * only the rules that need no clock run (the schema refinement).
+ *
+ * A date must be a real calendar day the BS converter supports: that is what
+ * catches a BS date typed into the AD field (BS 2083 read as AD 2083).
+ */
+export function agreementDateRefusal(
+  a: { effectiveFrom?: string; effectiveTo?: string },
+  today?: string,
+): AgreementDateRefusal | undefined {
+  for (const field of ['effectiveFrom', 'effectiveTo'] as const) {
+    const date = a[field];
+    if (date === undefined) continue;
+    if (utcDay(date) === undefined || !convertsToBs(date)) {
+      return {
+        code: 'AGREEMENT_DATE_OUT_OF_RANGE',
+        field,
+        message:
+          `${field} ${date} is not a date the school calendar supports. ` +
+          'Dates are AD (Gregorian); a Bikram Sambat date must be converted first.',
+      };
+    }
+  }
+  const { effectiveFrom, effectiveTo } = a;
+  if (effectiveFrom === undefined || effectiveTo === undefined) return undefined;
+  if (effectiveFrom >= effectiveTo) {
+    return {
+      code: 'AGREEMENT_DATE_ORDER',
+      field: 'effectiveTo',
+      message: `effectiveFrom (${effectiveFrom}) must be strictly before effectiveTo (${effectiveTo}).`,
+    };
+  }
+  const termDays = (utcDay(effectiveTo)! - utcDay(effectiveFrom)!) / DAY_MS + 1;
+  if (termDays > AGREEMENT_MAX_TERM_DAYS) {
+    return {
+      code: 'AGREEMENT_TERM_TOO_LONG',
+      field: 'effectiveTo',
+      termDays,
+      message: `The term is ${termDays} days; an agreement covers at most ${AGREEMENT_MAX_TERM_DAYS} days.`,
+    };
+  }
+  if (today !== undefined && effectiveTo < today) {
+    return {
+      code: 'AGREEMENT_ALREADY_ENDED',
+      field: 'effectiveTo',
+      message: `The term ended on ${effectiveTo}, before today (${today}).`,
+    };
+  }
+  return undefined;
+}
+
+/** Dates more than AGREEMENT_DATE_WARNING_YEARS from the school's today. Not a refusal. */
+export function agreementDateWarnings(
+  a: { effectiveFrom: string; effectiveTo: string },
+  today: string,
+): AgreementDateWarning[] {
+  const earliest = shiftYears(today, -AGREEMENT_DATE_WARNING_YEARS);
+  const latest = shiftYears(today, AGREEMENT_DATE_WARNING_YEARS);
+  return (['effectiveFrom', 'effectiveTo'] as const)
+    .filter((field) => a[field] < earliest || a[field] > latest)
+    .map((field) => ({
+      code: 'AGREEMENT_DATE_FAR_FROM_TODAY' as const,
+      field,
+      date: a[field],
+      today,
+      message: `${field} ${a[field]} is more than ${AGREEMENT_DATE_WARNING_YEARS} years from today (${today}).`,
+    }));
+}
+
+const termDatePlausibility = (
+  a: { effectiveFrom?: string; effectiveTo?: string },
+  ctx: z.RefinementCtx,
+): void => {
+  const refusal = agreementDateRefusal(a);
+  if (refusal) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: [refusal.field],
+      message: refusal.message,
+      params: { code: refusal.code },
+    });
+  }
+};
+
+/** Re-submit with `true` after showing the operator the `AGREEMENT_DATE_WARNING` list. */
+const acknowledgeDateWarningSchema = z.boolean().optional();
+
+// ============================================================================
 // SHARED FIELD SCHEMAS
 // ============================================================================
 
@@ -425,9 +572,10 @@ export const createBillingAgreementSchema = z
     effectiveFrom: dateSchema,
     effectiveTo: dateSchema,
     notes: z.string().max(500).optional(),
+    acknowledgeDateWarning: acknowledgeDateWarningSchema,
   })
   .superRefine((dto, ctx) => {
-    termDatesInvariant(dto, ctx);
+    termDatePlausibility(dto, ctx);
     agreementTermsInvariants(dto, ctx);
   });
 
@@ -467,11 +615,10 @@ export const updateBillingAgreementSchema = z
     effectiveTo: dateSchema.optional(),
     notes: z.string().max(500).optional(),
     version: z.number().int().min(1),
+    acknowledgeDateWarning: acknowledgeDateWarningSchema,
   })
   .superRefine((dto, ctx) => {
-    if (dto.effectiveFrom !== undefined && dto.effectiveTo !== undefined) {
-      termDatesInvariant({ effectiveFrom: dto.effectiveFrom, effectiveTo: dto.effectiveTo }, ctx);
-    }
+    termDatePlausibility(dto, ctx);
 
     if ((dto.agreementType === undefined) !== (dto.terms === undefined)) {
       ctx.addIssue({
