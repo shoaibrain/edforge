@@ -9,6 +9,7 @@
  * GSI1SK: PAYMENT#{status}#{paidAt}
  * GSI2PK: TENANT#{tid}#STUDENT#{studentId} (via account lookup)
  * GSI2SK: PAYMENT#{createdAt}
+ * GSI3PK: TENANT#{tid}#SCHOOL#{schoolId}, GSI3SK: RECEIPT#{receiptNumber} (once completed)
  *
  * EPIC-FB FB-4.1/FB-4.4 — GSI2 is SINGLE-STUDENT-OR-ABSENT (epic §3.4
  * pt 2): a multi-target family payment (≥2 invoice applications, no
@@ -171,6 +172,9 @@ export interface PaymentEntity extends BaseEntity {
    */
   gsi14pk?: string;
   gsi14sk?: string;
+  /** Receipt-number lookup: set with `receiptNumber` when the payment completes. */
+  gsi3pk?: string;
+  gsi3sk?: string;
 }
 
 /**

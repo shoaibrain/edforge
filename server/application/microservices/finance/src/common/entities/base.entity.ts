@@ -8,7 +8,8 @@
  *
  * GSI1 (School-scoped): GSI1PK=TENANT#{tid}#SCHOOL#{schoolId}, GSI1SK={entityType}#{sortValue}
  * GSI2 (Student-centric): GSI2PK=TENANT#{tid}#STUDENT#{studentId}, GSI2SK={entityType}#{date/reference}
- * GSI3 (Invoice number lookup): GSI3PK=TENANT#{tid}#SCHOOL#{schoolId}, GSI3SK=INVNUM#{invoiceNumber}
+ * GSI3 (Number lookup): GSI3PK=TENANT#{tid}#SCHOOL#{schoolId}, GSI3SK=INVNUM#{invoiceNumber} (invoices)
+ *   or RECEIPT#{receiptNumber} (payments with a receipt)
  */
 
 export interface BaseEntity {
@@ -281,6 +282,14 @@ export const GSIKeyBuilder = {
   /** GSI3SK: Invoice number */
   invoiceNumber: (invoiceNumber: string): string =>
     `INVNUM#${invoiceNumber}`,
+
+  /**
+   * GSI3SK of a payment with a receipt number, under the same school-scoped
+   * GSI3PK as invoice numbers. Written when the payment completes; receipt
+   * number search is a prefix query on it.
+   */
+  receiptNumber: (receiptNumber: string): string =>
+    `RECEIPT#${receiptNumber}`,
 
   /**
    * Sprint A.3 — GSI14PK: school + gradeLevel scope.
