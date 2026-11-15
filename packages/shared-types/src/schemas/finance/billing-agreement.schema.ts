@@ -529,6 +529,10 @@ export const billingAgreementResponseSchema = z
     version: z.number().int().min(1),
     versionParentId: uuidSchema.optional(),
     approvedBy: z.string().optional(),
+    /** FIN-AG.9 — when `approvedBy` approved these terms. */
+    approvedAt: z.string().optional(),
+    /** FIN-AG.9 — chain position of the terms: 1 at activation, +1 per financial re-version; a title edit keeps it. */
+    termsVersion: z.number().int().min(1).optional(),
     notes: z.string().optional(),
 
     // P1d — `isActive` (soft-delete flag) is intentionally NOT in the

@@ -5,7 +5,7 @@
  */
 
 import type { BillingAgreement } from '@aibrains/shared-types';
-import { BillingAgreementEntity } from '../entities/billing-agreement.entity';
+import { agreementTermsVersionOf, BillingAgreementEntity } from '../entities/billing-agreement.entity';
 
 export function billingAgreementEntityToDto(
   entity: BillingAgreementEntity,
@@ -38,6 +38,8 @@ export function billingAgreementEntityToDto(
     version: entity.version,
     ...(entity.versionParentId !== undefined && { versionParentId: entity.versionParentId }),
     ...(entity.approvedBy !== undefined && { approvedBy: entity.approvedBy }),
+    ...(entity.approvedAt !== undefined && { approvedAt: entity.approvedAt }),
+    termsVersion: agreementTermsVersionOf(entity),
     ...(entity.notes !== undefined && { notes: entity.notes }),
     statusHistory: entity.statusHistory ?? [],
     createdBy: entity.createdBy,

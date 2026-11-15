@@ -63,7 +63,7 @@ import {
 import type { BillingAccountEntity } from '../common/entities/billing-account.entity';
 import type { DiscountRuleEntity } from '../common/entities/discount-rule.entity';
 import type { BillingAgreementEntity } from '../common/entities/billing-agreement.entity';
-import { createAgreementTermLockEntity } from '../common/entities/billing-agreement.entity';
+import { agreementTermsHash, agreementTermsVersionOf, createAgreementTermLockEntity } from '../common/entities/billing-agreement.entity';
 import type {
   Invoice,
   CreateChargeAdjustmentDto,
@@ -146,6 +146,13 @@ interface AgreementPricingPlan {
   agreementLines: InvoiceLineItemData[];
   /** FIN-AG.5 — the term-lock suffix: `undefined` (whole term) for fixed_total, the fee types for per_student. */
   lockFeeTypes?: string[];
+  /** FIN-AG.9 — pinned on the invoice. */
+  provenance: {
+    agreementTermsVersion: number;
+    agreementTermsHash: string;
+    agreementApprovedBy?: string;
+    agreementApprovedAt?: string;
+  };
 }
 
 /**
@@ -1209,6 +1216,12 @@ export class InvoicesService {
         coveredFeeTypes,
         agreementLines,
         ...(agreement.terms.agreementType === 'per_student' ? { lockFeeTypes: coveredFeeTypes } : {}),
+        provenance: {
+          agreementTermsVersion: agreementTermsVersionOf(agreement),
+          agreementTermsHash: agreementTermsHash(agreement),
+          ...(agreement.approvedBy ? { agreementApprovedBy: agreement.approvedBy } : {}),
+          ...(agreement.approvedAt ? { agreementApprovedAt: agreement.approvedAt } : {}),
+        },
       },
     };
   }
@@ -2564,6 +2577,7 @@ export class InvoicesService {
               agreementId: agreementPlan.agreementId,
               agreementVersion: agreementPlan.agreementVersion,
               agreementChainId: agreementPlan.agreementChainId,
+              ...agreementPlan.provenance,
             }
           : {}),
         statusHistory: [],
@@ -5927,6 +5941,7 @@ export class InvoicesService {
               agreementId: agreementPlan.agreementId,
               agreementVersion: agreementPlan.agreementVersion,
               agreementChainId: agreementPlan.agreementChainId,
+              ...agreementPlan.provenance,
             }
           : {}),
         statusHistory: [],

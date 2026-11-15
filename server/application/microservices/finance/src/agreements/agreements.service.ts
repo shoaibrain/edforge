@@ -39,6 +39,7 @@ import {
   AgreementMemberEntity,
   BillingAgreementEntity,
   agreementGsi1sk,
+  agreementTermsVersionOf,
   createAgreementActiveLockEntity,
   createAgreementMemberEntity,
   createBillingAgreementEntity,
@@ -785,6 +786,8 @@ export class AgreementsService {
       status: 'active',
       version: existing.version + 1,
       approvedBy: context.userId,
+      approvedAt: now,
+      termsVersion: agreementTermsVersionOf(existing),
       statusHistory: [
         ...(existing.statusHistory ?? []),
         { from: 'draft', to: 'active', changedAt: now, changedBy: context.userId },
@@ -1377,6 +1380,9 @@ export class AgreementsService {
       versionParentId: existing.versionParentId || existing.agreementId,
       version: newVersion,
       status: 'active',
+      approvedBy: context.userId,
+      approvedAt: now,
+      termsVersion: agreementTermsVersionOf(existing) + 1,
       statusHistory: [
         {
           from: 'active',

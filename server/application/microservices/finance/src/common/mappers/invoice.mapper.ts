@@ -108,6 +108,10 @@ export function invoiceEntityToDto(entity: InvoiceEntity, options?: InvoiceDtoOp
     feeOverrideMode: entity.feeOverrideMode,
     agreementId: entity.agreementId,
     agreementVersion: entity.agreementVersion,
+    ...(entity.agreementTermsVersion !== undefined ? { agreementTermsVersion: entity.agreementTermsVersion } : {}),
+    ...(entity.agreementTermsHash ? { agreementTermsHash: entity.agreementTermsHash } : {}),
+    ...(entity.agreementApprovedBy ? { agreementApprovedBy: entity.agreementApprovedBy } : {}),
+    ...(entity.agreementApprovedAt ? { agreementApprovedAt: entity.agreementApprovedAt } : {}),
     // Conditional so an invoice without the snapshot keeps the response
     // shape it always had.
     ...(entity.balanceBroughtForward !== undefined

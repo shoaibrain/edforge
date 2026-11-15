@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 /**
  * Billing Agreement Entities — EPIC-FB Sprint FB-2.2
  *
@@ -66,6 +67,14 @@ export interface BillingAgreementEntity extends BaseEntity {
   status: AgreementStatus;
   versionParentId?: string;
   approvedBy?: string;
+  /** FIN-AG.9 — when `approvedBy` approved these terms (activation or a financial re-version). */
+  approvedAt?: string;
+  /**
+   * FIN-AG.9 — the terms' position in the version chain: 1 at activation,
+   * +1 per financial re-version; a title or notes edit keeps it. Absent on
+   * rows written before FIN-AG.9: read as `agreementTermsVersionOf`.
+   */
+  termsVersion?: number;
   notes?: string;
   /** Soft-delete axis, orthogonal to `status` (P1d — never in response DTOs). */
   isActive: boolean;
@@ -280,6 +289,42 @@ export function createAgreementActiveLockEntity(
     createdAt: new Date().toISOString(),
     createdBy: userId,
   };
+}
+
+/** FIN-AG.9 — a row written before FIN-AG.9 is the first terms of its chain unless it is a re-version. */
+export function agreementTermsVersionOf(agreement: Pick<BillingAgreementEntity, 'termsVersion' | 'versionParentId'>): number {
+  return agreement.termsVersion ?? (agreement.versionParentId ? 2 : 1);
+}
+
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.keys(value as Record<string, unknown>).sort().map((k) => [k, canonical((value as Record<string, unknown>)[k])]),
+    );
+  }
+  return value;
+}
+
+/**
+ * FIN-AG.9 (ADR-AG-2) — sha256 over the financial terms (what prices an
+ * invoice), canonical JSON with sorted keys and sorted students. A title
+ * or notes edit does not change it.
+ */
+export function agreementTermsHash(
+  agreement: Pick<BillingAgreementEntity, 'agreementType' | 'terms' | 'coveredFeeTypes' | 'studentIds' | 'effectiveFrom' | 'effectiveTo' | 'currency' | 'billingFrequency'>,
+): string {
+  const body = canonical({
+    agreementType: agreement.agreementType,
+    terms: agreement.terms,
+    coveredFeeTypes: [...agreement.coveredFeeTypes].sort(),
+    studentIds: [...agreement.studentIds].sort(),
+    effectiveFrom: agreement.effectiveFrom,
+    effectiveTo: agreement.effectiveTo,
+    currency: agreement.currency,
+    billingFrequency: agreement.billingFrequency,
+  });
+  return createHash('sha256').update(JSON.stringify(body)).digest('hex');
 }
 
 export function createAgreementTermLockEntity(
