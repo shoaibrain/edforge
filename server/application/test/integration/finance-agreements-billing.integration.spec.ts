@@ -656,6 +656,25 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     });
   });
 
+  it('AG-D6 activation and a financial re-version are TenantAdmin only (403 AGREEMENT_ACTIVATION_TENANT_ADMIN_ONLY)', async () => {
+    const s = await scenario();
+    const staff = { ...s.ctx, role: 'SchoolAdmin', userId: 'staff-1' };
+    const draft = await s.createG();
+    await expect(agreements.activate(s.school, draft.id, { version: draft.version } as any, staff)).rejects.toMatchObject({
+      response: { code: 'AGREEMENT_ACTIVATION_TENANT_ADMIN_ONLY' },
+    });
+    expect(await row(EntityKeyBuilder.agreementActiveLock(s.school, s.a1))).toBeUndefined();
+    const g = await agreements.activate(s.school, draft.id, { version: draft.version } as any, s.ctx);
+    await expect(agreements.update(
+      s.school,
+      g.id,
+      { version: g.version, agreementType: 'fixed_total', terms: { agreementType: 'fixed_total', totalAmount: 21000, allocation: [{ studentId: s.a1, amount: 12000 }, { studentId: s.a2, amount: 9000 }] } } as any,
+      staff,
+    )).rejects.toMatchObject({ response: { code: 'AGREEMENT_ACTIVATION_TENANT_ADMIN_ONLY' } });
+    await expect(agreements.update(s.school, g.id, { version: g.version, title: 'Renamed by staff' } as any, staff))
+      .resolves.toMatchObject({ title: 'Renamed by staff' });
+  });
+
   // ── T18–T22: dates, overlap and school ──────────────────────────────────
 
   it('T18 an agreement that starts after the issue date does not price the invoice (AG-D1 interim: issue date)', async () => {

@@ -207,6 +207,8 @@ export const FinanceErrors = {
   // FIN-AG.8 (AG-D3) — a live agreement invoice already covers the fee for the
   // year (or period); it is not billed again at catalog, even after a cancel.
   FEE_PRICED_BY_AGREEMENT: 'FEE_PRICED_BY_AGREEMENT',
+  // AG-D6 (ADR-AG-3) — activation and financial re-version are TenantAdmin only (403).
+  AGREEMENT_ACTIVATION_TENANT_ADMIN_ONLY: 'AGREEMENT_ACTIVATION_TENANT_ADMIN_ONLY',
   // Review F2 — the per-student GSI2 invoice scan hit the pagination
   // safety cap (25 pages × 100 rows) before exhausting the partition;
   // automated conflict/duplicate checking cannot be trusted, so the

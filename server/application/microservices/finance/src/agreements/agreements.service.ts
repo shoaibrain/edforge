@@ -34,6 +34,7 @@ import { searchTerm } from '@app/common-utils';
 import { FinanceEventsService } from '../common/services/finance-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { FeeStructuresService } from '../fee-structures/fee-structures.service';
+import { assertConcessionApprover } from '../common/utils/concession-approver';
 import {
   AgreementActiveLockEntity,
   AgreementMemberEntity,
@@ -540,6 +541,7 @@ export class AgreementsService {
     );
 
     if (existing.status === 'active' && financialChanges.length > 0) {
+      await assertConcessionApprover(this.identityClient, schoolId, context, 'agreement_activate');
       return this.versionActiveAgreement(client, schoolId, existing, dto, changedFields, context);
     }
 
@@ -741,6 +743,7 @@ export class AgreementsService {
 
     this.assertVersionMatch(existing, dto.version);
     assertAgreementTransition(existing.status, 'active');
+    await assertConcessionApprover(this.identityClient, schoolId, context, 'agreement_activate');
 
     // Round-3 C1 — re-assert the cross-field invariants on the STORED
     // draft before any lock work: a draft persisted before an invariant
