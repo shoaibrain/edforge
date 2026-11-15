@@ -409,13 +409,29 @@ export class DynamoDBClientService implements OnApplicationShutdown {
     }
 
     const results: T[] = [];
+    const maxRetries = 6;
     for (const chunk of chunks) {
-      const result = await client.send(new BatchGetCommand({
-        RequestItems: {
-          [this.tableName]: { Keys: chunk },
-        },
-      }));
-      results.push(...((result.Responses?.[this.tableName] || []) as T[]));
+      let unprocessed: typeof keys | undefined = chunk;
+      let attempt = 0;
+      while (unprocessed && unprocessed.length > 0) {
+        if (attempt >= maxRetries) {
+          throw new Error(
+            `batchGetItems failed: ${unprocessed.length} keys remained unprocessed after ${maxRetries} retries`,
+          );
+        }
+        if (attempt > 0) {
+          const delay = Math.min(100 * Math.pow(2, attempt) + Math.random() * 50, 5000);
+          await new Promise(resolve => setTimeout(resolve, delay));
+        }
+        const result = await client.send(new BatchGetCommand({
+          RequestItems: {
+            [this.tableName]: { Keys: unprocessed },
+          },
+        }));
+        results.push(...((result.Responses?.[this.tableName] || []) as T[]));
+        unprocessed = result.UnprocessedKeys?.[this.tableName]?.Keys as typeof keys | undefined;
+        attempt++;
+      }
     }
 
     return results;

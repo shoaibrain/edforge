@@ -87,7 +87,7 @@
  *   export OPERATOR_JWT=<admin jwt for the target tenant>
  *   npx ts-node scripts/operations/finance-backfill-grade-snapshot.ts             # dry-run
  *   npx ts-node scripts/operations/finance-backfill-grade-snapshot.ts --apply     # destructive
- *   npx ts-node scripts/operations/finance-backfill-grade-snapshot.ts --tenant <id>
+ *   npx ts-node scripts/operations/finance-backfill-grade-snapshot.ts --tenant <id>   # defaults to the JWT's tenant; another tenant is refused
  *   npx ts-node scripts/operations/finance-backfill-grade-snapshot.ts --limit 100
  *
  * Auth requirements
@@ -378,6 +378,25 @@ export function buildUpdateExpression(
 }
 
 /**
+ * The one tenant a run touches: `--tenant`, or the JWT's tenant when it is
+ * omitted. A different tenant is refused: its rows would be resolved with
+ * this tenant's academics scope, and the scan would otherwise cover every
+ * tenant in the table.
+ */
+export function resolveTenantScope(
+  argTenantId: string | undefined,
+  jwtTenantId: string,
+): { tenantId: string } | { error: string } {
+  if (!argTenantId) return { tenantId: jwtTenantId };
+  if (argTenantId !== jwtTenantId) {
+    return {
+      error: `--tenant=${argTenantId} is not the JWT's tenant (${jwtTenantId}); use a JWT for that tenant.`,
+    };
+  }
+  return { tenantId: argTenantId };
+}
+
+/**
  * Extract `custom:tenantId` from a Cognito JWT (the second
  * dot-separated segment, base64-decoded as JSON). Used to scope the
  * `x-tenant-id` header on academics calls — academics requires it to
@@ -481,6 +500,13 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  const scope = resolveTenantScope(args.tenantId, jwtTenantId);
+  if ('error' in scope) {
+    console.error(`\x1b[31mERROR\x1b[0m: ${scope.error}`);
+    process.exit(1);
+  }
+  args.tenantId = scope.tenantId;
+
   console.log('finance-backfill-grade-snapshot (Sprint A.5 — Codex round-1 hardening)');
   console.log(`  region=${region} table=${tableName}`);
   console.log(`  mode=${args.apply ? '\x1b[31mAPPLY\x1b[0m' : 'DRY-RUN'}`);
@@ -488,13 +514,6 @@ async function main(): Promise<void> {
   if (args.tenantId) console.log(`  tenant=${args.tenantId}`);
   if (args.limit) console.log(`  limit=${args.limit}`);
   console.log('');
-
-  if (args.tenantId && args.tenantId !== jwtTenantId) {
-    console.warn(
-      `\x1b[33mWARN\x1b[0m: --tenant=${args.tenantId} but JWT tenantId=${jwtTenantId}. ` +
-        `Academics lookups will use the JWT's tenant scope — they may 403 on cross-tenant rows.`,
-    );
-  }
 
   const ddb = new DynamoDBClient({ region });
   const academics = makeAcademicsClient(academicsUrl, jwt, jwtTenantId);
