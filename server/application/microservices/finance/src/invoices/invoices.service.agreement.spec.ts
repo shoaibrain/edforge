@@ -770,6 +770,12 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       });
     });
 
+    it('an override preview without a 10-character reason → 400 AGREEMENT_OVERRIDE_REASON_REQUIRED', async () => {
+      await expect(service.previewInvoice(SCHOOL_ID, makeDto({ overrideAgreement: true }), ctx)).rejects.toMatchObject({
+        response: expect.objectContaining({ code: 'AGREEMENT_OVERRIDE_REASON_REQUIRED' }),
+      });
+    });
+
     it('override with NO active agreement → standard path, no audit noise', async () => {
       await service.generate(SCHOOL_ID, makeDto({ overrideAgreement: true, overrideReason: 'Family asked for catalog billing' }), ctx);
 

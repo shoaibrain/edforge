@@ -545,6 +545,13 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
       await expect(s.bill(s.a1, [s.tuition], 'Kartik 2083', extra)).rejects.toMatchObject({
         response: { code: 'AGREEMENT_OVERRIDE_REASON_REQUIRED' },
       });
+      await expect(
+        invoices.previewInvoice(
+          s.school,
+          { studentId: s.a1, feeStructureIds: [s.tuition], academicYear: YEAR, billingPeriod: 'Kartik 2083', dueDate: isoDay(30), issuedDate: TODAY, ...extra } as any,
+          s.ctx,
+        ),
+      ).rejects.toMatchObject({ response: { code: 'AGREEMENT_OVERRIDE_REASON_REQUIRED' } });
     }
     expect(await studentInvoices(s, s.a1)).toEqual([]);
   });
