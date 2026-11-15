@@ -5,6 +5,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 
 ## [Unreleased]
 
+## [0.12.3] — prepared 2026-11-15 (publish is an owner action)
+
+Publish **after** `@aibrains/shared-types@0.97.0`; the dependency moves to `^0.97.0`. Carries the
+paginated `StatementPdf` (Sprint 11 Phase 3) listed below.
+
 ### Fixed
 - `StatementPdf` renders in time linear in its lines (Sprint 11 Phase 3). It
   used to lay out the ledger as one flow, which react-pdf paginates by laying
