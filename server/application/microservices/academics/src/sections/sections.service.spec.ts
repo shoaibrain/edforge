@@ -11,7 +11,7 @@ import { SectionsService } from './sections.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
-import { RequestContext } from '../common/entities/base.entity';
+import { GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
 import { Course, CourseSection } from '../common/entities/course.entity';
 import { CreateSectionDto, UpdateSectionDto } from '@aibrains/shared-types';
 import { DataScopeService } from '../common/services/data-scope.service';
@@ -278,6 +278,34 @@ describe('SectionsService', () => {
   // listSections
   // ------------------------------------------
   describe('listSections', () => {
+    it('search matches section, course and teacher names across reads and resumes after the last row', async () => {
+      const rows = Array.from({ length: 450 }, (_, i) => ({
+        tenantId: 'tenant-001', entityKey: `SECTION#${i}`, gsi1pk: GSIKeyBuilder.schoolScope('tenant-001', 'school-001'), gsi1sk: `SECTION#${String(i).padStart(4, '0')}`,
+        sectionId: `sec-${i}`, courseId: 'c', sectionName: i % 100 === 7 ? `Grade ${i} Rosé` : `Grade ${i}`,
+        courseName: i === 401 ? 'Nepali Rose' : 'Maths', schoolId: 'school-001',
+      }));
+      mockDynamoDBClient.queryGSI.mockImplementation(async (_c, _i, _pk, _sk, _op, _f, _v, _n, limit: number, _fwd, startKey?: { entityKey: string }) => {
+        const from = startKey ? rows.findIndex(r => r.entityKey === startKey.entityKey) + 1 : 0;
+        const items = rows.slice(from, from + limit);
+        const more = from + limit < rows.length;
+        const last = items[items.length - 1];
+        return {
+          items,
+          hasMore: more,
+          lastEvaluatedKey: more ? Buffer.from(JSON.stringify({ tenantId: last.tenantId, entityKey: last.entityKey, gsi1pk: last.gsi1pk, gsi1sk: last.gsi1sk })).toString('base64') : undefined,
+        };
+      });
+      const first = await service.listSections('school-001', mockContext, 3, undefined, { search: 'ROSE' });
+      expect(first.items.map(s => s.sectionId)).toEqual(['sec-7', 'sec-107', 'sec-207']);
+      expect(first.hasMore).toBe(true);
+      const second = await service.listSections('school-001', mockContext, 3, first.lastEvaluatedKey, { search: 'rose' });
+      expect(second.items.map(s => s.sectionId)).toEqual(['sec-307', 'sec-401', 'sec-407']);
+      expect(second.hasMore).toBe(true);
+      const third = await service.listSections('school-001', mockContext, 3, second.lastEvaluatedKey, { search: 'rose' });
+      expect(third.items).toEqual([]);
+      expect(third.hasMore).toBe(false);
+    });
+
     it('should return a dense paginated list with an authoritative total', async () => {
       mockDynamoDBClient.queryGSIFilled.mockResolvedValue({
         items: [
