@@ -11,6 +11,9 @@
  * name: they pass while the defect is there and fail, to be flipped to `it`,
  * once the ticket lands.
  *
+ * T34 runs the FIN-AG.3 report on the S4, S5 and S6 fixtures of the spike's
+ * repro (docs/finance/FINANCE_AGREEMENTS_AUDIT.md §3).
+ *
  * Not here: T23 and T24 (controller authz, covered by the authz-coverage
  * gate and FIN-AG.10), T27–T29 (frontend), T30 (FIN-AG.10 endpoint).
  */
@@ -36,6 +39,7 @@ import { FinanceJobsService } from '../../microservices/finance/src/bulk-ops/fin
 import { BulkInvoiceGenerateWorker } from '../../microservices/finance/src/bulk-ops/workers/bulk-invoice-generate.worker';
 import { PerSchoolLock } from '../../microservices/finance/src/bulk-ops/util/per-school-lock';
 import { EntityKeyBuilder } from '../../microservices/finance/src/common/entities/base.entity';
+import { run as runAgreementsReport } from '../../../../scripts/operations/finance-agreements-report';
 import { assertBooks, paisa, readBooks } from './finance-books';
 import { financeEventsStub, financeIdentityStub } from './finance-stubs';
 
@@ -774,5 +778,78 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
       delete process.env.BILLING_AGREEMENTS_ENABLED;
     }
     await s.books(s.a1, s.a2);
+  });
+
+  // ── T34: the FIN-AG.3 data report ───────────────────────────────────────
+
+  async function report(s: Scenario) {
+    const args = { table: TABLE, region: 'us-east-1', scope: { kind: 'school' as const, tenant: TENANT, school: s.school }, showIds: false };
+    const lines: string[] = [];
+    const out = await runAgreementsReport(doc, args, (l) => lines.push(l));
+    expect(lines.join('\n')).not.toContain(s.school);
+    return out.counts;
+  }
+
+  it('T34 S4: cancel after billing, then catalog tuition — one CATALOG_LINE_UNDER_AGREEMENT', async () => {
+    const s = await scenario();
+    const g = await s.activeG();
+    await s.bill(s.a1, [s.tuition], 'Kartik 2083');
+    await agreements.cancel(s.school, g.id, { version: g.version, reason: 'family withdrew' } as any, s.ctx);
+    await s.bill(s.a1, [s.tuition], 'Mangsir 2083');
+    await s.books(s.a1);
+    expect(await report(s)).toEqual({
+      AGREEMENT_DATE_OUT_OF_RANGE: 0,
+      AGREEMENT_NEVER_PRICED: 0,
+      CATALOG_LINE_UNDER_AGREEMENT: 1,
+      AGREEMENT_LOCK_ORPHANED: 0,
+    });
+  });
+
+  it('T34 S5: an active agreement dated in BS — out of range, never priced, and its catalog invoice found by the BS reading', async () => {
+    const s = await scenario();
+    const solo = { studentIds: [s.a1], terms: { agreementType: 'fixed_total', totalAmount: 12000, allocation: [{ studentId: s.a1, amount: 12000 }] } } as any;
+    const g = await s.activeG(solo);
+    await restampDates(s, g, '2082-04-01', '2083-03-31');
+    const inv = await s.bill(s.a1, [s.tuition], 'Magh 2082', { issuedDate: '2026-01-15', dueDate: '2026-02-15' });
+    expect(inv.agreementId).toBeUndefined();
+    await s.books(s.a1);
+    expect(await report(s)).toEqual({
+      AGREEMENT_DATE_OUT_OF_RANGE: 1,
+      AGREEMENT_NEVER_PRICED: 1,
+      CATALOG_LINE_UNDER_AGREEMENT: 1,
+      AGREEMENT_LOCK_ORPHANED: 0,
+    });
+  });
+
+  it('T34 S6: a standard draft issued after activation — one CATALOG_LINE_UNDER_AGREEMENT, and the agreement never priced', async () => {
+    const s = await scenario();
+    const draft = await s.bill(s.a1, [s.tuition], 'Kartik 2083', { autoIssue: false });
+    await s.activeG({ studentIds: [s.a1], terms: { agreementType: 'fixed_total', totalAmount: 9000, allocation: [{ studentId: s.a1, amount: 9000 }] } } as any);
+    await invoices.issue(s.school, draft.id, s.ctx);
+    await s.books(s.a1);
+    expect(await report(s)).toEqual({
+      AGREEMENT_DATE_OUT_OF_RANGE: 0,
+      AGREEMENT_NEVER_PRICED: 1,
+      CATALOG_LINE_UNDER_AGREEMENT: 1,
+      AGREEMENT_LOCK_ORPHANED: 0,
+    });
+  });
+
+  it('T34 a lock left behind by an agreement that is no longer active is reported once per student', async () => {
+    const s = await scenario();
+    const g = await s.activeG();
+    await doc.send(new UpdateCommand({
+      TableName: TABLE,
+      Key: { tenantId: TENANT, entityKey: EntityKeyBuilder.agreement(s.school, g.id) },
+      UpdateExpression: 'SET #st = :c',
+      ExpressionAttributeNames: { '#st': 'status' },
+      ExpressionAttributeValues: { ':c': 'cancelled' },
+    }));
+    expect(await report(s)).toEqual({
+      AGREEMENT_DATE_OUT_OF_RANGE: 0,
+      AGREEMENT_NEVER_PRICED: 0,
+      CATALOG_LINE_UNDER_AGREEMENT: 0,
+      AGREEMENT_LOCK_ORPHANED: 2,
+    });
   });
 });

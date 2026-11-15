@@ -99,6 +99,7 @@ import {
   needsBillingPeriodKey,
   needsEffectiveDate,
 } from './predicates';
+import { checkAgreements, type AgreementCheck, type AgreementRows } from './agreements';
 
 /** Every check reconcile() runs; the scheduled run emits a metric for each, zeros included. */
 export const CHECKS = [
@@ -121,7 +122,8 @@ export const CHECKS = [
   'OPENING_EFFECTIVE_DATE_MISSING',
 ] as const;
 
-export type Check = (typeof CHECKS)[number];
+/** FIN-AG.3 checks run only when reconcile() is given agreement rows (`opts.agreements`). */
+export type Check = (typeof CHECKS)[number] | AgreementCheck;
 
 export interface Violation {
   check: Check;
@@ -130,6 +132,7 @@ export interface Violation {
   invoiceId?: string;
   /** PAID_AT_INVALID names its payment (not a CSV column; the CLI output is unchanged). */
   paymentId?: string;
+  agreementId?: string;
   schoolId?: string;
   studentId?: string;
   expected: number;
@@ -282,7 +285,7 @@ export function reconcile(
    * after the run: no school's local today is later, so this never flags a
    * payment dated by a zone ahead of UTC.
    */
-  opts: { today?: string } = {},
+  opts: { today?: string; agreements?: AgreementRows } = {},
 ): Violation[] {
   const violations: Violation[] = [];
   const today = opts.today ?? new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
@@ -602,6 +605,7 @@ export function reconcile(
     ...openingEffectiveDateMissing(accounts, ledger),
   );
 
+  if (opts.agreements) violations.push(...checkAgreements(opts.agreements));
   return violations;
 }
 
