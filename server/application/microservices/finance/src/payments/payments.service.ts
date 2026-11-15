@@ -46,6 +46,7 @@ import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '.
 import { paymentEntityToDto } from '../common/mappers/payment.mapper';
 import type {
   Payment,
+  PaymentTarget,
   Receipt,
   RecordManualPaymentDto,
   CreateRefundWithModeDto,
@@ -61,6 +62,7 @@ import {
   type ReceiptSourceLoaders,
 } from './receipt-sources';
 import { refundWouldStrandMoney } from './payment-shape';
+import { resolvePaymentTargets, targetSummary, type PaymentTargetLoaders } from './payment-targets';
 import { addOpeningSettlement } from './opening-settlement';
 import { gatewayDisplayName } from './gateway-display';
 import { requestHash } from '../common/utils/request-hash';
@@ -839,6 +841,12 @@ export class PaymentsService {
     const soleOpeningAccount = orderedInvoices.length === 0 && openingLegs.length === 1
       ? accountByStudentId.get(openingLegs[0].studentId)!
       : null;
+    // Same snapshot an invoice takes at issue: the student's grade now, so the
+    // payment lists under that grade. Best effort; unresolved when unknown.
+    const soleOpeningGrade = soleOpeningAccount
+      ? (await this.identityClient.getStudentInfo(soleOpeningAccount.studentId, { ...context, schoolId }))?.gradeLevel
+        || undefined
+      : undefined;
 
     const paymentEntity = createPaymentEntity(
       context.tenantId,
@@ -853,8 +861,12 @@ export class PaymentsService {
         gateway: dto.gateway,
         paidBy: context.userId,
         idempotencyKey: dto.idempotencyKey,
-        gradeLevel: soleInvoice?.gradeLevel,
-        gradeLevelResolutionStatus: soleInvoice?.gradeLevelResolutionStatus,
+        gradeLevel: soleInvoice?.gradeLevel ?? soleOpeningGrade,
+        gradeLevelResolutionStatus: soleInvoice
+          ? soleInvoice.gradeLevelResolutionStatus
+          : soleOpeningAccount
+            ? (soleOpeningGrade ? 'resolved' : 'unresolved')
+            : undefined,
         applications,
       },
       context.userId,
@@ -1178,31 +1190,35 @@ export class PaymentsService {
     );
     if (!entity) throw new NotFoundException(`Payment ${paymentId} not found`);
 
-    const payment = paymentEntityToDto(entity);
+    const [targets] = await this.resolveTargets(schoolId, [entity], context);
+    const [payment] = this.toDtosWithTargets([entity], [targets]);
+    const owners = (ids: string[]) => [...new Set([...ids, ...(targets ?? []).map(t => t.studentId)])];
 
     const invoiceApps = (entity.applications ?? []).filter(
       (a): a is Extract<PaymentApplication, { targetType: 'invoice' }> =>
         a.targetType === 'invoice',
     );
     if (!entity.invoiceId && invoiceApps.length >= 2) {
-      const targets = await this.getTargetInvoiceEntities(
-        schoolId,
-        invoiceApps.map((a) => a.invoiceId),
-        context,
-      );
+      const invoiceTargets = targets
+        ? targets.filter((t) => t.kind === 'invoice')
+        : await this.getTargetInvoiceEntities(
+          schoolId,
+          invoiceApps.map((a) => a.invoiceId),
+          context,
+        );
       // A previous-balance leg belongs to a student too, who may have no
       // invoice on this payment.
       return {
         payment,
-        ownershipStudentIds: [...new Set([...targets.map((t) => t.studentId), ...previousBalanceStudentIds(entity)])],
+        ownershipStudentIds: owners([...invoiceTargets.map((t) => t.studentId), ...previousBalanceStudentIds(entity)]),
       };
     }
     if (!entity.invoiceId) {
       const students = previousBalanceStudentIds(entity);
-      if (students.length > 0) return { payment, ownershipStudentIds: students };
+      if (students.length > 0) return { payment, ownershipStudentIds: owners(students) };
     }
 
-    return { payment, ownershipStudentIds: [entity.studentId || ''] };
+    return { payment, ownershipStudentIds: owners([entity.studentId || '']) };
   }
 
   async listBySchool(
@@ -1239,29 +1255,8 @@ export class PaymentsService {
       decodeCursor(options.cursor),
     );
 
-    // Enrich payments with student name + invoice number from related
-    // invoices. FB-4.5: multi-target family payments carry invoiceId=null —
-    // they list fine, just without single-invoice enrichment (their
-    // breakdown is in applications[]).
-    const invoiceIds = [...new Set(result.items.map(p => p.invoiceId))]
-      .filter((id): id is string => !!id);
-    const invoiceKeys = invoiceIds.map(invoiceId => ({
-      tenantId: context.tenantId,
-      entityKey: EntityKeyBuilder.invoice(schoolId, invoiceId),
-    }));
-
-    let invoiceMap: Map<string, { studentName: string; invoiceNumber: string }> = new Map();
-    try {
-      const invoices = await this.dynamoDBClient.batchGetItems<InvoiceEntity>(client, invoiceKeys);
-      invoiceMap = new Map(
-        invoices.map(inv => [inv.invoiceId, { studentName: inv.studentName, invoiceNumber: inv.invoiceNumber }]),
-      );
-    } catch (err: any) {
-      this.logger.warn(`Failed to enrich payments with invoice data: ${err.message}`);
-    }
-
     return {
-      items: result.items.map(p => paymentEntityToDto(p, p.invoiceId ? invoiceMap.get(p.invoiceId) : undefined)),
+      items: this.toDtosWithTargets(result.items, await this.resolveTargets(schoolId, result.items, context)),
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
     };
@@ -1325,30 +1320,8 @@ export class PaymentsService {
       `listBySchoolAndGrade entity=PAYMENT schoolId=${schoolId} grade=${gradeLevel} returned=${result.items.length}`,
     );
 
-    // Enrich payments with student name + invoice number from related
-    // invoices (mirror of `list()`). FB-4.5: null-invoiceId tolerance —
-    // multi-target payments never appear here (no gradeLevel → no GSI14
-    // keys) but the guard keeps the two enrichment blocks identical.
-    const invoiceIds = [...new Set(result.items.map(p => p.invoiceId))]
-      .filter((id): id is string => !!id);
-    const invoiceKeys = invoiceIds.map(invoiceId => ({
-      tenantId: context.tenantId,
-      entityKey: EntityKeyBuilder.invoice(schoolId, invoiceId),
-    }));
-
-    let invoiceMap: Map<string, { studentName: string; invoiceNumber: string }> = new Map();
-    try {
-      const invoices = await this.dynamoDBClient.batchGetItems<InvoiceEntity>(client, invoiceKeys);
-      invoiceMap = new Map(
-        invoices.map(inv => [inv.invoiceId, { studentName: inv.studentName, invoiceNumber: inv.invoiceNumber }]),
-      );
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.logger.warn(`listBySchoolAndGrade: failed to enrich payments with invoice data: ${msg.slice(0, 200)}`);
-    }
-
     return {
-      items: result.items.map(p => paymentEntityToDto(p, p.invoiceId ? invoiceMap.get(p.invoiceId) : undefined)),
+      items: this.toDtosWithTargets(result.items, await this.resolveTargets(schoolId, result.items, context)),
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
     };
@@ -1388,10 +1361,11 @@ export class PaymentsService {
       { ':invoiceId': invoiceId },
     );
 
+    const targets = await this.resolveTargets(schoolId, result.items, context);
     if (!options.parentScoped) {
-      return result.items.map((entity) => paymentEntityToDto(entity));
+      return this.toDtosWithTargets(result.items, targets);
     }
-    return this.mapWithMultiTargetRedaction(schoolId, result.items, context);
+    return this.mapWithMultiTargetRedaction(schoolId, result.items, targets, context);
   }
 
   /**
@@ -1403,55 +1377,83 @@ export class PaymentsService {
   private async mapWithMultiTargetRedaction(
     schoolId: string,
     entities: PaymentEntity[],
+    targets: (PaymentTarget[] | undefined)[],
     context: RequestContext,
   ): Promise<Payment[]> {
     const isMultiTarget = (e: PaymentEntity): boolean =>
       !e.invoiceId && (e.applicationInvoiceIds?.length ?? 0) >= 2;
+    // Every row here paid the invoice whose student the controller already
+    // checked; only a row naming other students too needs the linked set.
+    const needsCheck = entities.map((e, i) =>
+      isMultiTarget(e)
+      || (targets[i] ? new Set(targets[i]!.map(t => t.studentId)).size > 1 : !e.invoiceId));
+    const dtos = this.toDtosWithTargets(entities, targets);
+    if (!needsCheck.some(Boolean)) return dtos;
 
-    const targetInvoiceIds = new Set<string>();
-    for (const e of entities) {
-      if (isMultiTarget(e)) {
-        for (const id of e.applicationInvoiceIds!) targetInvoiceIds.add(id);
-      }
-    }
-    if (targetInvoiceIds.size === 0) {
-      return entities.map((entity) => paymentEntityToDto(entity));
-    }
-
-    // Fails closed to [] on identity/academics trouble → all multi rows redact.
+    // Fails closed to [] on identity/academics trouble → all such rows redact.
     const linked = new Set(
       await this.identityClient.getLinkedStudentIds(context.userId, schoolId, context),
     );
 
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    // Unlike getTargetInvoiceEntities (404 on a missing target — detail
-    // path), a missing row here just means "not owned" — never fail a
-    // whole payment list over one corrupt reference.
-    const rows = await this.dynamoDBClient.batchGetItems<InvoiceEntity>(
-      client,
-      [...targetInvoiceIds].map((id) => ({
-        tenantId: context.tenantId,
-        entityKey: EntityKeyBuilder.invoice(schoolId, id),
-      })),
-    );
-    const studentByInvoice = new Map(rows.map((r) => [r.invoiceId, r.studentId]));
-
-    return entities.map((entity) => {
-      const dto = paymentEntityToDto(entity);
-      if (!isMultiTarget(entity)) return dto;
-      const ownsAll =
-        entity.applicationInvoiceIds!.every((id) => {
-          const studentId = studentByInvoice.get(id);
-          return studentId !== undefined && linked.has(studentId);
-        })
-        // The breakdown also names whose previous balance was paid.
-        && previousBalanceStudentIds(entity).every((studentId) => linked.has(studentId));
-      if (!ownsAll) {
-        delete dto.applications;
-        delete dto.familyId;
+    return dtos.map((dto, i) => {
+      if (!needsCheck[i]) return dto;
+      const rowTargets = targets[i];
+      // Unresolved targets (a missing invoice) count as NOT owned.
+      const ownsAll = !!rowTargets
+        && rowTargets.every(t => linked.has(t.studentId))
+        && previousBalanceStudentIds(entities[i]).every(id => linked.has(id));
+      if (ownsAll) return dto;
+      delete dto.applications;
+      delete dto.familyId;
+      delete dto.studentId;
+      delete dto.studentName;
+      delete dto.targets;
+      const own = (rowTargets ?? []).filter(t => linked.has(t.studentId));
+      if (own.length === 0) {
+        dto.invoiceNumber = null;
+        return dto;
       }
-      return dto;
+      return { ...dto, ...targetSummary(own), targets: own };
     });
+  }
+
+  /**
+   * What each payment went to, for display. Fail-soft: on a read error every
+   * payment is left unresolved and the response carries no targets.
+   */
+  private async resolveTargets(
+    schoolId: string,
+    entities: PaymentEntity[],
+    context: RequestContext,
+  ): Promise<(PaymentTarget[] | undefined)[]> {
+    try {
+      return (await resolvePaymentTargets(entities, this.paymentTargetLoaders(schoolId, context))).targets;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`resolveTargets: payment targets unresolved for schoolId=${schoolId}: ${msg.slice(0, 200)}`);
+      return entities.map(() => undefined);
+    }
+  }
+
+  private toDtosWithTargets(entities: PaymentEntity[], targets: (PaymentTarget[] | undefined)[]): Payment[] {
+    return entities.map((entity, i) => {
+      const t = targets[i];
+      return paymentEntityToDto(entity, t ? { ...targetSummary(t), targets: t } : undefined);
+    });
+  }
+
+  private paymentTargetLoaders(schoolId: string, context: RequestContext): PaymentTargetLoaders {
+    const batchGet = async <T>(entityKeys: string[]): Promise<T[]> => {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      return this.dynamoDBClient.batchGetItems<T>(
+        client,
+        entityKeys.map(entityKey => ({ tenantId: context.tenantId, entityKey })),
+      );
+    };
+    return {
+      getInvoices: (ids) => batchGet<InvoiceEntity>(ids.map(id => EntityKeyBuilder.invoice(schoolId, id))),
+      getAccounts: (ids) => batchGet<BillingAccountEntity>(ids.map(id => EntityKeyBuilder.billingAccount(schoolId, id))),
+    };
   }
 
   async getReceipt(

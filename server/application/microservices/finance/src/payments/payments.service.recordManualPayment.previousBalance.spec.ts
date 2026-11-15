@@ -186,6 +186,7 @@ function family() {
   const identityClient: any = {
     getWorkspaceSettings: jest.fn().mockResolvedValue({ regional: { defaultCurrency: 'NPR' } }),
     getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
+    getStudentInfo: jest.fn().mockResolvedValue({ studentId: ELDER, firstName: 'E', lastName: 'Lder', gradeLevel: '7' }),
   };
   let receipt = 0;
   const service = new PaymentsService(
@@ -372,6 +373,26 @@ describe('a previous balance on its own, with no invoice', () => {
     expect(h.paymentRow(dto.id).studentId).toBe(ELDER);
     expect(h.paymentRow(dto.id).gsi2pk).toBeDefined();
     expect(() => paymentResponseSchema.parse(dto)).not.toThrow();
+  });
+
+  it('takes the student’s grade now, so it lists under that grade', async () => {
+    const h = family();
+    const dto = await pay(h);
+
+    expect(h.identityClient.getStudentInfo).toHaveBeenCalledWith(ELDER, expect.objectContaining({ schoolId: SCHOOL }));
+    expect(h.paymentRow(dto.id)).toMatchObject({ gradeLevel: '7', gradeLevelResolutionStatus: 'resolved' });
+    expect(h.paymentRow(dto.id).gsi14pk).toContain('#GRADE#7');
+    expect(h.paymentRow(dto.id).gsi14sk).toMatch(/^PAYMENT#/);
+  });
+
+  it('records the grade as unresolved when the student cannot be looked up, and still takes the payment', async () => {
+    const h = family();
+    h.identityClient.getStudentInfo.mockResolvedValue(null);
+    const dto = await pay(h);
+
+    expect(h.paymentRow(dto.id)).toMatchObject({ gradeLevelResolutionStatus: 'unresolved' });
+    expect(h.paymentRow(dto.id).gradeLevel).toBeUndefined();
+    expect(h.paymentRow(dto.id).gsi14pk).toBeUndefined();
   });
 
   it('takes the currency from the workspace, and refuses a different one', async () => {
