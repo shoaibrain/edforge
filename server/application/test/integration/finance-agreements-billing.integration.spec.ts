@@ -18,7 +18,7 @@
 import 'reflect-metadata';
 import { randomUUID } from 'crypto';
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient, ListTablesCommand } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, GetCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { Logger } from '@nestjs/common';
 import type { BillingAgreement, CreateBillingAgreementDto, Invoice } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../../microservices/finance/src/common/services/dynamodb-client.service';
@@ -451,6 +451,47 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     expect(first.grandTotal).toBe(15000);
     const later = await s.bill(s.a1, [exam], 'Mangsir 2083');
     expect(agreementLines(later).map((li: any) => li.total)).toEqual([2000]);
+    await s.books(s.a1);
+  });
+
+  it('T06b [FIN-AG.5] per_student: a legacy chain-wide lock blocks only the fee types its invoice priced', async () => {
+    const s = await scenario();
+    const exam = (await fees.create(
+      s.school,
+      { name: 'Exam', feeType: 'exam', amount: 2500, currency: 'NPR', frequency: 'one_time', gradeLevels: [], academicYear: YEAR, academicYearId: YEAR_ID } as any,
+      s.ctx,
+    )).id;
+    const g = await s.activeG({
+      studentIds: [s.a1],
+      agreementType: 'per_student',
+      terms: {
+        agreementType: 'per_student',
+        lines: [
+          { studentId: s.a1, feeType: 'tuition', amount: 15000 },
+          { studentId: s.a1, feeType: 'exam', amount: 2000 },
+        ],
+      },
+      coveredFeeTypes: ['tuition', 'exam'],
+    } as any);
+    const first = await s.bill(s.a1, [s.tuition], 'Kartik 2083');
+    // Rewind the first invoice to its pre-Wave-2 shape: one chain-wide lock, no lock keys.
+    const lockPrefix = `AGREEMENT_TERM_LOCK#${s.school}#${s.a1}#${g.id}`;
+    const [typed] = await rowsWithPrefix(`${lockPrefix}#`);
+    await doc.send(new DeleteCommand({ TableName: TABLE, Key: { tenantId: TENANT, entityKey: typed.entityKey } }));
+    await doc.send(new PutCommand({ TableName: TABLE, Item: { ...typed, entityKey: lockPrefix } }));
+    await doc.send(new UpdateCommand({
+      TableName: TABLE,
+      Key: { tenantId: TENANT, entityKey: EntityKeyBuilder.invoice(s.school, first.id) },
+      UpdateExpression: 'REMOVE agreementLockKeys',
+    }));
+
+    const later = await s.bill(s.a1, [exam], 'Mangsir 2083');
+    expect(agreementLines(later).map((li: any) => [li.feeType, li.total])).toEqual([['exam', 2000]]);
+    expect(later.lineItems.every((li: any) => li.feeType !== 'tuition')).toBe(true);
+    // Tuition, the fee type the legacy invoice priced, is still refused.
+    await expect(s.bill(s.a1, [s.tuition], 'Poush 2083')).rejects.toMatchObject({
+      response: { code: 'AGREEMENT_ACTIVE' },
+    });
     await s.books(s.a1);
   });
 

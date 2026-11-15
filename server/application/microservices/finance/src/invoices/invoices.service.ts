@@ -152,6 +152,13 @@ interface AgreementPricingPlan {
   agreementLines: InvoiceLineItemData[];
   /** FIN-AG.5 — the term-lock suffix: `undefined` (whole term) for fixed_total, the fee types for per_student. */
   lockFeeTypes?: string[];
+  /**
+   * The agreementId on a pre-Wave-2 chain-wide term lock held by a live
+   * per_student invoice of this chain. That lock covers only the fee types
+   * its invoice priced, which the read guard already drops, so the write
+   * tolerates it instead of refusing every later covered fee type.
+   */
+  legacyChainLockAgreementId?: string;
   /** FIN-AG.9 — pinned on the invoice. */
   provenance: {
     agreementTermsVersion: number;
@@ -466,11 +473,18 @@ export function agreementPricedFees(
     invoiceId: string;
     invoiceNumber: string;
     lineItems?: ReadonlyArray<{ agreementId?: string; feeType?: string; suppressedFeeStructureIds?: string[] }>;
+    agreementLockKeys?: string[];
   }>,
   agreementId: string,
   agreementChainId: string,
   agreementType: 'fixed_total' | 'per_student',
-): { all: boolean; feeTypes: Set<string>; feeStructureIds: Set<string>; invoice?: { invoiceId: string; invoiceNumber: string } } {
+): {
+  all: boolean;
+  feeTypes: Set<string>;
+  feeStructureIds: Set<string>;
+  invoice?: { invoiceId: string; invoiceNumber: string };
+  legacyChainLockAgreementId?: string;
+} {
   const live = invoices.filter(
     (inv) =>
       (inv.agreementChainId === agreementChainId || inv.agreementId === agreementId) &&
@@ -486,11 +500,21 @@ export function agreementPricedFees(
     }
   }
   const first = live[0];
+  // A live invoice without agreementLockKeys wrote the chain-wide lock (pre
+  // Wave 2). On a per_student chain its fee-typed agreement lines say what it priced.
+  const legacy = agreementType === 'per_student'
+    ? live.find((inv) => {
+        const lines = (inv.lineItems ?? []).filter((li) => li.agreementId);
+        return !inv.agreementLockKeys?.length && lines.length > 0 && lines.every((li) => li.feeType);
+      })
+    : undefined;
+  const legacyAgreementId = legacy?.agreementId;
   return {
     all: agreementType === 'fixed_total' && live.length > 0,
     feeTypes,
     feeStructureIds,
     ...(first ? { invoice: { invoiceId: first.invoiceId, invoiceNumber: first.invoiceNumber } } : {}),
+    ...(legacyAgreementId ? { legacyChainLockAgreementId: legacyAgreementId } : {}),
   };
 }
 
@@ -1256,6 +1280,7 @@ export class InvoicesService {
         coveredFeeTypes,
         agreementLines,
         ...(agreement.terms.agreementType === 'per_student' ? { lockFeeTypes: coveredFeeTypes } : {}),
+        ...(priced.legacyChainLockAgreementId ? { legacyChainLockAgreementId: priced.legacyChainLockAgreementId } : {}),
         provenance: {
           agreementTermsVersion: agreementTermsVersionOf(agreement),
           agreementTermsHash: agreementTermsHash(agreement),
@@ -1787,7 +1812,12 @@ export class InvoicesService {
               tenantId: entity.tenantId,
               entityKey: EntityKeyBuilder.agreementTermLock(entity.schoolId, entity.studentId, agreementPlan.agreementChainId),
             },
-            ConditionExpression: 'attribute_not_exists(entityKey)',
+            ...(agreementPlan.legacyChainLockAgreementId
+              ? {
+                  ConditionExpression: 'attribute_not_exists(entityKey) OR agreementId = :legacyAgreementId',
+                  ExpressionAttributeValues: { ':legacyAgreementId': agreementPlan.legacyChainLockAgreementId },
+                }
+              : { ConditionExpression: 'attribute_not_exists(entityKey)' }),
           },
         });
         entity.agreementLockKeys = locks.map((l) => l.entityKey);
