@@ -5,6 +5,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 
 ## [Unreleased]
 
+### Fixed
+- `StatementPdf` renders in time linear in its lines (Sprint 11 Phase 3). It
+  used to lay out the ledger as one flow, which react-pdf paginates by laying
+  out the whole remainder again at every page break: 587 lines took about
+  16 s locally and timed out behind the 29 s gateway on the 1-vCPU finance
+  function. The rows are now planned into one `<Page>` per page up front, so
+  587 lines take about 4 s (about 7 ms a line, 1,500 lines about 11 s). The
+  letterhead, title and metadata stay on the first page, the column header
+  repeats on every page, and the totals, notices and signature stay on the
+  last page with at least one line above them. An estimate that runs low
+  spills a page onto one extra page; no line is lost.
+  `InvoicePdf` and `ReceiptPdf` keep the single flow: their line lists stay
+  within a page or two, where the flow costs under a second.
+
 ## [0.12.2] — prepared 2026-11-15 (publish is an owner action)
 
 Publish **after** `@aibrains/shared-types@0.96.0`: the dependency moves to

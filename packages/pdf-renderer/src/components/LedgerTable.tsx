@@ -11,6 +11,8 @@
  *    whole on this page size (`pageBreakLimits`): react-pdf clips an
  *    unsplittable node taller than the page, while a split row loses nothing.
  *    The header row repeats on every page the table spans.
+ *  - A long table is split by the document into one `<Page>` per chunk
+ *    (`paginateLedger`), each rendering its rows with the shared `plan`.
  *  - `footer` (the totals) is not split, and when the last row is short it and
  *    the footer form one unsplittable block, so a total never appears without
  *    a row above it. A longer last row is laid out on its own, and on a page
@@ -49,6 +51,7 @@ import {
   planLedger,
   type LedgerColumn,
   type LedgerDensity,
+  type LedgerPlan,
   type LedgerRow,
   type PlannedColumn,
 } from './ledger-layout';
@@ -67,6 +70,12 @@ export interface LedgerTableProps {
   footer?: React.ReactNode;
   /** Generous estimate of the footer's height, in points, when it is taller than a totals block. */
   footerHeight?: number;
+  /**
+   * The plan of the whole table, when this renders one page of it
+   * (`paginateLedger`). `rows` are then that page's planned rows, and every
+   * page keeps the same column widths.
+   */
+  plan?: LedgerPlan;
 }
 
 const styles = StyleSheet.create({
@@ -126,8 +135,10 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
   contentHeight = DEFAULT_CONTENT_HEIGHT_PT,
   footer,
   footerHeight,
+  plan: wholePlan,
 }) => {
-  const plan = planLedger(columns, rows, contentWidth);
+  const plan = wholePlan ?? planLedger(columns, rows, contentWidth);
+  const tableRows = wholePlan ? rows : plan.rows;
   const limits = pageBreakLimits(contentHeight, footerHeight);
   const densityOf = (c: PlannedColumn) => (c.width === undefined ? plan.density : plan.numericDensity);
 
@@ -175,9 +186,9 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
     </View>
   );
 
-  const last = plan.rows.length - 1;
+  const last = tableRows.length - 1;
   const groupLastRow =
-    !!footer && last >= 0 && estimateRowHeight(plan, plan.rows[last]) <= limits.keepWithFooterMax;
+    !!footer && last >= 0 && estimateRowHeight(plan, tableRows[last]) <= limits.keepWithFooterMax;
 
   return (
     <View style={styles.table}>
@@ -197,10 +208,10 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
           </View>
         ))}
       </View>
-      {plan.rows.map((row, i) => (i === last && groupLastRow ? null : renderRow(row, i)))}
+      {tableRows.map((row, i) => (i === last && groupLastRow ? null : renderRow(row, i)))}
       {footer ? (
         <View wrap={!limits.keepFooterWhole}>
-          {groupLastRow ? renderRow(plan.rows[last], last) : null}
+          {groupLastRow ? renderRow(tableRows[last], last) : null}
           <View style={styles.footer}>{footer}</View>
         </View>
       ) : null}
