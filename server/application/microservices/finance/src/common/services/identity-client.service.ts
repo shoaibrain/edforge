@@ -1219,8 +1219,17 @@ export class IdentityClientService {
    */
   private async hasSchoolWideStudentScope(schoolId: string, context: RequestContext): Promise<boolean> {
     if (context.role === 'TenantAdmin') return true;
-    const assignment = await this.getRoleAssignment(context.userId, schoolId, context);
-    return !!assignment && assignment.isActive !== false && ACADEMICS_SCHOOL_SCOPE_ROLES.has(assignment.role);
+    try {
+      const assignment = await this.getRoleAssignment(context.userId, schoolId, context);
+      return !!assignment && assignment.isActive !== false && ACADEMICS_SCHOOL_SCOPE_ROLES.has(assignment.role);
+    } catch (error) {
+      // Unknown scope: fetch for this caller alone, never from or into the cache.
+      this.logger.warn(
+        `getStudentDirectoryBySchool: role lookup failed schoolId=${schoolId}; not caching. ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+      );
+      return false;
+    }
   }
 
   async getStudentGradesBySchool(
