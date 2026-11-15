@@ -566,6 +566,31 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     await s.books(s.a1);
   });
 
+  it('R2 [FIN-AG.6] an agreement invoice and an override for the same fee and period: exactly one commits', async () => {
+    const s = await scenario();
+    await s.activeG();
+    const res = await Promise.allSettled([
+      s.bill(s.a1, [s.tuition], 'Kartik 2083'),
+      s.bill(s.a1, [s.tuition], 'Kartik 2083', { overrideAgreement: true, overrideReason: 'family asked for catalog billing' }),
+    ]);
+    expect(res.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    for (const r of res) {
+      if (r.status === 'rejected') expect(['DUPLICATE_PERIOD', 'AGREEMENT_ALREADY_PRICED', 'CONCURRENT_UPDATE']).toContain(codeOf(r.reason));
+    }
+    expect((await studentInvoices(s, s.a1)).filter((i) => i.status !== 'cancelled')).toHaveLength(1);
+    await s.books(s.a1);
+  });
+
+  it('R2b cancelling the agreement invoice releases the period claim on the fee it replaced', async () => {
+    const s = await scenario();
+    await s.activeG();
+    const inv = await s.bill(s.a1, [s.tuition], 'Kartik 2083');
+    await invoices.update(s.school, inv.id, { status: 'cancelled', reason: 'Billed in error' } as any, s.ctx);
+    const again = await s.bill(s.a1, [s.tuition], 'Kartik 2083');
+    expect(again.grandTotal).toBe(12000);
+    await s.books(s.a1);
+  });
+
   // ── T10–T11: override (FIN-AG.6) ────────────────────────────────────────
 
   it('T10 [FIN-AG.6] an override after the term is priced is refused and writes nothing', async () => {

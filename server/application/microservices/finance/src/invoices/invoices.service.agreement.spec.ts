@@ -997,11 +997,14 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
 
       const items = dynamoDBClient.transactWrite.mock.calls[0][1] as any[];
       // Lock first so its CancellationReasons index (0) maps deterministically;
-      // the agreement line itself takes no period claim, the standard fee does.
-      expect(items.map((it) => it.Put.Item.entityType)).toEqual(['AGREEMENT_TERM_LOCK', 'INVOICE_NUMBER', 'INVOICE_PERIOD', 'INVOICE']);
-      expect(items.slice(0, 3).every((it) => it.Put.ConditionExpression === 'attribute_not_exists(entityKey)')).toBe(true);
-      expect(items[2].Put.Item.entityKey).toBe(`INVOICE_PERIOD#${SCHOOL_ID}#${STUDENT_ID}#fs-2#2083-03`);
-      expect(items[3].Put.Item).toBe(putEntity());
+      // the standard fee and the fee the agreement replaces each take a period claim.
+      expect(items.map((it) => it.Put.Item.entityType)).toEqual(['AGREEMENT_TERM_LOCK', 'INVOICE_NUMBER', 'INVOICE_PERIOD', 'INVOICE_PERIOD', 'INVOICE']);
+      expect(items.slice(0, 4).every((it) => it.Put.ConditionExpression === 'attribute_not_exists(entityKey)')).toBe(true);
+      expect(items.slice(2, 4).map((it) => it.Put.Item.entityKey).sort()).toEqual([
+        `INVOICE_PERIOD#${SCHOOL_ID}#${STUDENT_ID}#fs-1#2083-03`,
+        `INVOICE_PERIOD#${SCHOOL_ID}#${STUDENT_ID}#fs-2#2083-03`,
+      ]);
+      expect(items[4].Put.Item).toBe(putEntity());
     });
 
     it('lock key + fields derive from (schoolId, studentId, agreementChainId); TTL is a positive epoch second', async () => {
