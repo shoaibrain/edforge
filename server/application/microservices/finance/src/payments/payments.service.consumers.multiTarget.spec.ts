@@ -321,17 +321,19 @@ describe('list consumers — null-invoiceId tolerance (FB-4.5)', () => {
     expect(call[6]).toEqual({ ':invoiceId': INVOICE_A });
   });
 
-  it('CSV export: multi row renders a "multiple (2)" invoice cell instead of crashing on null.slice', async () => {
+  it('CSV export: a family row names both students and "2 invoices"', async () => {
     const rows = new Map<string, any>([
       [`INVOICE#${SCHOOL_ID}#${INVOICE_A}`, invoiceEntity(INVOICE_A, 'student-1-uuid', 'Sunita Rai', 'INV-2083-0041')],
+      [`INVOICE#${SCHOOL_ID}#${INVOICE_B}`, invoiceEntity(INVOICE_B, 'student-2-uuid', 'Bikash Rai', 'INV-2083-0042')],
     ]);
-    const { service } = buildService(rows, [singlePaymentEntity(), multiPaymentEntity()]);
+    const { service, dynamoDBClient } = buildService(rows, [singlePaymentEntity(), multiPaymentEntity()]);
 
     const csvRows: string[] = [];
     for await (const row of service.streamPaymentsCsvRows(SCHOOL_ID, ctx)) {
       csvRows.push(row);
     }
-    expect(csvRows.join('')).toContain('"multiple (2)"');
+    expect(csvRows.join('')).toContain('"Sunita Rai, Bikash Rai","2 invoices"');
+    expect(dynamoDBClient.batchGetItems).toHaveBeenCalledTimes(1);
     expect(csvRows.join('')).toContain('"INV-2083-0041"');
   });
 });
@@ -783,8 +785,9 @@ describe('a payment that settled a previous balance and has no invoice of its ow
     const csv: string[] = [];
     for await (const row of service.streamPaymentsCsvRows(SCHOOL_ID, ctx)) csv.push(row);
 
-    expect(csv.join('')).toContain('"previous balance"');
-    expect(csv.join('')).toContain('"multiple (2) + previous balance"');
-    expect(csv.join('')).not.toContain('multiple (0)');
+    expect(csv.join('')).toContain('"Previous balance"');
+    // The family row's invoices are missing here: the cell falls back to what the row records.
+    expect(csv.join('')).toContain('"2 invoices + Previous balance"');
+    expect(csv.join('')).not.toContain('0 invoices');
   });
 });
