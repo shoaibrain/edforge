@@ -115,6 +115,21 @@ function listQueryParts(raw: unknown): string[] | undefined {
   return items?.every((item) => typeof item === 'string') ? items : undefined;
 }
 
+/**
+ * A family (Parent/Student) caller's view of an invoice: who approved the
+ * agreement terms and their hash are finance-staff provenance, not theirs.
+ */
+function forFamily(invoice: Invoice): Invoice {
+  const view: Invoice & { agreementApprovedBy?: string; agreementTermsHash?: string } = { ...invoice };
+  delete view.agreementApprovedBy;
+  delete view.agreementTermsHash;
+  return view;
+}
+
+function familyPage<P extends { items: Invoice[] }>(page: P): P {
+  return { ...page, items: page.items.map(forFamily) };
+}
+
 @Controller('finance/schools/:schoolId/invoices')
 @UseGuards(JwtAuthGuard)
 export class InvoicesController {
@@ -254,11 +269,11 @@ export class InvoicesController {
       if (access === 'family') {
         if (scopedStudentId) {
           await this.identityClient.enforceStudentOwnership(scopedStudentId, schoolId, context);
-          return this.invoicesService.listForStudents(schoolId, [scopedStudentId], context, {
+          return familyPage(await this.invoicesService.listForStudents(schoolId, [scopedStudentId], context, {
             status, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel,
             limit: limit ? parseInt(limit, 10) : 50,
             cursor,
-          });
+          }));
         }
         const linked = await this.identityClient.getLinkedStudentIds(
           tenant.userId, schoolId, context,
@@ -270,11 +285,11 @@ export class InvoicesController {
           return { items: [], hasMore: false };
         }
         // Query per-student via GSI2 and merge results
-        return this.invoicesService.listForStudents(schoolId, linkedStudentIds, context, {
+        return familyPage(await this.invoicesService.listForStudents(schoolId, linkedStudentIds, context, {
           status, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel,
           limit: limit ? parseInt(limit, 10) : 50,
           cursor,
-        });
+        }));
       }
 
       if (scopedStudentId) {
@@ -722,6 +737,9 @@ export class InvoicesController {
     // Entity-level ownership enforcement
     await this.identityClient.enforceStudentOwnership(invoice.studentId, schoolId, context);
 
+    if (tenant.globalRole !== 'TenantAdmin' && (await this.identityClient.getFinanceAccess(schoolId, context)) === 'family') {
+      return forFamily(invoice);
+    }
     return invoice;
   }
 
