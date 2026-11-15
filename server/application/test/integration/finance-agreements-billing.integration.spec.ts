@@ -1050,6 +1050,30 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     });
   });
 
+  it('[FIN-AG.7/12] an overridden draft issue writes its audit row and period claims in the issuing transaction', async () => {
+    const s = await scenario();
+    const draft = await s.bill(s.a1, [s.tuition], 'Kartik 2083', { autoIssue: false });
+    // A draft from before period claims existed: no claim rows, no claim keys.
+    for (const claim of await rowsWithPrefix(`INVOICE_PERIOD#${s.school}#${s.a1}#`)) {
+      await doc.send(new DeleteCommand({ TableName: TABLE, Key: { tenantId: TENANT, entityKey: claim.entityKey } }));
+    }
+    await doc.send(new UpdateCommand({
+      TableName: TABLE,
+      Key: { tenantId: TENANT, entityKey: EntityKeyBuilder.invoice(s.school, draft.id) },
+      UpdateExpression: 'REMOVE periodClaimKeys',
+    }));
+    const g = await s.createG({ studentIds: [s.a1], terms: { agreementType: 'fixed_total', totalAmount: 9000, allocation: [{ studentId: s.a1, amount: 9000 }] } } as any);
+    await agreements.activate(s.school, g.id, { version: g.version, acknowledgeOpenInvoices: true } as any, s.ctx);
+    await invoices.issue(s.school, draft.id, s.ctx, { overrideAgreement: true, overrideReason: 'Family asked for catalog billing' });
+
+    const stored = await row(EntityKeyBuilder.invoice(s.school, draft.id));
+    expect(stored).toMatchObject({ status: 'issued', periodClaimKeys: [expect.stringContaining(`INVOICE_PERIOD#${s.school}#${s.a1}#`)] });
+    expect(await row(stored!.periodClaimKeys[0])).toMatchObject({ invoiceId: draft.id });
+    const audit = (await rowsWithPrefix(`AGREEMENT_AUDIT#${s.school}#${g.id}#`)).filter((r) => r.action === 'overridden');
+    expect(audit).toEqual([expect.objectContaining({ invoiceId: draft.id, reason: 'Family asked for catalog billing' })]);
+    await s.books(s.a1);
+  });
+
   it('T34 a lock left behind by an agreement that is no longer active is reported once per student', async () => {
     const s = await scenario();
     const g = await s.activeG();

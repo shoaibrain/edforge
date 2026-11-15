@@ -932,6 +932,14 @@ export function periodClaimPeriod(billingPeriodKey: string, enrollmentInvoice: b
   return year ? `${billingPeriodKey}@${year}` : billingPeriodKey;
 }
 
+/** What an overridden draft issue writes in its issuing transaction (FIN-AG.6/AG.12). */
+interface DraftIssueBypass {
+  /** The `overridden` agreement audit row and the queryable bypass row. */
+  items: NonNullable<TransactWriteCommandInput['TransactItems']>;
+  /** Period claims a claimless draft takes as it is issued. */
+  periodClaimKeys: string[];
+}
+
 /** Everything `generate()` decides before it writes, and what would stop it. */
 interface InvoicePlan {
   feeStructures: FeeStructureEntity[];
@@ -4178,9 +4186,9 @@ export class InvoicesService {
         `Cannot issue invoice in '${entity.status}' status. Only draft invoices can be issued.`,
       );
     }
-    await this.assertDraftNotCoveredByAgreement(entity, context, opts);
+    const bypass = await this.assertDraftNotCoveredByAgreement(entity, context, opts);
 
-    return this.issueDraft(entity, context);
+    return this.issueDraft(entity, context, bypass);
   }
 
   /**
@@ -4194,12 +4202,12 @@ export class InvoicesService {
     entity: InvoiceEntity,
     context: RequestContext,
     opts: { overrideAgreement?: boolean; overrideReason?: string },
-  ): Promise<void> {
-    if (entity.agreementId) return;
+  ): Promise<DraftIssueBypass | undefined> {
+    if (entity.agreementId) return undefined;
     const lines = (entity.lineItems ?? [])
       .filter((li) => !li.isCustom && !li.agreementId && li.feeType)
       .map((li) => ({ feeStructureId: li.feeStructureId, feeType: li.feeType as string }));
-    if (lines.length === 0) return;
+    if (lines.length === 0) return undefined;
     assertOverrideReason(opts);
     const decision = await this.planAgreementPricing(
       entity.schoolId,
@@ -4212,35 +4220,50 @@ export class InvoicesService {
       opts.overrideReason?.trim(),
     );
     if (decision.bypass) {
-      await this.financeAuditService?.emit(
-        'finance.agreement.bypassed',
-        {
-          schoolId: entity.schoolId,
-          studentId: entity.studentId,
-          invoiceId: entity.invoiceId,
-          metadata: {
-            agreementId: decision.bypass.agreementId,
-            requestedFeeStructureIds: decision.bypass.requestedFeeStructureIds,
-            ...(decision.bypass.overrideReason ? { overrideReason: decision.bypass.overrideReason } : {}),
-            on: 'issue',
+      const table = this.dynamoDBClient.getTableName();
+      const items: NonNullable<TransactWriteCommandInput['TransactItems']> = [
+        { Put: { TableName: table, Item: this.agreementOverrideAudit(decision.bypass, entity.schoolId, entity.studentId, entity.invoiceId, context) as unknown as Record<string, unknown> } },
+      ];
+      if (this.financeAuditService) {
+        items.push(this.financeAuditService.buildAuditEventTransactItem(
+          'finance.agreement.bypassed',
+          {
+            schoolId: entity.schoolId,
+            studentId: entity.studentId,
+            invoiceId: entity.invoiceId,
+            metadata: {
+              agreementId: decision.bypass.agreementId,
+              requestedFeeStructureIds: decision.bypass.requestedFeeStructureIds,
+              ...(decision.bypass.overrideReason ? { overrideReason: decision.bypass.overrideReason } : {}),
+              on: 'issue',
+            },
           },
-        },
-        context,
-      );
-      const auditRow = this.agreementOverrideAudit(decision.bypass, entity.schoolId, entity.studentId, entity.invoiceId, context);
-      try {
-        const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-        await this.dynamoDBClient.putItem(client, auditRow);
-      } catch (err) {
-        this.logger.warn(`Agreement override audit row not written for invoice ${entity.invoiceId}: ${err instanceof Error ? err.message : String(err)}`);
+          context,
+        ));
       }
-      return;
+      // A draft written before period claims existed claims its fees now, so
+      // the override cannot commit alongside an agreement invoice for the period.
+      let periodClaimKeys: string[] = [];
+      if (entity.billingPeriodKey && !entity.periodClaimKeys?.length) {
+        const families = await this.feeStructuresService.getFeeFamilies(
+          entity.schoolId,
+          lines.map((l) => ({ feeStructureId: l.feeStructureId, academicYear: entity.academicYear })),
+          context,
+        );
+        periodClaimKeys = [...new Set(lines.map((l) => EntityKeyBuilder.invoicePeriodClaim(
+          entity.schoolId,
+          entity.studentId,
+          periodClaimFeeId(l.feeStructureId, families),
+          periodClaimPeriod(entity.billingPeriodKey!, !!entity.enrollmentId, entity.academicYear),
+        )))];
+      }
+      return { items, periodClaimKeys };
     }
     const coveredIds = new Set([
       ...(decision.plan?.suppressedFeeStructureIds ?? []),
       ...(decision.alreadyPriced?.feeStructureIds ?? []),
     ]);
-    if (coveredIds.size === 0) return;
+    if (coveredIds.size === 0) return undefined;
     const agreementId = decision.plan?.agreementId ?? decision.alreadyPriced!.agreementId;
     throw new ConflictException({
       code: FinanceErrors.AGREEMENT_COVERS_DRAFT,
@@ -4263,13 +4286,14 @@ export class InvoicesService {
    * account is read again and the figure is taken again, so what is printed
    * is always what the family owed at the instant of issue.
    */
-  private async issueDraft(entity: InvoiceEntity, context: RequestContext): Promise<Invoice> {
+  private async issueDraft(entity: InvoiceEntity, context: RequestContext, bypass?: DraftIssueBypass): Promise<Invoice> {
     assertNoNegativeAmounts(entity);
     const schoolId = entity.schoolId;
     const invoiceId = entity.invoiceId;
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const accountKey = EntityKeyBuilder.billingAccount(schoolId, entity.studentId);
     const newStatus: InvoiceEntity['status'] = 'issued';
+    const claimKeys = bypass?.periodClaimKeys ?? [];
 
     for (let attempt = 1; ; attempt++) {
       // F-15: a consistent read, and an account created when there is none, so
@@ -4323,7 +4347,8 @@ export class InvoicesService {
             '#v = #v + :one' +
             (broughtForward > 0
               ? ', balanceBroughtForward = :broughtForward, balanceBroughtForwardAsOf = :now'
-              : ''),
+              : '') +
+            (claimKeys.length > 0 ? ', periodClaimKeys = :periodClaimKeys' : ''),
           ExpressionAttributeValues: {
             ':issued': newStatus,
             ':draft': 'draft',
@@ -4336,6 +4361,7 @@ export class InvoicesService {
             ':emptyList': [],
             ':historyEntry': [historyEntry],
             ...(broughtForward > 0 ? { ':broughtForward': broughtForward } : {}),
+            ...(claimKeys.length > 0 ? { ':periodClaimKeys': claimKeys } : {}),
           },
           ExpressionAttributeNames: { '#status': 'status', '#v': 'version' },
           ConditionExpression: '#status = :draft AND #v = :currentVersion',
@@ -4355,9 +4381,24 @@ export class InvoicesService {
         after: { status: newStatus },
       }, context);
 
+      const claimItems = claimKeys.map((key) => ({
+        Put: {
+          TableName: this.dynamoDBClient.getTableName(),
+          Item: { tenantId: entity.tenantId, entityKey: key, entityType: 'INVOICE_PERIOD', invoiceId, createdAt: now },
+          ConditionExpression: 'attribute_not_exists(entityKey)',
+        },
+      }));
+      const claimStart = 1 + ledgerItems.length + 1;
       try {
-        await this.dynamoDBClient.transactWrite(client, [invoiceUpdate, ...ledgerItems, auditItem]);
+        await this.dynamoDBClient.transactWrite(client, [invoiceUpdate, ...ledgerItems, auditItem, ...claimItems, ...(bypass?.items ?? [])]);
       } catch (err: any) {
+        const reasons: Array<{ Code?: string }> = err?.CancellationReasons ?? [];
+        if (claimItems.some((_, i) => reasons[claimStart + i]?.Code === 'ConditionalCheckFailed')) {
+          throw new ConflictException({
+            code: 'DUPLICATE_PERIOD',
+            message: 'Another invoice already bills these fees for this billing period; nothing was issued. Refresh to see it.',
+          });
+        }
         if (attempt < ISSUE_MAX_ATTEMPTS && this.onlyAccountMoved(err)) {
           await new Promise(resolve => setTimeout(resolve, 20 * attempt + Math.random() * 30));
           continue;
@@ -4380,6 +4421,7 @@ export class InvoicesService {
         updatedBy: context.userId,
         gsi1sk: GSIKeyBuilder.entitySort('INVOICE', `${newStatus}#${entity.dueDate}`),
         statusHistory: [...(entity.statusHistory ?? []), historyEntry],
+        ...(claimKeys.length > 0 ? { periodClaimKeys: claimKeys } : {}),
       });
     }
   }
