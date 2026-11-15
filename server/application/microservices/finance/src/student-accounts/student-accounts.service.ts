@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { queryGSIMatches } from '../common/services/query-gsi-matches';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import {
   BillingAccountEntity,
@@ -29,6 +30,8 @@ import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { billingAccountEntityToDto } from '../common/mappers/billing-account.mapper';
 import { localIsoDate } from '../common/utils/local-date.util';
+import { clampLimit, searchTerm } from '@app/common-utils';
+import { decodeWalk, encodeWalk, matchStudents, searchableStudents } from '../common/search/finance-search';
 import type {
   BillingAccount,
   StudentAccountSummary,
@@ -41,6 +44,9 @@ import type {
  * 40 pages x 250 = 10,000 accounts, comfortably above any single
  * school's roll; past that the response is flagged `truncated`.
  */
+/** Matched students read per BatchGetItem, and at most per searched page (then a cursor). */
+const ACCOUNT_SEARCH_CHUNK = 100;
+const ACCOUNT_SEARCH_MAX_EXAMINED = 500;
 const SUMMARY_SCAN_PAGE_SIZE = 250;
 const SUMMARY_SCAN_MAX_PAGES = 40;
 
@@ -215,12 +221,13 @@ export class StudentAccountsService {
     context: RequestContext,
     options: {
       studentId?: string;
-      searchTerm?: string;
+      /** Student name (any part) or student number; case- and diacritic-insensitive. */
+      search?: string;
       hasOutstandingBalance?: boolean;
       limit?: number;
       cursor?: string;
     } = {},
-  ): Promise<{ items: BillingAccount[]; lastEvaluatedKey?: string; hasMore: boolean }> {
+  ): Promise<{ items: BillingAccount[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     // A caller that knows the student wants THAT student's account, not a
@@ -229,8 +236,8 @@ export class StudentAccountsService {
     //
     // Resolving it by paging the list and matching on name instead is what
     // hid the opening-balance editor for every student outside the
-    // alphabetically-first page: `searchTerm` below filters only the rows
-    // already fetched, so a late-alphabet student came back empty and the
+    // alphabetically-first page: the old page-local name filter matched only
+    // the rows already fetched, so a late-alphabet student came back empty and the
     // caller concluded the account did not exist. Keyed lookup removes that
     // failure mode entirely — independent of roll size, page size,
     // alphabetical position, and how the name happens to be spelled.
@@ -247,54 +254,73 @@ export class StudentAccountsService {
       };
     }
 
-    const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+    const limit = clampLimit(options.limit ?? 50);
+    const term = searchTerm(options.search);
+    if (term) return this.searchAccounts(schoolId, term, context, client, { ...options, limit });
 
-    const filterParts: string[] = [];
-    const filterValues: Record<string, any> = {};
-
-    if (options.hasOutstandingBalance) {
-      filterParts.push('balance > :zero');
-      filterValues[':zero'] = 0;
-    }
-
-    const result = await this.dynamoDBClient.queryGSI<BillingAccountEntity>(
+    const page = await queryGSIMatches<BillingAccountEntity>(
+      this.dynamoDBClient,
       client,
       'GSI1',
-      gsi1pk,
-      'BILLING_ACCOUNT',
-      'begins_with',
-      filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
-      Object.keys(filterValues).length > 0 ? filterValues : undefined,
-      undefined,
-      options.limit || 50,
-      true,
-      decodeCursor(options.cursor),
+      GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
+      {
+        skPrefix: 'BILLING_ACCOUNT',
+        ...(options.hasOutstandingBalance
+          ? { filterExpression: 'balance > :zero', expressionAttributeValues: { ':zero': 0 } }
+          : {}),
+        limit,
+        cursor: options.cursor,
+      },
     );
-
-    let items = result.items.map(billingAccountEntityToDto);
-
-    items = await this.enrichWithStudentDirectory(items, schoolId, context);
-
-    // Client-side search filter (DynamoDB doesn't support LIKE).
-    //
-    // NOTE: this runs AFTER the page query, so it only matches within the
-    // rows already fetched — a student past the current page is invisible
-    // to it. Making this a real server-side filter is tracked separately;
-    // enrichment is applied first so a search for a middle name ("KUMAR")
-    // matches the authoritative name rather than only the stale snapshot.
-    if (options.searchTerm) {
-      const term = options.searchTerm.toLowerCase();
-      items = items.filter(
-        a =>
-          a.studentName.toLowerCase().includes(term) ||
-          (a.studentFullName?.toLowerCase().includes(term) ?? false),
-      );
-    }
-
     return {
-      items,
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
+      ...page,
+      items: await this.enrichWithStudentDirectory(page.items.map(billingAccountEntityToDto), schoolId, context),
+    };
+  }
+
+  /**
+   * Accounts of the students whose name or student number matches `term`:
+   * matched on the school roster, then read by key in roster name order.
+   * The cursor is the position in that matched list.
+   */
+  private async searchAccounts(
+    schoolId: string,
+    term: string,
+    context: RequestContext,
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    options: { hasOutstandingBalance?: boolean; limit: number; cursor?: string },
+  ): Promise<{ items: BillingAccount[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
+    const studentIds = matchStudents(
+      await searchableStudents(
+        () => this.identityClient.getStudentDirectoryBySchool(schoolId, context),
+        this.dynamoDBClient, client, context.tenantId, schoolId,
+      ),
+      term,
+    );
+    const items: BillingAccountEntity[] = [];
+    let next = decodeWalk(options.cursor).i;
+    let examined = 0;
+    while (items.length < options.limit && next < studentIds.length && examined < ACCOUNT_SEARCH_MAX_EXAMINED) {
+      const chunk = studentIds.slice(next, next + ACCOUNT_SEARCH_CHUNK);
+      const rows = await this.dynamoDBClient.batchGetItems<BillingAccountEntity>(
+        client,
+        chunk.map(id => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.billingAccount(schoolId, id) })),
+      );
+      const byStudent = new Map(rows.map(r => [r.studentId, r]));
+      for (const id of chunk) {
+        next += 1;
+        examined += 1;
+        const account = byStudent.get(id);
+        if (account && (!options.hasOutstandingBalance || (account.balance ?? 0) > 0)) items.push(account);
+        if (items.length >= options.limit) break;
+      }
+    }
+    const hasMore = next < studentIds.length;
+    return {
+      items: await this.enrichWithStudentDirectory(items.map(billingAccountEntityToDto), schoolId, context),
+      lastEvaluatedKey: hasMore ? encodeWalk({ i: next }) : undefined,
+      hasMore,
+      ...(hasMore && items.length < options.limit ? { partial: true } : {}),
     };
   }
 

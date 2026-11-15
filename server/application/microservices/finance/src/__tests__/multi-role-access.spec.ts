@@ -53,7 +53,7 @@ describe('multi-role users and the finance checks', () => {
     h.call(
       user,
       { controller: StudentAccountsController, handler: StudentAccountsController.prototype.list, params: { schoolId: SCHOOL } },
-      (tenant, req) => accounts.list(SCHOOL, '', '', '', '', '', tenant, req),
+      (tenant, req) => accounts.list(SCHOOL, '', '', '', '', tenant, req),
     );
 
   it('identity stores a Teacher+Parent user with primary role Teacher; finance reads both roles', async () => {

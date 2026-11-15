@@ -18,13 +18,11 @@
  *   2. Reuse would pin a service-to-service coupling in the wrong
  *      direction (renderer depending on the JSON DTO shape).
  *
- * **Status mapping** — finance `PaymentEntity.status` enum has
- * `'pending' | 'processing' | 'completed' | 'failed' | 'cancelled' |
- * 'refunded'`. The receipt PDF endpoint only renders for `'completed'`
- * (caller enforces). At render time we always pass `status: 'paid'` —
- * the renderer-side `'voided' | 'refunded'` watermark cases are
- * reserved for future void/refund-receipt flows. V1 covers the
- * happy-path receipt only.
+ * **Status mapping** — `input.state` (see `receipt-state.ts`): a voided
+ * payment (`cancelled`) renders with the VOIDED watermark, a fully refunded
+ * one with REFUNDED, a partially refunded one without a watermark (it still
+ * stands for the money kept); the last two and a void also get a notes line
+ * with the date and amount. Without a state the receipt is a plain `'paid'`.
  *
  * **React.createElement vs JSX:** Same `.ts` (no `.tsx`) discipline as
  * C.1.5 — keeps finance webpack pipeline untouched.
@@ -48,10 +46,13 @@ import type {
 
 import { previousBalanceLabel, receiptInvoiceLabel } from './receipt-sources';
 import { gatewayDisplayName } from './gateway-display';
+import { receiptStateNote, type ReceiptState } from './receipt-state';
 
 export interface RenderReceiptInput {
-  /** Source-of-truth payment (status MUST be `'completed'` — caller enforces). */
+  /** Source-of-truth payment: one that completed, possibly voided or refunded since (`state`). */
   payment: PaymentEntity;
+  /** Voided / refunded since it was taken; absent = a plain completed receipt. */
+  state?: ReceiptState;
   /**
    * Invoice the payment satisfies — supplies line items + student metadata.
    * Absent only for a payment that went to no invoice at all (a previous
@@ -261,6 +262,8 @@ export function buildReceiptDocumentData(input: RenderReceiptInput): ReceiptDocu
   // collapse to the allocated sum (a payment receipt reports money
   // received — per-invoice tax/discount detail stays on each invoice).
   const multiAllocated = allocationRows.reduce((s, b) => s + b.amount, 0);
+  const stateNote = input.state ? receiptStateNote(input.state, formatAmount) : undefined;
+  const notes = [stateNote, applicationsNote].filter(Boolean).join('\n') || undefined;
   const multiStudentNames = [...new Set(allocationRows.map(b => b.studentName))].filter(Boolean).join(', ');
 
   const data: ReceiptDocumentData = {
@@ -315,12 +318,8 @@ export function buildReceiptDocumentData(input: RenderReceiptInput): ReceiptDocu
     // PD.2.4 — surface split-allocation breakdown via the existing
     // `notes` field (renders at ReceiptPdf.tsx:462). Single-invoice
     // payments + pre-PD payments produce undefined → notes block hidden.
-    ...(applicationsNote ? { notes: applicationsNote } : {}),
-    // V1: only `'completed'` payments reach the receipt-PDF endpoint
-    // (caller enforces in PaymentsService.getReceiptPdf). The renderer's
-    // `'voided' | 'refunded'` watermark cases are reserved for future
-    // void/refund-receipt flows.
-    status: 'paid',
+    ...(notes ? { notes } : {}),
+    status: input.state?.status === 'cancelled' ? 'voided' : input.state?.status === 'refunded' ? 'refunded' : 'paid',
   };
 
   return data;

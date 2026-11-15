@@ -14,6 +14,7 @@ import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { v4 as uuid, v5 as uuidv5 } from 'uuid';
 import { AuditLoggerService, AuditAction } from '@app/logger';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { queryGSIMatches } from '../common/services/query-gsi-matches';
 import { FinanceEventsService } from '../common/services/finance-events.service';
 import { FinanceAuditService } from '../common/services/finance-audit.service';
 import { IdentityClientService, proRateLookupUnavailable } from '../common/services/identity-client.service';
@@ -39,6 +40,10 @@ import {
 } from '../common/entities/invoice.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor, encodeCursor } from '../common/entities/base.entity';
 import { invoiceEntityToDto, todayIsoDate } from '../common/mappers/invoice.mapper';
+import { clampLimit, encodeKey, gsiItemKey, searchTerm } from '@app/common-utils';
+import {
+  decodeWalk, encodeWalk, matchStudents, numberSearch, searchableStudents, SEARCH_STUDENTS_PER_REQUEST,
+} from '../common/search/finance-search';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
 import { billingPeriodKeyOf, normaliseBillingPeriod } from '../common/utils/billing-period';
@@ -233,16 +238,11 @@ const ISSUE_MAX_ATTEMPTS = 5;
 // Review F2 — per-student GSI2 invoice scans paginate to exhaustion with
 // this page size and a hard safety cap (2,500 rows) before aborting to
 // manual review.
+/** Per-student reads (chunks of matched students) one searched page makes before returning a cursor. */
+const SEARCH_MAX_STUDENT_READS = 3;
 const GSI2_INVOICE_SCAN_PAGE_SIZE = 100;
 const GSI2_INVOICE_SCAN_MAX_PAGES = 25;
 
-// Issue #466 — a filtered list read must not starve. DynamoDB applies
-// `Limit` BEFORE the FilterExpression, so a single page can return zero
-// matches while matching rows sit deeper in the partition. Filtered list
-// paths therefore read forward in pages until the caller's limit is
-// filled, the partition is exhausted, or this page cap is reached.
-const LIST_FILTER_PAGE_SIZE = 200;
-const LIST_FILTER_MAX_PAGES = 25;
 
 /**
  * EPIC-FB FB-5.2 — per-request/per-job memo for the sibling discount
@@ -1097,93 +1097,28 @@ export class InvoicesService {
   }
 
   /**
-   * A cursor that resumes immediately AFTER `item` in `indexName` order.
-   *
-   * DynamoDB's own `LastEvaluatedKey` is page-granular. A filtered read
-   * that fills its limit mid-page must not hand that back: the rows it
-   * truncated sit between the last returned row and the page boundary and
-   * would be skipped. Every GSI on this table projects ALL, so the four
-   * key attributes needed for an `ExclusiveStartKey` are on the item.
+   * Issue #466 — one page of invoices that holds `limit` matches, not `limit`
+   * rows read before filtering: common-utils `queryMatches`, newest first,
+   * resuming after the last row returned.
    */
-  private cursorAfterItem(indexName: string, item: InvoiceEntity): string {
-    const slot = indexName.toLowerCase().replace(/^gsi/, '');
-    const row = item as unknown as Record<string, unknown>;
-    return encodeCursor({
-      tenantId: row.tenantId,
-      entityKey: row.entityKey,
-      [`gsi${slot}pk`]: row[`gsi${slot}pk`],
-      [`gsi${slot}sk`]: row[`gsi${slot}sk`],
-    });
-  }
-
-  /**
-   * Issue #466 — one page of invoices that actually contains `limit`
-   * matches, rather than `limit` rows read before filtering.
-   *
-   * Unfiltered reads are already exact (without a FilterExpression
-   * DynamoDB's `Limit` is the number of rows RETURNED), so that path stays
-   * a single query and is byte-identical to the previous behaviour.
-   */
-  private async queryInvoicesFilled(
+  private queryInvoicesPage(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
     indexName: string,
     pkValue: string,
-    filterExpression: string | undefined,
-    filterValues: Record<string, any> | undefined,
-    filterNames: Record<string, string> | undefined,
+    filter: { expression?: string; values?: Record<string, any>; names?: Record<string, string> },
     limit: number,
     cursor: string | undefined,
-  ): Promise<{ items: InvoiceEntity[]; lastEvaluatedKey?: string; hasMore: boolean }> {
-    if (!filterExpression) {
-      const single = await this.dynamoDBClient.queryGSI<InvoiceEntity>(
-        client, indexName, pkValue, 'INVOICE', 'begins_with',
-        undefined, undefined, undefined, limit, false, decodeCursor(cursor),
-      );
-      return {
-        items: single.items,
-        lastEvaluatedKey: single.lastEvaluatedKey,
-        hasMore: single.hasMore,
-      };
-    }
-
-    const matches: InvoiceEntity[] = [];
-    let exclusiveStartKey = decodeCursor(cursor);
-    const pageSize = Math.max(limit, LIST_FILTER_PAGE_SIZE);
-
-    for (let page = 0; page < LIST_FILTER_MAX_PAGES; page++) {
-      const result = await this.dynamoDBClient.queryGSI<InvoiceEntity>(
-        client, indexName, pkValue, 'INVOICE', 'begins_with',
-        filterExpression, filterValues, filterNames,
-        pageSize, false, exclusiveStartKey,
-      );
-      matches.push(...result.items);
-
-      if (matches.length >= limit) {
-        const items = matches.slice(0, limit);
-        const truncated = matches.length > limit;
-        if (!truncated && !result.lastEvaluatedKey) {
-          return { items, lastEvaluatedKey: undefined, hasMore: false };
-        }
-        return {
-          items,
-          lastEvaluatedKey: this.cursorAfterItem(indexName, items[items.length - 1]),
-          hasMore: true,
-        };
-      }
-
-      if (!result.lastEvaluatedKey) {
-        return { items: matches, lastEvaluatedKey: undefined, hasMore: false };
-      }
-      exclusiveStartKey = decodeCursor(result.lastEvaluatedKey);
-    }
-
-    // Page cap hit with the limit unfilled. Say so and hand back a
-    // resumable cursor rather than implying the result set is complete.
-    return {
-      items: matches,
-      lastEvaluatedKey: exclusiveStartKey ? encodeCursor(exclusiveStartKey) : undefined,
-      hasMore: true,
-    };
+    skPrefix = 'INVOICE',
+  ) {
+    return queryGSIMatches<InvoiceEntity>(this.dynamoDBClient, client, indexName, pkValue, {
+      skPrefix,
+      filterExpression: filter.expression,
+      expressionAttributeValues: filter.values,
+      expressionAttributeNames: filter.names,
+      limit,
+      cursor,
+      scanIndexForward: false,
+    });
   }
 
   /**
@@ -2713,10 +2648,24 @@ export class InvoicesService {
        * part of one both work.
        */
       invoiceNumber?: string;
+      /**
+       * Student name (any part) or student number, or an invoice number
+       * (`INV…`, prefix). Case- and diacritic-insensitive; under two
+       * characters it is ignored.
+       */
+      search?: string;
     } = {},
-  ): Promise<{ items: Invoice[]; lastEvaluatedKey?: string; hasMore: boolean }> {
+  ): Promise<{ items: Invoice[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const currentSchoolName = await this.resolveCurrentSchoolName(schoolId, context);
+    const number = numberSearch(options.search);
+    if (number?.kind === 'invoice' && !options.invoiceNumber) {
+      return this.list(schoolId, context, { ...options, search: undefined, invoiceNumber: number.prefix });
+    }
+    const term = number ? undefined : searchTerm(options.search);
+    if (term && !options.studentId) {
+      return this.searchByStudent(schoolId, term, context, client, options);
+    }
 
     // Every filter narrows within the student's partition. This branch used
     // to apply none of them, so `?studentId=X&status=draft` returned all of
@@ -2727,13 +2676,11 @@ export class InvoicesService {
       // authorized for the URL's school only, so keep the other schools out.
       const filter = this.buildStudentListFilter(options);
       const expression = ['schoolId = :schoolId', filter.expression].filter(Boolean).join(' AND ');
-      const result = await this.queryInvoicesFilled(
+      const result = await this.queryInvoicesPage(
         client,
         'GSI2',
         gsi2pk,
-        expression,
-        { ...filter.values, ':schoolId': schoolId },
-        filter.names,
+        { expression, values: { ...filter.values, ':schoolId': schoolId }, names: filter.names },
         options.limit || 50,
         options.cursor,
       );
@@ -2751,35 +2698,35 @@ export class InvoicesService {
     // have. The search box previously filtered only the rows the client had
     // already loaded, so a real invoice number reported "no results" whenever
     // it was not on the loaded page.
+    const filter = this.buildSchoolListFilter(options);
     const invoiceNumber = options.invoiceNumber?.trim();
     if (invoiceNumber) {
-      const result = await this.dynamoDBClient.queryGSI<InvoiceEntity>(
+      const result = await this.queryInvoicesPage(
         client,
         'GSI3',
         GSIKeyBuilder.invoiceLookup(context.tenantId, schoolId),
-        GSIKeyBuilder.invoiceNumber(invoiceNumber),
-        'begins_with',
-        undefined,
-        undefined,
-        undefined,
+        filter,
         options.limit || 50,
-        false,
-        decodeCursor(options.cursor),
+        options.cursor,
+        GSIKeyBuilder.invoiceNumber(invoiceNumber),
       );
-      return {
-        items: result.items.map(e => invoiceEntityToDto(e, { currentSchoolName })),
-        lastEvaluatedKey: result.lastEvaluatedKey,
-        hasMore: result.hasMore,
-      };
+      return { ...result, items: result.items.map(e => invoiceEntityToDto(e, { currentSchoolName })) };
     }
 
-    // Otherwise query GSI1 for school-scoped invoices
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+    const result = await this.queryInvoicesPage(client, 'GSI1', gsi1pk, filter, options.limit || 50, options.cursor);
+    return { ...result, items: result.items.map(e => invoiceEntityToDto(e, { currentSchoolName })) };
+  }
 
+  /** The status, academic year and billing source filters of a school-wide read (GSI1 or GSI3). */
+  private buildSchoolListFilter(options: {
+    status?: string;
+    academicYear?: string;
+    billingSource?: 'agreement' | 'standard';
+  }): { expression?: string; values?: Record<string, any>; names?: Record<string, string> } {
     const filterParts: string[] = [];
     const filterValues: Record<string, any> = {};
     const filterNames: Record<string, string> = {};
-
     if (options.status) {
       this.pushStatusFilter(options.status, filterParts, filterValues, filterNames);
     }
@@ -2790,22 +2737,87 @@ export class InvoicesService {
     if (options.billingSource) {
       this.pushBillingSourceFilter(options.billingSource, filterParts);
     }
-
-    const result = await this.queryInvoicesFilled(
-      client,
-      'GSI1',
-      gsi1pk,
-      filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
-      Object.keys(filterValues).length > 0 ? filterValues : undefined,
-      Object.keys(filterNames).length > 0 ? filterNames : undefined,
-      options.limit || 50,
-      options.cursor,
-    );
-
     return {
-      items: result.items.map(e => invoiceEntityToDto(e, { currentSchoolName })),
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
+      expression: filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
+      values: Object.keys(filterValues).length > 0 ? filterValues : undefined,
+      names: Object.keys(filterNames).length > 0 ? filterNames : undefined,
+    };
+  }
+
+  /** Of `studentIds`, those whose name or student number matches `term`. */
+  async studentsMatchingSearch(
+    schoolId: string,
+    term: string,
+    studentIds: string[],
+    context: RequestContext,
+  ): Promise<string[]> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const matched = new Set(matchStudents(
+      await searchableStudents(
+        () => this.identityClient.getStudentDirectoryBySchool(schoolId, context),
+        this.dynamoDBClient, client, context.tenantId, schoolId,
+      ),
+      term,
+    ));
+    return studentIds.filter(id => matched.has(id));
+  }
+
+  /**
+   * Invoices of the students whose name or student number matches `term`,
+   * matched on the school roster and read from each student's own partition
+   * (GSI2), SEARCH_STUDENTS_PER_REQUEST students at a time. The cursor holds
+   * the position in the matched list and the per-student cursors.
+   */
+  private async searchByStudent(
+    schoolId: string,
+    term: string,
+    context: RequestContext,
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    options: {
+      status?: string;
+      academicYear?: string;
+      billingSource?: 'agreement' | 'standard';
+      gradeLevel?: string;
+      limit?: number;
+      cursor?: string;
+    },
+  ): Promise<{ items: Invoice[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
+    const studentIds = matchStudents(
+      await searchableStudents(
+        () => this.identityClient.getStudentDirectoryBySchool(schoolId, context),
+        this.dynamoDBClient, client, context.tenantId, schoolId,
+      ),
+      term,
+    );
+    const limit = clampLimit(options.limit ?? 50);
+    const walk = decodeWalk(options.cursor);
+    let next = walk.i;
+    let inner = walk.c;
+    const items: Invoice[] = [];
+    for (let reads = 0; items.length < limit && next < studentIds.length && reads < SEARCH_MAX_STUDENT_READS; reads++) {
+      const chunk = studentIds.slice(next, next + SEARCH_STUDENTS_PER_REQUEST);
+      const page = await this.listForStudents(schoolId, chunk, context, {
+        status: options.status,
+        academicYear: options.academicYear,
+        billingSource: options.billingSource,
+        gradeLevel: options.gradeLevel,
+        limit: limit - items.length,
+        cursor: inner,
+      });
+      items.push(...page.items);
+      if (page.hasMore) {
+        inner = page.lastEvaluatedKey;
+      } else {
+        next += chunk.length;
+        inner = undefined;
+      }
+    }
+    const hasMore = next < studentIds.length;
+    return {
+      items,
+      lastEvaluatedKey: hasMore ? encodeWalk({ i: next, c: inner }) : undefined,
+      hasMore,
+      ...(hasMore && items.length < limit ? { partial: true } : {}),
     };
   }
 
@@ -2880,13 +2892,11 @@ export class InvoicesService {
       filterValues[':invoiceNumber'] = options.invoiceNumber.trim();
     }
 
-    const result = await this.queryInvoicesFilled(
+    const result = await this.queryInvoicesPage(
       client,
       'GSI14',
       gsi14pk as string,
-      filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
-      Object.keys(filterValues).length > 0 ? filterValues : undefined,
-      Object.keys(filterNames).length > 0 ? filterNames : undefined,
+      { expression: filterParts.length > 0 ? filterParts.join(' AND ') : undefined, values: Object.keys(filterValues).length > 0 ? filterValues : undefined, names: Object.keys(filterNames).length > 0 ? filterNames : undefined },
       options.limit || 50,
       options.cursor,
     );
@@ -2945,13 +2955,11 @@ export class InvoicesService {
 
     for (const studentId of studentIds) {
       const gsi2pk = GSIKeyBuilder.studentScope(context.tenantId, studentId);
-      const result = await this.queryInvoicesFilled(
+      const result = await this.queryInvoicesPage(
         client,
         'GSI2',
         gsi2pk,
-        expression,
-        values,
-        filter.names,
+        { expression, values, names: filter.names },
         limit,
         incoming[studentId],
       );
@@ -2981,7 +2989,7 @@ export class InvoicesService {
       }
     }
     for (const [studentId, entity] of oldestIncluded) {
-      nextCursors[studentId] = this.cursorAfterItem('GSI2', entity);
+      nextCursors[studentId] = encodeKey(gsiItemKey('GSI2', entity))!;
     }
 
     const truncated = fetched.length > page.length;

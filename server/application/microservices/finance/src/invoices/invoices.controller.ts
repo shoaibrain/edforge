@@ -1,3 +1,5 @@
+import { searchTerm } from '@app/common-utils';
+import { numberSearch } from '../common/search/finance-search';
 import {
   Controller,
   Get, Post, Patch,
@@ -218,7 +220,9 @@ export class InvoicesController {
     @Query('cursor') cursor: string,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
-  ): Promise<{ items: Invoice[]; lastEvaluatedKey?: string; hasMore: boolean }> {
+    // Student name or number, or an invoice number (`INV…`); pages through every match.
+    @Query('search') search?: string,
+  ): Promise<{ items: Invoice[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
     const context = buildRequestContext(tenant, req, schoolId);
     const billingSource = (billingSourceRaw || undefined) as
       | 'agreement'
@@ -232,6 +236,9 @@ export class InvoicesController {
     // &gradeLevel=X previously leaked every grade-X invoice school-wide
     // to a parent who owned any one student).
     const scopedStudentId = studentId;
+    const number = numberSearch(search);
+    const numberPrefix = invoiceNumber || (number?.kind === 'invoice' ? number.prefix : undefined);
+    const nameTerm = number ? undefined : searchTerm(search);
     if (tenant.globalRole !== 'TenantAdmin') {
       const access = await this.identityClient.getFinanceAccess(schoolId, context);
       if (access === 'none') {
@@ -245,20 +252,23 @@ export class InvoicesController {
         if (scopedStudentId) {
           await this.identityClient.enforceStudentOwnership(scopedStudentId, schoolId, context);
           return this.invoicesService.listForStudents(schoolId, [scopedStudentId], context, {
-            status, academicYear, billingSource, invoiceNumber, gradeLevel,
+            status, academicYear, billingSource, invoiceNumber: numberPrefix, gradeLevel,
             limit: limit ? parseInt(limit, 10) : 50,
             cursor,
           });
         }
-        const linkedStudentIds = await this.identityClient.getLinkedStudentIds(
+        const linked = await this.identityClient.getLinkedStudentIds(
           tenant.userId, schoolId, context,
         );
+        const linkedStudentIds = nameTerm
+          ? await this.invoicesService.studentsMatchingSearch(schoolId, nameTerm, linked, context)
+          : linked;
         if (linkedStudentIds.length === 0) {
           return { items: [], hasMore: false };
         }
         // Query per-student via GSI2 and merge results
         return this.invoicesService.listForStudents(schoolId, linkedStudentIds, context, {
-          status, academicYear, billingSource, invoiceNumber, gradeLevel,
+          status, academicYear, billingSource, invoiceNumber: numberPrefix, gradeLevel,
           limit: limit ? parseInt(limit, 10) : 50,
           cursor,
         });
@@ -275,16 +285,19 @@ export class InvoicesController {
     // construction (parent-scoped callers returned above). With a
     // studentId the student's own partition is the narrower read, so the
     // grade becomes a filter on it in list() instead.
-    if (gradeLevel && gradeLevel.trim() && !scopedStudentId) {
+    // A name search reads each matched student's own partition, where the
+    // grade is a filter, so it does not route to GSI14.
+    if (gradeLevel && gradeLevel.trim() && !scopedStudentId && !nameTerm) {
       return this.invoicesService.listBySchoolAndGrade(schoolId, gradeLevel, context, {
-        status, academicYear, billingSource, invoiceNumber,
+        status, academicYear, billingSource, invoiceNumber: numberPrefix,
         limit: limit ? parseInt(limit, 10) : 50,
         cursor,
       });
     }
 
     return this.invoicesService.list(schoolId, context, {
-      status, studentId: scopedStudentId, academicYear, billingSource, invoiceNumber, gradeLevel,
+      status, studentId: scopedStudentId, academicYear, billingSource, invoiceNumber: numberPrefix, gradeLevel,
+      search: nameTerm,
       limit: limit ? parseInt(limit, 10) : 50,
       cursor,
     });
