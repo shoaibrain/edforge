@@ -290,12 +290,15 @@ export function createAgreementTermLockEntity(
     agreementChainId: string;
     agreementId: string;
     effectiveTo: string;
+    /** FIN-AG.5 — a per-student agreement locks fee type by fee type; absent = the whole term (fixed_total). */
+    feeType?: string;
   },
   userId: string,
 ): AgreementTermLockEntity {
+  const chainKey = EntityKeyBuilder.agreementTermLock(schoolId, studentId, data.agreementChainId);
   return {
     tenantId,
-    entityKey: EntityKeyBuilder.agreementTermLock(schoolId, studentId, data.agreementChainId),
+    entityKey: data.feeType ? `${chainKey}#${data.feeType}` : chainKey,
     entityType: 'AGREEMENT_TERM_LOCK',
     agreementChainId: data.agreementChainId,
     agreementId: data.agreementId,

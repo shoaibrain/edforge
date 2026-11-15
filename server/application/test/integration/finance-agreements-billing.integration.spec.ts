@@ -417,7 +417,7 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
 
   // ── T05–T07: the second invoice of the term (FIN-AG.5, #753) ────────────
 
-  it.failing('T05 [FIN-AG.5] the second invoice of the term bills transport and drops already-priced tuition', async () => {
+  it('T05 [FIN-AG.5] the second invoice of the term bills transport and drops already-priced tuition', async () => {
     const s = await scenario();
     await s.activeG();
     await s.bill(s.a1, [s.tuition, s.transport], 'Kartik 2083');
@@ -430,7 +430,7 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     await s.books(s.a1);
   });
 
-  it.failing('T06 [FIN-AG.5 #753] per_student: another covered fee type billed later prices at the agreed amount', async () => {
+  it('T06 [FIN-AG.5 #753] per_student: another covered fee type billed later prices at the agreed amount', async () => {
     const s = await scenario();
     const exam = (await fees.create(
       s.school,
@@ -456,7 +456,7 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     await s.books(s.a1);
   });
 
-  it.failing('T07 [FIN-AG.5] a bulk run after the first agreement invoice bills everyone; nobody is skipped for uncovered fees', async () => {
+  it('T07 [FIN-AG.5] a bulk run after the first agreement invoice bills everyone; nobody is skipped for uncovered fees', async () => {
     const s = await scenario();
     await s.activeG();
     await s.bill(s.a1, [s.tuition, s.transport], 'Kartik 2083');

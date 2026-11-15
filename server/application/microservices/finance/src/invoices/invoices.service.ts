@@ -144,6 +144,27 @@ interface AgreementPricingPlan {
   coveredFeeTypes: string[];
   /** Replacement lines (fixed_total allocation OR per_student matching lines). */
   agreementLines: InvoiceLineItemData[];
+  /** FIN-AG.5 — the term-lock suffix: `undefined` (whole term) for fixed_total, the fee types for per_student. */
+  lockFeeTypes?: string[];
+}
+
+/**
+ * FIN-AG.5 — requested covered fees the agreement chain already priced this
+ * term. They are dropped from the invoice (never billed again, never billed
+ * at catalog), with an ALREADY_PRICED_BY_AGREEMENT notice.
+ */
+interface AgreementAlreadyPriced {
+  agreementId: string;
+  feeStructureIds: string[];
+  coveredFeeTypes: string[];
+  invoiceId: string;
+  invoiceNumber: string;
+}
+
+interface AgreementDecision {
+  plan: AgreementPricingPlan | null;
+  bypass: AgreementBypassMarker | null;
+  alreadyPriced: AgreementAlreadyPriced | null;
 }
 
 /**
@@ -163,11 +184,6 @@ export interface AgreementBypassMarker {
   requestedFeeStructureIds: string[];
 }
 
-function isBypassMarker(
-  plan: AgreementPricingPlan | AgreementBypassMarker | null,
-): plan is AgreementBypassMarker {
-  return plan !== null && (plan as AgreementBypassMarker).bypassed === true;
-}
 
 /** Statuses that end an invoice's financial life for the duplicate-billing guard. */
 /**
@@ -414,6 +430,50 @@ export function findAgreementInvoiceConflict(
       (inv.agreementChainId === agreementChainId || inv.agreementId === agreementId) &&
       !AGREEMENT_GUARD_DEAD_STATUSES.has(inv.status),
   );
+}
+
+/**
+ * FIN-AG.5 — which covered fees this agreement chain already priced for the
+ * student this term. A fixed total prices the whole term on its first
+ * invoice (`all`); a per-student agreement prices fee type by fee type, so
+ * a covered fee type billed later still prices at the agreed amount (#753).
+ * A requested fee structure an earlier agreement invoice suppressed counts
+ * as priced too, so a suppress-only line is never priced twice.
+ */
+export function agreementPricedFees(
+  invoices: ReadonlyArray<{
+    agreementChainId?: string;
+    agreementId?: string;
+    status: string;
+    invoiceId: string;
+    invoiceNumber: string;
+    lineItems?: ReadonlyArray<{ agreementId?: string; feeType?: string; suppressedFeeStructureIds?: string[] }>;
+  }>,
+  agreementId: string,
+  agreementChainId: string,
+  agreementType: 'fixed_total' | 'per_student',
+): { all: boolean; feeTypes: Set<string>; feeStructureIds: Set<string>; invoice?: { invoiceId: string; invoiceNumber: string } } {
+  const live = invoices.filter(
+    (inv) =>
+      (inv.agreementChainId === agreementChainId || inv.agreementId === agreementId) &&
+      !AGREEMENT_GUARD_DEAD_STATUSES.has(inv.status),
+  );
+  const feeTypes = new Set<string>();
+  const feeStructureIds = new Set<string>();
+  for (const inv of live) {
+    for (const li of inv.lineItems ?? []) {
+      if (!li.agreementId) continue;
+      if (li.feeType) feeTypes.add(li.feeType);
+      for (const id of li.suppressedFeeStructureIds ?? []) feeStructureIds.add(id);
+    }
+  }
+  const first = live[0];
+  return {
+    all: agreementType === 'fixed_total' && live.length > 0,
+    feeTypes,
+    feeStructureIds,
+    ...(first ? { invoice: { invoiceId: first.invoiceId, invoiceNumber: first.invoiceNumber } } : {}),
+  };
 }
 
 /** The 409 generation throws when the student's agreement already priced this term. */
@@ -940,14 +1000,12 @@ export class InvoicesService {
     overrideAgreement: boolean | undefined,
     context: RequestContext,
     memo?: AgreementResolutionMemo,
-    // A preview reports the per-term conflict here and still builds the plan;
-    // without it the conflict throws 409 AGREEMENT_ACTIVE as it always has.
-    onConflict?: (blocker: InvoiceBlocker) => void,
-  ): Promise<AgreementPricingPlan | AgreementBypassMarker | null> {
-    if (process.env.BILLING_AGREEMENTS_ENABLED === 'false') return null;
+  ): Promise<AgreementDecision> {
+    const none: AgreementDecision = { plan: null, bypass: null, alreadyPriced: null };
+    if (process.env.BILLING_AGREEMENTS_ENABLED === 'false') return none;
     // Spec-harness tolerance only (see constructor note) — Nest DI always
     // wires the resolver in production.
-    if (!this.agreementResolver) return null;
+    if (!this.agreementResolver) return none;
 
     const resolved = await this.agreementResolver.getActiveAgreementForStudent(
       studentId,
@@ -956,7 +1014,7 @@ export class InvoicesService {
       context,
       memo,
     );
-    if (!resolved) return null;
+    if (!resolved) return none;
     const { agreement, allocationForStudent } = resolved;
 
     if (overrideAgreement === true) {
@@ -981,37 +1039,51 @@ export class InvoicesService {
         },
       );
       return {
-        bypassed: true,
-        agreementId: agreement.agreementId,
-        agreementTitle: agreement.title,
-        requestedFeeStructureIds,
+        ...none,
+        bypass: {
+          bypassed: true,
+          agreementId: agreement.agreementId,
+          agreementTitle: agreement.title,
+          requestedFeeStructureIds,
+        },
       };
     }
 
     const coveredTypeSet = new Set<string>(agreement.coveredFeeTypes as string[]);
-    const suppressed = feeStructures.filter(
+    const covered = feeStructures.filter(
       (fs) => fs.feeType !== undefined && coveredTypeSet.has(fs.feeType),
     );
-    if (suppressed.length === 0) return null;
-
-    const suppressedFeeStructureIds = suppressed.map((fs) => fs.feeStructureId);
-    const coveredFeeTypes = [...new Set(suppressed.map((fs) => fs.feeType as string))];
+    if (covered.length === 0) return none;
 
     // Round-3 fix A — the per-term guard keys on the version CHAIN, not the
     // per-version agreementId (FB-3.6 mints a new id per version).
     const agreementChainId = agreement.versionParentId || agreement.agreementId;
 
-    const conflict = await this.findExistingAgreementInvoice(studentId, agreement.agreementId, agreementChainId, context);
-    if (conflict) {
-      const error = agreementActiveConflict(agreement.agreementId, coveredFeeTypes, conflict);
-      if (!onConflict) throw error;
-      onConflict({
-        code: 'AGREEMENT_ACTIVE',
-        message: (error.getResponse() as { message: string }).message,
-        invoiceId: conflict.invoiceId,
-        invoiceNumber: conflict.invoiceNumber,
-      });
-    }
+    const priced = await this.findAgreementPricedFees(
+      studentId,
+      agreement.agreementId,
+      agreementChainId,
+      agreement.terms.agreementType,
+      context,
+    );
+    const isPriced = (fs: { feeStructureId: string; feeType?: string }) =>
+      priced.all || priced.feeTypes.has(fs.feeType as string) || priced.feeStructureIds.has(fs.feeStructureId);
+    const dropped = covered.filter(isPriced);
+    const suppressed = covered.filter((fs) => !isPriced(fs));
+    const alreadyPriced: AgreementAlreadyPriced | null =
+      dropped.length > 0 && priced.invoice
+        ? {
+            agreementId: agreement.agreementId,
+            feeStructureIds: dropped.map((fs) => fs.feeStructureId),
+            coveredFeeTypes: [...new Set(dropped.map((fs) => fs.feeType as string))],
+            invoiceId: priced.invoice.invoiceId,
+            invoiceNumber: priced.invoice.invoiceNumber,
+          }
+        : null;
+    if (suppressed.length === 0) return { ...none, alreadyPriced };
+
+    const suppressedFeeStructureIds = suppressed.map((fs) => fs.feeStructureId);
+    const coveredFeeTypes = [...new Set(suppressed.map((fs) => fs.feeType as string))];
 
     const baseLine = {
       quantity: 1,
@@ -1040,13 +1112,18 @@ export class InvoicesService {
     }));
 
     return {
-      agreementId: agreement.agreementId,
-      agreementVersion: agreement.version,
-      agreementChainId,
-      agreementEffectiveTo: agreement.effectiveTo,
-      suppressedFeeStructureIds,
-      coveredFeeTypes,
-      agreementLines,
+      ...none,
+      alreadyPriced,
+      plan: {
+        agreementId: agreement.agreementId,
+        agreementVersion: agreement.version,
+        agreementChainId,
+        agreementEffectiveTo: agreement.effectiveTo,
+        suppressedFeeStructureIds,
+        coveredFeeTypes,
+        agreementLines,
+        ...(agreement.terms.agreementType === 'per_student' ? { lockFeeTypes: coveredFeeTypes } : {}),
+      },
     };
   }
 
@@ -1076,12 +1153,13 @@ export class InvoicesService {
    * could miss the conflicting row (DDB applies Limit before any
    * filtering; see dynamodb-client.service.ts `query` docstring).
    */
-  private async findExistingAgreementInvoice(
+  private async findAgreementPricedFees(
     studentId: string,
     agreementId: string,
     agreementChainId: string,
+    agreementType: 'fixed_total' | 'per_student',
     context: RequestContext,
-  ): Promise<{ invoiceId: string; invoiceNumber: string } | undefined> {
+  ): Promise<ReturnType<typeof agreementPricedFees>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     const invoices = await this.queryStudentInvoicesExhaustive(
@@ -1094,7 +1172,7 @@ export class InvoicesService {
       context,
     );
 
-    return findAgreementInvoiceConflict(invoices, agreementId, agreementChainId);
+    return agreementPricedFees(invoices, agreementId, agreementChainId, agreementType);
   }
 
   /**
@@ -1545,21 +1623,39 @@ export class InvoicesService {
     const periodClaimKeys = [...claimed.keys()];
     if (periodClaimKeys.length > 0) entity.periodClaimKeys = periodClaimKeys;
 
+    // FIN-AG.5 — a fixed total locks the whole term on the chain key; a
+    // per-student agreement locks each fee type it prices and checks that no
+    // legacy chain-wide lock is held.
+    let lockCount = 0;
     if (agreementPlan) {
-      const lock = createAgreementTermLockEntity(
-        context.tenantId,
-        entity.schoolId,
-        entity.studentId,
-        {
-          agreementChainId: agreementPlan.agreementChainId,
-          agreementId: agreementPlan.agreementId,
-          effectiveTo: agreementPlan.agreementEffectiveTo,
-        },
-        context.userId,
-      );
-      items.push({
-        Put: { TableName: table, Item: lock as unknown as Record<string, unknown>, ConditionExpression: 'attribute_not_exists(entityKey)' },
-      });
+      const lockData = {
+        agreementChainId: agreementPlan.agreementChainId,
+        agreementId: agreementPlan.agreementId,
+        effectiveTo: agreementPlan.agreementEffectiveTo,
+      };
+      const locks = agreementPlan.lockFeeTypes
+        ? agreementPlan.lockFeeTypes.map((feeType) =>
+            createAgreementTermLockEntity(context.tenantId, entity.schoolId, entity.studentId, { ...lockData, feeType }, context.userId))
+        : [createAgreementTermLockEntity(context.tenantId, entity.schoolId, entity.studentId, lockData, context.userId)];
+      for (const lock of locks) {
+        items.push({
+          Put: { TableName: table, Item: lock as unknown as Record<string, unknown>, ConditionExpression: 'attribute_not_exists(entityKey)' },
+        });
+      }
+      if (agreementPlan.lockFeeTypes) {
+        items.push({
+          ConditionCheck: {
+            TableName: table,
+            Key: {
+              tenantId: entity.tenantId,
+              entityKey: EntityKeyBuilder.agreementTermLock(entity.schoolId, entity.studentId, agreementPlan.agreementChainId),
+            },
+            ConditionExpression: 'attribute_not_exists(entityKey)',
+          },
+        });
+        entity.agreementLockKeys = locks.map((l) => l.entityKey);
+      }
+      lockCount = items.length;
     }
     const claimIndex = items.length;
     items.push({
@@ -1631,7 +1727,7 @@ export class InvoicesService {
     } catch (error: any) {
       if (error?.name !== 'TransactionCanceledException') throw error;
       const reasons: Array<{ Code?: string }> = error.CancellationReasons ?? [];
-      if (agreementPlan && reasons[0]?.Code === 'ConditionalCheckFailed') {
+      if (agreementPlan && reasons.slice(0, lockCount).some((r) => r?.Code === 'ConditionalCheckFailed')) {
         throw new ConflictException({
           code: FinanceErrors.AGREEMENT_ACTIVE,
           message:
@@ -1683,22 +1779,19 @@ export class InvoicesService {
    * `invoice.agreementChainId` is present, so standard invoices skip it
    * entirely (bare updateItem, byte-identical to the pre-fix path).
    */
-  private agreementLockDeleteItem(
+  private agreementLockDeleteItems(
     invoice: InvoiceEntity,
-  ): NonNullable<TransactWriteCommandInput['TransactItems']>[number] {
-    return {
+  ): NonNullable<TransactWriteCommandInput['TransactItems']> {
+    if (!invoice.agreementChainId) return [];
+    const keys = invoice.agreementLockKeys?.length
+      ? invoice.agreementLockKeys
+      : [EntityKeyBuilder.agreementTermLock(invoice.schoolId, invoice.studentId, invoice.agreementChainId)];
+    return keys.map((entityKey) => ({
       Delete: {
         TableName: this.dynamoDBClient.getTableName(),
-        Key: {
-          tenantId: invoice.tenantId,
-          entityKey: EntityKeyBuilder.agreementTermLock(
-            invoice.schoolId,
-            invoice.studentId,
-            invoice.agreementChainId!,
-          ),
-        },
+        Key: { tenantId: invoice.tenantId, entityKey },
       },
-    };
+    }));
   }
 
   /** Deletes of the period claims an invoice wrote, for the transaction that ends it. */
@@ -1838,7 +1931,7 @@ export class InvoicesService {
     // identically on agreement invoices. `null` plan = standard path,
     // byte-identical output (golden spec).
     const billingDate = dto.issuedDate || new Date().toISOString().split('T')[0];
-    const planOrBypass = await this.planAgreementPricing(
+    const decision = await this.planAgreementPricing(
       schoolId,
       dto.studentId,
       billingDate,
@@ -1846,14 +1939,40 @@ export class InvoicesService {
       dto.overrideAgreement,
       context,
       agreementMemo,
-      mode === 'preview' ? blocker => blockers.push(blocker) : undefined,
     );
-    // A bypass marker (overrideAgreement) is NOT a pricing plan — the invoice
-    // is standard-priced. `bypassMarker` is threaded to the post-persist
-    // queryable audit emit (BH-1.2/1.3); `agreementPlan` drives the
-    // suppression/replacement pricing (null on the bypass + standard paths).
-    const bypassMarker = isBypassMarker(planOrBypass) ? planOrBypass : null;
-    const agreementPlan = isBypassMarker(planOrBypass) ? null : planOrBypass;
+    const bypassMarker = decision.bypass;
+    const agreementPlan = decision.plan;
+    // FIN-AG.5 — covered fees the agreement already priced this term are
+    // dropped, and the rest of the request still bills. Refused only when
+    // nothing is left to bill.
+    if (decision.alreadyPriced) {
+      const priced = decision.alreadyPriced;
+      const droppedIds = new Set(priced.feeStructureIds);
+      for (let i = feeStructures.length - 1; i >= 0; i--) {
+        if (droppedIds.has(feeStructures[i].feeStructureId)) feeStructures.splice(i, 1);
+      }
+      dto = { ...dto, feeStructureIds: dto.feeStructureIds.filter((id) => !droppedIds.has(id)) };
+      if (feeStructures.length === 0 && (dto.customLineItems ?? []).length === 0) {
+        const error = agreementActiveConflict(priced.agreementId, priced.coveredFeeTypes, priced);
+        block(
+          {
+            code: 'AGREEMENT_ACTIVE',
+            message: (error.getResponse() as { message: string }).message,
+            invoiceId: priced.invoiceId,
+            invoiceNumber: priced.invoiceNumber,
+          },
+          error,
+        );
+      } else {
+        notices.push({
+          code: 'ALREADY_PRICED_BY_AGREEMENT',
+          message:
+            `Invoice ${priced.invoiceNumber} already priced these fees under the family agreement this term, ` +
+            'so they are left out of this invoice.',
+          feeStructureIds: priced.feeStructureIds,
+        });
+      }
+    }
 
     // 1e. Prevent re-billing the SAME billing period with any of the same fees.
     //
@@ -3697,7 +3816,7 @@ export class InvoicesService {
     let updated: InvoiceEntity | null = null;
     const ending = !!dto.status && this.isDeadStatus(dto.status);
     const releaseItems = ending
-      ? [...(existing.agreementChainId ? [this.agreementLockDeleteItem(existing)] : []), ...this.periodClaimDeleteItems(existing)]
+      ? [...this.agreementLockDeleteItems(existing), ...this.periodClaimDeleteItems(existing)]
       : [];
     // FIN-4.4 — cancelling or writing off a posted invoice carries its audit
     // row in the same transaction. A draft never posted, so its cancel is not
@@ -5067,43 +5186,40 @@ export class InvoicesService {
 
           const { agreement, allocationForStudent } = resolved;
           const coveredSet = new Set<string>(agreement.coveredFeeTypes as string[]);
-          const coveredFeeTypes = requestedFeeTypes.filter((t) => coveredSet.has(t));
-          if (coveredFeeTypes.length === 0) {
+          const covered = requested.filter((fs) => fs.feeType !== undefined && coveredSet.has(fs.feeType as string));
+          if (covered.length === 0) {
             return { studentId, billingSource: 'standard' as const };
           }
 
-          const billingSource =
-            coveredFeeTypes.length === requestedFeeTypes.length ? 'agreement' as const : 'mixed' as const;
-
-          // Same partition the generate path makes: a requested structure
-          // whose feeType the agreement covers is suppressed and replaced.
-          const suppressedFeeStructureIds = requested
-            .filter((fs) => fs.feeType !== undefined && coveredSet.has(fs.feeType as string))
-            .map((fs) => fs.feeStructureId);
-
-          const agreementAmount = agreementReplacementLines(
-            agreement as any,
-            allocationForStudent,
-            studentId,
-            coveredFeeTypes,
-          ).reduce((sum, line) => sum + line.amount, 0);
-
-          // Agreements bill once per term per chain. Generation rejects a
-          // student who already has one with 409 AGREEMENT_ACTIVE, so the
-          // preview has to say so instead of counting them as eligible.
-          let agreementBlocked = false;
+          // FIN-AG.5 — covered fees the chain already priced this term are
+          // dropped from the invoice; the student is blocked only when
+          // nothing else is left to bill.
+          let priced: ReturnType<typeof agreementPricedFees> | undefined;
           try {
             const chainId = agreement.versionParentId || agreement.agreementId;
             const invoices = await this.queryStudentInvoicesExhaustive(
               client, studentId, undefined, undefined, undefined, false, context,
             );
-            agreementBlocked = !!findAgreementInvoiceConflict(
-              invoices as any, agreement.agreementId, chainId,
-            );
+            priced = agreementPricedFees(invoices as any, agreement.agreementId, chainId, agreement.terms.agreementType);
           } catch {
             // Best-effort, like the rest of the preview: an unknown answer
             // leaves the student eligible rather than failing the preview.
           }
+          const isPriced = (fs: FeeStructureEntity) =>
+            !!priced && (priced.all || priced.feeTypes.has(fs.feeType as string) || priced.feeStructureIds.has(fs.feeStructureId));
+          const unpriced = covered.filter((fs) => !isPriced(fs));
+          const agreementBlocked = unpriced.length === 0 && covered.length === requested.length;
+          if (unpriced.length === 0 && !agreementBlocked) {
+            return { studentId, billingSource: 'standard' as const, suppressedFeeStructureIds: covered.map((fs) => fs.feeStructureId), agreementAmount: 0 };
+          }
+          const coveredFeeTypes = [...new Set((agreementBlocked ? covered : unpriced).map((fs) => fs.feeType as string))];
+          const billingSource =
+            covered.length === requested.length ? 'agreement' as const : 'mixed' as const;
+          const suppressedFeeStructureIds = covered.map((fs) => fs.feeStructureId);
+          const agreementAmount = agreementBlocked
+            ? 0
+            : agreementReplacementLines(agreement as any, allocationForStudent, studentId, coveredFeeTypes)
+              .reduce((sum, line) => sum + line.amount, 0);
 
           return {
             studentId,
@@ -5519,7 +5635,7 @@ export class InvoicesService {
     // The worker never bypasses (overrideAgreement is a manual-path affordance
     // only), so planAgreementPricing returns a plan or null here — but handle
     // the marker defensively for symmetry with generate().
-    const planOrBypass = await this.planAgreementPricing(
+    const decision = await this.planAgreementPricing(
       schoolId,
       dto.studentId,
       billingDate,
@@ -5528,8 +5644,18 @@ export class InvoicesService {
       context,
       agreementMemo,
     );
-    const bypassMarker = isBypassMarker(planOrBypass) ? planOrBypass : null;
-    const agreementPlan = isBypassMarker(planOrBypass) ? null : planOrBypass;
+    const bypassMarker = decision.bypass;
+    const agreementPlan = decision.plan;
+    if (decision.alreadyPriced) {
+      const priced = decision.alreadyPriced;
+      const droppedIds = new Set(priced.feeStructureIds);
+      for (let i = feeStructures.length - 1; i >= 0; i--) {
+        if (droppedIds.has(feeStructures[i].feeStructureId)) feeStructures.splice(i, 1);
+      }
+      if (feeStructures.length === 0 && (dto.customLineItems ?? []).length === 0) {
+        throw agreementActiveConflict(priced.agreementId, priced.coveredFeeTypes, priced);
+      }
+    }
 
     // 2–3. Lines, totals and tax summary — the builder generate() uses.
     const { lineItems, subtotal, discountTotal, taxTotal, grandTotal, taxSummary } =
@@ -5835,7 +5961,7 @@ export class InvoicesService {
             ConditionExpression: conditionExpression,
           },
         },
-        ...(invoice.agreementChainId ? [this.agreementLockDeleteItem(invoice)] : []),
+        ...this.agreementLockDeleteItems(invoice),
         ...this.periodClaimDeleteItems(invoice),
       ]);
     } else {
