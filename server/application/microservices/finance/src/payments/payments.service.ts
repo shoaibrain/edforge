@@ -95,12 +95,13 @@ function previousBalanceStudentIds(payment: Pick<PaymentEntity, 'applications' |
   return [...new Set(ids)];
 }
 
-/** The CSV Invoice # cell: the invoice number or "N invoices", and/or "Previous balance". */
+/** The CSV Invoice # cell: the invoice number or "N invoices", and/or "Previous balance" or "N previous balances". */
 function csvTargetCell(targets: PaymentTarget[]): string {
   const invoiceNumbers = [...new Set(targets.flatMap(t => (t.kind === 'invoice' ? [t.invoiceNumber] : [])))];
+  const previousBalances = new Set(targets.flatMap(t => (t.kind === 'previous_balance' ? [t.studentId] : []))).size;
   return [
     ...(invoiceNumbers.length === 1 ? invoiceNumbers : invoiceNumbers.length > 1 ? [`${invoiceNumbers.length} invoices`] : []),
-    ...(targets.some(t => t.kind === 'previous_balance') ? [previousBalanceLabel('en')] : []),
+    ...(previousBalances === 1 ? [previousBalanceLabel('en')] : previousBalances > 1 ? [`${previousBalances} previous balances`] : []),
   ].join(' + ');
 }
 
@@ -112,6 +113,9 @@ function csvUnresolvedCell(entity: PaymentEntity): string {
     ...((entity.applications ?? []).some(a => a.targetType === 'opening_balance') ? [previousBalanceLabel('en')] : []),
   ].join(' + ');
 }
+
+/** How long a payment waits for the student's grade before recording it as unresolved. */
+const GRADE_SNAPSHOT_TIMEOUT_MS = 1500;
 
 /** FIN-5.7 — a refund can lower the charge of a live invoice, including a paid one. */
 const ADJUSTABLE_BY_REFUND = new Set(['issued', 'partially_paid', 'overdue', 'paid']);
@@ -863,8 +867,7 @@ export class PaymentsService {
     // Same snapshot an invoice takes at issue: the student's grade now, so the
     // payment lists under that grade. Best effort; unresolved when unknown.
     const soleOpeningGrade = soleOpeningAccount
-      ? (await this.identityClient.getStudentInfo(soleOpeningAccount.studentId, { ...context, schoolId }))?.gradeLevel
-        || undefined
+      ? await this.snapshotGradeWithin(soleOpeningAccount.studentId, schoolId, context)
       : undefined;
 
     const paymentEntity = createPaymentEntity(
@@ -1434,6 +1437,35 @@ export class PaymentsService {
       }
       return { ...dto, ...targetSummary(own), targets: own };
     });
+  }
+
+  /**
+   * The student's grade for a payment's snapshot, or undefined. Bounded so a
+   * slow academics call (the HTTP client retries for up to ~33 s) cannot push
+   * the payment response past the API Gateway timeout; the payment is
+   * committed either way and the grade is then recorded as unresolved.
+   */
+  private async snapshotGradeWithin(
+    studentId: string,
+    schoolId: string,
+    context: RequestContext,
+  ): Promise<string | undefined> {
+    let timer: NodeJS.Timeout | undefined;
+    const timedOut = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), GRADE_SNAPSHOT_TIMEOUT_MS);
+    });
+    try {
+      const info = await Promise.race([
+        this.identityClient.getStudentInfo(studentId, { ...context, schoolId }).catch(() => null),
+        timedOut,
+      ]);
+      if (!info) {
+        this.logger.warn(`grade snapshot unresolved for studentId=${studentId} schoolId=${schoolId}`);
+      }
+      return info?.gradeLevel || undefined;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**
