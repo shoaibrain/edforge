@@ -12,6 +12,11 @@ It was `^0.65.0`, which pulled a second, older shared-types copy into every
 consumer. The two functions the renderer uses (`formatCurrency`,
 `gregorianToBs`) are unchanged between them.
 
+### Fixed
+- `ReceiptPdf`, `InvoicePdf` and `StatementPdf` no longer throw when a saved
+  template has no `labelLanguages`; they fall back to `DEFAULT_LABEL_LANGUAGES`
+  (`['en']`) via `resolveLabelLanguages` (Sprint 11 Phase 0, #881/#883).
+
 ### Added
 - `<StatementPdf>` breakdown rows (FIN-8.2): `StatementDocumentData.breakdown`
   (exported type `StatementBreakdown`) prints charges raised, adjustments and
