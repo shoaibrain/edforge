@@ -737,7 +737,8 @@ export class InvoicesController {
     // Entity-level ownership enforcement
     await this.identityClient.enforceStudentOwnership(invoice.studentId, schoolId, context);
 
-    if (tenant.globalRole !== 'TenantAdmin' && (await this.identityClient.getFinanceAccess(schoolId, context)) === 'family') {
+    // Approver and terms hash are finance-staff provenance: anyone else gets the family view.
+    if (tenant.globalRole !== 'TenantAdmin' && (await this.identityClient.getFinanceAccess(schoolId, context)) !== 'staff') {
       return forFamily(invoice);
     }
     return invoice;
