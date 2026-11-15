@@ -182,8 +182,8 @@ describe('InvoicesService.generate — billing-period duplicate guard (1e)', () 
     expect(guardScans()).toHaveLength(0);
   });
 
-  it('overrideAgreement → guard skipped entirely (no GSI2 scan)', async () => {
-    await service.generate(SCHOOL_ID, makeDto({ overrideAgreement: true }), ctx);
-    expect(guardScans()).toHaveLength(0);
+  it('FIN-AG.6 — overrideAgreement still runs the period guard', async () => {
+    await service.generate(SCHOOL_ID, makeDto({ overrideAgreement: true, overrideReason: 'Family asked for catalog billing' }), ctx);
+    expect(guardScans().length).toBeGreaterThan(0);
   });
 });

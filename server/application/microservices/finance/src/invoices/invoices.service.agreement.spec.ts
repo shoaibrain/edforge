@@ -195,8 +195,9 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
           gradeLevel: '4',
         }),
         getSchoolName: jest.fn().mockResolvedValue('Test School'),
-        // No sibling rules reach the AY resolver in this suite (queryGSI
-        // returns [] for DISCOUNT_RULE), so getAcademicYears is unused.
+        // The FIN-AG.8 guard resolves the year id when a student has an
+        // agreement invoice; no sibling rules reach it otherwise.
+        getAcademicYears: jest.fn().mockResolvedValue([]),
       } as any,
       { getCurrency: jest.fn().mockResolvedValue('NPR') } as any,
       { nextInvoiceNumber: jest.fn().mockResolvedValue('INV-2026-0001') } as any,

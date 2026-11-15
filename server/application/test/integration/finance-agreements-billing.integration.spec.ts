@@ -575,7 +575,7 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     await s.books(s.a1);
   });
 
-  it.failing('T13 [FIN-AG.8] after cancelling a billed agreement, the same year\'s tuition is not billed again at catalog', async () => {
+  it('T13 [FIN-AG.8] after cancelling a billed agreement, the same year\'s tuition is not billed again at catalog', async () => {
     const s = await scenario();
     const g = await s.activeG();
     await s.bill(s.a1, [s.tuition], 'Kartik 2083');
@@ -802,17 +802,23 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     return out.counts;
   }
 
-  it('T34 S4: cancel after billing, then catalog tuition — one CATALOG_LINE_UNDER_AGREEMENT', async () => {
+  it('T34 S4 [FIN-AG.8]: cancel after billing — the catalog re-bill is refused while the agreement invoice is live, and the report stays clean', async () => {
     const s = await scenario();
     const g = await s.activeG();
-    await s.bill(s.a1, [s.tuition], 'Kartik 2083');
+    const priced = await s.bill(s.a1, [s.tuition], 'Kartik 2083');
     await agreements.cancel(s.school, g.id, { version: g.version, reason: 'family withdrew' } as any, s.ctx);
+    // FIN-AG.8 refuses the catalog re-bill while the agreement invoice is
+    // live. Once that invoice is cancelled the catalog invoice bills, and
+    // nothing is under an agreement any more: the S4 state cannot be made
+    // through the API (the rule itself is unit-tested in lib).
+    await expect(s.bill(s.a1, [s.tuition], 'Mangsir 2083')).rejects.toMatchObject({ response: { code: 'FEE_PRICED_BY_AGREEMENT' } });
+    await invoices.update(s.school, priced.id, { status: 'cancelled', reason: 'Re-billed at catalog' } as any, s.ctx);
     await s.bill(s.a1, [s.tuition], 'Mangsir 2083');
     await s.books(s.a1);
     expect(await report(s)).toEqual({
       AGREEMENT_DATE_OUT_OF_RANGE: 0,
       AGREEMENT_NEVER_PRICED: 0,
-      CATALOG_LINE_UNDER_AGREEMENT: 1,
+      CATALOG_LINE_UNDER_AGREEMENT: 0,
       AGREEMENT_LOCK_ORPHANED: 0,
     });
   });

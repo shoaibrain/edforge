@@ -12,6 +12,7 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ### Added (finance Sprint AG Wave 2)
 - `invoiceNoticeSchema.code` gains `ALREADY_PRICED_BY_AGREEMENT` (FIN-AG.5): covered fees the family agreement already priced this term are left out of the invoice, which still bills the rest.
+- `invoiceBlockerCodeEnum` gains `FEE_PRICED_BY_AGREEMENT` (FIN-AG.8): a live agreement invoice already covers the fee for the year (annual, one-time) or the period, so it is not billed again at catalog, even after the agreement is cancelled.
 
 ## [0.96.0] — prepared 2026-11-15 (publish is an owner action)
 
