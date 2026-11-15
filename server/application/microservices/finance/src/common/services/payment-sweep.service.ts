@@ -300,11 +300,13 @@ export class PaymentSweepService implements OnModuleInit, OnModuleDestroy {
       payment.schoolId,
     );
 
-    let updateExpr = 'SET #status = :completed, paidAt = :now, receiptNumber = :receipt, gsi1sk = :gsi1sk, updatedAt = :now, #v = #v + :one, metadata.sweepReconciled = :sweepFlag';
+    let updateExpr = 'SET #status = :completed, paidAt = :now, receiptNumber = :receipt, gsi1sk = :gsi1sk, gsi3pk = :gsi3pk, gsi3sk = :gsi3sk, updatedAt = :now, #v = #v + :one, metadata.sweepReconciled = :sweepFlag';
     const exprValues: Record<string, any> = {
       ':completed': 'completed',
       ':now': now,
       ':receipt': receiptNumber,
+      ':gsi3pk': GSIKeyBuilder.invoiceLookup(payment.tenantId, payment.schoolId),
+      ':gsi3sk': GSIKeyBuilder.receiptNumber(receiptNumber),
       ':gsi1sk': GSIKeyBuilder.entitySort('PAYMENT', `completed#${now}`),
       ':one': 1,
       ':currentVersion': payment.version,
