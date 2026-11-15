@@ -94,6 +94,24 @@ function previousBalanceStudentIds(payment: Pick<PaymentEntity, 'applications' |
   return [...new Set(ids)];
 }
 
+/** The CSV Invoice # cell: the invoice number or "N invoices", and/or "Previous balance". */
+function csvTargetCell(targets: PaymentTarget[]): string {
+  const invoiceNumbers = [...new Set(targets.flatMap(t => (t.kind === 'invoice' ? [t.invoiceNumber] : [])))];
+  return [
+    ...(invoiceNumbers.length === 1 ? invoiceNumbers : invoiceNumbers.length > 1 ? [`${invoiceNumbers.length} invoices`] : []),
+    ...(targets.some(t => t.kind === 'previous_balance') ? [previousBalanceLabel('en')] : []),
+  ].join(' + ');
+}
+
+/** The cell for a row whose targets could not be resolved, from what the row itself records. */
+function csvUnresolvedCell(entity: PaymentEntity): string {
+  const invoiceCount = entity.applicationInvoiceIds?.length || (entity.invoiceId ? 1 : 0);
+  return [
+    ...(entity.invoiceId ? [entity.invoiceId.slice(0, 8)] : invoiceCount > 0 ? [`${invoiceCount} invoices`] : []),
+    ...((entity.applications ?? []).some(a => a.targetType === 'opening_balance') ? [previousBalanceLabel('en')] : []),
+  ].join(' + ');
+}
+
 /** FIN-5.7 — a refund can lower the charge of a live invoice, including a paid one. */
 const ADJUSTABLE_BY_REFUND = new Set(['issued', 'partially_paid', 'overdue', 'paid']);
 
@@ -3312,39 +3330,13 @@ export class PaymentsService {
         lastKey,
       );
 
-      // Batch-fetch related invoices for student name + invoice number.
-      // FB-4.5: multi-target rows (invoiceId=null) are skipped here and
-      // rendered with a 'multiple' invoice marker below.
-      const invoiceIds = [...new Set(result.items.map(p => p.invoiceId))]
-        .filter((id): id is string => !!id);
-      const invoiceKeys = invoiceIds.map(id => ({
-        tenantId: context.tenantId,
-        entityKey: EntityKeyBuilder.invoice(schoolId, id),
-      }));
-
-      let invoiceMap: Map<string, { studentName: string; invoiceNumber: string }> = new Map();
-      try {
-        const invoices = await this.dynamoDBClient.batchGetItems<InvoiceEntity>(client, invoiceKeys);
-        invoiceMap = new Map(
-          invoices.map(inv => [inv.invoiceId, { studentName: inv.studentName, invoiceNumber: inv.invoiceNumber }]),
-        );
-      } catch (err: any) {
-        this.logger.warn(`CSV export: failed to enrich with invoice data: ${err.message}`);
-      }
-
-      for (const entity of result.items) {
+      const targets = await this.resolveTargets(schoolId, result.items, context);
+      for (const [i, entity] of result.items.entries()) {
         if (totalRows >= MAX_ROWS) break;
-        const enrichment = entity.invoiceId ? invoiceMap.get(entity.invoiceId) : undefined;
-        // FB-4.5 — multi-target family payments have no single invoice;
-        // the CSV invoice column reads `multiple (N)`.
-        const invoiceCount = entity.applicationInvoiceIds?.length ?? 0;
-        const settledPreviousBalance = (entity.applications ?? []).some(a => a.targetType === 'opening_balance');
-        const invoiceCell = enrichment?.invoiceNumber
-          || entity.invoiceId?.slice(0, 8)
-          || (settledPreviousBalance
-            ? (invoiceCount > 0 ? `multiple (${invoiceCount}) + previous balance` : 'previous balance')
-            : `multiple (${invoiceCount})`);
-        yield `${escapeCsv(entity.receiptNumber || entity.paymentId.slice(0, 8))},${escapeCsv(enrichment?.studentName || '')},${escapeCsv(invoiceCell)},${entity.amount},${escapeCsv(entity.gateway)},${escapeCsv(entity.status)},${escapeCsv(entity.paidAt || '')},${escapeCsv(entity.createdAt)}\n`;
+        const t = targets[i];
+        const studentCell = t ? targetSummary(t).studentName ?? '' : '';
+        const invoiceCell = t ? csvTargetCell(t) : csvUnresolvedCell(entity);
+        yield `${escapeCsv(entity.receiptNumber || entity.paymentId.slice(0, 8))},${escapeCsv(studentCell)},${escapeCsv(invoiceCell)},${entity.amount},${escapeCsv(entity.gateway)},${escapeCsv(entity.status)},${escapeCsv(entity.paidAt || '')},${escapeCsv(entity.createdAt)}\n`;
         totalRows++;
       }
 

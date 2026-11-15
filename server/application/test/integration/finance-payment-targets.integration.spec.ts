@@ -221,6 +221,31 @@ describe('payment targets: every payment shape, every surface', () => {
     expect(both.family).toMatchObject(expected().family);
   });
 
+  it('the CSV export fills the Student column and says what each payment went to', async () => {
+    const lines: string[] = [];
+    for await (const line of payments.streamPaymentsCsvRows(SCHOOL, ctx)) lines.push(line.trim());
+    const [header, ...rows] = lines;
+    expect(header).toBe('Receipt #,Student,Invoice #,Amount,Gateway,Status,Paid Date,Created Date');
+    const cells = Object.fromEntries(rows.map(r => {
+      const [receipt, student, invoiceCell] = [...r.matchAll(/"((?:[^"]|"")*)"|([^,]+)/g)].map(m => (m[1] ?? m[2]).replace(/""/g, '"'));
+      return [receipt, { student, invoiceCell }];
+    }));
+    const byReceipt = async (label: string) => (await payments.getWithOwnershipTargets(SCHOOL, pay[label], ctx)).payment.receiptNumber!;
+    const want: Record<string, [string, string]> = {
+      openingOnly: ['Sunita Rai', 'Previous balance'],
+      mixed: ['Bikash Thapa', 'INV-2083-0101 + Previous balance'],
+      family: ['Asha Gurung, Anil Gurung', '2 invoices'],
+      siblingsOpening: ['Asha Gurung, Anil Gurung', 'Previous balance'],
+      plain: ['Ramesh Shrestha', 'INV-2083-0104'],
+      voidedOpening: ['Sunita Rai', 'Previous balance'],
+      refunded: ['Ramesh Shrestha', 'INV-2083-0104'],
+    };
+    expect(rows).toHaveLength(Object.keys(want).length);
+    for (const [label, [student, invoiceCell]] of Object.entries(want)) {
+      expect(cells[await byReceipt(label)]).toMatchObject({ student, invoiceCell });
+    }
+  });
+
   it('the books hold for every student', async () => {
     for (const s of Object.values(S)) {
       await assertBooks({ doc, table: TABLE, tenantId: TENANT, schoolId: SCHOOL, studentId: s.id });
