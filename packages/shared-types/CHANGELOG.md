@@ -6,6 +6,10 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+### Added (finance Sprint AG Wave 1, FIN-AG.1)
+- Agreement date rules (AG-D8): `agreementDateRefusal(dates, today?)` returns the first hard rule a term breaks (`AGREEMENT_DATE_OUT_OF_RANGE`: not a real day, or outside the BS converter's range 1943-04-14..2034-04-14, which catches a BS date typed as AD; `AGREEMENT_DATE_ORDER`; `AGREEMENT_TERM_TOO_LONG`, more than `AGREEMENT_MAX_TERM_DAYS` = 400 days counting both ends; `AGREEMENT_ALREADY_ENDED`, only when the school's `today` is given). `agreementDateWarnings(dates, today)` lists dates more than `AGREEMENT_DATE_WARNING_YEARS` = 2 years from today; a warning is not a refusal.
+- `createBillingAgreementSchema` / `updateBillingAgreementSchema`: the clock-free rules are refined in (each date on its own, order and term length when both are present); the custom issue carries `params.code`. Both gain optional `acknowledgeDateWarning`. The response schema is unchanged, so stored mis-dated agreements still parse.
+
 ## [0.96.0] — prepared 2026-11-15 (publish is an owner action)
 
 Consumers on `^0.95.0` must bump: a caret on 0.x does not cross minors.

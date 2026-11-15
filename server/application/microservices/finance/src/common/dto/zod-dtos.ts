@@ -94,6 +94,8 @@ const activateAgreementSchema = z.object({
    * acknowledges having seen the list.
    */
   acknowledgeOpenInvoices: z.boolean().optional(),
+  /** FIN-AG.1 — proceed past a 409 AGREEMENT_DATE_WARNING the operator was shown. */
+  acknowledgeDateWarning: z.boolean().optional(),
 });
 
 const cancelAgreementSchema = z.object({
