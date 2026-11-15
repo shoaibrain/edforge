@@ -1460,6 +1460,69 @@ billed 0". The invoice proves "Terms v1, hash verified". A BS-typed date is refu
   finance-tests CI job (FIN-0.5).
 - **Rollback:** none (test only).
 
+## Sprint AG execution plan (owner decisions 2026-11-15)
+
+### Decisions recorded
+| ID | Decision | Status |
+|---|---|---|
+| AG-D6 | Activating an agreement, and every financial re-version, is **TenantAdmin only**. New `ConcessionAction` `agreement_activate`, enforced server-side. The rule is documented in ADR-AG-3 as deliberately strict and **open to revisiting** (the policy review's Principal-or-TenantAdmin option is the recorded alternative). Draft create/edit stays at `billing:manage`; cancel needs `billing:manage` plus a reason | Owner decision |
+| AG-D9 | Read-only pilot checks are authorised, and done (Deployer Part B, 2026-11-15) | Closed |
+| AG-D11 | No external accountant for now; best engineering judgement. V1 **refuses activating an agreement that covers a fee type whose school fee structure carries a non-zero tax rate**. Education fees are treated as untaxed (VAT Schedule 1, secondary sources). So the 0% outcome stands only where it is already true, and nothing is silently stripped of tax. Agreement lines keep 0% | Owner decision (best judgement) |
+| AG-D3, D4, D5 | Adopted as the policy review recommends: no catalog re-billing while an agreement invoice covers the fee and period; no override once the term is priced, and every override carries a typed reason; a `termsVersion` and terms hash are pinned on invoices | Engineering decision |
+| AG-D2, D7, D8 | Adopted as the policy review modifies them: every agreement line carries its fee type, and a multi-fee fixed total needs an operator split; the summary is visible to finance staff with `billing:view`, full terms at `billing:manage`; hard date rules (BS-convertible, from < to, ≤ 400 days, not already ended), with ±2 years a warning only | Engineering decision |
+| AG-D1, D10 | **Pending the pilot questionnaire** (Appendix A of the policy review). Interim: bill once per agreement window, and one active agreement per student. Neither interim choice can double-bill | Pending school |
+
+### Waves
+Each wave runs: **local gates → Deployer full gate → internal-dev deploy and smoke → owner go → prod (same stack, same tree) → post-deploy checks.**
+
+**Wave 1: stop new damage and make the data visible**
+- AG.18 integration-suite skeleton. Lands first; known-bad rows are `it.failing`.
+- AG.1: the backend refuses implausible dates (the D8 rules).
+- AG.2: BS date input in the wizard.
+- AG.13: no silent BS 2000/01/01 anywhere.
+- AG.0: the interim override restriction.
+- AG.3: the read-only data report and reconcile check.
+
+**Wave 1b: pilot data correction (FIN-AG.4, owner-run, after Wave 1 is live)**
+1. AG.3 report on the pilot, read-only, as a snapshot.
+2. For each of the six active mis-dated agreements: cancel with reason "dates entered in BS". Recreate with AD dates converted by `bsToGregorian` from the stored BS values. The recreated agreement is activated by the **TenantAdmin**.
+3. The one agreement already billed at catalog (one invoice, three covered lines): the school decides whether to cancel and re-bill if unpaid, or to apply a charge adjustment. The runbook records the decision.
+4. AG.3 report and `reconcile()` again. Target: 0 out-of-range active agreements, and every `CATALOG_LINE_UNDER_AGREEMENT` signed off.
+
+Until step 2 is done, the school should not generate invoices for the covered students.
+
+**Wave 2: billing correctness**
+- AG.5: drop already-priced fees instead of refusing; closes #753.
+- AG.6: override cannot double-bill, and needs a reason.
+- AG.7: drafts are in the conflict check.
+- AG.8: duplicate guards see agreement-priced fees.
+- AG.9: `termsVersion`, terms hash and approver recorded on invoices.
+- TenantAdmin-only activation (D6).
+- Taxed-fee-type refusal (D11).
+- AG.17: applicability uses the school's day.
+- AG.18 must be fully green, with no `it.failing`.
+
+**Wave 3: visibility and UX**
+- AG.10: student agreement summary endpoint.
+- AG.11: agreement card on the Student Account, with "billed / not yet billed" and no effect on the balance.
+- AG.14: defined counts (active-only "Students covered").
+- AG.15 / AG.16: detail page with resolved names, links and related invoices.
+- AG.12: durable lifecycle audit rows.
+
+**After the school's answers:** AG-D1 instalments and AG-D10 multiple agreements, only if needed.
+
+### Verification per wave
+| Layer | What runs |
+|---|---|
+| Unit | Resolver, planner, date rules, approver guard and tax guard, with table tests |
+| Integration (DynamoDB Local) | `finance-agreements-billing.integration.spec.ts`: matrix T01–T34. `assertBooks()` after every money step. Every generation path (single, preview, bulk preview, bulk worker, enrollment) gives the same result |
+| API / contract | `lint:routes`, `openapi:check` for any new route. Shared-types schemas for the summary, `termsVersion` and the date errors. 400/409 codes are asserted |
+| Security | Parent, Student and Staff cannot read terms. A non-TenantAdmin activation gets 403. Cross-school student references get 400. Cursor and id tampering get 400 |
+| Frontend | Vitest + MSW for the wizard BS input, the 409 dialog, the account card and the detail page. A Playwright spec covers create → activate → preview → issue → account card, mocked |
+| Internal-dev smoke (Deployer) | Scripted rerun of Part A: a BS-typed date is refused; with correct dates the preview is agreement-priced; issue one invoice; the account card shows "billed"; the AG.3 report is clean; `reconcile()` = 0. Cleanup cancels the test agreement |
+| Pilot | Read-only only: the AG.3 report before and after Wave 1b. Signed-in UI check that each repaired agreement shows correct AD and BS dates and that the account card appears (Wave 3) |
+| Gate | The FIN-10.5 checklist risk row "AG-01–AG-06" closes when Waves 1–3 are verified and AG.4 is signed off |
+
 ## Gate impact (FIN-10.5)
 
 Agreements are on (`BILLING_AGREEMENTS_ENABLED = "true"`) and in pilot use, so the go-live checklist gains a
