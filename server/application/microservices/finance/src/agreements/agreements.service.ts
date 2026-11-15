@@ -1769,7 +1769,8 @@ export class AgreementsService {
         message:
           `Invoice ${live.invoiceNumber} already priced this fixed-total agreement for the term, so a new version ` +
           'that covers more fee types or raises a student\'s amount could never be billed. ' +
-          'Cancel the agreement and create a new one, or use a charge adjustment on the invoice.',
+          `Cancel (or write off) invoice ${live.invoiceNumber} first, then cancel this agreement and create the new one; ` +
+          'a new agreement does not price fees an earlier agreement invoice already priced.',
         invoiceId: live.invoiceId,
         invoiceNumber: live.invoiceNumber,
       });

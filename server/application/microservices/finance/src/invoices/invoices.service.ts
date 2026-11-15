@@ -159,6 +159,12 @@ interface AgreementPricingPlan {
    * tolerates it instead of refusing every later covered fee type.
    */
   legacyChainLockAgreementId?: string;
+  /**
+   * fixed_total only: every fee type the agreement covers. Its one line
+   * prices them all, so another chain's invoice that replaced any of them
+   * this term refuses it, not just a requested one.
+   */
+  wholeTermFeeTypes?: string[];
   /** FIN-AG.9 — pinned on the invoice. */
   provenance: {
     agreementTermsVersion: number;
@@ -1148,6 +1154,30 @@ export class InvoicesService {
     });
   }
 
+  /**
+   * A fixed total's line prices every fee type it covers, requested or not.
+   * The fee structures other chains' agreement invoices replaced whose type
+   * this plan covers, so the FIN-AG.8 guard checks them too (in its usual
+   * year and period scope).
+   */
+  private async wholeTermFees(
+    schoolId: string,
+    otherChainInvoices: ReadonlyArray<{ lineItems?: ReadonlyArray<{ agreementId?: string; suppressedFeeStructureIds?: string[] }> }>,
+    agreementPlan: AgreementPricingPlan | null | undefined,
+    requested: ReadonlyArray<{ feeStructureId: string }>,
+    context: RequestContext,
+  ): Promise<FeeStructureEntity[]> {
+    if (!agreementPlan?.wholeTermFeeTypes?.length) return [];
+    const have = new Set(requested.map((fs) => fs.feeStructureId));
+    const ids = [...new Set(otherChainInvoices.flatMap((inv) =>
+      (inv.lineItems ?? []).filter((li) => li.agreementId).flatMap((li) => li.suppressedFeeStructureIds ?? [])))]
+      .filter((id) => !have.has(id));
+    if (ids.length === 0) return [];
+    const types = new Set(agreementPlan.wholeTermFeeTypes);
+    return (await this.feeStructuresService.getByIds(schoolId, ids, context))
+      .filter((fs) => fs.feeType !== undefined && types.has(fs.feeType));
+  }
+
   private async planAgreementPricing(
     schoolId: string,
     studentId: string,
@@ -1318,6 +1348,7 @@ export class InvoicesService {
         agreementLines,
         ...(agreement.terms.agreementType === 'per_student' ? { lockFeeTypes: coveredFeeTypes } : {}),
         ...(priced.legacyChainLockAgreementId ? { legacyChainLockAgreementId: priced.legacyChainLockAgreementId } : {}),
+        ...(agreement.terms.agreementType === 'fixed_total' ? { wholeTermFeeTypes: [...coveredTypeSet] } : {}),
         provenance: {
           agreementTermsVersion: agreementTermsVersionOf(agreement),
           agreementTermsHash: agreementTermsHash(agreement),
@@ -2237,7 +2268,7 @@ export class InvoicesService {
       const invoices = otherChainAgreementInvoices(await studentInvoices(), agreementPlan);
       const priced = invoices.length === 0 ? undefined : findAgreementPricedFee(
         invoices,
-        feeStructures,
+        [...feeStructures, ...await this.wholeTermFees(schoolId, invoices, agreementPlan, feeStructures, context)],
         {
           academicYear: dto.academicYear,
           academicYearId: await this.academicYearIdOf(schoolId, dto.academicYear, context, siblingMemo),
@@ -6052,7 +6083,7 @@ export class InvoicesService {
     if (agreementInvoices.length > 0) {
       const pricedFee = findAgreementPricedFee(
         agreementInvoices,
-        feeStructures,
+        [...feeStructures, ...await this.wholeTermFees(schoolId, agreementInvoices, agreementPlan, feeStructures, context)],
         {
           academicYear: dto.academicYear,
           academicYearId: await this.academicYearIdOf(schoolId, dto.academicYear, context, siblingMemo),
