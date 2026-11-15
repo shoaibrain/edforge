@@ -136,6 +136,9 @@ export const FinanceErrors = {
   ACCOUNT_NOT_FOUND: 'ACCOUNT_NOT_FOUND',
   ACCOUNT_MISSING_FOR_POSTED_INVOICE: 'ACCOUNT_MISSING_FOR_POSTED_INVOICE',
   STATEMENT_INVALID_PERIOD: 'STATEMENT_INVALID_PERIOD',
+  // 422: the period has more lines than one PDF renders inside the gateway
+  // timeout. Carries { lineCount, maxLines }; the JSON statement still loads.
+  STATEMENT_TOO_LONG: 'STATEMENT_TOO_LONG',
   PAYMENTS_SUMMARY_INVALID_PERIOD: 'PAYMENTS_SUMMARY_INVALID_PERIOD',
 
   // Credit note errors

@@ -15,7 +15,8 @@
  * stored running balance. `sumBefore`'s doc comment has the why.
  */
 
-import { StatementsService } from './statements.service';
+import { UnprocessableEntityException } from '@nestjs/common';
+import { STATEMENT_PDF_MAX_LINES, StatementsService } from './statements.service';
 import type { LedgerEntryEntity } from '../common/entities/ledger-entry.entity';
 
 const ctx = {
@@ -708,6 +709,49 @@ describe('StatementsService.getStatement', () => {
     const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, { from: '2026-11-01', to: '2026-11-30' });
     expect(res).toMatchObject({
       grossCharges: 0, adjustments: 0, writeOffs: 0, grossReceipts: 0, creditAdjustments: 0, voids: 0, refunds: 0,
+    });
+  });
+
+  describe('getStatementPdf line cap', () => {
+    const lines = (n: number) =>
+      Array.from({ length: n }, (_, i) => entry({ entryId: `e${i}`, debit: 100, entryType: 'invoice' }));
+
+    it('refuses a statement over the cap with a typed 422 before fetching branding or rendering', async () => {
+      identity.getBranding = jest.fn();
+      identity.getCurrentTemplate = jest.fn();
+      mockLedger(ddb, lines(STATEMENT_PDF_MAX_LINES + 1));
+
+      const err = await service
+        .getStatementPdf(SCHOOL_ID, ACCOUNT_ID, ctx, { from: '2026-11-01', to: '2026-11-30' })
+        .catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(UnprocessableEntityException);
+      expect((err as UnprocessableEntityException).getStatus()).toBe(422);
+      expect((err as UnprocessableEntityException).getResponse()).toEqual({
+        code: 'STATEMENT_TOO_LONG',
+        message: expect.stringContaining('shorter period'),
+        lineCount: STATEMENT_PDF_MAX_LINES + 1,
+        maxLines: STATEMENT_PDF_MAX_LINES,
+      });
+      expect(identity.getBranding).not.toHaveBeenCalled();
+      expect(identity.getCurrentTemplate).not.toHaveBeenCalled();
+    });
+
+    it('still serves the JSON statement over the cap', async () => {
+      mockLedger(ddb, lines(STATEMENT_PDF_MAX_LINES + 1));
+      const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx, { from: '2026-11-01', to: '2026-11-30' });
+      expect(res.lines).toHaveLength(STATEMENT_PDF_MAX_LINES + 1);
+    });
+
+    it('passes a statement at the cap through to the render', async () => {
+      identity.getBranding = jest.fn().mockRejectedValue(new Error('stop here'));
+      identity.getCurrentTemplate = jest.fn().mockRejectedValue(new Error('template reached'));
+      identity.getSchoolName = jest.fn().mockResolvedValue(null);
+      mockLedger(ddb, lines(STATEMENT_PDF_MAX_LINES));
+
+      await expect(
+        service.getStatementPdf(SCHOOL_ID, ACCOUNT_ID, ctx, { from: '2026-11-01', to: '2026-11-30' }),
+      ).rejects.toThrow('template reached');
     });
   });
 });
