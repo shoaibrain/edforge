@@ -54,13 +54,13 @@ describe('DynamoDBClientService.queryGSIFilled', () => {
     expect((client.send as jest.Mock).mock.calls.length).toBe(2);
   });
 
-  it('stops at the target and reports hasMore when more pages remain (no over-drain, no slicing)', async () => {
-    const many = Array.from({ length: 60 }, (_, i) => ({ id: i }));
-    const client = pagedClient([{ Items: many, LastEvaluatedKey: { gsi1pk: 'k', gsi1sk: 's60' } }]);
+  it('stops at the target and resumes after the last row returned, not after the read', async () => {
+    const many = Array.from({ length: 60 }, (_, i) => ({ tenantId: 't', entityKey: `e${i}`, gsi1pk: 'k', gsi1sk: `s${i}` }));
+    const client = pagedClient([{ Items: many, LastEvaluatedKey: { tenantId: 't', entityKey: 'e59', gsi1pk: 'k', gsi1sk: 's59' } }]);
     const res = await svc.queryGSIFilled(client, 'GSI1', 'pk', 'SECTION#', 'begins_with', undefined, undefined, undefined, 50);
-    expect(res.items).toHaveLength(60);
+    expect(res.items).toHaveLength(50);
     expect(res.hasMore).toBe(true);
-    expect(res.lastEvaluatedKey).toBeDefined();
+    expect(JSON.parse(Buffer.from(res.lastEvaluatedKey!, 'base64').toString())).toEqual({ tenantId: 't', entityKey: 'e49', gsi1pk: 'k', gsi1sk: 's49' });
     expect((client.send as jest.Mock).mock.calls.length).toBe(1);
   });
 

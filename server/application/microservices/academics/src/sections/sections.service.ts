@@ -14,6 +14,9 @@
  */
 
 import {
+  decodeKey, encodeKey, gsiItemKey, gsiKeyNames, matchesSearch, queryMatches, searchTerm,
+} from '@app/common-utils';
+import {
   Injectable,
   Logger,
   NotFoundException,
@@ -299,6 +302,8 @@ export class SectionsService {
       teacherId?: string;
       academicYearId?: string;
       isActive?: boolean;
+      /** Section, course or teacher name, or course code; case- and diacritic-insensitive. */
+      search?: string;
     },
   ): Promise<PaginatedResult<SectionResponseDto>> {
     this.logger.debug(`listSections: entry, schoolId=${schoolId}, limit=${limit}, hasCursor=${!!cursor}, filters=${JSON.stringify(filters || {})}`);
@@ -365,6 +370,36 @@ export class SectionsService {
 
     // Resolve data scope for row-level security (Teacher → their sections only)
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+
+    const term = searchTerm(filters?.search);
+    if (term) {
+      const page = await queryMatches<CourseSection>({
+        read: async (startKey, pageSize) => {
+          const r = await this.dynamoDBClient.queryGSI<CourseSection>(
+            client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), 'SECTION#', 'begins_with',
+            filterParts.join(' AND '),
+            Object.keys(expressionValues).length > 0 ? expressionValues : undefined,
+            undefined, pageSize, true, startKey,
+          );
+          return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+        },
+        keyOf: (s) => gsiItemKey('GSI1', s),
+        match: (s) =>
+          (scope.type !== 'section' || this.dataScopeService.isSectionInScope(scope, s.sectionId)) &&
+          matchesSearch(term, s.sectionName, s.sectionNumber, s.courseName, s.courseCode, s.primaryTeacherName),
+        limit,
+        startKey: decodeKey(cursor, {
+          expected: { tenantId: context.tenantId, gsi1pk: GSIKeyBuilder.schoolScope(context.tenantId, schoolId) },
+          keys: gsiKeyNames('GSI1'),
+        }),
+      });
+      return {
+        items: page.items.map(sectionEntityToDto),
+        lastEvaluatedKey: encodeKey(page.lastEvaluatedKey),
+        hasMore: page.hasMore,
+        ...(page.partial ? { partial: true } : {}),
+      };
+    }
 
     // Dense page: DDB applies Limit before the FilterExpression, so a plain
     // queryGSI over a partition full of soft-deleted section tombstones returns

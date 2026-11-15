@@ -11,7 +11,7 @@ import {
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { Readable } from 'stream';
-import { PaymentsService } from './payments.service';
+import { PaymentsService, type PaymentListPage } from './payments.service';
 import { PaymentsSummaryService } from './payments-summary.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission } from '@app/auth';
@@ -135,7 +135,9 @@ export class PaymentsController {
     @Query('cursor') cursor: string,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
-  ): Promise<{ items: Payment[]; lastEvaluatedKey?: string; hasMore: boolean }> {
+    // Receipt number (`RCP…`), invoice number (`INV…`), or a student name or number.
+    @Query('search') search?: string,
+  ): Promise<PaymentListPage> {
     const context = buildRequestContext(tenant, req, schoolId);
 
     // Sprint B.2 — gradeLevel filter routes to GSI14. Mirror of
@@ -144,14 +146,14 @@ export class PaymentsController {
     // "Unknown" bucket via a separate path, post-Sprint-B fast-follow).
     if (gradeLevel && gradeLevel.trim()) {
       return this.paymentsService.listBySchoolAndGrade(schoolId, gradeLevel, context, {
-        status, gateway,
+        status, gateway, search,
         limit: limit ? parseInt(limit, 10) : 50,
         cursor,
       });
     }
 
     return this.paymentsService.listBySchool(schoolId, context, {
-      status, gateway,
+      status, gateway, search,
       limit: limit ? parseInt(limit, 10) : 50,
       cursor,
     });

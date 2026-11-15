@@ -89,6 +89,7 @@ export class SectionsController {
     @Query('isActive') isActive: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
+    @Query('search') search?: string,
   ): Promise<SectionListResponseDto> {
     this.logger.log(`GET /academics/sections — schoolId=${schoolId} courseId=${courseId || '[none]'} teacherId=${teacherId || '[none]'} academicYearId=${academicYearId || '[none]'} isActive=${isActive || '[none]'} limit=${limit || '50'} cursor=${cursor ? '[provided]' : '[none]'}`);
     const context = this.buildContext(tenant, req);
@@ -103,6 +104,7 @@ export class SectionsController {
         teacherId,
         academicYearId,
         isActive: isActive !== undefined ? isActive === 'true' : undefined,
+        search,
       },
     );
 
@@ -111,6 +113,7 @@ export class SectionsController {
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
       total: result.total,
+      ...(result.partial ? { partial: true } : {}),
     };
   }
 

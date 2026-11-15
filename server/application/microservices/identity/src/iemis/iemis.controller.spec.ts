@@ -9,6 +9,7 @@ const makeCtrl = (overrides?: { auditEmit?: jest.Mock; query?: jest.Mock }) => {
     getClient: jest.fn().mockResolvedValue({ send: jest.fn() }),
     query: overrides?.query ?? jest.fn().mockResolvedValue({ items: [], hasMore: false }),
   } as unknown as DynamoDBClientService;
+  ddb.queryFilled = DynamoDBClientService.prototype.queryFilled.bind(ddb);
   const ctrl = new IemisController(auditLogger, ddb);
   return { ctrl, auditEmit, ddb };
 };
@@ -111,14 +112,26 @@ describe('IemisController.listAuditEvents (S1.10)', () => {
   });
 
   it('respects the `limit` query param clamped to [1, 200]', async () => {
-    const query = jest.fn().mockResolvedValue({ items: [], hasMore: false });
+    const rows = Array.from({ length: 300 }, (_, i) => ({ ...ddbRow, entityKey: `AUDIT#IEMIS#${String(i).padStart(3, '0')}` }));
+    const query = jest.fn().mockResolvedValue({ items: rows, hasMore: false });
     const { ctrl } = makeCtrl({ query });
 
-    await ctrl.listAuditEvents('25', undefined, undefined, tenant, reqWithJwt());
-    expect(query.mock.calls[0][6]).toBe(25);
+    const page = await ctrl.listAuditEvents('25', undefined, undefined, tenant, reqWithJwt());
+    expect(page.items).toHaveLength(25);
+    expect(page.hasMore).toBe(true);
 
-    await ctrl.listAuditEvents('500', undefined, undefined, tenant, reqWithJwt());
-    expect(query.mock.calls[1][6]).toBe(200); // clamped to max
+    const max = await ctrl.listAuditEvents('500', undefined, undefined, tenant, reqWithJwt());
+    expect(max.items).toHaveLength(200); // clamped to max
+  });
+
+  it('a tampered cursor is a 400, not a DynamoDB error', async () => {
+    const { ctrl } = makeCtrl();
+    const tampered = Buffer.from(JSON.stringify({ tenantId: 'tenant-a', entityKey: 'x', extra: 'y' })).toString('base64');
+    await expect(ctrl.listAuditEvents(undefined, tampered, undefined, tenant, reqWithJwt()))
+      .rejects.toMatchObject({ status: 400 });
+    const otherTenant = Buffer.from(JSON.stringify({ tenantId: 'tenant-b', entityKey: 'x' })).toString('base64');
+    await expect(ctrl.listAuditEvents(undefined, otherTenant, undefined, tenant, reqWithJwt()))
+      .rejects.toMatchObject({ status: 400 });
   });
 
   it('rejects a non-positive limit with 400', async () => {

@@ -9,6 +9,7 @@ import { SequenceService } from '../common/services/sequence.service';
 import { InvoicesService } from '../invoices/invoices.service';
 import { StudentAccountsService } from '../student-accounts/student-accounts.service';
 import { renderReceiptToPdfBuffer } from './receipt-pdf.renderer';
+import { receiptState, type ReceiptState } from './receipt-state';
 import type {
   ReceiptTemplateConfig,
   Archetype as PdfArchetype,
@@ -44,6 +45,12 @@ import { InvoiceEntity } from '../common/entities/invoice.entity';
 import { BillingAccountEntity } from '../common/entities/billing-account.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import { paymentEntityToDto } from '../common/mappers/payment.mapper';
+import { clampLimit, QUERY_PAGE_SIZE, searchTerm } from '@app/common-utils';
+import { queryGSIMatches } from '../common/services/query-gsi-matches';
+import {
+  compareWalkKeys, decodeWalk, matchStudents, numberSearch, resumeAt, searchableStudents, SEARCH_STUDENTS_PER_REQUEST,
+  walkSubjects, type MatchedStudent,
+} from '../common/search/finance-search';
 import type {
   Payment,
   PaymentTarget,
@@ -93,6 +100,78 @@ function previousBalanceStudentIds(payment: Pick<PaymentEntity, 'applications' |
     .map(a => (a.targetType === 'opening_balance' ? a.studentId ?? payment.studentId : null))
     .filter((id): id is string => !!id);
   return [...new Set(ids)];
+}
+
+/** The most of a student's GSI2 a payment search reads per range. */
+const STUDENT_PAYMENT_MAX_PAGES = 10;
+
+export interface PaymentListOptions {
+  status?: string;
+  gateway?: string;
+  limit?: number;
+  cursor?: string;
+  /** Receipt number (`RCP…`), invoice number (`INV…`), or a student name or number. */
+  search?: string;
+}
+
+export interface PaymentListPage {
+  items: Payment[];
+  lastEvaluatedKey?: string;
+  hasMore: boolean;
+  partial?: boolean;
+}
+
+/** The status / gateway / grade filters, as a FilterExpression for an index read and as an in-memory predicate. */
+function paymentListFilter(options: { status?: string; gateway?: string; gradeLevel?: string }): {
+  expression: { filterExpression?: string; expressionAttributeValues?: Record<string, unknown>; expressionAttributeNames?: Record<string, string> };
+  match: (p: PaymentEntity) => boolean;
+} {
+  const parts: string[] = [];
+  const values: Record<string, unknown> = {};
+  if (options.status) {
+    parts.push('#status = :status');
+    values[':status'] = options.status;
+  }
+  if (options.gateway) {
+    parts.push('gateway = :gateway');
+    values[':gateway'] = options.gateway;
+  }
+  if (options.gradeLevel) {
+    parts.push('gradeLevel = :gradeLevel');
+    values[':gradeLevel'] = options.gradeLevel;
+  }
+  return {
+    expression: parts.length
+      ? {
+        filterExpression: parts.join(' AND '),
+        expressionAttributeValues: values,
+        ...(options.status ? { expressionAttributeNames: { '#status': 'status' } } : {}),
+      }
+      : {},
+    match: p =>
+      (!options.status || p.status === options.status) &&
+      (!options.gateway || p.gateway === options.gateway) &&
+      (!options.gradeLevel || p.gradeLevel === options.gradeLevel),
+  };
+}
+
+/** Every student a payment names: its own, its previous-balance legs', its invoices'. */
+function paymentStudentIds(p: PaymentEntity, targets: PaymentTarget[] | undefined): string[] {
+  return [...new Set([p.studentId, ...previousBalanceStudentIds(p), ...(targets ?? []).map(t => t.studentId)]
+    .filter((id): id is string => !!id))];
+}
+
+/** The first of `subjects` in walk order, ignoring absent ones. */
+function firstInOrder<T extends MatchedStudent>(subjects: Array<T | undefined>): T | undefined {
+  return subjects.filter((s): s is T => !!s).sort(compareWalkKeys)[0];
+}
+
+interface PaymentWalkPage {
+  items: PaymentEntity[];
+  targets: (PaymentTarget[] | undefined)[];
+  lastEvaluatedKey?: string;
+  hasMore: boolean;
+  partial?: boolean;
 }
 
 /** The CSV Invoice # cell: the invoice number or "N invoices", and/or "Previous balance" or "N previous balances". */
@@ -414,6 +493,8 @@ export class PaymentsService {
       context.tenantId,
       schoolId,
     );
+    paymentEntity.gsi3pk = GSIKeyBuilder.invoiceLookup(context.tenantId, schoolId);
+    paymentEntity.gsi3sk = GSIKeyBuilder.receiptNumber(paymentEntity.receiptNumber);
 
     if (dto.referenceNumber) {
       paymentEntity.gatewayTransactionId = dto.referenceNumber;
@@ -906,6 +987,8 @@ export class PaymentsService {
       context.tenantId,
       schoolId,
     );
+    paymentEntity.gsi3pk = GSIKeyBuilder.invoiceLookup(context.tenantId, schoolId);
+    paymentEntity.gsi3sk = GSIKeyBuilder.receiptNumber(paymentEntity.receiptNumber);
     if (dto.referenceNumber) {
       paymentEntity.gatewayTransactionId = dto.referenceNumber;
     }
@@ -1246,42 +1329,9 @@ export class PaymentsService {
   async listBySchool(
     schoolId: string,
     context: RequestContext,
-    options: { status?: string; gateway?: string; limit?: number; cursor?: string } = {},
-  ): Promise<{ items: Payment[]; lastEvaluatedKey?: string; hasMore: boolean }> {
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
-
-    const filterParts: string[] = [];
-    const filterValues: Record<string, any> = {};
-
-    if (options.status) {
-      filterParts.push('#status = :status');
-      filterValues[':status'] = options.status;
-    }
-    if (options.gateway) {
-      filterParts.push('gateway = :gateway');
-      filterValues[':gateway'] = options.gateway;
-    }
-
-    const result = await this.dynamoDBClient.queryGSI<PaymentEntity>(
-      client,
-      'GSI1',
-      gsi1pk,
-      'PAYMENT',
-      'begins_with',
-      filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
-      Object.keys(filterValues).length > 0 ? filterValues : undefined,
-      filterParts.some(p => p.includes('#status')) ? { '#status': 'status' } : undefined,
-      options.limit || 50,
-      false,
-      decodeCursor(options.cursor),
-    );
-
-    return {
-      items: this.toDtosWithTargets(result.items, await this.resolveTargets(schoolId, result.items, context)),
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
-    };
+    options: PaymentListOptions = {},
+  ): Promise<PaymentListPage> {
+    return this.listPayments(schoolId, undefined, context, options);
   }
 
   /**
@@ -1291,62 +1341,218 @@ export class PaymentsService {
    * `begins_with(gsi14sk, 'PAYMENT#')` to narrow within the shared
    * (invoice + payment) GSI namespace. Sparse — only payments whose
    * snapshot `gradeLevel` is truthy appear here.
-   *
-   * Same invoice-enrichment as `list()` so the response carries
-   * studentName + invoiceNumber alongside each payment.
    */
   async listBySchoolAndGrade(
     schoolId: string,
     gradeLevel: string,
     context: RequestContext,
-    options: { status?: string; gateway?: string; limit?: number; cursor?: string } = {},
-  ): Promise<{ items: Payment[]; lastEvaluatedKey?: string; hasMore: boolean }> {
+    options: PaymentListOptions = {},
+  ): Promise<PaymentListPage> {
     if (!gradeLevel || !gradeLevel.trim()) {
       throw new BadRequestException(
         `listBySchoolAndGrade requires a non-empty gradeLevel; got ${JSON.stringify(gradeLevel)}`,
       );
     }
+    return this.listPayments(schoolId, gradeLevel, context, options);
+  }
 
+  /**
+   * The school's payments, newest first within each status group (GSI1), or
+   * one grade's (GSI14). Status and gateway filter through common-utils
+   * `queryMatches`, so a filtered page holds `limit` rows rather than the
+   * matches among `limit` rows read; both filter on the `status` attribute,
+   * which a refund updates, not on the gsi1sk status segment, which it does
+   * not. `search` reads by key:
+   *   - `RCP…`: receipt-number prefix on GSI3 (`RECEIPT#{number}`);
+   *   - `INV…`: the payments touching invoices with that number prefix;
+   *   - otherwise a student name or number: the payments of each matching
+   *     student, previous-balance and family payments included.
+   */
+  private async listPayments(
+    schoolId: string,
+    gradeLevel: string | undefined,
+    context: RequestContext,
+    options: PaymentListOptions,
+  ): Promise<PaymentListPage> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const gsi14pk = GSIKeyBuilder.schoolGradeScope(context.tenantId, schoolId, gradeLevel);
+    const limit = clampLimit(options.limit ?? 50);
+    const filter = paymentListFilter({ ...options, gradeLevel });
+    const number = numberSearch(options.search);
+    const term = number ? undefined : searchTerm(options.search);
 
-    const filterParts: string[] = [];
-    const filterValues: Record<string, unknown> = {};
-    const filterNames: Record<string, string> = {};
-
-    if (options.status) {
-      filterParts.push('#status = :status');
-      filterValues[':status'] = options.status;
-      filterNames['#status'] = 'status';
+    let page: { items: PaymentEntity[]; targets?: (PaymentTarget[] | undefined)[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean };
+    if (number?.kind === 'receipt') {
+      page = await queryGSIMatches<PaymentEntity>(
+        this.dynamoDBClient, client, 'GSI3', GSIKeyBuilder.invoiceLookup(context.tenantId, schoolId),
+        { skPrefix: GSIKeyBuilder.receiptNumber(number.prefix), ...filter.expression, limit, cursor: options.cursor },
+      );
+    } else if (number?.kind === 'invoice') {
+      page = await this.paymentsOfInvoices(schoolId, number.prefix, context, client, filter.match, limit, options.cursor);
+    } else if (term) {
+      const students = matchStudents(
+        await searchableStudents(
+          () => this.identityClient.getStudentDirectoryBySchool(schoolId, context),
+          this.dynamoDBClient, client, context.tenantId, schoolId,
+        ),
+        term,
+      );
+      page = await this.paymentsOfStudents(schoolId, students, context, client, filter.match, limit, options.cursor);
+    } else {
+      page = await queryGSIMatches<PaymentEntity>(
+        this.dynamoDBClient, client,
+        gradeLevel ? 'GSI14' : 'GSI1',
+        gradeLevel
+          ? GSIKeyBuilder.schoolGradeScope(context.tenantId, schoolId, gradeLevel) as string
+          : GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
+        { skPrefix: 'PAYMENT', ...filter.expression, limit, cursor: options.cursor, scanIndexForward: false },
+      );
     }
-    if (options.gateway) {
-      filterParts.push('gateway = :gateway');
-      filterValues[':gateway'] = options.gateway;
-    }
 
-    const result = await this.dynamoDBClient.queryGSI<PaymentEntity>(
-      client,
-      'GSI14',
-      gsi14pk as string,
-      'PAYMENT',
-      'begins_with',
-      filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
-      Object.keys(filterValues).length > 0 ? filterValues : undefined,
-      Object.keys(filterNames).length > 0 ? filterNames : undefined,
-      options.limit || 50,
-      false,
-      decodeCursor(options.cursor),
-    );
-
-    this.logger.log(
-      `listBySchoolAndGrade entity=PAYMENT schoolId=${schoolId} grade=${gradeLevel} returned=${result.items.length}`,
-    );
-
+    const targets = page.targets ?? await this.resolveTargets(schoolId, page.items, context);
     return {
-      items: this.toDtosWithTargets(result.items, await this.resolveTargets(schoolId, result.items, context)),
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
+      items: this.toDtosWithTargets(page.items, targets),
+      lastEvaluatedKey: page.lastEvaluatedKey,
+      hasMore: page.hasMore,
+      ...(page.partial ? { partial: true } : {}),
     };
+  }
+
+  /**
+   * Up to `limit` payments of the matched `students`, student by student in
+   * name order, newest first within each, read by key (`studentPayments`). A
+   * payment that touches several matched students is listed once, under the
+   * first of them in that order. At most SEARCH_STUDENTS_PER_REQUEST students
+   * per request; the cursor names the student to resume at by name and id.
+   */
+  private async paymentsOfStudents(
+    schoolId: string,
+    students: MatchedStudent[],
+    context: RequestContext,
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    match: (p: PaymentEntity) => boolean,
+    limit: number,
+    cursor: string | undefined,
+  ): Promise<PaymentWalkPage> {
+    const byId = new Map(students.map(s => [s.id, s]));
+    const { index, offset } = resumeAt(students, decodeWalk(cursor));
+    const slice = students.slice(index, index + SEARCH_STUDENTS_PER_REQUEST);
+    const walked = await walkSubjects(
+      slice.map(student => ({
+        ...student,
+        rows: () => this.paymentsWithTargets(schoolId, student.id, context, client, (p, t) => {
+          if (!match(p)) return false;
+          const first = firstInOrder(paymentStudentIds(p, t).map(id => byId.get(id)));
+          return !first || first.id === student.id;
+        }),
+      })),
+      offset,
+      limit,
+      index + slice.length < students.length,
+    );
+    return { ...walked, items: walked.items.map(r => r.p), targets: walked.items.map(r => r.t) };
+  }
+
+  /**
+   * Up to `limit` payments touching the school's invoices whose number starts
+   * with `prefix`, invoice by invoice in number order (GSI3 INVNUM#). A
+   * payment on several such invoices is listed once, under the first. The
+   * cursor names the invoice to resume at by number and id.
+   */
+  private async paymentsOfInvoices(
+    schoolId: string,
+    prefix: string,
+    context: RequestContext,
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    match: (p: PaymentEntity) => boolean,
+    limit: number,
+    cursor: string | undefined,
+  ): Promise<PaymentWalkPage> {
+    const walk = decodeWalk(cursor);
+    const lower = GSIKeyBuilder.invoiceNumber(walk ? walk.k : prefix);
+    const upper = GSIKeyBuilder.invoiceNumber(`${prefix}\uffff`);
+    // The cursor's invoice number must lie inside this search's range, or the
+    // BETWEEN inverts and DynamoDB rejects it.
+    if (walk && (!walk.k.startsWith(prefix) || lower > upper)) throw new BadRequestException('Invalid cursor');
+    const read = await this.dynamoDBClient.queryGSI<InvoiceEntity>(
+      client, 'GSI3', GSIKeyBuilder.invoiceLookup(context.tenantId, schoolId), undefined, 'begins_with',
+      undefined, undefined, undefined, SEARCH_STUDENTS_PER_REQUEST + 5, true, undefined, { lower, upper },
+    );
+    const invoices = read.items.map(inv => ({ id: inv.invoiceId, key: inv.invoiceNumber, inv }));
+    const { index, offset } = resumeAt(invoices, walk);
+    const slice = invoices.slice(index, index + SEARCH_STUDENTS_PER_REQUEST);
+    const owner = (t: PaymentTarget[] | undefined) => firstInOrder(
+      (t ?? []).flatMap(x => (x.kind === 'invoice' && x.invoiceNumber.startsWith(prefix) ? [{ id: x.invoiceId, key: x.invoiceNumber }] : [])),
+    );
+    const walked = await walkSubjects(
+      slice.map(({ id, key, inv }) => ({
+        id,
+        key,
+        rows: () => this.paymentsWithTargets(schoolId, inv.studentId, context, client, (p, t) => {
+          if (!match(p)) return false;
+          if (p.invoiceId !== id && !(p.applicationInvoiceIds ?? []).includes(id)) return false;
+          const first = owner(t);
+          return !first || first.id === id;
+        }),
+      })),
+      offset,
+      limit,
+      index + slice.length < invoices.length || read.hasMore,
+    );
+    return { ...walked, items: walked.items.map(r => r.p), targets: walked.items.map(r => r.t) };
+  }
+
+  /** `studentPayments` with their resolved targets, kept where `keep` says. */
+  private async paymentsWithTargets(
+    schoolId: string,
+    studentId: string,
+    context: RequestContext,
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    keep: (p: PaymentEntity, t: PaymentTarget[] | undefined) => boolean,
+  ): Promise<Array<{ p: PaymentEntity; t: PaymentTarget[] | undefined }>> {
+    const payments = await this.studentPayments(schoolId, studentId, context, client);
+    const targets = await this.resolveTargets(schoolId, payments, context);
+    return payments.map((p, k) => ({ p, t: targets[k] })).filter(({ p, t }) => keep(p, t));
+  }
+
+  /** Every payment of this school that names `studentId`, newest first. */
+  private async studentPayments(
+    schoolId: string,
+    studentId: string,
+    context: RequestContext,
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+  ): Promise<PaymentEntity[]> {
+    const gsi2pk = GSIKeyBuilder.studentScope(context.tenantId, studentId);
+    const readAll = async <T>(skPrefix: string, filter: string, values: Record<string, unknown>, projection?: string) => {
+      const rows: T[] = [];
+      let startKey: Record<string, unknown> | undefined;
+      for (let page = 0; page < STUDENT_PAYMENT_MAX_PAGES; page++) {
+        const r = await this.dynamoDBClient.queryGSI<T>(
+          client, 'GSI2', gsi2pk, skPrefix, 'begins_with', filter, values, undefined,
+          QUERY_PAGE_SIZE, false, startKey, undefined, projection,
+        );
+        rows.push(...r.items);
+        if (!r.lastEvaluatedKey) return rows;
+        startKey = decodeCursor(r.lastEvaluatedKey);
+      }
+      this.logger.warn(`studentPayments: studentId=${studentId} ${skPrefix} rows past ${STUDENT_PAYMENT_MAX_PAGES} pages not read`);
+      return rows;
+    };
+    const [direct, ledger] = await Promise.all([
+      readAll<PaymentEntity>('PAYMENT#', 'schoolId = :schoolId', { ':schoolId': schoolId }),
+      readAll<{ referenceId?: string }>('LEDGER#', 'entryType = :payment', { ':payment': 'payment' }, 'referenceId'),
+    ]);
+    const known = new Set(direct.map(p => p.paymentId));
+    const viaLedger = [...new Set(ledger.map(l => l.referenceId).filter((id): id is string => !!id && !known.has(id)))];
+    const fetched = viaLedger.length
+      ? await this.dynamoDBClient.batchGetItems<PaymentEntity>(
+        client,
+        viaLedger.map(id => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.payment(schoolId, id) })),
+      )
+      : [];
+    return [...direct, ...fetched]
+      .filter(p => p.entityType === 'PAYMENT' && p.schoolId === schoolId)
+      .sort((a, b) =>
+        (b.paidAt ?? b.createdAt).localeCompare(a.paidAt ?? a.createdAt) || a.paymentId.localeCompare(b.paymentId));
   }
 
   /**
@@ -1531,16 +1737,13 @@ export class PaymentsService {
     context: RequestContext,
   ): Promise<{ receipt: Receipt; ownershipStudentIds: string[] }> {
     const payment = await this.get(schoolId, paymentId, context);
-
-    if (payment.status !== 'completed') {
-      throw new BadRequestException('Receipt is only available for completed payments');
-    }
+    const state = receiptState(payment);
 
     // A payment that did not go wholly to one invoice (several invoices, a
     // previous balance, or both) has no single invoice to project line items
     // from: its receipt lists what the money was applied to.
     if (!payment.invoiceId || receiptIsAllocation(payment)) {
-      return this.getAllocationReceipt(schoolId, payment, context);
+      return this.getAllocationReceipt(schoolId, payment, state, context);
     }
 
     // Fetch the invoice for line item details, then look up the student
@@ -1550,7 +1753,10 @@ export class PaymentsService {
     // failure it returns null and the receipt falls back to the legacy
     // shape (studentId-only) rather than 5xx-ing.
     const invoice = await this.invoicesService.get(schoolId, payment.invoiceId, context);
-    const student = await this.identityClient.getStudentInfo(invoice.studentId, context);
+    const [student, schoolName] = await Promise.all([
+      this.identityClient.getStudentInfo(invoice.studentId, context),
+      this.receiptSchoolName(schoolId, invoice.schoolName, context),
+    ]);
 
     // `payment.paidBy` is the *recorder* — the staff user who entered the
     // payment — stored as a userId UUID. Resolve it to a display name so
@@ -1566,7 +1772,7 @@ export class PaymentsService {
       studentId: invoice.studentId,
       studentNumber: student?.studentNumber,
       emisStudentId: student?.emisStudentId,
-      schoolName: invoice.schoolName,
+      schoolName,
       paidDate: payment.paidAt || payment.createdAt,
       amount: payment.amount,
       currency: payment.currency,
@@ -1587,6 +1793,7 @@ export class PaymentsService {
         taxAmount: invoice.taxTotal,
       },
       paidBy: recordedBy,
+      ...state,
     };
     return { receipt, ownershipStudentIds: [invoice.studentId] };
   }
@@ -1611,6 +1818,7 @@ export class PaymentsService {
   private async getAllocationReceipt(
     schoolId: string,
     payment: Payment,
+    state: ReceiptState,
     context: RequestContext,
   ): Promise<{ receipt: Receipt; ownershipStudentIds: string[] }> {
     const sources = await loadReceiptSources(payment, this.receiptSourceLoaders(schoolId, context));
@@ -1620,9 +1828,7 @@ export class PaymentsService {
     const studentNames = sources.studentNames.join(', ');
     const [recordedBy, schoolName] = await Promise.all([
       this.resolveRecordedBy(payment.paidBy, studentNames, context),
-      sources.invoice
-        ? Promise.resolve(sources.invoice.schoolName)
-        : this.identityClient.getSchoolName(schoolId, context).catch(() => null),
+      this.receiptSchoolName(schoolId, sources.invoice?.schoolName, context),
     ]);
     const lineItems = [
       ...sources.invoiceRows.map(row => ({
@@ -1643,7 +1849,7 @@ export class PaymentsService {
       transactionId: payment.gatewayTransactionId || payment.id,
       studentName: studentNames,
       studentId: sources.studentIds[0],
-      schoolName: schoolName ?? '',
+      schoolName,
       paidDate: payment.paidAt || payment.createdAt,
       amount: payment.amount,
       currency: payment.currency,
@@ -1659,6 +1865,7 @@ export class PaymentsService {
         taxAmount: 0,
       },
       paidBy: recordedBy,
+      ...state,
     };
     return { receipt, ownershipStudentIds: sources.studentIds };
   }
@@ -1712,6 +1919,36 @@ export class PaymentsService {
       }
       return row;
     });
+  }
+
+  /**
+   * FB-0.2 — the receipt's "issued by": the school's CURRENT name from
+   * identity, the stored invoice snapshot when identity has none or fails.
+   * The JSON receipt and the PDF both take it from here.
+   */
+  private async receiptSchoolName(
+    schoolId: string,
+    snapshot: string | undefined,
+    context: RequestContext,
+  ): Promise<string> {
+    return (await this.currentSchoolName(schoolId, context)) ?? snapshot ?? '';
+  }
+
+  /** The school's current name, or null (logged) when identity has none or fails. Never throws. */
+  private async currentSchoolName(schoolId: string, context: RequestContext): Promise<string | null> {
+    try {
+      const name = await this.identityClient.getSchoolName(schoolId, context);
+      if (!name) {
+        this.logger.warn(`receipt: school name lookup returned no name for schoolId=${schoolId} — falling back to stored snapshot`);
+      }
+      return name || null;
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(
+        `receipt: school name lookup failed schoolId=${schoolId}: ${message.slice(0, 200)} — falling back to stored snapshot`,
+      );
+      return null;
+    }
   }
 
   /**
@@ -1796,15 +2033,9 @@ export class PaymentsService {
     if (!payment) throw new NotFoundException(`Payment ${paymentId} not found`);
     const tAfterPaymentDdb = Date.now();
 
-    // Mirror of `getReceipt()` invariant: receipts (PDF or JSON) are only
-    // emitted for completed payments. Voided / refunded receipt PDFs are
-    // a future C.1.6+ feature (would land alongside the renderer's
-    // existing 'voided' | 'refunded' watermark cases).
-    if (payment.status !== 'completed') {
-      throw new BadRequestException(
-        `Receipt PDF is only available for completed payments (current status: ${payment.status})`,
-      );
-    }
+    // Same rule as `getReceipt()`: a payment that completed has a receipt,
+    // voided or refunded since included (the PDF is marked so).
+    const state = receiptState(payment);
 
     // EPIC-FB FB-4.5 — multi-target family payment: no single parent
     // invoice. All target entities load in one BatchGetItems; the FIRST
@@ -1839,28 +2070,7 @@ export class PaymentsService {
       })
       .then((result) => ({ result, ms: Date.now() - templateStart }));
 
-    // FB-0.2 — resolve the CURRENT school name for the receipt header;
-    // stored invoice snapshot stays the fallback. Never throws (defensive
-    // try/catch so a failure degrades to the snapshot, mirroring branding).
-    const schoolNamePromise = (async (): Promise<string | null> => {
-      try {
-        const name = await this.identityClient.getSchoolName(schoolId, context);
-        if (!name) {
-          this.logger.warn(
-            `getReceiptPdf: school name lookup returned no name for schoolId=${schoolId} ` +
-              `— falling back to stored snapshot`,
-          );
-        }
-        return name;
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-        this.logger.warn(
-          `getReceiptPdf: school name lookup failed schoolId=${schoolId}: ` +
-            `${message.slice(0, 200)} — falling back to stored snapshot`,
-        );
-        return null;
-      }
-    })();
+    const schoolNamePromise = this.currentSchoolName(schoolId, context);
 
     const [invoiceTimed, brandingTimed, templateTimed, currentSchoolName] = await Promise.all([
       invoicePromise,
@@ -1926,6 +2136,7 @@ export class PaymentsService {
     // fallback continues to work for callers that don't resolve.
     const buffer = await renderReceiptToPdfBuffer({
       payment: { ...payment, paidBy: recordedBy },
+      state,
       invoice: invoice && currentSchoolName ? { ...invoice, schoolName: currentSchoolName } : invoice,
       schoolName: currentSchoolName ?? undefined,
       branding: brandingResult.branding,
@@ -2305,11 +2516,13 @@ export class PaymentsService {
     }
 
     let paymentUpdateExpr =
-      'SET #status = :newStatus, paidAt = :now, receiptNumber = :receipt, updatedAt = :now, #v = #v + :one, gsi1sk = :newGsi1sk';
+      'SET #status = :newStatus, paidAt = :now, receiptNumber = :receipt, updatedAt = :now, #v = #v + :one, gsi1sk = :newGsi1sk, gsi3pk = :gsi3pk, gsi3sk = :gsi3sk';
     const paymentExprValues: Record<string, any> = {
       ':newStatus': 'completed',
       ':now': now,
       ':receipt': receiptNumber,
+      ':gsi3pk': GSIKeyBuilder.invoiceLookup(context.tenantId, payment.schoolId),
+      ':gsi3sk': GSIKeyBuilder.receiptNumber(receiptNumber),
       ':one': 1,
       ':currentVersion': payment.version,
       ':newGsi1sk': GSIKeyBuilder.entitySort('PAYMENT', `completed#${now}`),
@@ -2599,7 +2812,7 @@ export class PaymentsService {
           TableName: this.dynamoDBClient.getTableName(),
           Key: { tenantId: existing.tenantId, entityKey: existing.entityKey },
           UpdateExpression:
-            'SET #status = :newStatus, updatedAt = :now, metadata.voidReason = :reason, #v = #v + :one, gsi1sk = :newGsi1sk',
+            'SET #status = :newStatus, updatedAt = :now, metadata.voidReason = :reason, metadata.voidedAt = :now, #v = #v + :one, gsi1sk = :newGsi1sk',
           ExpressionAttributeValues: {
             ':newStatus': 'cancelled',
             ':now': now,

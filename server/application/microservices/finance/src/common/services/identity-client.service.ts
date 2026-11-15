@@ -46,12 +46,7 @@ const TEMPLATE_CACHE_TTL_MS = 60_000;
 /** Cap on cached template entries; LRU-evict oldest on overflow. */
 const TEMPLATE_CACHE_MAX_ENTRIES = 100;
 
-/**
- * Page size for the one-call student directory used to enrich finance
- * read paths. The academics student list is fetched unpaginated, so a
- * school with more students than this loses the tail — the fetch logs a
- * WARN at the cap so the truncation is visible rather than silent.
- */
+/** Page size of the student directory fetch, which pages to the end of the roster. */
 const DIRECTORY_PAGE_LIMIT = 1000;
 
 /**
@@ -69,12 +64,17 @@ const STUDENT_ROSTER_MAX_PAGES = 50;
  */
 const STUDENT_DIRECTORY_CACHE_TTL_MS = 5 * 60 * 1000;
 
+/** Primary roles academics resolves to a school-wide data scope (academics data-scope.service.ts). */
+const ACADEMICS_SCHOOL_SCOPE_ROLES = new Set(['Principal', 'VicePrincipal', 'Accountant', 'Counselor', 'Nurse', 'Staff']);
+
 /** A timezone edit in workspace settings reaches ledger dates within five minutes. */
 const TENANT_TIMEZONE_CACHE_TTL_MS = 5 * 60 * 1000;
 
 /** One student in `getStudentDirectoryBySchool`; any field may be unknown. */
 export interface StudentDirectoryEntry {
   fullName?: string;
+  /** `first last` without the middle name, so a search for "ram thapa" finds "Ram Bahadur Thapa". */
+  firstLastName?: string;
   gradeLevel?: string;
   studentNumber?: string;
 }
@@ -1119,9 +1119,8 @@ export class IdentityClientService {
    * to them; asking per student costs one HTTP round trip per student on a
    * path that already runs hundreds.
    *
-   * Bounded by the same `limit: 1000` as the sibling call, so a roster above
-   * that is partial. Callers must treat a missing student as "unknown" and
-   * resolve it individually rather than assuming no grade — see
+   * Callers must treat a missing student as "unknown" and resolve it
+   * individually rather than assuming no grade — see
    * `InvoicesService.resolveStudentGrade`.
    *
    * Failure returns an empty map: callers degrade to per-student lookups.
@@ -1145,8 +1144,12 @@ export class IdentityClientService {
     schoolId: string,
     context: RequestContext,
   ): Promise<Map<string, StudentDirectoryEntry>> {
+    // Academics answers with the caller's data scope (a Parent's children, a
+    // Teacher's sections), so only a school-wide roster may be cached and
+    // shared; anyone else's is fetched for them alone.
+    const schoolWide = await this.hasSchoolWideStudentScope(schoolId, context);
     const cacheKey = `${context.tenantId}:${schoolId}`;
-    const cached = this.studentDirectoryCache.get(cacheKey);
+    const cached = schoolWide ? this.studentDirectoryCache.get(cacheKey) : undefined;
     if (cached && Date.now() - cached.cachedAt < STUDENT_DIRECTORY_CACHE_TTL_MS) {
       return cached.directory;
     }
@@ -1154,44 +1157,46 @@ export class IdentityClientService {
     const directory = new Map<string, StudentDirectoryEntry>();
     try {
       const academicsUrl = process.env.ACADEMICS_SERVICE_URL || 'http://academics-api.default.sc:3010';
-      const response = await this.httpClient.get<{
-        items: Array<{
-          studentId: string;
-          fullName?: string;
-          firstName?: string;
-          middleName?: string;
-          lastName?: string;
-          currentGradeLevel?: string;
-          gradeLevel?: string;
-          studentNumber?: string;
-        }>;
-      }>(
-        `${academicsUrl}/academics/students`,
-        { params: { schoolId, limit: DIRECTORY_PAGE_LIMIT } },
-        { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
-      );
-      const items = response.data?.items ?? [];
-      if (items.length >= DIRECTORY_PAGE_LIMIT) {
-        // Single unpaginated page. A school at or above the cap silently
-        // loses the tail, so surface it rather than shipping partial
-        // enrichment that looks complete.
-        this.logger.warn(
-          `getStudentDirectoryBySchool: schoolId=${schoolId} returned ` +
-            `${items.length} students at the ${DIRECTORY_PAGE_LIMIT} cap — ` +
-            `enrichment is truncated; paginate this call.`,
+      let cursor: string | undefined;
+      for (let page = 0; ; page++) {
+        if (page >= STUDENT_ROSTER_MAX_PAGES) {
+          throw new Error(`roster still unfinished after ${STUDENT_ROSTER_MAX_PAGES} pages`);
+        }
+        const response = await this.httpClient.get<{
+          items: Array<{
+            studentId: string;
+            fullName?: string;
+            firstName?: string;
+            middleName?: string;
+            lastName?: string;
+            currentGradeLevel?: string;
+            gradeLevel?: string;
+            studentNumber?: string;
+          }>;
+          hasMore?: boolean;
+          lastEvaluatedKey?: string;
+        }>(
+          `${academicsUrl}/academics/students`,
+          { params: { schoolId, limit: DIRECTORY_PAGE_LIMIT, ...(cursor && { cursor }) } },
+          { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
         );
-      }
-      for (const s of items) {
-        if (!s.studentId) continue;
-        const fullName =
-          s.fullName?.trim() ||
-          [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' ').trim() ||
-          undefined;
-        directory.set(s.studentId, {
-          fullName,
-          gradeLevel: s.currentGradeLevel || s.gradeLevel || undefined,
-          studentNumber: s.studentNumber || undefined,
-        });
+        for (const s of response.data?.items ?? []) {
+          if (!s.studentId) continue;
+          const fullName =
+            s.fullName?.trim() ||
+            [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' ').trim() ||
+            undefined;
+          const firstLastName = [s.firstName, s.lastName].filter(Boolean).join(' ').trim() || undefined;
+          directory.set(s.studentId, {
+            fullName,
+            ...(firstLastName && firstLastName !== fullName ? { firstLastName } : {}),
+            gradeLevel: s.currentGradeLevel || s.gradeLevel || undefined,
+            studentNumber: s.studentNumber || undefined,
+          });
+        }
+        if (!response.data?.hasMore) break;
+        cursor = response.data.lastEvaluatedKey;
+        if (!cursor) throw new Error('academics reported more students but returned no cursor');
       }
     } catch (error) {
       this.logger.warn(
@@ -1199,11 +1204,32 @@ export class IdentityClientService {
           `fall back to their denormalized snapshots. ${error instanceof Error ? error.message : String(error)}`,
       );
       // Deliberately NOT cached — a transport blip must not suppress
-      // enrichment for the next five minutes.
-      return directory;
+      // enrichment for the next five minutes. Empty rather than the pages
+      // read so far: a partial roster would make a search miss silently.
+      return new Map();
     }
-    this.studentDirectoryCache.set(cacheKey, { directory, cachedAt: Date.now() });
+    if (schoolWide) this.studentDirectoryCache.set(cacheKey, { directory, cachedAt: Date.now() });
     return directory;
+  }
+
+  /**
+   * Whether academics gives this caller the whole school's students: a
+   * TenantAdmin, or a primary role academics scopes to the school
+   * (`SCHOOL_SCOPE_ROLES` in academics' data-scope.service.ts).
+   */
+  private async hasSchoolWideStudentScope(schoolId: string, context: RequestContext): Promise<boolean> {
+    if (context.role === 'TenantAdmin') return true;
+    try {
+      const assignment = await this.getRoleAssignment(context.userId, schoolId, context);
+      return !!assignment && assignment.isActive !== false && ACADEMICS_SCHOOL_SCOPE_ROLES.has(assignment.role);
+    } catch (error) {
+      // Unknown scope: fetch for this caller alone, never from or into the cache.
+      this.logger.warn(
+        `getStudentDirectoryBySchool: role lookup failed schoolId=${schoolId}; not caching. ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+      );
+      return false;
+    }
   }
 
   async getStudentGradesBySchool(

@@ -52,9 +52,9 @@ import { Tenant } from '../common/entities/tenant.entity';
 import { School } from '../common/entities/school.entity';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
-  clampLimit, decodeKey, decodeOffset, encodeKey, exactQueryPage,
-  LIST_MAX_READS, LIST_MAX_READS_UNTIL_MATCH, LIST_READ_PAGE_SIZE, readMatchingPage,
-} from '../common/utils/read-matching-page';
+  clampLimit, decodeKey, decodeOffset, encodeKey,
+  QUERY_PAGE_SIZE, queryMatches, TABLE_KEY_NAMES, tableItemKey, normalizeSearch, searchTerm,
+} from '@app/common-utils';
 import { StaffRole } from '../common/entities/staff.entity';
 import type {
   CreateUserDto,
@@ -949,7 +949,7 @@ export class UsersService {
       if (filters.globalRole) {
         filtered = filtered.filter(u => u.globalRole === filters.globalRole);
       }
-      const schoolTerm = normalizeUserSearch(filters.search);
+      const schoolTerm = searchTerm(filters.search);
       if (schoolTerm) {
         filtered = filtered.filter(u => userMatchesSearch(u, schoolTerm));
       }
@@ -1004,26 +1004,25 @@ export class UsersService {
     limit: number,
     cursor: string | undefined,
   ): Promise<PaginatedResult<UserResponseDto>> {
-    const term = normalizeUserSearch(search);
-    const page = await readMatchingPage<User>({
+    const term = searchTerm(search);
+    const page = await queryMatches<User>({
       read: async (startKey, pageSize) => {
-        const r = exactQueryPage(await this.dynamoDBClient.query<User>(
+        const r = await this.dynamoDBClient.query<User>(
           client, context.tenantId, 'USER#', filterExpression, values, names, pageSize, startKey,
-        ));
+        );
         return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
       },
-      keyOf: (u) => ({ tenantId: u.tenantId, entityKey: u.entityKey }),
+      keyOf: tableItemKey,
       match: (u) => !term || userMatchesSearch(u, term),
       limit,
-      startKey: decodeKey(cursor, { tenantId: context.tenantId }),
-      pageSize: term ? LIST_READ_PAGE_SIZE : Math.max(clampLimit(limit), UNSEARCHED_READ_PAGE_SIZE),
-      maxReads: LIST_MAX_READS,
-      maxReadsUntilMatch: LIST_MAX_READS_UNTIL_MATCH,
+      startKey: decodeKey(cursor, { expected: { tenantId: context.tenantId }, keys: TABLE_KEY_NAMES }),
+      pageSize: term ? QUERY_PAGE_SIZE : Math.max(clampLimit(limit), UNSEARCHED_READ_PAGE_SIZE),
     });
     return {
       items: page.items.map(u => this.toUserResponse(u)),
       lastEvaluatedKey: encodeKey(page.lastEvaluatedKey),
       hasMore: page.hasMore,
+      partial: page.partial,
     };
   }
 
@@ -1389,9 +1388,6 @@ export class UsersService {
 // reads in smaller pages than a search does.
 const UNSEARCHED_READ_PAGE_SIZE = 100;
 
-function normalizeUserSearch(value: string | undefined): string {
-  return (value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
-}
 
 /** Whether `user` matches an already-normalised term on email, name parts, full name or display name. */
 export function userMatchesSearch(
@@ -1404,5 +1400,5 @@ export function userMatchesSearch(
     user.lastName,
     `${user.firstName ?? ''} ${user.lastName ?? ''}`,
     user.displayName,
-  ].some(candidate => normalizeUserSearch(candidate).includes(term));
+  ].some(candidate => normalizeSearch(candidate).includes(term));
 }

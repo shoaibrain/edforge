@@ -19,6 +19,7 @@ import {
   TransactWriteCommandInput,
 } from '@aws-sdk/lib-dynamodb';
 import { TenantClientCache } from '@app/auth/tenant-client-cache';
+import { decodeKey, encodeKey, gsiItemKey, invalidStartKeyError, queryMatches } from '@app/common-utils';
 import { PaginatedResult } from '../entities/base.entity';
 
 // One cache per service process: DynamoDBClientService is provided in many
@@ -166,18 +167,20 @@ export class DynamoDBClientService implements OnApplicationShutdown {
         FilterExpression: filterExpression,
         ExpressionAttributeValues: attrValues,
         ExpressionAttributeNames: expressionAttributeNames,
-        Limit: limit ? limit + 1 : undefined,
+        // Exactly `limit`: the LastEvaluatedKey then sits after the last row
+        // returned, so it resumes without skipping one, and it is the only
+        // signal of more rows when a FilterExpression drops some.
+        Limit: limit,
         ExclusiveStartKey: exclusiveStartKey,
       }));
 
       const items = (result.Items || []) as T[];
-      const hasMore = limit ? items.length > limit : false;
-      const returnItems = hasMore ? items.slice(0, limit) : items;
+      const hasMore = !!result.LastEvaluatedKey;
 
-      this.logger.debug(`query: skPrefix=${skPrefix || 'none'} ${returnItems.length} items returned hasMore=${hasMore} ${Date.now() - start}ms`);
+      this.logger.debug(`query: skPrefix=${skPrefix || 'none'} ${items.length} items returned hasMore=${hasMore} ${Date.now() - start}ms`);
 
       return {
-        items: returnItems,
+        items,
         lastEvaluatedKey: result.LastEvaluatedKey
           ? Buffer.from(JSON.stringify(result.LastEvaluatedKey)).toString('base64')
           : undefined,
@@ -185,7 +188,7 @@ export class DynamoDBClientService implements OnApplicationShutdown {
       };
     } catch (error: any) {
       this.logger.error(`query FAILED: skPrefix=${skPrefix || 'none'} ${Date.now() - start}ms — ${error.message}`);
-      throw error;
+      throw invalidStartKeyError(error, exclusiveStartKey) ?? error;
     }
   }
 
@@ -317,7 +320,7 @@ export class DynamoDBClientService implements OnApplicationShutdown {
       this.logger.error(
         `queryGSI FAILED: index=${indexName} PK=${pkValue} SK=${skValue || 'none'} ${Date.now() - start}ms — ${error.message}`,
       );
-      throw error;
+      throw invalidStartKeyError(error, exclusiveStartKey) ?? error;
     }
   }
 
@@ -376,22 +379,10 @@ export class DynamoDBClientService implements OnApplicationShutdown {
   }
 
   /**
-   * Filtered GSI query that returns a DENSE page.
-   *
-   * DynamoDB applies `Limit` BEFORE a `FilterExpression`, so a single
-   * `queryGSI` page can come back with 0–1 items + `hasMore: true` when the
-   * filter is selective (e.g. `isActive = true` over a partition full of
-   * soft-deleted tombstones). This drains underlying pages — accumulating
-   * filtered items — until it has at least `limit` of them or the partition is
-   * exhausted. Items are NOT sliced, so the returned `lastEvaluatedKey` always
-   * sits on a real page boundary: no row is ever skipped or duplicated across
-   * pages (pages may be slightly larger than `limit`, which callers handle).
-   *
-   * `hasMore` reflects whether more underlying pages remain (it may
-   * occasionally be `true` with an empty next page when the tail is all
-   * filtered out — a harmless extra fetch, far better than the sparse-page bug).
-   * A drain cap bounds pathological tombstone piles; the durable fix is a
-   * key-condition/GSI so the filter applies before the limit.
+   * Filtered GSI query that returns a filled page: up to `limit` rows passing
+   * the FilterExpression (DynamoDB applies `Limit` before it), resuming after
+   * the last row returned. Same contract as `queryMatches` in common-utils;
+   * `partial` is set when the read budget ran out first.
    */
   async queryGSIFilled<T>(
     client: DynamoDBDocumentClient,
@@ -406,42 +397,23 @@ export class DynamoDBClientService implements OnApplicationShutdown {
     scanIndexForward: boolean = true,
     exclusiveStartKey?: Record<string, any>,
   ): Promise<PaginatedResult<T>> {
-    const target = limit ?? 50;
-    // Fetch generously per underlying query to cut round-trips when the filter
-    // is selective (Limit applies before the FilterExpression).
-    const pageSize = Math.max(target, 100);
-    const MAX_DRAIN_PAGES = 25;
-
-    const items: T[] = [];
-    let cursorObj: Record<string, any> | undefined = exclusiveStartKey;
-    let lastEncodedKey: string | undefined;
-    let pages = 0;
-    do {
-      const page = await this.queryGSI<T>(
-        client,
-        indexName,
-        pkValue,
-        skValue,
-        skOperator,
-        filterExpression,
-        expressionAttributeValues,
-        expressionAttributeNames,
-        pageSize,
-        scanIndexForward,
-        cursorObj,
-      );
-      items.push(...page.items);
-      lastEncodedKey = page.lastEvaluatedKey;
-      cursorObj = page.lastEvaluatedKey
-        ? (JSON.parse(Buffer.from(page.lastEvaluatedKey, 'base64').toString()) as Record<string, any>)
-        : undefined;
-      pages++;
-    } while (items.length < target && cursorObj && pages < MAX_DRAIN_PAGES);
-
+    const page = await queryMatches<T>({
+      read: async (startKey, pageSize) => {
+        const r = await this.queryGSI<T>(
+          client, indexName, pkValue, skValue, skOperator, filterExpression,
+          expressionAttributeValues, expressionAttributeNames, pageSize, scanIndexForward, startKey,
+        );
+        return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+      },
+      keyOf: (item) => gsiItemKey(indexName, item),
+      limit: limit ?? 50,
+      startKey: exclusiveStartKey,
+    });
     return {
-      items,
-      lastEvaluatedKey: cursorObj ? lastEncodedKey : undefined,
-      hasMore: !!cursorObj,
+      items: page.items,
+      lastEvaluatedKey: encodeKey(page.lastEvaluatedKey),
+      hasMore: page.hasMore,
+      partial: page.partial,
     };
   }
 

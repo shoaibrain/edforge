@@ -12,7 +12,8 @@
  * no DI.
  */
 
-import { StudentsService, studentMatchesSearch } from './students.service';
+import { StudentsService } from './students.service';
+import { studentMatchesSearch } from './student-search';
 
 const ctx = {
   tenantId: 'tenant-a',
