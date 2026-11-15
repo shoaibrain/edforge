@@ -1,5 +1,7 @@
 import type { PaymentApplication } from '../common/entities/payment.entity';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
+import type { BillingAccountEntity } from '../common/entities/billing-account.entity';
+import { resolvePaymentTargets } from './payment-targets';
 
 export interface ReceiptInvoiceRow {
   invoiceId: string;
@@ -46,6 +48,7 @@ export interface ReceiptSourceLoaders {
 /** A payment entity or its response DTO: only these fields are read. */
 interface PaymentForReceipt {
   invoiceId?: string | null;
+  amount?: number;
   applications?: PaymentApplication[];
   studentId?: string | null;
 }
@@ -59,46 +62,44 @@ export async function loadReceiptSources(
     return { kind: 'invoice', invoice, studentIds: [invoice.studentId] };
   }
 
-  const applications: PaymentApplication[] = payment.applications ?? [];
-  const invoiceApps = applications.filter(
-    (a): a is Extract<PaymentApplication, { targetType: 'invoice' }> => a.targetType === 'invoice',
+  const { targets: [targets], invoices } = await resolvePaymentTargets(
+    [{ ...payment, amount: payment.amount ?? 0 }],
+    {
+      getInvoices: loaders.getInvoices,
+      getAccounts: async (studentIds) => {
+        const names = await Promise.all(studentIds.map(id => loaders.getAccountStudentName(id)));
+        return studentIds.flatMap((studentId, i) =>
+          names[i] === null ? [] : [{ studentId, studentName: names[i] } as BillingAccountEntity]);
+      },
+    },
   );
-  const targets = invoiceApps.length > 0 ? await loaders.getInvoices(invoiceApps.map(a => a.invoiceId)) : [];
-  const invoiceRows = invoiceApps.map((a, i) => ({
-    invoiceId: a.invoiceId,
-    invoiceNumber: targets[i].invoiceNumber,
-    studentName: targets[i].studentName,
-    amount: a.amount,
-  }));
-
-  const nameByStudentId = new Map(targets.map(t => [t.studentId, t.studentName]));
-  const previousBalanceStudentIds: string[] = [];
-  const previousBalanceRows: ReceiptPreviousBalanceRow[] = [];
-  for (const app of applications) {
-    if (app.targetType !== 'opening_balance') continue;
-    // A leg with no student of its own belongs to the payment's student,
-    // which for a one-invoice payment is that invoice's student.
-    const studentId =
-      app.studentId ?? payment.studentId ?? (targets.length === 1 ? targets[0].studentId : undefined);
-    let studentName = '';
-    if (studentId) {
-      previousBalanceStudentIds.push(studentId);
-      studentName = nameByStudentId.get(studentId) ?? (await loaders.getAccountStudentName(studentId)) ?? '';
-      nameByStudentId.set(studentId, studentName);
-    }
-    previousBalanceRows.push({ studentName, amount: app.amount });
-  }
-
-  if (invoiceRows.length === 0 && previousBalanceRows.length === 0) {
+  if (!targets) {
     throw new Error('Payment records nothing it was applied to, so it has no receipt to draw.');
   }
 
-  const studentIds = [...new Set([...targets.map(t => t.studentId), ...previousBalanceStudentIds])];
-  const studentNames = [
-    ...new Set([...invoiceRows.map(r => r.studentName), ...previousBalanceRows.map(r => r.studentName)]),
-  ].filter(Boolean);
+  const invoiceRows: ReceiptInvoiceRow[] = targets.flatMap(t =>
+    t.kind === 'invoice'
+      ? [{ invoiceId: t.invoiceId, invoiceNumber: t.invoiceNumber, studentName: t.studentName, amount: t.amount }]
+      : []);
+  const previousBalanceRows: ReceiptPreviousBalanceRow[] = targets.flatMap(t =>
+    t.kind === 'previous_balance' ? [{ studentName: t.studentName, amount: t.amount }] : []);
+  const invoiceTargets = targets.filter(t => t.kind === 'invoice');
+  const previousTargets = targets.filter(t => t.kind === 'previous_balance');
+  const studentIds = [...new Set([...invoiceTargets, ...previousTargets].map(t => t.studentId))];
+  const studentNames = [...new Set([...invoiceRows, ...previousBalanceRows].map(r => r.studentName))].filter(Boolean);
+  const firstInvoice = invoiceRows.length > 0 ? invoices.get(invoiceRows[0].invoiceId) : undefined;
 
-  return { kind: 'allocation', invoice: targets[0], invoiceRows, previousBalanceRows, studentIds, studentNames };
+  return { kind: 'allocation', invoice: firstInvoice, invoiceRows, previousBalanceRows, studentIds, studentNames };
+}
+
+/**
+ * The receipt's "against invoice" value, the same on the JSON and the PDF:
+ * the one invoice's number, "N invoices", or the previous-balance label.
+ */
+export function receiptInvoiceLabel(invoiceRows: readonly ReceiptInvoiceRow[], locale: string): string {
+  if (invoiceRows.length === 1) return invoiceRows[0].invoiceNumber;
+  if (invoiceRows.length > 1) return `${invoiceRows.length} invoices`;
+  return previousBalanceLabel(locale);
 }
 
 /**

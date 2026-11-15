@@ -6,7 +6,7 @@
  * invoice applications — a previous-balance payment — therefore 404'd on all
  * three. These tests pin the shapes a payment can take.
  */
-import { loadReceiptSources, previousBalanceLabel, type ReceiptSourceLoaders } from './receipt-sources';
+import { loadReceiptSources, previousBalanceLabel, receiptInvoiceLabel, type ReceiptSourceLoaders } from './receipt-sources';
 import { buildReceiptDocumentData } from './receipt-pdf.renderer';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import type { PaymentEntity } from '../common/entities/payment.entity';
@@ -75,8 +75,8 @@ describe('loadReceiptSources', () => {
       previousBalanceRows: [{ studentName: 'Asha Thakur', amount: 1000 }],
       studentIds: ['stu-1'],
     });
-    // The leg's student is the invoice's: no account read is needed to name them.
-    expect(l.getAccountStudentName).not.toHaveBeenCalled();
+    // The leg's student is the invoice's, and is named as on that invoice.
+    expect(l.getAccountStudentName.mock.calls).toEqual([['stu-1']]);
   });
 
   it('a previous-balance-only payment needs no invoice, and names the student from the account', async () => {
@@ -119,8 +119,8 @@ describe('loadReceiptSources', () => {
       { studentName: 'Deepa Thakur', amount: 700 },
     ]);
     expect(sources.studentIds).toEqual(['stu-1', 'stu-2', 'stu-3']);
-    // stu-1's name came from their invoice; only the invoice-less sibling needed an account read.
-    expect(l.getAccountStudentName.mock.calls).toEqual([['stu-3']]);
+    // stu-1 is named as on their invoice even though their account is read too.
+    expect(l.getAccountStudentName.mock.calls).toEqual([['stu-1'], ['stu-3']]);
   });
 
   it('still shows the amount when the student cannot be named', async () => {
@@ -134,6 +134,16 @@ describe('loadReceiptSources', () => {
 
   it('refuses a payment that records nothing it was applied to', async () => {
     await expect(loadReceiptSources({ invoiceId: null }, loaders())).rejects.toThrow(/nothing it was applied to/);
+  });
+});
+
+describe('receiptInvoiceLabel', () => {
+  const row = (n: string) => ({ invoiceId: n, invoiceNumber: n.toUpperCase(), studentName: 'x', amount: 1 });
+  it('is the one invoice, "N invoices", or the previous-balance label in the receipt language', () => {
+    expect(receiptInvoiceLabel([row('inv-a')], 'en')).toBe('INV-A');
+    expect(receiptInvoiceLabel([row('inv-a'), row('inv-b')], 'en')).toBe('2 invoices');
+    expect(receiptInvoiceLabel([], 'en')).toBe('Previous balance');
+    expect(receiptInvoiceLabel([], 'ne-NP')).toBe(previousBalanceLabel('ne-NP'));
   });
 });
 
@@ -199,6 +209,28 @@ describe('buildReceiptDocumentData', () => {
     ]);
     expect(data).toMatchObject({ invoiceNumber: '2 invoices', subtotal: 3200, paidAmount: 3200 });
     expect(data.studentName).toBe('Asha Thakur, Bikash Thakur');
+  });
+
+  it('an invoice plus a previous balance names the invoice, as the receipt JSON does (not "1 invoices")', () => {
+    const data = buildReceiptDocumentData({
+      ...base,
+      locale: 'en-US',
+      payment: payment({
+        invoiceId: 'inv-a',
+        amount: 3000,
+        applications: [
+          { targetType: 'invoice', invoiceId: 'inv-a', amount: 2000 },
+          { targetType: 'opening_balance', amount: 1000 },
+        ],
+      }),
+      invoice: INVOICES['inv-a'],
+      multiTargetBreakdown: [{ invoiceId: 'inv-a', invoiceNumber: 'INV-A', studentName: 'Asha Thakur', amount: 2000 }],
+      previousBalanceBreakdown: [{ studentName: 'Asha Thakur', amount: 1000 }],
+    });
+
+    expect(data.invoiceNumber).toBe('INV-A');
+    expect(data.invoiceNumber).toBe(receiptInvoiceLabel([{ invoiceId: 'inv-a', invoiceNumber: 'INV-A', studentName: 'Asha Thakur', amount: 2000 }], 'en'));
+    expect(data.lineItems.map(l => l.description)).toEqual(['Invoice INV-A — Asha Thakur', 'Previous balance — Asha Thakur']);
   });
 
   it('still refuses a breakdown that omits an invoice the payment was applied to', () => {

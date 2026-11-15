@@ -58,6 +58,7 @@ import type {
 import {
   loadReceiptSources,
   previousBalanceLabel,
+  receiptInvoiceLabel,
   receiptIsAllocation,
   type ReceiptSourceLoaders,
 } from './receipt-sources';
@@ -1606,12 +1607,7 @@ export class PaymentsService {
     const receipt: Receipt = {
       receiptNumber: payment.receiptNumber || `RCP-${payment.id.substring(0, 8)}`,
       paymentId: payment.id,
-      invoiceNumber:
-        sources.invoiceRows.length === 1
-          ? sources.invoiceRows[0].invoiceNumber
-          : sources.invoiceRows.length > 1
-            ? `${sources.invoiceRows.length} invoices`
-            : previousBalanceLabel('en'),
+      invoiceNumber: receiptInvoiceLabel(sources.invoiceRows, 'en'),
       transactionId: payment.gatewayTransactionId || payment.id,
       studentName: studentNames,
       studentId: sources.studentIds[0],

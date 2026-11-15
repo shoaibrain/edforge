@@ -18,6 +18,7 @@ import { StudentAccountsService } from '../../microservices/finance/src/student-
 import { DynamoDBClientService } from '../../microservices/finance/src/common/services/dynamodb-client.service';
 import { createInvoiceEntity, type InvoiceEntity } from '../../microservices/finance/src/common/entities/invoice.entity';
 import { localIsoDate } from '../../microservices/finance/src/common/utils/local-date.util';
+import * as receiptRenderer from '../../microservices/finance/src/payments/receipt-pdf.renderer';
 import { STUB_TIME_ZONE, financeEventsStub, financeIdentityStub } from './finance-stubs';
 import { assertBooks } from './finance-books';
 
@@ -37,6 +38,16 @@ const S = {
   ramesh: { id: '10000000-0000-4000-8000-000000000005', name: 'Ramesh Shrestha', grade: '5' },
 };
 const OPENING_AS_OF = '2026-04-14';
+const RECEIPT_TEMPLATE = {
+  pageSize: 'A4', orientation: 'portrait', margins: { top: 15, right: 15, bottom: 15, left: 15 },
+  header: { showLogo: true, showSchoolName: true, showSchoolAddress: true, showContact: true },
+  footer: { showPageNumbers: true, showSignatureLine: false, showThankYou: true },
+  dateFormat: 'dual', numberFormat: 'south-asian', currencyDisplay: 'iso-code', labelLanguages: ['en', 'ne'],
+  lineItemColumns: { description: true, amount: true, taxAmount: true, total: true },
+  totalsSection: { showSubtotal: true, showTaxTotal: true, showDiscountTotal: true },
+  paymentDetails: { showPaymentMethod: true, showTransactionId: true, showPaidBy: true },
+  taxBreakdownSection: { showPanNumber: true, showVatNumber: true },
+};
 
 const gsi = (n: number) => ({
   IndexName: `GSI${n}`,
@@ -82,6 +93,8 @@ describe('payment targets: every payment shape, every surface', () => {
     const byId = new Map(Object.values(S).map(s => [s.id, s]));
     identity = financeIdentityStub({
       getSchoolName: jest.fn().mockResolvedValue('Test School'),
+      getBranding: jest.fn().mockResolvedValue({ branding: null, urls: undefined }),
+      getCurrentTemplate: jest.fn().mockResolvedValue({ templateConfig: RECEIPT_TEMPLATE, source: 'persisted' }),
       getStudentInfo: jest.fn(async (studentId: string) => {
         const s = byId.get(studentId);
         return s ? { studentId, firstName: s.name.split(' ')[0], lastName: s.name.split(' ')[1], gradeLevel: s.grade } : null;
@@ -244,6 +257,40 @@ describe('payment targets: every payment shape, every surface', () => {
     for (const [label, [student, invoiceCell]] of Object.entries(want)) {
       expect(cells[await byReceipt(label)]).toMatchObject({ student, invoiceCell });
     }
+  });
+
+  it('receipt JSON and PDF name the same students and invoice as the list, for every completed shape', async () => {
+    const want: Record<string, { studentName: string; invoiceNumber: string; lines: string[] }> = {
+      openingOnly: { studentName: 'Sunita Rai', invoiceNumber: 'Previous balance', lines: ['Previous balance — Sunita Rai'] },
+      mixed: {
+        studentName: 'Bikash Thapa', invoiceNumber: 'INV-2083-0101',
+        lines: ['Invoice INV-2083-0101 — Bikash Thapa', 'Previous balance — Bikash Thapa'],
+      },
+      family: {
+        studentName: 'Asha Gurung, Anil Gurung', invoiceNumber: '2 invoices',
+        lines: ['Invoice INV-2083-0102 — Asha Gurung', 'Invoice INV-2083-0103 — Anil Gurung'],
+      },
+      siblingsOpening: {
+        studentName: 'Asha Gurung, Anil Gurung', invoiceNumber: 'Previous balance',
+        lines: ['Previous balance — Asha Gurung', 'Previous balance — Anil Gurung'],
+      },
+      plain: { studentName: 'Ramesh Shrestha', invoiceNumber: 'INV-2083-0104', lines: ['Tuition'] },
+    };
+    const render = jest.spyOn(receiptRenderer, 'renderReceiptToPdfBuffer');
+    const list = byLabel((await payments.listBySchool(SCHOOL, ctx, { limit: 50 })).items);
+    for (const [label, w] of Object.entries(want)) {
+      const json = await payments.getReceipt(SCHOOL, pay[label], ctx);
+      expect({ studentName: json.studentName, invoiceNumber: json.invoiceNumber, lines: json.lineItems.map(l => l.description) }).toEqual(w);
+      expect(json.studentName).toBe(list[label].studentName);
+
+      render.mockClear();
+      const pdf = await payments.getReceiptPdf(SCHOOL, pay[label], ctx);
+      expect(pdf.subarray(0, 4).toString()).toBe('%PDF');
+      const doc = receiptRenderer.buildReceiptDocumentData(render.mock.calls[0][0]);
+      expect({ studentName: doc.studentName, invoiceNumber: doc.invoiceNumber }).toEqual({ studentName: w.studentName, invoiceNumber: w.invoiceNumber });
+      expect(doc.lineItems.map(l => l.description)).toEqual(w.lines);
+    }
+    render.mockRestore();
   });
 
   it('the books hold for every student', async () => {
