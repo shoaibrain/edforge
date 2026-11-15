@@ -82,11 +82,15 @@ export async function resolvePaymentTargets(
   ];
   const accountRows = accountStudentIds.length > 0 ? await loaders.getAccounts(accountStudentIds) : [];
   const accounts = new Map(accountRows.map(a => [a.studentId, a]));
-  const invoiceNameByStudent = new Map(invoiceRows.map(inv => [inv.studentId, inv.studentName]));
 
   const targets = legs.map((l, i): PaymentTarget[] | undefined => {
     if (l.order.length === 0) return undefined;
     if (l.invoiceLegs.some(leg => !invoices.has(leg.invoiceId))) return undefined;
+    // A student with an invoice on this payment is named as on that invoice,
+    // as the receipt names them.
+    const invoiceNameByStudent = new Map(
+      l.invoiceLegs.map(leg => invoices.get(leg.invoiceId)!).map(inv => [inv.studentId, inv.studentName]),
+    );
     const out: PaymentTarget[] = [];
     let nextInvoice = 0;
     let nextOpening = 0;
@@ -110,7 +114,7 @@ export async function resolvePaymentTargets(
         out.push({
           kind: 'previous_balance',
           studentId,
-          studentName: account?.studentName || invoiceNameByStudent.get(studentId) || '',
+          studentName: invoiceNameByStudent.get(studentId) || account?.studentName || '',
           ...(account?.openingBalanceAsOf ? { asOf: account.openingBalanceAsOf } : {}),
           amount: leg.amount,
         });

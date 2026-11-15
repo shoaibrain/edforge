@@ -46,7 +46,7 @@ import type {
   BrandingAssetUrls,
 } from '../common/services/identity-client.service';
 
-import { previousBalanceLabel } from './receipt-sources';
+import { previousBalanceLabel, receiptInvoiceLabel } from './receipt-sources';
 import { gatewayDisplayName } from './gateway-display';
 
 export interface RenderReceiptInput {
@@ -266,11 +266,7 @@ export function buildReceiptDocumentData(input: RenderReceiptInput): ReceiptDocu
   const data: ReceiptDocumentData = {
     receiptNumber: payment.receiptNumber ?? `RCP-${payment.paymentId.substring(0, 8)}`,
     paidDate: payment.paidAt ?? payment.createdAt,
-    invoiceNumber: !isMultiTarget
-      ? invoice.invoiceNumber
-      : multiTargetBreakdown.length > 0
-        ? `${multiTargetBreakdown.length} invoices`
-        : previousBalanceLabel(locale),
+    invoiceNumber: !isMultiTarget ? invoice.invoiceNumber : receiptInvoiceLabel(multiTargetBreakdown, locale),
     transactionId: payment.gatewayTransactionId ?? payment.paymentId,
     paymentMethod: gatewayDisplayName(payment.gateway),
     // `paidBy` on a cash payment is often the operator who recorded the
