@@ -397,18 +397,17 @@ export class BellScheduleService {
     }
 
     // Referential integrity: check if any calendar dates reference this schedule
-    const calendarDates = await this.dynamoDBClient.queryFilled<CalendarDate>(
+    const inUse = await this.dynamoDBClient.firstMatch<CalendarDate>(
       client,
       context.tenantId,
       CalendarDateKeyBuilder.calendarDatesPrefix(schoolId),
       {
         filterExpression: 'bellScheduleId = :bellScheduleId',
         expressionAttributeValues: { ':bellScheduleId': bellScheduleId },
-        limit: 1,
       },
     );
 
-    if (calendarDates.items.length > 0) {
+    if (inUse) {
       throw new ConflictException(
         'Cannot delete bell schedule assigned to calendar dates. Remove calendar assignments first.',
       );

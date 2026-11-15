@@ -440,12 +440,12 @@ export class BulkReceiptPdfExportWorker {
                 if (!payment) {
                   throw new Error(`Payment ${paymentId} not found`);
                 }
-                // 2) Eligibility — only completed payments have receipts.
-                // Mirror of getReceiptPdf's guard in payments.service.ts:776.
-                // Skipped ≠ failed: the payment isn't broken, just not
-                // in a state where a receipt PDF makes sense (voided /
-                // refunded / pending / etc). Counted separately so the
-                // operator sees a clear "X eligible, Y skipped" summary.
+                // 2) Eligibility — the bulk export covers completed payments
+                // only. (The single receipt endpoints also serve voided and
+                // refunded payments, marked as such: receipt-state.ts. Whether
+                // the bulk export should include them is a separate decision.)
+                // Skipped ≠ failed: counted separately so the operator sees a
+                // clear "X eligible, Y skipped" summary.
                 if (payment.status !== 'completed') {
                   skipped++;
                   skippedSinceFlush++;
