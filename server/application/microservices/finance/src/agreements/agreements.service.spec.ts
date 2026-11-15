@@ -817,7 +817,8 @@ describe('AgreementsService.update', () => {
     );
 
     const items = ddb.transactWrite.mock.calls[0][1];
-    expect(items).toHaveLength(1); // students + dates unchanged → no pointer churn
+    expect(items).toHaveLength(2); // students + dates unchanged → no pointer churn; plus the audit row
+    expect(items[1].Put.Item).toMatchObject({ entityType: 'AGREEMENT_AUDIT', action: 'updated', agreementId: 'ag-1', actorId: 'user-1' });
     const put = items[0].Put;
     expect(put.Item.title).toBe('Renamed deal');
     expect(put.Item.version).toBe(2);
@@ -853,8 +854,8 @@ describe('AgreementsService.update', () => {
     );
 
     const items = ddb.transactWrite.mock.calls[0][1];
-    // 1 agreement put + 1 delete (STUDENT_A removed) + 2 pointer puts
-    expect(items).toHaveLength(4);
+    // 1 agreement put + 1 delete (STUDENT_A removed) + 2 pointer puts + the audit row
+    expect(items).toHaveLength(5);
     const deletes = items.filter((i: any) => i.Delete);
     expect(deletes).toHaveLength(1);
     expect(deletes[0].Delete.Key.entityKey).toBe(
@@ -878,7 +879,7 @@ describe('AgreementsService.update', () => {
     );
 
     const items = ddb.transactWrite.mock.calls[0][1];
-    expect(items).toHaveLength(3); // agreement + 2 pointer rewrites
+    expect(items).toHaveLength(4); // agreement + 2 pointer rewrites + the audit row
     const pointerPuts = items.filter((i: any) => i.Put?.Item?.entityType === 'AGREEMENT_MEMBER');
     for (const p of pointerPuts) {
       expect(p.Put.Item.gsi2sk).toBe(`AGREEMENT#draft#${NEXT_YEAR}-11-30`);
@@ -893,8 +894,9 @@ describe('AgreementsService.update', () => {
 
     const result = await svc.update(SCHOOL, 'ag-1', { version: 2, title: 'New title' } as any, ctx);
     const items = ddb.transactWrite.mock.calls[0][1];
-    expect(items).toHaveLength(1);
+    expect(items).toHaveLength(2);
     expect(items[0].Put.Item.agreementId).toBe('ag-1'); // same row — no new version row
+    expect(items[1].Put.Item).toMatchObject({ entityType: 'AGREEMENT_AUDIT', action: 'updated', reason: 'Edited: title' });
     expect(items[0].Put.Item.status).toBe('active');
     expect(result.version).toBe(3);
   });

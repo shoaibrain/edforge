@@ -676,6 +676,8 @@ export const agreementAuditActionEnum = z.enum([
   'created',
   'activated',
   'versioned',
+  /** An in-place edit: a draft's fields, or an active agreement's title, payer, notes or family. */
+  'updated',
   'cancelled',
   /** An operator billed standard fees on a covered student despite this agreement. */
   'overridden',

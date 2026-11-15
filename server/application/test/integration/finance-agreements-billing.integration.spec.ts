@@ -669,6 +669,11 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     expect(detail.auditTrail.map((e) => e.action)).toEqual(['created', 'activated']);
     expect(detail.auditTrail[1]).toMatchObject({ actor: 'Operator One', termsVersion: 1, termsHash: expect.stringMatching(/^[0-9a-f]{64}$/) });
 
+    const renamed = await agreements.update(s.school, g.id, { version: (await agreements.get(s.school, g.id, s.ctx)).version, title: 'Renamed agreement' } as any, s.ctx);
+    expect(renamed.id).toBe(g.id);
+    const editedTrail = (await agreements.getDetail(s.school, g.id, s.ctx)).auditTrail;
+    expect(editedTrail.map((e) => [e.action, e.reason])).toEqual([['created', undefined], ['activated', undefined], ['updated', 'Edited: title']]);
+
     const cancelledTrail = (await agreements.getDetail(s.school, draft.id, s.ctx)).auditTrail;
     expect(cancelledTrail.map((e) => [e.action, e.reason])).toEqual([['created', undefined], ['cancelled', 'raised by mistake']]);
   });
