@@ -2967,6 +2967,8 @@ export class InvoicesService {
       academicYear?: string;
       /** FB-5.5 — see pushBillingSourceFilter. */
       billingSource?: 'agreement' | 'standard';
+      /** Only invoices priced by this agreement version chain. */
+      agreementChainId?: string;
       /**
        * Honoured on the studentId branch only. Without a studentId the
        * controller routes a grade to `listBySchoolAndGrade` (GSI14).
@@ -3055,6 +3057,7 @@ export class InvoicesService {
     status?: string;
     academicYear?: string;
     billingSource?: 'agreement' | 'standard';
+    agreementChainId?: string;
   }): { expression?: string; values?: Record<string, any>; names?: Record<string, string> } {
     const filterParts: string[] = [];
     const filterValues: Record<string, any> = {};
@@ -3068,6 +3071,10 @@ export class InvoicesService {
     }
     if (options.billingSource) {
       this.pushBillingSourceFilter(options.billingSource, filterParts);
+    }
+    if (options.agreementChainId) {
+      filterParts.push('agreementChainId = :agreementChainId');
+      filterValues[':agreementChainId'] = options.agreementChainId;
     }
     return {
       expression: filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
@@ -3110,6 +3117,7 @@ export class InvoicesService {
       status?: string;
       academicYear?: string;
       billingSource?: 'agreement' | 'standard';
+      agreementChainId?: string;
       gradeLevel?: string;
       limit?: number;
       cursor?: string;
@@ -3182,6 +3190,7 @@ export class InvoicesService {
       academicYear?: string;
       /** FB-5.5 — see pushBillingSourceFilter. */
       billingSource?: 'agreement' | 'standard';
+      agreementChainId?: string;
       /** #348 — invoice-number prefix, narrowing within the grade partition. */
       invoiceNumber?: string;
       limit?: number;
@@ -3216,6 +3225,10 @@ export class InvoicesService {
     }
     if (options.billingSource) {
       this.pushBillingSourceFilter(options.billingSource, filterParts);
+    }
+    if (options.agreementChainId) {
+      filterParts.push('agreementChainId = :agreementChainId');
+      filterValues[':agreementChainId'] = options.agreementChainId;
     }
     // #348 — the grade partition already scopes the read, so the number
     // narrows as a filter here rather than routing to GSI3. Going to GSI3
@@ -3258,6 +3271,7 @@ export class InvoicesService {
       academicYear?: string;
       /** FB-5.5 — see pushBillingSourceFilter. */
       billingSource?: 'agreement' | 'standard';
+      agreementChainId?: string;
       /** #348 — invoice-number prefix, applied within the student's own rows. */
       invoiceNumber?: string;
       gradeLevel?: string;
@@ -3345,6 +3359,7 @@ export class InvoicesService {
     status?: string;
     academicYear?: string;
     billingSource?: 'agreement' | 'standard';
+    agreementChainId?: string;
     invoiceNumber?: string;
     gradeLevel?: string;
   }): {
@@ -3365,6 +3380,10 @@ export class InvoicesService {
     }
     if (options.billingSource) {
       this.pushBillingSourceFilter(options.billingSource, filterParts);
+    }
+    if (options.agreementChainId) {
+      filterParts.push('agreementChainId = :agreementChainId');
+      filterValues[':agreementChainId'] = options.agreementChainId;
     }
     if (options.invoiceNumber?.trim()) {
       filterParts.push('begins_with(invoiceNumber, :invoiceNumber)');

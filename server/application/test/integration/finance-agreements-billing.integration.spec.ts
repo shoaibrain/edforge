@@ -673,6 +673,17 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     expect(cancelledTrail.map((e) => [e.action, e.reason])).toEqual([['created', undefined], ['cancelled', 'raised by mistake']]);
   });
 
+  it('[FIN-AG.15] the invoice list filters by agreement chain, and a page holds its matches', async () => {
+    const s = await scenario();
+    const g = await s.activeG();
+    const priced = await s.bill(s.a1, [s.tuition], 'Kartik 2083');
+    await s.bill(s.c, [s.tuition], 'Kartik 2083');
+    await s.bill(s.c, [s.transport], 'Kartik 2083');
+    const page = await invoices.list(s.school, s.ctx, { agreementChainId: g.id, limit: 1 });
+    expect(page.items.map((i) => i.id)).toEqual([priced.id]);
+    expect((await invoices.list(s.school, s.ctx, { agreementChainId: randomUUID() })).items).toEqual([]);
+  });
+
   it('T14 cancelling before anything is billed frees the locks; tuition bills at catalog', async () => {
     const s = await scenario();
     const g = await s.activeG();
