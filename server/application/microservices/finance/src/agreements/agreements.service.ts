@@ -245,6 +245,8 @@ export interface AgreementInvoiceConflict {
   invoiceNumber: string;
   grandTotal: number;
   matchedFeeTypes: string[];
+  /** FIN-AG.7 — a standard draft; issuing it after activation is refused (AGREEMENT_COVERS_DRAFT). */
+  isDraft?: boolean;
 }
 
 /** Descriptor for mapping TransactWriteItems CancellationReasons back to intent. */
@@ -253,7 +255,7 @@ interface TransactItemDescriptor {
   studentId?: string;
 }
 
-const OPEN_INVOICE_STATUSES = ['issued', 'partially_paid', 'overdue'];
+const OPEN_INVOICE_STATUSES = ['draft', 'issued', 'partially_paid', 'overdue'];
 
 // Review F2 — per-student GSI2 invoice scans paginate to exhaustion with
 // this page size and a hard safety cap (2,500 rows) before aborting to
@@ -1256,8 +1258,9 @@ export class AgreementsService {
       const invoices = await this.queryStudentInvoicesExhaustive(
         client,
         studentId,
-        '#st IN (:issued, :partiallyPaid, :overdue) AND schoolId = :schoolId',
+        '#st IN (:draft, :issued, :partiallyPaid, :overdue) AND schoolId = :schoolId',
         {
+          ':draft': 'draft',
           ':issued': 'issued',
           ':partiallyPaid': 'partially_paid',
           ':overdue': 'overdue',
@@ -1280,7 +1283,7 @@ export class AgreementsService {
         const lineFeeTypes = new Set<string>();
         const unresolvedFeeStructureIds: string[] = [];
         for (const line of invoice.lineItems ?? []) {
-          if (line.isCustom) continue;
+          if (line.isCustom || line.agreementId) continue;
           if (line.feeType) lineFeeTypes.add(line.feeType);
           else if (line.feeStructureId) unresolvedFeeStructureIds.push(line.feeStructureId);
         }
@@ -1301,6 +1304,7 @@ export class AgreementsService {
             invoiceNumber: invoice.invoiceNumber,
             grandTotal: invoice.grandTotal,
             matchedFeeTypes,
+            ...(invoice.status === 'draft' ? { isDraft: true } : {}),
           });
         }
       }

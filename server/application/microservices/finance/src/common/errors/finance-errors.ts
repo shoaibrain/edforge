@@ -202,6 +202,8 @@ export const FinanceErrors = {
   // would bill it twice; and every override needs a typed reason.
   AGREEMENT_ALREADY_PRICED: 'AGREEMENT_ALREADY_PRICED',
   AGREEMENT_OVERRIDE_REASON_REQUIRED: 'AGREEMENT_OVERRIDE_REASON_REQUIRED',
+  // FIN-AG.7 — issuing a catalog-priced draft whose fee types an active agreement covers.
+  AGREEMENT_COVERS_DRAFT: 'AGREEMENT_COVERS_DRAFT',
   // Review F2 — the per-student GSI2 invoice scan hit the pagination
   // safety cap (25 pages × 100 rows) before exhausting the partition;
   // automated conflict/duplicate checking cannot be trusted, so the
