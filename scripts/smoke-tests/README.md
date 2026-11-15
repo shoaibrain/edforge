@@ -49,3 +49,80 @@ STUDENT_ID="<student-id>" \
 ACADEMIC_YEAR_ID="<yearId>" \
 npx ts-node scripts/smoke-tests/finance-e2e-comprehensive.ts
 ```
+
+## Finance term rehearsal (`finance-term-rehearsal.ts`, FIN-10.1, FIN-10.2)
+
+One term's money end to end: fee structures → bulk bill → collect (cash, a
+cheque, one family payment across two students) → corrections (charge
+adjustment, a `return_money` and a `price_reduced` refund, a void, a write-off,
+an opening balance set and revised downward with `confirmExistingHistory` and a
+note) → statements. `reconcile()` runs over the rehearsal students' rows after
+every step. Any violation, or a balance that did not move by the step's amount,
+fails the run. From the corrections on, every step also checks each student's
+statement: the FIN-8.1 breakdown identities, closing balance = account balance,
+and a regenerated statement repeating the same figures.
+
+- **Roles.** Concessions run as the TenantAdmin (`APPROVER_REQUIRED`); the
+  write-off runs as the Principal. Each token's role claim must match the role
+  it is passed as (`TenantAdmin` for `TENANT_ADMIN_TOKEN`, `TenantUser` for
+  `PRINCIPAL_TOKEN` and `ACCOUNTANT_TOKEN`). With `ACCOUNTANT_TOKEN` set, each
+  concession is first tried as the Accountant and must be refused with 403
+  `APPROVER_REQUIRED`. Without `ACCOUNTANT_TOKEN` those checks, and without
+  `PRINCIPAL_TOKEN` the write-off, are skipped loudly (test users: #826);
+  `REQUIRE_SECOND_ROLES=1` fails instead.
+- **Retries.** Every keyed write is sent twice with the same key, and the
+  retry must post nothing.
+- **Charge adjustments.** The script probes `FINANCE_CHARGE_ADJUSTMENTS_ENABLED`
+  without writing. While it is off, the adjustment and the `price_reduced`
+  refund are skipped loudly; `REQUIRE_CHARGE_ADJUSTMENTS=1` fails instead.
+- Refund approval (Sprint 7) is not exercised.
+
+- **Tag-gated.** The tenant of `TENANT_ADMIN_TOKEN` must carry `tenantTag`
+  `internal-dev` or `internal-dev-rehearsal` in its identity METADATA row
+  (read with the operator's AWS credentials); `production`, another tag or no
+  tag is refused before any write, and `--confirm <tenant name>` must match.
+  `PRINCIPAL_TOKEN` and `ACCOUNTANT_TOKEN` are optional and must name the same
+  tenant.
+- **Students.** Pass at least three students of `--school` kept for
+  rehearsals (`--students a,b,c`; the first two are paid as one family). The
+  run leaves its invoices and payments on them, labelled `REH <runId>`.
+- **Unique per run.** A new run id (`reh-YYYYMMDD-xxxxxx`) is made each time;
+  `--run-id` reuses one, and a run id already used at the school is refused,
+  also after cleanup.
+  Every keyed write derives its key from the run id and step, so a retried
+  request posts once. The run's fee structures are soft-deleted at the end
+  unless `--keep-fees` is passed.
+- **Reads DynamoDB, writes only through the API.** The books are read with
+  `Query` on the token's tenant partition (`--finance-table`, default
+  `edforge-finance-basic`), as the reconciliation script does.
+
+```bash
+export EDFORGE_API_BASE="<api-base-url>"
+export TENANT_ADMIN_TOKEN="<jwt>"
+AWS_PROFILE=<profile> npx ts-node --compiler-options '{"module":"commonjs"}' \
+  scripts/smoke-tests/finance-term-rehearsal.ts \
+  --school <school-id> --students <id>,<id>,<id> \
+  --academic-year <label> --academic-year-id <yearId> \
+  --confirm <tenant name> \
+  --summary "${EDFORGE_DEPLOY_LOG_DIR:-/tmp/edforge-deploys}/term-rehearsal.json" --index-entry
+```
+
+Locally the same sequence runs through the real services on DynamoDB Local,
+with `assertBooks()` after every step:
+
+```bash
+cd server/application
+LOCALSTACK_ENDPOINT=http://localhost:8000 npm run test:integration -- finance-term-rehearsal
+```
+
+### Recording a run in `docs/deploys/INDEX.md`
+
+The script prints only counts, totals and pass/fail, and refuses to print a
+UUID, ARN, email, 12-digit account id, token or URL. `--index-entry` prints a
+ready entry for the "Sanitized Timeline":
+
+1. Run with `--index-entry`; keep the full stdout and the `--summary` file in
+   the private evidence directory, never in the repository.
+2. Paste the printed `### <date> — Finance term rehearsal …` block into
+   `docs/deploys/INDEX.md` and fill in the PR numbers.
+3. Run `npm run lint:deploy-evidence` before opening the PR.
