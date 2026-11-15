@@ -783,6 +783,10 @@ export const studentAgreementSummaryItemSchema = z.object({
   lines: z.array(z.object({ feeType: feeTypeEnum.optional(), amount: z.number() })).optional(),
   /** Agreement-priced line totals on this student's issued (non-draft, non-cancelled) invoices of the chain. */
   billed: z.number(),
+  /** The part of `billed` paid: each invoice's amountPaid pro-rated to its agreement lines. */
+  paid: z.number(),
+  /** The part of `billed` still owed: each invoice's amountDue pro-rated the same way; 0 once written off. */
+  outstanding: z.number(),
   notYetBilled: z.number(),
   invoiceCount: z.number().int().min(0),
 });
