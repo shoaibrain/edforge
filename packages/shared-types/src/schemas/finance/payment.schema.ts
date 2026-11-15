@@ -661,6 +661,18 @@ export const receiptSchema = z.object({
   }),
   paidBy: z.string(),
   notes: z.string().optional(),
+  /**
+   * The payment's state now. A receipt exists for every payment that
+   * completed: `cancelled` is a voided payment, `refunded` /
+   * `partially_refunded` one refunded since. Absent on older servers.
+   */
+  status: z.enum(['completed', 'cancelled', 'refunded', 'partially_refunded']).optional(),
+  /** Status `cancelled`: when it was voided and why. */
+  voidedAt: z.string().optional(),
+  voidReason: z.string().optional(),
+  /** Status `refunded` / `partially_refunded`: the refunds that did not fail, summed, and the latest one's date. */
+  refundedAmount: z.number().optional(),
+  refundedAt: z.string().optional(),
 });
 
 export type Receipt = z.infer<typeof receiptSchema>;

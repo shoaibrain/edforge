@@ -159,42 +159,29 @@ export class StaffTrainingsService {
   async listTrainings(
     staffId: string,
     context: RequestContext,
-    filter?: StaffTrainingFilterDto & { limit?: number },
+    filter?: StaffTrainingFilterDto & { limit?: number; cursor?: string },
   ): Promise<PaginatedResult<StaffTrainingResponseDto>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const limit = filter?.limit || 20;
 
-    const result = await this.dynamoDBClient.query<StaffTraining>(
+    const result = await this.dynamoDBClient.queryFilled<StaffTraining>(
       client,
       context.tenantId,
       StaffTrainingKeyBuilder.trainingsPrefix(staffId),
-      'entityType = :entityType',
-      { ':entityType': 'STAFF_TRAINING' },
-      undefined,
-      limit,
+      {
+        filterExpression: 'entityType = :entityType',
+        expressionAttributeValues: { ':entityType': 'STAFF_TRAINING' },
+        match: (t) =>
+          (!filter?.trainingType || t.trainingType === filter.trainingType) &&
+          (!filter?.status || t.status === filter.status) &&
+          (!filter?.startDateFrom || t.startDate >= filter.startDateFrom) &&
+          (!filter?.startDateTo || t.startDate <= filter.startDateTo),
+        limit,
+        cursor: filter?.cursor,
+      },
     );
 
-    // Apply filters in memory for V1 (consistent with credentials list pattern)
-    let filtered = result.items;
-
-    if (filter?.trainingType) {
-      filtered = filtered.filter((t) => t.trainingType === filter.trainingType);
-    }
-    if (filter?.status) {
-      filtered = filtered.filter((t) => t.status === filter.status);
-    }
-    if (filter?.startDateFrom) {
-      filtered = filtered.filter((t) => t.startDate >= filter.startDateFrom!);
-    }
-    if (filter?.startDateTo) {
-      filtered = filtered.filter((t) => t.startDate <= filter.startDateTo!);
-    }
-
-    return {
-      items: filtered.map((t) => this.toResponse(t)),
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
-    };
+    return { ...result, items: result.items.map((t) => this.toResponse(t)) };
   }
 
   // ============================================

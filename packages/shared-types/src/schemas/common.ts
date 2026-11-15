@@ -29,6 +29,11 @@ export const createPaginatedResponseSchema = <T extends z.ZodTypeAny>(itemSchema
     lastEvaluatedKey: z.string().optional(),
     hasMore: z.boolean(),
     total: z.number().optional(),
+    /**
+     * The server's read budget ran out before `limit` matches: the page is
+     * short, not the end. Resume with `lastEvaluatedKey` ("Continue searching").
+     */
+    partial: z.boolean().optional(),
   });
 
 // ============================================

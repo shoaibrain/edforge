@@ -301,6 +301,27 @@ describe('renderReceiptToPdfBuffer (Sprint C.1.6)', () => {
     30_000,
   );
 
+  it.each([
+    [undefined, 'paid', undefined],
+    [{ status: 'completed' as const }, 'paid', undefined],
+    [{ status: 'cancelled' as const, voidedAt: '2026-05-03T09:00:00.000Z', voidReason: 'keyed twice' }, 'voided', /^Voided on 2026-05-03 — keyed twice$/],
+    [{ status: 'refunded' as const, refundedAmount: 5000, refundedAt: '2026-05-04T00:00:00.000Z' }, 'refunded', /^Refunded .*5,000.* on 2026-05-04$/],
+    [{ status: 'partially_refunded' as const, refundedAmount: 100 }, 'paid', /^Partially refunded .*100/],
+  ])('receipt state %j renders as %s with its note', (state, status, note) => {
+    const data = buildReceiptDocumentData({
+      payment: fixturePayment(),
+      invoice: fixtureInvoice(),
+      branding: null,
+      urls: undefined,
+      templateConfig: pabsonReceiptTemplate(),
+      locale: 'en-US',
+      state,
+    });
+    expect(data.status).toBe(status);
+    if (note) expect(data.notes).toMatch(note);
+    else expect(data.notes).toBeUndefined();
+  });
+
   it('PD.2.4 — the Applied note names each target in words the receipt font can print', () => {
     const data = buildReceiptDocumentData({
       payment: fixturePayment({

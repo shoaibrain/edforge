@@ -10,6 +10,7 @@ import {
   NotFoundException,
   BadRequestException,
 } from '@nestjs/common';
+import { matchesSearch, searchTerm } from '@app/common-utils';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
@@ -191,38 +192,25 @@ export class EducationOrganizationsService {
     context: RequestContext,
   ): Promise<PaginatedResult<LeaResponseDto>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const result = await this.dynamoDBClient.query<LocalEducationAgency>(
+    const term = searchTerm(filter.search);
+    const result = await this.dynamoDBClient.queryFilled<LocalEducationAgency>(
       client,
       context.tenantId,
       'LEA#',
-      'entityType = :entityType',
-      { ':entityType': 'LOCAL_EDUCATION_AGENCY' },
-      undefined,
-      filter.limit || 20,
+      {
+        filterExpression: 'entityType = :entityType',
+        expressionAttributeValues: { ':entityType': 'LOCAL_EDUCATION_AGENCY' },
+        match: (x) =>
+          (!filter.seaId || x.stateEducationAgencyId === filter.seaId) &&
+          (!filter.escId || x.educationServiceCenterId === filter.escId) &&
+          (!filter.operationalStatus || x.operationalStatusDescriptor === filter.operationalStatus) &&
+          (!term || matchesSearch(term, x.nameOfInstitution)),
+        limit: filter.limit || 20,
+        cursor: filter.cursor,
+      },
     );
 
-    let items = result.items;
-
-    // In-memory filters
-    if (filter.seaId) {
-      items = items.filter(l => l.stateEducationAgencyId === filter.seaId);
-    }
-    if (filter.escId) {
-      items = items.filter(l => l.educationServiceCenterId === filter.escId);
-    }
-    if (filter.operationalStatus) {
-      items = items.filter(l => l.operationalStatusDescriptor === filter.operationalStatus);
-    }
-    if (filter.search) {
-      const searchLower = filter.search.toLowerCase();
-      items = items.filter(l => l.nameOfInstitution.toLowerCase().includes(searchLower));
-    }
-
-    return {
-      items: items.map(l => this.toLeaResponse(l)),
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
-    };
+    return { ...result, items: result.items.map(l => this.toLeaResponse(l)) };
   }
 
   async getLEA(leaId: string, context: RequestContext): Promise<LeaResponseDto> {
@@ -424,34 +412,24 @@ export class EducationOrganizationsService {
     context: RequestContext,
   ): Promise<PaginatedResult<EscResponseDto>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const result = await this.dynamoDBClient.query<EducationServiceCenter>(
+    const term = searchTerm(filter.search);
+    const result = await this.dynamoDBClient.queryFilled<EducationServiceCenter>(
       client,
       context.tenantId,
       'ESC#',
-      'entityType = :entityType',
-      { ':entityType': 'EDUCATION_SERVICE_CENTER' },
-      undefined,
-      filter.limit || 20,
+      {
+        filterExpression: 'entityType = :entityType',
+        expressionAttributeValues: { ':entityType': 'EDUCATION_SERVICE_CENTER' },
+        match: (x) =>
+          (!filter.seaId || x.stateEducationAgencyId === filter.seaId) &&
+          (!filter.operationalStatus || x.operationalStatusDescriptor === filter.operationalStatus) &&
+          (!term || matchesSearch(term, x.nameOfInstitution)),
+        limit: filter.limit || 20,
+        cursor: filter.cursor,
+      },
     );
 
-    let items = result.items;
-
-    if (filter.seaId) {
-      items = items.filter(e => e.stateEducationAgencyId === filter.seaId);
-    }
-    if (filter.operationalStatus) {
-      items = items.filter(e => e.operationalStatusDescriptor === filter.operationalStatus);
-    }
-    if (filter.search) {
-      const searchLower = filter.search.toLowerCase();
-      items = items.filter(e => e.nameOfInstitution.toLowerCase().includes(searchLower));
-    }
-
-    return {
-      items: items.map(e => this.toEscResponse(e)),
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
-    };
+    return { ...result, items: result.items.map(e => this.toEscResponse(e)) };
   }
 
   async getESC(escId: string, context: RequestContext): Promise<EscResponseDto> {
@@ -629,34 +607,24 @@ export class EducationOrganizationsService {
     context: RequestContext,
   ): Promise<PaginatedResult<NetworkResponseDto>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const result = await this.dynamoDBClient.query<EducationOrgNetwork>(
+    const term = searchTerm(filter.search);
+    const result = await this.dynamoDBClient.queryFilled<EducationOrgNetwork>(
       client,
       context.tenantId,
       'NETWORK#',
-      'entityType = :entityType',
-      { ':entityType': 'EDUCATION_ORG_NETWORK' },
-      undefined,
-      filter.limit || 20,
+      {
+        filterExpression: 'entityType = :entityType',
+        expressionAttributeValues: { ':entityType': 'EDUCATION_ORG_NETWORK' },
+        match: (x) =>
+          (!filter.networkPurpose || x.networkPurposeDescriptor === filter.networkPurpose) &&
+          (!filter.operationalStatus || x.operationalStatusDescriptor === filter.operationalStatus) &&
+          (!term || matchesSearch(term, x.nameOfInstitution)),
+        limit: filter.limit || 20,
+        cursor: filter.cursor,
+      },
     );
 
-    let items = result.items;
-
-    if (filter.networkPurpose) {
-      items = items.filter(n => n.networkPurposeDescriptor === filter.networkPurpose);
-    }
-    if (filter.operationalStatus) {
-      items = items.filter(n => n.operationalStatusDescriptor === filter.operationalStatus);
-    }
-    if (filter.search) {
-      const searchLower = filter.search.toLowerCase();
-      items = items.filter(n => n.nameOfInstitution.toLowerCase().includes(searchLower));
-    }
-
-    return {
-      items: items.map(n => this.toNetworkResponse(n)),
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
-    };
+    return { ...result, items: result.items.map(n => this.toNetworkResponse(n)) };
   }
 
   async getNetwork(networkId: string, context: RequestContext): Promise<NetworkResponseDto> {

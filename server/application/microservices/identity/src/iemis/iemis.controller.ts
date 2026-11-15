@@ -48,6 +48,7 @@ interface IemisAuditListResponse {
   items: IemisAuditEvent[];
   lastEvaluatedKey?: string;
   hasMore: boolean;
+  partial?: boolean;
 }
 
 @Controller('iemis')
@@ -137,16 +138,13 @@ export class IemisController {
     const filterValues = eventType ? { ':et': eventType } : undefined;
     const filterNames = eventType ? { '#et': 'eventType' } : undefined;
 
-    const result = await this.dynamoDBClient.query<any>(
-      client,
-      tenant.tenantId,
-      'AUDIT#IEMIS#',
-      filterExpr,
-      filterValues,
-      filterNames,
+    const result = await this.dynamoDBClient.queryFilled<any>(client, tenant.tenantId, 'AUDIT#IEMIS#', {
+      filterExpression: filterExpr,
+      expressionAttributeValues: filterValues,
+      expressionAttributeNames: filterNames,
       limit,
-      cursor ? JSON.parse(Buffer.from(cursor, 'base64').toString()) : undefined,
-    );
+      cursor,
+    });
 
     // Read-of-audit is itself an auditable action (defense in depth +
     // DSAR traceability in Sprint 13). Emit before we return so a late
@@ -190,6 +188,7 @@ export class IemisController {
       items,
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
+      partial: result.partial,
     };
   }
 }
