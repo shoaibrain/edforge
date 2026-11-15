@@ -756,6 +756,7 @@ export class AgreementsService {
     // cannot start holding locks.
     const today = await this.schoolToday(context);
     const dateWarnings = assertAgreementDates(existing, today, dto.acknowledgeDateWarning);
+    await this.assertCoversNoTaxedFee(schoolId, existing.coveredFeeTypes, context);
 
     await this.validateEnrollment(existing.studentIds, schoolId, context);
 
@@ -1330,6 +1331,34 @@ export class AgreementsService {
    * pinning (agreementId, agreementVersion) still resolves to the exact
    * terms it was priced from.
    */
+  /**
+   * AG-D11 — agreement lines carry no tax, so an agreement may not replace a
+   * fee the school taxes: activating it would silently strip the tax. Refused
+   * with 400 AGREEMENT_COVERS_TAXED_FEE when any of the school's live fee
+   * structures of a covered fee type has a non-zero tax rate.
+   */
+  private async assertCoversNoTaxedFee(schoolId: string, coveredFeeTypes: string[], context: RequestContext): Promise<void> {
+    const taxed: Array<{ feeStructureId: string; feeType: string; taxRate: number }> = [];
+    for (const feeType of coveredFeeTypes) {
+      let cursor: string | undefined;
+      do {
+        const page = await this.feeStructuresService.list(schoolId, context, { feeType, isActive: true, limit: 100, cursor });
+        for (const fs of page.items) {
+          if ((fs.taxRate ?? 0) > 0) taxed.push({ feeStructureId: fs.id, feeType, taxRate: fs.taxRate as number });
+        }
+        cursor = page.hasMore ? page.lastEvaluatedKey : undefined;
+      } while (cursor);
+    }
+    if (taxed.length === 0) return;
+    throw new BadRequestException({
+      code: FinanceErrors.AGREEMENT_COVERS_TAXED_FEE,
+      message:
+        `This agreement covers ${[...new Set(taxed.map((t) => t.feeType))].join(', ')}, which the school's fee structures tax. ` +
+        'Agreement lines carry no tax, so it cannot be activated: remove the fee type from the agreement, or set its tax rate to 0.',
+      params: { feeTypes: [...new Set(taxed.map((t) => t.feeType))], feeStructureIds: taxed.map((t) => t.feeStructureId) },
+    });
+  }
+
   private async versionActiveAgreement(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
     schoolId: string,
@@ -1343,6 +1372,7 @@ export class AgreementsService {
     // A new version is a new set of terms: its dates are checked even when
     // the edit leaves them unchanged.
     const dateWarnings = assertAgreementDates(merged, await this.schoolToday(context), dto.acknowledgeDateWarning);
+    await this.assertCoversNoTaxedFee(schoolId, merged.coveredFeeTypes, context);
 
     if (dto.studentIds !== undefined) {
       await this.validateEnrollment(merged.studentIds, schoolId, context);

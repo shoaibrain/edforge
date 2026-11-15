@@ -155,6 +155,7 @@ function makeMockIdentity(overrides: Record<string, unknown> = {}) {
 function makeMockFeeStructures(overrides: Record<string, unknown> = {}) {
   return {
     getByIds: jest.fn().mockResolvedValue([]),
+    list: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     ...overrides,
   } as any;
 }

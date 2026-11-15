@@ -209,6 +209,8 @@ export const FinanceErrors = {
   FEE_PRICED_BY_AGREEMENT: 'FEE_PRICED_BY_AGREEMENT',
   // AG-D6 (ADR-AG-3) — activation and financial re-version are TenantAdmin only (403).
   AGREEMENT_ACTIVATION_TENANT_ADMIN_ONLY: 'AGREEMENT_ACTIVATION_TENANT_ADMIN_ONLY',
+  // AG-D11 — the agreement covers a fee type the school taxes (400).
+  AGREEMENT_COVERS_TAXED_FEE: 'AGREEMENT_COVERS_TAXED_FEE',
   // Review F2 — the per-student GSI2 invoice scan hit the pagination
   // safety cap (25 pages × 100 rows) before exhausting the partition;
   // automated conflict/duplicate checking cannot be trusted, so the

@@ -675,6 +675,20 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
       .resolves.toMatchObject({ title: 'Renamed by staff' });
   });
 
+  it('AG-D11 an agreement covering a fee type the school taxes cannot activate (400 AGREEMENT_COVERS_TAXED_FEE)', async () => {
+    const s = await scenario();
+    await fees.create(
+      s.school,
+      { name: 'Taxed tuition', feeType: 'tuition', amount: 5000, currency: 'NPR', frequency: 'annual', gradeLevels: [], academicYear: YEAR, academicYearId: YEAR_ID, taxRate: 13 } as any,
+      s.ctx,
+    );
+    const g = await s.createG();
+    await expect(agreements.activate(s.school, g.id, { version: g.version } as any, s.ctx)).rejects.toMatchObject({
+      response: { code: 'AGREEMENT_COVERS_TAXED_FEE' },
+    });
+    expect(await row(EntityKeyBuilder.agreementActiveLock(s.school, s.a1))).toBeUndefined();
+  });
+
   // ── T18–T22: dates, overlap and school ──────────────────────────────────
 
   it('T18 an agreement that starts after the issue date does not price the invoice (AG-D1 interim: issue date)', async () => {
