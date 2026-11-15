@@ -511,6 +511,28 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     await s.books(s.a1);
   });
 
+  it('R5 a re-version that widens a billed fixed total is refused; a narrowing one is allowed', async () => {
+    const s = await scenario();
+    const g = await s.activeG();
+    await s.bill(s.a1, [s.tuition], 'Kartik 2083');
+    await expect(agreements.update(s.school, g.id, {
+      version: g.version, coveredFeeTypes: ['tuition', 'transport'], agreementType: 'fixed_total',
+      terms: { agreementType: 'fixed_total', totalAmount: 25000, allocation: [{ studentId: s.a1, amount: 15000 }, { studentId: s.a2, amount: 10000 }] },
+    } as any, s.ctx)).rejects.toMatchObject({ response: { code: 'AGREEMENT_REVERSION_AFTER_BILLING' } });
+    // Raising the billed student alone is refused too.
+    await expect(agreements.update(s.school, g.id, {
+      version: g.version, agreementType: 'fixed_total',
+      terms: { agreementType: 'fixed_total', totalAmount: 21000, allocation: [{ studentId: s.a1, amount: 13000 }, { studentId: s.a2, amount: 8000 }] },
+    } as any, s.ctx)).rejects.toMatchObject({ response: { code: 'AGREEMENT_REVERSION_AFTER_BILLING' } });
+    expect((await agreements.get(s.school, g.id, s.ctx)).status).toBe('active');
+    const v2 = await agreements.update(s.school, g.id, {
+      version: g.version, agreementType: 'fixed_total',
+      terms: { agreementType: 'fixed_total', totalAmount: 19000, allocation: [{ studentId: s.a1, amount: 12000 }, { studentId: s.a2, amount: 7000 }] },
+    } as any, s.ctx);
+    expect(v2.id).not.toBe(g.id);
+    await s.books(s.a1);
+  });
+
   it('T07 [FIN-AG.5] a bulk run after the first agreement invoice bills everyone; nobody is skipped for uncovered fees', async () => {
     const s = await scenario();
     await s.activeG();
