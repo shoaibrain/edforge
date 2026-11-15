@@ -781,6 +781,57 @@ export function findBilledAnnualFees<T extends GuardLineItems & { academicYear?:
   return findBilledInYear(invoices, annualFeeIds, academicYear, families, s => !!s && PERIOD_GUARD_STATUSES.has(s), academicYearId);
 }
 
+/**
+ * FIN-AG.8 (AG-D3) — the live agreement invoice that already prices one of
+ * `fees` for the student, if any. A live agreement line counts as billing
+ * its `suppressedFeeStructureIds`: an annual or one-time fee for its academic
+ * year, any other fee for its academic year and billing period. So once an
+ * agreement invoice covers a fee, the fee is not billed again at catalog,
+ * even after the agreement is cancelled.
+ */
+export function findAgreementPricedFee<T extends {
+  status: string;
+  academicYear?: string;
+  billingPeriod?: string;
+  billingPeriodKey?: string;
+  lineItems?: ReadonlyArray<{ agreementId?: string; suppressedFeeStructureIds?: string[] }>;
+}>(
+  invoices: readonly T[],
+  fees: ReadonlyArray<{ feeStructureId: string; frequency?: string }>,
+  dto: { academicYear?: string; academicYearId?: string; billingPeriod?: string },
+  families?: FeeFamilies,
+): { invoice: T; feeStructureIds: string[] } | undefined {
+  if (!dto.academicYear || fees.length === 0) return undefined;
+  const periodKey = dto.billingPeriod ? normaliseBillingPeriod(dto.billingPeriod) : '';
+  for (const inv of invoices) {
+    if (AGREEMENT_GUARD_DEAD_STATUSES.has(inv.status)) continue;
+    const stored = inv.academicYear;
+    if (!stored || !(sameYear(stored, dto.academicYear) || (!!dto.academicYearId && stored === dto.academicYearId))) continue;
+    const suppressed = new Set<string | undefined>(
+      (inv.lineItems ?? []).filter((li) => li.agreementId).flatMap((li) => li.suppressedFeeStructureIds ?? []),
+    );
+    if (suppressed.size === 0) continue;
+    const yearly = (fs: { frequency?: string }) => fs.frequency === 'annual' || fs.frequency === 'one_time';
+    const hit = fees.filter(
+      (fs) => billsFee(suppressed, fs.feeStructureId, families) && (yearly(fs) || (!!periodKey && billingPeriodKeyOf(inv) === periodKey)),
+    );
+    if (hit.length > 0) return { invoice: inv, feeStructureIds: hit.map((fs) => fs.feeStructureId) };
+  }
+  return undefined;
+}
+
+function feePricedByAgreementError(priced: { invoice: { invoiceId: string; invoiceNumber: string }; feeStructureIds: string[] }): ConflictException {
+  return new ConflictException({
+    code: FinanceErrors.FEE_PRICED_BY_AGREEMENT,
+    message:
+      `Invoice ${priced.invoice.invoiceNumber} already bills these fees under a family agreement this term, ` +
+      'so they are not billed again at the catalog price. Cancel that invoice first, or leave the fees out.',
+    invoiceId: priced.invoice.invoiceId,
+    invoiceNumber: priced.invoice.invoiceNumber,
+    feeStructureIds: priced.feeStructureIds,
+  });
+}
+
 function notApplicableMessage(
   fs: FeeStructureEntity,
   reason: FeeNotApplicableReason,
@@ -1926,6 +1977,8 @@ export class InvoicesService {
         : (familiesRead ??= this.feeStructuresService.getFeeFamilies(schoolId, feeStructures, context));
 
     const checkDuplicates = !dto.enrollmentId && !opts.duplicatesChecked;
+    let scanned: Promise<InvoiceEntity[]> | undefined;
+    const studentInvoices = (): Promise<InvoiceEntity[]> => (scanned ??= this.scanStudentInvoices(dto.studentId, context));
 
     // 1c. Prevent duplicate one-time fee invoices (skip for enrollment-triggered invoices which use enrollmentId idempotency)
     if (checkDuplicates) {
@@ -1934,7 +1987,7 @@ export class InvoicesService {
         // Every invoice of the student, not a page filtered by label: one
         // stamped with the year id (before FIN-2.11) is in the year too.
         const billed = findBilledOneTimeFees(
-          await this.scanStudentInvoices(dto.studentId, context),
+          await studentInvoices(),
           oneTimeFees.map(fs => fs.feeStructureId),
           dto.academicYear,
           await families(),
@@ -2034,12 +2087,42 @@ export class InvoicesService {
     // billed. Same statuses, code and escape hatch as the period guard. The
     // period check then leaves those fees out, so a preview does not report
     // the same invoice twice.
+    // Spec-harness tolerance as in planAgreementPricing: production always
+    // wires the resolver, so this always runs there.
+    if (this.agreementResolver && !opts.duplicatesChecked && dto.academicYear) {
+      const suppressed = new Set(agreementPlan?.suppressedFeeStructureIds ?? []);
+      const invoices = (await studentInvoices()).filter((inv) => inv.lineItems?.some((li) => li.agreementId));
+      const priced = invoices.length === 0 ? undefined : findAgreementPricedFee(
+        invoices,
+        feeStructures.filter((fs) => !suppressed.has(fs.feeStructureId)),
+        {
+          academicYear: dto.academicYear,
+          academicYearId: await this.academicYearIdOf(schoolId, dto.academicYear, context, siblingMemo),
+          billingPeriod: dto.billingPeriod,
+        },
+        await families(),
+      );
+      if (priced) {
+        const error = feePricedByAgreementError(priced);
+        block(
+          {
+            code: 'FEE_PRICED_BY_AGREEMENT',
+            message: (error.getResponse() as { message: string }).message,
+            invoiceId: priced.invoice.invoiceId,
+            invoiceNumber: priced.invoice.invoiceNumber,
+            feeStructureIds: priced.feeStructureIds,
+          },
+          error,
+        );
+      }
+    }
+
     const annualBilledIds = new Set<string>();
     if (checkDuplicates && dto.academicYear) {
       const annualFees = feeStructures.filter(fs => fs.frequency === 'annual');
       if (annualFees.length > 0) {
         const annualBilled = findBilledAnnualFees(
-          await this.scanStudentInvoices(dto.studentId, context),
+          await studentInvoices(),
           annualFees.map(fs => fs.feeStructureId),
           dto.academicYear,
           await families(),
@@ -5753,6 +5836,23 @@ export class InvoicesService {
       if (feeStructures.length === 0 && (dto.customLineItems ?? []).length === 0) {
         throw agreementActiveConflict(priced.agreementId, priced.coveredFeeTypes, priced);
       }
+    }
+    const agreementInvoices = this.agreementResolver && dto.academicYear
+      ? (await this.scanStudentInvoices(dto.studentId, context)).filter((inv) => inv.lineItems?.some((li) => li.agreementId))
+      : [];
+    if (agreementInvoices.length > 0) {
+      const suppressed = new Set(agreementPlan?.suppressedFeeStructureIds ?? []);
+      const pricedFee = findAgreementPricedFee(
+        agreementInvoices,
+        feeStructures.filter((fs) => !suppressed.has(fs.feeStructureId)),
+        {
+          academicYear: dto.academicYear,
+          academicYearId: await this.academicYearIdOf(schoolId, dto.academicYear, context, siblingMemo),
+          billingPeriod: dto.billingPeriod,
+        },
+        families ?? await this.feeStructuresService.getFeeFamilies(schoolId, feeStructures, context),
+      );
+      if (pricedFee) throw feePricedByAgreementError(pricedFee);
     }
 
     // 2–3. Lines, totals and tax summary — the builder generate() uses.
