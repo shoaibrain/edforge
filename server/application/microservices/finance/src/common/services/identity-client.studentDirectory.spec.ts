@@ -124,4 +124,26 @@ describe('IdentityClientService.getStudentDirectoryBySchool', () => {
     httpClient.get.mockResolvedValueOnce({ data: { items: [{ studentId: 's1', fullName: 'A B' }], hasMore: true } });
     expect((await service.getStudentDirectoryBySchool(SCHOOL_ID, ctx())).size).toBe(0);
   });
+
+  it('a roster fetched under a Parent or Teacher scope is never cached: a later staff call gets the whole school', async () => {
+    const roster = [{ studentId: 'kid', fullName: 'Ram Thapa' }, { studentId: 'other', fullName: 'Sita Thapa' }];
+    const roles: Record<string, string> = { parent: 'Parent', teacher: 'Teacher', accountant: 'Accountant' };
+    httpClient.get.mockImplementation(async (url: string, _p: unknown, auth: { userId: string }) => {
+      const role = url.match(/\/users\/(\w+)\/roles\//);
+      if (role) return { data: { role: roles[role[1]], isActive: true } };
+      // academics applies the caller's data scope
+      return { data: { items: auth.userId === 'accountant' ? roster : roster.slice(0, 1), hasMore: false } };
+    });
+    const as = (userId: string) => ({ tenantId: 't', userId, jwtToken: 'j', role: roles[userId] }) as unknown as RequestContext;
+
+    expect([...(await service.getStudentDirectoryBySchool(SCHOOL_ID, as('parent'))).keys()]).toEqual(['kid']);
+    expect([...(await service.getStudentDirectoryBySchool(SCHOOL_ID, as('teacher'))).keys()]).toEqual(['kid']);
+    expect([...(await service.getStudentDirectoryBySchool(SCHOOL_ID, as('accountant'))).keys()]).toEqual(['kid', 'other']);
+    // The staff roster is cached; a parent still reads its own scope, not the cached school.
+    expect([...(await service.getStudentDirectoryBySchool(SCHOOL_ID, as('parent'))).keys()]).toEqual(['kid']);
+    const rosterCalls = httpClient.get.mock.calls.filter(([url]) => String(url).endsWith('/academics/students'));
+    expect(rosterCalls).toHaveLength(4);
+    await service.getStudentDirectoryBySchool(SCHOOL_ID, as('accountant'));
+    expect(httpClient.get.mock.calls.filter(([url]) => String(url).endsWith('/academics/students'))).toHaveLength(4);
+  });
 });

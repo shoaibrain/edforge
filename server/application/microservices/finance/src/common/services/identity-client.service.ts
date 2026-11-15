@@ -64,6 +64,9 @@ const STUDENT_ROSTER_MAX_PAGES = 50;
  */
 const STUDENT_DIRECTORY_CACHE_TTL_MS = 5 * 60 * 1000;
 
+/** Primary roles academics resolves to a school-wide data scope (academics data-scope.service.ts). */
+const ACADEMICS_SCHOOL_SCOPE_ROLES = new Set(['Principal', 'VicePrincipal', 'Accountant', 'Counselor', 'Nurse', 'Staff']);
+
 /** A timezone edit in workspace settings reaches ledger dates within five minutes. */
 const TENANT_TIMEZONE_CACHE_TTL_MS = 5 * 60 * 1000;
 
@@ -1141,8 +1144,12 @@ export class IdentityClientService {
     schoolId: string,
     context: RequestContext,
   ): Promise<Map<string, StudentDirectoryEntry>> {
+    // Academics answers with the caller's data scope (a Parent's children, a
+    // Teacher's sections), so only a school-wide roster may be cached and
+    // shared; anyone else's is fetched for them alone.
+    const schoolWide = await this.hasSchoolWideStudentScope(schoolId, context);
     const cacheKey = `${context.tenantId}:${schoolId}`;
-    const cached = this.studentDirectoryCache.get(cacheKey);
+    const cached = schoolWide ? this.studentDirectoryCache.get(cacheKey) : undefined;
     if (cached && Date.now() - cached.cachedAt < STUDENT_DIRECTORY_CACHE_TTL_MS) {
       return cached.directory;
     }
@@ -1201,8 +1208,19 @@ export class IdentityClientService {
       // read so far: a partial roster would make a search miss silently.
       return new Map();
     }
-    this.studentDirectoryCache.set(cacheKey, { directory, cachedAt: Date.now() });
+    if (schoolWide) this.studentDirectoryCache.set(cacheKey, { directory, cachedAt: Date.now() });
     return directory;
+  }
+
+  /**
+   * Whether academics gives this caller the whole school's students: a
+   * TenantAdmin, or a primary role academics scopes to the school
+   * (`SCHOOL_SCOPE_ROLES` in academics' data-scope.service.ts).
+   */
+  private async hasSchoolWideStudentScope(schoolId: string, context: RequestContext): Promise<boolean> {
+    if (context.role === 'TenantAdmin') return true;
+    const assignment = await this.getRoleAssignment(context.userId, schoolId, context);
+    return !!assignment && assignment.isActive !== false && ACADEMICS_SCHOOL_SCOPE_ROLES.has(assignment.role);
   }
 
   async getStudentGradesBySchool(

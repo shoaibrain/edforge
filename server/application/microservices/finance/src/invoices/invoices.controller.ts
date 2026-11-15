@@ -261,7 +261,7 @@ export class InvoicesController {
           tenant.userId, schoolId, context,
         );
         const linkedStudentIds = nameTerm
-          ? await this.invoicesService.studentsMatchingSearch(schoolId, nameTerm, linked, context)
+          ? await this.invoicesService.studentsMatchingSearch(nameTerm, linked, context)
           : linked;
         if (linkedStudentIds.length === 0) {
           return { items: [], hasMore: false };

@@ -40,7 +40,7 @@ import {
 } from '../common/entities/invoice.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor, encodeCursor } from '../common/entities/base.entity';
 import { invoiceEntityToDto, todayIsoDate } from '../common/mappers/invoice.mapper';
-import { clampLimit, encodeKey, gsiItemKey, searchTerm } from '@app/common-utils';
+import { clampLimit, encodeKey, gsiItemKey, matchesSearch, searchTerm } from '@app/common-utils';
 import {
   decodeWalk, encodeWalk, matchStudents, numberSearch, searchableStudents, SEARCH_STUDENTS_PER_REQUEST,
 } from '../common/search/finance-search';
@@ -2744,22 +2744,21 @@ export class InvoicesService {
     };
   }
 
-  /** Of `studentIds`, those whose name or student number matches `term`. */
+  /**
+   * Of a family's `studentIds`, those whose name or student number matches
+   * `term`, from each student's own record (never the school roster, which a
+   * family caller cannot read).
+   */
   async studentsMatchingSearch(
-    schoolId: string,
     term: string,
     studentIds: string[],
     context: RequestContext,
   ): Promise<string[]> {
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const matched = new Set(matchStudents(
-      await searchableStudents(
-        () => this.identityClient.getStudentDirectoryBySchool(schoolId, context),
-        this.dynamoDBClient, client, context.tenantId, schoolId,
-      ),
-      term,
-    ));
-    return studentIds.filter(id => matched.has(id));
+    const students = await Promise.all(studentIds.map(id => this.identityClient.getStudentInfo(id, context)));
+    return studentIds.filter((id, k) => {
+      const s = students[k];
+      return !!s && matchesSearch(term, `${s.firstName ?? ''} ${s.lastName ?? ''}`, s.studentNumber);
+    });
   }
 
   /**
