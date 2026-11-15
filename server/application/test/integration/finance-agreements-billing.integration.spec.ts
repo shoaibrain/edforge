@@ -533,6 +533,28 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     await s.books(s.a1);
   });
 
+  it('R6 [FIN-AG.8] a recreated wider fixed total is refused while the earlier agreement invoice is live', async () => {
+    const s = await scenario();
+    const g = await s.activeG();
+    const first = await s.bill(s.a1, [s.tuition], 'Kartik 2083');
+    await agreements.cancel(s.school, g.id, { version: g.version, reason: 'widen to transport' } as any, s.ctx);
+    await s.activeG({
+      coveredFeeTypes: ['tuition', 'transport'],
+      terms: { agreementType: 'fixed_total', totalAmount: 25000, allocation: [{ studentId: s.a1, amount: 15000 }, { studentId: s.a2, amount: 10000 }] },
+    } as any);
+    await expect(s.bill(s.a1, [s.transport], 'Kartik 2083')).rejects.toMatchObject({
+      response: { code: 'FEE_PRICED_BY_AGREEMENT', invoiceId: first.id },
+    });
+    const { result } = await runBulkWorker(s, [s.a1], [s.transport], 'Kartik 2083');
+    expect(result?.invoiceIds ?? []).toEqual([]);
+    expect((await studentInvoices(s, s.a1)).map((i) => i.invoiceId)).toEqual([first.id]);
+    // Once the earlier invoice is cancelled, the new agreement prices the term.
+    await invoices.update(s.school, first.id, { status: 'cancelled', reason: 'Re-billed under the new agreement' } as any, s.ctx);
+    const rebilled = await s.bill(s.a1, [s.transport], 'Kartik 2083');
+    expect(agreementLines(rebilled).map((li: any) => li.total)).toEqual([15000]);
+    await s.books(s.a1);
+  });
+
   it('T07 [FIN-AG.5] a bulk run after the first agreement invoice bills everyone; nobody is skipped for uncovered fees', async () => {
     const s = await scenario();
     await s.activeG();
