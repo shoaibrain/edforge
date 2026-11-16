@@ -35,13 +35,10 @@ import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, QueryCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
 import {
   AGREEMENT_CHECKS,
+  agreementRowsByTenant,
   checkAgreements,
   type AgreementCheck,
   type AgreementFinding,
-  type AgreementInvoiceRow,
-  type AgreementLockRow,
-  type AgreementRow,
-  type AgreementRows,
 } from '../../server/lib/finance-reconciliation/agreements';
 
 export interface Args {
@@ -127,27 +124,6 @@ export async function loadRows(doc: Sender, args: Args): Promise<Item[]> {
   return out;
 }
 
-/** One AgreementRows per tenant. */
-export function toRows(items: Item[]): Map<string, AgreementRows> {
-  const byTenant = new Map<string, AgreementRows>();
-  const rowsFor = (tenantId: string) => {
-    let rows = byTenant.get(tenantId);
-    if (!rows) {
-      rows = { agreements: [], locks: [], invoices: [], feeTypes: new Map() };
-      byTenant.set(tenantId, rows);
-    }
-    return rows;
-  };
-  for (const item of items) {
-    const rows = rowsFor(item.tenantId);
-    if (item.entityType === 'AGREEMENT') rows.agreements.push(item as AgreementRow);
-    else if (item.entityType === 'AGREEMENT_ACTIVE_LOCK') rows.locks.push(item as AgreementLockRow);
-    else if (item.entityType === 'INVOICE') rows.invoices.push(item as AgreementInvoiceRow);
-    else if (item.entityType === 'FEE_STRUCTURE' && item.feeStructureId && item.feeType) rows.feeTypes.set(item.feeStructureId, item.feeType);
-  }
-  return byTenant;
-}
-
 export interface Report {
   counts: Record<AgreementCheck, number>;
   schools: number;
@@ -156,7 +132,7 @@ export interface Report {
 }
 
 export async function run(doc: Sender, args: Args, out: (line: string) => void): Promise<Report> {
-  const byTenant = toRows(await loadRows(doc, args));
+  const byTenant = agreementRowsByTenant(await loadRows(doc, args));
   const findings: AgreementFinding[] = [];
   const schools = new Set<string>();
   let agreements = 0;

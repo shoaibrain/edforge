@@ -105,7 +105,7 @@ import {
   needsBillingPeriodKey,
   needsEffectiveDate,
 } from './predicates';
-import { checkAgreements, type AgreementCheck, type AgreementRows } from './agreements';
+import { AGREEMENT_CHECKS, checkAgreements, type AgreementRows } from './agreements';
 
 /** Every check reconcile() runs; the scheduled run emits a metric for each, zeros included. */
 export const CHECKS = [
@@ -127,10 +127,11 @@ export const CHECKS = [
   'SUB_PAISA_STORED',
   'OPENING_REVISION_AS_CREDIT',
   'OPENING_EFFECTIVE_DATE_MISSING',
+  /** FIN-AG.3: run only when reconcile() is given agreement rows (`opts.agreements`). */
+  ...AGREEMENT_CHECKS,
 ] as const;
 
-/** FIN-AG.3 checks run only when reconcile() is given agreement rows (`opts.agreements`). */
-export type Check = (typeof CHECKS)[number] | AgreementCheck;
+export type Check = (typeof CHECKS)[number];
 
 export interface Violation {
   check: Check;
