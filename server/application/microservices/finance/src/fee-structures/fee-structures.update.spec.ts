@@ -1,0 +1,215 @@
+/**
+ * Fee structure updates: only changed values count, a price change makes a
+ * complete new version, and a fee that is not current can't be repriced or
+ * brought back over the fee that replaced it.
+ */
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { FeeStructuresService } from './fee-structures.service';
+
+const ctx = { tenantId: 'tenant-1', userId: 'op-1', jwtToken: 'jwt', role: 'TenantAdmin' } as any;
+
+const FEE = {
+  tenantId: 'tenant-1',
+  entityKey: 'FEE_STRUCTURE#school-1#fs-1',
+  entityType: 'FEE_STRUCTURE',
+  feeStructureId: 'fs-1',
+  schoolId: 'school-1',
+  name: 'Monthly Tuition',
+  academicYear: '2083',
+  academicYearId: 'ay-1',
+  feeType: 'tuition',
+  amount: 4500,
+  currency: 'NPR',
+  taxRate: 0,
+  taxType: 'none',
+  frequency: 'monthly',
+  gradeLevels: ['1', '2'],
+  enrollmentTypes: [],
+  autoApplyOnEnrollment: true,
+  isActive: true,
+  effectiveFrom: '2026-04-14',
+  version: 3,
+  createdAt: '2026-04-01T00:00:00.000Z',
+  updatedAt: '2026-04-01T00:00:00.000Z',
+};
+
+function harness(row: Record<string, unknown> | null, opts: { chain?: unknown[]; catalog?: unknown[]; transactError?: unknown } = {}) {
+  const ddb = {
+    getClient: jest.fn().mockResolvedValue({}),
+    getTableName: () => 'edforge-finance-test',
+    getItem: jest.fn().mockResolvedValue(row),
+    updateItemWithAudit: jest.fn().mockImplementation(async () => ({ ...row, version: (row?.version as number) + 1 })),
+    transactWrite: opts.transactError
+      ? jest.fn().mockRejectedValue(opts.transactError)
+      : jest.fn().mockResolvedValue(undefined),
+    query: jest.fn().mockResolvedValue({ items: opts.chain ?? [row] }),
+    queryGSI: jest.fn().mockResolvedValue({ items: opts.catalog ?? [], hasMore: false }),
+  };
+  const events = {
+    publishFeeStructureUpdated: jest.fn().mockResolvedValue(undefined),
+    publishFeeStructureVersioned: jest.fn().mockResolvedValue(undefined),
+  };
+  const service = new FeeStructuresService(ddb as any, events as any, {} as any);
+  return { ddb, events, service };
+}
+
+const wholeForm = (over: Record<string, unknown> = {}) => ({
+  name: FEE.name,
+  amount: FEE.amount,
+  taxRate: FEE.taxRate,
+  taxType: FEE.taxType,
+  frequency: FEE.frequency,
+  gradeLevels: FEE.gradeLevels,
+  effectiveFrom: FEE.effectiveFrom,
+  ...over,
+});
+
+describe('FeeStructuresService.update — only changed values count', () => {
+  it('a whole form that only renames the fee updates in place, no new version', async () => {
+    const { ddb, service } = harness(FEE);
+    await service.update('school-1', 'fs-1', wholeForm({ name: 'Tuition' }) as any, ctx);
+
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+    const [, , , expression, values] = ddb.updateItemWithAudit.mock.calls[0];
+    expect(expression).toContain('#f_name = :f_name');
+    expect(expression).not.toContain('#f_amount');
+    expect(values[':f_name']).toBe('Tuition');
+    expect(ddb.updateItemWithAudit.mock.calls[0][7].Put.Item).toMatchObject({
+      action: 'fee_structure.updated',
+      after: { name: 'Tuition' },
+    });
+  });
+
+  it('a form with nothing changed writes nothing', async () => {
+    const { ddb, service } = harness(FEE);
+    const result = await service.update('school-1', 'fs-1', wholeForm() as any, ctx);
+
+    expect(ddb.updateItemWithAudit).not.toHaveBeenCalled();
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+    expect(result.id).toBe('fs-1');
+  });
+
+  it('clearing an end date that is already unset is not a change', async () => {
+    const { ddb, service } = harness(FEE);
+    await service.update('school-1', 'fs-1', { effectiveTo: null } as any, ctx);
+    expect(ddb.updateItemWithAudit).not.toHaveBeenCalled();
+  });
+
+  it('clearing a set end date writes null', async () => {
+    const { ddb, service } = harness({ ...FEE, effectiveTo: '2027-04-13' });
+    await service.update('school-1', 'fs-1', { effectiveTo: null } as any, ctx);
+    expect(ddb.updateItemWithAudit.mock.calls[0][4][':f_effectiveTo']).toBeNull();
+  });
+});
+
+describe('FeeStructuresService.update — a price change makes a complete new version', () => {
+  it('carries every field changed with the price into the new version, and the audit matches', async () => {
+    const { ddb, events, service } = harness(FEE);
+    const dueDateRule = { type: 'fixed_day_of_month', dayOfMonth: 10 };
+    const result = await service.update('school-1', 'fs-1', {
+      amount: 5000,
+      frequency: 'quarterly',
+      dueDateRule,
+      enrollmentTypes: ['new_admission'],
+      reason: 'Board approved',
+    } as any, ctx);
+
+    const [, items] = ddb.transactWrite.mock.calls[0];
+    expect(items[0].Put.Item).toMatchObject({
+      amount: 5000,
+      frequency: 'quarterly',
+      dueDateRule,
+      enrollmentTypes: ['new_admission'],
+      name: FEE.name,
+      isActive: true,
+      versionParentId: 'fs-1',
+      version: 4,
+    });
+    expect(items[1].Update.ConditionExpression).toBe('#v = :currentVersion AND isActive = :true');
+    expect(items[2].Put.Item).toMatchObject({
+      action: 'fee_structure.versioned',
+      reason: 'Board approved',
+      after: { version: 4, amount: 5000, frequency: 'quarterly', dueDateRule, enrollmentTypes: ['new_admission'] },
+    });
+    expect(events.publishFeeStructureVersioned.mock.calls[0][5]).toEqual(
+      ['amount', 'frequency', 'dueDateRule', 'enrollmentTypes'],
+    );
+    expect(result.amount).toBe(5000);
+    expect(ddb.updateItemWithAudit).not.toHaveBeenCalled();
+  });
+
+  it('a price change on a retired or replaced fee is 409 FEE_STRUCTURE_NOT_CURRENT, not a 500', async () => {
+    const { ddb, service } = harness({ ...FEE, isActive: false });
+    await expect(service.update('school-1', 'fs-1', { amount: 5000 } as any, ctx)).rejects.toMatchObject({
+      response: { code: 'FEE_STRUCTURE_NOT_CURRENT' },
+    });
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('a fee changed by someone else between read and write is 409 FEE_STRUCTURE_NOT_CURRENT', async () => {
+    const cancelled = Object.assign(new Error('cancelled'), {
+      name: 'TransactionCanceledException',
+      CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }, { Code: 'None' }],
+    });
+    const { service } = harness(FEE, { transactError: cancelled });
+    await expect(service.update('school-1', 'fs-1', { amount: 5000 } as any, ctx)).rejects.toMatchObject({
+      response: { code: 'FEE_STRUCTURE_NOT_CURRENT' },
+    });
+  });
+
+  it('any other write failure is passed on unchanged', async () => {
+    const boom = new Error('throttled');
+    const { service } = harness(FEE, { transactError: boom });
+    await expect(service.update('school-1', 'fs-1', { amount: 5000 } as any, ctx)).rejects.toBe(boom);
+  });
+
+  it('changing the price and retiring in one request is refused', async () => {
+    const { ddb, service } = harness(FEE);
+    await expect(service.update('school-1', 'fs-1', { amount: 5000, isActive: false } as any, ctx))
+      .rejects.toThrow(BadRequestException);
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+  });
+});
+
+describe('FeeStructuresService.update — making a fee active again', () => {
+  const retired = { ...FEE, isActive: false };
+
+  it('a retired fee with no newer version and no active copy is made active in place', async () => {
+    const { ddb, service } = harness(retired, { chain: [retired] });
+    await service.update('school-1', 'fs-1', { isActive: true } as any, ctx);
+    expect(ddb.updateItemWithAudit.mock.calls[0][4][':f_isActive']).toBe(true);
+  });
+
+  it('a version replaced by a later price change cannot be made active', async () => {
+    const newer = { ...FEE, feeStructureId: 'fs-2', versionParentId: 'fs-1', createdAt: '2026-06-01T00:00:00.000Z' };
+    const { ddb, service } = harness(retired, { chain: [retired, newer] });
+    await expect(service.update('school-1', 'fs-1', { isActive: true } as any, ctx)).rejects.toMatchObject({
+      response: { code: 'FEE_STRUCTURE_NOT_CURRENT' },
+    });
+    expect(ddb.updateItemWithAudit).not.toHaveBeenCalled();
+  });
+
+  it('a fee identical to an active one cannot be made active, and the 409 names the active one', async () => {
+    const copy = { ...FEE, feeStructureId: 'fs-9', entityKey: 'FEE_STRUCTURE#school-1#fs-9' };
+    const { ddb, service } = harness(retired, { chain: [retired], catalog: [copy] });
+    const err = await service.update('school-1', 'fs-1', { isActive: true } as any, ctx).catch((e) => e);
+    expect(err).toBeInstanceOf(ConflictException);
+    expect(err.getResponse()).toMatchObject({ code: 'FEE_STRUCTURE_DUPLICATE', existingFeeStructureId: 'fs-9' });
+    expect(ddb.updateItemWithAudit).not.toHaveBeenCalled();
+  });
+
+  it('making active and changing the price in one request is refused', async () => {
+    const { ddb, service } = harness(retired, { chain: [retired] });
+    await expect(service.update('school-1', 'fs-1', { isActive: true, amount: 5000 } as any, ctx)).rejects.toMatchObject({
+      response: { code: 'FEE_STRUCTURE_NOT_CURRENT' },
+    });
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+  });
+});
+
+describe('FeeStructuresService.get — deleted fees', () => {
+  it('a deleted fee is 404, not shown as retired', async () => {
+    const { service } = harness({ ...FEE, isActive: false, deletedAt: '2026-08-01T00:00:00.000Z' });
+    await expect(service.get('school-1', 'fs-1', ctx)).rejects.toThrow(NotFoundException);
+  });
+});

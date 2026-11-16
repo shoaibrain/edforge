@@ -134,6 +134,9 @@ export const FinanceErrors = {
   // Fee structure errors
   FEE_STRUCTURE_NOT_FOUND: 'FEE_STRUCTURE_NOT_FOUND',
   FEE_STRUCTURE_NOT_BILLABLE: 'FEE_STRUCTURE_NOT_BILLABLE',
+  // The fee is retired or replaced, or changed since it was read, so it can't
+  // take a price change or be made active again.
+  FEE_STRUCTURE_NOT_CURRENT: 'FEE_STRUCTURE_NOT_CURRENT',
 
   // Account errors
   ACCOUNT_NOT_FOUND: 'ACCOUNT_NOT_FOUND',
