@@ -1928,10 +1928,13 @@ describe('AgreementsService — FIN-AG.15 detail', () => {
 
     expect(detail.id).toBe('ag-2');
     expect(detail.agreementChainId).toBe('ag-1');
+    const progress = (allocation: number, invoiceCount: number) => ({
+      allocation, billed: 0, paid: 0, outstanding: 0, notYetBilled: allocation, invoiceCount,
+    });
     expect(detail.students).toEqual([
-      { studentId: STUDENT_A, resolved: true, atSchool: true, name: 'Sita Adhikari', studentNumber: 'S-1', gradeLevel: '5' },
-      { studentId: STUDENT_B, resolved: true, atSchool: false, name: 'Hari Adhikari' },
-      { studentId: 'ghost', resolved: false, atSchool: false },
+      { studentId: STUDENT_A, resolved: true, atSchool: true, name: 'Sita Adhikari', studentNumber: 'S-1', gradeLevel: '5', progress: progress(20000, 1) },
+      { studentId: STUDENT_B, resolved: true, atSchool: false, name: 'Hari Adhikari', progress: progress(15000, 0) },
+      { studentId: 'ghost', resolved: false, atSchool: false, progress: progress(5000, 0) },
     ]);
     expect(detail.relatedInvoices.map((i) => i.invoiceId)).toEqual(['2', '1']);
     expect(detail.relatedInvoices[0]).toMatchObject({ invoiceNumber: 'INV-2', status: 'issued', isOverdue: false, amount: 100, agreementTermsVersion: 1 });
@@ -1963,6 +1966,66 @@ describe('AgreementsService — FIN-AG.15 detail', () => {
     const detail = await svc.getDetail(SCHOOL, 'ag-1', ctx);
     expect(detail.auditTrail.map((e) => e.actor)).toEqual(['x@school.test', 'Unknown user']);
     expect(detail.students.every((st) => !st.resolved && !st.name)).toBe(true);
+  });
+
+  it("gives each student their share's progress, each invoice its due figures and agreement share, and names the row's users", async () => {
+    const agreement = makeAgreementEntity({
+      status: 'active',
+      createdBy: 'u-maker',
+      approvedBy: 'u-admin',
+      statusHistory: [{ from: 'draft', to: 'active', changedAt: '2026-09-06T12:45:05.815Z', changedBy: 'u-admin' }],
+      terms: {
+        agreementType: 'fixed_total', totalAmount: 20000,
+        allocation: [{ studentId: STUDENT_A, amount: 12000 }, { studentId: STUDENT_B, amount: 8000 }],
+      },
+    });
+    const invoice = (over: Record<string, unknown>) => ({
+      issuedDate: '2026-09-06', dueDate: '2026-10-15', agreementId: 'ag-1', agreementChainId: 'ag-1', ...over,
+    });
+    const invoicesOf: Record<string, unknown[]> = {
+      [STUDENT_A]: [invoice({
+        invoiceId: 'a1', invoiceNumber: 'INV-0151', studentId: STUDENT_A, status: 'paid',
+        lineItems: [{ total: 12000, agreementId: 'ag-1' }, { total: 900 }], grandTotal: 12900, amountPaid: 12900, amountDue: 0,
+      })],
+      [STUDENT_B]: [
+        invoice({
+          invoiceId: 'b1', invoiceNumber: 'INV-0153', studentId: STUDENT_B, status: 'partially_paid',
+          lineItems: [{ total: 8000, agreementId: 'ag-1' }], grandTotal: 8000, amountPaid: 5000, amountDue: 3000,
+        }),
+        invoice({
+          invoiceId: 'b0', invoiceNumber: 'INV-0150', studentId: STUDENT_B, status: 'cancelled',
+          lineItems: [{ total: 8000, agreementId: 'ag-1' }], grandTotal: 8000, amountPaid: 0, amountDue: 0,
+        }),
+      ],
+    };
+    const ddb = makeMockDdb({
+      getItem: jest.fn().mockResolvedValue(agreement),
+      query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
+      queryGSI: jest.fn().mockImplementation((_c, _i, pk: string, sk: string) => {
+        if (sk !== 'INVOICE') return Promise.resolve({ items: [], hasMore: false });
+        const owner = Object.keys(invoicesOf).find((id) => pk.endsWith(id));
+        return Promise.resolve({ items: owner ? invoicesOf[owner] : [], hasMore: false });
+      }),
+    });
+    const identity = makeMockIdentity({
+      getUserDisplayName: jest.fn().mockImplementation((id: string) => Promise.resolve(id === 'u-admin' ? 'Asha Admin' : null)),
+      getStudentDirectoryBySchool: jest.fn().mockResolvedValue(new Map()),
+    });
+    const { svc } = makeService({ ddb, identity });
+
+    const detail = await svc.getDetail(SCHOOL, 'ag-1', ctx);
+
+    expect(detail.students.map((st) => st.progress)).toEqual([
+      // 12,900 paid on a 12,900 invoice is all of the 12,000 agreement line; the 900 is another fee.
+      { allocation: 12000, billed: 12000, paid: 12000, outstanding: 0, notYetBilled: 0, invoiceCount: 1 },
+      // The cancelled invoice billed nothing.
+      { allocation: 8000, billed: 8000, paid: 5000, outstanding: 3000, notYetBilled: 0, invoiceCount: 1 },
+    ]);
+    const byNumber = Object.fromEntries(detail.relatedInvoices.map((i) => [i.invoiceNumber, i]));
+    expect(byNumber['INV-0151']).toMatchObject({ amount: 12900, agreementShare: 12000, amountDue: 0, dueDate: '2026-10-15' });
+    expect(byNumber['INV-0153']).toMatchObject({ amount: 8000, agreementShare: 8000, amountDue: 3000, dueDate: '2026-10-15' });
+    expect(byNumber['INV-0150']).toMatchObject({ status: 'cancelled' });
+    expect(detail.actorNames).toEqual({ 'u-admin': 'Asha Admin' });
   });
 
   it('404s an unknown agreement', async () => {

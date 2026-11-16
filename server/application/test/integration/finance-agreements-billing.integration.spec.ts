@@ -763,9 +763,19 @@ describe('FIN-AG.18 agreements billing matrix on DynamoDB Local', () => {
     expect(detail.students.map((st) => st.studentId).sort()).toEqual([s.a1, s.a2].sort());
     // The roster stub names nobody: A1 is named by the billing account its invoice opened; A2 stays unresolved.
     const byId = new Map(detail.students.map((st) => [st.studentId, st]));
-    expect(byId.get(s.a1)).toMatchObject({ resolved: true, atSchool: false, name: expect.any(String) });
-    expect(byId.get(s.a2)).toEqual({ studentId: s.a2, resolved: false, atSchool: false });
-    expect(detail.relatedInvoices).toEqual([expect.objectContaining({ invoiceId: inv.id, invoiceNumber: inv.invoiceNumber, amount: inv.grandTotal })]);
+    expect(byId.get(s.a1)).toMatchObject({
+      resolved: true, atSchool: false, name: expect.any(String),
+      progress: { allocation: 12000, billed: 12000, paid: 2400, outstanding: 9600, notYetBilled: 0, invoiceCount: 1 },
+    });
+    expect(byId.get(s.a2)).toEqual({
+      studentId: s.a2, resolved: false, atSchool: false,
+      progress: { allocation: 8000, billed: 0, paid: 0, outstanding: 0, notYetBilled: 8000, invoiceCount: 0 },
+    });
+    expect(detail.relatedInvoices).toEqual([expect.objectContaining({
+      invoiceId: inv.id, invoiceNumber: inv.invoiceNumber, amount: inv.grandTotal,
+      agreementShare: 12000, amountDue: inv.grandTotal - 2580, dueDate: inv.dueDate,
+    })]);
+    expect(detail.actorNames).toEqual(expect.any(Object));
     expect(detail.auditTrail.map((e) => e.action)).toEqual(['created', 'activated']);
     expect(detail.auditTrail[1]).toMatchObject({ actor: 'Operator One', termsVersion: 1, termsHash: expect.stringMatching(/^[0-9a-f]{64}$/) });
 
