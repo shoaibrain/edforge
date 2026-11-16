@@ -68,6 +68,7 @@ import type {
   AgreementDetailStudent,
   AgreementRelatedInvoice,
   AgreementStatus,
+  AgreementStudentProgress,
   BillingAgreement,
   BillingAgreementDetail,
   BillingAgreementListCounts,
@@ -288,6 +289,51 @@ const GSI1_COUNT_PAGE_SIZE = 200;
 const GSI1_COUNT_MAX_PAGES = 50;
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
+
+/** FIN-AG.10 — an invoice of this chain that billed the agreement's prices. */
+function billedByChain(inv: InvoiceEntity, chainId: string): boolean {
+  return inv.agreementChainId === chainId
+    && (inv as { isActive?: boolean }).isActive !== false
+    && !UNBILLED_INVOICE_STATUSES.has(inv.status);
+}
+
+/**
+ * The total of the lines this agreement priced on an invoice, and the part of
+ * the invoice's paid and owed amounts they carry. Payments land on the
+ * invoice, not on a line (there is no line-level allocation), so amountPaid
+ * and amountDue are pro-rated by the agreement lines' share of grandTotal. A
+ * written-off invoice owes nothing.
+ */
+function agreementInvoiceFigures(inv: InvoiceEntity): { share: number; paid: number; outstanding: number } {
+  const share = (inv.lineItems ?? []).filter((li) => li.agreementId).reduce((s, li) => s + li.total, 0);
+  const ratio = inv.grandTotal > 0 ? Math.min(1, share / inv.grandTotal) : 0;
+  return {
+    share,
+    paid: round2((inv.amountPaid ?? 0) * ratio),
+    outstanding: inv.status === 'written_off' ? 0 : round2(Math.max(0, inv.amountDue ?? 0) * ratio),
+  };
+}
+
+/** A student's share and what the given billed invoices of the chain charged and collected of it. */
+function studentProgress(allocation: number, billedInvoices: InvoiceEntity[]): AgreementStudentProgress {
+  let billed = 0;
+  let paid = 0;
+  let outstanding = 0;
+  for (const inv of billedInvoices) {
+    const figures = agreementInvoiceFigures(inv);
+    billed += figures.share;
+    paid += figures.paid;
+    outstanding += figures.outstanding;
+  }
+  return {
+    allocation: round2(allocation),
+    billed: round2(billed),
+    paid: round2(paid),
+    outstanding: round2(outstanding),
+    notYetBilled: round2(Math.max(0, allocation - billed)),
+    invoiceCount: billedInvoices.length,
+  };
+}
 
 // Review F2 — per-student GSI2 invoice scans paginate to exhaustion with
 // this page size and a hard safety cap (2,500 rows) before aborting to
@@ -995,30 +1041,18 @@ export class AgreementsService {
     const chainId = agreementChainIdOf(entity);
 
     const rosterRead = this.identityClient.getStudentDirectoryBySchool(schoolId, context);
-    const [chain, auditTrail, roster, known] = await Promise.all([
+    const [chain, auditTrail, roster, known, actorNames] = await Promise.all([
       this.loadChain(client, schoolId, chainId, context),
       this.loadAuditTrail(client, schoolId, chainId, context),
       rosterRead,
       searchableStudents(() => rosterRead, this.dynamoDBClient, client, context.tenantId, schoolId),
+      this.actorNamesFor(entity, context),
     ]);
-
-    const students: AgreementDetailStudent[] = entity.studentIds.map((studentId) => {
-      const onRoster = roster.get(studentId);
-      const named = onRoster ?? known.get(studentId);
-      if (!named?.fullName) return { studentId, resolved: false, atSchool: !!onRoster };
-      return {
-        studentId,
-        resolved: true,
-        atSchool: !!onRoster,
-        name: named.fullName,
-        ...(named.studentNumber && { studentNumber: named.studentNumber }),
-        ...(onRoster?.gradeLevel && { gradeLevel: onRoster.gradeLevel }),
-      };
-    });
 
     const chainStudentIds = [...new Set([entity, ...chain].flatMap((a) => a.studentIds ?? []))];
     const today = await this.schoolToday(context);
     const relatedInvoices: AgreementRelatedInvoice[] = [];
+    const billedByStudent = new Map<string, InvoiceEntity[]>();
     for (const studentId of chainStudentIds) {
       const invoices = await this.queryStudentInvoicesExhaustive(
         client,
@@ -1028,6 +1062,7 @@ export class AgreementsService {
         undefined,
         context,
       );
+      billedByStudent.set(studentId, invoices.filter((invoice) => billedByChain(invoice, chainId)));
       for (const invoice of invoices) {
         if ((invoice as { isActive?: boolean }).isActive === false) continue;
         relatedInvoices.push({
@@ -1038,6 +1073,9 @@ export class AgreementsService {
           isOverdue: isInvoiceOverdue(invoice, today),
           amount: invoice.grandTotal,
           issuedDate: invoice.issuedDate,
+          ...(invoice.dueDate && { dueDate: invoice.dueDate }),
+          ...(typeof invoice.amountDue === 'number' && { amountDue: invoice.amountDue }),
+          ...(invoice.lineItems && { agreementShare: round2(agreementInvoiceFigures(invoice).share) }),
           ...(invoice.agreementId && { agreementId: invoice.agreementId }),
           ...(invoice.agreementTermsVersion !== undefined && { agreementTermsVersion: invoice.agreementTermsVersion }),
         });
@@ -1045,13 +1083,41 @@ export class AgreementsService {
     }
     relatedInvoices.sort((a, b) => b.issuedDate.localeCompare(a.issuedDate) || a.invoiceNumber.localeCompare(b.invoiceNumber));
 
+    const shares = studentAmounts(entity.terms);
+    const students: AgreementDetailStudent[] = entity.studentIds.map((studentId) => {
+      const onRoster = roster.get(studentId);
+      const named = onRoster ?? known.get(studentId);
+      const progress = studentProgress(shares.get(studentId) ?? 0, billedByStudent.get(studentId) ?? []);
+      if (!named?.fullName) return { studentId, resolved: false, atSchool: !!onRoster, progress };
+      return {
+        studentId,
+        resolved: true,
+        atSchool: !!onRoster,
+        name: named.fullName,
+        ...(named.studentNumber && { studentNumber: named.studentNumber }),
+        ...(onRoster?.gradeLevel && { gradeLevel: onRoster.gradeLevel }),
+        progress,
+      };
+    });
+
     return {
       ...billingAgreementEntityToDto(entity, today),
       agreementChainId: chainId,
       students,
       relatedInvoices,
       auditTrail,
+      actorNames,
     };
+  }
+
+  /** Display names for the user ids the agreement row carries; an id identity cannot name is left out. */
+  private async actorNamesFor(entity: BillingAgreementEntity, context: RequestContext): Promise<Record<string, string>> {
+    const ids = new Set(
+      [entity.createdBy, entity.approvedBy, ...(entity.statusHistory ?? []).map((h) => h.changedBy)]
+        .filter((id): id is string => typeof id === 'string' && id.length > 0),
+    );
+    const named = await Promise.all([...ids].map(async (id) => [id, await this.identityClient.getUserDisplayName(id, context)] as const));
+    return Object.fromEntries(named.filter((entry): entry is readonly [string, string] => !!entry[1]));
   }
 
   /**
@@ -1091,24 +1157,7 @@ export class AgreementsService {
         ? a.terms.allocation.find((e) => e.studentId === studentId)?.amount ?? 0
         : (lines ?? []).reduce((sum, l) => sum + l.amount, 0);
 
-      const billedInvoices = invoices.filter((inv) =>
-        inv.agreementChainId === chainId
-        && (inv as { isActive?: boolean }).isActive !== false
-        && !UNBILLED_INVOICE_STATUSES.has(inv.status));
-      // Payments land on the invoice, not on a line (there is no line-level
-      // allocation), so each invoice's amountPaid and amountDue are pro-rated
-      // to its agreement lines by their share of grandTotal. A written-off
-      // invoice owes nothing, so its outstanding share is 0.
-      let billedAmount = 0;
-      let paidAmount = 0;
-      let outstandingAmount = 0;
-      for (const inv of billedInvoices) {
-        const agreementTotal = (inv.lineItems ?? []).filter((li) => li.agreementId).reduce((s, li) => s + li.total, 0);
-        const share = inv.grandTotal > 0 ? Math.min(1, agreementTotal / inv.grandTotal) : 0;
-        billedAmount += agreementTotal;
-        paidAmount += round2((inv.amountPaid ?? 0) * share);
-        if (inv.status !== 'written_off') outstandingAmount += round2(Math.max(0, inv.amountDue ?? 0) * share);
-      }
+      const progress = studentProgress(allocationAmount, invoices.filter((inv) => billedByChain(inv, chainId)));
 
       return {
         agreementId: a.id,
@@ -1121,13 +1170,13 @@ export class AgreementsService {
         effectiveTo: a.effectiveTo,
         coveredFeeTypes: a.coveredFeeTypes,
         currency: a.currency,
-        allocation: round2(allocationAmount),
+        allocation: progress.allocation,
         ...(lines && { lines }),
-        billed: round2(billedAmount),
-        paid: round2(paidAmount),
-        outstanding: round2(outstandingAmount),
-        notYetBilled: round2(Math.max(0, allocationAmount - billedAmount)),
-        invoiceCount: billedInvoices.length,
+        billed: progress.billed,
+        paid: progress.paid,
+        outstanding: progress.outstanding,
+        notYetBilled: progress.notYetBilled,
+        invoiceCount: progress.invoiceCount,
       };
     });
 
