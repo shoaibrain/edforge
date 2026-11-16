@@ -791,6 +791,25 @@ export const billingAgreementListCountsSchema = z.object({
 });
 export type BillingAgreementListCounts = z.infer<typeof billingAgreementListCountsSchema>;
 
+/**
+ * A list row's extras: the covered students' names (roster, else billing
+ * account; absent when neither names them) and, for an agreement that has
+ * priced invoices, the agreement's share of them billed, collected and still
+ * owed, with how many of those invoices are overdue.
+ */
+export const billingAgreementListItemExtrasSchema = z.object({
+  studentNames: z.array(z.object({ studentId: z.string(), name: z.string().optional() })).optional(),
+  figures: z
+    .object({
+      billed: z.number(),
+      collected: z.number(),
+      outstanding: z.number(),
+      lateInvoiceCount: z.number().int().min(0),
+    })
+    .optional(),
+});
+export type BillingAgreementListItem = BillingAgreement & z.infer<typeof billingAgreementListItemExtrasSchema>;
+
 // ============================================================================
 // FIN-AG.10 — student agreement summary (finance staff + billing:view, AG-D7)
 // ============================================================================
