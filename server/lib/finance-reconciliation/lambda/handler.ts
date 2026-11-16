@@ -3,7 +3,8 @@
  *
  * EventBridge Scheduler invokes this once a day per tenant with
  * `{ tenantId }`. It reads that tenant's billing accounts, invoices, ledger
- * entries, credit notes and payments from the finance table (one Query per
+ * entries, credit notes and payments, and the agreements, activation locks
+ * and fee structures the FIN-AG.3 checks read, from the finance table (one Query per
  * entity type, on its sort-key prefix: no Scan, nothing outside the tenant's
  * partition), runs reconcile(), and writes one Embedded Metric Format line
  * per check: `FinanceReconciliationViolations`, dimension `Check`, zeros
@@ -19,7 +20,7 @@
  * read is NOT reconciled: it emits `FinanceReconciliationTruncated` = 1 and
  * no violation counts. Every complete run emits Truncated = 0.
  *
- * The five Queries are not one snapshot: a write that commits mid-run can
+ * The Queries are not one snapshot: a write that commits mid-run can
  * show as a one-off violation. The runbook says to re-run before acting.
  */
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
@@ -35,6 +36,7 @@ import {
   type PaymentRow,
   type Violation,
 } from '../reconcile';
+import { agreementRowsByTenant, type AgreementRows } from '../agreements';
 import { METRIC_NAMESPACE, TRUNCATED_METRIC, VIOLATIONS_METRIC } from '../metrics';
 
 
@@ -45,6 +47,9 @@ export const SOURCES = [
   { entityType: 'LEDGER_ENTRY', prefix: 'LEDGER#' },
   { entityType: 'CREDIT_NOTE', prefix: 'CREDIT_NOTE#' },
   { entityType: 'PAYMENT', prefix: 'PAYMENT#' },
+  { entityType: 'AGREEMENT', prefix: 'AGREEMENT#' },
+  { entityType: 'AGREEMENT_ACTIVE_LOCK', prefix: 'AGREEMENT_ACTIVE_LOCK#' },
+  { entityType: 'FEE_STRUCTURE', prefix: 'FEE_STRUCTURE#' },
 ] as const;
 
 type EntityType = (typeof SOURCES)[number]['entityType'];
@@ -98,7 +103,7 @@ export async function loadTenantRows(
 /**
  * Each line also publishes under the empty dimension set, so Sum of the
  * dimensionless metric is the run's total: one series an alarm can read
- * (a metric-math alarm takes at most 10 metrics; there are 17 checks).
+ * (a metric-math alarm takes at most 10 metrics; there are 21 checks).
  */
 function emf(metric: string, value: number, dimensions: Record<string, string>, at: number, extra: Record<string, unknown>): string {
   const names = Object.keys(dimensions);
@@ -153,12 +158,17 @@ export async function runReconciliation(tenantId: string, deps: RunDeps): Promis
     return { tenantId, ran: false, reason: 'truncated', itemsRead: loaded.itemsRead };
   }
   const { rows } = loaded;
+  const empty: AgreementRows = { agreements: [], locks: [], invoices: [], feeTypes: new Map() };
+  const agreements =
+    agreementRowsByTenant([...rows.AGREEMENT, ...rows.AGREEMENT_ACTIVE_LOCK, ...rows.INVOICE, ...rows.FEE_STRUCTURE]).get(tenantId) ?? empty;
   const violations = reconcile(
     rows.BILLING_ACCOUNT as unknown as AccountRow[],
     rows.INVOICE as unknown as InvoiceRow[],
     rows.LEDGER_ENTRY as unknown as LedgerRow[],
     rows.CREDIT_NOTE as unknown as CreditNoteRow[],
     rows.PAYMENT as unknown as PaymentRow[],
+    undefined,
+    { agreements },
   );
   const at = now();
   write(truncatedEmf(false, tenantId, at));

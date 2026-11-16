@@ -1,4 +1,5 @@
 import { QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { AGREEMENT_CHECKS } from '../agreements';
 import { CHECKS } from '../reconcile';
 import { handler, loadTenantRows, runReconciliation, SOURCES, violationsEmf } from './handler';
 import { TRUNCATED_METRIC, VIOLATIONS_METRIC } from '../metrics';
@@ -76,6 +77,63 @@ describe('metrics', () => {
     const emf = lines.map((l) => JSON.parse(l)).filter((l) => l._aws);
     expect(emf.filter((l) => TRUNCATED_METRIC in l).map((l) => l[TRUNCATED_METRIC])).toEqual([0]);
     expect(emf.filter((l) => VIOLATIONS_METRIC in l)).toHaveLength(CHECKS.length);
+  });
+});
+
+describe('agreement checks', () => {
+  const account = { entityType: 'BILLING_ACCOUNT', tenantId: T, accountId: 'a', schoolId: 's', studentId: 'u', balance: 0 };
+  const run = async (items: Record<string, Record<string, unknown>[]>) => {
+    const lines: string[] = [];
+    const r = await runReconciliation(T, { doc: fakeDoc(items) as any, table: 'tbl', budget: budget(), write: (l) => lines.push(l) });
+    const counts = Object.fromEntries(
+      lines.map((l) => JSON.parse(l)).filter((l) => VIOLATIONS_METRIC in l).map((l) => [l.Check, l[VIOLATIONS_METRIC]]),
+    );
+    return { r, counts };
+  };
+
+  it('every agreement check has its own Check series', () => {
+    for (const c of AGREEMENT_CHECKS) expect(CHECKS).toContain(c);
+  });
+
+  it('counts agreement findings under their check, and in the total', async () => {
+    const { r, counts } = await run({
+      'BILLING_ACCOUNT#': [account],
+      'AGREEMENT#': [
+        {
+          entityType: 'AGREEMENT', tenantId: T, schoolId: 's', agreementId: 'ag-1', status: 'active',
+          studentIds: ['u'], coveredFeeTypes: ['tuition'], effectiveFrom: '2082-01-01', effectiveTo: '2082-12-30',
+        },
+      ],
+      'AGREEMENT_ACTIVE_LOCK#': [{ entityType: 'AGREEMENT_ACTIVE_LOCK', tenantId: T, schoolId: 's', studentId: 'u', agreementId: 'gone' }],
+    });
+    expect(r.byCheck).toEqual({ AGREEMENT_DATE_OUT_OF_RANGE: 1, AGREEMENT_NEVER_PRICED: 1, AGREEMENT_LOCK_ORPHANED: 1 });
+    expect(r.violations).toBe(3);
+    expect(counts).toMatchObject({ AGREEMENT_DATE_OUT_OF_RANGE: 1, AGREEMENT_NEVER_PRICED: 1, AGREEMENT_LOCK_ORPHANED: 1, CATALOG_LINE_UNDER_AGREEMENT: 0 });
+  });
+
+  it('reads catalog lines through the fee structures', async () => {
+    const { r } = await run({
+      'AGREEMENT#': [
+        {
+          entityType: 'AGREEMENT', tenantId: T, schoolId: 's', agreementId: 'ag-1', status: 'active',
+          studentIds: ['u'], coveredFeeTypes: ['tuition'], effectiveFrom: '2026-04-01', effectiveTo: '2027-03-31',
+        },
+      ],
+      'INVOICE#': [
+        {
+          entityType: 'INVOICE', tenantId: T, schoolId: 's', invoiceId: 'i-1', studentId: 'u', status: 'issued', issuedDate: '2026-05-01',
+          agreementId: 'ag-1', lineItems: [{ feeStructureId: 'fs-1' }],
+        },
+      ],
+      'FEE_STRUCTURE#': [{ entityType: 'FEE_STRUCTURE', tenantId: T, feeStructureId: 'fs-1', feeType: 'tuition' }],
+    });
+    expect(r.byCheck?.CATALOG_LINE_UNDER_AGREEMENT).toBe(1);
+  });
+
+  it('no agreement rows: the same findings as before, and zeros for the agreement checks', async () => {
+    const { r, counts } = await run({ 'BILLING_ACCOUNT#': [{ ...account, balance: 100 }] });
+    expect(r.byCheck).toEqual({ LEDGER_VS_BALANCE: 1, DOCUMENTS_VS_BALANCE: 1 });
+    for (const c of AGREEMENT_CHECKS) expect(counts[c]).toBe(0);
   });
 });
 

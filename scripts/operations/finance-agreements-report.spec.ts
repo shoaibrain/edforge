@@ -1,5 +1,6 @@
 import { QueryCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
-import { loadRows, parseArgs, run, toRows } from './finance-agreements-report';
+import { agreementRowsByTenant } from '../../server/lib/finance-reconciliation/agreements';
+import { loadRows, parseArgs, run } from './finance-agreements-report';
 
 const base = ['--table', 't', '--region', 'r'];
 
@@ -80,7 +81,7 @@ describe('run', () => {
   });
 
   it('groups rows by tenant', () => {
-    const byTenant = toRows([...items, { ...items[0], tenantId: 'tn-2' }]);
+    const byTenant = agreementRowsByTenant([...items, { ...items[0], tenantId: 'tn-2' }]);
     expect([...byTenant.keys()]).toEqual(['tn', 'tn-2']);
     expect(byTenant.get('tn')!.feeTypes.get('fs-1')).toBe('tuition');
   });

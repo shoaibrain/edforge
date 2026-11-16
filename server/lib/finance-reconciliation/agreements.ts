@@ -2,7 +2,9 @@
  * FIN-AG.3 — family financial agreement checks, from stored rows.
  *
  * Pure: no AWS SDK, no I/O. scripts/operations/finance-agreements-report.ts
- * loads the rows; reconcile() runs these when it is given agreement rows.
+ * and the scheduled reconciliation (./lambda/) load the rows and shape them
+ * with agreementRowsByTenant(); reconcile() runs these when it is given
+ * agreement rows.
  *
  *   AGREEMENT_DATE_OUT_OF_RANGE   an active or draft agreement whose dates
  *                                 break a FIN-AG.1 rule that needs no clock
@@ -92,6 +94,26 @@ export interface AgreementFinding {
   expected: number;
   actual: number;
   detail: string;
+}
+
+/** One AgreementRows per tenant, from stored AGREEMENT, AGREEMENT_ACTIVE_LOCK, INVOICE and FEE_STRUCTURE rows; other entity types are ignored. */
+export function agreementRowsByTenant(items: Record<string, any>[]): Map<string, AgreementRows> {
+  const byTenant = new Map<string, AgreementRows>();
+  const rowsFor = (tenantId: string) => {
+    let rows = byTenant.get(tenantId);
+    if (!rows) {
+      rows = { agreements: [], locks: [], invoices: [], feeTypes: new Map() };
+      byTenant.set(tenantId, rows);
+    }
+    return rows;
+  };
+  for (const item of items) {
+    if (item.entityType === 'AGREEMENT') rowsFor(item.tenantId).agreements.push(item as AgreementRow);
+    else if (item.entityType === 'AGREEMENT_ACTIVE_LOCK') rowsFor(item.tenantId).locks.push(item as AgreementLockRow);
+    else if (item.entityType === 'INVOICE') rowsFor(item.tenantId).invoices.push(item as AgreementInvoiceRow);
+    else if (item.entityType === 'FEE_STRUCTURE' && item.feeStructureId && item.feeType) rowsFor(item.tenantId).feeTypes.set(item.feeStructureId, item.feeType);
+  }
+  return byTenant;
 }
 
 const DEAD = new Set(['cancelled', 'written_off']);
