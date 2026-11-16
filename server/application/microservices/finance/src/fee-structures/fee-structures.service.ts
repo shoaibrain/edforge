@@ -11,7 +11,7 @@ import {
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import { feeStructureEntityToDto } from '../common/mappers/fee-structure.mapper';
 import { FinanceErrors } from '../common/errors/finance-errors';
-import { feeStructureIdentityKey } from './fee-structure-identity';
+import { feeStructureIdentityKey, type FeeStructureIdentityFields } from './fee-structure-identity';
 import { buildFeeFamilies, type FeeFamilies } from './fee-families';
 import { AuditLoggerService, AuditAction } from '@app/logger';
 import { ORDERED_GRADES } from '@aibrains/shared-types';
@@ -54,6 +54,44 @@ function resolveValidGradeCodes(school: {
 
 /** Fields that trigger version creation instead of in-place mutation */
 const FINANCIAL_FIELDS = ['amount', 'taxRate', 'taxType'];
+
+/**
+ * Fields in `feeStructureIdentityKey` that an update can change. Changing one
+ * on an active fee can make it a copy of another active fee.
+ */
+const IDENTITY_FIELDS = [
+  'name', 'amount', 'frequency', 'gradeLevels', 'enrollmentTypes', 'autoApplyOnEnrollment',
+  'taxRate', 'taxType', 'effectiveFrom', 'effectiveTo',
+];
+
+/**
+ * Unset, null and '' are the same; arrays compare in order, objects by content
+ * whatever their key order (DynamoDB doesn't keep map key order).
+ */
+function sameValue(a: unknown, b: unknown): boolean {
+  return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+}
+
+function canonical(value: unknown): unknown {
+  if (value === undefined || value === null || value === '') return null;
+  if (Array.isArray(value)) return value.map(canonical);
+  if (typeof value === 'object') {
+    return Object.fromEntries(
+      Object.keys(value as object).sort().map((k) => [k, canonical((value as Record<string, unknown>)[k])]),
+    );
+  }
+  return value;
+}
+
+function notCurrent(feeStructureId: string, message: string): ConflictException {
+  return new ConflictException({ code: FinanceErrors.FEE_STRUCTURE_NOT_CURRENT, message, feeStructureId });
+}
+
+function isConditionalCancel(err: unknown): boolean {
+  const e = err as { name?: string; CancellationReasons?: Array<{ Code?: string } | undefined> };
+  return e?.name === 'TransactionCanceledException'
+    && (e.CancellationReasons ?? []).some((r) => r?.Code === 'ConditionalCheckFailed');
+}
 
 /** Page size and page cap for reading a school year's whole fee catalog. */
 const CATALOG_PAGE_SIZE = 200;
@@ -131,23 +169,7 @@ export class FeeStructuresService {
       }
     }
 
-    // A copy of an active fee is refused, naming the one that exists, so a
-    // client that re-runs a setup reuses the fee instead of adding another.
-    // Read-then-put: two concurrent identical creates can both pass, which is
-    // what the dedupe script is for.
-    const identity = feeStructureIdentityKey({ ...dto, schoolId });
-    const existing = (await this.listActiveForYear(schoolId, dto.academicYear, context)).find(
-      (fs) => feeStructureIdentityKey(fs) === identity,
-    );
-    if (existing) {
-      throw new ConflictException({
-        code: FinanceErrors.FEE_STRUCTURE_DUPLICATE,
-        message:
-          `An active fee structure "${existing.name}" with the same year, type, amount, frequency, ` +
-          `grades, enrollment types, tax and dates already exists. Use it, or change one of those fields.`,
-        existingFeeStructureId: existing.feeStructureId,
-      });
-    }
+    await this.assertNoActiveCopy(schoolId, { ...dto, schoolId }, null, context);
 
     const entity = createFeeStructureEntity(context.tenantId, schoolId, dto, context.userId);
 
@@ -313,7 +335,9 @@ export class FeeStructuresService {
       entityKey,
     );
 
-    if (!entity) {
+    // A deleted fee is kept for history and the fee-family guard; the response
+    // has no deletedAt, so returning it would show it as merely retired.
+    if (!entity || entity.deletedAt) {
       throw new NotFoundException(`Fee structure ${feeStructureId} not found`);
     }
 
@@ -342,80 +366,103 @@ export class FeeStructuresService {
       throw new NotFoundException(`Fee structure ${feeStructureId} has been deleted`);
     }
 
-    const updateFields = Object.entries(dto).filter(([key, v]) => v !== undefined && key !== 'reason');
-    const hasFinancialChange = FINANCIAL_FIELDS.some(f => (dto as any)[f] !== undefined);
+    // Only fields whose value differs count. A client that sends the whole
+    // form must not turn a rename into a new price version.
+    const updateFields = Object.entries(dto).filter(
+      ([key, v]) => key !== 'reason' && v !== undefined && !sameValue(v, (existing as any)[key]),
+    );
+    if (updateFields.length === 0) return feeStructureEntityToDto(existing);
+
+    const changedFields = updateFields.map(([k]) => k);
+    const changes = Object.fromEntries(updateFields) as Partial<FeeStructureEntity>;
+    const hasFinancialChange = changedFields.some(f => FINANCIAL_FIELDS.includes(f));
     const auditContext = { tenantId: context.tenantId, userId: context.userId, userEmail: context.email, userRole: context.role };
 
+    if (changes.isActive === true) {
+      if (hasFinancialChange) {
+        throw notCurrent(feeStructureId, 'Make the fee active first, then change its amount or tax.');
+      }
+      if (await this.isReplaced(schoolId, existing, context)) {
+        throw notCurrent(feeStructureId, 'A newer version of this fee replaced it, so it cannot be made active again.');
+      }
+    }
+
+    const activeAfter = changes.isActive ?? existing.isActive;
+    if (activeAfter && (changes.isActive === true || changedFields.some(f => IDENTITY_FIELDS.includes(f)))) {
+      await this.assertNoActiveCopy(schoolId, { ...existing, ...changes }, feeStructureId, context);
+    }
+
     if (hasFinancialChange) {
+      if (!existing.isActive) {
+        throw notCurrent(feeStructureId, 'Only an active fee can change its amount or tax.');
+      }
+      if (changes.isActive === false) {
+        throw new BadRequestException('Change the amount or tax, or retire the fee, not both in one request.');
+      }
+
       // ---- Versioned update: create new entity + deactivate old one atomically ----
       const newId = uuid();
       const now = new Date().toISOString();
       const newEntity: FeeStructureEntity = {
         ...existing,
+        ...changes,
         entityKey: EntityKeyBuilder.feeStructure(schoolId, newId),
         feeStructureId: newId,
         versionParentId: existing.versionParentId || existing.feeStructureId,
         version: existing.version + 1,
-        // Apply financial field updates
-        ...(dto.amount !== undefined && { amount: dto.amount }),
-        ...(dto.taxRate !== undefined && { taxRate: dto.taxRate }),
-        ...(dto.taxType !== undefined && { taxType: dto.taxType }),
-        // Also apply non-financial updates if present
-        ...(dto.name !== undefined && { name: dto.name }),
-        ...(dto.description !== undefined && { description: dto.description }),
-        ...(dto.gradeLevels !== undefined && { gradeLevels: dto.gradeLevels }),
-        ...(dto.autoApplyOnEnrollment !== undefined && { autoApplyOnEnrollment: dto.autoApplyOnEnrollment }),
-        ...(dto.proRateOnMidTermEntry !== undefined && { proRateOnMidTermEntry: dto.proRateOnMidTermEntry }),
-        ...(dto.effectiveFrom !== undefined && { effectiveFrom: dto.effectiveFrom }),
-        ...(dto.effectiveTo !== undefined && { effectiveTo: dto.effectiveTo }),
         isActive: true,
         updatedAt: now,
         updatedBy: context.userId,
         createdAt: now,
         createdBy: context.userId,
-        // Update GSI keys for new entity
         gsi1pk: GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-        gsi1sk: GSIKeyBuilder.entitySort('FEE_STRUCTURE', `${existing.feeType}#${(dto.name || existing.name).toUpperCase()}`),
+        gsi1sk: GSIKeyBuilder.entitySort('FEE_STRUCTURE', `${existing.feeType}#${(changes.name || existing.name).toUpperCase()}`),
       };
 
       // Atomic: create new version + deactivate old
-      await this.dynamoDBClient.transactWrite(client, [
-        {
-          Put: {
-            TableName: this.dynamoDBClient.getTableName(),
-            Item: newEntity as any,
-          },
-        },
-        {
-          Update: {
-            TableName: this.dynamoDBClient.getTableName(),
-            Key: { tenantId: context.tenantId, entityKey: existing.entityKey },
-            UpdateExpression: 'SET isActive = :false, updatedAt = :now, updatedBy = :userId',
-            ConditionExpression: '#v = :currentVersion AND isActive = :true',
-            ExpressionAttributeNames: { '#v': 'version' },
-            ExpressionAttributeValues: {
-              ':false': false,
-              ':true': true,
-              ':now': now,
-              ':userId': context.userId,
-              ':currentVersion': existing.version,
+      try {
+        await this.dynamoDBClient.transactWrite(client, [
+          {
+            Put: {
+              TableName: this.dynamoDBClient.getTableName(),
+              Item: newEntity as any,
             },
           },
-        },
-        buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
-          action: 'fee_structure.versioned',
-          subjectType: 'FEE_STRUCTURE',
-          subjectId: feeStructureId,
-          schoolId,
-          reason: dto.reason,
-          amount: newEntity.amount,
-          refs: { newFeeStructureId: newId, versionParentId: newEntity.versionParentId },
-          before: { version: existing.version, ...pickAuditFields(existing, updateFields.map(([k]) => k)) },
-          after: { version: newEntity.version, ...Object.fromEntries(updateFields) },
-        }, context),
-      ]);
-
-      const changedFields = updateFields.map(([k]) => k);
+          {
+            Update: {
+              TableName: this.dynamoDBClient.getTableName(),
+              Key: { tenantId: context.tenantId, entityKey: existing.entityKey },
+              UpdateExpression: 'SET isActive = :false, updatedAt = :now, updatedBy = :userId',
+              ConditionExpression: '#v = :currentVersion AND isActive = :true',
+              ExpressionAttributeNames: { '#v': 'version' },
+              ExpressionAttributeValues: {
+                ':false': false,
+                ':true': true,
+                ':now': now,
+                ':userId': context.userId,
+                ':currentVersion': existing.version,
+              },
+            },
+          },
+          buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+            action: 'fee_structure.versioned',
+            subjectType: 'FEE_STRUCTURE',
+            subjectId: feeStructureId,
+            schoolId,
+            reason: dto.reason,
+            amount: newEntity.amount,
+            refs: { newFeeStructureId: newId, versionParentId: newEntity.versionParentId },
+            before: { version: existing.version, ...pickAuditFields(existing, changedFields) },
+            after: { version: newEntity.version, ...changes },
+          }, context),
+        ]);
+      } catch (err) {
+        // The old row changed, or was retired or replaced, after we read it.
+        if (isConditionalCancel(err)) {
+          throw notCurrent(feeStructureId, 'This fee was changed or replaced since it was opened. Reload it and try again.');
+        }
+        throw err;
+      }
 
       this.eventsService.publishFeeStructureVersioned(
         context.tenantId,
@@ -462,10 +509,9 @@ export class FeeStructuresService {
     }
 
     // If name changed, update GSI1SK (feeType is immutable after creation)
-    if (dto.name) {
-      const newName = dto.name || existing.name;
+    if (changes.name) {
       setParts.push('gsi1sk = :gsi1sk');
-      exprValues[':gsi1sk'] = GSIKeyBuilder.entitySort('FEE_STRUCTURE', `${existing.feeType}#${newName.toUpperCase()}`);
+      exprValues[':gsi1sk'] = GSIKeyBuilder.entitySort('FEE_STRUCTURE', `${existing.feeType}#${changes.name.toUpperCase()}`);
     }
 
     const updated = await this.dynamoDBClient.updateItemWithAudit<FeeStructureEntity>(
@@ -482,8 +528,8 @@ export class FeeStructuresService {
         subjectId: feeStructureId,
         schoolId,
         reason: dto.reason,
-        before: pickAuditFields(existing, updateFields.map(([k]) => k)),
-        after: Object.fromEntries(updateFields),
+        before: pickAuditFields(existing, changedFields),
+        after: changes,
       }, context),
     );
 
@@ -491,17 +537,90 @@ export class FeeStructuresService {
       context.tenantId,
       schoolId,
       feeStructureId,
-      updateFields.map(([k]) => k),
+      changedFields,
     ).catch(err => this.logger.error(`Failed to publish FeeStructureUpdated: ${err.message}`));
 
     this.auditLogger.log(
       AuditAction.FEE_STRUCTURE_UPDATED,
       auditContext,
       { type: 'FEE_STRUCTURE', id: feeStructureId, name: updated.name },
-      { schoolId, updatedFields: updateFields.map(([k]) => k), reason: dto.reason },
+      { schoolId, updatedFields: changedFields, reason: dto.reason },
     );
 
     return feeStructureEntityToDto(updated);
+  }
+
+  /**
+   * True when another version in this fee's chain was created after it, i.e.
+   * a price change replaced it. Making it active again would bill both.
+   */
+  private async isReplaced(
+    schoolId: string,
+    fee: FeeStructureEntity,
+    context: RequestContext,
+  ): Promise<boolean> {
+    const chain = await this.readVersionChain(schoolId, fee, context);
+    return chain.some((v) => v.feeStructureId !== fee.feeStructureId && v.createdAt > fee.createdAt);
+  }
+
+  private async readVersionChain(
+    schoolId: string,
+    fee: FeeStructureEntity,
+    context: RequestContext,
+  ): Promise<FeeStructureEntity[]> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const parentId = fee.versionParentId || fee.feeStructureId;
+    // The filter runs after DynamoDB's 1 MB page read over every fee in the
+    // school, so a chain member can sit on any page; a missed one would let a
+    // replaced version be made active next to the one that replaced it.
+    const items: FeeStructureEntity[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < CATALOG_MAX_PAGES; page++) {
+      const result = await this.dynamoDBClient.query<FeeStructureEntity>(
+        client,
+        context.tenantId,
+        `FEE_STRUCTURE#${schoolId}#`,
+        'entityType = :et AND (versionParentId = :parentId OR feeStructureId = :parentId)',
+        { ':et': 'FEE_STRUCTURE', ':parentId': parentId },
+        undefined,
+        undefined,
+        decodeCursor(cursor),
+      );
+      items.push(...result.items);
+      if (!result.lastEvaluatedKey) return items;
+      cursor = result.lastEvaluatedKey;
+    }
+    throw new Error(
+      `readVersionChain: version chain of fee structure ${fee.feeStructureId} still unfinished ` +
+        `after ${CATALOG_MAX_PAGES} pages`,
+    );
+  }
+
+  /**
+   * Refuses a fee identical to an active one, naming the one that exists, so a
+   * client that re-runs a setup reuses the fee instead of adding another.
+   * Read-then-write: two concurrent identical writes can both pass, which is
+   * what the dedupe script is for.
+   */
+  private async assertNoActiveCopy(
+    schoolId: string,
+    fee: FeeStructureIdentityFields | (Omit<FeeStructureEntity, 'effectiveTo'> & { effectiveTo?: string | null }),
+    selfId: string | null,
+    context: RequestContext,
+  ): Promise<void> {
+    const identity = feeStructureIdentityKey({ ...fee, schoolId, effectiveTo: fee.effectiveTo ?? undefined });
+    const copy = (await this.listActiveForYear(schoolId, fee.academicYear, context)).find(
+      (fs) => fs.feeStructureId !== selfId && feeStructureIdentityKey(fs) === identity,
+    );
+    if (copy) {
+      throw new ConflictException({
+        code: FinanceErrors.FEE_STRUCTURE_DUPLICATE,
+        message:
+          `An active fee structure "${copy.name}" with the same year, type, amount, frequency, ` +
+          `grades, enrollment types, tax and dates already exists. Use it, or change one of those fields.`,
+        existingFeeStructureId: copy.feeStructureId,
+      });
+    }
   }
 
   async getVersionHistory(
@@ -518,22 +637,13 @@ export class FeeStructuresService {
       context.tenantId,
       entityKey,
     );
-    if (!entity) {
+    if (!entity || entity.deletedAt) {
       throw new NotFoundException(`Fee structure ${feeStructureId} not found`);
     }
 
-    const parentId = entity.versionParentId || entity.feeStructureId;
-
-    // Query all fee structures under this school and filter by version chain
-    const result = await this.dynamoDBClient.query<FeeStructureEntity>(
-      client,
-      context.tenantId,
-      `FEE_STRUCTURE#${schoolId}#`,
-      'entityType = :et AND (versionParentId = :parentId OR feeStructureId = :parentId)',
-      { ':et': 'FEE_STRUCTURE', ':parentId': parentId },
-    );
-
-    return result.items
+    // Deleted versions are left out for the same reason get() 404s them.
+    return (await this.readVersionChain(schoolId, entity, context))
+      .filter((v) => !v.deletedAt)
       .sort((a, b) => a.version - b.version)
       .map(feeStructureEntityToDto);
   }
