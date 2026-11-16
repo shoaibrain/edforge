@@ -72,6 +72,7 @@ import type {
   BillingAgreement,
   BillingAgreementDetail,
   BillingAgreementListCounts,
+  BillingAgreementListItem,
   StudentAgreementSummaryItem,
   StudentAgreementSummaryResponse,
   CreateBillingAgreementDto,
@@ -479,7 +480,7 @@ export class AgreementsService {
       cursor?: string;
     } = {},
   ): Promise<{
-    items: BillingAgreement[];
+    items: BillingAgreementListItem[];
     lastEvaluatedKey?: string;
     hasMore: boolean;
     partial?: boolean;
@@ -533,11 +534,75 @@ export class AgreementsService {
       cursor: options.cursor,
     });
 
-    return {
-      ...result,
-      items: result.items.map((entity) => billingAgreementEntityToDto(entity)),
-      ...(await counts()),
-    };
+    const [items, summary] = await Promise.all([this.listRows(client, schoolId, result.items, context), counts()]);
+    return { ...result, items, ...summary };
+  }
+
+  /**
+   * The list page's rows: each agreement with its students' names and, once
+   * it has priced invoices, what its chain billed, collected and is still
+   * owed, with the same per-invoice arithmetic as the detail read. One roster
+   * read per page; a draft has never priced an invoice and a superseded
+   * version's invoices belong to its successor, so neither reads invoices.
+   */
+  private async listRows(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    schoolId: string,
+    entities: BillingAgreementEntity[],
+    context: RequestContext,
+  ): Promise<BillingAgreementListItem[]> {
+    if (entities.length === 0) return [];
+    // Names are a convenience on the list: a roster outage leaves them out, never the list.
+    const rosterRead = Promise.resolve()
+      .then(() => this.identityClient.getStudentDirectoryBySchool(schoolId, context))
+      .catch((err) => {
+        this.logger.warn(`Agreement list: student directory unavailable, names left out: ${(err as Error)?.message}`);
+        return new Map() as Awaited<ReturnType<IdentityClientService['getStudentDirectoryBySchool']>>;
+      });
+    const [roster, known] = await Promise.all([
+      rosterRead,
+      searchableStudents(() => rosterRead, this.dynamoDBClient, client, context.tenantId, schoolId),
+    ]);
+    const today = await this.schoolToday(context);
+
+    return Promise.all(entities.map(async (entity) => {
+      const studentNames = entity.studentIds.map((studentId) => {
+        const name = (roster.get(studentId) ?? known.get(studentId))?.fullName;
+        return name ? { studentId, name } : { studentId };
+      });
+      const dto: BillingAgreementListItem = { ...billingAgreementEntityToDto(entity), studentNames };
+      // A superseded version shares its chain's invoices with the version that
+      // replaced it; the figures go on the current version only, as in the student summary.
+      if (entity.status === 'draft' || entity.status === 'superseded') return dto;
+
+      const chainId = agreementChainIdOf(entity);
+      let billed = 0;
+      let collected = 0;
+      let outstanding = 0;
+      let lateInvoiceCount = 0;
+      for (const studentId of entity.studentIds) {
+        const invoices = await this.queryStudentInvoicesExhaustive(
+          client,
+          studentId,
+          'schoolId = :schoolId AND agreementChainId = :chainId',
+          { ':schoolId': schoolId, ':chainId': chainId },
+          undefined,
+          context,
+        );
+        for (const invoice of invoices.filter((inv) => billedByChain(inv, chainId))) {
+          const figures = agreementInvoiceFigures(invoice);
+          billed += figures.share;
+          collected += figures.paid;
+          outstanding += figures.outstanding;
+          if (figures.outstanding > 0 && isInvoiceOverdue(invoice, today)) lateInvoiceCount += 1;
+        }
+      }
+      if (billed === 0) return dto;
+      return {
+        ...dto,
+        figures: { billed: round2(billed), collected: round2(collected), outstanding: round2(outstanding), lateInvoiceCount },
+      };
+    }));
   }
 
   /**
