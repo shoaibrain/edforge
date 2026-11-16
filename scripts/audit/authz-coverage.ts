@@ -149,20 +149,36 @@ function joinPath(prefix: string, sub: string): string {
   return p;
 }
 
+/**
+ * Each authz decorator is only metadata: it is enforced by its own guard, and
+ * no authz guard is registered globally (identity's only APP_GUARD is
+ * SessionRevokedGuard). A decorator without its guard is NOT enforced — the
+ * SEC-02 gap that let `POST /roles/backfill-from-staff` look authorized.
+ */
+const DECORATOR_GUARD: Record<string, string> = {
+  RequirePermission: 'PermissionGuard',
+  RequireGlobalRole: 'GlobalRoleGuard',
+  RequireIemisPermission: 'IemisPermissionGuard',
+};
+
 function classify(guards: string[], authzDecorators: string[]): { classification: Classification; note?: string } {
   const hasAuthn = guards.some((g) => AUTHN_GUARDS.has(g));
   const hasSelfEnforcing = guards.some((g) => SELF_ENFORCING_AUTHZ_GUARDS.has(g));
-  const hasAuthzDecorator = authzDecorators.length > 0;
+  const enforcedDecorators = authzDecorators.filter((d) => guards.includes(DECORATOR_GUARD[d]));
+  const unguardedDecorators = authzDecorators.filter((d) => !guards.includes(DECORATOR_GUARD[d]));
   const hasPermGuardNoDecorator =
-    (guards.includes('PermissionGuard') || guards.includes('GlobalRoleGuard')) && !hasAuthzDecorator;
+    (guards.includes('PermissionGuard') || guards.includes('GlobalRoleGuard')) && authzDecorators.length === 0;
 
   if (guards.includes('InternalApiKeyGuard')) return { classification: 'internal' };
-  if (hasAuthzDecorator || hasSelfEnforcing) return { classification: 'authz' };
+  if (enforcedDecorators.length > 0 || hasSelfEnforcing) return { classification: 'authz' };
   if (hasAuthn) {
-    return {
-      classification: 'authn-only',
-      note: hasPermGuardNoDecorator ? 'authz guard present but NO @RequirePermission (no-op)' : undefined,
-    };
+    let note: string | undefined;
+    if (unguardedDecorators.length > 0) {
+      note = unguardedDecorators.map((d) => `@${d} without ${DECORATOR_GUARD[d]} (decorator alone is not enforced)`).join('; ');
+    } else if (hasPermGuardNoDecorator) {
+      note = 'authz guard present but NO @RequirePermission (no-op)';
+    }
+    return { classification: 'authn-only', note };
   }
   return { classification: 'public' };
 }
@@ -486,6 +502,19 @@ function selfTest(): number {
       @Get('staff')
       @UseGuards(StaffReadGuard)
       staffRead() {}                    // authz — self-enforcing staff-read guard
+
+      @Post('backfill')
+      @RequireGlobalRole('TenantAdmin')
+      backfillNoGuard() {}              // authn-only — decorator without GlobalRoleGuard (SEC-02)
+
+      @Put('perm-no-guard')
+      @RequirePermission({ resource: 'students', action: 'edit' })
+      permNoGuard() {}                  // authn-only — decorator without PermissionGuard
+
+      @Post('admin')
+      @UseGuards(GlobalRoleGuard)
+      @RequireGlobalRole('TenantAdmin')
+      adminGuarded() {}                 // authz — decorator with its guard
     }
 
     @Controller('public-thing')
@@ -504,7 +533,11 @@ function selfTest(): number {
     ['new-expression self-enforcing guard → authz', by('PATCH /demo/iemis')?.classification === 'authz'],
     ['StaffReadGuard self-enforcing → authz', by('GET /demo/staff')?.classification === 'authz'],
     ['public', by('GET /public-thing/health')?.classification === 'public'],
-    ['route count', routes.length === 7],
+    ['decorator without its guard → authn-only (SEC-02)', by('POST /demo/backfill')?.classification === 'authn-only'],
+    ['decorator-without-guard note names the missing guard', by('POST /demo/backfill')?.note?.includes('GlobalRoleGuard') === true],
+    ['RequirePermission without PermissionGuard → authn-only', by('PUT /demo/perm-no-guard')?.classification === 'authn-only'],
+    ['RequireGlobalRole with GlobalRoleGuard → authz', by('POST /demo/admin')?.classification === 'authz'],
+    ['route count', routes.length === 10],
     ['permission literal parsed', by('GET /demo/:id')?.permission?.action === 'view'],
   ];
 
