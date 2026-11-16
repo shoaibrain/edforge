@@ -23,6 +23,12 @@
 | `LC/` | `server/lib/bootstrap-template/lambda/tenant-lifecycle/` |
 | `FE/` | `edforge-saas-frontend/` |
 
+**Revision 2 — delivery workflow.** The unit of delivery is the sprint:
+- ticket branches merge into a sprint branch named after the sprint, in both repos;
+- each sprint ships in one deployment, run by a separate deployer agent that works from GitHub (§0.1, §0.5);
+- a design consult with the UI/UX designer precedes every frontend wave (§0.6a);
+- removals that must wait until their callers have moved off now ride the next sprint's deploy: `/internal/*` routes → 4.B14, dead auth endpoints → 10.B06, authorizer enforcement → 10.B07.
+
 **Review history:** a reviewer subagent read the first draft against the audit, the walkthrough and the source. Its corrections are folded in. The main changes:
 - reuse the existing test harnesses;
 - runtime flags instead of stack deploys;
@@ -42,26 +48,52 @@
 
 ## 0. How this plan works
 
-### 0.1 Slices: backend first, production together
-Each sprint is one **vertical slice** with three steps:
+### 0.1 Delivery workflow: one sprint, one deployment
+**The unit of delivery is the sprint, not the ticket.** Every ticket is built on its own feature branch and reviewed on its own. All of a sprint's tickets collect on one **sprint branch**, and the sprint ships as a whole in one deployment.
 
 ```
- BE wave                              FE wave                               Release
- ─────────────────────────────────    ──────────────────────────────────    ─────────────────────────────
- atomic BE tickets, one PR each   →   atomic FE tickets, one PR each     →  runtime flags → on/enforce
- deploy PR → local gates →            built against the LIVE API            + FE promoted to production
- drift gate → prod cdk diff →         → Vercel Preview → Playwright         in the same window
- scripts/deploy.sh                    (mocked + preview personas)           → persona smoke → 30-min watch
- → behaviour dark / off / warn        → DESIGN REVIEW GATE                  → sanitized report in
- → core:smoke (no regressions)                                                 docs/deploys/INDEX.md
+ Kickoff                 BE wave                    Design consult (parallel)    FE wave                    Release
+ ──────────────────      ───────────────────────    ─────────────────────────    ───────────────────────    ─────────────────────────────
+ sprint branches cut  →  ticket branch → PR into →  designer gets the API     →  ticket branch → PR into →  deployer: deploy PR, BE stacks
+ from origin/main in     the BE sprint branch       contract + affected          the FE sprint branch       in one run (already dark),
+ both repos; ticket      (one PR per ticket)        screens/states; returns      built against the LIVE     FE promoted, flags flipped,
+ issues cut as        →  BE sprint deploy (DARK)    a signed-off design;         dark API → Vercel          persona smoke, 30-min watch,
+ sub-issues              flags off/warn             FE tickets revised to it     Preview → design review    sanitized report → owner merges
 ```
 
-1. **Backend first.** The BE wave is implemented, tested and **deployed dark** before FE work starts on it. Dark means additive fields, routes no client calls yet, or behaviour behind a runtime flag in `off` or `warn`. This proves the contracts against a running service.
-2. **Production together.** User-visible behaviour turns on in one release step: the BE runtime flag moves to `on` or `enforce`, and the matching FE build is promoted from Vercel Preview. Because flags are runtime values (§0.4), a flip or rollback needs no stack deploy.
-3. **Every tightening starts in `warn`.** This covers any refusal a legitimate caller could hit, including service-to-service calls. A tightening moves to `enforce` only after its warn metric shows zero unexpected callers for the stated window.
+**Branches and pull requests**
+| Item | Rule |
+|---|---|
+| Sprint branch | `sprint/core-s<N>-<slug>` (names in §0.8). Cut from `origin/main` at kickoff, in **both** repos, with the same name. |
+| Ticket branch | `core/s<N>/<ticket-id>-<slug>`, for example `core/s1/1.B03-families-staff-only`. Cut from the sprint branch. |
+| Ticket PR | Ticket branch → **sprint branch**. Title `CORE-<id>: <summary>`; body `Closes <ticket issue>`. Reviewed and merged one at a time. It never targets `main`. |
+| Keeping current | Merge `main` into the sprint branch regularly, and always right before the deploy PR. Other work (Finance) keeps landing on `main`. |
+| Deploy PR | `deploy(core): Sprint <N> — <slice>`, sprint branch → `main`, opened by the deployer (§0.5). One per repo per sprint. The owner merges. |
+| After merge | The deployer closes the ticket PRs and issues with "merged via #N" and closes the sprint issue. |
+
+**Tracking**
+- Each repo has one **sprint issue** per sprint (umbrella, with the ticket checklist) and one **tracker**.
+- At kickoff, each checklist item in the sprint issue becomes a **ticket issue**, attached as a GitHub sub-issue. Ticket issues are cut per sprint, not all up front, because tickets are refined as earlier sprints land and after the design consult.
+
+**Order inside a sprint**
+1. **BE wave.** All backend tickets merge into the backend sprint branch.
+2. **BE sprint deploy, dark.** One deploy of the backend sprint branch with every new behaviour **dark**: additive fields, routes no client calls yet, or runtime flags in `off`/`warn`. This proves the contracts against the running service before any UI depends on them.
+3. **Design consult** (§0.6a), which starts in parallel with the BE wave, because it needs only the API contract.
+4. **FE wave.** Starts when the dark deploy is live **and** the design is signed off. Frontend tickets merge into the frontend sprint branch, built and checked on Vercel Preview against the live API, and end with the design review (§0.6b).
+5. **Release.** The FE sprint build goes to production and the sprint's flags flip, in the same window. Users see the sprint arrive at once.
+
+If FE work finds a backend defect, the fix is a ticket PR into the backend sprint branch plus a patch deploy. That is the exception, not the routine.
+
+**One deployment per sprint — what that implies**
+- **Staging inside a sprint is done with runtime flags (§0.4), not extra deploys.** "Warn first, then enforce" is a flag change after the deploy. It may run into the next sprint as a carry-over item, and needs no release.
+- **Anything that must wait until callers have moved off goes into the next sprint's deploy.** That covers route and endpoint removals, flag removals (`B99` tickets) and dropping old keys.
+- **A sprint that touches several stacks deploys them in one run, in a fixed order:** `tenant-template-stack-basic` → `shared-infra-stack` (routes, CORS, authorizer) → `controlplane-stack`. A route addition is safe in this order because the handler is live before the route.
+- **Sprints deploy strictly one at a time.** Implementation of sprint N+1 may start on its own sprint branch while sprint N is being released. Before N+1's deploy PR, `main` (now containing N) is merged into it.
+
+**Every tightening starts in `warn`.** This covers any refusal a legitimate caller could hit, including service-to-service calls. A tightening moves to `enforce` only after its warn metric shows zero unexpected callers for the stated window.
 
 ### 0.2 Definition of done for every ticket
-A ticket is **one PR, one concern**. It must:
+A ticket is **one ticket branch, one PR into the sprint branch, one concern**. It must:
 1. carry its own tests (unit, role-table, integration, vitest or Playwright), or a named non-test validation (script output, `cdk diff`, CDK assertion, signed document, screenshot set) where tests do not apply;
 2. pass the local gates for its repo (§0.3), with sanitized gate output pasted on the PR — GitHub Actions minutes are exhausted, so this is the evidence until CI returns (13.G05);
 3. update in the same PR:
@@ -117,16 +149,65 @@ Flags live in **one SSM parameter per service**: `/edforge/<env>/core-flags/<ser
 | `lifecycleRevoke` | identity | off · on | 6.B04 | 7.B99 |
 | `sessionRevoke` | identity | off · on | 9.B01 | 10.B99 |
 
-### 0.5 Release step (every sprint)
-1. **Drift gate.** Run `git log <last-deployed-sha>..HEAD -- server/application server/lib` and the prod `cdk diff`. List every function and resource that will change. If a **Finance** function changes because of a Finance PR merged but not yet deployed, get the Finance owner's sign-off on the release PR, or deploy Finance's change first in its own release. (`deploy.sh` builds every function from the worktree.)
-2. **BE deploy** through `scripts/deploy.sh`, with every flag at its dark value.
-3. **`npm run core:smoke`** against the internal-dev tenant with the synthetic personas. This must show no regressions against `expected.json`.
-4. **FE wave** on Vercel Preview, then the **design review gate** (§0.6).
-5. **Flip flags and promote FE together.** Re-run `core:smoke` and the Finance read subset (`finance-term-rehearsal.ts` reads), then hold a 30-minute watch on Lambda Errors and the IAM metrics (10.B03).
-6. **Sanitized report** in `docs/deploys/INDEX.md`, then `npm run lint:deploy-evidence`.
+### 0.5 Sprint deployment — handoff to the deployer
+The deployer is a separate agent running under a different Claude account with access to the source and the deploy tools. It has **no access to this planning session**, so the handoff happens entirely on GitHub.
+- The backend sprint issue's **Release** section is the deployer's runbook.
+- The ticket PRs, flags and smoke expectations it relies on are all in the repo.
+- Nothing the deployer needs lives only in a chat.
 
-### 0.6 Design review gate (every FE wave: `…F-DR` ticket)
-Runs before the FE build is promoted.
+**Handoff (implementation side) — the sprint is ready to deploy when:**
+1. every ticket issue in the sprint is closed by a PR merged into the sprint branch;
+2. the sprint issue's checklist is ticked, and its Release section lists:
+   - the stacks to deploy, in order;
+   - the flags and their dark values;
+   - the owner-approved scripts (backfills, repairs) with their dry-run commands;
+   - the flips and their watch windows;
+   - the carry-over items from the previous sprint;
+3. `core-iam-smoke.expected.json` on the sprint branch reflects the sprint's dark state (no user-visible change yet), plus a second expectations block for the post-flip state;
+4. a comment on the sprint issue says "ready for deploy", naming the sprint branches in both repos.
+
+**Deployment (deployer side) — two phases**
+
+*Phase A — backend dark deploy (end of the BE wave):*
+1. Merge `main` into the backend sprint branch. Open `deploy(core): Sprint <N> — <slice>` → `main`.
+2. Run the local gates (§0.3) on the sprint branch; paste the sanitized output on the deploy PR.
+3. **Drift gate.** Run `git log <last-deployed-sha>..HEAD -- server/application server/lib` and the prod `cdk diff` for every stack in the run. List every function and resource that will change.
+   - If a **Finance** function changes because of a Finance PR merged but not yet deployed, get the Finance owner's sign-off on the deploy PR first.
+   - `deploy.sh` builds every function from the worktree.
+   - A Cognito user-pool **replacement** in any diff stops the deploy.
+4. Deploy through `scripts/deploy.sh`, stacks in the order listed (§0.1). Every flag stays at its dark value.
+5. Run `npm run core:smoke`. It must match the dark expectations; any difference is a stop.
+6. Post a sanitized dark-deploy report on the deploy PR. **The deploy PR stays open:** the FE wave builds against this live API.
+
+*Phase B — release (end of the FE wave, after the design review passes):*
+1. Merge `main` into the FE sprint branch; open the FE deploy PR; promote the build to production through Vercel.
+2. Run the owner-approved scripts in the order listed (dry-run first; the sanitized counts go on the PR).
+3. Flip the sprint's flags in SSM as listed. Each flip is recorded on the PR with the time.
+4. Run `npm run core:smoke` against the post-flip expectations, plus the Finance read subset (`finance-term-rehearsal.ts` reads). Hold a 30-minute watch on Lambda Errors and the IAM metrics (10.B03).
+5. Add a sanitized report to `docs/deploys/INDEX.md` and run `npm run lint:deploy-evidence`.
+6. The owner merges both deploy PRs. The deployer closes the ticket PRs and issues as "merged via #N", closes the sprint issue, and opens the **carry-over** items (later `enforce` flips, watch windows) as a checklist on the next sprint's issue.
+
+**Patch deploys.** A backend fix found during the FE wave: ticket PR into the backend sprint branch, then Phase A steps 2–5 again on the same open deploy PR.
+
+**Rollback.** In order of preference:
+1. flip the flag back (SSM, about 60 s);
+2. revert the deploy PR and redeploy the previous `main`;
+3. a compensating script named in the ticket.
+
+### 0.6a Design consult (every FE wave: `…F-DC` ticket, first)
+Runs **before any FE ticket starts**, and in parallel with the BE wave.
+- **Who:** the UI/UX designer, with the FE implementer.
+- **What the designer gets:**
+  - the API contract the sprint's BE wave delivers: fields, statuses, error codes, permissions per persona (the shared-types changes in `S·B00` and the BE ticket text);
+  - the screens and personas affected;
+  - the states each screen must handle (loading, 403, 5xx, empty, data, plus the sprint's domain states, for example link status);
+  - today's screenshots (the 0.F04 baseline);
+  - the walkthrough findings the sprint fixes.
+- **Output:** a signed-off design spec or mockups, attached to the FE sprint issue, plus any changes to the FE ticket list (tickets added, split or rewritten). **The FE ticket list in this plan is provisional until the consult signs off.**
+- **Gate:** FE implementation starts only when the design is signed off **and** the BE dark deploy is live.
+
+### 0.6b Design review gate (every FE wave: `…F-DR` ticket, last)
+Runs before the FE build is promoted, and checks the build against the design agreed in the consult.
 - **Command:** the owner's `/design…` review pass (exact command name to confirm), plus the CLAUDE.md route→component trace and a `npm run dev:shell` visual check.
 - **Inputs:**
   - the Vercel Preview URL;
@@ -168,7 +249,25 @@ Runs before the FE build is promoted.
 | S12 | UI truth, accessibility, i18n | Counts agree across pages; no dead links or mock screens; IAM screens pass axe and render in `ne` | UX-03, 06, 14..21 |
 | S13 | Data hygiene and production gate | Reconciliation at zero for 14 days; runbook and security report signed | DATA-05, 06, 08, 09, 12, 13; SEC-18; XM-07 |
 
-**Ordering.**
+**Sprint branches** (the same name in both repos):
+| Sprint | Branch |
+|---|---|
+| S0 | `sprint/core-s0-delivery-runway` |
+| S1 | `sprint/core-s1-stop-the-leaks` |
+| S2 | `sprint/core-s2-read-scope` |
+| S3 | `sprint/core-s3-write-binding` |
+| S4 | `sprint/core-s4-roles-and-audit` |
+| S5 | `sprint/core-s5-guardian-link-portal` |
+| S6 | `sprint/core-s6-staff-lifecycle` |
+| S7 | `sprint/core-s7-staff-logins-directory` |
+| S8 | `sprint/core-s8-accounts-invites-sessions` |
+| S9 | `sprint/core-s9-revocation-signin` |
+| S10 | `sprint/core-s10-timeline-observability` |
+| S11 | `sprint/core-s11-relationship-lifecycle` |
+| S12 | `sprint/core-s12-ui-truth-a11y-i18n` |
+| S13 | `sprint/core-s13-data-hygiene-gate` |
+
+**Ordering.** Implementation dependencies are below. Deployments are strictly one sprint at a time.
 - S0 → S1 → S2 → S3 → S4 run strictly in order.
 - S5 and S6 both need S4's grants model; S6 also needs S5's outbox (5.B00).
 - S7 follows S6. S8 follows S7. S9 follows S8, because revocation reuses S8's session keys.
@@ -296,10 +395,10 @@ Runs before the FE build is promoted.
 - **Validation:** a screenshot set of today's IAM screens per persona (synthetic data only), stored as a ticket attachment or under `FE/e2e/baselines/core/`.
 
 ### Release S0
-**CORE-0.R**
-- Deploy `tenant-template-stack-basic` (0.B04 flags and IAM, 0.B05 bundles) after the drift gate.
-- Owner runs the seeder, then the smoke baseline, then reconciliation; counts are recorded.
-- 0.B10 and 0.B11 are signed.
+**CORE-0.R** *(no FE wave)*
+- **Phase A (deploy):** after the drift gate, deploy `tenant-template-stack-basic`: 0.B04 flags, SSM parameters and IAM; 0.B05 deterministic bundles.
+- **Operations (owner-approved):** run the seeder (0.B06), the `core:smoke` baseline (0.B07) and reconciliation (0.B09), and record the counts in §Baseline. 0.B10 decisions and 0.B11 diagnosis signed.
+- **No flips.**
 
 ---
 
@@ -315,6 +414,10 @@ Runs before the FE build is promoted.
 Also: an integration test shows the provisioner refusing a foreign-tenant email, and terminating staff from the profile succeeds.
 
 ### FE wave first (compatibility)
+**CORE-1.F-DC · Design consult (before any FE ticket starts)** — §0.6a. The designer gets this sprint's API contract (1.B00 types where present, plus the BE ticket text), the affected screens and personas, the states to handle, and the 0.F04 baseline screenshots.
+- **Output:** a signed-off design attached to the FE sprint issue; FE tickets below added, split or rewritten to match.
+- **Validation:** designer sign-off recorded on the FE sprint issue.
+
 **CORE-1.F02 · Family tab handles 403** *(promoted before the 1.B03 flag flip)*
 - **Files:** `FE/apps/academics/src/components/students/profile/FamilyTab.tsx`.
 - **Change:** a 403 shows "Family details are visible to school staff", not an error or an empty state.
@@ -417,13 +520,15 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 
 ### Release S1
 **CORE-1.R**
-1. Promote 1.F02.
-2. Deploy `tenant-template-stack-basic` (1.B01–B08, B11, B12) with flags `warn`, after the drift gate.
-3. Watch the warn metrics for 24 h, expecting zero unexpected callers.
-4. Deploy `controlplane-stack` (1.B09, B10).
-5. Flip the S1 flags to `enforce`.
-6. Promote 1.F01.
-7. `core:smoke`, including the billing probe.
+- **Phase A, one run:** `tenant-template-stack-basic` (1.B01–B08, B11, B12), then `controlplane-stack` (1.B09, B10).
+  - Flags `familiesStaffOnly`, `exportStaffOnly`, `studentRecordSchoolBinding` and `roleReadScope` are at `warn`.
+  - Live at deploy, because those routes have no legitimate non-admin caller: 1.B01, 1.B02, 1.B07, 1.B09, 1.B10.
+  - `core:smoke` must match the dark expectations, including the billing probe for the dual-key change.
+- **Phase B:**
+  1. Promote the FE sprint build (1.F02, 1.F01).
+  2. After 24 h of warn metrics with zero unexpected callers, flip the four flags to `enforce`.
+  3. `core:smoke` against the post-flip expectations.
+- **Carry-over:** none expected.
 
 ---
 
@@ -486,6 +591,10 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 - **Release:** enforced only after 2.F01 is promoted.
 
 ### FE wave
+**CORE-2.F-DC · Design consult (before any FE ticket starts)** — §0.6a. The designer gets this sprint's API contract (2.B00 types where present, plus the BE ticket text), the affected screens and personas, the states to handle, and the 0.F04 baseline screenshots.
+- **Output:** a signed-off design attached to the FE sprint issue; FE tickets below added, split or rewritten to match.
+- **Validation:** designer sign-off recorded on the FE sprint issue.
+
 **CORE-2.F00 · Pin bump for 2.B00 types** — pins in the people and academics apps; typecheck.
 
 **CORE-2.F01 · Route guards for staff-only modules**
@@ -510,9 +619,11 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 
 ### Release S2
 **CORE-2.R**
-- Run the drift gate, then deploy BE with flags `warn`.
-- Watch for 7 days. Promote FE, then flip all S2 flags to `enforce`.
-- `core:smoke`.
+- **Phase A:** `tenant-template-stack-basic`, with the S2 flags at `warn`. 2.B99 removes the S1 flags; it needs them at `enforce` in production.
+- **Phase B:**
+  1. Promote the FE sprint build; 2.F01 route guards must be live before `academicAggregatesStaffOnly` is enforced.
+  2. Flip the S2 flags to `enforce` once their 7-day warn window shows zero unexpected callers.
+- **Carry-over:** any flip whose window has not elapsed at release goes onto the S3 sprint issue as a carry-over item. It is a flag change, not a deploy.
 
 **CORE-2.B99 · Remove the S1 flags** — the code paths become unconditional. Tests: the specs from the S1 tickets, without flag rows.
 
@@ -526,7 +637,7 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 - a Principal at school A editing a school-B student → 403;
 - `link-guardian` with an unknown user → 400;
 - a peer Principal mutating a Principal → `DELEGATION_DENIED`;
-- `/internal/*` on API-B → 403 Missing Authentication Token, while enrollment billing still fires.
+- enrollment billing fires through the new transport, with nothing calling `/internal/*` (route removal is 4.B14, in S4's deploy).
 
 ### BE wave
 **CORE-3.B01 · Student writes bound to the guard school (flag `studentWriteSchoolBinding`)**
@@ -569,11 +680,6 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 **CORE-3.B07 · finance → identity academic-years call moves off `/internal/*`** — Tests: finance integration.
 **CORE-3.B08 · finance → academics enrollment-types call moves off `/internal/*`** — Tests: finance integration.
 
-**CORE-3.B09 · Remove the `/internal/*` routes from API-B**
-- **Files:** `tenant-api-prod.json`, `route-map.json`, `openapi:generate`.
-- **Deploy:** `shared-infra-stack`, after 3.B06–B08 are live.
-- **Validation:** smoke → 403 Missing Authentication Token.
-
 **CORE-3.B10 · Internal controllers take the tenant from a signed claim**
 - **Finding:** XM-06.
 - **Files:** internal controllers in identity, academics and finance.
@@ -588,6 +694,10 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 - **Tests:** the old key → 401.
 
 ### FE wave
+**CORE-3.F-DC · Design consult (before any FE ticket starts)** — §0.6a. The designer gets this sprint's API contract (3.B00 types where present, plus the BE ticket text), the affected screens and personas, the states to handle, and the 0.F04 baseline screenshots.
+- **Output:** a signed-off design attached to the FE sprint issue; FE tickets below added, split or rewritten to match.
+- **Validation:** designer sign-off recorded on the FE sprint issue.
+
 **CORE-3.F01 · A `SCHOOL_MISMATCH` or 403 on a student edit shows a clear message** — Files: student edit forms. Tests: vitest.
 
 **CORE-3.F02 · Role-assignment errors show `DELEGATION_DENIED` reasons** — Files: `AssignUserModal.tsx`. Tests: vitest.
@@ -596,13 +706,14 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 
 ### Release S3
 **CORE-3.R**
-1. Run the drift gate.
-2. Deploy `tenant-template` with flags `warn`.
-3. Move the callers (3.B06–B08), then smoke billing.
-4. Deploy `shared-infra-stack` (3.B09).
-5. Watch for 7 days.
-6. Flip flags to `enforce` and promote FE.
-7. Remove the previous key (3.B12) in the next deploy.
+- **Phase A:** `tenant-template-stack-basic` (3.B01–B08, B10–B12; 3.B99 removes the S2 flags).
+  - The callers move to the new transport in this run (3.B06–B08).
+  - 3.B12 drops the previous internal key; S1's dual-key release has been live for a full release.
+  - `core:smoke`, including the positive billing probe. Flags `studentWriteSchoolBinding` and `delegationGuard` are at `warn`.
+- **Phase B:** promote the FE sprint build; flip both flags to `enforce` after the 7-day window.
+- **Carry-over:**
+  - `enforce` flips not yet due;
+  - removing the `/internal/*` routes is 4.B14, in S4's deploy.
 
 **CORE-3.B99 · Remove the S2 flags.**
 
@@ -617,6 +728,7 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 - ending the Teacher's employment leaves `[Parent]`;
 - `GET /audit/people?userId=` lists both changes;
 - signed in as a Teacher, "Add Staff Member" and "Add Student" are gone.
+- `/internal/*` on API-B → 403 Missing Authentication Token (4.B14).
 
 ### BE wave
 **CORE-4.B00 · Shared types: `grants[]`, the permissions union, audit rows, role defaults** — publish and pin bumps.
@@ -676,7 +788,16 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 - **Filters:** `userId`, `staffId`, `studentId`, date range, cursor.
 - **Tests:** role table; pagination.
 
+
+**CORE-4.B14 · Remove the `/internal/*` routes from API-B** *(moved from S3: callers moved off in S3's deploy)*
+- **Files:** `tenant-api-prod.json`, `route-map.json`, `openapi:generate`.
+- **Deploy:** `shared-infra-stack`, in S4's run. The callers moved off in S3 (3.B06–B08), which must have run in production for one full release.
+- **Validation:** smoke → 403 Missing Authentication Token.
 ### FE wave
+**CORE-4.F-DC · Design consult (before any FE ticket starts)** — §0.6a. The designer gets this sprint's API contract (4.B00 types where present, plus the BE ticket text), the affected screens and personas, the states to handle, and the 0.F04 baseline screenshots.
+- **Output:** a signed-off design attached to the FE sprint issue; FE tickets below added, split or rewritten to match.
+- **Validation:** designer sign-off recorded on the FE sprint issue.
+
 **CORE-4.F00 · Pin bump.**
 
 **CORE-4.F01 · Permission provider from `/users/me/permissions`**
@@ -703,11 +824,12 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 
 ### Release S4
 **CORE-4.R**
-1. Publish shared types (owner).
-2. Run the drift gate.
-3. Deploy BE with `grantsWrite=dual`, then deploy shared-infra (4.B08).
-4. Watch for 7 days with `identity-roles-consistency.ts` showing no new collapsed rows.
-5. Set `grantsWrite=on` and promote FE.
+- **Before Phase A:** the owner publishes `@aibrains/shared-types` (4.B00).
+- **Phase A:** `tenant-template-stack-basic`, then `shared-infra-stack` (4.B08 CORS, 4.B14 `/internal/*` route removal). `grantsWrite=dual`.
+- **Phase B:**
+  1. Promote the FE sprint build.
+  2. After 7 days with `identity-roles-consistency.ts` showing no new collapsed rows, set `grantsWrite=on`.
+- **Carry-over:** the `grantsWrite=on` flip, if the window has not elapsed.
 
 **CORE-4.B99 · Remove the S3 flags.**
 
@@ -822,6 +944,10 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 - **Tests:** fixtures.
 
 ### FE wave
+**CORE-5.F-DC · Design consult (before any FE ticket starts)** — §0.6a. The designer gets this sprint's API contract (5.B00 types where present, plus the BE ticket text), the affected screens and personas, the states to handle, and the 0.F04 baseline screenshots.
+- **Output:** a signed-off design attached to the FE sprint issue; FE tickets below added, split or rewritten to match.
+- **Validation:** designer sign-off recorded on the FE sprint issue.
+
 **CORE-5.F00 · Pin bump.**
 
 **CORE-5.F01 · Link-status badge with text**
@@ -857,13 +983,16 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 
 ### Release S5
 **CORE-5.R**
-1. Publish shared types; run the drift gate.
-2. Deploy BE with `guardianLinkIndexRead=off` and `portalProvisioningMode=inline`.
-3. Backfill: dry-run, then the owner-approved run. Check R5 parity.
-4. Set both flags to `on` / `queue` and promote FE.
-5. The operator repairs the GG guardian in the UI (an owner-approved write).
-6. `core:smoke` shows the Parent's children = 1.
-7. 30-minute watch on provisioning failures and outbox age.
+- **Before Phase A:** the owner publishes shared types (5.B02).
+- **Phase A:** `tenant-template-stack-basic` (the outbox, worker, job context and EventBridge rule), then `shared-infra-stack` (new routes 5.B10, 5.B11). Flags `guardianLinkIndexRead=off` and `portalProvisioningMode=inline`.
+- **Phase B:**
+  1. Backfill (5.B04): dry-run, then the owner-approved run.
+  2. Confirm R5 parity.
+  3. Set `guardianLinkIndexRead=on` and `portalProvisioningMode=queue`.
+  4. Promote the FE sprint build.
+  5. The operator repairs the GG guardian in the UI (an owner-approved write).
+  6. `core:smoke` shows the Parent's children = 1.
+  7. 30-minute watch on provisioning failures and outbox age.
 
 **CORE-5.B99 · Remove the S4 flags** (`grantsWrite` stays `on` and the dual path is deleted).
 
@@ -934,6 +1063,10 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 - **Validation:** R3 and R6 = 0 afterwards.
 
 ### FE wave
+**CORE-6.F-DC · Design consult (before any FE ticket starts)** — §0.6a. The designer gets this sprint's API contract (6.B00 types where present, plus the BE ticket text), the affected screens and personas, the states to handle, and the 0.F04 baseline screenshots.
+- **Output:** a signed-off design attached to the FE sprint issue; FE tickets below added, split or rewritten to match.
+- **Validation:** designer sign-off recorded on the FE sprint issue.
+
 **CORE-6.F00 · Pin bump.**
 
 **CORE-6.F01 · The lifecycle modal shows the effect plan before confirming**
@@ -949,11 +1082,13 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 
 ### Release S6
 **CORE-6.R**
-1. Run the drift gate; deploy with `lifecycleRevoke=off`.
-2. Smoke the lifecycle on synthetic staff.
-3. Repair: dry-run, then the owner-approved run.
-4. Set the flag `on` and promote FE.
-5. Watch the lifecycle failure metric.
+- **Before Phase A:** publish shared types (6.B00).
+- **Phase A:** `tenant-template-stack-basic` with `lifecycleRevoke=off`. Smoke the lifecycle on synthetic staff (the dry-run plan, then a terminate on a synthetic persona).
+- **Phase B:**
+  1. Repair (6.B10): dry-run, then the owner-approved run.
+  2. Set `lifecycleRevoke=on`.
+  3. Promote the FE sprint build.
+  4. Watch the lifecycle failure metric.
 
 **CORE-6.B99 · Remove the S5 flags.**
 
@@ -1004,6 +1139,10 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 - **Tests:** integration.
 
 ### FE wave
+**CORE-7.F-DC · Design consult (before any FE ticket starts)** — §0.6a. The designer gets this sprint's API contract (7.B00 types where present, plus the BE ticket text), the affected screens and personas, the states to handle, and the 0.F04 baseline screenshots.
+- **Output:** a signed-off design attached to the FE sprint issue; FE tickets below added, split or rewritten to match.
+- **Validation:** designer sign-off recorded on the FE sprint issue.
+
 **CORE-7.F00 · Pin bump.**
 
 **CORE-7.F01 · Directory KPIs from `/staff/summary`**
@@ -1042,7 +1181,10 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 **CORE-7.F-DR · Design review** — directory, KPIs, chips, attention corner, wizard.
 
 ### Release S7
-**CORE-7.R** — drift gate → BE deploy (additive) → FE promote → `core:smoke`.
+**CORE-7.R**
+- **Before Phase A:** publish shared types (7.B00).
+- **Phase A:** `tenant-template-stack-basic`, then `shared-infra-stack` (new routes `/staff/:id/account`, `/staff/summary`). All changes are additive.
+- **Phase B:** promote the FE sprint build; `core:smoke`.
 
 ---
 
@@ -1123,6 +1265,10 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 - **Validation:** an R12 breakdown. A creation path that defaults to admin gets a fix ticket.
 
 ### FE wave
+**CORE-8.F-DC · Design consult (before any FE ticket starts)** — §0.6a. The designer gets this sprint's API contract (8.B00 types where present, plus the BE ticket text), the affected screens and personas, the states to handle, and the 0.F04 baseline screenshots.
+- **Output:** a signed-off design attached to the FE sprint issue; FE tickets below added, split or rewritten to match.
+- **Validation:** designer sign-off recorded on the FE sprint issue.
+
 **CORE-8.F00 · Pin bump.**
 
 **CORE-8.F01 · `/settings/access` linked in the settings navigation**
@@ -1160,11 +1306,13 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 
 ### Release S8
 **CORE-8.R**
-1. Publish shared types; run the drift gate.
-2. Deploy BE and the CORS change (shared-infra).
-3. R2 backfill (owner-approved).
-4. Promote FE.
-5. Smoke: invite and resend to `success+<n>@simulator.amazonses.com`; `activeSessions` stays stable across reloads.
+- **Before Phase A:** publish shared types (8.B00).
+- **Phase A:** `tenant-template-stack-basic`, then `shared-infra-stack` (CORS `Idempotency-Key`, new invitation routes).
+  - 8.B08 session upsert is live at deploy; it has no visible change beyond fewer duplicate sessions.
+- **Phase B:**
+  1. R2 backfill (8.B02), owner-approved.
+  2. Promote the FE sprint build.
+  3. Smoke: invite and resend to `success+<n>@simulator.amazonses.com`; `activeSessions` stays stable across reloads.
 
 ---
 
@@ -1210,25 +1358,16 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 - **Files:** the post-auth trigger.
 - **Tests:** unit; smoke.
 
-**CORE-9.B06 · Remove the dead `/auth/login` and the broken change-password and MFA endpoints**
-- **Finding:** SEC-11.
-- **Files:** `ID/auth/auth.controller.ts:42-53`, `ID/security/security.service.ts:211-317,1217-1224`, route files.
-- **Deploy order:** 9.F01 is promoted first.
-- **Tests:** `lint:routes`; `openapi:check`.
-
-**CORE-9.B07 · Authorizer: issuer check `enforce`; tenant-group claim check `on`**
-- **Finding:** SEC-12.
-- **Files:** the `server/lib/shared-infra` authorizer.
-- **Prerequisites:** the FIN-1.7 group backfill and a clean claims-forensics run; the Finance owner named on the PR.
-- **Tests:** `test:authorizer-py`.
-- **Validation:** `cdk diff shared-infra-stack`; a sign-in smoke for every persona.
-
 **CORE-9.B08 · Provisioner stops writing a placeholder phone number**
 - **Finding:** SEC-11.
 - **Files:** `LC/provisioner.ts:101`.
 - **Tests:** handler spec.
 
 ### FE wave
+**CORE-9.F-DC · Design consult (before any FE ticket starts)** — §0.6a. The designer gets this sprint's API contract (9.B00 types where present, plus the BE ticket text), the affected screens and personas, the states to handle, and the 0.F04 baseline screenshots.
+- **Output:** a signed-off design attached to the FE sprint issue; FE tickets below added, split or rewritten to match.
+- **Validation:** designer sign-off recorded on the FE sprint issue.
+
 **CORE-9.F01 · Change password and TOTP through Amplify**
 - **Finding:** SEC-11.
 - **Change:** `updatePassword`, `setUpTOTP`, `verifyTOTPSetup`, `updateMFAPreference`. The calls to the removed endpoints are deleted.
@@ -1255,11 +1394,14 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 
 ### Release S9
 **CORE-9.R**
-1. Promote 9.F01–F04.
-2. Run the drift gate; deploy `tenant-template` (9.B01–B06, B08) with `sessionRevoke=off`.
-3. Smoke; then set `sessionRevoke=on`.
-4. Deploy `shared-infra-stack` (9.B07).
-5. Sign-in smoke for every persona; watch 401 rates.
+- **Phase A:** `tenant-template-stack-basic` (9.B01–B05, B08) with `sessionRevoke=off`.
+  - The token-lifetime and pool changes (9.B03, 9.B04) take effect at deploy. `cdk diff` must show **no user-pool replacement**; run a sign-in smoke for every persona.
+- **Phase B:**
+  1. Promote the FE sprint build (9.F01–F05).
+  2. Set `sessionRevoke=on`.
+  3. Smoke: suspend a synthetic user, then confirm the 401s within the SLA.
+  4. Watch 401 rates.
+- **Carry-over:** removing the dead auth endpoints (10.B06) and enforcing the authorizer (10.B07) ride S10's deploy.
 
 **CORE-9.B99 · Remove the S6 flags.**
 
@@ -1298,7 +1440,24 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 - **Tests:** CDK assertion.
 - **Validation:** the first scheduled run's counts.
 
+
+**CORE-10.B06 · Remove the dead `/auth/login` and the broken change-password and MFA endpoints** *(moved from S9: the frontend stops calling them in S9)*
+- **Finding:** SEC-11.
+- **Files:** `ID/auth/auth.controller.ts:42-53`, `ID/security/security.service.ts:211-317,1217-1224`, route files.
+- **Deploy:** S10's run. 9.F01 stopped calling these endpoints when S9 was released.
+- **Tests:** `lint:routes`; `openapi:check`.
+
+**CORE-10.B07 · Authorizer: issuer check `enforce`; tenant-group claim check `on`** *(moved from S9: a CDK parameter change, so it rides the next deploy after S9's sign-in changes have settled)*
+- **Finding:** SEC-12.
+- **Files:** the `server/lib/shared-infra` authorizer.
+- **Prerequisites:** the FIN-1.7 group backfill and a clean claims-forensics run; the Finance owner named on the PR.
+- **Tests:** `test:authorizer-py`.
+- **Validation:** `cdk diff shared-infra-stack`; a sign-in smoke for every persona.
 ### FE wave
+**CORE-10.F-DC · Design consult (before any FE ticket starts)** — §0.6a. The designer gets this sprint's API contract (10.B00 types where present, plus the BE ticket text), the affected screens and personas, the states to handle, and the 0.F04 baseline screenshots.
+- **Output:** a signed-off design attached to the FE sprint issue; FE tickets below added, split or rewritten to match.
+- **Validation:** designer sign-off recorded on the FE sprint issue.
+
 **CORE-10.F00 · Pin bump.**
 
 **CORE-10.F01 · Access timeline panel on the staff profile and on Users & Access** — Tests: vitest (empty, paged, error); mocked Playwright.
@@ -1314,7 +1473,12 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 **CORE-10.F-DR · Design review** — timeline, audit log, overview activity.
 
 ### Release S10
-**CORE-10.R** — drift gate → BE and alarms → induced-failure check → FE promote.
+**CORE-10.R**
+- **Before Phase A:** publish shared types (10.B00).
+- **Phase A:** `tenant-template-stack-basic` (timeline, metrics, alarms, nightly schedule, 10.B06 handler removal), then `shared-infra-stack` (10.B06 route removal, 10.B07 authorizer enforcement).
+  - 10.B07 prerequisites: the FIN-1.7 backfill and a clean claims-forensics run; the Finance owner signs the deploy PR.
+  - Run an induced-failure check on internal-dev, then a sign-in smoke for every persona.
+- **Phase B:** promote the FE sprint build.
 
 **CORE-10.B99 · Remove the S9 flags.**
 
@@ -1368,6 +1532,10 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 - **Tests:** mapper spec.
 
 ### FE wave
+**CORE-11.F-DC · Design consult (before any FE ticket starts)** — §0.6a. The designer gets this sprint's API contract (11.B00 types where present, plus the BE ticket text), the affected screens and personas, the states to handle, and the 0.F04 baseline screenshots.
+- **Output:** a signed-off design attached to the FE sprint issue; FE tickets below added, split or rewritten to match.
+- **Validation:** designer sign-off recorded on the FE sprint issue.
+
 **CORE-11.F00 · Pin bump.**
 
 **CORE-11.F01 · Guardians page** — Tests: mocked Playwright (search, filter by link status).
@@ -1379,7 +1547,10 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 **CORE-11.F-DR · Design review** — guardians page, guardian detail, student-login action, portal siblings.
 
 ### Release S11
-**CORE-11.R** — drift gate → BE → FE promote → smoke transfer and withdrawal on the synthetic family.
+**CORE-11.R**
+- **Before Phase A:** publish shared types (11.B00).
+- **Phase A:** `tenant-template-stack-basic`, then `shared-infra-stack` (new guardian, account and family routes).
+- **Phase B:** promote the FE sprint build; smoke transfer and withdrawal on the synthetic family.
 
 ---
 
@@ -1401,6 +1572,10 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 - **Validation:** a note reconciling the finance account count against the student count.
 
 ### FE wave
+**CORE-12.F-DC · Design consult (before any FE ticket starts)** — §0.6a. The designer gets this sprint's API contract (12.B00 types where present, plus the BE ticket text), the affected screens and personas, the states to handle, and the 0.F04 baseline screenshots.
+- **Output:** a signed-off design attached to the FE sprint issue; FE tickets below added, split or rewritten to match.
+- **Validation:** designer sign-off recorded on the FE sprint issue.
+
 **CORE-12.F01 · Dashboard uses the AY-scoped sections count**
 - **Finding:** UX-20.
 - **Tests:** vitest.
@@ -1451,7 +1626,9 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 **CORE-12.F-DR · Design review** — every IAM screen in `en` and `ne`, light and dark, mobile.
 
 ### Release S12
-**CORE-12.R** — drift gate → BE → FE promote → visual baseline updated.
+**CORE-12.R**
+- **Phase A:** `tenant-template-stack-basic` (12.B01).
+- **Phase B:** promote the FE sprint build; update the visual-regression baseline.
 
 ---
 
@@ -1508,6 +1685,12 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 **CORE-13.B11 · Docs: ARCHITECTURE.md IAM section; identifiers removed from `scripts/cleanup-orphans/README.md`**
 - **Validation:** `lint:deploy-evidence` is clean.
 
+### Release S13
+**CORE-13.R** *(no FE wave)*
+- **Phase A:** `tenant-template-stack-basic`, plus `controlplane-stack` for 13.B06.
+- **Operations:** the repairs (13.B04, 13.B05) run as owner-approved scripts after the deploy.
+- **After release:** the gate tickets below.
+
 ### Gate
 **CORE-13.G01 · Test Matrix fully green** — unit, integration, contract, role-table smoke and mocked UI. Validation: the run log.
 **CORE-13.G02 · Reconciliation R1–R12 at zero, or each finding dispositioned, for 14 days** — Validation: metric history.
@@ -1540,11 +1723,11 @@ Also: an integration test shows the provisioner refusing a foreign-tenant email,
 | SEC-08 | 1.B02 |
 | SEC-09 | 2.B08 |
 | SEC-10 | 8.B08, 9.B01–B03 |
-| SEC-11 | 9.B03–B06, 9.B08, 9.F01 |
-| SEC-12 | 9.B07 |
+| SEC-11 | 9.B03–B05, 9.B08, 9.F01, 10.B06 |
+| SEC-12 | 10.B07 |
 | SEC-13 | 2.B04–B07, 2.F03 |
 | SEC-14 | 9.F02–F04 |
-| SEC-15 | 1.B11, 1.B12, 3.B05–B09, 3.B12 |
+| SEC-15 | 1.B11, 1.B12, 3.B05–B08, 3.B12, 4.B14 |
 | SEC-16 | 1.B05 |
 | SEC-17 | 2.B09 |
 | SEC-18 | 13.B09, 13.B10 |
