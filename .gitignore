@@ -37,6 +37,8 @@ cdk.out
 !/docs/deploys/INDEX.md
 # V1 platform-hardening sprint plan (drives Sprints A-D post-first-pilot).
 !/docs/platform-hardening/
+# Platform Core IAM / people audit + readiness plan (2026-11 audit epic).
+!/docs/platform-core-audit/
 # Governance-body archetype framework plan (cross-repo north-star + backend plan).
 !/docs/archetype-framework/
 # Student Attendance Domain epic (PABSON daily-first; evidence-based roadmap).
