@@ -1881,12 +1881,14 @@ describe('AgreementsService — FIN-AG.14 list counts', () => {
 });
 
 describe('AgreementsService — list rows carry names and figures', () => {
-  it("names each row's students and adds what an agreement's invoices billed, collected and still owe; a draft reads no invoices", async () => {
+  it("names each row's students and adds what an agreement's invoices billed, collected and still owe; a draft or a superseded version reads no invoices", async () => {
     const active = makeAgreementEntity({
       agreementId: 'ag-a', status: 'active', effectiveFrom: '2020-01-01', effectiveTo: '2099-12-31',
       terms: { agreementType: 'fixed_total', totalAmount: 20000, allocation: [{ studentId: STUDENT_A, amount: 12000 }, { studentId: STUDENT_B, amount: 8000 }] },
     });
     const draft = makeAgreementEntity({ agreementId: 'ag-d', status: 'draft', studentIds: [STUDENT_B], terms: { agreementType: 'fixed_total', totalAmount: 1000, allocation: [{ studentId: STUDENT_B, amount: 1000 }] } });
+    // v1 of the same chain, replaced by ag-a: its invoices are ag-a's.
+    const superseded = makeAgreementEntity({ agreementId: 'ag-v1', status: 'superseded', studentIds: [STUDENT_A] });
     const invoiceQueries: string[] = [];
     const ddb = makeMockDdb({
       queryGSI: jest.fn().mockImplementation((_c, _i, pk: string, sk: string, _op, _filter, values: any) => {
@@ -1904,7 +1906,7 @@ describe('AgreementsService — list rows carry names and figures', () => {
           }], hasMore: false });
         }
         if (sk === 'BILLING_ACCOUNT') return Promise.resolve({ items: [], hasMore: false });
-        return Promise.resolve({ items: sk.startsWith('AGREEMENT#') ? [active, draft] : [], hasMore: false });
+        return Promise.resolve({ items: sk.startsWith('AGREEMENT#') ? [active, draft, superseded] : [], hasMore: false });
       }),
     });
     const identity = makeMockIdentity({
@@ -1925,6 +1927,8 @@ describe('AgreementsService — list rows carry names and figures', () => {
     expect(byId['ag-a'].figures).toEqual({ billed: 20000, collected: 17000, outstanding: 3000, lateInvoiceCount: 1 });
     expect(byId['ag-d'].studentNames).toEqual([{ studentId: STUDENT_B, name: 'Aashik Chaudhary' }]);
     expect(byId['ag-d'].figures).toBeUndefined();
+    expect(byId['ag-v1'].studentNames).toEqual([{ studentId: STUDENT_A, name: 'Aadesh Chaudhary' }]);
+    expect(byId['ag-v1'].figures).toBeUndefined();
     expect(invoiceQueries.every((q) => q.endsWith('|ag-a'))).toBe(true);
     expect(identity.getStudentDirectoryBySchool).toHaveBeenCalledTimes(1);
   });
