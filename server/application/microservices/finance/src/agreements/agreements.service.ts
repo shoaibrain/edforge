@@ -542,8 +542,8 @@ export class AgreementsService {
    * The list page's rows: each agreement with its students' names and, once
    * it has priced invoices, what its chain billed, collected and is still
    * owed, with the same per-invoice arithmetic as the detail read. One roster
-   * read per page; a draft has never priced an invoice, so it costs no
-   * invoice reads.
+   * read per page; a draft has never priced an invoice and a superseded
+   * version's invoices belong to its successor, so neither reads invoices.
    */
   private async listRows(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
@@ -571,7 +571,9 @@ export class AgreementsService {
         return name ? { studentId, name } : { studentId };
       });
       const dto: BillingAgreementListItem = { ...billingAgreementEntityToDto(entity), studentNames };
-      if (entity.status === 'draft') return dto;
+      // A superseded version shares its chain's invoices with the version that
+      // replaced it; the figures go on the current version only, as in the student summary.
+      if (entity.status === 'draft' || entity.status === 'superseded') return dto;
 
       const chainId = agreementChainIdOf(entity);
       let billed = 0;
