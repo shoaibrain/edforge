@@ -55,9 +55,32 @@ function resolveValidGradeCodes(school: {
 /** Fields that trigger version creation instead of in-place mutation */
 const FINANCIAL_FIELDS = ['amount', 'taxRate', 'taxType'];
 
-/** Unset and null are the same; arrays and objects compare by content. */
+/**
+ * Fields in `feeStructureIdentityKey` that an update can change. Changing one
+ * on an active fee can make it a copy of another active fee.
+ */
+const IDENTITY_FIELDS = [
+  'name', 'amount', 'frequency', 'gradeLevels', 'enrollmentTypes', 'autoApplyOnEnrollment',
+  'taxRate', 'taxType', 'effectiveFrom', 'effectiveTo',
+];
+
+/**
+ * Unset, null and '' are the same; arrays compare in order, objects by content
+ * whatever their key order (DynamoDB doesn't keep map key order).
+ */
 function sameValue(a: unknown, b: unknown): boolean {
-  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+}
+
+function canonical(value: unknown): unknown {
+  if (value === undefined || value === null || value === '') return null;
+  if (Array.isArray(value)) return value.map(canonical);
+  if (typeof value === 'object') {
+    return Object.fromEntries(
+      Object.keys(value as object).sort().map((k) => [k, canonical((value as Record<string, unknown>)[k])]),
+    );
+  }
+  return value;
 }
 
 function notCurrent(feeStructureId: string, message: string): ConflictException {
@@ -362,6 +385,10 @@ export class FeeStructuresService {
       if (await this.isReplaced(schoolId, existing, context)) {
         throw notCurrent(feeStructureId, 'A newer version of this fee replaced it, so it cannot be made active again.');
       }
+    }
+
+    const activeAfter = changes.isActive ?? existing.isActive;
+    if (activeAfter && (changes.isActive === true || changedFields.some(f => IDENTITY_FIELDS.includes(f)))) {
       await this.assertNoActiveCopy(schoolId, { ...existing, ...changes }, feeStructureId, context);
     }
 
@@ -543,14 +570,30 @@ export class FeeStructuresService {
   ): Promise<FeeStructureEntity[]> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const parentId = fee.versionParentId || fee.feeStructureId;
-    const result = await this.dynamoDBClient.query<FeeStructureEntity>(
-      client,
-      context.tenantId,
-      `FEE_STRUCTURE#${schoolId}#`,
-      'entityType = :et AND (versionParentId = :parentId OR feeStructureId = :parentId)',
-      { ':et': 'FEE_STRUCTURE', ':parentId': parentId },
+    // The filter runs after DynamoDB's 1 MB page read over every fee in the
+    // school, so a chain member can sit on any page; a missed one would let a
+    // replaced version be made active next to the one that replaced it.
+    const items: FeeStructureEntity[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < CATALOG_MAX_PAGES; page++) {
+      const result = await this.dynamoDBClient.query<FeeStructureEntity>(
+        client,
+        context.tenantId,
+        `FEE_STRUCTURE#${schoolId}#`,
+        'entityType = :et AND (versionParentId = :parentId OR feeStructureId = :parentId)',
+        { ':et': 'FEE_STRUCTURE', ':parentId': parentId },
+        undefined,
+        undefined,
+        decodeCursor(cursor),
+      );
+      items.push(...result.items);
+      if (!result.lastEvaluatedKey) return items;
+      cursor = result.lastEvaluatedKey;
+    }
+    throw new Error(
+      `readVersionChain: version chain of fee structure ${fee.feeStructureId} still unfinished ` +
+        `after ${CATALOG_MAX_PAGES} pages`,
     );
-    return result.items;
   }
 
   /**
@@ -594,11 +637,13 @@ export class FeeStructuresService {
       context.tenantId,
       entityKey,
     );
-    if (!entity) {
+    if (!entity || entity.deletedAt) {
       throw new NotFoundException(`Fee structure ${feeStructureId} not found`);
     }
 
+    // Deleted versions are left out for the same reason get() 404s them.
     return (await this.readVersionChain(schoolId, entity, context))
+      .filter((v) => !v.deletedAt)
       .sort((a, b) => a.version - b.version)
       .map(feeStructureEntityToDto);
   }
