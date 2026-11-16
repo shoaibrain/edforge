@@ -26,6 +26,9 @@ import * as lambdaEventSources from "aws-cdk-lib/aws-lambda-event-sources";
 import { withApiBServiceUrls } from "../utilities/service-urls";
 import { API_B_URL_EXPORT } from "../utilities/function-names";
 import { ContainerInfo } from "../interfaces/container-info";
+
+/** Must match DEFAULT_FLAG_PARAM_PREFIX in libs/common-utils/src/runtime-flags.ts. */
+export const CORE_FLAGS_PARAM_PREFIX = "/edforge/core-flags";
 import { EcsDynamoDB } from "./ecs-dynamodb";
 import { CognitoPostAuthTrigger } from "../auth-events/cognito-post-auth-trigger";
 import * as path from "path";
@@ -876,6 +879,17 @@ export class TenantTemplateStack extends cdk.Stack {
           "dynamodb:Query",
         ],
         resources: [opts.tableArn, `${opts.tableArn}/index/*`],
+      })
+    );
+    // Platform Core runtime flags (CORE-0.B04): each service reads only its own
+    // parameter. The parameter is created by the operator on the first flip,
+    // never by this stack, so a deploy cannot reset a flipped flag.
+    const stack = cdk.Stack.of(scope);
+    opts.role.addToPolicy(
+      new iam.PolicyStatement({
+        effect: iam.Effect.ALLOW,
+        actions: ["ssm:GetParameter"],
+        resources: [`arn:aws:ssm:${stack.region}:${stack.account}:parameter${CORE_FLAGS_PARAM_PREFIX}/${opts.info.name}`],
       })
     );
     if (opts.info.name === 'academics') {
