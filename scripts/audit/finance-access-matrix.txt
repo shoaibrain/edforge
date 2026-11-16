@@ -69,6 +69,7 @@ staff GET /finance/schools/:schoolId/refunds/:id
 staff GET /finance/schools/:schoolId/student-accounts
 staff GET /finance/schools/:schoolId/student-accounts/summary
 staff GET /finance/schools/:schoolId/students/:studentId/billable-fees
+staff GET /finance/students/:studentId/agreements/summary
 
 # School configuration (no family's money)
 permission GET /finance/schools/:schoolId/agreements
