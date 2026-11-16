@@ -710,6 +710,22 @@ export type AgreementAuditEntry = z.infer<typeof agreementAuditEntrySchema>;
 // FIN-AG.15 — agreement detail (resolved students, related invoices, audit)
 // ============================================================================
 
+/**
+ * A covered student's share of this agreement and what its chain has billed
+ * them, with the same arithmetic as the student summary
+ * (`studentAgreementSummaryItemSchema`): paid and outstanding are each
+ * invoice's figures pro-rated to its agreement lines.
+ */
+export const agreementStudentProgressSchema = z.object({
+  allocation: z.number(),
+  billed: z.number(),
+  paid: z.number(),
+  outstanding: z.number(),
+  notYetBilled: z.number(),
+  invoiceCount: z.number().int().min(0),
+});
+export type AgreementStudentProgress = z.infer<typeof agreementStudentProgressSchema>;
+
 export const agreementDetailStudentSchema = z.object({
   studentId: z.string(),
   /** false: neither the school roster nor a billing account names the student; no name is shown. */
@@ -719,6 +735,7 @@ export const agreementDetailStudentSchema = z.object({
   name: z.string().optional(),
   studentNumber: z.string().optional(),
   gradeLevel: z.string().optional(),
+  progress: agreementStudentProgressSchema.optional(),
 });
 export type AgreementDetailStudent = z.infer<typeof agreementDetailStudentSchema>;
 
@@ -732,6 +749,11 @@ export const agreementRelatedInvoiceSchema = z.object({
   /** The invoice's grand total. */
   amount: z.number(),
   issuedDate: z.string(),
+  dueDate: z.string().optional(),
+  /** What the invoice still owes, all of its lines. */
+  amountDue: z.number().optional(),
+  /** The total of the invoice lines this agreement priced; the rest bills at standard rates. */
+  agreementShare: z.number().optional(),
   /** The version of the chain that priced it. */
   agreementId: z.string().optional(),
   agreementTermsVersion: z.number().int().optional(),
@@ -746,6 +768,11 @@ export const billingAgreementDetailExtrasSchema = z.object({
   relatedInvoices: z.array(agreementRelatedInvoiceSchema),
   /** Lifecycle audit of the chain, oldest first. */
   auditTrail: z.array(agreementAuditEntrySchema),
+  /**
+   * Display names for the user ids on this row (`createdBy`, `approvedBy`,
+   * `statusHistory[].changedBy`). An id identity cannot name is left out.
+   */
+  actorNames: z.record(z.string()).optional(),
 });
 export type BillingAgreementDetail = BillingAgreement & z.infer<typeof billingAgreementDetailExtrasSchema>;
 
