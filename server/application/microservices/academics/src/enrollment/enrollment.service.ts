@@ -16,6 +16,7 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { HttpClientService } from '@app/http-client';
+import { FinanceWebhooks } from './finance-webhooks';
 import {
   Enrollment,
   createEnrollmentEntity,
@@ -52,22 +53,21 @@ import {
 @Injectable()
 export class EnrollmentService {
   private readonly logger = new Logger(EnrollmentService.name);
-  private readonly financeServiceUrl: string;
-  private readonly internalApiKey: string;
+  /** CORE-3.B06 — finance billing webhooks, queued or inline by flag (finance-webhooks.ts). */
+  financeWebhooks: FinanceWebhooks;
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly identityClient: IdentityClientService,
     private readonly dataScopeService: DataScopeService,
     private readonly eventsService: AcademicsEventsService,
-    private readonly httpClient: HttpClientService,
+    httpClient: HttpClientService,
   ) {
-    this.financeServiceUrl = process.env.FINANCE_SERVICE_URL || 'http://finance-api.default.sc:3010';
-    this.internalApiKey = process.env.INTERNAL_API_KEY || '';
+    this.financeWebhooks = new FinanceWebhooks(httpClient);
     this.logger.log({
       action: 'enrollment_service.init',
-      financeServiceUrl: this.financeServiceUrl,
-      internalApiKeyConfigured: !!this.internalApiKey,
+      financeServiceUrl: process.env.FINANCE_SERVICE_URL || 'http://finance-api.default.sc:3010',
+      internalApiKeyConfigured: !!process.env.INTERNAL_API_KEY,
     });
   }
 
@@ -257,38 +257,27 @@ export class EnrollmentService {
       createEnrollmentDto.gradeLevel,
     ).catch(err => this.logger.error(`Failed to publish EnrollmentCompleted event: ${err.message}`, err.stack));
 
-    // Fire-and-forget: notify finance service for billing setup
-    if (this.internalApiKey) {
-      this.httpClient.post(
-        `${this.financeServiceUrl}/internal/webhooks/enrollment-completed`,
-        {
-          tenantId: context.tenantId,
-          studentId: createEnrollmentDto.studentId,
-          schoolId: createEnrollmentDto.schoolId,
-          academicYearId: createEnrollmentDto.academicYearId,
-          gradeLevel: createEnrollmentDto.gradeLevel,
-          enrollmentId,
-          enrollmentType: createEnrollmentDto.enrollmentType || 'new',
-          entrySource: createEnrollmentDto.enrollmentType === 'transfer' ? 'transfer' : 'admission',
-          enrollmentDate: entryDate,
-          studentName: `${student.firstName} ${student.lastName}`.trim(),
-          termStartDate: year.startDate,
-          termEndDate: year.endDate,
-        },
-        { headers: { 'x-internal-api-key': this.internalApiKey } },
-        { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
-      ).catch(err => this.logger.error({
-        action: 'finance_webhook.failed',
-        url: `${this.financeServiceUrl}/internal/webhooks/enrollment-completed`,
-        statusCode: err.response?.status,
-        responseBody: JSON.stringify(err.response?.data || {}),
+    // Notify finance for billing setup: queued for retried delivery under
+    // flag financeWebhooksQueued, otherwise fired inline as before.
+    await this.financeWebhooks.send(
+      'enrollment-completed',
+      {
         tenantId: context.tenantId,
         studentId: createEnrollmentDto.studentId,
         schoolId: createEnrollmentDto.schoolId,
+        academicYearId: createEnrollmentDto.academicYearId,
+        gradeLevel: createEnrollmentDto.gradeLevel,
         enrollmentId,
-        message: err.message,
-      }));
-    }
+        enrollmentType: createEnrollmentDto.enrollmentType || 'new',
+        entrySource: createEnrollmentDto.enrollmentType === 'transfer' ? 'transfer' : 'admission',
+        enrollmentDate: entryDate,
+        studentName: `${student.firstName} ${student.lastName}`.trim(),
+        termStartDate: year.startDate,
+        termEndDate: year.endDate,
+      },
+      context,
+      { tenantId: context.tenantId, studentId: createEnrollmentDto.studentId, schoolId: createEnrollmentDto.schoolId, enrollmentId },
+    );
 
     // Audit trail
     this.appendAuditEntry(
@@ -427,42 +416,25 @@ export class EnrollmentService {
       `Failed to publish EnrollmentCompleted event (import): ${err.message}`,
     ));
 
-    if (this.internalApiKey) {
-      this.httpClient
-        .post(
-          `${this.financeServiceUrl}/internal/webhooks/enrollment-completed`,
-          {
-            tenantId: context.tenantId,
-            studentId,
-            schoolId,
-            academicYearId: year.yearId,
-            gradeLevel,
-            enrollmentId,
-            enrollmentType: 'new',
-            entrySource: 'import',
-            enrollmentDate: entryDate,
-            studentName,
-            termStartDate: year.startDate,
-            termEndDate: year.endDate,
-          },
-          { headers: { 'x-internal-api-key': this.internalApiKey } },
-          {
-            tenantId: context.tenantId,
-            userId: context.userId,
-            jwtToken: context.jwtToken,
-            userRole: context.role,
-          },
-        )
-        .catch((err) => this.logger.error({
-          action: 'finance_webhook.failed.import',
-          statusCode: err.response?.status,
-          tenantId: context.tenantId,
-          studentId,
-          schoolId,
-          enrollmentId,
-          message: err.message,
-        }));
-    }
+    await this.financeWebhooks.send(
+      'enrollment-completed',
+      {
+        tenantId: context.tenantId,
+        studentId,
+        schoolId,
+        academicYearId: year.yearId,
+        gradeLevel,
+        enrollmentId,
+        enrollmentType: 'new',
+        entrySource: 'import',
+        enrollmentDate: entryDate,
+        studentName,
+        termStartDate: year.startDate,
+        termEndDate: year.endDate,
+      },
+      context,
+      { source: 'import', tenantId: context.tenantId, studentId, schoolId, enrollmentId },
+    );
 
     return this.toEnrollmentResponse(enrollment);
   }
@@ -866,24 +838,13 @@ export class EnrollmentService {
       withdrawDto.reason,
     ).catch(err => this.logger.error(`Failed to publish StudentWithdrawn event: ${err.message}`, err.stack));
 
-    // Fire-and-forget: notify finance to cancel draft invoices
-    if (this.internalApiKey) {
-      this.httpClient.post(
-        `${this.financeServiceUrl}/internal/webhooks/student-withdrawn`,
-        { tenantId: context.tenantId, studentId, schoolId },
-        { headers: { 'x-internal-api-key': this.internalApiKey } },
-        { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
-      ).catch(err => this.logger.error({
-        action: 'finance_withdrawal_webhook.failed',
-        url: `${this.financeServiceUrl}/internal/webhooks/student-withdrawn`,
-        statusCode: err.response?.status,
-        responseBody: JSON.stringify(err.response?.data || {}),
-        tenantId: context.tenantId,
-        studentId,
-        schoolId,
-        message: err.message,
-      }));
-    }
+    // Notify finance to cancel draft invoices (queued or inline, as above).
+    await this.financeWebhooks.send(
+      'student-withdrawn',
+      { tenantId: context.tenantId, studentId, schoolId },
+      context,
+      { tenantId: context.tenantId, studentId, schoolId },
+    );
 
     // Audit trail
     this.appendAuditEntry(
