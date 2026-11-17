@@ -257,8 +257,7 @@ export class EnrollmentService {
       createEnrollmentDto.gradeLevel,
     ).catch(err => this.logger.error(`Failed to publish EnrollmentCompleted event: ${err.message}`, err.stack));
 
-    // Notify finance for billing setup: queued for retried delivery under
-    // flag financeWebhooksQueued, otherwise fired inline as before.
+    // Notify finance for billing setup, queued for retried delivery.
     await this.financeWebhooks.send(
       'enrollment-completed',
       {
