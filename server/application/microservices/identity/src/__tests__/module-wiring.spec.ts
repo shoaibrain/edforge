@@ -45,6 +45,7 @@ import { BrandingModule } from '../branding/branding.module';
 import { PdfTemplatesModule } from '../pdf-templates/pdf-templates.module';
 import { MasterScheduleModule } from '../schools/master-schedule.module';
 import { StaffModule } from '../staff/staff.module';
+import { StaffLifecycleService } from '../staff/staff-lifecycle.service';
 import { CredentialsModule } from '../credentials/credentials.module';
 import { LeaveModule } from '../leave/leave.module';
 import { StaffTrainingsModule } from '../staff-trainings/staff-trainings.module';
@@ -241,6 +242,10 @@ describe('Module wiring contract — DI graph completeness', () => {
 
     it('StaffModule.providers contains StaffReadScopeService (CORE-2.B05; injected by StaffController and SchoolStaffController)', () => {
       expect(getModuleProviders(StaffModule)).toContain(StaffReadScopeService);
+    });
+
+    it('StaffModule.providers contains StaffLifecycleService (CORE-6.B02; injected by StaffController)', () => {
+      expect(getModuleProviders(StaffModule)).toContain(StaffLifecycleService);
     });
 
     it.each(consumerModules)(
