@@ -5,6 +5,7 @@ import { recordCoreMetric } from '@app/common-utils';
 import { DynamoDBClientService } from './dynamodb-client.service';
 import type { RequestContext } from '../entities/base.entity';
 import type { RoleAssignment } from '../entities/role-assignment.entity';
+import type { User } from '../entities/user.entity';
 import { PeopleAuditEntry, peopleAuditKey } from '../entities/people-audit.entity';
 
 export interface PeopleAuditEvent {
@@ -75,4 +76,22 @@ export function roleAuditSnapshot(row: Partial<RoleAssignment> | null | undefine
 
 export function roleAuditTarget(userId: string, schoolId: string): Pick<PeopleAuditEvent, 'target' | 'subject'> {
   return { target: { type: 'ROLE_ASSIGNMENT', id: `USER#${userId}#ROLE#${schoolId}` }, subject: { userId, schoolId } };
+}
+
+/** The account fields of a user, for `before` / `after` (no secrets, no contact details beyond the login email). */
+export function userAuditSnapshot(user: Partial<User> | null | undefined): Record<string, unknown> | undefined {
+  if (!user) return undefined;
+  return {
+    email: user.email,
+    firstName: user.firstName,
+    lastName: user.lastName,
+    globalRole: user.globalRole,
+    status: user.status,
+    ...(user.staffId !== undefined && { staffId: user.staffId }),
+    ...(user.mfaEnabled !== undefined && { mfaEnabled: user.mfaEnabled }),
+  };
+}
+
+export function userAuditTarget(userId: string, schoolId?: string): Pick<PeopleAuditEvent, 'target' | 'subject'> {
+  return { target: { type: 'USER', id: userId }, subject: { userId, ...(schoolId && { schoolId }) } };
 }
