@@ -38,6 +38,7 @@ export const courseErrorCodeSchema = z.enum([
   'COURSE_PREREQ_COREQ_OVERLAP',
   'COURSE_CREDIT_TYPE_MISMATCH',
   'COURSE_HAS_ACTIVE_SECTIONS',
+  'SECTION_STUDENT_GRADE_NOT_IN_COURSE',
 ]);
 export type CourseErrorCode = z.infer<typeof courseErrorCodeSchema>;
 
@@ -56,6 +57,7 @@ export const COURSE_ERROR_HTTP_STATUS: Record<CourseErrorCode, 400 | 409> = {
   COURSE_PREREQ_COREQ_OVERLAP: 400,
   COURSE_CREDIT_TYPE_MISMATCH: 400,
   COURSE_HAS_ACTIVE_SECTIONS: 400,
+  SECTION_STUDENT_GRADE_NOT_IN_COURSE: 400,
 };
 
 // ============================================
@@ -111,8 +113,9 @@ export const courseRuleIssueSchema = z.discriminatedUnion('code', [
   z.object({
     ...errorIssue,
     code: z.literal('COURSE_PREREQ_CYCLE'),
+    // Not `path`: the error envelope writes its own `path` (the request URL) after the payload.
     /** Course codes from the edited course round to itself. */
-    meta: z.object({ path: z.array(z.string()).min(2) }),
+    meta: z.object({ cycle: z.array(z.string()).min(2) }),
   }),
   z.object({
     ...errorIssue,
@@ -132,6 +135,15 @@ export const courseRuleIssueSchema = z.discriminatedUnion('code', [
     ...errorIssue,
     code: z.literal('COURSE_HAS_ACTIVE_SECTIONS'),
     meta: z.object({ sectionCount: z.number().int().min(1) }),
+  }),
+  z.object({
+    ...errorIssue,
+    code: z.literal('SECTION_STUDENT_GRADE_NOT_IN_COURSE'),
+    /** Raised by section enrollment, not by course create or edit. */
+    meta: z.object({
+      studentGrade: z.string().optional(),
+      courseGrades: z.array(z.string()),
+    }),
   }),
   z.object({
     ...warningIssue,
@@ -295,6 +307,36 @@ export function gradesOutsideBand(gradeLevels: readonly string[], band: readonly
     const canonical = canonicalGrade(label);
     return canonical !== null && !inBand.has(canonical);
   });
+}
+
+// ============================================
+// Grade matching (rule 1, enrollment)
+// ============================================
+
+// Reporting bands that several school grades collapse into (PG and NUR are
+// both ECD). Two different school grades in one band are still different grades.
+const MULTI_GRADE_BANDS = new Set(['ECD', 'PPC']);
+
+/**
+ * Whether two grade labels name the same grade: the same label (ignoring
+ * case and outer spaces), or labels that resolve to the same single canonical
+ * Ed-Fi grade ("Class 7" and "7").
+ */
+export function isSameGrade(a: string, b: string): boolean {
+  if (a.trim().toLowerCase() === b.trim().toLowerCase()) return true;
+  const canonicalA = canonicalGrade(a);
+  if (canonicalA === null || MULTI_GRADE_BANDS.has(canonicalA)) return false;
+  return canonicalA === canonicalGrade(b);
+}
+
+/** Whether a grade label matches any of a list of grade labels. */
+export function isGradeInList(grade: string, grades: readonly string[]): boolean {
+  return grades.some((g) => isSameGrade(grade, g));
+}
+
+/** The grade labels that match none of the allowed labels, as written. */
+export function gradesNotIn(gradeLevels: readonly string[], allowed: readonly string[]): string[] {
+  return gradeLevels.filter((g) => !isGradeInList(g, allowed));
 }
 
 // ============================================
