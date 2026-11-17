@@ -35,7 +35,6 @@ import { EcsDynamoDB } from "./ecs-dynamodb";
 import { CognitoPostAuthTrigger } from "../auth-events/cognito-post-auth-trigger";
 import * as path from "path";
 import * as fs from "fs";
-import * as crypto from "crypto";
 import {
   AwsCustomResource,
   AwsCustomResourcePolicy,
@@ -150,7 +149,7 @@ export class TenantTemplateStack extends cdk.Stack {
       const replacements: { [key: string]: string } = {
         "<NAMESPACE>": props.tenantName,
         "<EVENT_BUS_NAME>": props.eventBusName, // SBT Event Bus Name for microservice domain events
-        ...TenantTemplateStack.internalApiKeyReplacements(this, props.tenantName),
+        ...TenantTemplateStack.internalApiKeyReplacements(this),
         // <TIER> is deliberately NOT substituted here: createStorageIfNeeded()
         // derives the table construct id from the placeholder, and resolving it
         // early renames the tables (a replacement of the production data
@@ -970,12 +969,10 @@ export class TenantTemplateStack extends cdk.Stack {
    * CORE-1.B11 (SEC-15 containment): the service-to-service key. It used to be
    * sha256 of the tenant name, derivable by anyone who knows the name. Now a
    * Secrets Manager secret, generated once, reaches each function through a
-   * CloudFormation dynamic reference (no runtime fetch, no new IAM).
-   * `<INTERNAL_API_KEY_PREVIOUS>` keeps the old value for one release so the
-   * guards accept both while CloudFormation updates the three functions in any
-   * order; 3.B12 drops it.
+   * CloudFormation dynamic reference (no runtime fetch, no new IAM). The
+   * one-release INTERNAL_API_KEY_PREVIOUS was dropped by CORE-3.B12.
    */
-  static internalApiKeyReplacements(scope: Construct, tenantName: string): Record<string, string> {
+  static internalApiKeyReplacements(scope: Construct): Record<string, string> {
     const secret = new secretsmanager.Secret(scope, "InternalApiKeySecret", {
       description: "Service-to-service x-internal-api-key (CORE-1.B11)",
       generateSecretString: { passwordLength: 64, excludePunctuation: true, includeSpace: false },
@@ -983,12 +980,11 @@ export class TenantTemplateStack extends cdk.Stack {
     NagSuppressions.addResourceSuppressions(secret, [
       {
         id: "AwsSolutions-SMG4",
-        reason: "Read only at deploy time through a dynamic reference; an automatic rotation would leave every function on the old value until the next deploy. Key changes go through the INTERNAL_API_KEY_PREVIOUS release (CORE-1.B11).",
+        reason: "Read only at deploy time through a dynamic reference; an automatic rotation would leave every function on the old value until the next deploy. A key change is a deliberate two-release rollout (CORE-1.B11).",
       },
     ]);
     return {
       "<INTERNAL_API_KEY>": secret.secretValue.unsafeUnwrap(),
-      "<INTERNAL_API_KEY_PREVIOUS>": crypto.createHash("sha256").update(`edforge-internal-api-key:${tenantName}`).digest("hex"),
     };
   }
 

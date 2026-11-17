@@ -16,8 +16,8 @@ describe('service-info.txt', () => {
     expect(env('academics').SCOPE_EMAIL_FALLBACK).toBe('on');
   });
 
-  it.each(['identity', 'academics', 'finance'])('%s gets the current and the previous internal key (CORE-1.B11)', (name) => {
+  it.each(['identity', 'academics', 'finance'])('%s gets the internal key, and no previous key (CORE-1.B11, CORE-3.B12)', (name) => {
     expect(env(name).INTERNAL_API_KEY).toBe('<INTERNAL_API_KEY>');
-    expect(env(name).INTERNAL_API_KEY_PREVIOUS).toBe('<INTERNAL_API_KEY_PREVIOUS>');
+    expect(env(name).INTERNAL_API_KEY_PREVIOUS).toBeUndefined();
   });
 });
