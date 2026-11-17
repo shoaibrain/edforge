@@ -15,13 +15,18 @@ import { IdentityEventsService } from '../common/services/identity-events.servic
 import {
   effectiveGrants,
   effectiveSchoolRoles,
+  replaceGrants,
+  rolesFromGrants,
+  sameGrants,
   ROLE_SENIORITY,
   RoleAssignment,
+  RoleGrant,
   createRoleAssignment,
   DEFAULT_ROLE_PERMISSIONS,
   PermissionAction,
 } from '../common/entities/role-assignment.entity';
 import { matchesPermission } from '../common/utils/permission-matcher';
+import { grantsMode, liveGrants, type GrantsMode } from './role-sync.service';
 import {
   EntityKeyBuilder,
   GSIKeyBuilder,
@@ -115,24 +120,28 @@ export class RolesService {
       const primary = updatedRoles.reduce((best, cur) =>
         (ROLE_SENIORITY[cur] ?? 0) > (ROLE_SENIORITY[best] ?? 0) ? cur : best,
       );
+      const g = await this.adminGrants(existingRole, (gs) => replaceGrants(gs, () => false, this.adminGrant(assignRoleDto.role, context)));
+      const next = this.rolesFor(g, { role: primary, roles: updatedRoles });
       const updated = await this.dynamoDBClient.updateItem<RoleAssignment>(
         client,
         context.tenantId,
         EntityKeyBuilder.roleAssignment(userId, assignRoleDto.schoolId),
         'SET #role = :role, #roles = :roles, updatedAt = :updatedAt, ' +
-          'updatedBy = :updatedBy, #version = #version + :inc',
+          'updatedBy = :updatedBy, #version = #version + :inc' +
+          (g.grants ? ', grants = :grants' : ''),
         {
-          ':role': primary,
-          ':roles': updatedRoles,
+          ':role': next.role,
+          ':roles': next.roles,
           ':updatedAt': now,
           ':updatedBy': context.userId,
           ':inc': 1,
+          ...(g.grants && { ':grants': g.grants }),
         },
         undefined,
         { '#role': 'role', '#roles': 'roles', '#version': 'version' },
       );
       this.logger.log(
-        `Role added (multi-role): ${userId} += ${assignRoleDto.role} at school ${assignRoleDto.schoolId}; set now [${updatedRoles.join(', ')}]`,
+        `Role added (multi-role): ${userId} += ${assignRoleDto.role} at school ${assignRoleDto.schoolId}; set now [${next.roles.join(', ')}]`,
       );
       return this.toRoleAssignmentResponse(updated);
     }
@@ -140,6 +149,8 @@ export class RolesService {
     // Reactivation path: if inactive role exists, reactivate via updateItem
     if (existingRole && !existingRole.isActive) {
       const now = new Date().toISOString();
+      const g = await this.adminGrants(existingRole, (gs) => replaceGrants(gs, () => false, this.adminGrant(assignRoleDto.role, context)));
+      const next = this.rolesFor(g, { role: assignRoleDto.role, roles: [assignRoleDto.role] });
       const reactivated = await this.dynamoDBClient.updateItem<RoleAssignment>(
         client,
         context.tenantId,
@@ -149,10 +160,11 @@ export class RolesService {
         'reactivatedAt = :reactivatedAt, reactivatedFrom = :reactivatedFrom, ' +
         'deactivatedAt = :nullVal, deactivatedBy = :nullVal, deactivationReason = :nullVal, ' +
         'gsi3pk = :gsi3pk, gsi3sk = :gsi3sk, ' +
-        'updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc',
+        'updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc' +
+        (g.grants ? ', grants = :grants' : ''),
         {
-          ':role': assignRoleDto.role,
-          ':roles': [assignRoleDto.role],
+          ':role': next.role,
+          ':roles': next.roles,
           ':isActive': true,
           ':assignedAt': now,
           ':assignedBy': context.userId,
@@ -163,10 +175,11 @@ export class RolesService {
           ':reactivatedFrom': existingRole.role,
           ':nullVal': null,
           ':gsi3pk': GSIKeyBuilder.schoolUsers(context.tenantId, assignRoleDto.schoolId),
-          ':gsi3sk': GSIKeyBuilder.schoolUserRole(assignRoleDto.role, userId),
+          ':gsi3sk': GSIKeyBuilder.schoolUserRole(next.role, userId),
           ':updatedAt': now,
           ':updatedBy': context.userId,
           ':inc': 1,
+          ...(g.grants && { ':grants': g.grants }),
         },
         undefined,
         { '#role': 'role', '#roles': 'roles', '#version': 'version' }
@@ -190,6 +203,8 @@ export class RolesService {
       }
     );
 
+    const g = await this.adminGrants(null, () => [this.adminGrant(assignRoleDto.role, context)]);
+    if (g.grants) roleAssignment.grants = g.grants;
     await this.dynamoDBClient.putItem(client, roleAssignment);
 
     this.logger.log(`Role assigned: ${userId} -> ${assignRoleDto.role} at school ${assignRoleDto.schoolId}`);
@@ -355,8 +370,25 @@ export class RolesService {
     const values: Record<string, any> = {};
     const names: Record<string, string> = {};
 
-    if (updateRoleDto.role) {
-      const next = this.replacePrimaryRole(existingRole, updateRoleDto.role);
+    const g = await this.adminGrants(existingRole, (gs) => {
+      if (updateRoleDto.isActive === false) return [];
+      let next = gs;
+      if (!existingRole.isActive && updateRoleDto.isActive === true && next.length === 0) {
+        next = [this.adminGrant(existingRole.role, context)];
+      }
+      if (updateRoleDto.role) {
+        next = replaceGrants(next, (x) => x.role === existingRole.role, this.adminGrant(updateRoleDto.role, context));
+      }
+      return next;
+    });
+    const fromGrants = g.mode === 'on' && g.grants && updateRoleDto.isActive !== false ? rolesFromGrants(g.grants) : null;
+    const roleSet = updateRoleDto.role
+      ? this.rolesFor(g, this.replacePrimaryRole(existingRole, updateRoleDto.role))
+      : fromGrants && (fromGrants.role !== existingRole.role || fromGrants.roles.join(',') !== effectiveSchoolRoles(existingRole).join(','))
+        ? fromGrants
+        : null;
+    if (roleSet) {
+      const next = roleSet;
       updates.push('#role = :role', '#roles = :roles', 'gsi3sk = :gsi3sk');
       values[':role'] = next.role;
       values[':roles'] = next.roles;
@@ -388,6 +420,11 @@ export class RolesService {
     if (updateRoleDto.expiresAt !== undefined) {
       updates.push('expiresAt = :expiresAt');
       values[':expiresAt'] = updateRoleDto.expiresAt;
+    }
+
+    if (g.grants && (updates.length > 0 || !sameGrants(existingRole.grants, g.grants))) {
+      updates.push('grants = :grants');
+      values[':grants'] = g.grants;
     }
 
     if (updates.length === 0) {
@@ -472,7 +509,10 @@ export class RolesService {
 
     const now = new Date().toISOString();
     const previousRole = existingRole.role;
-    const next = this.replacePrimaryRole(existingRole, changeDto.newRole);
+    const g = await this.adminGrants(existingRole, (gs) =>
+      replaceGrants(gs, (x) => x.role === existingRole.role, this.adminGrant(changeDto.newRole, context)),
+    );
+    const next = this.rolesFor(g, this.replacePrimaryRole(existingRole, changeDto.newRole));
 
     // Atomic update: same SK, swap role, preserve history
     const updatedRole = await this.dynamoDBClient.updateItem<RoleAssignment>(
@@ -483,7 +523,8 @@ export class RolesService {
       'assignedAt = :now, assignedBy = :assignedBy, ' +
       'departmentId = :departmentId, permissionOverrides = :permissionOverrides, expiresAt = :expiresAt, ' +
       'gsi3sk = :gsi3sk, ' +
-      'updatedAt = :now, updatedBy = :updatedBy, #version = #version + :inc',
+      'updatedAt = :now, updatedBy = :updatedBy, #version = #version + :inc' +
+      (g.grants ? ', grants = :grants' : ''),
       {
         ':role': next.role,
         ':roles': next.roles,
@@ -497,6 +538,7 @@ export class RolesService {
         ':updatedBy': context.userId,
         ':inc': 1,
         ':true': true,
+        ...(g.grants && { ':grants': g.grants }),
       },
       'isActive = :true',
       { '#role': 'role', '#roles': 'roles', '#version': 'version' }
@@ -544,17 +586,21 @@ export class RolesService {
     }
     await this.assertCanDelegate('deactivate', userId, schoolId, context);
 
+    // An admin's deactivation ends every grant at the school (grantsWrite dual/on).
+    const clearGrants = (await grantsMode()) !== 'off';
     await this.dynamoDBClient.updateItem(
       client,
       context.tenantId,
       EntityKeyBuilder.roleAssignment(userId, schoolId),
-      'SET isActive = :isActive, deactivatedAt = :deactivatedAt, deactivatedBy = :deactivatedBy, deactivationReason = :reason, updatedAt = :updatedAt',
+      'SET isActive = :isActive, deactivatedAt = :deactivatedAt, deactivatedBy = :deactivatedBy, deactivationReason = :reason, updatedAt = :updatedAt' +
+        (clearGrants ? ', grants = :grants' : ''),
       {
         ':isActive': false,
         ':deactivatedAt': new Date().toISOString(),
         ':deactivatedBy': context.userId,
         ':reason': deactivateDto.reason,
         ':updatedAt': new Date().toISOString(),
+        ...(clearGrants && { ':grants': [] }),
       }
     );
 
@@ -769,6 +815,7 @@ export class RolesService {
     const now = new Date();
     let deactivatedCount = 0;
     const nowIso = now.toISOString();
+    const clearGrants = (await grantsMode()) !== 'off';
 
     for (const role of rolesResult.items) {
       if (role.expiresAt && new Date(role.expiresAt) < now) {
@@ -776,13 +823,15 @@ export class RolesService {
           client,
           context.tenantId,
           EntityKeyBuilder.roleAssignment(role.userId, role.schoolId),
-          'SET isActive = :isActive, deactivatedAt = :deactivatedAt, deactivatedBy = :deactivatedBy, deactivationReason = :reason, updatedAt = :updatedAt',
+          'SET isActive = :isActive, deactivatedAt = :deactivatedAt, deactivatedBy = :deactivatedBy, deactivationReason = :reason, updatedAt = :updatedAt' +
+            (clearGrants ? ', grants = :grants' : ''),
           {
             ':isActive': false,
             ':deactivatedAt': nowIso,
             ':deactivatedBy': 'SYSTEM_CLEANUP',
             ':reason': 'expired',
             ':updatedAt': nowIso,
+            ...(clearGrants && { ':grants': [] }),
           }
         );
         deactivatedCount++;
@@ -795,6 +844,31 @@ export class RolesService {
       deactivatedCount,
       scannedCount: rolesResult.items.length,
     };
+  }
+
+  /**
+   * CORE-4.B03 — the grants an admin write leaves, under flag `grantsWrite`
+   * (none at `off`). Admin grants carry `source: 'admin'`; an admin role
+   * change replaces the old primary role's grants, whatever their source.
+   */
+  private async adminGrants(
+    existing: RoleAssignment | null | undefined,
+    change: (grants: RoleGrant[]) => RoleGrant[],
+  ): Promise<{ mode: GrantsMode; grants?: RoleGrant[] }> {
+    const mode = await grantsMode();
+    return mode === 'off' ? { mode } : { mode, grants: change(liveGrants(existing)) };
+  }
+
+  private adminGrant(role: SchoolRole, context: RequestContext): RoleGrant {
+    return { role, source: 'admin', grantedBy: context.userId, grantedAt: new Date().toISOString() };
+  }
+
+  /** At `grantsWrite=on` the roles come from the grants; otherwise from the old write. */
+  private rolesFor(
+    g: { mode: GrantsMode; grants?: RoleGrant[] },
+    old: { role: SchoolRole; roles: SchoolRole[] },
+  ): { role: SchoolRole; roles: SchoolRole[] } {
+    return (g.mode === 'on' && g.grants ? rolesFromGrants(g.grants) : null) ?? old;
   }
 
   /**
