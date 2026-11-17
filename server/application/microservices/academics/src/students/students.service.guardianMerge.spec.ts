@@ -285,7 +285,13 @@ describe('updateStudent — removing a linked guardian removes its link row (COR
       ConditionExpression: 'attribute_exists(entityKey)',
     });
     expect(items[0].Update.ExpressionAttributeValues[':guardians'].map((g: any) => g.guardianId)).toEqual([GUARDIAN_B]);
-    expect(items.slice(1)).toEqual([{ Delete: { TableName: 'edforge-academics-basic', Key: linkKey(LINKED_USER_ID) } }]);
+    expect(items[1]).toEqual({ Delete: { TableName: 'edforge-academics-basic', Key: linkKey(LINKED_USER_ID) } });
+    // CORE-5.B14 — the unlink is announced by an outbox item in the same transaction.
+    expect(items).toHaveLength(3);
+    expect(items[2].Put).toMatchObject({
+      ConditionExpression: 'attribute_not_exists(entityKey)',
+      Item: { kind: 'GUARDIAN_UNLINKED', payload: { userId: LINKED_USER_ID, schoolId: 'school-1', studentId: STUDENT_ID } },
+    });
     expect(dynamoDBClient.getItem).toHaveBeenLastCalledWith(expect.anything(), TENANT, `STUDENT#${STUDENT_ID}`, true);    expect((svc as any).dataScopeService.invalidateScope).toHaveBeenCalledWith(LINKED_USER_ID, 'school-1');
   });
 

@@ -78,6 +78,7 @@ describe('repairGuardianLink (CORE-5.B11)', () => {
     const items = tx(dynamoDBClient);
     expect(items[0].Update.ExpressionAttributeValues[':guardians'][0].userId).toBe('parent-1');
     expect(items[2]).toEqual({ Delete: { TableName: 'edforge-academics-basic', Key: { tenantId: T, entityKey: 'GUARDIAN_LINK#stale-user#s1' } } });
+    expect(items[3].Put.Item).toMatchObject({ kind: 'GUARDIAN_UNLINKED', payload: { userId: 'stale-user', schoolId: 'school-1', studentId: 's1' } });
     expect(dataScope.invalidateScope).toHaveBeenCalledWith('stale-user', 'school-1');
   });
 
@@ -93,7 +94,8 @@ describe('repairGuardianLink (CORE-5.B11)', () => {
     expect(g).not.toHaveProperty('userId');
     expect(items[1].Delete.Key.entityKey).toBe('GUARDIAN_LINK#stale-user#s1');
     expect(items[2].Put.Item).toMatchObject({ kind: 'PROVISION_GUARDIAN_PORTAL', payload: { studentId: 's1', guardianId: G1, schoolId: 'school-1' } });
-    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(items[3].Put.Item).toMatchObject({ kind: 'GUARDIAN_UNLINKED', payload: { userId: 'stale-user', schoolId: 'school-1', studentId: 's1' } });
+    expect(dispatch).toHaveBeenCalledTimes(2);
   });
 
   it.each([
