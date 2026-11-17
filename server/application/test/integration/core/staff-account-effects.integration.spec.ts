@@ -1,8 +1,7 @@
 /**
  * CORE-6.B04 (LC-01; POL-02): terminating a staff member's employment
  * against DynamoDB Local and the fake Cognito, through the real users, auth
- * and role-sync services. With `lifecycleRevoke` off the Cognito user and the
- * USER row are unchanged; on, a TenantAdmin with no other grant is demoted,
+ * and role-sync services. A TenantAdmin with no other grant is demoted,
  * signed out everywhere and disabled, and the outbox item is delivered.
  */
 import 'reflect-metadata';
@@ -60,26 +59,16 @@ describe('staff account effects (CORE-6.B04, DynamoDB Local + fake Cognito)', ()
 
   afterAll(async () => {
     cognito?.restore();
-    delete process.env.CORE_FLAGS_JSON;
     await deleteCoreTable(raw, table);
     raw?.destroy();
   });
 
-  it('lifecycleRevoke off: the account is unchanged', async () => {
-    delete process.env.CORE_FLAGS_JSON;
-    const user = await seed('staff-off', 'off@example.test');
-    await lifecycle.execute('staff-off', { employmentStatus: 'terminated', effectiveDate: '2026-11-17' } as never, ctx);
-    expect(cognito.users.get('off@example.test')).toMatchObject({ enabled: true, globalSignOuts: 0 });
-    expect(await read(`USER#${user.sub}`)).toMatchObject({ globalRole: 'TenantAdmin', status: 'active' });
-    expect(await read(`USER#${user.sub}#ROLE#school-1`)).toMatchObject({ isActive: false });
-  });
-
-  it('lifecycleRevoke on: demoted, signed out, disabled; the outbox item is delivered', async () => {
-    process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { lifecycleRevoke: 'on' } });
+  it('terminating: the role ends, the user is demoted, signed out and disabled', async () => {
     const user = await seed('staff-on', 'on@example.test');
     await lifecycle.execute('staff-on', { employmentStatus: 'terminated', effectiveDate: '2026-11-17' } as never, ctx);
     expect(cognito.users.get('on@example.test')!.enabled).toBe(false);
     expect(cognito.users.get('on@example.test')!.globalSignOuts).toBeGreaterThanOrEqual(1);
     expect(await read(`USER#${user.sub}`)).toMatchObject({ globalRole: 'TenantUser', status: 'inactive' });
+    expect(await read(`USER#${user.sub}#ROLE#school-1`)).toMatchObject({ isActive: false });
   });
 });
