@@ -37,7 +37,23 @@ export class TenantClientCache<C> {
   ) {}
 
   async get(tenantId: string, jwtToken: string): Promise<C> {
-    const key = `${createHash('sha256').update(jwtToken).digest('hex')}:${tenantId}`;
+    return this.cached(`${createHash('sha256').update(jwtToken).digest('hex')}:${tenantId}`, () => this.vend(() => this.tvmFor().assumeRole(jwtToken, SESSION_SECONDS)));
+  }
+
+  /**
+   * CORE-5.B01 — the client for a job acting in `tenantId` on a verified job
+   * context, with no operator token: a session tagged with the tenant alone.
+   */
+  async getForTenant(tenantId: string): Promise<C> {
+    return this.cached(`job:${tenantId}`, () => this.vend(() => this.tvmFor().assumeRoleForTenant(tenantId, SESSION_SECONDS)));
+  }
+
+  private tvmFor(): TokenVendingMachine {
+    this.tvm ??= new TokenVendingMachine(false);
+    return this.tvm;
+  }
+
+  private async cached(key: string, vend: () => Promise<{ client: C; expiresAt: number }>): Promise<C> {
     const now = Date.now();
     const cached = this.entries.get(key);
     if (cached) {
@@ -53,7 +69,7 @@ export class TenantClientCache<C> {
 
     // Stored before the first await, so concurrent first calls share one AssumeRole.
     const entry = { expiresAt: Infinity } as Entry<C>;
-    entry.client = this.vend(jwtToken).then(
+    entry.client = vend().then(
       ({ client, expiresAt }) => {
         entry.expiresAt = expiresAt;
         return client;
@@ -70,9 +86,8 @@ export class TenantClientCache<C> {
     return entry.client;
   }
 
-  private async vend(jwtToken: string): Promise<{ client: C; expiresAt: number }> {
-    this.tvm ??= new TokenVendingMachine(false);
-    const creds = JSON.parse(await this.tvm.assumeRole(jwtToken, SESSION_SECONDS));
+  private async vend(assume: () => Promise<string>): Promise<{ client: C; expiresAt: number }> {
+    const creds = JSON.parse(await assume());
     return {
       client: this.createClient({
         accessKeyId: creds.AccessKeyId,

@@ -1,10 +1,14 @@
 import { TenantClientCache, REFRESH_BEFORE_EXPIRY_MS, VendedCredentials } from './tenant-client-cache';
 
 const mockAssumeRole = jest.fn();
+const mockAssumeRoleForTenant = jest.fn();
 jest.mock('./token-vending-machine', () => ({
   TokenVendingMachine: class {
     assumeRole(jwtToken: string, ttl: number) {
       return mockAssumeRole(jwtToken, ttl);
+    }
+    assumeRoleForTenant(tenantId: string, ttl: number) {
+      return mockAssumeRoleForTenant(tenantId, ttl);
     }
   },
 }));
@@ -161,5 +165,23 @@ describe('TenantClientCache', () => {
     await cache.get('tenant-a', 'jwt-2');
     expect(mockAssumeRole).toHaveBeenCalledTimes(4);
     expect((cache as unknown as { entries: Map<string, unknown> }).entries.size).toBe(2);
+  });
+
+  describe('getForTenant (CORE-5.B01)', () => {
+    beforeEach(() => {
+      mockAssumeRoleForTenant.mockReset();
+      mockAssumeRoleForTenant.mockImplementation(async (tenantId: string) => stsJson(`job-${tenantId}`));
+    });
+
+    it('vends a tenant-tagged session once per tenant and reuses it, apart from any token\'s', async () => {
+      const a = await cache.getForTenant('t1');
+      const b = await cache.getForTenant('t1');
+      const other = await cache.getForTenant('t2');
+      expect(a).toBe(b);
+      expect(other).not.toBe(a);
+      expect(mockAssumeRoleForTenant.mock.calls).toEqual([['t1', 3600], ['t2', 3600]]);
+      expect(a.credentials.accessKeyId).toBe('AKID-job-t1');
+      expect(mockAssumeRole).not.toHaveBeenCalled();
+    });
   });
 });
