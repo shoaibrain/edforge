@@ -451,5 +451,35 @@ describe('SectionEnrollmentService', () => {
         100,
       );
     });
+
+    describe('school binding (CORE-1.B06, flag studentRecordSchoolBinding)', () => {
+      afterEach(() => {
+        delete process.env.CORE_FLAGS_JSON;
+      });
+
+      it('enforce: a student of another school is a 404 and no section enrollment is read', async () => {
+        process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { studentRecordSchoolBinding: 'enforce' } });
+        mockDynamoDBClient.getItem.mockResolvedValueOnce({ studentId: 'student-001', primarySchoolId: 'school-elsewhere' });
+        const write = jest.spyOn(process.stdout, 'write').mockImplementation((() => true) as never);
+        try {
+          await expect(
+            service.getStudentSections('student-001', 'year-001', { ...mockContext, role: 'User' }, 'school-001'),
+          ).rejects.toThrow(/not found/);
+          expect(mockDynamoDBClient.queryGSI).not.toHaveBeenCalled();
+        } finally {
+          write.mockRestore();
+        }
+      });
+
+      it('enforce: the student at the guard school reads normally', async () => {
+        process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { studentRecordSchoolBinding: 'enforce' } });
+        mockDynamoDBClient.getItem.mockResolvedValueOnce({ studentId: 'student-001', primarySchoolId: 'school-001' });
+        mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [], hasMore: false });
+        await expect(
+          service.getStudentSections('student-001', 'year-001', { ...mockContext, role: 'User' }, 'school-001'),
+        ).resolves.toEqual([]);
+        expect(mockDynamoDBClient.queryGSI).toHaveBeenCalled();
+      });
+    });
   });
 });
