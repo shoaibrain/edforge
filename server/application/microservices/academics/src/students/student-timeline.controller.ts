@@ -48,6 +48,7 @@ export class StudentTimelineController {
   @RequirePermission({ resource: 'students', action: 'view' })
   async getTimeline(
     @Param('studentId') studentId: string,
+    @Query('schoolId') schoolId: string | undefined,
     @Query('fromAyId') fromAyId: string | undefined,
     @Query('toAyId') toAyId: string | undefined,
     @Query('limit') limitRaw: string | undefined,
@@ -67,7 +68,7 @@ export class StudentTimelineController {
       limit = Number.isNaN(parsed) ? 50 : Math.min(Math.max(parsed, 1), 200);
     }
     const context = this.buildContext(tenant, req);
-    return this.service.getTimeline({ studentId, fromAyId, toAyId, limit }, context);
+    return this.service.getTimeline({ studentId, schoolId, fromAyId, toAyId, limit }, context);
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {
