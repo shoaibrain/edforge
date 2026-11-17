@@ -41,6 +41,7 @@ import {
   CreateStaffAssignmentDtoZ,
   UpdateStaffAssignmentDtoZ,
   CreateStaffWithUserDtoZ,
+  CreateStaffAccountDtoZ,
 } from '../common/dto/zod-dtos';
 import type {
   StaffResponseDto,
@@ -51,6 +52,7 @@ import type {
   EmploymentHistoryListResponseDto,
   StaffWithUserResponseDto,
   StaffLifecycleResultDto,
+  StaffAccountResultDto,
 } from '@aibrains/shared-types';
 import { staffLifecycleQuerySchema } from '@aibrains/shared-types';
 
@@ -102,6 +104,23 @@ export class StaffController {
       return { staff, userCreated: false };
     }
     return this.staffAccounts.createWithLogin(createDto, context);
+  }
+
+  /**
+   * CORE-7.B02 (LC-08) — give an existing staff member a login: link the
+   * tenant's user with the same email, or create and invite one.
+   */
+  @Post(':staffId/account')
+  @HttpCode(HttpStatus.CREATED)
+  @RequireGlobalRole('TenantAdmin')
+  @UseGuards(GlobalRoleGuard)
+  async createStaffAccount(
+    @Param('staffId') staffId: string,
+    @Body() dto: CreateStaffAccountDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<StaffAccountResultDto> {
+    return this.staffAccounts.giveLogin(staffId, dto, this.buildContext(tenant, req));
   }
 
   // ============================================

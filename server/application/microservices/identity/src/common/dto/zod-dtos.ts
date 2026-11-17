@@ -84,6 +84,7 @@ import {
   updateEmploymentStatusSchema,
   staffFilterSchema,
   createStaffWithUserSchema,
+  createStaffAccountSchema,
 
   // Staff Assignment schemas
   createStaffAssignmentSchema,
@@ -269,6 +270,7 @@ export class AssignStaffToSchoolDtoZ extends createZodDto(assignStaffToSchoolSch
 export class UpdateEmploymentStatusDtoZ extends createZodDto(updateEmploymentStatusSchema) {}
 export class StaffFilterDtoZ extends createZodDto(staffFilterSchema) {}
 export class CreateStaffWithUserDtoZ extends createZodDto(createStaffWithUserSchema) {}
+export class CreateStaffAccountDtoZ extends createZodDto(createStaffAccountSchema) {}
 
 // ============================================
 // Staff Assignment DTOs
