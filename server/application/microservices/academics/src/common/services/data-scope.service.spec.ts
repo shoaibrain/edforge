@@ -298,14 +298,15 @@ describe('DataScopeService', () => {
 
     it('should resolve parent scope to student-level (guardian match)', async () => {
       identityClient.getUserRole.mockResolvedValue({ role: 'Parent' });
-      dynamoDBClient.queryGSI.mockResolvedValueOnce({
-        items: [
-          { studentId: 'stu-1', guardians: [{ userId: 'user-1' }] },
-          { studentId: 'stu-2', guardians: [{ userId: 'other-parent' }] },
-        ],
+      dynamoDBClient.query = jest.fn().mockResolvedValueOnce({
+        items: [{ studentId: 'stu-1', userId: 'user-1' }, { studentId: 'stu-2', userId: 'user-1' }],
         lastEvaluatedKey: undefined,
         hasMore: false,
       });
+      dynamoDBClient.getItem = jest.fn(async (_c: unknown, _t: string, key: string) => ({
+        'STUDENT#stu-1': { studentId: 'stu-1', primarySchoolId: 'school-1', guardians: [{ userId: 'user-1' }] },
+        'STUDENT#stu-2': { studentId: 'stu-2', primarySchoolId: 'school-1', guardians: [{ userId: 'other-parent' }] },
+      } as Record<string, unknown>)[key] ?? null) as never;
 
       const scope = await service.resolveScope('user-1', 'school-1', baseContext);
       expect(scope.type).toBe('student');
