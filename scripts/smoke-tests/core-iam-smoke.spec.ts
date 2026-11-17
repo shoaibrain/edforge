@@ -265,10 +265,16 @@ describe('probing', () => {
 describe('core-iam-smoke.expected.json', () => {
   const file = JSON.parse(readFileSync(join(__dirname, 'core-iam-smoke.expected.json'), 'utf8'));
 
-  it('has a dark block covering every persona × probe, with valid cells only', () => {
-    const dark = file.dark as Matrix<ExpectedCell>;
-    expect(Object.keys(dark).sort()).toEqual([...PERSONAS].sort());
-    for (const row of Object.values(dark)) {
+  const states = Object.keys(file).filter((k) => k !== 'description');
+
+  it('has a dark block', () => {
+    expect(states).toContain('dark');
+  });
+
+  it.each(states)('state %s covers every persona × probe, with valid cells only', (state) => {
+    const block = file[state] as Matrix<ExpectedCell>;
+    expect(Object.keys(block).sort()).toEqual([...PERSONAS].sort());
+    for (const row of Object.values(block)) {
       expect(Object.keys(row!).sort()).toEqual(PROBES.map((p) => p.key).sort());
       for (const cell of Object.values(row!)) {
         if (cell === 'unverified') continue;
