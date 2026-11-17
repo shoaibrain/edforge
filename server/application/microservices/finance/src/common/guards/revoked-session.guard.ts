@@ -1,7 +1,6 @@
 import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
 import { QueryCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { SessionRevocationGate, sessionIdForOrigin, type RevocationClaims, type SessionRevocationStore } from '@app/auth';
-import { flag } from '@app/common-utils';
 import { tenantDocumentClient } from '../services/dynamodb-client.service';
 
 /**
@@ -11,8 +10,7 @@ import { tenantDocumentClient } from '../services/dynamodb-client.service';
  * caller's tenant-tagged session, which already holds `dynamodb:Query` on
  * the identity table limited by `dynamodb:LeadingKeys` to that tenant
  * (`applyFinanceDirectReadGrant`); a Query on the exact key is the read.
- * A token without origin_jti has no row to read and passes. Behind the
- * finance flag `sessionRevoke` (default off).
+ * A token without origin_jti has no row to read and passes.
  */
 export class IdentitySessionReader implements SessionRevocationStore {
   constructor(
@@ -38,7 +36,6 @@ export class IdentitySessionReader implements SessionRevocationStore {
 export class RevokedSessionGuard implements CanActivate {
   private readonly gate = new SessionRevocationGate(new IdentitySessionReader(), {
     name: RevokedSessionGuard.name,
-    enabled: async () => (await flag('finance', 'sessionRevoke')) === 'on',
   });
 
   async canActivate(context: ExecutionContext): Promise<boolean> {

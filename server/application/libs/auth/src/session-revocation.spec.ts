@@ -15,8 +15,8 @@ describe('session revocation gate (CORE-9.B02)', () => {
   let now = 1_000;
   beforeEach(() => { now = 1_000; jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {}); });
   afterEach(() => jest.restoreAllMocks());
-  const gate = (isRevoked: jest.Mock, enabled?: () => Promise<boolean>) =>
-    new SessionRevocationGate({ isRevoked }, { name: 'test', enabled, ttlMs: 30_000, now: () => now });
+  const gate = (isRevoked: jest.Mock) =>
+    new SessionRevocationGate({ isRevoked }, { name: 'test', ttlMs: 30_000, now: () => now });
 
   it('a revoked session is 401, and the answer is cached until the window ends', async () => {
     const isRevoked = jest.fn().mockResolvedValue(true);
@@ -43,12 +43,6 @@ describe('session revocation gate (CORE-9.B02)', () => {
     await gate(untouched).check('not-a-jwt');
     await gate(untouched).check(bearer({ 'custom:tenantId': undefined }));
     expect(untouched).not.toHaveBeenCalled();
-  });
-
-  it('disabled: nothing is read', async () => {
-    const isRevoked = jest.fn().mockResolvedValue(true);
-    await expect(gate(isRevoked, async () => false).check(bearer())).resolves.toBeUndefined();
-    expect(isRevoked).not.toHaveBeenCalled();
   });
 
   it('sessionIdForOrigin is stable per user and authentication, and differs otherwise', () => {
