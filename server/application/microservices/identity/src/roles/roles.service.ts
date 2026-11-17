@@ -238,7 +238,16 @@ export class RolesService {
       throw new NotFoundException('User not found');
     }
 
-    // Get school roles
+    return {
+      userId,
+      globalRole: user.globalRole,
+      schoolRoles: (await this.activeRoleRows(userId, context)).map(r => this.toRoleAssignmentResponse(r)),
+    };
+  }
+
+  /** The user's active, unexpired role rows. */
+  private async activeRoleRows(userId: string, context: RequestContext): Promise<RoleAssignment[]> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const rolesResult = await this.dynamoDBClient.query<RoleAssignment>(
       client,
       context.tenantId,
@@ -246,18 +255,28 @@ export class RolesService {
       'isActive = :isActive',
       { ':isActive': true }
     );
-
-    // Read-side filtering: exclude expired roles
     const now = new Date();
-    const activeRoles = rolesResult.items.filter(
-      r => !r.expiresAt || new Date(r.expiresAt) > now
-    );
+    return rolesResult.items.filter(r => !r.expiresAt || new Date(r.expiresAt) > now);
+  }
 
-    return {
-      userId,
-      globalRole: user.globalRole,
-      schoolRoles: activeRoles.map(r => this.toRoleAssignmentResponse(r)),
-    };
+  /**
+   * Whose role rows `context` may read for `targetUserId` (CORE-1.B08,
+   * SEC-07): everything for TenantAdmin or oneself; otherwise only the schools
+   * where the caller holds an active Principal or VicePrincipal role.
+   */
+  async roleReadScope(
+    targetUserId: string,
+    context: RequestContext,
+  ): Promise<{ all: boolean; leadSchools: Set<string>; callerRole: string }> {
+    if (context.globalRole === 'TenantAdmin') return { all: true, leadSchools: new Set(), callerRole: 'TenantAdmin' };
+    if (targetUserId === context.userId) return { all: true, leadSchools: new Set(), callerRole: 'Self' };
+
+    const own = await this.activeRoleRows(context.userId, context);
+    const leadSchools = new Set(
+      own.filter((r) => effectiveSchoolRoles(r).some((x) => x === 'Principal' || x === 'VicePrincipal')).map((r) => r.schoolId),
+    );
+    const callerRole = leadSchools.size > 0 ? 'Leader' : own[0]?.role ?? 'none';
+    return { all: false, leadSchools, callerRole };
   }
 
   /**
