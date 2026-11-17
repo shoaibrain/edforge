@@ -1,8 +1,7 @@
 /**
- * CORE-2.B09 (SEC-17): school-wide academic aggregates under flag
- * `academicAggregatesStaffOnly`, through the real guard chain over identity's
- * real role logic; and the dashboard overview cache key carries the caller's
- * scope.
+ * CORE-2.B09 (SEC-17): school-wide academic aggregates, through the real
+ * guard chain over identity's real role logic; and the dashboard overview
+ * cache key carries the caller's scope.
  */
 import { createAccessHarness, PERSONAS, roleTable, SCHOOL, type Persona } from '../../../../../test/access-harness';
 import { AcademicAggregatesStaffOnlyGuard } from './academic-aggregates-staff-only.guard';
@@ -16,10 +15,12 @@ const harness = () =>
     service: 'academics',
     guards: new Map([[AcademicAggregatesStaffOnlyGuard, (_r, identity) => new AcademicAggregatesStaffOnlyGuard(identity)]]),
   });
-const withFlag = (mode?: string) => {
-  if (mode === undefined) delete process.env.CORE_FLAGS_JSON;
-  else process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { academicAggregatesStaffOnly: mode } });
-};
+/** The same chain with this guard passing everything: what the route's own permission allows. */
+const baseline = () =>
+  createAccessHarness({
+    service: 'academics',
+    guards: new Map([[AcademicAggregatesStaffOnlyGuard, () => ({ canActivate: async () => true })]]),
+  });
 
 const q = { schoolId: SCHOOL };
 const ROUTES = [
@@ -31,42 +32,24 @@ const ROUTES = [
 
 const STAFF = new Set<Persona>(['TenantAdmin', 'Principal', 'VicePrincipal', 'Teacher', 'Accountant', 'Staff', 'Counselor', 'Nurse']);
 
-let write: jest.SpyInstance;
-beforeEach(() => {
-  write = jest.spyOn(process.stdout, 'write').mockImplementation((() => true) as never);
-});
-afterEach(() => {
-  write.mockRestore();
-  withFlag(undefined);
-});
-
 describe('academic aggregates role table (CORE-2.B09)', () => {
-  it.each(ROUTES)('%s — enforce: staff keep today\'s result; Parent, Student and roleless callers 403', async (_n, controller, handler) => {
-    withFlag('off');
-    const today = await roleTable(harness(), { controller, handler, query: q }, noop);
-    withFlag('enforce');
+  it.each(ROUTES)('%s — staff get what they get without the guard; everyone else 403', async (_n, controller, handler) => {
+    const withoutGuard = await roleTable(baseline(), { controller, handler, query: q }, noop);
     const out = await roleTable(harness(), { controller, handler, query: q }, noop);
-    for (const p of PERSONAS) {
-      // InactiveRole/ExpiredRole still resolve a role until revokedRoleNoScope
-      // (CORE-2.B08) is enforced; that is SEC-09, not this flag.
-      if (p === 'InactiveRole' || p === 'ExpiredRole') continue;
-      expect([p, out[p]]).toEqual([p, STAFF.has(p) ? today[p] : 403]);
-    }
+    for (const p of PERSONAS) expect([p, out[p]]).toEqual([p, STAFF.has(p) ? withoutGuard[p] : 403]);
   });
 
-  it('dashboard overview, off and warn: Parent and Student read it (today, SEC-17)', async () => {
-    for (const mode of [undefined, 'off', 'warn']) {
-      withFlag(mode);
-      const out = await roleTable(harness(), { controller: DashboardController, handler: DashboardController.prototype.getOverview, query: q }, noop, ['Parent', 'Student']);
-      expect(out).toEqual({ Parent: 'allow', Student: 'allow' });
-    }
-  });
-
-  it('enforce refusal carries ACADEMIC_AGGREGATES_STAFF_ONLY', async () => {
-    withFlag('enforce');
+  it('a Parent or Student refusal carries ACADEMIC_AGGREGATES_STAFF_ONLY', async () => {
     const h = harness();
-    const res = await h.call(await h.persona('Parent'), { controller: DashboardController, handler: DashboardController.prototype.getOverview, query: q }, noop);
-    expect(res).toEqual({ allowed: false, status: 403, code: 'ACADEMIC_AGGREGATES_STAFF_ONLY' });
+    for (const p of ['Parent', 'Student'] as const) {
+      const res = await h.call(await h.persona(p), { controller: DashboardController, handler: DashboardController.prototype.getOverview, query: q }, noop);
+      expect(res).toEqual({ allowed: false, status: 403, code: 'ACADEMIC_AGGREGATES_STAFF_ONLY' });
+    }
+  });
+
+  it('dashboard overview: every staff role passes', async () => {
+    const out = await roleTable(harness(), { controller: DashboardController, handler: DashboardController.prototype.getOverview, query: q }, noop, [...STAFF]);
+    expect(out).toEqual(Object.fromEntries([...STAFF].map((p) => [p, 'allow'])));
   });
 });
 

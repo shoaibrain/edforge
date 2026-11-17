@@ -1,6 +1,6 @@
 /**
  * CORE-2.B02b: per-student attendance reads use checkStudentInScope, which
- * (under studentReadScope) also checks the student's school for school-scope
+ * also checks the student's school for school-scope
  * roles. Out of scope keeps each read's existing answer: [] or an empty summary.
  */
 import { AttendanceService } from './attendance.service';

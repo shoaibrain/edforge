@@ -1,14 +1,11 @@
 import { CanActivate, ExecutionContext, ForbiddenException, Injectable, Logger } from '@nestjs/common';
-import { flag, flaggedRefusal } from '@app/common-utils';
 import { DynamoDBClientService } from '../services/dynamodb-client.service';
 import { StaffReadScopeService } from '../services/staff-read-scope.service';
 import { StaffKeyBuilder, type Staff } from '../entities/staff.entity';
 import { RequestContext } from '../entities/base.entity';
 
-export const STAFF_SUBRESOURCE_REFUSAL_METRIC = 'StaffSubresourceRefusal';
-
 /**
- * Flag `staffReadScope` (identity; CORE-2.B07, POL-03 recommended default) for
+ * CORE-2.B07 (POL-03 recommended default) for
  * a staff member's HR sub-resources — leave, credentials, trainings,
  * employment history. They have no directory projection, so a caller who may
  * not read the full record (TenantAdmin, self, or a Principal/VicePrincipal at
@@ -26,9 +23,6 @@ export class StaffRecordScopeGuard implements CanActivate {
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const mode = await flag('identity', 'staffReadScope');
-    if (mode === 'off') return true;
-
     const req = context.switchToHttp().getRequest();
     const user = req.user;
     if (user?.globalRole === 'TenantAdmin') return true;
@@ -53,10 +47,7 @@ export class StaffRecordScopeGuard implements CanActivate {
     }
     if (allowed) return true;
 
-    const route = staffId ? 'staff-subresource' : 'expiring-credentials';
-    const refuse = flaggedRefusal(mode, STAFF_SUBRESOURCE_REFUSAL_METRIC, { Route: route });
-    this.logger.warn(`staffReadScope=${mode}: ${refuse ? 'refused' : 'would refuse'} ${route} userId=${ctx.userId} staffId=${staffId ?? '-'}`);
-    if (refuse) throw new ForbiddenException({ code: 'STAFF_RECORD_RESTRICTED', message: "This staff member's HR records are not visible to you" });
-    return true;
+    this.logger.warn(`staff record scope: refused ${staffId ? 'staff-subresource' : 'expiring-credentials'} userId=${ctx.userId} staffId=${staffId ?? '-'}`);
+    throw new ForbiddenException({ code: 'STAFF_RECORD_RESTRICTED', message: "This staff member's HR records are not visible to you" });
   }
 }

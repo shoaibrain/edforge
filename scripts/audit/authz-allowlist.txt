@@ -118,9 +118,13 @@ GET /education-organizations/networks/:networkId
 GET /education-organizations/networks/:networkId/members
 GET /education-organizations/hierarchy
 GET /finance/payments/verify/:sessionId
-# IEMIS snapshot reads (SEC-08) and the academics dashboard overview (SEC-17)
-# are not reference data: they expose school rosters and aggregates to any
-# tenant user. Moved to authz-baseline.txt until CORE-1.B02 / CORE-2.B09.
+# IEMIS snapshot reads (SEC-08) are not reference data: they expose school
+# rosters to any tenant user. Moved to authz-baseline.txt until CORE-1.B02.
+# The academics dashboard overview (SEC-17) is guard-enforced (CORE-2.B09,
+# unconditional since CORE-3.B99): AcademicAggregatesStaffOnlyGuard refuses
+# any caller without a staff role at the school (403
+# ACADEMIC_AGGREGATES_STAFF_ONLY). The audit does not know that guard.
+GET /academics/dashboard/overview
 
 # ── In-handler enforced: resource-lookup-then-authz (verified in service code) ─
 # The URL doesn't carry a schoolId — the FinanceJob row is the source of
