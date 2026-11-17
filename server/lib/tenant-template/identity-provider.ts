@@ -79,6 +79,12 @@ export class IdentityProvider extends Construct {
       deletionProtection: isProdAccount(),
 
       accountRecovery: aws_cognito.AccountRecovery.EMAIL_ONLY,
+      // CORE-9.B04 (SEC-11) — TOTP is available for anyone who enrols it (no
+      // SMS). Optional, so nobody is challenged until they do; POL-09's
+      // TenantAdmin requirement is enforced at sign-in (9.B05). A mutable
+      // pool property: it does not replace the pool.
+      mfa: aws_cognito.Mfa.OPTIONAL,
+      mfaSecondFactor: { otp: true, sms: false },
       // FIN-H.4: a new email takes effect only once its code is confirmed.
       keepOriginal: { email: true },
       standardAttributes: {
@@ -237,6 +243,8 @@ export class IdentityProvider extends Construct {
     this.tenantUserPoolClient = new aws_cognito.UserPoolClient(this, 'tenantUserPoolClient', {
       userPool: this.tenantUserPool,
       generateSecret: false,
+      // userPassword stays: the identity smoke (scripts/smoke-tests/identity-service-flow.ts)
+      // and scripts/local-setup.sh sign in with USER_PASSWORD_AUTH (CORE-9.B04 inventory).
       authFlows: {
         userPassword: true,
         adminUserPassword: false,
@@ -257,9 +265,11 @@ export class IdentityProvider extends Construct {
           aws_cognito.OAuthScope.OPENID,
           aws_cognito.OAuthScope.PROFILE
         ],
+        // CORE-9.B04 (SEC-11) — the implicit grant (tokens in the URL) is off;
+        // the apps sign in through Amplify, and a hosted-UI flow uses the code grant.
         flows: {
           authorizationCodeGrant: true,
-          implicitCodeGrant: true
+          implicitCodeGrant: false
         }
       }
     });
