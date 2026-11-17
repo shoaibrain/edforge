@@ -399,14 +399,15 @@ export class SectionEnrollmentService {
     await assertStudentAtGuardSchool(this.dynamoDBClient, context, studentId, guardSchoolId, 'sections', this.logger);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
+    // gsi2pk is the bare student id, shared across tenants: filter by tenant (CORE-1.B07).
     const result = await this.dynamoDBClient.queryGSI<SectionEnrollment>(
       client,
       'GSI2',
       studentId,
       `SEC_ENROLL#${academicYearId}#`,
       'begins_with',
-      'isActive = :isActive',
-      { ':isActive': true },
+      'isActive = :isActive AND tenantId = :tenantId',
+      { ':isActive': true, ':tenantId': context.tenantId },
       undefined,
       100,
     );

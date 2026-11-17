@@ -209,3 +209,25 @@ describe('getTimeline — school binding (CORE-1.B05)', () => {
     expect(result.enrollments).toHaveLength(1);
   });
 });
+
+// ============================================
+// CORE-1.B07 — tenant filter on the bare-studentId GSI2 key
+// ============================================
+
+describe('getTimeline — tenant filter (CORE-1.B07)', () => {
+  it('filters the GSI2 query by the caller\'s tenant', async () => {
+    const { service, ddb } = makeService({ years: [] });
+    await service.getTimeline({ studentId: STUDENT }, CTX);
+    expect(ddb.queryGSI).toHaveBeenCalledWith(
+      expect.anything(),
+      'GSI2',
+      STUDENT,
+      'ENROLLMENT#',
+      'begins_with',
+      'tenantId = :tenantId',
+      { ':tenantId': TENANT },
+      undefined,
+      expect.any(Number),
+    );
+  });
+});
