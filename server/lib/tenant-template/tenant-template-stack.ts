@@ -26,7 +26,7 @@ import { FinanceReconciliation, parseTenantList } from "../finance-reconciliatio
 import { FinanceErrorRateAlarm } from "./finance-alarms";
 import * as lambdaEventSources from "aws-cdk-lib/aws-lambda-event-sources";
 import { withApiBServiceUrls } from "../utilities/service-urls";
-import { API_B_URL_EXPORT } from "../utilities/function-names";
+import { API_B_URL_EXPORT, serviceFunctionName } from "../utilities/function-names";
 import { ContainerInfo } from "../interfaces/container-info";
 
 /** Must match DEFAULT_FLAG_PARAM_PREFIX in libs/common-utils/src/runtime-flags.ts. */
@@ -146,11 +146,12 @@ export class TenantTemplateStack extends cdk.Stack {
         path.resolve(__dirname, "../service-info.json"),
         "utf8"
       );
+      const jobContextKey = TenantTemplateStack.jobContextKeyReplacements(this);
       const replacements: { [key: string]: string } = {
         "<NAMESPACE>": props.tenantName,
         "<EVENT_BUS_NAME>": props.eventBusName, // SBT Event Bus Name for microservice domain events
         ...TenantTemplateStack.internalApiKeyReplacements(this),
-        ...TenantTemplateStack.jobContextKeyReplacements(this),
+        ...jobContextKey,
         // <TIER> is deliberately NOT substituted here: createStorageIfNeeded()
         // derives the table construct id from the placeholder, and resolving it
         // early renames the tables (a replacement of the production data
@@ -242,6 +243,36 @@ export class TenantTemplateStack extends cdk.Stack {
             if (opsTopicArn) {
               emitFailureAlarm.addAlarmAction(new cwActions.SnsAction(sns.Topic.fromTopicArn(this, "OperatorAlertTopicRef", opsTopicArn)));
             }
+
+            // CORE-5.B08 — the identity jobs function (index.jobsHandler). The
+            // academics worker invokes it with a signed job context to create or
+            // reuse a guardian's portal account; it verifies the context with the
+            // same key and runs on a session tagged with the job's tenant.
+            const identityJobs = new LambdaService(this, `${info.name}-Jobs`, {
+              serviceName: info.name,
+              tier: props.tier,
+              assetPath: this.lambdaAssetPath(info.name),
+              environment: {
+                ...defaultServiceEnvironment(this, identityProvider.identityDetails),
+                ...(info.environment as unknown as Record<string, string>),
+                JOB_CONTEXT_KEY: jobContextKey["<JOB_CONTEXT_KEY>"],
+              },
+              handler: "index.jobsHandler",
+              nameSuffix: "jobs",
+              logRetention: serviceLogRetention(info.name),
+              timeout: cdk.Duration.seconds(60),
+              description: `identity jobs (guardian portal provisioning on a signed job context), ${props.tier} tier`,
+            });
+            TenantTemplateStack.applyServicePrincipalGrants(this, {
+              info,
+              role: identityJobs.role,
+              abacRole,
+              tableArn: storage.table.tableArn,
+              userPoolArn: identityProvider.tenantUserPool.userPoolArn,
+              identityTableArn: `arn:aws:dynamodb:${this.region}:${this.account}:table/edforge-identity-${props.tier.toLowerCase()}`,
+              additionalPolicyJson: TenantTemplateStack.renderAdditionalPolicy(info, identityProvider),
+              additionalPolicyId: `${info.name}JobsAdditionalPolicy`,
+            });
           }
 
           // C3.4 — finance's timers run as EventBridge Scheduler schedules on a
@@ -285,6 +316,7 @@ export class TenantTemplateStack extends cdk.Stack {
             jobs.queue.grantConsumeMessages(worker.role);
             worker.fn.addEventSource(new lambdaEventSources.SqsEventSource(jobs.queue, { batchSize: 1, maxConcurrency: 2, reportBatchItemFailures: true }));
             TenantTemplateStack.scheduleOutboxSweep(this, worker.fn, props.tier);
+            TenantTemplateStack.grantIdentityJobsInvoke(this, worker, props.tier);
             jobs.queue.grantSendMessages(svc.role);
             svc.fn.addEnvironment("ACADEMICS_JOBS_QUEUE_URL", jobs.queue.queueUrl);
             abacRole.addToPolicy(
@@ -926,6 +958,21 @@ export class TenantTemplateStack extends cdk.Stack {
    * retry). The worker reads them from the sparse GSI15 with its own role,
    * which already has Query on the table's indexes.
    */
+  /**
+   * CORE-5.B08 — the academics worker invokes the identity jobs function, by
+   * its fixed name, to provision a guardian's portal account.
+   */
+  static grantIdentityJobsInvoke(scope: Construct, worker: { role: iam.IRole; fn: lambda.Function }, tier: string): string {
+    const name = serviceFunctionName("identity", tier, "jobs");
+    worker.role.addToPrincipalPolicy(new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ["lambda:InvokeFunction"],
+      resources: [cdk.Stack.of(scope).formatArn({ service: "lambda", resource: "function", resourceName: name, arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME })],
+    }));
+    worker.fn.addEnvironment("IDENTITY_JOBS_FUNCTION_NAME", name);
+    return name;
+  }
+
   static scheduleOutboxSweep(scope: Construct, workerFn: lambda.IFunction, tier: string): events.Rule {
     return new events.Rule(scope, "AcademicsOutboxSweep", {
       description: `academics outbox sweep, ${tier} tier`,

@@ -26,6 +26,7 @@ import {
   decodeKey, encodeKey, invalidStartKeyError, queryMatches, TABLE_KEY_NAMES, tableItemKey,
 } from '@app/common-utils';
 import { PaginatedResult } from '../entities/base.entity';
+import { jobTenant } from '../job-scope';
 
 // One cache per service process: DynamoDBClientService is provided in many
 // modules, and each provider is a separate instance.
@@ -60,6 +61,12 @@ export class DynamoDBClientService {
    * Get authenticated DynamoDB client for tenant
    */
   getClient(tenantId: string, jwtToken: string): Promise<DynamoDBDocumentClient> {
+    // CORE-5.B08 — a verified job runs on a session tagged with its own tenant.
+    const job = jobTenant();
+    if (job !== undefined) {
+      if (job !== tenantId) return Promise.reject(new ForbiddenException({ code: 'JOB_TENANT_MISMATCH', message: 'A job may act only in its own tenant' }));
+      return tenantClients.getForTenant(tenantId);
+    }
     return tenantClients.get(tenantId, jwtToken);
   }
 

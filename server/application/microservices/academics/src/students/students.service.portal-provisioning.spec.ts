@@ -6,9 +6,9 @@
  * inline call on the operator's token after the response.
  */
 import { Logger } from '@nestjs/common';
-import { verifyJobContext } from '@app/common-utils';
+import { GUARDIAN_PROVISION_SCOPE, verifyJobContext } from '@app/common-utils';
 import { StudentsService } from './students.service';
-import { GUARDIAN_PROVISION_SCOPE, PROVISION_GUARDIAN_PORTAL } from './guardian-portal-provisioning';
+import { PROVISION_GUARDIAN_PORTAL } from './guardian-portal-provisioning';
 
 const KEY = 'test-job-context-key';
 const ctx = { tenantId: 'tenant-a', userId: 'user-admin', jwtToken: 'jwt', role: 'TenantAdmin' as const, username: 'admin' };

@@ -1,4 +1,4 @@
-import { createWorkerHandler } from './worker';
+import { createWorkerHandler, productionOutboxHandlers } from './worker';
 import { StudentsService } from './students/students.service';
 import { IemisImportJobsService } from './students/iemis-import-jobs.service';
 import { IemisImportStagingService } from './students/iemis-import-staging.service';
@@ -151,5 +151,12 @@ describe('academics workerHandler — outbox (CORE-5.B00)', () => {
     await createWorkerHandler({ getApp: async () => app as never, logger, outboxHandlers: () => ({ K: handler }) })({ outboxSweep: true });
     expect(handler).toHaveBeenCalledTimes(1);
     expect(rows.get('tenant-1|OUTBOX#o1')).toMatchObject({ status: 'delivered' });
+  });
+});
+
+describe('academics workerHandler — production outbox handlers (CORE-5.B08)', () => {
+  it('delivers PROVISION_GUARDIAN_PORTAL and nothing else', () => {
+    const app = { get: () => ({ getTableName: () => 't', getSystemClient: () => ({}) }) };
+    expect(Object.keys(productionOutboxHandlers(app as never))).toEqual(['PROVISION_GUARDIAN_PORTAL']);
   });
 });

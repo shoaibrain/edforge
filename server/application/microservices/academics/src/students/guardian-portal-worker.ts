@@ -1,0 +1,160 @@
+import { ForbiddenException, Logger } from '@nestjs/common';
+import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import {
+  GUARDIAN_PROVISION_ROLES,
+  GUARDIAN_PROVISION_SCOPE,
+  recordCoreMetric,
+  type IdentityJobResult,
+  type OutboxItem,
+  type ProvisionGuardianPortalJob,
+} from '@app/common-utils';
+import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { JobRunner } from '../common/services/job-runner';
+import { EntityKeyBuilder } from '../common/entities/base.entity';
+import type { Guardian, Student } from '../common/entities/student.entity';
+import type { ProvisionGuardianPortalPayload } from './guardian-portal-provisioning';
+import { guardianLinkTransaction } from './guardian-link-transaction';
+
+export const IDENTITY_JOBS_FUNCTION_ENV = 'IDENTITY_JOBS_FUNCTION_NAME';
+
+export interface IdentityJobs {
+  provisionGuardianPortal(job: ProvisionGuardianPortalJob): Promise<IdentityJobResult>;
+}
+
+/** Invokes the identity jobs function (`index.jobsHandler`) and returns its result. */
+export class LambdaIdentityJobs implements IdentityJobs {
+  constructor(private readonly env: NodeJS.ProcessEnv = process.env, private lambda?: LambdaClient) {}
+
+  async provisionGuardianPortal(job: ProvisionGuardianPortalJob): Promise<IdentityJobResult> {
+    const functionName = this.env[IDENTITY_JOBS_FUNCTION_ENV];
+    if (!functionName) throw new Error(`${IDENTITY_JOBS_FUNCTION_ENV} is not set`);
+    this.lambda ??= new LambdaClient({});
+    const out = await this.lambda.send(new InvokeCommand({ FunctionName: functionName, Payload: Buffer.from(JSON.stringify(job)) }));
+    if (out.FunctionError) throw new Error(`identity jobs function failed: ${out.FunctionError}`);
+    return JSON.parse(Buffer.from(out.Payload ?? new Uint8Array()).toString('utf8')) as IdentityJobResult;
+  }
+}
+
+export type ProvisionOutcome = 'invited' | 'linked' | 'already-linked' | 'failed' | 'gone';
+
+function isPayload(p: unknown): p is ProvisionGuardianPortalPayload {
+  const v = p as Partial<ProvisionGuardianPortalPayload> | null;
+  return !!v && typeof v.studentId === 'string' && typeof v.guardianId === 'string' && typeof v.schoolId === 'string' && !!v.job;
+}
+
+/**
+ * CORE-5.B08 (GP-02, GP-03, GP-05) — delivers a `PROVISION_GUARDIAN_PORTAL`
+ * outbox item (5.B07). Verifies the job context and the actor (5.B01), reads
+ * the guardian from the student row, asks identity to create or reuse the
+ * account and add the `guardian` grant (4.B04), then writes the guardian's
+ * `userId`, its link row (5.B03) and `linkStatus` in one transaction
+ * conditioned on the student version it read. A refusal is recorded as
+ * `linkStatus: failed` with its code and the item completes; a server-side
+ * failure throws, so the outbox retries it.
+ */
+export class GuardianPortalProvisioner {
+  private readonly logger = new Logger(GuardianPortalProvisioner.name);
+
+  constructor(
+    private readonly ddb: DynamoDBClientService,
+    private readonly jobs: JobRunner = new JobRunner(ddb),
+    private readonly identity: IdentityJobs = new LambdaIdentityJobs(),
+  ) {}
+
+  async handle(item: OutboxItem): Promise<ProvisionOutcome> {
+    if (!isPayload(item.payload)) {
+      this.logger.error({ action: 'guardian_provision.malformed', outboxKey: item.entityKey });
+      return 'gone';
+    }
+    const p = item.payload;
+
+    let client: DynamoDBDocumentClient;
+    try {
+      const authorised = await this.jobs.authorise(p.job, { scope: GUARDIAN_PROVISION_SCOPE, schoolId: p.schoolId, roles: GUARDIAN_PROVISION_ROLES });
+      if (authorised.ctx.tenantId !== item.tenantId) return this.fail(this.ddb.getSystemClient(), item.tenantId, p, 'JOB_TENANT_MISMATCH');
+      client = authorised.client;
+    } catch (err: unknown) {
+      if (!(err instanceof ForbiddenException)) throw err;
+      const code = (err.getResponse() as { code?: string }).code ?? 'JOB_CONTEXT_REFUSED';
+      return this.fail(this.ddb.getSystemClient(), item.tenantId, p, code);
+    }
+
+    const found = await this.guardian(client, item.tenantId, p);
+    if (!found) return 'gone';
+    const { student, index, guardian } = found;
+    if (guardian.userId) return 'already-linked';
+    if (!guardian.email) return this.fail(client, item.tenantId, p, 'NO_EMAIL', found);
+
+    const result = await this.identity.provisionGuardianPortal({
+      version: 1,
+      command: 'provisionGuardianPortal',
+      job: p.job,
+      input: {
+        schoolId: p.schoolId,
+        studentId: p.studentId,
+        guardianId: guardian.guardianId,
+        email: guardian.email,
+        firstName: guardian.firstName,
+        lastName: guardian.lastName,
+        ...(guardian.phone && { phone: guardian.phone }),
+      },
+    });
+    if (result.ok === false) {
+      if (result.retryable) throw new Error(`identity refused with ${result.status} ${result.code}; retrying`);
+      return this.fail(client, item.tenantId, p, result.code, found);
+    }
+
+    const status = result.reused ? 'linked' : 'invited';
+    const { items } = guardianLinkTransaction({
+      table: this.ddb.getTableName(),
+      tenantId: item.tenantId,
+      student,
+      guardianIndex: index,
+      userId: result.userId,
+      linkedBy: p.job.actorUserId,
+      now: new Date().toISOString(),
+      guardianFields: { linkStatus: status, linkFailureCode: undefined },
+      expectVersion: student.version,
+    });
+    await this.ddb.transactWrite(client, items);
+    this.logger.log({ action: 'guardian_provision.done', outcome: status, schoolId: p.schoolId });
+    return status;
+  }
+
+  private async guardian(client: DynamoDBDocumentClient, tenantId: string, p: ProvisionGuardianPortalPayload) {
+    const student = await this.ddb.getItem<Student>(client, tenantId, EntityKeyBuilder.student(p.studentId), true);
+    const index = student?.guardians?.findIndex((g) => g.guardianId === p.guardianId) ?? -1;
+    if (!student || index < 0) {
+      this.logger.warn({ action: 'guardian_provision.gone', schoolId: p.schoolId });
+      return undefined;
+    }
+    return { student, index, guardian: student.guardians![index] as Guardian };
+  }
+
+  /** Records the refusal on the guardian, conditioned on the version read, and completes the item. */
+  private async fail(
+    client: DynamoDBDocumentClient,
+    tenantId: string,
+    p: ProvisionGuardianPortalPayload,
+    code: string,
+    found?: { student: Student; index: number; guardian: Guardian },
+  ): Promise<ProvisionOutcome> {
+    recordCoreMetric('GuardianProvisionFailed', { service: 'academics', code });
+    this.logger.warn({ action: 'guardian_provision.failed', code, schoolId: p.schoolId });
+    const current = found ?? (await this.guardian(client, tenantId, p));
+    if (!current || current.guardian.userId) return 'failed';
+    const guardians = [...(current.student.guardians ?? [])];
+    guardians[current.index] = { ...current.guardian, linkStatus: 'failed', linkFailureCode: code };
+    await this.ddb.updateItem(
+      client,
+      tenantId,
+      EntityKeyBuilder.student(p.studentId),
+      'SET guardians = :guardians, updatedAt = :now, #version = if_not_exists(#version, :zero) + :inc',
+      { ':guardians': guardians, ':now': new Date().toISOString(), ':zero': 0, ':inc': 1, ':v': current.student.version },
+      'attribute_exists(entityKey) AND #version = :v',
+      { '#version': 'version' },
+    );
+    return 'failed';
+  }
+}

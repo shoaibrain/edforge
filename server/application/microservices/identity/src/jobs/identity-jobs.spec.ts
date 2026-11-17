@@ -1,0 +1,99 @@
+/**
+ * CORE-5.B08 — the identity jobs function: it verifies the signed job context
+ * and the actor before it runs `createParentAccount`, runs it in the job's
+ * tenant scope, records the people audit row, and turns refusals into
+ * results the academics worker records (or retries, for a server error).
+ */
+import { ConflictException, ForbiddenException, InternalServerErrorException } from '@nestjs/common';
+import { signJobContext, type ProvisionGuardianPortalJob } from '@app/common-utils';
+import { createIdentityJobsHandler } from './identity-jobs';
+import { jobTenant } from '../common/job-scope';
+import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { UsersService } from '../users/users.service';
+
+const KEY = 'identity-jobs-test-key';
+const T = 'aaaaaaaa-0000-4000-8000-000000000001';
+const SCHOOL = 'bbbbbbbb-0000-4000-8000-000000000001';
+const STUDENT = 'cccccccc-0000-4000-8000-000000000001';
+const ADMIN = 'admin-1';
+
+const job = (over: { scopes?: string[]; tenantId?: string } = {}) =>
+  signJobContext({ tenantId: over.tenantId ?? T, actorUserId: ADMIN, scopes: over.scopes ?? ['guardian:provision'] }, KEY);
+const request = (over: Partial<ProvisionGuardianPortalJob> = {}): ProvisionGuardianPortalJob => ({
+  version: 1,
+  command: 'provisionGuardianPortal',
+  job: job(),
+  input: { schoolId: SCHOOL, studentId: STUDENT, guardianId: 'g1', email: 'parent@example.test', firstName: 'Pat', lastName: 'Rai' },
+  ...over,
+});
+
+function build(rows: Record<string, Record<string, unknown>> = { [`USER#${ADMIN}`]: { globalRole: 'TenantAdmin', status: 'active', email: 'admin@example.test' } }) {
+  const scopes: (string | undefined)[] = [];
+  const put = jest.fn().mockResolvedValue(undefined);
+  const ddb = {
+    getClient: jest.fn(async () => { scopes.push(jobTenant()); return {}; }),
+    getItem: jest.fn(async (_c: unknown, _t: string, key: string) => rows[key] ?? null),
+    putItem: put,
+  };
+  const users = { createParentAccount: jest.fn().mockResolvedValue({ userId: 'parent-1', reused: false, inviteSent: true }) };
+  const app = { get: (token: unknown) => (token === DynamoDBClientService ? ddb : token === UsersService ? users : undefined) };
+  const handler = createIdentityJobsHandler({ getApp: async () => app as never, env: { JOB_CONTEXT_KEY: KEY } });
+  return { handler, ddb, users, put, scopes };
+}
+
+describe('identity jobs: provisionGuardianPortal (CORE-5.B08)', () => {
+  it('creates the account as the job\'s actor, in the job\'s tenant scope, and records the audit row', async () => {
+    const { handler, users, put, scopes } = build();
+    await expect(handler(request())).resolves.toEqual({ ok: true, userId: 'parent-1', reused: false, inviteSent: true });
+    expect(users.createParentAccount).toHaveBeenCalledWith(
+      expect.objectContaining({ email: 'parent@example.test', schoolId: SCHOOL, studentId: STUDENT, guardianId: 'g1' }),
+      expect.objectContaining({ tenantId: T, userId: ADMIN, globalRole: 'TenantAdmin', jwtToken: '' }),
+    );
+    expect(scopes.every((s) => s === T)).toBe(true);
+    expect(put.mock.calls[0][1]).toMatchObject({
+      action: 'GUARDIAN_PORTAL_PROVISIONED', actor: { userId: ADMIN, kind: 'user' },
+      subject: { userId: 'parent-1', schoolId: SCHOOL, studentId: STUDENT }, after: { reused: false, inviteSent: true },
+    });
+  });
+
+  it('a reused account reports reused and no invitation', async () => {
+    const { handler, users } = build();
+    users.createParentAccount.mockResolvedValueOnce({ userId: 'parent-1', reused: true, inviteSent: false });
+    await expect(handler(request())).resolves.toMatchObject({ ok: true, reused: true, inviteSent: false });
+  });
+
+  it.each([
+    ['a malformed request', { command: 'deleteEverything' } as never, 'MALFORMED_JOB', 400],
+    ['an invalid guardian', { input: { schoolId: SCHOOL, studentId: STUDENT, email: 'not-an-email', firstName: 'P', lastName: 'R' } } as never, 'INVALID_GUARDIAN', 400],
+    ['a context without the scope', { job: job({ scopes: ['other:thing'] }) }, 'JOB_CONTEXT_REFUSED', 403],
+    ['a tampered context', { job: { ...job(), tenantId: 'other-tenant' } }, 'JOB_CONTEXT_REFUSED', 403],
+  ])('%s is refused, not retried, and creates nothing', async (_name, over, code, status) => {
+    const { handler, users } = build();
+    await expect(handler(request(over))).resolves.toEqual({ ok: false, code, status, retryable: false });
+    expect(users.createParentAccount).not.toHaveBeenCalled();
+  });
+
+  it('no key configured is a retryable server error', async () => {
+    const { users } = build();
+    const handler = createIdentityJobsHandler({ getApp: async () => ({ get: () => users }) as never, env: {} });
+    await expect(handler(request())).resolves.toEqual({ ok: false, code: 'JOB_CONTEXT_KEY_MISSING', status: 500, retryable: true });
+  });
+
+  it('an actor who is no longer TenantAdmin is refused', async () => {
+    const { handler, users } = build({ [`USER#${ADMIN}`]: { globalRole: 'TenantUser', status: 'active' } });
+    await expect(handler(request())).resolves.toEqual({ ok: false, code: 'JOB_ACTOR_REVOKED', status: 403, retryable: false });
+    expect(users.createParentAccount).not.toHaveBeenCalled();
+  });
+
+  it('identity 409 and 403 are recorded failures; a 500 is retryable; anything else throws', async () => {
+    const { handler, users } = build();
+    users.createParentAccount.mockRejectedValueOnce(new ConflictException('exists'));
+    await expect(handler(request())).resolves.toEqual({ ok: false, code: 'HTTP_409', status: 409, retryable: false });
+    users.createParentAccount.mockRejectedValueOnce(new ForbiddenException({ code: 'DELEGATION_REFUSED' }));
+    await expect(handler(request())).resolves.toEqual({ ok: false, code: 'DELEGATION_REFUSED', status: 403, retryable: false });
+    users.createParentAccount.mockRejectedValueOnce(new InternalServerErrorException({ code: 'PARENT_ROLE_WRITE_FAILED' }));
+    await expect(handler(request())).resolves.toEqual({ ok: false, code: 'PARENT_ROLE_WRITE_FAILED', status: 500, retryable: true });
+    users.createParentAccount.mockRejectedValueOnce(new Error('Rate exceeded'));
+    await expect(handler(request())).rejects.toThrow('Rate exceeded');
+  });
+});
