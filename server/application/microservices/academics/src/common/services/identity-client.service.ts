@@ -6,6 +6,7 @@
  */
 
 import { ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { maskEmail } from '@app/logger';
 import { HttpClientService, RequestContext } from '@app/http-client';
 import { recordScopeEmailFallback, scopeEmailFallbackEnabled } from '../utils/scope-metrics';
 
@@ -1119,7 +1120,7 @@ export class IdentityClientService {
         return null;
       }
       this.logger.error(
-        `Failed to create parent account for ${dto.email}: ${error.message}`,
+        `Failed to create parent account for ${maskEmail(dto.email)} (student ${dto.studentId}): ${error.message}`,
         { status: error.response?.status },
       );
       throw error;
@@ -1156,7 +1157,7 @@ export class IdentityClientService {
         return null;
       }
       this.logger.error(
-        `Failed to create student account for ${dto.email}: ${error.message}`,
+        `Failed to create student account for ${maskEmail(dto.email)} (student ${dto.studentId}): ${error.message}`,
         { status: error.response?.status },
       );
       throw error;
