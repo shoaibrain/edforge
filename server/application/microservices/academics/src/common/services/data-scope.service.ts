@@ -25,7 +25,6 @@ import { Injectable, Logger, ForbiddenException } from '@nestjs/common';
 import { IdentityClientService } from './identity-client.service';
 import { DynamoDBClientService } from './dynamodb-client.service';
 import { RequestContext, GSIKeyBuilder, EntityKeyBuilder } from '../entities';
-import { flag, flaggedRefusal } from '@app/common-utils';
 import type { CourseSection } from '../entities/course.entity';
 import type { SectionEnrollment } from '../entities/section-enrollment.entity';
 import type { Student } from '../entities/student.entity';
@@ -45,8 +44,6 @@ export interface DataScope {
   /** The user's resolved role at this school */
   role?: string;
 }
-
-export const STUDENT_READ_OUT_OF_SCOPE_METRIC = 'StudentReadOutOfScope';
 
 /** Roles that get full school-level data access */
 const SCHOOL_SCOPE_ROLES = new Set([
@@ -436,23 +433,16 @@ export class DataScopeService {
   /**
    * `isStudentInScope` for one student's record (CORE-2.B01, XM-02). A school
    * scope says nothing about the student, so it used to admit any student id
-   * in the tenant. Under the runtime flag `studentReadScope` (academics) a
-   * school-scope caller must also be at the student's school: the student's
+   * in the tenant. A school-scope caller must also be at the student's school: the student's
    * `primarySchoolId`, or — POL-05 recommended default, historical access — a
    * school the student was enrolled at. TenantAdmin is not bound.
    */
   async checkStudentInScope(scope: DataScope, studentId: string, context: RequestContext): Promise<boolean> {
     if (scope.type !== 'school') return this.isStudentInScope(scope, studentId);
     if (scope.role === 'TenantAdmin' || context.role === 'TenantAdmin') return true;
-    const mode = await flag('academics', 'studentReadScope');
-    if (mode === 'off') return true;
     if (await this.studentAttendsSchool(studentId, scope.schoolId, context)) return true;
-
-    const refuse = flaggedRefusal(mode, STUDENT_READ_OUT_OF_SCOPE_METRIC, { Role: scope.role ?? 'unknown' });
-    this.logger.warn(
-      `studentReadScope=${mode}: ${refuse ? 'refused' : 'would refuse'} role=${scope.role} userId=${context.userId} studentId=${studentId} schoolId=${scope.schoolId}`,
-    );
-    return !refuse;
+    this.logger.warn(`student read scope: refused role=${scope.role} userId=${context.userId} studentId=${studentId} schoolId=${scope.schoolId}`);
+    return false;
   }
 
   private async studentAttendsSchool(studentId: string, schoolId: string, context: RequestContext): Promise<boolean> {

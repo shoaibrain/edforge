@@ -10,4 +10,3 @@
 
 # ── Platform Core audit (2026-11-16): moved out of the allowlist or newly
 #    detected by CORE-0.B08. Drained by the named Core tickets.
-GET /academics/dashboard/overview # SEC-17 — CORE-2.B09
