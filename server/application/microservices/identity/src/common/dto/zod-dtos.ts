@@ -15,6 +15,7 @@ import {
   createParentAccountSchema,
   createStudentAccountSchema,
   updateUserSchema,
+  peopleAuditQuerySchema,
   updatePreferencesSchema,
   
   // Auth schemas
@@ -137,6 +138,7 @@ export class CreateUserDtoZ extends createZodDto(createUserSchema) {}
 export class CreateParentAccountDtoZ extends createZodDto(createParentAccountSchema) {}
 export class CreateStudentAccountDtoZ extends createZodDto(createStudentAccountSchema) {}
 export class UpdateUserDtoZ extends createZodDto(updateUserSchema) {}
+export class PeopleAuditQueryDtoZ extends createZodDto(peopleAuditQuerySchema) {}
 export class UpdatePreferencesDtoZ extends createZodDto(updatePreferencesSchema) {}
 
 // ============================================
