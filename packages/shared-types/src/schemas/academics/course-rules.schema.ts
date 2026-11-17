@@ -1,0 +1,365 @@
+/**
+ * Course integrity rules — shared contract for create, edit and the live
+ * `/courses/validate` dry run.
+ *
+ * The academics service enforces the rules; the course pages show the same
+ * results before save. Both sides read the codes, `meta` shapes and helpers
+ * from here so the form's checks and the save can never disagree.
+ *
+ * Blocking codes leave the API through the exception filter as
+ * `{ code, ...meta }`, so every `meta` is an object.
+ */
+
+import { z } from 'zod';
+import { academicSubjectSchema, type AcademicSubjectDescriptor } from '../../descriptors/academic-subject';
+import { PABSON_COURSE_CATALOG } from '../../archetype/pabson-courses';
+import { resolveDescriptorEntry } from '../../ed-fi/descriptors/resolve-descriptor';
+import { GRADE_LEVEL_DESCRIPTOR_CATALOG } from '../../ed-fi/descriptors/grade-level-descriptor';
+import type { Archetype } from '../identity/tenant.schema';
+import type { CurriculumRef } from '../archetype-defaults.schema';
+import {
+  createCourseSchema,
+  updateCourseSchema,
+  courseTypeSchema,
+  creditTypeSchema,
+  type CourseType,
+  type CreditType,
+} from './course.schema';
+
+// ============================================
+// Codes
+// ============================================
+
+export const courseErrorCodeSchema = z.enum([
+  'COURSE_CODE_TAKEN',
+  'COURSE_GRADE_NOT_OFFERED',
+  'COURSE_GRADE_HAS_SECTIONS',
+  'COURSE_PREREQ_CYCLE',
+  'COURSE_PREREQ_COREQ_OVERLAP',
+  'COURSE_CREDIT_TYPE_MISMATCH',
+  'COURSE_HAS_ACTIVE_SECTIONS',
+]);
+export type CourseErrorCode = z.infer<typeof courseErrorCodeSchema>;
+
+export const courseWarningCodeSchema = z.enum([
+  'COURSE_POSSIBLE_DUPLICATE',
+  'COURSE_GRADE_OUTSIDE_BAND',
+]);
+export type CourseWarningCode = z.infer<typeof courseWarningCodeSchema>;
+
+/** HTTP status for each blocking code; everything not listed is 400. */
+export const COURSE_ERROR_HTTP_STATUS: Record<CourseErrorCode, 400 | 409> = {
+  COURSE_CODE_TAKEN: 409,
+  COURSE_GRADE_NOT_OFFERED: 400,
+  COURSE_GRADE_HAS_SECTIONS: 400,
+  COURSE_PREREQ_CYCLE: 400,
+  COURSE_PREREQ_COREQ_OVERLAP: 400,
+  COURSE_CREDIT_TYPE_MISMATCH: 400,
+  COURSE_HAS_ACTIVE_SECTIONS: 400,
+};
+
+// ============================================
+// Issues
+// ============================================
+
+/** Form field an issue belongs to, so the page can mark it and focus it. */
+export const courseRuleFieldSchema = z.enum([
+  'courseCode',
+  'courseName',
+  'gradeLevels',
+  'academicSubject',
+  'creditType',
+  'prerequisites',
+  'corequisites',
+]);
+export type CourseRuleField = z.infer<typeof courseRuleFieldSchema>;
+
+const gradeSectionCountSchema = z.object({
+  grade: z.string(),
+  sectionCount: z.number().int().min(1),
+});
+export type GradeSectionCount = z.infer<typeof gradeSectionCountSchema>;
+
+const duplicateMatchSchema = z.object({
+  courseId: z.string().uuid(),
+  courseCode: z.string(),
+  courseName: z.string(),
+  gradeLevels: z.array(z.string()),
+});
+export type CourseDuplicateMatch = z.infer<typeof duplicateMatchSchema>;
+
+const issueBase = { field: courseRuleFieldSchema.optional(), message: z.string() };
+const errorIssue = { ...issueBase, severity: z.literal('error') };
+const warningIssue = { ...issueBase, severity: z.literal('warning') };
+
+export const courseRuleIssueSchema = z.discriminatedUnion('code', [
+  z.object({
+    ...errorIssue,
+    code: z.literal('COURSE_CODE_TAKEN'),
+    meta: z.object({ existingCourseId: z.string().uuid(), suggestion: z.string().optional() }),
+  }),
+  z.object({
+    ...errorIssue,
+    code: z.literal('COURSE_GRADE_NOT_OFFERED'),
+    meta: z.object({ grades: z.array(z.string()).min(1) }),
+  }),
+  z.object({
+    ...errorIssue,
+    code: z.literal('COURSE_GRADE_HAS_SECTIONS'),
+    meta: z.object({ grades: z.array(gradeSectionCountSchema).min(1) }),
+  }),
+  z.object({
+    ...errorIssue,
+    code: z.literal('COURSE_PREREQ_CYCLE'),
+    /** Course codes from the edited course round to itself. */
+    meta: z.object({ path: z.array(z.string()).min(2) }),
+  }),
+  z.object({
+    ...errorIssue,
+    code: z.literal('COURSE_PREREQ_COREQ_OVERLAP'),
+    meta: z.object({ courseIds: z.array(z.string().uuid()).min(1) }),
+  }),
+  z.object({
+    ...errorIssue,
+    code: z.literal('COURSE_CREDIT_TYPE_MISMATCH'),
+    meta: z.object({
+      courseType: courseTypeSchema,
+      creditType: creditTypeSchema,
+      allowed: z.array(creditTypeSchema).min(1),
+    }),
+  }),
+  z.object({
+    ...errorIssue,
+    code: z.literal('COURSE_HAS_ACTIVE_SECTIONS'),
+    meta: z.object({ sectionCount: z.number().int().min(1) }),
+  }),
+  z.object({
+    ...warningIssue,
+    code: z.literal('COURSE_POSSIBLE_DUPLICATE'),
+    meta: z.object({ matches: z.array(duplicateMatchSchema).min(1) }),
+  }),
+  z.object({
+    ...warningIssue,
+    code: z.literal('COURSE_GRADE_OUTSIDE_BAND'),
+    meta: z.object({
+      academicSubject: academicSubjectSchema,
+      /** The subject's canonical grades, e.g. ['9', '10']. */
+      band: z.array(z.string()).min(1),
+      /** The school's own grade labels that fall outside it. */
+      outside: z.array(z.string()).min(1),
+    }),
+  }),
+]);
+export type CourseRuleIssue = z.infer<typeof courseRuleIssueSchema>;
+
+// ============================================
+// POST /courses/validate
+// ============================================
+
+/**
+ * A dry run of create or update. The create draft is partial because the
+ * page validates while the person is still filling the form; rules only
+ * run on the fields that are present.
+ */
+export const validateCourseRequestSchema = z.discriminatedUnion('mode', [
+  z.object({
+    mode: z.literal('create'),
+    course: createCourseSchema.partial().extend({ schoolId: z.string().uuid() }),
+  }),
+  z.object({
+    mode: z.literal('update'),
+    courseId: z.string().uuid(),
+    course: updateCourseSchema,
+  }),
+]);
+export type ValidateCourseRequestDto = z.infer<typeof validateCourseRequestSchema>;
+
+export const validateCourseResponseSchema = z.object({
+  errors: z.array(courseRuleIssueSchema),
+  warnings: z.array(courseRuleIssueSchema),
+});
+export type ValidateCourseResponseDto = z.infer<typeof validateCourseResponseSchema>;
+
+// ============================================
+// GET /courses/code-availability
+// ============================================
+
+export const courseCodeAvailabilityQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  code: createCourseSchema.shape.courseCode,
+});
+export type CourseCodeAvailabilityQueryDto = z.infer<typeof courseCodeAvailabilityQuerySchema>;
+
+export const courseCodeAvailabilityResponseSchema = z.object({
+  available: z.boolean(),
+  /** Set when the code is taken. */
+  existingCourseId: z.string().uuid().optional(),
+  /** A free code close to the one asked for, when it is taken. */
+  suggestion: z.string().optional(),
+});
+export type CourseCodeAvailabilityResponseDto = z.infer<typeof courseCodeAvailabilityResponseSchema>;
+
+// ============================================
+// GET /courses/:courseId/impact
+// ============================================
+
+export const courseImpactResponseSchema = z.object({
+  /** Active sections of this course, per grade; grades with none are left out. */
+  activeSectionsByGrade: z.array(gradeSectionCountSchema),
+  examCount: z.number().int().min(0),
+  timetableSlots: z.number().int().min(0),
+});
+export type CourseImpactResponseDto = z.infer<typeof courseImpactResponseSchema>;
+
+// ============================================
+// Rule 5 — course type vs credit type
+// ============================================
+
+const ALLOWED_CREDIT_TYPES: Record<CourseType, readonly CreditType[]> = {
+  honors: ['honors', 'academic'],
+  ap: ['ap'],
+  ib: ['ib'],
+  dual_enrollment: ['dual_enrollment'],
+  elective: ['elective', 'academic'],
+  required: ['academic', 'elective'],
+  enrichment: ['academic', 'elective'],
+  remedial: ['academic', 'elective'],
+  vocational: ['academic', 'elective'],
+};
+
+/** Credit types that agree with a course type, the default first. */
+export function allowedCreditTypes(courseType: CourseType): readonly CreditType[] {
+  return ALLOWED_CREDIT_TYPES[courseType];
+}
+
+/** The credit type a course gets when none is chosen. */
+export function defaultCreditType(courseType: CourseType): CreditType {
+  return ALLOWED_CREDIT_TYPES[courseType][0];
+}
+
+// ============================================
+// Rule 7 — grades vs the subject's curriculum band
+// ============================================
+
+const GRADE_ORDER = new Map(
+  GRADE_LEVEL_DESCRIPTOR_CATALOG.entries.map((entry, index) => [entry.codeShort, index]),
+);
+
+/** The canonical short code ('7', 'ECD', 'PPC') for a school's grade label, or null. */
+function canonicalGrade(label: string): string | null {
+  return resolveDescriptorEntry('GradeLevelDescriptor', label)?.codeShort ?? null;
+}
+
+function byGradeOrder(a: string, b: string): number {
+  return (GRADE_ORDER.get(a) ?? Number.MAX_SAFE_INTEGER) - (GRADE_ORDER.get(b) ?? Number.MAX_SAFE_INTEGER);
+}
+
+// NEB Grade 11–12 subjects are not in the PABSON catalog yet (Sprint D.6).
+const NEB_SECONDARY_BAND: Partial<Record<AcademicSubjectDescriptor, readonly string[]>> = {
+  physics: ['11', '12'],
+  chemistry: ['11', '12'],
+  biology: ['11', '12'],
+  accounting: ['11', '12'],
+  optional_economics: ['11', '12'],
+};
+
+function pabsonBand(subject: AcademicSubjectDescriptor): string[] | null {
+  const grades = new Set<string>(NEB_SECONDARY_BAND[subject] ?? []);
+  for (const template of PABSON_COURSE_CATALOG) {
+    if (template.academicSubject === subject) template.gradeLevels.forEach((g) => grades.add(g));
+  }
+  return grades.size > 0 ? [...grades].sort(byGradeOrder) : null;
+}
+
+/**
+ * The grades the archetype's curriculum teaches a subject in, as canonical
+ * short codes, or null when the archetype has no band for it (a GENERIC
+ * school, or a subject like `local_subject`).
+ */
+export function subjectGradeBand(
+  academicSubject: AcademicSubjectDescriptor,
+  archetype: Archetype | undefined,
+): string[] | null {
+  if (archetype === 'PABSON') return pabsonBand(academicSubject);
+  return null;
+}
+
+/**
+ * The school's grade labels that fall outside a band. Labels that don't map
+ * to a canonical grade are left out: the school's labels are its own, and an
+ * unknown label is no evidence of a mistake.
+ */
+export function gradesOutsideBand(gradeLevels: readonly string[], band: readonly string[]): string[] {
+  const inBand = new Set(band);
+  return gradeLevels.filter((label) => {
+    const canonical = canonicalGrade(label);
+    return canonical !== null && !inBand.has(canonical);
+  });
+}
+
+// ============================================
+// Course code suggestion
+// ============================================
+
+/** Subject mnemonics; the catalog's `NCF-<SUBJ>-G<band>` codes use the same ones. */
+export const COURSE_CODE_SUBJECT_MNEMONIC: Record<AcademicSubjectDescriptor, string> = {
+  mathematics: 'MATH',
+  science: 'SCI',
+  english: 'ENG',
+  nepali: 'NEP',
+  social_studies: 'SOC',
+  environment_population_health: 'EPH',
+  health_physical_creative_arts: 'HPE',
+  local_subject: 'LOC',
+  optional_mathematics: 'OPMATH',
+  optional_computer_science: 'OCS',
+  optional_economics: 'OPECO',
+  accounting: 'ACC',
+  physics: 'PHY',
+  chemistry: 'CHEM',
+  biology: 'BIO',
+};
+
+const CURRICULUM_CODE_PREFIX: Record<CurriculumRef, string> = {
+  CDC_NCF_2076: 'NCF',
+  CAMBRIDGE_IGCSE: 'IGCSE',
+  IB_MYP: 'MYP',
+  TEKS: 'TEKS',
+  CCSS: 'CCSS',
+};
+
+const COURSE_CODE_MAX = 20;
+
+function gradeToken(gradeLevels: readonly string[]): string {
+  const tokens = gradeLevels.map((label) => canonicalGrade(label) ?? label.replace(/[^A-Za-z0-9]/g, '').toUpperCase());
+  const unique = [...new Set(tokens.filter((t) => t.length > 0))].sort(byGradeOrder);
+  if (unique.length === 0) return '';
+  const first = unique[0];
+  const last = unique[unique.length - 1];
+  return `G${first === last ? first : `${first}${last}`}`;
+}
+
+/**
+ * A course code in the catalog's form, e.g. Opt. Computer Science for
+ * grades 6–8 under CDC NCF 2076 → `NCF-OCS-G68`. Returns null without a
+ * subject. The result always satisfies the course code rule (2–20 of
+ * letters, digits, `-`, `_`); the prefix is dropped first when it would
+ * not fit.
+ */
+export function suggestCourseCode(input: {
+  academicSubject?: AcademicSubjectDescriptor;
+  gradeLevels?: readonly string[];
+  curriculumRef?: CurriculumRef;
+}): string | null {
+  if (!input.academicSubject) return null;
+  const subject = COURSE_CODE_SUBJECT_MNEMONIC[input.academicSubject];
+  const grades = gradeToken(input.gradeLevels ?? []);
+  const prefix = input.curriculumRef ? CURRICULUM_CODE_PREFIX[input.curriculumRef] : undefined;
+
+  const join = (parts: Array<string | undefined>) => parts.filter(Boolean).join('-');
+  const full = join([prefix, subject, grades]);
+  if (full.length <= COURSE_CODE_MAX) return full;
+  const withoutPrefix = join([subject, grades]);
+  if (withoutPrefix.length <= COURSE_CODE_MAX) return withoutPrefix;
+  return withoutPrefix.slice(0, COURSE_CODE_MAX).replace(/-+$/, '');
+}
