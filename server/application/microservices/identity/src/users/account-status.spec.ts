@@ -1,0 +1,64 @@
+/**
+ * CORE-8.B01 (LC-10, DATA-10) — the account status from the USER row and
+ * Cognito; the first sign-in moves a pending account to active (once);
+ * JIT self-heal does not make a Cognito-disabled user active.
+ */
+import { accountStatusOf, INVITE_VALID_DAYS, recordSignIn } from './account-status';
+import { LifecycleTable } from '../staff/staff-lifecycle-table.fixture';
+
+const NOW = new Date('2026-11-17T10:00:00.000Z');
+const daysAgo = (n: number) => new Date(NOW.getTime() - n * 86_400_000).toISOString();
+
+describe('accountStatusOf (CORE-8.B01)', () => {
+  it.each([
+    ['pending, invited 2 days ago, Cognito FORCE_CHANGE_PASSWORD', 'invited', { status: 'pending', createdAt: daysAgo(2) }, { enabled: true, userStatus: 'FORCE_CHANGE_PASSWORD' }],
+    ['pending, invited 8 days ago, never signed in', 'expired', { status: 'pending', createdAt: daysAgo(8) }, { enabled: true, userStatus: 'FORCE_CHANGE_PASSWORD' }],
+    ['pending, re-invited yesterday after an old invite', 'invited', { status: 'pending', createdAt: daysAgo(30), lastInvitedAt: daysAgo(1) }, {}],
+    ['pending exactly at the validity edge', 'expired', { status: 'pending', createdAt: daysAgo(INVITE_VALID_DAYS) }, {}],
+    ['pending but signed in (R2 drift)', 'active', { status: 'pending', createdAt: daysAgo(30), lastLoginAt: daysAgo(1) }, {}],
+    ['pending, Cognito CONFIRMED (password set, row not yet updated)', 'active', { status: 'pending', createdAt: daysAgo(30) }, { userStatus: 'CONFIRMED' }],
+    ['active', 'active', { status: 'active' }, {}],
+    ['active in the row, disabled in Cognito', 'disabled', { status: 'active' }, { enabled: false }],
+    ['inactive', 'disabled', { status: 'inactive', lastLoginAt: daysAgo(3) }, {}],
+    ['suspended', 'disabled', { status: 'suspended' }, {}],
+    ['locked', 'disabled', { status: 'locked' }, {}],
+    ['pending without a creation date', 'invited', { status: 'pending' }, {}],
+  ] as const)('%s → %s', (_n, expected, row, cognito) => {
+    expect(accountStatusOf(row, cognito, NOW)).toBe(expected);
+  });
+});
+
+describe('recordSignIn (CORE-8.B01)', () => {
+  const T = 't1';
+  const seed = (status: string) => {
+    const table = new LifecycleTable();
+    table.rows.set(`${T}|USER#u1`, { tenantId: T, entityKey: 'USER#u1', entityType: 'USER', userId: 'u1', status, createdAt: daysAgo(3) });
+    return table;
+  };
+
+  it('the first sign-in of a pending account activates it once, with the last-active fields', async () => {
+    const table = seed('pending');
+    const user = await recordSignIn(table as never, {} as never, T, 'u1', { ipAddress: '203.0.113.9', now: NOW.toISOString() });
+    expect(user).toMatchObject({ status: 'active', activatedAt: NOW.toISOString(), lastLoginAt: NOW.toISOString(), lastLoginIp: '203.0.113.9' });
+    const later = '2026-11-18T09:00:00.000Z';
+    await recordSignIn(table as never, {} as never, T, 'u1', { now: later });
+    expect(table.rows.get(`${T}|USER#u1`)).toMatchObject({ status: 'active', activatedAt: NOW.toISOString(), lastLoginAt: later, lastLoginIp: '203.0.113.9' });
+  });
+
+  it.each(['active', 'inactive', 'suspended'])('a %s account keeps its status; only the last-active fields change', async (status) => {
+    const table = seed(status);
+    const update = jest.spyOn(table, 'updateItem');
+    await recordSignIn(table as never, {} as never, T, 'u1', { now: NOW.toISOString() });
+    expect(table.rows.get(`${T}|USER#u1`)).toMatchObject({ status, lastLoginAt: NOW.toISOString() });
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it('a concurrent activation that lost the condition returns the row as read', async () => {
+    const table = seed('pending');
+    const real = table.updateItem.bind(table);
+    jest.spyOn(table, 'updateItem')
+      .mockImplementationOnce(real)
+      .mockRejectedValueOnce(Object.assign(new Error('cc'), { name: 'ConditionalCheckFailedException' }));
+    await expect(recordSignIn(table as never, {} as never, T, 'u1', { now: NOW.toISOString() })).resolves.toMatchObject({ status: 'pending' });
+  });
+});

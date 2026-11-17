@@ -32,6 +32,7 @@ import { IdentityEventsService } from '../common/services/identity-events.servic
 import { IdentityAnalyticsEventsService } from '../common/services/identity-analytics-events.service';
 import { AnalyticsEventsService } from '@app/analytics-events';
 import { AuditLoggerService, maskEmail } from '@app/logger';
+import { accountStatusOf, type CognitoAccountState } from './account-status';
 import { AuthService } from '../auth/auth.service';
 import { StaffService } from '../staff/staff.service';
 import {
@@ -319,7 +320,7 @@ export class UsersService {
       throw new NotFoundException('User not found');
     }
 
-    return this.toUserResponse(user);
+    return this.toUserResponse(user, await this.cognitoState(user));
   }
 
   /**
@@ -1430,7 +1431,7 @@ export class UsersService {
   /**
    * Convert User entity to response DTO
    */
-  private toUserResponse(user: User): UserResponseDto {
+  private toUserResponse(user: User, cognito: CognitoAccountState = {}): UserResponseDto {
     return {
       userId: user.userId,
       staffId: user.staffId,
@@ -1443,11 +1444,26 @@ export class UsersService {
       address: user.address,
       globalRole: user.globalRole,
       status: user.status,
+      accountStatus: accountStatusOf(user, cognito),
+      ...(user.lastInvitedAt && { lastInvitedAt: user.lastInvitedAt }),
       lastLoginAt: user.lastLoginAt,
       mfaEnabled: user.mfaEnabled,
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
     };
+  }
+
+  /** Cognito's view of one user (Enabled, UserStatus); empty when it cannot be read, and the row decides. */
+  private async cognitoState(user: Pick<User, 'cognitoUsername'>): Promise<CognitoAccountState> {
+    if (!user.cognitoUsername || !this.userPoolId) return {};
+    try {
+      const out = await this.cognitoClient.send(new AdminGetUserCommand({ UserPoolId: this.userPoolId, Username: user.cognitoUsername }));
+      return { enabled: out.Enabled !== false, userStatus: out.UserStatus };
+    } catch (err: unknown) {
+      if ((err as { name?: string }).name === 'UserNotFoundException') return { enabled: false };
+      this.logger.warn({ action: 'users.cognito_state_unavailable', error: (err as { name?: string }).name });
+      return {};
+    }
   }
 }
 
