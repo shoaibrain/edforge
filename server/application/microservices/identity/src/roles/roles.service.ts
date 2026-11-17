@@ -588,21 +588,31 @@ export class RolesService {
 
     // An admin's deactivation ends every grant at the school (grantsWrite dual/on).
     const clearGrants = (await grantsMode()) !== 'off';
-    await this.dynamoDBClient.updateItem(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.roleAssignment(userId, schoolId),
-      'SET isActive = :isActive, deactivatedAt = :deactivatedAt, deactivatedBy = :deactivatedBy, deactivationReason = :reason, updatedAt = :updatedAt' +
-        (clearGrants ? ', grants = :grants' : ''),
-      {
-        ':isActive': false,
-        ':deactivatedAt': new Date().toISOString(),
-        ':deactivatedBy': context.userId,
-        ':reason': deactivateDto.reason,
-        ':updatedAt': new Date().toISOString(),
-        ...(clearGrants && { ':grants': [] }),
+    try {
+      await this.dynamoDBClient.updateItem(
+        client,
+        context.tenantId,
+        EntityKeyBuilder.roleAssignment(userId, schoolId),
+        'SET isActive = :isActive, deactivatedAt = :deactivatedAt, deactivatedBy = :deactivatedBy, deactivationReason = :reason, updatedAt = :updatedAt' +
+          (clearGrants ? ', grants = :grants' : ''),
+        {
+          ':isActive': false,
+          ':deactivatedAt': new Date().toISOString(),
+          ':deactivatedBy': context.userId,
+          ':reason': deactivateDto.reason,
+          ':updatedAt': new Date().toISOString(),
+          ...(clearGrants && { ':grants': [] }),
+        },
+        // An UpdateItem on a missing key creates the item: without this, deactivating a
+        // role the user never had wrote a phantom row of nothing but deactivation fields (DATA-03).
+        'attribute_exists(entityKey)',
+      );
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'ConditionalCheckFailedException') {
+        throw new NotFoundException('Role assignment not found');
       }
-    );
+      throw err;
+    }
 
     this.logger.log(`Role deactivated: ${userId} at school ${schoolId}`);
   }
