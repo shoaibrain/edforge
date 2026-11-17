@@ -208,6 +208,8 @@ export interface Guardian {
   employer?: string;
   occupation?: string;
   address?: Address;
+  /** CORE-11.B07 (POL-12) — a custody or no-contact restriction; see `studentResponseForPortal`. */
+  contactRestricted?: boolean;
 }
 
 /**
