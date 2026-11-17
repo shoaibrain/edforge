@@ -17,6 +17,7 @@ import {
   forwardRef,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
+import { createGuardianLink } from '../common/entities/guardian-link.entity';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService, RequestScopedSchoolCache } from '../common/services/identity-client.service';
@@ -661,6 +662,8 @@ export class StudentsService {
     const updates: string[] = [];
     const values: Record<string, any> = {};
     const names: Record<string, string> = {};
+    // CORE-5.B03 — linked portal users of the guardians this update drops.
+    const unlinkedUserIds = new Set<string>();
 
     // Apply mapped entity updates
     for (const [key, value] of Object.entries(entityUpdates)) {
@@ -686,6 +689,11 @@ export class StudentsService {
           const storedGuardians = new Map<string, Guardian>(
             (student.guardians ?? []).map(g => [g.guardianId, g]),
           );
+          const keptIds = new Set(value.map((g: any) => g.guardianId).filter(Boolean));
+          const keptUserIds = new Set((student.guardians ?? []).filter(g => keptIds.has(g.guardianId) && g.userId).map(g => g.userId as string));
+          for (const g of student.guardians ?? []) {
+            if (g.userId && !keptIds.has(g.guardianId) && !keptUserIds.has(g.userId)) unlinkedUserIds.add(g.userId);
+          }
           updates.push('guardians = :guardians');
           values[':guardians'] = value.map((g: any, i: number) => {
             const stored = g.guardianId ? storedGuardians.get(g.guardianId) : undefined;
@@ -735,15 +743,38 @@ export class StudentsService {
       values[':gsi1sk'] = GSIKeyBuilder.entitySort('STUDENT', `${newLastName.toUpperCase()}#${newFirstName.toUpperCase()}`);
     }
 
-    const updatedStudent = await this.dynamoDBClient.updateItem<Student>(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.student(studentId),
-      `SET ${updates.join(', ')}`,
-      values,
-      undefined,
-      Object.keys(names).length > 0 ? names : undefined
-    );
+    let updatedStudent: Student;
+    if (unlinkedUserIds.size === 0) {
+      updatedStudent = await this.dynamoDBClient.updateItem<Student>(
+        client,
+        context.tenantId,
+        EntityKeyBuilder.student(studentId),
+        `SET ${updates.join(', ')}`,
+        values,
+        undefined,
+        Object.keys(names).length > 0 ? names : undefined
+      );
+    } else {
+      // CORE-5.B03 — removing a linked guardian removes its link row in the same transaction.
+      const table = this.dynamoDBClient.getTableName();
+      await this.dynamoDBClient.transactWrite(client, [
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(studentId) },
+            UpdateExpression: `SET ${updates.join(', ')}`,
+            ExpressionAttributeValues: values,
+            ...(Object.keys(names).length > 0 && { ExpressionAttributeNames: names }),
+            ConditionExpression: 'attribute_exists(entityKey)',
+          },
+        },
+        ...[...unlinkedUserIds].map((userId) => ({
+          Delete: { TableName: table, Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.guardianLink(userId, studentId) } },
+        })),
+      ]);
+      updatedStudent = (await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId), true))!;
+      this.logger.log(`Guardian links removed: student=${studentId} count=${unlinkedUserIds.size}`);
+    }
 
     this.logger.log(`Student updated: ${studentId}`);
 
@@ -1971,23 +2002,46 @@ export class StudentsService {
       );
     }
 
+    const previousUserId = guardians[targetIdx].userId;
     guardians[targetIdx] = {
       ...guardians[targetIdx],
       userId,
       hasPortalAccess: true,
     };
 
-    await this.dynamoDBClient.updateItem(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.student(studentId),
-      'SET guardians = :guardians, updatedAt = :updatedAt, updatedBy = :updatedBy',
+    // CORE-5.B03 — the guardian's userId and the link row land together or not
+    // at all; a link a stale user held is dropped unless another guardian of
+    // this student still names that user.
+    const now = new Date().toISOString();
+    const table = this.dynamoDBClient.getTableName();
+    const staleUserId = previousUserId && previousUserId !== userId && !guardians.some(g => g.userId === previousUserId)
+      ? previousUserId
+      : undefined;
+    await this.dynamoDBClient.transactWrite(client, [
       {
-        ':guardians': guardians,
-        ':updatedAt': new Date().toISOString(),
-        ':updatedBy': context.userId,
+        Update: {
+          TableName: table,
+          Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(studentId) },
+          UpdateExpression: 'SET guardians = :guardians, updatedAt = :updatedAt, updatedBy = :updatedBy',
+          ExpressionAttributeValues: { ':guardians': guardians, ':updatedAt': now, ':updatedBy': context.userId },
+          ConditionExpression: 'attribute_exists(entityKey)',
+        },
       },
-    );
+      {
+        Put: {
+          TableName: table,
+          Item: createGuardianLink(
+            context.tenantId,
+            { userId, studentId, guardianId: guardians[targetIdx].guardianId, schoolId: student.primarySchoolId },
+            context.userId,
+            now,
+          ),
+        },
+      },
+      ...(staleUserId
+        ? [{ Delete: { TableName: table, Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.guardianLink(staleUserId, studentId) } } }]
+        : []),
+    ]);
 
     this.logger.log(
       `Guardian linked to user: student=${studentId}, guardian=${guardians[targetIdx].guardianId}, userId=${userId}`,

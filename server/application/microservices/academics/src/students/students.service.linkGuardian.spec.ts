@@ -68,7 +68,8 @@ function build(opts: { guardians?: any[]; student?: any; userExists?: boolean } 
   const dynamoDBClient: any = {
     getClient: jest.fn().mockResolvedValue({ send: jest.fn() }),
     getItem: jest.fn().mockResolvedValue(student),
-    updateItem: jest.fn().mockResolvedValue(undefined),
+    getTableName: jest.fn().mockReturnValue('edforge-academics-basic'),
+    transactWrite: jest.fn().mockResolvedValue(undefined),
   };
 
   const svc = new (StudentsService as any)(
@@ -86,7 +87,7 @@ function build(opts: { guardians?: any[]; student?: any; userExists?: boolean } 
 
 /** The `:guardians` value handed to DynamoDB, if a write happened at all. */
 function written(dynamoDBClient: any): any[] | undefined {
-  return dynamoDBClient.updateItem.mock.calls[0]?.[4]?.[':guardians'];
+  return dynamoDBClient.transactWrite.mock.calls[0]?.[1]?.[0]?.Update?.ExpressionAttributeValues?.[':guardians'];
 }
 
 describe('linkGuardianToUser (#521)', () => {
@@ -152,7 +153,7 @@ describe('linkGuardianToUser (#521)', () => {
         svc.linkGuardianToUser(STUDENT_ID, NEW_USER_ID, UNKNOWN_GUARDIAN, 'nobody@example.test', ctx),
       ).rejects.toThrow();
 
-      expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
+      expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
     });
 
     it('throws when the student carries no guardians at all', async () => {
@@ -171,7 +172,7 @@ describe('linkGuardianToUser (#521)', () => {
       await expect(
         svc.linkGuardianToUser(STUDENT_ID, NEW_USER_ID, UNKNOWN_GUARDIAN, 'anything@example.test', ctx),
       ).rejects.toBeInstanceOf(NotFoundException);
-      expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
+      expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
     });
 
     it('does not put the guardian email in the error message', async () => {
@@ -202,7 +203,7 @@ describe('linkGuardianToUser (#521)', () => {
         status: 400,
         response: expect.objectContaining({ code: 'UNKNOWN_USER' }),
       });
-      expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
+      expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
     });
 
     it('a student of another school is 403 STUDENT_OTHER_SCHOOL, before the user lookup', async () => {
@@ -212,7 +213,7 @@ describe('linkGuardianToUser (#521)', () => {
         response: expect.objectContaining({ code: 'STUDENT_OTHER_SCHOOL' }),
       });
       expect(identity.userExistsInTenant).not.toHaveBeenCalled();
-      expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
+      expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
     });
 
     it('the same school and a real user link as before', async () => {
@@ -230,6 +231,61 @@ describe('linkGuardianToUser (#521)', () => {
       const { svc, identity } = build({ userExists: false });
       await svc.linkGuardianToUser(STUDENT_ID, NEW_USER_ID, GUARDIAN_A, 'a@example.test', principal);
       expect(identity.userExistsInTenant).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('CORE-5.B03 — the link row is written in the same transaction', () => {
+    const tx = (db: any) => db.transactWrite.mock.calls[0][1];
+
+    it('the student update is conditioned on the student existing and the link row is put beside it', async () => {
+      const { svc, dynamoDBClient } = build();
+      await svc.linkGuardianToUser(STUDENT_ID, NEW_USER_ID, GUARDIAN_A, undefined, ctx);
+      const [update, put, ...rest] = tx(dynamoDBClient);
+      expect(update.Update).toMatchObject({
+        TableName: 'edforge-academics-basic',
+        Key: { tenantId: TENANT, entityKey: `STUDENT#${STUDENT_ID}` },
+        ConditionExpression: 'attribute_exists(entityKey)',
+      });
+      expect(put.Put.Item).toMatchObject({
+        tenantId: TENANT,
+        entityKey: `GUARDIAN_LINK#${NEW_USER_ID}#${STUDENT_ID}`,
+        entityType: 'GUARDIAN_LINK',
+        userId: NEW_USER_ID,
+        studentId: STUDENT_ID,
+        guardianId: GUARDIAN_A,
+        schoolId: 'school-1',
+        linkedBy: 'user-admin',
+        linkedAt: expect.any(String),
+      });
+      expect(rest).toEqual([]);
+    });
+
+    it('relinking a guardian to another user deletes the old user\'s link row', async () => {
+      const { svc, dynamoDBClient } = build({ guardians: [guardian({ userId: 'old-user', hasPortalAccess: true })] });
+      await svc.linkGuardianToUser(STUDENT_ID, NEW_USER_ID, GUARDIAN_A, undefined, ctx);
+      expect(tx(dynamoDBClient)[2]).toEqual({
+        Delete: { TableName: 'edforge-academics-basic', Key: { tenantId: TENANT, entityKey: `GUARDIAN_LINK#old-user#${STUDENT_ID}` } },
+      });
+    });
+
+    it('the old link row stays when another guardian of the student still names that user', async () => {
+      const { svc, dynamoDBClient } = build({
+        guardians: [guardian({ userId: 'old-user' }), guardian({ guardianId: GUARDIAN_B, email: 'b@example.test', userId: 'old-user' })],
+      });
+      await svc.linkGuardianToUser(STUDENT_ID, NEW_USER_ID, GUARDIAN_A, undefined, ctx);
+      expect(tx(dynamoDBClient)).toHaveLength(2);
+    });
+
+    it('relinking to the same user rewrites the row and deletes nothing', async () => {
+      const { svc, dynamoDBClient } = build({ guardians: [guardian({ userId: NEW_USER_ID, hasPortalAccess: true })] });
+      await svc.linkGuardianToUser(STUDENT_ID, NEW_USER_ID, GUARDIAN_A, undefined, ctx);
+      expect(tx(dynamoDBClient).map((i: any) => Object.keys(i)[0])).toEqual(['Update', 'Put']);
+    });
+
+    it('a failed transaction fails the call: no half-written link is reported as linked', async () => {
+      const { svc, dynamoDBClient } = build();
+      dynamoDBClient.transactWrite.mockRejectedValueOnce(Object.assign(new Error('Transaction cancelled'), { name: 'TransactionCanceledException' }));
+      await expect(svc.linkGuardianToUser(STUDENT_ID, NEW_USER_ID, GUARDIAN_A, undefined, ctx)).rejects.toThrow('Transaction cancelled');
     });
   });
 });
