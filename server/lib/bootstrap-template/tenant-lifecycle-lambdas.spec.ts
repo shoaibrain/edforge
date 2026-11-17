@@ -66,6 +66,7 @@ describe('TenantLifecycleLambdas — C7.1/C7.2', () => {
         'cloudformation:DescribeStacks',
         'sns:Publish',
         'cognito-idp:AdminCreateUser',
+        'cognito-idp:AdminGetUser',
         'cognito-idp:CreateGroup',
         'cognito-idp:AdminAddUserToGroup',
         'sns:CreateTopic',
