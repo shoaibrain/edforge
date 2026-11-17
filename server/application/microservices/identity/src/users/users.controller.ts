@@ -38,6 +38,7 @@ import {
   ChangeGlobalRoleDtoZ,
   SendInvitationDtoZ,
   UserListQueryDtoZ,
+  UserTimelineQueryDtoZ,
 } from '../common/dto/zod-dtos';
 import type {
   UserResponseDto,
@@ -46,6 +47,7 @@ import type {
   ParentAccountResponseDto,
   StudentAccountResponseDto,
   UserInvitationListDto,
+  UserTimelinePageDto,
   SendInvitationResultDto,
   UserListPageDto,
 } from '@aibrains/shared-types';
@@ -253,6 +255,22 @@ export class UsersController {
     @Req() req: Request,
   ): Promise<UserInvitationListDto> {
     return this.usersService.listInvitations(userId, this.buildContext(tenant, req));
+  }
+
+  /**
+   * CORE-10.B01 (DATA-01) — the user's access timeline, newest first.
+   * GET /users/:id/timeline
+   */
+  @Get(':id/timeline')
+  @RequireGlobalRole('TenantAdmin')
+  @UseGuards(GlobalRoleGuard)
+  async timeline(
+    @Param('id') userId: string,
+    @Query() query: UserTimelineQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<UserTimelinePageDto> {
+    return this.usersService.timeline(userId, query, this.buildContext(tenant, req));
   }
 
   /**
