@@ -235,6 +235,7 @@ export class RoleSyncService {
   /**
    * Deactivate ALL active RoleAssignments for a user.
    * Used when staff employment is terminated/retired/resigned.
+   * Best-effort: a failure is logged, not thrown.
    */
   async deactivateAllRoleAssignments(
     userId: string,
@@ -242,32 +243,35 @@ export class RoleSyncService {
     context: RequestContext,
   ): Promise<void> {
     try {
-      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-
-      const rolesResult = await this.dynamoDBClient.query<RoleAssignment>(
-        client,
-        context.tenantId,
-        `USER#${userId}#ROLE#`,
-        'isActive = :isActive',
-        { ':isActive': true },
-      );
-
-      if (rolesResult.items.length === 0) {
-        this.logger.debug(`No active role assignments to deactivate for user ${userId}`);
-        return;
-      }
-
-      for (const role of rolesResult.items) {
-        await this.endStaffRoles(client, role, reason, context);
-      }
-
-      this.logger.log(`Deactivated ${rolesResult.items.length} role assignment(s) for user ${userId} (reason: ${reason})`);
+      await this.endStaffRolesForUser(userId, reason, context);
     } catch (error: any) {
       this.logger.error(
         `Failed to deactivate all role assignments for user ${userId}: ${error.message}`,
         error.stack,
       );
     }
+  }
+
+  /**
+   * CORE-6.B03 — employment ended: every active role row of the user loses its
+   * staff roles (every page), so a guardian's Parent or a Student grant keeps
+   * its row active. Throws on any failure, so the lifecycle command can stop
+   * before it records the new status; repeating it is a no-op.
+   */
+  async endStaffRolesForUser(userId: string, reason: string, context: RequestContext): Promise<number> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const rows: RoleAssignment[] = [];
+    let cursor: Record<string, unknown> | undefined;
+    do {
+      const page = await this.dynamoDBClient.query<RoleAssignment>(
+        client, context.tenantId, `USER#${userId}#ROLE#`, 'isActive = :isActive', { ':isActive': true }, undefined, 500, cursor,
+      );
+      rows.push(...page.items);
+      cursor = page.lastEvaluatedKey ? JSON.parse(Buffer.from(page.lastEvaluatedKey, 'base64').toString()) : undefined;
+    } while (cursor);
+    for (const row of rows) await this.endStaffRoles(client, row, reason, context);
+    if (rows.length) this.logger.log(`Ended staff roles on ${rows.length} role row(s) for user ${userId} (reason: ${reason})`);
+    return rows.length;
   }
 
   /**

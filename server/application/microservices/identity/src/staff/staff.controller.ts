@@ -24,7 +24,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { Request } from 'express';
-import { StaffService } from './staff.service';
+import { StaffService, staffEntityToDto } from './staff.service';
 import { StaffAssignmentService } from './staff-assignment.service';
 import { StaffEmploymentHistoryService } from './staff-employment-history.service';
 import { StaffLifecycleService } from './staff-lifecycle.service';
@@ -245,8 +245,9 @@ export class StaffController {
   // ============================================
 
   /**
-   * CORE-6.B02 — `?dryRun=true` returns the effect plan of the transition and
-   * writes nothing.
+   * The staff lifecycle command: `?dryRun=true` returns the effect plan of the
+   * transition and writes nothing (CORE-6.B02); otherwise the transition runs
+   * (CORE-6.B03) and the updated staff member is returned.
    */
   @Patch(':staffId/employment-status')
   @RequireGlobalRole('TenantAdmin')
@@ -262,7 +263,7 @@ export class StaffController {
     if (staffLifecycleQuerySchema.parse({ dryRun }).dryRun) {
       return { outcome: 'planned', plan: await this.lifecycle.plan(staffId, statusDto, context) };
     }
-    return this.staffService.updateEmploymentStatus(staffId, statusDto, context);
+    return staffEntityToDto(await this.lifecycle.execute(staffId, statusDto, context));
   }
 
   // ============================================
