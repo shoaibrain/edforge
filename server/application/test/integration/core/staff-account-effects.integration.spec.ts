@@ -55,7 +55,7 @@ describe('staff account effects (CORE-6.B04, DynamoDB Local + fake Cognito)', ()
     const users = new UsersService(ddb, noop as never, auth, {} as never, roleSync, noop as never, noop as never);
     const moduleRef = { get: (token: unknown) => (token === UsersService ? users : auth) };
     const assignments = { endAssignment: jest.fn() };
-    lifecycle = new StaffLifecycleService(ddb, roleSync, assignments as never, noop as never, noop as never, moduleRef as never);
+    lifecycle = new StaffLifecycleService(ddb, roleSync, assignments as never, moduleRef as never, { publish: jest.fn().mockResolvedValue(undefined) } as never);
   }, 60000);
 
   afterAll(async () => {

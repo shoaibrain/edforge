@@ -47,26 +47,26 @@ function setup(opts: { status?: string; userId?: string | null; grants?: Array<{
       table.rows.set(key, { ...row, assignmentStatus: 'ended', endDate });
     }),
   };
-  const history = { recordStatusChange: jest.fn().mockResolvedValue(undefined) };
-  const events = { publishEvent: jest.fn().mockResolvedValue(undefined) };
-  const svc = new StaffLifecycleService(table as never, roleSync, assignments as never, history as never, events as never);
+  const events = { publish: jest.fn().mockResolvedValue(undefined) };
+  const svc = new StaffLifecycleService(table as never, roleSync, assignments as never, undefined, events as never);
+  const rowsLike = (prefix: string) => [...table.rows.values()].filter((r) => String(r.entityKey).startsWith(prefix));
   const staff = () => table.rows.get(`${T}|STAFF#${STAFF}`)!;
   const role = (schoolId: string) => table.rows.get(`${T}|USER#${U}#ROLE#${schoolId}`);
   const assignment = () => table.rows.get(`${T}|STAFF#${STAFF}#ASSIGN#as-1`)!;
-  return { svc, table, roleSync, assignments, history, events, staff, role, assignment };
+  return { svc, table, roleSync, assignments, events, staff, role, assignment, rowsLike };
 }
 
 const dto = (employmentStatus: string, effectiveDate = '2026-11-17', reason?: string) => ({ employmentStatus, effectiveDate, ...(reason && { reason }) }) as never;
 
 describe('staff lifecycle execution (CORE-6.B03)', () => {
   it('Teacher: the assignment ends, the staff role goes and the row deactivates, then the status is written', async () => {
-    const { svc, staff, role, assignment, history, events } = setup();
+    const { svc, staff, role, assignment, events, rowsLike } = setup();
     await svc.execute(STAFF, dto('terminated', '2026-11-17', 'contract ended'), admin, NOW);
     expect(assignment()).toMatchObject({ assignmentStatus: 'ended', endDate: '2026-11-17' });
     expect(role('A')).toMatchObject({ isActive: false });
     expect(staff()).toMatchObject({ employmentStatus: 'terminated', status: 'inactive', terminationDate: '2026-11-17', terminationReason: 'contract ended', version: 2 });
-    expect(history.recordStatusChange).toHaveBeenCalledWith(STAFF, 'active', 'terminated', '2026-11-17', admin, 'contract ended', undefined, 'Asha Rai');
-    expect(events.publishEvent).toHaveBeenCalledWith(expect.objectContaining({ eventType: 'StaffStatusChanged', previousStatus: 'active', newStatus: 'terminated' }));
+    expect(rowsLike(`STAFF#${STAFF}#EMPHIST#`)).toHaveLength(1);
+    expect(events.publish).toHaveBeenCalledWith(expect.objectContaining({ eventType: 'StaffStatusChanged', previousStatus: 'active', newStatus: 'terminated' }));
   });
 
   it('Teacher+Parent: only the staff role goes; Parent keeps the row active', async () => {

@@ -9,6 +9,7 @@
  * - SK: STAFF#{staffId}#EMPHIST#{timestamp}
  */
 
+import type { StaffLifecycleEffect } from '@aibrains/shared-types';
 import { BaseEntity, EntityKeyBuilder } from './base.entity';
 
 // ============================================
@@ -32,6 +33,11 @@ export interface StaffEmploymentHistory extends BaseEntity {
   // Denormalized for query convenience
   staffName?: string;
   changedByName?: string;
+
+  /** CORE-6.B05 — what the lifecycle command did. */
+  effects?: StaffLifecycleEffect[];
+  /** CORE-6.B06 — when a scheduled transition ran. */
+  executedAt?: string;
 }
 
 // ============================================
