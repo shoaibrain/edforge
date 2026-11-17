@@ -179,7 +179,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'staff:view',
     'grades:view,edit',
     'attendance:*',
-    'enrollment:view,edit',
+    'enrollment:view,edit,export',  // CORE-1.B04 — roster export; Principal has it via enrollment:*
     'courses:view',
     'scheduling:view,edit',
     'reports:view,export',
