@@ -86,6 +86,7 @@ import {
   createStaffWithUserSchema,
   createStaffAccountSchema,
   staffSummaryQuerySchema,
+  sendInvitationSchema,
 
   // Staff Assignment schemas
   createStaffAssignmentSchema,
@@ -273,6 +274,7 @@ export class StaffFilterDtoZ extends createZodDto(staffFilterSchema) {}
 export class CreateStaffWithUserDtoZ extends createZodDto(createStaffWithUserSchema) {}
 export class CreateStaffAccountDtoZ extends createZodDto(createStaffAccountSchema) {}
 export class StaffSummaryQueryDtoZ extends createZodDto(staffSummaryQuerySchema) {}
+export class SendInvitationDtoZ extends createZodDto(sendInvitationSchema) {}
 
 // ============================================
 // Staff Assignment DTOs

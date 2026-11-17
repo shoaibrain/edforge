@@ -27,6 +27,9 @@ export class FakeCognito {
   private seq = 0;
   private spy?: jest.SpyInstance;
 
+  /** Usernames an invitation was resent to (`MessageAction: 'RESEND'`, CORE-8.B04). */
+  readonly resends: string[] = [];
+
   /** Groups created with CreateGroup (CORE-7.B01: createUser ensures the tenant group). */
   readonly groupNames = new Set<string>();
 
@@ -77,6 +80,11 @@ export class FakeCognito {
     switch (name) {
       case 'AdminCreateUserCommand': {
         const username = String(input.Username);
+        if (input.MessageAction === 'RESEND') {
+          const existing = this.find(username);
+          this.resends.push(username);
+          return { User: this.toUserType(existing) };
+        }
         if (this.users.has(username)) throw Object.assign(new Error('User account already exists'), { name: 'UsernameExistsException' });
         const attrs: Record<string, string> = {};
         for (const a of (input.UserAttributes as Attr[]) ?? []) if (a.Name) attrs[a.Name] = a.Value ?? '';

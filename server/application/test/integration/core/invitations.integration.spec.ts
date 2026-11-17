@@ -2,7 +2,8 @@
  * CORE-8.B03 (LC-09): invitation history against DynamoDB Local and the
  * fake Cognito, through the real users service. Creating a user records the
  * `created` invitation and stamps `lastInvitedAt`; a later invitation is
- * listed first and moves `lastInvitedAt`.
+ * listed first and moves `lastInvitedAt`. CORE-8.B04: resending goes
+ * through Cognito's RESEND and is recorded.
  */
 import 'reflect-metadata';
 import type { DynamoDBClient } from '@aws-sdk/client-dynamodb';
@@ -51,5 +52,13 @@ describe('invitation history (CORE-8.B03, DynamoDB Local + fake Cognito)', () =>
     expect(second.items.map((i) => i.kind)).toEqual(['resent', 'created']);
     const row = (await doc.send(new GetCommand({ TableName: table, Key: { tenantId: T1, entityKey: `USER#${created.userId}` } }))).Item;
     expect(row?.lastInvitedAt).toBe(second.items[0].sentAt);
+  });
+
+  it('CORE-8.B04: an open invitation is resent through Cognito RESEND and recorded', async () => {
+    const created = await users.createUser({ email: 'resend@example.test', firstName: 'Re', lastName: 'Send' } as never, ctx);
+    const result = await users.sendInvitation(created.userId, ctx);
+    expect(result).toMatchObject({ userId: created.userId, accountStatus: 'invited', invitation: { kind: 'resent' } });
+    expect(cognito.resends).toContain('resend@example.test');
+    expect((await users.listInvitations(created.userId, ctx)).items.map((i) => i.kind)).toEqual(['resent', 'created']);
   });
 });
