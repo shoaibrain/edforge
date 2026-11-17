@@ -47,6 +47,7 @@ const mockGradingPolicyService = {
 const mockDataScopeService = {
   resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: 'school-001' }),
   isStudentInScope: jest.fn().mockReturnValue(true),
+  checkStudentInScope: jest.fn().mockResolvedValue(true),
   isSectionInScope: jest.fn().mockReturnValue(true),
 };
 
