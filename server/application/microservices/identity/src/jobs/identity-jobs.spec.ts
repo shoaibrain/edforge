@@ -10,6 +10,8 @@ import { createIdentityJobsHandler } from './identity-jobs';
 import { jobTenant } from '../common/job-scope';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { UsersService } from '../users/users.service';
+import { StaffLifecycleService } from '../staff/staff-lifecycle.service';
+import { REPAIR_ACTOR, isRepairStaffLifecycleJob } from '../staff/staff-lifecycle-repair';
 
 const KEY = 'identity-jobs-test-key';
 const T = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -133,5 +135,48 @@ describe('identity jobs: provisionGuardianPortal (CORE-5.B08)', () => {
     expect(auth.invalidateAllUserSessions).toHaveBeenCalledWith(T, 'u9', 'u9@example.test', 'employment_terminated');
     expect(scopes).toEqual([T]);
     expect(rows.get(`${T}|OUTBOX#o1`)?.status).toBe('delivered');
+  });
+});
+
+describe('identity jobs: repairStaffLifecycle (CORE-6.B10)', () => {
+  const STAFF = 'dddddddd-0000-4000-8000-000000000001';
+  const repairJob = (over: Record<string, unknown> = {}) => ({ version: 1, command: 'repairStaffLifecycle', tenantId: T, staffId: STAFF, dryRun: true, ...over });
+
+  function buildRepair() {
+    const scopes: (string | undefined)[] = [];
+    const lifecycle = {
+      repair: jest.fn(async (_s: string, _c: unknown, opts: { dryRun?: boolean }) => {
+        scopes.push(jobTenant());
+        return { outcome: opts.dryRun ? 'planned' : 'applied', plan: { effects: [{ kind: 'remove_staff_grant' }, { kind: 'disable_login' }] } };
+      }),
+    };
+    const app = { get: (token: unknown) => (token === StaffLifecycleService ? lifecycle : undefined) };
+    const handler = createIdentityJobsHandler({ getApp: async () => app as never, env: {} });
+    return { handler, lifecycle, scopes };
+  }
+
+  it('runs the lifecycle repair as the system actor in the job\'s tenant scope, and returns only effect kinds', async () => {
+    const { handler, lifecycle, scopes } = buildRepair();
+    await expect(handler(repairJob())).resolves.toEqual({ ok: true, outcome: 'planned', effects: ['remove_staff_grant', 'disable_login'] });
+    expect(lifecycle.repair).toHaveBeenCalledWith(STAFF, expect.objectContaining({ tenantId: T, userId: REPAIR_ACTOR, jwtToken: '' }), { dryRun: true });
+    expect(scopes).toEqual([T]);
+    await expect(handler(repairJob({ dryRun: false }))).resolves.toMatchObject({ ok: true, outcome: 'applied' });
+  });
+
+  it('a refusal comes back as a result; a server error throws', async () => {
+    const { handler, lifecycle } = buildRepair();
+    lifecycle.repair.mockRejectedValueOnce(new ConflictException({ code: 'STAFF_EMPLOYMENT_NOT_ENDED' }));
+    await expect(handler(repairJob())).resolves.toEqual({ ok: false, code: 'STAFF_EMPLOYMENT_NOT_ENDED', status: 409, retryable: false });
+    lifecycle.repair.mockRejectedValueOnce(new Error('Throttled'));
+    await expect(handler(repairJob())).rejects.toThrow('Throttled');
+  });
+
+  it('a malformed repair request is not run', async () => {
+    const { handler, lifecycle } = buildRepair();
+    for (const bad of [repairJob({ staffId: '../x' }), repairJob({ tenantId: '' }), repairJob({ dryRun: 'yes' }), repairJob({ version: 2 })]) {
+      expect(isRepairStaffLifecycleJob(bad)).toBe(false);
+      await expect(handler(bad)).resolves.toMatchObject({ ok: false, code: 'MALFORMED_JOB' });
+    }
+    expect(lifecycle.repair).not.toHaveBeenCalled();
   });
 });
