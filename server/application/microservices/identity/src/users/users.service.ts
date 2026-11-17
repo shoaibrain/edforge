@@ -33,6 +33,7 @@ import { IdentityAnalyticsEventsService } from '../common/services/identity-anal
 import { AnalyticsEventsService } from '@app/analytics-events';
 import { AuditLoggerService, maskEmail } from '@app/logger';
 import { accountStatusOf, type CognitoAccountState } from './account-status';
+import { InvitationHistory, invitationRow } from './invitations';
 import { AuthService } from '../auth/auth.service';
 import { StaffService } from '../staff/staff.service';
 import {
@@ -68,6 +69,7 @@ import type {
   UpdatePreferencesDto,
   SchoolAssignmentDto,
   SchoolUserLookupResponseDto,
+  UserInvitationListDto,
 } from '@aibrains/shared-types';
 import { PeopleAuditService, roleAuditSnapshot, roleAuditTarget, userAuditSnapshot, userAuditTarget } from '../common/services/people-audit.service';
 
@@ -79,6 +81,8 @@ export class UsersService {
   private readonly auditLogger: AuditLoggerService;
   /** CORE-4.B12 — one people audit row per account change. */
   readonly peopleAudit: PeopleAuditService;
+  /** CORE-8.B03 — invitation history rows. */
+  readonly invitations: InvitationHistory;
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
@@ -92,6 +96,7 @@ export class UsersService {
     private readonly analyticsRaw: AnalyticsEventsService,
   ) {
     this.peopleAudit = new PeopleAuditService(dynamoDBClient);
+    this.invitations = new InvitationHistory(dynamoDBClient);
     this.auditLogger = new AuditLoggerService('identity-service');
     // Layer 4.6 bridge: wire the analytics emitter into the (locally-built)
     // AuditLogger so `AuditLogged` events land on the bus alongside the
@@ -191,6 +196,7 @@ export class UsersService {
         phone: createUserDto.phone,
         globalRole: createUserDto.globalRole || 'TenantUser',
         status: 'pending',
+        lastInvitedAt: now,
         gsi1pk: GSIKeyBuilder.emailLookup(email),
         gsi1sk: `TENANT#${tenantId}`,
         createdAt: now,
@@ -201,6 +207,8 @@ export class UsersService {
       };
 
       await this.dynamoDBClient.putItem(client, user);
+      // CORE-8.B03 — Cognito sent the invitation with the account.
+      await this.dynamoDBClient.putItem(client, invitationRow(tenantId, userId, 'created', context.userId, now));
 
       // 5. Create default preferences
       const preferences = createDefaultPreferences(tenantId, userId, context.userId);
@@ -321,6 +329,14 @@ export class UsersService {
     }
 
     return this.toUserResponse(user, await this.cognitoState(user));
+  }
+
+  /** CORE-8.B03 (LC-09) — the invitations sent to a user, newest first. */
+  async listInvitations(userId: string, context: RequestContext): Promise<UserInvitationListDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const user = await this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(userId));
+    if (!user) throw new NotFoundException('User not found');
+    return { items: await this.invitations.list(client, context.tenantId, userId) };
   }
 
   /**

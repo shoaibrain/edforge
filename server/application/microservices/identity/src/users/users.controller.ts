@@ -41,6 +41,7 @@ import type {
   CurrentUserProfileDto,
   ParentAccountResponseDto,
   StudentAccountResponseDto,
+  UserInvitationListDto,
 } from '@aibrains/shared-types';
 import { RequestContext } from '../common/entities';
 import { RequireGlobalRole } from '../common/decorators/require-global-role.decorator';
@@ -237,6 +238,21 @@ export class UsersController {
    * Must be defined BEFORE `@Get(':id')` to avoid NestJS routing the
    * `display-name` path-segment as an `:id` value.
    */
+  /**
+   * CORE-8.B03 (LC-09) — the invitations sent to a user, newest first.
+   * GET /users/:id/invitations
+   */
+  @Get(':id/invitations')
+  @RequireGlobalRole('TenantAdmin')
+  @UseGuards(GlobalRoleGuard)
+  async listInvitations(
+    @Param('id') userId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<UserInvitationListDto> {
+    return this.usersService.listInvitations(userId, this.buildContext(tenant, req));
+  }
+
   @Get(':id/display-name')
   async getUserDisplayName(
     @Param('id') userId: string,
