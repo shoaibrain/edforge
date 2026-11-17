@@ -66,6 +66,7 @@ import type {
   UserResponseDto,
   UpdatePreferencesDto,
   SchoolAssignmentDto,
+  SchoolUserLookupResponseDto,
 } from '@aibrains/shared-types';
 import { PeopleAuditService, roleAuditSnapshot, roleAuditTarget, userAuditSnapshot, userAuditTarget } from '../common/services/people-audit.service';
 
@@ -1365,6 +1366,12 @@ export class UsersService {
   /**
    * Look up an existing user by email within the current tenant.
    */
+  /** CORE-5.B10 — the tenant user with this email: its id and account status only. */
+  async lookupByEmail(email: string, context: RequestContext): Promise<SchoolUserLookupResponseDto | null> {
+    const user = await this.findUserByEmail(email, context);
+    return user ? { userId: user.userId, accountStatus: user.status } : null;
+  }
+
   private async findUserByEmail(
     email: string,
     context: RequestContext,
