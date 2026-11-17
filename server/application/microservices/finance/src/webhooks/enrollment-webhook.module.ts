@@ -18,6 +18,8 @@ import { FinanceEventsService } from '../common/services/finance-events.service'
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { ProRateService } from '../common/services/pro-rate.service';
 
+import { FinanceInternalClaimTenantGuard } from '../common/guards/internal-claim-tenant.guard';
+
 @Module({
   imports: [
     AuthModule,
@@ -31,6 +33,7 @@ import { ProRateService } from '../common/services/pro-rate.service';
     EnrollmentBillingService,
     ProRateService,
     InternalApiKeyGuard,
+    FinanceInternalClaimTenantGuard,
     DynamoDBClientService,
     FinanceEventsService,
     IdentityClientService,

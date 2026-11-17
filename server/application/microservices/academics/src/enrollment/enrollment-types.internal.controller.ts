@@ -18,10 +18,11 @@ import { Controller, Get, Param, Query, Req, UseGuards } from '@nestjs/common';
 import { Request } from 'express';
 import { EnrollmentService } from './enrollment.service';
 import { InternalApiKeyGuard } from '../common/guards/internal-api-key.guard';
+import { AcademicsInternalClaimTenantGuard } from '../common/guards/internal-claim-tenant.guard';
 import { RequestContext } from '../common/entities';
 
 @Controller('internal/schools/:schoolId/years/:yearId')
-@UseGuards(InternalApiKeyGuard)
+@UseGuards(InternalApiKeyGuard, AcademicsInternalClaimTenantGuard)
 export class EnrollmentTypesInternalController {
   constructor(private readonly enrollmentService: EnrollmentService) {}
 

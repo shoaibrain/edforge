@@ -9,3 +9,4 @@ export * from './auth-config';
 export * from './token-vending-machine';
 export * from './tenant-context.interface';
 export * from './decorators/require-permission.decorator';
+export * from './internal-claim-tenant.guard';
