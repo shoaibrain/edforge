@@ -897,32 +897,6 @@ export class EnrollmentService {
       throw new BadRequestException(err.message);
     }
 
-    // Close source enrollment with Ed-Fi required exit fields
-    await this.dynamoDBClient.updateItem(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId),
-      'SET #status = :status, endDate = :endDate, exitWithdrawDate = :exitWithdrawDate, exitWithdrawTypeDescriptor = :exitWithdrawTypeDescriptor, withdrawalDate = :withdrawalDate, notes = :notes, updatedAt = :updatedAt, updatedBy = :updatedBy',
-      {
-        ':status': 'transferred',
-        ':endDate': transferData.effectiveDate,
-        ':exitWithdrawDate': transferData.effectiveDate,
-        ':exitWithdrawTypeDescriptor': 'Transferred',
-        ':withdrawalDate': transferData.effectiveDate,
-        ':notes': `Transferred to school ${transferData.toSchoolId}. Reason: ${transferData.reason || 'N/A'}`,
-        ':updatedAt': now,
-        ':updatedBy': context.userId,
-      },
-      undefined,
-      { '#status': 'status' }
-    );
-
-    // Cascade deactivation to section enrollments at source school (best-effort)
-    await this.cascadeDeactivateSectionEnrollments(
-      client, context.tenantId, studentId, academicYearId,
-      `Student transferred to another school`, context.userId,
-    );
-
     // Create new enrollment at destination school (same academic year)
     const newEnrollmentId = uuid();
     const newEnrollment = createEnrollmentEntity(
@@ -955,22 +929,72 @@ export class EnrollmentService {
       }
     );
 
-    await this.dynamoDBClient.putItem(client, newEnrollment);
+    // CORE-11.B02 (LC-13) — close the source enrollment, open the destination
+    // one and move the student's school together, or not at all. The source
+    // must still be in the status read above and the destination must not
+    // exist yet, so a racing transfer or enrollment fails instead of
+    // overwriting the other.
+    const table = this.dynamoDBClient.getTableName();
+    try {
+      await this.dynamoDBClient.transactWrite(client, [
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId) },
+            UpdateExpression:
+              'SET #status = :status, endDate = :endDate, exitWithdrawDate = :exitWithdrawDate, exitWithdrawTypeDescriptor = :exitWithdrawTypeDescriptor, withdrawalDate = :withdrawalDate, notes = :notes, updatedAt = :updatedAt, updatedBy = :updatedBy',
+            ConditionExpression: '#status = :current',
+            ExpressionAttributeNames: { '#status': 'status' },
+            ExpressionAttributeValues: {
+              ':status': 'transferred',
+              ':current': currentEnrollment.status,
+              ':endDate': transferData.effectiveDate,
+              ':exitWithdrawDate': transferData.effectiveDate,
+              ':exitWithdrawTypeDescriptor': 'Transferred',
+              ':withdrawalDate': transferData.effectiveDate,
+              ':notes': `Transferred to school ${transferData.toSchoolId}. Reason: ${transferData.reason || 'N/A'}`,
+              ':updatedAt': now,
+              ':updatedBy': context.userId,
+            },
+          },
+        },
+        { Put: { TableName: table, Item: newEnrollment, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        {
+          // Update student's primary school; the school roster (GSI1) moves with it.
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(studentId) },
+            UpdateExpression: 'SET primarySchoolId = :schoolId, gsi1pk = :gsi1pk, #status = :status, updatedAt = :updatedAt',
+            ConditionExpression: 'attribute_exists(entityKey)',
+            ExpressionAttributeNames: { '#status': 'status' },
+            ExpressionAttributeValues: {
+              ':schoolId': transferData.toSchoolId,
+              ':gsi1pk': GSIKeyBuilder.schoolScope(context.tenantId, transferData.toSchoolId),
+              ':status': 'active',
+              ':updatedAt': now,
+            },
+          },
+        },
+      ]);
+    } catch (err: unknown) {
+      const cancelled = err as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
+      if (cancelled?.name === 'TransactionCanceledException') {
+        const failed = (i: number) => cancelled.CancellationReasons?.[i]?.Code === 'ConditionalCheckFailed';
+        if (failed(1)) {
+          throw new ConflictException({ code: 'TRANSFER_DESTINATION_EXISTS', message: 'The student already has an enrollment at the destination school for this academic year' });
+        }
+        if (failed(0)) {
+          throw new ConflictException({ code: 'ENROLLMENT_CHANGED', message: 'The enrollment changed while the transfer was being made; reload and try again' });
+        }
+        if (failed(2)) throw new NotFoundException('Student not found');
+      }
+      throw err;
+    }
 
-    // Update student's primary school; the school roster (GSI1) moves with it.
-    await this.dynamoDBClient.updateItem(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.student(studentId),
-      'SET primarySchoolId = :schoolId, gsi1pk = :gsi1pk, #status = :status, updatedAt = :updatedAt',
-      {
-        ':schoolId': transferData.toSchoolId,
-        ':gsi1pk': GSIKeyBuilder.schoolScope(context.tenantId, transferData.toSchoolId),
-        ':status': 'active',
-        ':updatedAt': now,
-      },
-      undefined,
-      { '#status': 'status' }
+    // Cascade deactivation to section enrollments at source school (best-effort)
+    await this.cascadeDeactivateSectionEnrollments(
+      client, context.tenantId, studentId, academicYearId,
+      `Student transferred to another school`, context.userId,
     );
 
     this.logger.log(`Student transferred: ${studentId} from ${schoolId} to ${transferData.toSchoolId}`);
