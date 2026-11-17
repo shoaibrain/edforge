@@ -1,6 +1,11 @@
-import type { StaffLifecycleEffect, StaffLifecyclePlanDto } from '@aibrains/shared-types';
-import type { EmploymentStatus } from '../common/entities/staff.entity';
-import { STAFF_SCHOOL_ROLES } from '../common/entities/role-assignment.entity';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import type { StaffLifecycleEffect, StaffLifecyclePlanDto, UpdateEmploymentStatusDto } from '@aibrains/shared-types';
+import { flag } from '@app/common-utils';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { StaffKeyBuilder, type EmploymentStatus, type Staff } from '../common/entities/staff.entity';
+import { STAFF_SCHOOL_ROLES, effectiveGrants, type RoleAssignment } from '../common/entities/role-assignment.entity';
+import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
+import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 
 /**
  * CORE-6.B01 (LC-04, LC-06; POL-02) — the staff employment transition table.
@@ -119,4 +124,97 @@ export function planTransition(input: LifecycleInput): LifecyclePlanResult {
       effects,
     },
   };
+}
+
+/** POL-02 option in force: the recommended default until the decision is signed. */
+export const POL02_OPTION: Pol02Option = 'A';
+
+/** A STAFF_ASSIGNMENT row, as the lifecycle reads it. */
+interface AssignmentRow {
+  assignmentId: string;
+  schoolId: string;
+  role: string;
+  endDate?: string;
+  assignmentStatus?: string;
+}
+
+/** What a transition acts on, loaded once. */
+export interface LifecycleSubject {
+  staff: Staff;
+  assignments: Array<LifecycleAssignment & { assignmentId?: string }>;
+  account?: { userId: string; globalRole?: string; grants: LifecycleGrant[]; roleRows: RoleAssignment[] };
+}
+
+/**
+ * CORE-6.B02 — the staff lifecycle command. `plan` loads the staff member,
+ * the assignments still open (STAFF_ASSIGNMENT rows, and the legacy embedded
+ * assignments at schools without one) and the linked user's live grants,
+ * then asks the transition table what the change does. An invalid change is
+ * 409 with the statuses that are allowed.
+ */
+@Injectable()
+export class StaffLifecycleService {
+  constructor(private readonly dynamoDBClient: DynamoDBClientService) {}
+
+  async plan(staffId: string, dto: UpdateEmploymentStatusDto, context: RequestContext, now: Date = new Date()): Promise<StaffLifecyclePlanDto> {
+    const subject = await this.load(staffId, context);
+    return this.planFor(subject, dto, now);
+  }
+
+  async planFor(subject: LifecycleSubject, dto: UpdateEmploymentStatusDto, now: Date = new Date()): Promise<StaffLifecyclePlanDto> {
+    const result = planTransition({
+      staffId: subject.staff.staffId,
+      from: subject.staff.employmentStatus,
+      to: dto.employmentStatus,
+      effectiveDate: dto.effectiveDate,
+      today: now.toISOString().slice(0, 10),
+      assignments: subject.assignments,
+      account: subject.account && { globalRole: subject.account.globalRole, grants: subject.account.grants },
+      option: POL02_OPTION,
+      deferAccountEffects: (await flag('identity', 'lifecycleRevoke')) !== 'on',
+    });
+    if (result.ok === false) {
+      throw new ConflictException({
+        code: result.code === 'NO_CHANGE' ? 'EMPLOYMENT_STATUS_UNCHANGED' : 'INVALID_EMPLOYMENT_TRANSITION',
+        message: `${subject.staff.employmentStatus} → ${dto.employmentStatus} is not allowed`,
+        allowed: result.allowed,
+      });
+    }
+    return result.plan;
+  }
+
+  async load(staffId: string, context: RequestContext): Promise<LifecycleSubject> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const staff = await this.dynamoDBClient.getItem<Staff>(client, context.tenantId, StaffKeyBuilder.staff(staffId));
+    if (!staff) throw new NotFoundException('Staff member not found');
+
+    const rows = (await this.queryAll<AssignmentRow>(client, context.tenantId, `STAFF#${staffId}#ASSIGN#`, 'STAFF_ASSIGNMENT'))
+      .filter((a) => a.assignmentStatus === 'active');
+    const rowSchools = new Set(rows.map((a) => a.schoolId));
+    const assignments = [
+      ...rows.map((a) => ({ assignmentId: a.assignmentId, schoolId: a.schoolId, role: a.role, endDate: a.endDate })),
+      ...(staff.schoolAssignments ?? [])
+        .filter((a) => !rowSchools.has(a.schoolId))
+        .map((a) => ({ schoolId: a.schoolId, role: a.role, endDate: a.endDate })),
+    ];
+
+    if (!staff.userId) return { staff, assignments };
+    const user = await this.dynamoDBClient.getItem<{ globalRole?: string }>(client, context.tenantId, EntityKeyBuilder.user(staff.userId));
+    const now = new Date();
+    const roleRows = (await this.queryAll<RoleAssignment>(client, context.tenantId, `USER#${staff.userId}#ROLE#`, 'ROLE_ASSIGNMENT'))
+      .filter((r) => r.isActive && (!r.expiresAt || new Date(r.expiresAt) > now));
+    const grants = roleRows.flatMap((r) => effectiveGrants(r).map((g) => ({ schoolId: r.schoolId, role: g.role, source: g.source })));
+    return { staff, assignments, account: { userId: staff.userId, globalRole: user?.globalRole, grants, roleRows } };
+  }
+
+  private async queryAll<T>(client: DynamoDBDocumentClient, tenantId: string, prefix: string, entityType: string): Promise<T[]> {
+    const out: T[] = [];
+    let cursor: Record<string, unknown> | undefined;
+    do {
+      const page = await this.dynamoDBClient.query<T>(client, tenantId, prefix, 'entityType = :entityType', { ':entityType': entityType }, undefined, 500, cursor);
+      out.push(...page.items);
+      cursor = page.lastEvaluatedKey ? JSON.parse(Buffer.from(page.lastEvaluatedKey, 'base64').toString()) : undefined;
+    } while (cursor);
+    return out;
+  }
 }
