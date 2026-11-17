@@ -15,4 +15,9 @@ describe('service-info.txt', () => {
   it('academics carries the scope email-fallback switch, on by default', () => {
     expect(env('academics').SCOPE_EMAIL_FALLBACK).toBe('on');
   });
+
+  it.each(['identity', 'academics', 'finance'])('%s gets the current and the previous internal key (CORE-1.B11)', (name) => {
+    expect(env(name).INTERNAL_API_KEY).toBe('<INTERNAL_API_KEY>');
+    expect(env(name).INTERNAL_API_KEY_PREVIOUS).toBe('<INTERNAL_API_KEY_PREVIOUS>');
+  });
 });
