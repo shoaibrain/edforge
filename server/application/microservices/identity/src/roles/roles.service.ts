@@ -27,6 +27,7 @@ import {
 } from '../common/entities/role-assignment.entity';
 import { matchesPermission } from '../common/utils/permission-matcher';
 import { grantsMode, liveGrants, type GrantsMode } from './role-sync.service';
+import { PeopleAuditService, roleAuditSnapshot, roleAuditTarget } from '../common/services/people-audit.service';
 import { PERMISSION_REGISTRY } from '../common/constants/permission-registry';
 import {
   EntityKeyBuilder,
@@ -72,10 +73,15 @@ export function resolveRowPermissions(row: Pick<RoleAssignment, 'role' | 'roles'
 export class RolesService {
   private readonly logger = new Logger(RolesService.name);
 
+  /** CORE-4.B10 — one people audit row per role write. */
+  readonly peopleAudit: PeopleAuditService;
+
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly eventsService: IdentityEventsService,
-  ) {}
+  ) {
+    this.peopleAudit = new PeopleAuditService(dynamoDBClient);
+  }
 
   /**
    * Assign a role to a user for a specific school
@@ -166,6 +172,12 @@ export class RolesService {
       this.logger.log(
         `Role added (multi-role): ${userId} += ${assignRoleDto.role} at school ${assignRoleDto.schoolId}; set now [${next.roles.join(', ')}]`,
       );
+      await this.peopleAudit.record(context, {
+        action: 'ROLE_ADDED',
+        ...roleAuditTarget(userId, assignRoleDto.schoolId),
+        before: roleAuditSnapshot(existingRole),
+        after: roleAuditSnapshot(updated),
+      });
       return this.toRoleAssignmentResponse(updated);
     }
 
@@ -209,6 +221,12 @@ export class RolesService {
       );
 
       this.logger.log(`Role reactivated: ${userId} -> ${assignRoleDto.role} at school ${assignRoleDto.schoolId} (was ${existingRole.role})`);
+      await this.peopleAudit.record(context, {
+        action: 'ROLE_REACTIVATED',
+        ...roleAuditTarget(userId, assignRoleDto.schoolId),
+        before: roleAuditSnapshot(existingRole),
+        after: roleAuditSnapshot(reactivated),
+      });
       return this.toRoleAssignmentResponse(reactivated);
     }
 
@@ -247,6 +265,11 @@ export class RolesService {
       })}`,
     );
 
+    await this.peopleAudit.record(context, {
+      action: 'ROLE_ASSIGNED',
+      ...roleAuditTarget(userId, assignRoleDto.schoolId),
+      after: roleAuditSnapshot(roleAssignment),
+    });
     return this.toRoleAssignmentResponse(roleAssignment);
   }
 
@@ -472,6 +495,13 @@ export class RolesService {
 
     this.logger.log(`Role updated: ${userId} at school ${schoolId}`);
 
+    await this.peopleAudit.record(context, {
+      action: 'ROLE_UPDATED',
+      ...roleAuditTarget(userId, schoolId),
+      before: roleAuditSnapshot(existingRole),
+      after: roleAuditSnapshot(updatedRole),
+    });
+
     return this.toRoleAssignmentResponse(updatedRole);
   }
 
@@ -581,6 +611,13 @@ export class RolesService {
       `Role changed: ${userId} at school ${schoolId}: ${previousRole} → ${changeDto.newRole}`
     );
 
+    await this.peopleAudit.record(context, {
+      action: 'ROLE_CHANGED',
+      ...roleAuditTarget(userId, schoolId),
+      before: roleAuditSnapshot(existingRole),
+      after: roleAuditSnapshot(updatedRole),
+    });
+
     return this.toRoleAssignmentResponse(updatedRole);
   }
 
@@ -611,8 +648,10 @@ export class RolesService {
 
     // An admin's deactivation ends every grant at the school (grantsWrite dual/on).
     const clearGrants = (await grantsMode()) !== 'off';
+    const before = await this.dynamoDBClient.getItem<RoleAssignment>(client, context.tenantId, EntityKeyBuilder.roleAssignment(userId, schoolId));
+    let after: RoleAssignment;
     try {
-      await this.dynamoDBClient.updateItem(
+      after = await this.dynamoDBClient.updateItem<RoleAssignment>(
         client,
         context.tenantId,
         EntityKeyBuilder.roleAssignment(userId, schoolId),
@@ -638,6 +677,13 @@ export class RolesService {
     }
 
     this.logger.log(`Role deactivated: ${userId} at school ${schoolId}`);
+    await this.peopleAudit.record(context, {
+      action: 'ROLE_DEACTIVATED',
+      ...roleAuditTarget(userId, schoolId),
+      before: roleAuditSnapshot(before),
+      after: roleAuditSnapshot(after),
+      reason: deactivateDto.reason,
+    });
   }
 
   /**
@@ -851,7 +897,7 @@ export class RolesService {
 
     for (const role of rolesResult.items) {
       if (role.expiresAt && new Date(role.expiresAt) < now) {
-        await this.dynamoDBClient.updateItem(
+        const expired = await this.dynamoDBClient.updateItem<RoleAssignment>(
           client,
           context.tenantId,
           EntityKeyBuilder.roleAssignment(role.userId, role.schoolId),
@@ -866,6 +912,15 @@ export class RolesService {
             ...(clearGrants && { ':grants': [] }),
           }
         );
+        await this.peopleAudit.record(context, {
+          action: 'ROLE_EXPIRED',
+          ...roleAuditTarget(role.userId, role.schoolId),
+          before: roleAuditSnapshot(role),
+          after: roleAuditSnapshot(expired),
+          reason: 'expired',
+          actorKind: 'system',
+          actorUserId: 'SYSTEM_CLEANUP',
+        });
         deactivatedCount++;
       }
     }
