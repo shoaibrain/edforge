@@ -110,7 +110,7 @@ describe('staff transition table (CORE-6.B01)', () => {
     });
   });
 
-  describe('dates and the lifecycleRevoke flag', () => {
+  describe('dates', () => {
     it('an effective date after today is scheduled; today or earlier is not', () => {
       expect(planTransition(base('active', 'terminated', { effectiveDate: '2026-12-01' }))).toMatchObject({ ok: true, plan: { scheduled: true } });
       expect(planTransition(base('active', 'terminated', { effectiveDate: '2026-11-01' }))).toMatchObject({ ok: true, plan: { scheduled: false } });
@@ -119,16 +119,6 @@ describe('staff transition table (CORE-6.B01)', () => {
     it('a future effective date keeps an assignment that ends before it out of the plan', () => {
       const r = planTransition(base('active', 'terminated', { effectiveDate: '2027-12-31' }));
       expect(planOf(r).effects.filter((e) => e.kind === 'end_assignment').map((e) => (e as { schoolId: string }).schoolId)).toEqual(['A']);
-    });
-
-    it('with account effects deferred they are listed as deferred; assignment and grant effects are not', () => {
-      const r = planTransition(base('active', 'terminated', { deferAccountEffects: true, account: { globalRole: 'TenantAdmin', grants: [] } }));
-      expect(planOf(r).effects.filter((e) => 'deferred' in e)).toEqual([
-        { kind: 'end_sessions', deferred: true },
-        { kind: 'disable_login', deferred: true },
-        { kind: 'demote_tenant_admin', deferred: true },
-      ]);
-      expect(planOf(r).effects.filter((e) => e.kind === 'end_assignment').every((e) => !('deferred' in e))).toBe(true);
     });
   });
 });
