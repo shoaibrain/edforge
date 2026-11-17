@@ -196,6 +196,8 @@ export interface Guardian {
   hasPortalAccess: boolean;
   canPickup: boolean;
   userId?: string;  // Link to parent portal user
+  /** CORE-5.B07 — the operator asked for portal access; `hasPortalAccess` turns true only once the account is linked. */
+  portalIntent?: boolean;
   employer?: string;
   occupation?: string;
   address?: Address;
