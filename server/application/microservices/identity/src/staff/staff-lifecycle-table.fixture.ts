@@ -8,7 +8,8 @@ interface TransactItem {
     ConditionExpression?: string;
     ExpressionAttributeNames?: Record<string, string>;
   };
-  Put?: { Item: Record<string, unknown>; ConditionExpression?: string };
+  Put?: { Item: Record<string, unknown>; ConditionExpression?: string; ExpressionAttributeValues?: Record<string, unknown> };
+  Delete?: { Key: { tenantId: string; entityKey: string }; ConditionExpression?: string; ExpressionAttributeValues?: Record<string, unknown> };
 }
 
 /**
@@ -53,7 +54,13 @@ export class LifecycleTable extends MemoryRoleTable {
           const cond = item.Put.ConditionExpression;
           if (existing && cond === 'attribute_not_exists(entityKey)') throw new Error('exists');
           if (existing && cond === 'attribute_not_exists(entityKey) OR #status <> :pending' && existing.status === 'pending') throw new Error('pending');
+          if (existing && cond === 'attribute_not_exists(entityKey) OR assignmentId = :assignmentId' && existing.assignmentId !== item.Put.ExpressionAttributeValues?.[':assignmentId']) throw new Error('other');
           await this.putItem(c, item.Put.Item);
+        } else if (item.Delete) {
+          const key = `${item.Delete.Key.tenantId}|${item.Delete.Key.entityKey}`;
+          const existing = this.rows.get(key);
+          if (item.Delete.ConditionExpression === 'assignmentId = :assignmentId' && existing?.assignmentId !== item.Delete.ExpressionAttributeValues?.[':assignmentId']) throw new Error('other');
+          this.rows.delete(key);
         }
       }
     } catch (err) {

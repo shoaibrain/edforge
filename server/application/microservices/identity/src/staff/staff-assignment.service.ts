@@ -13,6 +13,7 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import { IemisAuditLogger } from '../common/services/iemis-audit-logger.service';
@@ -71,6 +72,7 @@ export class StaffAssignmentService {
     if (!staff) {
       throw new NotFoundException('Staff member not found');
     }
+    assertAssignable(staff);
 
     // Check for duplicate active assignment at same school
     const existing = await this.listAssignmentsForStaff(staffId, context);
@@ -79,6 +81,9 @@ export class StaffAssignmentService {
     );
     if (duplicate) {
       throw new ConflictException('Staff already has an active assignment at this school');
+    }
+    if (createDto.isPrimary && existing.items.some((a) => a.isPrimary && a.assignmentStatus === 'active')) {
+      throw primaryExists();
     }
 
     // Fetch school for denormalized schoolName
@@ -124,7 +129,19 @@ export class StaffAssignmentService {
       }
     );
 
-    await this.dynamoDBClient.putItem(client, assignment);
+    if (createDto.isPrimary) {
+      // CORE-6.B09 — one active primary per staff member: the marker's
+      // condition refuses a second primary written at the same time.
+      await this.dynamoDBClient.transactWrite(client, [
+        { Put: { TableName: this.dynamoDBClient.getTableName(), Item: assignment, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        { Put: { TableName: this.dynamoDBClient.getTableName(), Item: primaryMarker(context.tenantId, staffId, assignmentId), ConditionExpression: 'attribute_not_exists(entityKey)' } },
+      ]).catch((err: unknown) => {
+        if ((err as { name?: string }).name === 'TransactionCanceledException') throw primaryExists();
+        throw err;
+      });
+    } else {
+      await this.dynamoDBClient.putItem(client, assignment);
+    }
 
     // If this is primary, update the Staff entity's primarySchoolId
     if (createDto.isPrimary) {
@@ -344,15 +361,48 @@ export class StaffAssignmentService {
     values[':updatedBy'] = context.userId;
     values[':inc'] = 1;
 
-    const updated = await this.dynamoDBClient.updateItem<StaffAssignment>(
-      client,
-      context.tenantId,
-      sk,
-      `SET ${updates.join(', ')}`,
-      values,
-      undefined,
-      { '#version': 'version' }
-    );
+    const becomesPrimary = updateDto.isPrimary === true && !existing.isPrimary;
+    const leavesPrimary = existing.isPrimary && (updateDto.isPrimary === false || updateDto.assignmentStatus === 'ended');
+    if (becomesPrimary) {
+      if (existing.assignmentStatus !== 'active') throw new ConflictException({ code: 'ASSIGNMENT_NOT_ACTIVE', message: 'Only an active assignment can be primary' });
+      const others = await this.listAssignmentsForStaff(staffId, context);
+      if (others.items.some((a) => a.assignmentId !== assignmentId && a.isPrimary && a.assignmentStatus === 'active')) throw primaryExists();
+      const table = this.dynamoDBClient.getTableName();
+      await this.dynamoDBClient.transactWrite(client, [
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: sk },
+            UpdateExpression: `SET ${updates.join(', ')}`,
+            ExpressionAttributeValues: values,
+            ExpressionAttributeNames: { '#version': 'version' },
+          },
+        },
+        {
+          Put: {
+            TableName: table,
+            Item: primaryMarker(context.tenantId, staffId, assignmentId),
+            ConditionExpression: 'attribute_not_exists(entityKey) OR assignmentId = :assignmentId',
+            ExpressionAttributeValues: { ':assignmentId': assignmentId },
+          },
+        },
+      ]).catch((err: unknown) => {
+        if ((err as { name?: string }).name === 'TransactionCanceledException') throw primaryExists();
+        throw err;
+      });
+    }
+    const updated = becomesPrimary
+      ? (await this.dynamoDBClient.getItem<StaffAssignment>(client, context.tenantId, sk))!
+      : await this.dynamoDBClient.updateItem<StaffAssignment>(
+        client,
+        context.tenantId,
+        sk,
+        `SET ${updates.join(', ')}`,
+        values,
+        undefined,
+        { '#version': 'version' }
+      );
+    if (leavesPrimary) await this.releasePrimary(client, context.tenantId, staffId, assignmentId);
 
     // If making this primary, update the Staff entity
     if (updateDto.isPrimary === true) {
@@ -411,6 +461,22 @@ export class StaffAssignmentService {
     return this.toResponse(updated);
   }
 
+  /** CORE-6.B09 — drop the primary marker when it still names this assignment. */
+  private async releasePrimary(client: DynamoDBDocumentClient, tenantId: string, staffId: string, assignmentId: string): Promise<void> {
+    await this.dynamoDBClient.transactWrite(client, [
+      {
+        Delete: {
+          TableName: this.dynamoDBClient.getTableName(),
+          Key: { tenantId, entityKey: primaryMarkerKey(staffId) },
+          ConditionExpression: 'assignmentId = :assignmentId',
+          ExpressionAttributeValues: { ':assignmentId': assignmentId },
+        },
+      },
+    ]).catch((err: unknown) => {
+      if ((err as { name?: string }).name !== 'TransactionCanceledException') throw err;
+    });
+  }
+
   // ============================================
   // End Assignment (Soft Delete)
   // ============================================
@@ -452,6 +518,7 @@ export class StaffAssignmentService {
     );
 
     this.logger.log(`Staff assignment ended: ${assignmentId}`);
+    if (existing.isPrimary) await this.releasePrimary(client, context.tenantId, staffId, assignmentId);
 
     // Deactivate ABAC role assignment if staff has a linked user
     const staff = await this.dynamoDBClient.getItem<Staff>(
@@ -599,4 +666,33 @@ export class StaffAssignmentService {
       updatedAt: assignment.updatedAt,
     };
   }
+}
+
+const ASSIGNMENT_BLOCKED: ReadonlySet<string> = new Set(['terminated', 'resigned', 'retired', 'suspended']);
+
+/**
+ * CORE-6.B09 (LC-06) — a new assignment needs a staff member who is active
+ * or on leave and not archived; an ended or suspended employment is rehired
+ * or reinstated first (409 STAFF_NOT_ACTIVE).
+ */
+export function assertAssignable(staff: Pick<Staff, 'employmentStatus'> & { archivedAt?: string }): void {
+  if (staff.archivedAt || ASSIGNMENT_BLOCKED.has(staff.employmentStatus)) {
+    throw new ConflictException({
+      code: 'STAFF_NOT_ACTIVE',
+      message: `A ${staff.archivedAt ? 'archived' : staff.employmentStatus} staff member cannot be assigned; rehire or reinstate them first`,
+      use: 'PATCH /staff/:staffId/employment-status',
+    });
+  }
+}
+
+export function primaryMarkerKey(staffId: string): string {
+  return `STAFF#${staffId}#PRIMARY_ASSIGNMENT`;
+}
+
+function primaryMarker(tenantId: string, staffId: string, assignmentId: string) {
+  return { tenantId, entityKey: primaryMarkerKey(staffId), entityType: 'STAFF_PRIMARY_ASSIGNMENT', staffId, assignmentId, createdAt: new Date().toISOString() };
+}
+
+function primaryExists(): ConflictException {
+  return new ConflictException({ code: 'PRIMARY_ASSIGNMENT_EXISTS', message: 'This staff member already has an active primary assignment; change or end it first' });
 }
