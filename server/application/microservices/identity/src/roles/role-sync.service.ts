@@ -449,6 +449,61 @@ export class RoleSyncService {
   }
 
   /**
+   * CORE-5.B15 (LC-14) — a guardian link to `studentId` at this school was
+   * deleted. The guardian grant for that child goes; when no linked child
+   * remains at the school (`remainingAtSchool` = 0) every guardian grant and a
+   * legacy Parent grant go too, and the row deactivates if nothing else is
+   * granted. A grant issued after `unlinkedAt` (a re-link racing the event)
+   * is kept. Under `grantsWrite` off or dual, a row whose only role is Parent
+   * deactivates once no linked child remains.
+   */
+  async endGuardianGrant(
+    userId: string,
+    schoolId: string,
+    studentId: string,
+    remainingAtSchool: number,
+    unlinkedAt: string,
+    context: RequestContext,
+  ): Promise<'removed' | 'kept' | 'none'> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const existing = await this.dynamoDBClient.getItem<RoleAssignment>(client, context.tenantId, EntityKeyBuilder.roleAssignment(userId, schoolId));
+    if (!existing || !existing.isActive) return 'none';
+    const dropAll = remainingAtSchool === 0;
+    const ends = (g: RoleGrant) =>
+      (!g.grantedAt || g.grantedAt <= unlinkedAt)
+      && ((g.source === 'guardian' && (dropAll || g.sourceId === studentId)) || (dropAll && g.source === 'legacy' && g.role === 'Parent'));
+    const before = liveGrants(existing);
+    const grants = replaceGrants(before, ends);
+    const mode = await grantsMode();
+    const reason = 'guardian unlinked';
+
+    if (mode === 'on') {
+      if (sameGrants(before, grants)) return 'none';
+      await this.writeFromGrants(client, userId, schoolId, existing, grants, context, reason);
+    } else {
+      const onlyParent = existing.role === 'Parent' && effectiveSchoolRoles(existing).every((r) => r === 'Parent');
+      if (!dropAll || !onlyParent) return dropAll ? 'none' : 'kept';
+      const now = new Date().toISOString();
+      await this.dynamoDBClient.updateItem(
+        client,
+        context.tenantId,
+        EntityKeyBuilder.roleAssignment(userId, schoolId),
+        'SET isActive = :isActive, deactivatedAt = :now, deactivatedBy = :by, deactivationReason = :reason, updatedAt = :now, updatedBy = :by' +
+        (mode === 'dual' ? ', grants = :grants' : ''),
+        { ':isActive': false, ':now': now, ':by': context.userId, ':reason': reason, ...(mode === 'dual' && { ':grants': grants }) },
+      );
+    }
+    await this.recordIfChanged({ client, userId, schoolId, existing }, context, {
+      action: 'ROLE_GUARDIAN_GRANT_ENDED',
+      subject: { studentId },
+      reason,
+      actorKind: 'system',
+    });
+    const left = mode === 'on' ? rolesFromGrants(grants)?.roles ?? [] : [];
+    return left.includes('Parent') ? 'kept' : 'removed';
+  }
+
+  /**
    * A staff assignment or employment ended at this row's school. `off` and
    * `dual` deactivate the row as before (`dual` also stores the grants left
    * once the staff roles go); `on` removes only the staff roles, so a
@@ -511,7 +566,7 @@ export class RoleSyncService {
   private async recordIfChanged(
     seen: WriteCapture,
     context: RequestContext,
-    event: Pick<PeopleAuditEvent, 'action' | 'subject' | 'reason'>,
+    event: Pick<PeopleAuditEvent, 'action' | 'subject' | 'reason' | 'actorKind'>,
   ): Promise<void> {
     if (!seen.client || !seen.userId || !seen.schoolId) return;
     try {
@@ -531,6 +586,7 @@ export class RoleSyncService {
         before,
         after: now,
         ...(event.reason && { reason: event.reason }),
+        ...(event.actorKind && { actorKind: event.actorKind }),
       });
     } catch (err: unknown) {
       this.logger.error(`people audit after role sync failed: ${err instanceof Error ? err.message : String(err)}`);

@@ -50,7 +50,7 @@ export function createIdentityJobsHandler(deps: JobsDeps) {
   const env = deps.env ?? process.env;
   const logger = new Logger('identity-jobs');
 
-  const unlinked = new GuardianUnlinkedConsumer(env);
+  const unlinked = new GuardianUnlinkedConsumer(deps.getApp, env);
 
   return async (event: unknown): Promise<IdentityJobResult | UnlinkedOutcome> => {
     // CORE-5.B14 — the EventBridge rule delivers GuardianUnlinked here too.
