@@ -32,6 +32,7 @@ import {
 } from '../common/entities/staff.entity';
 import { Department } from '../common/entities/department.entity';
 import {
+  EntityKeyBuilder,
   RequestContext,
   PaginatedResult,
 } from '../common/entities/base.entity';
@@ -161,6 +162,9 @@ export class StaffService {
     // Check for duplicate staffUniqueId within tenant
     await this.checkStaffUniqueIdNotExists(createDto.staffUniqueId, context);
 
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    if (createDto.userId) await this.assertLinkableUser(client, createDto.userId, context);
+
     // Resolve department if provided
     let departmentName: string | undefined;
     if (createDto.departmentId) {
@@ -228,8 +232,8 @@ export class StaffService {
       }
     );
 
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    await this.dynamoDBClient.putItem(client, staff);
+    if (createDto.userId) await this.putLinked(client, staff, createDto.userId, context);
+    else await this.dynamoDBClient.putItem(client, staff);
 
     this.logger.log(`Staff created: ${staff.firstName} ${staff.lastSurname} (${staffId})`);
 
@@ -767,6 +771,45 @@ export class StaffService {
     }
 
     return department.name;
+  }
+
+  /**
+   * CORE-7.B03 (DATA-07) — a staff record's `userId` must be a user of this
+   * tenant that backs no other staff record (by `USER.staffId`, or a legacy
+   * STAFF row that names the user without the back link).
+   */
+  private async assertLinkableUser(client: Awaited<ReturnType<DynamoDBClientService['getClient']>>, userId: string, context: RequestContext): Promise<void> {
+    const user = await this.dynamoDBClient.getItem<{ staffId?: string }>(client, context.tenantId, EntityKeyBuilder.user(userId));
+    if (!user) throw new BadRequestException({ code: 'USER_NOT_FOUND', message: 'userId is not a user of this tenant' });
+    const linked = user.staffId ?? (await this.dynamoDBClient.firstMatch<Staff>(client, context.tenantId, 'STAFF#', {
+      filterExpression: 'entityType = :entityType AND userId = :userId',
+      expressionAttributeValues: { ':entityType': 'STAFF', ':userId': userId },
+    }))?.staffId;
+    if (linked) throw new BadRequestException({ code: 'USER_ALREADY_LINKED', message: 'This user already backs another staff record' });
+  }
+
+  /** The staff record and the user's back link in one write; a user linked meanwhile is the same 400. */
+  private async putLinked(client: Awaited<ReturnType<DynamoDBClientService['getClient']>>, staff: Staff, userId: string, context: RequestContext): Promise<void> {
+    const table = this.dynamoDBClient.getTableName();
+    try {
+      await this.dynamoDBClient.transactWrite(client, [
+        { Put: { TableName: table, Item: staff, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.user(userId) },
+            UpdateExpression: 'SET staffId = :staffId, updatedAt = :now, updatedBy = :by',
+            ConditionExpression: 'attribute_exists(entityKey) AND (attribute_not_exists(staffId) OR staffId = :staffId)',
+            ExpressionAttributeValues: { ':staffId': staff.staffId, ':now': staff.createdAt, ':by': context.userId },
+          },
+        },
+      ]);
+    } catch (err: unknown) {
+      if ((err as { name?: string }).name === 'TransactionCanceledException') {
+        throw new BadRequestException({ code: 'USER_ALREADY_LINKED', message: 'This user already backs another staff record' });
+      }
+      throw err;
+    }
   }
 
   private async checkEmailNotExists(email: string, context: RequestContext): Promise<void> {
