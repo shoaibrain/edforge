@@ -54,7 +54,7 @@ import { Tenant } from '../common/entities/tenant.entity';
 import { School } from '../common/entities/school.entity';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
-  clampLimit, decodeKey, decodeOffset, encodeKey, flag,
+  clampLimit, decodeKey, decodeOffset, encodeKey, flag, recordCoreMetric,
   QUERY_PAGE_SIZE, queryMatches, TABLE_KEY_NAMES, tableItemKey, normalizeSearch, searchTerm,
 } from '@app/common-utils';
 import { StaffRole } from '../common/entities/staff.entity';
@@ -146,24 +146,11 @@ export class UsersService {
       );
       const tenantTier = tenantMeta?.tier || 'basic'; // TODO: using || with basic as default; is it the correct and safe? potential bug
 
-      // 1. Create user in Cognito
-      const cognitoResponse = await this.cognitoClient.send(new AdminCreateUserCommand({
-        UserPoolId: this.userPoolId,
-        Username: email,
-        DesiredDeliveryMediums: ['EMAIL'],
-        TemporaryPassword: createUserDto.temporaryPassword,
-        UserAttributes: [
-          { Name: 'email', Value: email },
-          { Name: 'email_verified', Value: 'true' },
-          { Name: 'given_name', Value: createUserDto.firstName },
-          { Name: 'family_name', Value: createUserDto.lastName },
-          { Name: 'custom:tenantId', Value: tenantId },
-          { Name: 'custom:userRole', Value: createUserDto.globalRole || 'TenantUser' },
-          { Name: 'custom:tenantTier', Value: tenantTier },
-        ],
-      }));
-
-      const userId = cognitoResponse.User?.Attributes?.find(a => a.Name === 'sub')?.Value || uuid();
+      // 1. Create the Cognito user without its invitation (CORE-8.B06: the
+      //    invitation goes out once the rows exist), or adopt one this tenant
+      //    already has that never got its USER row (an earlier attempt failed).
+      const cognitoAccount = await this.createOrAdoptCognitoUser(email, tenantId, tenantTier, createUserDto);
+      const userId = cognitoAccount.userId;
       const now = new Date().toISOString();
 
       // 2. Ensure tenant group exists in Cognito
@@ -211,15 +198,33 @@ export class UsersService {
         version: 1,
       };
 
-      await this.dynamoDBClient.putItem(client, user);
-      // CORE-8.B03 — Cognito sent the invitation with the account.
-      await this.dynamoDBClient.putItem(client, invitationRow(tenantId, userId, 'created', context.userId, now));
+      // 5. The rows (user, invitation, preferences); if they cannot be written,
+      //    a Cognito user created by this request is removed again.
+      try {
+        await this.dynamoDBClient.putItem(client, user);
+        await this.dynamoDBClient.putItem(client, invitationRow(tenantId, userId, 'created', context.userId, now));
+        await this.dynamoDBClient.putItem(client, createDefaultPreferences(tenantId, userId, context.userId));
+      } catch (rowError: unknown) {
+        if (cognitoAccount.created) {
+          await this.cognitoClient.send(new AdminDeleteUserCommand({ UserPoolId: this.userPoolId, Username: email })).catch((cleanupError: unknown) =>
+            this.logger.error(`Could not remove the Cognito user after a failed create: ${(cleanupError as Error).message}`));
+        }
+        throw rowError;
+      }
 
-      // 5. Create default preferences
-      const preferences = createDefaultPreferences(tenantId, userId, context.userId);
-      await this.dynamoDBClient.putItem(client, preferences);
+      // 6. Send the invitation now that the account exists; a failure leaves it for a resend (8.B04).
+      await this.cognitoClient.send(new AdminCreateUserCommand({
+        UserPoolId: this.userPoolId,
+        Username: email,
+        MessageAction: 'RESEND',
+        DesiredDeliveryMediums: ['EMAIL'],
+        TemporaryPassword: createUserDto.temporaryPassword,
+      })).catch((inviteError: unknown) => {
+        recordCoreMetric('InvitationSendFailed', { service: 'identity' });
+        this.logger.error(`Invitation not sent for ${maskEmail(email)}: ${(inviteError as Error).message}`);
+      });
 
-      this.logger.log(`User created: ${userId}`);
+      this.logger.log(`User created: ${userId}${cognitoAccount.created ? '' : ' (adopted Cognito user)'}`);
 
       // 6. Auto-create linked Staff record if staff context is provided
       if (createUserDto.schoolId && createUserDto.staffRole) {
@@ -304,9 +309,6 @@ export class UsersService {
       });
       return this.toUserResponse(user);
     } catch (error: any) {
-      if (error.name === 'UsernameExistsException') {
-        throw new ConflictException('User with this email already exists in Cognito');
-      }
       if (error instanceof ConflictException) {
         throw error;
       }
@@ -1495,6 +1497,47 @@ export class UsersService {
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
     };
+  }
+
+  /**
+   * CORE-8.B06 (DATA-04) — the Cognito user for a new account, created with
+   * `MessageAction: 'SUPPRESS'`. If the username already exists in this
+   * tenant (an earlier attempt created it and failed before its USER row),
+   * it is adopted; in another tenant the email is in use.
+   */
+  private async createOrAdoptCognitoUser(
+    email: string,
+    tenantId: string,
+    tenantTier: string,
+    dto: CreateUserDto,
+  ): Promise<{ userId: string; created: boolean }> {
+    try {
+      const response = await this.cognitoClient.send(new AdminCreateUserCommand({
+        UserPoolId: this.userPoolId,
+        Username: email,
+        MessageAction: 'SUPPRESS',
+        TemporaryPassword: dto.temporaryPassword,
+        UserAttributes: [
+          { Name: 'email', Value: email },
+          { Name: 'email_verified', Value: 'true' },
+          { Name: 'given_name', Value: dto.firstName },
+          { Name: 'family_name', Value: dto.lastName },
+          { Name: 'custom:tenantId', Value: tenantId },
+          { Name: 'custom:userRole', Value: dto.globalRole || 'TenantUser' },
+          { Name: 'custom:tenantTier', Value: tenantTier },
+        ],
+      }));
+      return { userId: response.User?.Attributes?.find((a) => a.Name === 'sub')?.Value || uuid(), created: true };
+    } catch (err: unknown) {
+      if ((err as { name?: string }).name !== 'UsernameExistsException') throw err;
+      const existing = await this.cognitoClient.send(new AdminGetUserCommand({ UserPoolId: this.userPoolId, Username: email }));
+      const attr = (name: string) => existing.UserAttributes?.find((a) => a.Name === name)?.Value;
+      const sub = attr('sub');
+      if (attr('custom:tenantId') !== tenantId || !sub) {
+        throw new ConflictException({ code: 'EMAIL_IN_USE', message: 'This email address is already in use' });
+      }
+      return { userId: sub, created: false };
+    }
   }
 
   /**
