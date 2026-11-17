@@ -15,6 +15,7 @@ import { IdentityEventsService } from '../common/services/identity-events.servic
 import {
   effectiveGrants,
   effectiveSchoolRoles,
+  ROLE_SENIORITY,
   RoleAssignment,
   createRoleAssignment,
   DEFAULT_ROLE_PERMISSIONS,
@@ -38,19 +39,6 @@ import type {
   DeactivateRoleDto,
   ChangeSchoolRoleDto,
 } from '@aibrains/shared-types';
-
-/** Role seniority levels — higher number = more senior */
-const ROLE_SENIORITY: Record<string, number> = {
-  Principal: 100,
-  VicePrincipal: 80,
-  Teacher: 60,
-  Accountant: 60,
-  Counselor: 50,
-  Nurse: 50,
-  Staff: 40,
-  Student: 20,
-  Parent: 10,
-};
 
 @Injectable()
 export class RolesService {
