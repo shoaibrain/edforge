@@ -1,6 +1,7 @@
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import type { StaffLifecycleEffect, StaffLifecyclePlanDto, UpdateEmploymentStatusDto } from '@aibrains/shared-types';
-import { flag } from '@app/common-utils';
+import { flag, type OutboxItem } from '@app/common-utils';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { StaffKeyBuilder, type EmploymentStatus, type Staff } from '../common/entities/staff.entity';
 import { STAFF_SCHOOL_ROLES, effectiveGrants, type RoleAssignment } from '../common/entities/role-assignment.entity';
@@ -10,6 +11,10 @@ import { IdentityEventsService } from '../common/services/identity-events.servic
 import { RoleSyncService } from '../roles/role-sync.service';
 import { StaffAssignmentService } from './staff-assignment.service';
 import { StaffEmploymentHistoryService } from './staff-employment-history.service';
+import { IdentityOutbox } from '../common/services/identity-outbox';
+import { UsersService } from '../users/users.service';
+import { AuthService } from '../auth/auth.service';
+import { STAFF_ACCOUNT_EFFECTS, StaffAccountEffects, accountEffectsItem, type StaffAccountEffectsPayload } from './staff-account-effects';
 
 /**
  * CORE-6.B01 (LC-04, LC-06; POL-02) — the staff employment transition table.
@@ -170,7 +175,18 @@ export class StaffLifecycleService {
     private readonly assignments: StaffAssignmentService,
     private readonly history: StaffEmploymentHistoryService,
     private readonly events: IdentityEventsService,
+    @Optional() private readonly moduleRef?: ModuleRef,
   ) {}
+
+  /** CORE-6.B04 — the account effects runner (users and auth resolved lazily, outside this module's imports). */
+  accountEffects(): StaffAccountEffects {
+    if (!this.moduleRef) throw new Error('account effects need the Nest module context');
+    return new StaffAccountEffects(
+      this.dynamoDBClient,
+      this.moduleRef.get(UsersService, { strict: false }),
+      this.moduleRef.get(AuthService, { strict: false }),
+    );
+  }
 
   /**
    * CORE-6.B03 (LC-01, LC-02) — run the transition. The effects come first:
@@ -185,6 +201,11 @@ export class StaffLifecycleService {
     const subject = await this.load(staffId, context);
     const plan = await this.planFor(subject, dto, now);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    // CORE-6.B04 — with lifecycleRevoke on, the account effects ride the status write.
+    const accountItem = subject.account ? accountEffectsItem(context.tenantId, plan, subject.account.userId, context.userId) : undefined;
+    if (accountItem && subject.account?.userId === context.userId) {
+      throw new ConflictException({ code: 'SELF_LIFECYCLE_FORBIDDEN', message: 'Another TenantAdmin must change your own employment status' });
+    }
 
     for (const e of plan.effects) {
       if (e.kind !== 'end_assignment') continue;
@@ -197,7 +218,8 @@ export class StaffLifecycleService {
     if (subject.account && plan.effects.some((e) => e.kind === 'remove_staff_grant')) {
       await this.roleSync.endStaffRolesForUser(subject.account.userId, `employment_${dto.employmentStatus}`, context);
     }
-    const updated = await this.writeStatus(client, subject.staff, dto, plan, context);
+    const updated = await this.writeStatus(client, subject.staff, dto, plan, context, accountItem);
+    if (accountItem) await this.deliverAccountEffects(accountItem, context);
     this.logger.log(`Staff employment status: ${staffId} ${plan.from} → ${plan.to} (${plan.effects.length} effect(s))`);
 
     this.history.recordStatusChange(
@@ -215,12 +237,25 @@ export class StaffLifecycleService {
     return updated;
   }
 
+  /** Inline delivery after commit; a failure leaves the item pending for the identity outbox sweep. */
+  private async deliverAccountEffects(item: OutboxItem, context: RequestContext): Promise<void> {
+    const effects = this.accountEffects();
+    const outcome = await new IdentityOutbox(this.dynamoDBClient)
+      .deliver(item, { [STAFF_ACCOUNT_EFFECTS]: (it) => effects.apply(it.tenantId, it.payload as StaffAccountEffectsPayload, context) })
+      .catch((err: unknown) => {
+        this.logger.error(`staff account effects not delivered inline: ${err instanceof Error ? err.message : String(err)}`);
+        return 'retry' as const;
+      });
+    if (outcome !== 'delivered') this.logger.warn({ action: 'staff_account_effects.pending', outcome, outboxKey: item.entityKey });
+  }
+
   private async writeStatus(
     client: DynamoDBDocumentClient,
     staff: Staff,
     dto: UpdateEmploymentStatusDto,
     plan: StaffLifecyclePlanDto,
     context: RequestContext,
+    accountItem?: OutboxItem,
   ): Promise<Staff> {
     const sets = ['employmentStatus = :to', 'updatedAt = :now', 'updatedBy = :by', '#version = if_not_exists(#version, :zero) + :inc'];
     const removes: string[] = [];
@@ -252,18 +287,36 @@ export class StaffLifecycleService {
         embeddedEnds.has(a.schoolId) && (!a.endDate || a.endDate > plan.effectiveDate) ? { ...a, endDate: plan.effectiveDate } : a);
     }
 
+    const expr = `SET ${sets.join(', ')}${removes.length ? ` REMOVE ${removes.join(', ')}` : ''}`;
     try {
+      if (accountItem) {
+        await this.dynamoDBClient.transactWrite(client, [
+          {
+            Update: {
+              TableName: this.dynamoDBClient.getTableName(),
+              Key: { tenantId: context.tenantId, entityKey: StaffKeyBuilder.staff(staff.staffId) },
+              UpdateExpression: expr,
+              ConditionExpression: 'employmentStatus = :from',
+              ExpressionAttributeValues: values,
+              ExpressionAttributeNames: names,
+            },
+          },
+          new IdentityOutbox(this.dynamoDBClient).transactPut(accountItem),
+        ]);
+        return (await this.dynamoDBClient.getItem<Staff>(client, context.tenantId, StaffKeyBuilder.staff(staff.staffId)))!;
+      }
       return await this.dynamoDBClient.updateItem<Staff>(
         client,
         context.tenantId,
         StaffKeyBuilder.staff(staff.staffId),
-        `SET ${sets.join(', ')}${removes.length ? ` REMOVE ${removes.join(', ')}` : ''}`,
+        expr,
         values,
         'employmentStatus = :from',
         names,
       );
     } catch (err: unknown) {
-      if ((err as { name?: string }).name === 'ConditionalCheckFailedException') {
+      const name = (err as { name?: string }).name;
+      if (name === 'ConditionalCheckFailedException' || name === 'TransactionCanceledException') {
         throw new ConflictException({ code: 'EMPLOYMENT_STATUS_CHANGED', message: 'The employment status changed while this request ran; reload and try again' });
       }
       throw err;

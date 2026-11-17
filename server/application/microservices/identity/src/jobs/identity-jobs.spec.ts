@@ -110,4 +110,28 @@ describe('identity jobs: provisionGuardianPortal (CORE-5.B08)', () => {
     users.createParentAccount.mockRejectedValueOnce(new Error('Rate exceeded'));
     await expect(handler(request())).rejects.toThrow('Rate exceeded');
   });
+
+  it('CORE-6.B04: { outboxSweep: true } delivers due staff account effects, each in its own tenant scope', async () => {
+    const item = {
+      tenantId: T, entityKey: 'OUTBOX#o1', entityType: 'OUTBOX', outboxId: 'o1', kind: 'STAFF_ACCOUNT_EFFECTS', status: 'pending', attempts: 0,
+      createdAt: '2026-11-17T00:00:00.000Z', nextAttemptAt: '2026-11-17T00:00:00.000Z',
+      payload: { staffId: 's1', userId: 'u9', effects: ['end_sessions'], disabledStatus: 'inactive', reason: 'employment_terminated', actorUserId: ADMIN },
+    };
+    const scopes: (string | undefined)[] = [];
+    const rows = new Map<string, Record<string, unknown>>([[`${T}|OUTBOX#o1`, item], [`${T}|USER#u9`, { userId: 'u9', cognitoUsername: 'u9@example.test', status: 'active' }]]);
+    const ddb = {
+      getTableName: () => 'edforge-identity-basic',
+      getSystemClient: () => ({ send: jest.fn().mockResolvedValue({ Items: [item] }) }),
+      getClient: jest.fn(async () => ({})),
+      getItem: jest.fn(async (_c: unknown, t: string, k: string) => rows.get(`${t}|${k}`) ?? null),
+      updateItem: jest.fn(async (_c: unknown, t: string, k: string, _e: string, v: Record<string, unknown>) => { rows.set(`${t}|${k}`, { ...rows.get(`${t}|${k}`), status: v[':s'] ?? 'pending' }); }),
+    };
+    const auth = { invalidateAllUserSessions: jest.fn(async () => { scopes.push(jobTenant()); return { revokedCount: 1 }; }) };
+    const app = { get: (token: unknown) => (token === DynamoDBClientService ? ddb : token === UsersService ? {} : auth) };
+    const handler = createIdentityJobsHandler({ getApp: async () => app as never, env: { JOB_CONTEXT_KEY: KEY } });
+    await expect(handler({ outboxSweep: true })).resolves.toMatchObject({ delivered: 1 });
+    expect(auth.invalidateAllUserSessions).toHaveBeenCalledWith(T, 'u9', 'u9@example.test', 'employment_terminated');
+    expect(scopes).toEqual([T]);
+    expect(rows.get(`${T}|OUTBOX#o1`)?.status).toBe('delivered');
+  });
 });
