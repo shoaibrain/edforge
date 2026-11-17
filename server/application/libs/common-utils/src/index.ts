@@ -8,3 +8,4 @@ export * from './run-lease';
 export * from './query-matches';
 export * from './runtime-flags';
 export * from './flag-enforcement';
+export * from './internal-api-key';

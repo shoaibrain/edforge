@@ -9,6 +9,8 @@ import * as eventsTargets from "aws-cdk-lib/aws-events-targets";
 import * as cloudwatch from "aws-cdk-lib/aws-cloudwatch";
 import * as sqs from "aws-cdk-lib/aws-sqs";
 import * as sns from "aws-cdk-lib/aws-sns";
+import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
+import { NagSuppressions } from "cdk-nag";
 import * as cwActions from "aws-cdk-lib/aws-cloudwatch-actions";
 import { type Construct } from "constructs";
 import { type Table } from "aws-cdk-lib/aws-dynamodb";
@@ -145,17 +147,10 @@ export class TenantTemplateStack extends cdk.Stack {
         path.resolve(__dirname, "../service-info.json"),
         "utf8"
       );
-      // Generate a per-tenant internal API key for service-to-service webhook auth.
-      // Deterministic per tenant name so redeploys don't rotate the key unexpectedly.
-      const internalApiKey = crypto
-        .createHash('sha256')
-        .update(`edforge-internal-api-key:${props.tenantName}`)
-        .digest('hex');
-
       const replacements: { [key: string]: string } = {
         "<NAMESPACE>": props.tenantName,
         "<EVENT_BUS_NAME>": props.eventBusName, // SBT Event Bus Name for microservice domain events
-        "<INTERNAL_API_KEY>": internalApiKey,
+        ...TenantTemplateStack.internalApiKeyReplacements(this, props.tenantName),
         // <TIER> is deliberately NOT substituted here: createStorageIfNeeded()
         // derives the table construct id from the placeholder, and resolving it
         // early renames the tables (a replacement of the production data
@@ -971,6 +966,32 @@ export class TenantTemplateStack extends cdk.Stack {
    * (which reads a build-generated `service-info.json` and pulls in the
    * full ECS/VPC graph).
    */
+  /**
+   * CORE-1.B11 (SEC-15 containment): the service-to-service key. It used to be
+   * sha256 of the tenant name, derivable by anyone who knows the name. Now a
+   * Secrets Manager secret, generated once, reaches each function through a
+   * CloudFormation dynamic reference (no runtime fetch, no new IAM).
+   * `<INTERNAL_API_KEY_PREVIOUS>` keeps the old value for one release so the
+   * guards accept both while CloudFormation updates the three functions in any
+   * order; 3.B12 drops it.
+   */
+  static internalApiKeyReplacements(scope: Construct, tenantName: string): Record<string, string> {
+    const secret = new secretsmanager.Secret(scope, "InternalApiKeySecret", {
+      description: "Service-to-service x-internal-api-key (CORE-1.B11)",
+      generateSecretString: { passwordLength: 64, excludePunctuation: true, includeSpace: false },
+    });
+    NagSuppressions.addResourceSuppressions(secret, [
+      {
+        id: "AwsSolutions-SMG4",
+        reason: "Read only at deploy time through a dynamic reference; an automatic rotation would leave every function on the old value until the next deploy. Key changes go through the INTERNAL_API_KEY_PREVIOUS release (CORE-1.B11).",
+      },
+    ]);
+    return {
+      "<INTERNAL_API_KEY>": secret.secretValue.unsafeUnwrap(),
+      "<INTERNAL_API_KEY_PREVIOUS>": crypto.createHash("sha256").update(`edforge-internal-api-key:${tenantName}`).digest("hex"),
+    };
+  }
+
   static applyFinancePdfGrant(
     scope: Construct,
     info: ContainerInfo,

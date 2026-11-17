@@ -7,31 +7,25 @@
  */
 
 import { Injectable, CanActivate, ExecutionContext, UnauthorizedException, Logger } from '@nestjs/common';
-import { timingSafeEqual } from 'crypto';
+import { internalApiKeys, matchesInternalApiKey } from '@app/common-utils';
 
 @Injectable()
 export class InternalApiKeyGuard implements CanActivate {
   private readonly logger = new Logger(InternalApiKeyGuard.name);
-  private readonly apiKey: string;
+  private readonly apiKeys: string[];
 
   constructor() {
-    this.apiKey = process.env.INTERNAL_API_KEY || '';
-    this.logger.log({ action: 'internal_api_key_guard.init', internalApiKeyConfigured: !!this.apiKey });
+    this.apiKeys = internalApiKeys();
+    this.logger.log({ action: 'internal_api_key_guard.init', internalApiKeyConfigured: this.apiKeys.length > 0, acceptedKeys: this.apiKeys.length });
   }
 
   canActivate(context: ExecutionContext): boolean {
-    if (!this.apiKey) {
+    if (this.apiKeys.length === 0) {
       throw new UnauthorizedException('Internal API key not configured');
     }
 
     const request = context.switchToHttp().getRequest();
-    const providedKey = request.headers['x-internal-api-key'];
-
-    if (
-      !providedKey ||
-      providedKey.length !== this.apiKey.length ||
-      !timingSafeEqual(new Uint8Array(Buffer.from(providedKey)), new Uint8Array(Buffer.from(this.apiKey)))
-    ) {
+    if (!matchesInternalApiKey(request.headers['x-internal-api-key'], this.apiKeys)) {
       throw new UnauthorizedException('Invalid internal API key');
     }
 
