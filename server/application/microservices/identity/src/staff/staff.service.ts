@@ -21,7 +21,7 @@ import { StaffEmploymentHistoryService } from './staff-employment-history.servic
 import { StaffAssignmentService } from './staff-assignment.service';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
-  clampLimit, decodeKey, DynamoKey, encodeKey,
+  clampLimit, decodeKey, DynamoKey, encodeKey, versionConflictOr, versionGuardIfOn, withGuard,
   QUERY_PAGE_SIZE, queryMatches, TABLE_KEY_NAMES, tableItemKey, normalizeSearch, searchTerm,
 } from '@app/common-utils';
 import {
@@ -570,15 +570,17 @@ export class StaffService {
     values[':inc'] = 1;
     names['#version'] = 'version';
 
+    // CORE-13.B02 (DATA-08) — with `versionCheck` on, only over the version read above.
+    const guard = await versionGuardIfOn('identity', staff);
     const updatedStaff = await this.dynamoDBClient.updateItem<Staff>(
       client,
       context.tenantId,
       StaffKeyBuilder.staff(staffId),
       `SET ${updates.join(', ')}`,
-      values,
-      undefined,
-      Object.keys(names).length > 0 ? names : undefined
-    );
+      { ...values, ...guard?.values },
+      withGuard(undefined, guard),
+      names
+    ).catch((err: unknown) => versionConflictOr(err, guard));
 
     this.logger.log(`Staff updated: ${staffId}`);
 

@@ -2,7 +2,7 @@
  * Roles Service - ABAC Role Assignment Management
  */
 
-import { recordIamFailure } from '@app/common-utils';
+import { recordIamFailure, versionConflictOr, versionGuardIfOn, withGuard } from '@app/common-utils';
 import {
   Injectable,
   Logger,
@@ -484,15 +484,17 @@ export class RolesService {
     values[':inc'] = 1;
     names['#version'] = 'version';
 
+    // CORE-13.B02 (DATA-08) — with `versionCheck` on, only over the version read above.
+    const guard = await versionGuardIfOn('identity', existingRole);
     const updatedRole = await this.dynamoDBClient.updateItem<RoleAssignment>(
       client,
       context.tenantId,
       EntityKeyBuilder.roleAssignment(userId, schoolId),
       `SET ${updates.join(', ')}`,
-      values,
-      undefined,
+      { ...values, ...guard?.values },
+      withGuard(undefined, guard),
       names
-    );
+    ).catch((err: unknown) => versionConflictOr(err, guard));
 
     this.logger.log(`Role updated: ${userId} at school ${schoolId}`);
 
