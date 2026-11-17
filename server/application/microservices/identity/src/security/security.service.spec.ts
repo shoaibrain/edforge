@@ -268,6 +268,7 @@ describe('SecurityService — registerSession (SR.1: Amplify-login session captu
       `USER#${USER_ID}`,
       'SET lastLoginAt = :now, updatedAt = :now, lastLoginIp = :ip',
       expect.objectContaining({ ':ip': '9.9.9.9', ':now': expect.any(String) }),
+      'attribute_exists(entityType)',
     );
   });
 
@@ -417,6 +418,7 @@ describe('SecurityService — registerSession (SR.1: Amplify-login session captu
       `USER#${USER_ID}`,
       'SET lastLoginAt = :now, updatedAt = :now, lastLoginIp = :ip',
       expect.objectContaining({ ':ip': '9.9.9.9', ':now': expect.any(String) }),
+      'attribute_exists(entityType)',
     );
     expect(dto.sessionId).toBe('s-existing');
     expect(dto.isCurrent).toBe(true); // existing.accessTokenHash === current-token hash
