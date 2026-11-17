@@ -59,6 +59,7 @@ import {
   studentEntityToDto,
   studentListItemForRole,
   studentEntityToProfileDto,
+  studentResponseForPortal,
   createStudentDtoToEntity,
   updateStudentDtoToEntity,
 } from '../common/mappers';
@@ -445,16 +446,19 @@ export class StudentsService {
 
     // Row-level security: verify student is in user's data scope
     const resolvedSchoolId = schoolId || student.primarySchoolId;
+    let portalReader = false;
     if (resolvedSchoolId) {
       const scope = await this.dataScopeService.resolveScope(context.userId, resolvedSchoolId, context);
       if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
         this.logger.debug(`getStudent: studentId=${studentId} out of scope for userId=${context.userId}`);
         throw new NotFoundException('Student not found');
       }
+      // A student-level scope is a guardian's or the student's own (portal) view.
+      portalReader = scope.type === 'student';
     }
 
     this.logger.debug(`getStudent: found, studentId=${studentId}`);
-    return this.toStudentResponse(student);
+    return portalReader ? studentResponseForPortal(student, context.userId) : this.toStudentResponse(student);
   }
 
   /**
