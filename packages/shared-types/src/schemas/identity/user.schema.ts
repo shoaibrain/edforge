@@ -28,6 +28,14 @@ export type UserStatus = z.infer<typeof userStatusSchema>;
 export const userStatusUpdateSchema = z.enum(['active', 'inactive', 'suspended']);
 export type UserStatusUpdate = z.infer<typeof userStatusUpdateSchema>;
 
+/**
+ * CORE-8.B01 (LC-10) — whether the account can be used: invited (the
+ * invitation is still valid), expired (invited, never signed in, and the
+ * temporary password has lapsed), active (has signed in) or disabled.
+ */
+export const accountStatusSchema = z.enum(['invited', 'expired', 'active', 'disabled']);
+export type AccountStatus = z.infer<typeof accountStatusSchema>;
+
 // ============================================
 // Address Schema
 // ============================================
@@ -98,6 +106,10 @@ export const userResponseSchema = z.object({
   address: userAddressSchema.optional(),
   globalRole: globalRoleSchema,
   status: userStatusSchema,
+  /** CORE-8.B01 — projected from the USER row and Cognito. */
+  accountStatus: accountStatusSchema.optional(),
+  /** CORE-8.B03 — when the latest invitation was sent. */
+  lastInvitedAt: isoDateSchema.optional(),
   lastLoginAt: isoDateSchema.optional(),
   mfaEnabled: z.boolean().optional(),
   createdAt: isoDateSchema,

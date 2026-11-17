@@ -6,6 +6,15 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.103.0] — prepared 2026-11-17 (publish is an owner action)
+
+Consumers on `^0.102.0` must bump: a caret on 0.x does not cross minors.
+
+### Added (Platform Core S8, CORE-8.B00)
+- `accountStatusSchema` (`invited`, `expired`, `active`, `disabled`); `userResponseSchema` gains optional `accountStatus` and `lastInvitedAt` (CORE-8.B01, B03; LC-10).
+- `userSchoolRolesSchema`, `userListItemSchema` (with `schoolRoles` and a required `accountStatus`), `userListPageSchema` and `userListQuerySchema` (server-side filters, including `accountStatus`, and a cursor) for `GET /users` (CORE-8.B09; UX-07, UX-09).
+- `invitationKindSchema` (`created`, `resent`, `reissued`), `userInvitationSchema`, `userInvitationListSchema`, `sendInvitationSchema` (no fields) and `sendInvitationResultSchema` for `GET`/`POST /users/:id/invitations` (CORE-8.B03, B04; LC-09).
+
 ## [0.102.0] — prepared 2026-11-17 (publish is an owner action)
 
 Consumers on `^0.101.0` must bump: a caret on 0.x does not cross minors.
