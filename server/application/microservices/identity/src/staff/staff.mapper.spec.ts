@@ -12,7 +12,8 @@
  * StaffResponseDto, add an assertion here to lock the round-trip.
  */
 
-import { staffEntityToDto } from './staff.service';
+import { staffDtoToDirectoryItem, staffEntityToDto } from './staff.service';
+import { staffDirectoryItemSchema } from '@aibrains/shared-types';
 import type { Staff } from '../common/entities/staff.entity';
 
 function makeStaff(overrides: Partial<Staff> = {}): Staff {
@@ -233,5 +234,54 @@ describe('staffEntityToDto — Sprint 4 IEMIS fields round-trip', () => {
     const dto = staffEntityToDto(entity) as any;
     expect(dto.primarySchoolName).toBe('Shree Saraswati');
     expect(dto.schoolAssignments).toHaveLength(2);
+  });
+});
+
+describe('staffDtoToDirectoryItem (CORE-2.B06, POL-03)', () => {
+  const full = staffEntityToDto(
+    makeStaff({
+      birthDate: '1985-05-05',
+      phone: '9800000000',
+      addresses: [{ addressType: 'home', streetNumberName: 'x', city: 'Kathmandu' }] as any,
+      gender: 'male',
+      employmentType: 'full_time',
+      employmentStatus: 'active',
+      hireDate: '2020-01-01',
+      terminationDate: '2026-01-01',
+      maritalStatus: 'married' as any,
+      nationality: 'Nepali',
+      emisStaffId: 'EMIS-1',
+      title: 'Senior Teacher',
+      departmentName: 'Science',
+    }),
+  );
+
+  it('keeps work identity: id, names, role, school assignments, work email, title, department', () => {
+    const item = staffDtoToDirectoryItem(full);
+    expect(item).toMatchObject({
+      staffId: 's-1',
+      firstName: 'Ram',
+      lastSurname: 'Shrestha',
+      email: 'ram@school.np',
+      role: 'teacher',
+      primarySchoolId: 'school-1',
+      title: 'Senior Teacher',
+      departmentName: 'Science',
+      projection: 'directory',
+    });
+  });
+
+  it('drops birth date, phone, addresses, gender, employment and IEMIS HR fields', () => {
+    const item = staffDtoToDirectoryItem(full) as Record<string, unknown>;
+    for (const field of ['birthDate', 'phone', 'addresses', 'gender', 'employmentType', 'employmentStatus', 'hireDate', 'terminationDate', 'maritalStatus', 'nationality', 'emisStaffId', 'staffUniqueId', 'tenantId']) {
+      expect(item[field]).toBeUndefined();
+    }
+  });
+
+  it('parses against the shared directory schema', () => {
+    const withUuids = staffEntityToDto(
+      makeStaff({ staffId: '11111111-1111-4111-8111-111111111111', primarySchoolId: '22222222-2222-4222-8222-222222222222' }),
+    );
+    expect(staffDirectoryItemSchema.safeParse(staffDtoToDirectoryItem(withUuids)).success).toBe(true);
   });
 });
