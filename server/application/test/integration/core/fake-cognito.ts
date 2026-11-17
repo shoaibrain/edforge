@@ -27,6 +27,9 @@ export class FakeCognito {
   private seq = 0;
   private spy?: jest.SpyInstance;
 
+  /** Groups created with CreateGroup (CORE-7.B01: createUser ensures the tenant group). */
+  readonly groupNames = new Set<string>();
+
   install(): this {
     this.spy = jest
       .spyOn(CognitoIdentityProviderClient.prototype, 'send')
@@ -84,6 +87,12 @@ export class FakeCognito {
         const u = this.find(input.Username);
         return { Username: u.username, Enabled: u.enabled, UserStatus: u.status, UserAttributes: this.toAttrs(u) };
       }
+      case 'GetGroupCommand':
+        if (!this.groupNames.has(String(input.GroupName))) throw Object.assign(new Error('Group not found.'), { name: 'ResourceNotFoundException' });
+        return { Group: { GroupName: input.GroupName } };
+      case 'CreateGroupCommand':
+        this.groupNames.add(String(input.GroupName));
+        return { Group: { GroupName: input.GroupName } };
       case 'AdminAddUserToGroupCommand':
         this.find(input.Username).groups.add(String(input.GroupName));
         return {};

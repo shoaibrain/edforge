@@ -17,18 +17,14 @@ import {
   Req,
   HttpCode,
   HttpStatus,
-  Inject,
-  forwardRef,
   NotFoundException,
-  InternalServerErrorException,
-  Logger,
 } from '@nestjs/common';
 import { Request } from 'express';
 import { StaffService, staffEntityToDto } from './staff.service';
 import { StaffAssignmentService } from './staff-assignment.service';
 import { StaffEmploymentHistoryService } from './staff-employment-history.service';
 import { StaffLifecycleService } from './staff-lifecycle.service';
-import { UsersService } from '../users/users.service';
+import { StaffAccountService } from './staff-account.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
 import { RequireGlobalRole } from '../common/decorators/require-global-role.decorator';
@@ -61,15 +57,12 @@ import { staffLifecycleQuerySchema } from '@aibrains/shared-types';
 @Controller('staff')
 @UseGuards(JwtAuthGuard)
 export class StaffController {
-  private readonly logger = new Logger(StaffController.name);
-
   constructor(
     private readonly staffService: StaffService,
     private readonly employmentHistoryService: StaffEmploymentHistoryService,
-    @Inject(forwardRef(() => UsersService))
-    private readonly usersService: UsersService,
     private readonly staffReadScope: StaffReadScopeService,
     private readonly lifecycle: StaffLifecycleService,
+    private readonly staffAccounts: StaffAccountService,
   ) {}
 
   // ============================================
@@ -105,55 +98,10 @@ export class StaffController {
     const context = this.buildContext(tenant, req);
 
     if (!createDto.createUserAccount) {
-      // Just create staff without a user account
       const staff = await this.staffService.createStaff(createDto, context);
       return { staff, userCreated: false };
     }
-
-    try {
-      // Delegate to UsersService which handles Cognito + DynamoDB + Staff atomically
-      const userResponse = await this.usersService.createUser(
-        {
-          email: createDto.email,
-          firstName: createDto.firstName,
-          lastName: createDto.lastSurname,
-          globalRole: createDto.globalRole,
-          temporaryPassword: createDto.temporaryPassword,
-          schoolId: createDto.primarySchoolId,
-          staffRole: createDto.role,
-          departmentId: createDto.departmentId,
-        },
-        context
-      );
-
-      // Fetch the staff record that was auto-created
-      const staffByEmail = await this.staffService.getStaffByEmail(createDto.email, context);
-
-      if (staffByEmail) {
-        return {
-          staff: staffByEmail,
-          userId: userResponse.userId,
-          userCreated: true,
-        };
-      }
-
-      // If staff wasn't auto-created (edge case), create it now linked to the user
-      const staff = await this.staffService.createStaff(
-        { ...createDto, userId: userResponse.userId },
-        context
-      );
-
-      return {
-        staff,
-        userId: userResponse.userId,
-        userCreated: true,
-      };
-    } catch (error: any) {
-      this.logger.error(`Atomic staff+user creation failed: ${error.message}`, error.stack);
-      throw new InternalServerErrorException(
-        `Failed to create staff with user account: ${error.message}`
-      );
-    }
+    return this.staffAccounts.createWithLogin(createDto, context);
   }
 
   // ============================================
