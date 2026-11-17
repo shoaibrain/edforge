@@ -67,6 +67,7 @@ import type {
   UpdatePreferencesDto,
   SchoolAssignmentDto,
 } from '@aibrains/shared-types';
+import { PeopleAuditService, roleAuditSnapshot, roleAuditTarget, userAuditSnapshot, userAuditTarget } from '../common/services/people-audit.service';
 
 @Injectable()
 export class UsersService {
@@ -74,6 +75,8 @@ export class UsersService {
   private readonly cognitoClient: CognitoIdentityProviderClient;
   private readonly userPoolId: string;
   private readonly auditLogger: AuditLoggerService;
+  /** CORE-4.B12 — one people audit row per account change. */
+  readonly peopleAudit: PeopleAuditService;
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
@@ -86,6 +89,7 @@ export class UsersService {
     private readonly analytics: IdentityAnalyticsEventsService,
     private readonly analyticsRaw: AnalyticsEventsService,
   ) {
+    this.peopleAudit = new PeopleAuditService(dynamoDBClient);
     this.auditLogger = new AuditLoggerService('identity-service');
     // Layer 4.6 bridge: wire the analytics emitter into the (locally-built)
     // AuditLogger so `AuditLogged` events land on the bus alongside the
@@ -278,6 +282,11 @@ export class UsersService {
         },
       });
 
+      await this.peopleAudit.record(context, {
+        action: 'USER_CREATED',
+        ...userAuditTarget(userId, createUserDto.schoolId),
+        after: userAuditSnapshot(user),
+      });
       return this.toUserResponse(user);
     } catch (error: any) {
       if (error.name === 'UsernameExistsException') {
@@ -499,6 +508,14 @@ export class UsersService {
       });
     }
 
+    await this.peopleAudit.record(context, {
+      action: updateUserDto.status && updateUserDto.status !== user.status
+        ? updateUserDto.status === 'active' ? 'USER_ENABLED' : 'USER_DISABLED'
+        : 'USER_UPDATED',
+      ...userAuditTarget(userId),
+      before: userAuditSnapshot(user),
+      after: userAuditSnapshot(updatedUser),
+    });
     return this.toUserResponse(updatedUser);
   }
 
@@ -526,7 +543,7 @@ export class UsersService {
 
       const now = new Date().toISOString();
       for (const role of rolesResult.items) {
-        await this.dynamoDBClient.updateItem(
+        const reactivated = await this.dynamoDBClient.updateItem<RoleAssignment>(
           client,
           context.tenantId,
           EntityKeyBuilder.roleAssignment(userId, role.schoolId),
@@ -543,6 +560,13 @@ export class UsersService {
             ':updatedBy': context.userId,
           }
         );
+        await this.peopleAudit.record(context, {
+          action: 'ROLE_REACTIVATED',
+          ...roleAuditTarget(userId, role.schoolId),
+          before: roleAuditSnapshot(role),
+          after: roleAuditSnapshot(reactivated),
+          reason: 'user reactivated',
+        });
       }
 
       if (rolesResult.items.length > 0) {
@@ -597,7 +621,7 @@ export class UsersService {
 
       const now = new Date().toISOString();
       for (const role of rolesResult.items) {
-        await this.dynamoDBClient.updateItem(
+        const deactivated = await this.dynamoDBClient.updateItem<RoleAssignment>(
           client,
           context.tenantId,
           EntityKeyBuilder.roleAssignment(userId, role.schoolId),
@@ -610,6 +634,13 @@ export class UsersService {
             ':updatedAt': now,
           }
         );
+        await this.peopleAudit.record(context, {
+          action: 'ROLE_DEACTIVATED',
+          ...roleAuditTarget(userId, role.schoolId),
+          before: roleAuditSnapshot(role),
+          after: roleAuditSnapshot(deactivated),
+          reason: 'User deactivated',
+        });
       }
 
       if (rolesResult.items.length > 0) {
@@ -620,7 +651,7 @@ export class UsersService {
     }
 
     // Update status in DynamoDB
-    await this.dynamoDBClient.updateItem(
+    const deactivatedUser = await this.dynamoDBClient.updateItem<User>(
       client,
       context.tenantId,
       EntityKeyBuilder.user(userId),
@@ -635,6 +666,12 @@ export class UsersService {
     );
 
     this.logger.log(`User deleted (disabled): ${userId}`);
+    await this.peopleAudit.record(context, {
+      action: 'USER_DEACTIVATED',
+      ...userAuditTarget(userId),
+      before: userAuditSnapshot(user),
+      after: userAuditSnapshot(deactivatedUser),
+    });
 
     // Publish user deleted event (non-blocking)
     this.eventsService.publishUserDeleted(
@@ -1141,6 +1178,13 @@ export class UsersService {
       user.email,
       ['globalRole']
     );
+    await this.peopleAudit.record(context, {
+      action: 'USER_GLOBAL_ROLE_CHANGED',
+      ...userAuditTarget(targetUserId),
+      before: userAuditSnapshot(user),
+      after: userAuditSnapshot({ ...user, globalRole: newRole }),
+      reason: `${revokedCount} session(s) revoked`,
+    });
 
     this.logger.log(
       `Global role changed: ${user.email} ${previousRole} → ${newRole} by ${context.userId} (${revokedCount} sessions revoked)`
