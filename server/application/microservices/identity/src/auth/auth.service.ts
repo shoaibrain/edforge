@@ -22,6 +22,7 @@ import {
 } from '@aws-sdk/client-cognito-identity-provider';
 import { v4 as uuid } from 'uuid';
 import * as crypto from 'crypto';
+import { recordSignIn } from '../users/account-status';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityAnalyticsEventsService } from '../common/services/identity-analytics-events.service';
 import { SecurityService } from '../security/security.service';
@@ -138,7 +139,7 @@ export class AuthService {
           firstName: userAttributes['given_name'] || '',
           lastName: userAttributes['family_name'] || '',
           globalRole: userAttributes['custom:userRole'] === 'TenantAdmin' ? 'TenantAdmin' : 'TenantUser',
-          status: 'active', // TODO: this is not safe. Status should be in sync with cognito
+          status: cognitoUser.Enabled === false ? 'inactive' : 'active',
           lastLoginAt: new Date().toISOString(),
           lastLoginIp: ipAddress,
           gsi1pk: GSIKeyBuilder.emailLookup(loginDto.email),
@@ -155,18 +156,8 @@ export class AuthService {
         const preferences = createDefaultPreferences(tenantId, userId, userId);
         await this.dynamoDBClient.putItem(client, preferences);
       } else {
-        // Update last login
-        await this.dynamoDBClient.updateItem(
-          client,
-          tenantId,
-          EntityKeyBuilder.user(userId),
-          'SET lastLoginAt = :lastLoginAt, lastLoginIp = :lastLoginIp, updatedAt = :updatedAt',
-          {
-            ':lastLoginAt': new Date().toISOString(),
-            ':lastLoginIp': ipAddress || null,
-            ':updatedAt': new Date().toISOString(),
-          }
-        );
+        // Update last login; the first sign-in activates a pending account (CORE-8.B01).
+        await recordSignIn(this.dynamoDBClient, client, tenantId, userId, { ipAddress });
       }
 
       // 4. Create session in DynamoDB
@@ -666,7 +657,8 @@ export class AuthService {
         firstName,
         lastName,
         globalRole: normalizedRole,
-        status: 'active',
+        // CORE-8.B01 (DATA-10) — a user Cognito has disabled is not made active.
+        status: enabled ? 'active' : 'inactive',
         gsi1pk: GSIKeyBuilder.emailLookup(email),
         gsi1sk: `TENANT#${context.tenantId}`,
         createdAt: now,

@@ -29,6 +29,7 @@ import {
 import * as crypto from 'crypto';
 import { v4 as uuid } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { recordSignIn } from '../users/account-status';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import {
   Session,
@@ -506,9 +507,10 @@ export class SecurityService {
    * registration (new login OR reload). The admin "Last active" column reads
    * user.lastLoginAt; the FE logs in via Amplify-direct, which bypasses
    * auth.service.login (the only other writer), so without this the column
-   * stays empty. Non-fatal: a session row already exists — this is enrichment.
-   * Leaves lastLoginIp UNCHANGED when no IP is available so a reload never
-   * erases a previously-captured audit IP.
+   * stays empty. The first one also activates a pending account (CORE-8.B01).
+   * Non-fatal: a session row already exists — this is enrichment. Leaves
+   * lastLoginIp UNCHANGED when no IP is available so a reload never erases a
+   * previously-captured audit IP.
    */
   private async touchUserLastActive(
     client: DynamoDBDocumentClient,
@@ -517,20 +519,8 @@ export class SecurityService {
     ipAddress: string | undefined,
     nowIso: string,
   ): Promise<void> {
-    const setClauses = ['lastLoginAt = :now', 'updatedAt = :now'];
-    const values: Record<string, unknown> = { ':now': nowIso };
-    if (ipAddress) {
-      setClauses.push('lastLoginIp = :ip');
-      values[':ip'] = ipAddress;
-    }
     try {
-      await this.dynamoDBClient.updateItem(
-        client,
-        tenantId,
-        EntityKeyBuilder.user(userId),
-        `SET ${setClauses.join(', ')}`,
-        values,
-      );
+      await recordSignIn(this.dynamoDBClient, client, tenantId, userId, { ipAddress, now: nowIso });
     } catch (err) {
       this.logger.warn(
         `Failed to refresh lastLoginAt for user ${userId}: ${(err as Error).message}`,
