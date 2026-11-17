@@ -1206,6 +1206,7 @@ export class UsersService {
         dto.schoolId,
         'Parent',
         context,
+        dto.studentId,
       );
       this.logger.log(`Parent role assigned: ${userResponse.userId} at school ${dto.schoolId}`);
     } catch (error: any) {
@@ -1281,6 +1282,7 @@ export class UsersService {
         dto.schoolId,
         'Student',
         context,
+        dto.studentId,
       );
       this.logger.log(`Student role assigned: ${userResponse.userId} at school ${dto.schoolId}`);
     } catch (error: any) {
