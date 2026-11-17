@@ -1017,9 +1017,10 @@ export class TenantTemplateStack extends cdk.Stack {
   }
 
   /**
-   * CORE-3.B07 — finance reads identity's academic-year rows through its TVM
-   * session (`finance/src/common/services/direct-reads.ts`) instead of the
-   * `/internal/*` route. Read-only, main table only (no index), and limited by
+   * CORE-3.B07/3.B08 — finance reads identity's academic-year rows and
+   * academics' enrollment rows through its TVM session
+   * (`finance/src/common/services/direct-reads.ts`) instead of the
+   * `/internal/*` routes. Read-only, main table only (no index), and limited by
    * `dynamodb:LeadingKeys` to the session's tenant tag, so IAM keeps the
    * tenant boundary. The table name follows the same tier rule as the
    * academics → identity grant.
@@ -1034,8 +1035,9 @@ export class TenantTemplateStack extends cdk.Stack {
       return;
     }
     const stack = cdk.Stack.of(scope);
-    const reads: Record<'IDENTITY_TABLE_NAME', { table: string; actions: string[] }> = {
+    const reads: Record<'IDENTITY_TABLE_NAME' | 'ACADEMICS_TABLE_NAME', { table: string; actions: string[] }> = {
       IDENTITY_TABLE_NAME: { table: `edforge-identity-${tier.toLowerCase()}`, actions: ['dynamodb:Query'] },
+      ACADEMICS_TABLE_NAME: { table: `edforge-academics-${tier.toLowerCase()}`, actions: ['dynamodb:GetItem', 'dynamodb:Query'] },
     };
     info.environment = info.environment || ({} as ContainerInfo['environment']);
     for (const [envName, { table, actions }] of Object.entries(reads) as Array<[keyof typeof reads, { table: string; actions: string[] }]>) {
