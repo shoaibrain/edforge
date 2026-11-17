@@ -8,8 +8,6 @@ import {
   Injectable, 
   Logger, 
   UnauthorizedException,
-  BadRequestException,
-  InternalServerErrorException,
 } from '@nestjs/common';
 import {
   CognitoIdentityProviderClient,
@@ -20,28 +18,19 @@ import {
   ChallengeNameType,
   AdminGetUserCommand,
 } from '@aws-sdk/client-cognito-identity-provider';
-import { v4 as uuid } from 'uuid';
 import * as crypto from 'crypto';
-import { recordSignIn } from '../users/account-status';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityAnalyticsEventsService } from '../common/services/identity-analytics-events.service';
-import { SecurityService } from '../security/security.service';
 import { 
   Session, 
-  createSessionEntity, 
-  SESSION_CONFIG,
-  DeviceInfo,
 } from '../common/entities/session.entity';
 import { User, UserPreferences, createDefaultPreferences } from '../common/entities/user.entity';
 import { RoleAssignment, EntityKeyBuilder, GSIKeyBuilder, RequestContext } from '../common/entities';
 import type {
-  LoginDto,
-  LoginResponseDto,
   RefreshTokenDto,
   RefreshTokenResponseDto,
   LogoutDto,
   CurrentUserResponseDto,
-  AuthUserDto,
   AuthSchoolRoleDto,
 } from '@aibrains/shared-types';
 
@@ -55,336 +44,12 @@ export class AuthService {
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly analytics: IdentityAnalyticsEventsService,
-    private readonly securityService: SecurityService,
   ) {
     this.cognitoClient = new CognitoIdentityProviderClient({
       region: process.env.AWS_REGION || 'us-east-1',
     });
     this.userPoolId = process.env.COGNITO_USER_POOL_ID || '';
     this.clientId = process.env.COGNITO_CLIENT_ID || '';
-  }
-
-  /**
-   * Login with email and password
-   */
-  async login(
-    loginDto: LoginDto,
-    deviceInfo?: DeviceInfo,
-    ipAddress?: string,
-    userAgent?: string
-  ): Promise<LoginResponseDto> {
-    try {
-      // 1. Authenticate with Cognito
-      const authResult = await this.cognitoClient.send(new AdminInitiateAuthCommand({
-        UserPoolId: this.userPoolId,
-        ClientId: this.clientId,
-        AuthFlow: AuthFlowType.ADMIN_USER_PASSWORD_AUTH,
-        AuthParameters: {
-          USERNAME: loginDto.email.toLowerCase(),
-          PASSWORD: loginDto.password,
-        },
-      }));
-
-      if (authResult.ChallengeName) {
-        // Handle NEW_PASSWORD_REQUIRED or other challenges
-        throw new BadRequestException({
-          code: 'CHALLENGE_REQUIRED',
-          challenge: authResult.ChallengeName,
-          session: authResult.Session,
-        });
-      }
-
-      if (!authResult.AuthenticationResult) {
-        throw new UnauthorizedException('Authentication failed');
-      }
-
-      const { AccessToken, RefreshToken, ExpiresIn, IdToken } = authResult.AuthenticationResult;
-
-      // 2. Get user from Cognito to extract tenant info
-      const cognitoUser = await this.cognitoClient.send(new AdminGetUserCommand({
-        UserPoolId: this.userPoolId,
-        Username: loginDto.email.toLowerCase(),
-      }));
-
-      const userAttributes = cognitoUser.UserAttributes?.reduce((acc, attr) => {
-        acc[attr.Name || ''] = attr.Value || '';
-        return acc;
-      }, {} as Record<string, string>) || {};
-
-      const tenantId = userAttributes['custom:tenantId'];
-      const userId = userAttributes['sub'] || cognitoUser.Username || '';
-
-      if (!tenantId) {
-        throw new UnauthorizedException('User not associated with a tenant');
-      }
-
-      // 3. Get or create user in DynamoDB
-      const client = this.dynamoDBClient.getSystemClient(); // TODO: Why are we using getSystemClient instead of tenant scoped client?
-      let user = await this.dynamoDBClient.getItem<User>(
-        client,
-        tenantId,
-        EntityKeyBuilder.user(userId)
-      );
-
-      if (!user) {
-        // Create user record in DynamoDB (first login)
-        user = {
-          tenantId,
-          entityKey: EntityKeyBuilder.user(userId),
-          entityType: 'USER',
-          userId,
-          email: loginDto.email.toLowerCase(),
-          cognitoUsername: cognitoUser.Username || '',
-          cognitoSub: userId,
-          firstName: userAttributes['given_name'] || '',
-          lastName: userAttributes['family_name'] || '',
-          globalRole: userAttributes['custom:userRole'] === 'TenantAdmin' ? 'TenantAdmin' : 'TenantUser',
-          status: cognitoUser.Enabled === false ? 'inactive' : 'active',
-          lastLoginAt: new Date().toISOString(),
-          lastLoginIp: ipAddress,
-          gsi1pk: GSIKeyBuilder.emailLookup(loginDto.email),
-          gsi1sk: `TENANT#${tenantId}`,
-          createdAt: new Date().toISOString(),
-          createdBy: userId,
-          updatedAt: new Date().toISOString(),
-          updatedBy: userId,
-          version: 1,
-        };
-        await this.dynamoDBClient.putItem(client, user);
-
-        // Create default preferences
-        const preferences = createDefaultPreferences(tenantId, userId, userId);
-        await this.dynamoDBClient.putItem(client, preferences);
-      } else {
-        // Update last login; the first sign-in activates a pending account (CORE-8.B01).
-        await recordSignIn(this.dynamoDBClient, client, tenantId, userId, { ipAddress });
-      }
-
-      // 4. Create session in DynamoDB
-      const sessionId = uuid();
-      const accessTokenHash = this.hashToken(AccessToken!);
-      const refreshTokenHash = this.hashToken(RefreshToken!);
-      const accessTokenExpiry = new Date(Date.now() + (ExpiresIn || 3600) * 1000);
-      const refreshTokenExpiry = new Date(Date.now() + SESSION_CONFIG.REFRESH_TOKEN_EXPIRY_SECONDS * 1000);
-
-      const session = createSessionEntity(
-        tenantId,
-        sessionId,
-        userId,
-        accessTokenHash,
-        refreshTokenHash,
-        accessTokenExpiry,
-        refreshTokenExpiry,
-        userId,
-        { deviceInfo, ipAddress, userAgent }
-      );
-
-      await this.dynamoDBClient.putItem(client, session);
-
-      // 5. Get user roles
-      const rolesResult = await this.dynamoDBClient.query<RoleAssignment>(
-        client,
-        tenantId,
-        `USER#${userId}#ROLE#`,
-        'isActive = :isActive',
-        { ':isActive': true }
-      );
-
-      const schoolRoles: AuthSchoolRoleDto[] = rolesResult.items.map(role => ({
-        schoolId: role.schoolId,
-        role: role.role,
-        departmentId: role.departmentId,
-      }));
-
-      // 6. Build response
-      const authUser: AuthUserDto = {
-        userId: user.userId,
-        email: user.email,
-        firstName: user.firstName,
-        lastName: user.lastName,
-        globalRole: user.globalRole,
-        tenantId,
-        roles: schoolRoles,
-      };
-
-      this.logger.log(`User logged in: ${user.userId} (${tenantId})`);
-
-      // Layer 4.2 — emit LoginSuccess + SessionCreated (non-blocking).
-      this.analytics.emitLoginSuccess({
-        tenantId,
-        userId,
-        rawRole: user.globalRole,
-        metadata: { email: user.email },
-      });
-      this.analytics.emitSessionCreated({
-        tenantId,
-        userId,
-        rawRole: user.globalRole,
-        metadata: {
-          sessionId,
-          ipAddress: ipAddress ?? null,
-          deviceType: deviceInfo?.deviceType ?? null,
-        },
-      });
-
-      // Capture the successful login into the user-facing security
-      // login-history. Distinct from the fire-and-forget analytics emit
-      // above (which feeds ops dashboards): this is the per-user history the
-      // Settings → Security surface reads, and it also records failures below.
-      const claims = this.accessTokenClaims(AccessToken);
-      await this.recordLoginHistory(
-        tenantId,
-        userId,
-        'success',
-        { ipAddress, userAgent },
-        {
-          originJti: typeof claims?.origin_jti === 'string' ? claims.origin_jti : undefined,
-          anchorMs: typeof claims?.auth_time === 'number' ? claims.auth_time * 1000 : undefined,
-        },
-      );
-
-      return {
-        accessToken: AccessToken!,
-        refreshToken: RefreshToken!,
-        expiresIn: ExpiresIn || 3600,
-        tokenType: 'Bearer',
-        user: authUser,
-      };
-    } catch (error: any) {
-      // Layer 4.3 — emit LoginFailure for every auth attempt that didn't
-      // produce tokens. tenantId may be unresolvable (user doesn't exist or
-      // the Cognito lookup was skipped on first-factor failure); falling
-      // back to 'unknown' is acceptable per the Layer 4 plan.
-      this.analytics.emitLoginFailure({
-        tenantId: 'unknown',
-        userId: 'unknown',
-        metadata: {
-          email: loginDto?.email ?? null,
-          errorName: error?.name ?? null,
-          errorMessage: error?.message ?? null,
-        },
-      });
-
-      // Attribute a failed attempt to the real user's login-history when the
-      // account exists (wrong password → NotAuthorizedException). Skipped for
-      // unknown emails: nothing to attribute, and we avoid polluting history
-      // with credential-stuffing probes.
-      if (error?.name === 'NotAuthorizedException') {
-        await this.attributeFailedLogin(
-          loginDto?.email,
-          ipAddress,
-          userAgent,
-          error.name,
-        );
-      }
-
-      if (error.name === 'NotAuthorizedException') {
-        throw new UnauthorizedException('Invalid email or password');
-      }
-      if (error.name === 'UserNotFoundException') {
-        throw new UnauthorizedException('Invalid email or password');
-      }
-      if (error instanceof UnauthorizedException || error instanceof BadRequestException) {
-        throw error;
-      }
-
-      this.logger.error(`Login failed: ${error.message}`, error.stack);
-      throw new InternalServerErrorException('Authentication failed');
-    }
-  }
-
-  /**
-   * Best-effort write of a login attempt into the user-facing security
-   * login-history. Never throws — a history-write failure must not turn a
-   * successful login into an error, nor mask the real auth failure.
-   */
-  /** Base64url-decode a Cognito access token's payload; undefined if malformed. */
-  private accessTokenClaims(token?: string): Record<string, unknown> | undefined {
-    if (!token) return undefined;
-    try {
-      return JSON.parse(Buffer.from(token.split('.')[1], 'base64').toString('utf-8'));
-    } catch {
-      return undefined;
-    }
-  }
-
-  private async recordLoginHistory(
-    tenantId: string,
-    userId: string,
-    status: 'success' | 'failed',
-    details: { ipAddress?: string; userAgent?: string; failureReason?: string },
-    auth?: { originJti?: string; anchorMs?: number },
-  ): Promise<void> {
-    try {
-      if (status === 'success') {
-        // Enrich the Cognito PostAuth trigger row for this login instead of
-        // writing a second row — otherwise every /auth/login shows twice in
-        // history (trigger row + this one). Passing the access token's origin_jti
-        // + auth_time keys the idempotency marker (so a repeat is a no-op) and
-        // anchors the trigger match to the actual authentication time; with the
-        // origin_jti, recordLoginEvent can also write a keyed fallback if the
-        // trigger row is absent.
-        await this.securityService.recordLoginEvent(tenantId, userId, {
-          ipAddress: details.ipAddress,
-          userAgent: details.userAgent,
-          originJti: auth?.originJti,
-          anchorMs: auth?.anchorMs,
-          source: 'auth-login',
-        });
-      } else {
-        await this.securityService.recordLoginAttempt(
-          tenantId,
-          userId,
-          status,
-          details,
-          'auth-login',
-        );
-      }
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      this.logger.warn(
-        `Failed to record ${status} login history for ${userId}: ${message}`,
-      );
-    }
-  }
-
-  /**
-   * Resolve an existing account by email via Cognito and record the failed
-   * attempt against it. Best-effort: if the account can't be resolved (email
-   * doesn't exist), nothing is recorded — we only surface failures on real
-   * accounts' history, never for probe emails.
-   */
-  private async attributeFailedLogin(
-    email: string | undefined,
-    ipAddress: string | undefined,
-    userAgent: string | undefined,
-    failureReason: string,
-  ): Promise<void> {
-    if (!email) return;
-    try {
-      const cognitoUser = await this.cognitoClient.send(
-        new AdminGetUserCommand({
-          UserPoolId: this.userPoolId,
-          Username: email.toLowerCase(),
-        }),
-      );
-      const attrs =
-        cognitoUser.UserAttributes?.reduce((acc, attr) => {
-          acc[attr.Name || ''] = attr.Value || '';
-          return acc;
-        }, {} as Record<string, string>) || {};
-      const tenantId = attrs['custom:tenantId'];
-      const userId = attrs['sub'] || cognitoUser.Username || '';
-      if (tenantId && userId) {
-        await this.recordLoginHistory(tenantId, userId, 'failed', {
-          ipAddress,
-          userAgent,
-          failureReason,
-        });
-      }
-    } catch {
-      // Account not resolvable — skip attribution (no per-user history to write).
-    }
   }
 
   /**
