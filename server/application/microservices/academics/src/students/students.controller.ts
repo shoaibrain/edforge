@@ -40,8 +40,9 @@ import {
   StudentSectionResponseDto,
   studentStatusSchema,
   GuardianLinkResultDto,
+  StudentLoginResultDto,
 } from '@aibrains/shared-types';
-import { CreateStudentDtoZ, UpdateStudentDtoZ, StudentDescriptorPatchDtoZ } from '../common/dto/zod-dtos';
+import { CreateStudentDtoZ, UpdateStudentDtoZ, StudentDescriptorPatchDtoZ, CreateStudentLoginDtoZ } from '../common/dto/zod-dtos';
 import { RequestContext } from '../common/entities';
 import { GradeResponseDto } from '../common/mappers/grade.mapper';
 
@@ -667,6 +668,24 @@ export class StudentsController {
   ): Promise<GuardianLinkResultDto> {
     this.logger.log(`POST /academics/students/${studentId}/guardians/${guardianId}/repair-link — schoolId=${_schoolId}`);
     return this.studentsService.repairGuardianLink(studentId, guardianId, this.buildContext(tenant, req));
+  }
+
+  /**
+   * CORE-11.B06 (GP-10, POL-06) — create the student's portal login.
+   * POST /academics/students/:id/account?schoolId=xxx
+   */
+  @Post(':id/account')
+  @UseGuards(PermissionGuard, StudentWriteSchoolGuard)
+  @RequirePermission({ resource: 'students', action: 'edit' })
+  async createStudentLogin(
+    @Param('id') studentId: string,
+    @Body() dto: CreateStudentLoginDtoZ,
+    @Query('schoolId') _schoolId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<StudentLoginResultDto> {
+    this.logger.log(`POST /academics/students/${studentId}/account — schoolId=${_schoolId}`);
+    return this.studentsService.createStudentLogin(studentId, dto, this.buildContext(tenant, req));
   }
 
   @Patch(':id')
