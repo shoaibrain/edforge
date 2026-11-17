@@ -316,6 +316,8 @@ export const staffResponseSchema = z.object({
   employmentStatus: employmentStatusSchema,
   hireDate: z.string(),
   terminationDate: z.string().optional(),
+  /** CORE-6.B08 (POL-07) — archived instead of deleted; set only on ended employment. */
+  archivedAt: z.string().optional(),
   departmentId: z.string().uuid().optional(),
   departmentName: z.string().optional(),         // Denormalized for display
   title: z.string().optional(),
