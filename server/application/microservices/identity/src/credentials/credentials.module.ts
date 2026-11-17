@@ -15,10 +15,13 @@ import { IdentityEventsService } from '../common/services/identity-events.servic
 import { StaffReadGuard } from '../common/guards/staff-read.guard';
 import { IemisModule } from '../iemis/iemis.module';
 
+import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
+import { StaffRecordScopeGuard } from '../common/guards/staff-record-scope.guard';
+
 @Module({
   imports: [IemisModule],
   controllers: [CredentialsController, ExpiringCredentialsController],
-  providers: [CredentialsService, DynamoDBClientService, IdentityEventsService, StaffReadGuard],
+  providers: [CredentialsService, DynamoDBClientService, IdentityEventsService, StaffReadGuard, StaffReadScopeService, StaffRecordScopeGuard],
   exports: [CredentialsService],
 })
 export class CredentialsModule {}

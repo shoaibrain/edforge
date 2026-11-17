@@ -33,6 +33,7 @@ import { TenantCredentials, TenantContext } from '@app/auth';
 import { RequireGlobalRole } from '../common/decorators/require-global-role.decorator';
 import { GlobalRoleGuard } from '../common/guards/global-role.guard';
 import { StaffReadGuard } from '../common/guards/staff-read.guard';
+import { StaffRecordScopeGuard } from '../common/guards/staff-record-scope.guard';
 import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
 import { RequestContext } from '../common/entities/base.entity';
 import {
@@ -257,7 +258,7 @@ export class StaffController {
   // ============================================
 
   @Get(':staffId/employment-history')
-  @UseGuards(StaffReadGuard)
+  @UseGuards(StaffReadGuard, StaffRecordScopeGuard)
   async getEmploymentHistory(
     @Param('staffId') staffId: string,
     @TenantCredentials() tenant: TenantContext,
