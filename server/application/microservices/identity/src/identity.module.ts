@@ -37,6 +37,7 @@ import { IdentityEventsService } from './common/services/identity-events.service
 import { AuditedWriteService } from './common/services/audited-write.service';
 import { IdempotencyService } from './common/services/idempotency.service';
 import { AnalyticsEventsModule, FeatureUsageInterceptor } from '@app/analytics-events';
+import { OpaqueCursorInterceptor } from '@app/common-utils';
 import { APP_INTERCEPTOR, APP_GUARD } from '@nestjs/core';
 import { SessionRevokedGuard } from './common/guards/session-revoked.guard';
 
@@ -81,6 +82,9 @@ import { SessionRevokedGuard } from './common/guards/session-revoked.guard';
     // Layer 4.7 — global FeatureUsage interceptor. Non-GET HTTP requests
     // emit a FeatureUsage analytics event via @app/analytics-events.
     // No-op when ANALYTICS_ENABLED=false.
+    // CORE-13.B09 (SEC-18) — first, so it is the outermost: cursors are opened
+    // before anything reads them and sealed after everything else.
+    { provide: APP_INTERCEPTOR, useClass: OpaqueCursorInterceptor },
     { provide: APP_INTERCEPTOR, useClass: FeatureUsageInterceptor },
     // SR.2 — 401 a request whose tracked session was revoked. Deny-only-when-
     // explicitly-revoked + fail-open, so it never locks out live traffic.

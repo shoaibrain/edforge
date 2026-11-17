@@ -15,3 +15,4 @@ export * from './identity-jobs';
 export * from './internal-api-key';
 export * from './optimistic-version';
 export * from './email';
+export * from './opaque-cursor';

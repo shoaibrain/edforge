@@ -171,6 +171,7 @@ export class TenantTemplateStack extends cdk.Stack {
         "<EVENT_BUS_NAME>": props.eventBusName, // SBT Event Bus Name for microservice domain events
         ...TenantTemplateStack.internalApiKeyReplacements(this),
         ...jobContextKey,
+        ...TenantTemplateStack.cursorKeyReplacements(this),
         // <TIER> is deliberately NOT substituted here: createStorageIfNeeded()
         // derives the table construct id from the placeholder, and resolving it
         // early renames the tables (a replacement of the production data
@@ -1135,6 +1136,24 @@ export class TenantTemplateStack extends cdk.Stack {
       },
     ]);
     return { "<JOB_CONTEXT_KEY>": secret.secretValue.unsafeUnwrap() };
+  }
+
+  /**
+   * CORE-13.B09 (SEC-18) — the key the services seal pagination cursors with
+   * (`CURSOR_KEY`). Generated, never in the template, as the job-context key.
+   */
+  static cursorKeyReplacements(scope: Construct): Record<string, string> {
+    const secret = new secretsmanager.Secret(scope, "CursorKeySecret", {
+      description: "Key that seals pagination cursors (CORE-13.B09)",
+      generateSecretString: { passwordLength: 64, excludePunctuation: true, includeSpace: false },
+    });
+    NagSuppressions.addResourceSuppressions(secret, [
+      {
+        id: "AwsSolutions-SMG4",
+        reason: "Read only at deploy time through a dynamic reference; an automatic rotation would leave the functions on the old key until the next deploy and every cursor a client holds would stop opening. A key change is a deliberate rollout (CORE-13.B09).",
+      },
+    ]);
+    return { "<CURSOR_KEY>": secret.secretValue.unsafeUnwrap() };
   }
 
   static applyFinancePdfGrant(
