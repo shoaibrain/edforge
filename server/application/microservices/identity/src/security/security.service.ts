@@ -11,16 +11,11 @@ import {
   NotFoundException,
   BadRequestException,
   ForbiddenException,
-  UnauthorizedException,
 } from '@nestjs/common';
 import {
   CognitoIdentityProviderClient,
-  ChangePasswordCommand,
   AdminSetUserPasswordCommand,
   AdminGetUserCommand,
-  AssociateSoftwareTokenCommand,
-  VerifySoftwareTokenCommand,
-  SetUserMFAPreferenceCommand,
   AdminSetUserMFAPreferenceCommand,
   AdminDisableUserCommand,
   AdminEnableUserCommand,
@@ -45,13 +40,6 @@ import {
 } from '../common/entities/base.entity';
 import type {
   SecurityOverviewDto,
-  ChangePasswordDto,
-  ChangePasswordResponseDto,
-  MfaSetupResponseDto,
-  MfaVerifyDto,
-  MfaVerifyResponseDto,
-  MfaDisableDto,
-  MfaDisableResponseDto,
   SecuritySessionDto,
   SecuritySessionsListDto,
   RevokeSessionResponseDto,
@@ -179,224 +167,6 @@ export class SecurityService {
       securityScore: score,
       recommendations,
     };
-  }
-
-  /**
-   * Change user password
-   * POST /users/{id}/security/change-password
-   */
-  async changePassword(
-    userId: string,
-    changePasswordDto: ChangePasswordDto,
-    context: RequestContext
-  ): Promise<ChangePasswordResponseDto> {
-    // Users can only change their own password
-    if (userId !== context.userId) {
-      throw new ForbiddenException('Cannot change password for other users');
-    }
-
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-
-    // Get user to get Cognito username
-    const user = await this.dynamoDBClient.getItem<User>(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.user(userId)
-    );
-
-    if (!user) {
-      throw new NotFoundException('User not found');
-    }
-
-    try {
-      // Change password in Cognito using access token
-      await this.cognitoClient.send(new ChangePasswordCommand({
-        AccessToken: context.jwtToken,
-        PreviousPassword: changePasswordDto.currentPassword,
-        ProposedPassword: changePasswordDto.newPassword,
-      }));
-
-      const now = new Date().toISOString();
-
-      // Update user record with password change timestamp
-      await this.dynamoDBClient.updateItem(
-        client,
-        context.tenantId,
-        EntityKeyBuilder.user(userId),
-        'SET passwordLastChangedAt = :timestamp, updatedAt = :timestamp',
-        { ':timestamp': now }
-      );
-
-      this.logger.log(`Password changed for user: ${userId}`);
-
-      return {
-        success: true,
-        message: 'Password changed successfully',
-        passwordLastChangedAt: now,
-      };
-    } catch (error: any) {
-      if (error.name === 'NotAuthorizedException') {
-        throw new UnauthorizedException('Current password is incorrect');
-      }
-      if (error.name === 'InvalidPasswordException') {
-        throw new BadRequestException('New password does not meet requirements');
-      }
-      this.logger.error(`Password change failed: ${error.message}`, error.stack);
-      throw new BadRequestException('Failed to change password');
-    }
-  }
-
-  /**
-   * Initiate MFA setup
-   * POST /users/{id}/security/mfa/setup
-   */
-  async initiateMfaSetup(
-    userId: string,
-    context: RequestContext
-  ): Promise<MfaSetupResponseDto> {
-    // Users can only setup MFA for themselves
-    if (userId !== context.userId) {
-      throw new ForbiddenException('Cannot setup MFA for other users');
-    }
-
-    try {
-      // Associate software token with user
-      const response = await this.cognitoClient.send(new AssociateSoftwareTokenCommand({
-        AccessToken: context.jwtToken,
-      }));
-
-      const secretCode = response.SecretCode || '';
-      const email = context.email;
-      
-      // Generate QR code URL for authenticator apps
-      const qrCodeUrl = `otpauth://totp/EdForge:${email}?secret=${secretCode}&issuer=EdForge`;
-      
-      this.logger.log(`MFA setup initiated for user: ${userId}`);
-
-      return {
-        secretKey: secretCode,
-        qrCodeUrl,
-        manualEntryKey: secretCode,
-        expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(), // 10 minutes
-      };
-    } catch (error: any) {
-      this.logger.error(`MFA setup failed: ${error.message}`, error.stack);
-      throw new BadRequestException('Failed to initiate MFA setup');
-    }
-  }
-
-  /**
-   * Verify and enable MFA
-   * POST /users/{id}/security/mfa/verify
-   */
-  async verifyAndEnableMfa(
-    userId: string,
-    verifyDto: MfaVerifyDto,
-    context: RequestContext
-  ): Promise<MfaVerifyResponseDto> {
-    // Users can only enable MFA for themselves
-    if (userId !== context.userId) {
-      throw new ForbiddenException('Cannot enable MFA for other users');
-    }
-
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-
-    try {
-      // Verify the software token
-      await this.cognitoClient.send(new VerifySoftwareTokenCommand({
-        AccessToken: context.jwtToken,
-        UserCode: verifyDto.code,
-        FriendlyDeviceName: 'Authenticator App',
-      }));
-
-      // Enable TOTP MFA for the user
-      await this.cognitoClient.send(new SetUserMFAPreferenceCommand({
-        AccessToken: context.jwtToken,
-        SoftwareTokenMfaSettings: {
-          Enabled: true,
-          PreferredMfa: true,
-        },
-      }));
-
-      // Generate backup codes
-      const backupCodes = this.generateBackupCodes();
-
-      // Update user record
-      await this.dynamoDBClient.updateItem(
-        client,
-        context.tenantId,
-        EntityKeyBuilder.user(userId),
-        'SET mfaEnabled = :mfaEnabled, updatedAt = :updatedAt',
-        {
-          ':mfaEnabled': true,
-          ':updatedAt': new Date().toISOString(),
-        }
-      );
-
-      this.logger.log(`MFA enabled for user: ${userId}`);
-
-      return {
-        success: true,
-        backupCodes,
-        message: 'MFA enabled successfully. Save your backup codes securely.',
-      };
-    } catch (error: any) {
-      if (error.name === 'CodeMismatchException') {
-        throw new BadRequestException('Invalid verification code');
-      }
-      this.logger.error(`MFA verification failed: ${error.message}`, error.stack);
-      throw new BadRequestException('Failed to enable MFA');
-    }
-  }
-
-  /**
-   * Disable MFA
-   * POST /users/{id}/security/mfa/disable
-   */
-  async disableMfa(
-    userId: string,
-    disableDto: MfaDisableDto,
-    context: RequestContext
-  ): Promise<MfaDisableResponseDto> {
-    // Users can only disable MFA for themselves
-    if (userId !== context.userId) {
-      throw new ForbiddenException('Cannot disable MFA for other users');
-    }
-
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-
-    try {
-      // Disable TOTP MFA for the user
-      await this.cognitoClient.send(new SetUserMFAPreferenceCommand({
-        AccessToken: context.jwtToken,
-        SoftwareTokenMfaSettings: {
-          Enabled: false,
-          PreferredMfa: false,
-        },
-      }));
-
-      // Update user record
-      await this.dynamoDBClient.updateItem(
-        client,
-        context.tenantId,
-        EntityKeyBuilder.user(userId),
-        'SET mfaEnabled = :mfaEnabled, updatedAt = :updatedAt',
-        {
-          ':mfaEnabled': false,
-          ':updatedAt': new Date().toISOString(),
-        }
-      );
-
-      this.logger.log(`MFA disabled for user: ${userId}`);
-
-      return {
-        success: true,
-        message: 'MFA disabled successfully',
-      };
-    } catch (error: any) {
-      this.logger.error(`MFA disable failed: ${error.message}`, error.stack);
-      throw new BadRequestException('Failed to disable MFA');
-    }
   }
 
   /**
@@ -1222,18 +992,6 @@ export class SecurityService {
     score = Math.max(0, Math.min(100, score));
 
     return { score, recommendations };
-  }
-
-  /**
-   * Generate backup codes for MFA
-   */
-  private generateBackupCodes(): string[] {
-    const codes: string[] = [];
-    for (let i = 0; i < 10; i++) {
-      const code = crypto.randomBytes(4).toString('hex').toUpperCase();
-      codes.push(`${code.slice(0, 4)}-${code.slice(4)}`);
-    }
-    return codes;
   }
 
   /**
