@@ -1,3 +1,4 @@
+import type { INestApplicationContext } from '@nestjs/common';
 import { Logger } from '@nestjs/common';
 import {
   ACADEMICS_EVENT_SOURCE,
@@ -7,6 +8,9 @@ import {
   recordCoreMetric,
   type GuardianUnlinkedDetail,
 } from '@app/common-utils';
+import { runAsJob } from '../common/job-scope';
+import { RoleSyncService } from '../roles/role-sync.service';
+import type { RequestContext } from '../common/entities/base.entity';
 
 /** An EventBridge event as a Lambda target receives it. */
 export interface EventBridgeEnvelope {
@@ -46,17 +50,24 @@ export function verifyGuardianUnlinked(
   return { ok: true, detail: d as GuardianUnlinkedDetail };
 }
 
-export type UnlinkedOutcome = 'refused' | 'received';
+export type UnlinkedOutcome = 'refused' | 'removed' | 'kept' | 'none';
+
+/** The actor people-audit rows name for grants this consumer ends. */
+export const GUARDIAN_UNLINKED_ACTOR = 'system:guardian-unlinked';
 
 /**
- * The identity consumer of `GuardianUnlinked` (CORE-5.B14 infrastructure).
- * Verifies the event; what identity does with it (removing the guardian
- * grant once no linked child remains at the school) is CORE-5.B15.
+ * The identity consumer of `GuardianUnlinked` (CORE-5.B14). After verifying
+ * the event it ends the guardian grant for that child, and every guardian
+ * grant at the school once no linked child remains there (CORE-5.B15), on a
+ * session tagged with the event's tenant.
  */
 export class GuardianUnlinkedConsumer {
   private readonly logger = new Logger(GuardianUnlinkedConsumer.name);
 
-  constructor(private readonly env: NodeJS.ProcessEnv = process.env) {}
+  constructor(
+    private readonly getApp: () => Promise<INestApplicationContext>,
+    private readonly env: NodeJS.ProcessEnv = process.env,
+  ) {}
 
   async handle(event: EventBridgeEnvelope): Promise<UnlinkedOutcome> {
     const verified = verifyGuardianUnlinked(event.detail, this.env.JOB_CONTEXT_KEY);
@@ -66,7 +77,12 @@ export class GuardianUnlinkedConsumer {
       recordCoreMetric('IdentityEventRefused', { service: 'identity', event: GUARDIAN_UNLINKED_DETAIL_TYPE, reason: verified.reason });
       return 'refused';
     }
-    this.logger.log({ action: 'guardian_unlinked.received', schoolId: verified.detail.schoolId, remaining: verified.detail.remainingLinkedStudentsAtSchool });
-    return 'received';
+    const d = verified.detail;
+    const context: RequestContext = { tenantId: d.tenantId, userId: GUARDIAN_UNLINKED_ACTOR, email: '', globalRole: 'TenantUser', jwtToken: '' };
+    const roleSync = (await this.getApp()).get(RoleSyncService, { strict: false });
+    const outcome = await runAsJob(d.tenantId, () =>
+      roleSync.endGuardianGrant(d.userId, d.schoolId, d.studentId, d.remainingLinkedStudentsAtSchool, d.timestamp, context));
+    this.logger.log({ action: 'guardian_unlinked.handled', outcome, schoolId: d.schoolId, remaining: d.remainingLinkedStudentsAtSchool });
+    return outcome;
   }
 }
