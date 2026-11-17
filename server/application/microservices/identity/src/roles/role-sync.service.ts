@@ -32,6 +32,7 @@ import {
   SchoolRole,
 } from '../common/entities/base.entity';
 import { EmploymentStatus, Staff, StaffRole } from '../common/entities/staff.entity';
+import type { StaffAssignment } from '../common/entities/staff-assignment.entity';
 import { staffRoleToSchoolRole } from '../common/utils/role-mapper';
 import { PeopleAuditService, roleAuditSnapshot, roleAuditTarget, type PeopleAuditEvent } from '../common/services/people-audit.service';
 
@@ -528,17 +529,32 @@ export class RoleSyncService {
     let skipped = 0;
     let errors = 0;
 
-    // CORE-13.B01 (DATA-05) — every page: Limit applies before the filter, and
-    // the STAFF# prefix also holds assignment and employment-history rows.
-    const allStaff = await queryEveryPage<Staff>(this.dynamoDBClient, client, context.tenantId, 'STAFF#', 'entityType = :entityType', { ':entityType': 'STAFF' });
+    // CORE-13.B01 (DATA-05) — every page: Limit applies before the filter.
+    // CORE-13.B03 (DATA-06) — the STAFF_ASSIGNMENT rows are the source, read in
+    // the same pass over the STAFF# prefix.
+    const rows = await queryEveryPage<Staff | StaffAssignment>(
+      this.dynamoDBClient, client, context.tenantId, 'STAFF#',
+      'entityType IN (:staff, :assignment)', { ':staff': 'STAFF', ':assignment': 'STAFF_ASSIGNMENT' },
+    );
+    const rowsByStaff = new Map<string, StaffAssignment[]>();
+    for (const row of rows) {
+      if (row.entityType !== 'STAFF_ASSIGNMENT') continue;
+      rowsByStaff.set(row.staffId, [...(rowsByStaff.get(row.staffId) ?? []), row]);
+    }
 
-    for (const staff of allStaff) {
+    for (const staff of rows.filter((r): r is Staff => r.entityType === 'STAFF')) {
       if (!staff.userId || !BACKFILL_EMPLOYMENT_STATUSES.has(staff.employmentStatus)) {
         skipped++;
         continue;
       }
 
-      const assignments = staff.schoolAssignments || [];
+      const own = rowsByStaff.get(staff.staffId) ?? [];
+      const rowSchools = new Set(own.map((a) => a.schoolId));
+      const assignments = [
+        ...own.map((a) => ({ schoolId: a.schoolId, role: a.role, endDate: a.assignmentStatus === 'active' ? undefined : a.endDate ?? a.updatedAt })),
+        // A school with no row at all predates the rows (until the 13.B04 repair); its embedded entry still counts.
+        ...(staff.schoolAssignments ?? []).filter((a) => !rowSchools.has(a.schoolId)),
+      ];
       for (const assignment of assignments) {
         if (assignment.endDate) {
           skipped++;

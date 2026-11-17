@@ -10,6 +10,7 @@ const ctx = { tenantId: TENANT, userId: 'admin', jwtToken: 'jwt' } as never;
 
 function staff(id: string, employmentStatus: string, extra: Record<string, unknown> = {}) {
   return {
+    entityType: 'STAFF',
     staffId: id,
     userId: `user-${id}`,
     employmentStatus,

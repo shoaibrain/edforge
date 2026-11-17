@@ -45,7 +45,6 @@ import type {
   StaffResponseDto,
   StaffDirectoryItemDto,
   StaffFilterDto,
-  AssignStaffToSchoolDto,
 } from '@aibrains/shared-types';
 
 /**
@@ -592,118 +591,6 @@ export class StaffService {
       schoolId: staff.primarySchoolId,
       metadata: { source: 'staff', staffId, updatedBy: context.userId },
     });
-
-    return this.toStaffResponse(updatedStaff);
-  }
-
-  // ============================================
-  // Assign Staff to School
-  // ============================================
-
-  async assignToSchool(
-    staffId: string,
-    assignmentDto: AssignStaffToSchoolDto,
-    context: RequestContext
-  ): Promise<StaffResponseDto> {
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const staff = await this.dynamoDBClient.getItem<Staff>(
-      client,
-      context.tenantId,
-      StaffKeyBuilder.staff(staffId)
-    );
-
-    if (!staff) {
-      throw new NotFoundException('Staff member not found');
-    }
-
-    // Check if already assigned to this school
-    const existingAssignment = staff.schoolAssignments.find(
-      a => a.schoolId === assignmentDto.schoolId && !a.endDate
-    );
-
-    if (existingAssignment) {
-      throw new ConflictException('Staff is already assigned to this school');
-    }
-
-    // Resolve department if provided
-    let assignDeptName: string | undefined;
-    if (assignmentDto.departmentId) {
-      assignDeptName = await this.resolveDepartment(
-        assignmentDto.schoolId,
-        assignmentDto.departmentId,
-        context,
-      );
-    }
-
-    // Create new assignment
-    const newAssignment: StaffSchoolAssignment = {
-      schoolId: assignmentDto.schoolId,
-      role: assignmentDto.role as StaffRole,
-      departmentId: assignmentDto.departmentId,
-      departmentName: assignDeptName,
-      isPrimary: assignmentDto.isPrimary,
-      beginDate: assignmentDto.beginDate,
-      endDate: assignmentDto.endDate,
-      positionTitle: assignmentDto.positionTitle,
-      fullTimeEquivalency: assignmentDto.fullTimeEquivalency,
-    };
-
-    // If this is primary, unset other primary assignments
-    let updatedAssignments = [...staff.schoolAssignments];
-    if (assignmentDto.isPrimary) {
-      updatedAssignments = updatedAssignments.map(a => ({
-        ...a,
-        isPrimary: false,
-      }));
-    }
-    updatedAssignments.push(newAssignment);
-
-    const updates: string[] = [
-      'schoolAssignments = :schoolAssignments',
-      'updatedAt = :updatedAt',
-      'updatedBy = :updatedBy',
-      '#version = #version + :inc',
-    ];
-
-    const values: Record<string, any> = {
-      ':schoolAssignments': updatedAssignments,
-      ':updatedAt': new Date().toISOString(),
-      ':updatedBy': context.userId,
-      ':inc': 1,
-    };
-
-    const names: Record<string, string> = { '#version': 'version' };
-
-    // Update primary school if this is the new primary
-    if (assignmentDto.isPrimary) {
-      updates.push('primarySchoolId = :primarySchoolId');
-      updates.push('gsi1pk = :gsi1pk');
-      values[':primarySchoolId'] = assignmentDto.schoolId;
-      values[':gsi1pk'] = StaffKeyBuilder.schoolLookup(context.tenantId, assignmentDto.schoolId);
-    }
-
-    const updatedStaff = await this.dynamoDBClient.updateItem<Staff>(
-      client,
-      context.tenantId,
-      StaffKeyBuilder.staff(staffId),
-      `SET ${updates.join(', ')}`,
-      values,
-      undefined,
-      names
-    );
-
-    this.logger.log(`Staff assigned to school: ${staffId} -> ${assignmentDto.schoolId}`);
-
-    // Sync ABAC role assignment if staff has a linked user
-    if (staff.userId) {
-      await this.roleSyncService.syncRoleAssignment(
-        staff.userId,
-        assignmentDto.schoolId,
-        assignmentDto.role as StaffRole,
-        context,
-        staffId,
-      ).catch(err => this.logger.error('Failed to sync role assignment on school assignment', err));
-    }
 
     return this.toStaffResponse(updatedStaff);
   }
