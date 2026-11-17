@@ -22,7 +22,10 @@
  *         the student's school that includes Parent
  *   R6  ended-employment staff whose login is still enabled — Cognito
  *       `Enabled` with --user-pool-id, otherwise the USER row's status
- *   R12 TenantAdmin accounts (count, and how many are linked to staff)
+ *   R12 TenantAdmin accounts (count, how many are linked to staff, and by
+ *       creation path — CORE-8.B12: self-heal (the row was made at the user's
+ *       own first sign-in, as for the provisioned tenant admin), admin-created,
+ *       system, or unknown)
  *
  * Usage (makes NO writes):
  *   AWS_PROFILE=<profile> npx ts-node --compiler-options '{"module":"commonjs"}' \
@@ -56,6 +59,15 @@ export interface UserRow {
   status?: string;
   lastLoginAt?: string;
   staffId?: string;
+  createdBy?: string;
+}
+
+/** CORE-8.B12 — how a USER row came to exist, from its `createdBy`. */
+export function creationPath(u: Pick<UserRow, 'userId' | 'createdBy'>): 'self-heal' | 'admin-created' | 'system' | 'unknown' {
+  if (!u.createdBy) return 'unknown';
+  if (u.createdBy === u.userId) return 'self-heal';
+  if (u.createdBy === 'SYSTEM' || u.createdBy.startsWith('system:')) return 'system';
+  return 'admin-created';
 }
 export interface RoleRow {
   userId: string;
@@ -127,6 +139,8 @@ export interface Finding {
   guardianId?: string;
   schoolId?: string;
   detail?: string;
+  /** R12 only: how the TenantAdmin's row was created (CORE-8.B12). */
+  creationPath?: string;
 }
 
 export interface ReconcileResult {
@@ -243,7 +257,10 @@ export function reconcile(input: ReconcileInput): ReconcileResult {
   // R12
   for (const u of input.users) {
     if (u.globalRole === 'TenantAdmin') {
-      findings.push({ code: 'R12_TENANT_ADMIN', tenantId, userId: u.userId, detail: `${u.staffId ? 'staff-linked' : 'no-staff'};${u.lastLoginAt ? 'signed-in' : 'never-signed-in'};${u.status ?? 'unknown'}` });
+      findings.push({
+        code: 'R12_TENANT_ADMIN', tenantId, userId: u.userId, creationPath: creationPath(u),
+        detail: `${u.staffId ? 'staff-linked' : 'no-staff'};${u.lastLoginAt ? 'signed-in' : 'never-signed-in'};${u.status ?? 'unknown'}`,
+      });
     }
   }
 
@@ -266,6 +283,9 @@ export function summarize(res: ReconcileResult): string[] {
     const by: Record<string, number> = {};
     for (const f of r12) by[f.detail ?? ''] = (by[f.detail ?? ''] ?? 0) + 1;
     for (const [k, n] of Object.entries(by).sort()) lines.push(`  R12 ${k}=${n}`);
+    const byPath: Record<string, number> = {};
+    for (const f of r12) byPath[f.creationPath ?? 'unknown'] = (byPath[f.creationPath ?? 'unknown'] ?? 0) + 1;
+    for (const [k, n] of Object.entries(byPath).sort()) lines.push(`  R12 path ${k}=${n}`);
   }
   for (const s of res.skipped) lines.push(`skipped: ${s}`);
   return lines;

@@ -1,5 +1,6 @@
 import * as path from 'path';
 import {
+  creationPath,
   assertCsvPathOutsideRepo,
   cognitoMember,
   findingToCsv,
@@ -194,6 +195,21 @@ describe('core-iam-reconcile checks', () => {
     const lines = summarize(res);
     expect(lines).toContain('R12_TENANT_ADMIN=2 (informational)');
     expect(lines).toContain('  R12 no-staff;signed-in;active=1');
+  });
+
+  it('CORE-8.B12: R12 is broken down by creation path', () => {
+    const res = reconcile(base({
+      users: [
+        { userId: 'a1', globalRole: 'TenantAdmin', createdBy: 'a1' },
+        { userId: 'a2', globalRole: 'TenantAdmin', createdBy: 'a1' },
+        { userId: 'a3', globalRole: 'TenantAdmin', createdBy: 'system:repair' },
+        { userId: 'a4', globalRole: 'TenantAdmin' },
+        { userId: 'u1', globalRole: 'TenantUser', createdBy: 'a1' },
+      ],
+    }));
+    const lines = summarize(res);
+    expect(lines).toEqual(expect.arrayContaining(['  R12 path admin-created=1', '  R12 path self-heal=1', '  R12 path system=1', '  R12 path unknown=1']));
+    expect(creationPath({ userId: 'x', createdBy: 'SYSTEM' })).toBe('system');
   });
 });
 
