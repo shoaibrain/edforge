@@ -11,6 +11,7 @@ import { LifecycleTable } from './staff-lifecycle-table.fixture';
 import { RoleSyncService } from '../roles/role-sync.service';
 import { UsersService } from '../users/users.service';
 import { AuthService } from '../auth/auth.service';
+import { captureEmf } from '../../../../test/emf-capture';
 
 const T = 'tenant-1';
 const STAFF = 'staff-1';
@@ -91,7 +92,13 @@ describe('staff account effects (CORE-6.B04)', () => {
   it('an inline failure leaves the item pending with a retry time; the status change stands', async () => {
     const { svc, auth, outbox, staff } = setup();
     auth.invalidateAllUserSessions.mockRejectedValueOnce(new Error('Cognito throttled'));
-    await svc.execute(STAFF, dto('terminated'), admin, NOW);
+    const emf = captureEmf();
+    try {
+      await svc.execute(STAFF, dto('terminated'), admin, NOW);
+      expect(emf.of('LifecycleEffectFailed')).toEqual([expect.objectContaining({ Service: 'identity', effect: 'end_sessions', reason: 'employment_terminated' })]);
+    } finally {
+      emf.restore();
+    }
     expect(staff().employmentStatus).toBe('terminated');
     expect(outbox()[0]).toMatchObject({ status: 'pending', attempts: 1, lastError: 'Cognito throttled', gsi15pk: 'PENDING#OUTBOX' });
   });

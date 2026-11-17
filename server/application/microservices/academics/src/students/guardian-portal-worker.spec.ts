@@ -9,6 +9,7 @@ import { InvokeCommand } from '@aws-sdk/client-lambda';
 import { newOutboxItem, type IdentityJobResult } from '@app/common-utils';
 import { GuardianPortalProvisioner, LambdaIdentityJobs } from './guardian-portal-worker';
 import { PROVISION_GUARDIAN_PORTAL } from './guardian-portal-provisioning';
+import { captureEmf } from '../../../../test/emf-capture';
 
 const T = 'tenant-a';
 const G1 = '11111111-1111-4111-8111-111111111111';
@@ -112,7 +113,13 @@ describe('guardian portal provisioning worker (CORE-5.B08)', () => {
 
   it('a guardian without an email is failed:NO_EMAIL without asking identity', async () => {
     const { provisioner, identity, ddb } = build(student({ email: undefined }));
-    await expect(provisioner.handle(item())).resolves.toBe('failed');
+    const emf = captureEmf();
+    try {
+      await expect(provisioner.handle(item())).resolves.toBe('failed');
+      expect(emf.of('GuardianProvisionFailed')).toEqual([expect.objectContaining({ Service: 'academics', code: 'NO_EMAIL' })]);
+    } finally {
+      emf.restore();
+    }
     expect(identity.provisionGuardianPortal).not.toHaveBeenCalled();
     expect(ddb.updateItem.mock.calls[0][4][':guardians'][0]).toMatchObject({ linkFailureCode: 'NO_EMAIL' });
   });

@@ -5,6 +5,7 @@
  */
 import { ForbiddenException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { StudentsService } from './students.service';
+import { captureEmf } from '../../../../test/emf-capture';
 
 const T = 'tenant-a';
 const G1 = '11111111-1111-4111-8111-111111111111';
@@ -102,7 +103,13 @@ describe('repairGuardianLink (CORE-5.B11)', () => {
     ['a disabled account', {}, { userId: 'p', accountStatus: 'suspended' }, 'ACCOUNT_DISABLED'],
   ])('%s → failed:<code>, recorded on the guardian', async (_n, guardian, lookup, code) => {
     const { svc, dynamoDBClient, identityClient } = build(guardian, lookup);
-    await expect(svc.repairGuardianLink('s1', G1, ctx)).resolves.toEqual({ guardianId: G1, linkStatus: 'failed', linkFailureCode: code });
+    const emf = captureEmf();
+    try {
+      await expect(svc.repairGuardianLink('s1', G1, ctx)).resolves.toEqual({ guardianId: G1, linkStatus: 'failed', linkFailureCode: code });
+      expect(emf.of('GuardianLinkFailed')).toEqual([expect.objectContaining({ Service: 'academics', code })]);
+    } finally {
+      emf.restore();
+    }
     expect(identityClient.createParentAccount).not.toHaveBeenCalled();
     expect(dynamoDBClient.updateItem.mock.calls[0][4][':guardians'][0]).toMatchObject({ linkStatus: 'failed', linkFailureCode: code });
     expect(dynamoDBClient.updateItem.mock.calls[0][5]).toBe('attribute_exists(entityKey) AND #version = :v');

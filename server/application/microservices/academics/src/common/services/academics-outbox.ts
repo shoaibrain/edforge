@@ -5,6 +5,7 @@ import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import {
   deliverOutboxItem,
   dueOutboxQuery,
+  recordOutboxOverdue,
   tableOutboxStore,
   type OutboxHandler,
   type OutboxItem,
@@ -82,6 +83,7 @@ export class AcademicsOutbox {
   async sweep(handlers: Record<string, OutboxHandler>, now: Date = new Date(), limit = SWEEP_LIMIT): Promise<Record<OutboxOutcome, number>> {
     const counts: Record<OutboxOutcome, number> = { delivered: 0, 'already-done': 0, retry: 0, dead: 0, unknown: 0 };
     const result = await this.ddb.getSystemClient().send(new QueryCommand(dueOutboxQuery(this.ddb.getTableName(), now, limit)));
+    recordOutboxOverdue('academics', (result.Items ?? []) as OutboxItem[], now);
     for (const item of (result.Items ?? []) as OutboxItem[]) {
       counts[await deliverOutboxItem(this.store(), handlers, item.tenantId, item.entityKey, 'academics', () => now)]++;
     }

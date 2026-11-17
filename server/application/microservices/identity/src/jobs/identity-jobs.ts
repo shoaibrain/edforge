@@ -7,7 +7,7 @@ import {
   guardianProvisionRoles,
   JobContextError,
   jobActorAllowed,
-  recordCoreMetric,
+  recordIamFailure,
   verifyJobContext,
   type IdentityJobResult,
   type JobContext,
@@ -150,7 +150,7 @@ export function createIdentityJobsHandler(deps: JobsDeps) {
         const status = err.getStatus();
         const body = err.getResponse() as { code?: string } | string;
         const code = typeof body === 'object' && body?.code ? body.code : `HTTP_${status}`;
-        recordCoreMetric('GuardianProvisionRefused', { service: 'identity', code });
+        recordIamFailure('GuardianProvisionRefused', 'identity', { code });
         logger.warn({ action: 'identity_job.refused', status, code });
         return refused(code, status, status >= 500);
       }

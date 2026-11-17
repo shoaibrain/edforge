@@ -1,5 +1,5 @@
 import { Logger } from '@nestjs/common';
-import { newOutboxItem, recordCoreMetric, type OutboxItem } from '@app/common-utils';
+import { newOutboxItem, recordCoreMetric, recordIamFailure, type OutboxItem } from '@app/common-utils';
 import type { StaffLifecyclePlanDto } from '@aibrains/shared-types';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { User } from '../common/entities/user.entity';
@@ -76,14 +76,19 @@ export class StaffAccountEffects {
       return;
     }
     for (const effect of ORDER.filter((e) => payload.effects.includes(e))) {
-      if (effect === 'demote_tenant_admin' && user.globalRole === 'TenantAdmin') {
-        await this.users.changeGlobalRole(payload.userId, 'TenantUser', ctx);
-      } else if (effect === 'end_sessions') {
-        await this.auth.invalidateAllUserSessions(tenantId, payload.userId, user.cognitoUsername, payload.reason);
-      } else if (effect === 'disable_login' && (payload.force || user.status !== payload.disabledStatus)) {
-        await this.users.updateUser(payload.userId, { status: payload.disabledStatus } as never, ctx);
-      } else if (effect === 'enable_login' && user.status !== 'active') {
-        await this.users.updateUser(payload.userId, { status: 'active' } as never, ctx);
+      try {
+        if (effect === 'demote_tenant_admin' && user.globalRole === 'TenantAdmin') {
+          await this.users.changeGlobalRole(payload.userId, 'TenantUser', ctx);
+        } else if (effect === 'end_sessions') {
+          await this.auth.invalidateAllUserSessions(tenantId, payload.userId, user.cognitoUsername, payload.reason);
+        } else if (effect === 'disable_login' && (payload.force || user.status !== payload.disabledStatus)) {
+          await this.users.updateUser(payload.userId, { status: payload.disabledStatus } as never, ctx);
+        } else if (effect === 'enable_login' && user.status !== 'active') {
+          await this.users.updateUser(payload.userId, { status: 'active' } as never, ctx);
+        }
+      } catch (err: unknown) {
+        recordIamFailure('LifecycleEffectFailed', 'identity', { effect, reason: payload.reason });
+        throw err;
       }
       user = (await read()) ?? user;
     }
