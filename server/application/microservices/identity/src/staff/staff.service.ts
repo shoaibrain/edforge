@@ -76,6 +76,7 @@ export function staffEntityToDto(staff: Staff): StaffResponseDto {
     employmentStatus: staff.employmentStatus,
     hireDate: staff.hireDate,
     terminationDate: staff.terminationDate,
+    ...(staff.archivedAt && { archivedAt: staff.archivedAt }),
     departmentId: staff.departmentId,
     departmentName: staff.departmentName,
     title: staff.title,
@@ -662,42 +663,6 @@ export class StaffService {
     }
 
     return this.toStaffResponse(updatedStaff);
-  }
-
-  // ============================================
-  // Delete Staff (Soft Delete)
-  // ============================================
-
-  async deleteStaff(
-    staffId: string,
-    context: RequestContext
-  ): Promise<void> {
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const staff = await this.dynamoDBClient.getItem<Staff>(
-      client,
-      context.tenantId,
-      StaffKeyBuilder.staff(staffId)
-    );
-
-    if (!staff) {
-      throw new NotFoundException('Staff member not found');
-    }
-
-    await this.dynamoDBClient.updateItem(
-      client,
-      context.tenantId,
-      StaffKeyBuilder.staff(staffId),
-      'SET #status = :status, employmentStatus = :employmentStatus, updatedAt = :updatedAt',
-      {
-        ':status': 'inactive',
-        ':employmentStatus': 'terminated',
-        ':updatedAt': new Date().toISOString(),
-      },
-      undefined,
-      { '#status': 'status' }
-    );
-
-    this.logger.log(`Staff deleted (soft): ${staffId}`);
   }
 
   // ============================================
