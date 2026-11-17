@@ -18,6 +18,10 @@ import {
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { createGuardianLink } from '../common/entities/guardian-link.entity';
+import { AcademicsOutbox } from '../common/services/academics-outbox';
+import { JobRunner } from '../common/services/job-runner';
+import type { OutboxItem } from '@app/common-utils';
+import { GUARDIAN_PROVISION_SCOPE, portalProvisioningMode, provisionItems } from './guardian-portal-provisioning';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService, RequestScopedSchoolCache } from '../common/services/identity-client.service';
@@ -116,6 +120,47 @@ export class StudentsService {
     private readonly iemisAuditLogger: IemisAuditLogger,
     private readonly iemisImportJobsService: IemisImportJobsService,
   ) {}
+
+  private outboxInstance?: AcademicsOutbox;
+  private jobRunnerInstance?: JobRunner;
+
+  get outbox(): AcademicsOutbox {
+    return (this.outboxInstance ??= new AcademicsOutbox(this.dynamoDBClient));
+  }
+
+  set outbox(outbox: AcademicsOutbox) {
+    this.outboxInstance = outbox;
+  }
+
+  get jobRunner(): JobRunner {
+    return (this.jobRunnerInstance ??= new JobRunner(this.dynamoDBClient));
+  }
+
+  set jobRunner(runner: JobRunner) {
+    this.jobRunnerInstance = runner;
+  }
+
+  /**
+   * CORE-5.B07 — the outbox items that provision these guardians' portal
+   * accounts, in `queue` mode; none in `inline` mode, or when the job context
+   * cannot be signed (no key configured), in which case the caller provisions
+   * inline as before.
+   */
+  private async guardianProvisioning(
+    studentId: string,
+    schoolId: string,
+    guardians: Guardian[],
+    context: RequestContext,
+  ): Promise<OutboxItem[] | undefined> {
+    if ((await portalProvisioningMode()) !== 'queue') return undefined;
+    try {
+      const job = this.jobRunner.issue(context, [GUARDIAN_PROVISION_SCOPE]);
+      return provisionItems(context.tenantId, studentId, schoolId, guardians, job);
+    } catch (err: unknown) {
+      this.logger.error(`portal provisioning: cannot queue (${err instanceof Error ? err.message : String(err)}); provisioning inline`);
+      return undefined;
+    }
+  }
 
   /**
    * Create a new student
@@ -222,11 +267,14 @@ export class StudentsService {
     const entityData = createStudentDtoToEntity(createStudentDto);
 
     // Prepare guardians with IDs (from DTO guardians)
+    // CORE-5.B07 (GP-02) — the client's hasPortalAccess is a request, stored as
+    // portalIntent; hasPortalAccess turns true only when the account is linked.
     const guardians: Guardian[] = (entityData.guardians || []).map((g, index) => ({
       ...g,
       guardianId: g.guardianId || uuid(),
       isPrimary: g.isPrimary ?? index === 0,
-      hasPortalAccess: g.hasPortalAccess ?? false,
+      hasPortalAccess: false,
+      ...(g.hasPortalAccess === true && { portalIntent: true }),
     }));
 
     const student = createStudentEntity(
@@ -291,7 +339,16 @@ export class StudentsService {
       }
     );
 
-    await this.dynamoDBClient.putItem(client, student);
+    const queued = await this.guardianProvisioning(studentId, createStudentDto.schoolId, guardians, context);
+    if (queued?.length) {
+      await this.dynamoDBClient.transactWrite(client, [
+        { Put: { TableName: this.dynamoDBClient.getTableName(), Item: student } },
+        ...queued.map((item) => this.outbox.transactPut(item)),
+      ]);
+      await Promise.all(queued.map((item) => this.outbox.dispatch(item)));
+    } else {
+      await this.dynamoDBClient.putItem(client, student);
+    }
 
     this.logger.debug(`createStudent: student persisted, studentId=${studentId}, schoolId=${createStudentDto.schoolId}`);
     this.logger.log(`Student created: ${student.firstName} ${student.lastName} (${studentId})`);
@@ -311,7 +368,7 @@ export class StudentsService {
     this.provisionPortalAccounts(
       studentId,
       createStudentDto.schoolId,
-      guardians,
+      queued ? [] : guardians,
       createStudentDto.firstName,
       createStudentDto.lastName,
       createStudentDto.contactInfo?.email,
@@ -664,6 +721,8 @@ export class StudentsService {
     const names: Record<string, string> = {};
     // CORE-5.B03 — linked portal users of the guardians this update drops.
     const unlinkedUserIds = new Set<string>();
+    // CORE-5.B07 — guardians this update adds.
+    const addedGuardians: Guardian[] = [];
 
     // Apply mapped entity updates
     for (const [key, value] of Object.entries(entityUpdates)) {
@@ -697,13 +756,20 @@ export class StudentsService {
           updates.push('guardians = :guardians');
           values[':guardians'] = value.map((g: any, i: number) => {
             const stored = g.guardianId ? storedGuardians.get(g.guardianId) : undefined;
-            return {
+            // CORE-5.B07 — a guardian added with portal access requested stores
+            // the request; a stored guardian keeps its own.
+            const portalIntent = stored ? stored.portalIntent : g.hasPortalAccess === true || undefined;
+            const merged: Guardian = {
               ...g,
               guardianId: g.guardianId || uuid(),
               isPrimary: g.isPrimary ?? i === 0,
-              hasPortalAccess: (stored ? stored.hasPortalAccess : g.hasPortalAccess) ?? false,
+              hasPortalAccess: stored?.hasPortalAccess ?? false,
               ...(stored?.userId ? { userId: stored.userId } : {}),
             };
+            if (portalIntent) merged.portalIntent = true;
+            else delete merged.portalIntent;
+            if (!stored) addedGuardians.push(merged);
+            return merged;
           });
         } else {
           updates.push(`${key} = :${key}`);
@@ -743,8 +809,11 @@ export class StudentsService {
       values[':gsi1sk'] = GSIKeyBuilder.entitySort('STUDENT', `${newLastName.toUpperCase()}#${newFirstName.toUpperCase()}`);
     }
 
+    const queued = addedGuardians.length
+      ? await this.guardianProvisioning(studentId, student.primarySchoolId, addedGuardians, context)
+      : undefined;
     let updatedStudent: Student;
-    if (unlinkedUserIds.size === 0) {
+    if (unlinkedUserIds.size === 0 && !queued?.length) {
       updatedStudent = await this.dynamoDBClient.updateItem<Student>(
         client,
         context.tenantId,
@@ -755,7 +824,9 @@ export class StudentsService {
         Object.keys(names).length > 0 ? names : undefined
       );
     } else {
-      // CORE-5.B03 — removing a linked guardian removes its link row in the same transaction.
+      // CORE-5.B03 — removing a linked guardian removes its link row, and
+      // CORE-5.B07 — adding one to provision queues its outbox item, in the
+      // same transaction as the student update.
       const table = this.dynamoDBClient.getTableName();
       await this.dynamoDBClient.transactWrite(client, [
         {
@@ -771,9 +842,12 @@ export class StudentsService {
         ...[...unlinkedUserIds].map((userId) => ({
           Delete: { TableName: table, Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.guardianLink(userId, studentId) } },
         })),
+        ...(queued ?? []).map((item) => this.outbox.transactPut(item)),
       ]);
+      await Promise.all((queued ?? []).map((item) => this.outbox.dispatch(item)));
       updatedStudent = (await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId), true))!;
-      this.logger.log(`Guardian links removed: student=${studentId} count=${unlinkedUserIds.size}`);
+      if (unlinkedUserIds.size) this.logger.log(`Guardian links removed: student=${studentId} count=${unlinkedUserIds.size}`);
+      if (queued?.length) this.logger.log(`Guardian portal provisioning queued: student=${studentId} count=${queued.length}`);
       for (const userId of unlinkedUserIds) this.dataScopeService.invalidateScope(userId, student.primarySchoolId);
     }
 
@@ -2074,7 +2148,7 @@ export class StudentsService {
   ): Promise<void> {
     // Provision guardian portal accounts
     for (const guardian of guardians) {
-      if (!guardian.hasPortalAccess || !guardian.email) {
+      if (!guardian.portalIntent || !guardian.email) {
         continue;
       }
 
