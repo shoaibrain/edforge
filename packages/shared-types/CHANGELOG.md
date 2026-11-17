@@ -6,6 +6,16 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.99.0] — prepared 2026-11-17 (publish is an owner action)
+
+Consumers on `^0.98.0` must bump: a caret on 0.x does not cross minors.
+
+### Added (Platform Core S4, CORE-4.B00)
+- `roleGrantSchema` / `RoleGrantDto` and `roleGrantSourceSchema` (`admin`, `staff`, `guardian`, `student`, `legacy`): why a role is held at a school. `roleAssignmentResponseSchema` gains optional `grants` (CORE-4.B01).
+- `userPermissionsResponseSchema` / `UserPermissionsResponseDto` with `schools: [{ schoolId, roles, permissions }]`, the per-school union for `GET /users/me/permissions` (CORE-4.B06). The old `schoolPermissions` shape is kept for one release (`legacySchoolPermissionsSchema`).
+- `roleDefaultsResponseSchema` / `RoleDefaultsResponseDto` for `GET /roles/defaults` (CORE-4.B07).
+- `peopleAuditEventSchema`, `peopleAuditQuerySchema`, `peopleAuditListResponseSchema`, `peopleAuditTargetTypeSchema` (`ROLE_ASSIGNMENT`, `USER`): the people audit trail and `GET /audit/people` (CORE-4.B10–B13).
+
 ## [0.98.0] — prepared 2026-11-17 (publish is an owner action)
 
 Consumers on `^0.97.0` must bump: a caret on 0.x does not cross minors.
