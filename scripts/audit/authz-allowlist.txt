@@ -105,6 +105,10 @@ GET /schools/:schoolId
 GET /schools/:schoolId/configuration
 # Enforced in the handler: TenantAdmin, or Principal/VicePrincipal at the school.
 GET /schools/:schoolId/users
+# CORE-5.B10 — enforced in the handler (requireSchoolAdmin): TenantAdmin, or an
+# active, unexpired Principal/VicePrincipal role at the school; otherwise 403
+# SCHOOL_USER_LOOKUP_FORBIDDEN. Returns only { userId, accountStatus } or 404.
+GET /schools/:schoolId/users/lookup
 GET /school-years
 GET /school-years/current
 GET /school-years/current-all
