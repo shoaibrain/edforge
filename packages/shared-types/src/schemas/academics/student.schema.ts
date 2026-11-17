@@ -393,6 +393,22 @@ export const studentListItemSchema = studentResponseSchema
   .extend({ guardians: z.array(guardianListItemSchema).optional() });
 export type StudentListItemDto = z.infer<typeof studentListItemSchema>;
 
+/** Fields POL-13 keeps off a student list for roles without `students:medical` (CORE-2.B00/B03). */
+export const STUDENT_SENSITIVE_LIST_FIELDS = ['medicalInfo', 'disabilities', 'accommodations', 'specialPrograms', 'notes'] as const;
+
+/**
+ * The list item a Teacher (or any role without `students:medical`) receives:
+ * the list item without medical, disability, programme and notes fields.
+ */
+export const studentListItemLimitedSchema = studentListItemSchema.omit({
+  medicalInfo: true,
+  disabilities: true,
+  accommodations: true,
+  specialPrograms: true,
+  notes: true,
+});
+export type StudentListItemLimitedDto = z.infer<typeof studentListItemLimitedSchema>;
+
 // ============================================
 // Student List Response Schema
 // ============================================

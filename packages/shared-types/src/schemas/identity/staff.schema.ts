@@ -343,6 +343,33 @@ export const staffResponseSchema = z.object({
   updatedAt: z.string(),
 });
 
+/**
+ * Directory projection of a staff record (CORE-2.B00/B06, SEC-13, POL-03):
+ * what a staff member who is not self, TenantAdmin or a Principal/VP at the
+ * person's school sees. Work identity only — no birth date, phone, addresses,
+ * HR notes or employment history. `projection: 'directory'` tells the client
+ * it is not the full record.
+ */
+export const staffDirectoryItemSchema = staffResponseSchema
+  .pick({
+    staffId: true,
+    userId: true,
+    firstName: true,
+    lastSurname: true,
+    middleName: true,
+    email: true,
+    primarySchoolId: true,
+    primarySchoolName: true,
+    schoolAssignments: true,
+    role: true,
+    departmentId: true,
+    departmentName: true,
+    title: true,
+    status: true,
+  })
+  .extend({ projection: z.literal('directory') });
+export type StaffDirectoryItemDto = z.infer<typeof staffDirectoryItemSchema>;
+
 export type StaffResponseDto = z.infer<typeof staffResponseSchema>;
 
 // ============================================
