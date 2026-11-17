@@ -30,6 +30,7 @@ describe('AuditedWriteService', () => {
     mockDynamoDBClient = {
       getClient: jest.fn().mockResolvedValue({ send: jest.fn() }),
       putItem: jest.fn().mockResolvedValue(undefined),
+      getItem: jest.fn().mockResolvedValue({ userId: 'admin-user', firstName: 'Asha', lastName: 'Rai' }),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -68,7 +69,7 @@ describe('AuditedWriteService', () => {
     expect(item.targetEntityId).toBe('school-1');
     expect(item.action).toBe('status_change');
     expect(item.changedBy).toBe('admin-user');
-    expect(item.changedByName).toBe('admin.user');
+    expect(item.changedByName).toBe('Asha Rai');
     expect(item.changes).toEqual([
       { field: 'status', oldValue: 'setup', newValue: 'active' },
     ]);
@@ -130,7 +131,7 @@ describe('AuditedWriteService', () => {
   });
 
   it('logs but does NOT throw when getClient fails', async () => {
-    mockDynamoDBClient.getClient.mockRejectedValueOnce(
+    mockDynamoDBClient.getClient.mockRejectedValue(
       new Error('Auth provider unavailable'),
     );
     const loggerErrorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation();
@@ -164,5 +165,50 @@ describe('AuditedWriteService', () => {
     // so we don't repeat its internal regex here — we just confirm the
     // PK/SK pattern remains intact (regression: breaking the SK pattern
     // would re-introduce the orphan rows that plagued the lazy-create era).
+  });
+
+  describe('changedByName (CORE-10.B02, UX-22)', () => {
+    const emit = (ctx: RequestContext = mockContext) => service.emit(ctx, {
+      schoolId: 'school-1', targetEntity: 'SCHOOL', targetEntityId: 'school-1', action: 'update', changes: [],
+    });
+    const lastName = () => mockDynamoDBClient.putItem.mock.calls.at(-1)[1].changedByName;
+
+    it('is the name on the actor\'s user row, read from their own tenant', async () => {
+      await emit();
+      expect(mockDynamoDBClient.getItem).toHaveBeenCalledWith(expect.anything(), 'tenant-1', 'USER#admin-user');
+      expect(lastName()).toBe('Asha Rai');
+    });
+
+    it('falls back to the display name, then the email, then the Cognito username', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValueOnce({ userId: 'admin-user', firstName: '', lastName: '', displayName: 'Head Office' });
+      await emit({ ...mockContext, userId: 'u-display' });
+      expect(lastName()).toBe('Head Office');
+      mockDynamoDBClient.getItem.mockResolvedValueOnce(null);
+      await emit({ ...mockContext, userId: 'u-email' });
+      expect(lastName()).toBe('admin@test.com');
+      mockDynamoDBClient.getItem.mockResolvedValueOnce(null);
+      await emit({ ...mockContext, userId: 'u-username', email: '' });
+      expect(lastName()).toBe('admin.user');
+    });
+
+    it('a system actor with no row, email or username stays unnamed ("System")', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValueOnce(null);
+      await emit({ ...mockContext, userId: 'system', email: '', username: undefined });
+      expect(lastName()).toBeUndefined();
+    });
+
+    it('a failed lookup falls back without failing the write', async () => {
+      mockDynamoDBClient.getItem.mockRejectedValueOnce(new Error('throttled'));
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      await emit({ ...mockContext, userId: 'u-fail' });
+      expect(mockDynamoDBClient.putItem).toHaveBeenCalledTimes(1);
+      expect(lastName()).toBe('admin@test.com');
+    });
+
+    it('a name is read once per actor and reused', async () => {
+      await emit({ ...mockContext, userId: 'u-cached' });
+      await emit({ ...mockContext, userId: 'u-cached' });
+      expect(mockDynamoDBClient.getItem.mock.calls.filter((c: unknown[]) => c[2] === 'USER#u-cached')).toHaveLength(1);
+    });
   });
 });
