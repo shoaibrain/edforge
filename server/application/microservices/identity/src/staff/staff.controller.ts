@@ -247,7 +247,9 @@ export class StaffController {
   /**
    * The staff lifecycle command: `?dryRun=true` returns the effect plan of the
    * transition and writes nothing (CORE-6.B02); otherwise the transition runs
-   * (CORE-6.B03) and the updated staff member is returned.
+   * (CORE-6.B03) and the updated staff member is returned, or, dated after
+   * today, it is scheduled and `{ outcome: 'scheduled', plan, scheduledId }`
+   * is returned (CORE-6.B06).
    */
   @Patch(':staffId/employment-status')
   @RequireGlobalRole('TenantAdmin')
@@ -263,7 +265,10 @@ export class StaffController {
     if (staffLifecycleQuerySchema.parse({ dryRun }).dryRun) {
       return { outcome: 'planned', plan: await this.lifecycle.plan(staffId, statusDto, context) };
     }
-    return staffEntityToDto(await this.lifecycle.execute(staffId, statusDto, context));
+    const result = await this.lifecycle.execute(staffId, statusDto, context);
+    return result.outcome === 'applied'
+      ? staffEntityToDto(result.staff)
+      : { outcome: 'scheduled', plan: result.plan, scheduledId: result.scheduledId };
   }
 
   // ============================================
