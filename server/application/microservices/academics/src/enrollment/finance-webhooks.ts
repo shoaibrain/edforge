@@ -2,7 +2,6 @@ import { Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { SQSClient, SendMessageCommand } from '@aws-sdk/client-sqs';
 import type { HttpClientService } from '@app/http-client';
-import { flag, recordCoreMetric } from '@app/common-utils';
 import type { RequestContext } from '../common/entities/base.entity';
 import { ACADEMICS_JOBS_QUEUE_URL_ENV } from '../students/academics-jobs-dispatcher.service';
 
@@ -11,18 +10,16 @@ import { ACADEMICS_JOBS_QUEUE_URL_ENV } from '../students/academics-jobs-dispatc
  * enrollment and withdrawal used to be fire-and-forget: a call that failed, or
  * that a Lambda froze after the response, was a lost bill (GP-03 class).
  *
- * Flag `financeWebhooksQueued` (academics):
- * - `off` — fired inline, as before;
- * - `warn` — fired inline, and a failed call is counted as `FinanceWebhookLost`;
- * - `enforce` — put on the academics jobs queue; the worker delivers it and a
- *   failed delivery is redelivered (maxReceiveCount 3, then the jobs DLQ alarm).
- *   Finance bills once per `enrollmentId`, so a redelivery cannot double-bill.
+ * The call is put on the academics jobs queue; the worker delivers it and a
+ * failed delivery is redelivered (maxReceiveCount 3, then the jobs DLQ alarm).
+ * Finance bills once per `enrollmentId`, so a redelivery cannot double-bill.
+ * With no queue (the local HTTP runtime), or a queue that refuses the
+ * message, the call is made inline instead of dropped.
  *
  * The message carries the operator's JWT, as the IEMIS job message does, so
  * finance still authenticates the call by it (3.B10). Redeliveries are bounded
  * by that token's life; 5.B00/5.B01 replace it with a signed job context.
  */
-export const FINANCE_WEBHOOKS_FLAG = 'financeWebhooksQueued';
 export const FINANCE_WEBHOOKS = ['enrollment-completed', 'student-withdrawn'] as const;
 export type FinanceWebhook = (typeof FINANCE_WEBHOOKS)[number];
 
@@ -47,7 +44,7 @@ export class FinanceWebhooks {
 
   /**
    * Hands the call off and never throws. A queue that is missing or refuses the
-   * message falls back to the inline call, so the flag never drops a bill.
+   * message falls back to the inline call, so no bill is dropped.
    */
   async send(
     webhook: FinanceWebhook,
@@ -56,20 +53,17 @@ export class FinanceWebhooks {
     logFields: Record<string, unknown> = {},
   ): Promise<'queued' | 'inline' | 'skipped'> {
     if (!this.env.INTERNAL_API_KEY) return 'skipped';
-    const mode = await flag('academics', FINANCE_WEBHOOKS_FLAG);
-    if (mode === 'enforce') {
-      const queueUrl = this.env[ACADEMICS_JOBS_QUEUE_URL_ENV];
-      if (queueUrl) {
-        try {
-          const jobId = await this.enqueue(queueUrl, webhook, body, context);
-          this.logger.log({ action: 'finance_webhook.queued', webhook, jobId, ...logFields });
-          return 'queued';
-        } catch (err: unknown) {
-          this.logger.error({ action: 'finance_webhook.enqueue_failed', webhook, message: err instanceof Error ? err.message : String(err), ...logFields });
-        }
-      } else {
-        this.logger.warn({ action: 'finance_webhook.no_queue', webhook, ...logFields });
+    const queueUrl = this.env[ACADEMICS_JOBS_QUEUE_URL_ENV];
+    if (queueUrl) {
+      try {
+        const jobId = await this.enqueue(queueUrl, webhook, body, context);
+        this.logger.log({ action: 'finance_webhook.queued', webhook, jobId, ...logFields });
+        return 'queued';
+      } catch (err: unknown) {
+        this.logger.error({ action: 'finance_webhook.enqueue_failed', webhook, message: err instanceof Error ? err.message : String(err), ...logFields });
       }
+    } else {
+      this.logger.warn({ action: 'finance_webhook.no_queue', webhook, ...logFields });
     }
     this.post(webhook, body, context).catch((err) => {
       this.logger.error({
@@ -80,7 +74,6 @@ export class FinanceWebhooks {
         message: err.message,
         ...logFields,
       });
-      if (mode === 'warn') recordCoreMetric('FinanceWebhookLost', { Service: 'academics', Webhook: webhook, Mode: mode });
     });
     return 'inline';
   }

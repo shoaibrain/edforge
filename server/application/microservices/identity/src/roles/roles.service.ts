@@ -9,7 +9,6 @@ import {
   ConflictException,
   ForbiddenException,
 } from '@nestjs/common';
-import { flag, flaggedRefusal } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import {
@@ -687,14 +686,13 @@ export class RolesService {
   }
 
   /**
-   * Flag `delegationGuard` (identity; CORE-3.B04, SEC-03, POL-11 recommended
-   * default). The role writes above check only that a non-TenantAdmin caller
+   * CORE-3.B04 (SEC-03, POL-11 recommended default). The role writes above check only that a non-TenantAdmin caller
    * has a Principal row at the school and that the new role is junior. They do
    * not check that the Principal row is active and unexpired, that the target is
    * not the caller, that the target's current roles are junior to the caller
    * (a peer Principal could be changed or deactivated), or that reactivation and
-   * permission overrides stay with TenantAdmin. off keeps today's behaviour,
-   * warn emits DelegationDenied{Reason}, enforce refuses DELEGATION_DENIED.
+   * permission overrides stay with TenantAdmin. Any of those refuses
+   * DELEGATION_DENIED with the reason.
    */
   private async assertCanDelegate(
     action: 'assign' | 'update' | 'change' | 'deactivate',
@@ -704,8 +702,6 @@ export class RolesService {
     opts: { permissionOverrides?: boolean; reactivation?: boolean } = {},
   ): Promise<void> {
     if (context.globalRole === 'TenantAdmin') return;
-    const mode = await flag('identity', 'delegationGuard');
-    if (mode === 'off') return;
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const [assigner, target] = await Promise.all([
@@ -729,11 +725,8 @@ export class RolesService {
     }
     if (!reason) return;
 
-    const refuse = flaggedRefusal(mode, 'DelegationDenied', { Reason: reason, Action: action });
-    this.logger.warn(
-      `delegationGuard=${mode}: ${refuse ? 'refused' : 'would refuse'} ${action} reason=${reason} assigner=${context.userId} target=${targetUserId} schoolId=${schoolId}`,
-    );
-    if (refuse) throw new ForbiddenException({ code: 'DELEGATION_DENIED', reason, message: `Role ${action} not allowed: ${reason}` });
+    this.logger.warn(`role ${action} refused: reason=${reason} assigner=${context.userId} target=${targetUserId} schoolId=${schoolId}`);
+    throw new ForbiddenException({ code: 'DELEGATION_DENIED', reason, message: `Role ${action} not allowed: ${reason}` });
   }
 
   /**

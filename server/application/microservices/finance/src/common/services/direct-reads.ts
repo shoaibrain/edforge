@@ -8,20 +8,12 @@
  * `dynamodb:LeadingKeys = ${aws:PrincipalTag/tenant}`
  * (`TenantTemplateStack.applyFinanceDirectReadGrant`), so a tenant id that
  * disagrees with the token is refused by IAM, not by this code.
- *
- * Runtime flag `internalReadsDirect` (finance): `off` answers from the HTTP
- * route; `warn` still answers from HTTP, reads directly too and records
- * `InternalReadMismatch` / `InternalReadDirectFailure`; `enforce` answers from
- * the direct read and skips the route.
  */
 
-import { Logger } from '@nestjs/common';
 import { DynamoDBDocumentClient, GetCommand, QueryCommand, QueryCommandOutput } from '@aws-sdk/lib-dynamodb';
-import { recordCoreMetric } from '@app/common-utils';
 import type { RequestContext } from '../entities/base.entity';
 import type { AcademicYearRow } from './identity-client.service';
 
-export const DIRECT_READS_FLAG = 'internalReadsDirect';
 const MAX_PAGES = 20;
 const academicsTable = () => process.env.ACADEMICS_TABLE_NAME || 'edforge-academics-basic';
 
@@ -119,38 +111,4 @@ export class DirectReads {
     }
     throw new Error(`${tableName} ${skPrefix.split('#')[0]} read still unfinished after ${MAX_PAGES} pages`);
   }
-}
-
-/**
- * The `warn` step: the HTTP answer is served; the direct read runs beside it
- * and only records whether it agreed. It never fails the request.
- */
-export async function shadowCompare<T>(
-  read: string,
-  served: T,
-  direct: () => Promise<T>,
-  same: (a: T, b: T) => boolean,
-  logger: Logger,
-): Promise<void> {
-  try {
-    if (!same(served, await direct())) recordCoreMetric('InternalReadMismatch', { Service: 'finance', Read: read });
-  } catch (error: unknown) {
-    logger.warn(`${read}: direct read failed in warn mode: ${error instanceof Error ? error.message : String(error)}`);
-    recordCoreMetric('InternalReadDirectFailure', { Service: 'finance', Read: read });
-  }
-}
-
-export function sameAcademicYears(a: AcademicYearRow[], b: AcademicYearRow[]): boolean {
-  const key = (rows: AcademicYearRow[]) =>
-    rows.map((y) => `${y.yearId}|${y.name}|${y.startDate ?? ''}|${y.endDate ?? ''}`).sort().join('\n');
-  return key(a) === key(b);
-}
-
-export function sameEnrollmentTypes(a: Map<string, string>, b: Map<string, string>): boolean {
-  return a.size === b.size && [...a].every(([studentId, type]) => b.get(studentId) === type);
-}
-
-export function sameStudentEnrollment(a: StudentEnrollmentRecord, b: StudentEnrollmentRecord): boolean {
-  const key = (r: StudentEnrollmentRecord) => `${r.enrollmentType ?? ''}|${r.entryDate ?? ''}|${r.entrySource ?? ''}`;
-  return key(a) === key(b);
 }

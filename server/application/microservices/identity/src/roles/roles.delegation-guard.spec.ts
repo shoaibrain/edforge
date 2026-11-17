@@ -1,15 +1,11 @@
 /**
- * CORE-3.B04 (SEC-03, POL-11 recommended default): role delegation under flag
- * `delegationGuard`, through identity's real RolesService over the in-memory
+ * CORE-3.B04 (SEC-03, POL-11 recommended default): role delegation, through
+ * identity's real RolesService over the in-memory
  * role table. One row per hole, plus the legitimate Principal → Teacher path.
  */
 import { createAccessHarness, SCHOOL, TENANT } from '../../../../test/access-harness';
 import { RolesService } from './roles.service';
 
-const withFlag = (mode?: string) => {
-  if (mode === undefined) delete process.env.CORE_FLAGS_JSON;
-  else process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { delegationGuard: mode } });
-};
 const admin = { tenantId: TENANT, userId: 'tenant-admin', globalRole: 'TenantAdmin', jwtToken: 'admin-jwt' } as never;
 const as = (userId: string) => ({ tenantId: TENANT, userId, globalRole: 'TenantUser', jwtToken: 'jwt' }) as never;
 
@@ -28,7 +24,7 @@ async function world() {
   return roles;
 }
 
-/** Each hole: what a non-TenantAdmin caller tries, and the reason enforce gives. */
+/** Each hole: what a non-TenantAdmin caller tries, and the reason the refusal gives. */
 const HOLES: Array<[string, string, (r: Awaited<ReturnType<typeof world>>) => Promise<unknown>]> = [
   ['a deactivated Principal assigns a role', 'ASSIGNER_NOT_ACTIVE', (r) => r.assignRole('new-1', { schoolId: SCHOOL, role: 'Teacher' } as never, as('principal-gone'))],
   ['an expired Principal assigns a role', 'ASSIGNER_NOT_ACTIVE', (r) => r.assignRole('new-2', { schoolId: SCHOOL, role: 'Teacher' } as never, as('principal-expired'))],
@@ -43,46 +39,18 @@ const HOLES: Array<[string, string, (r: Awaited<ReturnType<typeof world>>) => Pr
   ],
 ];
 
-let lines: string[];
-let write: jest.SpyInstance;
-beforeEach(() => {
-  lines = [];
-  write = jest.spyOn(process.stdout, 'write').mockImplementation(((l: string) => {
-    lines.push(String(l));
-    return true;
-  }) as never);
-});
-afterEach(() => {
-  write.mockRestore();
-  withFlag(undefined);
-});
-
 describe('delegation guard (CORE-3.B04)', () => {
-  it.each(HOLES)('flag off: %s succeeds (today, SEC-03)', async (_n, _reason, attempt) => {
-    withFlag('off');
-    await expect(attempt(await world())).resolves.not.toThrow();
-  });
-
-  it.each(HOLES)('enforce: %s is DELEGATION_DENIED (%s)', async (_n, reason, attempt) => {
-    withFlag('enforce');
+  it.each(HOLES)('%s is DELEGATION_DENIED (%s)', async (_n, reason, attempt) => {
     await expect(attempt(await world())).rejects.toMatchObject({ status: 403, response: expect.objectContaining({ code: 'DELEGATION_DENIED', reason }) });
   });
 
-  it.each(HOLES)('warn: %s succeeds and records DelegationDenied{%s}', async (_n, reason, attempt) => {
-    withFlag('warn');
-    await expect(attempt(await world())).resolves.not.toThrow();
-    expect(lines.some((l) => l.includes('"DelegationDenied":1') && l.includes(`"Reason":"${reason}"`) && l.includes('"Mode":"warn"'))).toBe(true);
-  });
-
-  it('enforce: a legitimate Principal → Teacher assignment still succeeds', async () => {
-    withFlag('enforce');
+  it('a legitimate Principal → Teacher assignment still succeeds', async () => {
     const r = await world();
     await expect(r.assignRole('new-teacher', { schoolId: SCHOOL, role: 'Teacher' } as never, as('principal-a'))).resolves.toMatchObject({ role: 'Teacher' });
     await expect(r.deactivateRole('teacher-1', SCHOOL, { reason: 'x' } as never, as('principal-a'))).resolves.toBeUndefined();
   });
 
-  it('enforce: TenantAdmin is not bound (reactivation, overrides, Principals)', async () => {
-    withFlag('enforce');
+  it('TenantAdmin is not bound (reactivation, overrides, Principals)', async () => {
     const r = await world();
     await expect(r.assignRole('teacher-old', { schoolId: SCHOOL, role: 'Teacher' } as never, admin)).resolves.toBeDefined();
     await expect(r.deactivateRole('principal-b', SCHOOL, { reason: 'x' } as never, admin)).resolves.toBeUndefined();

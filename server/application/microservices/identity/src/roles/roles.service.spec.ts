@@ -91,11 +91,9 @@ describe('RolesService', () => {
     });
 
     it('should allow Principal to assign a role at their school', async () => {
-      // First call: check assigner's role at school (Principal)
-      // Second call: check existing role for target user (none)
-      mockDynamoDBClient.getItem
-        .mockResolvedValueOnce({ ...mockActiveRole, userId: 'principal-user', role: 'Principal' })
-        .mockResolvedValueOnce(null);
+      // The assigner's row is an active Principal; the target has none.
+      mockDynamoDBClient.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) =>
+        key.includes('principal-user') ? { ...mockActiveRole, userId: 'principal-user', role: 'Principal' } : null);
       mockDynamoDBClient.putItem.mockResolvedValue(undefined);
 
       const result = await service.assignRole('user-1', {
@@ -479,9 +477,8 @@ describe('RolesService', () => {
     });
 
     it('allows a Principal to assign a role BELOW their seniority (VicePrincipal)', async () => {
-      mockDynamoDBClient.getItem
-        .mockResolvedValueOnce({ ...mockActiveRole, userId: 'principal-user', role: 'Principal' })
-        .mockResolvedValueOnce(null);
+      mockDynamoDBClient.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) =>
+        key.includes('principal-user') ? { ...mockActiveRole, userId: 'principal-user', role: 'Principal' } : null);
       mockDynamoDBClient.putItem.mockResolvedValue(undefined);
 
       const result = await service.assignRole('user-1', { schoolId: 'school-1', role: 'VicePrincipal' }, principalContext);
