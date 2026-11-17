@@ -126,4 +126,31 @@ describe('repairGuardianLink (CORE-5.B11)', () => {
     c.dynamoDBClient.getItem.mockResolvedValueOnce(null);
     await expect(c.svc.repairGuardianLink('s1', G1, ctx)).rejects.toMatchObject({ status: 404 });
   });
+
+  describe('POL-08 (CORE-5.B13)', () => {
+    const principal = { ...ctx, userId: 'principal-1', role: 'TenantUser' as const };
+
+    it('flag off: a Principal\'s repair calls identity inline (TenantAdmin-only there) and records its refusal', async () => {
+      const { svc, identityClient } = build({}, { userId: 'parent-1', accountStatus: 'active' });
+      identityClient.createParentAccount.mockRejectedValueOnce({ response: { status: 403, data: { code: 'FORBIDDEN' } } });
+      await expect(svc.repairGuardianLink('s1', G1, principal)).resolves.toMatchObject({ linkStatus: 'failed', linkFailureCode: 'FORBIDDEN' });
+    });
+
+    it('flag on: a Principal\'s repair is queued for the worker, even when the account exists', async () => {
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { principalPortalGrant: 'on' } });
+      process.env.JOB_CONTEXT_KEY = 'k';
+      const { svc, dynamoDBClient, identityClient, dispatch } = build({}, { userId: 'parent-1', accountStatus: 'active' });
+      await expect(svc.repairGuardianLink('s1', G1, principal)).resolves.toEqual({ guardianId: G1, linkStatus: 'missing' });
+      expect(identityClient.createParentAccount).not.toHaveBeenCalled();
+      expect(tx(dynamoDBClient).at(-1).Put.Item).toMatchObject({ kind: 'PROVISION_GUARDIAN_PORTAL', payload: { job: expect.objectContaining({ actorUserId: 'principal-1' }) } });
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    });
+
+    it('flag on: TenantAdmin still repairs inline', async () => {
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { principalPortalGrant: 'on' } });
+      const { svc, identityClient } = build({}, { userId: 'parent-1', accountStatus: 'active' });
+      await expect(svc.repairGuardianLink('s1', G1, ctx)).resolves.toMatchObject({ linkStatus: 'linked' });
+      expect(identityClient.createParentAccount).toHaveBeenCalledTimes(1);
+    });
+  });
 });
