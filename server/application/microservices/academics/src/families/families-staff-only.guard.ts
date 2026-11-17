@@ -1,4 +1,5 @@
 import { CanActivate, ExecutionContext, ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { flag } from '@app/common-utils';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { RequestContext } from '../common/entities';
@@ -9,11 +10,19 @@ const FAMILY_STAFF_ROLES = new Set(['Principal', 'VicePrincipal', 'Staff', 'Acco
 const SCOPED_FAMILY_ROLES = new Set(['Teacher', 'Counselor', 'Nurse']);
 
 /**
+ * CORE-11.B04 (POL-04) — with `ownFamilyView` on, a Parent may read the
+ * family of a child linked to them; the siblings listed are then only their
+ * own linked children (the request carries `familySiblingsLinkedTo`).
+ * Students still see none.
+ */
+export const OWN_FAMILY_SIBLINGS_KEY = 'familySiblingsLinkedTo';
+
+/**
  * CORE-1.B03 (SEC-05). Runs after PermissionGuard, so the
  * caller already holds `students:view` at the school; this narrows the family
  * routes to staff leaders, plus in-scope Teachers/Counselors/Nurses on
- * `GET /academics/students/:studentId/family`. Parent and Student are refused
- * until the own-family view (S11).
+ * `GET /academics/students/:studentId/family`. Parent sees their own linked
+ * child's family behind `ownFamilyView` (CORE-11.B04); Student is refused.
  */
 @Injectable()
 export class FamiliesStaffOnlyGuard implements CanActivate {
@@ -55,6 +64,13 @@ export class FamiliesStaffOnlyGuard implements CanActivate {
         };
         const scope = await this.dataScope.resolveScope(user.userId, schoolId!, requestContext);
         allowed = this.dataScope.isStudentInScope(scope, studentId);
+      }
+      if (!allowed && role === 'Parent' && studentId && (await flag('academics', 'ownFamilyView')) === 'on') {
+        const scope = await this.dataScope.resolveScope(user.userId, schoolId!, {
+          userId: user.userId, tenantId: user.tenantId, email: user.email, emailVerified: user.emailVerified, role: user.globalRole, jwtToken: httpContext.jwtToken,
+        } as RequestContext);
+        allowed = this.dataScope.isStudentInScope(scope, studentId);
+        if (allowed) req[OWN_FAMILY_SIBLINGS_KEY] = user.userId;
       }
     } catch (error) {
       this.logger.warn(`families: could not resolve the caller's role (${(error as Error).message}); refusing`);

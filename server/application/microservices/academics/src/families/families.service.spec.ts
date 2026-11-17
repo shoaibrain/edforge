@@ -590,6 +590,29 @@ describe('FamiliesService — FB-1.5 getStudentFamily', () => {
     ]);
   });
 
+  it('CORE-11.B04: for a guardian, only the siblings linked to that guardian are listed', async () => {
+    const OTHER_SIBLING = 'dddddddd-0000-4000-8000-000000000009';
+    stubGetItemByKey(ddb, { [EntityKeyBuilder.family(FAMILY)]: makeFamily() });
+    ddb.queryGSI2.mockResolvedValue({ items: [makeMember()], hasMore: false });
+    ddb.query.mockResolvedValue({
+      items: [
+        makeMember(),
+        makeMember({ studentId: SIBLING, entityKey: EntityKeyBuilder.familyMember(FAMILY, SIBLING), gsi2pk: SIBLING, studentName: 'Hari Adhikari' }),
+        makeMember({ studentId: OTHER_SIBLING, entityKey: EntityKeyBuilder.familyMember(FAMILY, OTHER_SIBLING), gsi2pk: OTHER_SIBLING, studentName: 'Gita Adhikari' }),
+      ],
+      hasMore: false,
+    });
+    ddb.batchGetItems.mockResolvedValue([
+      { ...makeStudent({ studentId: SIBLING, currentGradeLevel: '9' }), guardians: [{ userId: 'parent-user' }] },
+      { ...makeStudent({ studentId: OTHER_SIBLING, currentGradeLevel: '3' }), guardians: [{ userId: 'another-parent' }] },
+    ]);
+
+    const asGuardian = await service.getStudentFamily(STUDENT, SCHOOL, ctx, { siblingsLinkedTo: 'parent-user' });
+    expect(asGuardian.siblings.map((s) => s.studentId)).toEqual([SIBLING]);
+    const asStaff = await service.getStudentFamily(STUDENT, SCHOOL, ctx);
+    expect(asStaff.siblings.map((s) => s.studentId)).toEqual([SIBLING, OTHER_SIBLING]);
+  });
+
   it('deactivated family → { family: null, siblings: [] }', async () => {
     stubGetItemByKey(ddb, {
       [EntityKeyBuilder.family(FAMILY)]: makeFamily({ isActive: false }),
