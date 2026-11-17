@@ -19,6 +19,10 @@ import { PeopleAuditService } from '../common/services/people-audit.service';
 import { UsersService } from '../users/users.service';
 import { runAsJob } from '../common/job-scope';
 import { GuardianUnlinkedConsumer, isGuardianUnlinkedEvent, type UnlinkedOutcome } from './guardian-unlinked.consumer';
+import { IdentityOutbox } from '../common/services/identity-outbox';
+import { AuthService } from '../auth/auth.service';
+import { STAFF_ACCOUNT_EFFECTS, StaffAccountEffects, type StaffAccountEffectsPayload } from '../staff/staff-account-effects';
+import type { OutboxOutcome } from '@app/common-utils';
 import type { GlobalRole, RequestContext } from '../common/entities/base.entity';
 
 /**
@@ -52,7 +56,22 @@ export function createIdentityJobsHandler(deps: JobsDeps) {
 
   const unlinked = new GuardianUnlinkedConsumer(deps.getApp, env);
 
-  return async (event: unknown): Promise<IdentityJobResult | UnlinkedOutcome> => {
+  /** CORE-6.B04 — the scheduled identity outbox sweep: each item runs in its own tenant's job scope. */
+  async function sweepOutbox(): Promise<Record<OutboxOutcome, number>> {
+    const app = await deps.getApp();
+    const ddb = app.get(DynamoDBClientService, { strict: false });
+    const effects = new StaffAccountEffects(ddb, app.get(UsersService, { strict: false }), app.get(AuthService, { strict: false }));
+    const counts = await new IdentityOutbox(ddb).sweep({
+      [STAFF_ACCOUNT_EFFECTS]: (item) => runAsJob(item.tenantId, () => effects.apply(item.tenantId, item.payload as StaffAccountEffectsPayload, {
+        tenantId: item.tenantId, userId: (item.payload as StaffAccountEffectsPayload).actorUserId, email: '', globalRole: 'TenantAdmin', jwtToken: '',
+      })),
+    });
+    logger.log({ action: 'identity_job.outbox_sweep', ...counts });
+    return counts;
+  }
+
+  return async (event: unknown): Promise<IdentityJobResult | UnlinkedOutcome | Record<OutboxOutcome, number>> => {
+    if ((event as { outboxSweep?: boolean } | null)?.outboxSweep === true) return sweepOutbox();
     // CORE-5.B14 — the EventBridge rule delivers GuardianUnlinked here too.
     if (isGuardianUnlinkedEvent(event)) return unlinked.handle(event);
     if (!isProvisionJob(event)) return refused('MALFORMED_JOB', 400);

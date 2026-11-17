@@ -141,3 +141,40 @@ function recordOutboxAge(service: string, kind: string, seconds: number): void {
     // A metric must never fail delivery.
   }
 }
+
+/** The table calls an outbox store makes; both services' DynamoDB clients provide them. */
+export interface OutboxTableOps<C> {
+  getItem<T>(client: C, tenantId: string, entityKey: string): Promise<T | null>;
+  updateItem(client: C, tenantId: string, entityKey: string, expr: string, values: Record<string, unknown>, condition?: string, names?: Record<string, string>): Promise<unknown>;
+}
+
+/** An `OutboxStore` over a service table: the status and GSI15 move together. */
+export function tableOutboxStore<C>(ops: OutboxTableOps<C>, client: C): OutboxStore {
+  return {
+    get: (tenantId, key) => ops.getItem<OutboxItem>(client, tenantId, key),
+    markDelivered: async (item, at) => {
+      await ops.updateItem(client, item.tenantId, item.entityKey,
+        'SET #status = :s, deliveredAt = :at REMOVE gsi15pk, gsi15sk', { ':s': 'delivered', ':at': at }, undefined, { '#status': 'status' });
+    },
+    markRetry: async (item, attempts, nextAttemptAt, error) => {
+      await ops.updateItem(client, item.tenantId, item.entityKey,
+        'SET attempts = :a, nextAttemptAt = :n, gsi15sk = :n, lastError = :e', { ':a': attempts, ':n': nextAttemptAt, ':e': error.slice(0, 500) });
+    },
+    markDead: async (item, attempts, at, error) => {
+      await ops.updateItem(client, item.tenantId, item.entityKey,
+        'SET #status = :s, attempts = :a, deadAt = :at, lastError = :e REMOVE gsi15pk, gsi15sk',
+        { ':s': 'dead', ':a': attempts, ':at': at, ':e': error.slice(0, 500) }, undefined, { '#status': 'status' });
+    },
+  };
+}
+
+/** The GSI15 query for pending items whose next attempt is due, oldest first. */
+export function dueOutboxQuery(tableName: string, now: Date, limit: number) {
+  return {
+    TableName: tableName,
+    IndexName: 'GSI15',
+    KeyConditionExpression: 'gsi15pk = :pk AND gsi15sk <= :now',
+    ExpressionAttributeValues: { ':pk': OUTBOX_PENDING_PK, ':now': now.toISOString() },
+    Limit: limit,
+  };
+}
