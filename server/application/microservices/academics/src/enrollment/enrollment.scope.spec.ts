@@ -1,6 +1,6 @@
 /**
  * CORE-2.B02c: per-student enrollment reads use checkStudentInScope, which
- * (under studentReadScope) also checks the student's school for school-scope
+ * also checks the student's school for school-scope
  * roles. Out of scope keeps each read's answer: getEnrollment 404, history [].
  */
 import { NotFoundException } from '@nestjs/common';
