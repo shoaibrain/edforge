@@ -123,7 +123,8 @@ export class DynamoDBClientService implements OnApplicationShutdown {
   async getItem<T>(
     client: DynamoDBDocumentClient,
     tenantId: string,
-    entityKey: string
+    entityKey: string,
+    consistent = false,
   ): Promise<T | null> {
     const start = Date.now();
     this.logger.debug(`getItem: entityKey=${entityKey}`);
@@ -131,6 +132,7 @@ export class DynamoDBClientService implements OnApplicationShutdown {
       const result = await client.send(new GetCommand({
         TableName: this.tableName,
         Key: { tenantId, entityKey },
+        ...(consistent && { ConsistentRead: true }),
       }));
       const found = !!result.Item;
       this.logger.debug(`getItem: entityKey=${entityKey} found=${found} ${Date.now() - start}ms`);
