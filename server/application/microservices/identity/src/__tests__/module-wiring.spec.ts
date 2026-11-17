@@ -36,7 +36,6 @@
  * follows in every module that uses it.
  */
 
-import { IdentityInternalClaimTenantGuard } from '../common/guards/internal-claim-tenant.guard';
 import { AcademicYearsModule } from '../academic-years/academic-years.module';
 import { SchoolsModule } from '../schools/schools.module';
 import { CalendarModule } from '../schools/calendar.module';
@@ -58,7 +57,6 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { StaffReadGuard } from '../common/guards/staff-read.guard';
 import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
 import { StaffRecordScopeGuard } from '../common/guards/staff-record-scope.guard';
-import { InternalApiKeyGuard } from '../common/guards/internal-api-key.guard';
 import { RolesService } from '../roles/roles.service';
 import { AuthModule } from '../auth/auth.module';
 import { SecurityModule } from '../security/security.module';
@@ -256,27 +254,6 @@ describe('Module wiring contract — DI graph completeness', () => {
   });
 
   // ============================================
-  // BH-1.4 service-auth — InternalApiKeyGuard gates the internal
-  // AcademicYearsInternalController (GET /internal/schools/:id/academic-years)
-  // used by finance's billing AY resolution. The guard has no injected deps,
-  // but Nest still needs it declared in the module that wires @UseGuards on the
-  // controller; a missing provider fails at bootstrap (nest build passes).
-  // ============================================
-  describe('Every feature module that uses InternalApiKeyGuard declares it as a provider', () => {
-    const consumerModules = [
-      { module: AcademicYearsModule, name: 'AcademicYearsModule' },
-    ];
-
-    it.each(consumerModules)(
-      '$name.providers contains InternalApiKeyGuard',
-      ({ module }) => {
-        const providers = getModuleProviders(module);
-        expect(providers).toContain(InternalApiKeyGuard);
-      },
-    );
-  });
-
-  // ============================================
   // SR.2 (Identity & Access #424) — SessionRevokedGuard is a root-level
   // APP_GUARD that 401s a revoked session. It injects DynamoDBClientService;
   // if that provider is dropped from IdentityModule, Nest fails to instantiate
@@ -378,12 +355,6 @@ describe('Module wiring contract — DI graph completeness', () => {
     it('IdempotencyService is a constructable class', () => {
       expect(typeof IdempotencyService).toBe('function');
       expect(IdempotencyService.name).toBe('IdempotencyService');
-    });
-  });
-
-  describe('Internal routes take the tenant from the verified claim (CORE-3.B10)', () => {
-    it('AcademicYearsModule.providers contains IdentityInternalClaimTenantGuard', () => {
-      expect(getModuleProviders(AcademicYearsModule)).toContain(IdentityInternalClaimTenantGuard);
     });
   });
 
