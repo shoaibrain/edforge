@@ -67,7 +67,7 @@ import { IdempotentInterceptor } from './common/interceptors/idempotent.intercep
     // role. This is the primary signal source for parentPortalReach since the
     // parent portal's writes are all fee-payment flows on this service.
     { provide: APP_INTERCEPTOR, useClass: FeatureUsageInterceptor },
-    // CORE-9.B02 — a revoked identity session is refused here too (flag sessionRevoke).
+    // CORE-9.B02 — a revoked identity session is refused here too.
     { provide: APP_GUARD, useClass: RevokedSessionGuard },
     // Sprint 0.2 — IdempotentInterceptor is registered as a global
     // APP_INTERCEPTOR so the @Idempotent() decorator on opt-in routes

@@ -50,8 +50,7 @@ export interface SessionRevocationStore {
  * request: decode the bearer, ask the store, cache the answer per token for
  * a short window, refuse a revoked session with 401. Deliberately safe:
  * no bearer or an undecodable one passes (the auth guard rejects it), a
- * store error passes (a revoke gate must not cause an outage), and with
- * `enabled` returning false nothing is read.
+ * store error passes (a revoke gate must not cause an outage).
  */
 export class SessionRevocationGate {
   private readonly logger: Logger;
@@ -60,14 +59,13 @@ export class SessionRevocationGate {
 
   constructor(
     private readonly store: SessionRevocationStore,
-    private readonly opts: { name: string; enabled?: () => Promise<boolean>; ttlMs?: number; now?: () => number },
+    private readonly opts: { name: string; ttlMs?: number; now?: () => number },
   ) {
     this.logger = new Logger(opts.name);
   }
 
   async check(bearer: string): Promise<void> {
     if (!bearer) return;
-    if (this.opts.enabled && !(await this.opts.enabled())) return;
     const claims = revocationClaims(bearer);
     if (!claims) return;
     const now = (this.opts.now ?? Date.now)();

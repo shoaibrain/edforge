@@ -72,7 +72,7 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     // now this fired only on identity routes, so parent/student writes here
     // were invisible to adoption metrics.
     { provide: APP_INTERCEPTOR, useClass: FeatureUsageInterceptor },
-    // CORE-9.B02 — a revoked identity session is refused here too (flag sessionRevoke).
+    // CORE-9.B02 — a revoked identity session is refused here too.
     { provide: APP_GUARD, useClass: RevokedSessionGuard },
   ],
   exports: [DynamoDBClientService, IdentityClientService, AcademicsEventsService],

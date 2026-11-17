@@ -1,5 +1,5 @@
 /**
- * CORE-9.B01 (SEC-10): suspending a user with `sessionRevoke` on, against
+ * CORE-9.B01 (SEC-10): suspending a user, against
  * DynamoDB Local and the fake Cognito, through the real users and auth
  * services: the Cognito user is disabled and signed out everywhere, every
  * active session row is revoked, and an ACCESS_REVOKED audit row is written.
@@ -27,7 +27,6 @@ describe('revokeAccess (CORE-9.B01, DynamoDB Local + fake Cognito)', () => {
 
   beforeAll(async () => {
     process.env.COGNITO_USER_POOL_ID = 'pool-test';
-    process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { sessionRevoke: 'on' } });
     raw = localDynamoDB();
     await createCoreTable(raw, table);
     doc = documentClient(raw);
@@ -41,7 +40,6 @@ describe('revokeAccess (CORE-9.B01, DynamoDB Local + fake Cognito)', () => {
   }, 60000);
 
   afterAll(async () => {
-    delete process.env.CORE_FLAGS_JSON;
     cognito.restore();
     await deleteCoreTable(raw, table);
   });

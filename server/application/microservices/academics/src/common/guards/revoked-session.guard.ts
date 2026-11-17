@@ -2,7 +2,6 @@ import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
 import { SessionRevocationGate, sessionIdForOrigin, type RevocationClaims, type SessionRevocationStore } from '@app/auth';
-import { flag } from '@app/common-utils';
 
 /**
  * CORE-9.B02 (SEC-10) — academics refuses a request whose identity session
@@ -11,7 +10,6 @@ import { flag } from '@app/common-utils';
  * SESSION row (origin_jti, CORE-8.B08) in the identity table with the task
  * role, which already holds `dynamodb:GetItem` on that table (the archetype
  * reader's grant). A token without origin_jti has no row to read and passes.
- * Behind the academics flag `sessionRevoke` (default off).
  */
 export class IdentitySessionReader implements SessionRevocationStore {
   private doc?: DynamoDBDocumentClient;
@@ -35,7 +33,6 @@ export class IdentitySessionReader implements SessionRevocationStore {
 export class RevokedSessionGuard implements CanActivate {
   private readonly gate = new SessionRevocationGate(new IdentitySessionReader(), {
     name: RevokedSessionGuard.name,
-    enabled: async () => (await flag('academics', 'sessionRevoke')) === 'on',
   });
 
   async canActivate(context: ExecutionContext): Promise<boolean> {

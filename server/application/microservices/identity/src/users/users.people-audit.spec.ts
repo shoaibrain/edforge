@@ -36,6 +36,8 @@ describe('people audit rows for user writes (CORE-4.B12)', () => {
     const { users, audit } = setup();
     await users.updateUser(U, { status: 'suspended' } as never, ctx);
     expect(audit()).toEqual([
+      // CORE-9.B01 — the suspension ends the user's sessions (always, since 10.B99).
+      expect.objectContaining({ action: 'ACCESS_REVOKED', target: { type: 'USER', id: U }, after: { sessionsRevoked: 2 }, reason: 'user_suspended' }),
       expect.objectContaining({
         action: 'USER_DISABLED',
         actor: { userId: 'admin-user-id', kind: 'user' },
@@ -58,10 +60,11 @@ describe('people audit rows for user writes (CORE-4.B12)', () => {
     await users.deleteUser(U, ctx);
     expect(audit().map((r) => [r.action, r.target.type, r.reason])).toEqual([
       ['ROLE_DEACTIVATED', 'ROLE_ASSIGNMENT', 'User deactivated'],
+      ['ACCESS_REVOKED', 'USER', 'user_deleted'],
       ['USER_DEACTIVATED', 'USER', undefined],
     ]);
     await users.updateUser(U, { status: 'active' } as never, ctx);
-    expect(audit().slice(2).map((r) => [r.action, r.target.type])).toEqual([
+    expect(audit().slice(3).map((r) => [r.action, r.target.type])).toEqual([
       ['ROLE_REACTIVATED', 'ROLE_ASSIGNMENT'],
       ['USER_ENABLED', 'USER'],
     ]);
