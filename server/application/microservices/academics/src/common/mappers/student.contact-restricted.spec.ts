@@ -7,6 +7,7 @@
 import { createStudentDtoToEntity, studentEntityToDto, studentResponseForPortal } from './student.mapper';
 import { StudentsService } from '../../students/students.service';
 import type { Student } from '../entities/student.entity';
+import type { StudentResponseDto } from '@aibrains/shared-types';
 
 const restricted = {
   guardianId: 'g-1', relationship: 'father' as const, firstName: 'Ram', lastName: 'Rai', email: 'ram@example.test', phone: '9800000001',
@@ -62,7 +63,7 @@ describe('co-guardian contact restriction (CORE-11.B07)', () => {
         dynamoDBClient: { getClient: jest.fn().mockResolvedValue({}), getItem: jest.fn().mockResolvedValue(student) },
         dataScopeService: { resolveScope: jest.fn().mockResolvedValue({ type: scopeType, schoolId: student.primarySchoolId }), isStudentInScope: jest.fn().mockReturnValue(true) },
       });
-      return svc.getStudent(student.studentId, { tenantId: 't1', userId: 'mother-user', jwtToken: 'j', role: 'User' } as never);
+      return (await svc.getStudent(student.studentId, { tenantId: 't1', userId: 'mother-user', jwtToken: 'j', role: 'User' } as never)) as StudentResponseDto;
     };
     expect((await read('student')).guardians![0]).not.toHaveProperty('email');
     expect((await read('school')).guardians![0]).toHaveProperty('email', 'ram@example.test');
