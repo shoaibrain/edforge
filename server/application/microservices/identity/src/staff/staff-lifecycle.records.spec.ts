@@ -43,7 +43,7 @@ describe('staff lifecycle records (CORE-6.B05)', () => {
     expect(history[0]).toMatchObject({
       entityType: 'STAFF_EMPLOYMENT_HISTORY', previousStatus: 'active', newStatus: 'terminated', effectiveDate: '2026-11-17', reason: 'contract ended',
       staffName: 'Asha Rai', createdBy: 'admin-1',
-      effects: expect.arrayContaining([{ kind: 'remove_staff_grant', schoolId: 'A', role: 'Teacher' }, { kind: 'end_sessions', deferred: true }]),
+      effects: expect.arrayContaining([{ kind: 'remove_staff_grant', schoolId: 'A', role: 'Teacher' }, { kind: 'end_sessions' }]),
     });
 
     const audit = like('AUDIT#PEOPLE#', 'STAFF_EMPLOYMENT_CHANGED');

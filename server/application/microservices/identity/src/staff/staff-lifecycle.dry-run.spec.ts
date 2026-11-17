@@ -2,8 +2,8 @@
  * CORE-6.B02 — `PATCH /staff/:staffId/employment-status?dryRun=true` returns
  * the effect plan and writes nothing: the open assignments (STAFF_ASSIGNMENT
  * rows, and legacy embedded ones at schools without a row), the linked
- * user's live grants, account effects deferred while `lifecycleRevoke` is
- * off, and 409 for a transition the table refuses. TenantAdmin only.
+ * user's live grants, the account effects, and 409 for a transition the
+ * table refuses. TenantAdmin only.
  */
 import { ConflictException } from '@nestjs/common';
 import { createAccessHarness, PERSONAS, roleTable } from '../../../../test/access-harness';
@@ -49,9 +49,7 @@ const dto = (employmentStatus: string, effectiveDate = '2026-11-17') => ({ emplo
 const NOW = new Date('2026-11-17T10:00:00Z');
 
 describe('staff lifecycle dry run (CORE-6.B02)', () => {
-  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
-
-  it('terminate: open assignments (the row, and the legacy one with no row), staff grants removed, Parent kept; account effects deferred while lifecycleRevoke is off', async () => {
+  it('terminate: open assignments (the row, and the legacy one with no row), staff grants removed, Parent kept; sessions end (the login stays with Parent)', async () => {
     const { svc, ddb } = table();
     const plan = await svc.plan(STAFF, dto('terminated'), ctx, NOW);
     expect(plan).toEqual({
@@ -62,7 +60,7 @@ describe('staff lifecycle dry run (CORE-6.B02)', () => {
         { kind: 'remove_staff_grant', schoolId: 'A', role: 'Teacher' },
         { kind: 'remove_staff_grant', schoolId: 'D', role: 'Nurse' },
         { kind: 'keep_grant', schoolId: 'A', role: 'Parent', source: 'guardian' },
-        { kind: 'end_sessions', deferred: true },
+        { kind: 'end_sessions' },
       ],
     });
     expect(ddb.putItem).not.toHaveBeenCalled();
@@ -70,8 +68,7 @@ describe('staff lifecycle dry run (CORE-6.B02)', () => {
     expect(ddb.transactWrite).not.toHaveBeenCalled();
   });
 
-  it('with lifecycleRevoke on, account effects are not deferred', async () => {
-    process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { lifecycleRevoke: 'on' } });
+  it('suspend: sessions end and the login is disabled', async () => {
     const plan = await table().svc.plan(STAFF, dto('suspended'), ctx, NOW);
     expect(plan.effects).toEqual([{ kind: 'end_sessions' }, { kind: 'disable_login' }]);
   });
