@@ -41,7 +41,7 @@ describe('TenantLifecycleLambdas — C7.1/C7.2', () => {
       ACADEMICS_TABLE_NAME: 'edforge-academics-basic',
       FINANCE_TABLE_NAME: 'edforge-finance-basic',
     });
-    expect(deprov.Properties.Timeout).toBe(300);
+    expect(deprov.Properties.Timeout).toBe(600);
   });
 
   it('listens for the two request events on the SBT bus with the control-plane source', () => {
@@ -89,6 +89,26 @@ describe('TenantLifecycleLambdas — C7.1/C7.2', () => {
     expect(json).toContain('edforge-alerts-tenant-*');
     expect(json).toContain('edforge-provisioning-alerts');
     expect(json).toContain('stack/tenant-template-stack-basic/*');
+  });
+
+  it('CORE-13.B06: the deprovisioner may clear residue — claim users, analytics rows and tenant objects only', () => {
+    const policies = Object.values(t.findResources('AWS::IAM::Policy')) as Array<{ Properties: { PolicyDocument: { Statement: Array<{ Action: string | string[]; Resource: unknown; Condition?: unknown }> } } }>;
+    const statements = policies.flatMap((p) => p.Properties.PolicyDocument.Statement);
+    const has = (action: string) => statements.filter((s) => (Array.isArray(s.Action) ? s.Action : [s.Action]).includes(action));
+    expect(has('cognito-idp:ListUsers')).toHaveLength(1);
+    const json = JSON.stringify(statements);
+    expect(json).toContain('table/edforge-analytics');
+    expect(json).toContain('table/edforge-user-session-events');
+    const list = has('s3:ListBucketVersions');
+    expect(list).toHaveLength(1);
+    expect(list[0].Condition).toEqual({ StringLike: { 's3:prefix': ['tenants/*'] } });
+    const del = has('s3:DeleteObjectVersion');
+    expect(JSON.stringify(del[0].Resource)).toContain('/tenants/*');
+    t.hasResourceProperties('AWS::Lambda::Function', {
+      FunctionName: 'edforge-tenant-deprovisioner',
+      Timeout: 600,
+      Environment: { Variables: Match.objectLike({ ANALYTICS_TABLE_NAME: 'edforge-analytics', USER_SESSION_EVENTS_TABLE_NAME: 'edforge-user-session-events' }) },
+    });
   });
 
   it('sets the failure retry policy on both rule targets', () => {

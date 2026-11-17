@@ -74,12 +74,16 @@ export class TenantLifecycleLambdas extends Construct {
       },
     });
 
+    // CORE-13.B06 — analytics tables and PDF buckets have fixed, deterministic
+    // names (analytics-stack), so no cross-stack export is needed.
+    const analyticsTables = ['edforge-analytics', 'edforge-user-session-events'];
+    const tenantObjectBuckets = [`edforge-pdfs-${stack.account}-${stack.region}`, `edforge-pdf-assets-${stack.account}-${stack.region}`];
     this.deprovisioner = new lambdaNodejs.NodejsFunction(this, 'Deprovisioner', {
       functionName: TENANT_DEPROVISIONER_FUNCTION_NAME,
       runtime: lambda.Runtime.NODEJS_22_X,
       entry: path.join(__dirname, 'lambda/tenant-lifecycle/deprovisioner.ts'),
       handler: 'handler',
-      timeout: cdk.Duration.minutes(5),
+      timeout: cdk.Duration.minutes(10),
       memorySize: 512,
       logRetention: logs.RetentionDays.ONE_MONTH,
       description: 'Cost-redesign C7.2 — deprovisions a BASIC tenant on sbt_aws_offboardingRequest (default-deny for production) and emits sbt_aws_deprovisionSuccess.',
@@ -90,6 +94,9 @@ export class TenantLifecycleLambdas extends Construct {
         IDENTITY_TABLE_NAME: props.tableNames.identity,
         ACADEMICS_TABLE_NAME: props.tableNames.academics,
         FINANCE_TABLE_NAME: props.tableNames.finance,
+        ANALYTICS_TABLE_NAME: analyticsTables[0],
+        USER_SESSION_EVENTS_TABLE_NAME: analyticsTables[1],
+        TENANT_OBJECT_BUCKETS: tenantObjectBuckets.join(','),
       },
     });
 
@@ -119,7 +126,7 @@ export class TenantLifecycleLambdas extends Construct {
 
     this.deprovisioner.addToRolePolicy(
       new iam.PolicyStatement({
-        actions: ['cognito-idp:ListUsersInGroup', 'cognito-idp:AdminDeleteUser', 'cognito-idp:DeleteGroup'],
+        actions: ['cognito-idp:ListUsersInGroup', 'cognito-idp:ListUsers', 'cognito-idp:AdminDeleteUser', 'cognito-idp:DeleteGroup'],
         resources: [userPools],
       }),
     );
@@ -128,6 +135,20 @@ export class TenantLifecycleLambdas extends Construct {
       new iam.PolicyStatement({
         actions: ['dynamodb:Query', 'dynamodb:BatchWriteItem'],
         resources: [props.tableNames.identity, props.tableNames.academics, props.tableNames.finance].map(tableArn),
+      }),
+    );
+    this.deprovisioner.addToRolePolicy(new iam.PolicyStatement({ actions: ['dynamodb:Query', 'dynamodb:BatchWriteItem'], resources: analyticsTables.map(tableArn) }));
+    this.deprovisioner.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:ListBucketVersions'],
+        resources: tenantObjectBuckets.map((b) => `arn:${stack.partition}:s3:::${b}`),
+        conditions: { StringLike: { 's3:prefix': ['tenants/*'] } },
+      }),
+    );
+    this.deprovisioner.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:DeleteObject', 's3:DeleteObjectVersion'],
+        resources: tenantObjectBuckets.map((b) => `arn:${stack.partition}:s3:::${b}/tenants/*`),
       }),
     );
     this.deprovisioner.addToRolePolicy(new iam.PolicyStatement({ actions: ['sns:DeleteTopic'], resources: [tenantAlertTopicArns] }));
