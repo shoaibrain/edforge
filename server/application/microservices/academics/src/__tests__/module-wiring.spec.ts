@@ -44,6 +44,8 @@ import { ExternalExamsModule } from '../external-exams/external-exams.module';
 import { BoardExamsModule } from '../board-exams/board-exams.module';
 import { FamiliesModule } from '../families/families.module';
 import { FamilyGroupsFlagGuard } from '../families/family-groups-flag.guard';
+import { FamiliesStaffOnlyGuard } from '../families/families-staff-only.guard';
+import { DataScopeService } from '../common/services/data-scope.service';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
@@ -291,6 +293,14 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       );
       expect(provNames).toContain('FamiliesService');
       expect(providers).toContain(FamilyGroupsFlagGuard);
+    });
+
+    it('FamiliesModule.providers includes FamiliesStaffOnlyGuard and its DI graph (CORE-1.B03)', () => {
+      const providers = getModuleProviders(FamiliesModule);
+      expect(providers).toContain(FamiliesStaffOnlyGuard);
+      expect(providers).toContain(DataScopeService);
+      expect(providers).toContain(IdentityClientService);
+      expect(providers).toContain(DynamoDBClientService);
     });
 
     it('FamiliesModule registers both controllers (school-scoped + student view)', () => {

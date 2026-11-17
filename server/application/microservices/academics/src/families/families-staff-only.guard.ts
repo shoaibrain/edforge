@@ -1,0 +1,80 @@
+import { CanActivate, ExecutionContext, ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { flag, flaggedRefusal } from '@app/common-utils';
+import { IdentityClientService } from '../common/services/identity-client.service';
+import { DataScopeService } from '../common/services/data-scope.service';
+import { RequestContext } from '../common/entities';
+
+/** Roles that may read a school's family groups (SEC-05, CORE-1.B03). */
+const FAMILY_STAFF_ROLES = new Set(['Principal', 'VicePrincipal', 'Staff', 'Accountant']);
+/** Roles that may read one student's family when the student is in their scope. */
+const SCOPED_FAMILY_ROLES = new Set(['Teacher', 'Counselor', 'Nurse']);
+
+export const FAMILIES_STAFF_ONLY_METRIC = 'FamiliesStaffOnlyRefusal';
+
+/**
+ * Flag `familiesStaffOnly` (academics). Runs after PermissionGuard, so the
+ * caller already holds `students:view` at the school; this narrows the family
+ * routes to staff leaders, plus in-scope Teachers/Counselors/Nurses on
+ * `GET /academics/students/:studentId/family`. Parent and Student are refused
+ * until the own-family view (S11).
+ */
+@Injectable()
+export class FamiliesStaffOnlyGuard implements CanActivate {
+  private readonly logger = new Logger(FamiliesStaffOnlyGuard.name);
+
+  constructor(
+    private readonly identityClient: IdentityClientService,
+    private readonly dataScope: DataScopeService,
+  ) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const mode = await flag('academics', 'familiesStaffOnly');
+    if (mode === 'off') return true;
+
+    const req = context.switchToHttp().getRequest();
+    const user = req.user;
+    if (user?.globalRole === 'TenantAdmin') return true;
+
+    const schoolId: string | undefined = req.params?.schoolId || req.query?.schoolId;
+    const studentId: string | undefined = req.params?.studentId;
+    const httpContext = {
+      tenantId: user.tenantId,
+      userId: user.userId,
+      jwtToken: req.headers?.authorization?.replace('Bearer ', '') || '',
+      userRole: user.globalRole,
+    };
+    let role: string | undefined;
+    let allowed = false;
+    try {
+      role = schoolId
+        ? (await this.identityClient.getUserRole(user.userId, schoolId, httpContext, user.email, user.emailVerified))?.role
+        : undefined;
+      allowed = !!role && FAMILY_STAFF_ROLES.has(role);
+      if (!allowed && role && studentId && SCOPED_FAMILY_ROLES.has(role)) {
+        const requestContext: RequestContext = {
+          userId: user.userId,
+          tenantId: user.tenantId,
+          email: user.email,
+          emailVerified: user.emailVerified,
+          role: user.globalRole,
+          jwtToken: httpContext.jwtToken,
+        };
+        const scope = await this.dataScope.resolveScope(user.userId, schoolId!, requestContext);
+        allowed = this.dataScope.isStudentInScope(scope, studentId);
+      }
+    } catch (error) {
+      // Undecidable: warn lets the request through (old behaviour), enforce refuses.
+      this.logger.warn(`familiesStaffOnly=${mode}: could not resolve the caller's role (${(error as Error).message})`);
+    }
+    if (allowed) return true;
+
+    const refuse = flaggedRefusal(mode, FAMILIES_STAFF_ONLY_METRIC, { Role: role ?? 'none', Route: studentId ? 'student-family' : 'school-families' });
+    this.logger.warn(
+      `familiesStaffOnly=${mode}: ${refuse ? 'refused' : 'would refuse'} role=${role ?? 'none'} userId=${user.userId} schoolId=${schoolId}`,
+    );
+    if (refuse) {
+      throw new ForbiddenException({ code: 'FAMILIES_STAFF_ONLY', message: 'Family details are visible to school staff' });
+    }
+    return true;
+  }
+}
