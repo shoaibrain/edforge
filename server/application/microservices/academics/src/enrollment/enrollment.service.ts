@@ -50,6 +50,7 @@ import {
   matchesSearch, queryMatches, recordCoreMetric, searchTerm,
 } from '@app/common-utils';
 import { accessExpiryItem, transferAccessItems } from '../students/portal-access-lifecycle';
+import { readYearEnrollments, summariseEnrollments } from './enrollment-counts';
 
 @Injectable()
 export class EnrollmentService {
@@ -1045,63 +1046,10 @@ export class EnrollmentService {
   ): Promise<EnrollmentSummaryDto> {
     this.logger.debug(`getEnrollmentSummary: entry, schoolId=${schoolId}, yearId=${academicYearId}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-
-    const result = await this.dynamoDBClient.queryGSI<Enrollment>(
-      client,
-      'GSI1',
-      GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-      `ENROLLMENT#${academicYearId}`,
-      'begins_with',
-      'entityType = :entityType',
-      { ':entityType': 'ENROLLMENT' },
-      undefined,
-      1000  // Get all enrollments
-    );
-
-    const byGradeLevel: Record<string, number> = {};
-    const byStatus: Record<string, number> = {
-      enrolled: 0,
-      pending: 0,
-      withdrawn: 0,
-      graduated: 0,
-      transferred: 0,
-    };
-
-    // Calculate recent enrollments/withdrawals (last 30 days)
-    const thirtyDaysAgo = new Date();
-    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-    const thirtyDaysAgoStr = thirtyDaysAgo.toISOString().split('T')[0];
-    let recentEnrollments = 0;
-    let recentWithdrawals = 0;
-
-    for (const enrollment of result.items) {
-      // Count by grade level (only enrolled)
-      if (enrollment.status === 'enrolled') {
-        byGradeLevel[enrollment.gradeLevel] = (byGradeLevel[enrollment.gradeLevel] || 0) + 1;
-        // Check for recent enrollment
-        if (enrollment.enrollmentDate >= thirtyDaysAgoStr) {
-          recentEnrollments++;
-        }
-      }
-      // Count by status
-      byStatus[enrollment.status] = (byStatus[enrollment.status] || 0) + 1;
-      
-      // Check for recent withdrawal
-      if (enrollment.status === 'withdrawn' && enrollment.withdrawalDate && enrollment.withdrawalDate >= thirtyDaysAgoStr) {
-        recentWithdrawals++;
-      }
-    }
-
-    this.logger.debug(`getEnrollmentSummary: totalEnrolled=${byStatus.enrolled}, totalRecords=${result.items.length}, recentEnrollments=${recentEnrollments}, recentWithdrawals=${recentWithdrawals}`);
-    return {
-      schoolId,
-      academicYearId,
-      totalEnrolled: byStatus.enrolled,
-      byGradeLevel,
-      byStatus,
-      recentEnrollments,
-      recentWithdrawals,
-    };
+    // CORE-12.B01 — the same definition the dashboard overview uses.
+    const counts = summariseEnrollments(await readYearEnrollments(this.dynamoDBClient, client, context.tenantId, schoolId, academicYearId));
+    this.logger.debug(`getEnrollmentSummary: totalEnrolled=${counts.totalEnrolled}, recentEnrollments=${counts.recentEnrollments}, recentWithdrawals=${counts.recentWithdrawals}`);
+    return { schoolId, academicYearId, ...counts };
   }
 
   /**
