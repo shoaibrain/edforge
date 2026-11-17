@@ -70,6 +70,7 @@ interface TenantTemplateStackProps extends cdk.StackProps {
   sesConfigurationSetName?: string;
   /** CORE-9.B03 — access and ID token lifetime in minutes (POL-09); unset keeps Cognito's default. */
   tokenValidityMinutes?: number;
+  tenantAdminMfaRequiredFrom?: string;
 }
 
 /**
@@ -129,6 +130,7 @@ export class TenantTemplateStack extends cdk.Stack {
       // with tenantName !== tier, revisit this AND the academics grant together
       // (both share the coupling). Best-effort write, so a miss silently no-ops.
       identityTableName: `edforge-identity-${props.tier.toLowerCase()}`,
+      tenantAdminMfaRequiredFrom: props.tenantAdminMfaRequiredFrom,
     });
 
     // Configuration values with clear defaults
