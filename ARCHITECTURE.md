@@ -269,6 +269,141 @@ that fail every consumer, with CloudWatch alarms on DLQ depth.
 
 ---
 
+## Identity and access (IAM)
+
+The Platform Core epic (CORE-0 … CORE-13) settled how people, roles and
+access work. This section is the map; the code paths are named so they can
+be followed.
+
+### Who a caller is
+
+- **Sign-in.** One Cognito user pool serves all BASIC tenants. A user
+  belongs to a tenant through the `custom:tenantId` claim and the
+  tenant's Cognito group. The API Gateway authorizer checks the token, and
+  can also check the tenant claim (`CDK_PARAM_AUTH_CLAIM_CHECK`). The
+  services read the tenant only from the verified token, never from a
+  request body.
+- **Global role.** Each USER row carries one global role: `TenantAdmin` or
+  `TenantUser`. A TenantAdmin cannot remove the last TenantAdmin who can
+  sign in (`UsersService.assertAdminRemains`), and cannot deactivate their
+  own account.
+- **School roles.** Each school a user works at has a ROLE row,
+  `USER#<userId>#ROLE#<schoolId>`.
+  - The row is defined by `grants[]`, a list of
+    `{ role, source, sourceId, grantedBy, grantedAt }`. The source is one
+    of `admin`, `staff`, `guardian`, `student` or `legacy`.
+  - `role` (the most senior) and `roles[]` are derived from the grants
+    (`rolesFromGrants`). Each writer owns only its own grants, so a
+    Teacher who is also a parent keeps both roles.
+- **Role context.** A user with several roles picks one per request with
+  the `X-Role-Context` header (`common/role-context.ts`).
+
+### Who writes grants
+
+| Source | Writer | Trigger |
+|---|---|---|
+| `staff` | `RoleSyncService.syncRoleAssignment` | a STAFF_ASSIGNMENT row created, changed or ended (the rows are the only source of a staff member's schools; the staff row's `schoolAssignments` is a copy) |
+| `guardian` | identity jobs function | academics links a guardian (outbox `PROVISION_GUARDIAN_PORTAL`) or unlinks one (`GuardianUnlinked`) |
+| `student` | `UsersService` (student account), called by academics with the internal key | an explicit student login (`POST /academics/students/:id/account`) |
+| `admin` | `RolesService` | an admin grant, within `assertCanDelegate` |
+
+Every grant change writes a people-audit row (`AUDIT#PEOPLE#…`), naming the
+actor (a person, or `system:*`). The user timeline reads these rows
+(`GET /users/:id/timeline`).
+
+### What a role may read
+
+- **Academics data scope.** Reads in academics resolve a scope
+  (`DataScopeService`) and refuse anything outside it:
+  - `school` for school-wide staff;
+  - `section` for a Teacher's sections;
+  - `student` for a guardian's linked children, read from the
+    `GUARDIAN_LINK#<userId>#<studentId>` rows, and for a student's own
+    record.
+- **After a transfer.** The school a student left reads only the
+  historical view (identity and its own enrollments).
+- **Families.** Guardians may see their own family when that is turned on.
+- **Staff records.** Reads go through `StaffReadScopeService`: school-wide
+  roles see their schools' staff, and others see only themselves.
+- **Writes.** A write binds the student to the school it names
+  (`student-school-binding.ts`). Cross-service calls use the internal key
+  together with a tenant claim.
+
+### Account and access lifecycle
+
+- **Accounts.** Accounts are invited, not handed a password
+  (`inviteOnlyAccounts`). An invitation's history and the account status
+  (`accountStatusOf`) are read, not guessed.
+- **Staff lifecycle.** A staff status change (terminate, suspend, rehire)
+  runs `StaffLifecycleService`. It ends the matching assignments and staff
+  grants, ends sessions, demotes a TenantAdmin, and disables the login
+  unless another grant remains. A transition with an effective date is
+  scheduled through the identity outbox.
+- **Revocation.** Revoking access revokes every session
+  (`UsersService.revokeAccess`). All three services check the session on
+  each request (`SessionRevocationGate`, `revoked-session.guard.ts`).
+- **Portal access follows the student.** A transfer moves the guardians'
+  and the student's grants to the new school. A withdrawal or graduation
+  ends them when the POL-05 window closes (`portal-access-lifecycle.ts`).
+- **Tenant lifecycle.** The control-plane provisioner creates the tenant
+  admin, the group and the alert topic. The deprovisioner removes the
+  group's users, users carrying the tenant's claim outside the group, the
+  three service partitions, the tenant's analytics rows, the
+  `tenants/<tid>/` objects and the topic. Both refuse a production tenant
+  unless that is confirmed.
+
+### Cross-service events
+
+All of these events are signed with the shared job key (`signDetail`,
+`JOB_CONTEXT_KEY`). Each one is written to an outbox in the same
+transaction as the change it reports, then published by the outbox sweep;
+a rejected publish is retried.
+
+| Event | From → to | Effect |
+|---|---|---|
+| `GuardianUnlinked` | academics → identity jobs | ends that guardian grant |
+| `PortalAccessChanged` | academics → identity jobs | grants the role at the new school, ends it at the old one |
+| `StaffStatusChanged` | identity → bus | lets consumers follow staff status changes |
+| `UserEmailChanged` | identity → academics worker | updates the guardian copies of a changed sign-in email |
+
+### Integrity guards
+
+- **Optimistic concurrency.** USER, ROLE, STAFF and STUDENT updates
+  condition on the version they read, and return 409 `VERSION_CONFLICT`
+  (flag `versionCheck`).
+- **Opaque cursors.** Pagination cursors leave the services sealed
+  (`OpaqueCursorInterceptor`, AES-256-GCM bound to the tenant, key
+  `CURSOR_KEY`). A changed cursor, a raw one, or another tenant's is 400.
+- **Normalised emails.** Emails are stored trimmed and lower-cased
+  (`normaliseEmail`). A verified Cognito email change follows to the USER
+  and STAFF rows and to guardian copies.
+- **Complete reads.** Reads that must see every row page through the
+  partition (`queryEveryPage`).
+
+### Runtime flags
+
+Tightenings ship behind `flag(service, key)` (`@app/common-utils`), read
+from the SSM parameter `/edforge/core-flags/<service>`. The default is off.
+`CORE_FLAGS_JSON` replaces SSM in local runs and tests. A flag is removed
+once it has run `on` in production. The live flags are listed in the Core
+implementation ledger on the epic tracker.
+
+### Reconciliation and repair
+
+- **Reconciliation.** `scripts/operations/core-iam-reconcile.ts` counts the
+  drift that the audit found (R1–R6, R8, R12), read-only and without
+  identifiers in its output.
+- **Nightly run.** The reconcile function publishes one
+  `ReconcileFindings` metric per check, plus an increase count
+  (`core-reconcile/`).
+- **Repairs.** Repairs work from a reviewed reconcile CSV, are dry runs by
+  default, and need `--apply --confirm <tenant name>`:
+  - `core-staff-lifecycle-repair.ts` (R3/R6);
+  - `core-staff-assignment-repair.ts` (R8);
+  - `core-role-grant-repair.ts` (collapsed role rows).
+
+---
+
 ## Frontends
 
 ### AdminWeb (`client/AdminWeb/`)
