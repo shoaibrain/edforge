@@ -3,8 +3,8 @@ import { InternalApiKeyGuard } from './internal-api-key.guard';
 
 /**
  * R1.9 / FIN.6 — the internal (service-to-service) API-key guard on internal routes. Pins the current single-key behavior: unconfigured →
- * 401, missing/wrong/wrong-length key → 401, correct key → pass. CORE-1.B11
- * adds the one-release dual key: `INTERNAL_API_KEY` or `INTERNAL_API_KEY_PREVIOUS`.
+ * 401, missing/wrong/wrong-length key → 401, correct key → pass.
+ * The one-release previous key (CORE-1.B11) is no longer accepted (CORE-3.B12).
  */
 const KEY = 'super-secret-key-123'; // 20 chars
 const ctxFor = (headers: Record<string, unknown>): ExecutionContext =>
@@ -18,19 +18,18 @@ describe('InternalApiKeyGuard (academics)', () => {
     delete process.env.INTERNAL_API_KEY_PREVIOUS;
   });
 
-  it('accepts either the current or the previous key, and nothing else (CORE-1.B11)', () => {
+  it('rejects the previous key, which is no longer accepted (CORE-3.B12)', () => {
     process.env.INTERNAL_API_KEY = KEY;
     process.env.INTERNAL_API_KEY_PREVIOUS = 'old-derived-key-abcd';
     const guard = new InternalApiKeyGuard();
     expect(guard.canActivate(ctxFor({ 'x-internal-api-key': KEY }))).toBe(true);
-    expect(guard.canActivate(ctxFor({ 'x-internal-api-key': 'old-derived-key-abcd' }))).toBe(true);
-    expect(() => guard.canActivate(ctxFor({ 'x-internal-api-key': 'old-derived-key-abce' }))).toThrow(UnauthorizedException);
+    expect(() => guard.canActivate(ctxFor({ 'x-internal-api-key': 'old-derived-key-abcd' }))).toThrow(UnauthorizedException);
   });
 
-  it('a previous key alone still authenticates (the window where the new key has not reached this function)', () => {
+  it('a previous key alone does not configure the guard', () => {
     delete process.env.INTERNAL_API_KEY;
     process.env.INTERNAL_API_KEY_PREVIOUS = 'old-derived-key-abcd';
-    expect(new InternalApiKeyGuard().canActivate(ctxFor({ 'x-internal-api-key': 'old-derived-key-abcd' }))).toBe(true);
+    expect(() => new InternalApiKeyGuard().canActivate(ctxFor({ 'x-internal-api-key': 'old-derived-key-abcd' }))).toThrow(UnauthorizedException);
   });
 
   it('throws when no internal API key is configured (fail-closed)', () => {
