@@ -19,6 +19,9 @@ import {
   HttpCode,
   HttpStatus,
   ForbiddenException,
+  BadRequestException,
+  ConflictException,
+  Headers,
 } from '@nestjs/common';
 import { Request } from 'express';
 import { UsersService } from './users.service';
@@ -48,6 +51,7 @@ import type {
 import { RequestContext } from '../common/entities';
 import { RequireGlobalRole } from '../common/decorators/require-global-role.decorator';
 import { GlobalRoleGuard } from '../common/guards/global-role.guard';
+import { IdempotencyConflictError, IdempotencyService } from '../common/services/idempotency.service';
 
 @Controller('users')
 @UseGuards(JwtAuthGuard)
@@ -56,6 +60,7 @@ export class UsersController {
     private readonly usersService: UsersService,
     private readonly authService: AuthService,
     private readonly rolesService: RolesService,
+    private readonly idempotency: IdempotencyService,
   ) {}
 
   /**
@@ -68,10 +73,30 @@ export class UsersController {
   async createUser(
     @Body() createUserDto: CreateUserDtoZ,
     @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request
+    @Req() req: Request,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ): Promise<UserResponseDto> {
     const context = this.buildContext(tenant, req);
-    return this.usersService.createUser(createUserDto, context);
+    if (!idempotencyKey) return this.usersService.createUser(createUserDto, context);
+    // CORE-8.B06 (DATA-04) — a retry with the same key and body gets the first response.
+    let key: string;
+    try {
+      key = this.idempotency.validateKey(idempotencyKey);
+    } catch (err: unknown) {
+      throw new BadRequestException({ code: 'INVALID_IDEMPOTENCY_KEY', message: (err as Error).message });
+    }
+    try {
+      const { value } = await this.idempotency.runOnce(context, {
+        idempotencyKey: key,
+        requestSignature: 'POST /users',
+        requestBody: createUserDto,
+        executor: () => this.usersService.createUser(createUserDto, context),
+      });
+      return value;
+    } catch (err: unknown) {
+      if (err instanceof IdempotencyConflictError) throw new ConflictException({ code: err.errorCode, message: err.message });
+      throw err;
+    }
   }
 
   /**

@@ -14,6 +14,7 @@ import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
 import { AuthService } from '../auth/auth.service';
 import { RolesService } from '../roles/roles.service';
+import { IdempotencyService } from '../common/services/idempotency.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantContext } from '@app/auth';
 import {
@@ -99,6 +100,7 @@ describe('UsersController — GET /users/me', () => {
         { provide: UsersService, useValue: mockUsersService },
         { provide: AuthService, useValue: mockAuthService },
         { provide: RolesService, useValue: mockRolesService },
+        { provide: IdempotencyService, useValue: {} },
       ],
     })
       .overrideGuard(JwtAuthGuard)
