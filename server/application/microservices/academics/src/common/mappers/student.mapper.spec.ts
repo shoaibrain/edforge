@@ -405,6 +405,7 @@ const piiGuardian = {
   alternatePhone: '9811111111',
   isPrimary: true,
   hasPortalAccess: true,
+  userId: 'portal-user-1',
   canPickup: true,
   address: { street1: 'Bhaktapur-4', city: 'Bhaktapur', state: 'Bagmati', country: 'NPL' },
   employer: 'ACME',
