@@ -26,6 +26,7 @@ import { FinanceReconciliation, parseTenantList } from "../finance-reconciliatio
 import { FinanceErrorRateAlarm } from "./finance-alarms";
 import { CoreIamAlarm } from "./core-iam-alarm";
 import { CoreReconcile } from "../core-reconcile/core-reconcile";
+import type { AuthClaimCheck } from "../utilities/auth-claim-check";
 import * as lambdaEventSources from "aws-cdk-lib/aws-lambda-event-sources";
 import { withApiBServiceUrls } from "../utilities/service-urls";
 import { API_B_URL_EXPORT, serviceFunctionName } from "../utilities/function-names";
@@ -73,6 +74,7 @@ interface TenantTemplateStackProps extends cdk.StackProps {
   /** CORE-9.B03 — access and ID token lifetime in minutes (POL-09); unset keeps Cognito's default. */
   tokenValidityMinutes?: number;
   tenantAdminMfaRequiredFrom?: string;
+  authClaimCheck?: AuthClaimCheck;
 }
 
 /**
@@ -213,7 +215,7 @@ export class TenantTemplateStack extends cdk.Stack {
             environment: withApiBServiceUrls(
               apiFunctionEnvironment(
                 {
-                  ...defaultServiceEnvironment(this, identityProvider.identityDetails),
+                  ...defaultServiceEnvironment(this, identityProvider.identityDetails, props.authClaimCheck),
                   ...(info.environment as unknown as Record<string, string>),
                   // Nest's enableCors reads CORS_ORIGINS; the containers never needed it
                   // (the frontend reaches API-A same-origin), a function on API-B does.
@@ -270,7 +272,7 @@ export class TenantTemplateStack extends cdk.Stack {
               tier: props.tier,
               assetPath: this.lambdaAssetPath(info.name),
               environment: {
-                ...defaultServiceEnvironment(this, identityProvider.identityDetails),
+                ...defaultServiceEnvironment(this, identityProvider.identityDetails, props.authClaimCheck),
                 ...(info.environment as unknown as Record<string, string>),
                 JOB_CONTEXT_KEY: jobContextKey["<JOB_CONTEXT_KEY>"],
               },
@@ -315,7 +317,7 @@ export class TenantTemplateStack extends cdk.Stack {
               assetPath: this.lambdaAssetPath(info.name),
               environment: workerFunctionEnvironment(withApiBServiceUrls(
                 {
-                  ...defaultServiceEnvironment(this, identityProvider.identityDetails),
+                  ...defaultServiceEnvironment(this, identityProvider.identityDetails, props.authClaimCheck),
                   ...(info.environment as unknown as Record<string, string>),
                   ACADEMICS_JOBS_QUEUE_URL: jobs.queue.queueUrl,
                 },
@@ -358,7 +360,7 @@ export class TenantTemplateStack extends cdk.Stack {
               assetPath: this.lambdaAssetPath(info.name),
               environment: scheduledFunctionEnvironment(withApiBServiceUrls(
                 {
-                  ...defaultServiceEnvironment(this, identityProvider.identityDetails),
+                  ...defaultServiceEnvironment(this, identityProvider.identityDetails, props.authClaimCheck),
                   ...(info.environment as unknown as Record<string, string>),
                 },
                 cdk.Fn.importValue(API_B_URL_EXPORT),
@@ -406,7 +408,7 @@ export class TenantTemplateStack extends cdk.Stack {
               assetPath: this.lambdaAssetPath(info.name),
               environment: workerFunctionEnvironment(withApiBServiceUrls(
                 {
-                  ...defaultServiceEnvironment(this, identityProvider.identityDetails),
+                  ...defaultServiceEnvironment(this, identityProvider.identityDetails, props.authClaimCheck),
                   ...(info.environment as unknown as Record<string, string>),
                   FINANCE_JOBS_QUEUE_URL: jobs.queue.queueUrl,
                 },
