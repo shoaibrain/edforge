@@ -22,6 +22,8 @@ import {
   StudentProfileResponseDto,
   GuardianDto,
   GuardianListItemDto,
+  GuardianResponseDto,
+  GuardianLinkStatus,
   EmergencyContactDto,
   MedicalInfoDto,
   StudentContactInfoDto,
@@ -341,7 +343,28 @@ export function updateStudentDtoToEntity(dto: UpdateStudentDto): Partial<Student
 // Sub-entity Mappers
 // ============================================
 
-function mapGuardianEntityToDto(entity: EntityGuardian): GuardianDto {
+/**
+ * CORE-5.B09 (GP-07) — the guardian's portal link as the response states it,
+ * from the stored record, never from the client's request: `linked` or
+ * `invited` when an account is linked; `failed` with its code when
+ * provisioning was refused; `missing` when access was asked for (or the
+ * legacy flag says so) but no account is linked; absent when no portal
+ * access was ever asked for. `hasPortalAccess` is true exactly when an
+ * account is linked. The linked user id itself is never returned.
+ */
+export function guardianLinkFields(entity: EntityGuardian): Pick<GuardianResponseDto, 'hasPortalAccess' | 'linkStatus' | 'linkFailureCode'> {
+  if (entity.userId) {
+    const linkStatus: GuardianLinkStatus = entity.linkStatus === 'invited' ? 'invited' : 'linked';
+    return { hasPortalAccess: true, linkStatus };
+  }
+  if (entity.linkStatus === 'failed') {
+    return { hasPortalAccess: false, linkStatus: 'failed', ...(entity.linkFailureCode && { linkFailureCode: entity.linkFailureCode }) };
+  }
+  if (entity.portalIntent || entity.hasPortalAccess) return { hasPortalAccess: false, linkStatus: 'missing' };
+  return { hasPortalAccess: false };
+}
+
+function mapGuardianEntityToDto(entity: EntityGuardian): GuardianResponseDto {
   return {
     guardianId: entity.guardianId,
     relationship: entity.relationship as any, // Compatible enum
@@ -352,11 +375,11 @@ function mapGuardianEntityToDto(entity: EntityGuardian): GuardianDto {
     phoneType: entity.phoneType,
     alternatePhone: entity.alternatePhone,
     isPrimary: entity.isPrimary,
-    hasPortalAccess: entity.hasPortalAccess,
     canPickup: entity.canPickup,
     address: entity.address,
     employer: entity.employer,
     occupation: entity.occupation,
+    ...guardianLinkFields(entity),
   };
 }
 
@@ -370,8 +393,8 @@ function mapGuardianEntityToListItem(entity: EntityGuardian): GuardianListItemDt
     firstName: entity.firstName,
     lastName: entity.lastName,
     isPrimary: entity.isPrimary,
-    hasPortalAccess: entity.hasPortalAccess,
     canPickup: entity.canPickup,
+    ...guardianLinkFields(entity),
   };
 }
 
