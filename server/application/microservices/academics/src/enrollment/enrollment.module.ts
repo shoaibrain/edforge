@@ -16,10 +16,12 @@ import { EnrollmentExportGuard } from './enrollment-export.guard';
 import { AuthModule } from '@app/auth';
 import { HttpClientModule } from '@app/http-client';
 
+import { AcademicsInternalClaimTenantGuard } from '../common/guards/internal-claim-tenant.guard';
+
 @Module({
   imports: [AuthModule, HttpClientModule],
   controllers: [EnrollmentController, StudentSchoolAssociationController, EnrollmentTypesInternalController],
-  providers: [EnrollmentService, DynamoDBClientService, IdentityClientService, DataScopeService, AcademicsEventsService, PermissionGuard, EnrollmentExportGuard],
+  providers: [EnrollmentService, DynamoDBClientService, IdentityClientService, DataScopeService, AcademicsEventsService, PermissionGuard, EnrollmentExportGuard, AcademicsInternalClaimTenantGuard],
   exports: [EnrollmentService],
 })
 export class EnrollmentModule {}

@@ -33,6 +33,8 @@
  * dependency declared in its OWN module's providers.
  */
 
+import { AuthModule } from '@app/auth';
+import { FinanceInternalClaimTenantGuard } from '../common/guards/internal-claim-tenant.guard';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import { FinanceModule } from '../finance.module';
 import { AgreementsModule } from '../agreements/agreements.module';
@@ -1086,6 +1088,13 @@ describe('Finance module wiring — DI graph completeness', () => {
     it('PaymentsSummaryService injects exactly those two', () => {
       const deps: any[] = Reflect.getMetadata('design:paramtypes', PaymentsSummaryService) ?? [];
       expect(deps).toEqual([DynamoDBClientService, IdentityClientService]);
+    });
+  });
+
+  describe('Internal routes take the tenant from the verified claim (CORE-3.B10)', () => {
+    it('EnrollmentWebhookModule.providers contains FinanceInternalClaimTenantGuard and imports AuthModule', () => {
+      expect(getModuleProviders(EnrollmentWebhookModule)).toContain(FinanceInternalClaimTenantGuard);
+      expect(Reflect.getMetadata('imports', EnrollmentWebhookModule)).toContain(AuthModule);
     });
   });
 });
