@@ -34,6 +34,10 @@ export class LifecycleTable extends MemoryRoleTable {
     if (cond === 'employmentStatus = :from' && current?.employmentStatus !== values[':from']) {
       throw Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' });
     }
+    // CORE-8.B07 — an update only of a row that exists.
+    if (cond === 'attribute_exists(entityType)' && !current?.entityType) {
+      throw Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' });
+    }
     // CORE-7.B01 — a staff↔user link: the row exists and the field is unset or already this value.
     const link = /^attribute_exists\(entityKey\) AND \(attribute_not_exists\((\w+)\) OR \1 = :\1\)$/.exec(cond ?? '');
     if (link && (!current || (current[link[1]] !== undefined && current[link[1]] !== values[`:${link[1]}`]))) {
