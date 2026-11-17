@@ -11,9 +11,6 @@ import type { Guardian } from '../common/entities/student.entity';
  */
 export const PROVISION_GUARDIAN_PORTAL = 'PROVISION_GUARDIAN_PORTAL';
 
-/** The job-context scope the provisioning worker requires. */
-export const GUARDIAN_PROVISION_SCOPE = 'guardian:provision';
-
 export type PortalProvisioningMode = 'inline' | 'queue';
 
 export interface ProvisionGuardianPortalPayload extends Record<string, unknown> {

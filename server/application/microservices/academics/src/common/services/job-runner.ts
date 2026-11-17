@@ -1,7 +1,7 @@
 import { ForbiddenException, Logger } from '@nestjs/common';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
-import { JobContextError, signJobContext, verifyJobContext, type JobContext, type SignedJobContext } from '@app/common-utils';
+import { JobContextError, jobActorAllowed, signJobContext, verifyJobContext, type JobContext, type SignedJobContext } from '@app/common-utils';
 import { DynamoDBClientService } from './dynamodb-client.service';
 import type { RequestContext } from '../entities/base.entity';
 
@@ -53,21 +53,11 @@ export class JobRunner {
       this.logger.warn({ action: 'job.context_refused', reason, scope: grant.scope });
       throw new ForbiddenException({ code: 'JOB_CONTEXT_REFUSED', reason });
     }
-    if (!(await this.actorStillAllowed(ctx, grant))) {
+    if (!(await jobActorAllowed(this.readIdentity, ctx, grant))) {
       this.logger.warn({ action: 'job.actor_revoked', scope: grant.scope, schoolId: grant.schoolId });
       throw new ForbiddenException({ code: 'JOB_ACTOR_REVOKED', reason: 'actor-no-longer-allowed' });
     }
     return { ctx, client: await this.ddb.getClientForJob(ctx.tenantId) };
-  }
-
-  private async actorStillAllowed(ctx: JobContext, grant: JobGrant): Promise<boolean> {
-    const user = await this.readIdentity(ctx.tenantId, `USER#${ctx.actorUserId}`);
-    if (user?.globalRole === 'TenantAdmin' && (user.status === 'active' || user.status === undefined)) return true;
-    const row = await this.readIdentity(ctx.tenantId, `USER#${ctx.actorUserId}#ROLE#${grant.schoolId}`);
-    if (!row || row.isActive !== true) return false;
-    if (typeof row.expiresAt === 'string' && new Date(row.expiresAt) <= new Date()) return false;
-    const held = Array.isArray(row.roles) && row.roles.includes(row.role) ? (row.roles as string[]) : [row.role as string];
-    return held.some((r) => grant.roles.includes(r));
   }
 }
 
