@@ -5,6 +5,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 
 ## [Unreleased]
 
+## [0.12.10] — prepared 2026-11-17 (publish is an owner action)
+
+Publish **after** `@aibrains/shared-types@0.104.0`; the dependency moves to `^0.104.0`. No code change
+(Platform Core S10, CORE-10.B00 adds schemas only).
+
 ## [0.12.9] — prepared 2026-11-17 (publish is an owner action)
 
 Publish **after** `@aibrains/shared-types@0.103.0`; the dependency moves to `^0.103.0`. No code change

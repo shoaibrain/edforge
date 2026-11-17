@@ -16,6 +16,7 @@ export * from './school-branding.schema';
 export * from './role.schema';
 export * from './user-account.schema';
 export * from './people-audit.schema';
+export * from './user-timeline.schema';
 export * from './session.schema';
 export * from './academic-year.schema';
 export * from './department.schema';
