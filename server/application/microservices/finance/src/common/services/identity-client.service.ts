@@ -21,7 +21,15 @@ import {
   type Archetype as PdfArchetype,
   type DocType,
 } from '@aibrains/pdf-renderer';
-import { DIRECT_READS_FLAG, DirectReads, sameAcademicYears, shadowCompare } from './direct-reads';
+import {
+  DIRECT_READS_FLAG,
+  DirectReads,
+  sameAcademicYears,
+  sameEnrollmentTypes,
+  sameStudentEnrollment,
+  shadowCompare,
+  type StudentEnrollmentRecord,
+} from './direct-reads';
 import { tenantDocumentClient } from './dynamodb-client.service';
 
 const ROLE_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
@@ -210,7 +218,7 @@ export class IdentityClientService {
   private readonly tenantTimezoneCache = new Map<string, { timeZone: string; cachedAt: number }>();
   private readonly REQUEST_TIMEOUT = 5000;
   private readonly MAX_RETRIES = 2;
-  /** CORE-3.B07 — reads that replace `/internal/*` routes (see direct-reads.ts). */
+  /** CORE-3.B07/3.B08 — reads that replace `/internal/*` routes (see direct-reads.ts). */
   directReads = new DirectReads(tenantDocumentClient);
 
   constructor(private readonly httpClient: HttpClientService) {
@@ -1009,6 +1017,8 @@ export class IdentityClientService {
    *
    * Reads academics' internal route (x-internal-api-key), because the
    * operator route needs `enrollment:view`, which the Accountant role lacks.
+   * CORE-3.B08 — with flag `internalReadsDirect` at `enforce` the rows are read
+   * from the academics table directly (`direct-reads.ts`).
    * Only called when a requested fee is limited to some enrollment types, and
    * any read it cannot finish throws 503 ENROLLMENT_TYPES_UNAVAILABLE: billing
    * on a partial map would charge the fee to students it excludes.
@@ -1019,32 +1029,52 @@ export class IdentityClientService {
     context: RequestContext,
   ): Promise<Map<string, string>> {
     try {
-      const types = new Map<string, string>();
-      let cursor: string | undefined;
-      for (let page = 0; page < STUDENT_ROSTER_MAX_PAGES; page++) {
-        const response = await this.httpClient.get<{
-          items: Array<{ studentId: string; enrollmentType: string }>;
-          hasMore?: boolean;
-          lastEvaluatedKey?: string;
-        }>(
-          `${this.academicsUrl()}/internal/schools/${encodeURIComponent(schoolId)}/years/${encodeURIComponent(academicYearId)}/enrollment-types`,
-          { params: { ...(cursor && { cursor }) }, headers: this.internalHeaders() },
-          { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
+      const mode = await flag('finance', DIRECT_READS_FLAG);
+      if (mode === 'enforce') return await this.directReads.enrollmentTypesForYear(schoolId, academicYearId, context);
+      const types = await this.fetchEnrollmentTypesHttp(schoolId, academicYearId, context);
+      if (mode === 'warn') {
+        await shadowCompare(
+          'enrollmentTypes',
+          types,
+          () => this.directReads.enrollmentTypesForYear(schoolId, academicYearId, context),
+          sameEnrollmentTypes,
+          this.logger,
         );
-        for (const row of response.data?.items ?? []) {
-          if (row.studentId && row.enrollmentType) types.set(row.studentId, row.enrollmentType);
-        }
-        if (!response.data?.hasMore) return types;
-        cursor = response.data.lastEvaluatedKey;
-        if (!cursor) throw new Error('academics reported more enrollments but returned no cursor');
       }
-      throw new Error(`enrollments still unfinished after ${STUDENT_ROSTER_MAX_PAGES} pages`);
+      return types;
     } catch (error: unknown) {
       this.logger.error(
         `getEnrollmentTypesForYear: failed schoolId=${schoolId} yearId=${academicYearId}: ${error instanceof Error ? error.message : String(error)}`,
       );
       throw this.enrollmentTypesUnavailable();
     }
+  }
+
+  private async fetchEnrollmentTypesHttp(
+    schoolId: string,
+    academicYearId: string,
+    context: RequestContext,
+  ): Promise<Map<string, string>> {
+    const types = new Map<string, string>();
+    let cursor: string | undefined;
+    for (let page = 0; page < STUDENT_ROSTER_MAX_PAGES; page++) {
+      const response = await this.httpClient.get<{
+        items: Array<{ studentId: string; enrollmentType: string }>;
+        hasMore?: boolean;
+        lastEvaluatedKey?: string;
+      }>(
+        `${this.academicsUrl()}/internal/schools/${encodeURIComponent(schoolId)}/years/${encodeURIComponent(academicYearId)}/enrollment-types`,
+        { params: { ...(cursor && { cursor }) }, headers: this.internalHeaders() },
+        { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
+      );
+      for (const row of response.data?.items ?? []) {
+        if (row.studentId && row.enrollmentType) types.set(row.studentId, row.enrollmentType);
+      }
+      if (!response.data?.hasMore) return types;
+      cursor = response.data.lastEvaluatedKey;
+      if (!cursor) throw new Error('academics reported more enrollments but returned no cursor');
+    }
+    throw new Error(`enrollments still unfinished after ${STUDENT_ROSTER_MAX_PAGES} pages`);
   }
 
   /**
@@ -1059,12 +1089,7 @@ export class IdentityClientService {
     context: RequestContext,
   ): Promise<string | null> {
     try {
-      const response = await this.httpClient.get<{ enrollmentType?: string }>(
-        `${this.academicsUrl()}/internal/schools/${encodeURIComponent(schoolId)}/years/${encodeURIComponent(academicYearId)}/students/${encodeURIComponent(studentId)}/enrollment-type`,
-        { headers: this.internalHeaders() },
-        { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
-      );
-      return response.data?.enrollmentType ?? null;
+      return (await this.studentEnrollmentRecord(schoolId, academicYearId, studentId, context))?.enrollmentType ?? null;
     } catch (error: unknown) {
       this.logger.error(
         `getStudentEnrollmentType: failed schoolId=${schoolId} yearId=${academicYearId} ` +
@@ -1087,14 +1112,9 @@ export class IdentityClientService {
     studentId: string,
     context: RequestContext,
   ): Promise<{ enrollmentType: string; entryDate: string; entrySource?: string } | null> {
-    let data: { enrollmentType?: string | null; entryDate?: string; entrySource?: string } | undefined;
+    let data: StudentEnrollmentRecord | undefined;
     try {
-      const response = await this.httpClient.get<{ enrollmentType?: string | null; entryDate?: string; entrySource?: string }>(
-        `${this.academicsUrl()}/internal/schools/${encodeURIComponent(schoolId)}/years/${encodeURIComponent(academicYearId)}/students/${encodeURIComponent(studentId)}/enrollment-type`,
-        { headers: this.internalHeaders() },
-        { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
-      );
-      data = response.data;
+      data = await this.studentEnrollmentRecord(schoolId, academicYearId, studentId, context);
     } catch (error: unknown) {
       this.logger.error(
         `getStudentEnrollmentForYear: failed schoolId=${schoolId} yearId=${academicYearId} ` +
@@ -1109,6 +1129,27 @@ export class IdentityClientService {
       entryDate: data.entryDate.slice(0, 10),
       ...(data.entrySource && { entrySource: data.entrySource }),
     };
+  }
+
+  /** Academics' answer for one student's enrollment, by route or by direct read (flag `internalReadsDirect`). */
+  private async studentEnrollmentRecord(
+    schoolId: string,
+    academicYearId: string,
+    studentId: string,
+    context: RequestContext,
+  ): Promise<StudentEnrollmentRecord | undefined> {
+    const mode = await flag('finance', DIRECT_READS_FLAG);
+    const direct = () => this.directReads.studentEnrollment(schoolId, academicYearId, studentId, context);
+    if (mode === 'enforce') return direct();
+    const response = await this.httpClient.get<StudentEnrollmentRecord>(
+      `${this.academicsUrl()}/internal/schools/${encodeURIComponent(schoolId)}/years/${encodeURIComponent(academicYearId)}/students/${encodeURIComponent(studentId)}/enrollment-type`,
+      { headers: this.internalHeaders() },
+      { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
+    );
+    if (mode === 'warn') {
+      await shadowCompare('studentEnrollment', response.data ?? {}, direct, sameStudentEnrollment, this.logger);
+    }
+    return response.data;
   }
 
   private academicsUrl(): string {
