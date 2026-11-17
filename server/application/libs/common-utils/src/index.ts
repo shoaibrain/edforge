@@ -10,4 +10,5 @@ export * from './runtime-flags';
 export * from './flag-enforcement';
 export * from './outbox';
 export * from './job-context';
+export * from './identity-jobs';
 export * from './internal-api-key';
