@@ -80,3 +80,25 @@ export interface GuardianUnlinkedDetail extends Record<string, unknown> {
   remainingLinkedStudentsAtSchool: number;
   signature: string;
 }
+
+/**
+ * CORE-11.B01 (POL-05) — the event academics publishes when a portal user's
+ * access to a student moves school (a transfer: `toSchoolId` set) or ends at
+ * one (a withdrawal or graduation once its window closed: no `toSchoolId`).
+ * `role` is `Parent` for a linked guardian, `Student` for the student's own login.
+ */
+export const PORTAL_ACCESS_CHANGED_DETAIL_TYPE = 'PortalAccessChanged';
+
+export interface PortalAccessChangedDetail extends Record<string, unknown> {
+  eventType: typeof PORTAL_ACCESS_CHANGED_DETAIL_TYPE;
+  timestamp: string;
+  tenantId: string;
+  userId: string;
+  studentId: string;
+  role: 'Parent' | 'Student';
+  fromSchoolId: string;
+  toSchoolId?: string;
+  /** For `Parent`: the user's link rows still at `fromSchoolId` after the change. */
+  remainingLinkedStudentsAtFromSchool: number;
+  signature: string;
+}

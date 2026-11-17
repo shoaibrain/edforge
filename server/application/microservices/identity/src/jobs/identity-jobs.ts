@@ -19,6 +19,7 @@ import { PeopleAuditService } from '../common/services/people-audit.service';
 import { UsersService } from '../users/users.service';
 import { runAsJob } from '../common/job-scope';
 import { GuardianUnlinkedConsumer, isGuardianUnlinkedEvent, type UnlinkedOutcome } from './guardian-unlinked.consumer';
+import { isPortalAccessChangedEvent, PortalAccessChangedConsumer, type AccessChangeOutcome } from './portal-access-changed.consumer';
 import { IdentityOutbox } from '../common/services/identity-outbox';
 import { AuthService } from '../auth/auth.service';
 import { StaffAccountEffects } from '../staff/staff-account-effects';
@@ -61,6 +62,7 @@ export function createIdentityJobsHandler(deps: JobsDeps) {
   const logger = new Logger('identity-jobs');
 
   const unlinked = new GuardianUnlinkedConsumer(deps.getApp, env);
+  const accessChanged = new PortalAccessChangedConsumer(deps.getApp, env);
 
   /** CORE-6.B04 — the scheduled identity outbox sweep: each item runs in its own tenant's job scope. */
   async function sweepOutbox(): Promise<Record<OutboxOutcome, number>> {
@@ -98,11 +100,13 @@ export function createIdentityJobsHandler(deps: JobsDeps) {
     });
   }
 
-  return async (event: unknown): Promise<IdentityJobResult | UnlinkedOutcome | Record<OutboxOutcome, number> | RepairStaffLifecycleResult> => {
+  return async (event: unknown): Promise<IdentityJobResult | UnlinkedOutcome | AccessChangeOutcome | Record<OutboxOutcome, number> | RepairStaffLifecycleResult> => {
     if ((event as { outboxSweep?: boolean } | null)?.outboxSweep === true) return sweepOutbox();
     if (isRepairStaffLifecycleJob(event)) return repairStaff(event);
     // CORE-5.B14 — the EventBridge rule delivers GuardianUnlinked here too.
     if (isGuardianUnlinkedEvent(event)) return unlinked.handle(event);
+    // CORE-11.B01 — and PortalAccessChanged (transfer, or the end of a POL-05 window).
+    if (isPortalAccessChangedEvent(event)) return accessChanged.handle(event);
     if (!isProvisionJob(event)) return refused('MALFORMED_JOB', 400);
     const input = createParentAccountSchema.safeParse(event.input);
     if (!input.success) return refused('INVALID_GUARDIAN', 400);
