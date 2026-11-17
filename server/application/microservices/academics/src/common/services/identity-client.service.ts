@@ -8,6 +8,9 @@
 import { Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { HttpClientService, RequestContext } from '@app/http-client';
 import { recordScopeEmailFallback, scopeEmailFallbackEnabled } from '../utils/scope-metrics';
+import { flag, flaggedRefusal } from '@app/common-utils';
+
+export const REVOKED_ROLE_SCOPE_METRIC = 'RevokedRoleScope';
 import { FEATURE_FLAG_KEYS, type FeatureFlagKey, type AttendancePolicy, isFeatureEnabled as isFeatureEnabledPure } from '@aibrains/shared-types';
 import {
   getDescriptor,
@@ -758,12 +761,31 @@ export class IdentityClientService {
         userId: string;
         schoolId: string;
         departmentId?: string;
+        isActive?: boolean;
+        expiresAt?: string;
       }>(
         `${this.identityServiceUrl}/users/${userId}/roles/${schoolId}`,
         {},
         context,
       );
       role = response.data.role;
+      // The single-school role read returns the row whatever its state, so a
+      // deactivated or expired role still produced a data scope (SEC-09).
+      // Flag `revokedRoleNoScope` (academics, CORE-2.B08) treats it as no role.
+      const revoked = response.data.isActive === false
+        ? 'inactive'
+        : response.data.expiresAt && new Date(response.data.expiresAt) <= new Date() ? 'expired' : undefined;
+      if (revoked) {
+        const mode = await flag('academics', 'revokedRoleNoScope');
+        const refuse = flaggedRefusal(mode, REVOKED_ROLE_SCOPE_METRIC, { Reason: revoked });
+        if (mode === 'warn' || mode === 'enforce') {
+          this.logger.warn(`revokedRoleNoScope=${mode}: ${refuse ? 'no scope for' : 'would drop'} ${revoked} role userId=${userId} schoolId=${schoolId}`);
+        }
+        if (refuse) {
+          this.roleCache.set(cacheKey, { data: null, cachedAt: Date.now() });
+          return null;
+        }
+      }
       this.logger.debug(`getUserRole: userId=${userId} schoolId=${schoolId} role=${role} ${Date.now() - start}ms`);
     } catch (error: any) {
       if (error.response?.status === 404) {
