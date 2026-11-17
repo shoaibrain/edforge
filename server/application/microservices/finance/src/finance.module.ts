@@ -6,6 +6,7 @@
  */
 
 import { Module } from '@nestjs/common';
+import { OpaqueCursorInterceptor } from '@app/common-utils';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { RevokedSessionGuard } from './common/guards/revoked-session.guard';
 import { ConfigModule } from '@nestjs/config';
@@ -66,6 +67,9 @@ import { IdempotentInterceptor } from './common/interceptors/idempotent.intercep
     // structures, etc.) emit `feature.usage` events tagged with the caller's
     // role. This is the primary signal source for parentPortalReach since the
     // parent portal's writes are all fee-payment flows on this service.
+    // CORE-13.B09 (SEC-18) — first, so it is the outermost: cursors are opened
+    // before anything reads them and sealed after everything else.
+    { provide: APP_INTERCEPTOR, useClass: OpaqueCursorInterceptor },
     { provide: APP_INTERCEPTOR, useClass: FeatureUsageInterceptor },
     // CORE-9.B02 — a revoked identity session is refused here too.
     { provide: APP_GUARD, useClass: RevokedSessionGuard },
