@@ -12,6 +12,7 @@ Read-only audit of `main` (backend `7f5cbe0`, frontend `751f501`). Nothing was i
 | 6 | [CORE_IAM_TEST_MATRIX.md](CORE_IAM_TEST_MATRIX.md) | Role tables, lifecycle scenarios, reconciliation checks R1–R12, UI tests, gated runtime plan |
 | 7 | [RUNTIME_VALIDATION_PLAN.md](RUNTIME_VALIDATION_PLAN.md) | Read-only runtime evidence plan against the test school (design, awaiting approval) |
 | 8 | [UI_WALKTHROUGH_EVIDENCE.md](UI_WALKTHROUGH_EVIDENCE.md) | Live read-only walkthrough of the findings (TenantAdmin, Parent, Student, Teacher) |
+| 10 | [CLOUD_AGENT_HANDOFF.md](CLOUD_AGENT_HANDOFF.md) | Brief for the cloud implementation agents: workflow, boundaries, gates, PR template, branch/issue map, current sprint state |
 | 9 | [CORE_SPRINT_PLAN.md](CORE_SPRINT_PLAN.md) | Backend-first vertical-slice sprints S0–S13 with atomic tickets; supersedes the readiness plan's sprint order |
 | — | [workstreams/](workstreams/) | Six detailed workstream reports (A identity/authz, B staff, C guardians/portal, D frontend IAM UX, E cross-module isolation, F data integrity), the evidence behind the documents above |
 
