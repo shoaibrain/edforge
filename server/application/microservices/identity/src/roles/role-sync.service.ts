@@ -32,6 +32,15 @@ import {
 } from '../common/entities/base.entity';
 import { EmploymentStatus, Staff, StaffRole } from '../common/entities/staff.entity';
 import { staffRoleToSchoolRole } from '../common/utils/role-mapper';
+import { PeopleAuditService, roleAuditSnapshot, roleAuditTarget, type PeopleAuditEvent } from '../common/services/people-audit.service';
+
+/** What a write saw before it ran, so the audit row can show before/after. */
+interface WriteCapture {
+  client?: DynamoDBDocumentClient;
+  userId?: string;
+  schoolId?: string;
+  existing?: RoleAssignment | null;
+}
 
 const BACKFILL_EMPLOYMENT_STATUSES: ReadonlySet<EmploymentStatus> = new Set(['active', 'on_leave']);
 
@@ -70,9 +79,14 @@ export const isStaffRole = (g: RoleGrant): boolean => STAFF_SCHOOL_ROLES.has(g.r
 export class RoleSyncService {
   private readonly logger = new Logger(RoleSyncService.name);
 
+  /** CORE-4.B11 — one people audit row per role-sync change. */
+  readonly peopleAudit: PeopleAuditService;
+
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
-  ) {}
+  ) {
+    this.peopleAudit = new PeopleAuditService(dynamoDBClient);
+  }
 
   /**
    * Create or reactivate a RoleAssignment for a user at a school.
@@ -90,6 +104,19 @@ export class RoleSyncService {
     context: RequestContext,
     staffId?: string,
   ): Promise<void> {
+    const seen: WriteCapture = {};
+    await this.writeStaffSync(userId, schoolId, staffRole, context, staffId, seen);
+    await this.recordIfChanged(seen, context, { action: 'ROLE_SYNCED_FROM_STAFF', subject: staffId ? { staffId } : {} });
+  }
+
+  private async writeStaffSync(
+    userId: string,
+    schoolId: string,
+    staffRole: StaffRole,
+    context: RequestContext,
+    staffId: string | undefined,
+    seen: WriteCapture,
+  ): Promise<void> {
     try {
       const schoolRole = staffRoleToSchoolRole(staffRole);
       const mode = await grantsMode();
@@ -100,6 +127,7 @@ export class RoleSyncService {
         context.tenantId,
         EntityKeyBuilder.roleAssignment(userId, schoolId),
       );
+      Object.assign(seen, { client, userId, schoolId, existing });
 
       const grants = mode === 'off'
         ? undefined
@@ -219,6 +247,22 @@ export class RoleSyncService {
     context: RequestContext,
     studentId?: string,
   ): Promise<void> {
+    const seen: WriteCapture = {};
+    await this.writeSchoolRole(userId, schoolId, schoolRole, context, studentId, seen);
+    await this.recordIfChanged(seen, context, {
+      action: schoolRole === 'Parent' ? 'ROLE_GRANTED_GUARDIAN' : schoolRole === 'Student' ? 'ROLE_GRANTED_STUDENT' : 'ROLE_GRANTED',
+      subject: studentId ? { studentId } : {},
+    });
+  }
+
+  private async writeSchoolRole(
+    userId: string,
+    schoolId: string,
+    schoolRole: SchoolRole,
+    context: RequestContext,
+    studentId: string | undefined,
+    seen: WriteCapture,
+  ): Promise<void> {
     try {
       const mode = await grantsMode();
       const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -228,6 +272,7 @@ export class RoleSyncService {
         context.tenantId,
         EntityKeyBuilder.roleAssignment(userId, schoolId),
       );
+      Object.assign(seen, { client, userId, schoolId, existing });
 
       const source: RoleGrant['source'] = schoolRole === 'Parent' ? 'guardian' : schoolRole === 'Student' ? 'student' : 'admin';
       const grants = mode === 'off'
@@ -416,6 +461,21 @@ export class RoleSyncService {
     reason: string,
     context: RequestContext,
   ): Promise<void> {
+    await this.writeEndStaffRoles(client, existing, mode, reason, context);
+    await this.recordIfChanged(
+      { client, userId: existing.userId, schoolId: existing.schoolId, existing },
+      context,
+      { action: 'ROLE_ENDED_WITH_STAFF', subject: {}, reason },
+    );
+  }
+
+  private async writeEndStaffRoles(
+    client: DynamoDBDocumentClient,
+    existing: RoleAssignment,
+    mode: GrantsMode,
+    reason: string,
+    context: RequestContext,
+  ): Promise<void> {
     const grants = mode === 'off' ? undefined : replaceGrants(liveGrants(existing), isStaffRole);
     if (mode === 'on') {
       await this.writeFromGrants(client, existing.userId, existing.schoolId, existing, grants!, context, reason);
@@ -440,6 +500,41 @@ export class RoleSyncService {
       },
     );
     this.logger.log(`Role assignment deactivated: ${existing.userId} at ${existing.schoolId} (reason: ${reason})`);
+  }
+
+  /**
+   * CORE-4.B11 — after a role-sync write, one people audit row when the row's
+   * access fields changed (role sync re-runs often; an unchanged row records
+   * nothing). The actor is the person whose action triggered the sync.
+   * Best-effort: an audit failure never fails the sync.
+   */
+  private async recordIfChanged(
+    seen: WriteCapture,
+    context: RequestContext,
+    event: Pick<PeopleAuditEvent, 'action' | 'subject' | 'reason'>,
+  ): Promise<void> {
+    if (!seen.client || !seen.userId || !seen.schoolId) return;
+    try {
+      const after = await this.dynamoDBClient.getItem<RoleAssignment>(
+        seen.client,
+        context.tenantId,
+        EntityKeyBuilder.roleAssignment(seen.userId, seen.schoolId),
+      );
+      const before = roleAuditSnapshot(seen.existing);
+      const now = roleAuditSnapshot(after);
+      if (JSON.stringify(before) === JSON.stringify(now)) return;
+      const base = roleAuditTarget(seen.userId, seen.schoolId);
+      await this.peopleAudit.record(context, {
+        action: event.action,
+        target: base.target,
+        subject: { ...base.subject, ...event.subject },
+        before,
+        after: now,
+        ...(event.reason && { reason: event.reason }),
+      });
+    } catch (err: unknown) {
+      this.logger.error(`people audit after role sync failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   /** `dual`: the old write left `role` as it was; only the grants changed. */
