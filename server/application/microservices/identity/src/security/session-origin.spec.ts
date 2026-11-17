@@ -9,7 +9,7 @@ import { ExecutionContext, ForbiddenException, Logger, UnauthorizedException } f
 import { createHash } from 'crypto';
 import { SecurityService } from './security.service';
 import { SessionRevokedGuard } from '../common/guards/session-revoked.guard';
-import { sessionIdForOrigin } from '../common/entities/session.entity';
+import { sessionIdForOrigin } from '@app/auth';
 import { LifecycleTable } from '../staff/staff-lifecycle-table.fixture';
 
 const T = 'tenant-1';
