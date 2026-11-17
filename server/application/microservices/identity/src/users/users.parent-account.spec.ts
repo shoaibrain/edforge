@@ -3,7 +3,7 @@
  * account sends the invitation, an existing one is reused without one, and a
  * Parent role that could not be saved is an error, never a 200.
  */
-import { ConflictException, InternalServerErrorException } from '@nestjs/common';
+import { ConflictException, InternalServerErrorException, Logger } from '@nestjs/common';
 import { UsersService } from './users.service';
 
 const ctx = { userId: 'admin-1', tenantId: 't1', email: 'a@x.test', globalRole: 'TenantAdmin', jwtToken: 'j' } as never;
@@ -55,5 +55,17 @@ describe('createParentAccount reports what happened (CORE-5.B12)', () => {
     createUser.mockRejectedValueOnce(new InternalServerErrorException('Failed to create user'));
     await expect(users.createParentAccount(DTO as never, ctx)).rejects.toThrow('Failed to create user');
     expect(roleSync.assignSchoolRole).not.toHaveBeenCalled();
+  });
+
+  it('CORE-5.B16: no log line carries the parent\'s email in clear', async () => {
+    const spies = (['log', 'warn', 'error'] as const).map((l) => jest.spyOn(Logger.prototype, l).mockImplementation(() => {}));
+    const { users, createUser, roleSync } = build();
+    createUser.mockRejectedValueOnce(new ConflictException('exists'));
+    roleSync.assignSchoolRole.mockRejectedValueOnce(new Error('boom'));
+    await users.createParentAccount(DTO as never, ctx).catch(() => undefined);
+    const out = spies.flatMap((s) => s.mock.calls).map((c) => JSON.stringify(c)).join('\n');
+    expect(out).toContain('***@example.test');
+    expect(out).not.toContain(DTO.email);
+    spies.forEach((s) => s.mockRestore());
   });
 });
