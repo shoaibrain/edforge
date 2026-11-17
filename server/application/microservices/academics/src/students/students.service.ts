@@ -27,7 +27,7 @@ import type { GuardianLinkResultDto } from '@aibrains/shared-types';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
 import { flag, GUARDIAN_PROVISION_SCOPE, type OutboxItem } from '@app/common-utils';
-import { portalProvisioningMode, provisionItems } from './guardian-portal-provisioning';
+import { provisionItems } from './guardian-portal-provisioning';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService, RequestScopedSchoolCache } from '../common/services/identity-client.service';
@@ -156,18 +156,15 @@ export class StudentsService {
 
   /**
    * CORE-5.B07 — the outbox items that provision these guardians' portal
-   * accounts, in `queue` mode (or when `force`d, 5.B13); none in `inline`
-   * mode, or when the job context cannot be signed (no key configured), in
-   * which case the caller provisions inline as before.
+   * accounts; none when the job context cannot be signed (no key
+   * configured), in which case the caller provisions inline.
    */
   private async guardianProvisioning(
     studentId: string,
     schoolId: string,
     guardians: Guardian[],
     context: RequestContext,
-    force = false,
   ): Promise<OutboxItem[] | undefined> {
-    if (!force && (await portalProvisioningMode()) !== 'queue') return undefined;
     try {
       const job = this.jobRunner.issue(context, [GUARDIAN_PROVISION_SCOPE]);
       return provisionItems(context.tenantId, studentId, schoolId, guardians, job);
@@ -2231,9 +2228,9 @@ export class StudentsService {
    *     (the link row is written if it was missing);
    *   - an account exists → it is reused (identity adds the guardian grant
    *     idempotently) and linked, replacing a stale userId;
-   *   - no account → one is created and the guardian is invited; with
-   *     `portalProvisioningMode` = `queue`, provisioning is queued instead
-   *     and the guardian reads `missing` until the worker (5.B08) runs.
+   *   - no account → provisioning is queued and the guardian reads
+   *     `missing` until the worker (5.B08) creates and invites it (inline on
+   *     the operator's token only when the job context cannot be signed).
    * A refusal is recorded on the guardian as `failed` with its code. Every
    * write is conditioned on the student version read, so repeating the call
    * is safe.
@@ -2269,8 +2266,8 @@ export class StudentsService {
     }
 
     const principalGrant = context.role !== 'TenantAdmin' && (await flag('academics', 'principalPortalGrant')) === 'on';
-    if (principalGrant || (!found && (await portalProvisioningMode()) === 'queue')) {
-      const queued = await this.guardianProvisioning(studentId, schoolId, [{ ...guardian, userId: undefined, portalIntent: true }], context, principalGrant);
+    if (principalGrant || !found) {
+      const queued = await this.guardianProvisioning(studentId, schoolId, [{ ...guardian, userId: undefined, portalIntent: true }], context);
       if (queued?.length) {
         const guardians = [...student.guardians!];
         const pending: Guardian = { ...guardian, hasPortalAccess: false, portalIntent: true };
