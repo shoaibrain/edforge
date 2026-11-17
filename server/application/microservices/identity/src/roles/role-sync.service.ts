@@ -13,6 +13,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { queryEveryPage } from '../common/services/query-pages';
+import { versionConflictOr, versionGuardIfOn, withGuard } from '@app/common-utils';
 import {
   RoleAssignment,
   RoleGrant,
@@ -439,16 +440,19 @@ export class RoleSyncService {
         if (!sameGrants(existing.grants, grants)) await this.storeGrants(client, userId, schoolId, grants, context);
         return;
       }
+      // CORE-13.B02 (DATA-08) — grants are read, changed and written back; with
+      // `versionCheck` on, a concurrent grant write fails instead of being lost.
+      const guard = await versionGuardIfOn('identity', existing);
       await this.dynamoDBClient.updateItem(
         client,
         context.tenantId,
         key,
         'SET isActive = :isActive, deactivatedAt = :now, deactivatedBy = :by, deactivationReason = :reason, ' +
         'grants = :grants, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc',
-        { ':isActive': false, ':now': now, ':by': context.userId, ':reason': reason, ':grants': grants, ':zero': 0, ':inc': 1 },
-        undefined,
+        { ':isActive': false, ':now': now, ':by': context.userId, ':reason': reason, ':grants': grants, ':zero': 0, ':inc': 1, ...guard?.values },
+        withGuard(undefined, guard),
         { '#version': 'version' },
-      );
+      ).catch((err: unknown) => versionConflictOr(err, guard));
       this.logger.log(`Role assignment deactivated: ${userId} at ${schoolId} (no grants left; ${reason})`);
       return;
     }
@@ -497,15 +501,16 @@ export class RoleSyncService {
       values[':previousRole'] = existing.role;
       values[':nullVal'] = null;
     }
+    const guard = await versionGuardIfOn('identity', existing);
     await this.dynamoDBClient.updateItem(
       client,
       context.tenantId,
       key,
       `SET ${sets.join(', ')}`,
-      values,
-      undefined,
+      { ...values, ...guard?.values },
+      withGuard(undefined, guard),
       { '#role': 'role', '#version': 'version' },
-    );
+    ).catch((err: unknown) => versionConflictOr(err, guard));
     this.logger.log(`Role assignment ${reactivating ? 'reactivated' : 'updated'}: ${userId} → ${derived.roles.join('+')} at ${schoolId}`);
   }
 

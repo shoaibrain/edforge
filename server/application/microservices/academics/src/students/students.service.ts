@@ -27,7 +27,7 @@ import type { CreateStudentLoginDto, GuardianLinkResultDto, HistoricalStudentDto
 import type { Enrollment } from '../common/entities/enrollment.entity';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
-import { flag, GUARDIAN_PROVISION_SCOPE, recordIamFailure, type OutboxItem } from '@app/common-utils';
+import { flag, GUARDIAN_PROVISION_SCOPE, recordIamFailure, versionConflictOr, versionGuardIfOn, withGuard, type OutboxItem } from '@app/common-utils';
 import { provisionItems } from './guardian-portal-provisioning';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -912,6 +912,9 @@ export class StudentsService {
       ? await this.guardianProvisioning(studentId, student.primarySchoolId, addedGuardians, context)
       : undefined;
     const outboxItems = [...(queued ?? []), ...this.unlinkedItems(context.tenantId, student.primarySchoolId, studentId, unlinkedUserIds)];
+    // CORE-13.B02 (DATA-08) — with `versionCheck` on, the write needs the version read above.
+    const guard = await versionGuardIfOn('academics', student);
+    Object.assign(values, guard?.values);
     let updatedStudent: Student;
     if (unlinkedUserIds.size === 0 && !queued?.length) {
       updatedStudent = await this.dynamoDBClient.updateItem<Student>(
@@ -920,9 +923,9 @@ export class StudentsService {
         EntityKeyBuilder.student(studentId),
         `SET ${updates.join(', ')}`,
         values,
-        undefined,
-        Object.keys(names).length > 0 ? names : undefined
-      );
+        withGuard(undefined, guard),
+        names
+      ).catch((err: unknown) => versionConflictOr(err, guard));
     } else {
       // CORE-5.B03 — removing a linked guardian removes its link row, and
       // CORE-5.B07 — adding one to provision queues its outbox item, in the
@@ -936,14 +939,14 @@ export class StudentsService {
             UpdateExpression: `SET ${updates.join(', ')}`,
             ExpressionAttributeValues: values,
             ...(Object.keys(names).length > 0 && { ExpressionAttributeNames: names }),
-            ConditionExpression: 'attribute_exists(entityKey)',
+            ConditionExpression: withGuard('attribute_exists(entityKey)', guard),
           },
         },
         ...[...unlinkedUserIds].map((userId) => ({
           Delete: { TableName: table, Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.guardianLink(userId, studentId) } },
         })),
         ...outboxItems.map((item) => this.outbox.transactPut(item)),
-      ]);
+      ]).catch((err: unknown) => versionConflictOr(err, guard, 0));
       await Promise.all(outboxItems.map((item) => this.outbox.dispatch(item)));
       updatedStudent = (await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId), true))!;
       if (unlinkedUserIds.size) this.logger.log(`Guardian links removed: student=${studentId} count=${unlinkedUserIds.size}`);
