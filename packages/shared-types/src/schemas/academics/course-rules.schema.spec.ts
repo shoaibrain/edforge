@@ -109,9 +109,16 @@ describe('validateCourseRequestSchema', () => {
     expect(() => validateCourseRequestSchema.parse({ mode: 'create', course: { courseName: 'Algebra I' } })).toThrow();
   });
 
+  it('refuses an update without the school', () => {
+    expect(() =>
+      validateCourseRequestSchema.parse({ mode: 'update', courseId: COURSE, course: { courseName: 'Algebra I' } }),
+    ).toThrow();
+  });
+
   it('accepts an update and drops a sent course code', () => {
     const parsed = validateCourseRequestSchema.parse({
       mode: 'update',
+      schoolId: SCHOOL,
       courseId: COURSE,
       course: { courseName: 'Algebra I', courseCode: 'NEW-CODE' },
     });
@@ -141,6 +148,7 @@ describe('response and query schemas', () => {
   it('parses an impact result', () => {
     expect(() =>
       courseImpactResponseSchema.parse({
+        activeSectionCount: 3,
         activeSectionsByGrade: [{ grade: '7', sectionCount: 1 }],
         examCount: 2,
         timetableSlots: 18,

@@ -180,6 +180,7 @@ export const validateCourseRequestSchema = z.discriminatedUnion('mode', [
   }),
   z.object({
     mode: z.literal('update'),
+    schoolId: z.string().uuid(),
     courseId: z.string().uuid(),
     course: updateCourseSchema,
   }),
@@ -216,9 +217,13 @@ export type CourseCodeAvailabilityResponseDto = z.infer<typeof courseCodeAvailab
 // ============================================
 
 export const courseImpactResponseSchema = z.object({
-  /** Active sections of this course, per grade; grades with none are left out. */
+  /** Every active section of this course, with or without students. */
+  activeSectionCount: z.number().int().min(0),
+  /** Active sections holding students of each grade; grades with none are left out. */
   activeSectionsByGrade: z.array(gradeSectionCountSchema),
+  /** Exams that include this course. */
   examCount: z.number().int().min(0),
+  /** Active sections placed on the timetable (they have a class period). */
   timetableSlots: z.number().int().min(0),
 });
 export type CourseImpactResponseDto = z.infer<typeof courseImpactResponseSchema>;
