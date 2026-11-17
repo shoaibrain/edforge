@@ -111,7 +111,7 @@ export class TenantLifecycleLambdas extends Construct {
 
     this.provisioner.addToRolePolicy(
       new iam.PolicyStatement({
-        actions: ['cognito-idp:AdminCreateUser', 'cognito-idp:CreateGroup', 'cognito-idp:AdminAddUserToGroup'],
+        actions: ['cognito-idp:AdminCreateUser', 'cognito-idp:AdminGetUser', 'cognito-idp:CreateGroup', 'cognito-idp:AdminAddUserToGroup'],
         resources: [userPools],
       }),
     );
