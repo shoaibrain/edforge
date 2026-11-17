@@ -35,7 +35,7 @@ describe('revokeAccess (CORE-9.B01, DynamoDB Local + fake Cognito)', () => {
     jest.spyOn(ddb, 'getClient').mockResolvedValue(doc);
     jest.spyOn(ddb, 'getSystemClient').mockReturnValue(doc);
     cognito = new FakeCognito().install();
-    const auth = new AuthService(ddb, noop as never, noop as never);
+    const auth = new AuthService(ddb, noop as never);
     users = new UsersService(ddb, noop as never, auth, noop as never, new RoleSyncService(ddb), noop as never, noop as never);
   }, 60000);
 
