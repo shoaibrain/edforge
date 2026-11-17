@@ -1,9 +1,9 @@
 /**
  * CORE-5.B07 (GP-02, GP-03) — a guardian's requested portal access is stored
- * as `portalIntent`, never as `hasPortalAccess`; with `portalProvisioningMode`
- * = `queue`, the student write carries a `PROVISION_GUARDIAN_PORTAL` outbox
- * item per guardian to provision, signed with the job context, instead of an
- * inline call on the operator's token after the response.
+ * as `portalIntent`, never as `hasPortalAccess`; the student write carries a
+ * `PROVISION_GUARDIAN_PORTAL` outbox item per guardian to provision, signed
+ * with the job context, instead of an inline call on the operator's token
+ * after the response (inline only when no job-context key is configured).
  */
 import { Logger } from '@nestjs/common';
 import { GUARDIAN_PROVISION_SCOPE, verifyJobContext } from '@app/common-utils';
@@ -58,7 +58,6 @@ const createDto = (guardians: Record<string, unknown>[]) => ({
   schoolId: 'school-1', firstName: 'Test', lastName: 'Student', dateOfBirth: '2015-01-01', gender: 'male' as const, currentGradeLevel: '1', guardians,
 });
 const flush = () => new Promise((r) => setImmediate(r));
-const queueMode = () => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { portalProvisioningMode: 'queue' } }); };
 
 describe('guardian portal provisioning (CORE-5.B07)', () => {
   beforeEach(() => {
@@ -66,7 +65,6 @@ describe('guardian portal provisioning (CORE-5.B07)', () => {
     for (const level of ['log', 'warn', 'error', 'debug'] as const) jest.spyOn(Logger.prototype, level).mockImplementation(() => {});
   });
   afterEach(() => {
-    delete process.env.CORE_FLAGS_JSON;
     delete process.env.JOB_CONTEXT_KEY;
     jest.restoreAllMocks();
   });
@@ -75,23 +73,13 @@ describe('guardian portal provisioning (CORE-5.B07)', () => {
     it('stores the request as portalIntent; hasPortalAccess stays false until a link', async () => {
       const { svc, dynamoDBClient } = build();
       await svc.createStudent(createDto([guardianDto(), guardianDto({ firstName: 'H', email: 'h@example.test', hasPortalAccess: false })]), ctx);
-      const [first, second] = dynamoDBClient.putItem.mock.calls[0][1].guardians;
+      const [first, second] = dynamoDBClient.transactWrite.mock.calls[0][1][0].Put.Item.guardians;
       expect(first).toMatchObject({ hasPortalAccess: false, portalIntent: true });
       expect(second.hasPortalAccess).toBe(false);
       expect(second).not.toHaveProperty('portalIntent');
     });
 
-    it('inline (default): a plain put, then the account is created inline for the requested guardian only', async () => {
-      const { svc, dynamoDBClient, identityClient } = build();
-      await svc.createStudent(createDto([guardianDto(), guardianDto({ firstName: 'H', email: 'h@example.test', hasPortalAccess: false })]), ctx);
-      await flush();
-      expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
-      expect(identityClient.createParentAccount).toHaveBeenCalledTimes(1);
-      expect(identityClient.createParentAccount.mock.calls[0][0]).toMatchObject({ email: 'g.one@example.test' });
-    });
-
-    it('queue: the student put and one outbox item per guardian to provision commit together; nothing runs inline', async () => {
-      queueMode();
+    it('the student put and one outbox item per guardian to provision commit together; nothing runs inline', async () => {
       const { svc, dynamoDBClient, identityClient, dispatch } = build();
       await svc.createStudent(createDto([
         guardianDto({ guardianId: G1 }),
@@ -116,22 +104,21 @@ describe('guardian portal provisioning (CORE-5.B07)', () => {
       expect(identityClient.createParentAccount).not.toHaveBeenCalled();
     });
 
-    it('queue with nothing to provision is the plain put', async () => {
-      queueMode();
+    it('nothing to provision is the plain put', async () => {
       const { svc, dynamoDBClient } = build();
       await svc.createStudent(createDto([guardianDto({ hasPortalAccess: false })]), ctx);
       expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
       expect(dynamoDBClient.putItem).toHaveBeenCalledTimes(1);
     });
 
-    it('queue without a job-context key provisions inline as before', async () => {
-      queueMode();
+    it('without a job-context key, a plain put and the account is created inline for the requested guardian only', async () => {
       delete process.env.JOB_CONTEXT_KEY;
       const { svc, dynamoDBClient, identityClient } = build();
-      await svc.createStudent(createDto([guardianDto()]), ctx);
+      await svc.createStudent(createDto([guardianDto(), guardianDto({ firstName: 'H', email: 'h@example.test', hasPortalAccess: false })]), ctx);
       await flush();
       expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
       expect(identityClient.createParentAccount).toHaveBeenCalledTimes(1);
+      expect(identityClient.createParentAccount.mock.calls[0][0]).toMatchObject({ email: 'g.one@example.test' });
     });
   });
 
@@ -146,24 +133,16 @@ describe('guardian portal provisioning (CORE-5.B07)', () => {
       guardianDto({ firstName: 'New', email: 'new@example.test', isPrimary: false }),
     ];
 
-    it('inline: the added guardian stores its request, the stored one keeps its own, and nothing is queued', async () => {
-      const { svc, dynamoDBClient } = build(stored);
-      svc.toStudentResponse = jest.fn((s: unknown) => s);
-      await svc.updateStudent('student-1', { guardians: payload }, ctx);
-      const written = dynamoDBClient.updateItem.mock.calls[0][4][':guardians'];
-      expect(written[0]).toMatchObject({ guardianId: G1, portalIntent: true, hasPortalAccess: false });
-      expect(written[1]).toMatchObject({ firstName: 'New', portalIntent: true, hasPortalAccess: false });
-      expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
-    });
-
-    it('queue: one outbox item for the added guardian rides the student update', async () => {
-      queueMode();
+    it('one outbox item for the added guardian rides the student update; the stored guardian keeps its own request', async () => {
       const { svc, dynamoDBClient, dispatch } = build(stored);
       svc.toStudentResponse = jest.fn((s: unknown) => s);
       await svc.updateStudent('student-1', { guardians: payload }, ctx);
       const [update, ...rest] = dynamoDBClient.transactWrite.mock.calls[0][1];
       expect(update.Update.ConditionExpression).toBe('attribute_exists(entityKey)');
-      const added = update.Update.ExpressionAttributeValues[':guardians'][1];
+      const written = update.Update.ExpressionAttributeValues[':guardians'];
+      expect(written[0]).toMatchObject({ guardianId: G1, portalIntent: true, hasPortalAccess: false });
+      expect(written[1]).toMatchObject({ firstName: 'New', portalIntent: true, hasPortalAccess: false });
+      const added = written[1];
       expect(rest).toHaveLength(1);
       expect(rest[0].Put.Item).toMatchObject({ kind: PROVISION_GUARDIAN_PORTAL, payload: { studentId: 'student-1', guardianId: added.guardianId, schoolId: 'school-1' } });
       expect(dispatch).toHaveBeenCalledTimes(1);

@@ -25,10 +25,14 @@ function build(role: string | null, fail: 'queryGSI' | 'query' | 'getClient' = '
 describe('scope errors are 503, never an empty scope (CORE-5.B06)', () => {
   let out: jest.SpyInstance;
   beforeEach(() => { out = jest.spyOn(process.stdout, 'write').mockImplementation(() => true); });
-  afterEach(() => { out.mockRestore(); delete process.env.CORE_FLAGS_JSON; });
+  afterEach(() => { out.mockRestore(); });
 
-  it.each(['Parent', 'Student', 'Teacher'])('%s: an injected DynamoDB error → 503 SCOPE_UNAVAILABLE, counted', async (role) => {
-    const err = await build(role).resolveScope('u1', 'school-1', ctx).catch((e) => e);
+  it.each([
+    ['Parent', 'query'],
+    ['Student', 'queryGSI'],
+    ['Teacher', 'queryGSI'],
+  ] as const)('%s: an injected DynamoDB error (%s) → 503 SCOPE_UNAVAILABLE, counted', async (role, fail) => {
+    const err = await build(role, fail).resolveScope('u1', 'school-1', ctx).catch((e) => e);
     expect(err).toBeInstanceOf(ServiceUnavailableException);
     expect(err.getResponse()).toMatchObject({ code: 'SCOPE_UNAVAILABLE' });
     const metric = out.mock.calls.map(([line]) => String(line)).find((l) => l.includes('ScopeUnavailable'));
@@ -36,19 +40,15 @@ describe('scope errors are 503, never an empty scope (CORE-5.B06)', () => {
     expect(JSON.parse(metric!)).toMatchObject({ role, service: 'academics' });
   });
 
-  it('Parent with guardianLinkIndexRead on: a failed link read → 503', async () => {
-    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { guardianLinkIndexRead: 'on' } });
-    await expect(build('Parent', 'query').resolveScope('u1', 'school-1', ctx)).rejects.toBeInstanceOf(ServiceUnavailableException);
-  });
-
   it('a failed client vend → 503', async () => {
     await expect(build('Parent', 'getClient').resolveScope('u1', 'school-1', ctx)).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
 
   it('a failure is not cached: the next call reads again', async () => {
-    const svc = build('Parent');
+    const svc = build('Parent', 'query');
     await expect(svc.resolveScope('u1', 'school-1', ctx)).rejects.toBeInstanceOf(ServiceUnavailableException);
-    svc.dynamo.queryGSI.mockResolvedValue({ items: [{ studentId: 's1', guardians: [{ guardianId: 'g', userId: 'u1' }] }], hasMore: false });
+    svc.dynamo.query.mockResolvedValue({ items: [{ studentId: 's1', userId: 'u1' }], hasMore: false });
+    svc.dynamo.getItem.mockResolvedValue({ studentId: 's1', primarySchoolId: 'school-1', guardians: [{ guardianId: 'g', userId: 'u1' }] });
     await expect(svc.resolveScope('u1', 'school-1', ctx)).resolves.toMatchObject({ studentIds: ['s1'] });
   });
 

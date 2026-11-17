@@ -66,7 +66,7 @@ describe('repairGuardianLink (CORE-5.B11)', () => {
     await expect(svc.repairGuardianLink('s1', G1, ctx)).resolves.toMatchObject({ linkStatus: 'linked' });
   });
 
-  it('no account → a new one is created and the guardian invited', async () => {
+  it('no account and no job-context key → created inline and the guardian invited', async () => {
     const { svc, dynamoDBClient } = build({ portalIntent: true });
     await expect(svc.repairGuardianLink('s1', G1, ctx)).resolves.toEqual({ guardianId: G1, linkStatus: 'invited', reused: false });
     expect(tx(dynamoDBClient)[0].Update.ExpressionAttributeValues[':guardians'][0]).toMatchObject({ userId: 'new-user', linkStatus: 'invited' });
@@ -82,8 +82,7 @@ describe('repairGuardianLink (CORE-5.B11)', () => {
     expect(dataScope.invalidateScope).toHaveBeenCalledWith('stale-user', 'school-1');
   });
 
-  it('queue mode, no account: provisioning is queued, the stale link cleared, and the guardian reads missing', async () => {
-    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { portalProvisioningMode: 'queue' } });
+  it('no account: provisioning is queued, the stale link cleared, and the guardian reads missing', async () => {
     process.env.JOB_CONTEXT_KEY = 'k';
     const { svc, dynamoDBClient, identityClient, dispatch } = build({ userId: 'stale-user' });
     await expect(svc.repairGuardianLink('s1', G1, ctx)).resolves.toEqual({ guardianId: G1, linkStatus: 'missing' });

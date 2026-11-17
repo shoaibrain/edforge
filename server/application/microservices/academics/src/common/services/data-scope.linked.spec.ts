@@ -17,7 +17,7 @@ const SCHOOL = 'school-1';
 const cursor = (n: number) => Buffer.from(JSON.stringify({ page: n })).toString('base64');
 
 const students = [
-  { studentId: 'child-of-user', entityType: 'STUDENT', guardians: [{ guardianId: 'g1', userId: 'user-1' }], email: 'user@school.org' },
+  { studentId: 'child-of-user', entityType: 'STUDENT', primarySchoolId: SCHOOL, guardians: [{ guardianId: 'g1', userId: 'user-1' }], email: 'user@school.org' },
   { studentId: 'class-kid-a', entityType: 'STUDENT', guardians: [{ guardianId: 'g2', userId: 'someone-else' }] },
   { studentId: 'class-kid-b', entityType: 'STUDENT' },
   { studentId: 'other-kid', entityType: 'STUDENT', email: 'user@school.org' },
@@ -43,9 +43,13 @@ function fakeDynamo(onePage = false) {
     }
     return { items: [], hasMore: false };
   });
+  // The parent's guardian link rows (CORE-5.B05).
+  const query = jest.fn(async (_c: unknown, _t: string, prefix: string) =>
+    prefix === 'GUARDIAN_LINK#user-1#' ? { items: [{ studentId: 'child-of-user', userId: 'user-1' }], hasMore: false } : { items: [], hasMore: false });
   return {
     getClient: jest.fn().mockResolvedValue({}),
     queryGSI,
+    query,
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) =>
       students.find(s => key.endsWith(s.studentId)) ?? null,
     ),
@@ -89,8 +93,7 @@ describe('DataScopeService.resolveLinkedScope (#715)', () => {
   });
 
   it('Parent only: the linked scope equals the parent scope', async () => {
-    // One page: the existing parent scope reads a single page of the school.
-    const { scope } = build({ role: 'Parent' }, true);
+    const { scope } = build({ role: 'Parent' });
 
     const parentScope = await scope.resolveScope('user-1', SCHOOL, ctx('user-1', 'StandardUser'));
     const linked = await scope.resolveLinkedScope('user-1', SCHOOL, ctx('user-1', 'StandardUser'));
