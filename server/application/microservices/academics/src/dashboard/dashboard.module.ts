@@ -15,6 +15,7 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
 
 @Module({
   imports: [AuthModule, HttpClientModule],
@@ -25,6 +26,7 @@ import { PermissionGuard } from '../common/guards/permission.guard';
     IdentityClientService,
     DataScopeService,
     PermissionGuard,
+    AcademicAggregatesStaffOnlyGuard,
   ],
   exports: [DashboardService],
 })

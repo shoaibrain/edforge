@@ -22,6 +22,7 @@ import { DashboardOverviewDto } from './dashboard.dto';
 import { RequestContext } from '../common/entities';
 import { CacheTTL } from '../common/decorators/cache-ttl.decorator';
 import { CacheHeaderInterceptor } from '../common/interceptors/cache-header.interceptor';
+import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
 
 @Controller('academics/dashboard')
 @UseGuards(JwtAuthGuard)
@@ -38,6 +39,7 @@ export class DashboardController {
    * GET /academics/dashboard/overview?schoolId=X&academicYearId=Y&date=Z
    */
   @Get('overview')
+  @UseGuards(AcademicAggregatesStaffOnlyGuard)
   @UseInterceptors(CacheHeaderInterceptor)
   @CacheTTL(60)
   async getOverview(
