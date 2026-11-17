@@ -2,6 +2,7 @@ import { createWorkerHandler } from './worker';
 import { StudentsService } from './students/students.service';
 import { IemisImportJobsService } from './students/iemis-import-jobs.service';
 import { IemisImportStagingService } from './students/iemis-import-staging.service';
+import { HttpClientService } from '@app/http-client';
 
 const body = (over: Record<string, unknown> = {}) => JSON.stringify({
   version: 1, jobId: 'j1', jobType: 'iemis_import', tenantId: 'tenant-1', schoolId: 's1', stagingKey: 'tenant=tenant-1/iemis-import/j1.json', enrollInAcademicYearId: 'ay1',
@@ -50,5 +51,55 @@ describe('academics workerHandler (C3.11)', () => {
     const throttled = fakeApp({ status: 'queued' });
     throttled.jobs.get.mockRejectedValue(new Error('Rate exceeded'));
     expect(await createWorkerHandler({ getApp: async () => throttled.app as never, logger })(event(body(), 'm10'))).toEqual({ batchItemFailures: [{ itemIdentifier: 'm10' }] });
+  });
+});
+
+describe('academics workerHandler — queued finance webhooks (CORE-3.B06)', () => {
+  const ORIGINAL = { ...process.env };
+  const webhook = (over: Record<string, unknown> = {}) => JSON.stringify({
+    version: 1, jobType: 'finance_webhook', jobId: 'w1', webhook: 'enrollment-completed', tenantId: 'tenant-1',
+    body: { tenantId: 'tenant-1', studentId: 'st1', enrollmentId: 'enr-1' },
+    context: { tenantId: 'tenant-1', userId: 'u1', role: 'Principal', jwtToken: 'jwt' }, ...over,
+  });
+  const record = (b: string, id = 'm1', receiveCount = '1') => ({ Records: [{ messageId: id, body: b, attributes: { ApproximateReceiveCount: receiveCount } }] }) as never;
+  function appWith(post: jest.Mock) {
+    return { get: jest.fn((t: unknown) => (t === HttpClientService ? { post } : undefined)) };
+  }
+
+  beforeEach(() => {
+    process.env.INTERNAL_API_KEY = 'key';
+    process.env.FINANCE_SERVICE_URL = 'https://api-b.example/finance';
+  });
+  afterEach(() => {
+    process.env = { ...ORIGINAL };
+  });
+
+  it('makes the call with the queued body and the operator\'s token', async () => {
+    const post = jest.fn().mockResolvedValue({ status: 201 });
+    const r = await createWorkerHandler({ getApp: async () => appWith(post) as never, logger })(record(webhook()));
+    expect(r).toEqual({ batchItemFailures: [] });
+    expect(post).toHaveBeenCalledWith(
+      'https://api-b.example/finance/internal/webhooks/enrollment-completed',
+      { tenantId: 'tenant-1', studentId: 'st1', enrollmentId: 'enr-1' },
+      { headers: { 'x-internal-api-key': 'key' } },
+      { tenantId: 'tenant-1', userId: 'u1', jwtToken: 'jwt', userRole: 'Principal' },
+    );
+  });
+
+  it('a failed call is a batch item failure (SQS redelivers, then the DLQ alarm); the redelivery calls again', async () => {
+    const post = jest.fn().mockRejectedValueOnce(Object.assign(new Error('Service Unavailable'), { response: { status: 503 } })).mockResolvedValue({ status: 201 });
+    const handler = createWorkerHandler({ getApp: async () => appWith(post) as never, logger });
+    expect(await handler(record(webhook(), 'm2', '1'))).toEqual({ batchItemFailures: [{ itemIdentifier: 'm2' }] });
+    expect(await handler(record(webhook(), 'm2', '2'))).toEqual({ batchItemFailures: [] });
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+
+  it('a malformed or foreign-tenant finance_webhook message is never called', async () => {
+    const post = jest.fn();
+    const handler = createWorkerHandler({ getApp: async () => appWith(post) as never, logger });
+    for (const bad of [webhook({ webhook: 'refund-everything' }), webhook({ context: { tenantId: 'tenant-2', userId: 'u', role: 'r', jwtToken: 'j' } })]) {
+      expect(await handler(record(bad, 'm3'))).toEqual({ batchItemFailures: [{ itemIdentifier: 'm3' }] });
+    }
+    expect(post).not.toHaveBeenCalled();
   });
 });
