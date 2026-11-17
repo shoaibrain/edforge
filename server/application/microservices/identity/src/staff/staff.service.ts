@@ -20,7 +20,7 @@ import { StaffEmploymentHistoryService } from './staff-employment-history.servic
 import { StaffAssignmentService } from './staff-assignment.service';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
-  clampLimit, decodeKey, DynamoKey, encodeKey, gsiItemKey, gsiKeyNames,
+  clampLimit, decodeKey, DynamoKey, encodeKey,
   QUERY_PAGE_SIZE, queryMatches, TABLE_KEY_NAMES, tableItemKey, normalizeSearch, searchTerm,
 } from '@app/common-utils';
 import {
@@ -31,6 +31,7 @@ import {
   StaffKeyBuilder,
 } from '../common/entities/staff.entity';
 import { Department } from '../common/entities/department.entity';
+import type { StaffAssignment } from '../common/entities/staff-assignment.entity';
 import {
   EntityKeyBuilder,
   RequestContext,
@@ -330,45 +331,76 @@ export class StaffService {
   // List Staff by School
   // ============================================
 
+  /**
+   * CORE-7.B06 (UX-11) — a school's staff directory: everyone with an active
+   * assignment at the school, or the school as primary (so staff whose
+   * employment ended stay findable by the employment-status filter), less
+   * archived records. Role and department match the assignment at this
+   * school where there is one. Sorted by surname, first name and id; the
+   * cursor is the last row returned.
+   */
   async listStaffBySchool(
     schoolId: string,
     context: RequestContext,
     filter?: StaffFilterDto
   ): Promise<PaginatedResult<StaffResponseDto>> {
+    const limit = clampLimit(filter?.limit || 20);
+    const term = searchTerm(filter?.search);
+    const after = decodeDirectoryCursor(filter?.cursor);
+    const rows = (await this.schoolStaff(schoolId, context))
+      .filter(({ staff, assignment }) =>
+        (!filter?.employmentStatus || staff.employmentStatus === filter.employmentStatus)
+        && (!filter?.role || (assignment?.role ?? staff.role) === filter.role)
+        && (!filter?.departmentId || (assignment?.departmentId ?? staff.departmentId) === filter.departmentId)
+        && (!term || staffMatchesSearch(staff, term)))
+      .map(({ staff }) => staff)
+      .sort((a, b) => directorySortKey(a).localeCompare(directorySortKey(b)))
+      .filter((staff) => !after || directorySortKey(staff) > after);
+    const page = rows.slice(0, limit);
+    const hasMore = rows.length > limit;
+    return {
+      items: page.map((staff) => this.toStaffResponse(staff)),
+      hasMore,
+      lastEvaluatedKey: hasMore ? encodeDirectoryCursor(directorySortKey(page[page.length - 1])) : undefined,
+    };
+  }
+
+  /** Everyone on a school's staff, each with their active assignment there (if any), all pages; archived left out. */
+  async schoolStaff(schoolId: string, context: RequestContext): Promise<Array<{ staff: Staff; assignment?: StaffAssignment }>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const limit = filter?.limit || 20;
-
     const schoolPk = StaffKeyBuilder.schoolLookup(context.tenantId, schoolId);
-    const exclusiveStartKey = decodeKey(filter?.cursor, { expected: { tenantId: context.tenantId, gsi1pk: schoolPk }, keys: gsiKeyNames('GSI1') });
+    const readAll = async <T>(sk: string, entityType: string): Promise<T[]> => {
+      const out: T[] = [];
+      let startKey: DynamoKey | undefined;
+      do {
+        const page = await this.dynamoDBClient.queryGSI<T>(
+          client, 'GSI1', schoolPk, sk, 'begins_with', 'entityType = :entityType', { ':entityType': entityType }, undefined, 500, startKey,
+        );
+        out.push(...page.items);
+        startKey = decodeKey(page.lastEvaluatedKey);
+      } while (startKey);
+      return out;
+    };
+    const [primary, assignments] = await Promise.all([
+      readAll<Staff>('STAFF#', 'STAFF'),
+      readAll<StaffAssignment>('ASSIGN#', 'STAFF_ASSIGNMENT'),
+    ]);
+    const active = new Map<string, StaffAssignment>();
+    for (const a of assignments) if (a.assignmentStatus === 'active' && !active.has(a.staffId)) active.set(a.staffId, a);
 
-    const filterParts: string[] = ['entityType = :entityType'];
-    const expressionValues: Record<string, any> = { ':entityType': 'STAFF' };
-
-    if (filter?.role) {
-      filterParts.push('#role = :role');
-      expressionValues[':role'] = filter.role;
+    const staff = new Map(primary.map((s) => [s.staffId, s]));
+    const missing = [...active.keys()].filter((id) => !staff.has(id));
+    for (let i = 0; i < missing.length; i += 100) {
+      const keys = missing.slice(i, i + 100).map((id) => ({ tenantId: context.tenantId, entityKey: StaffKeyBuilder.staff(id) }));
+      for (const s of await this.dynamoDBClient.batchGetItems<Staff>(client, keys)) staff.set(s.staffId, s);
     }
-
-    if (filter?.employmentStatus) {
-      filterParts.push('employmentStatus = :employmentStatus');
-      expressionValues[':employmentStatus'] = filter.employmentStatus;
+    for (const id of missing.filter((x) => !staff.has(x))) {
+      const s = await this.dynamoDBClient.getItem<Staff>(client, context.tenantId, StaffKeyBuilder.staff(id));
+      if (s) staff.set(id, s);
     }
-
-    const read = (startKey: DynamoKey | undefined, pageSize: number) =>
-      this.dynamoDBClient.queryGSI<Staff>(
-        client,
-        'GSI1',
-        schoolPk,
-        'STAFF#',
-        'begins_with',
-        filterParts.join(' AND '),
-        expressionValues,
-        filter?.role ? { '#role': 'role' } : undefined,
-        pageSize,
-        startKey,
-      );
-
-    return this.searchStaffPage(read, (s) => gsiItemKey('GSI1', s), filter?.search, limit, exclusiveStartKey);
+    return [...staff.values()]
+      .filter((s) => s.entityType === 'STAFF' && !s.archivedAt)
+      .map((s) => ({ staff: s, assignment: active.get(s.staffId) }));
   }
 
   // ============================================
@@ -379,19 +411,17 @@ export class StaffService {
     context: RequestContext,
     filter?: StaffFilterDto
   ): Promise<PaginatedResult<StaffResponseDto>> {
+    // CORE-7.B06 (UX-11) — a school filter is the school's directory, not the primary school alone.
+    if (filter?.schoolId) return this.listStaffBySchool(filter.schoolId, context, filter);
+
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const limit = filter?.limit || 20;
 
     const exclusiveStartKey = decodeKey(filter?.cursor, { expected: { tenantId: context.tenantId }, keys: TABLE_KEY_NAMES });
 
-    const filterParts: string[] = ['entityType = :entityType'];
+    const filterParts: string[] = ['entityType = :entityType', 'attribute_not_exists(archivedAt)'];
     const expressionValues: Record<string, any> = { ':entityType': 'STAFF' };
     const expressionNames: Record<string, string> = {};
-
-    if (filter?.schoolId) {
-      filterParts.push('primarySchoolId = :schoolId');
-      expressionValues[':schoolId'] = filter.schoolId;
-    }
 
     if (filter?.role) {
       filterParts.push('#role = :role');
@@ -402,6 +432,11 @@ export class StaffService {
     if (filter?.employmentStatus) {
       filterParts.push('employmentStatus = :employmentStatus');
       expressionValues[':employmentStatus'] = filter.employmentStatus;
+    }
+
+    if (filter?.departmentId) {
+      filterParts.push('departmentId = :departmentId');
+      expressionValues[':departmentId'] = filter.departmentId;
     }
 
     const read = (startKey: DynamoKey | undefined, pageSize: number) =>
@@ -893,4 +928,25 @@ export function assertNoLockedStaffFields(staff: Staff, dto: object): void {
       fields: changed,
     });
   }
+}
+
+/** CORE-7.B06 — directory order: surname, first name, then id so equal names keep a stable order. */
+function directorySortKey(staff: Pick<Staff, 'lastSurname' | 'firstName' | 'staffId'>): string {
+  return `${normalizeSearch(staff.lastSurname ?? '')}\u0000${normalizeSearch(staff.firstName ?? '')}\u0000${staff.staffId}`;
+}
+
+function encodeDirectoryCursor(key: string): string {
+  return Buffer.from(JSON.stringify({ after: key })).toString('base64url');
+}
+
+function decodeDirectoryCursor(cursor: string | undefined): string | undefined {
+  if (!cursor) return undefined;
+  let after: unknown;
+  try {
+    after = (JSON.parse(Buffer.from(cursor, 'base64url').toString()) as { after?: unknown }).after;
+  } catch {
+    after = undefined;
+  }
+  if (typeof after !== 'string') throw new BadRequestException({ code: 'INVALID_CURSOR', message: 'The cursor is not valid for this list' });
+  return after;
 }
