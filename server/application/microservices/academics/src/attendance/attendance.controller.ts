@@ -21,6 +21,7 @@ import { AttendanceService } from './attendance.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
 import { CacheTTL } from '../common/decorators/cache-ttl.decorator';
 import { CacheHeaderInterceptor } from '../common/interceptors/cache-header.interceptor';
 import {
@@ -285,7 +286,7 @@ export class AttendanceController {
    * MUST be defined BEFORE :date/:studentId route
    */
   @Get('overview')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, AcademicAggregatesStaffOnlyGuard)
   @RequirePermission({ resource: 'attendance', action: 'view' })
   async getAttendanceOverview(
     @Query('schoolId') schoolId: string,
@@ -305,7 +306,7 @@ export class AttendanceController {
    * MUST be defined BEFORE :date/:studentId route
    */
   @Get('trend')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, AcademicAggregatesStaffOnlyGuard)
   @RequirePermission({ resource: 'attendance', action: 'view' })
   @UseInterceptors(CacheHeaderInterceptor)
   @CacheTTL(300)
@@ -327,7 +328,7 @@ export class AttendanceController {
    * MUST be defined BEFORE :date/:studentId route
    */
   @Get('alerts')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, AcademicAggregatesStaffOnlyGuard)
   @RequirePermission({ resource: 'attendance', action: 'view' })
   async getAttendanceAlerts(
     @Query('schoolId') schoolId: string,

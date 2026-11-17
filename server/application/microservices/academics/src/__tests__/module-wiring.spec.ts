@@ -54,6 +54,7 @@ import { AttendancePolicyResolverService } from '../attendance/attendance-policy
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
 import { PromotionEvaluatorService } from '../promotion/promotion-evaluator.service';
 
 function getModuleProviders(moduleClass: any): any[] {
@@ -315,6 +316,17 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       const names = controllers.map((c: { name?: string }) => c?.name);
       expect(names).toContain('FamiliesController');
       expect(names).toContain('StudentFamilyController');
+    });
+  });
+
+  describe('AcademicAggregatesStaffOnlyGuard wiring (CORE-2.B09)', () => {
+    it.each([
+      { module: DashboardModule, name: 'DashboardModule' },
+      { module: AttendanceModule, name: 'AttendanceModule' },
+    ])('$name.providers contains AcademicAggregatesStaffOnlyGuard + IdentityClientService', ({ module }) => {
+      const providers = getModuleProviders(module);
+      expect(providers).toContain(AcademicAggregatesStaffOnlyGuard);
+      expect(providers).toContain(IdentityClientService);
     });
   });
 });
