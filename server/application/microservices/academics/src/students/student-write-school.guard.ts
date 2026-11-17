@@ -1,3 +1,4 @@
+import { recordIamFailure } from '@app/common-utils';
 import { BadRequestException, CanActivate, ExecutionContext, ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
@@ -36,6 +37,7 @@ export class StudentWriteSchoolGuard implements CanActivate {
     if (!violation) return true;
 
     this.logger.warn(`student write refused: ${violation} userId=${user.userId} guardSchool=${guardSchool} studentId=${req.params?.id ?? '-'}`);
+    recordIamFailure('SchoolBindingViolation', 'academics', { route: 'student-write', reason: violation });
     if (violation === 'SCHOOL_MISMATCH') {
       throw new BadRequestException({ code: 'SCHOOL_MISMATCH', message: 'The body schoolId does not match the school this request is authorised for' });
     }

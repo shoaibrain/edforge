@@ -3,6 +3,7 @@ import { QueryCommand } from '@aws-sdk/lib-dynamodb';
 import {
   deliverOutboxItem,
   dueOutboxQuery,
+  recordOutboxOverdue,
   tableOutboxStore,
   type OutboxHandler,
   type OutboxItem,
@@ -37,6 +38,7 @@ export class IdentityOutbox {
     const client = this.ddb.getSystemClient();
     const result = await client.send(new QueryCommand(dueOutboxQuery(this.ddb.getTableName(), now, limit)));
     const store = tableOutboxStore(this.ddb, client);
+    recordOutboxOverdue('identity', (result.Items ?? []) as OutboxItem[], now);
     for (const item of (result.Items ?? []) as OutboxItem[]) {
       counts[await deliverOutboxItem(store, handlers, item.tenantId, item.entityKey, 'identity', () => now)]++;
     }

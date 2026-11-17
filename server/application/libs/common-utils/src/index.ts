@@ -8,6 +8,7 @@ export * from './run-lease';
 export * from './query-matches';
 export * from './runtime-flags';
 export * from './flag-enforcement';
+export * from './iam-metrics';
 export * from './outbox';
 export * from './job-context';
 export * from './identity-jobs';

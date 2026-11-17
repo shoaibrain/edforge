@@ -1,3 +1,4 @@
+import { recordIamFailure } from '@app/common-utils';
 import { Logger, NotFoundException } from '@nestjs/common';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { EntityKeyBuilder, RequestContext } from '../common/entities/base.entity';
@@ -30,5 +31,6 @@ export async function assertStudentAtGuardSchool(
   logger.warn(
     `student school binding: refused ${route} reason=${student ? 'other-school' : 'not-found'} userId=${context.userId} studentId=${studentId} guardSchoolId=${guardSchoolId}`,
   );
+  if (student) recordIamFailure('SchoolBindingViolation', 'academics', { route, reason: 'OTHER_SCHOOL_READ' });
   throw new NotFoundException(`Student ${studentId} not found`);
 }

@@ -26,7 +26,7 @@ import { guardianLinkFields } from '../common/mappers/student.mapper';
 import type { GuardianLinkResultDto } from '@aibrains/shared-types';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
-import { flag, GUARDIAN_PROVISION_SCOPE, type OutboxItem } from '@app/common-utils';
+import { flag, GUARDIAN_PROVISION_SCOPE, recordIamFailure, type OutboxItem } from '@app/common-utils';
 import { provisionItems } from './guardian-portal-provisioning';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -2343,6 +2343,7 @@ export class StudentsService {
     index: number,
     code: string,
   ): Promise<GuardianLinkResultDto> {
+    recordIamFailure('GuardianLinkFailed', 'academics', { code });
     const guardians = [...student.guardians!];
     guardians[index] = { ...guardians[index], linkStatus: 'failed', linkFailureCode: code };
     await this.dynamoDBClient.updateItem(
