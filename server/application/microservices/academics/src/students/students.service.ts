@@ -45,7 +45,7 @@ import { IemisAuditLogger } from '../common/services/iemis-audit-logger.service'
 import {
   buildFullName,
   studentEntityToDto,
-  studentEntityToListItemDto,
+  studentListItemForRole,
   studentEntityToProfileDto,
   createStudentDtoToEntity,
   updateStudentDtoToEntity,
@@ -442,7 +442,7 @@ export class StudentsService {
       const next = offset + items.length;
       const hasMore = next < linked.length;
       return {
-        items: items.map(s => this.toStudentListItem(s)),
+        items: items.map(s => this.toStudentListItem(s, scope.role)),
         lastEvaluatedKey: hasMore ? encodeKey({ scopeOffset: next }) : undefined,
         hasMore,
       };
@@ -487,7 +487,7 @@ export class StudentsService {
         exclusiveStartKey
       );
       return {
-        items: result.items.map(s => this.toStudentListItem(s)),
+        items: result.items.map(s => this.toStudentListItem(s, scope.role)),
         lastEvaluatedKey: result.lastEvaluatedKey,
         hasMore: result.hasMore,
       };
@@ -525,7 +525,7 @@ export class StudentsService {
     );
 
     return {
-      items: page.items.map(s => this.toStudentListItem(s)),
+      items: page.items.map(s => this.toStudentListItem(s, scope.role)),
       lastEvaluatedKey: encodeKey(page.lastEvaluatedKey),
       hasMore: page.hasMore,
       partial: page.partial,
@@ -2098,8 +2098,8 @@ export class StudentsService {
   /**
    * Convert to the slim list-item DTO (no guardian PII) for the LIST endpoint.
    */
-  private toStudentListItem(student: Student): StudentListItemDto {
-    return studentEntityToListItemDto(student);
+  private toStudentListItem(student: Student, scopeRole: string | undefined): StudentListItemDto {
+    return studentListItemForRole(student, scopeRole);
   }
 }
 
