@@ -56,6 +56,7 @@ import { IdentityEventsService } from '../common/services/identity-events.servic
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { StaffReadGuard } from '../common/guards/staff-read.guard';
 import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
+import { StaffRecordScopeGuard } from '../common/guards/staff-record-scope.guard';
 import { InternalApiKeyGuard } from '../common/guards/internal-api-key.guard';
 import { RolesService } from '../roles/roles.service';
 import { AuthModule } from '../auth/auth.module';
@@ -240,6 +241,15 @@ describe('Module wiring contract — DI graph completeness', () => {
     it('StaffModule.providers contains StaffReadScopeService (CORE-2.B05; injected by StaffController and SchoolStaffController)', () => {
       expect(getModuleProviders(StaffModule)).toContain(StaffReadScopeService);
     });
+
+    it.each(consumerModules)(
+      '$name.providers contains StaffRecordScopeGuard + StaffReadScopeService (CORE-2.B07)',
+      ({ module }) => {
+        const providers = getModuleProviders(module);
+        expect(providers).toContain(StaffRecordScopeGuard);
+        expect(providers).toContain(StaffReadScopeService);
+      },
+    );
   });
 
   // ============================================

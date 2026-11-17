@@ -17,10 +17,13 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { StaffReadGuard } from '../common/guards/staff-read.guard';
 import { IemisModule } from '../iemis/iemis.module';
 
+import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
+import { StaffRecordScopeGuard } from '../common/guards/staff-record-scope.guard';
+
 @Module({
   imports: [IemisModule],
   controllers: [StaffTrainingsController],
-  providers: [StaffTrainingsService, DynamoDBClientService, StaffReadGuard],
+  providers: [StaffTrainingsService, DynamoDBClientService, StaffReadGuard, StaffReadScopeService, StaffRecordScopeGuard],
   exports: [StaffTrainingsService],
 })
 export class StaffTrainingsModule {}

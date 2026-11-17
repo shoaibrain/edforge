@@ -332,7 +332,7 @@
 | `GET /auth/me` | authn-only | — | JwtAuthGuard |
 | `GET /calendar-blocks` | authn-only | — | JwtAuthGuard |
 | `GET /calendar-blocks/:blockId` | authn-only | — | JwtAuthGuard |
-| `GET /credentials/expiring` | authz | — | JwtAuthGuard, StaffReadGuard |
+| `GET /credentials/expiring` | authz | — | JwtAuthGuard, StaffReadGuard, StaffRecordScopeGuard |
 | `GET /education-organizations/escs` | authn-only | — | JwtAuthGuard |
 | `GET /education-organizations/escs/:escId` | authn-only | — | JwtAuthGuard |
 | `GET /education-organizations/hierarchy` | authn-only | — | JwtAuthGuard |
@@ -390,13 +390,13 @@
 | `GET /staff/:staffId` | authz | — | JwtAuthGuard, StaffReadGuard |
 | `GET /staff/:staffId/assignments` | authz | — | JwtAuthGuard, StaffReadGuard |
 | `GET /staff/:staffId/assignments/:assignmentId` | authz | — | JwtAuthGuard, StaffReadGuard |
-| `GET /staff/:staffId/credentials` | authz | — | JwtAuthGuard, StaffReadGuard |
-| `GET /staff/:staffId/credentials/:credentialId` | authz | — | JwtAuthGuard, StaffReadGuard |
-| `GET /staff/:staffId/employment-history` | authz | — | JwtAuthGuard, StaffReadGuard |
-| `GET /staff/:staffId/leave` | authz | — | JwtAuthGuard, StaffReadGuard |
-| `GET /staff/:staffId/leave/:leaveId` | authz | — | JwtAuthGuard, StaffReadGuard |
-| `GET /staff/:staffId/trainings` | authz | — | JwtAuthGuard, StaffReadGuard |
-| `GET /staff/:staffId/trainings/:trainingId` | authz | — | JwtAuthGuard, StaffReadGuard |
+| `GET /staff/:staffId/credentials` | authz | — | JwtAuthGuard, StaffReadGuard, StaffRecordScopeGuard |
+| `GET /staff/:staffId/credentials/:credentialId` | authz | — | JwtAuthGuard, StaffReadGuard, StaffRecordScopeGuard |
+| `GET /staff/:staffId/employment-history` | authz | — | JwtAuthGuard, StaffReadGuard, StaffRecordScopeGuard |
+| `GET /staff/:staffId/leave` | authz | — | JwtAuthGuard, StaffReadGuard, StaffRecordScopeGuard |
+| `GET /staff/:staffId/leave/:leaveId` | authz | — | JwtAuthGuard, StaffReadGuard, StaffRecordScopeGuard |
+| `GET /staff/:staffId/trainings` | authz | — | JwtAuthGuard, StaffReadGuard, StaffRecordScopeGuard |
+| `GET /staff/:staffId/trainings/:trainingId` | authz | — | JwtAuthGuard, StaffReadGuard, StaffRecordScopeGuard |
 | `GET /staff/by-email` | authz | — | JwtAuthGuard, StaffReadGuard |
 | `GET /staff/search/:term` | authz | — | JwtAuthGuard, StaffReadGuard |
 | `GET /tenants/:tenantId` | authn-only | — | JwtAuthGuard |
