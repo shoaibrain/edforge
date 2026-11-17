@@ -10,6 +10,7 @@
 
 import { Injectable, Logger, ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import { HttpClientService } from '@app/http-client';
+import { flag } from '@app/common-utils';
 import { RequestContext } from '../entities/base.entity';
 import { FinanceErrors } from '../errors/finance-errors';
 import { classifyFinanceAccess, effectiveRoles, FINANCE_STAFF_ROLES, type FinanceAccess } from '../auth/finance-access';
@@ -20,6 +21,8 @@ import {
   type Archetype as PdfArchetype,
   type DocType,
 } from '@aibrains/pdf-renderer';
+import { DIRECT_READS_FLAG, DirectReads, sameAcademicYears, shadowCompare } from './direct-reads';
+import { tenantDocumentClient } from './dynamodb-client.service';
 
 const ROLE_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const LINKED_STUDENTS_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
@@ -207,6 +210,8 @@ export class IdentityClientService {
   private readonly tenantTimezoneCache = new Map<string, { timeZone: string; cachedAt: number }>();
   private readonly REQUEST_TIMEOUT = 5000;
   private readonly MAX_RETRIES = 2;
+  /** CORE-3.B07 — reads that replace `/internal/*` routes (see direct-reads.ts). */
+  directReads = new DirectReads(tenantDocumentClient);
 
   constructor(private readonly httpClient: HttpClientService) {
     this.identityServiceUrl = process.env.IDENTITY_SERVICE_URL || 'http://identity-api.default.sc:3010';
@@ -480,6 +485,10 @@ export class IdentityClientService {
    * unscoped). The forwarded operator JWT still supplies tenant-scoped DDB creds
    * on identity's side; the internal key only removes the permission gate.
    *
+   * CORE-3.B07 — with flag `internalReadsDirect` at `enforce`, the years are
+   * read from the identity table through finance's tenant-tagged session
+   * instead (`direct-reads.ts`); `warn` reads both and records disagreement.
+   *
    * Three-state contract (BH-1.4 hardening — the caller MUST distinguish a
    * definitive "no such year" from a transient "identity unreachable"):
    *   - `Array` (possibly empty) → the HTTP call SUCCEEDED; the array is the
@@ -504,26 +513,13 @@ export class IdentityClientService {
       return cached.years;
     }
     try {
-      const response = await this.httpClient.get<
-        { items: AcademicYearRow[] } | AcademicYearRow[]
-      >(
-        `${this.identityServiceUrl}/internal/schools/${encodeURIComponent(schoolId)}/academic-years`,
-        { params: { limit: 100 }, headers: { 'x-internal-api-key': process.env.INTERNAL_API_KEY || '' } },
-        // Operator JWT is still forwarded so identity's TokenVendingMachine can
-        // vend tenant-scoped DDB creds; the internal key removes only the
-        // permission gate, not tenant isolation.
-        { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
-      );
-      const raw = response.data;
-      const rows = Array.isArray(raw) ? raw : raw?.items ?? [];
-      const years = rows
-        .filter((y) => y && typeof y.yearId === 'string' && typeof y.name === 'string')
-        .map((y) => ({
-          yearId: y.yearId,
-          name: y.name,
-          startDate: typeof y.startDate === 'string' ? y.startDate : undefined,
-          endDate: typeof y.endDate === 'string' ? y.endDate : undefined,
-        }));
+      const mode = await flag('finance', DIRECT_READS_FLAG);
+      const years = mode === 'enforce'
+        ? await this.directReads.academicYears(schoolId, context)
+        : await this.fetchAcademicYearsHttp(schoolId, context);
+      if (mode === 'warn') {
+        await shadowCompare('academicYears', years, () => this.directReads.academicYears(schoolId, context), sameAcademicYears, this.logger);
+      }
       // Cache SUCCESS only — a null/unavailable outcome (catch below) is never
       // reached here, so the cache holds authoritative years exclusively.
       this.academicYearsCache.set(cacheKey, { years, cachedAt: Date.now() });
@@ -543,6 +539,29 @@ export class IdentityClientService {
       // cached — a transient failure must not poison the 5-min window.
       return null;
     }
+  }
+
+  private async fetchAcademicYearsHttp(schoolId: string, context: RequestContext): Promise<AcademicYearRow[]> {
+    const response = await this.httpClient.get<
+      { items: AcademicYearRow[] } | AcademicYearRow[]
+    >(
+      `${this.identityServiceUrl}/internal/schools/${encodeURIComponent(schoolId)}/academic-years`,
+      { params: { limit: 100 }, headers: { 'x-internal-api-key': process.env.INTERNAL_API_KEY || '' } },
+      // Operator JWT is still forwarded so identity's TokenVendingMachine can
+      // vend tenant-scoped DDB creds; the internal key removes only the
+      // permission gate, not tenant isolation.
+      { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
+    );
+    const raw = response.data;
+    const rows = Array.isArray(raw) ? raw : raw?.items ?? [];
+    return rows
+      .filter((y) => y && typeof y.yearId === 'string' && typeof y.name === 'string')
+      .map((y) => ({
+        yearId: y.yearId,
+        name: y.name,
+        startDate: typeof y.startDate === 'string' ? y.startDate : undefined,
+        endDate: typeof y.endDate === 'string' ? y.endDate : undefined,
+      }));
   }
 
   /**

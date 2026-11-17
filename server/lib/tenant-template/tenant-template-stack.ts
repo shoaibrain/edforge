@@ -790,6 +790,7 @@ export class TenantTemplateStack extends cdk.Stack {
     // a build-generated `service-info.json`). The helper itself is a
     // no-op for non-finance containers; the if-guard lives inside it.
     TenantTemplateStack.applyFinancePdfGrant(this, info, abacRole);
+    TenantTemplateStack.applyFinanceDirectReadGrant(this, info, abacRole, tier);
 
     // Add environment variables for TokenVendingMachine
     info.environment = info.environment || {};
@@ -1013,5 +1014,42 @@ export class TenantTemplateStack extends cdk.Stack {
     );
     info.environment = info.environment || ({} as ContainerInfo['environment']);
     info.environment.PDF_OUTPUT_BUCKET = pdfsBucketName;
+  }
+
+  /**
+   * CORE-3.B07 — finance reads identity's academic-year rows through its TVM
+   * session (`finance/src/common/services/direct-reads.ts`) instead of the
+   * `/internal/*` route. Read-only, main table only (no index), and limited by
+   * `dynamodb:LeadingKeys` to the session's tenant tag, so IAM keeps the
+   * tenant boundary. The table name follows the same tier rule as the
+   * academics → identity grant.
+   */
+  static applyFinanceDirectReadGrant(
+    scope: Construct,
+    info: ContainerInfo,
+    abacRole: iam.IRole,
+    tier: string,
+  ): void {
+    if (info.name !== 'finance') {
+      return;
+    }
+    const stack = cdk.Stack.of(scope);
+    const reads: Record<'IDENTITY_TABLE_NAME', { table: string; actions: string[] }> = {
+      IDENTITY_TABLE_NAME: { table: `edforge-identity-${tier.toLowerCase()}`, actions: ['dynamodb:Query'] },
+    };
+    info.environment = info.environment || ({} as ContainerInfo['environment']);
+    for (const [envName, { table, actions }] of Object.entries(reads) as Array<[keyof typeof reads, { table: string; actions: string[] }]>) {
+      abacRole.addToPrincipalPolicy(
+        new iam.PolicyStatement({
+          effect: iam.Effect.ALLOW,
+          actions,
+          resources: [`arn:aws:dynamodb:${stack.region}:${stack.account}:table/${table}`],
+          conditions: {
+            'ForAllValues:StringEquals': { 'dynamodb:LeadingKeys': ['${aws:PrincipalTag/tenant}'] },
+          },
+        }),
+      );
+      info.environment[envName] = table;
+    }
   }
 }

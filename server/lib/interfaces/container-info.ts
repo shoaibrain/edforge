@@ -41,6 +41,7 @@ export interface ContainerInfo {
     FAMILY_GROUPS_ENABLED?: string,  // EPIC-FB FB-0.4 — academics-only; "false" 404s the /academics/**/families routes. Rollback lever for family groups.
     BILLING_AGREEMENTS_ENABLED?: string,  // EPIC-FB FB-0.4 — finance-only; "false" 404s agreement routes AND disables the agreement resolver hook in invoice generation (standard pricing resumes; issued agreement-priced invoices stay valid). Rollback lever per epic risk R6.
     FINANCE_CHARGE_ADJUSTMENTS_ENABLED?: string,  // FIN-5.5 — finance-only; "true" enables charge adjustments (and, later, refund-with-adjustment and credit-note apply). Default "false".
+    IDENTITY_TABLE_NAME?: string,  // CORE-3.B07 — finance-only; identity table finance reads academic years from (applyFinanceDirectReadGrant).
   },
   healthCheck?: {
     command: string[],
