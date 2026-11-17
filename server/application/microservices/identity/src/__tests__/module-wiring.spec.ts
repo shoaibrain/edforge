@@ -55,6 +55,7 @@ import { S3PresignerService } from '../common/services/s3-presigner.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { StaffReadGuard } from '../common/guards/staff-read.guard';
+import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
 import { InternalApiKeyGuard } from '../common/guards/internal-api-key.guard';
 import { RolesService } from '../roles/roles.service';
 import { AuthModule } from '../auth/auth.module';
@@ -235,6 +236,10 @@ describe('Module wiring contract — DI graph completeness', () => {
         expect(providers).toContain(DynamoDBClientService);
       },
     );
+
+    it('StaffModule.providers contains StaffReadScopeService (CORE-2.B05; injected by StaffController and SchoolStaffController)', () => {
+      expect(getModuleProviders(StaffModule)).toContain(StaffReadScopeService);
+    });
   });
 
   // ============================================
