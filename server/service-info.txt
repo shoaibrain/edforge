@@ -103,7 +103,6 @@
           "TABLE_NAME": "edforge-identity-<TIER>",
           "EVENT_BUS_NAME": "<EVENT_BUS_NAME>",
           "INTERNAL_API_KEY": "<INTERNAL_API_KEY>",
-          "INTERNAL_API_KEY_PREVIOUS": "<INTERNAL_API_KEY_PREVIOUS>",
           "PORT": "3010",
           "ANALYTICS_ENABLED": "true"
         }
@@ -174,7 +173,6 @@
           "IDENTITY_SERVICE_URL": "http://identity-api.<NAMESPACE>.sc:3010",
           "FINANCE_SERVICE_URL": "http://finance-api.<NAMESPACE>.sc:3010",
           "INTERNAL_API_KEY": "<INTERNAL_API_KEY>",
-          "INTERNAL_API_KEY_PREVIOUS": "<INTERNAL_API_KEY_PREVIOUS>",
           "PORT": "3010",
           "ANALYTICS_ENABLED": "true",
           "FAMILY_GROUPS_ENABLED": "true",
@@ -258,7 +256,6 @@
           "IDENTITY_SERVICE_URL": "http://identity-api.<NAMESPACE>.sc:3010",
           "ACADEMICS_SERVICE_URL": "http://academics-api.<NAMESPACE>.sc:3010",
           "INTERNAL_API_KEY": "<INTERNAL_API_KEY>",
-          "INTERNAL_API_KEY_PREVIOUS": "<INTERNAL_API_KEY_PREVIOUS>",
           "DISABLE_PAYMENT_SWEEP": "true",
           "DISABLE_RECURRING_BILLING": "true",
           "DISABLE_OVERDUE_DETECTION": "true",

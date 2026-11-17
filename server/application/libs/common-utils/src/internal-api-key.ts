@@ -1,11 +1,8 @@
 import { timingSafeEqual } from 'crypto';
 
-/**
- * The keys an internal route accepts: `INTERNAL_API_KEY`, plus
- * `INTERNAL_API_KEY_PREVIOUS` while a key change rolls out (CORE-1.B11).
- */
+/** The keys an internal route accepts: `INTERNAL_API_KEY` (the one-release previous key went in CORE-3.B12). */
 export function internalApiKeys(env: NodeJS.ProcessEnv = process.env): string[] {
-  return [env.INTERNAL_API_KEY, env.INTERNAL_API_KEY_PREVIOUS].filter((k): k is string => !!k);
+  return [env.INTERNAL_API_KEY].filter((k): k is string => !!k);
 }
 
 /** Constant-time match of a presented `x-internal-api-key` against any accepted key. */
