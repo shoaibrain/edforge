@@ -99,6 +99,7 @@ describe('tenant provisioner', () => {
       'custom:tenantTier': 'BASIC',
       'custom:tenantName': 'saraswati',
     });
+    expect(attrs).not.toHaveProperty('phone_number');
     expect(calls(cognitoSend, 'CreateGroupCommand')[0].input).toEqual({ UserPoolId: 'ap-south-1_pool', GroupName: 'tenant-1' });
     expect(calls(cognitoSend, 'AdminAddUserToGroupCommand')[0].input).toEqual({ UserPoolId: 'ap-south-1_pool', Username: 'admin@example.com', GroupName: 'tenant-1' });
     expect(calls(snsSend, 'CreateTopicCommand')[0].input).toEqual({ Name: 'edforge-alerts-tenant-tenant-1' });
