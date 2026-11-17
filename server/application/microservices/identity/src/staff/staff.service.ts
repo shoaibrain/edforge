@@ -466,6 +466,7 @@ export class StaffService {
     if (!staff) {
       throw new NotFoundException('Staff member not found');
     }
+    assertNoLockedStaffFields(staff, updateDto);
 
     // Build update expression
     const updates: string[] = [];
@@ -515,27 +516,6 @@ export class StaffService {
     if (updateDto.emergencyContacts) {
       updates.push('emergencyContacts = :emergencyContacts');
       values[':emergencyContacts'] = updateDto.emergencyContacts;
-    }
-
-    if (updateDto.status) {
-      updates.push('#status = :status');
-      values[':status'] = updateDto.status;
-      names['#status'] = 'status';
-    }
-
-    if (updateDto.employmentStatus) {
-      updates.push('employmentStatus = :employmentStatus');
-      values[':employmentStatus'] = updateDto.employmentStatus;
-    }
-
-    if (updateDto.terminationDate) {
-      updates.push('terminationDate = :terminationDate');
-      values[':terminationDate'] = updateDto.terminationDate;
-    }
-
-    if (updateDto.terminationReason) {
-      updates.push('terminationReason = :terminationReason');
-      values[':terminationReason'] = updateDto.terminationReason;
     }
 
     if (updates.length === 0) {
@@ -867,4 +847,42 @@ export function staffMatchesSearch(
     `${first} ${last}`,
     staff.email,
   ].some(candidate => normalizeSearch(candidate).includes(term));
+}
+
+const EMPLOYMENT_STATUS_ROUTE = 'PATCH /staff/:staffId/employment-status';
+
+/**
+ * CORE-6.B07 (LC-04) — fields `PATCH /staff/:staffId` does not change, with
+ * where each one is changed. The lifecycle fields go through the lifecycle
+ * command, so a status edit can no longer skip its effects.
+ */
+export const LOCKED_STAFF_FIELDS: Readonly<Record<string, string>> = {
+  employmentStatus: EMPLOYMENT_STATUS_ROUTE,
+  terminationDate: EMPLOYMENT_STATUS_ROUTE,
+  terminationReason: EMPLOYMENT_STATUS_ROUTE,
+  status: EMPLOYMENT_STATUS_ROUTE,
+  role: 'POST /staff/:staffId/assignments (a role belongs to a school assignment)',
+  hireDate: `set when the staff member is created; a rehire is ${EMPLOYMENT_STATUS_ROUTE}`,
+  email: 'the sign-in identity of the linked login; it is not changed from the staff record',
+  userId: 'POST /staff/with-user links a login when the staff member is created',
+};
+
+/**
+ * 400 STAFF_FIELD_NOT_EDITABLE for any locked field the request changes. A
+ * locked field sent with its current value (an edit form sending the whole
+ * record back) is ignored.
+ */
+export function assertNoLockedStaffFields(staff: Staff, dto: object): void {
+  const sent = dto as Record<string, unknown>;
+  const current = staff as unknown as Record<string, unknown>;
+  const changed = Object.entries(LOCKED_STAFF_FIELDS)
+    .filter(([field]) => sent[field] !== undefined && sent[field] !== current[field])
+    .map(([field, use]) => ({ field, use }));
+  if (changed.length) {
+    throw new BadRequestException({
+      code: 'STAFF_FIELD_NOT_EDITABLE',
+      message: `PATCH /staff/:staffId does not change ${changed.map((c) => c.field).join(', ')}`,
+      fields: changed,
+    });
+  }
 }
