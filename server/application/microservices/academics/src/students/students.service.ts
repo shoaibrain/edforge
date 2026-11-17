@@ -23,7 +23,7 @@ import { guardianLinkTransaction } from './guardian-link-transaction';
 import { guardianUnlinkedItem } from './guardian-unlinked';
 import { createGuardianLink } from '../common/entities/guardian-link.entity';
 import { guardianLinkFields } from '../common/mappers/student.mapper';
-import type { GuardianLinkResultDto } from '@aibrains/shared-types';
+import type { CreateStudentLoginDto, GuardianLinkResultDto, StudentLoginResultDto } from '@aibrains/shared-types';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
 import { flag, GUARDIAN_PROVISION_SCOPE, recordIamFailure, type OutboxItem } from '@app/common-utils';
@@ -108,6 +108,15 @@ function sanitizeForAudit(value: unknown): unknown {
     });
   }
   return value;
+}
+
+/**
+ * CORE-11.B06 (GP-10, POL-06) — the email registration creates a student
+ * login with: the entered email, or none once `studentLoginExplicit` is on
+ * (a login then exists only through `POST /academics/students/:id/account`).
+ */
+export async function registrationLoginEmail(email: string | undefined): Promise<string | undefined> {
+  return (await flag('academics', 'studentLoginExplicit')) === 'on' ? undefined : email;
 }
 
 @Injectable()
@@ -398,14 +407,16 @@ export class StudentsService {
       'pending',
     ).catch(err => this.logger.error('Failed to publish StudentCreated event', err));
 
-    // Provision portal accounts for guardians with hasPortalAccess and student if email provided (non-blocking)
+    // Provision portal accounts for guardians with hasPortalAccess, and the
+    // student's login where registration still creates one (non-blocking).
+    const studentLoginEmail = await registrationLoginEmail(createStudentDto.contactInfo?.email);
     this.provisionPortalAccounts(
       studentId,
       createStudentDto.schoolId,
       queued ? [] : guardians,
       createStudentDto.firstName,
       createStudentDto.lastName,
-      createStudentDto.contactInfo?.email,
+      studentLoginEmail,
       context,
     ).catch((err: any) => this.logger.error('Failed to provision portal accounts', err));
 
@@ -2232,6 +2243,41 @@ export class StudentsService {
         );
       }
     }
+  }
+
+  /**
+   * CORE-11.B06 (GP-10, POL-06) — create the student's portal login on
+   * request: for the given email, or the student's contact email. One login
+   * per student: a student who has one, or a race that set one first, is 409.
+   */
+  async createStudentLogin(studentId: string, dto: CreateStudentLoginDto, context: RequestContext): Promise<StudentLoginResultDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const student = await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
+    if (!student) throw new NotFoundException('Student not found');
+    if (student.portalUserId) throw new ConflictException({ code: 'STUDENT_LOGIN_EXISTS', message: 'This student already has a login' });
+    const email = dto.email ?? student.email;
+    if (!email) throw new BadRequestException({ code: 'STUDENT_EMAIL_REQUIRED', message: 'Give an email for the login; the student has no contact email' });
+
+    const account = await this.identityClient.createStudentAccount(
+      { email, firstName: student.firstName, lastName: student.lastName, schoolId: student.primarySchoolId, studentId },
+      { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken },
+    );
+    if (!account) throw new ConflictException({ code: 'STUDENT_ACCOUNT_CONFLICT', message: 'An account with this email already exists' });
+    try {
+      await this.dynamoDBClient.updateItem(
+        client, context.tenantId, EntityKeyBuilder.student(studentId),
+        'SET portalUserId = :portalUserId, updatedAt = :updatedAt, updatedBy = :updatedBy',
+        { ':portalUserId': account.userId, ':updatedAt': new Date().toISOString(), ':updatedBy': context.userId },
+        'attribute_exists(entityKey) AND attribute_not_exists(portalUserId)',
+      );
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'ConditionalCheckFailedException') {
+        throw new ConflictException({ code: 'STUDENT_LOGIN_EXISTS', message: 'This student already has a login' });
+      }
+      throw err;
+    }
+    this.logger.log({ action: 'student.login_created', studentId });
+    return { studentId, loginStatus: 'invited' };
   }
 
   /**
