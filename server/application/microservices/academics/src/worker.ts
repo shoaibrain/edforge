@@ -7,6 +7,8 @@ import { StudentsService } from './students/students.service';
 import { IemisImportJobsService } from './students/iemis-import-jobs.service';
 import { IemisImportStagingService } from './students/iemis-import-staging.service';
 import type { IemisImportJobMessage } from './students/academics-jobs-dispatcher.service';
+import { HttpClientService } from '@app/http-client';
+import { FinanceWebhooks, isFinanceWebhookJobMessage, type FinanceWebhookJobMessage } from './enrollment/finance-webhooks';
 import type { RequestContext } from './common/entities/base.entity';
 
 /**
@@ -21,17 +23,42 @@ import type { RequestContext } from './common/entities/base.entity';
  * `JobOutcomeError` so the functions-errors alarm fires (not a batch item
  * failure: the redelivery is dropped above, and the alarm budget has no slot
  * for a job-failure metric).
+ *
+ * CORE-3.B06 — a `finance_webhook` message is one queued finance billing call:
+ * the worker makes it, and a failed call is a batch item failure, so SQS
+ * redelivers it and, after maxReceiveCount, the DLQ alarm fires. Finance bills
+ * once per enrollmentId, so a redelivery of a call that did land is harmless.
  */
 export interface WorkerDeps { getApp: () => Promise<INestApplicationContext>; logger?: Logger }
-export type RecordOutcome = 'ran' | 'dropped-duplicate' | 'dropped-finished' | 'dropped-unknown';
+export type RecordOutcome = 'ran' | 'delivered' | 'dropped-duplicate' | 'dropped-finished' | 'dropped-unknown';
 
 export class JobOutcomeError extends Error {}
 
 export function createWorkerHandler(deps: WorkerDeps) {
   const logger = deps.logger ?? new Logger('worker');
 
+  async function deliverFinanceWebhook(record: SQSRecord, msg: FinanceWebhookJobMessage): Promise<RecordOutcome> {
+    const app = await deps.getApp();
+    const webhooks = new FinanceWebhooks(app.get(HttpClientService, { strict: false }));
+    const attempt = record.attributes?.ApproximateReceiveCount;
+    try {
+      await webhooks.post(msg.webhook, msg.body, msg.context);
+    } catch (err: unknown) {
+      const e = err as { message?: string; response?: { status?: number } };
+      logger.warn({ action: 'worker.finance_webhook_failed', jobId: msg.jobId, webhook: msg.webhook, attempt, statusCode: e.response?.status, error: e.message });
+      throw err;
+    }
+    logger.log({ action: 'worker.finance_webhook_delivered', jobId: msg.jobId, webhook: msg.webhook, attempt });
+    return 'delivered';
+  }
+
   async function processRecord(record: SQSRecord): Promise<RecordOutcome> {
-    const msg = JSON.parse(record.body) as IemisImportJobMessage;
+    const parsed: unknown = JSON.parse(record.body);
+    if ((parsed as { jobType?: string } | null)?.jobType === 'finance_webhook') {
+      if (!isFinanceWebhookJobMessage(parsed)) throw new Error(`malformed finance_webhook message ${record.messageId}`);
+      return deliverFinanceWebhook(record, parsed);
+    }
+    const msg = parsed as IemisImportJobMessage;
     if (msg.version !== 1 || msg.jobType !== 'iemis_import' || !msg.jobId || !msg.stagingKey) throw new Error(`malformed job message ${record.messageId}`);
     const context: RequestContext = { ...msg.context, tenantId: msg.tenantId } as RequestContext;
     const app = await deps.getApp();
