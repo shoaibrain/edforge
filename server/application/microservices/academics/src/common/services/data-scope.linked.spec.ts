@@ -126,11 +126,13 @@ describe('DataScopeService.resolveLinkedScope (#715)', () => {
     expect(studentCalls[1][10]).toEqual({ page: 1 });
   });
 
-  it('fails closed to an empty scope', async () => {
+  it('a failed read is 503 SCOPE_UNAVAILABLE, never an empty scope (CORE-5.B06)', async () => {
     const { scope, dynamo } = build(null);
     dynamo.queryGSI.mockRejectedValue(new Error('throttled'));
-    const linked = await scope.resolveLinkedScope('user-1', SCHOOL, ctx('user-1', 'StandardUser'));
-    expect(linked).toMatchObject({ type: 'student', studentIds: [] });
+    await expect(scope.resolveLinkedScope('user-1', SCHOOL, ctx('user-1', 'StandardUser'))).rejects.toMatchObject({
+      status: 503,
+      response: expect.objectContaining({ code: 'SCOPE_UNAVAILABLE' }),
+    });
   });
 });
 
