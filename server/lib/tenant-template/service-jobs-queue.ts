@@ -72,7 +72,7 @@ export class JobsDlqAlarm extends Construct {
     }
     this.alarm = new cloudwatch.Alarm(this, 'Alarm', {
       alarmName: `edforge-jobs-dlq-${props.tier.toLowerCase()}`,
-      alarmDescription: 'A bulk-job message reached a dead-letter queue (finance or academics jobs): the worker could not run it three times. Inspect the message, re-submit the job, purge the DLQ. Messages carry a JWT and expire in one day.',
+      alarmDescription: 'A message reached a dead-letter queue: a finance or academics job the worker could not run three times (inspect, re-submit, purge; job messages carry a JWT and expire in one day), or an identity event (GuardianUnlinked) that failed for two hours (redrive it to the identity jobs function).',
       metric: new cloudwatch.MathExpression({ expression: terms.join(' + '), usingMetrics, period: cdk.Duration.minutes(5), label: 'dlq messages' }),
       threshold: 0,
       evaluationPeriods: 1,
