@@ -103,7 +103,7 @@ function build(opts: { guardians?: any[] } = {}) {
     },
     { getSchool: jest.fn().mockResolvedValue({ schoolId: 'school-1' }) },
     { generateStudentUniqueId: jest.fn() },
-    {} as any,
+    { invalidateScope: jest.fn() },
     {} as any,
     {} as any,
   );
@@ -286,7 +286,7 @@ describe('updateStudent — removing a linked guardian removes its link row (COR
     });
     expect(items[0].Update.ExpressionAttributeValues[':guardians'].map((g: any) => g.guardianId)).toEqual([GUARDIAN_B]);
     expect(items.slice(1)).toEqual([{ Delete: { TableName: 'edforge-academics-basic', Key: linkKey(LINKED_USER_ID) } }]);
-    expect(dynamoDBClient.getItem).toHaveBeenLastCalledWith(expect.anything(), TENANT, `STUDENT#${STUDENT_ID}`, true);
+    expect(dynamoDBClient.getItem).toHaveBeenLastCalledWith(expect.anything(), TENANT, `STUDENT#${STUDENT_ID}`, true);    expect((svc as any).dataScopeService.invalidateScope).toHaveBeenCalledWith(LINKED_USER_ID, 'school-1');
   });
 
   it('the link row stays when a remaining guardian still names the same user', async () => {

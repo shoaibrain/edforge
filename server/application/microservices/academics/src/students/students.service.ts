@@ -774,6 +774,7 @@ export class StudentsService {
       ]);
       updatedStudent = (await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId), true))!;
       this.logger.log(`Guardian links removed: student=${studentId} count=${unlinkedUserIds.size}`);
+      for (const userId of unlinkedUserIds) this.dataScopeService.invalidateScope(userId, student.primarySchoolId);
     }
 
     this.logger.log(`Student updated: ${studentId}`);
@@ -2042,6 +2043,8 @@ export class StudentsService {
         ? [{ Delete: { TableName: table, Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.guardianLink(staleUserId, studentId) } } }]
         : []),
     ]);
+    this.dataScopeService.invalidateScope(userId, student.primarySchoolId);
+    if (staleUserId) this.dataScopeService.invalidateScope(staleUserId, student.primarySchoolId);
 
     this.logger.log(
       `Guardian linked to user: student=${studentId}, guardian=${guardians[targetIdx].guardianId}, userId=${userId}`,

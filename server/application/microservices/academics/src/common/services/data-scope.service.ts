@@ -22,12 +22,15 @@
  */
 
 import { BadRequestException, Injectable, Logger, ForbiddenException } from '@nestjs/common';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { flag } from '@app/common-utils';
 import { IdentityClientService } from './identity-client.service';
 import { DynamoDBClientService } from './dynamodb-client.service';
 import { RequestContext, GSIKeyBuilder, EntityKeyBuilder } from '../entities';
 import type { CourseSection } from '../entities/course.entity';
 import type { SectionEnrollment } from '../entities/section-enrollment.entity';
 import type { Student } from '../entities/student.entity';
+import type { GuardianLink } from '../entities/guardian-link.entity';
 import { recordScopeEmailFallback, scopeEmailFallbackEnabled } from '../utils/scope-metrics';
 import { ROLE_CONTEXTS, requestedRoleContext, type RoleContext } from '../role-context';
 
@@ -342,10 +345,12 @@ export class DataScopeService {
   }
 
   /**
-   * Resolve a parent's scope by finding students whose guardian records
-   * have a matching userId.
+   * A parent's children at the school. With `guardianLinkIndexRead` on
+   * (CORE-5.B05, GP-04) they come from the parent's own `GUARDIAN_LINK#{userId}#`
+   * rows, each checked against the student row: the student exists, is at
+   * this school and still names the user as a guardian. Off,
+   * every page of the school roster is read and filtered as before.
    *
-   * Queries all students at the school and filters for guardian.userId match.
    * Fail-closed: if resolution fails, returns empty student scope.
    */
   private async resolveParentScope(
@@ -355,27 +360,11 @@ export class DataScopeService {
   ): Promise<DataScope> {
     try {
       const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-
-      // Query students at this school via GSI1
-      const studentsResult = await this.dynamoDBClient.queryGSI<Student>(
-        client,
-        'GSI1',
-        GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-        'STUDENT#',
-        'begins_with',
-        'entityType = :entityType',
-        { ':entityType': 'STUDENT' },
-        undefined,
-        1000,
-      );
-
-      // Find students whose guardian list includes this userId
-      const studentIds: string[] = [];
-      for (const student of studentsResult.items) {
-        if (student.guardians?.some(g => g.userId === userId)) {
-          studentIds.push(student.studentId);
-        }
-      }
+      const studentIds = (await flag('academics', 'guardianLinkIndexRead')) === 'on'
+        ? await this.linkedChildren(client, userId, schoolId, context.tenantId)
+        : (await this.schoolStudents(client, schoolId, context.tenantId))
+          .filter(student => student.guardians?.some(g => g.userId === userId))
+          .map(student => student.studentId);
 
       this.logger.debug(
         `Parent ${userId} scope: ${studentIds.length} student(s) at school ${schoolId}`,
@@ -387,6 +376,53 @@ export class DataScopeService {
       this.logger.error(`Parent scope resolution failed for ${userId}: ${error.message}`);
       return { type: 'student', schoolId, studentIds: [], role: 'Parent' };
     }
+  }
+
+  private async linkedChildren(client: DynamoDBDocumentClient, userId: string, schoolId: string, tenantId: string): Promise<string[]> {
+    const links: GuardianLink[] = [];
+    let startKey: Record<string, unknown> | undefined;
+    do {
+      const page = await this.dynamoDBClient.query<GuardianLink>(
+        client, tenantId, EntityKeyBuilder.guardianLinkPrefix(userId), undefined, undefined, undefined, 1000, startKey,
+      );
+      links.push(...page.items);
+      startKey = page.lastEvaluatedKey ? JSON.parse(Buffer.from(page.lastEvaluatedKey, 'base64').toString()) : undefined;
+    } while (startKey);
+
+    const studentIds = [...new Set(links.map(l => l.studentId))];
+    const students = await Promise.all(
+      studentIds.map(id => this.dynamoDBClient.getItem<Student>(client, tenantId, EntityKeyBuilder.student(id))),
+    );
+    return students
+      .filter((student): student is Student =>
+        !!student
+        && student.primarySchoolId === schoolId
+        && (student.guardians?.some(g => g.userId === userId) ?? false))
+      .map(student => student.studentId);
+  }
+
+  /** Every student on the school roster (GSI1), all pages. */
+  private async schoolStudents(client: DynamoDBDocumentClient, schoolId: string, tenantId: string): Promise<Student[]> {
+    const students: Student[] = [];
+    let startKey: Record<string, unknown> | undefined;
+    do {
+      const page = await this.dynamoDBClient.queryGSI<Student>(
+        client,
+        'GSI1',
+        GSIKeyBuilder.schoolScope(tenantId, schoolId),
+        'STUDENT#',
+        'begins_with',
+        'entityType = :entityType',
+        { ':entityType': 'STUDENT' },
+        undefined,
+        1000,
+        true,
+        startKey,
+      );
+      students.push(...page.items);
+      startKey = page.lastEvaluatedKey ? JSON.parse(Buffer.from(page.lastEvaluatedKey, 'base64').toString()) : undefined;
+    } while (startKey);
+    return students;
   }
 
   /**
@@ -405,18 +441,7 @@ export class DataScopeService {
   ): Promise<DataScope> {
     try {
       const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-
-      const studentsResult = await this.dynamoDBClient.queryGSI<Student>(
-        client,
-        'GSI1',
-        GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-        'STUDENT#',
-        'begins_with',
-        'entityType = :entityType',
-        { ':entityType': 'STUDENT' },
-        undefined,
-        1000,
-      );
+      const students = await this.schoolStudents(client, schoolId, context.tenantId);
 
       // Match by portalUserId; email only for records with no portal link and
       // only for a verified email (FIN-H.4). Each email match, or refusal, is counted.
@@ -425,7 +450,7 @@ export class DataScopeService {
       let byEmail = false;
       let refused: 'refused_unverified' | 'refused_disabled' | undefined;
       const fallbackOn = scopeEmailFallbackEnabled();
-      for (const student of studentsResult.items) {
+      for (const student of students) {
         if (student.portalUserId) {
           if (student.portalUserId === userId) studentIds.push(student.studentId);
           continue;
