@@ -629,11 +629,11 @@ export class StudentsController {
   async linkGuardianToUser(
     @Param('id') studentId: string,
     @Body() body: { userId: string; guardianId?: string; guardianEmail: string },
-    @Query('schoolId') _schoolId: string,
+    @Query('schoolId') schoolId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<{ linked: boolean }> {
-    this.logger.log(`POST /academics/students/${studentId}/link-guardian — schoolId=${_schoolId} userId=${body.userId} guardianId=${body.guardianId || '[none]'} guardianEmail=[provided]`);
+    this.logger.log(`POST /academics/students/${studentId}/link-guardian — schoolId=${schoolId} userId=${body.userId} guardianId=${body.guardianId || '[none]'} guardianEmail=[provided]`);
     const context = this.buildContext(tenant, req);
     await this.studentsService.linkGuardianToUser(
       studentId,
@@ -641,6 +641,7 @@ export class StudentsController {
       body.guardianId,
       body.guardianEmail,
       context,
+      schoolId ?? '',
     );
     return { linked: true };
   }
