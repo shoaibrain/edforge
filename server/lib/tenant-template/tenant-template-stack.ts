@@ -276,6 +276,8 @@ export class TenantTemplateStack extends cdk.Stack {
             // CORE-5.B14 — identity's event consumer: academics' signed
             // GuardianUnlinked events reach the same function.
             const unlinked = TenantTemplateStack.routeGuardianUnlinked(this, props.eventBusName, identityJobs.fn, props.tier);
+            // CORE-6.B04 — identity's outbox (staff account effects) is swept on the same function.
+            TenantTemplateStack.scheduleOutboxSweep(this, identityJobs.fn, props.tier, "identity");
             jobDeadLetterQueues["identity-events"] = unlinked.deadLetterQueue;
           }
 
@@ -998,9 +1000,9 @@ export class TenantTemplateStack extends cdk.Stack {
     return { rule, deadLetterQueue };
   }
 
-  static scheduleOutboxSweep(scope: Construct, workerFn: lambda.IFunction, tier: string): events.Rule {
-    return new events.Rule(scope, "AcademicsOutboxSweep", {
-      description: `academics outbox sweep, ${tier} tier`,
+  static scheduleOutboxSweep(scope: Construct, workerFn: lambda.IFunction, tier: string, service: "academics" | "identity" = "academics"): events.Rule {
+    return new events.Rule(scope, service === "academics" ? "AcademicsOutboxSweep" : "IdentityOutboxSweep", {
+      description: `${service} outbox sweep, ${tier} tier`,
       schedule: events.Schedule.rate(cdk.Duration.minutes(5)),
       targets: [new eventsTargets.LambdaFunction(workerFn, { event: events.RuleTargetInput.fromObject({ outboxSweep: true }), retryAttempts: 0 })],
     });

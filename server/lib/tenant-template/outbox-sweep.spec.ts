@@ -23,4 +23,17 @@ describe('TenantTemplateStack.scheduleOutboxSweep (CORE-5.B00)', () => {
   it('EventBridge may invoke the worker', () => {
     build().hasResourceProperties('AWS::Lambda::Permission', { Action: 'lambda:InvokeFunction', Principal: 'events.amazonaws.com' });
   });
+
+  it('CORE-6.B04: the identity jobs function gets its own sweep rule; the academics rule keeps its id', () => {
+    const stack = new Stack(new App(), 'IdentitySweepHarness', { env: { account: '123456789012', region: 'ap-south-1' } });
+    const jobs = new lambda.Function(stack, 'IdentityJobs', { runtime: lambda.Runtime.NODEJS_22_X, handler: 'index.jobsHandler', code: lambda.Code.fromInline('exports.jobsHandler = async () => ({})') });
+    const worker = new lambda.Function(stack, 'Worker', { runtime: lambda.Runtime.NODEJS_22_X, handler: 'index.workerHandler', code: lambda.Code.fromInline('exports.workerHandler = async () => ({})') });
+    expect(TenantTemplateStack.scheduleOutboxSweep(stack, worker, 'basic').node.id).toBe('AcademicsOutboxSweep');
+    expect(TenantTemplateStack.scheduleOutboxSweep(stack, jobs, 'basic', 'identity').node.id).toBe('IdentityOutboxSweep');
+    Template.fromStack(stack).hasResourceProperties('AWS::Events::Rule', {
+      Description: 'identity outbox sweep, basic tier',
+      ScheduleExpression: 'rate(5 minutes)',
+      Targets: [Match.objectLike({ Arn: { 'Fn::GetAtt': [Match.stringLikeRegexp('^IdentityJobs'), 'Arn'] }, Input: JSON.stringify({ outboxSweep: true }) })],
+    });
+  });
 });

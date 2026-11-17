@@ -6,7 +6,7 @@
  * request can be repeated, and rehire restores no role.
  */
 import { BadRequestException, ConflictException } from '@nestjs/common';
-import { MemoryRoleTable } from '../roles/memory-role-table.fixture';
+import { LifecycleTable } from './staff-lifecycle-table.fixture';
 import { RoleSyncService } from '../roles/role-sync.service';
 import { StaffLifecycleService } from './staff-lifecycle.service';
 
@@ -15,26 +15,6 @@ const STAFF = 'staff-1';
 const U = 'user-1';
 const admin = { tenantId: T, userId: 'admin-1', email: '', globalRole: 'TenantAdmin', jwtToken: 'j' } as never;
 const NOW = new Date('2026-11-17T10:00:00Z');
-
-/** The role-row table, plus entityType filters, REMOVE and the employment-status condition. */
-class LifecycleTable extends MemoryRoleTable {
-  async query<X>(c: unknown, tenantId: string, prefix: string, f: string, values: Record<string, unknown>): Promise<{ items: X[] }> {
-    if (!(':entityType' in (values ?? {}))) return super.query<X>(c, tenantId, prefix, f, values);
-    const items = [...this.rows.values()].filter((r) => r.tenantId === tenantId && String(r.entityKey).startsWith(prefix) && r.entityType === values[':entityType']);
-    return { items: structuredClone(items) as X[] };
-  }
-  async updateItem(c: unknown, tenantId: string, entityKey: string, expr: string, values: Record<string, unknown>, cond?: string, names: Record<string, string> = {}) {
-    const current = this.rows.get(`${tenantId}|${entityKey}`);
-    if (cond === 'employmentStatus = :from' && current?.employmentStatus !== values[':from']) {
-      throw Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' });
-    }
-    const [setPart, removePart] = expr.split(/\sREMOVE\s/);
-    const row = await super.updateItem(c, tenantId, entityKey, setPart, values, cond, names);
-    for (const field of (removePart ?? '').split(',').map((x) => x.trim()).filter(Boolean)) delete row[field];
-    this.rows.set(`${tenantId}|${entityKey}`, row);
-    return row;
-  }
-}
 
 function setup(opts: { status?: string; userId?: string | null; grants?: Array<{ schoolId: string; role: string; source: string; sourceId?: string }>; embedded?: Array<{ schoolId: string; role: string; endDate?: string }> } = {}) {
   const table = new LifecycleTable();

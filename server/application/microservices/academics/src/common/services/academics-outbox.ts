@@ -4,7 +4,8 @@ import { QueryCommand } from '@aws-sdk/lib-dynamodb';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import {
   deliverOutboxItem,
-  OUTBOX_PENDING_PK,
+  dueOutboxQuery,
+  tableOutboxStore,
   type OutboxHandler,
   type OutboxItem,
   type OutboxOutcome,
@@ -80,13 +81,7 @@ export class AcademicsOutbox {
   /** Delivers every pending item whose next attempt is due, oldest first, up to `limit`. */
   async sweep(handlers: Record<string, OutboxHandler>, now: Date = new Date(), limit = SWEEP_LIMIT): Promise<Record<OutboxOutcome, number>> {
     const counts: Record<OutboxOutcome, number> = { delivered: 0, 'already-done': 0, retry: 0, dead: 0, unknown: 0 };
-    const result = await this.ddb.getSystemClient().send(new QueryCommand({
-      TableName: this.ddb.getTableName(),
-      IndexName: 'GSI15',
-      KeyConditionExpression: 'gsi15pk = :pk AND gsi15sk <= :now',
-      ExpressionAttributeValues: { ':pk': OUTBOX_PENDING_PK, ':now': now.toISOString() },
-      Limit: limit,
-    }));
+    const result = await this.ddb.getSystemClient().send(new QueryCommand(dueOutboxQuery(this.ddb.getTableName(), now, limit)));
     for (const item of (result.Items ?? []) as OutboxItem[]) {
       counts[await deliverOutboxItem(this.store(), handlers, item.tenantId, item.entityKey, 'academics', () => now)]++;
     }
@@ -94,22 +89,6 @@ export class AcademicsOutbox {
   }
 
   private store(): OutboxStore {
-    const client = this.ddb.getSystemClient();
-    return {
-      get: (tenantId, key) => this.ddb.getItem<OutboxItem>(client, tenantId, key),
-      markDelivered: async (item, at) => {
-        await this.ddb.updateItem(client, item.tenantId, item.entityKey,
-          'SET #status = :s, deliveredAt = :at REMOVE gsi15pk, gsi15sk', { ':s': 'delivered', ':at': at }, undefined, { '#status': 'status' });
-      },
-      markRetry: async (item, attempts, nextAttemptAt, error) => {
-        await this.ddb.updateItem(client, item.tenantId, item.entityKey,
-          'SET attempts = :a, nextAttemptAt = :n, gsi15sk = :n, lastError = :e', { ':a': attempts, ':n': nextAttemptAt, ':e': error.slice(0, 500) });
-      },
-      markDead: async (item, attempts, at, error) => {
-        await this.ddb.updateItem(client, item.tenantId, item.entityKey,
-          'SET #status = :s, attempts = :a, deadAt = :at, lastError = :e REMOVE gsi15pk, gsi15sk',
-          { ':s': 'dead', ':a': attempts, ':at': at, ':e': error.slice(0, 500) }, undefined, { '#status': 'status' });
-      },
-    };
+    return tableOutboxStore(this.ddb, this.ddb.getSystemClient());
   }
 }
