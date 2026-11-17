@@ -212,6 +212,8 @@ describe('SecurityService — registerSession (SR.1: Amplify-login session captu
       getClient: jest.fn().mockResolvedValue({ send: jest.fn() }),
       getSystemClient: jest.fn().mockReturnValue({ send: jest.fn() }),
       queryGSI: jest.fn(),
+      // CORE-8.B08 — the origin_jti session row (none yet).
+      getItem: jest.fn().mockResolvedValue(null),
       // recordLoginEvent scans recent login-history to find a trigger row.
       query: jest.fn().mockResolvedValue({ items: [] }),
       putItem: jest.fn().mockResolvedValue(undefined),

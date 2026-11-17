@@ -34,6 +34,7 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import {
   Session,
   createSessionEntity,
+  sessionIdForOrigin,
   SESSION_CONFIG,
   DeviceInfo,
 } from '../common/entities/session.entity';
@@ -431,6 +432,20 @@ export class SecurityService {
     const accessTokenHash = this.hashToken(context.jwtToken);
     const nowIso = new Date().toISOString();
 
+    // CORE-8.B08 (LC-15) — one row per authentication, keyed by origin_jti:
+    // a reload or a refreshed token updates it instead of adding a row.
+    const originJti = this.originJti(context.jwtToken);
+    if (originJti) {
+      const sessionId = sessionIdForOrigin(userId, originJti);
+      const existingOrigin = await this.dynamoDBClient.getItem<Session>(client, context.tenantId, EntityKeyBuilder.session(sessionId));
+      if (existingOrigin) {
+        if (existingOrigin.status === 'revoked') throw new ForbiddenException('Session has been revoked');
+        const rebound = await this.rebindSession(client, context.tenantId, existingOrigin, context.jwtToken, nowIso);
+        await this.touchUserLastActive(client, context.tenantId, userId, meta.ipAddress, nowIso);
+        return this.toSessionDto(rebound, accessTokenHash);
+      }
+    }
+
     // Already registered for this exact access token → just refresh last-active.
     const existing = await this.dynamoDBClient.queryGSI<Session>(
       client,
@@ -466,16 +481,24 @@ export class SecurityService {
     );
     const session = createSessionEntity(
       context.tenantId,
-      uuid(),
+      originJti ? sessionIdForOrigin(userId, originJti) : uuid(),
       userId,
       accessTokenHash,
       '', // no refresh-token hash — Amplify holds the refresh token client-side
       this.accessTokenExpiry(context.jwtToken),
       idleExpiry,
       userId,
-      { deviceInfo, ipAddress: meta.ipAddress, userAgent: meta.userAgent }
+      { deviceInfo, ipAddress: meta.ipAddress, userAgent: meta.userAgent, originJti }
     );
-    await this.dynamoDBClient.putItem(client, session);
+    try {
+      await this.dynamoDBClient.putItem(client, session, 'attribute_not_exists(entityKey)');
+    } catch (err: unknown) {
+      // Two registrations of one authentication at once: the other one created the row.
+      if ((err as { name?: string }).name !== 'ConditionalCheckFailedException') throw err;
+      const raced = await this.dynamoDBClient.getItem<Session>(client, context.tenantId, session.entityKey);
+      if (raced?.status === 'revoked') throw new ForbiddenException('Session has been revoked');
+      return this.toSessionDto(raced ?? session, accessTokenHash);
+    }
 
     await this.touchUserLastActive(client, context.tenantId, userId, meta.ipAddress, nowIso);
 
@@ -566,6 +589,39 @@ export class SecurityService {
    * break `isCurrent`. Refuses a revoked session (a heartbeat must not
    * resurrect one). PATCH /users/:id/security/sessions/:sessionId
    */
+  /** Point a session row at the caller's current access token and extend its idle window (CORE-8.B08, and the heartbeat). */
+  private async rebindSession(client: DynamoDBDocumentClient, tenantId: string, session: Session, jwtToken: string, nowIso: string): Promise<Session> {
+    const accessTokenHash = this.hashToken(jwtToken);
+    const accessExpiry = this.accessTokenExpiry(jwtToken).toISOString();
+    const idleExpiry = new Date(Date.now() + SESSION_CONFIG.REFRESH_TOKEN_EXPIRY_SECONDS * 1000);
+    await this.dynamoDBClient.updateItem(
+      client,
+      tenantId,
+      EntityKeyBuilder.session(session.sessionId),
+      'SET accessTokenHash = :hash, gsi2pk = :gsi2pk, gsi2sk = :accessExp, accessTokenExpiresAt = :accessExp, refreshTokenExpiresAt = :idleExp, #ttl = :ttl, updatedAt = :now',
+      {
+        ':hash': accessTokenHash,
+        ':gsi2pk': `TOKEN#${accessTokenHash}`,
+        ':accessExp': accessExpiry,
+        ':idleExp': idleExpiry.toISOString(),
+        ':ttl': Math.floor(idleExpiry.getTime() / 1000),
+        ':now': nowIso,
+      },
+      undefined,
+      { '#ttl': 'ttl' }
+    );
+    return {
+      ...session,
+      accessTokenHash,
+      gsi2pk: `TOKEN#${accessTokenHash}`,
+      gsi2sk: accessExpiry,
+      accessTokenExpiresAt: accessExpiry,
+      refreshTokenExpiresAt: idleExpiry.toISOString(),
+      ttl: Math.floor(idleExpiry.getTime() / 1000),
+      updatedAt: nowIso,
+    };
+  }
+
   async touchSession(
     userId: string,
     sessionId: string,
@@ -594,41 +650,8 @@ export class SecurityService {
       throw new ForbiddenException('Session has been revoked');
     }
 
-    const accessTokenHash = this.hashToken(context.jwtToken);
-    const accessExpiry = this.accessTokenExpiry(context.jwtToken).toISOString();
-    const idleExpiry = new Date(
-      Date.now() + SESSION_CONFIG.REFRESH_TOKEN_EXPIRY_SECONDS * 1000
-    );
-    const nowIso = new Date().toISOString();
-
-    await this.dynamoDBClient.updateItem(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.session(sessionId),
-      'SET accessTokenHash = :hash, gsi2pk = :gsi2pk, gsi2sk = :accessExp, accessTokenExpiresAt = :accessExp, refreshTokenExpiresAt = :idleExp, #ttl = :ttl, updatedAt = :now',
-      {
-        ':hash': accessTokenHash,
-        ':gsi2pk': `TOKEN#${accessTokenHash}`,
-        ':accessExp': accessExpiry,
-        ':idleExp': idleExpiry.toISOString(),
-        ':ttl': Math.floor(idleExpiry.getTime() / 1000),
-        ':now': nowIso,
-      },
-      undefined,
-      { '#ttl': 'ttl' }
-    );
-
-    return this.toSessionDto(
-      {
-        ...session,
-        accessTokenHash,
-        gsi2pk: `TOKEN#${accessTokenHash}`,
-        accessTokenExpiresAt: accessExpiry,
-        refreshTokenExpiresAt: idleExpiry.toISOString(),
-        updatedAt: nowIso,
-      },
-      accessTokenHash
-    );
+    const rebound = await this.rebindSession(client, context.tenantId, session, context.jwtToken, new Date().toISOString());
+    return this.toSessionDto(rebound, rebound.accessTokenHash);
   }
 
   async getActiveSessions(

@@ -7,7 +7,8 @@ import {
   Logger,
 } from '@nestjs/common';
 import { DynamoDBClientService } from '../services/dynamodb-client.service';
-import { Session } from '../entities/session.entity';
+import { Session, sessionIdForOrigin } from '../entities/session.entity';
+import { EntityKeyBuilder } from '../entities/base.entity';
 
 /**
  * Session-revocation gate (SR.2).
@@ -17,9 +18,11 @@ import { Session } from '../entities/session.entity';
  * NEXT identity request — before the access token's own TTL expires.
  *
  * Deliberately narrow and safe:
- * - DENY only when a session row EXISTS for this exact access token AND is
- *   revoked. Untracked tokens (no row — e.g. before the frontend registers a
- *   session) pass untouched, so this can never lock out live traffic.
+ * - DENY only when a session row EXISTS for this authentication (its
+ *   origin_jti, CORE-8.B08 — which covers refreshed tokens) or for this exact
+ *   access token, AND is revoked. Untracked tokens (no row — e.g. before the
+ *   frontend registers a session) pass untouched, so this can never lock out
+ *   live traffic.
  * - FAIL-OPEN on any lookup error: a revoke gate must never self-inflict an
  *   outage; the value of catching a rare revoke doesn't justify that risk.
  * - A short per-task cache bounds the added DDB read to ~one per token per
@@ -68,6 +71,20 @@ export class SessionRevokedGuard implements CanActivate {
     let revoked = false;
     try {
       const client = await this.dynamoDBClient.getClient(claims.tenantId, bearer);
+      // CORE-8.B08 — the row of the authentication (origin_jti) covers every
+      // token refreshed from it, which the token-hash lookup cannot see.
+      const origin = claims.originJti
+        ? await this.dynamoDBClient.getItem<Session>(client, claims.tenantId, EntityKeyBuilder.session(sessionIdForOrigin(claims.userId, claims.originJti)))
+        : null;
+      if (origin) {
+        revoked = origin.status === 'revoked';
+        this.cache.set(tokenHash, { revoked, exp: now + SessionRevokedGuard.CACHE_TTL_MS });
+        if (revoked) {
+          this.logger.warn(`Blocked revoked session for user ${claims.userId}`);
+          throw new UnauthorizedException('Session has been revoked');
+        }
+        return true;
+      }
       const result = await this.dynamoDBClient.queryGSI<Session>(
         client,
         'GSI2',
@@ -79,6 +96,7 @@ export class SessionRevokedGuard implements CanActivate {
       );
       revoked = result.items.some((s) => s.status === 'revoked');
     } catch (err) {
+      if (err instanceof UnauthorizedException) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       this.logger.warn(`session-revoked check failed (allowing): ${msg}`);
       this.cache.set(tokenHash, { revoked: false, exp: now + SessionRevokedGuard.CACHE_TTL_MS });
@@ -93,13 +111,13 @@ export class SessionRevokedGuard implements CanActivate {
     return true;
   }
 
-  private decodeClaims(bearer: string): { userId: string; tenantId: string } | null {
+  private decodeClaims(bearer: string): { userId: string; tenantId: string; originJti?: string } | null {
     try {
       const seg = bearer.split('.')[1];
       if (!seg) return null;
       const payload = JSON.parse(Buffer.from(seg, 'base64').toString('utf8'));
       if (!payload?.sub || !payload['custom:tenantId']) return null;
-      return { userId: payload.sub, tenantId: payload['custom:tenantId'] };
+      return { userId: payload.sub, tenantId: payload['custom:tenantId'], ...(typeof payload.origin_jti === 'string' && { originJti: payload.origin_jti }) };
     } catch {
       return null;
     }
