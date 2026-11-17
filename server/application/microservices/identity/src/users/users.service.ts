@@ -54,7 +54,7 @@ import { Tenant } from '../common/entities/tenant.entity';
 import { School } from '../common/entities/school.entity';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
-  clampLimit, decodeKey, decodeOffset, encodeKey,
+  clampLimit, decodeKey, decodeOffset, encodeKey, flag,
   QUERY_PAGE_SIZE, queryMatches, TABLE_KEY_NAMES, tableItemKey, normalizeSearch, searchTerm,
 } from '@app/common-utils';
 import { StaffRole } from '../common/entities/staff.entity';
@@ -70,6 +70,7 @@ import type {
   SchoolAssignmentDto,
   SchoolUserLookupResponseDto,
   UserInvitationListDto,
+  SendInvitationResultDto,
 } from '@aibrains/shared-types';
 import { PeopleAuditService, roleAuditSnapshot, roleAuditTarget, userAuditSnapshot, userAuditTarget } from '../common/services/people-audit.service';
 
@@ -117,6 +118,10 @@ export class UsersService {
   ): Promise<UserResponseDto> {
     const { tenantId } = context;
     const email = createUserDto.email.toLowerCase();
+    // CORE-8.B04 (POL-10 recommended default A, unsigned) — with inviteOnlyAccounts on, Cognito generates every temporary password.
+    if (createUserDto.temporaryPassword && (await flag('identity', 'inviteOnlyAccounts')) === 'on') {
+      throw new BadRequestException({ code: 'TEMPORARY_PASSWORD_NOT_ALLOWED', message: 'The invitation carries a generated temporary password; an admin-chosen one is not accepted' });
+    }
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     // Check if user already exists in DynamoDB
@@ -329,6 +334,39 @@ export class UsersService {
     }
 
     return this.toUserResponse(user, await this.cognitoState(user));
+  }
+
+  /**
+   * CORE-8.B04 (LC-09; POL-10) — send a user's invitation again. Cognito's
+   * `MessageAction: 'RESEND'` mails a new generated temporary password and
+   * restarts its validity, so the same call serves an invitation that is
+   * still open (`resent`) and one that has lapsed (`reissued`). An account
+   * that is active or disabled is refused (409). The invitation row,
+   * `lastInvitedAt` and a people-audit row are written.
+   */
+  async sendInvitation(userId: string, context: RequestContext): Promise<SendInvitationResultDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const user = await this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(userId));
+    if (!user) throw new NotFoundException('User not found');
+    const status = accountStatusOf(user, await this.cognitoState(user));
+    if (status === 'active') throw new ConflictException({ code: 'ACCOUNT_ALREADY_ACTIVE', message: 'This user has already signed in; there is no invitation to send' });
+    if (status === 'disabled') throw new ConflictException({ code: 'ACCOUNT_DISABLED', message: 'Re-enable the account before sending an invitation' });
+
+    await this.cognitoClient.send(new AdminCreateUserCommand({
+      UserPoolId: this.userPoolId,
+      Username: user.cognitoUsername,
+      MessageAction: 'RESEND',
+      DesiredDeliveryMediums: ['EMAIL'],
+    }));
+    const kind = status === 'expired' ? 'reissued' : 'resent';
+    const invitation = await this.invitations.record(client, context, userId, kind);
+    await this.peopleAudit.record(context, {
+      action: 'USER_INVITATION_SENT',
+      ...userAuditTarget(userId),
+      after: { kind, expiresAt: invitation.expiresAt },
+    });
+    this.logger.log({ action: 'users.invitation_sent', kind });
+    return { userId, invitation, accountStatus: 'invited' };
   }
 
   /** CORE-8.B03 (LC-09) — the invitations sent to a user, newest first. */
