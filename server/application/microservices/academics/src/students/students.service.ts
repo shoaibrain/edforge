@@ -10,6 +10,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  ServiceUnavailableException,
   ConflictException,
   BadRequestException,
   ForbiddenException,
@@ -18,6 +19,9 @@ import {
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { guardianLinkTransaction } from './guardian-link-transaction';
+import { createGuardianLink } from '../common/entities/guardian-link.entity';
+import { guardianLinkFields } from '../common/mappers/student.mapper';
+import type { GuardianLinkResultDto } from '@aibrains/shared-types';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
 import { GUARDIAN_PROVISION_SCOPE, type OutboxItem } from '@app/common-utils';
@@ -2204,6 +2208,134 @@ export class StudentsService {
         );
       }
     }
+  }
+
+  /**
+   * CORE-5.B11 (GP-01 remediation) — repair one guardian's portal link from
+   * the guardian's email (5.B10 lookup), on the operator's token:
+   *   - the guardian already names the account with that email → no change
+   *     (the link row is written if it was missing);
+   *   - an account exists → it is reused (identity adds the guardian grant
+   *     idempotently) and linked, replacing a stale userId;
+   *   - no account → one is created and the guardian is invited; with
+   *     `portalProvisioningMode` = `queue`, provisioning is queued instead
+   *     and the guardian reads `missing` until the worker (5.B08) runs.
+   * A refusal is recorded on the guardian as `failed` with its code. Every
+   * write is conditioned on the student version read, so repeating the call
+   * is safe.
+   */
+  async repairGuardianLink(studentId: string, guardianId: string, context: RequestContext): Promise<GuardianLinkResultDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const student = await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId), true);
+    if (!student) throw new NotFoundException('Student not found');
+    const index = student.guardians?.findIndex((g) => g.guardianId === guardianId) ?? -1;
+    if (index < 0) throw new NotFoundException({ code: 'GUARDIAN_NOT_FOUND', message: 'No guardian with this id on the student' });
+    const guardian = student.guardians![index];
+    const schoolId = student.primarySchoolId;
+    const http = { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role };
+    const email = guardian.email?.trim().toLowerCase();
+    if (!email) return this.recordLinkFailure(client, context, student, index, 'NO_EMAIL');
+
+    const found = await this.identityClient.lookupSchoolUser(schoolId, email, http);
+    if (found && guardian.userId === found.userId) {
+      const link = createGuardianLink(context.tenantId, { userId: found.userId, studentId, guardianId, schoolId }, context.userId);
+      await this.dynamoDBClient.putItem(client, link, 'attribute_not_exists(entityKey)').catch((err: { name?: string }) => {
+        if (err?.name !== 'ConditionalCheckFailedException') throw err;
+      });
+      this.logger.log({ action: 'guardian.repair_link', outcome: 'already-linked', studentId });
+      return { guardianId, linkStatus: guardianLinkFields(guardian).linkStatus ?? 'linked', reused: true };
+    }
+    if (found && ['inactive', 'suspended', 'locked'].includes(found.accountStatus)) {
+      return this.recordLinkFailure(client, context, student, index, 'ACCOUNT_DISABLED');
+    }
+
+    if (!found && (await portalProvisioningMode()) === 'queue') {
+      const queued = await this.guardianProvisioning(studentId, schoolId, [{ ...guardian, userId: undefined, portalIntent: true }], context);
+      if (queued?.length) {
+        const guardians = [...student.guardians!];
+        const pending: Guardian = { ...guardian, hasPortalAccess: false, portalIntent: true };
+        delete pending.userId;
+        delete pending.linkStatus;
+        delete pending.linkFailureCode;
+        guardians[index] = pending;
+        const table = this.dynamoDBClient.getTableName();
+        await this.dynamoDBClient.transactWrite(client, [
+          {
+            Update: {
+              TableName: table,
+              Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(studentId) },
+              UpdateExpression: 'SET guardians = :guardians, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc',
+              ConditionExpression: 'attribute_exists(entityKey) AND #version = :v',
+              ExpressionAttributeNames: { '#version': 'version' },
+              ExpressionAttributeValues: { ':guardians': guardians, ':now': new Date().toISOString(), ':by': context.userId, ':zero': 0, ':inc': 1, ':v': student.version },
+            },
+          },
+          ...(guardian.userId && !student.guardians!.some((g, i) => i !== index && g.userId === guardian.userId)
+            ? [{ Delete: { TableName: table, Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.guardianLink(guardian.userId, studentId) } } }]
+            : []),
+          ...queued.map((item) => this.outbox.transactPut(item)),
+        ]);
+        await Promise.all(queued.map((item) => this.outbox.dispatch(item)));
+        if (guardian.userId) this.dataScopeService.invalidateScope(guardian.userId, schoolId);
+        this.logger.log({ action: 'guardian.repair_link', outcome: 'queued', studentId });
+        return { guardianId, linkStatus: 'missing' };
+      }
+    }
+
+    let account: Awaited<ReturnType<IdentityClientService['createParentAccount']>>;
+    try {
+      account = await this.identityClient.createParentAccount(
+        { email, firstName: guardian.firstName, lastName: guardian.lastName, phone: guardian.phone, schoolId, studentId, guardianId },
+        http,
+      );
+    } catch (err: unknown) {
+      const e = err as { response?: { status?: number; data?: { code?: string } } };
+      const status = e.response?.status;
+      if (status && status < 500) return this.recordLinkFailure(client, context, student, index, e.response?.data?.code ?? `HTTP_${status}`);
+      throw new ServiceUnavailableException('The portal account could not be created; try again');
+    }
+    if (!account) return this.recordLinkFailure(client, context, student, index, 'HTTP_409');
+
+    const linkStatus = account.reused ? 'linked' : 'invited';
+    const { items, staleUserId } = guardianLinkTransaction({
+      table: this.dynamoDBClient.getTableName(),
+      tenantId: context.tenantId,
+      student,
+      guardianIndex: index,
+      userId: account.userId,
+      linkedBy: context.userId,
+      now: new Date().toISOString(),
+      guardianFields: { linkStatus, linkFailureCode: undefined },
+      expectVersion: student.version,
+    });
+    await this.dynamoDBClient.transactWrite(client, items);
+    this.dataScopeService.invalidateScope(account.userId, schoolId);
+    if (staleUserId) this.dataScopeService.invalidateScope(staleUserId, schoolId);
+    this.logger.log({ action: 'guardian.repair_link', outcome: linkStatus, replacedStale: !!staleUserId, studentId });
+    return { guardianId, linkStatus, reused: account.reused === true };
+  }
+
+  private async recordLinkFailure(
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+    student: Student,
+    index: number,
+    code: string,
+  ): Promise<GuardianLinkResultDto> {
+    const guardians = [...student.guardians!];
+    guardians[index] = { ...guardians[index], linkStatus: 'failed', linkFailureCode: code };
+    await this.dynamoDBClient.updateItem(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.student(student.studentId),
+      'SET guardians = :guardians, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc',
+      { ':guardians': guardians, ':now': new Date().toISOString(), ':by': context.userId, ':zero': 0, ':inc': 1, ':v': student.version },
+      'attribute_exists(entityKey) AND #version = :v',
+      { '#version': 'version' },
+    );
+    this.logger.warn({ action: 'guardian.repair_link', outcome: 'failed', code, studentId: student.studentId });
+    const linked = !!guardians[index].userId;
+    return { guardianId: guardians[index].guardianId, linkStatus: linked ? guardianLinkFields(guardians[index]).linkStatus ?? 'linked' : 'failed', linkFailureCode: code };
   }
 
   /**

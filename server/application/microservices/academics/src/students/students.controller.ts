@@ -39,6 +39,7 @@ import {
   StudentAttendanceSummaryDto,
   StudentSectionResponseDto,
   studentStatusSchema,
+  GuardianLinkResultDto,
 } from '@aibrains/shared-types';
 import { CreateStudentDtoZ, UpdateStudentDtoZ, StudentDescriptorPatchDtoZ } from '../common/dto/zod-dtos';
 import { RequestContext } from '../common/entities';
@@ -648,6 +649,24 @@ export class StudentsController {
       schoolId ?? '',
     );
     return { linked: true };
+  }
+
+  /**
+   * CORE-5.B11 — repair a guardian's portal link from the guardian's email.
+   * POST /academics/students/:id/guardians/:guardianId/repair-link?schoolId=xxx
+   */
+  @Post(':id/guardians/:guardianId/repair-link')
+  @UseGuards(PermissionGuard, StudentWriteSchoolGuard)
+  @RequirePermission({ resource: 'students', action: 'edit' })
+  async repairGuardianLink(
+    @Param('id') studentId: string,
+    @Param('guardianId') guardianId: string,
+    @Query('schoolId') _schoolId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<GuardianLinkResultDto> {
+    this.logger.log(`POST /academics/students/${studentId}/guardians/${guardianId}/repair-link — schoolId=${_schoolId}`);
+    return this.studentsService.repairGuardianLink(studentId, guardianId, this.buildContext(tenant, req));
   }
 
   @Patch(':id')
