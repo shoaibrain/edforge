@@ -25,6 +25,7 @@ import { StaffAssignmentService } from './staff-assignment.service';
 import { StaffEmploymentHistoryService } from './staff-employment-history.service';
 import { StaffLifecycleService } from './staff-lifecycle.service';
 import { StaffAccountService } from './staff-account.service';
+import { StaffAccessService } from './staff-access.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
 import { RequireGlobalRole } from '../common/decorators/require-global-role.decorator';
@@ -65,6 +66,7 @@ export class StaffController {
     private readonly staffReadScope: StaffReadScopeService,
     private readonly lifecycle: StaffLifecycleService,
     private readonly staffAccounts: StaffAccountService,
+    private readonly access: StaffAccessService,
   ) {}
 
   // ============================================
@@ -136,7 +138,7 @@ export class StaffController {
   ): Promise<StaffListResponseDto> {
     const context = this.buildContext(tenant, req);
     const page = await this.staffService.listStaff(context, filter);
-    return { ...page, items: (await this.staffReadScope.view(page.items, context)) as StaffListResponseDto['items'] };
+    return { ...page, items: (await this.access.withAccess(await this.staffReadScope.view(page.items, context), context)) as StaffListResponseDto['items'] };
   }
 
   // ============================================
@@ -155,7 +157,7 @@ export class StaffController {
     if (!staff) {
       throw new NotFoundException(`No staff member found with email: ${email}`);
     }
-    return (await this.staffReadScope.view([staff], context))[0];
+    return (await this.access.withAccess(await this.staffReadScope.view([staff], context), context))[0];
   }
 
   // ============================================
@@ -172,7 +174,7 @@ export class StaffController {
   ): Promise<StaffListResponseDto> {
     const context = this.buildContext(tenant, req);
     const page = await this.staffService.searchStaff(term, context, limit ? parseInt(limit, 10) : 20);
-    return { ...page, items: (await this.staffReadScope.view(page.items, context)) as StaffListResponseDto['items'] };
+    return { ...page, items: (await this.access.withAccess(await this.staffReadScope.view(page.items, context), context)) as StaffListResponseDto['items'] };
   }
 
   // ============================================
@@ -187,7 +189,8 @@ export class StaffController {
     @Req() req: Request
   ): Promise<StaffResponseDto | StaffDirectoryItemDto> {
     const context = this.buildContext(tenant, req);
-    return (await this.staffReadScope.view([await this.staffService.getStaff(staffId, context)], context))[0];
+    const [item] = await this.staffReadScope.view([await this.staffService.getStaff(staffId, context)], context);
+    return (await this.access.withAccess([item], context, { cognito: true }))[0];
   }
 
   // ============================================
@@ -298,6 +301,7 @@ export class SchoolStaffController {
   constructor(
     private readonly staffService: StaffService,
     private readonly staffReadScope: StaffReadScopeService,
+    private readonly access: StaffAccessService,
   ) {}
 
   // ============================================
@@ -334,7 +338,7 @@ export class SchoolStaffController {
   ): Promise<StaffListResponseDto> {
     const context = this.buildContext(tenant, req);
     const page = await this.staffService.listStaffBySchool(schoolId, context, filter);
-    return { ...page, items: (await this.staffReadScope.view(page.items, context)) as StaffListResponseDto['items'] };
+    return { ...page, items: (await this.access.withAccess(await this.staffReadScope.view(page.items, context), context)) as StaffListResponseDto['items'] };
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {

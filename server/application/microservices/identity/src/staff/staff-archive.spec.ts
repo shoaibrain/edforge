@@ -67,7 +67,7 @@ describe('staff archive (CORE-6.B08)', () => {
 
   it('the controller passes ?terminate through and returns nothing', async () => {
     const lifecycle = { archive: jest.fn().mockResolvedValue({}) };
-    const controller = new StaffController({} as never, {} as never, {} as never, lifecycle as never, {} as never);
+    const controller = new StaffController({} as never, {} as never, {} as never, lifecycle as never, {} as never, {} as never);
     await expect(controller.deleteStaff(STAFF, { tenantId: T, userId: 'admin-1', globalRole: 'TenantAdmin' } as never, { headers: {} } as never, 'true')).resolves.toBeUndefined();
     expect(lifecycle.archive).toHaveBeenCalledWith(STAFF, expect.objectContaining({ tenantId: T }), { terminateFirst: true });
   });
