@@ -17,6 +17,7 @@ import {
   studentFilterSchema,
   studentDescriptorPatchSchema,
   createStudentLoginSchema,
+  guardianDirectoryQuerySchema,
   
   // Classroom schemas
   createClassroomSchema,
@@ -235,6 +236,7 @@ export class UpdateStudentDtoZ extends createZodDto(updateStudentSchema) {}
 export class StudentFilterDtoZ extends createZodDto(studentFilterSchema) {}
 export class StudentDescriptorPatchDtoZ extends createZodDto(studentDescriptorPatchSchema) {}
 export class CreateStudentLoginDtoZ extends createZodDto(createStudentLoginSchema) {}
+export class GuardianDirectoryQueryDtoZ extends createZodDto(guardianDirectoryQuerySchema) {}
 
 // ============================================
 // Classroom DTOs
