@@ -68,6 +68,8 @@ interface TenantTemplateStackProps extends cdk.StackProps {
   sesReplyTo?: string;
   sesIdentityName?: string;
   sesConfigurationSetName?: string;
+  /** CORE-9.B03 — access and ID token lifetime in minutes (POL-09); unset keeps Cognito's default. */
+  tokenValidityMinutes?: number;
 }
 
 /**
@@ -103,6 +105,7 @@ export class TenantTemplateStack extends cdk.Stack {
       sesReplyTo: props.sesReplyTo,
       sesIdentityName: props.sesIdentityName,
       sesConfigurationSetName: props.sesConfigurationSetName,
+      tokenValidityMinutes: props.tokenValidityMinutes,
     });
 
     // C0a (2026-04-17, corrective) — Cognito PostAuthentication trigger.

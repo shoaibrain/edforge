@@ -1,4 +1,4 @@
-import { aws_cognito, aws_ssm, Stack, type StackProps, Tags } from 'aws-cdk-lib';
+import { aws_cognito, aws_ssm, Duration, Stack, type StackProps, Tags } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { type IdentityDetails } from '../interfaces/identity-details';
 import { isProdAccount } from '../utilities/account-guards';
@@ -34,6 +34,14 @@ interface IdentityProviderStackProps extends StackProps {
   /** Verified SES sending identity (domain), e.g. `mail.edforge.app`. */
   sesIdentityName?: string
   sesConfigurationSetName?: string
+  /**
+   * CORE-9.B03 (SEC-10; POL-09 recommended default A: 15) — the access and
+   * ID token lifetime in minutes, so a revoked user's tokens die soon even in
+   * a service that does not check sessions. Unset keeps Cognito's default
+   * (60). Set by `CDK_PARAM_TOKEN_VALIDITY_MINUTES` once POL-09 is signed.
+   * A client property: changing it never replaces the user pool.
+   */
+  tokenValidityMinutes?: number
 }
 
 export class IdentityProvider extends Construct {
@@ -237,6 +245,10 @@ export class IdentityProvider extends Construct {
       },
       readAttributes: readAttributes,
       writeAttributes: writeAttributes,
+      ...(props.tokenValidityMinutes && {
+        accessTokenValidity: Duration.minutes(props.tokenValidityMinutes),
+        idTokenValidity: Duration.minutes(props.tokenValidityMinutes),
+      }),
       oAuth: {
         callbackUrls: callbackUrls,
         logoutUrls: callbackUrls,
