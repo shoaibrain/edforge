@@ -554,14 +554,14 @@ export class StudentsController {
   @RequirePermission({ resource: 'scheduling', action: 'view' })
   async getStudentSections(
     @Param('id') studentId: string,
-    @Query('schoolId') _schoolId: string, // extracted by PermissionGuard
+    @Query('schoolId') schoolId: string,
     @Query('academicYearId') academicYearId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<StudentSectionResponseDto[]> {
-    this.logger.log(`GET /academics/students/${studentId}/sections — schoolId=${_schoolId} academicYearId=${academicYearId || '[none]'}`);
+    this.logger.log(`GET /academics/students/${studentId}/sections — schoolId=${schoolId} academicYearId=${academicYearId || '[none]'}`);
     const context = this.buildContext(tenant, req);
-    return this.sectionEnrollmentService.getStudentSections(studentId, academicYearId, context);
+    return this.sectionEnrollmentService.getStudentSections(studentId, academicYearId, context, schoolId);
   }
 
   /**
