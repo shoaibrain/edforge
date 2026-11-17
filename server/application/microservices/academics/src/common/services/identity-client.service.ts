@@ -5,7 +5,7 @@
  * Uses circuit breaker and retry strategy for resilience.
  */
 
-import { Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { HttpClientService, RequestContext } from '@app/http-client';
 import { recordScopeEmailFallback, scopeEmailFallbackEnabled } from '../utils/scope-metrics';
 
@@ -160,6 +160,9 @@ export interface ParentAccountResponse {
   studentId: string;
   schoolRole: 'Parent';
   status: string;
+  /** CORE-5.B12 — an existing account was reused; no invitation was sent. */
+  reused?: boolean;
+  inviteSent?: boolean;
 }
 
 /**
@@ -618,6 +621,32 @@ export class IdentityClientService {
       if (failure.response?.status === 404) return false;
       this.logger.warn(`userExistsInTenant: lookup failed for ${userId}: ${failure.message}`);
       throw new ServiceUnavailableException('The user could not be looked up; try again');
+    }
+  }
+
+  /**
+   * CORE-5.B10/5.B11 — the tenant user with this email, as identity's
+   * school-scoped lookup returns it, or null when there is none (404). A
+   * refusal is 403 REPAIR_LINK_FORBIDDEN; any other failure is 503.
+   */
+  async lookupSchoolUser(
+    schoolId: string,
+    email: string,
+    context: RequestContext,
+  ): Promise<{ userId: string; accountStatus: string } | null> {
+    try {
+      const response = await this.httpClient.get<{ userId: string; accountStatus: string }>(
+        `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/users/lookup?email=${encodeURIComponent(email)}`,
+        {},
+        context,
+      );
+      return response.data;
+    } catch (error) {
+      const status = (error as { response?: { status?: number } }).response?.status;
+      if (status === 404) return null;
+      if (status === 403) throw new ForbiddenException({ code: 'REPAIR_LINK_FORBIDDEN', message: 'Only TenantAdmin, or the Principal or VicePrincipal of the school, can repair a portal link' });
+      this.logger.warn(`lookupSchoolUser failed: status=${status ?? 'none'}`);
+      throw new ServiceUnavailableException('The user lookup failed; try again');
     }
   }
 
