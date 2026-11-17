@@ -379,8 +379,30 @@ function mapGuardianEntityToDto(entity: EntityGuardian): GuardianResponseDto {
     address: entity.address,
     employer: entity.employer,
     occupation: entity.occupation,
+    ...(entity.contactRestricted && { contactRestricted: true }),
     ...guardianLinkFields(entity),
   };
+}
+
+/**
+ * CORE-11.B07 (POL-12) — the student as a portal reader (a guardian or the
+ * student) receives it: a guardian marked `contactRestricted` keeps their
+ * name and relationship but loses their email, phones and address, unless
+ * the reader is that guardian. Staff responses are not changed.
+ */
+const RESTRICTED_CONTACT_FIELDS = ['email', 'phone', 'phoneType', 'alternatePhone', 'address'] as const;
+
+export function studentResponseForPortal(entity: Student, readerUserId: string): StudentResponseDto {
+  const dto = studentEntityToDto(entity);
+  if (!dto.guardians?.length) return dto;
+  const guardians = dto.guardians.map((g, i) => {
+    const stored = entity.guardians?.[i];
+    if (!stored?.contactRestricted || stored.userId === readerUserId) return g;
+    const masked: GuardianResponseDto = { ...g };
+    for (const field of RESTRICTED_CONTACT_FIELDS) delete masked[field];
+    return masked;
+  });
+  return { ...dto, guardians };
 }
 
 /**
@@ -414,6 +436,7 @@ function mapGuardianDtoToEntity(dto: GuardianDto): EntityGuardian {
     employer: sanitizeField(dto.employer),
     occupation: sanitizeField(dto.occupation),
     address: dto.address ? mapAddressDtoToEntity(dto.address) : undefined,
+    ...(dto.contactRestricted && { contactRestricted: true }),
   };
 }
 
