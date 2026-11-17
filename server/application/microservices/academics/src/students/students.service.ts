@@ -18,6 +18,7 @@ import {
   forwardRef,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
+import { maskEmail } from '@app/logger';
 import { guardianLinkTransaction } from './guardian-link-transaction';
 import { guardianUnlinkedItem } from './guardian-unlinked';
 import { createGuardianLink } from '../common/entities/guardian-link.entity';
@@ -2170,12 +2171,12 @@ export class StudentsService {
             context,
           );
           this.logger.log(
-            `Portal account provisioned for guardian ${guardian.firstName} ${guardian.lastName} (${guardian.email}) → userId=${parentAccount.userId}`,
+            `Portal account provisioned for guardian ${guardian.guardianId} (${maskEmail(guardian.email)}) → userId=${parentAccount.userId}`,
           );
         }
       } catch (error: any) {
         this.logger.error(
-          `Failed to provision portal account for guardian ${guardian.guardianId} (${guardian.email}): ${error.message}`,
+          `Failed to provision portal account for guardian ${guardian.guardianId} (${maskEmail(guardian.email)}): ${error.message}`,
         );
       }
     }
@@ -2212,12 +2213,12 @@ export class StudentsService {
             },
           );
           this.logger.log(
-            `Student portal account provisioned for ${studentFirstName} ${studentLastName} (${studentEmail}) → userId=${studentAccount.userId}`,
+            `Student portal account provisioned for ${studentId} (${maskEmail(studentEmail)}) → userId=${studentAccount.userId}`,
           );
         }
       } catch (error: any) {
         this.logger.error(
-          `Failed to provision student portal account for ${studentId} (${studentEmail}): ${error.message}`,
+          `Failed to provision student portal account for ${studentId} (${maskEmail(studentEmail)}): ${error.message}`,
         );
       }
     }

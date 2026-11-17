@@ -31,7 +31,7 @@ import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import { IdentityAnalyticsEventsService } from '../common/services/identity-analytics-events.service';
 import { AnalyticsEventsService } from '@app/analytics-events';
-import { AuditLoggerService } from '@app/logger';
+import { AuditLoggerService, maskEmail } from '@app/logger';
 import { AuthService } from '../auth/auth.service';
 import { StaffService } from '../staff/staff.service';
 import {
@@ -249,7 +249,7 @@ export class UsersService {
         } catch (staffError: any) {
           // Graceful degradation: User is created even if Staff creation fails
           this.logger.error(
-            `Failed to auto-create staff for user ${email}: ${staffError.message}`,
+            `Failed to auto-create staff for user ${userId} (${maskEmail(email)}): ${staffError.message}`,
             staffError.stack
           );
         }
@@ -1188,7 +1188,7 @@ export class UsersService {
     });
 
     this.logger.log(
-      `Global role changed: ${user.email} ${previousRole} → ${newRole} by ${context.userId} (${revokedCount} sessions revoked)`
+      `Global role changed: ${user.userId} ${previousRole} → ${newRole} by ${context.userId} (${revokedCount} sessions revoked)`
     );
 
     return {
@@ -1206,7 +1206,9 @@ export class UsersService {
    * 1. Create user via standard createUser (globalRole=TenantUser), or reuse
    *    the account that already has this email
    * 2. Assign 'Parent' SchoolRole at the specified school
-   * 3. Publish ParentAccountCreated event (Academics service links guardian.userId)
+   * 3. Publish UserCreated. Nothing consumes it to link the guardian: the
+   *    caller links the returned userId (academics `linkGuardianToUser`, or
+   *    the provisioning worker, CORE-5.B08).
    *
    * CORE-5.B12 (GP-11, GP-05) — the response says what happened (`reused`,
    * `inviteSent`), and a role write that fails is an error, not a 200 for an
@@ -1237,12 +1239,12 @@ export class UsersService {
       if (error instanceof ConflictException) {
         // User already exists — look up and assign Parent role
         this.logger.log(
-          `Parent account already exists for ${dto.email} — assigning Parent role`,
+          `Parent account already exists for ${maskEmail(dto.email)} — assigning Parent role`,
         );
         const existingUser = await this.findUserByEmail(dto.email, context);
         if (!existingUser) {
           throw new ConflictException(
-            `User ${dto.email} exists but could not be looked up`,
+            'A user with this email exists but could not be looked up',
           );
         }
         userResponse = this.toUserResponse(existingUser);
@@ -1276,7 +1278,7 @@ export class UsersService {
       userResponse.userId,
       userResponse.email,
       'TenantUser',
-    ).catch(err => this.logger.error('Failed to publish ParentAccountCreated event', err));
+    ).catch(err => this.logger.error('Failed to publish UserCreated event for a parent account', err));
 
     return {
       ...userResponse,
@@ -1317,12 +1319,12 @@ export class UsersService {
       if (error instanceof ConflictException) {
         // User already exists — look up and assign Student role
         this.logger.log(
-          `Student account already exists for ${dto.email} — assigning Student role`,
+          `Student account already exists for ${maskEmail(dto.email)} — assigning Student role`,
         );
         const existingUser = await this.findUserByEmail(dto.email, context);
         if (!existingUser) {
           throw new ConflictException(
-            `User ${dto.email} exists but could not be looked up`,
+            'A user with this email exists but could not be looked up',
           );
         }
         userResponse = this.toUserResponse(existingUser);
@@ -1343,7 +1345,7 @@ export class UsersService {
       this.logger.log(`Student role assigned: ${userResponse.userId} at school ${dto.schoolId}`);
     } catch (error: any) {
       this.logger.error(
-        `Failed to assign Student role for ${userResponse.email}: ${error.message}`,
+        `Failed to assign Student role for user ${userResponse.userId}: ${error.message}`,
         error.stack,
       );
     }
