@@ -94,7 +94,7 @@ describe('staff lifecycle dry run (CORE-6.B02)', () => {
   it('the controller returns the plan for dryRun=true and never calls the status write', async () => {
     const { svc } = table();
     const staffService = { updateEmploymentStatus: jest.fn() };
-    const controller = new StaffController(staffService as never, {} as never, {} as never, svc, {} as never);
+    const controller = new StaffController(staffService as never, {} as never, {} as never, svc, {} as never, {} as never);
     const out = await controller.updateEmploymentStatus(STAFF, dto('terminated'), { tenantId: T, userId: 'admin-1', globalRole: 'TenantAdmin' } as never, { headers: {} } as never, 'true');
     expect(out).toMatchObject({ outcome: 'planned', plan: { to: 'terminated' } });
     expect(staffService.updateEmploymentStatus).not.toHaveBeenCalled();
