@@ -9,4 +9,5 @@ export * from './query-matches';
 export * from './runtime-flags';
 export * from './flag-enforcement';
 export * from './outbox';
+export * from './job-context';
 export * from './internal-api-key';

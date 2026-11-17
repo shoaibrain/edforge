@@ -77,6 +77,15 @@ export class DynamoDBClientService implements OnApplicationShutdown {
   }
 
   /**
+   * CORE-5.B01 — the tenant-scoped client for a job acting on a verified job
+   * context (no operator token): the ABAC session tagged with the tenant.
+   * Only `JobRunner` calls this, after verifying the context.
+   */
+  getClientForJob(tenantId: string): Promise<DynamoDBDocumentClient> {
+    return tenantClients.getForTenant(tenantId);
+  }
+
+  /**
    * Get system client (for internal operations)
    */
   getSystemClient(): DynamoDBDocumentClient {
