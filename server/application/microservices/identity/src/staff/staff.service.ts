@@ -42,7 +42,6 @@ import type {
   StaffDirectoryItemDto,
   StaffFilterDto,
   AssignStaffToSchoolDto,
-  UpdateEmploymentStatusDto,
 } from '@aibrains/shared-types';
 
 /**
@@ -569,107 +568,6 @@ export class StaffService {
       schoolId: staff.primarySchoolId,
       metadata: { source: 'staff', staffId, updatedBy: context.userId },
     });
-
-    return this.toStaffResponse(updatedStaff);
-  }
-
-  // ============================================
-  // Update Employment Status
-  // ============================================
-
-  async updateEmploymentStatus(
-    staffId: string,
-    statusDto: UpdateEmploymentStatusDto,
-    context: RequestContext
-  ): Promise<StaffResponseDto> {
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const staff = await this.dynamoDBClient.getItem<Staff>(
-      client,
-      context.tenantId,
-      StaffKeyBuilder.staff(staffId)
-    );
-
-    if (!staff) {
-      throw new NotFoundException('Staff member not found');
-    }
-
-    const updates: string[] = [
-      'employmentStatus = :employmentStatus',
-      'updatedAt = :updatedAt',
-      'updatedBy = :updatedBy',
-      '#version = #version + :inc',
-    ];
-
-    const values: Record<string, any> = {
-      ':employmentStatus': statusDto.employmentStatus,
-      ':updatedAt': new Date().toISOString(),
-      ':updatedBy': context.userId,
-      ':inc': 1,
-    };
-
-    const names: Record<string, string> = {
-      '#version': 'version',
-    };
-
-    // If terminated, set termination date
-    if (['terminated', 'retired', 'resigned'].includes(statusDto.employmentStatus)) {
-      updates.push('terminationDate = :terminationDate');
-      values[':terminationDate'] = statusDto.effectiveDate;
-      
-      if (statusDto.reason) {
-        updates.push('terminationReason = :terminationReason');
-        values[':terminationReason'] = statusDto.reason;
-      }
-
-      // Also set status to inactive
-      updates.push('#status = :status');
-      values[':status'] = 'inactive';
-      names['#status'] = 'status';
-    }
-
-    const updatedStaff = await this.dynamoDBClient.updateItem<Staff>(
-      client,
-      context.tenantId,
-      StaffKeyBuilder.staff(staffId),
-      `SET ${updates.join(', ')}`,
-      values,
-      undefined,
-      names
-    );
-
-    this.logger.log(`Staff employment status updated: ${staffId} -> ${statusDto.employmentStatus}`);
-
-    // Deactivate all ABAC role assignments when staff leaves
-    if (['terminated', 'retired', 'resigned'].includes(statusDto.employmentStatus) && staff.userId) {
-      await this.roleSyncService.deactivateAllRoleAssignments(
-        staff.userId,
-        `employment_${statusDto.employmentStatus}`,
-        context,
-      ).catch(err => this.logger.error('Failed to deactivate role assignments on employment status change', err));
-    }
-
-    // Record employment history (non-blocking)
-    this.employmentHistoryService.recordStatusChange(
-      staffId,
-      staff.employmentStatus,
-      statusDto.employmentStatus,
-      statusDto.effectiveDate,
-      context,
-      statusDto.reason,
-      statusDto.notes,
-      `${staff.firstName} ${staff.lastSurname}`,
-    ).catch(err => this.logger.error('Failed to record employment history', err));
-
-    // Publish event (non-blocking)
-    this.eventsService.publishEvent({
-      eventType: 'StaffStatusChanged',
-      timestamp: new Date().toISOString(),
-      tenantId: context.tenantId,
-      staffId,
-      previousStatus: staff.employmentStatus,
-      newStatus: statusDto.employmentStatus,
-      effectiveDate: statusDto.effectiveDate,
-    }).catch(err => this.logger.error('Failed to publish StaffStatusChanged event', err));
 
     return this.toStaffResponse(updatedStaff);
   }

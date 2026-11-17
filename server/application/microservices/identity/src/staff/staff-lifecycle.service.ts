@@ -1,4 +1,4 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { StaffLifecycleEffect, StaffLifecyclePlanDto, UpdateEmploymentStatusDto } from '@aibrains/shared-types';
 import { flag } from '@app/common-utils';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
@@ -6,6 +6,10 @@ import { StaffKeyBuilder, type EmploymentStatus, type Staff } from '../common/en
 import { STAFF_SCHOOL_ROLES, effectiveGrants, type RoleAssignment } from '../common/entities/role-assignment.entity';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { IdentityEventsService } from '../common/services/identity-events.service';
+import { RoleSyncService } from '../roles/role-sync.service';
+import { StaffAssignmentService } from './staff-assignment.service';
+import { StaffEmploymentHistoryService } from './staff-employment-history.service';
 
 /**
  * CORE-6.B01 (LC-04, LC-06; POL-02) — the staff employment transition table.
@@ -75,9 +79,13 @@ export type LifecyclePlanResult =
   | { ok: true; plan: StaffLifecyclePlanDto }
   | { ok: false; code: 'NO_CHANGE' | 'INVALID_TRANSITION'; allowed: readonly EmploymentStatus[] };
 
-/** A grant the employment owns: a staff grant, or a legacy grant of a staff-only role. */
+/**
+ * A grant ending employment removes: any grant of a staff-only role, whatever
+ * granted it (a staff sync, an admin, a legacy row), as role sync ends them.
+ * A guardian's Parent or a Student grant is never one.
+ */
 export function isEmploymentGrant(g: LifecycleGrant): boolean {
-  return g.source === 'staff' || (g.source === 'legacy' && (STAFF_SCHOOL_ROLES as ReadonlySet<string>).has(g.role));
+  return (STAFF_SCHOOL_ROLES as ReadonlySet<string>).has(g.role);
 }
 
 export function planTransition(input: LifecycleInput): LifecyclePlanResult {
@@ -154,7 +162,113 @@ export interface LifecycleSubject {
  */
 @Injectable()
 export class StaffLifecycleService {
-  constructor(private readonly dynamoDBClient: DynamoDBClientService) {}
+  private readonly logger = new Logger(StaffLifecycleService.name);
+
+  constructor(
+    private readonly dynamoDBClient: DynamoDBClientService,
+    private readonly roleSync: RoleSyncService,
+    private readonly assignments: StaffAssignmentService,
+    private readonly history: StaffEmploymentHistoryService,
+    private readonly events: IdentityEventsService,
+  ) {}
+
+  /**
+   * CORE-6.B03 (LC-01, LC-02) — run the transition. The effects come first:
+   * each open STAFF_ASSIGNMENT row is ended (with its event and IEMIS audit),
+   * then the user's staff roles go while every other grant stays. The status
+   * is written last, conditioned on the status the plan was made from, and
+   * also ends the legacy embedded assignments it covers. A failure before
+   * the status write leaves the old status in place, so the same request can
+   * be repeated: an ended row and an already-removed role are no-ops.
+   */
+  async execute(staffId: string, dto: UpdateEmploymentStatusDto, context: RequestContext, now: Date = new Date()): Promise<Staff> {
+    const subject = await this.load(staffId, context);
+    const plan = await this.planFor(subject, dto, now);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+
+    for (const e of plan.effects) {
+      if (e.kind !== 'end_assignment') continue;
+      const row = subject.assignments.find((a) => a.assignmentId && a.schoolId === e.schoolId);
+      if (!row?.assignmentId) continue;
+      await this.assignments.endAssignment(staffId, row.assignmentId, e.endDate, context).catch((err: unknown) => {
+        if (!(err instanceof BadRequestException)) throw err;
+      });
+    }
+    if (subject.account && plan.effects.some((e) => e.kind === 'remove_staff_grant')) {
+      await this.roleSync.endStaffRolesForUser(subject.account.userId, `employment_${dto.employmentStatus}`, context);
+    }
+    const updated = await this.writeStatus(client, subject.staff, dto, plan, context);
+    this.logger.log(`Staff employment status: ${staffId} ${plan.from} → ${plan.to} (${plan.effects.length} effect(s))`);
+
+    this.history.recordStatusChange(
+      staffId, plan.from, plan.to, dto.effectiveDate, context, dto.reason, dto.notes, `${subject.staff.firstName} ${subject.staff.lastSurname}`,
+    ).catch((err) => this.logger.error('Failed to record employment history', err));
+    this.events.publishEvent({
+      eventType: 'StaffStatusChanged',
+      timestamp: new Date().toISOString(),
+      tenantId: context.tenantId,
+      staffId,
+      previousStatus: plan.from,
+      newStatus: plan.to,
+      effectiveDate: dto.effectiveDate,
+    }).catch((err) => this.logger.error('Failed to publish StaffStatusChanged event', err));
+    return updated;
+  }
+
+  private async writeStatus(
+    client: DynamoDBDocumentClient,
+    staff: Staff,
+    dto: UpdateEmploymentStatusDto,
+    plan: StaffLifecyclePlanDto,
+    context: RequestContext,
+  ): Promise<Staff> {
+    const sets = ['employmentStatus = :to', 'updatedAt = :now', 'updatedBy = :by', '#version = if_not_exists(#version, :zero) + :inc'];
+    const removes: string[] = [];
+    const values: Record<string, unknown> = { ':to': plan.to, ':from': plan.from, ':now': new Date().toISOString(), ':by': context.userId, ':zero': 0, ':inc': 1 };
+    const names: Record<string, string> = { '#version': 'version' };
+
+    if (ENDED_EMPLOYMENT.has(plan.to)) {
+      sets.push('terminationDate = :terminationDate', '#status = :inactive');
+      values[':terminationDate'] = plan.effectiveDate;
+      values[':inactive'] = 'inactive';
+      names['#status'] = 'status';
+      if (dto.reason) {
+        sets.push('terminationReason = :terminationReason');
+        values[':terminationReason'] = dto.reason;
+      }
+    }
+    if (plan.effects.some((e) => e.kind === 'clear_termination')) {
+      sets.push('#status = :active');
+      values[':active'] = 'active';
+      names['#status'] = 'status';
+      removes.push('terminationDate', 'terminationReason');
+    }
+    const embeddedEnds = new Set(
+      plan.effects.filter((e): e is Extract<StaffLifecycleEffect, { kind: 'end_assignment' }> => e.kind === 'end_assignment').map((e) => e.schoolId),
+    );
+    if (staff.schoolAssignments?.some((a) => embeddedEnds.has(a.schoolId) && (!a.endDate || a.endDate > plan.effectiveDate))) {
+      sets.push('schoolAssignments = :schoolAssignments');
+      values[':schoolAssignments'] = staff.schoolAssignments.map((a) =>
+        embeddedEnds.has(a.schoolId) && (!a.endDate || a.endDate > plan.effectiveDate) ? { ...a, endDate: plan.effectiveDate } : a);
+    }
+
+    try {
+      return await this.dynamoDBClient.updateItem<Staff>(
+        client,
+        context.tenantId,
+        StaffKeyBuilder.staff(staff.staffId),
+        `SET ${sets.join(', ')}${removes.length ? ` REMOVE ${removes.join(', ')}` : ''}`,
+        values,
+        'employmentStatus = :from',
+        names,
+      );
+    } catch (err: unknown) {
+      if ((err as { name?: string }).name === 'ConditionalCheckFailedException') {
+        throw new ConflictException({ code: 'EMPLOYMENT_STATUS_CHANGED', message: 'The employment status changed while this request ran; reload and try again' });
+      }
+      throw err;
+    }
+  }
 
   async plan(staffId: string, dto: UpdateEmploymentStatusDto, context: RequestContext, now: Date = new Date()): Promise<StaffLifecyclePlanDto> {
     const subject = await this.load(staffId, context);
