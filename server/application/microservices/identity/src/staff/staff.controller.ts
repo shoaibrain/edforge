@@ -33,6 +33,7 @@ import { TenantCredentials, TenantContext } from '@app/auth';
 import { RequireGlobalRole } from '../common/decorators/require-global-role.decorator';
 import { GlobalRoleGuard } from '../common/guards/global-role.guard';
 import { StaffReadGuard } from '../common/guards/staff-read.guard';
+import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
 import { RequestContext } from '../common/entities/base.entity';
 import {
   CreateStaffDtoZ,
@@ -45,6 +46,7 @@ import {
 } from '../common/dto/zod-dtos';
 import type {
   StaffResponseDto,
+  StaffDirectoryItemDto,
   StaffListResponseDto,
   StaffAssignmentResponseDto,
   StaffAssignmentListResponseDto,
@@ -62,6 +64,7 @@ export class StaffController {
     private readonly employmentHistoryService: StaffEmploymentHistoryService,
     @Inject(forwardRef(() => UsersService))
     private readonly usersService: UsersService,
+    private readonly staffReadScope: StaffReadScopeService,
   ) {}
 
   // ============================================
@@ -160,7 +163,8 @@ export class StaffController {
     @Req() req: Request
   ): Promise<StaffListResponseDto> {
     const context = this.buildContext(tenant, req);
-    return this.staffService.listStaff(context, filter);
+    const page = await this.staffService.listStaff(context, filter);
+    return { ...page, items: (await this.staffReadScope.view(page.items, context)) as StaffListResponseDto['items'] };
   }
 
   // ============================================
@@ -173,13 +177,13 @@ export class StaffController {
     @Query('email') email: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
-  ): Promise<StaffResponseDto> {
+  ): Promise<StaffResponseDto | StaffDirectoryItemDto> {
     const context = this.buildContext(tenant, req);
     const staff = await this.staffService.getStaffByEmail(email, context);
     if (!staff) {
       throw new NotFoundException(`No staff member found with email: ${email}`);
     }
-    return staff;
+    return (await this.staffReadScope.view([staff], context))[0];
   }
 
   // ============================================
@@ -195,7 +199,8 @@ export class StaffController {
     @Req() req: Request
   ): Promise<StaffListResponseDto> {
     const context = this.buildContext(tenant, req);
-    return this.staffService.searchStaff(term, context, limit ? parseInt(limit, 10) : 20);
+    const page = await this.staffService.searchStaff(term, context, limit ? parseInt(limit, 10) : 20);
+    return { ...page, items: (await this.staffReadScope.view(page.items, context)) as StaffListResponseDto['items'] };
   }
 
   // ============================================
@@ -208,9 +213,9 @@ export class StaffController {
     @Param('staffId') staffId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
-  ): Promise<StaffResponseDto> {
+  ): Promise<StaffResponseDto | StaffDirectoryItemDto> {
     const context = this.buildContext(tenant, req);
-    return this.staffService.getStaff(staffId, context);
+    return (await this.staffReadScope.view([await this.staffService.getStaff(staffId, context)], context))[0];
   }
 
   // ============================================
@@ -298,7 +303,10 @@ export class StaffController {
 @Controller('schools/:schoolId/staff')
 @UseGuards(JwtAuthGuard)
 export class SchoolStaffController {
-  constructor(private readonly staffService: StaffService) {}
+  constructor(
+    private readonly staffService: StaffService,
+    private readonly staffReadScope: StaffReadScopeService,
+  ) {}
 
   // ============================================
   // Create Staff in School
@@ -333,7 +341,8 @@ export class SchoolStaffController {
     @Req() req: Request
   ): Promise<StaffListResponseDto> {
     const context = this.buildContext(tenant, req);
-    return this.staffService.listStaffBySchool(schoolId, context, filter);
+    const page = await this.staffService.listStaffBySchool(schoolId, context, filter);
+    return { ...page, items: (await this.staffReadScope.view(page.items, context)) as StaffListResponseDto['items'] };
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {
