@@ -21,7 +21,7 @@
  * Set DATA_SCOPE_FAIL_CLOSED=false to opt out (not recommended for production).
  */
 
-import { Injectable, Logger, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, ForbiddenException } from '@nestjs/common';
 import { IdentityClientService } from './identity-client.service';
 import { DynamoDBClientService } from './dynamodb-client.service';
 import { RequestContext, GSIKeyBuilder, EntityKeyBuilder } from '../entities';
@@ -29,6 +29,7 @@ import type { CourseSection } from '../entities/course.entity';
 import type { SectionEnrollment } from '../entities/section-enrollment.entity';
 import type { Student } from '../entities/student.entity';
 import { recordScopeEmailFallback, scopeEmailFallbackEnabled } from '../utils/scope-metrics';
+import { ROLE_CONTEXTS, requestedRoleContext, type RoleContext } from '../role-context';
 
 /**
  * Data scope describing what rows a user can access
@@ -54,6 +55,9 @@ const SCHOOL_SCOPE_ROLES = new Set([
   'Nurse',
   'Staff',
 ]);
+
+/** Staff roles, most senior first — the role `X-Role-Context: Staff` acts in. */
+const STAFF_ROLE_ORDER = ['Principal', 'VicePrincipal', 'Teacher', 'Accountant', 'Counselor', 'Nurse', 'Staff'];
 
 /** Fail-closed by default; set to 'false' to opt out */
 const FAIL_CLOSED = process.env.DATA_SCOPE_FAIL_CLOSED !== 'false';
@@ -100,8 +104,13 @@ export class DataScopeService {
       return { type: 'school', schoolId, role: 'TenantAdmin' };
     }
 
+    const requested = requestedRoleContext();
+    if (requested !== undefined && !(ROLE_CONTEXTS as readonly string[]).includes(requested)) {
+      throw new BadRequestException({ code: 'INVALID_ROLE_CONTEXT', message: `X-Role-Context must be one of ${ROLE_CONTEXTS.join(', ')}` });
+    }
+
     // Check scope cache
-    const cacheKey = `${userId}:${schoolId}`;
+    const cacheKey = `${userId}:${schoolId}:${requested ?? ''}`;
     const cached = this.scopeCache.get(cacheKey);
     if (cached && Date.now() - cached.cachedAt < SCOPE_CACHE_TTL_MS) {
       this.logger.debug(`resolveScope: userId=${userId} schoolId=${schoolId} cache=HIT type=${cached.data.type}`);
@@ -129,7 +138,8 @@ export class DataScopeService {
         throw new ForbiddenException('No role found at this school');
       }
 
-      const { role, staffId } = roleResponse;
+      const { staffId } = roleResponse;
+      const role = this.actingRole(roleResponse, requested as RoleContext | undefined, userId, schoolId);
 
       let scope: DataScope;
 
@@ -178,6 +188,30 @@ export class DataScopeService {
       this.logger.error(`Scope resolution failed for ${userId} at ${schoolId} (fail-open): ${error.message}`);
       return { type: 'school', schoolId };
     }
+  }
+
+  /**
+   * CORE-4.B09 (GP-06) — the role a request acts in. Without `X-Role-Context`
+   * it is the primary role (the most senior; a staff role whenever the caller
+   * holds one). `Staff` takes the most senior staff role held, `Parent` and
+   * `Student` that role; a role the caller does not hold at the school is 403.
+   */
+  private actingRole(
+    held: { role: string; roles?: string[] },
+    requested: RoleContext | undefined,
+    userId: string,
+    schoolId: string,
+  ): string {
+    if (!requested) return held.role;
+    const roles = held.roles ?? [held.role];
+    const role = requested === 'Staff'
+      ? STAFF_ROLE_ORDER.includes(held.role) ? held.role : STAFF_ROLE_ORDER.find((r) => roles.includes(r))
+      : roles.includes(requested) ? requested : undefined;
+    if (!role) {
+      this.logger.warn(`X-Role-Context ${requested} refused: user ${userId} holds [${roles.join(', ')}] at ${schoolId}`);
+      throw new ForbiddenException({ code: 'ROLE_CONTEXT_NOT_HELD', message: `You do not hold a ${requested} role at this school` });
+    }
+    return role;
   }
 
   /**
@@ -515,8 +549,11 @@ export class DataScopeService {
    * Called when a user's role changes (Task 6.2).
    */
   invalidateScope(userId: string, schoolId: string): void {
-    const key = `${userId}:${schoolId}`;
-    this.scopeCache.delete(key);
-    this.logger.debug(`Scope cache invalidated for ${key}`);
+    // Entries are kept per X-Role-Context (`user:school:context`).
+    const prefix = `${userId}:${schoolId}:`;
+    for (const key of [...this.scopeCache.keys()]) {
+      if (key.startsWith(prefix)) this.scopeCache.delete(key);
+    }
+    this.logger.debug(`Scope cache invalidated for ${userId}:${schoolId}`);
   }
 }
