@@ -10,7 +10,10 @@ import {
   courseImpactResponseSchema,
   courseRuleIssueSchema,
   defaultCreditType,
+  gradesNotIn,
   gradesOutsideBand,
+  isGradeInList,
+  isSameGrade,
   subjectGradeBand,
   suggestCourseCode,
   validateCourseRequestSchema,
@@ -27,13 +30,14 @@ describe('courseRuleIssueSchema', () => {
       { code: 'COURSE_CODE_TAKEN', meta: { existingCourseId: COURSE, suggestion: 'MATH-08476-2' } },
       { code: 'COURSE_GRADE_NOT_OFFERED', meta: { grades: ['11'] } },
       { code: 'COURSE_GRADE_HAS_SECTIONS', meta: { grades: [{ grade: '7', sectionCount: 2 }] } },
-      { code: 'COURSE_PREREQ_CYCLE', meta: { path: ['NCF-MATH-G68', 'NCF-MATH-G45', 'NCF-MATH-G68'] } },
+      { code: 'COURSE_PREREQ_CYCLE', meta: { cycle: ['NCF-MATH-G68', 'NCF-MATH-G45', 'NCF-MATH-G68'] } },
       { code: 'COURSE_PREREQ_COREQ_OVERLAP', meta: { courseIds: [OTHER] } },
       {
         code: 'COURSE_CREDIT_TYPE_MISMATCH',
         meta: { courseType: 'ap', creditType: 'honors', allowed: ['ap'] },
       },
       { code: 'COURSE_HAS_ACTIVE_SECTIONS', meta: { sectionCount: 3 } },
+      { code: 'SECTION_STUDENT_GRADE_NOT_IN_COURSE', meta: { studentGrade: '9', courseGrades: ['6', '7', '8'] } },
     ];
     for (const issue of issues) {
       expect(() => courseRuleIssueSchema.parse({ ...issue, severity: 'error', message: 'x' })).not.toThrow();
@@ -203,6 +207,38 @@ describe('subjectGradeBand / gradesOutsideBand (rule 7)', () => {
 
   it('leaves out labels that map to no canonical grade', () => {
     expect(gradesOutsideBand(['Nursery', 'KG-1'], ['9', '10'])).toEqual([]);
+  });
+});
+
+describe('grade matching (rule 1, enrollment)', () => {
+  it('matches the same label regardless of case and spaces', () => {
+    expect(isSameGrade(' lkg ', 'LKG')).toBe(true);
+  });
+
+  it('matches labels that resolve to the same canonical grade', () => {
+    expect(isSameGrade('Class 7', '7')).toBe(true);
+    expect(isSameGrade('Grade 7', 'Class 8')).toBe(false);
+  });
+
+  it('keeps grades that share a reporting band apart', () => {
+    // PG and NUR both report as ECD, but a school keeps them as separate grades.
+    expect(isSameGrade('PG', 'NUR')).toBe(false);
+    expect(isSameGrade('LKG', 'UKG')).toBe(false);
+    expect(isSameGrade('NUR', 'nur')).toBe(true);
+  });
+
+  it('does not match unknown labels unless written the same', () => {
+    expect(isSameGrade('KG-1', 'KG-2')).toBe(false);
+    expect(isSameGrade('KG-1', 'kg-1')).toBe(true);
+  });
+
+  it('lists the grades a school does not offer, as written', () => {
+    expect(gradesNotIn(['Class 6', '7', '11'], ['6', '7', '8'])).toEqual(['11']);
+  });
+
+  it('checks a student grade against a course', () => {
+    expect(isGradeInList('Class 9', ['6', '7', '8'])).toBe(false);
+    expect(isGradeInList('Class 7', ['6', '7', '8'])).toBe(true);
   });
 });
 
