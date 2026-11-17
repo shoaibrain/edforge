@@ -13,7 +13,4 @@
 POST /roles/backfill-from-staff   # SEC-01 — @RequireGlobalRole without GlobalRoleGuard; CORE-1.B01
 GET /users/:id/roles              # SEC-07 — any user reads anyone's roles; CORE-1.B08
 GET /users/:id/roles/:schoolId    # SEC-07 — CORE-1.B08
-GET /reporting/snapshots          # SEC-08 — CORE-1.B02
-GET /reporting/snapshots/:snapshotId            # SEC-08 — CORE-1.B02
-GET /reporting/snapshots/:snapshotId/download   # SEC-08 — CORE-1.B02
 GET /academics/dashboard/overview # SEC-17 — CORE-2.B09
