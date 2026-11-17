@@ -118,8 +118,8 @@ export interface ReviewedList {
   ignored: number;
 }
 
-/** The staff ids of the list's R3 and R6 rows, once each. Refuses a row for another tenant. */
-export function readReviewedList(text: string, tenantId: string): ReviewedList {
+/** The staff ids of the list's rows with one of `codes` (R3 and R6 by default), once each. Refuses a row for another tenant. */
+export function readReviewedList(text: string, tenantId: string, codes: ReadonlySet<string> = REPAIR_CODES): ReviewedList {
   const lines = text.split(/\r?\n/).filter((l) => l.trim());
   if (!lines.length) throw new Error('The list is empty');
   const header = splitCsvLine(lines[0]);
@@ -133,7 +133,7 @@ export function readReviewedList(text: string, tenantId: string): ReviewedList {
   let ignored = 0;
   lines.slice(1).forEach((line, n) => {
     const cells = splitCsvLine(line);
-    if (!REPAIR_CODES.has(cells[code])) { ignored++; return; }
+    if (!codes.has(cells[code])) { ignored++; return; }
     if (cells[tenant] !== tenantId) throw new Error(`Refusing: list row ${n + 2} is for another tenant`);
     if (!cells[staff]) throw new Error(`Refusing: list row ${n + 2} has no staffId`);
     ids.add(cells[staff]);

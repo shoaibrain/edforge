@@ -7,7 +7,8 @@
 import { Logger } from '@nestjs/common';
 import { LifecycleTable } from './staff-lifecycle-table.fixture';
 import { RoleSyncService } from '../roles/role-sync.service';
-import { StaffAssignmentService, embeddedAssignment } from './staff-assignment.service';
+import { StaffAssignmentService } from './staff-assignment.service';
+import { embeddedAssignment } from '../common/entities/staff-assignment.entity';
 
 const T = 'tenant-1';
 const STAFF = 'staff-1';

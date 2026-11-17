@@ -23,6 +23,7 @@ import {
   lookUpInPool,
   queryEntity,
   reconcile,
+  type AssignmentRow,
   type FindingCode,
   type RoleRow,
   type StaffRow,
@@ -102,15 +103,16 @@ export async function runReconcile(deps: ReconcileDeps): Promise<ReconcileRun> {
   const cognito = deps.cognito as CognitoIdentityProviderClient;
   const tenants = await tenantIds(deps);
   for (const tenantId of tenants) {
-    const [users, roles, staff, students] = await Promise.all([
+    const [users, roles, staff, students, assignments] = await Promise.all([
       queryEntity<UserRow>(doc, IDENTITY_TABLE, tenantId, 'USER'),
       queryEntity<RoleRow>(doc, IDENTITY_TABLE, tenantId, 'ROLE_ASSIGNMENT'),
       queryEntity<StaffRow>(doc, IDENTITY_TABLE, tenantId, 'STAFF'),
       queryEntity<StudentRow>(doc, ACADEMICS_TABLE, tenantId, 'STUDENT'),
+      queryEntity<AssignmentRow>(doc, IDENTITY_TABLE, tenantId, 'STAFF_ASSIGNMENT'),
     ]);
     const cognitoMembers = await loadCognitoMembers(cognito, USER_POOL_ID, tenantId);
     const linkedUsersInPool = await lookUpInPool(cognito, USER_POOL_ID, linkedUserIdsOutsideTenant(students, users));
-    const res = reconcile({ tenantId, users, roles, staff, students, cognitoMembers, linkedUsersInPool, now: deps.now() });
+    const res = reconcile({ tenantId, users, roles, staff, students, assignments, cognitoMembers, linkedUsersInPool, now: deps.now() });
     for (const code of FINDING_CODES) totals[code] += res.counts[code] ?? 0;
   }
 
