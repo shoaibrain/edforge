@@ -1202,9 +1202,15 @@ export class UsersService {
    * Create a parent account with 'Parent' school role.
    *
    * Flow:
-   * 1. Create user via standard createUser (globalRole=TenantUser)
+   * 1. Create user via standard createUser (globalRole=TenantUser), or reuse
+   *    the account that already has this email
    * 2. Assign 'Parent' SchoolRole at the specified school
    * 3. Publish ParentAccountCreated event (Academics service links guardian.userId)
+   *
+   * CORE-5.B12 (GP-11, GP-05) — the response says what happened (`reused`,
+   * `inviteSent`), and a role write that fails is an error, not a 200 for an
+   * account the parent cannot use. A retry is safe: the account is reused and
+   * the role write is idempotent.
    */
   async createParentAccount(
     dto: CreateParentAccountDto,
@@ -1212,6 +1218,7 @@ export class UsersService {
   ): Promise<ParentAccountResponseDto> {
     // 1. Create the user account (or look up existing)
     let userResponse: UserResponseDto;
+    let reused = false;
 
     try {
       userResponse = await this.createUser(
@@ -1238,6 +1245,7 @@ export class UsersService {
           );
         }
         userResponse = this.toUserResponse(existingUser);
+        reused = true;
       } else {
         throw error;
       }
@@ -1254,10 +1262,11 @@ export class UsersService {
       );
       this.logger.log(`Parent role assigned: ${userResponse.userId} at school ${dto.schoolId}`);
     } catch (error: any) {
-      this.logger.error(
-        `Failed to assign Parent role for ${userResponse.email}: ${error.message}`,
-        error.stack,
-      );
+      this.logger.error(`Failed to assign Parent role for user ${userResponse.userId}: ${error.message}`, error.stack);
+      throw new InternalServerErrorException({
+        code: 'PARENT_ROLE_WRITE_FAILED',
+        message: 'The parent account exists but its Parent role could not be saved; retry to finish',
+      });
     }
 
     // 3. Publish event so Academics service can link guardian.userId
@@ -1273,6 +1282,8 @@ export class UsersService {
       schoolId: dto.schoolId,
       studentId: dto.studentId,
       schoolRole: 'Parent' as const,
+      reused,
+      inviteSent: !reused,
     };
   }
 
