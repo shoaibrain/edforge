@@ -158,6 +158,9 @@ export interface Staff extends BaseEntity {
   employmentStatus: EmploymentStatus;
   hireDate: string;
   terminationDate?: string;
+  /** CORE-6.B08 (POL-07) — archived instead of deleted; only after employment ended. */
+  archivedAt?: string;
+  archivedBy?: string;
   terminationReason?: string;
   departmentId?: string;
   departmentName?: string;  // Denormalized for display
