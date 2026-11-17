@@ -27,6 +27,7 @@ import { Request } from 'express';
 import { StaffService } from './staff.service';
 import { StaffAssignmentService } from './staff-assignment.service';
 import { StaffEmploymentHistoryService } from './staff-employment-history.service';
+import { StaffLifecycleService } from './staff-lifecycle.service';
 import { UsersService } from '../users/users.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
@@ -53,7 +54,9 @@ import type {
   StaffAssignmentListResponseDto,
   EmploymentHistoryListResponseDto,
   StaffWithUserResponseDto,
+  StaffLifecycleResultDto,
 } from '@aibrains/shared-types';
+import { staffLifecycleQuerySchema } from '@aibrains/shared-types';
 
 @Controller('staff')
 @UseGuards(JwtAuthGuard)
@@ -66,6 +69,7 @@ export class StaffController {
     @Inject(forwardRef(() => UsersService))
     private readonly usersService: UsersService,
     private readonly staffReadScope: StaffReadScopeService,
+    private readonly lifecycle: StaffLifecycleService,
   ) {}
 
   // ============================================
@@ -240,6 +244,10 @@ export class StaffController {
   // Update Employment Status
   // ============================================
 
+  /**
+   * CORE-6.B02 — `?dryRun=true` returns the effect plan of the transition and
+   * writes nothing.
+   */
   @Patch(':staffId/employment-status')
   @RequireGlobalRole('TenantAdmin')
   @UseGuards(GlobalRoleGuard)
@@ -247,9 +255,13 @@ export class StaffController {
     @Param('staffId') staffId: string,
     @Body() statusDto: UpdateEmploymentStatusDtoZ,
     @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request
-  ): Promise<StaffResponseDto> {
+    @Req() req: Request,
+    @Query('dryRun') dryRun?: string,
+  ): Promise<StaffResponseDto | StaffLifecycleResultDto> {
     const context = this.buildContext(tenant, req);
+    if (staffLifecycleQuerySchema.parse({ dryRun }).dryRun) {
+      return { outcome: 'planned', plan: await this.lifecycle.plan(staffId, statusDto, context) };
+    }
     return this.staffService.updateEmploymentStatus(staffId, statusDto, context);
   }
 
