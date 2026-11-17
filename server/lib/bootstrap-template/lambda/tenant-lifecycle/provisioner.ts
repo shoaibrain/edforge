@@ -97,9 +97,6 @@ async function ensureUser(userPoolId: string, username: string, t: { tenantId: s
         UserAttributes: [
           { Name: 'email', Value: t.email },
           { Name: 'email_verified', Value: 'true' },
-          // The script set this placeholder for every tenant admin; kept so
-          // existing users and new users look alike to the identity service.
-          { Name: 'phone_number', Value: '+11234567890' },
           { Name: 'custom:userRole', Value: 'TenantAdmin' },
           { Name: 'custom:tenantId', Value: t.tenantId },
           { Name: 'custom:tenantTier', Value: 'BASIC' },
