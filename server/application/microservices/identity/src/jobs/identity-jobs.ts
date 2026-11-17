@@ -21,7 +21,9 @@ import { runAsJob } from '../common/job-scope';
 import { GuardianUnlinkedConsumer, isGuardianUnlinkedEvent, type UnlinkedOutcome } from './guardian-unlinked.consumer';
 import { IdentityOutbox } from '../common/services/identity-outbox';
 import { AuthService } from '../auth/auth.service';
-import { STAFF_ACCOUNT_EFFECTS, StaffAccountEffects, type StaffAccountEffectsPayload } from '../staff/staff-account-effects';
+import { StaffAccountEffects } from '../staff/staff-account-effects';
+import { StaffStatusEventPublisher } from '../staff/staff-status-event';
+import { staffLifecycleOutboxHandlers } from '../staff/staff-lifecycle-outbox';
 import type { OutboxOutcome } from '@app/common-utils';
 import type { GlobalRole, RequestContext } from '../common/entities/base.entity';
 
@@ -61,11 +63,12 @@ export function createIdentityJobsHandler(deps: JobsDeps) {
     const app = await deps.getApp();
     const ddb = app.get(DynamoDBClientService, { strict: false });
     const effects = new StaffAccountEffects(ddb, app.get(UsersService, { strict: false }), app.get(AuthService, { strict: false }));
-    const counts = await new IdentityOutbox(ddb).sweep({
-      [STAFF_ACCOUNT_EFFECTS]: (item) => runAsJob(item.tenantId, () => effects.apply(item.tenantId, item.payload as StaffAccountEffectsPayload, {
-        tenantId: item.tenantId, userId: (item.payload as StaffAccountEffectsPayload).actorUserId, email: '', globalRole: 'TenantAdmin', jwtToken: '',
-      })),
-    });
+    const counts = await new IdentityOutbox(ddb).sweep(staffLifecycleOutboxHandlers({
+      effects: () => effects,
+      events: new StaffStatusEventPublisher(env),
+      run: runAsJob,
+      contextFor: (tenantId, actorUserId) => ({ tenantId, userId: actorUserId, email: '', globalRole: 'TenantAdmin', jwtToken: '' }),
+    }));
     logger.log({ action: 'identity_job.outbox_sweep', ...counts });
     return counts;
   }

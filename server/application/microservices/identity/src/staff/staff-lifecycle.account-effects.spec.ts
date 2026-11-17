@@ -50,11 +50,10 @@ function setup(opts: { globalRole?: string; status?: string; parent?: boolean; u
     table as never,
     new RoleSyncService(table as never),
     { endAssignment: jest.fn().mockRejectedValue(new BadRequestException('none')) } as never,
-    { recordStatusChange: jest.fn().mockResolvedValue(undefined) } as never,
-    { publishEvent: jest.fn().mockResolvedValue(undefined) } as never,
     moduleRef as never,
+    { publish: jest.fn().mockResolvedValue(undefined) } as never,
   );
-  const outbox = () => [...table.rows.values()].filter((r) => String(r.entityKey).startsWith('OUTBOX#'));
+  const outbox = () => [...table.rows.values()].filter((r) => String(r.entityKey).startsWith('OUTBOX#') && r.kind === 'STAFF_ACCOUNT_EFFECTS');
   const user = () => table.rows.get(`${T}|USER#${U}`)!;
   const staff = () => table.rows.get(`${T}|STAFF#${STAFF}`)!;
   return { svc, table, outbox, user, staff, ...acct };
