@@ -777,20 +777,28 @@ export class AuthService {
   ): Promise<{ revokedCount: number }> {
     const client = this.dynamoDBClient.getSystemClient();
 
-    // 1. Find and revoke all active DynamoDB sessions
-    const sessionsResult = await this.dynamoDBClient.query<Session>(
-      client,
-      tenantId,
-      'SESSION#',
-      'userId = :userId AND #status = :status',
-      { ':userId': userId, ':status': 'active' },
-      { '#status': 'status' }
-    );
+    // 1. Find and revoke all active DynamoDB sessions (every page, CORE-9.B01)
+    const sessions: Session[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.dynamoDBClient.query<Session>(
+        client,
+        tenantId,
+        'SESSION#',
+        'userId = :userId AND #status = :status',
+        { ':userId': userId, ':status': 'active' },
+        { '#status': 'status' },
+        500,
+        cursor ? JSON.parse(Buffer.from(cursor, 'base64').toString()) : undefined,
+      );
+      sessions.push(...page.items);
+      cursor = page.lastEvaluatedKey;
+    } while (cursor);
 
     const now = new Date().toISOString();
     let revokedCount = 0;
 
-    for (const session of sessionsResult.items) {
+    for (const session of sessions) {
       await this.dynamoDBClient.updateItem(
         client,
         tenantId,

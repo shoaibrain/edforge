@@ -528,6 +528,9 @@ export class UsersService {
         userId
       );
     }
+    if (updateUserDto.status === 'inactive' || updateUserDto.status === 'suspended') {
+      await this.revokeAccess(user, `user_${updateUserDto.status}`, context);
+    }
 
     this.logger.log(`User updated: ${userId}`);
 
@@ -732,6 +735,7 @@ export class UsersService {
       { '#status': 'status' }
     );
 
+    await this.revokeAccess(user, 'user_deleted', context);
     this.logger.log(`User deleted (disabled): ${userId}`);
     await this.peopleAudit.record(context, {
       action: 'USER_DEACTIVATED',
@@ -1548,6 +1552,27 @@ export class UsersService {
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
     };
+  }
+
+  /**
+   * CORE-9.B01 (SEC-10) — with `sessionRevoke` on, taking access away ends it
+   * now instead of at token expiry: every session row of the user is revoked
+   * and Cognito signs the user out everywhere (refresh tokens die), with an
+   * ACCESS_REVOKED audit row. The caller has already disabled the account in
+   * Cognito where its policy says so. Role changes and staff terminations
+   * already end sessions on their own path.
+   */
+  async revokeAccess(user: Pick<User, 'userId' | 'cognitoUsername'>, reason: string, context: RequestContext): Promise<number | undefined> {
+    if ((await flag('identity', 'sessionRevoke')) !== 'on') return undefined;
+    const { revokedCount } = await this.authService.invalidateAllUserSessions(context.tenantId, user.userId, user.cognitoUsername, reason);
+    await this.peopleAudit.record(context, {
+      action: 'ACCESS_REVOKED',
+      ...userAuditTarget(user.userId),
+      after: { sessionsRevoked: revokedCount },
+      reason,
+    });
+    recordCoreMetric('AccessRevoked', { service: 'identity', reason });
+    return revokedCount;
   }
 
   /**
