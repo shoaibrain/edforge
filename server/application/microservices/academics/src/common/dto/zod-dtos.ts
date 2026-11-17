@@ -48,6 +48,7 @@ import {
   // Course schemas
   createCourseSchema,
   updateCourseSchema,
+  courseCodeAvailabilityQuerySchema,
   courseFilterSchema,
 
   // Section schemas
@@ -309,6 +310,7 @@ export class UpdateParentDtoZ extends createZodDto(updateParentSchema) {}
 export class CreateCourseDtoZ extends createZodDto(createCourseSchema) {}
 export class UpdateCourseDtoZ extends createZodDto(updateCourseSchema) {}
 export class CourseFilterDtoZ extends createZodDto(courseFilterSchema) {}
+export class CourseCodeAvailabilityQueryDtoZ extends createZodDto(courseCodeAvailabilityQuerySchema) {}
 
 // ============================================
 // Section DTOs

@@ -9,6 +9,7 @@ import { Module } from '@nestjs/common';
 import { CoursesController } from './courses.controller';
 import { CourseOfferingController } from './course-offering.controller';
 import { CoursesService } from './courses.service';
+import { CourseRulesService } from './course-rules.service';
 import { CourseOfferingService } from './course-offering.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -22,6 +23,7 @@ import { AuthModule } from '@app/auth';
   controllers: [CoursesController, CourseOfferingController],
   providers: [
     CoursesService,
+    CourseRulesService,
     CourseOfferingService,
     DynamoDBClientService,
     AcademicsEventsService,

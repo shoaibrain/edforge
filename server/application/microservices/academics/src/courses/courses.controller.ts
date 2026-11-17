@@ -20,12 +20,25 @@ import {
   Logger,
 } from '@nestjs/common';
 import { Request } from 'express';
+import { ZodValidationPipe } from 'nestjs-zod';
 import { CoursesService } from './courses.service';
+import { CourseRulesService } from './course-rules.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
-import { CourseResponseDto } from '@aibrains/shared-types';
-import { CreateCourseDtoZ, UpdateCourseDtoZ } from '../common/dto/zod-dtos';
+import {
+  CourseResponseDto,
+  CourseCodeAvailabilityResponseDto,
+  CourseImpactResponseDto,
+  ValidateCourseResponseDto,
+  validateCourseRequestSchema,
+  type ValidateCourseRequestDto,
+} from '@aibrains/shared-types';
+import {
+  CreateCourseDtoZ,
+  UpdateCourseDtoZ,
+  CourseCodeAvailabilityQueryDtoZ,
+} from '../common/dto/zod-dtos';
 import { RequestContext } from '../common/entities';
 
 interface CourseListResponseDto {
@@ -39,7 +52,10 @@ interface CourseListResponseDto {
 export class CoursesController {
   private readonly logger = new Logger(CoursesController.name);
 
-  constructor(private readonly coursesService: CoursesService) {}
+  constructor(
+    private readonly coursesService: CoursesService,
+    private readonly courseRules: CourseRulesService,
+  ) {}
 
   /**
    * Create a new course
@@ -99,6 +115,69 @@ export class CoursesController {
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
     };
+  }
+
+  /**
+   * Dry run of create or update: every rule, errors and warnings, no write.
+   * POST /academics/courses/validate
+   */
+  @Post('validate')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'courses', action: 'view' })
+  async validateCourse(
+    // A union body: createZodDto can't make a class of it, so the pipe takes the schema.
+    @Body(new ZodValidationPipe(validateCourseRequestSchema)) body: ValidateCourseRequestDto,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<ValidateCourseResponseDto> {
+    this.logger.log(`POST /academics/courses/validate — mode=${body.mode} bodyKeys=${Object.keys(body.course).join(',')}`);
+    const context = this.buildContext(tenant, req);
+    if (body.mode === 'create') {
+      return this.courseRules.evaluate(
+        { mode: 'create', schoolId: body.course.schoolId, draft: body.course, includeWarnings: true },
+        context,
+      );
+    }
+    const existing = await this.coursesService.getCourseEntity(body.courseId, body.schoolId, context);
+    return this.courseRules.evaluate(
+      { mode: 'update', schoolId: body.schoolId, draft: body.course, existing, includeWarnings: true },
+      context,
+    );
+  }
+
+  /**
+   * Whether a course code is free in a school, with a suggestion when not.
+   * GET /academics/courses/code-availability?schoolId=xxx&code=yyy
+   * Declared before GET :id so the path is not read as a course id.
+   */
+  @Get('code-availability')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'courses', action: 'view' })
+  async getCodeAvailability(
+    @Query() query: CourseCodeAvailabilityQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<CourseCodeAvailabilityResponseDto> {
+    this.logger.log(`GET /academics/courses/code-availability — schoolId=${query.schoolId} code=${query.code}`);
+    return this.courseRules.codeAvailability(query.schoolId, query.code, this.buildContext(tenant, req));
+  }
+
+  /**
+   * What an edit would touch: active sections, by grade, exams, timetable.
+   * GET /academics/courses/:id/impact?schoolId=xxx
+   */
+  @Get(':id/impact')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'courses', action: 'view' })
+  async getCourseImpact(
+    @Param('id') courseId: string,
+    @Query('schoolId') schoolId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<CourseImpactResponseDto> {
+    this.logger.log(`GET /academics/courses/${courseId}/impact — schoolId=${schoolId}`);
+    return this.courseRules.impact(courseId, schoolId, this.buildContext(tenant, req));
   }
 
   /**

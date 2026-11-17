@@ -8,6 +8,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException, ConflictException, BadRequestException } from '@nestjs/common';
 import { CoursesService } from './courses.service';
+import { CourseRulesService } from './course-rules.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -39,7 +40,6 @@ const mockEventsService = {
 
 const mockIdentityClient = {
   getSchool: jest.fn(),
-  validateSchoolExists: jest.fn(),
   getCurrentAcademicYear: jest.fn(),
   getAcademicYears: jest.fn(),
 };
@@ -47,6 +47,11 @@ const mockIdentityClient = {
 // ============================================
 // Fixtures
 // ============================================
+
+const mockSchool = {
+  schoolId: 'school-001',
+  enabledGradeLevels: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'],
+};
 
 const mockContext: RequestContext = {
   userId: 'admin-user-001',
@@ -104,10 +109,13 @@ describe('CoursesService', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [], hasMore: false });
+    mockIdentityClient.getSchool.mockResolvedValue(mockSchool);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         CoursesService,
+        CourseRulesService,
         { provide: DynamoDBClientService, useValue: mockDynamoDBClient },
         { provide: AcademicsEventsService, useValue: mockEventsService },
         { provide: IdentityClientService, useValue: mockIdentityClient },
@@ -127,7 +135,7 @@ describe('CoursesService', () => {
   // ------------------------------------------
   describe('createCourse', () => {
     it('should create a course successfully', async () => {
-      mockIdentityClient.validateSchoolExists.mockResolvedValue(true);
+      mockIdentityClient.getSchool.mockResolvedValue(mockSchool);
       mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [], hasMore: false });
       mockDynamoDBClient.putItem.mockResolvedValue(undefined);
 
@@ -139,7 +147,7 @@ describe('CoursesService', () => {
       expect(result.schoolId).toBe('school-001');
       expect(result.isActive).toBe(true);
 
-      expect(mockIdentityClient.validateSchoolExists).toHaveBeenCalledWith(
+      expect(mockIdentityClient.getSchool).toHaveBeenCalledWith(
         'school-001',
         expect.objectContaining({ tenantId: 'tenant-001' }),
       );
@@ -158,7 +166,7 @@ describe('CoursesService', () => {
         (mockDynamoDBClient.putItem.mock.calls[0][1] as Course).curriculumRef;
 
       beforeEach(() => {
-        mockIdentityClient.validateSchoolExists.mockResolvedValue(true);
+        mockIdentityClient.getSchool.mockResolvedValue(mockSchool);
         mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [], hasMore: false });
         mockDynamoDBClient.putItem.mockResolvedValue(undefined);
       });
@@ -202,7 +210,7 @@ describe('CoursesService', () => {
     });
 
     it('should throw NotFoundException if school does not exist', async () => {
-      mockIdentityClient.validateSchoolExists.mockResolvedValue(false);
+      mockIdentityClient.getSchool.mockRejectedValue({ response: { status: 404 } });
 
       await expect(service.createCourse(mockCreateDto, mockContext))
         .rejects.toThrow(NotFoundException);
@@ -211,7 +219,7 @@ describe('CoursesService', () => {
     });
 
     it('should throw ConflictException if course code already exists in school', async () => {
-      mockIdentityClient.validateSchoolExists.mockResolvedValue(true);
+      mockIdentityClient.getSchool.mockResolvedValue(mockSchool);
       mockDynamoDBClient.queryGSI.mockResolvedValue({
         items: [makeMockCourseEntity()],
         hasMore: false,
@@ -219,8 +227,30 @@ describe('CoursesService', () => {
 
       await expect(service.createCourse(mockCreateDto, mockContext))
         .rejects.toThrow(ConflictException);
+      await expect(service.createCourse(mockCreateDto, mockContext)).rejects.toMatchObject({
+        response: { code: 'COURSE_CODE_TAKEN', existingCourseId: 'course-001', suggestion: 'MATH101-2' },
+      });
 
       expect(mockDynamoDBClient.putItem).not.toHaveBeenCalled();
+    });
+
+    it('refuses grades the school does not offer, with COURSE_GRADE_NOT_OFFERED', async () => {
+      await expect(
+        service.createCourse({ ...mockCreateDto, gradeLevels: ['10', '11'] }, mockContext),
+      ).rejects.toMatchObject({ response: { code: 'COURSE_GRADE_NOT_OFFERED', grades: ['11'] } });
+      expect(mockDynamoDBClient.putItem).not.toHaveBeenCalled();
+    });
+
+    it('refuses a credit type the course type does not allow', async () => {
+      await expect(
+        service.createCourse({ ...mockCreateDto, courseType: 'ap', creditType: 'honors' }, mockContext),
+      ).rejects.toMatchObject({ response: { code: 'COURSE_CREDIT_TYPE_MISMATCH', allowed: ['ap'] } });
+    });
+
+    it('defaults the credit type from the course type when none is sent', async () => {
+      mockDynamoDBClient.putItem.mockResolvedValue(undefined);
+      await service.createCourse({ ...mockCreateDto, courseType: 'elective' }, mockContext);
+      expect(mockDynamoDBClient.putItem.mock.calls[0][1]).toMatchObject({ creditType: 'elective' });
     });
 
     it('should validate prerequisites if provided', async () => {
@@ -231,7 +261,7 @@ describe('CoursesService', () => {
         prerequisites: ['prereq-course-001'],
       };
 
-      mockIdentityClient.validateSchoolExists.mockResolvedValue(true);
+      mockIdentityClient.getSchool.mockResolvedValue(mockSchool);
       mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [], hasMore: false });
       mockDynamoDBClient.batchGetItems.mockResolvedValue([
         makeMockCourseEntity({ courseId: 'prereq-course-001' }),
@@ -250,7 +280,7 @@ describe('CoursesService', () => {
         prerequisites: ['nonexistent-course'],
       };
 
-      mockIdentityClient.validateSchoolExists.mockResolvedValue(true);
+      mockIdentityClient.getSchool.mockResolvedValue(mockSchool);
       mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [], hasMore: false });
       mockDynamoDBClient.batchGetItems.mockResolvedValue([]);
 
@@ -259,7 +289,7 @@ describe('CoursesService', () => {
     });
 
     it('should not block on event publishing failure', async () => {
-      mockIdentityClient.validateSchoolExists.mockResolvedValue(true);
+      mockIdentityClient.getSchool.mockResolvedValue(mockSchool);
       mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [], hasMore: false });
       mockDynamoDBClient.putItem.mockResolvedValue(undefined);
       mockEventsService.publishCourseCreated.mockRejectedValue(new Error('EventBridge down'));
@@ -469,6 +499,63 @@ describe('CoursesService', () => {
       const dto: UpdateCourseDto = { prerequisites: ['course-001'] };
       await expect(service.updateCourse('course-001', 'school-001', dto, mockContext))
         .rejects.toThrow(BadRequestException);
+      await expect(service.updateCourse('course-001', 'school-001', dto, mockContext)).rejects.toMatchObject({
+        response: { code: 'COURSE_PREREQ_CYCLE', cycle: ['MATH101', 'MATH101'] },
+      });
+    });
+
+    it('resets a credit type the new course type no longer allows', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourseEntity({ creditType: 'academic' }));
+      mockDynamoDBClient.updateItem.mockResolvedValue(makeMockCourseEntity({ courseType: 'ap', creditType: 'ap' }));
+
+      await service.updateCourse('course-001', 'school-001', { courseType: 'ap' }, mockContext);
+
+      expect(mockDynamoDBClient.updateItem.mock.calls[0][4]).toMatchObject({ ':courseType': 'ap', ':creditType': 'ap' });
+    });
+
+    it('keeps a credit type the new course type still allows', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourseEntity({ creditType: 'academic' }));
+      mockDynamoDBClient.updateItem.mockResolvedValue(makeMockCourseEntity({ courseType: 'honors' }));
+
+      await service.updateCourse('course-001', 'school-001', { courseType: 'honors' }, mockContext);
+
+      expect(mockDynamoDBClient.updateItem.mock.calls[0][4]).not.toHaveProperty(':creditType');
+    });
+
+    it('refuses removing a grade while an active section has students in it', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourseEntity({ gradeLevels: ['9', '10'] }));
+      mockDynamoDBClient.queryGSI.mockImplementation(async (_c: unknown, _i: string, _pk: string, sk: string) => {
+        if (sk === 'SECTION#course-001#') return { items: [{ sectionId: 'sec-1' }], hasMore: false };
+        if (sk === 'SEC_ENROLL#sec-1#') return { items: [{ currentGradeLevel: 'Class 10' }], hasMore: false };
+        return { items: [], hasMore: false };
+      });
+
+      await expect(
+        service.updateCourse('course-001', 'school-001', { gradeLevels: ['9'] }, mockContext),
+      ).rejects.toMatchObject({
+        response: { code: 'COURSE_GRADE_HAS_SECTIONS', grades: [{ grade: '10', sectionCount: 1 }] },
+      });
+      expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
+    });
+
+    it('allows removing a grade no active section uses', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourseEntity({ gradeLevels: ['9', '10'] }));
+      mockDynamoDBClient.updateItem.mockResolvedValue(makeMockCourseEntity({ gradeLevels: ['9'] }));
+
+      await expect(
+        service.updateCourse('course-001', 'school-001', { gradeLevels: ['9'] }, mockContext),
+      ).resolves.toBeDefined();
+    });
+
+    it('does not re-check grades already on a legacy course', async () => {
+      mockIdentityClient.getSchool.mockResolvedValue({ ...mockSchool, enabledGradeLevels: ['9'] });
+      mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourseEntity({ gradeLevels: ['9', '10'] }));
+      mockDynamoDBClient.updateItem.mockResolvedValue(makeMockCourseEntity());
+
+      await expect(
+        service.updateCourse('course-001', 'school-001', { gradeLevels: ['9', '10'], courseName: 'X' }, mockContext),
+      ).resolves.toBeDefined();
+      expect(mockIdentityClient.getSchool).not.toHaveBeenCalled();
     });
 
     it('should validate updated prerequisites exist', async () => {
@@ -528,6 +615,16 @@ describe('CoursesService', () => {
       );
     });
 
+    it('refuses with the active section count while sections are active', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourseEntity());
+      mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [{ sectionId: 'a' }, { sectionId: 'b' }], hasMore: false });
+
+      await expect(service.deleteCourse('course-001', 'school-001', mockContext)).rejects.toMatchObject({
+        response: { code: 'COURSE_HAS_ACTIVE_SECTIONS', sectionCount: 2 },
+      });
+      expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
+    });
+
     it('should throw NotFoundException if course does not exist', async () => {
       mockDynamoDBClient.getItem.mockResolvedValue(null);
 
@@ -561,7 +658,7 @@ describe('CoursesService', () => {
         curriculumRef: 'CDC_NCF_2076',
       };
 
-      mockIdentityClient.validateSchoolExists.mockResolvedValue(true);
+      mockIdentityClient.getSchool.mockResolvedValue(mockSchool);
       mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [], hasMore: false });
       mockDynamoDBClient.putItem.mockResolvedValue(undefined);
 
@@ -590,7 +687,7 @@ describe('CoursesService', () => {
         subjectArea: 'mathematics',
       };
 
-      mockIdentityClient.validateSchoolExists.mockResolvedValue(true);
+      mockIdentityClient.getSchool.mockResolvedValue(mockSchool);
       mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [], hasMore: false });
       mockDynamoDBClient.putItem.mockResolvedValue(undefined);
 
@@ -611,7 +708,7 @@ describe('CoursesService', () => {
         academicSubject: 'not_a_real_subject',
       } as unknown as CreateCourseDto;
 
-      mockIdentityClient.validateSchoolExists.mockResolvedValue(true);
+      mockIdentityClient.getSchool.mockResolvedValue(mockSchool);
       mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [], hasMore: false });
 
       await expect(service.createCourse(dto, mockContext)).rejects.toThrow(/Unable to derive subjectArea/);
@@ -628,7 +725,7 @@ describe('CoursesService', () => {
         subjectArea: undefined,
       } as unknown as CreateCourseDto;
 
-      mockIdentityClient.validateSchoolExists.mockResolvedValue(true);
+      mockIdentityClient.getSchool.mockResolvedValue(mockSchool);
       mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [], hasMore: false });
       mockDynamoDBClient.putItem.mockResolvedValue(undefined);
 
@@ -644,7 +741,7 @@ describe('CoursesService', () => {
         academicSubject: undefined,
       } as unknown as CreateCourseDto;
 
-      mockIdentityClient.validateSchoolExists.mockResolvedValue(true);
+      mockIdentityClient.getSchool.mockResolvedValue(mockSchool);
       mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [], hasMore: false });
 
       await expect(service.createCourse(dto, mockContext)).rejects.toThrow(
@@ -655,7 +752,7 @@ describe('CoursesService', () => {
 
     it('createCourse remains back-compat when new fields are omitted (legacy DTO shape)', async () => {
       // mockCreateDto deliberately has no A.2 fields — proves V1 back-compat.
-      mockIdentityClient.validateSchoolExists.mockResolvedValue(true);
+      mockIdentityClient.getSchool.mockResolvedValue(mockSchool);
       mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [], hasMore: false });
       mockDynamoDBClient.putItem.mockResolvedValue(undefined);
 

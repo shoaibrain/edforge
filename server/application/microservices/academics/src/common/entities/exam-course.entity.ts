@@ -56,7 +56,7 @@ export interface ExamCourse extends BaseEntity {
   gsi2sk: string;  // 'course#{courseCode|courseId}'
 }
 
-function examCourseSchoolGsi1pk(tenantId: string, schoolId: string): string {
+export function examCourseSchoolGsi1pk(tenantId: string, schoolId: string): string {
   return `tenant#${tenantId}#school#${schoolId}`;
 }
 
