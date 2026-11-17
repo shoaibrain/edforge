@@ -11,6 +11,8 @@ import * as request from 'supertest';
 import { EnrollmentWebhookController } from './enrollment-webhook.controller';
 import { EnrollmentBillingService } from './enrollment-billing.service';
 import { InternalApiKeyGuard } from '../common/guards/internal-api-key.guard';
+import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
+import { UnauthorizedException, type ExecutionContext } from '@nestjs/common';
 
 // ============================================================================
 // Mocks
@@ -55,7 +57,18 @@ describe('EnrollmentWebhookController', () => {
         { provide: EnrollmentBillingService, useValue: mockBillingService },
         InternalApiKeyGuard,
       ],
-    }).compile();
+    })
+      // Stand-in for the Cognito-verified JWT: "Bearer jwt" belongs to tenant-001.
+      .overrideGuard(JwtAuthGuard)
+      .useValue({
+        canActivate: (ctx: ExecutionContext) => {
+          const req = ctx.switchToHttp().getRequest();
+          if (req.headers.authorization !== 'Bearer jwt') throw new UnauthorizedException();
+          req.user = { tenantId: 'tenant-001', userId: 'operator-1', globalRole: 'TenantUser' };
+          return true;
+        },
+      })
+      .compile();
 
     app = module.createNestApplication();
     await app.init();
@@ -269,7 +282,42 @@ describe('EnrollmentWebhookController', () => {
     await request(app.getHttpServer())
       .post('/internal/webhooks/student-withdrawn')
       .set('x-internal-api-key', VALID_API_KEY)
+      .set('Authorization', 'Bearer jwt')
       .send({ tenantId: 'tenant-001', studentId: 'student-001' })
       .expect(HttpStatus.BAD_REQUEST);
+  });
+
+  // CORE-1.B12 — the withdrawal's tenant comes from the verified JWT.
+  it('withdrawal runs in the JWT tenant, never the body\'s', async () => {
+    await request(app.getHttpServer())
+      .post('/internal/webhooks/student-withdrawn')
+      .set('x-internal-api-key', VALID_API_KEY)
+      .set('Authorization', 'Bearer jwt')
+      .send({ studentId: 'student-001', schoolId: 'school-001' })
+      .expect(HttpStatus.CREATED);
+    expect(mockBillingService.handleWithdrawal).toHaveBeenCalledWith(
+      'school-001',
+      'student-001',
+      expect.objectContaining({ tenantId: 'tenant-001', userId: 'operator-1', jwtToken: 'jwt' }),
+    );
+  });
+
+  it('withdrawal with a body tenant that differs from the JWT tenant is 403 and cancels nothing', async () => {
+    await request(app.getHttpServer())
+      .post('/internal/webhooks/student-withdrawn')
+      .set('x-internal-api-key', VALID_API_KEY)
+      .set('Authorization', 'Bearer jwt')
+      .send({ tenantId: 'tenant-OTHER', studentId: 'student-001', schoolId: 'school-001' })
+      .expect(HttpStatus.FORBIDDEN);
+    expect(mockBillingService.handleWithdrawal).not.toHaveBeenCalled();
+  });
+
+  it('withdrawal without a JWT is 401, even with the internal key', async () => {
+    await request(app.getHttpServer())
+      .post('/internal/webhooks/student-withdrawn')
+      .set('x-internal-api-key', VALID_API_KEY)
+      .send({ tenantId: 'tenant-001', studentId: 'student-001', schoolId: 'school-001' })
+      .expect(HttpStatus.UNAUTHORIZED);
+    expect(mockBillingService.handleWithdrawal).not.toHaveBeenCalled();
   });
 });

@@ -16,10 +16,13 @@ import {
   UseGuards,
   Logger,
   BadRequestException,
+  ForbiddenException,
 } from '@nestjs/common';
 import type { Request } from 'express';
 import { z } from 'zod';
 import { InternalApiKeyGuard } from '../common/guards/internal-api-key.guard';
+import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
+import { TenantCredentials, type TenantContext } from '@app/auth';
 import { EnrollmentBillingService } from './enrollment-billing.service';
 import type { RequestContext } from '../common/entities/base.entity';
 
@@ -48,7 +51,8 @@ const enrollmentCompletedSchema = z.object({
 });
 
 const studentWithdrawnSchema = z.object({
-  tenantId: z.string().min(1),
+  /** Optional cross-check only: the tenant comes from the verified JWT (CORE-1.B12). */
+  tenantId: z.string().min(1).optional(),
   studentId: z.string().min(1),
   schoolId: z.string().min(1),
   userId: z.string().optional(),
@@ -136,7 +140,12 @@ export class EnrollmentWebhookController {
   }
 
   @Post('student-withdrawn')
-  async handleStudentWithdrawn(@Body() body: unknown, @Req() req: Request): Promise<{
+  @UseGuards(JwtAuthGuard)
+  async handleStudentWithdrawn(
+    @Body() body: unknown,
+    @Req() req: Request,
+    @TenantCredentials() tenant: TenantContext,
+  ): Promise<{
     cancelledCount: number;
     skippedCount: number;
   }> {
@@ -146,14 +155,21 @@ export class EnrollmentWebhookController {
     }
     const event = parsed.data;
 
-    // JWT extraction — same pattern as enrollment-completed
+    // The cancellation runs as TenantAdmin, so the tenant must not come from
+    // the body: any holder of the internal key could otherwise cancel another
+    // tenant's invoices (SEC-15 / XM-06). It comes from the caller's verified
+    // JWT; a body tenantId that disagrees is refused.
+    if (event.tenantId && event.tenantId !== tenant.tenantId) {
+      this.logger.warn({ action: 'withdrawal_webhook.tenant_mismatch', studentId: event.studentId, schoolId: event.schoolId });
+      throw new ForbiddenException('Webhook tenant does not match the authenticated tenant');
+    }
+
     const authHeader = (req.headers['authorization'] as string) || '';
-    const jwtToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : (event.jwtToken || '');
-    const jwtSource = authHeader.startsWith('Bearer ') ? 'header' : (event.jwtToken ? 'body' : 'none');
+    const jwtToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
 
     const context: RequestContext = {
-      tenantId: event.tenantId,
-      userId: event.userId || 'system',
+      tenantId: tenant.tenantId,
+      userId: tenant.userId || event.userId || 'system',
       email: '',
       jwtToken,
       role: 'TenantAdmin',
@@ -164,8 +180,6 @@ export class EnrollmentWebhookController {
       action: 'withdrawal_webhook.received',
       studentId: event.studentId,
       schoolId: event.schoolId,
-      jwtSource,
-      jwtPresent: !!jwtToken,
     });
 
     return this.enrollmentBillingService.handleWithdrawal(
