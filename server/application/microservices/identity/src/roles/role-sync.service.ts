@@ -21,8 +21,10 @@ import {
   RequestContext,
   SchoolRole,
 } from '../common/entities/base.entity';
-import { Staff, StaffRole } from '../common/entities/staff.entity';
+import { EmploymentStatus, Staff, StaffRole } from '../common/entities/staff.entity';
 import { staffRoleToSchoolRole } from '../common/utils/role-mapper';
+
+const BACKFILL_EMPLOYMENT_STATUSES: ReadonlySet<EmploymentStatus> = new Set(['active', 'on_leave']);
 
 @Injectable()
 export class RoleSyncService {
@@ -361,7 +363,7 @@ export class RoleSyncService {
     );
 
     for (const staff of staffResult.items) {
-      if (!staff.userId) {
+      if (!staff.userId || !BACKFILL_EMPLOYMENT_STATUSES.has(staff.employmentStatus)) {
         skipped++;
         continue;
       }
@@ -374,6 +376,17 @@ export class RoleSyncService {
         }
 
         try {
+          // A deactivated row records a deliberate revocation; a backfill must
+          // not undo it the way syncRoleAssignment's reactivation path would.
+          const existing = await this.dynamoDBClient.getItem<RoleAssignment>(
+            client,
+            context.tenantId,
+            EntityKeyBuilder.roleAssignment(staff.userId, assignment.schoolId),
+          );
+          if (existing && !existing.isActive) {
+            skipped++;
+            continue;
+          }
           await this.syncRoleAssignment(
             staff.userId,
             assignment.schoolId,
