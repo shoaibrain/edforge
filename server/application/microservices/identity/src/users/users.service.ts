@@ -35,6 +35,7 @@ import { AuditLoggerService, maskEmail } from '@app/logger';
 import { accountStatusOf, type CognitoAccountState } from './account-status';
 import { emailInUse } from '../common/errors/email-in-use';
 import { InvitationHistory, invitationRow } from './invitations';
+import { UserTimeline } from './user-timeline';
 import { AuthService } from '../auth/auth.service';
 import { StaffService } from '../staff/staff.service';
 import {
@@ -71,6 +72,8 @@ import type {
   SchoolAssignmentDto,
   SchoolUserLookupResponseDto,
   UserInvitationListDto,
+  UserTimelinePageDto,
+  UserTimelineQueryDto,
   SendInvitationResultDto,
   AccountStatus,
   UserListQueryDto,
@@ -89,6 +92,7 @@ export class UsersService {
   readonly peopleAudit: PeopleAuditService;
   /** CORE-8.B03 — invitation history rows. */
   readonly invitations: InvitationHistory;
+  private readonly timelineReader: UserTimeline;
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
@@ -103,6 +107,7 @@ export class UsersService {
   ) {
     this.peopleAudit = new PeopleAuditService(dynamoDBClient);
     this.invitations = new InvitationHistory(dynamoDBClient);
+    this.timelineReader = new UserTimeline(dynamoDBClient);
     this.auditLogger = new AuditLoggerService('identity-service');
     // Layer 4.6 bridge: wire the analytics emitter into the (locally-built)
     // AuditLogger so `AuditLogged` events land on the bus alongside the
@@ -382,6 +387,14 @@ export class UsersService {
     const user = await this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(userId));
     if (!user) throw new NotFoundException('User not found');
     return { items: await this.invitations.list(client, context.tenantId, userId) };
+  }
+
+  /** CORE-10.B01 (DATA-01) — the user's access timeline, newest first. */
+  async timeline(userId: string, query: UserTimelineQueryDto, context: RequestContext): Promise<UserTimelinePageDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const user = await this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(userId));
+    if (!user) throw new NotFoundException('User not found');
+    return this.timelineReader.page(client, context.tenantId, userId, query);
   }
 
   /**

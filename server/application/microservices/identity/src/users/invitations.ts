@@ -36,7 +36,7 @@ export function invitationRow(tenantId: string, userId: string, kind: Invitation
   };
 }
 
-function toDto(row: UserInvitationRow): UserInvitationDto {
+export function invitationDto(row: UserInvitationRow): UserInvitationDto {
   const { invitationId, userId, kind, sentAt, sentBy, expiresAt } = row;
   return { invitationId, userId, kind, sentAt, sentBy, expiresAt };
 }
@@ -60,7 +60,7 @@ export class InvitationHistory {
         },
       },
     ]);
-    return toDto(row);
+    return invitationDto(row);
   }
 
   /** Every invitation sent to the user, newest first. */
@@ -74,6 +74,6 @@ export class InvitationHistory {
       rows.push(...page.items);
       cursor = page.lastEvaluatedKey ? JSON.parse(Buffer.from(page.lastEvaluatedKey, 'base64').toString()) : undefined;
     } while (cursor);
-    return rows.sort((a, b) => b.sentAt.localeCompare(a.sentAt)).map(toDto);
+    return rows.sort((a, b) => b.sentAt.localeCompare(a.sentAt)).map(invitationDto);
   }
 }
