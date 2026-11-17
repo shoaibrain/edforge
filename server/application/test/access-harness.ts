@@ -90,6 +90,20 @@ class MemoryIdentityTable {
     this.rows.set(`${tenantId}|${entityKey}`, row);
     return row as T;
   }
+  /** Partition query by sort-key prefix; supports `a = :x [AND b = :y]` filters. */
+  async query<T>(
+    _client: unknown,
+    tenantId: string,
+    skPrefix = '',
+    filterExpression?: string,
+    values: Record<string, any> = {},
+  ): Promise<{ items: T[]; hasMore: boolean }> {
+    const clauses = (filterExpression ?? '').split(/\s+AND\s+/i).filter(Boolean).map((c) => c.split(/\s*=\s*/));
+    const items = [...this.rows.values()].filter(
+      (r) => r.tenantId === tenantId && String(r.entityKey).startsWith(skPrefix) && clauses.every(([field, v]) => r[field] === values[v]),
+    );
+    return { items: items as T[], hasMore: false };
+  }
 }
 
 export type HarnessService = 'finance' | 'academics' | 'identity';

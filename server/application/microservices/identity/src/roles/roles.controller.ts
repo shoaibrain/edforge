@@ -14,9 +14,12 @@ import {
   Req,
   HttpCode,
   HttpStatus,
+  ForbiddenException,
+  Logger,
 } from '@nestjs/common';
 import { Request } from 'express';
 import { RolesService } from './roles.service';
+import { flag, flaggedRefusal } from '@app/common-utils';
 import { RoleSyncService } from './role-sync.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
@@ -39,6 +42,8 @@ import { PERMISSION_REGISTRY, PermissionDefinition } from '../common/constants/p
 @Controller('users/:id/roles')
 @UseGuards(JwtAuthGuard)
 export class RolesController {
+  private readonly logger = new Logger(RolesController.name);
+
   constructor(private readonly rolesService: RolesService) {}
 
   /**
@@ -67,7 +72,20 @@ export class RolesController {
     @Req() req: Request
   ): Promise<UserRolesResponseDto> {
     const context = this.buildContext(tenant, req);
-    return this.rolesService.getUserRoles(userId, context);
+    const mode = await flag('identity', 'roleReadScope');
+    if (mode === 'off') return this.rolesService.getUserRoles(userId, context);
+
+    const scope = await this.rolesService.roleReadScope(userId, context);
+    if (scope.all) return this.rolesService.getUserRoles(userId, context);
+    if (scope.leadSchools.size === 0 && this.refuseRoleRead(mode, scope.callerRole, context, userId)) {
+      throw new ForbiddenException({ code: 'ROLE_READ_FORBIDDEN', message: "Cannot read another user's roles" });
+    }
+    const result = await this.rolesService.getUserRoles(userId, context);
+    const visible = result.schoolRoles.filter((r) => scope.leadSchools.has(r.schoolId));
+    if (scope.leadSchools.size > 0 && visible.length < result.schoolRoles.length && this.refuseRoleRead(mode, scope.callerRole, context, userId)) {
+      return { ...result, schoolRoles: visible };
+    }
+    return result;
   }
 
   /**
@@ -82,6 +100,13 @@ export class RolesController {
     @Req() req: Request
   ): Promise<RoleAssignmentResponseDto> {
     const context = this.buildContext(tenant, req);
+    const mode = await flag('identity', 'roleReadScope');
+    if (mode !== 'off') {
+      const scope = await this.rolesService.roleReadScope(userId, context);
+      if (!scope.all && !scope.leadSchools.has(schoolId) && this.refuseRoleRead(mode, scope.callerRole, context, userId)) {
+        throw new ForbiddenException({ code: 'ROLE_READ_FORBIDDEN', message: "Cannot read another user's roles" });
+      }
+    }
     return this.rolesService.getRole(userId, schoolId, context);
   }
 
@@ -156,6 +181,15 @@ export class RolesController {
   ): Promise<CheckPermissionResponseDto> {
     const context = this.buildContext(tenant, req);
     return this.rolesService.checkPermission(checkPermissionDto, context);
+  }
+
+  /** Flag `roleReadScope` (identity, CORE-1.B08): records the out-of-scope read; true means refuse. */
+  private refuseRoleRead(mode: string, callerRole: string, context: RequestContext, targetUserId: string): boolean {
+    const refuse = flaggedRefusal(mode, 'RoleReadOutOfScope', { CallerRole: callerRole });
+    this.logger.warn(
+      `roleReadScope=${mode}: ${refuse ? 'refused' : 'would refuse'} callerRole=${callerRole} callerId=${context.userId} targetId=${targetUserId}`,
+    );
+    return refuse;
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {
