@@ -46,7 +46,7 @@ describe('core-iam-reconcile checks', () => {
 
   it('R1 is skipped (not silently clean) without the pool', () => {
     const res = reconcile(base({ users: [{ userId: 'u1' }] }));
-    expect(res.skipped).toEqual(['R1 (no --user-pool-id)']);
+    expect(res.skipped).toEqual(['R1 (no --user-pool-id)', 'R8 (assignment rows not loaded)']);
   });
 
   it('R2: pending after sign-in (LC-10); pending without sign-in is fine', () => {

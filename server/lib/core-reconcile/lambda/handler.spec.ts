@@ -5,6 +5,7 @@
  * and no identifier reaches the output.
  */
 import { runReconcile, FINDINGS_METRIC, INCREASED_METRIC, type ReconcileDeps } from './handler';
+import { FINDING_CODES } from '../../../../scripts/operations/core-iam-reconcile';
 
 const T1 = '11111111-1111-4111-8111-111111111111';
 const T2 = '22222222-2222-4222-8222-222222222222';
@@ -83,7 +84,7 @@ describe('nightly IAM reconciliation (CORE-10.B05)', () => {
     const { d, lines } = deps({ rows: rows(), members });
     await runReconcile(d);
     const parsed = lines.map((l) => JSON.parse(l));
-    expect(parsed.filter((l) => FINDINGS_METRIC in l)).toHaveLength(12);
+    expect(parsed.filter((l) => FINDINGS_METRIC in l)).toHaveLength(FINDING_CODES.length);
     for (const l of parsed.filter((x) => FINDINGS_METRIC in x)) expect(l._aws.CloudWatchMetrics[0]).toMatchObject({ Namespace: 'EdForge/Core', Dimensions: [['Check']] });
     expect(parsed.filter((l) => INCREASED_METRIC in l)).toEqual([expect.objectContaining({ _aws: expect.objectContaining({ CloudWatchMetrics: [expect.objectContaining({ Dimensions: [[]] })] }) })]);
   });

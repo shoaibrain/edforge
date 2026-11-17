@@ -12,6 +12,7 @@
  */
 
 import { BaseEntity, EntityKeyBuilder, GSIKeyBuilder } from './base.entity';
+import type { StaffRole, StaffSchoolAssignment } from './staff.entity';
 
 // ============================================
 // Staff Assignment Types
@@ -93,4 +94,24 @@ export function createStaffAssignmentEntity(
     gsi1pk: StaffAssignmentKeyBuilder.schoolLookup(tenantId, data.schoolId),
     gsi1sk: StaffAssignmentKeyBuilder.assignSortKey(assignmentId),
   };
+}
+
+/** The embedded copy of one STAFF_ASSIGNMENT row; an ended row is never primary. */
+export function embeddedAssignment(row: StaffAssignment): StaffSchoolAssignment {
+  return {
+    schoolId: row.schoolId,
+    ...(row.schoolName && { schoolName: row.schoolName }),
+    role: row.role as StaffRole,
+    ...(row.departmentId && { departmentId: row.departmentId }),
+    ...(row.departmentName && { departmentName: row.departmentName }),
+    isPrimary: row.assignmentStatus === 'active' && !!row.isPrimary,
+    beginDate: row.beginDate,
+    ...(row.endDate && { endDate: row.endDate }),
+    ...(row.positionTitle && { positionTitle: row.positionTitle }),
+    ...(row.fullTimeEquivalency !== undefined && { fullTimeEquivalency: row.fullTimeEquivalency }),
+  };
+}
+
+export function primaryMarkerKey(staffId: string): string {
+  return `STAFF#${staffId}#PRIMARY_ASSIGNMENT`;
 }

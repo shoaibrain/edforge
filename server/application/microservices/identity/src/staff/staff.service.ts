@@ -244,8 +244,9 @@ export class StaffService {
     // on the Staff item; all assignment reads (GET /staff/:id/assignments, UI
     // Assignments tab, listAssignmentsBySchool) query STAFF_ASSIGNMENT rows.
     // Without this write the primary is invisible to every assignment read.
-    // Failures are logged but do not abort staff creation — the backfill script
-    // at scripts/backfill-staff-primary-assignments.ts compensates for gaps.
+    // Failures are logged but do not abort staff creation — core-iam-reconcile
+    // reports the gap (R8) and scripts/operations/core-staff-assignment-repair.ts
+    // creates the missing row (CORE-13.B04).
     await this.staffAssignmentService.createAssignment(
       staffId,
       {

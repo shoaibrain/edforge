@@ -21,12 +21,13 @@ import {
   StaffAssignment,
   StaffAssignmentKeyBuilder,
   createStaffAssignmentEntity,
+  embeddedAssignment,
+  primaryMarkerKey,
 } from '../common/entities/staff-assignment.entity';
 import {
   Staff,
   StaffRole,
   StaffKeyBuilder,
-  type StaffSchoolAssignment,
 } from '../common/entities/staff.entity';
 import { queryEveryPage } from '../common/services/query-pages';
 import { recordCoreMetric } from '@app/common-utils';
@@ -708,30 +709,10 @@ export function assertAssignable(staff: Pick<Staff, 'employmentStatus'> & { arch
   }
 }
 
-export function primaryMarkerKey(staffId: string): string {
-  return `STAFF#${staffId}#PRIMARY_ASSIGNMENT`;
-}
-
 function primaryMarker(tenantId: string, staffId: string, assignmentId: string) {
   return { tenantId, entityKey: primaryMarkerKey(staffId), entityType: 'STAFF_PRIMARY_ASSIGNMENT', staffId, assignmentId, createdAt: new Date().toISOString() };
 }
 
 function primaryExists(): ConflictException {
   return new ConflictException({ code: 'PRIMARY_ASSIGNMENT_EXISTS', message: 'This staff member already has an active primary assignment; change or end it first' });
-}
-
-/** The embedded copy of one STAFF_ASSIGNMENT row; an ended row is never primary. */
-export function embeddedAssignment(row: StaffAssignment): StaffSchoolAssignment {
-  return {
-    schoolId: row.schoolId,
-    ...(row.schoolName && { schoolName: row.schoolName }),
-    role: row.role as StaffRole,
-    ...(row.departmentId && { departmentId: row.departmentId }),
-    ...(row.departmentName && { departmentName: row.departmentName }),
-    isPrimary: row.assignmentStatus === 'active' && !!row.isPrimary,
-    beginDate: row.beginDate,
-    ...(row.endDate && { endDate: row.endDate }),
-    ...(row.positionTitle && { positionTitle: row.positionTitle }),
-    ...(row.fullTimeEquivalency !== undefined && { fullTimeEquivalency: row.fullTimeEquivalency }),
-  };
 }
