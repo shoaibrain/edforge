@@ -1,6 +1,6 @@
 /**
- * CORE-2.B05 (SEC-13, POL-03 recommended default): GET /staff/:staffId under
- * flag `staffReadScope`. Real StaffReadGuard and StaffReadScopeService over
+ * CORE-2.B05 (SEC-13, POL-03 recommended default): GET /staff/:staffId.
+ * Real StaffReadGuard and StaffReadScopeService over
  * identity's real role rows; StaffService is stubbed to return one full record.
  */
 import { ExecutionContext } from '@nestjs/common';
@@ -11,10 +11,6 @@ import { StaffReadScopeService } from '../common/services/staff-read-scope.servi
 import { IdentityClientService as AcademicsIdentityClient } from '../../../academics/src/common/services/identity-client.service';
 
 const STAFF_ID = '33333333-3333-4333-8333-333333333333';
-const withFlag = (mode?: string) => {
-  if (mode === undefined) delete process.env.CORE_FLAGS_JSON;
-  else process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { staffReadScope: mode } });
-};
 
 function fullRecord(userId = 'target-user') {
   return {
@@ -56,17 +52,7 @@ const req = { headers: { authorization: 'Bearer user-jwt' } };
 const route = { controller: StaffController, handler: StaffController.prototype.getStaff, params: { staffId: STAFF_ID } };
 const NON_STAFF: Persona[] = ['Parent', 'Student', 'NoRole', 'InactiveRole', 'ExpiredRole'];
 
-let write: jest.SpyInstance;
-beforeEach(() => {
-  write = jest.spyOn(process.stdout, 'write').mockImplementation((() => true) as never);
-});
-afterEach(() => {
-  write.mockRestore();
-  withFlag(undefined);
-});
-
-async function views(mode: string | undefined) {
-  withFlag(mode);
+async function views() {
   const { h, controller } = setup();
   const seen: Partial<Record<Persona, string>> = {};
   const out = await roleTable(h, route, async (tenant) => {
@@ -78,14 +64,8 @@ async function views(mode: string | undefined) {
 }
 
 describe('GET /staff/:staffId role table (CORE-2.B05)', () => {
-  it.each([undefined, 'off', 'warn'])('flag %s: every staff role gets the full record; non-staff 403 (today)', async (mode) => {
-    const { out, seen } = await views(mode);
-    for (const p of PERSONAS) expect(out[p]).toBe(NON_STAFF.includes(p) ? 403 : 'allow');
-    expect(Object.values(seen).every((v) => v === 'full')).toBe(true);
-  });
-
-  it('enforce: full for TenantAdmin and the school\'s Principal/VP; directory for other staff; 403 for non-staff', async () => {
-    const { out, seen } = await views('enforce');
+  it('full for TenantAdmin and the school\'s Principal/VP; directory for other staff; 403 for non-staff', async () => {
+    const { out, seen } = await views();
     for (const p of PERSONAS) expect(out[p]).toBe(NON_STAFF.includes(p) ? 403 : 'allow');
     expect(seen).toEqual({
       TenantAdmin: 'full',
@@ -100,8 +80,7 @@ describe('GET /staff/:staffId role table (CORE-2.B05)', () => {
     });
   });
 
-  it('enforce: the person reads their own full record (by user id)', async () => {
-    withFlag('enforce');
+  it('the person reads their own full record (by user id)', async () => {
     const { h } = setup();
     const teacher = await h.persona('Teacher');
     const { controller } = setup(fullRecord(teacher.userId));
@@ -109,31 +88,17 @@ describe('GET /staff/:staffId role table (CORE-2.B05)', () => {
     expect(got.birthDate).toBe('1985-05-05');
   });
 
-  it('enforce: a record matched by the caller\'s own email is self too (the academics Teacher by-email fallback)', async () => {
-    withFlag('enforce');
+  it('a record matched by the caller\'s own email is self too (the academics Teacher by-email fallback)', async () => {
     const { h, controller } = setup(fullRecord('someone-else'));
     const teacher = { ...(await h.persona('Teacher')), email: 'ASHA@example.test' };
     const got = (await controller.getStaff(STAFF_ID, teacher as never, req as never)) as Record<string, unknown>;
     expect(got.projection).toBeUndefined();
   });
 
-  it('warn records StaffRecordProjected without projecting', async () => {
-    withFlag('warn');
-    const lines: string[] = [];
-    write.mockImplementation(((l: string) => {
-      lines.push(String(l));
-      return true;
-    }) as never);
-    const { h, controller } = setup();
-    const got = (await controller.getStaff(STAFF_ID, (await h.persona('Teacher')) as never, req as never)) as Record<string, unknown>;
-    expect(got.birthDate).toBe('1985-05-05');
-    expect(lines.some((l) => l.includes('"StaffRecordProjected":1') && l.includes('"Mode":"warn"'))).toBe(true);
-  });
 });
 
-describe('section create/update teacher lookup keeps working under enforce (CORE-2.B04 caller)', () => {
+describe('section create/update teacher lookup keeps working (CORE-2.B04 caller)', () => {
   it.each(['Staff', 'VicePrincipal'] as const)('%s: academics getStaff still returns the teacher\'s name', async (persona) => {
-    withFlag('enforce');
     const { h, controller } = setup();
     const user = await h.persona(persona);
     const http = {
