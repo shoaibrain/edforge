@@ -4,6 +4,7 @@
  * before the field existed, and imported rows, carry no such marker.
  */
 import { EnrollmentService } from './enrollment.service';
+import { FinanceWebhooks } from './finance-webhooks';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
 
 const TENANT = 'tenant-1';
@@ -42,8 +43,7 @@ function harness(existing: Record<string, unknown> | null = null) {
       { yearId: YEAR, status: 'active', startDate: '2026-01-01', endDate: '2026-12-31' },
     ]),
   };
-  (service as any).internalApiKey = 'key';
-  (service as any).httpClient = http;
+  service.financeWebhooks = new FinanceWebhooks(http as any, { INTERNAL_API_KEY: 'key' });
   return { service, ddb, http };
 }
 
