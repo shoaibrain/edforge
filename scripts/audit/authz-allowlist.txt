@@ -25,6 +25,7 @@ GET /auth/me                  # returns the caller's own identity
 # ── The Policy Decision Point itself — returns allow/deny, authn-only is correct ─
 POST /users/:id/roles/permissions/check
 GET /users/:id/roles/permissions/catalog   # static PERMISSION_REGISTRY catalog; no tenant data
+GET /roles/defaults                        # static DEFAULT_ROLE_PERMISSIONS matrix; no tenant data (CORE-4.B07)
 
 # ── In-handler enforced: self-or-TenantAdmin (verified in service code) ───────
 # users.controller: assertSelfOrAdmin() / explicit self+field checks.
