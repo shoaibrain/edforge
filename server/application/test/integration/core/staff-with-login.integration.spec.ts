@@ -4,6 +4,7 @@
  * role-sync services. Every staff field the caller sent persists, the STAFF
  * and USER rows point at each other, the staff role is granted, and a replay
  * returns the same ids without a second staff record or Cognito user.
+ * CORE-7.B02: an existing staff member without a login is given one.
  */
 import 'reflect-metadata';
 import type { DynamoDBClient } from '@aws-sdk/client-dynamodb';
@@ -28,6 +29,7 @@ describe('staff with a login (CORE-7.B01, DynamoDB Local + fake Cognito)', () =>
   let doc: DynamoDBDocumentClient;
   let cognito: FakeCognito;
   let accounts: StaffAccountService;
+  let staffService: StaffService;
   const read = async (key: string) => (await doc.send(new GetCommand({ TableName: table, Key: { tenantId: T1, entityKey: key } }))).Item;
   const dto = {
     staffUniqueId: 'EMP-0042', firstName: 'Asha', lastSurname: 'Rai', email: 'asha.rai@example.test', primarySchoolId: SCHOOL,
@@ -46,9 +48,9 @@ describe('staff with a login (CORE-7.B01, DynamoDB Local + fake Cognito)', () =>
     cognito = new FakeCognito().install();
     const roleSync = new RoleSyncService(ddb);
     const assignments = new StaffAssignmentService(ddb, noop as never, roleSync, noop as never);
-    const staff = new StaffService(ddb, noop as never, noop as never, assignments, roleSync, noop as never);
-    const users = new UsersService(ddb, noop as never, noop as never, staff, roleSync, noop as never, noop as never);
-    accounts = new StaffAccountService(ddb, staff, users, roleSync);
+    staffService = new StaffService(ddb, noop as never, noop as never, assignments, roleSync, noop as never);
+    const users = new UsersService(ddb, noop as never, noop as never, staffService, roleSync, noop as never, noop as never);
+    accounts = new StaffAccountService(ddb, staffService, users, roleSync);
   }, 60000);
 
   afterAll(async () => {
@@ -71,5 +73,18 @@ describe('staff with a login (CORE-7.B01, DynamoDB Local + fake Cognito)', () =>
     }));
     expect(staffRows.Items).toHaveLength(1);
     expect(cognito.calls.filter((c) => c === 'AdminCreateUserCommand')).toHaveLength(1);
+  });
+
+  it('CORE-7.B02: an existing staff member gets an invited login, linked both ways, with the role', async () => {
+    const staff = await staffService.createStaff({
+      staffUniqueId: 'EMP-0043', firstName: 'Bina', lastSurname: 'Thapa', email: 'bina.thapa@example.test', primarySchoolId: SCHOOL,
+      role: 'teacher', employmentType: 'full_time', hireDate: '2026-04-01',
+    } as never, ctx);
+    const res = await accounts.giveLogin(staff.staffId, {}, ctx);
+    expect(res).toMatchObject({ staffId: staff.staffId, outcome: 'created', accessStatus: 'invited' });
+    expect(await read(`STAFF#${staff.staffId}`)).toMatchObject({ userId: res.userId });
+    expect(await read(`USER#${res.userId}`)).toMatchObject({ staffId: staff.staffId, status: 'pending' });
+    expect(await read(`USER#${res.userId}#ROLE#${SCHOOL}`)).toMatchObject({ isActive: true, role: 'Teacher' });
+    await expect(accounts.giveLogin(staff.staffId, {}, ctx)).rejects.toMatchObject({ response: { code: 'STAFF_ALREADY_HAS_LOGIN' } });
   });
 });
