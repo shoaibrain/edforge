@@ -17,11 +17,11 @@ import {
   forwardRef,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
-import { createGuardianLink } from '../common/entities/guardian-link.entity';
+import { guardianLinkTransaction } from './guardian-link-transaction';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
-import type { OutboxItem } from '@app/common-utils';
-import { GUARDIAN_PROVISION_SCOPE, portalProvisioningMode, provisionItems } from './guardian-portal-provisioning';
+import { GUARDIAN_PROVISION_SCOPE, type OutboxItem } from '@app/common-utils';
+import { portalProvisioningMode, provisionItems } from './guardian-portal-provisioning';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService, RequestScopedSchoolCache } from '../common/services/identity-client.service';
@@ -2077,46 +2077,19 @@ export class StudentsService {
       );
     }
 
-    const previousUserId = guardians[targetIdx].userId;
-    guardians[targetIdx] = {
-      ...guardians[targetIdx],
-      userId,
-      hasPortalAccess: true,
-    };
-
     // CORE-5.B03 — the guardian's userId and the link row land together or not
     // at all; a link a stale user held is dropped unless another guardian of
     // this student still names that user.
-    const now = new Date().toISOString();
-    const table = this.dynamoDBClient.getTableName();
-    const staleUserId = previousUserId && previousUserId !== userId && !guardians.some(g => g.userId === previousUserId)
-      ? previousUserId
-      : undefined;
-    await this.dynamoDBClient.transactWrite(client, [
-      {
-        Update: {
-          TableName: table,
-          Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(studentId) },
-          UpdateExpression: 'SET guardians = :guardians, updatedAt = :updatedAt, updatedBy = :updatedBy',
-          ExpressionAttributeValues: { ':guardians': guardians, ':updatedAt': now, ':updatedBy': context.userId },
-          ConditionExpression: 'attribute_exists(entityKey)',
-        },
-      },
-      {
-        Put: {
-          TableName: table,
-          Item: createGuardianLink(
-            context.tenantId,
-            { userId, studentId, guardianId: guardians[targetIdx].guardianId, schoolId: student.primarySchoolId },
-            context.userId,
-            now,
-          ),
-        },
-      },
-      ...(staleUserId
-        ? [{ Delete: { TableName: table, Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.guardianLink(staleUserId, studentId) } } }]
-        : []),
-    ]);
+    const { items, staleUserId } = guardianLinkTransaction({
+      table: this.dynamoDBClient.getTableName(),
+      tenantId: context.tenantId,
+      student,
+      guardianIndex: targetIdx,
+      userId,
+      linkedBy: context.userId,
+      now: new Date().toISOString(),
+    });
+    await this.dynamoDBClient.transactWrite(client, items);
     this.dataScopeService.invalidateScope(userId, student.primarySchoolId);
     if (staleUserId) this.dataScopeService.invalidateScope(staleUserId, student.primarySchoolId);
 

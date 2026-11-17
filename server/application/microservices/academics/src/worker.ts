@@ -13,6 +13,8 @@ import type { OutboxHandler } from '@app/common-utils';
 import { AcademicsOutbox, isOutboxDispatchMessage, type OutboxDispatchMessage } from './common/services/academics-outbox';
 import { DynamoDBClientService } from './common/services/dynamodb-client.service';
 import type { RequestContext } from './common/entities/base.entity';
+import { PROVISION_GUARDIAN_PORTAL } from './students/guardian-portal-provisioning';
+import { GuardianPortalProvisioner } from './students/guardian-portal-worker';
 
 /**
  * Cost-redesign C3.11 — the SQS worker entry for the IEMIS import.
@@ -33,14 +35,14 @@ import type { RequestContext } from './common/entities/base.entity';
  * once per enrollmentId, so a redelivery of a call that did land is harmless.
  *
  * CORE-5.B00 — an `outbox` message names an outbox item; the worker delivers
- * it. The outbox keeps its own attempts and backoff, so a failed delivery is
+ * it (5.B08: `PROVISION_GUARDIAN_PORTAL`). The outbox keeps its own attempts and backoff, so a failed delivery is
  * acknowledged here and retried by the sweep when due. The scheduled
  * `{ outboxSweep: true }` event runs that sweep.
  */
 export interface WorkerDeps {
   getApp: () => Promise<INestApplicationContext>;
   logger?: Logger;
-  /** Outbox handlers by kind (5.B08 registers PROVISION_GUARDIAN_PORTAL). */
+  /** Outbox handlers by kind. */
   outboxHandlers?: (app: INestApplicationContext) => Record<string, OutboxHandler>;
 }
 export type RecordOutcome = 'ran' | 'delivered' | 'dropped-duplicate' | 'dropped-finished' | 'dropped-unknown' | 'outbox';
@@ -141,4 +143,14 @@ export async function getApplicationContext(): Promise<INestApplicationContext> 
   return cachedApp;
 }
 
-export const workerHandler = createWorkerHandler({ getApp: getApplicationContext });
+/** CORE-5.B08 — the outbox kinds this worker delivers. */
+export function productionOutboxHandlers(app: INestApplicationContext): Record<string, OutboxHandler> {
+  const provisioner = new GuardianPortalProvisioner(app.get(DynamoDBClientService, { strict: false }));
+  return {
+    [PROVISION_GUARDIAN_PORTAL]: async (item) => {
+      await provisioner.handle(item);
+    },
+  };
+}
+
+export const workerHandler = createWorkerHandler({ getApp: getApplicationContext, outboxHandlers: productionOutboxHandlers });

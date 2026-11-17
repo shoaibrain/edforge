@@ -1,0 +1,111 @@
+import type { INestApplicationContext } from '@nestjs/common';
+import { HttpException, Logger } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
+import { createParentAccountSchema } from '@aibrains/shared-types';
+import {
+  GUARDIAN_PROVISION_ROLES,
+  GUARDIAN_PROVISION_SCOPE,
+  JobContextError,
+  jobActorAllowed,
+  recordCoreMetric,
+  verifyJobContext,
+  type IdentityJobResult,
+  type JobContext,
+  type ProvisionGuardianPortalJob,
+} from '@app/common-utils';
+import { IdentityModule } from '../identity.module';
+import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { PeopleAuditService } from '../common/services/people-audit.service';
+import { UsersService } from '../users/users.service';
+import { runAsJob } from '../common/job-scope';
+import type { GlobalRole, RequestContext } from '../common/entities/base.entity';
+
+/**
+ * CORE-5.B08 — the identity jobs function (`index.jobsHandler`). The academics
+ * worker invokes it with a signed job context (5.B01). It verifies the
+ * signature, age and scope with the shared key, re-checks that the actor may
+ * still provision at the school, and then runs the same `createParentAccount`
+ * the HTTP route runs, on a session tagged with the job's tenant. A refusal
+ * comes back as `{ ok: false, retryable: false }` for the caller to record; a
+ * server-side failure is `retryable: true` or a thrown error, and the caller
+ * retries.
+ */
+export interface JobsDeps {
+  getApp: () => Promise<INestApplicationContext>;
+  env?: NodeJS.ProcessEnv;
+}
+
+const refused = (code: string, status: number, retryable = false): IdentityJobResult => ({ ok: false, code, status, retryable });
+
+function isProvisionJob(event: unknown): event is ProvisionGuardianPortalJob {
+  const e = event as Partial<ProvisionGuardianPortalJob> | null;
+  return !!e && e.version === 1 && e.command === 'provisionGuardianPortal' && !!e.job && typeof e.input === 'object' && e.input !== null;
+}
+
+export function createIdentityJobsHandler(deps: JobsDeps) {
+  const env = deps.env ?? process.env;
+  const logger = new Logger('identity-jobs');
+
+  return async (event: unknown): Promise<IdentityJobResult> => {
+    if (!isProvisionJob(event)) return refused('MALFORMED_JOB', 400);
+    const input = createParentAccountSchema.safeParse(event.input);
+    if (!input.success) return refused('INVALID_GUARDIAN', 400);
+
+    let ctx: JobContext;
+    try {
+      ctx = verifyJobContext(event.job, env.JOB_CONTEXT_KEY, { scope: GUARDIAN_PROVISION_SCOPE });
+    } catch (err: unknown) {
+      const reason = err instanceof JobContextError ? err.reason : 'malformed';
+      logger.warn({ action: 'identity_job.context_refused', reason });
+      return reason === 'no-key' ? refused('JOB_CONTEXT_KEY_MISSING', 500, true) : refused('JOB_CONTEXT_REFUSED', 403);
+    }
+
+    return runAsJob(ctx.tenantId, async () => {
+      const app = await deps.getApp();
+      const ddb = app.get(DynamoDBClientService, { strict: false });
+      const client = await ddb.getClient(ctx.tenantId, '');
+      const read = (tenantId: string, key: string) => ddb.getItem<Record<string, unknown>>(client, tenantId, key);
+      if (!(await jobActorAllowed(read, ctx, { schoolId: input.data.schoolId, roles: GUARDIAN_PROVISION_ROLES }))) {
+        logger.warn({ action: 'identity_job.actor_refused', schoolId: input.data.schoolId });
+        return refused('JOB_ACTOR_REVOKED', 403);
+      }
+      const actor = await read(ctx.tenantId, `USER#${ctx.actorUserId}`);
+      const context: RequestContext = {
+        tenantId: ctx.tenantId,
+        userId: ctx.actorUserId,
+        email: typeof actor?.email === 'string' ? actor.email : '',
+        globalRole: (actor?.globalRole as GlobalRole | undefined) ?? 'TenantUser',
+        jwtToken: '',
+      };
+
+      try {
+        const account = await app.get(UsersService, { strict: false }).createParentAccount(input.data, context);
+        await new PeopleAuditService(ddb).record(context, {
+          action: 'GUARDIAN_PORTAL_PROVISIONED',
+          target: { type: 'USER', id: account.userId },
+          subject: { userId: account.userId, schoolId: input.data.schoolId, studentId: input.data.studentId },
+          after: { reused: account.reused === true, inviteSent: account.inviteSent === true },
+          reason: 'queued guardian portal provisioning',
+        });
+        logger.log({ action: 'identity_job.provisioned', schoolId: input.data.schoolId, reused: account.reused === true });
+        return { ok: true, userId: account.userId, reused: account.reused === true, inviteSent: account.inviteSent === true };
+      } catch (err: unknown) {
+        if (!(err instanceof HttpException)) throw err;
+        const status = err.getStatus();
+        const body = err.getResponse() as { code?: string } | string;
+        const code = typeof body === 'object' && body?.code ? body.code : `HTTP_${status}`;
+        recordCoreMetric('GuardianProvisionRefused', { service: 'identity', code });
+        logger.warn({ action: 'identity_job.refused', status, code });
+        return refused(code, status, status >= 500);
+      }
+    });
+  };
+}
+
+let cachedApp: Promise<INestApplicationContext> | undefined;
+async function getApplicationContext(): Promise<INestApplicationContext> {
+  cachedApp ??= NestFactory.createApplicationContext(IdentityModule, { logger: ['error', 'warn', 'log'] });
+  return cachedApp;
+}
+
+export const jobsHandler = createIdentityJobsHandler({ getApp: getApplicationContext });

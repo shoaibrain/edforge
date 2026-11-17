@@ -198,6 +198,13 @@ export interface Guardian {
   userId?: string;  // Link to parent portal user
   /** CORE-5.B07 — the operator asked for portal access; `hasPortalAccess` turns true only once the account is linked. */
   portalIntent?: boolean;
+  /**
+   * CORE-5.B08 — the portal link's state as provisioning left it: `invited`
+   * (a new account, invitation sent), `linked` (an existing account linked) or
+   * `failed` with `linkFailureCode`. Absent on guardians never provisioned.
+   */
+  linkStatus?: 'linked' | 'invited' | 'failed';
+  linkFailureCode?: string;
   employer?: string;
   occupation?: string;
   address?: Address;

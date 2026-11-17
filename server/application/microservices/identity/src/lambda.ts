@@ -48,3 +48,5 @@ export const handler: ProxyHandler = async (event, context, callback) => {
   cached ??= await buildHandler();
   return cached(event, context, callback);
 };
+
+export { jobsHandler } from './jobs/identity-jobs';
