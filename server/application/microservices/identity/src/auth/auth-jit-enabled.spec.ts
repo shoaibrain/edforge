@@ -18,7 +18,7 @@ function build(enabled: boolean) {
     query: jest.fn().mockResolvedValue({ items: [] }),
     queryGSI: jest.fn().mockResolvedValue({ items: [] }),
   };
-  const svc = new AuthService(ddb as never, {} as never, {} as never);
+  const svc = new AuthService(ddb as never, {} as never);
   Object.assign(svc, {
     cognitoClient: {
       send: jest.fn().mockResolvedValue({
