@@ -1044,6 +1044,9 @@ describe('AcademicYearsService', () => {
   // S1.3 — exam_window CalendarDate auto-sync
   // ===========================================================
   describe('S1.3 — syncExamWindowEvents via updateGradingPeriod', () => {
+    const queueGetItem = (...rows: unknown[]) =>
+      mockDynamoDBClient.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) =>
+        (key.startsWith('USER#') ? null : rows.shift() ?? null));
     const baseTerm: any = {
       tenantId: 'tenant-1',
       entityType: 'TERM',
@@ -1193,10 +1196,9 @@ describe('AcademicYearsService', () => {
         version: 1,
       };
 
-      mockDynamoDBClient.getItem
-        .mockResolvedValueOnce(termWithRange) // term fetch
-        .mockResolvedValueOnce(date02)        // 07-02 lookup (toRemove)
-        .mockResolvedValueOnce(date03);       // 07-03 lookup (toRemove)
+      // term fetch, then the 07-02 and 07-03 lookups (toRemove); the audit
+      // row's actor-name lookup (CORE-10.B02) reads a USER# key.
+      queueGetItem(termWithRange, date02, date03);
       mockDynamoDBClient.updateItem.mockResolvedValue({
         ...termWithRange,
         examEndDate: '2026-07-01',
@@ -1250,9 +1252,7 @@ describe('AcademicYearsService', () => {
       // Clear t-1's exam window by passing examStartDate: undefined.
       // Note: in practice operators can't pass undefined through PATCH JSON;
       // this scenario simulates the internal sync method.
-      mockDynamoDBClient.getItem
-        .mockResolvedValueOnce(termWithRange)
-        .mockResolvedValueOnce(sharedDate);
+      queueGetItem(termWithRange, sharedDate);
       mockDynamoDBClient.updateItem.mockResolvedValue({
         ...termWithRange,
         examStartDate: '2026-07-02', // shift the range so 07-01 leaves

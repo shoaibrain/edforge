@@ -82,7 +82,7 @@ import {
   isActiveArchetype,
   type ActiveArchetype,
 } from '@aibrains/shared-types';
-import { AuditLogEntry, createAuditLogEntity, computeFieldChanges } from '../common/entities/audit.entity';
+import { AuditLogEntry, computeFieldChanges } from '../common/entities/audit.entity';
 
 /**
  * Pure entity→DTO mapper. Extracted as a module-level function (rather than a
@@ -845,22 +845,17 @@ export class SchoolsService {
 
     this.logger.log(`School updated: ${schoolId}`);
 
-    // Write audit log entry (non-blocking)
     const fieldChanges = computeFieldChanges(school as Record<string, any>, updateDto as Record<string, any>);
     if (fieldChanges.length > 0) {
-      const auditEntry = createAuditLogEntity(context.tenantId, schoolId, uuid(), {
+      await this.auditedWrite.emit(context, {
+        schoolId,
         targetEntity: 'SCHOOL',
         targetEntityId: schoolId,
         action: 'update',
         changes: fieldChanges,
-        changedBy: context.userId,
-        changedByName: context.username,
-        changedAt: new Date().toISOString(),
         reason: overrideReason,
         severity: forceOverride ? 'high' : 'normal',
       });
-      this.dynamoDBClient.putItem(client, auditEntry)
-        .catch(err => this.logger.error('Failed to write audit log', err));
     }
 
     // Publish school updated event (non-blocking)
@@ -986,19 +981,14 @@ export class SchoolsService {
           ]
         : []),
     ];
-    const auditEntry = createAuditLogEntity(context.tenantId, schoolId, uuid(), {
+    await this.auditedWrite.emit(context, {
+      schoolId,
       targetEntity: 'SCHOOL',
       targetEntityId: schoolId,
       action: 'update',
       changes: auditChanges,
-      changedBy: context.userId,
-      changedByName: context.username,
-      changedAt: new Date().toISOString(),
       severity: 'normal',
     });
-    this.dynamoDBClient
-      .putItem(client, auditEntry)
-      .catch((err) => this.logger.error('Failed to write audit log', err));
 
     // Emit the dedicated event so academics + analytics + reporting can
     // react (Phase 3 wires the consumers). Non-blocking — the update
