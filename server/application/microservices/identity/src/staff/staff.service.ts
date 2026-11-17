@@ -31,6 +31,7 @@ import {
   StaffKeyBuilder,
 } from '../common/entities/staff.entity';
 import { Department } from '../common/entities/department.entity';
+import { emailInUse } from '../common/errors/email-in-use';
 import type { StaffAssignment } from '../common/entities/staff-assignment.entity';
 import {
   EntityKeyBuilder,
@@ -850,7 +851,7 @@ export class StaffService {
   private async checkEmailNotExists(email: string, context: RequestContext): Promise<void> {
     const existing = await this.getStaffByEmail(email, context);
     if (existing) {
-      throw new ConflictException('A staff member with this email already exists');
+      throw emailInUse();
     }
   }
 

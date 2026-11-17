@@ -141,6 +141,12 @@ The tenant boundary. Owns:
 
 - **Users + roles** — Cognito-backed authentication; ABAC roles encoded in
   JWT claims; `RolesService` + `RoleAssignmentService` manage assignments.
+  **One account per person per tenant, one tenant per person (V1):** the
+  BASIC tier shares one Cognito pool with the email as the username, so an
+  email address belongs to a single account in a single tenant. A duplicate
+  is the same `409 EMAIL_IN_USE` whether the account is in this tenant or
+  another, so no response reveals that an address is used elsewhere
+  (POL-01, CORE-8.B11). Per-tenant usernames are a later change.
 - **Schools** — each tenant has one or more schools; school-level config
   (calendar system, locale, branding) lives here.
 - **Workspace settings** — tenant-level settings (locale, calendar,

@@ -33,6 +33,7 @@ import { IdentityAnalyticsEventsService } from '../common/services/identity-anal
 import { AnalyticsEventsService } from '@app/analytics-events';
 import { AuditLoggerService, maskEmail } from '@app/logger';
 import { accountStatusOf, type CognitoAccountState } from './account-status';
+import { emailInUse } from '../common/errors/email-in-use';
 import { InvitationHistory, invitationRow } from './invitations';
 import { AuthService } from '../auth/auth.service';
 import { StaffService } from '../staff/staff.service';
@@ -138,7 +139,7 @@ export class UsersService {
     );
 
     if (existingUser.items.length > 0) {
-      throw new ConflictException('User with this email already exists');
+      throw emailInUse();
     }
 
     try {
@@ -1344,9 +1345,7 @@ export class UsersService {
         );
         const existingUser = await this.findUserByEmail(dto.email, context);
         if (!existingUser) {
-          throw new ConflictException(
-            'A user with this email exists but could not be looked up',
-          );
+          throw emailInUse();
         }
         userResponse = this.toUserResponse(existingUser);
         reused = true;
@@ -1424,9 +1423,7 @@ export class UsersService {
         );
         const existingUser = await this.findUserByEmail(dto.email, context);
         if (!existingUser) {
-          throw new ConflictException(
-            'A user with this email exists but could not be looked up',
-          );
+          throw emailInUse();
         }
         userResponse = this.toUserResponse(existingUser);
       } else {
@@ -1588,7 +1585,7 @@ export class UsersService {
       const attr = (name: string) => existing.UserAttributes?.find((a) => a.Name === name)?.Value;
       const sub = attr('sub');
       if (attr('custom:tenantId') !== tenantId || !sub) {
-        throw new ConflictException({ code: 'EMAIL_IN_USE', message: 'This email address is already in use' });
+        throw emailInUse();
       }
       return { userId: sub, created: false };
     }
