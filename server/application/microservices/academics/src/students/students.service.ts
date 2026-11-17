@@ -150,6 +150,27 @@ export class StudentsService {
    * CORE-5.B14 (LC-14) — one outbox item per deleted guardian link row, to
    * ride the delete's transaction; the worker publishes `GuardianUnlinked`.
    */
+  /**
+   * CORE-11.B02 (LC-13) — whether any of the student's section enrollments in
+   * this tenant is active. Reads every page: a `Limit` applies before the
+   * filter, so `Limit: 1` saw only the first row and missed an active one
+   * behind an inactive one. GSI2's key is the bare student id, shared across
+   * tenants, so the tenant is filtered too (CORE-1.B07).
+   */
+  private async hasActiveSectionEnrollment(client: DynamoDBDocumentClient, tenantId: string, studentId: string): Promise<boolean> {
+    let startKey: Record<string, unknown> | undefined;
+    do {
+      const page = await this.dynamoDBClient.queryGSI<{ isActive?: boolean }>(
+        client, 'GSI2', studentId, 'SEC_ENROLL#', 'begins_with',
+        'isActive = :isActive AND tenantId = :tenantId', { ':isActive': true, ':tenantId': tenantId },
+        undefined, 100, true, startKey,
+      );
+      if (page.items.length > 0) return true;
+      startKey = page.lastEvaluatedKey ? JSON.parse(Buffer.from(page.lastEvaluatedKey, 'base64').toString()) : undefined;
+    } while (startKey);
+    return false;
+  }
+
   private unlinkedItems(tenantId: string, schoolId: string, studentId: string, userIds: Iterable<string>): OutboxItem[] {
     return [...userIds].map((userId) => guardianUnlinkedItem(tenantId, { userId, schoolId, studentId }));
   }
@@ -1014,19 +1035,7 @@ export class StudentsService {
     }
 
     // Cascade check: block if active section enrollments exist
-    const activeEnrollments = await this.dynamoDBClient.queryGSI<any>(
-      client,
-      'GSI2',
-      studentId,
-      'SEC_ENROLL#',
-      'begins_with',
-      'isActive = :isActive',
-      { ':isActive': true },
-      undefined,
-      1,
-    );
-
-    if (activeEnrollments.items.length > 0) {
+    if (await this.hasActiveSectionEnrollment(client, context.tenantId, studentId)) {
       throw new BadRequestException(
         'Cannot deactivate student with active section enrollments. Drop all enrollments first.',
       );
