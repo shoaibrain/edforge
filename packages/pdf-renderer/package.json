@@ -1,6 +1,6 @@
 {
   "name": "@aibrains/pdf-renderer",
-  "version": "0.12.6",
+  "version": "0.12.7",
   "description": "EdForge PDF rendering library. JSX-based document templates built on @react-pdf/renderer, with localization (EN + NE), Bikram Sambat date support, and a TemplateDescriptor registry for cross-domain doc types (invoice, receipt, report card, admit card, etc.).",
   "license": "MIT",
   "author": "Shoaib Rain",
@@ -48,7 +48,7 @@
     "prepublishOnly": "npm run clean && npm run build"
   },
   "dependencies": {
-    "@aibrains/shared-types": "^0.100.0",
+    "@aibrains/shared-types": "^0.101.0",
     "@react-pdf/renderer": "^3.4.5",
     "pdf-lib": "^1.17.1"
   },
