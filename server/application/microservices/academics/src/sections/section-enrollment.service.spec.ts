@@ -445,8 +445,8 @@ describe('SectionEnrollmentService', () => {
         'student-001',
         'SEC_ENROLL#year-001#',
         'begins_with',
-        'isActive = :isActive',
-        { ':isActive': true },
+        'isActive = :isActive AND tenantId = :tenantId',
+        { ':isActive': true, ':tenantId': mockContext.tenantId },
         undefined,
         100,
       );
