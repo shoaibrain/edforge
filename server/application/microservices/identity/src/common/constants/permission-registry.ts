@@ -59,7 +59,7 @@ export const PERMISSION_REGISTRY: PermissionDefinition[] = [
   },
   {
     resource: 'enrollment',
-    actions: ['view', 'create', 'edit', 'delete', 'approve'],
+    actions: ['view', 'create', 'edit', 'delete', 'approve', 'export'],
     description: 'Student enrollment management',
     category: 'student-management',
   },

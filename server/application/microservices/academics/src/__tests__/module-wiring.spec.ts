@@ -45,6 +45,7 @@ import { BoardExamsModule } from '../board-exams/board-exams.module';
 import { FamiliesModule } from '../families/families.module';
 import { FamilyGroupsFlagGuard } from '../families/family-groups-flag.guard';
 import { FamiliesStaffOnlyGuard } from '../families/families-staff-only.guard';
+import { EnrollmentExportGuard } from '../enrollment/enrollment-export.guard';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -301,6 +302,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(providers).toContain(DataScopeService);
       expect(providers).toContain(IdentityClientService);
       expect(providers).toContain(DynamoDBClientService);
+    });
+
+    it('EnrollmentModule.providers includes EnrollmentExportGuard and IdentityClientService (CORE-1.B04)', () => {
+      const providers = getModuleProviders(EnrollmentModule);
+      expect(providers).toContain(EnrollmentExportGuard);
+      expect(providers).toContain(IdentityClientService);
     });
 
     it('FamiliesModule registers both controllers (school-scoped + student view)', () => {
