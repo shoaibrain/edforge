@@ -11,6 +11,7 @@ import { StaffService } from './staff.service';
 import { StaffAssignmentService } from './staff-assignment.service';
 import { StaffEmploymentHistoryService } from './staff-employment-history.service';
 import { StaffLifecycleService } from './staff-lifecycle.service';
+import { StaffAccountService } from './staff-account.service';
 import { StaffController, SchoolStaffController, StaffAssignmentController } from './staff.controller';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
@@ -26,7 +27,7 @@ import { StaffRecordScopeGuard } from '../common/guards/staff-record-scope.guard
 @Module({
   imports: [forwardRef(() => UsersModule), RolesModule, IdentityAnalyticsEventsModule, IemisModule],
   controllers: [StaffController, SchoolStaffController, StaffAssignmentController],
-  providers: [StaffService, StaffAssignmentService, StaffEmploymentHistoryService, StaffLifecycleService, DynamoDBClientService, IdentityEventsService, StaffReadGuard, StaffReadScopeService, StaffRecordScopeGuard],
+  providers: [StaffService, StaffAssignmentService, StaffEmploymentHistoryService, StaffLifecycleService, StaffAccountService, DynamoDBClientService, IdentityEventsService, StaffReadGuard, StaffReadScopeService, StaffRecordScopeGuard],
   exports: [StaffService, StaffAssignmentService, StaffEmploymentHistoryService],
 })
 export class StaffModule {}

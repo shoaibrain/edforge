@@ -1,0 +1,134 @@
+import { ConflictException, Inject, Injectable, Logger, forwardRef } from '@nestjs/common';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import type { CreateStaffWithUserDto, StaffResponseDto, StaffWithUserResponseDto } from '@aibrains/shared-types';
+import { maskEmail } from '@app/logger';
+import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
+import { StaffKeyBuilder, type StaffRole } from '../common/entities/staff.entity';
+import type { User } from '../common/entities/user.entity';
+import { RoleSyncService } from '../roles/role-sync.service';
+import { UsersService } from '../users/users.service';
+import { StaffService } from './staff.service';
+
+interface AssignmentRow {
+  schoolId: string;
+  role: string;
+  assignmentStatus?: string;
+}
+
+export function emailInUse(email: string): ConflictException {
+  return new ConflictException({ code: 'EMAIL_IN_USE', message: `${maskEmail(email)} is already in use in this tenant` });
+}
+
+/**
+ * CORE-7.B01 (LC-07, DATA-07) — staff logins. The staff record is written
+ * first, with every field the caller sent, then the user, then both links
+ * (`STAFF.userId`, `USER.staffId`) in one conditional write, then the roles
+ * of the staff member's active assignments. Each step is skipped when an
+ * earlier attempt already did it, so a replay of the same request finishes
+ * the job instead of failing.
+ */
+@Injectable()
+export class StaffAccountService {
+  private readonly logger = new Logger(StaffAccountService.name);
+
+  constructor(
+    private readonly dynamoDBClient: DynamoDBClientService,
+    private readonly staffService: StaffService,
+    @Inject(forwardRef(() => UsersService))
+    private readonly usersService: UsersService,
+    private readonly roleSync: RoleSyncService,
+  ) {}
+
+  async createWithLogin(dto: CreateStaffWithUserDto, context: RequestContext): Promise<StaffWithUserResponseDto> {
+    const email = dto.email.toLowerCase();
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+
+    const existingStaff = await this.staffService.getStaffByEmail(email, context);
+    if (existingStaff && existingStaff.staffUniqueId !== dto.staffUniqueId) throw emailInUse(email);
+    const existingUser = await this.userByEmail(client, email, context);
+    // A user with the email is in use unless an earlier attempt of this request made it.
+    if (existingUser && (!existingStaff || (existingUser.staffId && existingUser.staffId !== existingStaff.staffId))) throw emailInUse(email);
+
+    const staff = existingStaff ?? await this.staffService.createStaff({ ...dto, email, userId: undefined }, context);
+    const userId = existingUser?.userId ?? await this.createUser(dto, email, context);
+    await this.link(client, staff.staffId, userId, context);
+    await this.syncActiveAssignments(client, staff, userId, context);
+
+    this.logger.log({ action: 'staff_account.created_with_login', replay: !!existingStaff });
+    return { staff: { ...staff, userId }, userId, userCreated: true };
+  }
+
+  private async createUser(dto: CreateStaffWithUserDto, email: string, context: RequestContext): Promise<string> {
+    try {
+      const user = await this.usersService.createUser(
+        { email, firstName: dto.firstName, lastName: dto.lastSurname, globalRole: dto.globalRole, temporaryPassword: dto.temporaryPassword } as never,
+        context,
+      );
+      return user.userId;
+    } catch (err: unknown) {
+      if (err instanceof ConflictException) throw emailInUse(email);
+      throw err;
+    }
+  }
+
+  private async userByEmail(client: DynamoDBDocumentClient, email: string, context: RequestContext): Promise<User | null> {
+    const found = await this.usersService.lookupByEmail(email, context);
+    return found ? this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(found.userId)) : null;
+  }
+
+  /** Both links in one write; a link to someone else on either side is 409 STAFF_USER_LINK_CONFLICT. */
+  async link(client: DynamoDBDocumentClient, staffId: string, userId: string, context: RequestContext): Promise<void> {
+    const table = this.dynamoDBClient.getTableName();
+    const now = new Date().toISOString();
+    try {
+      await this.dynamoDBClient.transactWrite(client, [
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: StaffKeyBuilder.staff(staffId) },
+            UpdateExpression: 'SET userId = :userId, updatedAt = :now, updatedBy = :by',
+            ConditionExpression: 'attribute_exists(entityKey) AND (attribute_not_exists(userId) OR userId = :userId)',
+            ExpressionAttributeValues: { ':userId': userId, ':now': now, ':by': context.userId },
+          },
+        },
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.user(userId) },
+            UpdateExpression: 'SET staffId = :staffId, updatedAt = :now, updatedBy = :by',
+            ConditionExpression: 'attribute_exists(entityKey) AND (attribute_not_exists(staffId) OR staffId = :staffId)',
+            ExpressionAttributeValues: { ':staffId': staffId, ':now': now, ':by': context.userId },
+          },
+        },
+      ]);
+    } catch (err: unknown) {
+      if ((err as { name?: string }).name === 'TransactionCanceledException') {
+        throw new ConflictException({ code: 'STAFF_USER_LINK_CONFLICT', message: 'The staff member or the user is already linked to someone else' });
+      }
+      throw err;
+    }
+  }
+
+  /** The staff roles of every active assignment (rows, and legacy embedded ones at schools without a row). */
+  async syncActiveAssignments(client: DynamoDBDocumentClient, staff: Pick<StaffResponseDto, 'staffId' | 'schoolAssignments'>, userId: string, context: RequestContext): Promise<number> {
+    const rows: AssignmentRow[] = [];
+    let cursor: Record<string, unknown> | undefined;
+    do {
+      const page = await this.dynamoDBClient.query<AssignmentRow>(
+        client, context.tenantId, `STAFF#${staff.staffId}#ASSIGN#`, 'entityType = :entityType', { ':entityType': 'STAFF_ASSIGNMENT' }, undefined, 500, cursor,
+      );
+      rows.push(...page.items.filter((a) => a.assignmentStatus === 'active'));
+      cursor = page.lastEvaluatedKey ? JSON.parse(Buffer.from(page.lastEvaluatedKey, 'base64').toString()) : undefined;
+    } while (cursor);
+    const rowSchools = new Set(rows.map((a) => a.schoolId));
+    const assignments = [
+      ...rows,
+      ...(staff.schoolAssignments ?? []).filter((a) => !a.endDate && !rowSchools.has(a.schoolId)),
+    ];
+    for (const a of assignments) {
+      await this.roleSync.syncRoleAssignment(userId, a.schoolId, a.role as StaffRole, context, staff.staffId);
+    }
+    return assignments.length;
+  }
+}
