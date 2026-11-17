@@ -2,8 +2,8 @@ import { ForbiddenException, Logger } from '@nestjs/common';
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import {
-  GUARDIAN_PROVISION_ROLES,
   GUARDIAN_PROVISION_SCOPE,
+  guardianProvisionRoles,
   recordCoreMetric,
   type IdentityJobResult,
   type OutboxItem,
@@ -71,7 +71,7 @@ export class GuardianPortalProvisioner {
 
     let client: DynamoDBDocumentClient;
     try {
-      const authorised = await this.jobs.authorise(p.job, { scope: GUARDIAN_PROVISION_SCOPE, schoolId: p.schoolId, roles: GUARDIAN_PROVISION_ROLES });
+      const authorised = await this.jobs.authorise(p.job, { scope: GUARDIAN_PROVISION_SCOPE, schoolId: p.schoolId, roles: await guardianProvisionRoles('academics') });
       if (authorised.ctx.tenantId !== item.tenantId) return this.fail(this.ddb.getSystemClient(), item.tenantId, p, 'JOB_TENANT_MISMATCH');
       client = authorised.client;
     } catch (err: unknown) {

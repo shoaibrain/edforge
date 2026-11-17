@@ -79,6 +79,20 @@ describe('identity jobs: provisionGuardianPortal (CORE-5.B08)', () => {
     await expect(handler(request())).resolves.toEqual({ ok: false, code: 'JOB_CONTEXT_KEY_MISSING', status: 500, retryable: true });
   });
 
+  it('POL-08 (5.B13): with principalPortalGrant on, an active Principal of the school may provision; off, refused', async () => {
+    const principalRows = {
+      [`USER#${ADMIN}`]: { globalRole: 'TenantUser', status: 'active' },
+      [`USER#${ADMIN}#ROLE#${SCHOOL}`]: { role: 'Principal', roles: ['Principal'], isActive: true },
+    };
+    await expect(build(principalRows).handler(request())).resolves.toMatchObject({ ok: false, code: 'JOB_ACTOR_REVOKED' });
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { principalPortalGrant: 'on' } });
+    try {
+      await expect(build(principalRows).handler(request())).resolves.toMatchObject({ ok: true, userId: 'parent-1' });
+    } finally {
+      delete process.env.CORE_FLAGS_JSON;
+    }
+  });
+
   it('an actor who is no longer TenantAdmin is refused', async () => {
     const { handler, users } = build({ [`USER#${ADMIN}`]: { globalRole: 'TenantUser', status: 'active' } });
     await expect(handler(request())).resolves.toEqual({ ok: false, code: 'JOB_ACTOR_REVOKED', status: 403, retryable: false });
