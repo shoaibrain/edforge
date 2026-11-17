@@ -46,7 +46,7 @@ describe('guardian link rows (CORE-5.B03, DynamoDB Local)', () => {
       { publishStudentUpdated: jest.fn().mockResolvedValue(undefined) },
       { getSchool: jest.fn().mockResolvedValue({ schoolId: SCHOOL }), userExistsInTenant: jest.fn().mockResolvedValue(true) },
       { generateStudentUniqueId: jest.fn() },
-      {}, {}, {},
+      { invalidateScope: jest.fn() }, {}, {},
     );
     (svc as any).findByEmisStudentId = jest.fn().mockResolvedValue(null);
     (svc as any).toStudentResponse = jest.fn((s: unknown) => s);

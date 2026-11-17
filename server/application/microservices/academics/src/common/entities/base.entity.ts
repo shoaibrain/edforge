@@ -121,6 +121,12 @@ export const EntityKeyBuilder = {
     return `GUARDIAN_LINK#${userId}#${studentId}`;
   },
 
+  /** CORE-5.B05 — every link row of one user. */
+  guardianLinkPrefix: (userId: string): string => {
+    warnIfMissing('guardianLinkPrefix', { userId });
+    return `GUARDIAN_LINK#${userId}#`;
+  },
+
   enrollment: (schoolId: string, yearId: string, studentId: string): string => {
     warnIfMissing('enrollment', { schoolId, yearId, studentId });
     return `ENROLLMENT#${schoolId}#${yearId}#${studentId}`;
