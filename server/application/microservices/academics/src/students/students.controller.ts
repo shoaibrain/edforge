@@ -32,6 +32,7 @@ import { GpaCalculatorService, GpaResult } from '../grades/gpa-calculator.servic
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { StudentWriteSchoolGuard } from './student-write-school.guard';
 import {
   StudentResponseDto,
   StudentListItemDto,
@@ -81,7 +82,7 @@ export class StudentsController {
    * POST /academics/students
    */
   @Post()
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, StudentWriteSchoolGuard)
   @RequirePermission({ resource: 'students', action: 'create' })
   async createStudent(
     @Body() createStudentDto: CreateStudentDtoZ,
@@ -645,7 +646,7 @@ export class StudentsController {
   }
 
   @Patch(':id')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, StudentWriteSchoolGuard)
   @RequirePermission({ resource: 'students', action: 'edit' })
   async updateStudent(
     @Param('id') studentId: string,
@@ -670,7 +671,7 @@ export class StudentsController {
    * diff only — no PII ever leaks into the audit row.
    */
   @Patch(':id/descriptors')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, StudentWriteSchoolGuard)
   @RequirePermission({ resource: 'students', action: 'edit' })
   async updateStudentDescriptors(
     @Param('id') studentId: string,
@@ -690,7 +691,7 @@ export class StudentsController {
    * DELETE /academics/students/:id?schoolId=xxx
    */
   @Delete(':id')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, StudentWriteSchoolGuard)
   @RequirePermission({ resource: 'students', action: 'delete' })
   @HttpCode(HttpStatus.NO_CONTENT)
   async deleteStudent(

@@ -94,7 +94,7 @@
 | `DELETE /academics/schools/:schoolId/families/:familyId/members/:studentId` | authz | RequirePermission | JwtAuthGuard, FamilyGroupsFlagGuard, PermissionGuard |
 | `DELETE /academics/sections/:id` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `DELETE /academics/sections/:id/students/:studentId` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
-| `DELETE /academics/students/:id` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
+| `DELETE /academics/students/:id` | authz | RequirePermission | JwtAuthGuard, PermissionGuard, StudentWriteSchoolGuard |
 | `GET /academics/attendance` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `GET /academics/attendance/alerts` | authz | RequirePermission | JwtAuthGuard, PermissionGuard, AcademicAggregatesStaffOnlyGuard |
 | `GET /academics/attendance/overview` | authz | RequirePermission | JwtAuthGuard, PermissionGuard, AcademicAggregatesStaffOnlyGuard |
@@ -180,8 +180,8 @@
 | `PATCH /academics/schools/:schoolId/years/:yearId/students/:studentId/enrollment` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `PATCH /academics/section-attendance/:date/:sectionId/:studentId` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `PATCH /academics/sections/:id` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
-| `PATCH /academics/students/:id` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
-| `PATCH /academics/students/:id/descriptors` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
+| `PATCH /academics/students/:id` | authz | RequirePermission | JwtAuthGuard, PermissionGuard, StudentWriteSchoolGuard |
+| `PATCH /academics/students/:id/descriptors` | authz | RequirePermission | JwtAuthGuard, PermissionGuard, StudentWriteSchoolGuard |
 | `POST /academics/attendance` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `POST /academics/attendance/bulk` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `POST /academics/attendance/iemis-export` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
@@ -211,7 +211,7 @@
 | `POST /academics/section-attendance/bulk` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `POST /academics/sections` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `POST /academics/sections/:id/students` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
-| `POST /academics/students` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
+| `POST /academics/students` | authz | RequirePermission | JwtAuthGuard, PermissionGuard, StudentWriteSchoolGuard |
 | `POST /academics/students/:id/link-guardian` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `POST /academics/students/check-duplicate` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `POST /academics/students/import` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
