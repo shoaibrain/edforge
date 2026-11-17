@@ -6,6 +6,7 @@
 
 import { Module } from '@nestjs/common';
 import { HttpClientModule } from '@app/http-client';
+import { AuthModule } from '@app/auth';
 import { EnrollmentWebhookController } from './enrollment-webhook.controller';
 import { EnrollmentBillingService } from './enrollment-billing.service';
 import { InternalApiKeyGuard } from '../common/guards/internal-api-key.guard';
@@ -19,6 +20,7 @@ import { ProRateService } from '../common/services/pro-rate.service';
 
 @Module({
   imports: [
+    AuthModule,
     HttpClientModule,
     StudentAccountsModule,
     InvoicesModule,
