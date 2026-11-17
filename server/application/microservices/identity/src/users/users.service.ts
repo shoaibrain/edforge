@@ -412,6 +412,9 @@ export class UsersService {
     if (!user) {
       throw new NotFoundException('User not found');
     }
+    if (updateUserDto.status === 'inactive' || updateUserDto.status === 'suspended') {
+      await this.assertAdminRemains(client, context, user);
+    }
 
     const updates: string[] = [];
     const values: Record<string, any> = {};
@@ -658,6 +661,7 @@ export class UsersService {
     if (!user) {
       throw new NotFoundException('User not found');
     }
+    await this.assertAdminRemains(client, context, user);
 
     // Disable in Cognito
     await this.cognitoClient.send(new AdminDisableUserCommand({
@@ -1159,23 +1163,9 @@ export class UsersService {
       throw new ConflictException(`User already has role ${newRole}`);
     }
 
-    // 5. If demoting from TenantAdmin, ensure not the last admin
-    // TODO: I think TenantAdmin should never be able to demote themself. 
-    // This will probably lock the user out of their own tenancy and application access
+    // 5. Demoting a TenantAdmin needs another active one to remain (CORE-8.B05).
     if (previousRole === 'TenantAdmin' && newRole === 'TenantUser') {
-      const adminsResult = await this.dynamoDBClient.query<User>(
-        client,
-        context.tenantId,
-        'USER#',
-        'entityType = :type AND globalRole = :role AND #status = :status',
-        { ':type': 'USER', ':role': 'TenantAdmin', ':status': 'active' },
-        { '#status': 'status' }
-      );
-
-      const activeAdmins = adminsResult.items.filter(u => u.status === 'active' || u.status === 'pending');
-      if (activeAdmins.length <= 1) {
-        throw new ConflictException('Cannot demote the last TenantAdmin');
-      }
+      await this.assertAdminRemains(client, context, user);
     }
 
     // 6. Update Cognito first (if fails, abort before DynamoDB)
@@ -1505,6 +1495,27 @@ export class UsersService {
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
     };
+  }
+
+  /**
+   * CORE-8.B05 (LC-12) — taking an account away from a TenantAdmin (demote,
+   * disable, delete) needs another TenantAdmin who can sign in to remain,
+   * counted over every page; nobody does it to their own account.
+   */
+  private async assertAdminRemains(client: DynamoDBDocumentClient, context: RequestContext, target: User): Promise<void> {
+    if (target.userId === context.userId) {
+      throw new ConflictException({ code: 'SELF_DEACTIVATION_FORBIDDEN', message: 'Another TenantAdmin must change your own account' });
+    }
+    if (target.globalRole !== 'TenantAdmin') return;
+    let cursor: Record<string, unknown> | undefined;
+    do {
+      const page = await this.dynamoDBClient.query<User>(
+        client, context.tenantId, 'USER#', 'entityType = :type AND globalRole = :role', { ':type': 'USER', ':role': 'TenantAdmin' }, undefined, 500, cursor,
+      );
+      if (page.items.some((u) => u.userId !== target.userId && accountStatusOf(u) === 'active')) return;
+      cursor = page.lastEvaluatedKey ? JSON.parse(Buffer.from(page.lastEvaluatedKey, 'base64').toString()) : undefined;
+    } while (cursor);
+    throw new ConflictException({ code: 'LAST_TENANT_ADMIN', message: 'This is the last TenantAdmin who can sign in; make another one first' });
   }
 
   /** Cognito's view of one user (Enabled, UserStatus); empty when it cannot be read, and the row decides. */
