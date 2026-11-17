@@ -4,6 +4,7 @@ import {
   cognitoMember,
   findingToCsv,
   hasFindings,
+  linkedUserIdsOutsideTenant,
   parseArgs,
   reconcile,
   summarize,
@@ -25,11 +26,11 @@ const codes = (i: ReconcileInput) => reconcile(i).findings.map((f) => f.code).so
 describe('core-iam-reconcile checks', () => {
   it('clean data has no findings', () => {
     const res = reconcile(base({
-      users: [{ userId: 'u1', status: 'active', lastLoginAt: '2026-11-01', staffId: 's1' }],
+      users: [{ userId: 'u1', status: 'active', lastLoginAt: '2026-11-01', staffId: 's1' }, { userId: 'p1', status: 'active' }],
       staff: [{ staffId: 's1', userId: 'u1', employmentStatus: 'active' }],
-      roles: [{ userId: 'u1', schoolId: 'A', role: 'Teacher' }],
-      students: [{ studentId: 'st1', guardians: [{ guardianId: 'g1', hasPortalAccess: true, userId: 'p1' }] }],
-      cognitoMembers: [{ sub: 'u1', enabled: true }],
+      roles: [{ userId: 'u1', schoolId: 'A', role: 'Teacher' }, { userId: 'p1', schoolId: 'A', role: 'Parent' }],
+      students: [{ studentId: 'st1', primarySchoolId: 'A', guardians: [{ guardianId: 'g1', hasPortalAccess: true, userId: 'p1' }] }],
+      cognitoMembers: [{ sub: 'u1', enabled: true }, { sub: 'p1', enabled: true }],
     }));
     expect(res.findings).toEqual([]);
     expect(hasFindings(res)).toBe(false);
@@ -122,7 +123,61 @@ describe('core-iam-reconcile checks', () => {
         { guardianId: 'g3', hasPortalAccess: false },
       ] }],
     }));
-    expect(res.findings.map((f) => [f.code, f.guardianId])).toEqual([['R5_PORTAL_FLAG_WITHOUT_LINK', 'g1']]);
+    expect(res.findings.filter((f) => f.code === 'R5_PORTAL_FLAG_WITHOUT_LINK').map((f) => f.guardianId)).toEqual(['g1']);
+  });
+
+  describe('R5 split (CORE-5.B17)', () => {
+    const users = [{ userId: 'parent-ok' }, { userId: 'parent-teacher' }, { userId: 'parent-gone-role' }, { userId: 'parent-elsewhere' }];
+    const roles = [
+      { userId: 'parent-ok', schoolId: 'A', role: 'Parent' },
+      { userId: 'parent-teacher', schoolId: 'A', role: 'Teacher', roles: ['Teacher', 'Parent'] },
+      { userId: 'parent-gone-role', schoolId: 'A', role: 'Parent', isActive: false },
+      { userId: 'parent-elsewhere', schoolId: 'B', role: 'Parent' },
+    ];
+    const students = [
+      { studentId: 'st1', primarySchoolId: 'A', guardians: [
+        { guardianId: 'g-flag', hasPortalAccess: true },
+        { guardianId: 'g-ok', userId: 'parent-ok' },
+        { guardianId: 'g-teacher', userId: 'parent-teacher' },
+        { guardianId: 'g-inactive', userId: 'parent-gone-role' },
+        { guardianId: 'g-elsewhere', userId: 'parent-elsewhere' },
+        { guardianId: 'g-ghost', userId: 'ghost-user' },
+        { guardianId: 'g-foreign', userId: 'foreign-user' },
+      ] },
+    ];
+    const r5 = (i: ReconcileInput) => reconcile(i).findings.filter((f) => f.code.startsWith('R5')).map((f) => [f.code, f.guardianId, f.detail ?? '']);
+
+    it('with the pool read: each guardian lands in exactly one of the four, and a live Parent (or Teacher+Parent) is clean', () => {
+      expect(r5(base({ users, roles, students, linkedUsersInPool: { 'ghost-user': null, 'foreign-user': 'tenant-2' } }))).toEqual([
+        ['R5_PORTAL_FLAG_WITHOUT_LINK', 'g-flag', ''],
+        ['R5_USER_NOT_PARENT_AT_SCHOOL', 'g-inactive', 'no live role'],
+        ['R5_USER_NOT_PARENT_AT_SCHOOL', 'g-elsewhere', 'no live role'],
+        ['R5_LINK_WITHOUT_USER', 'g-ghost', ''],
+        ['R5_LINK_TO_OTHER_TENANT_USER', 'g-foreign', ''],
+      ]);
+    });
+
+    it('a live role at the school without Parent is reported with the roles held', () => {
+      const res = reconcile(base({ users: [{ userId: 'u' }], roles: [{ userId: 'u', schoolId: 'A', role: 'Teacher' }], students: [{ studentId: 's', primarySchoolId: 'A', guardians: [{ guardianId: 'g', userId: 'u' }] }] }));
+      expect(res.findings).toEqual([expect.objectContaining({ code: 'R5_USER_NOT_PARENT_AT_SCHOOL', userId: 'u', schoolId: 'A', detail: 'Teacher' })]);
+    });
+
+    it('a pool user of this same tenant without a USER row is a link without user, not other-tenant', () => {
+      const res = reconcile(base({ students: [{ studentId: 's', primarySchoolId: 'A', guardians: [{ guardianId: 'g', userId: 'x' }] }], linkedUsersInPool: { x: T } }));
+      expect(res.findings.map((f) => f.code)).toEqual(['R5_LINK_WITHOUT_USER']);
+    });
+
+    it('without the pool, unknown links are counted as link without user and the split is reported as skipped', () => {
+      const res = reconcile(base({ users, roles, students }));
+      expect(res.findings.filter((f) => f.code === 'R5_LINK_TO_OTHER_TENANT_USER')).toHaveLength(0);
+      expect(res.counts.R5_LINK_WITHOUT_USER).toBe(2);
+      expect(res.skipped.join()).toContain('R5 other-tenant split');
+      expect(summarize(res)).toEqual(expect.arrayContaining(['R5_LINK_WITHOUT_USER=2', 'R5_LINK_TO_OTHER_TENANT_USER=0', 'R5_USER_NOT_PARENT_AT_SCHOOL=2']));
+    });
+
+    it('linkedUserIdsOutsideTenant names each linked id with no USER row once', () => {
+      expect(linkedUserIdsOutsideTenant([...students, { studentId: 'st2', guardians: [{ userId: 'ghost-user' }] }], users).sort()).toEqual(['foreign-user', 'ghost-user']);
+    });
   });
 
   it('R12 is informational: counted, broken down, but does not make the run fail', () => {

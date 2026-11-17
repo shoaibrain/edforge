@@ -12,7 +12,14 @@
  *       employment (LC-01)
  *   R4  STAFF.userId and USER.staffId disagree, or one user backs several
  *       staff records (DATA-07)
- *   R5  guardian marked hasPortalAccess with no linked userId (GP-02)
+ *   R5  guardian portal links (GP-02, CORE-5.B17), split four ways:
+ *       - flag without link: hasPortalAccess set, no linked userId
+ *       - link without user: the linked userId has no USER row here and no
+ *         Cognito user (with --user-pool-id) in any tenant
+ *       - link to an other-tenant user: the linked userId is a Cognito user
+ *         of another tenant (needs --user-pool-id)
+ *       - user not Parent at the school: the linked user has no live role at
+ *         the student's school that includes Parent
  *   R6  ended-employment staff whose login is still enabled — Cognito
  *       `Enabled` with --user-pool-id, otherwise the USER row's status
  *   R12 TenantAdmin accounts (count, and how many are linked to staff)
@@ -35,6 +42,7 @@ import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import {
   CognitoIdentityProviderClient,
+  ListUsersCommand,
   ListUsersInGroupCommand,
   type UserType,
 } from '@aws-sdk/client-cognito-identity-provider';
@@ -53,6 +61,7 @@ export interface RoleRow {
   userId: string;
   schoolId: string;
   role?: string;
+  roles?: string[];
   isActive?: boolean;
   expiresAt?: string;
 }
@@ -68,6 +77,7 @@ export interface GuardianRow {
 }
 export interface StudentRow {
   studentId: string;
+  primarySchoolId?: string;
   guardians?: GuardianRow[];
 }
 export interface CognitoMember {
@@ -83,6 +93,12 @@ export interface ReconcileInput {
   students: StudentRow[];
   /** Members of the tenant's Cognito group; undefined when the pool was not read. */
   cognitoMembers?: CognitoMember[];
+  /**
+   * Guardian-linked user ids with no USER row in this tenant, looked up in the
+   * Cognito pool: the user's `custom:tenantId`, or null when the pool has no
+   * such user. Undefined when the pool was not read.
+   */
+  linkedUsersInPool?: Record<string, string | null>;
   now?: Date;
 }
 
@@ -94,6 +110,9 @@ export type FindingCode =
   | 'R4_STAFF_USER_LINK_MISMATCH'
   | 'R4_USER_BACKS_MULTIPLE_STAFF'
   | 'R5_PORTAL_FLAG_WITHOUT_LINK'
+  | 'R5_LINK_WITHOUT_USER'
+  | 'R5_LINK_TO_OTHER_TENANT_USER'
+  | 'R5_USER_NOT_PARENT_AT_SCHOOL'
   | 'R6_ENDED_STAFF_LOGIN_ENABLED'
   | 'R12_TENANT_ADMIN';
 
@@ -197,10 +216,26 @@ export function reconcile(input: ReconcileInput): ReconcileResult {
   }
 
   // R5
+  const liveRole = new Map(input.roles.filter((r) => roleIsLive(r, now)).map((r) => [`${r.userId}|${r.schoolId}`, r]));
+  const heldRoles = (r: RoleRow) => (Array.isArray(r.roles) && r.role && r.roles.includes(r.role) ? r.roles : r.role ? [r.role] : []);
+  const unknownLinks = input.students.some((st) => (st.guardians ?? []).some((g) => g.userId && !usersById.has(g.userId)));
+  if (unknownLinks && !input.linkedUsersInPool) skipped.push('R5 other-tenant split (no --user-pool-id): such links count as R5_LINK_WITHOUT_USER');
   for (const st of input.students) {
     for (const g of st.guardians ?? []) {
-      if (g.hasPortalAccess && !g.userId) {
-        findings.push({ code: 'R5_PORTAL_FLAG_WITHOUT_LINK', tenantId, studentId: st.studentId, guardianId: g.guardianId });
+      const at = { tenantId, studentId: st.studentId, guardianId: g.guardianId };
+      if (!g.userId) {
+        if (g.hasPortalAccess) findings.push({ code: 'R5_PORTAL_FLAG_WITHOUT_LINK', ...at });
+        continue;
+      }
+      if (!usersById.has(g.userId)) {
+        const poolTenant = input.linkedUsersInPool?.[g.userId];
+        const other = typeof poolTenant === 'string' && poolTenant !== tenantId;
+        findings.push({ code: other ? 'R5_LINK_TO_OTHER_TENANT_USER' : 'R5_LINK_WITHOUT_USER', ...at, userId: g.userId });
+        continue;
+      }
+      const role = st.primarySchoolId ? liveRole.get(`${g.userId}|${st.primarySchoolId}`) : undefined;
+      if (!role || !heldRoles(role).includes('Parent')) {
+        findings.push({ code: 'R5_USER_NOT_PARENT_AT_SCHOOL', ...at, userId: g.userId, schoolId: st.primarySchoolId, detail: role ? heldRoles(role).join('+') : 'no live role' });
       }
     }
   }
@@ -222,6 +257,7 @@ export function summarize(res: ReconcileResult): string[] {
   const codes: FindingCode[] = [
     'R1_GROUP_MEMBER_WITHOUT_USER', 'R1_USER_NOT_IN_GROUP', 'R2_PENDING_AFTER_SIGN_IN', 'R3_ACTIVE_ROLE_ENDED_STAFF',
     'R4_STAFF_USER_LINK_MISMATCH', 'R4_USER_BACKS_MULTIPLE_STAFF', 'R5_PORTAL_FLAG_WITHOUT_LINK',
+    'R5_LINK_WITHOUT_USER', 'R5_LINK_TO_OTHER_TENANT_USER', 'R5_USER_NOT_PARENT_AT_SCHOOL',
     'R6_ENDED_STAFF_LOGIN_ENABLED', 'R12_TENANT_ADMIN',
   ];
   const lines = codes.map((c) => `${c}=${res.counts[c] ?? 0}${INFORMATIONAL.has(c) ? ' (informational)' : ''}`);
@@ -323,6 +359,24 @@ async function loadCognitoMembers(client: CognitoIdentityProviderClient, userPoo
   return out;
 }
 
+/** The guardian-linked user ids with no USER row in this tenant. */
+export function linkedUserIdsOutsideTenant(students: StudentRow[], users: UserRow[]): string[] {
+  const known = new Set(users.map((u) => u.userId));
+  return [...new Set(students.flatMap((s) => (s.guardians ?? []).map((g) => g.userId)).filter((id): id is string => !!id && !known.has(id)))];
+}
+
+/** Each id's Cognito `custom:tenantId`, or null when the pool has no user with that sub. */
+async function lookUpInPool(client: CognitoIdentityProviderClient, userPoolId: string, subs: string[]): Promise<Record<string, string | null>> {
+  const out: Record<string, string | null> = {};
+  for (const sub of subs) {
+    if (!/^[A-Za-z0-9-]+$/.test(sub)) { out[sub] = null; continue; }
+    const page = await client.send(new ListUsersCommand({ UserPoolId: userPoolId, Filter: `sub = "${sub}"`, Limit: 1 }));
+    const user = page.Users?.[0];
+    out[sub] = user ? user.Attributes?.find((a) => a.Name === 'custom:tenantId')?.Value ?? '' : null;
+  }
+  return out;
+}
+
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   if (args.csv) assertCsvPathOutsideRepo(args.csv, path.resolve(__dirname, '..', '..'));
@@ -334,10 +388,10 @@ async function main(): Promise<void> {
     queryEntity<StaffRow>(doc, args.identityTable, args.tenant, 'STAFF'),
     queryEntity<StudentRow>(doc, args.academicsTable, args.tenant, 'STUDENT'),
   ]);
-  const cognitoMembers = args.userPoolId
-    ? await loadCognitoMembers(new CognitoIdentityProviderClient({ region: args.region }), args.userPoolId, args.tenant)
-    : undefined;
-  const res = reconcile({ tenantId: args.tenant, users, roles, staff, students, cognitoMembers });
+  const cognito = args.userPoolId ? new CognitoIdentityProviderClient({ region: args.region }) : undefined;
+  const cognitoMembers = cognito ? await loadCognitoMembers(cognito, args.userPoolId!, args.tenant) : undefined;
+  const linkedUsersInPool = cognito ? await lookUpInPool(cognito, args.userPoolId!, linkedUserIdsOutsideTenant(students, users)) : undefined;
+  const res = reconcile({ tenantId: args.tenant, users, roles, staff, students, cognitoMembers, linkedUsersInPool });
   process.stderr.write(`[core-iam-reconcile] loaded users=${users.length} roles=${roles.length} staff=${staff.length} students=${students.length}\n`);
   for (const line of summarize(res)) console.log(line);
   if (args.csv) {
