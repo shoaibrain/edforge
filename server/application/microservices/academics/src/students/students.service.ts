@@ -23,7 +23,8 @@ import { guardianLinkTransaction } from './guardian-link-transaction';
 import { guardianUnlinkedItem } from './guardian-unlinked';
 import { createGuardianLink } from '../common/entities/guardian-link.entity';
 import { guardianLinkFields } from '../common/mappers/student.mapper';
-import type { CreateStudentLoginDto, GuardianLinkResultDto, StudentLoginResultDto } from '@aibrains/shared-types';
+import type { CreateStudentLoginDto, GuardianLinkResultDto, HistoricalStudentDto, StudentLoginResultDto } from '@aibrains/shared-types';
+import type { Enrollment } from '../common/entities/enrollment.entity';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
 import { flag, GUARDIAN_PROVISION_SCOPE, recordIamFailure, type OutboxItem } from '@app/common-utils';
@@ -430,7 +431,7 @@ export class StudentsService {
     studentId: string,
     context: RequestContext,
     schoolId?: string,
-  ): Promise<StudentResponseDto> {
+  ): Promise<StudentResponseDto | HistoricalStudentDto> {
     this.logger.debug(`getStudent: entry, studentId=${studentId}, schoolId=${schoolId || 'not provided'}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
@@ -448,8 +449,10 @@ export class StudentsService {
     // F-19 (FIN-1.15): the student must belong to the school asked about. A
     // school the student transferred from still resolves them, so its
     // statements and receipts keep working.
+    let pastEnrollments: Enrollment[] | undefined;
     if (schoolId && student.primarySchoolId && student.primarySchoolId !== schoolId) {
-      if (!(await this.hasEnrollmentAtSchool(client, studentId, schoolId))) {
+      pastEnrollments = await this.enrollmentsAtSchool(client, context.tenantId, studentId, schoolId);
+      if (pastEnrollments.length === 0) {
         this.logger.debug(`getStudent: studentId=${studentId} is not a student of schoolId=${schoolId}`);
         throw new NotFoundException('Student not found');
       }
@@ -469,6 +472,11 @@ export class StudentsService {
     }
 
     this.logger.debug(`getStudent: found, studentId=${studentId}`);
+    // CORE-11.B03 (POL-05) — a school the student left reads the historical
+    // view only, behind `historicalStudentView`.
+    if (pastEnrollments && (await flag('academics', 'historicalStudentView')) === 'on') {
+      return this.historicalView(student, schoolId!, pastEnrollments);
+    }
     return portalReader ? studentResponseForPortal(student, context.userId) : this.toStudentResponse(student);
   }
 
@@ -477,16 +485,59 @@ export class StudentsService {
    * (GSI2: studentId → ENROLLMENT#…; one page of 100, as
    * EnrollmentService.getStudentEnrollmentHistory reads it).
    */
-  private async hasEnrollmentAtSchool(
+  /**
+   * The student's enrollments at one school, every page, in this tenant only
+   * (GSI2's key is the bare student id, shared across tenants: CORE-1.B07).
+   */
+  private async enrollmentsAtSchool(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    tenantId: string,
     studentId: string,
     schoolId: string,
-  ): Promise<boolean> {
-    const page = await this.dynamoDBClient.queryGSI<{ schoolId?: string }>(
-      client, 'GSI2', studentId, 'ENROLLMENT#', 'begins_with',
-      undefined, undefined, undefined, 100, false,
-    );
-    return page.items.some((e) => e.schoolId === schoolId);
+  ): Promise<Enrollment[]> {
+    const found: Enrollment[] = [];
+    let startKey: Record<string, unknown> | undefined;
+    do {
+      const page = await this.dynamoDBClient.queryGSI<Enrollment>(
+        client, 'GSI2', studentId, 'ENROLLMENT#', 'begins_with',
+        'tenantId = :tenantId AND schoolId = :schoolId', { ':tenantId': tenantId, ':schoolId': schoolId },
+        undefined, 100, false, startKey,
+      );
+      found.push(...page.items.filter((e) => e.schoolId === schoolId));
+      startKey = page.lastEvaluatedKey ? JSON.parse(Buffer.from(page.lastEvaluatedKey, 'base64').toString()) : undefined;
+    } while (startKey);
+    return found;
+  }
+
+  /**
+   * CORE-11.B03 (XM-04, POL-05) — what a school the student left may read:
+   * who they were and their enrollments there. Enough for that school's
+   * invoices, statements and receipts; no guardian, contact, health or notes.
+   */
+  private historicalView(student: Student, schoolId: string, enrollments: Enrollment[]): HistoricalStudentDto {
+    return {
+      historical: true,
+      studentId: student.studentId,
+      schoolId: student.primarySchoolId,
+      historicalSchoolId: schoolId,
+      firstName: student.firstName,
+      lastName: student.lastName,
+      fullName: buildFullName(student),
+      ...(student.studentNumber && { studentNumber: student.studentNumber }),
+      ...(student.emisStudentId && { emisStudentId: student.emisStudentId }),
+      currentGradeLevel: student.currentGradeLevel,
+      status: student.status,
+      ...(student.enrollmentDate && { enrollmentDate: student.enrollmentDate }),
+      enrollmentsAtSchool: enrollments
+        .map((e) => ({
+          academicYearId: e.academicYearId,
+          gradeLevel: e.gradeLevel,
+          status: e.status,
+          ...(e.entryDate && { entryDate: e.entryDate }),
+          ...(e.exitWithdrawDate && { exitWithdrawDate: e.exitWithdrawDate }),
+        }))
+        .sort((a, b) => a.academicYearId.localeCompare(b.academicYearId)),
+    };
   }
 
   /**
