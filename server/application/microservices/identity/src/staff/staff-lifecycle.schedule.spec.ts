@@ -82,7 +82,7 @@ describe('future-dated staff transitions (CORE-6.B06)', () => {
 
   it('the controller returns the scheduled outcome', async () => {
     const { svc } = setup();
-    const controller = new StaffController({} as never, {} as never, {} as never, svc, {} as never);
+    const controller = new StaffController({} as never, {} as never, {} as never, svc, {} as never, {} as never);
     jest.spyOn(svc, 'execute').mockResolvedValueOnce({ outcome: 'scheduled', plan: { to: 'terminated' } as never, scheduledId: 'lifecycle-staff-1' });
     await expect(controller.updateEmploymentStatus(STAFF, dto('terminated'), { tenantId: T, userId: 'admin-1', globalRole: 'TenantAdmin' } as never, { headers: {} } as never)).resolves.toEqual({
       outcome: 'scheduled', plan: { to: 'terminated' }, scheduledId: 'lifecycle-staff-1',

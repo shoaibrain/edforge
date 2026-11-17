@@ -44,7 +44,7 @@ function setup(record = fullRecord()) {
   });
   ref.table = h.table;
   const staffService = { getStaff: jest.fn().mockResolvedValue(record) };
-  const controller = new StaffController(staffService as never, {} as never, new StaffReadScopeService(h.table as never), {} as never, {} as never);
+  const controller = new StaffController(staffService as never, {} as never, new StaffReadScopeService(h.table as never), {} as never, {} as never, { withAccess: async (items: unknown[]) => items } as never);
   return { h, controller };
 }
 
