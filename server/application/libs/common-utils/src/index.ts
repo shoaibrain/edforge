@@ -14,3 +14,4 @@ export * from './job-context';
 export * from './identity-jobs';
 export * from './internal-api-key';
 export * from './optimistic-version';
+export * from './email';

@@ -4,6 +4,7 @@ import { NestFactory } from '@nestjs/core';
 import type { SQSBatchItemFailure, SQSBatchResponse, SQSEvent, SQSRecord } from 'aws-lambda';
 import { AcademicsModule } from './academics.module';
 import { StudentsService } from './students/students.service';
+import { GuardianEmailSync, isUserEmailChangedEvent, type UserEmailChangedEnvelope } from './students/guardian-email-sync';
 import { IemisImportJobsService } from './students/iemis-import-jobs.service';
 import { IemisImportStagingService } from './students/iemis-import-staging.service';
 import type { IemisImportJobMessage } from './students/academics-jobs-dispatcher.service';
@@ -112,7 +113,15 @@ export function createWorkerHandler(deps: WorkerDeps) {
     return 'ran';
   }
 
-  return async (event: SQSEvent | OutboxSweepEvent): Promise<SQSBatchResponse> => {
+  return async (event: SQSEvent | OutboxSweepEvent | UserEmailChangedEnvelope): Promise<SQSBatchResponse> => {
+    // CORE-13.B08 — identity's UserEmailChanged, delivered by its EventBridge
+    // rule. A thrown error is retried by EventBridge, then dead-lettered.
+    if (isUserEmailChangedEvent(event)) {
+      const app = await deps.getApp();
+      const outcome = await new GuardianEmailSync(app.get(DynamoDBClientService, { strict: false })).handle(event);
+      logger.log({ action: 'worker.user_email_changed', outcome });
+      return { batchItemFailures: [] };
+    }
     if ('outboxSweep' in event && event.outboxSweep === true) {
       const app = await deps.getApp();
       const counts = await outboxFor(app).sweep(handlersFor(app));

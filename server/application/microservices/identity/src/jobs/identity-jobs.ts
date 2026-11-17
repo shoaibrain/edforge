@@ -21,6 +21,7 @@ import { runAsJob } from '../common/job-scope';
 import { GuardianUnlinkedConsumer, isGuardianUnlinkedEvent, type UnlinkedOutcome } from './guardian-unlinked.consumer';
 import { isPortalAccessChangedEvent, PortalAccessChangedConsumer, type AccessChangeOutcome } from './portal-access-changed.consumer';
 import { IdentityOutbox } from '../common/services/identity-outbox';
+import { USER_EMAIL_CHANGED, UserEmailChangedPublisher } from '../users/email-change';
 import { AuthService } from '../auth/auth.service';
 import { StaffAccountEffects } from '../staff/staff-account-effects';
 import { StaffStatusEventPublisher } from '../staff/staff-status-event';
@@ -69,13 +70,18 @@ export function createIdentityJobsHandler(deps: JobsDeps) {
     const app = await deps.getApp();
     const ddb = app.get(DynamoDBClientService, { strict: false });
     const effects = new StaffAccountEffects(ddb, app.get(UsersService, { strict: false }), app.get(AuthService, { strict: false }));
-    const counts = await new IdentityOutbox(ddb).sweep(staffLifecycleOutboxHandlers({
-      effects: () => effects,
-      lifecycle: () => app.get(StaffLifecycleService, { strict: false }),
-      events: new StaffStatusEventPublisher(env),
-      run: runAsJob,
-      contextFor: (tenantId, actorUserId) => ({ tenantId, userId: actorUserId, email: '', globalRole: 'TenantAdmin', jwtToken: '' }),
-    }));
+    const emailChanged = new UserEmailChangedPublisher(env);
+    const counts = await new IdentityOutbox(ddb).sweep({
+      ...staffLifecycleOutboxHandlers({
+        effects: () => effects,
+        lifecycle: () => app.get(StaffLifecycleService, { strict: false }),
+        events: new StaffStatusEventPublisher(env),
+        run: runAsJob,
+        contextFor: (tenantId, actorUserId) => ({ tenantId, userId: actorUserId, email: '', globalRole: 'TenantAdmin', jwtToken: '' }),
+      }),
+      // CORE-13.B08 — a Cognito email change, on to academics' guardian copies.
+      [USER_EMAIL_CHANGED]: async (item) => { await emailChanged.handle(item); },
+    });
     logger.log({ action: 'identity_job.outbox_sweep', ...counts });
     return counts;
   }

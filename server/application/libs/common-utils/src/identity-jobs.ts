@@ -102,3 +102,20 @@ export interface PortalAccessChangedDetail extends Record<string, unknown> {
   remainingLinkedStudentsAtFromSchool: number;
   signature: string;
 }
+
+/**
+ * CORE-13.B08 (DATA-13) — identity → academics: a user's sign-in email
+ * changed in Cognito; academics updates the guardian copies linked to the
+ * user. Signed with the shared job key (`signDetail`).
+ */
+export const IDENTITY_EVENT_SOURCE = 'edforge.identity-service';
+export const USER_EMAIL_CHANGED_DETAIL_TYPE = 'UserEmailChanged';
+
+export interface UserEmailChangedDetail extends Record<string, unknown> {
+  eventType: typeof USER_EMAIL_CHANGED_DETAIL_TYPE;
+  timestamp: string;
+  tenantId: string;
+  userId: string;
+  email: string;
+  signature: string;
+}
