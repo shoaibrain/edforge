@@ -1,4 +1,4 @@
-import { createStudentDtoToEntity, updateStudentDtoToEntity, studentEntityToDto, studentEntityToListItemDto } from './student.mapper';
+import { createStudentDtoToEntity, updateStudentDtoToEntity, studentEntityToDto, studentEntityToListItemDto, studentListItemForRole } from './student.mapper';
 import type { CreateStudentDto, GuardianDto } from '@aibrains/shared-types';
 import type { Student } from '../entities/student.entity';
 
@@ -593,3 +593,43 @@ describe('mapGuardianDtoToEntity — a guardian address is mapped by the same fu
     });
   });
 });
+
+describe('studentListItemForRole — POL-13 list projection (CORE-2.B03)', () => {
+  const entity = {
+    tenantId: 't-1',
+    entityKey: 'STUDENT#s-1',
+    entityType: 'STUDENT',
+    studentId: 's-1',
+    studentNumber: 'TST-2026-00001',
+    firstName: 'Aachal',
+    lastName: 'Mandal',
+    dateOfBirth: '2015-01-01',
+    gender: 'female',
+    primarySchoolId: 'school-1',
+    currentGradeLevel: '1',
+    status: 'active',
+    guardians: [],
+    medicalInfo: { allergies: ['peanuts'] },
+    disabilities: [{ disabilityType: 'hearing' }],
+    accommodations: ['front row'],
+    specialPrograms: ['IEP'],
+    notes: 'sensitive note',
+    gsi1pk: 'x',
+    gsi1sk: 'y',
+  } as unknown as Student;
+  const SENSITIVE = ['medicalInfo', 'disabilities', 'accommodations', 'specialPrograms', 'notes'];
+
+  it('a Teacher gets the list item without medical, disability, programme or notes fields', () => {
+    const item = studentListItemForRole(entity, 'Teacher') as Record<string, unknown>;
+    for (const f of SENSITIVE) expect(item[f]).toBeUndefined();
+    expect(item).toMatchObject({ studentId: 's-1', firstName: 'Aachal', currentGradeLevel: '1' });
+  });
+
+  it.each(['TenantAdmin', 'Principal', 'VicePrincipal', 'Counselor', 'Nurse', 'Accountant', 'Staff', 'Linked', 'Parent', 'Student', undefined])(
+    '%s keeps today\'s list item (POL-13 option A narrows Teachers only)',
+    (role) => {
+      expect(studentListItemForRole(entity, role)).toEqual(studentEntityToListItemDto(entity));
+    },
+  );
+});
+
