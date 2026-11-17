@@ -23,10 +23,13 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { Enrollment } from '../common/entities/enrollment.entity';
 import { RequestContext } from '../common/entities/base.entity';
 import { enrollmentEntityToDto } from '../common/mappers/enrollment.mapper';
+import { assertStudentAtGuardSchool } from './student-school-binding';
 import type { EnrollmentResponseDto } from '@aibrains/shared-types';
 
 export interface StudentTimelineParams {
   studentId: string;
+  /** The school PermissionGuard authorised against (`?schoolId=`). */
+  schoolId?: string;
   fromAyId?: string;
   toAyId?: string;
   limit?: number;
@@ -68,6 +71,7 @@ export class StudentTimelineService {
     this.logger.debug(
       `getTimeline: entry studentId=${studentId} fromAyId=${fromAyId ?? '*'} toAyId=${toAyId ?? '*'} limit=${limit}`,
     );
+    await assertStudentAtGuardSchool(this.dynamoDBClient, context, studentId, params.schoolId, 'timeline', this.logger);
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
