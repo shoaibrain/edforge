@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import { DataScopeService, DataScope } from './data-scope.service';
 import { IdentityClientService } from './identity-client.service';
 import { DynamoDBClientService } from './dynamodb-client.service';
@@ -233,16 +233,11 @@ describe('DataScopeService', () => {
       ).rejects.toThrow(ForbiddenException);
     });
 
-    it('should return empty Teacher scope when resolveTeacherScope DynamoDB fails', async () => {
+    it('a Teacher scope DynamoDB failure is 503, never an empty or school-wide scope (CORE-5.B06)', async () => {
       identityClient.getUserRole.mockResolvedValue({ role: 'Teacher', staffId: 'staff-1' });
       dynamoDBClient.getClient.mockRejectedValue(new Error('DynamoDB error'));
 
-      const scope = await service.resolveScope('user-1', 'school-1', baseContext);
-      // Teacher DynamoDB failure → empty scope, NOT school-wide
-      expect(scope.type).toBe('section');
-      expect(scope.role).toBe('Teacher');
-      expect(scope.sectionIds).toEqual([]);
-      expect(scope.studentIds).toEqual([]);
+      await expect(service.resolveScope('user-1', 'school-1', baseContext)).rejects.toThrow(ServiceUnavailableException);
     });
 
     it('should return school scope on error when DATA_SCOPE_FAIL_CLOSED=false', async () => {

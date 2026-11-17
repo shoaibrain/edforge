@@ -21,9 +21,9 @@
  * Set DATA_SCOPE_FAIL_CLOSED=false to opt out (not recommended for production).
  */
 
-import { BadRequestException, Injectable, Logger, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { flag } from '@app/common-utils';
+import { flag, recordCoreMetric } from '@app/common-utils';
 import { IdentityClientService } from './identity-client.service';
 import { DynamoDBClientService } from './dynamodb-client.service';
 import { RequestContext, GSIKeyBuilder, EntityKeyBuilder } from '../entities';
@@ -177,8 +177,9 @@ export class DataScopeService {
       this.cacheScope(cacheKey, scope);
       return scope;
     } catch (error: any) {
-      // Re-throw ForbiddenException directly (from null-role or inner scope checks)
-      if (error instanceof ForbiddenException) {
+      // Re-throw ForbiddenException directly (from null-role or inner scope checks),
+      // and a scope read that could not finish (CORE-5.B06) as the 503 it is.
+      if (error instanceof ForbiddenException || error instanceof ServiceUnavailableException) {
         throw error;
       }
 
@@ -225,7 +226,7 @@ export class DataScopeService {
    * is also a Parent gets their children, not the school. Links are by user
    * id only, never by email.
    *
-   * Fail-closed: on any error, an empty student scope.
+   * A failed read is 503 SCOPE_UNAVAILABLE (CORE-5.B06).
    */
   async resolveLinkedScope(
     userId: string,
@@ -262,8 +263,7 @@ export class DataScopeService {
 
       return { type: 'student', schoolId, studentIds: [...studentIds], role: 'Linked' };
     } catch (error: any) {
-      this.logger.error(`Linked scope resolution failed for ${userId}: ${error.message}`);
-      return { type: 'student', schoolId, studentIds: [], role: 'Linked' };
+      throw this.scopeUnavailable('Linked', userId, error);
     }
   }
 
@@ -271,7 +271,7 @@ export class DataScopeService {
    * Resolve a teacher's section scope by looking up their assigned sections
    * and the students enrolled in those sections.
    *
-   * Fail-closed: if DynamoDB queries fail, returns empty scope (not school-wide).
+   * A failed read is 503 SCOPE_UNAVAILABLE (CORE-5.B06), never school-wide or empty.
    */
   private async resolveTeacherScope(
     staffId: string,
@@ -338,12 +338,9 @@ export class DataScopeService {
         role: 'Teacher',
       };
     } catch (error: any) {
-      // Fail-closed for Teachers: empty scope, NOT school-wide
-      this.logger.error(`Teacher scope resolution failed for ${staffId}: ${error.message}`);
-      return { type: 'section', schoolId, sectionIds: [], studentIds: [], role: 'Teacher' };
+      throw this.scopeUnavailable('Teacher', staffId, error);
     }
   }
-
   /**
    * A parent's children at the school. With `guardianLinkIndexRead` on
    * (CORE-5.B05, GP-04) they come from the parent's own `GUARDIAN_LINK#{userId}#`
@@ -351,7 +348,7 @@ export class DataScopeService {
    * this school and still names the user as a guardian. Off,
    * every page of the school roster is read and filtered as before.
    *
-   * Fail-closed: if resolution fails, returns empty student scope.
+   * A failed read is 503 SCOPE_UNAVAILABLE (CORE-5.B06).
    */
   private async resolveParentScope(
     userId: string,
@@ -372,9 +369,7 @@ export class DataScopeService {
 
       return { type: 'student', schoolId, studentIds, role: 'Parent' };
     } catch (error: any) {
-      // Fail-closed: empty scope
-      this.logger.error(`Parent scope resolution failed for ${userId}: ${error.message}`);
-      return { type: 'student', schoolId, studentIds: [], role: 'Parent' };
+      throw this.scopeUnavailable('Parent', userId, error);
     }
   }
 
@@ -432,7 +427,7 @@ export class DataScopeService {
    *   1. portalUserId === userId (direct link set during portal provisioning)
    *   2. email match, only for records with no portalUserId (counted)
    *
-   * Fail-closed: if resolution fails, returns empty student scope.
+   * A failed read is 503 SCOPE_UNAVAILABLE (CORE-5.B06).
    */
   private async resolveStudentScope(
     userId: string,
@@ -473,10 +468,19 @@ export class DataScopeService {
 
       return { type: 'student', schoolId, studentIds, role: 'Student' };
     } catch (error: any) {
-      // Fail-closed: empty scope
-      this.logger.error(`Student scope resolution failed for ${userId}: ${error.message}`);
-      return { type: 'student', schoolId, studentIds: [], role: 'Student' };
+      throw this.scopeUnavailable('Student', userId, error);
     }
+  }
+
+  /**
+   * CORE-5.B06 (GP-01 rank 6) — a scope read that fails is a 503, never an
+   * empty scope: an empty list told a parent they had no children and a
+   * teacher they had no class, while the store was only unavailable.
+   */
+  private scopeUnavailable(role: string, subjectId: string, error: { message?: string }): ServiceUnavailableException {
+    this.logger.error(`${role} scope resolution failed for ${subjectId}: ${error?.message}`);
+    recordCoreMetric('ScopeUnavailable', { service: 'academics', role });
+    return new ServiceUnavailableException({ code: 'SCOPE_UNAVAILABLE', message: 'Unable to resolve data scope right now; try again' });
   }
 
   /**
