@@ -1,7 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'crypto';
 import { BadRequestException, CallHandler, ExecutionContext, Injectable, NestInterceptor } from '@nestjs/common';
 import { map, type Observable } from 'rxjs';
-import { recordCoreMetric } from './flag-enforcement';
 
 /**
  * CORE-13.B09 (SEC-18) — pagination cursors leave the API opaque. Inside, a
@@ -10,6 +9,7 @@ import { recordCoreMetric } from './flag-enforcement';
  * (AES-256-GCM: confidential and tamper-evident, the integrity an HMAC would
  * give) bound to the caller's tenant, so it carries no readable tenant or
  * key, a changed cursor is a 400, and another tenant's cursor does not open.
+ * CORE-13.B10 — a raw cursor is a 400 too.
  */
 const PREFIX = 'c1.';
 /** Query parameters that carry a cursor in. */
@@ -48,19 +48,9 @@ export function openCursor(sealed: string, tenantId: string, secret: string): st
   }
 }
 
-export interface CursorPolicy {
-  secret: string | undefined;
-  /** CORE-13.B09: raw cursors are still accepted for one release (13.B10 turns this off). */
-  acceptRaw: boolean;
-}
-
-/** An incoming cursor as the service reads it: opened when sealed, passed through when raw and still accepted. */
-export function inboundCursor(value: string, tenantId: string, policy: CursorPolicy): string {
-  if (!policy.secret) return value;
-  if (isSealedCursor(value)) return openCursor(value, tenantId, policy.secret);
-  if (!policy.acceptRaw) throw invalidCursorError();
-  recordCoreMetric('RawCursorAccepted', { Service: process.env.SERVICE_NAME ?? 'unknown' });
-  return value;
+/** An incoming cursor as the service reads it: opened (anything but a sealed cursor is a 400); unchanged with no key. */
+export function inboundCursor(value: string, tenantId: string, secret: string | undefined): string {
+  return secret ? openCursor(value, tenantId, secret) : value;
 }
 
 /** A response body with its cursor fields sealed (top level, as every list response carries them). */
@@ -82,20 +72,20 @@ export function sealResponseCursors<T>(body: T, tenantId: string, secret: string
 @Injectable()
 export class OpaqueCursorInterceptor implements NestInterceptor {
   /** The key comes from `CURSOR_KEY`; without it (local runs) cursors pass through as they are. */
-  protected policy(): CursorPolicy {
-    return { secret: process.env.CURSOR_KEY, acceptRaw: true };
+  protected secret(): string | undefined {
+    return process.env.CURSOR_KEY;
   }
 
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     if (context.getType() !== 'http') return next.handle();
     const req = context.switchToHttp().getRequest<{ query?: Record<string, unknown>; user?: { tenantId?: string } }>();
     const tenantId = req.user?.tenantId;
-    const policy = this.policy();
-    if (!tenantId || !policy.secret) return next.handle();
+    const secret = this.secret();
+    if (!tenantId || !secret) return next.handle();
     for (const param of CURSOR_PARAMS) {
       const v = req.query?.[param];
-      if (typeof v === 'string' && v) req.query![param] = inboundCursor(v, tenantId, policy);
+      if (typeof v === 'string' && v) req.query![param] = inboundCursor(v, tenantId, secret);
     }
-    return next.handle().pipe(map((body) => sealResponseCursors(body, tenantId, policy.secret)));
+    return next.handle().pipe(map((body) => sealResponseCursors(body, tenantId, secret)));
   }
 }

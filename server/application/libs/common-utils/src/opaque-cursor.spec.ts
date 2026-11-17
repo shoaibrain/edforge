@@ -1,7 +1,7 @@
 /**
  * CORE-13.B09 (SEC-18) — cursors leave the API sealed: no readable tenant or
  * key, a changed or another tenant's cursor is 400, a sealed cursor round-
- * trips to the internal one, and raw cursors are still accepted this release.
+ * trips to the internal one; CORE-13.B10 — a raw cursor is a 400.
  */
 import { BadRequestException, type CallHandler, type ExecutionContext } from '@nestjs/common';
 import { lastValueFrom, of } from 'rxjs';
@@ -37,12 +37,13 @@ describe('opaque cursors (CORE-13.B09)', () => {
     expect(() => openCursor(sealed, 'tenant-a', 'other-secret')).toThrow(BadRequestException);
   });
 
-  it('inbound: sealed is opened; raw passes this release; with no key everything passes', () => {
+  it('inbound: sealed is opened; a raw cursor is a 400 (CORE-13.B10); with no key everything passes', () => {
     const sealed = sealCursor(raw, 'tenant-a', SECRET);
-    expect(inboundCursor(sealed, 'tenant-a', { secret: SECRET, acceptRaw: true })).toBe(raw);
-    expect(inboundCursor(raw, 'tenant-a', { secret: SECRET, acceptRaw: true })).toBe(raw);
-    expect(() => inboundCursor(raw, 'tenant-a', { secret: SECRET, acceptRaw: false })).toThrow(BadRequestException);
-    expect(inboundCursor(sealed, 'tenant-a', { secret: undefined, acceptRaw: true })).toBe(sealed);
+    expect(inboundCursor(sealed, 'tenant-a', SECRET)).toBe(raw);
+    const err = (() => { try { inboundCursor(raw, 'tenant-a', SECRET); } catch (e) { return e; } })() as BadRequestException;
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect(err.getResponse()).toMatchObject({ code: 'INVALID_CURSOR' });
+    expect(inboundCursor(sealed, 'tenant-a', undefined)).toBe(sealed);
   });
 
   it('outbound: lastEvaluatedKey and nextCursor are sealed; other fields, empty values and non-objects are left alone', () => {
@@ -74,6 +75,14 @@ describe('OpaqueCursorInterceptor (CORE-13.B09)', () => {
     expect(openCursor(out.lastEvaluatedKey, 'tenant-a', SECRET)).toBe(raw);
   });
 
+  it('CORE-13.B10: a raw incoming cursor is a 400 before the handler runs', async () => {
+    process.env.CURSOR_KEY = SECRET;
+    const ctx = { getType: () => 'http', switchToHttp: () => ({ getRequest: () => ({ query: { cursor: raw }, user: { tenantId: 'tenant-a' } }) }) } as unknown as ExecutionContext;
+    const handle = jest.fn();
+    expect(() => new OpaqueCursorInterceptor().intercept(ctx, { handle })).toThrow(BadRequestException);
+    expect(handle).not.toHaveBeenCalled();
+  });
+
   it('a tampered incoming cursor is a 400 before the handler runs', async () => {
     process.env.CURSOR_KEY = SECRET;
     const ctx = { getType: () => 'http', switchToHttp: () => ({ getRequest: () => ({ query: { lastEvaluatedKey: 'c1.AAAA' }, user: { tenantId: 'tenant-a' } }) }) } as unknown as ExecutionContext;
@@ -85,6 +94,7 @@ describe('OpaqueCursorInterceptor (CORE-13.B09)', () => {
   it('no authenticated tenant, or no key: the request and response pass unchanged', async () => {
     process.env.CURSOR_KEY = SECRET;
     const noTenant = await run({ query: { cursor: raw } }, { lastEvaluatedKey: raw });
+    expect(noTenant.seenQuery).toEqual({ cursor: raw });
     expect(noTenant.out.lastEvaluatedKey).toBe(raw);
     delete process.env.CURSOR_KEY;
     const noKey = await run({ query: { cursor: raw }, user: { tenantId: 'tenant-a' } }, { lastEvaluatedKey: raw });
