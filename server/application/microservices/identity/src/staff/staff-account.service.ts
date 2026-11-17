@@ -1,14 +1,16 @@
-import { ConflictException, Inject, Injectable, Logger, forwardRef } from '@nestjs/common';
+import { ConflictException, Inject, Injectable, Logger, NotFoundException, forwardRef } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import type { CreateStaffWithUserDto, StaffResponseDto, StaffWithUserResponseDto } from '@aibrains/shared-types';
+import type { CreateStaffAccountDto, CreateStaffWithUserDto, StaffAccountResultDto, StaffResponseDto, StaffWithUserResponseDto } from '@aibrains/shared-types';
 import { maskEmail } from '@app/logger';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
-import { StaffKeyBuilder, type StaffRole } from '../common/entities/staff.entity';
+import { StaffKeyBuilder, type Staff, type StaffRole } from '../common/entities/staff.entity';
 import type { User } from '../common/entities/user.entity';
 import { RoleSyncService } from '../roles/role-sync.service';
 import { UsersService } from '../users/users.service';
 import { StaffService } from './staff.service';
+import { assertAssignable } from './staff-assignment.service';
+import { accessStatusOf } from './staff-access-status';
 
 interface AssignmentRow {
   schoolId: string;
@@ -59,7 +61,40 @@ export class StaffAccountService {
     return { staff: { ...staff, userId }, userId, userCreated: true };
   }
 
-  private async createUser(dto: CreateStaffWithUserDto, email: string, context: RequestContext): Promise<string> {
+  /**
+   * CORE-7.B02 (LC-08) — give an existing staff member a login. A user of
+   * this tenant with the staff member's email is linked (unless it backs
+   * other staff); otherwise a TenantUser is created and invited. Refused for
+   * a staff member who already has one (409 STAFF_ALREADY_HAS_LOGIN), or who
+   * is not employed (409 STAFF_NOT_ACTIVE).
+   */
+  async giveLogin(staffId: string, dto: CreateStaffAccountDto, context: RequestContext): Promise<StaffAccountResultDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const staff = await this.dynamoDBClient.getItem<Staff>(client, context.tenantId, StaffKeyBuilder.staff(staffId));
+    if (!staff) throw new NotFoundException('Staff member not found');
+    if (staff.userId) throw new ConflictException({ code: 'STAFF_ALREADY_HAS_LOGIN', message: 'This staff member already has a login' });
+    assertAssignable(staff);
+
+    const email = staff.email.toLowerCase();
+    const existing = await this.userByEmail(client, email, context);
+    if (existing?.staffId && existing.staffId !== staffId) {
+      throw new ConflictException({ code: 'USER_LINKED_TO_OTHER_STAFF', message: `${maskEmail(email)} already signs in as another staff member` });
+    }
+    const userId = existing?.userId
+      ?? await this.createUser({ firstName: staff.firstName, lastSurname: staff.lastSurname, globalRole: 'TenantUser', temporaryPassword: dto.temporaryPassword }, email, context);
+    await this.link(client, staffId, userId, context);
+    await this.syncActiveAssignments(client, staff, userId, context);
+
+    const outcome = existing ? 'linked' : 'created';
+    this.logger.log({ action: 'staff_account.login_given', outcome });
+    return { staffId, userId, outcome, accessStatus: existing ? accessStatusOf(existing) : 'invited' };
+  }
+
+  private async createUser(
+    dto: Pick<CreateStaffWithUserDto, 'firstName' | 'lastSurname' | 'globalRole' | 'temporaryPassword'>,
+    email: string,
+    context: RequestContext,
+  ): Promise<string> {
     try {
       const user = await this.usersService.createUser(
         { email, firstName: dto.firstName, lastName: dto.lastSurname, globalRole: dto.globalRole, temporaryPassword: dto.temporaryPassword } as never,
