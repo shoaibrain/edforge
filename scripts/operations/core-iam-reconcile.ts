@@ -130,6 +130,14 @@ export type FindingCode =
 
 export const INFORMATIONAL: ReadonlySet<FindingCode> = new Set(['R12_TENANT_ADMIN']);
 
+/** Every check, in report order (CORE-10.B05 publishes one metric per code). */
+export const FINDING_CODES: readonly FindingCode[] = [
+  'R1_GROUP_MEMBER_WITHOUT_USER', 'R1_USER_NOT_IN_GROUP', 'R2_PENDING_AFTER_SIGN_IN', 'R3_ACTIVE_ROLE_ENDED_STAFF',
+  'R4_STAFF_USER_LINK_MISMATCH', 'R4_USER_BACKS_MULTIPLE_STAFF', 'R5_PORTAL_FLAG_WITHOUT_LINK',
+  'R5_LINK_WITHOUT_USER', 'R5_LINK_TO_OTHER_TENANT_USER', 'R5_USER_NOT_PARENT_AT_SCHOOL',
+  'R6_ENDED_STAFF_LOGIN_ENABLED', 'R12_TENANT_ADMIN',
+];
+
 export interface Finding {
   code: FindingCode;
   tenantId: string;
@@ -271,13 +279,7 @@ export function reconcile(input: ReconcileInput): ReconcileResult {
 
 /** Identifier-free summary lines, safe to paste into a PR. */
 export function summarize(res: ReconcileResult): string[] {
-  const codes: FindingCode[] = [
-    'R1_GROUP_MEMBER_WITHOUT_USER', 'R1_USER_NOT_IN_GROUP', 'R2_PENDING_AFTER_SIGN_IN', 'R3_ACTIVE_ROLE_ENDED_STAFF',
-    'R4_STAFF_USER_LINK_MISMATCH', 'R4_USER_BACKS_MULTIPLE_STAFF', 'R5_PORTAL_FLAG_WITHOUT_LINK',
-    'R5_LINK_WITHOUT_USER', 'R5_LINK_TO_OTHER_TENANT_USER', 'R5_USER_NOT_PARENT_AT_SCHOOL',
-    'R6_ENDED_STAFF_LOGIN_ENABLED', 'R12_TENANT_ADMIN',
-  ];
-  const lines = codes.map((c) => `${c}=${res.counts[c] ?? 0}${INFORMATIONAL.has(c) ? ' (informational)' : ''}`);
+  const lines = FINDING_CODES.map((c) => `${c}=${res.counts[c] ?? 0}${INFORMATIONAL.has(c) ? ' (informational)' : ''}`);
   const r12 = res.findings.filter((f) => f.code === 'R12_TENANT_ADMIN');
   if (r12.length) {
     const by: Record<string, number> = {};
@@ -343,7 +345,7 @@ export function parseArgs(argv: string[]): Args {
   return { identityTable, academicsTable, region, tenant, userPoolId: get('--user-pool-id'), csv: get('--csv') };
 }
 
-async function queryEntity<T>(doc: DynamoDBDocumentClient, table: string, tenantId: string, entityType: string): Promise<T[]> {
+export async function queryEntity<T>(doc: DynamoDBDocumentClient, table: string, tenantId: string, entityType: string): Promise<T[]> {
   const out: T[] = [];
   let startKey: Record<string, unknown> | undefined;
   do {
@@ -365,7 +367,7 @@ export function cognitoMember(u: UserType): CognitoMember | undefined {
   return sub ? { sub, enabled: u.Enabled !== false } : undefined;
 }
 
-async function loadCognitoMembers(client: CognitoIdentityProviderClient, userPoolId: string, groupName: string): Promise<CognitoMember[]> {
+export async function loadCognitoMembers(client: CognitoIdentityProviderClient, userPoolId: string, groupName: string): Promise<CognitoMember[]> {
   const out: CognitoMember[] = [];
   let token: string | undefined;
   do {
@@ -386,7 +388,7 @@ export function linkedUserIdsOutsideTenant(students: StudentRow[], users: UserRo
 }
 
 /** Each id's Cognito `custom:tenantId`, or null when the pool has no user with that sub. */
-async function lookUpInPool(client: CognitoIdentityProviderClient, userPoolId: string, subs: string[]): Promise<Record<string, string | null>> {
+export async function lookUpInPool(client: CognitoIdentityProviderClient, userPoolId: string, subs: string[]): Promise<Record<string, string | null>> {
   const out: Record<string, string | null> = {};
   for (const sub of subs) {
     if (!/^[A-Za-z0-9-]+$/.test(sub)) { out[sub] = null; continue; }
