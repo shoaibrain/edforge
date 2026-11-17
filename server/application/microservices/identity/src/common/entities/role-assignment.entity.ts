@@ -46,9 +46,8 @@ export interface RoleAssignment extends BaseEntity {
 
   /**
    * Why each role is held (CORE-4.B01, LC-05): one grant per role and source.
-   * Access is still decided by `role` / `roles[]`; under flag `grantsWrite`
-   * the writers keep these current and, at `on`, derive `roles[]` from them.
-   * Absent on rows written before grants — `effectiveGrants` reads those.
+   * Access is decided by `role` / `roles[]`, which every writer derives from
+   * these. Absent on rows written before grants — `effectiveGrants` reads those.
    */
   grants?: RoleGrant[];
   

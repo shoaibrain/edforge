@@ -1,8 +1,7 @@
 /**
- * CORE-4.B02 (LC-05): role sync under flag `grantsWrite` (off · dual · on).
- * `off` writes as before; `dual` writes as before and keeps grants[] current;
- * `on` derives role/roles[] from the grants, so ending a staff assignment
- * leaves a guardian's Parent role.
+ * CORE-4.B02 (LC-05): role sync derives role/roles[] from the grants, so
+ * ending a staff assignment leaves a guardian's Parent role. The
+ * `grantsWrite` flag that staged it was removed in CORE-5.B99.
  */
 import { RoleSyncService } from './role-sync.service';
 import { MemoryRoleTable } from './memory-role-table.fixture';
@@ -19,11 +18,6 @@ class MemoryTable extends MemoryRoleTable {
     return super.row(T, KEY);
   }
 }
-
-const withFlag = (mode?: string) => {
-  if (mode === undefined) delete process.env.CORE_FLAGS_JSON;
-  else process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { grantsWrite: mode } });
-};
 
 const AT = '2026-01-01T00:00:00.000Z';
 const guardian: RoleGrant = { role: 'Parent', source: 'guardian', sourceId: 'link-1', grantedBy: 'admin-0', grantedAt: AT };
@@ -42,54 +36,7 @@ const state = (r: RoleAssignment) => ({
   grants: (r.grants ?? []).map((g) => `${g.role}:${g.source}`).sort(),
 });
 
-afterEach(() => withFlag(undefined));
-
-describe('role sync, grantsWrite off (CORE-4.B02)', () => {
-  it.each([undefined, 'off'])('flag %s: writes as before and never touches grants', async (mode) => {
-    withFlag(mode);
-    const table = new MemoryTable();
-    const sync = new RoleSyncService(table as never);
-    await sync.syncRoleAssignment(U, S, 'teacher', ctx, 'staff-1');
-    expect(table.row()).toMatchObject({ role: 'Teacher', roles: ['Teacher'], isActive: true });
-    expect(table.row().grants).toBeUndefined();
-    await sync.syncRoleAssignment(U, S, 'principal', ctx, 'staff-1');
-    expect(table.row()).toMatchObject({ role: 'Principal', previousRole: 'Teacher' });
-    await sync.deactivateRoleAssignment(U, S, 'staff_assignment_ended', ctx);
-    expect(table.row().isActive).toBe(false);
-    expect(table.row().grants).toBeUndefined();
-  });
-});
-
-describe('role sync, grantsWrite dual (CORE-4.B02)', () => {
-  beforeEach(() => withFlag('dual'));
-
-  it('a new staff row carries its staff grant', async () => {
-    const table = new MemoryTable();
-    await new RoleSyncService(table as never).syncRoleAssignment(U, S, 'teacher', ctx, 'staff-1');
-    expect(table.row().grants).toEqual([expect.objectContaining({ role: 'Teacher', source: 'staff', sourceId: 'staff-1', grantedBy: 'admin-1' })]);
-  });
-
-  it('writes role the old way, and records in grants what on would keep', async () => {
-    const table = new MemoryTable();
-    seed(table, { grants: [guardian] });
-    const sync = new RoleSyncService(table as never);
-    await sync.syncRoleAssignment(U, S, 'teacher', ctx, 'staff-1');
-    expect(state(table.row())).toEqual({ isActive: true, role: 'Teacher', roles: ['Parent'], grants: ['Parent:guardian', 'Teacher:staff'] });
-    await sync.deactivateRoleAssignment(U, S, 'staff_assignment_ended', ctx);
-    expect(state(table.row())).toEqual({ isActive: false, role: 'Teacher', roles: ['Parent'], grants: ['Parent:guardian'] });
-  });
-
-  it('an unchanged role still turns a legacy row\'s grants into a staff grant', async () => {
-    const table = new MemoryTable();
-    seed(table, { role: 'Teacher', roles: ['Teacher'] });
-    await new RoleSyncService(table as never).syncRoleAssignment(U, S, 'teacher', ctx, 'staff-1');
-    expect(state(table.row()).grants).toEqual(['Teacher:staff']);
-  });
-});
-
-describe('role sync, grantsWrite on (CORE-4.B02)', () => {
-  beforeEach(() => withFlag('on'));
-
+describe('role sync from grants (CORE-4.B02)', () => {
   it('a Parent who becomes a Teacher keeps Parent; Teacher is primary', async () => {
     const table = new MemoryTable();
     seed(table, { grants: [guardian] });
@@ -150,28 +97,16 @@ describe('role sync, grantsWrite on (CORE-4.B02)', () => {
   });
 });
 
-describe('on → dual → on is consistent (CORE-4.B02)', () => {
-  async function run(modes: string[]) {
-    const table = new MemoryTable();
-    seed(table, { grants: [guardian] });
-    const sync = new RoleSyncService(table as never);
-    const ops = [
-      () => sync.syncRoleAssignment(U, S, 'teacher', ctx, 'staff-1'),
-      () => sync.syncRoleAssignment(U, S, 'principal', ctx, 'staff-1'),
-      () => sync.deactivateRoleAssignment(U, S, 'staff_assignment_ended', ctx),
-      () => sync.syncRoleAssignment(U, S, 'teacher', ctx, 'staff-1'),
-    ];
-    for (const [i, op] of ops.entries()) {
-      withFlag(modes[i]);
-      await op();
-    }
-    return state(table.row());
-  }
+describe('the grantsWrite flag is gone (CORE-5.B99)', () => {
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
 
-  it('ends in the same row as running every step under on', async () => {
-    const allOn = await run(['on', 'on', 'on', 'on']);
-    expect(allOn).toEqual({ isActive: true, role: 'Teacher', roles: ['Teacher', 'Parent'], grants: ['Parent:guardian', 'Teacher:staff'] });
-    expect(await run(['on', 'dual', 'dual', 'on'])).toEqual(allOn);
-    expect(await run(['on', 'dual', 'on', 'on'])).toEqual(allOn);
+  it('a leftover off or dual value changes nothing: the row is still written from its grants', async () => {
+    for (const mode of ['off', 'dual']) {
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { grantsWrite: mode } });
+      const table = new MemoryTable();
+      seed(table, { grants: [guardian] });
+      await new RoleSyncService(table as never).syncRoleAssignment(U, S, 'teacher', ctx, 'staff-1');
+      expect(state(table.row())).toEqual({ isActive: true, role: 'Teacher', roles: ['Teacher', 'Parent'], grants: ['Parent:guardian', 'Teacher:staff'] });
+    }
   });
 });

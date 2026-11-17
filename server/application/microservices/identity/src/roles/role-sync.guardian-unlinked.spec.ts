@@ -18,11 +18,6 @@ const admin = { tenantId: T, userId: 'admin-1', email: '', globalRole: 'TenantAd
 const system = { tenantId: T, userId: 'system:guardian-unlinked', email: '', globalRole: 'TenantUser', jwtToken: '' } as never;
 const later = () => new Date(Date.now() + 1000).toISOString();
 
-const withFlag = (mode?: string) => {
-  if (mode === undefined) delete process.env.CORE_FLAGS_JSON;
-  else process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { grantsWrite: mode } });
-};
-
 function setup() {
   const table = new MemoryRoleTable();
   const audit = () => [...table.rows.values()].filter((r) => String(r.entityKey).startsWith('AUDIT#PEOPLE#')) as unknown as PeopleAuditEntry[];
@@ -31,10 +26,7 @@ function setup() {
 
 const grants = (r: RoleAssignment) => (r.grants ?? []).map((g) => `${g.role}:${g.source}:${g.sourceId ?? ''}`).sort();
 
-afterEach(() => withFlag(undefined));
-
-describe('guardian grant ends with the link, grantsWrite on (CORE-5.B15)', () => {
-  beforeEach(() => withFlag('on'));
+describe('guardian grant ends with the link (CORE-5.B15)', () => {
 
   it('two children: unlinking one leaves Parent; unlinking both removes the grant and deactivates the row', async () => {
     const { sync, row, audit } = setup();
@@ -88,19 +80,8 @@ describe('guardian grant ends with the link, grantsWrite on (CORE-5.B15)', () =>
     const { sync } = setup();
     await expect(sync.endGuardianGrant(U, S, 'child-1', 0, later(), system)).resolves.toBe('none');
   });
-});
 
-describe('guardian grant ends with the link, grantsWrite off (CORE-5.B15)', () => {
-  it('a Parent-only row deactivates once no linked child remains; with a child left it stays', async () => {
-    const { sync, row } = setup();
-    await sync.assignSchoolRole(U, S, 'Parent', admin, 'child-1');
-    await expect(sync.endGuardianGrant(U, S, 'child-1', 1, later(), system)).resolves.toBe('kept');
-    expect(row().isActive).toBe(true);
-    await expect(sync.endGuardianGrant(U, S, 'child-1', 0, later(), system)).resolves.toBe('removed');
-    expect(row().isActive).toBe(false);
-  });
-
-  it('a row whose role is not Parent is left alone', async () => {
+  it('a row with no guardian grant is left alone', async () => {
     const { sync, row } = setup();
     await sync.syncRoleAssignment(U, S, 'teacher', admin, 'staff-1');
     await expect(sync.endGuardianGrant(U, S, 'child-1', 0, later(), system)).resolves.toBe('none');

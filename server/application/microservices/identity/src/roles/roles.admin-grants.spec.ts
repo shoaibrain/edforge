@@ -1,7 +1,7 @@
 /**
  * CORE-4.B03 (LC-05): TenantAdmin / Principal role writes record
- * `source: 'admin'` grants under flag `grantsWrite`, and at `on` take
- * role/roles[] from the grants, so an admin change keeps a guardian's Parent.
+ * `source: 'admin'` grants and take role/roles[] from the grants, so an
+ * admin change keeps a guardian's Parent.
  */
 import { RolesService } from './roles.service';
 import { MemoryRoleTable } from './memory-role-table.fixture';
@@ -15,11 +15,6 @@ const AT = '2026-01-01T00:00:00.000Z';
 const admin = { tenantId: T, userId: 'admin-1', email: '', globalRole: 'TenantAdmin', jwtToken: 'j' } as never;
 const guardian: RoleGrant = { role: 'Parent', source: 'guardian', sourceId: 'link-1', grantedBy: 'admin-0', grantedAt: AT };
 const staffTeacher: RoleGrant = { role: 'Teacher', source: 'staff', sourceId: 'staff-1', grantedBy: 'admin-0', grantedAt: AT };
-
-const withFlag = (mode?: string) => {
-  if (mode === undefined) delete process.env.CORE_FLAGS_JSON;
-  else process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { grantsWrite: mode } });
-};
 
 function setup(seed?: Partial<RoleAssignment>) {
   const table = new MemoryRoleTable();
@@ -40,24 +35,7 @@ const state = (r: RoleAssignment) => ({
   grants: (r.grants ?? []).map((g) => `${g.role}:${g.source}`).sort(),
 });
 
-afterEach(() => withFlag(undefined));
-
-describe('admin role writes, grantsWrite off (CORE-4.B03)', () => {
-  it('assign, change and deactivate write as before, with no grants', async () => {
-    withFlag('off');
-    const { roles, row } = setup();
-    await roles.assignRole(U, { schoolId: S, role: 'Teacher' }, admin);
-    await roles.changeRole(U, S, { newRole: 'Counselor' }, admin);
-    expect(state(row())).toEqual({ isActive: true, role: 'Counselor', roles: ['Counselor'], grants: [] });
-    expect(row().grants).toBeUndefined();
-    await roles.deactivateRole(U, S, { reason: 'left' }, admin);
-    expect(row().grants).toBeUndefined();
-  });
-});
-
-describe('admin role writes, grantsWrite dual (CORE-4.B03)', () => {
-  beforeEach(() => withFlag('dual'));
-
+describe('admin role writes carry admin grants (CORE-4.B03)', () => {
   it('a new assignment carries an admin grant', async () => {
     const { roles, row } = setup();
     await roles.assignRole(U, { schoolId: S, role: 'Teacher' }, admin);
@@ -81,9 +59,7 @@ describe('admin role writes, grantsWrite dual (CORE-4.B03)', () => {
   });
 });
 
-describe('admin role writes, grantsWrite on (CORE-4.B03)', () => {
-  beforeEach(() => withFlag('on'));
-
+describe('admin role writes from grants (CORE-4.B03)', () => {
   it('adding a role keeps the staff grant and adds an admin one', async () => {
     const { roles, row } = setup({ grants: [staffTeacher] });
     await roles.assignRole(U, { schoolId: S, role: 'Counselor' }, admin);
