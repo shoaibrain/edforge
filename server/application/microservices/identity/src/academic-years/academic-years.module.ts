@@ -14,6 +14,8 @@ import { InternalApiKeyGuard } from '../common/guards/internal-api-key.guard';
 import { RolesService } from '../roles/roles.service';
 import { CalendarModule } from '../schools/calendar.module';
 
+import { IdentityInternalClaimTenantGuard } from '../common/guards/internal-claim-tenant.guard';
+
 @Module({
   imports: [
     forwardRef(() => CalendarModule),  // AcademicSessionService for grading period validation
@@ -37,6 +39,7 @@ import { CalendarModule } from '../schools/calendar.module';
     // BH-1.4 service-auth — AcademicYearsInternalController is gated by
     // InternalApiKeyGuard (x-internal-api-key) for the finance AY read.
     InternalApiKeyGuard,
+    IdentityInternalClaimTenantGuard,
     RolesService,
   ],
   exports: [AcademicYearsService],

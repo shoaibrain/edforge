@@ -10,6 +10,7 @@ import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { EnrollmentService } from './enrollment.service';
 import { EnrollmentTypesInternalController } from './enrollment-types.internal.controller';
 import { InternalApiKeyGuard } from '../common/guards/internal-api-key.guard';
+import { AcademicsInternalClaimTenantGuard } from '../common/guards/internal-claim-tenant.guard';
 
 const req = {
   headers: { authorization: 'Bearer jwt', 'x-tenant-id': 'tenant-1', 'x-user-id': 'user-1', 'x-user-role': 'Accountant' },
@@ -26,8 +27,8 @@ function makeService(rows: unknown[], lastEvaluatedKey?: string, item: unknown =
 }
 
 describe('EnrollmentTypesInternalController', () => {
-  it('is guarded by the internal API key only', () => {
-    expect(Reflect.getMetadata(GUARDS_METADATA, EnrollmentTypesInternalController)).toEqual([InternalApiKeyGuard]);
+  it('is guarded by the internal API key, then the verified tenant claim (CORE-3.B10)', () => {
+    expect(Reflect.getMetadata(GUARDS_METADATA, EnrollmentTypesInternalController)).toEqual([InternalApiKeyGuard, AcademicsInternalClaimTenantGuard]);
   });
 
   it('lists the year\'s enrollment types by exact key prefix, with the cursor passed through', async () => {

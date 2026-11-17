@@ -28,11 +28,12 @@ import { Controller, Get, Param, Query, Req, UseGuards } from '@nestjs/common';
 import { Request } from 'express';
 import { AcademicYearsService } from './academic-years.service';
 import { InternalApiKeyGuard } from '../common/guards/internal-api-key.guard';
+import { IdentityInternalClaimTenantGuard } from '../common/guards/internal-claim-tenant.guard';
 import type { AcademicYearListResponseDto } from '@aibrains/shared-types';
 import { RequestContext } from '../common/entities';
 
 @Controller('internal/schools/:schoolId/academic-years')
-@UseGuards(InternalApiKeyGuard)
+@UseGuards(InternalApiKeyGuard, IdentityInternalClaimTenantGuard)
 export class AcademicYearsInternalController {
   constructor(private readonly academicYearsService: AcademicYearsService) {}
 
