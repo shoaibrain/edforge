@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { recordCoreMetric } from './flag-enforcement';
+import { recordIamFailure } from './iam-metrics';
 
 /**
  * Side-effect outbox (Platform Core 5.B00, DATA-02).
@@ -113,7 +113,7 @@ export async function deliverOutboxItem(
     const at = now();
     if (attempts >= OUTBOX_MAX_ATTEMPTS) {
       await store.markDead(item, attempts, at.toISOString(), error);
-      recordCoreMetric('OutboxDeadLettered', { Service: service, Kind: item.kind });
+      recordIamFailure('OutboxDeadLettered', service, { Kind: item.kind });
       return 'dead';
     }
     await store.markRetry(item, attempts, new Date(at.getTime() + outboxBackoffMs(attempts)).toISOString(), error);
@@ -123,6 +123,32 @@ export async function deliverOutboxItem(
   await store.markDelivered(item, at.toISOString());
   recordOutboxAge(service, item.kind, (at.getTime() - Date.parse(item.createdAt)) / 1000);
   return 'delivered';
+}
+
+/**
+ * CORE-10.B03 — `OutboxOverdueSeconds` (dimension `Service`): how long past
+ * its next attempt the most overdue item of a sweep is, 0 when none is due.
+ * A failing item is rescheduled with backoff, so this grows only when items
+ * are not being picked up at all.
+ */
+export function recordOutboxOverdue(service: string, due: ReadonlyArray<Pick<OutboxItem, 'nextAttemptAt'>>, now: Date): void {
+  const oldest = due.reduce<number | undefined>((min, item) => {
+    const t = Date.parse(item.nextAttemptAt);
+    return Number.isFinite(t) && (min === undefined || t < min) ? t : min;
+  }, undefined);
+  const seconds = oldest === undefined ? 0 : Math.max(0, (now.getTime() - oldest) / 1000);
+  try {
+    process.stdout.write(`${JSON.stringify({
+      _aws: {
+        Timestamp: now.getTime(),
+        CloudWatchMetrics: [{ Namespace: 'EdForge/Core', Dimensions: [['Service']], Metrics: [{ Name: 'OutboxOverdueSeconds', Unit: 'Seconds' }] }],
+      },
+      Service: service,
+      OutboxOverdueSeconds: seconds,
+    })}\n`);
+  } catch {
+    // A metric must never fail the sweep.
+  }
 }
 
 /** `OutboxAgeSeconds` as an EMF value metric: how long the item waited before delivery. */

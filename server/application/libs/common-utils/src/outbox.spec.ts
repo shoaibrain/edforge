@@ -78,7 +78,9 @@ describe('outbox (CORE-5.B00)', () => {
     await expect(deliverOutboxItem(store, { K: jest.fn().mockRejectedValue(new Error('gone')) }, 't1', 'OUTBOX#o1', 'academics', () => T0)).resolves.toBe('dead');
     expect(row(item)).toMatchObject({ status: 'dead', attempts: OUTBOX_MAX_ATTEMPTS, lastError: 'gone' });
     expect(row(item).gsi15pk).toBeUndefined();
-    expect(lines.map((l) => JSON.parse(l))).toContainEqual(expect.objectContaining({ OutboxDeadLettered: 1, Kind: 'K' }));
+    const dead = lines.map((l) => JSON.parse(l)).filter((l) => l.OutboxDeadLettered);
+    expect(dead).toEqual([expect.objectContaining({ OutboxDeadLettered: 1, Service: 'academics', Kind: 'K' })]);
+    expect(dead[0]._aws.CloudWatchMetrics[0].Dimensions).toEqual([['Service']]);
   });
 
   it('an item with no handler is retried, not dropped; a missing item is unknown', async () => {

@@ -2,6 +2,7 @@
  * Roles Service - ABAC Role Assignment Management
  */
 
+import { recordIamFailure } from '@app/common-utils';
 import {
   Injectable,
   Logger,
@@ -725,6 +726,7 @@ export class RolesService {
     if (!reason) return;
 
     this.logger.warn(`role ${action} refused: reason=${reason} assigner=${context.userId} target=${targetUserId} schoolId=${schoolId}`);
+    recordIamFailure('DelegationDenied', 'identity', { action, reason });
     throw new ForbiddenException({ code: 'DELEGATION_DENIED', reason, message: `Role ${action} not allowed: ${reason}` });
   }
 

@@ -5,6 +5,7 @@
  */
 import { createAccessHarness, SCHOOL, TENANT } from '../../../../test/access-harness';
 import { RolesService } from './roles.service';
+import { captureEmf } from '../../../../test/emf-capture';
 
 const admin = { tenantId: TENANT, userId: 'tenant-admin', globalRole: 'TenantAdmin', jwtToken: 'admin-jwt' } as never;
 const as = (userId: string) => ({ tenantId: TENANT, userId, globalRole: 'TenantUser', jwtToken: 'jwt' }) as never;
@@ -41,7 +42,14 @@ const HOLES: Array<[string, string, (r: Awaited<ReturnType<typeof world>>) => Pr
 
 describe('delegation guard (CORE-3.B04)', () => {
   it.each(HOLES)('%s is DELEGATION_DENIED (%s)', async (_n, reason, attempt) => {
-    await expect(attempt(await world())).rejects.toMatchObject({ status: 403, response: expect.objectContaining({ code: 'DELEGATION_DENIED', reason }) });
+    const w = await world();
+    const emf = captureEmf();
+    try {
+      await expect(attempt(w)).rejects.toMatchObject({ status: 403, response: expect.objectContaining({ code: 'DELEGATION_DENIED', reason }) });
+      expect(emf.of('DelegationDenied')).toEqual([expect.objectContaining({ Service: 'identity', reason, DelegationDenied: 1 })]);
+    } finally {
+      emf.restore();
+    }
   });
 
   it('a legitimate Principal → Teacher assignment still succeeds', async () => {

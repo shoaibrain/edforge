@@ -4,7 +4,7 @@ import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import {
   GUARDIAN_PROVISION_SCOPE,
   guardianProvisionRoles,
-  recordCoreMetric,
+  recordIamFailure,
   type IdentityJobResult,
   type OutboxItem,
   type ProvisionGuardianPortalJob,
@@ -140,7 +140,7 @@ export class GuardianPortalProvisioner {
     code: string,
     found?: { student: Student; index: number; guardian: Guardian },
   ): Promise<ProvisionOutcome> {
-    recordCoreMetric('GuardianProvisionFailed', { service: 'academics', code });
+    recordIamFailure('GuardianProvisionFailed', 'academics', { code });
     this.logger.warn({ action: 'guardian_provision.failed', code, schoolId: p.schoolId });
     const current = found ?? (await this.guardian(client, tenantId, p));
     if (!current || current.guardian.userId) return 'failed';
