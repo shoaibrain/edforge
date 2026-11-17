@@ -43,6 +43,9 @@ export function accountStatusOf(
 /**
  * CORE-8.B01 (LC-10) — a sign-in: the last-active fields, and a pending
  * account becomes active (once, conditioned on still being pending).
+ * CORE-8.B07 (DATA-04) — only on a USER row that exists: a sign-in racing
+ * the first self-heal must not create a stub row without `entityType`,
+ * email or role. Without one, nothing is written.
  */
 export async function recordSignIn(
   ddb: Pick<DynamoDBClientService, 'updateItem'>,
@@ -59,7 +62,13 @@ export async function recordSignIn(
     values[':ip'] = opts.ipAddress;
   }
   const key = EntityKeyBuilder.user(userId);
-  const user = await ddb.updateItem<User>(client, tenantId, key, `SET ${sets.join(', ')}`, values);
+  let user: User;
+  try {
+    user = await ddb.updateItem<User>(client, tenantId, key, `SET ${sets.join(', ')}`, values, 'attribute_exists(entityType)');
+  } catch (err: unknown) {
+    if ((err as { name?: string }).name === 'ConditionalCheckFailedException') return undefined;
+    throw err;
+  }
   if (user?.status !== 'pending') return user;
   try {
     return await ddb.updateItem<User>(

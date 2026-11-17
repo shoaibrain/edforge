@@ -61,4 +61,23 @@ describe('recordSignIn (CORE-8.B01)', () => {
       .mockRejectedValueOnce(Object.assign(new Error('cc'), { name: 'ConditionalCheckFailedException' }));
     await expect(recordSignIn(table as never, {} as never, T, 'u1', { now: NOW.toISOString() })).resolves.toMatchObject({ status: 'pending' });
   });
+
+  it('CORE-8.B07: a user with no USER row gets no stub row; nothing is written', async () => {
+    const table = new LifecycleTable();
+    await expect(recordSignIn(table as never, {} as never, T, 'ghost', { ipAddress: '203.0.113.9', now: NOW.toISOString() })).resolves.toBeUndefined();
+    expect(table.rows.has(`${T}|USER#ghost`)).toBe(false);
+  });
+
+  it('CORE-8.B07: the update is conditioned on the row existing', async () => {
+    const table = seed('active');
+    const update = jest.spyOn(table, 'updateItem');
+    await recordSignIn(table as never, {} as never, T, 'u1', { now: NOW.toISOString() });
+    expect(update.mock.calls[0][5]).toBe('attribute_exists(entityType)');
+  });
+
+  it('any other failure is thrown', async () => {
+    const table = seed('active');
+    jest.spyOn(table, 'updateItem').mockRejectedValueOnce(Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' }));
+    await expect(recordSignIn(table as never, {} as never, T, 'u1')).rejects.toThrow('throttled');
+  });
 });
