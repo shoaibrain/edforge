@@ -12,6 +12,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { queryEveryPage } from '../common/services/query-pages';
 import {
   RoleAssignment,
   RoleGrant,
@@ -522,18 +523,11 @@ export class RoleSyncService {
     let skipped = 0;
     let errors = 0;
 
-    // Query all Staff entities for this tenant
-    const staffResult = await this.dynamoDBClient.query<Staff>(
-      client,
-      context.tenantId,
-      'STAFF#',
-      'entityType = :entityType',
-      { ':entityType': 'STAFF' },
-      undefined,
-      1000,
-    );
+    // CORE-13.B01 (DATA-05) — every page: Limit applies before the filter, and
+    // the STAFF# prefix also holds assignment and employment-history rows.
+    const allStaff = await queryEveryPage<Staff>(this.dynamoDBClient, client, context.tenantId, 'STAFF#', 'entityType = :entityType', { ':entityType': 'STAFF' });
 
-    for (const staff of staffResult.items) {
+    for (const staff of allStaff) {
       if (!staff.userId || !BACKFILL_EMPLOYMENT_STATUSES.has(staff.employmentStatus)) {
         skipped++;
         continue;

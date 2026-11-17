@@ -11,6 +11,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { queryEveryPage } from '../common/services/query-pages';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import {
   effectiveGrants,
@@ -875,20 +876,18 @@ export class RolesService {
   ): Promise<{ deactivatedCount: number; scannedCount: number }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-    // Query all active role assignments for the tenant
-    const rolesResult = await this.dynamoDBClient.query<RoleAssignment>(
-      client,
-      context.tenantId,
-      'USER#',
-      'entityType = :type AND isActive = :isActive',
-      { ':type': 'ROLE_ASSIGNMENT', ':isActive': true }
+    // CORE-13.B01 (DATA-05) — every page: the USER# prefix also holds PREFS,
+    // LOGIN_HISTORY and session rows, so one page truncates a large tenant.
+    const activeRoles = await queryEveryPage<RoleAssignment>(
+      this.dynamoDBClient, client, context.tenantId, 'USER#',
+      'entityType = :type AND isActive = :isActive', { ':type': 'ROLE_ASSIGNMENT', ':isActive': true },
     );
 
     const now = new Date();
     let deactivatedCount = 0;
     const nowIso = now.toISOString();
 
-    for (const role of rolesResult.items) {
+    for (const role of activeRoles) {
       if (role.expiresAt && new Date(role.expiresAt) < now) {
         const expired = await this.dynamoDBClient.updateItem<RoleAssignment>(
           client,
@@ -918,11 +917,11 @@ export class RolesService {
       }
     }
 
-    this.logger.log(`Expired role cleanup: ${deactivatedCount} deactivated out of ${rolesResult.items.length} scanned`);
+    this.logger.log(`Expired role cleanup: ${deactivatedCount} deactivated out of ${activeRoles.length} scanned`);
 
     return {
       deactivatedCount,
-      scannedCount: rolesResult.items.length,
+      scannedCount: activeRoles.length,
     };
   }
 
