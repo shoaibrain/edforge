@@ -222,22 +222,70 @@ export class StaffLifecycleService {
       throw new ConflictException({ code: 'SELF_LIFECYCLE_FORBIDDEN', message: 'Another TenantAdmin must change your own employment status' });
     }
 
+    await this.endAccess(subject, plan, `employment_${dto.employmentStatus}`, context);
+    const outboxItems = [staffStatusChangedItem(context.tenantId, plan), ...(accountItem ? [accountItem] : [])];
+    const updated = await this.writeStatus(client, subject, dto, plan, context, outboxItems, { executedAt: opts.scheduledRun ? now.toISOString() : undefined });
+    await this.deliver(outboxItems, context);
+    this.logger.log(`Staff employment status: ${staffId} ${plan.from} → ${plan.to} (${plan.effects.length} effect(s))`);
+    return { outcome: 'applied', plan, staff: updated };
+  }
+
+  /**
+   * CORE-6.B10 (LC-01; R3/R6) — finish what an ended employment implies for a
+   * staff member who still has access: the transition table's effects for
+   * reaching the current status, dated today, with the account effects run
+   * whatever `lifecycleRevoke` says (the owner-reviewed repair list is the
+   * decision). The status and termination fields stay as they are; the write
+   * is conditioned on the status, with a history and a STAFF_LIFECYCLE_REPAIRED
+   * audit row. Any other status is 409 STAFF_EMPLOYMENT_NOT_ENDED.
+   */
+  async repair(staffId: string, context: RequestContext, opts: { dryRun?: boolean } = {}, now: Date = new Date()): Promise<{ outcome: 'planned' | 'applied'; plan: StaffLifecyclePlanDto }> {
+    const subject = await this.load(staffId, context);
+    const status = subject.staff.employmentStatus;
+    if (!ENDED_EMPLOYMENT.has(status)) {
+      throw new ConflictException({ code: 'STAFF_EMPLOYMENT_NOT_ENDED', message: 'Only a staff member whose employment has ended is repaired' });
+    }
+    const today = now.toISOString().slice(0, 10);
+    const result = planTransition({
+      staffId,
+      from: 'active',
+      to: status,
+      effectiveDate: today,
+      today,
+      assignments: subject.assignments,
+      account: subject.account && { globalRole: subject.account.globalRole, grants: subject.account.grants },
+      option: POL02_OPTION,
+    });
+    if (result.ok === false) throw new Error(`no repair plan for ${status}`);
+    const plan: StaffLifecyclePlanDto = { ...result.plan, from: status };
+    if (opts.dryRun) return { outcome: 'planned', plan };
+
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const accountItem = subject.account ? accountEffectsItem(context.tenantId, plan, subject.account.userId, context.userId, { repair: true }) : undefined;
+    await this.endAccess(subject, plan, 'staff_lifecycle_repair', context);
+    const items = accountItem ? [accountItem] : [];
+    await this.writeStatus(client, subject, { employmentStatus: status, effectiveDate: today, reason: 'lifecycle repair' } as UpdateEmploymentStatusDto, plan, context, items, { repair: true });
+    await this.deliver(items, context);
+    this.logger.log(`Staff lifecycle repaired: ${staffId} ${status} (${plan.effects.length} effect(s))`);
+    return { outcome: 'applied', plan };
+  }
+
+  /**
+   * Ends each open STAFF_ASSIGNMENT row the plan names (an already-ended row
+   * is a no-op), then the user's staff roles; every other grant stays.
+   */
+  private async endAccess(subject: LifecycleSubject, plan: StaffLifecyclePlanDto, reason: string, context: RequestContext): Promise<void> {
     for (const e of plan.effects) {
       if (e.kind !== 'end_assignment') continue;
       const row = subject.assignments.find((a) => a.assignmentId && a.schoolId === e.schoolId);
       if (!row?.assignmentId) continue;
-      await this.assignments.endAssignment(staffId, row.assignmentId, e.endDate, context).catch((err: unknown) => {
+      await this.assignments.endAssignment(subject.staff.staffId, row.assignmentId, e.endDate, context).catch((err: unknown) => {
         if (!(err instanceof BadRequestException)) throw err;
       });
     }
     if (subject.account && plan.effects.some((e) => e.kind === 'remove_staff_grant')) {
-      await this.roleSync.endStaffRolesForUser(subject.account.userId, `employment_${dto.employmentStatus}`, context);
+      await this.roleSync.endStaffRolesForUser(subject.account.userId, reason, context);
     }
-    const outboxItems = [staffStatusChangedItem(context.tenantId, plan), ...(accountItem ? [accountItem] : [])];
-    const updated = await this.writeStatus(client, subject, dto, plan, context, outboxItems, opts.scheduledRun ? now.toISOString() : undefined);
-    await this.deliver(outboxItems, context);
-    this.logger.log(`Staff employment status: ${staffId} ${plan.from} → ${plan.to} (${plan.effects.length} effect(s))`);
-    return { outcome: 'applied', plan, staff: updated };
   }
 
   /**
@@ -363,7 +411,7 @@ export class StaffLifecycleService {
     plan: StaffLifecyclePlanDto,
     context: RequestContext,
     outboxItems: OutboxItem[],
-    executedAt?: string,
+    opts: { executedAt?: string; repair?: boolean } = {},
   ): Promise<Staff> {
     const staff = subject.staff;
     const sets = ['employmentStatus = :to', 'updatedAt = :now', 'updatedBy = :by', '#version = if_not_exists(#version, :zero) + :inc'];
@@ -372,10 +420,13 @@ export class StaffLifecycleService {
     const names: Record<string, string> = { '#version': 'version' };
 
     if (ENDED_EMPLOYMENT.has(plan.to)) {
-      sets.push('terminationDate = :terminationDate', '#status = :inactive');
-      values[':terminationDate'] = plan.effectiveDate;
+      sets.push('#status = :inactive');
       values[':inactive'] = 'inactive';
       names['#status'] = 'status';
+    }
+    if (ENDED_EMPLOYMENT.has(plan.to) && !opts.repair) {
+      sets.push('terminationDate = :terminationDate');
+      values[':terminationDate'] = plan.effectiveDate;
       if (dto.reason) {
         sets.push('terminationReason = :terminationReason');
         values[':terminationReason'] = dto.reason;
@@ -410,7 +461,7 @@ export class StaffLifecycleService {
       staffName: `${staff.firstName} ${staff.lastSurname}`,
       changedByName: context.email,
       effects: plan.effects,
-      ...(executedAt && { executedAt }),
+      ...(opts.executedAt && { executedAt: opts.executedAt }),
       createdAt: now,
       createdBy: context.userId,
       updatedAt: now,
@@ -418,12 +469,13 @@ export class StaffLifecycleService {
       version: 1,
     });
     const audit = peopleAuditRow(context, {
-      action: 'STAFF_EMPLOYMENT_CHANGED',
+      action: opts.repair ? 'STAFF_LIFECYCLE_REPAIRED' : 'STAFF_EMPLOYMENT_CHANGED',
       target: { type: 'STAFF', id: staff.staffId },
       subject: { staffId: staff.staffId, ...(subject.account && { userId: subject.account.userId }) },
       before: { employmentStatus: plan.from },
       after: { employmentStatus: plan.to, effectiveDate: plan.effectiveDate, effects: plan.effects.map((e) => e.kind) },
       ...(dto.reason && { reason: dto.reason }),
+      ...(opts.repair && { actorKind: 'system' as const }),
     });
     const outbox = new IdentityOutbox(this.dynamoDBClient);
     try {

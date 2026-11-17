@@ -29,6 +29,8 @@ export interface StaffAccountEffectsPayload extends Record<string, unknown> {
   reason: string;
   /** Who ran the transition; audit rows name them. */
   actorUserId: string;
+  /** CORE-6.B10 — disable the login even when the USER row already says so (Cognito may still be enabled). */
+  force?: boolean;
 }
 
 /** The account effects of a plan that run now (not deferred), as an outbox item; none when there are none. */
@@ -37,6 +39,7 @@ export function accountEffectsItem(
   plan: StaffLifecyclePlanDto,
   userId: string,
   actorUserId: string,
+  opts: { repair?: boolean } = {},
 ): OutboxItem<StaffAccountEffectsPayload> | undefined {
   const effects = plan.effects
     .filter((e): e is Extract<typeof e, { kind: AccountEffect }> => (ORDER as string[]).includes(e.kind) && !(e as { deferred?: boolean }).deferred)
@@ -47,8 +50,9 @@ export function accountEffectsItem(
     userId,
     effects,
     disabledStatus: plan.to === 'suspended' ? 'suspended' : 'inactive',
-    reason: `employment_${plan.to}`,
+    reason: opts.repair ? 'staff_lifecycle_repair' : `employment_${plan.to}`,
     actorUserId,
+    ...(opts.repair && { force: true }),
   });
 }
 
@@ -76,7 +80,7 @@ export class StaffAccountEffects {
         await this.users.changeGlobalRole(payload.userId, 'TenantUser', ctx);
       } else if (effect === 'end_sessions') {
         await this.auth.invalidateAllUserSessions(tenantId, payload.userId, user.cognitoUsername, payload.reason);
-      } else if (effect === 'disable_login' && user.status !== payload.disabledStatus) {
+      } else if (effect === 'disable_login' && (payload.force || user.status !== payload.disabledStatus)) {
         await this.users.updateUser(payload.userId, { status: payload.disabledStatus } as never, ctx);
       } else if (effect === 'enable_login' && user.status !== 'active') {
         await this.users.updateUser(payload.userId, { status: 'active' } as never, ctx);
