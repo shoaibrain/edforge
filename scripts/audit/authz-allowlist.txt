@@ -66,8 +66,9 @@ POST /users/:id/roles
 PATCH /users/:id/roles/:schoolId
 POST /users/:id/roles/:schoolId/change
 DELETE /users/:id/roles/:schoolId
-GET /users/:id/roles
-GET /users/:id/roles/:schoolId
+# The two GET /users/:id/roles reads are NOT in-handler enforced: any tenant
+# user can read anyone's role rows (SEC-07, confirmed live 2026-11-16). They
+# moved to authz-baseline.txt until CORE-1.B08 scopes them.
 
 # ── Authenticated tenant-scoped reference reads ───────────────────────────────
 # Read-only, isolated to the caller's tenant via JWT claims. Reference/lookup
@@ -112,11 +113,10 @@ GET /education-organizations/networks
 GET /education-organizations/networks/:networkId
 GET /education-organizations/networks/:networkId/members
 GET /education-organizations/hierarchy
-GET /reporting/snapshots
-GET /reporting/snapshots/:snapshotId
-GET /reporting/snapshots/:snapshotId/download
-GET /academics/dashboard/overview
 GET /finance/payments/verify/:sessionId
+# IEMIS snapshot reads (SEC-08) and the academics dashboard overview (SEC-17)
+# are not reference data: they expose school rosters and aggregates to any
+# tenant user. Moved to authz-baseline.txt until CORE-1.B02 / CORE-2.B09.
 
 # ── In-handler enforced: resource-lookup-then-authz (verified in service code) ─
 # The URL doesn't carry a schoolId — the FinanceJob row is the source of
