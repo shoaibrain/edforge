@@ -178,7 +178,7 @@ export interface StudentAccountResponse {
 
 /** Cache entry for user role lookups */
 interface RoleCacheEntry {
-  data: { role: string; staffId?: string } | null;
+  data: { role: string; roles?: string[]; staffId?: string } | null;
   cachedAt: number;
 }
 
@@ -762,7 +762,7 @@ export class IdentityClientService {
     context: RequestContext,
     email?: string,
     emailVerified?: boolean,
-  ): Promise<{ role: string; staffId?: string } | null> {
+  ): Promise<{ role: string; roles?: string[]; staffId?: string } | null> {
     // Check cache first (avoids repeated Identity Service + staff email lookups)
     const cacheKey = `${userId}:${schoolId}`;
     const cached = this.roleCache.get(cacheKey);
@@ -776,9 +776,11 @@ export class IdentityClientService {
 
     // Step 1: Fetch role from identity service
     let role: string;
+    let roles: string[];
     try {
       const response = await this.httpClient.get<{
         role: string;
+        roles?: string[];
         userId: string;
         schoolId: string;
         departmentId?: string;
@@ -790,6 +792,8 @@ export class IdentityClientService {
         context,
       );
       role = response.data.role;
+      // Every role held at the school (CORE-4.B09); older responses carry `role` only.
+      roles = Array.isArray(response.data.roles) && response.data.roles.includes(role) ? response.data.roles : [role];
       // The single-school role read returns the row whatever its state, so a
       // deactivated or expired role still produced a data scope (SEC-09).
       // CORE-2.B08 treats it as no role.
@@ -837,7 +841,7 @@ export class IdentityClientService {
       }
     }
 
-    const result = { role, staffId };
+    const result = { role, roles, staffId };
     this.roleCache.set(cacheKey, { data: result, cachedAt: Date.now() });
     return result;
   }

@@ -6,6 +6,7 @@ import { HealthService } from '@app/health';
 import type { AppRuntime } from '@app/common-utils';
 import * as compression from 'compression';
 import { json, urlencoded } from 'express';
+import { roleContextMiddleware } from './common/role-context';
 
 export interface ConfigureAppOptions {
   runtime: AppRuntime;
@@ -27,6 +28,7 @@ export function configureApp(app: INestApplication, { runtime }: ConfigureAppOpt
     app.use(compression());
   }
   app.use(correlationMiddleware);
+  app.use(roleContextMiddleware);
   app.useGlobalFilters(new GlobalExceptionFilter());
   app.useGlobalPipes(new ZodValidationPipe());
 
