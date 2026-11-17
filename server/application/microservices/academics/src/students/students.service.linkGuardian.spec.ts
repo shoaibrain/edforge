@@ -265,7 +265,9 @@ describe('linkGuardianToUser (#521)', () => {
       await svc.linkGuardianToUser(STUDENT_ID, NEW_USER_ID, GUARDIAN_A, undefined, ctx);
       expect(tx(dynamoDBClient)[2]).toEqual({
         Delete: { TableName: 'edforge-academics-basic', Key: { tenantId: TENANT, entityKey: `GUARDIAN_LINK#old-user#${STUDENT_ID}` } },
-      });      // CORE-5.B05 — both users' cached parent scope is dropped.
+      });      // CORE-5.B14 — the old user's unlink is announced in the same transaction.
+      expect(tx(dynamoDBClient)[3].Put.Item).toMatchObject({ kind: 'GUARDIAN_UNLINKED', payload: { userId: 'old-user', schoolId: 'school-1', studentId: STUDENT_ID } });
+      // CORE-5.B05 — both users' cached parent scope is dropped.
       expect((svc as any).dataScopeService.invalidateScope.mock.calls).toEqual([[NEW_USER_ID, 'school-1'], ['old-user', 'school-1']]);
     });
 

@@ -154,9 +154,9 @@ describe('academics workerHandler — outbox (CORE-5.B00)', () => {
   });
 });
 
-describe('academics workerHandler — production outbox handlers (CORE-5.B08)', () => {
-  it('delivers PROVISION_GUARDIAN_PORTAL and nothing else', () => {
+describe('academics workerHandler — production outbox handlers (CORE-5.B08, 5.B14)', () => {
+  it('delivers PROVISION_GUARDIAN_PORTAL and GUARDIAN_UNLINKED, nothing else', () => {
     const app = { get: () => ({ getTableName: () => 't', getSystemClient: () => ({}) }) };
-    expect(Object.keys(productionOutboxHandlers(app as never))).toEqual(['PROVISION_GUARDIAN_PORTAL']);
+    expect(Object.keys(productionOutboxHandlers(app as never))).toEqual(['PROVISION_GUARDIAN_PORTAL', 'GUARDIAN_UNLINKED']);
   });
 });
