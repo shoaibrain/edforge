@@ -205,6 +205,14 @@ describe('RolesService — permission matrix', () => {
       expect(await permits('Teacher', 'enrollment', 'create')).toBe(false);
     });
 
+    it('enrollment:export is Principal and VicePrincipal only (CORE-1.B04): Staff, Parent and Student do not get it', async () => {
+      expect(await permits('Principal', 'enrollment', 'export')).toBe(true);
+      expect(await permits('VicePrincipal', 'enrollment', 'export')).toBe(true);
+      for (const role of ['Teacher', 'Accountant', 'Staff', 'Counselor', 'Nurse', 'Parent', 'Student'] as const) {
+        expect(await permits(role, 'enrollment', 'export')).toBe(false);
+      }
+    });
+
     it('Nurse is confined to health-records (full) + student view', async () => {
       expect(await permits('Nurse', 'health-records', 'manage')).toBe(true);
       expect(await permits('Nurse', 'students', 'view')).toBe(true);

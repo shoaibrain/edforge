@@ -12,13 +12,14 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { EnrollmentExportGuard } from './enrollment-export.guard';
 import { AuthModule } from '@app/auth';
 import { HttpClientModule } from '@app/http-client';
 
 @Module({
   imports: [AuthModule, HttpClientModule],
   controllers: [EnrollmentController, StudentSchoolAssociationController, EnrollmentTypesInternalController],
-  providers: [EnrollmentService, DynamoDBClientService, IdentityClientService, DataScopeService, AcademicsEventsService, PermissionGuard],
+  providers: [EnrollmentService, DynamoDBClientService, IdentityClientService, DataScopeService, AcademicsEventsService, PermissionGuard, EnrollmentExportGuard],
   exports: [EnrollmentService],
 })
 export class EnrollmentModule {}
