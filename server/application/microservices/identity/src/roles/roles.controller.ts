@@ -35,8 +35,11 @@ import type {
   RoleAssignmentResponseDto,
   UserRolesResponseDto,
   CheckPermissionResponseDto,
+  RoleDefaultsResponseDto,
 } from '@aibrains/shared-types';
 import { RequestContext } from '../common/entities';
+import { DEFAULT_ROLE_PERMISSIONS } from '../common/entities/role-assignment.entity';
+import type { SchoolRole } from '../common/entities/base.entity';
 import { PERMISSION_REGISTRY, PermissionDefinition } from '../common/constants/permission-registry';
 
 @Controller('users/:id/roles')
@@ -197,6 +200,22 @@ export class RolesController {
 @UseGuards(JwtAuthGuard)
 export class RolesAdminController {
   constructor(private readonly roleSyncService: RoleSyncService) {}
+
+  /**
+   * CORE-4.B07 — every school role's default permissions, read-only, for the
+   * Roles & Permissions matrix. Product configuration, the same in every
+   * tenant; any signed-in tenant user may read it.
+   * GET /roles/defaults
+   */
+  @Get('defaults')
+  getRoleDefaults(): RoleDefaultsResponseDto {
+    return {
+      roles: (Object.keys(DEFAULT_ROLE_PERMISSIONS) as SchoolRole[]).map((role) => ({
+        role,
+        permissions: [...DEFAULT_ROLE_PERMISSIONS[role]],
+      })),
+    };
+  }
 
   /**
    * Backfill RoleAssignments from existing Staff school assignments.
