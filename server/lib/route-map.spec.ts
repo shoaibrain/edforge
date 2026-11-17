@@ -75,13 +75,13 @@ describe('tenant-api-additions.json (C2.1)', () => {
     const linter = fs.readFileSync(path.join(REPO, 'scripts/check-route-drift.ts'), 'utf8');
     const exemptBlock = linter.slice(linter.indexOf('const EXEMPT_PATHS'), linter.indexOf('const KNOWN_DRIFT'));
     expect([...exemptBlock.matchAll(/'(\/internal\/[^']+)'/g)]).toHaveLength(0);
-    expect(Object.keys(additions.paths).filter((p) => p.startsWith('/internal/'))).toHaveLength(5);
+    expect(Object.keys(additions.paths).filter((p) => p.startsWith('/internal/'))).toHaveLength(2);
   });
 
-  it('sends the finance webhooks to financeFn and the identity internal read to identityFn', () => {
+  it('sends the finance webhooks to financeFn; the internal reads are gone (CORE-4.B14)', () => {
     expect(additions.paths['/internal/webhooks/enrollment-completed']).toEqual({ fn: 'financeFn', methods: ['post'] });
     expect(additions.paths['/internal/webhooks/student-withdrawn']).toEqual({ fn: 'financeFn', methods: ['post'] });
-    expect(additions.paths['/internal/schools/{schoolId}/academic-years']).toEqual({ fn: 'identityFn', methods: ['get'] });
+    expect(Object.keys(additions.paths).filter((p) => p.startsWith('/internal/schools/'))).toEqual([]);
   });
 
   it('adds only under prefixes the route map does not have (API-B-only surfaces)', () => {
