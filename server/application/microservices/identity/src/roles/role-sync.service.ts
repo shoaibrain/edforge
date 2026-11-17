@@ -204,14 +204,23 @@ export class RoleSyncService {
   /**
    * Assign a SchoolRole directly (no StaffRole mapping).
    * Used for non-staff roles like Parent and Student.
+   *
+   * CORE-4.B04 — under flag `grantsWrite` a Parent grant has
+   * `source: 'guardian'` and a Student grant `source: 'student'`, with the
+   * student id as `sourceId`. A guardian holds one grant per child at the
+   * school; a student row holds one Student grant. Either replaces a legacy
+   * grant of the same role. At `on`, a Teacher granted parent access keeps
+   * Teacher.
    */
   async assignSchoolRole(
     userId: string,
     schoolId: string,
     schoolRole: SchoolRole,
     context: RequestContext,
+    studentId?: string,
   ): Promise<void> {
     try {
+      const mode = await grantsMode();
       const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
       const existing = await this.dynamoDBClient.getItem<RoleAssignment>(
@@ -220,8 +229,28 @@ export class RoleSyncService {
         EntityKeyBuilder.roleAssignment(userId, schoolId),
       );
 
+      const source: RoleGrant['source'] = schoolRole === 'Parent' ? 'guardian' : schoolRole === 'Student' ? 'student' : 'admin';
+      const grants = mode === 'off'
+        ? undefined
+        : replaceGrants(
+            liveGrants(existing),
+            (g) => (g.source === 'legacy' && g.role === schoolRole) || (source === 'student' && g.source === 'student'),
+            {
+              role: schoolRole,
+              source,
+              ...(studentId && { sourceId: studentId }),
+              grantedBy: context.userId,
+              grantedAt: new Date().toISOString(),
+            },
+          );
+      if (mode === 'on') {
+        await this.writeFromGrants(client, userId, schoolId, existing, grants!, context, `${source}_grant`);
+        return;
+      }
+
       if (existing && existing.isActive) {
         if (existing.role === schoolRole) {
+          if (grants && !sameGrants(existing.grants, grants)) await this.storeGrants(client, userId, schoolId, grants, context);
           this.logger.debug(`Role assignment already active: ${userId} → ${schoolRole} at ${schoolId}`);
           return;
         }
@@ -232,7 +261,8 @@ export class RoleSyncService {
           context.tenantId,
           EntityKeyBuilder.roleAssignment(userId, schoolId),
           'SET #role = :role, previousRole = :previousRole, ' +
-          'gsi3sk = :gsi3sk, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc',
+          'gsi3sk = :gsi3sk, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc' +
+          (grants ? ', grants = :grants' : ''),
           {
             ':role': schoolRole,
             ':previousRole': existing.role,
@@ -240,6 +270,7 @@ export class RoleSyncService {
             ':updatedAt': now,
             ':updatedBy': context.userId,
             ':inc': 1,
+            ...(grants && { ':grants': grants }),
           },
           undefined,
           { '#role': 'role', '#version': 'version' },
@@ -258,7 +289,8 @@ export class RoleSyncService {
           'reactivatedAt = :reactivatedAt, reactivatedFrom = :reactivatedFrom, ' +
           'deactivatedAt = :nullVal, deactivatedBy = :nullVal, deactivationReason = :nullVal, ' +
           'gsi3pk = :gsi3pk, gsi3sk = :gsi3sk, ' +
-          'updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc',
+          'updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc' +
+          (grants ? ', grants = :grants' : ''),
           {
             ':role': schoolRole,
             ':isActive': true,
@@ -272,6 +304,7 @@ export class RoleSyncService {
             ':updatedAt': now,
             ':updatedBy': context.userId,
             ':inc': 1,
+            ...(grants && { ':grants': grants }),
           },
           undefined,
           { '#role': 'role', '#version': 'version' },
@@ -287,6 +320,7 @@ export class RoleSyncService {
         schoolRole,
         context.userId,
       );
+      if (grants) roleAssignment.grants = grants;
       await this.dynamoDBClient.putItem(client, roleAssignment);
       this.logger.log(`Role assignment created: ${userId} → ${schoolRole} at ${schoolId}`);
     } catch (error: any) {
