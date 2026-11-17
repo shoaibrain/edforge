@@ -6,20 +6,28 @@
 import { IAM_FAILURE_METRICS, iamFailureLine, recordIamFailure } from './iam-metrics';
 import { recordOutboxOverdue } from './outbox';
 
-describe('IAM failure metrics (CORE-10.B03)', () => {
+describe('IAM failure metrics (CORE-10.B03; rollup CORE-10.B04)', () => {
   it('a line publishes the metric under EdForge/Core with Service as its only dimension', () => {
     const line = JSON.parse(iamFailureLine('DelegationDenied', 'identity', { reason: 'TARGET_NOT_JUNIOR' }, 1));
     expect(line).toEqual({
-      _aws: { Timestamp: 1, CloudWatchMetrics: [{ Namespace: 'EdForge/Core', Dimensions: [['Service']], Metrics: [{ Name: 'DelegationDenied', Unit: 'Count' }] }] },
+      _aws: {
+        Timestamp: 1,
+        CloudWatchMetrics: [{
+          Namespace: 'EdForge/Core',
+          Dimensions: [['Service']],
+          Metrics: [{ Name: 'DelegationDenied', Unit: 'Count' }, { Name: 'IamFailure', Unit: 'Count' }],
+        }],
+      },
       reason: 'TARGET_NOT_JUNIOR',
       Service: 'identity',
       DelegationDenied: 1,
+      IamFailure: 1,
     });
   });
 
   it('detail cannot overwrite the service or the count', () => {
-    const line = JSON.parse(iamFailureLine('SchoolBindingViolation', 'academics', { Service: 'other', SchoolBindingViolation: '9' }));
-    expect(line).toMatchObject({ Service: 'academics', SchoolBindingViolation: 1 });
+    const line = JSON.parse(iamFailureLine('SchoolBindingViolation', 'academics', { Service: 'other', SchoolBindingViolation: '9', IamFailure: '9' }));
+    expect(line).toMatchObject({ Service: 'academics', SchoolBindingViolation: 1, IamFailure: 1 });
   });
 
   it('never throws, whatever the writer does', () => {
