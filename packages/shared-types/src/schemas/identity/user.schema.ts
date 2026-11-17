@@ -242,6 +242,10 @@ export const parentAccountResponseSchema = userResponseSchema.extend({
   schoolId: z.string(),
   studentId: z.string(),
   schoolRole: z.literal('Parent'),
+  /** An account with this email already existed and was reused (CORE-5.B12; always set from then on). */
+  reused: z.boolean().optional(),
+  /** A Cognito invitation was sent (false when an existing account was reused). */
+  inviteSent: z.boolean().optional(),
 });
 
 export type ParentAccountResponseDto = z.infer<typeof parentAccountResponseSchema>;
@@ -332,3 +336,14 @@ export const currentUserProfileSchema = z.object({
 
 export type CurrentUserProfileDto = z.infer<typeof currentUserProfileSchema>;
 
+
+// ============================================
+// School-scoped user lookup (CORE-5.B10)
+// ============================================
+
+/** GET /schools/:schoolId/users/lookup?email= — whether an account exists, without exposing more of it. */
+export const schoolUserLookupResponseSchema = z.object({
+  userId: z.string(),
+  accountStatus: userStatusSchema,
+});
+export type SchoolUserLookupResponseDto = z.infer<typeof schoolUserLookupResponseSchema>;
