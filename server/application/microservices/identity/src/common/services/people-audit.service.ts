@@ -31,25 +31,7 @@ export class PeopleAuditService {
   constructor(private readonly dynamoDBClient: DynamoDBClientService) {}
 
   async record(context: RequestContext, event: PeopleAuditEvent): Promise<void> {
-    const occurredAt = new Date().toISOString();
-    const auditId = uuid();
-    const correlationId = getLogContext()?.correlationId;
-    const row: PeopleAuditEntry = {
-      tenantId: context.tenantId,
-      entityKey: peopleAuditKey(occurredAt, auditId),
-      entityType: 'PEOPLE_AUDIT',
-      auditId,
-      occurredAt,
-      createdAt: occurredAt,
-      action: event.action,
-      actor: { userId: event.actorUserId ?? context.userId, kind: event.actorKind ?? 'user' },
-      target: event.target,
-      subject: event.subject,
-      ...(event.before && { before: event.before }),
-      ...(event.after && { after: event.after }),
-      ...(event.reason && { reason: event.reason }),
-      ...(correlationId && { correlationId }),
-    };
+    const row = peopleAuditRow(context, event);
     try {
       const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
       await this.dynamoDBClient.putItem(client, row);
@@ -94,4 +76,30 @@ export function userAuditSnapshot(user: Partial<User> | null | undefined): Recor
 
 export function userAuditTarget(userId: string, schoolId?: string): Pick<PeopleAuditEvent, 'target' | 'subject'> {
   return { target: { type: 'USER', id: userId }, subject: { userId, ...(schoolId && { schoolId }) } };
+}
+
+/**
+ * CORE-6.B05 — the people audit row for an event, for a caller that writes it
+ * in its own transaction (exactly one row with the change it records).
+ */
+export function peopleAuditRow(context: RequestContext, event: PeopleAuditEvent): PeopleAuditEntry {
+  const occurredAt = new Date().toISOString();
+  const auditId = uuid();
+  const correlationId = getLogContext()?.correlationId;
+  return {
+    tenantId: context.tenantId,
+    entityKey: peopleAuditKey(occurredAt, auditId),
+    entityType: 'PEOPLE_AUDIT',
+    auditId,
+    occurredAt,
+    createdAt: occurredAt,
+    action: event.action,
+    actor: { userId: event.actorUserId ?? context.userId, kind: event.actorKind ?? 'user' },
+    target: event.target,
+    subject: event.subject,
+    ...(event.before && { before: event.before }),
+    ...(event.after && { after: event.after }),
+    ...(event.reason && { reason: event.reason }),
+    ...(correlationId && { correlationId }),
+  };
 }

@@ -2,19 +2,22 @@ import { BadRequestException, ConflictException, Injectable, Logger, NotFoundExc
 import { ModuleRef } from '@nestjs/core';
 import type { StaffLifecycleEffect, StaffLifecyclePlanDto, UpdateEmploymentStatusDto } from '@aibrains/shared-types';
 import { flag, type OutboxItem } from '@app/common-utils';
+import { v4 as uuid } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { StaffKeyBuilder, type EmploymentStatus, type Staff } from '../common/entities/staff.entity';
 import { STAFF_SCHOOL_ROLES, effectiveGrants, type RoleAssignment } from '../common/entities/role-assignment.entity';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
-import { IdentityEventsService } from '../common/services/identity-events.service';
 import { RoleSyncService } from '../roles/role-sync.service';
 import { StaffAssignmentService } from './staff-assignment.service';
-import { StaffEmploymentHistoryService } from './staff-employment-history.service';
 import { IdentityOutbox } from '../common/services/identity-outbox';
 import { UsersService } from '../users/users.service';
 import { AuthService } from '../auth/auth.service';
-import { STAFF_ACCOUNT_EFFECTS, StaffAccountEffects, accountEffectsItem, type StaffAccountEffectsPayload } from './staff-account-effects';
+import { StaffAccountEffects, accountEffectsItem } from './staff-account-effects';
+import { StaffStatusEventPublisher, staffStatusChangedItem } from './staff-status-event';
+import { staffLifecycleOutboxHandlers } from './staff-lifecycle-outbox';
+import { createEmploymentHistoryEntity } from '../common/entities/staff-employment-history.entity';
+import { peopleAuditRow } from '../common/services/people-audit.service';
 
 /**
  * CORE-6.B01 (LC-04, LC-06; POL-02) — the staff employment transition table.
@@ -173,9 +176,8 @@ export class StaffLifecycleService {
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly roleSync: RoleSyncService,
     private readonly assignments: StaffAssignmentService,
-    private readonly history: StaffEmploymentHistoryService,
-    private readonly events: IdentityEventsService,
     @Optional() private readonly moduleRef?: ModuleRef,
+    @Optional() private readonly events: StaffStatusEventPublisher = new StaffStatusEventPublisher(),
   ) {}
 
   /** CORE-6.B04 — the account effects runner (users and auth resolved lazily, outside this module's imports). */
@@ -218,45 +220,45 @@ export class StaffLifecycleService {
     if (subject.account && plan.effects.some((e) => e.kind === 'remove_staff_grant')) {
       await this.roleSync.endStaffRolesForUser(subject.account.userId, `employment_${dto.employmentStatus}`, context);
     }
-    const updated = await this.writeStatus(client, subject.staff, dto, plan, context, accountItem);
-    if (accountItem) await this.deliverAccountEffects(accountItem, context);
+    const outboxItems = [staffStatusChangedItem(context.tenantId, plan), ...(accountItem ? [accountItem] : [])];
+    const updated = await this.writeStatus(client, subject, dto, plan, context, outboxItems);
+    await this.deliver(outboxItems, context);
     this.logger.log(`Staff employment status: ${staffId} ${plan.from} → ${plan.to} (${plan.effects.length} effect(s))`);
-
-    this.history.recordStatusChange(
-      staffId, plan.from, plan.to, dto.effectiveDate, context, dto.reason, dto.notes, `${subject.staff.firstName} ${subject.staff.lastSurname}`,
-    ).catch((err) => this.logger.error('Failed to record employment history', err));
-    this.events.publishEvent({
-      eventType: 'StaffStatusChanged',
-      timestamp: new Date().toISOString(),
-      tenantId: context.tenantId,
-      staffId,
-      previousStatus: plan.from,
-      newStatus: plan.to,
-      effectiveDate: dto.effectiveDate,
-    }).catch((err) => this.logger.error('Failed to publish StaffStatusChanged event', err));
     return updated;
   }
 
-  /** Inline delivery after commit; a failure leaves the item pending for the identity outbox sweep. */
-  private async deliverAccountEffects(item: OutboxItem, context: RequestContext): Promise<void> {
-    const effects = this.accountEffects();
-    const outcome = await new IdentityOutbox(this.dynamoDBClient)
-      .deliver(item, { [STAFF_ACCOUNT_EFFECTS]: (it) => effects.apply(it.tenantId, it.payload as StaffAccountEffectsPayload, context) })
-      .catch((err: unknown) => {
-        this.logger.error(`staff account effects not delivered inline: ${err instanceof Error ? err.message : String(err)}`);
+  /** Inline delivery after commit; an item that fails stays pending for the identity outbox sweep. */
+  private async deliver(items: OutboxItem[], context: RequestContext): Promise<void> {
+    const outbox = new IdentityOutbox(this.dynamoDBClient);
+    const handlers = staffLifecycleOutboxHandlers({
+      effects: () => this.accountEffects(),
+      events: this.events,
+      run: (_tenantId, fn) => fn(),
+      contextFor: () => context,
+    });
+    for (const item of items) {
+      const outcome = await outbox.deliver(item, handlers).catch((err: unknown) => {
+        this.logger.error(`outbox item not delivered inline: ${err instanceof Error ? err.message : String(err)}`);
         return 'retry' as const;
       });
-    if (outcome !== 'delivered') this.logger.warn({ action: 'staff_account_effects.pending', outcome, outboxKey: item.entityKey });
+      if (outcome !== 'delivered') this.logger.warn({ action: 'staff_lifecycle.outbox_pending', kind: item.kind, outcome, outboxKey: item.entityKey });
+    }
   }
 
+  /**
+   * The status write, with exactly one history row, one people-audit row and
+   * the outbox items (the event, and any account effects) in the same
+   * transaction (CORE-6.B05).
+   */
   private async writeStatus(
     client: DynamoDBDocumentClient,
-    staff: Staff,
+    subject: LifecycleSubject,
     dto: UpdateEmploymentStatusDto,
     plan: StaffLifecyclePlanDto,
     context: RequestContext,
-    accountItem?: OutboxItem,
+    outboxItems: OutboxItem[],
   ): Promise<Staff> {
+    const staff = subject.staff;
     const sets = ['employmentStatus = :to', 'updatedAt = :now', 'updatedBy = :by', '#version = if_not_exists(#version, :zero) + :inc'];
     const removes: string[] = [];
     const values: Record<string, unknown> = { ':to': plan.to, ':from': plan.from, ':now': new Date().toISOString(), ':by': context.userId, ':zero': 0, ':inc': 1 };
@@ -288,32 +290,49 @@ export class StaffLifecycleService {
     }
 
     const expr = `SET ${sets.join(', ')}${removes.length ? ` REMOVE ${removes.join(', ')}` : ''}`;
+    const now = new Date().toISOString();
+    const table = this.dynamoDBClient.getTableName();
+    const history = createEmploymentHistoryEntity(context.tenantId, uuid(), staff.staffId, now, {
+      previousStatus: plan.from,
+      newStatus: plan.to,
+      effectiveDate: plan.effectiveDate,
+      reason: dto.reason,
+      notes: dto.notes,
+      staffName: `${staff.firstName} ${staff.lastSurname}`,
+      changedByName: context.email,
+      effects: plan.effects,
+      createdAt: now,
+      createdBy: context.userId,
+      updatedAt: now,
+      updatedBy: context.userId,
+      version: 1,
+    });
+    const audit = peopleAuditRow(context, {
+      action: 'STAFF_EMPLOYMENT_CHANGED',
+      target: { type: 'STAFF', id: staff.staffId },
+      subject: { staffId: staff.staffId, ...(subject.account && { userId: subject.account.userId }) },
+      before: { employmentStatus: plan.from },
+      after: { employmentStatus: plan.to, effectiveDate: plan.effectiveDate, effects: plan.effects.map((e) => e.kind) },
+      ...(dto.reason && { reason: dto.reason }),
+    });
+    const outbox = new IdentityOutbox(this.dynamoDBClient);
     try {
-      if (accountItem) {
-        await this.dynamoDBClient.transactWrite(client, [
-          {
-            Update: {
-              TableName: this.dynamoDBClient.getTableName(),
-              Key: { tenantId: context.tenantId, entityKey: StaffKeyBuilder.staff(staff.staffId) },
-              UpdateExpression: expr,
-              ConditionExpression: 'employmentStatus = :from',
-              ExpressionAttributeValues: values,
-              ExpressionAttributeNames: names,
-            },
+      await this.dynamoDBClient.transactWrite(client, [
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: StaffKeyBuilder.staff(staff.staffId) },
+            UpdateExpression: expr,
+            ConditionExpression: 'employmentStatus = :from',
+            ExpressionAttributeValues: values,
+            ExpressionAttributeNames: names,
           },
-          new IdentityOutbox(this.dynamoDBClient).transactPut(accountItem),
-        ]);
-        return (await this.dynamoDBClient.getItem<Staff>(client, context.tenantId, StaffKeyBuilder.staff(staff.staffId)))!;
-      }
-      return await this.dynamoDBClient.updateItem<Staff>(
-        client,
-        context.tenantId,
-        StaffKeyBuilder.staff(staff.staffId),
-        expr,
-        values,
-        'employmentStatus = :from',
-        names,
-      );
+        },
+        { Put: { TableName: table, Item: history, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        { Put: { TableName: table, Item: audit, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        ...outboxItems.map((item) => outbox.transactPut(item)),
+      ]);
+      return (await this.dynamoDBClient.getItem<Staff>(client, context.tenantId, StaffKeyBuilder.staff(staff.staffId)))!;
     } catch (err: unknown) {
       const name = (err as { name?: string }).name;
       if (name === 'ConditionalCheckFailedException' || name === 'TransactionCanceledException') {

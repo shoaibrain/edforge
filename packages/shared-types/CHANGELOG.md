@@ -14,6 +14,7 @@ Consumers on `^0.100.0` must bump: a caret on 0.x does not cross minors.
 - `staffLifecycleEffectSchema` (`end_assignment`, `remove_staff_grant`, `keep_grant`, `disable_login`, `enable_login`, `end_sessions`, `demote_tenant_admin`, `clear_termination`; account effects may be `deferred` by the `lifecycleRevoke` flag), `staffLifecyclePlanSchema`, `staffLifecycleResultSchema` (`planned`, `applied`, `scheduled`) and `staffLifecycleQuerySchema` (`?dryRun=true`) for `PATCH /staff/:staffId/employment-status` (CORE-6.B01–B06).
 - `employmentHistoryResponseSchema` gains optional `effects` and `executedAt` (CORE-6.B05, B06).
 - `staffResponseSchema` gains optional `archivedAt` (CORE-6.B08, POL-07).
+- `peopleAuditTargetTypeSchema` gains `STAFF`: a staff lifecycle transition's audit row (CORE-6.B05).
 
 ## [0.100.0] — prepared 2026-11-17 (publish is an owner action)
 
