@@ -11,7 +11,7 @@
 | authn-only | `DELETE /sessions/:id` | JwtAuthGuard |  |
 | authn-only | `DELETE /users/:id/roles/:schoolId` | JwtAuthGuard |  |
 | authn-only | `DELETE /users/:userId/security/sessions/:sessionId` | JwtAuthGuard |  |
-| authn-only | `GET /academics/dashboard/overview` | JwtAuthGuard |  |
+| authn-only | `GET /academics/dashboard/overview` | JwtAuthGuard, AcademicAggregatesStaffOnlyGuard |  |
 | authn-only | `GET /archetype-defaults` | JwtAuthGuard |  |
 | public | `GET /auth/health` | — |  |
 | authn-only | `GET /auth/me` | JwtAuthGuard |  |
@@ -96,22 +96,22 @@
 | `DELETE /academics/sections/:id/students/:studentId` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `DELETE /academics/students/:id` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `GET /academics/attendance` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
-| `GET /academics/attendance/alerts` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
-| `GET /academics/attendance/overview` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
+| `GET /academics/attendance/alerts` | authz | RequirePermission | JwtAuthGuard, PermissionGuard, AcademicAggregatesStaffOnlyGuard |
+| `GET /academics/attendance/overview` | authz | RequirePermission | JwtAuthGuard, PermissionGuard, AcademicAggregatesStaffOnlyGuard |
 | `GET /academics/attendance/policy` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `GET /academics/attendance/presence-locks` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `GET /academics/attendance/student-trends` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `GET /academics/attendance/student/:studentId` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `GET /academics/attendance/student/:studentId/summary` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `GET /academics/attendance/summary` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
-| `GET /academics/attendance/trend` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
+| `GET /academics/attendance/trend` | authz | RequirePermission | JwtAuthGuard, PermissionGuard, AcademicAggregatesStaffOnlyGuard |
 | `GET /academics/board-exams` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `GET /academics/classwork` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `GET /academics/course-offerings` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `GET /academics/course-offerings/:id` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `GET /academics/courses` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `GET /academics/courses/:id` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
-| `GET /academics/dashboard/overview` | authn-only | — | JwtAuthGuard |
+| `GET /academics/dashboard/overview` | authn-only | — | JwtAuthGuard, AcademicAggregatesStaffOnlyGuard |
 | `GET /academics/exams` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `GET /academics/exams/:examId` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `GET /academics/exams/:examId/courses` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
