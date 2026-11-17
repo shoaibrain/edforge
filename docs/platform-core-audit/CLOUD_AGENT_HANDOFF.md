@@ -166,7 +166,7 @@ Sprint branch `sprint/core-s0-delivery-runway` exists in both repos. Sprint issu
 
 *Backend*
 - **0.B03 · Persona fixtures** (#929). Integration fixtures that write real entity rows into the core DynamoDB Local tables, plus JWT claim builders. **Depends on #942** (0.B01) being merged into the sprint branch; do it after that.
-- **0.B06 · Synthetic persona seeder** (#932). **Premise correction:** the ticket says "Cognito `MessageAction: SUPPRESS`", but data must be written **through the API**, like `finance-seed-demo-family.ts`, and the API cannot suppress invites. Use this approach:
+- **0.B06 · Synthetic persona seeder** (#932). **Premise correction:** the ticket says "Cognito `MessageAction: SUPPRESS`", but data must be written **through the API**, like `finance-seed-demo-family.ts`, and the API cannot suppress invites. **Owner-approved approach (2026-11-16) — implement exactly this:**
   1. Create users, staff, role assignments and students/guardians through the API, with a TenantAdmin ID token read from `EDFORGE_JWT` (env only, never a CLI argument) and the base URL from `EDFORGE_API_BASE`.
   2. Give every persona an SES-simulator address, `success+core-<persona>@simulator.amazonses.com`, so invites never bounce or reach a person.
   3. Set each persona's password with Cognito `AdminSetUserPassword --permanent`, using operator AWS credentials. Passwords come from a local file named by `CORE_PERSONA_SECRETS` (outside the repo, never committed). This is the script's only direct AWS write.
