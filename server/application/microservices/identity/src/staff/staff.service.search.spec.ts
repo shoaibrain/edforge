@@ -59,30 +59,36 @@ describe('StaffService list search', () => {
     expect(decode(res.lastEvaluatedKey)).toEqual({ tenantId: 'tenant-a', entityKey: 'STAFF#a' });
   });
 
-  it('school-scoped: reads on past a page without matches and stops at the end of the index', async () => {
+  /** GSI1 for one school: STAFF# pages (primary school) and ASSIGN# rows (assignments). */
+  const schoolIndex = (queryGSI: jest.Mock, staffPages: unknown[][], assignments: unknown[] = []) =>
+    queryGSI.mockImplementation(async (...args: any[]) => {
+      if (args[3] === 'ASSIGN#') return { items: assignments, hasMore: false };
+      const i = args[9] ? args[9].page : 0;
+      const more = i + 1 < staffPages.length;
+      return { items: staffPages[i] ?? [], hasMore: more, lastEvaluatedKey: more ? key({ page: i + 1 }) : undefined };
+    });
+
+  it('school-scoped: reads every page and returns matches in surname, first-name order', async () => {
     const { svc, queryGSI } = build();
-    queryGSI
-      .mockResolvedValueOnce({ items: [RAM], hasMore: true, lastEvaluatedKey: key({ tenantId: 'tenant-a', gsi1pk: SCHOOL_PK, gsi1sk: 'STAFF#b', entityKey: 'STAFF#b' }) })
-      .mockResolvedValueOnce({ items: [HARI, SITA], hasMore: false });
+    schoolIndex(queryGSI, [[RAM], [SITA, HARI]]);
 
     const res = await svc.listStaffBySchool('s1', ctx, { search: 'thapa', limit: 20 } as any);
 
-    expect(queryGSI).toHaveBeenCalledTimes(2);
     expect(ids(res)).toEqual(['c', 'a']);
     expect(res.hasMore).toBe(false);
     expect(res.lastEvaluatedKey).toBeUndefined();
   });
 
-  it('school-scoped: the cursor holds the table and GSI1 keys of the last row returned', async () => {
+  it('school-scoped: the cursor resumes after the last row returned', async () => {
     const { svc, queryGSI } = build();
-    queryGSI.mockResolvedValueOnce({ items: [HARI, SITA], hasMore: false });
+    schoolIndex(queryGSI, [[HARI, SITA, RAM]]);
 
-    const res = await svc.listStaffBySchool('s1', ctx, { search: 'thapa', limit: 1 } as any);
-
-    expect(res.hasMore).toBe(true);
-    expect(decode(res.lastEvaluatedKey)).toEqual({
-      tenantId: 'tenant-a', entityKey: 'STAFF#c', gsi1pk: SCHOOL_PK, gsi1sk: 'STAFF#c',
-    });
+    const first = await svc.listStaffBySchool('s1', ctx, { limit: 2 } as any);
+    expect(ids(first)).toEqual(['b', 'c']);
+    expect(first.hasMore).toBe(true);
+    const next = await svc.listStaffBySchool('s1', ctx, { limit: 2, cursor: first.lastEvaluatedKey } as any);
+    expect(ids(next)).toEqual(['a']);
+    expect(next.hasMore).toBe(false);
   });
 
   it('without a term, tenant-wide: a trimmed read resumes after the last row returned', async () => {
@@ -101,7 +107,7 @@ describe('StaffService list search', () => {
       .mockResolvedValueOnce({ items: [], hasMore: false, lastEvaluatedKey: key({ tenantId: 'tenant-a', entityKey: 'STAFF#0' }) })
       .mockResolvedValueOnce({ items: [SITA, RAM], hasMore: false });
 
-    const res = await svc.listStaff(ctx, { schoolId: '11111111-1111-4111-8111-111111111111', limit: 20 } as any);
+    const res = await svc.listStaff(ctx, { employmentStatus: 'active', limit: 20 } as any);
 
     expect(query).toHaveBeenCalledTimes(2);
     expect(ids(res)).toEqual(['a', 'b']);
@@ -116,7 +122,7 @@ describe('StaffService list search', () => {
     await expect(svc.listStaff(ctx, { search: 'thapa', limit: 20, cursor } as any)).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('a cursor for another school is a 400 on the school list', async () => {
+  it('a cursor that is not a directory cursor is a 400 on the school list', async () => {
     const { svc } = build();
     const cursor = key({ tenantId: 'tenant-a', entityKey: 'STAFF#a', gsi1pk: 'TENANT#tenant-a#SCHOOL#s2', gsi1sk: 'STAFF#a' });
     await expect(svc.listStaffBySchool('s1', ctx, { limit: 20, cursor } as any)).rejects.toBeInstanceOf(BadRequestException);
