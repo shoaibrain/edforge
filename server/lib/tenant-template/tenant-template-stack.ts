@@ -24,6 +24,7 @@ import { FinanceSchedules, FunctionsErrorsAlarm, apiFunctionEnvironment, schedul
 import { ServiceJobsQueue, JobsDlqAlarm } from "./service-jobs-queue";
 import { FinanceReconciliation, parseTenantList } from "../finance-reconciliation/finance-reconciliation";
 import { FinanceErrorRateAlarm } from "./finance-alarms";
+import { CoreIamAlarm } from "./core-iam-alarm";
 import * as lambdaEventSources from "aws-cdk-lib/aws-lambda-event-sources";
 import { withApiBServiceUrls } from "../utilities/service-urls";
 import { API_B_URL_EXPORT, serviceFunctionName } from "../utilities/function-names";
@@ -132,6 +133,12 @@ export class TenantTemplateStack extends cdk.Stack {
       identityTableName: `edforge-identity-${props.tier.toLowerCase()}`,
       tenantAdminMfaRequiredFrom: props.tenantAdminMfaRequiredFrom,
     });
+
+    // CORE-10.B04 — one alarm over every Platform Core IAM failure metric. The
+    // alarm budget is full, so it exists only once the owner opts in.
+    if (process.env.CDK_PARAM_CORE_IAM_ALARM === "true") {
+      new CoreIamAlarm(this, "CoreIamAlarm", { tier: props.tier, operatorTopicArn: process.env.CDK_PARAM_OPERATOR_TOPIC_ARN });
+    }
 
     // Configuration values with clear defaults
 
