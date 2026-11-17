@@ -33,6 +33,7 @@ import {
   UpdateUserDtoZ,
   UpdatePreferencesDtoZ,
   ChangeGlobalRoleDtoZ,
+  SendInvitationDtoZ,
 } from '../common/dto/zod-dtos';
 import type {
   UserResponseDto,
@@ -42,6 +43,7 @@ import type {
   ParentAccountResponseDto,
   StudentAccountResponseDto,
   UserInvitationListDto,
+  SendInvitationResultDto,
 } from '@aibrains/shared-types';
 import { RequestContext } from '../common/entities';
 import { RequireGlobalRole } from '../common/decorators/require-global-role.decorator';
@@ -251,6 +253,23 @@ export class UsersController {
     @Req() req: Request,
   ): Promise<UserInvitationListDto> {
     return this.usersService.listInvitations(userId, this.buildContext(tenant, req));
+  }
+
+  /**
+   * CORE-8.B04 (LC-09) — resend a user's invitation, or re-issue it when it
+   * has lapsed. POST /users/:id/invitations
+   */
+  @Post(':id/invitations')
+  @HttpCode(HttpStatus.CREATED)
+  @RequireGlobalRole('TenantAdmin')
+  @UseGuards(GlobalRoleGuard)
+  async sendInvitation(
+    @Param('id') userId: string,
+    @Body() _body: SendInvitationDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<SendInvitationResultDto> {
+    return this.usersService.sendInvitation(userId, this.buildContext(tenant, req));
   }
 
   @Get(':id/display-name')
