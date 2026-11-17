@@ -30,10 +30,10 @@ describe('access harness personas', () => {
 });
 
 describe('role tables beyond finance', () => {
-  it('identity: POST /roles/backfill-from-staff is open to every persona today (SEC-01 baseline; CORE-1.B01 flips it)', async () => {
+  it('identity: POST /roles/backfill-from-staff is TenantAdmin only (SEC-01, CORE-1.B01)', async () => {
     const h = createAccessHarness({ service: 'identity', includeClassGuards: true });
     const out = await roleTable(h, { controller: RolesAdminController, handler: RolesAdminController.prototype.backfillRoleAssignments }, noop);
-    expect(Object.values(out).every((o) => o === 'allow')).toBe(true);
+    expect(out).toEqual(Object.fromEntries(PERSONAS.map((p) => [p, p === 'TenantAdmin' ? 'allow' : 403])));
   });
 
   it('academics: GET families follows students:view at the school (SEC-05 baseline: Parent and Student allowed)', async () => {
