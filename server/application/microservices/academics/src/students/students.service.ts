@@ -24,7 +24,7 @@ import { guardianLinkFields } from '../common/mappers/student.mapper';
 import type { GuardianLinkResultDto } from '@aibrains/shared-types';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
-import { GUARDIAN_PROVISION_SCOPE, type OutboxItem } from '@app/common-utils';
+import { flag, GUARDIAN_PROVISION_SCOPE, type OutboxItem } from '@app/common-utils';
 import { portalProvisioningMode, provisionItems } from './guardian-portal-provisioning';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -146,17 +146,18 @@ export class StudentsService {
 
   /**
    * CORE-5.B07 — the outbox items that provision these guardians' portal
-   * accounts, in `queue` mode; none in `inline` mode, or when the job context
-   * cannot be signed (no key configured), in which case the caller provisions
-   * inline as before.
+   * accounts, in `queue` mode (or when `force`d, 5.B13); none in `inline`
+   * mode, or when the job context cannot be signed (no key configured), in
+   * which case the caller provisions inline as before.
    */
   private async guardianProvisioning(
     studentId: string,
     schoolId: string,
     guardians: Guardian[],
     context: RequestContext,
+    force = false,
   ): Promise<OutboxItem[] | undefined> {
-    if ((await portalProvisioningMode()) !== 'queue') return undefined;
+    if (!force && (await portalProvisioningMode()) !== 'queue') return undefined;
     try {
       const job = this.jobRunner.issue(context, [GUARDIAN_PROVISION_SCOPE]);
       return provisionItems(context.tenantId, studentId, schoolId, guardians, job);
@@ -2223,6 +2224,11 @@ export class StudentsService {
    * A refusal is recorded on the guardian as `failed` with its code. Every
    * write is conditioned on the student version read, so repeating the call
    * is safe.
+   *
+   * CORE-5.B13 (POL-08) — with `principalPortalGrant` on, a caller who is not
+   * TenantAdmin always provisions through the queue: the worker runs it on the
+   * signed job context, where a Principal of the school is allowed, instead
+   * of identity's TenantAdmin-only HTTP route.
    */
   async repairGuardianLink(studentId: string, guardianId: string, context: RequestContext): Promise<GuardianLinkResultDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -2249,8 +2255,9 @@ export class StudentsService {
       return this.recordLinkFailure(client, context, student, index, 'ACCOUNT_DISABLED');
     }
 
-    if (!found && (await portalProvisioningMode()) === 'queue') {
-      const queued = await this.guardianProvisioning(studentId, schoolId, [{ ...guardian, userId: undefined, portalIntent: true }], context);
+    const principalGrant = context.role !== 'TenantAdmin' && (await flag('academics', 'principalPortalGrant')) === 'on';
+    if (principalGrant || (!found && (await portalProvisioningMode()) === 'queue')) {
+      const queued = await this.guardianProvisioning(studentId, schoolId, [{ ...guardian, userId: undefined, portalIntent: true }], context, principalGrant);
       if (queued?.length) {
         const guardians = [...student.guardians!];
         const pending: Guardian = { ...guardian, hasPortalAccess: false, portalIntent: true };
