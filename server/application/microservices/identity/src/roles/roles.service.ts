@@ -13,6 +13,7 @@ import { flag, flaggedRefusal } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import {
+  effectiveGrants,
   effectiveSchoolRoles,
   RoleAssignment,
   createRoleAssignment,
@@ -835,6 +836,7 @@ export class RolesService {
       schoolId: role.schoolId,
       role: role.role,
       roles: effectiveSchoolRoles(role),
+      grants: effectiveGrants(role),
       departmentId: role.departmentId,
       permissionOverrides: role.permissionOverrides?.map(o => ({
         resource: o.resource,
