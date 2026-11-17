@@ -452,13 +452,9 @@ describe('SectionEnrollmentService', () => {
       );
     });
 
-    describe('school binding (CORE-1.B06, flag studentRecordSchoolBinding)', () => {
-      afterEach(() => {
-        delete process.env.CORE_FLAGS_JSON;
-      });
+    describe('school binding (CORE-1.B06)', () => {
 
-      it('enforce: a student of another school is a 404 and no section enrollment is read', async () => {
-        process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { studentRecordSchoolBinding: 'enforce' } });
+      it('a student of another school is a 404 and no section enrollment is read', async () => {
         mockDynamoDBClient.getItem.mockResolvedValueOnce({ studentId: 'student-001', primarySchoolId: 'school-elsewhere' });
         const write = jest.spyOn(process.stdout, 'write').mockImplementation((() => true) as never);
         try {
@@ -471,8 +467,7 @@ describe('SectionEnrollmentService', () => {
         }
       });
 
-      it('enforce: the student at the guard school reads normally', async () => {
-        process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { studentRecordSchoolBinding: 'enforce' } });
+      it('the student at the guard school reads normally', async () => {
         mockDynamoDBClient.getItem.mockResolvedValueOnce({ studentId: 'student-001', primarySchoolId: 'school-001' });
         mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [], hasMore: false });
         await expect(
