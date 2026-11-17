@@ -38,7 +38,7 @@ describe('role tables beyond finance', () => {
     expect(out).toEqual(Object.fromEntries(PERSONAS.map((p) => [p, p === 'TenantAdmin' ? 'allow' : 403])));
   });
 
-  it('academics: GET families follows students:view at the school while familiesStaffOnly is off (SEC-05 baseline)', async () => {
+  it('academics: GET families is staff-leader only (SEC-05 closed by CORE-1.B03; flag removed in CORE-2.B99)', async () => {
     const h = createAccessHarness({
       service: 'academics',
       guards: new Map([[FamiliesStaffOnlyGuard, (_r, identity) => new FamiliesStaffOnlyGuard(identity, new DataScopeService(identity, {} as never))]]),
@@ -51,9 +51,9 @@ describe('role tables beyond finance', () => {
     expect(out).toMatchObject({
       TenantAdmin: 'allow',
       Principal: 'allow',
-      Teacher: 'allow',
-      Parent: 'allow',
-      Student: 'allow',
+      Teacher: 403,
+      Parent: 403,
+      Student: 403,
       NoRole: 403,
       InactiveRole: 403,
       ExpiredRole: 403,

@@ -180,16 +180,12 @@ describe('getTimeline — AY metadata fallback', () => {
 });
 
 // ============================================
-// CORE-1.B05 — school binding (flag studentRecordSchoolBinding)
+// CORE-1.B05 — school binding
 // ============================================
 
 describe('getTimeline — school binding (CORE-1.B05)', () => {
-  afterEach(() => {
-    delete process.env.CORE_FLAGS_JSON;
-  });
 
-  it('enforce: a student of another school is a 404 and the timeline is never read', async () => {
-    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { studentRecordSchoolBinding: 'enforce' } });
+  it('a student of another school is a 404 and the timeline is never read', async () => {
     const { service, ddb } = makeService({ years: [makeEnrollment('2026', 'e-2026')] });
     (ddb as unknown as { getItem: jest.Mock }).getItem = jest.fn(async () => ({ studentId: STUDENT, primarySchoolId: 'other-school' }));
     const write = jest.spyOn(process.stdout, 'write').mockImplementation((() => true) as never);
@@ -201,8 +197,7 @@ describe('getTimeline — school binding (CORE-1.B05)', () => {
     }
   });
 
-  it('enforce: the student at the guard school reads normally', async () => {
-    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { studentRecordSchoolBinding: 'enforce' } });
+  it('the student at the guard school reads normally', async () => {
     const { service, ddb } = makeService({ years: [makeEnrollment('2026', 'e-2026')] });
     (ddb as unknown as { getItem: jest.Mock }).getItem = jest.fn(async () => ({ studentId: STUDENT, primarySchoolId: SCHOOL }));
     const result = await service.getTimeline({ studentId: STUDENT, schoolId: SCHOOL }, { ...CTX, role: 'User' });

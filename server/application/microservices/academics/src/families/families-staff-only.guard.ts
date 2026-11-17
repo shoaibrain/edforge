@@ -1,5 +1,4 @@
 import { CanActivate, ExecutionContext, ForbiddenException, Injectable, Logger } from '@nestjs/common';
-import { flag, flaggedRefusal } from '@app/common-utils';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { RequestContext } from '../common/entities';
@@ -9,10 +8,8 @@ const FAMILY_STAFF_ROLES = new Set(['Principal', 'VicePrincipal', 'Staff', 'Acco
 /** Roles that may read one student's family when the student is in their scope. */
 const SCOPED_FAMILY_ROLES = new Set(['Teacher', 'Counselor', 'Nurse']);
 
-export const FAMILIES_STAFF_ONLY_METRIC = 'FamiliesStaffOnlyRefusal';
-
 /**
- * Flag `familiesStaffOnly` (academics). Runs after PermissionGuard, so the
+ * CORE-1.B03 (SEC-05). Runs after PermissionGuard, so the
  * caller already holds `students:view` at the school; this narrows the family
  * routes to staff leaders, plus in-scope Teachers/Counselors/Nurses on
  * `GET /academics/students/:studentId/family`. Parent and Student are refused
@@ -28,9 +25,6 @@ export class FamiliesStaffOnlyGuard implements CanActivate {
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const mode = await flag('academics', 'familiesStaffOnly');
-    if (mode === 'off') return true;
-
     const req = context.switchToHttp().getRequest();
     const user = req.user;
     if (user?.globalRole === 'TenantAdmin') return true;
@@ -63,18 +57,11 @@ export class FamiliesStaffOnlyGuard implements CanActivate {
         allowed = this.dataScope.isStudentInScope(scope, studentId);
       }
     } catch (error) {
-      // Undecidable: warn lets the request through (old behaviour), enforce refuses.
-      this.logger.warn(`familiesStaffOnly=${mode}: could not resolve the caller's role (${(error as Error).message})`);
+      this.logger.warn(`families: could not resolve the caller's role (${(error as Error).message}); refusing`);
     }
     if (allowed) return true;
 
-    const refuse = flaggedRefusal(mode, FAMILIES_STAFF_ONLY_METRIC, { Role: role ?? 'none', Route: studentId ? 'student-family' : 'school-families' });
-    this.logger.warn(
-      `familiesStaffOnly=${mode}: ${refuse ? 'refused' : 'would refuse'} role=${role ?? 'none'} userId=${user.userId} schoolId=${schoolId}`,
-    );
-    if (refuse) {
-      throw new ForbiddenException({ code: 'FAMILIES_STAFF_ONLY', message: 'Family details are visible to school staff' });
-    }
-    return true;
+    this.logger.warn(`families: refused role=${role ?? 'none'} userId=${user.userId} schoolId=${schoolId}`);
+    throw new ForbiddenException({ code: 'FAMILIES_STAFF_ONLY', message: 'Family details are visible to school staff' });
   }
 }
