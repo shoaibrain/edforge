@@ -126,7 +126,7 @@ A ticket is **one ticket branch, one PR into the sprint branch, one concern**. I
 - `pnpm build`
 
 ### 0.4 Runtime flags (introduced in S0)
-Flags live in **one SSM parameter per service**: `/edforge/<env>/core-flags/<service>`. The value is JSON mapping flag → mode. Services read it through `LIB/common-utils/runtime-flags.ts` with a 60 s cache.
+Flags live in **one SSM parameter per service**: `/edforge/core-flags/<service>` (one environment per AWS account; `CORE_FLAGS_PARAM_PREFIX` overrides). The value is JSON mapping flag → mode. Services read it through `LIB/common-utils/runtime-flags.ts` with a 60 s cache.
 - A missing parameter or missing key means `off` — the old behaviour — and a test enforces this.
 - Flipping a flag is an owner-run `aws ssm put-parameter` recorded on the release PR. No stack deploy.
 - Each flag gets a removal ticket in the sprint after it reaches its final value.
@@ -306,8 +306,8 @@ Runs before the FE build is promoted, and checks the build against the design ag
 - **Tests:** fixture self-test — each persona resolves to the expected `effectiveSchoolRoles`.
 
 **CORE-0.B04 · Runtime flag reader**
-- **Files:** `LIB/common-utils/src/runtime-flags.ts` + spec; IAM `ssm:GetParameter` on `/edforge/<env>/core-flags/*` for each service role in `tenant-template-stack.ts`.
-- **Change:** `flag(service, key): 'off'|'warn'|'enforce'|…` with a 60 s cache and a default of `off`. The SSM parameters are created with the value `{}`.
+- **Files:** `LIB/common-utils/src/runtime-flags.ts` + spec; IAM `ssm:GetParameter` on `/edforge/core-flags/*` for each service role in `tenant-template-stack.ts`.
+- **Change:** `flag(service, key): 'off'|'warn'|'enforce'|…` with a 60 s cache and a default of `off`. The stack grants read access only and does **not** create the parameters (a template-owned value would reset a flipped flag); the operator creates each on its first flip.
 - **Tests:**
   - unit: a missing parameter or key returns `off`; the cache expires; a malformed value returns `off` and logs.
   - CDK assertion that each role has the SSM grant.
