@@ -6,6 +6,15 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.102.0] — prepared 2026-11-17 (publish is an owner action)
+
+Consumers on `^0.101.0` must bump: a caret on 0.x does not cross minors.
+
+### Added (Platform Core S7, CORE-7.B00)
+- `staffAccessStatusSchema` (`none`, `invited`, `active`, `disabled`) and optional `accessStatus` on `staffResponseSchema` (CORE-7.B04, UX-02).
+- `staffSummaryQuerySchema` and `staffSummarySchema` for `GET /staff/summary?schoolId=`: a total plus counts by employment status, employment type and access status, every key present (CORE-7.B05).
+- `createStaffAccountSchema` (optional `temporaryPassword`) and `staffAccountResultSchema` (`created` or `linked`) for `POST /staff/:staffId/account` (CORE-7.B02).
+
 ## [0.101.0] — prepared 2026-11-17 (publish is an owner action)
 
 Consumers on `^0.100.0` must bump: a caret on 0.x does not cross minors.

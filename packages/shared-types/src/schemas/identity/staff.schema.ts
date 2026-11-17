@@ -64,6 +64,13 @@ export const employmentTypeSchema = z.enum([
 export type EmploymentType = z.infer<typeof employmentTypeSchema>;
 
 /**
+ * CORE-7.B04 (UX-02) — whether the staff member can sign in: no linked
+ * login, invited and never signed in, signed in, or disabled.
+ */
+export const staffAccessStatusSchema = z.enum(['none', 'invited', 'active', 'disabled']);
+export type StaffAccessStatus = z.infer<typeof staffAccessStatusSchema>;
+
+/**
  * Staff status in the system
  */
 export const staffStatusSchema = z.enum([
@@ -328,6 +335,8 @@ export const staffResponseSchema = z.object({
   
   // System
   status: staffStatusSchema,
+  /** CORE-7.B04 — derived from the linked login; absent where it was not resolved. */
+  accessStatus: staffAccessStatusSchema.optional(),
   credentialsCount: z.number().optional(),
   
   // Ed-Fi Compliance
