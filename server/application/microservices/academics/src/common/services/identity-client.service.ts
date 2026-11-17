@@ -601,6 +601,29 @@ export class IdentityClientService {
   }
 
   /**
+   * Whether `userId` is a user of the caller's tenant (CORE-3.B02). Uses the
+   * intra-tenant `GET /users/:id/display-name`, which any signed-in user may
+   * call and which answers null for an unknown id; `GET /users/:id` is
+   * self-or-TenantAdmin and would refuse a Principal. A transport failure
+   * throws rather than reading as "no such user".
+   */
+  async userExistsInTenant(userId: string, context: RequestContext): Promise<boolean> {
+    try {
+      const response = await this.httpClient.get<{ displayName: string | null }>(
+        `${this.identityServiceUrl}/users/${encodeURIComponent(userId)}/display-name`,
+        {},
+        context,
+      );
+      return response.data?.displayName != null;
+    } catch (error) {
+      const failure = error as { response?: { status?: number }; message?: string };
+      if (failure.response?.status === 404) return false;
+      this.logger.warn(`userExistsInTenant: lookup failed for ${userId}: ${failure.message}`);
+      throw new ServiceUnavailableException('The user could not be looked up; try again');
+    }
+  }
+
+  /**
    * The staffId on the caller's own identity user record. `GET /users/:id`
    * allows self-access, and every scope is resolved for the caller.
    * `failed` is set when the lookup itself failed (anything but a 404).
