@@ -50,7 +50,7 @@ describe('staff account effects (CORE-6.B04, DynamoDB Local + fake Cognito)', ()
     jest.spyOn(ddb, 'getSystemClient').mockReturnValue(doc);
     cognito = new FakeCognito().install();
     const roleSync = new RoleSyncService(ddb);
-    const auth = new AuthService(ddb, noop as never, noop as never);
+    const auth = new AuthService(ddb, noop as never);
     const users = new UsersService(ddb, noop as never, auth, {} as never, roleSync, noop as never, noop as never);
     const moduleRef = { get: (token: unknown) => (token === UsersService ? users : auth) };
     const assignments = { endAssignment: jest.fn() };
