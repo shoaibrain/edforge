@@ -27,6 +27,7 @@ import {
 } from '../common/entities/role-assignment.entity';
 import { matchesPermission } from '../common/utils/permission-matcher';
 import { grantsMode, liveGrants, type GrantsMode } from './role-sync.service';
+import { PERMISSION_REGISTRY } from '../common/constants/permission-registry';
 import {
   EntityKeyBuilder,
   GSIKeyBuilder,
@@ -43,7 +44,29 @@ import type {
   CheckPermissionResponseDto,
   DeactivateRoleDto,
   ChangeSchoolRoleDto,
+  UserPermissionsResponseDto,
 } from '@aibrains/shared-types';
+
+/**
+ * Every registry `resource:action` a role row allows, decided as
+ * `checkPermission` decides it: a matching deny override refuses, a matching
+ * allow override grants, otherwise any default of any role on the row grants
+ * (CORE-4.B06, DATA-11).
+ */
+export function resolveRowPermissions(row: Pick<RoleAssignment, 'role' | 'roles' | 'permissionOverrides'>): string[] {
+  const defaults = effectiveSchoolRoles(row).flatMap((r) => DEFAULT_ROLE_PERMISSIONS[r] || []);
+  const out: string[] = [];
+  for (const { resource, actions } of PERMISSION_REGISTRY) {
+    for (const action of actions) {
+      const overrides = (row.permissionOverrides ?? []).filter((o) => matchesPermission(`${o.resource}:${o.action}`, resource, action));
+      const allowed = overrides.some((o) => o.effect === 'deny')
+        ? false
+        : overrides.some((o) => o.effect === 'allow') || defaults.some((p) => matchesPermission(p, resource, action));
+      if (allowed) out.push(`${resource}:${action}`);
+    }
+  }
+  return out;
+}
 
 @Injectable()
 export class RolesService {
@@ -745,24 +768,14 @@ export class RolesService {
   async getUserPermissions(
     userId: string,
     context: RequestContext
-  ): Promise<{
-    userId: string;
-    globalRole: string;
-    isFullAccess: boolean;
-    schoolPermissions: Array<{
-      schoolId: string;
-      role: string;
-      departmentId?: string;
-      defaultPermissions: string[];
-      overrides: Array<{ resource: string; action: string; effect: string }>;
-    }>;
-  }> {
+  ): Promise<UserPermissionsResponseDto> {
     // TenantAdmin has full access — no need to resolve per-school
     if (context.globalRole === 'TenantAdmin') {
       return {
         userId,
         globalRole: context.globalRole,
         isFullAccess: true,
+        schools: [],
         schoolPermissions: [],
       };
     }
@@ -784,6 +797,14 @@ export class RolesService {
       r => !r.expiresAt || new Date(r.expiresAt) > now
     );
 
+    // CORE-4.B06 (DATA-11): every role held at the school and what they allow
+    // together. `schoolPermissions` (primary role only) stays one release.
+    const schools = activeRoles.map((row) => ({
+      schoolId: row.schoolId,
+      roles: [...effectiveSchoolRoles(row)].sort((a, b) => (ROLE_SENIORITY[b] ?? 0) - (ROLE_SENIORITY[a] ?? 0)),
+      permissions: resolveRowPermissions(row),
+    }));
+
     const schoolPermissions = activeRoles.map(role => ({
       schoolId: role.schoolId,
       role: role.role,
@@ -800,6 +821,7 @@ export class RolesService {
       userId,
       globalRole: context.globalRole,
       isFullAccess: false,
+      schools,
       schoolPermissions,
     };
   }
