@@ -25,6 +25,7 @@ import { StaffAccountEffects } from '../staff/staff-account-effects';
 import { StaffStatusEventPublisher } from '../staff/staff-status-event';
 import { staffLifecycleOutboxHandlers } from '../staff/staff-lifecycle-outbox';
 import { StaffLifecycleService } from '../staff/staff-lifecycle.service';
+import { REPAIR_ACTOR, isRepairStaffLifecycleJob, type RepairStaffLifecycleJob, type RepairStaffLifecycleResult } from '../staff/staff-lifecycle-repair';
 import type { OutboxOutcome } from '@app/common-utils';
 import type { GlobalRole, RequestContext } from '../common/entities/base.entity';
 
@@ -40,6 +41,8 @@ import type { GlobalRole, RequestContext } from '../common/entities/base.entity'
  *
  * CORE-5.B14 — the same function is the target of the `GuardianUnlinked`
  * EventBridge rule (identity's event consumer).
+ *
+ * CORE-6.B10 — and of the staff lifecycle repair script's invocations.
  */
 export interface JobsDeps {
   getApp: () => Promise<INestApplicationContext>;
@@ -75,8 +78,29 @@ export function createIdentityJobsHandler(deps: JobsDeps) {
     return counts;
   }
 
-  return async (event: unknown): Promise<IdentityJobResult | UnlinkedOutcome | Record<OutboxOutcome, number>> => {
+  /** CORE-6.B10 — one staff member from the owner-reviewed repair list, as the system actor. */
+  async function repairStaff(job: RepairStaffLifecycleJob): Promise<RepairStaffLifecycleResult> {
+    return runAsJob(job.tenantId, async (): Promise<RepairStaffLifecycleResult> => {
+      const app = await deps.getApp();
+      const context: RequestContext = { tenantId: job.tenantId, userId: REPAIR_ACTOR, email: '', globalRole: 'TenantAdmin', jwtToken: '' };
+      try {
+        const result = await app.get(StaffLifecycleService, { strict: false }).repair(job.staffId, context, { dryRun: job.dryRun });
+        logger.log({ action: 'identity_job.staff_lifecycle_repair', outcome: result.outcome, effects: result.plan.effects.length });
+        return { ok: true, outcome: result.outcome, effects: result.plan.effects.map((e) => e.kind) };
+      } catch (err: unknown) {
+        if (!(err instanceof HttpException)) throw err;
+        const status = err.getStatus();
+        const body = err.getResponse() as { code?: string } | string;
+        const code = typeof body === 'object' && body?.code ? body.code : `HTTP_${status}`;
+        logger.warn({ action: 'identity_job.staff_lifecycle_repair_refused', status, code });
+        return { ok: false, code, status, retryable: status >= 500 };
+      }
+    });
+  }
+
+  return async (event: unknown): Promise<IdentityJobResult | UnlinkedOutcome | Record<OutboxOutcome, number> | RepairStaffLifecycleResult> => {
     if ((event as { outboxSweep?: boolean } | null)?.outboxSweep === true) return sweepOutbox();
+    if (isRepairStaffLifecycleJob(event)) return repairStaff(event);
     // CORE-5.B14 — the EventBridge rule delivers GuardianUnlinked here too.
     if (isGuardianUnlinkedEvent(event)) return unlinked.handle(event);
     if (!isProvisionJob(event)) return refused('MALFORMED_JOB', 400);
