@@ -1,7 +1,7 @@
 /**
  * CORE-4.B04 (LC-05): parent and student provisioning write `guardian` and
- * `student` grants under flag `grantsWrite`. At `on`, a Teacher granted Parent
- * keeps Teacher, and a Parent+Teacher whose employment ends keeps Parent.
+ * `student` grants. A Teacher granted Parent keeps Teacher, and a
+ * Parent+Teacher whose employment ends keeps Parent.
  */
 import { RoleSyncService } from './role-sync.service';
 import { MemoryRoleTable } from './memory-role-table.fixture';
@@ -13,11 +13,6 @@ const U = 'user-1';
 const KEY = `USER#${U}#ROLE#${S}`;
 const AT = '2026-01-01T00:00:00.000Z';
 const ctx = { tenantId: T, userId: 'admin-1', email: '', globalRole: 'TenantAdmin', jwtToken: 'j' } as never;
-
-const withFlag = (mode?: string) => {
-  if (mode === undefined) delete process.env.CORE_FLAGS_JSON;
-  else process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { grantsWrite: mode } });
-};
 
 function setup(seed?: Partial<RoleAssignment>) {
   const table = new MemoryRoleTable();
@@ -37,11 +32,7 @@ const state = (r: RoleAssignment) => ({
   grants: (r.grants ?? []).map((g) => `${g.role}:${g.source}${g.sourceId ? `:${g.sourceId}` : ''}`).sort(),
 });
 
-afterEach(() => withFlag(undefined));
-
-describe('guardian and student grants, grantsWrite on (CORE-4.B04)', () => {
-  beforeEach(() => withFlag('on'));
-
+describe('guardian and student grants (CORE-4.B04)', () => {
   it('a Teacher granted parent access keeps Teacher', async () => {
     const { sync, row } = setup();
     await sync.syncRoleAssignment(U, S, 'teacher', ctx, 'staff-1');
@@ -84,23 +75,3 @@ describe('guardian and student grants, grantsWrite on (CORE-4.B04)', () => {
   });
 });
 
-describe('guardian and student grants, grantsWrite dual and off (CORE-4.B04)', () => {
-  it('dual: the old write still replaces Teacher with Parent; grants record both', async () => {
-    withFlag('dual');
-    const { sync, row } = setup();
-    await sync.syncRoleAssignment(U, S, 'teacher', ctx, 'staff-1');
-    await sync.assignSchoolRole(U, S, 'Parent', ctx, 'student-1');
-    expect(state(row())).toEqual({
-      isActive: true, role: 'Parent', roles: ['Teacher'],
-      grants: ['Parent:guardian:student-1', 'Teacher:staff:staff-1'],
-    });
-  });
-
-  it('off: no grants are written', async () => {
-    withFlag('off');
-    const { sync, row } = setup();
-    await sync.assignSchoolRole(U, S, 'Parent', ctx, 'student-1');
-    expect(row()).toMatchObject({ role: 'Parent', isActive: true });
-    expect(row().grants).toBeUndefined();
-  });
-});
