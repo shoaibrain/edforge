@@ -64,6 +64,7 @@ export function configureApp(app: INestApplication, { runtime }: ConfigureAppOpt
       'X-School-Id',
       'X-Correlation-Id',
       'X-Request-Id',
+      'X-Role-Context',
     ],
     exposedHeaders: ['X-Correlation-Id'],
   });
