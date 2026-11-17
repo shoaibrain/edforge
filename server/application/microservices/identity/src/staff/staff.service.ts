@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { forEachQueryPage } from '../common/services/query-pages';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import { IdentityAnalyticsEventsService } from '../common/services/identity-analytics-events.service';
 import { StaffEmploymentHistoryService } from './staff-employment-history.service';
@@ -720,23 +721,14 @@ export class StaffService {
 
     const searchLower = searchTerm.toLowerCase();
 
-    const result = await this.dynamoDBClient.query<Staff>(
-      client,
-      context.tenantId,
-      'STAFF#',
-      'entityType = :entityType',
-      { ':entityType': 'STAFF' },
-      undefined,
-      100  // Get more to filter
-    );
-
-    // Filter in memory (not ideal for large datasets)
-    const filtered = result.items.filter(s =>
-      s.firstName.toLowerCase().includes(searchLower) ||
-      s.lastSurname.toLowerCase().includes(searchLower) ||
-      s.email.toLowerCase().includes(searchLower) ||
-      s.staffUniqueId.toLowerCase().includes(searchLower)
-    );
+    // CORE-13.B01 (DATA-05) — page until one match beyond `limit` is found or
+    // the partition ends; a single 100-row page missed staff further in.
+    const filtered: Staff[] = [];
+    await forEachQueryPage<Staff>(this.dynamoDBClient, client, context.tenantId, 'STAFF#', 'entityType = :entityType', { ':entityType': 'STAFF' }, (items) => {
+      filtered.push(...items.filter((s) =>
+        [s.firstName, s.lastSurname, s.email, s.staffUniqueId].some((v) => (v ?? '').toLowerCase().includes(searchLower))));
+      return filtered.length <= limit;
+    });
 
     const items = filtered.slice(0, limit).map(s => this.toStaffResponse(s));
 
