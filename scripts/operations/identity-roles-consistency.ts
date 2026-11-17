@@ -15,9 +15,10 @@
  *
  * `--grants` (CORE-4.B02) reports instead the rows whose `grants[]` disagree
  * with the roles the row grants: an active row whose roles differ from its
- * granted roles, or an inactive row still holding grants. Under flag
- * `grantsWrite=dual` such rows are what an `on` write would change; Release S4
- * flips to `on` after seven days with no new ones.
+ * granted roles, or an inactive row still holding grants. Every writer
+ * derives a row from its grants (the `grantsWrite` flag was removed in
+ * CORE-5.B99), so such a row was written before then and the next write to
+ * it repairs it.
  *
  * `--tenant` is required; pass `--all-tenants` instead to scan the pooled table
  * deliberately. CSV on stdout, counts on stderr. Exit 0 clean, 2 rows found,
