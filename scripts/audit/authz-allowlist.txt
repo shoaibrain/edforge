@@ -74,6 +74,11 @@ DELETE /users/:id/roles/:schoolId
 # RolesController.getUserRoles / getRole → RolesService.roleReadScope.
 GET /users/:id/roles
 GET /users/:id/roles/:schoolId
+# The people audit trail (CORE-4.B13) is in-handler enforced: TenantAdmin reads
+# every row; anyone else must name a school (schoolId) where they hold an active,
+# unexpired Principal role, and reads only the rows about that school; otherwise
+# 403 PEOPLE_AUDIT_FORBIDDEN. PeopleAuditController → PeopleAuditReader.list.
+GET /audit/people
 
 # ── Authenticated tenant-scoped reference reads ───────────────────────────────
 # Read-only, isolated to the caller's tenant via JWT claims. Reference/lookup
