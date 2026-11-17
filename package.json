@@ -45,6 +45,7 @@
     "test:scripts": "npx jest --config scripts/jest.config.js",
     "test:authorizer-py": "PYTHONDONTWRITEBYTECODE=1 python3 -B -m pytest -q -p no:cacheprovider server/lib/shared-infra/layers-tests",
     "core:seed-personas": "npx ts-node --compiler-options '{\"module\":\"commonjs\"}' scripts/operations/core-seed-personas.ts",
+    "core:smoke": "npx ts-node --compiler-options '{\"module\":\"commonjs\"}' scripts/smoke-tests/core-iam-smoke.ts",
     "smoke:identity": "npx ts-node scripts/smoke-tests/identity-service-flow.ts",
     "smoke:identity:debug": "LOG_LEVEL=debug npx ts-node scripts/smoke-tests/identity-service-flow.ts",
     "smoke:academics-sp1": "npx ts-node scripts/smoke-tests/academics-sp1-flow.ts",
