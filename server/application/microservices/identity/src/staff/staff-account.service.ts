@@ -2,6 +2,7 @@ import { ConflictException, Inject, Injectable, Logger, NotFoundException, forwa
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type { CreateStaffAccountDto, CreateStaffWithUserDto, StaffAccountResultDto, StaffResponseDto, StaffWithUserResponseDto } from '@aibrains/shared-types';
 import { maskEmail } from '@app/logger';
+import { emailInUse } from '../common/errors/email-in-use';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import { StaffKeyBuilder, type Staff, type StaffRole } from '../common/entities/staff.entity';
@@ -16,10 +17,6 @@ interface AssignmentRow {
   schoolId: string;
   role: string;
   assignmentStatus?: string;
-}
-
-export function emailInUse(email: string): ConflictException {
-  return new ConflictException({ code: 'EMAIL_IN_USE', message: `${maskEmail(email)} is already in use in this tenant` });
 }
 
 /**
@@ -47,10 +44,10 @@ export class StaffAccountService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     const existingStaff = await this.staffService.getStaffByEmail(email, context);
-    if (existingStaff && existingStaff.staffUniqueId !== dto.staffUniqueId) throw emailInUse(email);
+    if (existingStaff && existingStaff.staffUniqueId !== dto.staffUniqueId) throw emailInUse();
     const existingUser = await this.userByEmail(client, email, context);
     // A user with the email is in use unless an earlier attempt of this request made it.
-    if (existingUser && (!existingStaff || (existingUser.staffId && existingUser.staffId !== existingStaff.staffId))) throw emailInUse(email);
+    if (existingUser && (!existingStaff || (existingUser.staffId && existingUser.staffId !== existingStaff.staffId))) throw emailInUse();
 
     const staff = existingStaff ?? await this.staffService.createStaff({ ...dto, email, userId: undefined }, context);
     const userId = existingUser?.userId ?? await this.createUser(dto, email, context);
@@ -102,7 +99,7 @@ export class StaffAccountService {
       );
       return user.userId;
     } catch (err: unknown) {
-      if (err instanceof ConflictException) throw emailInUse(email);
+      if (err instanceof ConflictException) throw emailInUse();
       throw err;
     }
   }
