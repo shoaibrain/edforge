@@ -65,6 +65,8 @@ import { SecurityModule } from '../security/security.module';
 import { IdentityModule } from '../identity.module';
 import { APP_GUARD } from '@nestjs/core';
 import { SessionRevokedGuard } from '../common/guards/session-revoked.guard';
+import { PeopleAuditReader } from '../roles/people-audit.reader';
+import { RolesModule } from '../roles/roles.module';
 
 /**
  * Read the `@Module({ providers: [...] })` metadata from a NestJS module
@@ -382,6 +384,14 @@ describe('Module wiring contract — DI graph completeness', () => {
   describe('Internal routes take the tenant from the verified claim (CORE-3.B10)', () => {
     it('AcademicYearsModule.providers contains IdentityInternalClaimTenantGuard', () => {
       expect(getModuleProviders(AcademicYearsModule)).toContain(IdentityInternalClaimTenantGuard);
+    });
+  });
+
+  describe('People audit reader wiring (CORE-4.B13)', () => {
+    it('RolesModule.providers contains PeopleAuditReader + DynamoDBClientService', () => {
+      const providers = getModuleProviders(RolesModule);
+      expect(providers).toContain(PeopleAuditReader);
+      expect(providers).toContain(DynamoDBClientService);
     });
   });
 });

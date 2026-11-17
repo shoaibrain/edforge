@@ -39,7 +39,7 @@ describe('route-map.json (C2.1)', () => {
     expect(routeMap.prefixes['finance']).toEqual({ target: 'lambda', fn: 'financeFn' });
     expect(Object.values(routeMap.prefixes).some((e) => e.target === 'vpclink')).toBe(false);
     const identity = Object.entries(routeMap.prefixes).filter(([, e]) => e.target === 'lambda' && e.fn === 'identityFn').map(([p]) => p);
-    expect(identity).toHaveLength(17);
+    expect(identity).toHaveLength(18);
     expect(identity).toContain('');
   });
 });
