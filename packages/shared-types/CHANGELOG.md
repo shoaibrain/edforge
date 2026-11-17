@@ -6,6 +6,16 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.100.0] — prepared 2026-11-17 (publish is an owner action)
+
+Consumers on `^0.99.0` must bump: a caret on 0.x does not cross minors.
+
+### Added (Platform Core S5, CORE-5.B02)
+- `guardianLinkStatusSchema` (`linked`, `invited`, `missing`, `failed`) and `guardianResponseSchema` (the guardian input plus server-set `linkStatus` / `linkFailureCode`). `studentResponseSchema.guardians` and `guardianListItemSchema` use it (CORE-5.B09).
+- `guardianLinkResultSchema`: the repair-link response and a provisioning job's result (CORE-5.B08, B11).
+- `parentAccountResponseSchema` gains optional `reused` and `inviteSent` (CORE-5.B12).
+- `schoolUserLookupResponseSchema`: `{ userId, accountStatus }` for `GET /schools/:schoolId/users/lookup` (CORE-5.B10).
+
 ## [0.99.0] — prepared 2026-11-17 (publish is an owner action)
 
 Consumers on `^0.98.0` must bump: a caret on 0.x does not cross minors.
