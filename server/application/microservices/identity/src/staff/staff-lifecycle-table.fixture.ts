@@ -8,7 +8,7 @@ interface TransactItem {
     ConditionExpression?: string;
     ExpressionAttributeNames?: Record<string, string>;
   };
-  Put?: { Item: Record<string, unknown> };
+  Put?: { Item: Record<string, unknown>; ConditionExpression?: string };
 }
 
 /**
@@ -41,19 +41,26 @@ export class LifecycleTable extends MemoryRoleTable {
   }
   async transactWrite(c: unknown, items: TransactItem[]) {
     const snapshot = new Map(this.rows);
+    let failedAt = -1;
     try {
-      for (const item of items) {
+      for (const [index, item] of items.entries()) {
+        failedAt = index;
         if (item.Update) {
           const u = item.Update;
           await this.updateItem(c, u.Key.tenantId, u.Key.entityKey, u.UpdateExpression, u.ExpressionAttributeValues, u.ConditionExpression, u.ExpressionAttributeNames);
         } else if (item.Put) {
+          const existing = this.rows.get(`${item.Put.Item.tenantId}|${item.Put.Item.entityKey}`);
+          const cond = item.Put.ConditionExpression;
+          if (existing && cond === 'attribute_not_exists(entityKey)') throw new Error('exists');
+          if (existing && cond === 'attribute_not_exists(entityKey) OR #status <> :pending' && existing.status === 'pending') throw new Error('pending');
           await this.putItem(c, item.Put.Item);
         }
       }
     } catch (err) {
       this.rows.clear();
       for (const [k, v] of snapshot) this.rows.set(k, v);
-      throw Object.assign(new Error('Transaction cancelled'), { name: 'TransactionCanceledException', cause: err });
+      const CancellationReasons = items.map((_i, k) => ({ Code: k === failedAt ? 'ConditionalCheckFailed' : 'None' }));
+      throw Object.assign(new Error('Transaction cancelled'), { name: 'TransactionCanceledException', CancellationReasons, cause: err });
     }
   }
 }

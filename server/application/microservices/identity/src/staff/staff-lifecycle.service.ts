@@ -16,6 +16,7 @@ import { AuthService } from '../auth/auth.service';
 import { StaffAccountEffects, accountEffectsItem } from './staff-account-effects';
 import { StaffStatusEventPublisher, staffStatusChangedItem } from './staff-status-event';
 import { staffLifecycleOutboxHandlers } from './staff-lifecycle-outbox';
+import { scheduledTransitionItem, scheduledTransitionPut } from './staff-lifecycle-schedule';
 import { createEmploymentHistoryEntity } from '../common/entities/staff-employment-history.entity';
 import { peopleAuditRow } from '../common/services/people-audit.service';
 
@@ -154,6 +155,11 @@ interface AssignmentRow {
   assignmentStatus?: string;
 }
 
+/** What `execute` did: ran the transition now, or scheduled it for its effective date. */
+export type LifecycleExecution =
+  | { outcome: 'applied'; plan: StaffLifecyclePlanDto; staff: Staff }
+  | { outcome: 'scheduled'; plan: StaffLifecyclePlanDto; scheduledId: string };
+
 /** What a transition acts on, loaded once. */
 export interface LifecycleSubject {
   staff: Staff;
@@ -199,10 +205,17 @@ export class StaffLifecycleService {
    * the status write leaves the old status in place, so the same request can
    * be repeated: an ended row and an already-removed role are no-ops.
    */
-  async execute(staffId: string, dto: UpdateEmploymentStatusDto, context: RequestContext, now: Date = new Date()): Promise<Staff> {
+  async execute(
+    staffId: string,
+    dto: UpdateEmploymentStatusDto,
+    context: RequestContext,
+    now: Date = new Date(),
+    opts: { scheduledRun?: boolean } = {},
+  ): Promise<LifecycleExecution> {
     const subject = await this.load(staffId, context);
     const plan = await this.planFor(subject, dto, now);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    if (plan.scheduled) return this.schedule(client, subject, dto, plan, context, now);
     // CORE-6.B04 — with lifecycleRevoke on, the account effects ride the status write.
     const accountItem = subject.account ? accountEffectsItem(context.tenantId, plan, subject.account.userId, context.userId) : undefined;
     if (accountItem && subject.account?.userId === context.userId) {
@@ -221,10 +234,48 @@ export class StaffLifecycleService {
       await this.roleSync.endStaffRolesForUser(subject.account.userId, `employment_${dto.employmentStatus}`, context);
     }
     const outboxItems = [staffStatusChangedItem(context.tenantId, plan), ...(accountItem ? [accountItem] : [])];
-    const updated = await this.writeStatus(client, subject, dto, plan, context, outboxItems);
+    const updated = await this.writeStatus(client, subject, dto, plan, context, outboxItems, opts.scheduledRun ? now.toISOString() : undefined);
     await this.deliver(outboxItems, context);
     this.logger.log(`Staff employment status: ${staffId} ${plan.from} → ${plan.to} (${plan.effects.length} effect(s))`);
-    return updated;
+    return { outcome: 'applied', plan, staff: updated };
+  }
+
+  /**
+   * CORE-6.B06 — a transition dated after today: one pending schedule per
+   * staff member (409 SCHEDULED_TRANSITION_PENDING for a second), audited;
+   * nothing else changes until it runs.
+   */
+  private async schedule(
+    client: DynamoDBDocumentClient,
+    subject: LifecycleSubject,
+    dto: UpdateEmploymentStatusDto,
+    plan: StaffLifecyclePlanDto,
+    context: RequestContext,
+    now: Date,
+  ): Promise<LifecycleExecution> {
+    const item = scheduledTransitionItem(context.tenantId, subject.staff.staffId, dto, context.userId, now);
+    const table = this.dynamoDBClient.getTableName();
+    const audit = peopleAuditRow(context, {
+      action: 'STAFF_EMPLOYMENT_SCHEDULED',
+      target: { type: 'STAFF', id: subject.staff.staffId },
+      subject: { staffId: subject.staff.staffId, ...(subject.account && { userId: subject.account.userId }) },
+      before: { employmentStatus: plan.from },
+      after: { employmentStatus: plan.to, effectiveDate: plan.effectiveDate },
+      ...(dto.reason && { reason: dto.reason }),
+    });
+    try {
+      await this.dynamoDBClient.transactWrite(client, [
+        scheduledTransitionPut(table, item),
+        { Put: { TableName: table, Item: audit, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+      ]);
+    } catch (err: unknown) {
+      if (statusConditionFailed(err)) {
+        throw new ConflictException({ code: 'SCHEDULED_TRANSITION_PENDING', message: 'A future employment change is already scheduled for this staff member' });
+      }
+      throw err;
+    }
+    this.logger.log(`Staff employment status scheduled: ${subject.staff.staffId} ${plan.from} → ${plan.to} on ${plan.effectiveDate}`);
+    return { outcome: 'scheduled', plan, scheduledId: item.outboxId };
   }
 
   /** Inline delivery after commit; an item that fails stays pending for the identity outbox sweep. */
@@ -232,6 +283,7 @@ export class StaffLifecycleService {
     const outbox = new IdentityOutbox(this.dynamoDBClient);
     const handlers = staffLifecycleOutboxHandlers({
       effects: () => this.accountEffects(),
+      lifecycle: () => this,
       events: this.events,
       run: (_tenantId, fn) => fn(),
       contextFor: () => context,
@@ -257,6 +309,7 @@ export class StaffLifecycleService {
     plan: StaffLifecyclePlanDto,
     context: RequestContext,
     outboxItems: OutboxItem[],
+    executedAt?: string,
   ): Promise<Staff> {
     const staff = subject.staff;
     const sets = ['employmentStatus = :to', 'updatedAt = :now', 'updatedBy = :by', '#version = if_not_exists(#version, :zero) + :inc'];
@@ -292,7 +345,9 @@ export class StaffLifecycleService {
     const expr = `SET ${sets.join(', ')}${removes.length ? ` REMOVE ${removes.join(', ')}` : ''}`;
     const now = new Date().toISOString();
     const table = this.dynamoDBClient.getTableName();
-    const history = createEmploymentHistoryEntity(context.tenantId, uuid(), staff.staffId, now, {
+    const historyId = uuid();
+    // The id keeps two transitions in the same millisecond apart; the key still sorts by time.
+    const history = createEmploymentHistoryEntity(context.tenantId, historyId, staff.staffId, `${now}#${historyId}`, {
       previousStatus: plan.from,
       newStatus: plan.to,
       effectiveDate: plan.effectiveDate,
@@ -301,6 +356,7 @@ export class StaffLifecycleService {
       staffName: `${staff.firstName} ${staff.lastSurname}`,
       changedByName: context.email,
       effects: plan.effects,
+      ...(executedAt && { executedAt }),
       createdAt: now,
       createdBy: context.userId,
       updatedAt: now,
@@ -334,8 +390,7 @@ export class StaffLifecycleService {
       ]);
       return (await this.dynamoDBClient.getItem<Staff>(client, context.tenantId, StaffKeyBuilder.staff(staff.staffId)))!;
     } catch (err: unknown) {
-      const name = (err as { name?: string }).name;
-      if (name === 'ConditionalCheckFailedException' || name === 'TransactionCanceledException') {
+      if (statusConditionFailed(err)) {
         throw new ConflictException({ code: 'EMPLOYMENT_STATUS_CHANGED', message: 'The employment status changed while this request ran; reload and try again' });
       }
       throw err;
@@ -403,4 +458,11 @@ export class StaffLifecycleService {
     } while (cursor);
     return out;
   }
+}
+
+/** The first transaction item lost its condition: the staff status (execute) or a pending schedule (schedule). */
+function statusConditionFailed(err: unknown): boolean {
+  const e = err as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
+  if (e.name === 'ConditionalCheckFailedException') return true;
+  return e.name === 'TransactionCanceledException' && e.CancellationReasons?.[0]?.Code === 'ConditionalCheckFailed';
 }

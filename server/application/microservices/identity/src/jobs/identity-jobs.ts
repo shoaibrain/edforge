@@ -24,6 +24,7 @@ import { AuthService } from '../auth/auth.service';
 import { StaffAccountEffects } from '../staff/staff-account-effects';
 import { StaffStatusEventPublisher } from '../staff/staff-status-event';
 import { staffLifecycleOutboxHandlers } from '../staff/staff-lifecycle-outbox';
+import { StaffLifecycleService } from '../staff/staff-lifecycle.service';
 import type { OutboxOutcome } from '@app/common-utils';
 import type { GlobalRole, RequestContext } from '../common/entities/base.entity';
 
@@ -65,6 +66,7 @@ export function createIdentityJobsHandler(deps: JobsDeps) {
     const effects = new StaffAccountEffects(ddb, app.get(UsersService, { strict: false }), app.get(AuthService, { strict: false }));
     const counts = await new IdentityOutbox(ddb).sweep(staffLifecycleOutboxHandlers({
       effects: () => effects,
+      lifecycle: () => app.get(StaffLifecycleService, { strict: false }),
       events: new StaffStatusEventPublisher(env),
       run: runAsJob,
       contextFor: (tenantId, actorUserId) => ({ tenantId, userId: actorUserId, email: '', globalRole: 'TenantAdmin', jwtToken: '' }),
