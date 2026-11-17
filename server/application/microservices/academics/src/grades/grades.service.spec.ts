@@ -43,6 +43,7 @@ const mockGradingPolicyService = {
 const mockDataScopeService = {
   resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: 'school-001' }),
   isStudentInScope: jest.fn().mockReturnValue(true),
+  checkStudentInScope: jest.fn().mockResolvedValue(true),
   isSectionInScope: jest.fn().mockReturnValue(true),
 };
 
@@ -414,6 +415,24 @@ describe('GradesService', () => {
       await expect(
         service.getGrade('student-001', 'course-001', 'term-Q1', mockContext),
       ).rejects.toThrow(NotFoundException);
+    });
+
+    it('is a 404 when the student is out of the caller\'s scope (CORE-2.B02a: checkStudentInScope, which checks the student\'s school)', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(makeMockGrade({ schoolId: 'school-001' }));
+      mockDataScopeService.checkStudentInScope.mockResolvedValueOnce(false);
+
+      await expect(service.getGrade('student-001', 'course-001', 'term-Q1', mockContext)).rejects.toThrow(NotFoundException);
+      expect(mockDataScopeService.checkStudentInScope).toHaveBeenCalledWith(expect.anything(), 'student-001', mockContext);
+    });
+  });
+
+  describe('getStudentGrades — scope (CORE-2.B02a)', () => {
+    it('returns [] when the student is out of the caller\'s scope', async () => {
+      mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [makeMockGrade({ schoolId: 'school-001' })], hasMore: false });
+      mockDataScopeService.checkStudentInScope.mockResolvedValueOnce(false);
+
+      await expect(service.getStudentGrades('student-001', 'year-001', mockContext, undefined, 'school-001')).resolves.toEqual([]);
+      expect(mockDataScopeService.checkStudentInScope).toHaveBeenCalledWith(expect.anything(), 'student-001', mockContext);
     });
   });
 
