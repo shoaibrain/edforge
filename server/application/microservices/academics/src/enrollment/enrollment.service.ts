@@ -46,9 +46,10 @@ import {
 } from '../common/mappers';
 import { validateTransition } from '../common/utils/enrollment-state-machine';
 import {
-  clampLimit, decodeKey, encodeKey, gsiItemKey, gsiKeyNames,
-  matchesSearch, queryMatches, searchTerm,
+  clampLimit, decodeKey, encodeKey, flag, gsiItemKey, gsiKeyNames,
+  matchesSearch, queryMatches, recordCoreMetric, searchTerm,
 } from '@app/common-utils';
+import { accessExpiryItem, transferAccessItems } from '../students/portal-access-lifecycle';
 
 @Injectable()
 export class EnrollmentService {
@@ -818,6 +819,7 @@ export class EnrollmentService {
       undefined,
       { '#status': 'status' }
     );
+    await this.scheduleAccessExpiry(client, context.tenantId, studentId, schoolId, 'withdrawn', withdrawDto.withdrawalDate);
 
     // Cascade deactivation to section enrollments (best-effort)
     await this.cascadeDeactivateSectionEnrollments(
@@ -935,6 +937,11 @@ export class EnrollmentService {
     // exist yet, so a racing transfer or enrollment fails instead of
     // overwriting the other.
     const table = this.dynamoDBClient.getTableName();
+    // CORE-11.B01 (POL-05) — with `guardianAccessLifecycle` on, the guardians'
+    // and the student's portal access moves school in the same write.
+    const accessMoves = (await flag('academics', 'guardianAccessLifecycle')) === 'on'
+      ? await this.transferAccessMoves(client, context.tenantId, studentId, schoolId, transferData.toSchoolId)
+      : [];
     try {
       await this.dynamoDBClient.transactWrite(client, [
         {
@@ -975,6 +982,7 @@ export class EnrollmentService {
             },
           },
         },
+        ...accessMoves,
       ]);
     } catch (err: unknown) {
       const cancelled = err as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
@@ -1252,6 +1260,51 @@ export class EnrollmentService {
     ).catch(() => {});
 
     return this.toEnrollmentResponse(updated);
+  }
+
+  /**
+   * CORE-11.B01 — a transfer's portal-access writes (guardian link rows move,
+   * one access-change item per portal user), from the student as stored.
+   */
+  private async transferAccessMoves(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    tenantId: string,
+    studentId: string,
+    fromSchoolId: string,
+    toSchoolId: string,
+  ) {
+    const student = await this.dynamoDBClient.getItem<Student>(client, tenantId, EntityKeyBuilder.student(studentId));
+    if (!student) return [];
+    // A guardian linked before link rows existed (CORE-5.B03) has none to move;
+    // their access still moves through the access-change item.
+    const linked = new Set<string>();
+    for (const userId of new Set((student.guardians ?? []).map((g) => g.userId).filter((id): id is string => !!id))) {
+      if (await this.dynamoDBClient.getItem(client, tenantId, EntityKeyBuilder.guardianLink(userId, studentId))) linked.add(userId);
+    }
+    return transferAccessItems(this.dynamoDBClient.getTableName(), tenantId, student, fromSchoolId, toSchoolId, new Date(), linked);
+  }
+
+  /**
+   * CORE-11.B01 (POL-05) — with `guardianAccessLifecycle` on, a withdrawal
+   * or graduation ends portal access once the POL-05 window closes: an expiry
+   * item due then re-checks the student. The status change has already been
+   * written, so a failure to schedule is logged and counted, not thrown.
+   */
+  async scheduleAccessExpiry(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    tenantId: string,
+    studentId: string,
+    schoolId: string,
+    reason: 'withdrawn' | 'graduated',
+    effectiveDate: string,
+  ): Promise<void> {
+    if ((await flag('academics', 'guardianAccessLifecycle')) !== 'on') return;
+    try {
+      await this.dynamoDBClient.putItem(client, accessExpiryItem(tenantId, { studentId, schoolId, reason }, effectiveDate), 'attribute_not_exists(entityKey)');
+    } catch (err: unknown) {
+      this.logger.error({ action: 'access_expiry.schedule_failed', reason, error: err instanceof Error ? err.message : String(err) });
+      recordCoreMetric('AccessExpiryScheduleFailed', { Service: 'academics', reason });
+    }
   }
 
   /**
