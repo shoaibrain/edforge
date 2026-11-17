@@ -42,7 +42,7 @@ function table(over: Record<string, unknown> = {}) {
     query: jest.fn(async (_c: unknown, _t: string, prefix: string) => ({ items: lists[prefix] ?? [], hasMore: false })),
     putItem: jest.fn(), updateItem: jest.fn(), transactWrite: jest.fn(),
   };
-  return { ddb, svc: new StaffLifecycleService(ddb as never) };
+  return { ddb, svc: new StaffLifecycleService(ddb as never, {} as never, {} as never, {} as never, {} as never) };
 }
 
 const dto = (employmentStatus: string, effectiveDate = '2026-11-17') => ({ employmentStatus, effectiveDate }) as never;
