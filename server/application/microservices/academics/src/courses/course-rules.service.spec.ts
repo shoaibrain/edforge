@@ -1,0 +1,332 @@
+import { Test } from '@nestjs/testing';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import {
+  CourseRulesService,
+  normalizeCourseName,
+  sectionsByGrade,
+  suggestFreeCode,
+  toHttpException,
+  type EvaluateInput,
+} from './course-rules.service';
+import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { IdentityClientService } from '../common/services/identity-client.service';
+import { RequestContext } from '../common/entities/base.entity';
+import { Course } from '../common/entities/course.entity';
+
+const context: RequestContext = {
+  userId: 'user-1',
+  tenantId: 'tenant-1',
+  email: 'admin@school.test',
+  role: 'TenantAdmin',
+  jwtToken: 'jwt',
+};
+const SCHOOL = 'school-1';
+
+function course(overrides: Partial<Course>): Course {
+  return {
+    tenantId: 'tenant-1',
+    entityKey: `COURSE#${SCHOOL}#${overrides.courseId}`,
+    entityType: 'COURSE',
+    courseId: 'c-x',
+    courseCode: 'X',
+    courseName: 'X',
+    schoolId: SCHOOL,
+    gradeLevels: ['6', '7'],
+    credits: 1,
+    subjectArea: 'mathematics',
+    courseType: 'required',
+    typicalDuration: 'year',
+    isActive: true,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    version: 1,
+    ...overrides,
+  } as Course;
+}
+
+/** queryGSI answers by sort-key prefix, so each test lays out the rows it needs. */
+function rows(bySk: Record<string, unknown[]>) {
+  return async (_c: unknown, _i: string, _pk: string, sk: string) => ({ items: bySk[sk] ?? [], hasMore: false });
+}
+
+describe('CourseRulesService', () => {
+  let service: CourseRulesService;
+  const db = {
+    getClient: jest.fn().mockResolvedValue({}),
+    getItem: jest.fn(),
+    queryGSI: jest.fn(),
+    countGSI: jest.fn().mockResolvedValue(0),
+  };
+  const identity = { getSchool: jest.fn() };
+  const archetype = { getArchetype: jest.fn() };
+
+  const evaluate = (input: Partial<EvaluateInput> & Pick<EvaluateInput, 'mode' | 'draft'>) =>
+    service.evaluate({ schoolId: SCHOOL, includeWarnings: true, ...input }, context);
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    db.queryGSI.mockImplementation(rows({}));
+    identity.getSchool.mockResolvedValue({ schoolId: SCHOOL, enabledGradeLevels: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'] });
+    archetype.getArchetype.mockResolvedValue('PABSON');
+    const module = await Test.createTestingModule({
+      providers: [
+        CourseRulesService,
+        { provide: DynamoDBClientService, useValue: db },
+        { provide: IdentityClientService, useValue: identity },
+      ],
+    }).compile();
+    service = module.get(CourseRulesService);
+    (service as any)._tenantMetadataReader = archetype;
+  });
+
+  describe('course code', () => {
+    it('reports a taken code with the course that holds it and a free variant', async () => {
+      db.queryGSI.mockImplementation(rows({ 'COURSE#': [course({ courseId: 'c-1', courseCode: 'MATH-08476', courseName: 'Algebra I' })] }));
+      const { errors } = await evaluate({ mode: 'create', draft: { courseCode: 'MATH-08476' } });
+      expect(errors).toEqual([
+        expect.objectContaining({
+          code: 'COURSE_CODE_TAKEN',
+          field: 'courseCode',
+          meta: { existingCourseId: 'c-1', suggestion: 'MATH-08476-2' },
+        }),
+      ]);
+    });
+
+    it('is not checked on update (the code is immutable)', async () => {
+      db.queryGSI.mockImplementation(rows({ 'COURSE#': [course({ courseCode: 'MATH-08476' })] }));
+      const { errors } = await evaluate({
+        mode: 'update',
+        draft: { courseCode: 'MATH-08476' },
+        existing: course({ courseId: 'c-2' }),
+      });
+      expect(errors).toEqual([]);
+    });
+
+    it('answers code availability', async () => {
+      db.queryGSI.mockImplementation(rows({ 'COURSE#': [course({ courseId: 'c-1', courseCode: 'A1' }), course({ courseCode: 'A1-2' })] }));
+      await expect(service.codeAvailability(SCHOOL, 'B1', context)).resolves.toEqual({ available: true });
+      await expect(service.codeAvailability(SCHOOL, 'A1', context)).resolves.toEqual({
+        available: false,
+        existingCourseId: 'c-1',
+        suggestion: 'A1-3',
+      });
+    });
+  });
+
+  describe('rule 1, grades offered', () => {
+    it('lists grades the school does not offer, as written', async () => {
+      const { errors } = await evaluate({ mode: 'create', draft: { gradeLevels: ['Class 6', '11', '12'] } });
+      expect(errors[0]).toMatchObject({ code: 'COURSE_GRADE_NOT_OFFERED', meta: { grades: ['11', '12'] } });
+    });
+
+    it('skips the check for a school with no enabled grades', async () => {
+      identity.getSchool.mockResolvedValue({ schoolId: SCHOOL });
+      const { errors } = await evaluate({ mode: 'create', draft: { gradeLevels: ['11'] } });
+      expect(errors).toEqual([]);
+    });
+
+    it('turns a missing school into a NotFoundException', async () => {
+      identity.getSchool.mockRejectedValue({ response: { status: 404 } });
+      await expect(evaluate({ mode: 'create', draft: { gradeLevels: ['6'] } })).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  describe('rule 3, prerequisite cycles', () => {
+    const a = course({ courseId: 'a', courseCode: 'A' });
+
+    it('finds a loop back through prerequisites', async () => {
+      db.queryGSI.mockImplementation(
+        rows({ 'COURSE#': [a, course({ courseId: 'b', courseCode: 'B', prerequisites: ['c'] }), course({ courseId: 'c', courseCode: 'C', prerequisites: ['a'] })] }),
+      );
+      const { errors } = await evaluate({ mode: 'update', draft: { prerequisites: ['b'] }, existing: a });
+      expect(errors[0]).toMatchObject({ code: 'COURSE_PREREQ_CYCLE', meta: { cycle: ['A', 'B', 'C', 'A'] } });
+    });
+
+    it('allows two courses that are each other’s corequisite', async () => {
+      db.queryGSI.mockImplementation(rows({ 'COURSE#': [a, course({ courseId: 'b', courseCode: 'B', corequisites: ['a'] })] }));
+      const { errors } = await evaluate({ mode: 'update', draft: { corequisites: ['b'] }, existing: a });
+      expect(errors).toEqual([]);
+    });
+
+    it('counts a loop mixing a prerequisite and a corequisite', async () => {
+      db.queryGSI.mockImplementation(rows({ 'COURSE#': [a, course({ courseId: 'b', courseCode: 'B', corequisites: ['a'] })] }));
+      const { errors } = await evaluate({ mode: 'update', draft: { prerequisites: ['b'] }, existing: a });
+      expect(errors[0]).toMatchObject({ code: 'COURSE_PREREQ_CYCLE', meta: { cycle: ['A', 'B', 'A'] } });
+    });
+
+    it('gives up beyond 10 hops', async () => {
+      const chain = Array.from({ length: 12 }, (_, i) =>
+        course({ courseId: `n${i}`, courseCode: `N${i}`, prerequisites: [i === 11 ? 'a' : `n${i + 1}`] }),
+      );
+      db.queryGSI.mockImplementation(rows({ 'COURSE#': [a, ...chain] }));
+      const { errors } = await evaluate({ mode: 'update', draft: { prerequisites: ['n0'] }, existing: a });
+      expect(errors).toEqual([]);
+    });
+
+    it('is not checked on create (nothing can point at a new course)', async () => {
+      const { errors } = await evaluate({ mode: 'create', draft: { prerequisites: ['b'] } });
+      expect(db.queryGSI).not.toHaveBeenCalled();
+      expect(errors).toEqual([]);
+    });
+  });
+
+  describe('rules 4 and 5', () => {
+    it('refuses a course listed as both prerequisite and corequisite', async () => {
+      const { errors } = await evaluate({ mode: 'create', draft: { prerequisites: ['b', 'c'], corequisites: ['c'] } });
+      expect(errors[0]).toMatchObject({ code: 'COURSE_PREREQ_COREQ_OVERLAP', meta: { courseIds: ['c'] } });
+    });
+
+    it('judges an explicit credit type against the stored course type on update', async () => {
+      const { errors } = await evaluate({
+        mode: 'update',
+        draft: { creditType: 'honors' },
+        existing: course({ courseType: 'ap' }),
+      });
+      expect(errors[0]).toMatchObject({
+        code: 'COURSE_CREDIT_TYPE_MISMATCH',
+        meta: { courseType: 'ap', creditType: 'honors', allowed: ['ap'] },
+      });
+    });
+  });
+
+  describe('rule 6, possible duplicate (warning)', () => {
+    it('names active courses with the same name and a shared grade', async () => {
+      db.queryGSI.mockImplementation(
+        rows({
+          'COURSE#': [
+            course({ courseId: 'c-1', courseCode: 'MATH-08476', courseName: 'Algebra I', gradeLevels: ['6', '7'] }),
+            course({ courseId: 'c-2', courseCode: 'MATH-37587', courseName: 'algebra  i', gradeLevels: ['7'] }),
+            course({ courseId: 'c-3', courseCode: 'OLD', courseName: 'Algebra I', gradeLevels: ['6'], isActive: false }),
+            course({ courseId: 'c-4', courseCode: 'G9', courseName: 'Algebra I', gradeLevels: ['9'] }),
+          ],
+        }),
+      );
+      const { errors, warnings } = await evaluate({
+        mode: 'create',
+        draft: { courseName: ' Algebra I ', gradeLevels: ['Class 6', '7'] },
+      });
+      expect(errors).toEqual([]);
+      expect(warnings[0]).toMatchObject({ code: 'COURSE_POSSIBLE_DUPLICATE', severity: 'warning' });
+      expect((warnings[0].meta as any).matches.map((m: any) => m.courseCode)).toEqual(['MATH-08476', 'MATH-37587']);
+    });
+
+    it('leaves the edited course out of its own matches', async () => {
+      const self = course({ courseId: 'c-1', courseName: 'Algebra I' });
+      db.queryGSI.mockImplementation(rows({ 'COURSE#': [self] }));
+      const { warnings } = await evaluate({ mode: 'update', draft: { courseName: 'Algebra I' }, existing: self });
+      expect(warnings).toEqual([]);
+    });
+
+    it('is not raised by a save', async () => {
+      db.queryGSI.mockImplementation(rows({ 'COURSE#': [course({ courseName: 'Algebra I' })] }));
+      await expect(
+        service.assertValid({ mode: 'create', schoolId: SCHOOL, draft: { courseName: 'Algebra I', gradeLevels: ['6'] } }, context),
+      ).resolves.toBeUndefined();
+    });
+  });
+
+  describe('rule 7, grade band (warning)', () => {
+    it('warns about Physics in Grade 7 for a PABSON school', async () => {
+      const { warnings } = await evaluate({ mode: 'create', draft: { academicSubject: 'physics', gradeLevels: ['7'] } });
+      expect(warnings[0]).toMatchObject({
+        code: 'COURSE_GRADE_OUTSIDE_BAND',
+        meta: { academicSubject: 'physics', band: ['11', '12'], outside: ['7'] },
+      });
+    });
+
+    it('stays quiet for a GENERIC school', async () => {
+      archetype.getArchetype.mockResolvedValue('GENERIC');
+      const { warnings } = await evaluate({ mode: 'create', draft: { academicSubject: 'physics', gradeLevels: ['7'] } });
+      expect(warnings).toEqual([]);
+    });
+  });
+
+  describe('impact', () => {
+    it('counts sections, students by grade, exams and timetable placements', async () => {
+      db.getItem.mockResolvedValue(course({ courseId: 'c-1', gradeLevels: ['6', '7', '8'] }));
+      db.queryGSI.mockImplementation(
+        rows({
+          'SECTION#c-1#': [
+            { sectionId: 's1', classPeriodId: 'p1' },
+            { sectionId: 's2', classPeriodId: 'p2' },
+            { sectionId: 's3' },
+          ],
+          'SEC_ENROLL#s1#': [{ currentGradeLevel: '7' }, { currentGradeLevel: 'Class 7' }],
+          'SEC_ENROLL#s2#': [{ currentGradeLevel: '7' }, { currentGradeLevel: '8' }],
+        }),
+      );
+      db.countGSI.mockResolvedValue(2);
+
+      await expect(service.impact('c-1', SCHOOL, context)).resolves.toEqual({
+        activeSectionCount: 3,
+        activeSectionsByGrade: [
+          { grade: '7', sectionCount: 2 },
+          { grade: '8', sectionCount: 1 },
+        ],
+        examCount: 2,
+        timetableSlots: 2,
+      });
+      expect(db.countGSI).toHaveBeenCalledWith(
+        expect.anything(),
+        'GSI1',
+        `tenant#tenant-1#school#${SCHOOL}`,
+        'exam-course#',
+        'begins_with',
+        'courseId = :courseId',
+        { ':courseId': 'c-1' },
+      );
+    });
+
+    it('is a NotFoundException for an unknown course', async () => {
+      db.getItem.mockResolvedValue(null);
+      await expect(service.impact('nope', SCHOOL, context)).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  it('reads every page of a query', async () => {
+    const page1 = Buffer.from(JSON.stringify({ k: 1 })).toString('base64');
+    db.queryGSI
+      .mockResolvedValueOnce({ items: [course({ courseId: 'c-1', courseCode: 'A1' })], hasMore: true, lastEvaluatedKey: page1 })
+      .mockResolvedValueOnce({ items: [course({ courseId: 'c-2', courseCode: 'B1' })], hasMore: false });
+    await expect(service.codeAvailability(SCHOOL, 'B1', context)).resolves.toMatchObject({ existingCourseId: 'c-2' });
+    expect(db.queryGSI.mock.calls[1][10]).toEqual({ k: 1 });
+  });
+});
+
+describe('helpers', () => {
+  it('normalizes names by case and spacing', () => {
+    expect(normalizeCourseName('  Algebra   I ')).toBe('algebra i');
+  });
+
+  it('suggests a free code within 20 characters', () => {
+    expect(suggestFreeCode('NCF-MATH-G68', new Set(['NCF-MATH-G68', 'NCF-MATH-G68-2']))).toBe('NCF-MATH-G68-3');
+    const long = 'ABCDEFGHIJKLMNOPQRST';
+    expect(suggestFreeCode(long, new Set([long]))).toBe('ABCDEFGHIJKLMNOPQR-2');
+  });
+
+  it('counts sections per grade, mapping students onto the listed labels', () => {
+    expect(sectionsByGrade([['Class 9'], ['9', '10'], ['KG-1']], ['9'])).toEqual([
+      { grade: '9', sectionCount: 2 },
+      { grade: '10', sectionCount: 1 },
+      { grade: 'KG-1', sectionCount: 1 },
+    ]);
+  });
+
+  it('turns issues into coded HTTP errors with the meta spread in', () => {
+    const taken = toHttpException({
+      code: 'COURSE_CODE_TAKEN',
+      severity: 'error',
+      message: 'taken',
+      meta: { existingCourseId: '11111111-1111-1111-1111-111111111111' },
+    });
+    expect(taken).toBeInstanceOf(ConflictException);
+    expect(taken.getResponse()).toEqual({
+      code: 'COURSE_CODE_TAKEN',
+      message: 'taken',
+      existingCourseId: '11111111-1111-1111-1111-111111111111',
+    });
+    const cycle = toHttpException({ code: 'COURSE_PREREQ_CYCLE', severity: 'error', message: 'loop', meta: { cycle: ['A', 'A'] } });
+    expect(cycle).toBeInstanceOf(BadRequestException);
+    expect(cycle.getResponse()).toMatchObject({ cycle: ['A', 'A'] });
+  });
+});

@@ -19,7 +19,7 @@ import {
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { DataScopeService } from '../common/services/data-scope.service';
-import { CourseSection } from '../common/entities/course.entity';
+import { Course, CourseSection } from '../common/entities/course.entity';
 import {
   SectionEnrollment,
   sectionEnrollmentKey,
@@ -33,6 +33,7 @@ import {
 import {
   StudentSectionResponseDto,
   SectionRosterResponseDto,
+  isGradeInList,
 } from '@aibrains/shared-types';
 
 @Injectable()
@@ -52,6 +53,7 @@ export class SectionEnrollmentService {
    * - Section exists and is active
    * - Section is not at capacity
    * - Student is not already enrolled in this section
+   * - Student's current grade is one of the course's grades
    *
    * Atomically increments section currentEnrollment counter.
    */
@@ -103,6 +105,31 @@ export class SectionEnrollmentService {
     }
     if (student.status === 'inactive' || student.status === 'withdrawn') {
       throw new BadRequestException(`Student ${studentId} is ${student.status} and cannot be enrolled`);
+    }
+
+    // Only students in the course's grades join its sections; Ed-Fi reports
+    // count section students under the course's grades. Skipped when the
+    // section has no course row or the course lists no grades.
+    if (section.courseId) {
+      const course = await this.dynamoDBClient.getItem<Course>(
+        client,
+        context.tenantId,
+        EntityKeyBuilder.course(schoolId, section.courseId),
+      );
+      const courseGrades = course?.gradeLevels ?? [];
+      const studentGrade = student.currentGradeLevel;
+      if (courseGrades.length > 0 && !(studentGrade && isGradeInList(studentGrade, courseGrades))) {
+        const who = [student.firstName, student.lastName].filter(Boolean).join(' ') || `Student ${studentId}`;
+        const courseLabel = course?.courseName ?? 'this course';
+        throw new BadRequestException({
+          code: 'SECTION_STUDENT_GRADE_NOT_IN_COURSE',
+          message: studentGrade
+            ? `${who} is in ${studentGrade}; ${courseLabel} is for ${courseGrades.join(', ')}.`
+            : `${who} has no current grade, so they can't join ${courseLabel} (for ${courseGrades.join(', ')}).`,
+          studentGrade,
+          courseGrades,
+        });
+      }
     }
 
     // Validate student has active annual enrollment for this school/year (SP4-3, SP5-1)
