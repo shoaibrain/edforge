@@ -479,7 +479,7 @@ export class EnrollmentService {
     this.logger.debug(`getEnrollment: entry, schoolId=${schoolId}, yearId=${academicYearId}, studentId=${studentId}`);
     // Row-level security: verify student is in user's data scope
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
-    if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
+    if (!(await this.dataScopeService.checkStudentInScope(scope, studentId, context))) {
       throw new NotFoundException('Enrollment not found');
     }
 
@@ -659,7 +659,7 @@ export class EnrollmentService {
     // Row-level security: if schoolId is available, check scope
     if (schoolId) {
       const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
-      if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
+      if (!(await this.dataScopeService.checkStudentInScope(scope, studentId, context))) {
         return []; // Out of scope — return empty instead of 403 for graceful degradation
       }
     }
