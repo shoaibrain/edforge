@@ -34,6 +34,10 @@ const tenantClients = new TenantClientCache((credentials) =>
   )
 );
 
+/** The tenant-tagged client for a JWT, from the same cache the service uses. */
+export const tenantDocumentClient = (tenantId: string, jwtToken: string): Promise<DynamoDBDocumentClient> =>
+  tenantClients.get(tenantId, jwtToken);
+
 @Injectable()
 export class DynamoDBClientService implements OnApplicationShutdown {
   private readonly logger = new Logger(DynamoDBClientService.name);
@@ -61,7 +65,7 @@ export class DynamoDBClientService implements OnApplicationShutdown {
   }
 
   getClient(tenantId: string, jwtToken: string): Promise<DynamoDBDocumentClient> {
-    return tenantClients.get(tenantId, jwtToken);
+    return tenantDocumentClient(tenantId, jwtToken);
   }
 
   /**
