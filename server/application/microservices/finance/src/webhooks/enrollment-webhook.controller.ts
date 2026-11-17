@@ -39,7 +39,6 @@ const enrollmentCompletedSchema = z.object({
   gradeLevel: z.string().min(1),
   studentName: z.string().optional(),
   userId: z.string().optional(),
-  jwtToken: z.string().optional(),
   // MVP fields — optional for deployment ordering safety (finance may deploy before academics)
   enrollmentId: z.string().optional(),
   // Accepts both academics ('new') and finance ('new_admission') enum values.
@@ -57,7 +56,6 @@ const studentWithdrawnSchema = z.object({
   studentId: z.string().min(1),
   schoolId: z.string().min(1),
   userId: z.string().optional(),
-  jwtToken: z.string().optional(),
 });
 
 type EnrollmentCompletedEvent = z.infer<typeof enrollmentCompletedSchema>;
@@ -84,11 +82,9 @@ export class EnrollmentWebhookController {
     }
     const event = parsed.data;
 
-    // JWT is sent as Authorization header by academics httpClient (by design).
-    // Fall back to body field for future direct callers.
+    // The claim guard has verified this token (CORE-3.B10); a body jwtToken is never used.
     const authHeader = (req.headers['authorization'] as string) || '';
-    const jwtToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : (event.jwtToken || '');
-    const jwtSource = authHeader.startsWith('Bearer ') ? 'header' : (event.jwtToken ? 'body' : 'none');
+    const jwtToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
 
     // Normalize academics enum ('new') → finance enum ('new_admission').
     // The two services use different enum values for the same concept.
@@ -117,7 +113,6 @@ export class EnrollmentWebhookController {
       studentId: event.studentId,
       schoolId: event.schoolId,
       enrollmentId: event.enrollmentId,
-      jwtSource,
       jwtPresent: !!jwtToken,
     });
 

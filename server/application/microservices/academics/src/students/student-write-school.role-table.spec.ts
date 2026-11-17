@@ -1,6 +1,6 @@
 /**
  * CORE-3.B01 (XM-01): student writes bound to the school PermissionGuard
- * authorised, under flag `studentWriteSchoolBinding`. Real guard chain over
+ * authorised. Real guard chain over
  * identity's real role logic; the student row is read from a stub table.
  */
 import { createAccessHarness, OTHER_SCHOOL, PERSONAS, roleTable, SCHOOL } from '../../../../test/access-harness';
@@ -21,10 +21,12 @@ const harness = () =>
     service: 'academics',
     guards: new Map([[StudentWriteSchoolGuard, () => new StudentWriteSchoolGuard(ddb as never)]]),
   });
-const withFlag = (mode?: string) => {
-  if (mode === undefined) delete process.env.CORE_FLAGS_JSON;
-  else process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { studentWriteSchoolBinding: mode } });
-};
+/** The same chain with this guard passing everything. */
+const withoutGuard = () =>
+  createAccessHarness({
+    service: 'academics',
+    guards: new Map([[StudentWriteSchoolGuard, () => ({ canActivate: async () => true })]]),
+  });
 
 const updateOther = { controller: StudentsController, handler: StudentsController.prototype.updateStudent, params: { id: STUDENT_AT_OTHER }, query: { schoolId: SCHOOL } };
 const updateHere = { controller: StudentsController, handler: StudentsController.prototype.updateStudent, params: { id: STUDENT_HERE }, query: { schoolId: SCHOOL } };
@@ -45,56 +47,26 @@ async function createMismatched(user: { userId: string; tenantId: string; global
   }
 }
 
-let lines: string[];
-let write: jest.SpyInstance;
-beforeEach(() => {
-  lines = [];
-  write = jest.spyOn(process.stdout, 'write').mockImplementation(((l: string) => {
-    lines.push(String(l));
-    return true;
-  }) as never);
-});
-afterEach(() => {
-  write.mockRestore();
-  withFlag(undefined);
-});
-
 describe('student write school binding (CORE-3.B01)', () => {
-  it.each([undefined, 'off', 'warn'])('flag %s: a school-A Principal edits a school-B student (today, XM-01)', async (mode) => {
-    withFlag(mode);
-    const out = await roleTable(harness(), updateOther, noop, ['Principal']);
-    expect(out.Principal).toBe('allow');
-    if (mode === 'warn') expect(lines.some((l) => l.includes('"SchoolBindingViolation":1') && l.includes('"Kind":"STUDENT_OTHER_SCHOOL"'))).toBe(true);
-  });
-
   it.each([
     ['PATCH /academics/students/:id', updateOther],
     ['PATCH /academics/students/:id/descriptors', descriptorsOther],
     ['DELETE /academics/students/:id', deleteOther],
-  ])('%s, enforce: no non-admin writes another school\'s student; TenantAdmin still can', async (_n, route) => {
-    withFlag('enforce');
+  ])('%s: no non-admin writes another school\'s student; TenantAdmin still can', async (_n, route) => {
     const out = await roleTable(harness(), route, noop);
     for (const p of PERSONAS) expect([p, out[p]]).toEqual([p, p === 'TenantAdmin' ? 'allow' : 403]);
   });
 
-  it('enforce: editing a student of the guard school is unchanged', async () => {
-    withFlag('off');
-    const today = await roleTable(harness(), updateHere, noop);
-    withFlag('enforce');
-    expect(await roleTable(harness(), updateHere, noop)).toEqual(today);
+  it('editing a student of the guard school is decided as without this guard', async () => {
+    expect(await roleTable(harness(), updateHere, noop)).toEqual(await roleTable(withoutGuard(), updateHere, noop));
   });
 
-  it('enforce: the refusal for another school\'s student carries STUDENT_OTHER_SCHOOL', async () => {
-    withFlag('enforce');
+  it('the refusal for another school\'s student carries STUDENT_OTHER_SCHOOL', async () => {
     const h = harness();
     expect(await h.call(await h.persona('Principal'), updateOther, noop)).toEqual({ allowed: false, status: 403, code: 'STUDENT_OTHER_SCHOOL' });
   });
 
-  it('enforce: create with ?schoolId and a different body.schoolId is 400 SCHOOL_MISMATCH; off allows it', async () => {
-    const principal = await harness().persona('Principal');
-    withFlag('enforce');
-    expect(await createMismatched(principal)).toBe('SCHOOL_MISMATCH');
-    withFlag('off');
-    expect(await createMismatched(principal)).toBe('allow');
+  it('create with ?schoolId and a different body.schoolId is 400 SCHOOL_MISMATCH', async () => {
+    expect(await createMismatched(await harness().persona('Principal'))).toBe('SCHOOL_MISMATCH');
   });
 });
