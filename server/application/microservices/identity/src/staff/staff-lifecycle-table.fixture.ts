@@ -15,7 +15,7 @@ interface TransactItem {
 /**
  * The in-memory identity table for the staff lifecycle specs (CORE-6.B03/B04):
  * the role-row table plus entityType filters, REMOVE, the employment-status
- * condition and a transaction of Update and Put items.
+ * and staff↔user link conditions, and a transaction of Update and Put items.
  */
 export class LifecycleTable extends MemoryRoleTable {
   getTableName() {
@@ -32,6 +32,11 @@ export class LifecycleTable extends MemoryRoleTable {
   async updateItem(c: unknown, tenantId: string, entityKey: string, expr: string, values: Record<string, unknown>, cond?: string, names: Record<string, string> = {}) {
     const current = this.rows.get(`${tenantId}|${entityKey}`);
     if (cond === 'employmentStatus = :from' && current?.employmentStatus !== values[':from']) {
+      throw Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' });
+    }
+    // CORE-7.B01 — a staff↔user link: the row exists and the field is unset or already this value.
+    const link = /^attribute_exists\(entityKey\) AND \(attribute_not_exists\((\w+)\) OR \1 = :\1\)$/.exec(cond ?? '');
+    if (link && (!current || (current[link[1]] !== undefined && current[link[1]] !== values[`:${link[1]}`]))) {
       throw Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' });
     }
     const [setPart, removePart] = expr.split(/\sREMOVE\s/);
