@@ -30,6 +30,7 @@ import { DestroyPolicySetter } from '../lib/utilities/destroy-policy-setter';
 import { CoreAppPlaneStack } from '../lib/bootstrap-template/core-appplane-stack';
 import { getEnv } from '../lib/utilities/helper-functions';
 import { isProdAccount } from '../lib/utilities/account-guards';
+import { parseTokenValidityMinutes } from '../lib/utilities/token-validity';
 import { shouldSynthesizeAdvancedTemplate, shouldSynthesizeSbtScriptJobs } from '../lib/utilities/stack-gates';
 import { API_B_URL_EXPORT } from '../lib/utilities/function-names';
 import { ControlPlaneStack } from '../lib/bootstrap-template/control-plane-stack';
@@ -146,6 +147,10 @@ const sesFromName = process.env.CDK_PARAM_SES_FROM_NAME || 'EdForge';
 const sesReplyTo = process.env.CDK_PARAM_SES_REPLY_TO || 'support@edforge.app';
 const sesIdentityName = sesSendingDomain ?? 'mail.edforge.app';
 
+// CORE-9.B03 (POL-09) — tenant access/ID token lifetime in minutes. Unset keeps
+// Cognito's default (60); POL-09's recommended default is 15.
+const tokenValidityMinutes = parseTokenValidityMinutes(process.env.CDK_PARAM_TOKEN_VALIDITY_MINUTES);
+
 // Same operatorAlertEmail feeds shared-infra (SES reputation alarms),
 // analytics-stack AND core-appplane-stack so every operator topic gets an email
 // subscription. Falls back to CDK_PARAM_SYSTEM_ADMIN_EMAIL for compatibility.
@@ -240,6 +245,7 @@ const tenantTemplateStack = new TenantTemplateStack(app, `tenant-template-stack-
   sesReplyTo,
   sesIdentityName,
   sesConfigurationSetName,
+  tokenValidityMinutes,
   terminationProtection: stackTerminationProtection,
   env
 });
