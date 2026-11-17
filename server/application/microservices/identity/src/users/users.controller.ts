@@ -37,16 +37,17 @@ import {
   UpdatePreferencesDtoZ,
   ChangeGlobalRoleDtoZ,
   SendInvitationDtoZ,
+  UserListQueryDtoZ,
 } from '../common/dto/zod-dtos';
 import type {
   UserResponseDto,
-  UserListResponseDto,
   UserAssignmentsResponseDto,
   CurrentUserProfileDto,
   ParentAccountResponseDto,
   StudentAccountResponseDto,
   UserInvitationListDto,
   SendInvitationResultDto,
+  UserListPageDto,
 } from '@aibrains/shared-types';
 import { RequestContext } from '../common/entities';
 import { RequireGlobalRole } from '../common/decorators/require-global-role.decorator';
@@ -140,46 +141,20 @@ export class UsersController {
    * List/search users for tenant
    * GET /users?search=john&status=active&globalRole=TenantUser&schoolId=xxx&role=Teacher&limit=50&cursor=...
    */
+  /**
+   * CORE-8.B09 (UX-07, UX-09) — the users list: server-side filters
+   * (search, status, account status, global role, school, school role), a
+   * cursor, and each user with their roles per school and account status.
+   */
   @Get()
   @RequireGlobalRole('TenantAdmin')
   @UseGuards(GlobalRoleGuard)
   async listUsers(
+    @Query() query: UserListQueryDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-    @Query('limit') limit?: string,
-    @Query('cursor') cursor?: string,
-    @Query('search') search?: string,
-    @Query('status') status?: string,
-    @Query('globalRole') globalRole?: string,
-    @Query('schoolId') schoolId?: string,
-    @Query('role') role?: string,
-  ): Promise<UserListResponseDto> {
-    const context = this.buildContext(tenant, req);
-    const parsedLimit = limit ? parseInt(limit, 10) : 50;
-
-    // If any filter provided, use searchUsers
-    if (search || status || globalRole || schoolId || role) {
-      const result = await this.usersService.searchUsers(
-        context,
-        { search, status, globalRole, schoolId, role },
-        parsedLimit,
-        cursor
-      );
-      return {
-        items: result.items,
-        lastEvaluatedKey: result.lastEvaluatedKey,
-        hasMore: result.hasMore,
-        ...(result.partial ? { partial: true } : {}),
-      };
-    }
-
-    // Default: list all users
-    const result = await this.usersService.listUsers(context, parsedLimit, cursor);
-    return {
-      items: result.items,
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
-    };
+  ): Promise<UserListPageDto> {
+    return this.usersService.listUsersPage(query, this.buildContext(tenant, req));
   }
 
   /**

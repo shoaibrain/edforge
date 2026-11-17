@@ -71,6 +71,10 @@ import type {
   SchoolUserLookupResponseDto,
   UserInvitationListDto,
   SendInvitationResultDto,
+  AccountStatus,
+  UserListQueryDto,
+  UserListPageDto,
+  UserSchoolRolesDto,
 } from '@aibrains/shared-types';
 import { PeopleAuditService, roleAuditSnapshot, roleAuditTarget, userAuditSnapshot, userAuditTarget } from '../common/services/people-audit.service';
 
@@ -1006,29 +1010,31 @@ export class UsersService {
       globalRole?: string;
       schoolId?: string;
       role?: string;
+      accountStatus?: AccountStatus;
     },
     limit: number = 50,
     lastEvaluatedKey?: string
   ): Promise<PaginatedResult<UserResponseDto>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-    // Path 2: GSI3 query when schoolId is provided
+    // Path 2: GSI3 query when schoolId is provided — every page, and a role
+    // matches any role the row holds (CORE-8.B09), not only its primary one.
     if (filters.schoolId) {
       const gsi3pk = GSIKeyBuilder.schoolUsers(context.tenantId, filters.schoolId);
-      const skPrefix = filters.role ? `ROLE#${filters.role}#` : 'ROLE#';
-
-      const rolesResult = await this.dynamoDBClient.queryGSI<RoleAssignment>(
-        client,
-        'GSI3',
-        gsi3pk,
-        skPrefix,
-        'begins_with',
-        'isActive = :isActive',
-        { ':isActive': true }
-      );
+      const roleRows: RoleAssignment[] = [];
+      let startKey: Record<string, unknown> | undefined;
+      do {
+        const page = await this.dynamoDBClient.queryGSI<RoleAssignment>(
+          client, 'GSI3', gsi3pk, 'ROLE#', 'begins_with', 'isActive = :isActive', { ':isActive': true }, undefined, undefined, startKey,
+        );
+        roleRows.push(...page.items);
+        startKey = decodeKey(page.lastEvaluatedKey);
+      } while (startKey);
 
       // Get unique user IDs from role assignments
-      const userIds = [...new Set(rolesResult.items.map(r => r.userId))];
+      const userIds = [...new Set(roleRows
+        .filter(r => !filters.role || effectiveSchoolRoles(r).includes(filters.role as SchoolRole))
+        .map(r => r.userId))];
 
       // Batch fetch user details
       const users: User[] = [];
@@ -1052,6 +1058,9 @@ export class UsersService {
       const schoolTerm = searchTerm(filters.search);
       if (schoolTerm) {
         filtered = filtered.filter(u => userMatchesSearch(u, schoolTerm));
+      }
+      if (filters.accountStatus) {
+        filtered = filtered.filter(u => accountStatusOf(u) === filters.accountStatus);
       }
 
       const offset = decodeOffset(lastEvaluatedKey, 'offset');
@@ -1083,8 +1092,52 @@ export class UsersService {
     return this.fillUsersPage(
       context, client, filterParts.join(' AND '), values,
       Object.keys(names).length > 0 ? names : undefined,
-      filters.search, limit, lastEvaluatedKey,
+      filters.search, limit, lastEvaluatedKey, filters.accountStatus,
     );
+  }
+
+  /**
+   * CORE-8.B09 (UX-07, UX-09) — `GET /users`: every filter applied on the
+   * server (account status included), the cursor of the page, and each user
+   * with their live roles per school and their account status.
+   */
+  async listUsersPage(query: UserListQueryDto, context: RequestContext): Promise<UserListPageDto> {
+    const { limit, cursor, ...filters } = query;
+    const filtered = Object.values(filters).some((v) => v !== undefined);
+    const page = filtered
+      ? await this.searchUsers(context, filters, limit, cursor)
+      : await this.listUsers(context, limit, cursor);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const roles = await this.schoolRolesOf(client, context.tenantId, page.items.map((u) => u.userId));
+    return {
+      items: page.items.map((u) => ({ ...u, accountStatus: u.accountStatus ?? 'invited', schoolRoles: roles.get(u.userId) ?? [] })),
+      lastEvaluatedKey: page.lastEvaluatedKey,
+      hasMore: page.hasMore,
+      ...(page.partial ? { partial: true } : {}),
+    };
+  }
+
+  /** Each user's live, unexpired roles per school; ten users read at a time. */
+  private async schoolRolesOf(client: DynamoDBDocumentClient, tenantId: string, userIds: string[]): Promise<Map<string, UserSchoolRolesDto[]>> {
+    const out = new Map<string, UserSchoolRolesDto[]>();
+    const now = Date.now();
+    for (let i = 0; i < userIds.length; i += 10) {
+      await Promise.all(userIds.slice(i, i + 10).map(async (userId) => {
+        const rows: RoleAssignment[] = [];
+        let startKey: Record<string, unknown> | undefined;
+        do {
+          const page = await this.dynamoDBClient.query<RoleAssignment>(
+            client, tenantId, `USER#${userId}#ROLE#`, 'isActive = :isActive', { ':isActive': true }, undefined, 100, startKey,
+          );
+          rows.push(...page.items);
+          startKey = decodeKey(page.lastEvaluatedKey);
+        } while (startKey);
+        out.set(userId, rows
+          .filter((r) => !r.expiresAt || Date.parse(r.expiresAt) > now)
+          .map((r) => ({ schoolId: r.schoolId, roles: effectiveSchoolRoles(r) })));
+      }));
+    }
+    return out;
   }
 
   /**
@@ -1103,6 +1156,7 @@ export class UsersService {
     search: string | undefined,
     limit: number,
     cursor: string | undefined,
+    accountStatus?: AccountStatus,
   ): Promise<PaginatedResult<UserResponseDto>> {
     const term = searchTerm(search);
     const page = await queryMatches<User>({
@@ -1113,10 +1167,10 @@ export class UsersService {
         return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
       },
       keyOf: tableItemKey,
-      match: (u) => !term || userMatchesSearch(u, term),
+      match: (u) => (!term || userMatchesSearch(u, term)) && (!accountStatus || accountStatusOf(u) === accountStatus),
       limit,
       startKey: decodeKey(cursor, { expected: { tenantId: context.tenantId }, keys: TABLE_KEY_NAMES }),
-      pageSize: term ? QUERY_PAGE_SIZE : Math.max(clampLimit(limit), UNSEARCHED_READ_PAGE_SIZE),
+      pageSize: term || accountStatus ? QUERY_PAGE_SIZE : Math.max(clampLimit(limit), UNSEARCHED_READ_PAGE_SIZE),
     });
     return {
       items: page.items.map(u => this.toUserResponse(u)),
