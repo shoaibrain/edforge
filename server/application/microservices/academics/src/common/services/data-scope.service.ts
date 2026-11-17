@@ -23,7 +23,7 @@
 
 import { BadRequestException, Injectable, Logger, ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { flag, recordCoreMetric } from '@app/common-utils';
+import { recordCoreMetric } from '@app/common-utils';
 import { IdentityClientService } from './identity-client.service';
 import { DynamoDBClientService } from './dynamodb-client.service';
 import { RequestContext, GSIKeyBuilder, EntityKeyBuilder } from '../entities';
@@ -342,11 +342,9 @@ export class DataScopeService {
     }
   }
   /**
-   * A parent's children at the school. With `guardianLinkIndexRead` on
-   * (CORE-5.B05, GP-04) they come from the parent's own `GUARDIAN_LINK#{userId}#`
-   * rows, each checked against the student row: the student exists, is at
-   * this school and still names the user as a guardian. Off,
-   * every page of the school roster is read and filtered as before.
+   * A parent's children at the school (CORE-5.B05, GP-04): the parent's own
+   * `GUARDIAN_LINK#{userId}#` rows, each checked against the student row: the
+   * student exists, is at this school and still names the user as a guardian.
    *
    * A failed read is 503 SCOPE_UNAVAILABLE (CORE-5.B06).
    */
@@ -357,11 +355,7 @@ export class DataScopeService {
   ): Promise<DataScope> {
     try {
       const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-      const studentIds = (await flag('academics', 'guardianLinkIndexRead')) === 'on'
-        ? await this.linkedChildren(client, userId, schoolId, context.tenantId)
-        : (await this.schoolStudents(client, schoolId, context.tenantId))
-          .filter(student => student.guardians?.some(g => g.userId === userId))
-          .map(student => student.studentId);
+      const studentIds = await this.linkedChildren(client, userId, schoolId, context.tenantId);
 
       this.logger.debug(
         `Parent ${userId} scope: ${studentIds.length} student(s) at school ${schoolId}`,

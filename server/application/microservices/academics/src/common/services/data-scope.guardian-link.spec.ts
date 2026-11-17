@@ -1,8 +1,7 @@
 /**
  * CORE-5.B05 (GP-04) — parent scope from the parent's `GUARDIAN_LINK#` rows,
- * each checked against the student row, behind `guardianLinkIndexRead`. With
- * the flag off the roster is read page by page, so a child beyond the first
- * page is still visible; student scope pages the same way.
+ * each checked against the student row, never the roster; student scope reads
+ * the roster page by page.
  */
 import { DataScopeService } from './data-scope.service';
 import type { RequestContext } from '../entities';
@@ -44,29 +43,13 @@ function build(opts: { role?: string; roster?: Row[][]; links?: Row[][]; rows?: 
   return { svc: new DataScopeService(identity as never, dynamo as never), dynamo };
 }
 
-const flagOn = () => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { guardianLinkIndexRead: 'on' } }); };
-
 describe('parent scope from guardian link rows (CORE-5.B05)', () => {
-  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
-
-  describe('flag off', () => {
-    it('a child beyond the first roster page is visible', async () => {
-      const { svc, dynamo } = build({ roster: [[student('s1'), student('x', { guardians: [] })], [student('s2')]] });
-      const scope = await svc.resolveScope(PARENT, SCHOOL, ctx);
-      expect(scope).toMatchObject({ type: 'student', role: 'Parent', studentIds: ['s1', 's2'] });
-      expect(dynamo.queryGSI).toHaveBeenCalledTimes(2);
-      expect(dynamo.query).not.toHaveBeenCalled();
-    });
-
-    it('student scope reads every roster page too', async () => {
-      const { svc } = build({ role: 'Student', roster: [[student('s1', { portalUserId: 'other' })], [student('me', { portalUserId: PARENT })]] });
-      await expect(svc.resolveScope(PARENT, SCHOOL, ctx)).resolves.toMatchObject({ role: 'Student', studentIds: ['me'] });
-    });
+  it('student scope reads every roster page', async () => {
+    const { svc } = build({ role: 'Student', roster: [[student('s1', { portalUserId: 'other' })], [student('me', { portalUserId: PARENT })]] });
+    await expect(svc.resolveScope(PARENT, SCHOOL, ctx)).resolves.toMatchObject({ role: 'Student', studentIds: ['me'] });
   });
 
-  describe('flag on', () => {
-    beforeEach(flagOn);
-
+  describe('parent', () => {
     it('reads the parent\'s link rows, every page, and never the roster', async () => {
       const { svc, dynamo } = build({ links: [[link('s1')], [link('s2')]], rows: [student('s1'), student('s2')] });
       await expect(svc.resolveScope(PARENT, SCHOOL, ctx)).resolves.toMatchObject({ role: 'Parent', studentIds: ['s1', 's2'] });
