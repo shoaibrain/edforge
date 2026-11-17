@@ -6,6 +6,10 @@ import { CORE_METRIC_NAMESPACE } from './flag-enforcement';
  * time series per metric and service. The detail (a code, a reason, the
  * outbox kind) rides along as plain fields for Logs Insights, not as
  * dimensions.
+ *
+ * Every line also counts `IamFailure`, the per-service rollup one alarm
+ * watches (CORE-10.B04): the account's alarm budget has no room for an alarm
+ * per metric.
  */
 export const IAM_FAILURE_METRICS = [
   'GuardianProvisionFailed',
@@ -18,16 +22,22 @@ export const IAM_FAILURE_METRICS = [
   'RoleReadOutOfScope',
 ] as const;
 export type IamFailureMetric = (typeof IAM_FAILURE_METRICS)[number];
+export const IAM_FAILURE_ROLLUP = 'IamFailure';
 
 export function iamFailureLine(metric: IamFailureMetric, service: string, detail: Record<string, string> = {}, at = Date.now()): string {
   return JSON.stringify({
     _aws: {
       Timestamp: at,
-      CloudWatchMetrics: [{ Namespace: CORE_METRIC_NAMESPACE, Dimensions: [['Service']], Metrics: [{ Name: metric, Unit: 'Count' }] }],
+      CloudWatchMetrics: [{
+        Namespace: CORE_METRIC_NAMESPACE,
+        Dimensions: [['Service']],
+        Metrics: [{ Name: metric, Unit: 'Count' }, { Name: IAM_FAILURE_ROLLUP, Unit: 'Count' }],
+      }],
     },
     ...detail,
     Service: service,
     [metric]: 1,
+    [IAM_FAILURE_ROLLUP]: 1,
   });
 }
 
