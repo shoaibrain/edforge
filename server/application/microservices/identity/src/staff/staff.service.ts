@@ -264,6 +264,7 @@ export class StaffService {
         createDto.primarySchoolId,
         createDto.role as StaffRole,
         context,
+        staffId,
       ).catch(err => this.logger.error('Failed to sync role assignment on staff creation', err));
     }
 
@@ -778,6 +779,7 @@ export class StaffService {
         assignmentDto.schoolId,
         assignmentDto.role as StaffRole,
         context,
+        staffId,
       ).catch(err => this.logger.error('Failed to sync role assignment on school assignment', err));
     }
 

@@ -126,6 +126,47 @@ export function effectiveSchoolRoles(assignment: Pick<RoleAssignment, 'role' | '
   return roles && roles.length > 0 && roles.includes(role) ? roles : [role];
 }
 
+/** Role seniority — higher is more senior. A row's primary `role` is the most senior it holds. */
+export const ROLE_SENIORITY: Record<string, number> = {
+  Principal: 100,
+  VicePrincipal: 80,
+  Teacher: 60,
+  Accountant: 60,
+  Counselor: 50,
+  Nurse: 50,
+  Staff: 40,
+  Student: 20,
+  Parent: 10,
+};
+
+/** Roles only staff hold; ending a staff assignment or employment ends them, whatever granted them. */
+export const STAFF_SCHOOL_ROLES: ReadonlySet<SchoolRole> = new Set<SchoolRole>([
+  'Principal', 'VicePrincipal', 'Teacher', 'Accountant', 'Staff', 'Counselor', 'Nurse',
+]);
+
+const grantKey = (g: RoleGrant) => `${g.role}|${g.source}|${g.sourceId ?? ''}`;
+
+/**
+ * `grants` without the ones `drop` matches, plus `add`. A grant equal to `add`
+ * (same role, source and sourceId) is kept as it was, with its original date.
+ */
+export function replaceGrants(grants: RoleGrant[], drop: (g: RoleGrant) => boolean, add?: RoleGrant): RoleGrant[] {
+  const kept = grants.filter((g) => !drop(g) || (add !== undefined && grantKey(g) === grantKey(add)));
+  return add && !kept.some((g) => grantKey(g) === grantKey(add)) ? [...kept, add] : kept;
+}
+
+/** Same grants by role, source and sourceId, in any order. */
+export function sameGrants(a: RoleGrant[] | undefined, b: RoleGrant[] | undefined): boolean {
+  const key = (gs: RoleGrant[] | undefined) => (gs ?? []).map(grantKey).sort().join(',');
+  return key(a) === key(b);
+}
+
+/** The `role` and `roles[]` grants yield: every granted role, most senior first. Null when there are none. */
+export function rolesFromGrants(grants: RoleGrant[]): { role: SchoolRole; roles: SchoolRole[] } | null {
+  const roles = [...new Set(grants.map((g) => g.role))].sort((x, y) => (ROLE_SENIORITY[y] ?? 0) - (ROLE_SENIORITY[x] ?? 0));
+  return roles.length > 0 ? { role: roles[0], roles } : null;
+}
+
 /**
  * The row's grants. A row written before grants reads as one `legacy` grant
  * per role it effectively holds, attributed to its assignment.

@@ -239,6 +239,7 @@ export class UsersService {
             createUserDto.schoolId,
             createUserDto.staffRole as StaffRole,
             context,
+            staffResponse.staffId,
           );
         } catch (staffError: any) {
           // Graceful degradation: User is created even if Staff creation fails
