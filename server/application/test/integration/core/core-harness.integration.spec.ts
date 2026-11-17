@@ -17,6 +17,7 @@ import {
   DescribeUserPoolCommand,
   ListUsersInGroupCommand,
 } from '@aws-sdk/client-cognito-identity-provider';
+import type { StudentResponseDto } from '@aibrains/shared-types';
 import { StudentsService } from '../../../microservices/academics/src/students/students.service';
 import { DynamoDBClientService } from '../../../microservices/academics/src/common/services/dynamodb-client.service';
 import { createStudentEntity } from '../../../microservices/academics/src/common/entities/student.entity';
@@ -68,7 +69,7 @@ describe('core harness: academics table + student round-trip (DynamoDB Local)', 
 
     const svc = new (StudentsService as never as new (...a: unknown[]) => StudentsService)(ddb, {}, {}, {}, { resolveScope: async () => ({ type: 'school' }), isStudentInScope: () => true }, {}, {}, {}, {});
     const ctx = { tenantId: TENANT, userId: 'op', role: 'TenantAdmin', jwtToken: 'jwt' } as never;
-    const got = await svc.getStudent(studentId, ctx, SCHOOL);
+    const got = (await svc.getStudent(studentId, ctx, SCHOOL)) as StudentResponseDto;
     expect(got.studentId).toBe(studentId);
     expect(got.guardians?.[0]).toMatchObject({ guardianId, hasPortalAccess: true });
   });
