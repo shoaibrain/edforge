@@ -74,7 +74,7 @@ export class PeopleAuditReader {
   }
 }
 
-function toEvent(row: PeopleAuditEntry): PeopleAuditEventDto {
+export function toEvent(row: PeopleAuditEntry): PeopleAuditEventDto {
   return {
     auditId: row.auditId,
     occurredAt: row.occurredAt,

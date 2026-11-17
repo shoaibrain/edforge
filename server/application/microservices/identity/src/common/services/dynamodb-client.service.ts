@@ -227,6 +227,42 @@ export class DynamoDBClientService {
   }
 
   /**
+   * CORE-10.B01 — one page of the partition's rows whose sort key lies in
+   * [from, to], highest key first when `descending`. For time-ordered sort
+   * keys that need an upper bound `begins_with` cannot express.
+   */
+  async queryKeyRange<T>(
+    client: DynamoDBDocumentClient,
+    tenantId: string,
+    from: string,
+    to: string,
+    opts: {
+      filterExpression?: string;
+      values?: Record<string, unknown>;
+      names?: Record<string, string>;
+      limit?: number;
+      startKey?: Record<string, unknown>;
+      descending?: boolean;
+    } = {},
+  ): Promise<{ items: T[]; lastEvaluatedKey?: Record<string, unknown> }> {
+    const result = await this.withTenantGuard(
+      () => client.send(new QueryCommand({
+        TableName: this.tableName,
+        KeyConditionExpression: 'tenantId = :tenantId AND entityKey BETWEEN :from AND :to',
+        FilterExpression: opts.filterExpression,
+        ExpressionAttributeValues: { ':tenantId': tenantId, ':from': from, ':to': to, ...opts.values },
+        ExpressionAttributeNames: opts.names,
+        Limit: opts.limit,
+        ExclusiveStartKey: opts.startKey,
+        ScanIndexForward: opts.descending ? false : undefined,
+      })),
+      tenantId,
+      opts.startKey,
+    );
+    return { items: (result.Items ?? []) as T[], lastEvaluatedKey: result.LastEvaluatedKey };
+  }
+
+  /**
    * `limit` rows under `skPrefix` passing the FilterExpression and `match`,
    * read on past DynamoDB's Limit (applied before both) until the page fills,
    * resuming after the last row returned. `cursor` is a previous page's
