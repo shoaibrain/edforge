@@ -1,0 +1,356 @@
+/// <reference types="node" />
+/**
+ * Platform Core IAM reconciliation (CORE-0.B09) — read-only.
+ *
+ * Counts the identity/academics drift the Platform Core audit found, so every
+ * later sprint can show its repair took the count to zero.
+ *
+ *   R1  Cognito tenant-group member without a USER row, or USER row whose user
+ *       is not in the tenant group (needs --user-pool-id)
+ *   R2  USER status `pending` although the user has signed in (LC-10)
+ *   R3  active role row for a user whose linked staff record has ended
+ *       employment (LC-01)
+ *   R4  STAFF.userId and USER.staffId disagree, or one user backs several
+ *       staff records (DATA-07)
+ *   R5  guardian marked hasPortalAccess with no linked userId (GP-02)
+ *   R6  ended-employment staff whose login is still enabled — Cognito
+ *       `Enabled` with --user-pool-id, otherwise the USER row's status
+ *   R12 TenantAdmin accounts (count, and how many are linked to staff)
+ *
+ * Usage (makes NO writes):
+ *   AWS_PROFILE=<profile> npx ts-node --compiler-options '{"module":"commonjs"}' \
+ *     scripts/operations/core-iam-reconcile.ts \
+ *     --identity-table edforge-identity-basic --academics-table edforge-academics-basic \
+ *     --region <region> --tenant <tenantId> [--user-pool-id <id>] [--csv <path>]
+ *
+ * Counts go to stdout and carry no identifiers, so they can be pasted into a
+ * PR. --csv writes one row per finding with opaque ids (tenant, user, staff,
+ * student, guardian) — it refuses a path inside the repository. Exit 0 when
+ * every count is zero, 2 when any finding exists, 1 on a runtime error.
+ */
+
+import * as fs from 'fs';
+import * as path from 'path';
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { DynamoDBDocumentClient, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import {
+  CognitoIdentityProviderClient,
+  ListUsersInGroupCommand,
+  type UserType,
+} from '@aws-sdk/client-cognito-identity-provider';
+
+export const ENDED_EMPLOYMENT = new Set(['terminated', 'resigned', 'retired']);
+const DISABLED_USER_STATUS = new Set(['inactive', 'suspended', 'locked']);
+
+export interface UserRow {
+  userId: string;
+  globalRole?: string;
+  status?: string;
+  lastLoginAt?: string;
+  staffId?: string;
+}
+export interface RoleRow {
+  userId: string;
+  schoolId: string;
+  role?: string;
+  isActive?: boolean;
+  expiresAt?: string;
+}
+export interface StaffRow {
+  staffId: string;
+  userId?: string;
+  employmentStatus?: string;
+}
+export interface GuardianRow {
+  guardianId?: string;
+  hasPortalAccess?: boolean;
+  userId?: string;
+}
+export interface StudentRow {
+  studentId: string;
+  guardians?: GuardianRow[];
+}
+export interface CognitoMember {
+  sub: string;
+  enabled: boolean;
+}
+
+export interface ReconcileInput {
+  tenantId: string;
+  users: UserRow[];
+  roles: RoleRow[];
+  staff: StaffRow[];
+  students: StudentRow[];
+  /** Members of the tenant's Cognito group; undefined when the pool was not read. */
+  cognitoMembers?: CognitoMember[];
+  now?: Date;
+}
+
+export type FindingCode =
+  | 'R1_GROUP_MEMBER_WITHOUT_USER'
+  | 'R1_USER_NOT_IN_GROUP'
+  | 'R2_PENDING_AFTER_SIGN_IN'
+  | 'R3_ACTIVE_ROLE_ENDED_STAFF'
+  | 'R4_STAFF_USER_LINK_MISMATCH'
+  | 'R4_USER_BACKS_MULTIPLE_STAFF'
+  | 'R5_PORTAL_FLAG_WITHOUT_LINK'
+  | 'R6_ENDED_STAFF_LOGIN_ENABLED'
+  | 'R12_TENANT_ADMIN';
+
+export const INFORMATIONAL: ReadonlySet<FindingCode> = new Set(['R12_TENANT_ADMIN']);
+
+export interface Finding {
+  code: FindingCode;
+  tenantId: string;
+  userId?: string;
+  staffId?: string;
+  studentId?: string;
+  guardianId?: string;
+  schoolId?: string;
+  detail?: string;
+}
+
+export interface ReconcileResult {
+  findings: Finding[];
+  counts: Record<string, number>;
+  skipped: string[];
+}
+
+function roleIsLive(r: RoleRow, now: Date): boolean {
+  if (r.isActive === false) return false;
+  if (r.expiresAt && new Date(r.expiresAt).getTime() <= now.getTime()) return false;
+  return true;
+}
+
+/** Pure: every check over already-loaded rows. */
+export function reconcile(input: ReconcileInput): ReconcileResult {
+  const { tenantId } = input;
+  const now = input.now ?? new Date();
+  const findings: Finding[] = [];
+  const skipped: string[] = [];
+  const usersById = new Map(input.users.map((u) => [u.userId, u]));
+  const staffById = new Map(input.staff.map((s) => [s.staffId, s]));
+
+  // R1
+  if (input.cognitoMembers) {
+    const members = new Map(input.cognitoMembers.map((m) => [m.sub, m]));
+    for (const m of input.cognitoMembers) {
+      if (!usersById.has(m.sub)) findings.push({ code: 'R1_GROUP_MEMBER_WITHOUT_USER', tenantId, userId: m.sub });
+    }
+    for (const u of input.users) {
+      if (!members.has(u.userId)) findings.push({ code: 'R1_USER_NOT_IN_GROUP', tenantId, userId: u.userId });
+    }
+  } else {
+    skipped.push('R1 (no --user-pool-id)');
+  }
+
+  // R2
+  for (const u of input.users) {
+    if (u.status === 'pending' && u.lastLoginAt) {
+      findings.push({ code: 'R2_PENDING_AFTER_SIGN_IN', tenantId, userId: u.userId });
+    }
+  }
+
+  // R3 + R6
+  const endedStaffByUser = new Map<string, StaffRow>();
+  for (const s of input.staff) {
+    if (s.userId && s.employmentStatus && ENDED_EMPLOYMENT.has(s.employmentStatus)) endedStaffByUser.set(s.userId, s);
+  }
+  for (const r of input.roles) {
+    const s = endedStaffByUser.get(r.userId);
+    if (s && roleIsLive(r, now)) {
+      findings.push({ code: 'R3_ACTIVE_ROLE_ENDED_STAFF', tenantId, userId: r.userId, staffId: s.staffId, schoolId: r.schoolId, detail: r.role });
+    }
+  }
+  const cognitoBySub = input.cognitoMembers ? new Map(input.cognitoMembers.map((m) => [m.sub, m])) : undefined;
+  for (const [userId, s] of endedStaffByUser) {
+    let enabled: boolean;
+    let source: string;
+    if (cognitoBySub?.has(userId)) {
+      enabled = cognitoBySub.get(userId)!.enabled;
+      source = 'cognito';
+    } else {
+      const u = usersById.get(userId);
+      enabled = !!u && !DISABLED_USER_STATUS.has(u.status ?? '');
+      source = 'user-row';
+    }
+    if (enabled) findings.push({ code: 'R6_ENDED_STAFF_LOGIN_ENABLED', tenantId, userId, staffId: s.staffId, detail: source });
+  }
+
+  // R4
+  const staffByUser = new Map<string, StaffRow[]>();
+  for (const s of input.staff) {
+    if (!s.userId) continue;
+    staffByUser.set(s.userId, [...(staffByUser.get(s.userId) ?? []), s]);
+    const u = usersById.get(s.userId);
+    if (!u) findings.push({ code: 'R4_STAFF_USER_LINK_MISMATCH', tenantId, staffId: s.staffId, userId: s.userId, detail: 'staff→missing user' });
+    else if (u.staffId && u.staffId !== s.staffId) findings.push({ code: 'R4_STAFF_USER_LINK_MISMATCH', tenantId, staffId: s.staffId, userId: s.userId, detail: 'user points at another staff' });
+  }
+  for (const u of input.users) {
+    if (!u.staffId) continue;
+    const s = staffById.get(u.staffId);
+    if (!s) findings.push({ code: 'R4_STAFF_USER_LINK_MISMATCH', tenantId, userId: u.userId, staffId: u.staffId, detail: 'user→missing staff' });
+    else if (s.userId !== u.userId) findings.push({ code: 'R4_STAFF_USER_LINK_MISMATCH', tenantId, userId: u.userId, staffId: u.staffId, detail: 'staff points at another user' });
+  }
+  for (const [userId, list] of staffByUser) {
+    if (list.length > 1) findings.push({ code: 'R4_USER_BACKS_MULTIPLE_STAFF', tenantId, userId, detail: String(list.length) });
+  }
+
+  // R5
+  for (const st of input.students) {
+    for (const g of st.guardians ?? []) {
+      if (g.hasPortalAccess && !g.userId) {
+        findings.push({ code: 'R5_PORTAL_FLAG_WITHOUT_LINK', tenantId, studentId: st.studentId, guardianId: g.guardianId });
+      }
+    }
+  }
+
+  // R12
+  for (const u of input.users) {
+    if (u.globalRole === 'TenantAdmin') {
+      findings.push({ code: 'R12_TENANT_ADMIN', tenantId, userId: u.userId, detail: `${u.staffId ? 'staff-linked' : 'no-staff'};${u.lastLoginAt ? 'signed-in' : 'never-signed-in'};${u.status ?? 'unknown'}` });
+    }
+  }
+
+  const counts: Record<string, number> = {};
+  for (const f of findings) counts[f.code] = (counts[f.code] ?? 0) + 1;
+  return { findings, counts, skipped };
+}
+
+/** Identifier-free summary lines, safe to paste into a PR. */
+export function summarize(res: ReconcileResult): string[] {
+  const codes: FindingCode[] = [
+    'R1_GROUP_MEMBER_WITHOUT_USER', 'R1_USER_NOT_IN_GROUP', 'R2_PENDING_AFTER_SIGN_IN', 'R3_ACTIVE_ROLE_ENDED_STAFF',
+    'R4_STAFF_USER_LINK_MISMATCH', 'R4_USER_BACKS_MULTIPLE_STAFF', 'R5_PORTAL_FLAG_WITHOUT_LINK',
+    'R6_ENDED_STAFF_LOGIN_ENABLED', 'R12_TENANT_ADMIN',
+  ];
+  const lines = codes.map((c) => `${c}=${res.counts[c] ?? 0}${INFORMATIONAL.has(c) ? ' (informational)' : ''}`);
+  const r12 = res.findings.filter((f) => f.code === 'R12_TENANT_ADMIN');
+  if (r12.length) {
+    const by: Record<string, number> = {};
+    for (const f of r12) by[f.detail ?? ''] = (by[f.detail ?? ''] ?? 0) + 1;
+    for (const [k, n] of Object.entries(by).sort()) lines.push(`  R12 ${k}=${n}`);
+  }
+  for (const s of res.skipped) lines.push(`skipped: ${s}`);
+  return lines;
+}
+
+export function csvRow(values: (string | undefined)[]): string {
+  return values.map((v) => {
+    const s = v ?? '';
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  }).join(',');
+}
+export const CSV_HEADER = ['code', 'tenantId', 'userId', 'staffId', 'studentId', 'guardianId', 'schoolId', 'detail'];
+export function findingToCsv(f: Finding): string {
+  return csvRow([f.code, f.tenantId, f.userId, f.staffId, f.studentId, f.guardianId, f.schoolId, f.detail]);
+}
+
+export function hasFindings(res: ReconcileResult): boolean {
+  return res.findings.some((f) => !INFORMATIONAL.has(f.code));
+}
+
+/** Refuse to write identifiers into the repository. */
+export function assertCsvPathOutsideRepo(csvPath: string, repoRoot: string): void {
+  const abs = path.resolve(csvPath);
+  const root = path.resolve(repoRoot);
+  if (abs === root || abs.startsWith(root + path.sep)) {
+    throw new Error(`--csv must be outside the repository (got ${csvPath}); use \${EDFORGE_DEPLOY_LOG_DIR:-/tmp/edforge-deploys}`);
+  }
+}
+
+export interface Args {
+  identityTable: string;
+  academicsTable: string;
+  region: string;
+  tenant: string;
+  userPoolId?: string;
+  csv?: string;
+}
+
+export function parseArgs(argv: string[]): Args {
+  const get = (flag: string): string | undefined => {
+    const i = argv.indexOf(flag);
+    if (i === -1) return undefined;
+    const v = argv[i + 1];
+    if (!v || v.startsWith('--')) throw new Error(`Missing value for ${flag}`);
+    return v;
+  };
+  const identityTable = get('--identity-table');
+  const academicsTable = get('--academics-table');
+  const region = get('--region');
+  const tenant = get('--tenant');
+  if (!identityTable) throw new Error('Missing required arg: --identity-table');
+  if (!academicsTable) throw new Error('Missing required arg: --academics-table');
+  if (!region) throw new Error('Missing required arg: --region');
+  if (!tenant) throw new Error('Missing required arg: --tenant (one tenant per run)');
+  return { identityTable, academicsTable, region, tenant, userPoolId: get('--user-pool-id'), csv: get('--csv') };
+}
+
+async function queryEntity<T>(doc: DynamoDBDocumentClient, table: string, tenantId: string, entityType: string): Promise<T[]> {
+  const out: T[] = [];
+  let startKey: Record<string, unknown> | undefined;
+  do {
+    const page = await doc.send(new QueryCommand({
+      TableName: table,
+      KeyConditionExpression: 'tenantId = :tenant',
+      FilterExpression: 'entityType = :t',
+      ExpressionAttributeValues: { ':tenant': tenantId, ':t': entityType },
+      ExclusiveStartKey: startKey,
+    }));
+    out.push(...((page.Items ?? []) as T[]));
+    startKey = page.LastEvaluatedKey;
+  } while (startKey);
+  return out;
+}
+
+export function cognitoMember(u: UserType): CognitoMember | undefined {
+  const sub = u.Attributes?.find((a) => a.Name === 'sub')?.Value ?? u.Username;
+  return sub ? { sub, enabled: u.Enabled !== false } : undefined;
+}
+
+async function loadCognitoMembers(client: CognitoIdentityProviderClient, userPoolId: string, groupName: string): Promise<CognitoMember[]> {
+  const out: CognitoMember[] = [];
+  let token: string | undefined;
+  do {
+    const page = await client.send(new ListUsersInGroupCommand({ UserPoolId: userPoolId, GroupName: groupName, NextToken: token }));
+    for (const u of page.Users ?? []) {
+      const m = cognitoMember(u);
+      if (m) out.push(m);
+    }
+    token = page.NextToken;
+  } while (token);
+  return out;
+}
+
+async function main(): Promise<void> {
+  const args = parseArgs(process.argv.slice(2));
+  if (args.csv) assertCsvPathOutsideRepo(args.csv, path.resolve(__dirname, '..', '..'));
+  const doc = DynamoDBDocumentClient.from(new DynamoDBClient({ region: args.region }));
+  process.stderr.write(`[core-iam-reconcile] region=${args.region} cognito=${args.userPoolId ? 'yes' : 'no'}\n`);
+  const [users, roles, staff, students] = await Promise.all([
+    queryEntity<UserRow>(doc, args.identityTable, args.tenant, 'USER'),
+    queryEntity<RoleRow>(doc, args.identityTable, args.tenant, 'ROLE_ASSIGNMENT'),
+    queryEntity<StaffRow>(doc, args.identityTable, args.tenant, 'STAFF'),
+    queryEntity<StudentRow>(doc, args.academicsTable, args.tenant, 'STUDENT'),
+  ]);
+  const cognitoMembers = args.userPoolId
+    ? await loadCognitoMembers(new CognitoIdentityProviderClient({ region: args.region }), args.userPoolId, args.tenant)
+    : undefined;
+  const res = reconcile({ tenantId: args.tenant, users, roles, staff, students, cognitoMembers });
+  process.stderr.write(`[core-iam-reconcile] loaded users=${users.length} roles=${roles.length} staff=${staff.length} students=${students.length}\n`);
+  for (const line of summarize(res)) console.log(line);
+  if (args.csv) {
+    fs.mkdirSync(path.dirname(path.resolve(args.csv)), { recursive: true });
+    fs.writeFileSync(args.csv, [csvRow(CSV_HEADER), ...res.findings.map(findingToCsv)].join('\n') + '\n', { mode: 0o600 });
+    process.stderr.write(`[core-iam-reconcile] wrote ${res.findings.length} rows to the --csv path\n`);
+  }
+  process.exit(hasFindings(res) ? 2 : 0);
+}
+
+if (require.main === module) {
+  main().catch((e: unknown) => {
+    process.stderr.write(`[core-iam-reconcile] FATAL: ${(e as Error)?.message ?? e}\n`);
+    process.exit(1);
+  });
+}
