@@ -77,8 +77,15 @@ function ddbWith(metadataTag: string | null | undefined, itemsPerTable = 3) {
   });
 }
 
+const member = (Username: string, tenantId?: string) => ({
+  Username,
+  Attributes: tenantId ? [{ Name: 'custom:tenantId', Value: tenantId }] : [],
+});
+
 beforeEach(() => {
-  cognitoSend.mockReset().mockImplementation(async (cmd: Cmd) => (name(cmd) === 'ListUsersInGroupCommand' ? { Users: [{ Username: 'admin@example.com' }, { Username: 'teacher@example.com' }] } : {}));
+  cognitoSend.mockReset().mockImplementation(async (cmd: Cmd) =>
+    name(cmd) === 'ListUsersInGroupCommand' ? { Users: [member('admin@example.com', 'tenant-1'), member('teacher@example.com', 'tenant-1')] } : {},
+  );
   ddbSend.mockReset();
   snsSend.mockReset().mockResolvedValue({});
   eventsSend.mockReset().mockResolvedValue({ FailedEntryCount: 0, Entries: [{ EventId: 'e' }] });
@@ -113,6 +120,43 @@ describe('tenant deprovisioner', () => {
       jobOutput: { tenantData: {}, tenantRegistrationData: { registrationStatus: 'Deleted' } },
     });
     expect(calls(snsSend, 'PublishCommand')).toHaveLength(0);
+  });
+
+  it('never deletes a group member that belongs to another tenant (SEC-04): skips it, counts it, alerts, still succeeds', async () => {
+    ddbWith('internal-dev');
+    cognitoSend.mockImplementation(async (cmd: Cmd) =>
+      name(cmd) === 'ListUsersInGroupCommand'
+        ? { Users: [member('admin@example.com', 'tenant-1'), member('other-admin@example.com', 'tenant-2'), member('orphan@example.com')] }
+        : {},
+    );
+    const handler = freshHandler();
+    await handler(offboarding(), CONTEXT);
+
+    expect(calls(cognitoSend, 'AdminDeleteUserCommand').map((c) => c.input.Username)).toEqual(['admin@example.com']);
+    expect(calls(cognitoSend, 'DeleteGroupCommand')).toHaveLength(1);
+    const metricLines = (console.log as jest.Mock).mock.calls.map((c) => String(c[0])).filter((l) => l.includes('"LifecycleForeignUserSkipped":1'));
+    expect(metricLines).toHaveLength(2);
+    const alert = calls(snsSend, 'PublishCommand');
+    expect(alert).toHaveLength(1);
+    expect(alert[0].input.Subject).toMatch(/kept 2 user\(s\) of another tenant/);
+    expect(calls(eventsSend, 'PutEventsCommand')[0].input.Entries[0].DetailType).toBe('sbt_aws_deprovisionSuccess');
+  });
+
+  it('collects every page of members before deleting any', async () => {
+    ddbWith('internal-dev');
+    const order: string[] = [];
+    cognitoSend.mockImplementation(async (cmd: Cmd) => {
+      order.push(name(cmd));
+      if (name(cmd) === 'ListUsersInGroupCommand') {
+        return cmd.input.NextToken
+          ? { Users: [member('b@example.com', 'tenant-1')] }
+          : { Users: [member('a@example.com', 'tenant-1')], NextToken: 'p2' };
+      }
+      return {};
+    });
+    const handler = freshHandler();
+    await handler(offboarding(), CONTEXT);
+    expect(order.slice(0, 4)).toEqual(['ListUsersInGroupCommand', 'ListUsersInGroupCommand', 'AdminDeleteUserCommand', 'AdminDeleteUserCommand']);
   });
 
   it.each([
