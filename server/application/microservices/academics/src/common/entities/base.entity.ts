@@ -36,6 +36,8 @@ export interface BaseEntity {
  */
 export type EntityType =
   | 'STUDENT'
+  // CORE-5.B03 — a guardian's portal account linked to a student
+  | 'GUARDIAN_LINK'
   | 'ENROLLMENT'
   | 'ATTENDANCE'
   | 'SCHOOL_ATTENDANCE'
@@ -111,6 +113,12 @@ export const EntityKeyBuilder = {
   student: (studentId: string): string => {
     warnIfMissing('student', { studentId });
     return `STUDENT#${studentId}`;
+  },
+
+  /** CORE-5.B03 — `GUARDIAN_LINK#{userId}#{studentId}`: a user's children are one prefix query. */
+  guardianLink: (userId: string, studentId: string): string => {
+    warnIfMissing('guardianLink', { userId, studentId });
+    return `GUARDIAN_LINK#${userId}#${studentId}`;
   },
 
   enrollment: (schoolId: string, yearId: string, studentId: string): string => {
