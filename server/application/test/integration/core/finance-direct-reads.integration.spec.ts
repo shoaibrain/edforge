@@ -1,7 +1,7 @@
 /**
- * CORE-3.B07/3.B08: finance's direct reads return what identity's and
- * academics' own routes return for the same tables, and only the caller
- * tenant's rows. (The tenant boundary in production is the ABAC LeadingKeys
+ * CORE-3.B07/3.B08: finance's direct academic-year read returns what
+ * identity's own route returns for the same table; its enrollment reads return
+ * the rows as academics stores them; neither reads another tenant's rows. (The tenant boundary in production is the ABAC LeadingKeys
  * condition, which DynamoDB Local does not evaluate; this pins the key shape
  * it relies on.)
  */
@@ -10,20 +10,12 @@ import type { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { PutCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService as IdentityDynamoDBClientService } from '../../../microservices/identity/src/common/services/dynamodb-client.service';
 import { AcademicYearsService } from '../../../microservices/identity/src/academic-years/academic-years.service';
-import { DynamoDBClientService as AcademicsDynamoDBClientService } from '../../../microservices/academics/src/common/services/dynamodb-client.service';
-import { EnrollmentService } from '../../../microservices/academics/src/enrollment/enrollment.service';
-import { DirectReads, type StudentEnrollmentRecord } from '../../../microservices/finance/src/common/services/direct-reads';
+import { DirectReads } from '../../../microservices/finance/src/common/services/direct-reads';
 import { createCoreTable, deleteCoreTable, documentClient, localDynamoDB, uniqueTableName } from './tables';
 
 type Year = { yearId: string; name: string; startDate?: string; endDate?: string };
 const sameAcademicYears = (a: Year[], b: Year[]) => {
   const key = (rows: Year[]) => rows.map((y) => `${y.yearId}|${y.name}|${y.startDate ?? ''}|${y.endDate ?? ''}`).sort().join('\n');
-  return key(a) === key(b);
-};
-const sameEnrollmentTypes = (a: Map<string, string>, b: Map<string, string>) =>
-  a.size === b.size && [...a].every(([studentId, type]) => b.get(studentId) === type);
-const sameStudentEnrollment = (a: StudentEnrollmentRecord, b: StudentEnrollmentRecord) => {
-  const key = (r: StudentEnrollmentRecord) => `${r.enrollmentType ?? ''}|${r.entryDate ?? ''}|${r.entrySource ?? ''}`;
   return key(a) === key(b);
 };
 
@@ -93,25 +85,14 @@ describe('finance direct reads (CORE-3.B07/3.B08, DynamoDB Local)', () => {
     expect(sameAcademicYears(direct, viaRoute)).toBe(true);
   });
 
-  it('returns the same enrollment rows as academics\' internal routes, and nothing from another tenant', async () => {
-    process.env.TABLE_NAME = academicsTable;
-    const academicsDdb = new AcademicsDynamoDBClientService();
-    jest.spyOn(academicsDdb, 'getClient').mockResolvedValue(doc as never);
-    const academics = new EnrollmentService(academicsDdb, {} as never, {} as never, {} as never, {} as never);
+  it('reads the enrollment rows as academics stores them, and nothing from another tenant', async () => {
     const reads = new DirectReads(async () => doc);
+    const types = await reads.enrollmentTypesForYear(SCHOOL, 'ay-1', ctx(T1) as never);
+    expect([...types]).toEqual([['st-1', 'new'], ['st-2', 'returning']]);
 
-    const routeTypes = new Map(
-      (await academics.listEnrollmentTypes(SCHOOL, 'ay-1', ctx(T1) as never)).items.map((e) => [e.studentId, e.enrollmentType as string]),
-    );
-    const directTypes = await reads.enrollmentTypesForYear(SCHOOL, 'ay-1', ctx(T1) as never);
-    expect([...directTypes]).toEqual([['st-1', 'new'], ['st-2', 'returning']]);
-    expect(sameEnrollmentTypes(directTypes, routeTypes)).toBe(true);
-
-    for (const studentId of ['st-1', 'st-2', 'st-unknown']) {
-      const route = await academics.getEnrollmentType(SCHOOL, 'ay-1', studentId, ctx(T1) as never);
-      const direct = await reads.studentEnrollment(SCHOOL, 'ay-1', studentId, ctx(T1) as never);
-      expect([studentId, sameStudentEnrollment(direct, route ?? { enrollmentType: null })]).toEqual([studentId, true]);
-    }
+    await expect(reads.studentEnrollment(SCHOOL, 'ay-1', 'st-1', ctx(T1) as never)).resolves.toEqual({ enrollmentType: 'new', entryDate: '2025-08-01', entrySource: 'import' });
+    await expect(reads.studentEnrollment(SCHOOL, 'ay-1', 'st-2', ctx(T1) as never)).resolves.toEqual({ enrollmentType: 'returning', entryDate: '2025-04-14' });
+    await expect(reads.studentEnrollment(SCHOOL, 'ay-1', 'st-unknown', ctx(T1) as never)).resolves.toEqual({ enrollmentType: null });
     expect((await reads.studentEnrollment(SCHOOL, 'ay-1', 'st-1', ctx(T2) as never)).enrollmentType).toBe('transfer');
   });
 });

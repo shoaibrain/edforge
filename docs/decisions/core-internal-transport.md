@@ -31,6 +31,9 @@ The calls exist because the operator's own permissions do not cover the read or 
 2. **Writes (3.B06, 3.B10).** The webhooks stay HTTP for now but are authenticated by the operator's forwarded, Cognito-verified JWT — the tenant comes from that signed claim, never a header or body (3.B10) — and are made durable: academics enqueues the call on its existing jobs queue (SQS with redrive and the jobs DLQ alarm) instead of firing it inline, and the worker delivers it. Finance's handler is already idempotent per `enrollmentId`, so a redelivery cannot double-bill. Retries are bounded by the JWT's life (1 h); a call still failing then lands in the DLQ and is replayed by an operator.
 3. **Later (S5).** 5.B00 (outbox) and 5.B01 (signed job context) remove the JWT bound from (2): the outbox row carries a signed job context instead of the operator's token, and the webhook becomes an event consumer.
 4. **4.B14** removes the `/internal/*` routes from API-B once no caller uses them.
+   Done for the three reads (finance reads those tables directly since 3.B07/3.B08,
+   unconditionally since 4.B99). The two finance webhooks stay on API-B, JWT-authenticated
+   and queued, until 5.B00/5.B01 turn them into event consumers.
 
 Why not A: SigV4 proves *which function* called, not *which tenant*, so it still needs a claim, and it adds an authoriser type to API-B. Why not B: it couples deployments function-to-function and cannot reuse the Nest controllers or their tests.
 

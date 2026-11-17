@@ -27,7 +27,6 @@
  * in `consumerModules` in the SAME PR.
  */
 
-import { AcademicsInternalClaimTenantGuard } from '../common/guards/internal-claim-tenant.guard';
 import { ExamsModule } from '../exams/exams.module';
 import { ResultsModule } from '../results/results.module';
 import { CoursesModule } from '../courses/courses.module';
@@ -337,12 +336,6 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       const providers = getModuleProviders(StudentsModule);
       expect(providers).toContain(StudentWriteSchoolGuard);
       expect(providers).toContain(DynamoDBClientService);
-    });
-  });
-
-  describe('Internal routes take the tenant from the verified claim (CORE-3.B10)', () => {
-    it('EnrollmentModule.providers contains AcademicsInternalClaimTenantGuard', () => {
-      expect(getModuleProviders(EnrollmentModule)).toContain(AcademicsInternalClaimTenantGuard);
     });
   });
 });
