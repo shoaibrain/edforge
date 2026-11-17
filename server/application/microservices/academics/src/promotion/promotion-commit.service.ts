@@ -35,6 +35,8 @@
 
 import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
+import { flag, recordCoreMetric } from '@app/common-utils';
+import { accessExpiryItem } from '../students/portal-access-lifecycle';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import {
@@ -153,6 +155,7 @@ export class PromotionCommitService {
       if (result.ok) {
         chunksSucceeded += 1;
         committedCount += chunk.length;
+        await this.scheduleAccessExpiries(client, chunk, prereadByEnrollmentId, schoolId, context);
         this.eventsService.publishEnrollmentPromoted(
           context.tenantId, schoolId, fromAyId, targetAyId,
           chunkIndex, chunk.length, chunk.length,
@@ -182,6 +185,35 @@ export class PromotionCommitService {
       chunksSucceeded,
       failures: allFailures.length > 0 ? allFailures : undefined,
     };
+  }
+
+  /**
+   * CORE-11.B01 (POL-05) — with `guardianAccessLifecycle` on, a committed
+   * graduation or withdrawal ends portal access once the POL-05 window
+   * closes (an expiry item that re-checks the student then). Best effort
+   * after the commit: a failure is logged and counted.
+   */
+  private async scheduleAccessExpiries(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    chunk: PromotionCommitDecisionDto[],
+    preread: Map<string, Enrollment>,
+    schoolId: string,
+    context: RequestContext,
+  ): Promise<void> {
+    const ending = chunk.filter((d) => d.decision === 'graduated' || d.decision === 'withdrawn');
+    if (ending.length === 0 || (await flag('academics', 'guardianAccessLifecycle')) !== 'on') return;
+    const today = new Date().toISOString().slice(0, 10);
+    for (const d of ending) {
+      const studentId = preread.get(d.enrollmentId)?.studentId;
+      if (!studentId) continue;
+      const reason = d.decision as 'graduated' | 'withdrawn';
+      try {
+        await this.dynamoDBClient.putItem(client, accessExpiryItem(context.tenantId, { studentId, schoolId, reason }, today), 'attribute_not_exists(entityKey)');
+      } catch (err: unknown) {
+        this.logger.error({ action: 'access_expiry.schedule_failed', reason, error: err instanceof Error ? err.message : String(err) });
+        recordCoreMetric('AccessExpiryScheduleFailed', { Service: 'academics', reason });
+      }
+    }
   }
 
   /**

@@ -1011,9 +1011,9 @@ export class TenantTemplateStack extends cdk.Stack {
     });
     const rule = new events.Rule(scope, "GuardianUnlinkedRule", {
       ruleName: `edforge-guardian-unlinked-${tier.toLowerCase()}`,
-      description: "Routes academics GuardianUnlinked events to the identity jobs function (CORE-5.B14)",
+      description: "Routes academics GuardianUnlinked (CORE-5.B14) and PortalAccessChanged (CORE-11.B01) events to the identity jobs function",
       eventBus: events.EventBus.fromEventBusName(scope, "SbtEventBusForGuardianUnlinked", eventBusName),
-      eventPattern: { source: ["edforge.academics-service"], detailType: ["GuardianUnlinked"] },
+      eventPattern: { source: ["edforge.academics-service"], detailType: ["GuardianUnlinked", "PortalAccessChanged"] },
       targets: [new eventsTargets.LambdaFunction(identityJobsFn, { deadLetterQueue, maxEventAge: cdk.Duration.hours(2), retryAttempts: 8 })],
     });
     return { rule, deadLetterQueue };

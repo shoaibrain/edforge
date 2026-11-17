@@ -16,6 +16,7 @@ import type { RequestContext } from './common/entities/base.entity';
 import { PROVISION_GUARDIAN_PORTAL } from './students/guardian-portal-provisioning';
 import { GuardianPortalProvisioner } from './students/guardian-portal-worker';
 import { GUARDIAN_UNLINKED, GuardianUnlinkedPublisher } from './students/guardian-unlinked';
+import { AccessExpiryHandler, GUARDIAN_ACCESS_EXPIRY, PORTAL_ACCESS_CHANGED, PortalAccessChangedPublisher } from './students/portal-access-lifecycle';
 
 /**
  * Cost-redesign C3.11 — the SQS worker entry for the IEMIS import.
@@ -149,12 +150,21 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
   const ddb = app.get(DynamoDBClientService, { strict: false });
   const provisioner = new GuardianPortalProvisioner(ddb);
   const unlinked = new GuardianUnlinkedPublisher(ddb);
+  const accessChanged = new PortalAccessChangedPublisher(ddb);
+  const accessExpiry = new AccessExpiryHandler(ddb);
   return {
     [PROVISION_GUARDIAN_PORTAL]: async (item) => {
       await provisioner.handle(item);
     },
     [GUARDIAN_UNLINKED]: async (item) => {
       await unlinked.handle(item);
+    },
+    // CORE-11.B01 — portal access moves or ends with the student.
+    [PORTAL_ACCESS_CHANGED]: async (item) => {
+      await accessChanged.handle(item);
+    },
+    [GUARDIAN_ACCESS_EXPIRY]: async (item) => {
+      await accessExpiry.handle(item);
     },
   };
 }
