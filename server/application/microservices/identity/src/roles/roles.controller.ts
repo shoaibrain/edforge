@@ -2,6 +2,7 @@
  * Roles Controller - ABAC Role Assignment Endpoints
  */
 
+import { recordIamFailure } from '@app/common-utils';
 import {
   Controller,
   Get,
@@ -177,6 +178,7 @@ export class RolesController {
   /** CORE-1.B08 (SEC-07): only self, TenantAdmin and school leaders read another user's roles. */
   private refuseRoleRead(callerRole: string, context: RequestContext, targetUserId: string): never {
     this.logger.warn(`role read refused: callerRole=${callerRole} callerId=${context.userId} targetId=${targetUserId}`);
+    recordIamFailure('RoleReadOutOfScope', 'identity', { callerRole });
     throw new ForbiddenException({ code: 'ROLE_READ_FORBIDDEN', message: "Cannot read another user's roles" });
   }
 

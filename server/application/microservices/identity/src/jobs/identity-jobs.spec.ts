@@ -12,6 +12,7 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { UsersService } from '../users/users.service';
 import { StaffLifecycleService } from '../staff/staff-lifecycle.service';
 import { REPAIR_ACTOR, isRepairStaffLifecycleJob } from '../staff/staff-lifecycle-repair';
+import { captureEmf } from '../../../../test/emf-capture';
 
 const KEY = 'identity-jobs-test-key';
 const T = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -104,7 +105,13 @@ describe('identity jobs: provisionGuardianPortal (CORE-5.B08)', () => {
   it('identity 409 and 403 are recorded failures; a 500 is retryable; anything else throws', async () => {
     const { handler, users } = build();
     users.createParentAccount.mockRejectedValueOnce(new ConflictException('exists'));
-    await expect(handler(request())).resolves.toEqual({ ok: false, code: 'HTTP_409', status: 409, retryable: false });
+    const emf = captureEmf();
+    try {
+      await expect(handler(request())).resolves.toEqual({ ok: false, code: 'HTTP_409', status: 409, retryable: false });
+      expect(emf.of('GuardianProvisionRefused')).toEqual([expect.objectContaining({ Service: 'identity', code: 'HTTP_409' })]);
+    } finally {
+      emf.restore();
+    }
     users.createParentAccount.mockRejectedValueOnce(new ForbiddenException({ code: 'DELEGATION_REFUSED' }));
     await expect(handler(request())).resolves.toEqual({ ok: false, code: 'DELEGATION_REFUSED', status: 403, retryable: false });
     users.createParentAccount.mockRejectedValueOnce(new InternalServerErrorException({ code: 'PARENT_ROLE_WRITE_FAILED' }));

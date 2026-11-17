@@ -4,6 +4,7 @@
  */
 import { Logger, NotFoundException } from '@nestjs/common';
 import { assertStudentAtGuardSchool } from './student-school-binding';
+import { captureEmf } from '../../../../test/emf-capture';
 
 const TENANT = 'aaaaaaaa-0000-4000-8000-000000000001';
 const SC = 'bbbbbbbb-0000-4000-8000-000000000001';
@@ -25,9 +26,15 @@ beforeEach(() => jest.spyOn(logger, 'warn').mockImplementation(() => undefined))
 
 describe('assertStudentAtGuardSchool', () => {
   it('the walkthrough case — a GG Parent passing ?schoolId=GG for an SC student gets 404', async () => {
-    await expect(
-      assertStudentAtGuardSchool(ddb({ primarySchoolId: SC }) as never, ctx('Parent'), STUDENT, GG, 'timeline', logger),
-    ).rejects.toBeInstanceOf(NotFoundException);
+    const emf = captureEmf();
+    try {
+      await expect(
+        assertStudentAtGuardSchool(ddb({ primarySchoolId: SC }) as never, ctx('Parent'), STUDENT, GG, 'timeline', logger),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(emf.of('SchoolBindingViolation')).toEqual([expect.objectContaining({ Service: 'academics', route: 'timeline', reason: 'OTHER_SCHOOL_READ' })]);
+    } finally {
+      emf.restore();
+    }
   });
 
   it('a student id that does not exist in the caller\'s tenant is a 404', async () => {
