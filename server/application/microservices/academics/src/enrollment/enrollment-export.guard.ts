@@ -1,13 +1,9 @@
 import { CanActivate, ExecutionContext, ForbiddenException, Injectable, Logger } from '@nestjs/common';
-import { flag, flaggedRefusal } from '@app/common-utils';
 import { IdentityClientService } from '../common/services/identity-client.service';
 
-export const EXPORT_STAFF_ONLY_METRIC = 'EnrollmentExportRefusal';
-
 /**
- * Flag `exportStaffOnly` (academics, CORE-1.B04, XM-03). The roster export
- * keeps `enrollment:view` on its @RequirePermission, which every Parent and
- * Student holds; once the flag is on, the caller must also hold
+ * CORE-1.B04 (XM-03). The roster export keeps `enrollment:view` on its
+ * @RequirePermission, which every Parent and Student holds; the caller must also hold
  * `enrollment:export` (Principal via `enrollment:*`, VicePrincipal by default,
  * TenantAdmin by bypass).
  */
@@ -18,9 +14,6 @@ export class EnrollmentExportGuard implements CanActivate {
   constructor(private readonly identityClient: IdentityClientService) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const mode = await flag('academics', 'exportStaffOnly');
-    if (mode === 'off') return true;
-
     const req = context.switchToHttp().getRequest();
     const user = req.user;
     if (user?.globalRole === 'TenantAdmin') return true;
@@ -34,11 +27,7 @@ export class EnrollmentExportGuard implements CanActivate {
     });
     if (result.allowed) return true;
 
-    const refuse = flaggedRefusal(mode, EXPORT_STAFF_ONLY_METRIC, {});
-    this.logger.warn(`exportStaffOnly=${mode}: ${refuse ? 'refused' : 'would refuse'} userId=${user.userId} schoolId=${schoolId}`);
-    if (refuse) {
-      throw new ForbiddenException({ code: 'ENROLLMENT_EXPORT_FORBIDDEN', message: 'Permission denied: enrollment:export' });
-    }
-    return true;
+    this.logger.warn(`enrollment export: refused userId=${user.userId} schoolId=${schoolId}`);
+    throw new ForbiddenException({ code: 'ENROLLMENT_EXPORT_FORBIDDEN', message: 'Permission denied: enrollment:export' });
   }
 }

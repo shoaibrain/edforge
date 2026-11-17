@@ -66,9 +66,13 @@ POST /users/:id/roles
 PATCH /users/:id/roles/:schoolId
 POST /users/:id/roles/:schoolId/change
 DELETE /users/:id/roles/:schoolId
-# The two GET /users/:id/roles reads are NOT in-handler enforced: any tenant
-# user can read anyone's role rows (SEC-07, confirmed live 2026-11-16). They
-# moved to authz-baseline.txt until CORE-1.B08 scopes them.
+# The two role reads are in-handler enforced (CORE-1.B08, unconditional since
+# CORE-2.B99): self and TenantAdmin read everything; an active Principal or
+# VicePrincipal reads the target's rows at the schools they lead (filtered, or
+# 403 on the single-school read); anyone else is 403 ROLE_READ_FORBIDDEN.
+# RolesController.getUserRoles / getRole → RolesService.roleReadScope.
+GET /users/:id/roles
+GET /users/:id/roles/:schoolId
 
 # ── Authenticated tenant-scoped reference reads ───────────────────────────────
 # Read-only, isolated to the caller's tenant via JWT claims. Reference/lookup

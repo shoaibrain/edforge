@@ -10,6 +10,4 @@
 
 # ── Platform Core audit (2026-11-16): moved out of the allowlist or newly
 #    detected by CORE-0.B08. Drained by the named Core tickets.
-GET /users/:id/roles              # SEC-07 — any user reads anyone's roles; CORE-1.B08
-GET /users/:id/roles/:schoolId    # SEC-07 — CORE-1.B08
 GET /academics/dashboard/overview # SEC-17 — CORE-2.B09
