@@ -43,6 +43,14 @@ export interface RoleAssignment extends BaseEntity {
    * `[role]` is the implicit value.
    */
   roles?: SchoolRole[];
+
+  /**
+   * Why each role is held (CORE-4.B01, LC-05): one grant per role and source.
+   * Access is still decided by `role` / `roles[]`; under flag `grantsWrite`
+   * the writers keep these current and, at `on`, derive `roles[]` from them.
+   * Absent on rows written before grants — `effectiveGrants` reads those.
+   */
+  grants?: RoleGrant[];
   
   // Optional: department-level assignment for teachers
   departmentId?: string;
@@ -72,6 +80,17 @@ export interface RoleAssignment extends BaseEntity {
   // GSI3 keys for school-user queries
   gsi3pk?: string;
   gsi3sk?: string;
+}
+
+export type RoleGrantSource = 'admin' | 'staff' | 'guardian' | 'student' | 'legacy';
+
+export interface RoleGrant {
+  role: SchoolRole;
+  source: RoleGrantSource;
+  /** The record the grant follows: the staff id, the guardian link, the student id. */
+  sourceId?: string;
+  grantedBy: string;
+  grantedAt: string;
 }
 
 /**
@@ -105,6 +124,22 @@ export type PermissionAction =
 export function effectiveSchoolRoles(assignment: Pick<RoleAssignment, 'role' | 'roles'>): SchoolRole[] {
   const { role, roles } = assignment;
   return roles && roles.length > 0 && roles.includes(role) ? roles : [role];
+}
+
+/**
+ * The row's grants. A row written before grants reads as one `legacy` grant
+ * per role it effectively holds, attributed to its assignment.
+ */
+export function effectiveGrants(
+  assignment: Pick<RoleAssignment, 'role' | 'roles' | 'grants' | 'assignedBy' | 'assignedAt'>,
+): RoleGrant[] {
+  if (assignment.grants && assignment.grants.length > 0) return assignment.grants;
+  return effectiveSchoolRoles(assignment).map((role) => ({
+    role,
+    source: 'legacy',
+    grantedBy: assignment.assignedBy,
+    grantedAt: assignment.assignedAt,
+  }));
 }
 
 /**
