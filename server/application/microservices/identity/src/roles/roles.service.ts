@@ -9,6 +9,7 @@ import {
   ConflictException,
   ForbiddenException,
 } from '@nestjs/common';
+import { flag, flaggedRefusal } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import {
@@ -92,6 +93,10 @@ export class RolesService {
         );
       }
     }
+
+    await this.assertCanDelegate('assign', userId, assignRoleDto.schoolId, context, {
+      permissionOverrides: !!assignRoleDto.permissionOverrides?.length,
+    });
 
     // Only TenantAdmin can assign Principal
     if (assignRoleDto.role === 'Principal' && context.globalRole !== 'TenantAdmin') {
@@ -347,6 +352,11 @@ export class RolesService {
       }
     }
 
+    await this.assertCanDelegate('update', userId, schoolId, context, {
+      permissionOverrides: updateRoleDto.permissionOverrides !== undefined,
+      reactivation: !existingRole.isActive && updateRoleDto.isActive === true,
+    });
+
     // Only TenantAdmin can set Principal role
     if (updateRoleDto.role === 'Principal' && context.globalRole !== 'TenantAdmin') {
       throw new ForbiddenException('Only TenantAdmin can assign Principal role');
@@ -464,6 +474,8 @@ export class RolesService {
       }
     }
 
+    await this.assertCanDelegate('change', userId, schoolId, context);
+
     // Only TenantAdmin can assign Principal
     if (changeDto.newRole === 'Principal' && context.globalRole !== 'TenantAdmin') {
       throw new ForbiddenException('Only TenantAdmin can assign Principal role');
@@ -541,6 +553,7 @@ export class RolesService {
         throw new ForbiddenException('Only TenantAdmin or School Principal can deactivate roles');
       }
     }
+    await this.assertCanDelegate('deactivate', userId, schoolId, context);
 
     await this.dynamoDBClient.updateItem(
       client,
@@ -557,6 +570,56 @@ export class RolesService {
     );
 
     this.logger.log(`Role deactivated: ${userId} at school ${schoolId}`);
+  }
+
+  /**
+   * Flag `delegationGuard` (identity; CORE-3.B04, SEC-03, POL-11 recommended
+   * default). The role writes above check only that a non-TenantAdmin caller
+   * has a Principal row at the school and that the new role is junior. They do
+   * not check that the Principal row is active and unexpired, that the target is
+   * not the caller, that the target's current roles are junior to the caller
+   * (a peer Principal could be changed or deactivated), or that reactivation and
+   * permission overrides stay with TenantAdmin. off keeps today's behaviour,
+   * warn emits DelegationDenied{Reason}, enforce refuses DELEGATION_DENIED.
+   */
+  private async assertCanDelegate(
+    action: 'assign' | 'update' | 'change' | 'deactivate',
+    targetUserId: string,
+    schoolId: string,
+    context: RequestContext,
+    opts: { permissionOverrides?: boolean; reactivation?: boolean } = {},
+  ): Promise<void> {
+    if (context.globalRole === 'TenantAdmin') return;
+    const mode = await flag('identity', 'delegationGuard');
+    if (mode === 'off') return;
+
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const [assigner, target] = await Promise.all([
+      this.dynamoDBClient.getItem<RoleAssignment>(client, context.tenantId, EntityKeyBuilder.roleAssignment(context.userId, schoolId)),
+      this.dynamoDBClient.getItem<RoleAssignment>(client, context.tenantId, EntityKeyBuilder.roleAssignment(targetUserId, schoolId)),
+    ]);
+    const now = new Date();
+    const assignerSeniority = assigner ? Math.max(...effectiveSchoolRoles(assigner).map((r) => ROLE_SENIORITY[r] ?? 0)) : 0;
+
+    let reason: string | undefined;
+    if (!assigner || !assigner.isActive || (assigner.expiresAt && new Date(assigner.expiresAt) <= now)) {
+      reason = 'ASSIGNER_NOT_ACTIVE';
+    } else if (targetUserId === context.userId) {
+      reason = 'SELF_MUTATION';
+    } else if (target?.isActive && effectiveSchoolRoles(target).some((r) => (ROLE_SENIORITY[r] ?? 0) >= assignerSeniority)) {
+      reason = 'TARGET_NOT_JUNIOR';
+    } else if (opts.reactivation || (action === 'assign' && target && !target.isActive)) {
+      reason = 'REACTIVATION_ADMIN_ONLY';
+    } else if (opts.permissionOverrides) {
+      reason = 'OVERRIDES_ADMIN_ONLY';
+    }
+    if (!reason) return;
+
+    const refuse = flaggedRefusal(mode, 'DelegationDenied', { Reason: reason, Action: action });
+    this.logger.warn(
+      `delegationGuard=${mode}: ${refuse ? 'refused' : 'would refuse'} ${action} reason=${reason} assigner=${context.userId} target=${targetUserId} schoolId=${schoolId}`,
+    );
+    if (refuse) throw new ForbiddenException({ code: 'DELEGATION_DENIED', reason, message: `Role ${action} not allowed: ${reason}` });
   }
 
   /**
