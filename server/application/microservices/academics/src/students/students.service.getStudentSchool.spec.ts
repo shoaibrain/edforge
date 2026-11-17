@@ -49,7 +49,12 @@ describe('StudentsService.getStudent — honours schoolId (FIN-1.15)', () => {
   it('answers for a student who transferred from the school asked about, reporting their current school', async () => {
     const { svc, dynamoDBClient } = makeService([{ schoolId: 'school-y' }, { schoolId: 'school-x' }]);
     await expect(svc.getStudent('s-1', ctx as any, 'school-x')).resolves.toMatchObject({ schoolId: 'school-y' });
-    expect(dynamoDBClient.queryGSI).toHaveBeenCalledWith({}, 'GSI2', 's-1', 'ENROLLMENT#', 'begins_with', undefined, undefined, undefined, 100, false);
+    // CORE-11.B03 — every page, filtered to this tenant (GSI2's key is the bare student id) and the school.
+    expect(dynamoDBClient.queryGSI).toHaveBeenCalledWith(
+      {}, 'GSI2', 's-1', 'ENROLLMENT#', 'begins_with',
+      'tenantId = :tenantId AND schoolId = :schoolId', { ':tenantId': (ctx as { tenantId: string }).tenantId, ':schoolId': 'school-x' },
+      undefined, 100, false, undefined,
+    );
   });
 
   it('a lookup without schoolId is unchanged', async () => {

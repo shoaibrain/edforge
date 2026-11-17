@@ -41,6 +41,7 @@ import {
   studentStatusSchema,
   GuardianLinkResultDto,
   StudentLoginResultDto,
+  HistoricalStudentDto,
 } from '@aibrains/shared-types';
 import { CreateStudentDtoZ, UpdateStudentDtoZ, StudentDescriptorPatchDtoZ, CreateStudentLoginDtoZ } from '../common/dto/zod-dtos';
 import { RequestContext } from '../common/entities';
@@ -615,7 +616,7 @@ export class StudentsController {
     @Query('schoolId') schoolId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
-  ): Promise<StudentResponseDto> {
+  ): Promise<StudentResponseDto | HistoricalStudentDto> {
     this.logger.log(`GET /academics/students/${studentId} — schoolId=${schoolId}`);
     const context = this.buildContext(tenant, req);
     return this.studentsService.getStudent(studentId, context, schoolId);
