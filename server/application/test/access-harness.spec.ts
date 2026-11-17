@@ -6,6 +6,8 @@
 import { createAccessHarness, OTHER_SCHOOL, PERSONAS, roleTable, SCHOOL, TENANT } from './access-harness';
 import { RolesAdminController } from '../microservices/identity/src/roles/roles.controller';
 import { FamiliesController } from '../microservices/academics/src/families/families.controller';
+import { FamiliesStaffOnlyGuard } from '../microservices/academics/src/families/families-staff-only.guard';
+import { DataScopeService } from '../microservices/academics/src/common/services/data-scope.service';
 
 const noop = async () => undefined;
 
@@ -36,8 +38,11 @@ describe('role tables beyond finance', () => {
     expect(out).toEqual(Object.fromEntries(PERSONAS.map((p) => [p, p === 'TenantAdmin' ? 'allow' : 403])));
   });
 
-  it('academics: GET families follows students:view at the school (SEC-05 baseline: Parent and Student allowed)', async () => {
-    const h = createAccessHarness({ service: 'academics' });
+  it('academics: GET families follows students:view at the school while familiesStaffOnly is off (SEC-05 baseline)', async () => {
+    const h = createAccessHarness({
+      service: 'academics',
+      guards: new Map([[FamiliesStaffOnlyGuard, (_r, identity) => new FamiliesStaffOnlyGuard(identity, new DataScopeService(identity, {} as never))]]),
+    });
     const out = await roleTable(
       h,
       { controller: FamiliesController, handler: FamiliesController.prototype.listFamilies, params: { schoolId: SCHOOL } },
