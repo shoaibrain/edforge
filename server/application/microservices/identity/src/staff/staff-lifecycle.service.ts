@@ -278,6 +278,60 @@ export class StaffLifecycleService {
     return { outcome: 'scheduled', plan, scheduledId: item.outboxId };
   }
 
+  /**
+   * CORE-6.B08 (LC-02; POL-07 recommended default A) — archive instead of
+   * delete: nothing is removed. Employment must have ended; with
+   * `terminateFirst` the staff member is terminated today through the
+   * lifecycle command first. Archiving sets `archivedAt` once (409
+   * STAFF_ALREADY_ARCHIVED after) and writes a STAFF_ARCHIVED audit row.
+   */
+  async archive(staffId: string, context: RequestContext, opts: { terminateFirst?: boolean } = {}, now: Date = new Date()): Promise<Staff> {
+    let subject = await this.load(staffId, context);
+    if (subject.staff.archivedAt) throw new ConflictException({ code: 'STAFF_ALREADY_ARCHIVED', message: 'This staff member is already archived' });
+    if (!ENDED_EMPLOYMENT.has(subject.staff.employmentStatus)) {
+      if (!opts.terminateFirst) {
+        throw new ConflictException({
+          code: 'STAFF_EMPLOYMENT_NOT_ENDED',
+          message: 'Only a staff member whose employment has ended can be archived; end it first, or send ?terminate=true',
+          use: 'PATCH /staff/:staffId/employment-status',
+        });
+      }
+      await this.execute(staffId, { employmentStatus: 'terminated', effectiveDate: now.toISOString().slice(0, 10), reason: 'archived' } as UpdateEmploymentStatusDto, context, now);
+      subject = await this.load(staffId, context);
+    }
+
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const table = this.dynamoDBClient.getTableName();
+    const at = now.toISOString();
+    const audit = peopleAuditRow(context, {
+      action: 'STAFF_ARCHIVED',
+      target: { type: 'STAFF', id: staffId },
+      subject: { staffId, ...(subject.account && { userId: subject.account.userId }) },
+      before: { employmentStatus: subject.staff.employmentStatus },
+      after: { employmentStatus: subject.staff.employmentStatus, archivedAt: at },
+    });
+    try {
+      await this.dynamoDBClient.transactWrite(client, [
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: StaffKeyBuilder.staff(staffId) },
+            UpdateExpression: 'SET archivedAt = :at, archivedBy = :by, updatedAt = :at, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc',
+            ConditionExpression: 'attribute_not_exists(archivedAt) AND employmentStatus = :ended',
+            ExpressionAttributeNames: { '#version': 'version' },
+            ExpressionAttributeValues: { ':at': at, ':by': context.userId, ':zero': 0, ':inc': 1, ':ended': subject.staff.employmentStatus },
+          },
+        },
+        { Put: { TableName: table, Item: audit, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+      ]);
+    } catch (err: unknown) {
+      if (statusConditionFailed(err)) throw new ConflictException({ code: 'STAFF_ALREADY_ARCHIVED', message: 'This staff member changed or was archived while this request ran' });
+      throw err;
+    }
+    this.logger.log(`Staff archived: ${staffId}`);
+    return (await this.dynamoDBClient.getItem<Staff>(client, context.tenantId, StaffKeyBuilder.staff(staffId)))!;
+  }
+
   /** Inline delivery after commit; an item that fails stays pending for the identity outbox sweep. */
   private async deliver(items: OutboxItem[], context: RequestContext): Promise<void> {
     const outbox = new IdentityOutbox(this.dynamoDBClient);

@@ -287,9 +287,14 @@ export class StaffController {
   }
 
   // ============================================
-  // Delete Staff (Soft Delete)
+  // Archive Staff (CORE-6.B08, POL-07)
   // ============================================
 
+  /**
+   * DELETE archives: employment must have ended (409 otherwise); with
+   * `?terminate=true` the staff member is terminated today first. Nothing is
+   * removed.
+   */
   @Delete(':staffId')
   @HttpCode(HttpStatus.NO_CONTENT)
   @RequireGlobalRole('TenantAdmin')
@@ -297,10 +302,11 @@ export class StaffController {
   async deleteStaff(
     @Param('staffId') staffId: string,
     @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request
+    @Req() req: Request,
+    @Query('terminate') terminate?: string,
   ): Promise<void> {
     const context = this.buildContext(tenant, req);
-    return this.staffService.deleteStaff(staffId, context);
+    await this.lifecycle.archive(staffId, context, { terminateFirst: terminate === 'true' });
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {
