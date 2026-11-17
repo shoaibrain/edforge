@@ -37,7 +37,7 @@ import {
 import { Request } from 'express';
 import { FamiliesService, FamilyListResponseDto } from './families.service';
 import { FamilyGroupsFlagGuard } from './family-groups-flag.guard';
-import { FamiliesStaffOnlyGuard } from './families-staff-only.guard';
+import { FamiliesStaffOnlyGuard, OWN_FAMILY_SIBLINGS_KEY } from './families-staff-only.guard';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
@@ -266,6 +266,7 @@ export class StudentFamilyController {
       throw new BadRequestException('Missing required parameter: schoolId');
     }
     const context = buildContext(tenant, req);
-    return this.familiesService.getStudentFamily(studentId, schoolId, context);
+    const linkedTo = (req as unknown as Record<string, unknown>)[OWN_FAMILY_SIBLINGS_KEY];
+    return this.familiesService.getStudentFamily(studentId, schoolId, context, typeof linkedTo === 'string' ? { siblingsLinkedTo: linkedTo } : {});
   }
 }

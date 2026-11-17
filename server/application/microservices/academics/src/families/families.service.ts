@@ -421,6 +421,7 @@ export class FamiliesService {
     studentId: string,
     schoolId: string,
     context: RequestContext,
+    opts: { siblingsLinkedTo?: string } = {},
   ): Promise<StudentFamilyViewDto> {
     this.logger.debug(`getStudentFamily: entry, studentId=${studentId} schoolId=${schoolId}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -454,9 +455,15 @@ export class FamiliesService {
       siblingStudentById.set(s.studentId, s);
     }
 
+    // CORE-11.B04 (POL-04) — a guardian sees only their own linked children
+    // among the siblings, not other children of the family group.
+    const linkedTo = opts.siblingsLinkedTo;
+    const visibleSiblings = linkedTo
+      ? siblingRows.filter((m) => siblingStudentById.get(m.studentId)?.guardians?.some((g) => g.userId === linkedTo))
+      : siblingRows;
     return {
       family: familyEntityToDto(family),
-      siblings: siblingRows.map((m) => ({
+      siblings: visibleSiblings.map((m) => ({
         studentId: m.studentId,
         studentName: m.studentName,
         gradeLevel: siblingStudentById.get(m.studentId)?.currentGradeLevel,
