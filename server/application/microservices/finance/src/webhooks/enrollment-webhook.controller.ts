@@ -21,6 +21,7 @@ import {
 import type { Request } from 'express';
 import { z } from 'zod';
 import { InternalApiKeyGuard } from '../common/guards/internal-api-key.guard';
+import { FinanceInternalClaimTenantGuard } from '../common/guards/internal-claim-tenant.guard';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, type TenantContext } from '@app/auth';
 import { EnrollmentBillingService } from './enrollment-billing.service';
@@ -63,7 +64,7 @@ type EnrollmentCompletedEvent = z.infer<typeof enrollmentCompletedSchema>;
 type StudentWithdrawnEvent = z.infer<typeof studentWithdrawnSchema>;
 
 @Controller('internal/webhooks')
-@UseGuards(InternalApiKeyGuard)
+@UseGuards(InternalApiKeyGuard, FinanceInternalClaimTenantGuard)
 export class EnrollmentWebhookController {
   private readonly logger = new Logger(EnrollmentWebhookController.name);
 

@@ -36,6 +36,7 @@
  * follows in every module that uses it.
  */
 
+import { IdentityInternalClaimTenantGuard } from '../common/guards/internal-claim-tenant.guard';
 import { AcademicYearsModule } from '../academic-years/academic-years.module';
 import { SchoolsModule } from '../schools/schools.module';
 import { CalendarModule } from '../schools/calendar.module';
@@ -375,6 +376,12 @@ describe('Module wiring contract — DI graph completeness', () => {
     it('IdempotencyService is a constructable class', () => {
       expect(typeof IdempotencyService).toBe('function');
       expect(IdempotencyService.name).toBe('IdempotencyService');
+    });
+  });
+
+  describe('Internal routes take the tenant from the verified claim (CORE-3.B10)', () => {
+    it('AcademicYearsModule.providers contains IdentityInternalClaimTenantGuard', () => {
+      expect(getModuleProviders(AcademicYearsModule)).toContain(IdentityInternalClaimTenantGuard);
     });
   });
 });

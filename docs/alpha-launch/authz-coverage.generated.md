@@ -158,8 +158,8 @@
 | `GET /academics/students/grade-counts` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `GET /academics/students/import/iemis/jobs` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `GET /academics/students/import/iemis/jobs/:jobId` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
-| `GET /internal/schools/:schoolId/years/:yearId/enrollment-types` | internal | — | InternalApiKeyGuard |
-| `GET /internal/schools/:schoolId/years/:yearId/students/:studentId/enrollment-type` | internal | — | InternalApiKeyGuard |
+| `GET /internal/schools/:schoolId/years/:yearId/enrollment-types` | internal | — | InternalApiKeyGuard, AcademicsInternalClaimTenantGuard |
+| `GET /internal/schools/:schoolId/years/:yearId/students/:studentId/enrollment-type` | internal | — | InternalApiKeyGuard, AcademicsInternalClaimTenantGuard |
 | `PATCH /academics/attendance/:date/:studentId` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `PATCH /academics/classwork/:itemId` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `PATCH /academics/classwork/reorder` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
@@ -298,8 +298,8 @@
 | `POST /finance/schools/:schoolId/refunds/:id/complete` | authz | RequirePermission | JwtAuthGuard, PermissionGuard, FinanceStaffGuard |
 | `POST /finance/schools/:schoolId/refunds/:id/process` | authz | RequirePermission | JwtAuthGuard, PermissionGuard, FinanceStaffGuard |
 | `POST /finance/schools/:schoolId/refunds/:id/reject` | authz | RequirePermission | JwtAuthGuard, PermissionGuard, FinanceStaffGuard |
-| `POST /internal/webhooks/enrollment-completed` | internal | — | InternalApiKeyGuard |
-| `POST /internal/webhooks/student-withdrawn` | internal | — | InternalApiKeyGuard, JwtAuthGuard |
+| `POST /internal/webhooks/enrollment-completed` | internal | — | InternalApiKeyGuard, FinanceInternalClaimTenantGuard |
+| `POST /internal/webhooks/student-withdrawn` | internal | — | InternalApiKeyGuard, FinanceInternalClaimTenantGuard, JwtAuthGuard |
 | `PUT /finance/schools/:schoolId/payment-gateways/:gateway` | authz | RequirePermission | JwtAuthGuard, PermissionGuard, FinanceStaffGuard |
 | `PUT /finance/schools/:schoolId/student-accounts/:accountId/opening-balance` | authz | RequirePermission | JwtAuthGuard, PermissionGuard, FinanceStaffGuard |
 
@@ -345,7 +345,7 @@
 | `GET /holiday-seeds` | authn-only | — | JwtAuthGuard |
 | `GET /iemis/audit` | authz | RequireIemisPermission | JwtAuthGuard, IemisPermissionGuard |
 | `GET /iemis/verify-school-code/:code` | authz | RequireIemisPermission | JwtAuthGuard, IemisPermissionGuard |
-| `GET /internal/schools/:schoolId/academic-years` | internal | — | InternalApiKeyGuard |
+| `GET /internal/schools/:schoolId/academic-years` | internal | — | InternalApiKeyGuard, IdentityInternalClaimTenantGuard |
 | `GET /reporting/snapshots` | authz | RequireGlobalRole | JwtAuthGuard, GlobalRoleGuard |
 | `GET /reporting/snapshots/:snapshotId` | authz | RequireGlobalRole | JwtAuthGuard, GlobalRoleGuard |
 | `GET /reporting/snapshots/:snapshotId/download` | authz | RequireGlobalRole | JwtAuthGuard, GlobalRoleGuard |
