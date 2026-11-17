@@ -1,13 +1,10 @@
 import { BadRequestException, CanActivate, ExecutionContext, ForbiddenException, Injectable, Logger } from '@nestjs/common';
-import { flag, flaggedRefusal } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
 
-export const SCHOOL_BINDING_VIOLATION_METRIC = 'SchoolBindingViolation';
-
 /**
- * Flag `studentWriteSchoolBinding` (academics; CORE-3.B01, XM-01). Runs after
+ * CORE-3.B01 (XM-01). Runs after
  * PermissionGuard, which authorises the school it finds first in params, then
  * query, then body. A write is bound to that school: a body `schoolId` that
  * names another school is 400 SCHOOL_MISMATCH, and a write to an existing
@@ -21,9 +18,6 @@ export class StudentWriteSchoolGuard implements CanActivate {
   constructor(private readonly dynamoDBClient: DynamoDBClientService) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const mode = await flag('academics', 'studentWriteSchoolBinding');
-    if (mode === 'off') return true;
-
     const req = context.switchToHttp().getRequest();
     const user = req.user;
     if (user?.globalRole === 'TenantAdmin') return true;
@@ -41,11 +35,7 @@ export class StudentWriteSchoolGuard implements CanActivate {
     }
     if (!violation) return true;
 
-    const refuse = flaggedRefusal(mode, SCHOOL_BINDING_VIOLATION_METRIC, { Kind: violation });
-    this.logger.warn(
-      `studentWriteSchoolBinding=${mode}: ${refuse ? 'refused' : 'would refuse'} ${violation} userId=${user.userId} guardSchool=${guardSchool} studentId=${req.params?.id ?? '-'}`,
-    );
-    if (!refuse) return true;
+    this.logger.warn(`student write refused: ${violation} userId=${user.userId} guardSchool=${guardSchool} studentId=${req.params?.id ?? '-'}`);
     if (violation === 'SCHOOL_MISMATCH') {
       throw new BadRequestException({ code: 'SCHOOL_MISMATCH', message: 'The body schoolId does not match the school this request is authorised for' });
     }

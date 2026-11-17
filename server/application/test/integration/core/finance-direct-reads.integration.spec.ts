@@ -12,13 +12,20 @@ import { DynamoDBClientService as IdentityDynamoDBClientService } from '../../..
 import { AcademicYearsService } from '../../../microservices/identity/src/academic-years/academic-years.service';
 import { DynamoDBClientService as AcademicsDynamoDBClientService } from '../../../microservices/academics/src/common/services/dynamodb-client.service';
 import { EnrollmentService } from '../../../microservices/academics/src/enrollment/enrollment.service';
-import {
-  DirectReads,
-  sameAcademicYears,
-  sameEnrollmentTypes,
-  sameStudentEnrollment,
-} from '../../../microservices/finance/src/common/services/direct-reads';
+import { DirectReads, type StudentEnrollmentRecord } from '../../../microservices/finance/src/common/services/direct-reads';
 import { createCoreTable, deleteCoreTable, documentClient, localDynamoDB, uniqueTableName } from './tables';
+
+type Year = { yearId: string; name: string; startDate?: string; endDate?: string };
+const sameAcademicYears = (a: Year[], b: Year[]) => {
+  const key = (rows: Year[]) => rows.map((y) => `${y.yearId}|${y.name}|${y.startDate ?? ''}|${y.endDate ?? ''}`).sort().join('\n');
+  return key(a) === key(b);
+};
+const sameEnrollmentTypes = (a: Map<string, string>, b: Map<string, string>) =>
+  a.size === b.size && [...a].every(([studentId, type]) => b.get(studentId) === type);
+const sameStudentEnrollment = (a: StudentEnrollmentRecord, b: StudentEnrollmentRecord) => {
+  const key = (r: StudentEnrollmentRecord) => `${r.enrollmentType ?? ''}|${r.entryDate ?? ''}|${r.entrySource ?? ''}`;
+  return key(a) === key(b);
+};
 
 const T1 = 'c0de0000-0000-4000-8000-0000000000a1';
 const T2 = 'c0de0000-0000-4000-8000-0000000000a2';
