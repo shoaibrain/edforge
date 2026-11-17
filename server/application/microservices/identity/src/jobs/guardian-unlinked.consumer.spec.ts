@@ -7,6 +7,8 @@ import { Logger } from '@nestjs/common';
 import { signDetail } from '@app/common-utils';
 import { GuardianUnlinkedConsumer, isGuardianUnlinkedEvent, verifyGuardianUnlinked } from './guardian-unlinked.consumer';
 import { createIdentityJobsHandler } from './identity-jobs';
+import { RoleSyncService } from '../roles/role-sync.service';
+import { jobTenant } from '../common/job-scope';
 
 const KEY = 'consumer-test-key';
 const detail = (over: Record<string, unknown> = {}) => signDetail({
@@ -40,9 +42,22 @@ describe('GuardianUnlinked consumer (CORE-5.B14)', () => {
   });
 
   it('the jobs function routes the event to the consumer; a refusal is not retried, a missing key is', async () => {
-    const handler = createIdentityJobsHandler({ getApp: async () => ({ get: () => undefined }) as never, env: { JOB_CONTEXT_KEY: KEY } });
-    await expect(handler(envelope(detail()))).resolves.toBe('received');
+    const roleSync = { endGuardianGrant: jest.fn().mockResolvedValue('removed') };
+    const app = { get: (token: unknown) => (token === RoleSyncService ? roleSync : undefined) };
+    const handler = createIdentityJobsHandler({ getApp: async () => app as never, env: { JOB_CONTEXT_KEY: KEY } });
+    await expect(handler(envelope(detail()))).resolves.toBe('removed');
     await expect(handler(envelope({ ...detail(), userId: 'someone-else' }))).resolves.toBe('refused');
-    await expect(new GuardianUnlinkedConsumer({}).handle(envelope(detail()))).rejects.toThrow('JOB_CONTEXT_KEY');
+    expect(roleSync.endGuardianGrant).toHaveBeenCalledTimes(1);
+    await expect(new GuardianUnlinkedConsumer(async () => app as never, {}).handle(envelope(detail()))).rejects.toThrow('JOB_CONTEXT_KEY');
+  });
+
+  it('CORE-5.B15: a verified event ends the grant as the system actor, in the event\'s tenant scope', async () => {
+    let scope: string | undefined;
+    const roleSync = { endGuardianGrant: jest.fn(async () => { scope = jobTenant(); return 'kept'; }) };
+    const consumer = new GuardianUnlinkedConsumer(async () => ({ get: () => roleSync }) as never, { JOB_CONTEXT_KEY: KEY });
+    const d = detail({ remainingLinkedStudentsAtSchool: 1 });
+    await expect(consumer.handle(envelope(d))).resolves.toBe('kept');
+    expect(roleSync.endGuardianGrant).toHaveBeenCalledWith('u1', 'school-1', 's1', 1, d.timestamp, expect.objectContaining({ tenantId: 't1', userId: 'system:guardian-unlinked', jwtToken: '' }));
+    expect(scope).toBe('t1');
   });
 });
