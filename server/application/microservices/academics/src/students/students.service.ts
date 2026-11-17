@@ -12,6 +12,7 @@ import {
   NotFoundException,
   ConflictException,
   BadRequestException,
+  ForbiddenException,
   Inject,
   forwardRef,
 } from '@nestjs/common';
@@ -1924,6 +1925,8 @@ export class StudentsService {
     guardianId: string | undefined,
     guardianEmail: string,
     context: RequestContext,
+    /** Set for the operator route (CORE-3.B02): the school the request was authorised for. */
+    guardSchoolId?: string,
   ): Promise<void> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
@@ -1935,6 +1938,17 @@ export class StudentsService {
 
     if (!student) {
       throw new NotFoundException(`Student ${studentId} not found`);
+    }
+
+    // The operator route used to link any student of any school, to any user id
+    // at all — including one from another tenant or none (XM-01, GP-11).
+    if (guardSchoolId !== undefined) {
+      if (context.role !== 'TenantAdmin' && student.primarySchoolId !== guardSchoolId) {
+        throw new ForbiddenException({ code: 'STUDENT_OTHER_SCHOOL', message: 'This student belongs to another school' });
+      }
+      if (!(await this.identityClient.userExistsInTenant(userId, context))) {
+        throw new BadRequestException({ code: 'UNKNOWN_USER', message: 'The user does not exist in this tenant' });
+      }
     }
 
     const guardians = student.guardians || [];

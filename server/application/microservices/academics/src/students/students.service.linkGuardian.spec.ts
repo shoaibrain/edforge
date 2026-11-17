@@ -49,7 +49,7 @@ function guardian(overrides: Record<string, any> = {}) {
   };
 }
 
-function build(opts: { guardians?: any[]; student?: any } = {}) {
+function build(opts: { guardians?: any[]; student?: any; userExists?: boolean } = {}) {
   const student =
     opts.student === null
       ? null
@@ -74,14 +74,14 @@ function build(opts: { guardians?: any[]; student?: any } = {}) {
   const svc = new (StudentsService as any)(
     dynamoDBClient,
     { publishStudentUpdated: jest.fn().mockResolvedValue(undefined) },
-    { getSchool: jest.fn().mockResolvedValue({ schoolId: 'school-1' }) },
+    { getSchool: jest.fn().mockResolvedValue({ schoolId: 'school-1' }), userExistsInTenant: jest.fn().mockResolvedValue(opts.userExists ?? true) },
     { generateStudentUniqueId: jest.fn() },
     {} as any,
     {} as any,
     {} as any,
   );
 
-  return { svc, dynamoDBClient };
+  return { svc, dynamoDBClient, identity: (svc as any).identityClient };
 }
 
 /** The `:guardians` value handed to DynamoDB, if a write happened at all. */
@@ -191,5 +191,45 @@ describe('linkGuardianToUser (#521)', () => {
     await expect(
       svc.linkGuardianToUser(STUDENT_ID, NEW_USER_ID, GUARDIAN_A, 'a@example.test', ctx),
     ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  describe('operator route validation (CORE-3.B02)', () => {
+    const principal = { ...ctx, role: 'TenantUser' as const };
+
+    it('an unknown user is 400 UNKNOWN_USER and nothing is written', async () => {
+      const { svc, dynamoDBClient } = build({ userExists: false });
+      await expect(svc.linkGuardianToUser(STUDENT_ID, 'no-such-user', GUARDIAN_A, 'a@example.test', principal, 'school-1')).rejects.toMatchObject({
+        status: 400,
+        response: expect.objectContaining({ code: 'UNKNOWN_USER' }),
+      });
+      expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
+    });
+
+    it('a student of another school is 403 STUDENT_OTHER_SCHOOL, before the user lookup', async () => {
+      const { svc, dynamoDBClient, identity } = build();
+      await expect(svc.linkGuardianToUser(STUDENT_ID, NEW_USER_ID, GUARDIAN_A, 'a@example.test', principal, 'school-2')).rejects.toMatchObject({
+        status: 403,
+        response: expect.objectContaining({ code: 'STUDENT_OTHER_SCHOOL' }),
+      });
+      expect(identity.userExistsInTenant).not.toHaveBeenCalled();
+      expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
+    });
+
+    it('the same school and a real user link as before', async () => {
+      const { svc, dynamoDBClient } = build();
+      await svc.linkGuardianToUser(STUDENT_ID, NEW_USER_ID, GUARDIAN_A, 'a@example.test', principal, 'school-1');
+      expect(written(dynamoDBClient)?.[0]).toMatchObject({ userId: NEW_USER_ID, hasPortalAccess: true });
+    });
+
+    it('TenantAdmin may link a student of any school, but still only to a real user', async () => {
+      const { svc } = build({ userExists: false });
+      await expect(svc.linkGuardianToUser(STUDENT_ID, 'x', GUARDIAN_A, 'a@example.test', ctx, 'school-2')).rejects.toMatchObject({ status: 400 });
+    });
+
+    it('the internal provisioning path (no guard school) is unchanged and makes no lookup', async () => {
+      const { svc, identity } = build({ userExists: false });
+      await svc.linkGuardianToUser(STUDENT_ID, NEW_USER_ID, GUARDIAN_A, 'a@example.test', principal);
+      expect(identity.userExistsInTenant).not.toHaveBeenCalled();
+    });
   });
 });
