@@ -21,6 +21,7 @@ import { RoleSyncService } from './role-sync.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
 import { RequireGlobalRole } from '../common/decorators/require-global-role.decorator';
+import { GlobalRoleGuard } from '../common/guards/global-role.guard';
 import {
   AssignRoleDtoZ,
   UpdateRoleDtoZ,
@@ -186,6 +187,7 @@ export class RolesAdminController {
    */
   @Post('backfill-from-staff')
   @RequireGlobalRole('TenantAdmin')
+  @UseGuards(GlobalRoleGuard)
   @HttpCode(HttpStatus.OK)
   async backfillRoleAssignments(
     @TenantCredentials() tenant: TenantContext,
