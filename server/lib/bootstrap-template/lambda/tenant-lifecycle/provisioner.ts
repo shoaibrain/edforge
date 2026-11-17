@@ -167,7 +167,8 @@ export async function handler(event: EventBridgeEvent<string, OnboardingDetail>)
     if (tier !== 'BASIC') {
       throw new PermanentFailure(`V1 provisions BASIC tenants only; received tier '${detail.tier ?? ''}'`);
     }
-    const email = String(detail.email ?? '').trim();
+    // CORE-13.B08 (DATA-13) — the Cognito email, and so every copy made from it, is lower-cased.
+    const email = String(detail.email ?? '').trim().toLowerCase();
     if (!email) throw new PermanentFailure('onboarding event without an admin email');
 
     const tenantName = String(detail.tenantName ?? '').trim() || tenantId;

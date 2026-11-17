@@ -25,6 +25,8 @@ import {
   Session, 
 } from '../common/entities/session.entity';
 import { User, UserPreferences, createDefaultPreferences } from '../common/entities/user.entity';
+import { normaliseEmail, recordCoreMetric } from '@app/common-utils';
+import { syncAccountEmail } from '../users/email-change';
 import { RoleAssignment, EntityKeyBuilder, GSIKeyBuilder, RequestContext } from '../common/entities';
 import type {
   RefreshTokenDto,
@@ -283,7 +285,8 @@ export class AuthService {
 
     // Extract user info from Cognito (always available)
     const userId = userAttributes['sub'] || context.userId;
-    const email = userAttributes['email'] || context.email;
+    // CORE-13.B08 (DATA-13) — the stored form is trimmed and lower-cased.
+    const email = normaliseEmail(userAttributes['email'] || context.email) ?? '';
     const firstName = userAttributes['given_name'] || '';
     const lastName = userAttributes['family_name'] || '';
     const globalRole = userAttributes['custom:userRole'] || context.globalRole || 'TenantUser';
@@ -339,6 +342,18 @@ export class AuthService {
       await this.dynamoDBClient.putItem(client, defaultPreferences);
       
       this.logger.log(`User auto-created in DynamoDB: ${userId} (tenant: ${context.tenantId})`);
+    } else if (userAttributes['email_verified'] === 'true') {
+      // CORE-13.B08 — a verified email changed in Cognito follows to the USER
+      // and STAFF copies, and on to academics. Never fails /users/me.
+      try {
+        if ((await syncAccountEmail(this.dynamoDBClient, client, context, user, email)) === 'synced') {
+          this.logger.log({ action: 'auth.account_email_synced', userId });
+          user = { ...user, email };
+        }
+      } catch (err: unknown) {
+        this.logger.warn({ action: 'auth.account_email_sync_failed', error: err instanceof Error ? err.name : String(err) });
+        recordCoreMetric('AccountEmailSyncFailed', { Service: 'identity' });
+      }
     }
 
     // 3. Get DynamoDB extensions

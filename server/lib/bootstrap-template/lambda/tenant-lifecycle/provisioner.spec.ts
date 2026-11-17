@@ -91,8 +91,9 @@ describe('tenant provisioner', () => {
     expect(createUser).toHaveLength(1);
     expect(createUser[0].input).toMatchObject({ UserPoolId: 'ap-south-1_pool', Username: 'admin@example.com', DesiredDeliveryMediums: ['EMAIL'] });
     const attrs = Object.fromEntries(createUser[0].input.UserAttributes.map((a: { Name: string; Value: string }) => [a.Name, a.Value]));
+    // CORE-13.B08 — the event's 'Admin@Example.com' is stored lower-cased.
     expect(attrs).toMatchObject({
-      email: 'Admin@Example.com',
+      email: 'admin@example.com',
       email_verified: 'true',
       'custom:userRole': 'TenantAdmin',
       'custom:tenantId': 'tenant-1',
@@ -103,7 +104,7 @@ describe('tenant provisioner', () => {
     expect(calls(cognitoSend, 'CreateGroupCommand')[0].input).toEqual({ UserPoolId: 'ap-south-1_pool', GroupName: 'tenant-1' });
     expect(calls(cognitoSend, 'AdminAddUserToGroupCommand')[0].input).toEqual({ UserPoolId: 'ap-south-1_pool', Username: 'admin@example.com', GroupName: 'tenant-1' });
     expect(calls(snsSend, 'CreateTopicCommand')[0].input).toEqual({ Name: 'edforge-alerts-tenant-tenant-1' });
-    expect(calls(snsSend, 'SubscribeCommand')[0].input).toMatchObject({ Protocol: 'email', Endpoint: 'Admin@Example.com' });
+    expect(calls(snsSend, 'SubscribeCommand')[0].input).toMatchObject({ Protocol: 'email', Endpoint: 'admin@example.com' });
 
     const put = calls(eventsSend, 'PutEventsCommand');
     expect(put).toHaveLength(1);
