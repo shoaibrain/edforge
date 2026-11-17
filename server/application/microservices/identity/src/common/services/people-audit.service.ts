@@ -1,0 +1,78 @@
+import { Logger } from '@nestjs/common';
+import { v4 as uuid } from 'uuid';
+import { getLogContext } from '@app/logger';
+import { recordCoreMetric } from '@app/common-utils';
+import { DynamoDBClientService } from './dynamodb-client.service';
+import type { RequestContext } from '../entities/base.entity';
+import type { RoleAssignment } from '../entities/role-assignment.entity';
+import { PeopleAuditEntry, peopleAuditKey } from '../entities/people-audit.entity';
+
+export interface PeopleAuditEvent {
+  action: string;
+  target: PeopleAuditEntry['target'];
+  subject: PeopleAuditEntry['subject'];
+  before?: Record<string, unknown>;
+  after?: Record<string, unknown>;
+  reason?: string;
+  /** `system` for writes no person made (role sync, the expiry cleanup). */
+  actorKind?: 'user' | 'system';
+  actorUserId?: string;
+}
+
+/**
+ * Writes people audit rows (CORE-4.B10–B12). Called after the change it
+ * records has been written. A failed audit write never fails the change; it
+ * is logged and counted as `PeopleAuditWriteFailure` so the gap is visible.
+ */
+export class PeopleAuditService {
+  private readonly logger = new Logger(PeopleAuditService.name);
+
+  constructor(private readonly dynamoDBClient: DynamoDBClientService) {}
+
+  async record(context: RequestContext, event: PeopleAuditEvent): Promise<void> {
+    const occurredAt = new Date().toISOString();
+    const auditId = uuid();
+    const correlationId = getLogContext()?.correlationId;
+    const row: PeopleAuditEntry = {
+      tenantId: context.tenantId,
+      entityKey: peopleAuditKey(occurredAt, auditId),
+      entityType: 'PEOPLE_AUDIT',
+      auditId,
+      occurredAt,
+      createdAt: occurredAt,
+      action: event.action,
+      actor: { userId: event.actorUserId ?? context.userId, kind: event.actorKind ?? 'user' },
+      target: event.target,
+      subject: event.subject,
+      ...(event.before && { before: event.before }),
+      ...(event.after && { after: event.after }),
+      ...(event.reason && { reason: event.reason }),
+      ...(correlationId && { correlationId }),
+    };
+    try {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      await this.dynamoDBClient.putItem(client, row);
+    } catch (err: unknown) {
+      this.logger.error(`people audit write failed: action=${event.action} target=${event.target.type} error=${err instanceof Error ? err.message : String(err)}`);
+      recordCoreMetric('PeopleAuditWriteFailure', { Service: 'identity', Action: event.action });
+    }
+  }
+}
+
+/** The access fields of a role row, for `before` / `after`. */
+export function roleAuditSnapshot(row: Partial<RoleAssignment> | null | undefined): Record<string, unknown> | undefined {
+  if (!row) return undefined;
+  return {
+    role: row.role,
+    roles: row.roles,
+    isActive: row.isActive,
+    ...(row.expiresAt !== undefined && { expiresAt: row.expiresAt }),
+    ...(row.departmentId !== undefined && { departmentId: row.departmentId }),
+    ...(row.permissionOverrides !== undefined && { permissionOverrides: row.permissionOverrides }),
+    ...(row.grants !== undefined && { grants: row.grants.map((g) => ({ role: g.role, source: g.source, ...(g.sourceId && { sourceId: g.sourceId }) })) }),
+  };
+}
+
+export function roleAuditTarget(userId: string, schoolId: string): Pick<PeopleAuditEvent, 'target' | 'subject'> {
+  return { target: { type: 'ROLE_ASSIGNMENT', id: `USER#${userId}#ROLE#${schoolId}` }, subject: { userId, schoolId } };
+}
