@@ -14,6 +14,7 @@ export * from './school.schema';
 // See `docs/pilot-greenlight/c-epic-pdf-generation-design.md` §4.3.
 export * from './school-branding.schema';
 export * from './role.schema';
+export * from './user-account.schema';
 export * from './people-audit.schema';
 export * from './session.schema';
 export * from './academic-year.schema';
