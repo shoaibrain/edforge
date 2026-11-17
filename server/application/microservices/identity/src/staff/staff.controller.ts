@@ -18,6 +18,7 @@ import {
   HttpCode,
   HttpStatus,
   NotFoundException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { Request } from 'express';
 import { StaffService, staffEntityToDto } from './staff.service';
@@ -26,6 +27,7 @@ import { StaffEmploymentHistoryService } from './staff-employment-history.servic
 import { StaffLifecycleService } from './staff-lifecycle.service';
 import { StaffAccountService } from './staff-account.service';
 import { StaffAccessService } from './staff-access.service';
+import { staffSummary } from './staff-summary';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
 import { RequireGlobalRole } from '../common/decorators/require-global-role.decorator';
@@ -43,6 +45,7 @@ import {
   UpdateStaffAssignmentDtoZ,
   CreateStaffWithUserDtoZ,
   CreateStaffAccountDtoZ,
+  StaffSummaryQueryDtoZ,
 } from '../common/dto/zod-dtos';
 import type {
   StaffResponseDto,
@@ -54,6 +57,7 @@ import type {
   StaffWithUserResponseDto,
   StaffLifecycleResultDto,
   StaffAccountResultDto,
+  StaffSummaryDto,
 } from '@aibrains/shared-types';
 import { staffLifecycleQuerySchema } from '@aibrains/shared-types';
 
@@ -144,6 +148,28 @@ export class StaffController {
   // ============================================
   // Lookup Staff by Email (User-to-Staff bridge)
   // ============================================
+
+  /**
+   * CORE-7.B05 (UX-01, UX-05, UX-10) — the directory KPIs for a school, over
+   * the same population as the school's directory. Counts by employment
+   * status are HR detail the directory projection leaves out (POL-03), so
+   * only TenantAdmin and the school's Principal or VicePrincipal get them.
+   */
+  @Get('summary')
+  @UseGuards(StaffReadGuard)
+  async getStaffSummary(
+    @Query() query: StaffSummaryQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<StaffSummaryDto> {
+    const context = this.buildContext(tenant, req);
+    if (context.globalRole !== 'TenantAdmin' && !(await this.staffReadScope.leadSchools(context)).has(query.schoolId)) {
+      throw new ForbiddenException({ code: 'STAFF_SUMMARY_RESTRICTED', message: 'The staff summary is for TenantAdmin and the school\'s Principal or VicePrincipal' });
+    }
+    const rows = await this.staffService.schoolStaff(query.schoolId, context);
+    const access = await this.access.withAccess(rows.map((r) => ({ userId: r.staff.userId })), context);
+    return staffSummary(query.schoolId, rows.map((r, i) => ({ ...r.staff, accessStatus: access[i].accessStatus })));
+  }
 
   @Get('by-email')
   @UseGuards(StaffReadGuard)
