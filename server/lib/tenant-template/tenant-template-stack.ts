@@ -283,6 +283,7 @@ export class TenantTemplateStack extends cdk.Stack {
             });
             jobs.queue.grantConsumeMessages(worker.role);
             worker.fn.addEventSource(new lambdaEventSources.SqsEventSource(jobs.queue, { batchSize: 1, maxConcurrency: 2, reportBatchItemFailures: true }));
+            TenantTemplateStack.scheduleOutboxSweep(this, worker.fn, props.tier);
             jobs.queue.grantSendMessages(svc.role);
             svc.fn.addEnvironment("ACADEMICS_JOBS_QUEUE_URL", jobs.queue.queueUrl);
             abacRole.addToPolicy(
@@ -916,6 +917,20 @@ export class TenantTemplateStack extends cdk.Stack {
         })
       );
     }
+  }
+
+  /**
+   * CORE-5.B00 — every five minutes the academics worker delivers the outbox
+   * items whose next attempt is due (a dispatch that failed after commit, or a
+   * retry). The worker reads them from the sparse GSI15 with its own role,
+   * which already has Query on the table's indexes.
+   */
+  static scheduleOutboxSweep(scope: Construct, workerFn: lambda.IFunction, tier: string): events.Rule {
+    return new events.Rule(scope, "AcademicsOutboxSweep", {
+      description: `academics outbox sweep, ${tier} tier`,
+      schedule: events.Schedule.rate(cdk.Duration.minutes(5)),
+      targets: [new eventsTargets.LambdaFunction(workerFn, { event: events.RuleTargetInput.fromObject({ outboxSweep: true }), retryAttempts: 0 })],
+    });
   }
 
   /**
