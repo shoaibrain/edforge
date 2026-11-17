@@ -39,6 +39,7 @@ import type {
   CreateStaffDto,
   UpdateStaffDto,
   StaffResponseDto,
+  StaffDirectoryItemDto,
   StaffFilterDto,
   AssignStaffToSchoolDto,
   UpdateEmploymentStatusDto,
@@ -91,6 +92,31 @@ export function staffEntityToDto(staff: Staff): StaffResponseDto {
     appointmentDate: staff.appointmentDate,
     createdAt: staff.createdAt,
     updatedAt: staff.updatedAt,
+  };
+}
+
+/**
+ * Directory projection of a staff record (CORE-2.B06, POL-03): work identity
+ * only, for staff who may not read a colleague's HR record. Built field by
+ * field so a field added to the full DTO is never leaked by default.
+ */
+export function staffDtoToDirectoryItem(staff: StaffResponseDto): StaffDirectoryItemDto {
+  return {
+    staffId: staff.staffId,
+    userId: staff.userId,
+    firstName: staff.firstName,
+    lastSurname: staff.lastSurname,
+    middleName: staff.middleName,
+    email: staff.email,
+    primarySchoolId: staff.primarySchoolId,
+    primarySchoolName: staff.primarySchoolName,
+    schoolAssignments: staff.schoolAssignments,
+    role: staff.role,
+    departmentId: staff.departmentId,
+    departmentName: staff.departmentName,
+    title: staff.title,
+    status: staff.status,
+    projection: 'directory',
   };
 }
 
