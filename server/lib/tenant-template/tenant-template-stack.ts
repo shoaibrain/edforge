@@ -150,6 +150,7 @@ export class TenantTemplateStack extends cdk.Stack {
         "<NAMESPACE>": props.tenantName,
         "<EVENT_BUS_NAME>": props.eventBusName, // SBT Event Bus Name for microservice domain events
         ...TenantTemplateStack.internalApiKeyReplacements(this),
+        ...TenantTemplateStack.jobContextKeyReplacements(this),
         // <TIER> is deliberately NOT substituted here: createStorageIfNeeded()
         // derives the table construct id from the placeholder, and resolving it
         // early renames the tables (a replacement of the production data
@@ -1002,6 +1003,26 @@ export class TenantTemplateStack extends cdk.Stack {
     return {
       "<INTERNAL_API_KEY>": secret.secretValue.unsafeUnwrap(),
     };
+  }
+
+  /**
+   * CORE-5.B01 — the key academics signs and verifies job contexts with
+   * (`JOB_CONTEXT_KEY`), so a queued job no longer carries the operator's
+   * token. Generated, never in the template: the functions get a
+   * CloudFormation dynamic reference resolved at deploy time.
+   */
+  static jobContextKeyReplacements(scope: Construct): Record<string, string> {
+    const secret = new secretsmanager.Secret(scope, "JobContextKeySecret", {
+      description: "HMAC key for signed job contexts (CORE-5.B01)",
+      generateSecretString: { passwordLength: 64, excludePunctuation: true, includeSpace: false },
+    });
+    NagSuppressions.addResourceSuppressions(secret, [
+      {
+        id: "AwsSolutions-SMG4",
+        reason: "Read only at deploy time through a dynamic reference; an automatic rotation would leave the functions on the old key until the next deploy, and every queued job would fail verification. A key change is a deliberate rollout (CORE-5.B01).",
+      },
+    ]);
+    return { "<JOB_CONTEXT_KEY>": secret.secretValue.unsafeUnwrap() };
   }
 
   static applyFinancePdfGrant(
