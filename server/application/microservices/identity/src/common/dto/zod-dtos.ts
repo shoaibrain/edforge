@@ -19,16 +19,12 @@ import {
   updatePreferencesSchema,
   
   // Auth schemas
-  loginSchema,
   refreshTokenSchema,
   logoutSchema,
   forgotPasswordSchema,
   resetPasswordSchema,
   
   // Security schemas
-  changePasswordSchema,
-  mfaVerifySchema,
-  mfaDisableSchema,
   
   // Tenant schemas
   updateTenantSchema,
@@ -150,7 +146,6 @@ export class UpdatePreferencesDtoZ extends createZodDto(updatePreferencesSchema)
 // Auth DTOs
 // ============================================
 
-export class LoginDtoZ extends createZodDto(loginSchema) {}
 export class RefreshTokenDtoZ extends createZodDto(refreshTokenSchema) {}
 export class LogoutDtoZ extends createZodDto(logoutSchema) {}
 export class ForgotPasswordDtoZ extends createZodDto(forgotPasswordSchema) {}
@@ -160,9 +155,6 @@ export class ResetPasswordDtoZ extends createZodDto(resetPasswordSchema) {}
 // Security DTOs
 // ============================================
 
-export class ChangePasswordDtoZ extends createZodDto(changePasswordSchema) {}
-export class MfaVerifyDtoZ extends createZodDto(mfaVerifySchema) {}
-export class MfaDisableDtoZ extends createZodDto(mfaDisableSchema) {}
 
 // ============================================
 // Tenant DTOs

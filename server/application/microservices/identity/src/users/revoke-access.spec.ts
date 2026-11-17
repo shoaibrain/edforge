@@ -79,7 +79,7 @@ describe('invalidateAllUserSessions reads every page (CORE-9.B01)', () => {
         .mockResolvedValueOnce({ items: [{ entityKey: 'SESSION#b' }, { entityKey: 'SESSION#c' }] }),
       updateItem: jest.fn().mockResolvedValue({}),
     };
-    const svc = new AuthService(ddb as never, {} as never, {} as never);
+    const svc = new AuthService(ddb as never, {} as never);
     const send = jest.fn().mockResolvedValue({});
     Object.assign(svc, { cognitoClient: { send }, userPoolId: 'pool-1' });
     await expect(svc.invalidateAllUserSessions(T, 'u1', 'u1@example.test', 'test')).resolves.toEqual({ revokedCount: 3 });
