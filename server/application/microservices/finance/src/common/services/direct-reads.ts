@@ -16,13 +16,20 @@
  */
 
 import { Logger } from '@nestjs/common';
-import { DynamoDBDocumentClient, QueryCommand, QueryCommandOutput } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, GetCommand, QueryCommand, QueryCommandOutput } from '@aws-sdk/lib-dynamodb';
 import { recordCoreMetric } from '@app/common-utils';
 import type { RequestContext } from '../entities/base.entity';
 import type { AcademicYearRow } from './identity-client.service';
 
 export const DIRECT_READS_FLAG = 'internalReadsDirect';
 const MAX_PAGES = 20;
+const academicsTable = () => process.env.ACADEMICS_TABLE_NAME || 'edforge-academics-basic';
+
+export interface StudentEnrollmentRecord {
+  enrollmentType?: string | null;
+  entryDate?: string;
+  entrySource?: string;
+}
 
 type ClientFor = (tenantId: string, jwtToken: string) => Promise<DynamoDBDocumentClient>;
 
@@ -47,6 +54,46 @@ export class DirectReads {
           }]
         : [],
     );
+  }
+
+  /** `studentId → enrollment type` for every enrollment of the school year. Throws on any failure. */
+  async enrollmentTypesForYear(schoolId: string, academicYearId: string, context: RequestContext): Promise<Map<string, string>> {
+    const items = await this.queryAll(context, academicsTable(), `ENROLLMENT#${schoolId}#${academicYearId}#`);
+    const types = new Map<string, string>();
+    for (const e of items) {
+      if (typeof e.studentId === 'string' && typeof e.enrollmentType === 'string' && e.studentId && e.enrollmentType) {
+        types.set(e.studentId, e.enrollmentType);
+      }
+    }
+    return types;
+  }
+
+  /**
+   * One student's enrollment for the school year, in the shape academics'
+   * internal route answers: `enrollmentType` null when not enrolled; the entry
+   * date falls back to the enrollment date as academics does.
+   */
+  async studentEnrollment(
+    schoolId: string,
+    academicYearId: string,
+    studentId: string,
+    context: RequestContext,
+  ): Promise<StudentEnrollmentRecord> {
+    const client = await this.clientFor(context.tenantId, context.jwtToken);
+    const result = await client.send(new GetCommand({
+      TableName: academicsTable(),
+      Key: { tenantId: context.tenantId, entityKey: `ENROLLMENT#${schoolId}#${academicYearId}#${studentId}` },
+    }));
+    const e = result.Item as Record<string, unknown> | undefined;
+    if (!e) return { enrollmentType: null };
+    const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
+    const entryDate = str(e.entryDate) ?? str(e.enrollmentDate);
+    const entrySource = str(e.entrySource);
+    return {
+      enrollmentType: str(e.enrollmentType) ?? null,
+      ...(entryDate && { entryDate }),
+      ...(entrySource && { entrySource }),
+    };
   }
 
   private async queryAll(
@@ -96,5 +143,14 @@ export async function shadowCompare<T>(
 export function sameAcademicYears(a: AcademicYearRow[], b: AcademicYearRow[]): boolean {
   const key = (rows: AcademicYearRow[]) =>
     rows.map((y) => `${y.yearId}|${y.name}|${y.startDate ?? ''}|${y.endDate ?? ''}`).sort().join('\n');
+  return key(a) === key(b);
+}
+
+export function sameEnrollmentTypes(a: Map<string, string>, b: Map<string, string>): boolean {
+  return a.size === b.size && [...a].every(([studentId, type]) => b.get(studentId) === type);
+}
+
+export function sameStudentEnrollment(a: StudentEnrollmentRecord, b: StudentEnrollmentRecord): boolean {
+  const key = (r: StudentEnrollmentRecord) => `${r.enrollmentType ?? ''}|${r.entryDate ?? ''}|${r.entrySource ?? ''}`;
   return key(a) === key(b);
 }
