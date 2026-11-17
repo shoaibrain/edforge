@@ -59,7 +59,7 @@ describe('callers read every page (CORE-13.B01)', () => {
   });
 
   it('the staff → role backfill syncs staff on every page', async () => {
-    const staff = (id: string) => ({ staffId: id, userId: `user-${id}`, employmentStatus: 'active', schoolAssignments: [{ schoolId: S, role: 'teacher', isPrimary: true, beginDate: '2024-01-01' }] });
+    const staff = (id: string) => ({ entityType: 'STAFF', staffId: id, userId: `user-${id}`, employmentStatus: 'active', schoolAssignments: [{ schoolId: S, role: 'teacher', isPrimary: true, beginDate: '2024-01-01' }] });
     const puts: Array<Record<string, unknown>> = [];
     const ddb = {
       getClient: jest.fn().mockResolvedValue({}),
