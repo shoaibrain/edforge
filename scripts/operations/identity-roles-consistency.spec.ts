@@ -1,4 +1,6 @@
 import {
+  collapsedRowToCsv,
+  findCollapsedGrants,
   findStaleRoles,
   parseArgs,
   staleRowToCsv,
@@ -55,10 +57,38 @@ describe('identity roles consistency', () => {
       .fn()
       .mockResolvedValueOnce({ Items: [row({ userId: 'a' })], LastEvaluatedKey: { k: 1 } })
       .mockResolvedValueOnce({ Items: [row({ userId: 'b' })] });
-    const rows = await loadRoleAssignments({ send } as any, { table: 'tbl', region: 'r', tenant: 't', allTenants: false });
+    const rows = await loadRoleAssignments({ send } as any, { table: 'tbl', region: 'r', tenant: 't', allTenants: false, grants: false });
     expect(rows.map((r) => r.userId)).toEqual(['a', 'b']);
     expect(send).toHaveBeenCalledTimes(2);
     for (const [cmd] of send.mock.calls) expect(cmd.constructor.name).toBe('QueryCommand');
     expect(send.mock.calls[1][0].input.ExclusiveStartKey).toEqual({ k: 1 });
+  });
+
+  describe('--grants (CORE-4.B02)', () => {
+    const g = (role: string, source = 'staff') => ({ role, source });
+
+    it('flags an active row whose roles lost a role its grants still hold (a dual write collapsed it)', () => {
+      const [r] = findCollapsedGrants([row({ role: 'Teacher', roles: ['Teacher'], isActive: true, grants: [g('Teacher'), g('Parent', 'guardian')] })]);
+      expect(r).toMatchObject({ roles: ['Teacher'], grantRoles: ['Parent', 'Teacher'] });
+      expect(collapsedRowToCsv(r)).toBe('t-1,u-1,s-1,true,Teacher,Parent|Teacher');
+    });
+
+    it('flags an inactive row that still holds grants', () => {
+      expect(findCollapsedGrants([row({ isActive: false, grants: [g('Parent', 'guardian')] })])).toHaveLength(1);
+    });
+
+    it('leaves rows without grants, consistent rows and emptied inactive rows alone', () => {
+      expect(findCollapsedGrants([
+        row({ roles: ['Teacher'] }),
+        row({ role: 'Teacher', roles: ['Teacher', 'Parent'], isActive: true, grants: [g('Parent', 'guardian'), g('Teacher')] }),
+        row({ isActive: false, grants: [] }),
+      ])).toEqual([]);
+    });
+
+    it('is switched on by --grants', () => {
+      const base = ['--table', 'tbl', '--region', 'r', '--tenant', 't'];
+      expect(parseArgs(base).grants).toBe(false);
+      expect(parseArgs([...base, '--grants']).grants).toBe(true);
+    });
   });
 });

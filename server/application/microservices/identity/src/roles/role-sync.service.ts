@@ -10,10 +10,19 @@
  */
 
 import { Injectable, Logger } from '@nestjs/common';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { flag } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import {
   RoleAssignment,
+  RoleGrant,
+  STAFF_SCHOOL_ROLES,
   createRoleAssignment,
+  effectiveGrants,
+  effectiveSchoolRoles,
+  replaceGrants,
+  rolesFromGrants,
+  sameGrants,
 } from '../common/entities/role-assignment.entity';
 import {
   EntityKeyBuilder,
@@ -25,6 +34,37 @@ import { EmploymentStatus, Staff, StaffRole } from '../common/entities/staff.ent
 import { staffRoleToSchoolRole } from '../common/utils/role-mapper';
 
 const BACKFILL_EMPLOYMENT_STATUSES: ReadonlySet<EmploymentStatus> = new Set(['active', 'on_leave']);
+
+/**
+ * Flag `grantsWrite` (identity; CORE-4.B02, LC-05):
+ * - `off` — today's writes; `grants[]` is not touched.
+ * - `dual` — today's writes, and `grants[]` is kept current beside them.
+ * - `on` — `role` / `roles[]` are derived from the active grants, so ending
+ *   one source (a staff assignment) leaves the others (a guardian's Parent).
+ * Roll back `on → dual`, never `off`: `off` stops keeping grants current.
+ */
+export type GrantsMode = 'off' | 'dual' | 'on';
+export async function grantsMode(): Promise<GrantsMode> {
+  const mode = await flag('identity', 'grantsWrite');
+  return mode === 'dual' || mode === 'on' ? mode : 'off';
+}
+
+/**
+ * The grants a row holds now. An inactive row holds only what was stored on
+ * it (a row deactivated in `dual` keeps its remaining grants); it never reads
+ * as legacy grants, which would revive the role it was deactivated with.
+ */
+export function liveGrants(existing: RoleAssignment | null | undefined): RoleGrant[] {
+  if (!existing) return [];
+  return existing.isActive ? effectiveGrants(existing) : existing.grants ?? [];
+}
+
+/** A staff sync owns the row's staff grants and any legacy grant of a staff role. */
+export const isStaffOwned = (g: RoleGrant): boolean =>
+  g.source === 'staff' || (g.source === 'legacy' && STAFF_SCHOOL_ROLES.has(g.role));
+
+/** Ending a staff assignment or employment ends every staff role, whatever granted it. */
+export const isStaffRole = (g: RoleGrant): boolean => STAFF_SCHOOL_ROLES.has(g.role);
 
 @Injectable()
 export class RoleSyncService {
@@ -48,9 +88,11 @@ export class RoleSyncService {
     schoolId: string,
     staffRole: StaffRole,
     context: RequestContext,
+    staffId?: string,
   ): Promise<void> {
     try {
       const schoolRole = staffRoleToSchoolRole(staffRole);
+      const mode = await grantsMode();
       const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
       const existing = await this.dynamoDBClient.getItem<RoleAssignment>(
@@ -59,8 +101,23 @@ export class RoleSyncService {
         EntityKeyBuilder.roleAssignment(userId, schoolId),
       );
 
+      const grants = mode === 'off'
+        ? undefined
+        : replaceGrants(liveGrants(existing), isStaffOwned, {
+            role: schoolRole,
+            source: 'staff',
+            ...(staffId && { sourceId: staffId }),
+            grantedBy: context.userId,
+            grantedAt: new Date().toISOString(),
+          });
+      if (mode === 'on') {
+        await this.writeFromGrants(client, userId, schoolId, existing, grants!, context, 'staff_sync');
+        return;
+      }
+
       if (existing && existing.isActive) {
         if (existing.role === schoolRole) {
+          if (grants && !sameGrants(existing.grants, grants)) await this.storeGrants(client, userId, schoolId, grants, context);
           this.logger.debug(`Role assignment already active: ${userId} → ${schoolRole} at ${schoolId}`);
           return;
         }
@@ -72,7 +129,8 @@ export class RoleSyncService {
           context.tenantId,
           EntityKeyBuilder.roleAssignment(userId, schoolId),
           'SET #role = :role, previousRole = :previousRole, ' +
-          'gsi3sk = :gsi3sk, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc',
+          'gsi3sk = :gsi3sk, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc' +
+          (grants ? ', grants = :grants' : ''),
           {
             ':role': schoolRole,
             ':previousRole': existing.role,
@@ -80,6 +138,7 @@ export class RoleSyncService {
             ':updatedAt': now,
             ':updatedBy': context.userId,
             ':inc': 1,
+            ...(grants && { ':grants': grants }),
           },
           undefined,
           { '#role': 'role', '#version': 'version' },
@@ -99,7 +158,8 @@ export class RoleSyncService {
           'reactivatedAt = :reactivatedAt, reactivatedFrom = :reactivatedFrom, ' +
           'deactivatedAt = :nullVal, deactivatedBy = :nullVal, deactivationReason = :nullVal, ' +
           'gsi3pk = :gsi3pk, gsi3sk = :gsi3sk, ' +
-          'updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc',
+          'updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc' +
+          (grants ? ', grants = :grants' : ''),
           {
             ':role': schoolRole,
             ':isActive': true,
@@ -113,6 +173,7 @@ export class RoleSyncService {
             ':updatedAt': now,
             ':updatedBy': context.userId,
             ':inc': 1,
+            ...(grants && { ':grants': grants }),
           },
           undefined,
           { '#role': 'role', '#version': 'version' },
@@ -129,6 +190,7 @@ export class RoleSyncService {
         schoolRole,
         context.userId,
       );
+      if (grants) roleAssignment.grants = grants;
       await this.dynamoDBClient.putItem(client, roleAssignment);
       this.logger.log(`Role assignment created: ${userId} → ${schoolRole} at ${schoolId}`);
     } catch (error: any) {
@@ -246,6 +308,7 @@ export class RoleSyncService {
     context: RequestContext,
   ): Promise<void> {
     try {
+      const mode = await grantsMode();
       const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
       const existing = await this.dynamoDBClient.getItem<RoleAssignment>(
@@ -258,24 +321,7 @@ export class RoleSyncService {
         this.logger.debug(`No active role assignment to deactivate: ${userId} at ${schoolId}`);
         return;
       }
-
-      const now = new Date().toISOString();
-      await this.dynamoDBClient.updateItem(
-        client,
-        context.tenantId,
-        EntityKeyBuilder.roleAssignment(userId, schoolId),
-        'SET isActive = :isActive, deactivatedAt = :deactivatedAt, deactivatedBy = :deactivatedBy, ' +
-        'deactivationReason = :reason, updatedAt = :updatedAt, updatedBy = :updatedBy',
-        {
-          ':isActive': false,
-          ':deactivatedAt': now,
-          ':deactivatedBy': context.userId,
-          ':reason': reason,
-          ':updatedAt': now,
-          ':updatedBy': context.userId,
-        },
-      );
-      this.logger.log(`Role assignment deactivated: ${userId} at ${schoolId} (reason: ${reason})`);
+      await this.endStaffRoles(client, existing, mode, reason, context);
     } catch (error: any) {
       this.logger.error(
         `Failed to deactivate role assignment for user ${userId} at school ${schoolId}: ${error.message}`,
@@ -309,23 +355,9 @@ export class RoleSyncService {
         return;
       }
 
-      const now = new Date().toISOString();
+      const mode = await grantsMode();
       for (const role of rolesResult.items) {
-        await this.dynamoDBClient.updateItem(
-          client,
-          context.tenantId,
-          EntityKeyBuilder.roleAssignment(userId, role.schoolId),
-          'SET isActive = :isActive, deactivatedAt = :deactivatedAt, deactivatedBy = :deactivatedBy, ' +
-          'deactivationReason = :reason, updatedAt = :updatedAt, updatedBy = :updatedBy',
-          {
-            ':isActive': false,
-            ':deactivatedAt': now,
-            ':deactivatedBy': context.userId,
-            ':reason': reason,
-            ':updatedAt': now,
-            ':updatedBy': context.userId,
-          },
-        );
+        await this.endStaffRoles(client, role, mode, reason, context);
       }
 
       this.logger.log(`Deactivated ${rolesResult.items.length} role assignment(s) for user ${userId} (reason: ${reason})`);
@@ -335,6 +367,157 @@ export class RoleSyncService {
         error.stack,
       );
     }
+  }
+
+  /**
+   * A staff assignment or employment ended at this row's school. `off` and
+   * `dual` deactivate the row as before (`dual` also stores the grants left
+   * once the staff roles go); `on` removes only the staff roles, so a
+   * guardian's Parent or a student's Student grant keeps the row active.
+   */
+  private async endStaffRoles(
+    client: DynamoDBDocumentClient,
+    existing: RoleAssignment,
+    mode: GrantsMode,
+    reason: string,
+    context: RequestContext,
+  ): Promise<void> {
+    const grants = mode === 'off' ? undefined : replaceGrants(liveGrants(existing), isStaffRole);
+    if (mode === 'on') {
+      await this.writeFromGrants(client, existing.userId, existing.schoolId, existing, grants!, context, reason);
+      return;
+    }
+    const now = new Date().toISOString();
+    await this.dynamoDBClient.updateItem(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.roleAssignment(existing.userId, existing.schoolId),
+      'SET isActive = :isActive, deactivatedAt = :deactivatedAt, deactivatedBy = :deactivatedBy, ' +
+      'deactivationReason = :reason, updatedAt = :updatedAt, updatedBy = :updatedBy' +
+      (grants ? ', grants = :grants' : ''),
+      {
+        ':isActive': false,
+        ':deactivatedAt': now,
+        ':deactivatedBy': context.userId,
+        ':reason': reason,
+        ':updatedAt': now,
+        ':updatedBy': context.userId,
+        ...(grants && { ':grants': grants }),
+      },
+    );
+    this.logger.log(`Role assignment deactivated: ${existing.userId} at ${existing.schoolId} (reason: ${reason})`);
+  }
+
+  /** `dual`: the old write left `role` as it was; only the grants changed. */
+  private async storeGrants(
+    client: DynamoDBDocumentClient,
+    userId: string,
+    schoolId: string,
+    grants: RoleGrant[],
+    context: RequestContext,
+  ): Promise<void> {
+    await this.dynamoDBClient.updateItem(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.roleAssignment(userId, schoolId),
+      'SET grants = :grants, updatedAt = :updatedAt, updatedBy = :updatedBy',
+      { ':grants': grants, ':updatedAt': new Date().toISOString(), ':updatedBy': context.userId },
+    );
+  }
+
+  /**
+   * `on`: the row becomes what its grants say — every granted role, the most
+   * senior as `role`, active while any grant remains and deactivated (with
+   * `reason`) when none does. The whole state is rewritten from the grants, so
+   * a row a `dual` write left behind is made consistent by the next `on` write.
+   */
+  async writeFromGrants(
+    client: DynamoDBDocumentClient,
+    userId: string,
+    schoolId: string,
+    existing: RoleAssignment | null | undefined,
+    grants: RoleGrant[],
+    context: RequestContext,
+    reason: string,
+  ): Promise<void> {
+    const key = EntityKeyBuilder.roleAssignment(userId, schoolId);
+    const derived = rolesFromGrants(grants);
+    const now = new Date().toISOString();
+
+    if (!derived) {
+      if (!existing) return;
+      if (!existing.isActive) {
+        if (!sameGrants(existing.grants, grants)) await this.storeGrants(client, userId, schoolId, grants, context);
+        return;
+      }
+      await this.dynamoDBClient.updateItem(
+        client,
+        context.tenantId,
+        key,
+        'SET isActive = :isActive, deactivatedAt = :now, deactivatedBy = :by, deactivationReason = :reason, ' +
+        'grants = :grants, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc',
+        { ':isActive': false, ':now': now, ':by': context.userId, ':reason': reason, ':grants': grants, ':zero': 0, ':inc': 1 },
+        undefined,
+        { '#version': 'version' },
+      );
+      this.logger.log(`Role assignment deactivated: ${userId} at ${schoolId} (no grants left; ${reason})`);
+      return;
+    }
+
+    if (!existing) {
+      const created = createRoleAssignment(context.tenantId, userId, schoolId, derived.role, context.userId);
+      created.roles = derived.roles;
+      created.grants = grants;
+      await this.dynamoDBClient.putItem(client, created);
+      this.logger.log(`Role assignment created: ${userId} → ${derived.roles.join('+')} at ${schoolId}`);
+      return;
+    }
+
+    const reactivating = !existing.isActive;
+    const unchanged = !reactivating
+      && existing.role === derived.role
+      && effectiveSchoolRoles(existing).join(',') === derived.roles.join(',')
+      && sameGrants(existing.grants, grants);
+    if (unchanged) return;
+
+    const sets = [
+      '#role = :role', 'roles = :roles', 'grants = :grants', 'isActive = :isActive',
+      'gsi3pk = :gsi3pk', 'gsi3sk = :gsi3sk', 'updatedAt = :now', 'updatedBy = :by', '#version = if_not_exists(#version, :zero) + :inc',
+    ];
+    const values: Record<string, unknown> = {
+      ':role': derived.role,
+      ':roles': derived.roles,
+      ':grants': grants,
+      ':isActive': true,
+      ':gsi3pk': GSIKeyBuilder.schoolUsers(context.tenantId, schoolId),
+      ':gsi3sk': GSIKeyBuilder.schoolUserRole(derived.role, userId),
+      ':now': now,
+      ':by': context.userId,
+      ':zero': 0,
+      ':inc': 1,
+    };
+    if (existing.role !== derived.role) {
+      sets.push('previousRole = :previousRole');
+      values[':previousRole'] = existing.role;
+    }
+    if (reactivating) {
+      sets.push(
+        'assignedAt = :now', 'assignedBy = :by', 'reactivatedAt = :now', 'reactivatedFrom = :previousRole',
+        'deactivatedAt = :nullVal', 'deactivatedBy = :nullVal', 'deactivationReason = :nullVal',
+      );
+      values[':previousRole'] = existing.role;
+      values[':nullVal'] = null;
+    }
+    await this.dynamoDBClient.updateItem(
+      client,
+      context.tenantId,
+      key,
+      `SET ${sets.join(', ')}`,
+      values,
+      undefined,
+      { '#role': 'role', '#version': 'version' },
+    );
+    this.logger.log(`Role assignment ${reactivating ? 'reactivated' : 'updated'}: ${userId} → ${derived.roles.join('+')} at ${schoolId}`);
   }
 
   /**
@@ -392,6 +575,7 @@ export class RoleSyncService {
             assignment.schoolId,
             assignment.role as StaffRole,
             context,
+            staff.staffId,
           );
           synced++;
         } catch (err: any) {
