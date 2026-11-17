@@ -1,9 +1,8 @@
 /**
- * CORE-9.B01 (SEC-10) — with `sessionRevoke` on, suspending, deactivating or
- * deleting a user ends their access now: every session row revoked (all
- * pages), Cognito global sign-out, an ACCESS_REVOKED audit row. Off, those
- * paths only disable the account as before. A role change revokes sessions
- * either way.
+ * CORE-9.B01 (SEC-10) — suspending, deactivating or deleting a user ends
+ * their access now: every session row revoked (all pages), Cognito global
+ * sign-out, an ACCESS_REVOKED audit row. A role change revokes sessions too.
+ * (The `sessionRevoke` flag went in CORE-10.B99.)
  */
 import { Logger } from '@nestjs/common';
 import { UsersService } from './users.service';
@@ -12,7 +11,6 @@ import { AuthService } from '../auth/auth.service';
 const T = 'tenant-1';
 const ctx = { tenantId: T, userId: 'admin-1', email: '', globalRole: 'TenantAdmin', jwtToken: 'j' } as never;
 const noop = new Proxy({}, { get: (_t, p) => (p === 'then' ? undefined : jest.fn().mockResolvedValue(undefined)) });
-const flagOn = () => { process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { sessionRevoke: 'on' } }); };
 const target = { tenantId: T, entityKey: 'USER#u1', entityType: 'USER', userId: 'u1', cognitoUsername: 'u1@example.test', email: 'u1@example.test', globalRole: 'TenantUser', status: 'active', version: 1 };
 
 function build() {
@@ -31,38 +29,27 @@ function build() {
 
 describe('revokeAccess (CORE-9.B01)', () => {
   beforeEach(() => { for (const l of ['log', 'warn', 'error'] as const) jest.spyOn(Logger.prototype, l).mockImplementation(() => {}); });
-  afterEach(() => { delete process.env.CORE_FLAGS_JSON; jest.restoreAllMocks(); });
+  afterEach(() => jest.restoreAllMocks());
 
   it.each([
     ['suspend', (s: UsersService) => s.updateUser('u1', { status: 'suspended' } as never, ctx), 'user_suspended'],
     ['deactivate', (s: UsersService) => s.updateUser('u1', { status: 'inactive' } as never, ctx), 'user_inactive'],
     ['delete', (s: UsersService) => s.deleteUser('u1', ctx), 'user_deleted'],
-  ] as const)('flag on, %s: sessions revoked, Cognito signs the user out, an ACCESS_REVOKED row', async (_n, act, reason) => {
-    flagOn();
+  ] as const)('%s: sessions revoked, Cognito signs the user out, an ACCESS_REVOKED row', async (_n, act, reason) => {
     const { svc, auth, audit } = build();
     await act(svc);
     expect(auth.invalidateAllUserSessions).toHaveBeenCalledWith(T, 'u1', 'u1@example.test', reason);
     expect(audit.record).toHaveBeenCalledWith(ctx, expect.objectContaining({ action: 'ACCESS_REVOKED', reason, after: { sessionsRevoked: 2 } }));
   });
 
-  it.each([
-    ['suspend', (s: UsersService) => s.updateUser('u1', { status: 'suspended' } as never, ctx)],
-    ['delete', (s: UsersService) => s.deleteUser('u1', ctx)],
-  ] as const)('flag off, %s: the account is disabled as before and no session is touched', async (_n, act) => {
-    const { svc, auth } = build();
-    await act(svc);
-    expect(auth.invalidateAllUserSessions).not.toHaveBeenCalled();
-  });
-
   it('re-enabling or editing a profile never revokes', async () => {
-    flagOn();
     const { svc, auth } = build();
     await svc.updateUser('u1', { status: 'active' } as never, ctx);
     await svc.updateUser('u1', { firstName: 'New' } as never, ctx);
     expect(auth.invalidateAllUserSessions).not.toHaveBeenCalled();
   });
 
-  it('a role change revokes sessions whatever the flag says', async () => {
+  it('a role change revokes sessions', async () => {
     const { svc, auth } = build();
     await svc.changeGlobalRole('u1', 'TenantAdmin', ctx);
     expect(auth.invalidateAllUserSessions).toHaveBeenCalledTimes(1);

@@ -86,7 +86,8 @@ describe('UsersService', () => {
     publishUserDeleted: jest.fn().mockResolvedValue(undefined),
   };
 
-  const mockAuthService = {};
+  // CORE-9.B01 — disabling or deleting a user revokes their sessions.
+  const mockAuthService = { invalidateAllUserSessions: jest.fn().mockResolvedValue({ revokedCount: 0 }) };
 
   const mockStaffService = {};
 

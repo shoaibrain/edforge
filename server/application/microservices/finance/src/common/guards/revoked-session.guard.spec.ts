@@ -1,6 +1,6 @@
 /**
- * CORE-9.B02 (SEC-10) — finance refuses a revoked identity session (flag
- * `sessionRevoke`): it reads the authentication's SESSION row through the
+ * CORE-9.B02 (SEC-10) — finance refuses a revoked identity session (the
+ * `sessionRevoke` flag went in CORE-10.B99): it reads the authentication's SESSION row through the
  * caller's tenant session, with an exact-key Query (the existing identity
  * Query grant, limited by LeadingKeys).
  */
@@ -14,7 +14,7 @@ const http = (token: string) => ({ switchToHttp: () => ({ getRequest: () => ({ h
 
 describe('finance RevokedSessionGuard (CORE-9.B02)', () => {
   beforeEach(() => jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {}));
-  afterEach(() => { delete process.env.CORE_FLAGS_JSON; jest.restoreAllMocks(); });
+  afterEach(() => jest.restoreAllMocks());
 
   it('queries the exact origin SESSION key through the caller\'s tenant session', async () => {
     const send = jest.fn().mockResolvedValue({ Items: [{ status: 'revoked' }] });
@@ -38,11 +38,10 @@ describe('finance RevokedSessionGuard (CORE-9.B02)', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
-  it('flag on: a revoked session is 401; flag off: nothing is read', async () => {
-    const isRevoked = jest.spyOn(IdentitySessionReader.prototype, 'isRevoked').mockResolvedValue(true);
-    await expect(new RevokedSessionGuard().canActivate(http(bearer('o-1')))).resolves.toBe(true);
-    expect(isRevoked).not.toHaveBeenCalled();
-    process.env.CORE_FLAGS_JSON = JSON.stringify({ finance: { sessionRevoke: 'on' } });
+  it('a revoked session is 401; a live one passes', async () => {
+    const isRevoked = jest.spyOn(IdentitySessionReader.prototype, 'isRevoked').mockResolvedValueOnce(true).mockResolvedValueOnce(false);
     await expect(new RevokedSessionGuard().canActivate(http(bearer('o-1')))).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(new RevokedSessionGuard().canActivate(http(bearer('o-2')))).resolves.toBe(true);
+    expect(isRevoked).toHaveBeenCalledTimes(2);
   });
 });

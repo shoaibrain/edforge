@@ -1,6 +1,6 @@
 /**
- * CORE-9.B02 (SEC-10) — academics refuses a revoked identity session (flag
- * `sessionRevoke`): it reads the authentication's SESSION row in the
+ * CORE-9.B02 (SEC-10) — academics refuses a revoked identity session (the
+ * `sessionRevoke` flag went in CORE-10.B99): it reads the authentication's SESSION row in the
  * identity table with the task role's existing GetItem grant.
  */
 import { ExecutionContext, Logger, UnauthorizedException } from '@nestjs/common';
@@ -13,7 +13,7 @@ const http = (token: string) => ({ switchToHttp: () => ({ getRequest: () => ({ h
 
 describe('academics RevokedSessionGuard (CORE-9.B02)', () => {
   beforeEach(() => jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {}));
-  afterEach(() => { delete process.env.CORE_FLAGS_JSON; jest.restoreAllMocks(); });
+  afterEach(() => jest.restoreAllMocks());
 
   it('reads the origin SESSION row of the identity table and reports revoked', async () => {
     const reader = new IdentitySessionReader({ IDENTITY_TABLE_NAME: 'edforge-identity-basic' });
@@ -32,12 +32,10 @@ describe('academics RevokedSessionGuard (CORE-9.B02)', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it('flag on: a revoked session is 401; flag off: nothing is read', async () => {
-    const guard = new RevokedSessionGuard();
-    const isRevoked = jest.spyOn(IdentitySessionReader.prototype, 'isRevoked').mockResolvedValue(true);
-    await expect(guard.canActivate(http(bearer('o-1')))).resolves.toBe(true);
-    expect(isRevoked).not.toHaveBeenCalled();
-    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { sessionRevoke: 'on' } });
+  it('a revoked session is 401; a live one passes', async () => {
+    const isRevoked = jest.spyOn(IdentitySessionReader.prototype, 'isRevoked').mockResolvedValueOnce(true).mockResolvedValueOnce(false);
     await expect(new RevokedSessionGuard().canActivate(http(bearer('o-1')))).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(new RevokedSessionGuard().canActivate(http(bearer('o-2')))).resolves.toBe(true);
+    expect(isRevoked).toHaveBeenCalledTimes(2);
   });
 });
