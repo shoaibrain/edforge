@@ -19,6 +19,7 @@ import {
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { guardianLinkTransaction } from './guardian-link-transaction';
+import { guardianUnlinkedItem } from './guardian-unlinked';
 import { createGuardianLink } from '../common/entities/guardian-link.entity';
 import { guardianLinkFields } from '../common/mappers/student.mapper';
 import type { GuardianLinkResultDto } from '@aibrains/shared-types';
@@ -142,6 +143,14 @@ export class StudentsService {
 
   set jobRunner(runner: JobRunner) {
     this.jobRunnerInstance = runner;
+  }
+
+  /**
+   * CORE-5.B14 (LC-14) — one outbox item per deleted guardian link row, to
+   * ride the delete's transaction; the worker publishes `GuardianUnlinked`.
+   */
+  private unlinkedItems(tenantId: string, schoolId: string, studentId: string, userIds: Iterable<string>): OutboxItem[] {
+    return [...userIds].map((userId) => guardianUnlinkedItem(tenantId, { userId, schoolId, studentId }));
   }
 
   /**
@@ -817,6 +826,7 @@ export class StudentsService {
     const queued = addedGuardians.length
       ? await this.guardianProvisioning(studentId, student.primarySchoolId, addedGuardians, context)
       : undefined;
+    const outboxItems = [...(queued ?? []), ...this.unlinkedItems(context.tenantId, student.primarySchoolId, studentId, unlinkedUserIds)];
     let updatedStudent: Student;
     if (unlinkedUserIds.size === 0 && !queued?.length) {
       updatedStudent = await this.dynamoDBClient.updateItem<Student>(
@@ -847,9 +857,9 @@ export class StudentsService {
         ...[...unlinkedUserIds].map((userId) => ({
           Delete: { TableName: table, Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.guardianLink(userId, studentId) } },
         })),
-        ...(queued ?? []).map((item) => this.outbox.transactPut(item)),
+        ...outboxItems.map((item) => this.outbox.transactPut(item)),
       ]);
-      await Promise.all((queued ?? []).map((item) => this.outbox.dispatch(item)));
+      await Promise.all(outboxItems.map((item) => this.outbox.dispatch(item)));
       updatedStudent = (await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId), true))!;
       if (unlinkedUserIds.size) this.logger.log(`Guardian links removed: student=${studentId} count=${unlinkedUserIds.size}`);
       if (queued?.length) this.logger.log(`Guardian portal provisioning queued: student=${studentId} count=${queued.length}`);
@@ -2094,7 +2104,9 @@ export class StudentsService {
       linkedBy: context.userId,
       now: new Date().toISOString(),
     });
-    await this.dynamoDBClient.transactWrite(client, items);
+    const unlinked = staleUserId ? this.unlinkedItems(context.tenantId, student.primarySchoolId, studentId, [staleUserId]) : [];
+    await this.dynamoDBClient.transactWrite(client, [...items, ...unlinked.map((item) => this.outbox.transactPut(item))]);
+    await Promise.all(unlinked.map((item) => this.outbox.dispatch(item)));
     this.dataScopeService.invalidateScope(userId, student.primarySchoolId);
     if (staleUserId) this.dataScopeService.invalidateScope(staleUserId, student.primarySchoolId);
 
@@ -2266,6 +2278,8 @@ export class StudentsService {
         delete pending.linkFailureCode;
         guardians[index] = pending;
         const table = this.dynamoDBClient.getTableName();
+        const staleLink = guardian.userId && !student.guardians!.some((g, i) => i !== index && g.userId === guardian.userId) ? guardian.userId : undefined;
+        const outboxItems = [...queued, ...(staleLink ? this.unlinkedItems(context.tenantId, schoolId, studentId, [staleLink]) : [])];
         await this.dynamoDBClient.transactWrite(client, [
           {
             Update: {
@@ -2277,12 +2291,12 @@ export class StudentsService {
               ExpressionAttributeValues: { ':guardians': guardians, ':now': new Date().toISOString(), ':by': context.userId, ':zero': 0, ':inc': 1, ':v': student.version },
             },
           },
-          ...(guardian.userId && !student.guardians!.some((g, i) => i !== index && g.userId === guardian.userId)
-            ? [{ Delete: { TableName: table, Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.guardianLink(guardian.userId, studentId) } } }]
+          ...(staleLink
+            ? [{ Delete: { TableName: table, Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.guardianLink(staleLink, studentId) } } }]
             : []),
-          ...queued.map((item) => this.outbox.transactPut(item)),
+          ...outboxItems.map((item) => this.outbox.transactPut(item)),
         ]);
-        await Promise.all(queued.map((item) => this.outbox.dispatch(item)));
+        await Promise.all(outboxItems.map((item) => this.outbox.dispatch(item)));
         if (guardian.userId) this.dataScopeService.invalidateScope(guardian.userId, schoolId);
         this.logger.log({ action: 'guardian.repair_link', outcome: 'queued', studentId });
         return { guardianId, linkStatus: 'missing' };
@@ -2315,7 +2329,9 @@ export class StudentsService {
       guardianFields: { linkStatus, linkFailureCode: undefined },
       expectVersion: student.version,
     });
-    await this.dynamoDBClient.transactWrite(client, items);
+    const unlinked = staleUserId ? this.unlinkedItems(context.tenantId, schoolId, studentId, [staleUserId]) : [];
+    await this.dynamoDBClient.transactWrite(client, [...items, ...unlinked.map((item) => this.outbox.transactPut(item))]);
+    await Promise.all(unlinked.map((item) => this.outbox.dispatch(item)));
     this.dataScopeService.invalidateScope(account.userId, schoolId);
     if (staleUserId) this.dataScopeService.invalidateScope(staleUserId, schoolId);
     this.logger.log({ action: 'guardian.repair_link', outcome: linkStatus, replacedStale: !!staleUserId, studentId });

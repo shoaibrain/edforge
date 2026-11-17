@@ -18,6 +18,7 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { PeopleAuditService } from '../common/services/people-audit.service';
 import { UsersService } from '../users/users.service';
 import { runAsJob } from '../common/job-scope';
+import { GuardianUnlinkedConsumer, isGuardianUnlinkedEvent, type UnlinkedOutcome } from './guardian-unlinked.consumer';
 import type { GlobalRole, RequestContext } from '../common/entities/base.entity';
 
 /**
@@ -29,6 +30,9 @@ import type { GlobalRole, RequestContext } from '../common/entities/base.entity'
  * comes back as `{ ok: false, retryable: false }` for the caller to record; a
  * server-side failure is `retryable: true` or a thrown error, and the caller
  * retries.
+ *
+ * CORE-5.B14 — the same function is the target of the `GuardianUnlinked`
+ * EventBridge rule (identity's event consumer).
  */
 export interface JobsDeps {
   getApp: () => Promise<INestApplicationContext>;
@@ -46,7 +50,11 @@ export function createIdentityJobsHandler(deps: JobsDeps) {
   const env = deps.env ?? process.env;
   const logger = new Logger('identity-jobs');
 
-  return async (event: unknown): Promise<IdentityJobResult> => {
+  const unlinked = new GuardianUnlinkedConsumer(env);
+
+  return async (event: unknown): Promise<IdentityJobResult | UnlinkedOutcome> => {
+    // CORE-5.B14 — the EventBridge rule delivers GuardianUnlinked here too.
+    if (isGuardianUnlinkedEvent(event)) return unlinked.handle(event);
     if (!isProvisionJob(event)) return refused('MALFORMED_JOB', 400);
     const input = createParentAccountSchema.safeParse(event.input);
     if (!input.success) return refused('INVALID_GUARDIAN', 400);

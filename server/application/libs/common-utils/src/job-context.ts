@@ -72,3 +72,24 @@ export function verifyJobContext(
   if (opts.scope && !ctx.scopes.includes(opts.scope)) throw new JobContextError('scope');
   return ctx;
 }
+
+/**
+ * CORE-5.B14 — the same key signs an event detail one service publishes for
+ * another, so a consumer acts only on details a service with the key wrote.
+ * The MAC covers every top-level field except `signature`, in key order.
+ */
+function canonicalDetail(detail: Record<string, unknown>): string {
+  return JSON.stringify(Object.keys(detail).filter((k) => k !== 'signature').sort().map((k) => [k, detail[k]]));
+}
+
+export function signDetail<D extends Record<string, unknown>>(detail: D, key: string | undefined): D & { signature: string } {
+  if (!key) throw new JobContextError('no-key');
+  return { ...detail, signature: createHmac('sha256', key).update(canonicalDetail(detail)).digest('hex') };
+}
+
+export function detailSignatureValid(detail: Record<string, unknown>, key: string | undefined): boolean {
+  if (!key || typeof detail.signature !== 'string') return false;
+  const expected = Buffer.from(createHmac('sha256', key).update(canonicalDetail(detail)).digest('hex'), 'hex');
+  const given = Buffer.from(detail.signature, 'hex');
+  return expected.length === given.length && timingSafeEqual(expected, given);
+}

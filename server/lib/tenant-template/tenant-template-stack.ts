@@ -273,6 +273,10 @@ export class TenantTemplateStack extends cdk.Stack {
               additionalPolicyJson: TenantTemplateStack.renderAdditionalPolicy(info, identityProvider),
               additionalPolicyId: `${info.name}JobsAdditionalPolicy`,
             });
+            // CORE-5.B14 — identity's event consumer: academics' signed
+            // GuardianUnlinked events reach the same function.
+            const unlinked = TenantTemplateStack.routeGuardianUnlinked(this, props.eventBusName, identityJobs.fn, props.tier);
+            jobDeadLetterQueues["identity-events"] = unlinked.deadLetterQueue;
           }
 
           // C3.4 — finance's timers run as EventBridge Scheduler schedules on a
@@ -971,6 +975,27 @@ export class TenantTemplateStack extends cdk.Stack {
     }));
     worker.fn.addEnvironment("IDENTITY_JOBS_FUNCTION_NAME", name);
     return name;
+  }
+
+  /**
+   * CORE-5.B14 — academics' `GuardianUnlinked` events go to the identity jobs
+   * function, which verifies their signature before acting. Retries for two
+   * hours; what still fails lands in a DLQ the jobs DLQ alarm watches.
+   */
+  static routeGuardianUnlinked(scope: Construct, eventBusName: string, identityJobsFn: lambda.IFunction, tier: string): { rule: events.Rule; deadLetterQueue: sqs.Queue } {
+    const deadLetterQueue = new sqs.Queue(scope, "GuardianUnlinkedDlq", {
+      queueName: `edforge-identity-events-dlq-${tier.toLowerCase()}`,
+      retentionPeriod: cdk.Duration.days(14),
+      enforceSSL: true,
+    });
+    const rule = new events.Rule(scope, "GuardianUnlinkedRule", {
+      ruleName: `edforge-guardian-unlinked-${tier.toLowerCase()}`,
+      description: "Routes academics GuardianUnlinked events to the identity jobs function (CORE-5.B14)",
+      eventBus: events.EventBus.fromEventBusName(scope, "SbtEventBusForGuardianUnlinked", eventBusName),
+      eventPattern: { source: ["edforge.academics-service"], detailType: ["GuardianUnlinked"] },
+      targets: [new eventsTargets.LambdaFunction(identityJobsFn, { deadLetterQueue, maxEventAge: cdk.Duration.hours(2), retryAttempts: 8 })],
+    });
+    return { rule, deadLetterQueue };
   }
 
   static scheduleOutboxSweep(scope: Construct, workerFn: lambda.IFunction, tier: string): events.Rule {

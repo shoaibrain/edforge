@@ -64,3 +64,19 @@ export async function jobActorAllowed(
   const held = Array.isArray(row.roles) && row.roles.includes(row.role) ? (row.roles as string[]) : [row.role as string];
   return held.some((r) => grant.roles.includes(r));
 }
+
+/** CORE-5.B14 — the event academics publishes when a guardian link row is deleted. */
+export const GUARDIAN_UNLINKED_DETAIL_TYPE = 'GuardianUnlinked';
+export const ACADEMICS_EVENT_SOURCE = 'edforge.academics-service';
+
+export interface GuardianUnlinkedDetail extends Record<string, unknown> {
+  eventType: typeof GUARDIAN_UNLINKED_DETAIL_TYPE;
+  timestamp: string;
+  tenantId: string;
+  schoolId: string;
+  userId: string;
+  studentId: string;
+  /** The user's link rows still at this school after the delete. */
+  remainingLinkedStudentsAtSchool: number;
+  signature: string;
+}

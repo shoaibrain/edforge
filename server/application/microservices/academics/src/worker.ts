@@ -15,6 +15,7 @@ import { DynamoDBClientService } from './common/services/dynamodb-client.service
 import type { RequestContext } from './common/entities/base.entity';
 import { PROVISION_GUARDIAN_PORTAL } from './students/guardian-portal-provisioning';
 import { GuardianPortalProvisioner } from './students/guardian-portal-worker';
+import { GUARDIAN_UNLINKED, GuardianUnlinkedPublisher } from './students/guardian-unlinked';
 
 /**
  * Cost-redesign C3.11 — the SQS worker entry for the IEMIS import.
@@ -35,7 +36,7 @@ import { GuardianPortalProvisioner } from './students/guardian-portal-worker';
  * once per enrollmentId, so a redelivery of a call that did land is harmless.
  *
  * CORE-5.B00 — an `outbox` message names an outbox item; the worker delivers
- * it (5.B08: `PROVISION_GUARDIAN_PORTAL`). The outbox keeps its own attempts and backoff, so a failed delivery is
+ * it (5.B08: `PROVISION_GUARDIAN_PORTAL`; 5.B14: `GUARDIAN_UNLINKED`). The outbox keeps its own attempts and backoff, so a failed delivery is
  * acknowledged here and retried by the sweep when due. The scheduled
  * `{ outboxSweep: true }` event runs that sweep.
  */
@@ -143,12 +144,17 @@ export async function getApplicationContext(): Promise<INestApplicationContext> 
   return cachedApp;
 }
 
-/** CORE-5.B08 — the outbox kinds this worker delivers. */
+/** The outbox kinds this worker delivers (CORE-5.B08, 5.B14). */
 export function productionOutboxHandlers(app: INestApplicationContext): Record<string, OutboxHandler> {
-  const provisioner = new GuardianPortalProvisioner(app.get(DynamoDBClientService, { strict: false }));
+  const ddb = app.get(DynamoDBClientService, { strict: false });
+  const provisioner = new GuardianPortalProvisioner(ddb);
+  const unlinked = new GuardianUnlinkedPublisher(ddb);
   return {
     [PROVISION_GUARDIAN_PORTAL]: async (item) => {
       await provisioner.handle(item);
+    },
+    [GUARDIAN_UNLINKED]: async (item) => {
+      await unlinked.handle(item);
     },
   };
 }
