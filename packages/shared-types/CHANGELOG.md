@@ -6,6 +6,14 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.98.0] — prepared 2026-11-17 (publish is an owner action)
+
+Consumers on `^0.97.0` must bump: a caret on 0.x does not cross minors.
+
+### Added (Platform Core S2, CORE-2.B00)
+- `staffDirectoryItemSchema` / `StaffDirectoryItemDto`: the directory projection of a staff record (POL-03, SEC-13) — `staffId`, `userId`, names, work `email`, `primarySchoolId`/`Name`, `schoolAssignments`, `role`, department, `title`, `status`, and `projection: 'directory'`. Returned by `GET /staff/:id` to staff who may not read the full HR record (CORE-2.B05/B06).
+- `studentListItemLimitedSchema` / `StudentListItemLimitedDto` and `STUDENT_SENSITIVE_LIST_FIELDS`: the student list item without `medicalInfo`, `disabilities`, `accommodations`, `specialPrograms` and `notes`, for roles without `students:medical` (POL-13, CORE-2.B03).
+
 ## [0.97.0] — prepared 2026-11-15 (publish is an owner action)
 
 Consumers on `^0.96.0` must bump: a caret on 0.x does not cross minors.
