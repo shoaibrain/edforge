@@ -129,11 +129,11 @@
 | `GET /academics/result-cards` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `GET /academics/result-cards/:cardId` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `GET /academics/schools/:schoolId/academic-years/:yearId/calendars` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
-| `GET /academics/schools/:schoolId/families` | authz | RequirePermission | JwtAuthGuard, FamilyGroupsFlagGuard, PermissionGuard |
-| `GET /academics/schools/:schoolId/families/:familyId` | authz | RequirePermission | JwtAuthGuard, FamilyGroupsFlagGuard, PermissionGuard |
-| `GET /academics/schools/:schoolId/families/:familyId/members` | authz | RequirePermission | JwtAuthGuard, FamilyGroupsFlagGuard, PermissionGuard |
+| `GET /academics/schools/:schoolId/families` | authz | RequirePermission | JwtAuthGuard, FamilyGroupsFlagGuard, PermissionGuard, FamiliesStaffOnlyGuard |
+| `GET /academics/schools/:schoolId/families/:familyId` | authz | RequirePermission | JwtAuthGuard, FamilyGroupsFlagGuard, PermissionGuard, FamiliesStaffOnlyGuard |
+| `GET /academics/schools/:schoolId/families/:familyId/members` | authz | RequirePermission | JwtAuthGuard, FamilyGroupsFlagGuard, PermissionGuard, FamiliesStaffOnlyGuard |
 | `GET /academics/schools/:schoolId/years/:yearId/enrollments` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
-| `GET /academics/schools/:schoolId/years/:yearId/enrollments/export` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
+| `GET /academics/schools/:schoolId/years/:yearId/enrollments/export` | authz | RequirePermission | JwtAuthGuard, PermissionGuard, EnrollmentExportGuard |
 | `GET /academics/schools/:schoolId/years/:yearId/enrollments/summary` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `GET /academics/schools/:schoolId/years/:yearId/students/:studentId/enrollment` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `GET /academics/schools/:schoolId/years/:yearId/students/:studentId/student-school-association` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
@@ -151,7 +151,7 @@
 | `GET /academics/students/:id/profile` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `GET /academics/students/:id/sections` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `GET /academics/students/:studentId/enrollment` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
-| `GET /academics/students/:studentId/family` | authz | RequirePermission | JwtAuthGuard, FamilyGroupsFlagGuard, PermissionGuard |
+| `GET /academics/students/:studentId/family` | authz | RequirePermission | JwtAuthGuard, FamilyGroupsFlagGuard, PermissionGuard, FamiliesStaffOnlyGuard |
 | `GET /academics/students/:studentId/student-school-associations` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `GET /academics/students/:studentId/timeline` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
 | `GET /academics/students/check-duplicate` | authz | RequirePermission | JwtAuthGuard, PermissionGuard |
@@ -299,7 +299,7 @@
 | `POST /finance/schools/:schoolId/refunds/:id/process` | authz | RequirePermission | JwtAuthGuard, PermissionGuard, FinanceStaffGuard |
 | `POST /finance/schools/:schoolId/refunds/:id/reject` | authz | RequirePermission | JwtAuthGuard, PermissionGuard, FinanceStaffGuard |
 | `POST /internal/webhooks/enrollment-completed` | internal | — | InternalApiKeyGuard |
-| `POST /internal/webhooks/student-withdrawn` | internal | — | InternalApiKeyGuard |
+| `POST /internal/webhooks/student-withdrawn` | internal | — | InternalApiKeyGuard, JwtAuthGuard |
 | `PUT /finance/schools/:schoolId/payment-gateways/:gateway` | authz | RequirePermission | JwtAuthGuard, PermissionGuard, FinanceStaffGuard |
 | `PUT /finance/schools/:schoolId/student-accounts/:accountId/opening-balance` | authz | RequirePermission | JwtAuthGuard, PermissionGuard, FinanceStaffGuard |
 
