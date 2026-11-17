@@ -24,7 +24,6 @@ describe('academics guardian link backfill (CORE-5.B04)', () => {
         student('s1', [{ guardianId: 'g1', userId: 'u1', hasPortalAccess: true }, { guardianId: 'g2', hasPortalAccess: true }]),
         student('s2', [{ guardianId: 'g3', userId: 'u1', hasPortalAccess: false }]),
         student('s3', [{ guardianId: 'g4', userId: 'u2', hasPortalAccess: true }]),
-        student('gone', [{ guardianId: 'g5', userId: 'u3', hasPortalAccess: true }], { isActive: false }),
         student('none', undefined),
       ],
       [link('u2', 's3'), link('u9', 's1')],

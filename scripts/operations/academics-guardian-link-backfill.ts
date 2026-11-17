@@ -20,7 +20,8 @@
  *   - `--apply` needs `--confirm` with the tenant name exactly as in METADATA;
  *   - a `production`-tagged tenant also needs `--production`.
  *
- * Each row is put only if it does not exist, so a re-run, or a link 5.B03
+ * Every student is covered, whatever its status, as 5.B03 writes the row for
+ * any link. Each row is put only if it does not exist, so a re-run, or a link 5.B03
  * wrote meanwhile, is left alone. Output is counts only: linked guardians,
  * rows present, rows written, guardians flagged with portal access but no
  * user, guardians with a user but no flag, and link rows no guardian names
@@ -37,7 +38,6 @@ export interface StudentRow {
   entityKey: string;
   studentId: string;
   primarySchoolId?: string;
-  isActive?: boolean;
   guardians?: Array<{ guardianId: string; userId?: string; hasPortalAccess?: boolean }>;
 }
 
@@ -62,7 +62,6 @@ export function planBackfill(tenantId: string, students: StudentRow[], links: Li
   const expected = new Set<string>();
   const plan: Plan = { linked: 0, present: 0, toWrite: [], flagWithoutUser: 0, userWithoutFlag: 0, orphanRows: 0 };
   for (const s of students) {
-    if (s.isActive === false) continue;
     for (const g of s.guardians ?? []) {
       if (!g.userId) {
         if (g.hasPortalAccess) plan.flagWithoutUser++;
