@@ -30,11 +30,11 @@ import * as crypto from 'crypto';
 import { v4 as uuid } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { recordSignIn } from '../users/account-status';
+import { sessionIdForOrigin } from '@app/auth';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import {
   Session,
   createSessionEntity,
-  sessionIdForOrigin,
   SESSION_CONFIG,
   DeviceInfo,
 } from '../common/entities/session.entity';
