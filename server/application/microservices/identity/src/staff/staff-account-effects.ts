@@ -9,9 +9,9 @@ import type { AuthService } from '../auth/auth.service';
 
 /**
  * CORE-6.B04 (LC-01; POL-02) — the account side of a staff lifecycle
- * transition, run once `lifecycleRevoke` is on: demote a TenantAdmin, end
- * every session, disable or re-enable the login. It rides the status write
- * as an outbox item, so a failure is retried instead of lost.
+ * transition: demote a TenantAdmin, end every session, disable or re-enable
+ * the login. It rides the status write as an outbox item, so a failure is
+ * retried instead of lost.
  */
 export const STAFF_ACCOUNT_EFFECTS = 'STAFF_ACCOUNT_EFFECTS';
 
@@ -33,7 +33,7 @@ export interface StaffAccountEffectsPayload extends Record<string, unknown> {
   force?: boolean;
 }
 
-/** The account effects of a plan that run now (not deferred), as an outbox item; none when there are none. */
+/** The account effects of a plan, as an outbox item; none when there are none. */
 export function accountEffectsItem(
   tenantId: string,
   plan: StaffLifecyclePlanDto,
@@ -42,7 +42,7 @@ export function accountEffectsItem(
   opts: { repair?: boolean } = {},
 ): OutboxItem<StaffAccountEffectsPayload> | undefined {
   const effects = plan.effects
-    .filter((e): e is Extract<typeof e, { kind: AccountEffect }> => (ORDER as string[]).includes(e.kind) && !(e as { deferred?: boolean }).deferred)
+    .filter((e): e is Extract<typeof e, { kind: AccountEffect }> => (ORDER as string[]).includes(e.kind))
     .map((e) => e.kind as AccountEffect);
   if (!effects.length) return undefined;
   return newOutboxItem<StaffAccountEffectsPayload>(tenantId, STAFF_ACCOUNT_EFFECTS, {

@@ -1,7 +1,7 @@
 /**
  * CORE-6.B10 (LC-01; R3/R6) — the repair command: a staff member whose
  * employment ended but who still holds a staff role or an enabled login gets
- * the ended employment's effects now, whatever `lifecycleRevoke` says; the
+ * the ended employment's effects now, account effects included; the
  * status and termination fields stay; one history and one system audit row.
  */
 import { BadRequestException, ConflictException, Logger } from '@nestjs/common';
@@ -62,7 +62,7 @@ function setup(opts: { status?: string; userStatus?: string; globalRole?: string
 
 describe('staff lifecycle repair (CORE-6.B10)', () => {
   beforeEach(() => { for (const l of ['log', 'warn', 'error'] as const) jest.spyOn(Logger.prototype, l).mockImplementation(() => {}); });
-  afterEach(() => { delete process.env.CORE_FLAGS_JSON; jest.restoreAllMocks(); });
+  afterEach(() => jest.restoreAllMocks());
 
   it('a dry run lists what an ended employment still owes and writes nothing', async () => {
     const s = setup({ globalRole: 'TenantAdmin' });
@@ -71,12 +71,11 @@ describe('staff lifecycle repair (CORE-6.B10)', () => {
     expect(r.outcome).toBe('planned');
     expect(r.plan).toMatchObject({ from: 'terminated', to: 'terminated', effectiveDate: '2026-11-17', scheduled: false });
     expect(r.plan.effects.map((e) => e.kind)).toEqual(['end_assignment', 'end_assignment', 'remove_staff_grant', 'end_sessions', 'disable_login', 'demote_tenant_admin']);
-    expect(r.plan.effects.some((e) => (e as { deferred?: boolean }).deferred)).toBe(false);
     expect(s.table.rows).toEqual(before);
     expect(s.calls).toEqual([]);
   });
 
-  it('applies with lifecycleRevoke off: assignment and staff role end, the login is disabled, status and termination stay', async () => {
+  it('applies: assignment and staff role end, the login is disabled, status and termination stay', async () => {
     const s = setup();
     const r = await s.svc.repair(STAFF, system, {}, NOW);
     expect(r.outcome).toBe('applied');

@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import type { StaffLifecycleEffect, StaffLifecyclePlanDto, UpdateEmploymentStatusDto } from '@aibrains/shared-types';
-import { flag, type OutboxItem } from '@app/common-utils';
+import type { OutboxItem } from '@app/common-utils';
 import { v4 as uuid } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { StaffKeyBuilder, type EmploymentStatus, type Staff } from '../common/entities/staff.entity';
@@ -80,8 +80,6 @@ export interface LifecycleInput {
   /** Absent when the staff member has no linked login. */
   account?: { globalRole?: string; grants: LifecycleGrant[] };
   option?: Pol02Option;
-  /** `lifecycleRevoke` off: account effects are listed as deferred, not run (CORE-6.B04). */
-  deferAccountEffects?: boolean;
 }
 
 export type LifecyclePlanResult =
@@ -102,7 +100,6 @@ export function planTransition(input: LifecycleInput): LifecyclePlanResult {
   if (input.from === input.to) return { ok: false, code: 'NO_CHANGE', allowed };
   if (!allowed.includes(input.to)) return { ok: false, code: 'INVALID_TRANSITION', allowed };
 
-  const deferred = input.deferAccountEffects ? { deferred: true } : {};
   const effects: StaffLifecycleEffect[] = [];
   const account = input.account;
 
@@ -116,18 +113,18 @@ export function planTransition(input: LifecycleInput): LifecyclePlanResult {
       const kept = account.grants.filter((g) => !isEmploymentGrant(g));
       for (const g of account.grants.filter(isEmploymentGrant)) effects.push({ kind: 'remove_staff_grant', schoolId: g.schoolId, role: g.role });
       for (const g of kept) effects.push({ kind: 'keep_grant', schoolId: g.schoolId, role: g.role, source: g.source });
-      effects.push({ kind: 'end_sessions', ...deferred });
-      if (input.option === 'B' || kept.length === 0) effects.push({ kind: 'disable_login', ...deferred });
-      if (account.globalRole === 'TenantAdmin') effects.push({ kind: 'demote_tenant_admin', ...deferred });
+      effects.push({ kind: 'end_sessions' });
+      if (input.option === 'B' || kept.length === 0) effects.push({ kind: 'disable_login' });
+      if (account.globalRole === 'TenantAdmin') effects.push({ kind: 'demote_tenant_admin' });
     }
   } else if (input.to === 'suspended') {
     if (account) {
-      effects.push({ kind: 'end_sessions', ...deferred });
-      effects.push({ kind: 'disable_login', ...deferred });
+      effects.push({ kind: 'end_sessions' });
+      effects.push({ kind: 'disable_login' });
     }
   } else if (input.to === 'active') {
     if (ENDED_EMPLOYMENT.has(input.from)) effects.push({ kind: 'clear_termination' });
-    if (account && (input.from === 'suspended' || ENDED_EMPLOYMENT.has(input.from))) effects.push({ kind: 'enable_login', ...deferred });
+    if (account && (input.from === 'suspended' || ENDED_EMPLOYMENT.has(input.from))) effects.push({ kind: 'enable_login' });
   }
 
   return {
@@ -216,7 +213,7 @@ export class StaffLifecycleService {
     const plan = await this.planFor(subject, dto, now);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     if (plan.scheduled) return this.schedule(client, subject, dto, plan, context, now);
-    // CORE-6.B04 — with lifecycleRevoke on, the account effects ride the status write.
+    // CORE-6.B04 — the account effects ride the status write.
     const accountItem = subject.account ? accountEffectsItem(context.tenantId, plan, subject.account.userId, context.userId) : undefined;
     if (accountItem && subject.account?.userId === context.userId) {
       throw new ConflictException({ code: 'SELF_LIFECYCLE_FORBIDDEN', message: 'Another TenantAdmin must change your own employment status' });
@@ -233,9 +230,8 @@ export class StaffLifecycleService {
   /**
    * CORE-6.B10 (LC-01; R3/R6) — finish what an ended employment implies for a
    * staff member who still has access: the transition table's effects for
-   * reaching the current status, dated today, with the account effects run
-   * whatever `lifecycleRevoke` says (the owner-reviewed repair list is the
-   * decision). The status and termination fields stay as they are; the write
+   * reaching the current status, dated today, account effects included. The
+   * status and termination fields stay as they are; the write
    * is conditioned on the status, with a history and a STAFF_LIFECYCLE_REPAIRED
    * audit row. Any other status is 409 STAFF_EMPLOYMENT_NOT_ENDED.
    */
@@ -518,7 +514,6 @@ export class StaffLifecycleService {
       assignments: subject.assignments,
       account: subject.account && { globalRole: subject.account.globalRole, grants: subject.account.grants },
       option: POL02_OPTION,
-      deferAccountEffects: (await flag('identity', 'lifecycleRevoke')) !== 'on',
     });
     if (result.ok === false) {
       throw new ConflictException({
