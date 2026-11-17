@@ -18,12 +18,14 @@ import {
   UpdateStudentDto,
   StudentResponseDto,
   StudentListItemDto,
+  StudentListItemLimitedDto,
   StudentProfileResponseDto,
   GuardianDto,
   GuardianListItemDto,
   EmergencyContactDto,
   MedicalInfoDto,
   StudentContactInfoDto,
+  STUDENT_SENSITIVE_LIST_FIELDS,
 } from '@aibrains/shared-types';
 import { v4 as uuid } from 'uuid';
 import { sanitizeField, sanitizeStringArray } from '../utils/sanitize';
@@ -111,6 +113,22 @@ export function studentEntityToListItemDto(entity: Student): StudentListItemDto 
     ...studentEntityToDto(entity),
     guardians: entity.guardians?.map(mapGuardianEntityToListItem),
   };
+}
+
+/** Roles whose student list leaves out medical, disability, programme and notes fields (POL-13, CORE-2.B03). */
+const LIMITED_LIST_ROLES = new Set(['Teacher']);
+
+/**
+ * The list item a caller with this scope role receives. A Teacher gets
+ * `StudentListItemLimitedDto` — the list item without the POL-13 fields; the
+ * profile, behind its own permission, still carries them.
+ */
+export function studentListItemForRole(entity: Student, role: string | undefined): StudentListItemDto | StudentListItemLimitedDto {
+  const item = studentEntityToListItemDto(entity);
+  if (!role || !LIMITED_LIST_ROLES.has(role)) return item;
+  const limited: Record<string, unknown> = { ...item };
+  for (const field of STUDENT_SENSITIVE_LIST_FIELDS) delete limited[field];
+  return limited as StudentListItemLimitedDto;
 }
 
 /**
