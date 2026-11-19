@@ -70,7 +70,8 @@ describe('core harness: academics table + student round-trip (DynamoDB Local)', 
     const ctx = { tenantId: TENANT, userId: 'op', role: 'TenantAdmin', jwtToken: 'jwt' } as never;
     const got = await svc.getStudent(studentId, ctx, SCHOOL);
     expect(got.studentId).toBe(studentId);
-    expect(got.guardians?.[0]).toMatchObject({ guardianId, hasPortalAccess: true });
+    // 5.B09: portal access is derived from a linked user; a stored flag without one reads back as missing.
+    expect(got.guardians?.[0]).toMatchObject({ guardianId, hasPortalAccess: false, linkStatus: 'missing' });
   });
 });
 
