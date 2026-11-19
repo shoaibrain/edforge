@@ -6,7 +6,7 @@
  */
 import 'reflect-metadata';
 import type { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { GetCommand, PutCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { GetCommand, PutCommand, TransactWriteCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../../../microservices/identity/src/common/services/dynamodb-client.service';
 import { RoleSyncService } from '../../../microservices/identity/src/roles/role-sync.service';
 import { UsersService } from '../../../microservices/identity/src/users/users.service';
@@ -48,6 +48,10 @@ describe('staff account effects (CORE-6.B04, DynamoDB Local + fake Cognito)', ()
     ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(doc);
     jest.spyOn(ddb, 'getSystemClient').mockReturnValue(doc);
+    // transactWrite builds its own task-role client; route it to DynamoDB Local too.
+    jest.spyOn(ddb, 'transactWrite').mockImplementation(async (_client, items) => {
+      await doc.send(new TransactWriteCommand({ TransactItems: items }));
+    });
     cognito = new FakeCognito().install();
     const roleSync = new RoleSyncService(ddb);
     const auth = new AuthService(ddb, noop as never, noop as never);
@@ -64,6 +68,8 @@ describe('staff account effects (CORE-6.B04, DynamoDB Local + fake Cognito)', ()
   });
 
   it('terminating: the role ends, the user is demoted, signed out and disabled', async () => {
+    // Another TenantAdmin, so the subject is not the last one (that demotion is refused).
+    await seed('staff-other-admin', 'other-admin@example.test');
     const user = await seed('staff-on', 'on@example.test');
     await lifecycle.execute('staff-on', { employmentStatus: 'terminated', effectiveDate: '2026-11-17' } as never, ctx);
     expect(cognito.users.get('on@example.test')!.enabled).toBe(false);
