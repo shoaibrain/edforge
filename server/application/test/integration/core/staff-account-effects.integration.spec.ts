@@ -68,6 +68,8 @@ describe('staff account effects (CORE-6.B04, DynamoDB Local + fake Cognito)', ()
   });
 
   it('terminating: the role ends, the user is demoted, signed out and disabled', async () => {
+    // Another TenantAdmin, so the subject is not the last one (that demotion is refused).
+    await seed('staff-other-admin', 'other-admin@example.test');
     const user = await seed('staff-on', 'on@example.test');
     await lifecycle.execute('staff-on', { employmentStatus: 'terminated', effectiveDate: '2026-11-17' } as never, ctx);
     expect(cognito.users.get('on@example.test')!.enabled).toBe(false);
