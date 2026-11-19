@@ -41,6 +41,10 @@ import {
   GradeLetter,
 } from '../common/entities/base.entity';
 import { GradeResponseDto, gradeEntityToDto } from '../common/mappers/grade.mapper';
+import { summarizeGradeOverview, type GradeOverviewResponse } from './grade-overview';
+import { hasScoredAssignment } from './grading-policy-math';
+
+export type { GradeOverviewResponse } from './grade-overview';
 
 export interface RecordAssignmentGradeDto {
   studentId: string;
@@ -96,51 +100,6 @@ export interface BulkRecordGradeDto {
   }[];
 }
 
-export interface GradeOverviewResponse {
-  totalStudentsGraded: number;
-  averageGpa: number;
-  averageGrade: number;
-  passRate: number;
-  atRiskCount: number;
-  gradeDistribution: { range: string; count: number }[];
-  coursePerformance: {
-    courseId: string;
-    courseName: string;
-    sectionCount: number;
-    studentCount: number;
-    avgGrade: number;
-    avgGpa: number;
-    passRate: number;
-  }[];
-  atRiskStudents: {
-    studentId: string;
-    studentName: string;
-    courseId: string;
-    courseName: string;
-    numericGrade: number;
-    letterGrade: string | null;
-  }[];
-  totalSections: number;
-  sectionsWithGrades: number;
-  assessmentBreakdown: {
-    formative: { count: number; avgScore: number };
-    summative: { count: number; avgScore: number };
-    unclassified: { count: number; avgScore: number };
-  };
-  gradingProgress: {
-    totalAssignmentEntries: number;
-    gradedEntries: number;
-    ungradedStubs: number;
-    completionRate: number;
-  };
-  categoryPerformance: {
-    categoryId: string;
-    categoryName: string;
-    assignmentCount: number;
-    avgScore: number;
-  }[];
-}
-
 // ============================================================================
 // Grade Overview Cache (120s TTL, keyed by tenantId:userId:schoolId:academicYearId)
 // ============================================================================
@@ -150,6 +109,7 @@ const GRADE_OVERVIEW_CACHE_TTL_MS = 120 * 1000;
 interface GradeOverviewCacheEntry {
   data: GradeOverviewResponse;
   cachedAt: number;
+  policyKey: string;
 }
 
 const gradeOverviewCache = new Map<string, GradeOverviewCacheEntry>();
@@ -853,11 +813,11 @@ export class GradesService {
     this.logger.debug(
       `getGradeOverview: entry, schoolId=${schoolId}, academicYearId=${academicYearId}`,
     );
-    // Check cache
+    const policy = await this.gradingPolicyService.getEffectiveGradeScale(schoolId, context);
+    const policyKey = JSON.stringify([policy.minimumPassingGrade, policy.roundingRule, policy.letterGrades]);
     const cacheKey = gradeOverviewCacheKey(context.tenantId, context.userId, schoolId, academicYearId);
     const cached = gradeOverviewCache.get(cacheKey);
-    if (cached && Date.now() - cached.cachedAt < GRADE_OVERVIEW_CACHE_TTL_MS) {
-      this.logger.debug(`Grade overview cache HIT for ${cacheKey}`);
+    if (cached?.policyKey === policyKey && Date.now() - cached.cachedAt < GRADE_OVERVIEW_CACHE_TTL_MS) {
       return cached.data;
     }
 
@@ -888,238 +848,16 @@ export class GradesService {
       undefined,
       500,
     );
-    const courseNameLookup = new Map<string, string>();
-    for (const section of sectionResult.items) {
-      if (section.courseName && !courseNameLookup.has(section.courseId)) {
-        courseNameLookup.set(section.courseId, section.courseName);
-      }
-    }
-
-    // Row-level security: filter by user's data scope
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
-    const scopedGrades = this.dataScopeService.filterByStudentScope(scope, result.items);
+    const allGrades = this.dataScopeService.filterByStudentScope(scope, result.items)
+      .filter(grade => grade.academicYearId === academicYearId);
+    const overview = summarizeGradeOverview(
+      allGrades,
+      sectionResult.items.filter(section => section.academicYearId === academicYearId),
+      policy,
+    );
 
-    // Filter by academicYearId in memory
-    const allGrades = scopedGrades.filter(g => g.academicYearId === academicYearId);
-
-    if (allGrades.length === 0) {
-      return {
-        totalStudentsGraded: 0,
-        averageGpa: 0,
-        averageGrade: 0,
-        passRate: 0,
-        atRiskCount: 0,
-        gradeDistribution: [
-          { range: 'A (90-100)', count: 0 },
-          { range: 'B (80-89)', count: 0 },
-          { range: 'C (70-79)', count: 0 },
-          { range: 'D (60-69)', count: 0 },
-          { range: 'F (0-59)', count: 0 },
-        ],
-        coursePerformance: [],
-        atRiskStudents: [],
-        totalSections: 0,
-        sectionsWithGrades: 0,
-        assessmentBreakdown: {
-          formative: { count: 0, avgScore: 0 },
-          summative: { count: 0, avgScore: 0 },
-          unclassified: { count: 0, avgScore: 0 },
-        },
-        gradingProgress: {
-          totalAssignmentEntries: 0,
-          gradedEntries: 0,
-          ungradedStubs: 0,
-          completionRate: 0,
-        },
-        categoryPerformance: [],
-      };
-    }
-
-    // Aggregate
-    const distribution = [
-      { range: 'A (90-100)', count: 0 },
-      { range: 'B (80-89)', count: 0 },
-      { range: 'C (70-79)', count: 0 },
-      { range: 'D (60-69)', count: 0 },
-      { range: 'F (0-59)', count: 0 },
-    ];
-    let totalGrade = 0;
-    let totalGpa = 0;
-    let gpaCount = 0;
-    let passCount = 0;
-    const atRiskStudents: GradeOverviewResponse['atRiskStudents'] = [];
-    const courseMap = new Map<string, {
-      courseId: string;
-      courseName: string;
-      sectionIds: Set<string>;
-      grades: number[];
-      gpas: number[];
-      passCount: number;
-    }>();
-    const sectionIds = new Set<string>();
-
-    for (const grade of allGrades) {
-      const pct = grade.numericGrade ?? 0;
-      totalGrade += pct;
-      if (grade.gpaPoints != null) {
-        totalGpa += grade.gpaPoints;
-        gpaCount++;
-      }
-      if (pct >= 60) passCount++;
-      if (grade.sectionId) sectionIds.add(grade.sectionId);
-
-      // Distribution
-      if (pct >= 90) distribution[0].count++;
-      else if (pct >= 80) distribution[1].count++;
-      else if (pct >= 70) distribution[2].count++;
-      else if (pct >= 60) distribution[3].count++;
-      else distribution[4].count++;
-
-      // At-risk (below 60%)
-      if (pct < 60) {
-        atRiskStudents.push({
-          studentId: grade.studentId,
-          studentName: grade.studentName || grade.studentId.slice(0, 8),
-          courseId: grade.courseId,
-          courseName: grade.courseName || courseNameLookup.get(grade.courseId) || grade.courseId,
-          numericGrade: pct,
-          letterGrade: grade.letterGrade ?? null,
-        });
-      }
-
-      // Course aggregation
-      const gpa = grade.gpaPoints ?? 0;
-      const existing = courseMap.get(grade.courseId);
-      if (existing) {
-        existing.grades.push(pct);
-        existing.gpas.push(gpa);
-        if (pct >= 60) existing.passCount++;
-        if (grade.sectionId) existing.sectionIds.add(grade.sectionId);
-      } else {
-        courseMap.set(grade.courseId, {
-          courseId: grade.courseId,
-          courseName: grade.courseName || courseNameLookup.get(grade.courseId) || grade.courseId,
-          sectionIds: new Set(grade.sectionId ? [grade.sectionId] : []),
-          grades: [pct],
-          gpas: [gpa],
-          passCount: pct >= 60 ? 1 : 0,
-        });
-      }
-    }
-
-    const coursePerformance = Array.from(courseMap.values())
-      .map(c => ({
-        courseId: c.courseId,
-        courseName: c.courseName,
-        sectionCount: c.sectionIds.size,
-        studentCount: c.grades.length,
-        avgGrade: c.grades.reduce((a, b) => a + b, 0) / c.grades.length,
-        avgGpa: c.gpas.reduce((a, b) => a + b, 0) / c.gpas.length,
-        passRate: (c.passCount / c.grades.length) * 100,
-      }))
-      .sort((a, b) => b.avgGrade - a.avgGrade);
-
-    // Assessment type breakdown (formative/summative/unclassified)
-    const assessmentAccum = {
-      formative: { count: 0, totalScore: 0 },
-      summative: { count: 0, totalScore: 0 },
-      unclassified: { count: 0, totalScore: 0 },
-    };
-    for (const grade of allGrades) {
-      for (const a of grade.assignments || []) {
-        if (a.earnedPoints === undefined || a.isExcused) continue;
-        const pct = a.possiblePoints > 0 ? (a.earnedPoints / a.possiblePoints) * 100 : 0;
-        const bucket = a.assessmentCategory || 'unclassified';
-        assessmentAccum[bucket].count++;
-        assessmentAccum[bucket].totalScore += pct;
-      }
-    }
-    const assessmentBreakdown = {
-      formative: {
-        count: assessmentAccum.formative.count,
-        avgScore: assessmentAccum.formative.count > 0
-          ? Math.round((assessmentAccum.formative.totalScore / assessmentAccum.formative.count) * 100) / 100
-          : 0,
-      },
-      summative: {
-        count: assessmentAccum.summative.count,
-        avgScore: assessmentAccum.summative.count > 0
-          ? Math.round((assessmentAccum.summative.totalScore / assessmentAccum.summative.count) * 100) / 100
-          : 0,
-      },
-      unclassified: {
-        count: assessmentAccum.unclassified.count,
-        avgScore: assessmentAccum.unclassified.count > 0
-          ? Math.round((assessmentAccum.unclassified.totalScore / assessmentAccum.unclassified.count) * 100) / 100
-          : 0,
-      },
-    };
-
-    // Grading progress — count scored vs stub assignment entries
-    let totalAssignmentEntries = 0;
-    let gradedEntries = 0;
-    let ungradedStubs = 0;
-    const categoryAccum = new Map<string, { categoryId: string; categoryName: string; count: number; totalPct: number }>();
-
-    for (const grade of allGrades) {
-      for (const a of grade.assignments || []) {
-        if (a.isExcused) continue;
-        totalAssignmentEntries++;
-        if (a.earnedPoints !== undefined) {
-          gradedEntries++;
-          // Category performance accumulation
-          const catId = a.categoryId || 'uncategorized';
-          const catName = a.assignmentType || catId;
-          const pct = a.possiblePoints > 0 ? (a.earnedPoints / a.possiblePoints) * 100 : 0;
-          const existing = categoryAccum.get(catId);
-          if (existing) {
-            existing.count++;
-            existing.totalPct += pct;
-          } else {
-            categoryAccum.set(catId, { categoryId: catId, categoryName: catName, count: 1, totalPct: pct });
-          }
-        } else {
-          ungradedStubs++;
-        }
-      }
-    }
-
-    const gradingProgress = {
-      totalAssignmentEntries,
-      gradedEntries,
-      ungradedStubs,
-      completionRate: totalAssignmentEntries > 0
-        ? Math.round((gradedEntries / totalAssignmentEntries) * 10000) / 100
-        : 0,
-    };
-
-    const categoryPerformance = Array.from(categoryAccum.values())
-      .map(c => ({
-        categoryId: c.categoryId,
-        categoryName: c.categoryName,
-        assignmentCount: c.count,
-        avgScore: Math.round((c.totalPct / c.count) * 100) / 100,
-      }))
-      .sort((a, b) => b.avgScore - a.avgScore);
-
-    const overview: GradeOverviewResponse = {
-      totalStudentsGraded: allGrades.length,
-      averageGpa: gpaCount > 0 ? totalGpa / gpaCount : 0,
-      averageGrade: totalGrade / allGrades.length,
-      passRate: (passCount / allGrades.length) * 100,
-      atRiskCount: atRiskStudents.length,
-      gradeDistribution: distribution,
-      coursePerformance,
-      atRiskStudents: atRiskStudents.sort((a, b) => a.numericGrade - b.numericGrade),
-      totalSections: sectionResult.items.filter(s => s.academicYearId === academicYearId).length,
-      sectionsWithGrades: sectionIds.size,
-      assessmentBreakdown,
-      gradingProgress,
-      categoryPerformance,
-    };
-
-    // Store in cache
-    gradeOverviewCache.set(cacheKey, { data: overview, cachedAt: Date.now() });
+    gradeOverviewCache.set(cacheKey, { data: overview, cachedAt: Date.now(), policyKey });
 
     this.logger.debug(
       `getGradeOverview: completed, schoolId=${schoolId}, totalStudentsGraded=${overview.totalStudentsGraded}, courseCount=${overview.coursePerformance.length}, atRiskCount=${overview.atRiskCount}`,
@@ -1165,7 +903,7 @@ export class GradesService {
     }
 
     // If no assignments have actual scores (all stubs), return without calculating
-    const hasScored = gradable.some(a => a.earnedPoints !== undefined || a.isMissing);
+    const hasScored = gradable.some(hasScoredAssignment);
     if (!hasScored) {
       return {
         numericGrade: 0,
