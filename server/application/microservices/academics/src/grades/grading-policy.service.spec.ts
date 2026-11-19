@@ -402,6 +402,31 @@ describe('GradingPolicyService', () => {
   // ------------------------------------------
   // getDefaultPolicyEntity
   // ------------------------------------------
+  describe('getEffectiveGradeScale', () => {
+    it('finds the saved school default after an empty filtered page without seeding', async () => {
+      const mockPolicy = makeMockPolicy();
+      const startKey = { entityKey: 'GRADEPOLICY#first-page' };
+      mockDynamoDBClient.queryGSI
+        .mockResolvedValueOnce({ items: [], hasMore: true, lastEvaluatedKey: Buffer.from(JSON.stringify(startKey)).toString('base64') })
+        .mockResolvedValueOnce({ items: [mockPolicy], hasMore: false });
+      await expect(service.getEffectiveGradeScale('school-001', mockContext)).resolves.toBe(mockPolicy);
+      expect(mockDynamoDBClient.queryGSI.mock.calls[1][10]).toEqual(startKey);
+      expect(mockDynamoDBClient.putItem).not.toHaveBeenCalled();
+    });
+
+    it('uses the existing archetype fallback without writing a policy from the overview read', async () => {
+      mockDynamoDBClient.queryGSI.mockResolvedValueOnce({ items: [], hasMore: false });
+      (service as any).getTenantMetadataReader = () => ({
+        getArchetype: jest.fn().mockResolvedValue('PABSON'),
+      });
+
+      const scale = await service.getEffectiveGradeScale('school-001', mockContext);
+      expect(scale.minimumPassingGrade).toBe(35);
+      expect(scale.letterGrades).toContainEqual(expect.objectContaining({ letter: 'NG', isTerminalFail: true }));
+      expect(mockDynamoDBClient.putItem).not.toHaveBeenCalled();
+    });
+  });
+
   describe('getDefaultPolicyEntity', () => {
     it('should return the default policy for a school', async () => {
       mockDynamoDBClient.queryGSI.mockResolvedValue({

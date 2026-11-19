@@ -6,7 +6,9 @@ import { BatchWriteCommand } from '@aws-sdk/lib-dynamodb';
 import request = require('supertest');
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { OpaqueCursorInterceptor } from '@app/common-utils';
+import { gradeOverviewResponseSchema } from '@aibrains/shared-types';
 import { PermissionGuard } from '../../microservices/academics/src/common/guards/permission.guard';
+import { createGradingPolicyEntity } from '../../microservices/academics/src/common/entities/grading-policy.entity';
 import { createGradeEntity } from '../../microservices/academics/src/common/entities/grade.entity';
 import { DynamoDBClientService } from '../../microservices/academics/src/common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../../microservices/academics/src/common/services/academics-events.service';
@@ -16,7 +18,7 @@ import { GradesController } from '../../microservices/academics/src/grades/grade
 import { GradesService } from '../../microservices/academics/src/grades/grades.service';
 import { createCoreTable, deleteCoreTable, documentClient, localDynamoDB, uniqueTableName } from './core/tables';
 
-describe('complete section gradebook (DynamoDB Local)', () => {
+describe('academics gradebook reads (DynamoDB Local)', () => {
   const table = uniqueTableName('gradebook');
   const tenant = randomUUID();
   const raw = localDynamoDB();
@@ -45,12 +47,13 @@ describe('complete section gradebook (DynamoDB Local)', () => {
       providers: [
         GradesService,
         { provide: DynamoDBClientService, useValue: ddb },
-        { provide: GradingPolicyService, useValue: {} },
+        GradingPolicyService,
         { provide: AcademicsEventsService, useValue: {
           publishGradeFinalized: async () => undefined, publishGradeBulkFinalized: async () => undefined,
         } },
         { provide: DataScopeService, useValue: {
           resolveScope: async () => ({ type: 'school' }), isSectionInScope: () => true, isStudentInScope: () => true,
+          filterByStudentScope: (_scope, rows) => rows,
         } },
       ],
     }).overrideGuard(JwtAuthGuard).useValue({ canActivate: () => true })
@@ -64,9 +67,22 @@ describe('complete section gradebook (DynamoDB Local)', () => {
     await app.init();
 
     // The index sorts by course and term. All first 500 evaluated rows belong to a different section.
+    const policies = Array.from({ length: 501 }, (_, index) => createGradingPolicyEntity(tenant, `policy-${index}`, 'school', {
+      policyName: index === 500 ? 'Z default' : `A policy ${index}`,
+      isDefault: index === 500, minimumPassingGrade: 35, roundingRule: 'nearest', gpaScale: '4.0',
+      categoryWeights: [], createdBy: 'fixture',
+      letterGrades: [
+        { letter: 'D+', minPercentage: 35, maxPercentage: 100, gpaPoints: 2, isPassing: true },
+        { letter: 'E', minPercentage: 0, maxPercentage: 34.99, gpaPoints: 0, isPassing: false },
+      ],
+    }));
     const rows = [
+      ...policies,
       ...Array.from({ length: 501 }, (_, i) => grade('other-' + i, 'other', 'a')),
-      grade('first', 'target', 'b'), grade('second', 'target', 'c'), grade('old', 'target', 'd', 'old-term'),
+      { ...grade('first', 'target', 'b'), numericGrade: 40 },
+      { ...grade('second', 'target', 'c'), numericGrade: 0, assignments: [] },
+      { ...grade('first', 'other', 'e'), numericGrade: 20 },
+      grade('old', 'target', 'd', 'old-term'),
     ];
     for (let i = 0; i < rows.length; i += 25) {
       const requests = rows.slice(i, i + 25).map(Item => ({ PutRequest: { Item } }));
@@ -113,7 +129,24 @@ describe('complete section gradebook (DynamoDB Local)', () => {
     const allTerms = await http.get(route).query({ schoolId: 'school' }).expect(200);
     expect(allTerms.body.map(g => g.isFinal)).toEqual([true, true, false]);
     const other = await http.get(route.replace('target', 'other')).query(filters).expect(200);
-    expect(other.body).toHaveLength(501);
+    expect(other.body).toHaveLength(502);
     expect(other.body.every(g => !g.isFinal)).toBe(true);
   });
+  it('uses the later-page default and sends one at-risk student with every scored course', async () => {
+    const response = await request(app.getHttpServer()).get('/academics/grades/overview')
+      .query({ schoolId: 'school', academicYearId: 'year' }).expect(200);
+    expect(gradeOverviewResponseSchema.parse(response.body)).toMatchObject({
+      totalStudentsGraded: 1,
+      averageGrade: 30,
+      atRiskCount: 1,
+      gradeDistribution: [{ range: 'D+ (35-100)', count: 0 }, { range: 'E (0-34.99)', count: 1 }],
+      atRiskStudents: [{
+        studentId: 'first', courseId: 'e', courses: [
+          { courseId: 'b', numericGrade: 40, isPassing: true },
+          { courseId: 'e', numericGrade: 20, isPassing: false },
+        ],
+      }],
+    });
+  });
+
 });

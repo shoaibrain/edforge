@@ -38,6 +38,7 @@ const mockEventsService = {
 
 const mockGradingPolicyService = {
   getDefaultPolicyEntity: jest.fn(),
+  getEffectiveGradeScale: jest.fn(),
 };
 
 const mockDataScopeService = {
@@ -45,6 +46,7 @@ const mockDataScopeService = {
   isStudentInScope: jest.fn().mockReturnValue(true),
   checkStudentInScope: jest.fn().mockResolvedValue(true),
   isSectionInScope: jest.fn().mockReturnValue(true),
+  filterByStudentScope: jest.fn().mockImplementation((_scope, items) => items),
 };
 
 // ============================================
@@ -471,6 +473,97 @@ describe('GradesService', () => {
       await expect(service.listSectionGrades('other', 'school-001', mockContext, undefined, { limit: 1 }))
         .resolves.toEqual({ items: [], hasMore: false });
       expect(mockDynamoDBClient.queryGSI).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getGradeOverview', () => {
+    const bands = [
+      { letter: 'A' as const, minPercentage: 80, maxPercentage: 100, gpaPoints: 4, isPassing: true },
+      { letter: 'D+' as const, minPercentage: 35, maxPercentage: 79.99, gpaPoints: 2, isPassing: true },
+      { letter: 'E' as const, minPercentage: 0, maxPercentage: 34.99, gpaPoints: 0, isPassing: false },
+      { letter: 'NG' as const, minPercentage: 0, maxPercentage: 0, gpaPoints: 0, isPassing: false, isTerminalFail: true },
+    ];
+    const scale = { letterGrades: bands, minimumPassingGrade: 35, roundingRule: 'nearest' };
+    const mark: AssignmentGrade = {
+      assignmentId: 'assignment', assignmentName: 'Quiz', assignmentType: 'quiz',
+      possiblePoints: 100, earnedPoints: 45, assessmentCategory: 'formative',
+    };
+
+    beforeEach(() => mockGradingPolicyService.getEffectiveGradeScale.mockResolvedValue(scale));
+
+    function schoolRead(grades: Grade[]) {
+      mockDynamoDBClient.queryGSI
+        .mockResolvedValueOnce({ items: grades })
+        .mockResolvedValueOnce({ items: [{ sectionId: 'section-001', academicYearId: 'year-001', courseId: 'course-001', courseName: 'Mathematics' }] });
+    }
+
+    it('counts unique students across repeated term records and all courses, excluding blanks and excused marks', async () => {
+      schoolRead([
+        makeMockGrade({ studentId: 'learner-a', numericGrade: 45, gpaPoints: 2, assignments: [mark], sectionId: 'section-001' }),
+        makeMockGrade({ studentId: 'learner-a', numericGrade: 65, gpaPoints: 4, assignments: [{ ...mark, earnedPoints: 65 }], termId: 'other-term' }),
+        makeMockGrade({ studentId: 'learner-a', numericGrade: 85, gpaPoints: 4, assignments: [{ ...mark, earnedPoints: 85 }], courseId: 'course-002' }),
+        makeMockGrade({ studentId: 'learner-b', numericGrade: 0, gpaPoints: 0, assignments: [{ ...mark, earnedPoints: undefined, isMissing: true }] }),
+        makeMockGrade({ studentId: 'learner-b', numericGrade: 20, gpaPoints: 1, assignments: [{ ...mark, earnedPoints: 20 }], courseId: 'course-002' }),
+        makeMockGrade({ studentId: 'blank', numericGrade: 0, gpaPoints: 0, assignments: [{ ...mark, earnedPoints: undefined }] }),
+        makeMockGrade({ studentId: 'excused', numericGrade: 0, gpaPoints: 0, assignments: [{ ...mark, isExcused: true }] }),
+        makeMockGrade({ studentId: 'other-year', numericGrade: 0, assignments: [], academicYearId: 'year-002' }),
+      ]);
+
+      const overview = await service.getGradeOverview('summary-school', 'year-001', mockContext);
+
+      expect(overview).toMatchObject({
+        totalStudentsGraded: 2, passRate: 50, atRiskCount: 1, averageGrade: 40, averageGpa: 2,
+        totalSections: 1, sectionsWithGrades: 1,
+        atRiskStudents: [{
+          studentId: 'learner-b', courseId: 'course-001', courseName: 'Mathematics', numericGrade: 0, letterGrade: 'E',
+          courses: [
+            { courseId: 'course-001', numericGrade: 0, isPassing: false },
+            { courseId: 'course-002', numericGrade: 20, isPassing: false },
+          ],
+        }],
+        gradeDistribution: [
+          { range: 'A (80-100)', count: 0 },
+          { range: 'D+ (35-79.99)', count: 1 },
+          { range: 'E (0-34.99)', count: 1 },
+          { range: 'NG', count: 0 },
+        ],
+        gradingProgress: { totalAssignmentEntries: 6, gradedEntries: 5, ungradedStubs: 1 },
+        assessmentBreakdown: { formative: { count: 5, avgScore: 43 } },
+      });
+      expect(overview.coursePerformance.find(course => course.courseId === 'course-001'))
+        .toMatchObject({ studentCount: 2, avgGrade: 27.5, avgGpa: 1.5, passRate: 50 });
+    });
+
+    it('recomputes immediately after a policy change and keeps explicit terminal failures', async () => {
+      const grades = [
+        makeMockGrade({ studentId: 'boundary', numericGrade: 34.995, assignments: undefined }),
+        makeMockGrade({ studentId: 'terminal', numericGrade: 85, letterGrade: 'NG', assignments: undefined }),
+      ];
+      schoolRead(grades);
+      const first = await service.getGradeOverview('policy-edit', 'year-001', mockContext);
+      expect(first.passRate).toBe(50);
+      expect(first.atRiskStudents.map(student => student.letterGrade)).toEqual(['NG']);
+      expect(first.gradeDistribution.find(bucket => bucket.range === 'NG')?.count).toBe(1);
+
+      mockGradingPolicyService.getEffectiveGradeScale.mockResolvedValue({ ...scale, minimumPassingGrade: 40 });
+      schoolRead(grades);
+      const changed = await service.getGradeOverview('policy-edit', 'year-001', mockContext);
+      expect(changed.passRate).toBe(0);
+      expect(changed.atRiskStudents.map(student => student.studentId)).toEqual(['boundary', 'terminal']);
+    });
+
+    it('returns the configured buckets and finite zero metrics when scope contains only a placeholder', async () => {
+      const placeholder = makeMockGrade({ numericGrade: 0, assignments: [] });
+      mockDataScopeService.filterByStudentScope.mockReturnValueOnce([placeholder]);
+      schoolRead([placeholder, makeMockGrade({ numericGrade: 90, assignments: [mark] })]);
+
+      const overview = await service.getGradeOverview('blank-school', 'year-001', mockContext);
+
+      expect(overview).toMatchObject({
+        totalStudentsGraded: 0, averageGrade: 0, averageGpa: 0, passRate: 0, atRiskCount: 0,
+        sectionsWithGrades: 0, coursePerformance: [], atRiskStudents: [],
+      });
+      expect(overview.gradeDistribution.map(bucket => bucket.count)).toEqual([0, 0, 0, 0]);
     });
   });
 
