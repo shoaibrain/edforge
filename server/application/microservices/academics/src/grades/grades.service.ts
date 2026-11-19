@@ -16,6 +16,7 @@ import {
   ConflictException,
   ForbiddenException,
 } from '@nestjs/common';
+import { decodeKey, encodeKey, gsiItemKey, gsiKeyNames, queryEveryPage, queryMatches, type DynamoKey } from '@app/common-utils';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -35,6 +36,7 @@ import { GradingPolicyEntity } from '../common/entities/grading-policy.entity';
 import {
   EntityKeyBuilder,
   GSIKeyBuilder,
+  PaginatedResult,
   RequestContext,
   GradeLetter,
 } from '../common/entities/base.entity';
@@ -566,36 +568,58 @@ export class GradesService {
     context: RequestContext,
     termId?: string,
   ): Promise<GradeResponseDto[]> {
-    this.logger.debug(
-      `getSectionGrades: entry, sectionId=${sectionId}, schoolId=${schoolId}, termId=${termId}`,
-    );
-    // Row-level security: verify section is in user's data scope
+    const result = await this.listSectionGrades(sectionId, schoolId, context, termId);
+    return result.items;
+  }
+
+  async listSectionGrades(
+    sectionId: string,
+    schoolId: string,
+    context: RequestContext,
+    termId?: string,
+    pagination?: { limit: number; cursor?: string },
+  ): Promise<PaginatedResult<GradeResponseDto>> {
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
     if (!this.dataScopeService.isSectionInScope(scope, sectionId)) {
-      return []; // Teacher not assigned to this section — return empty
+      return { items: [], hasMore: false };
     }
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const partition = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+    const read = async (startKey: DynamoKey | undefined, limit: number) => {
+      const result = await this.dynamoDBClient.queryGSI<Grade>(
+        client, 'GSI1', partition, 'GRADE#', 'begins_with',
+        termId ? 'sectionId = :section AND termId = :term' : 'sectionId = :section',
+        termId ? { ':section': sectionId, ':term': termId } : { ':section': sectionId },
+        undefined, limit, true, startKey,
+      );
+      return { items: result.items, lastEvaluatedKey: decodeKey(result.lastEvaluatedKey) };
+    };
 
-    // Query GSI1 for grades in this school, filtered by sectionId
-    const result = await this.dynamoDBClient.queryGSI<Grade>(
-      client,
-      'GSI1',
-      GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-      'GRADE#',
-      'begins_with',
-      'sectionId = :sectionId',
-      { ':sectionId': sectionId },
-      undefined,
-      500,
-    );
-
-    // Filter by termId in memory if provided (GSI1SK contains courseId#termId)
-    const filtered = termId
-      ? result.items.filter(g => g.termId === termId)
-      : result.items;
-
-    const dtos = filtered.map(gradeEntityToDto);
+    let grades: Grade[];
+    let metadata: Omit<PaginatedResult<GradeResponseDto>, 'items'> = { hasMore: false };
+    if (pagination) {
+      const filters = { sectionId, termId: termId ?? '' };
+      const key = decodeKey(pagination.cursor, {
+        keys: [...gsiKeyNames('GSI1'), 'sectionId', 'termId'],
+        expected: { tenantId: context.tenantId, gsi1pk: partition, ...filters },
+      });
+      const page = await queryMatches<Grade>({
+        read,
+        keyOf: grade => gsiItemKey('GSI1', grade),
+        startKey: key && gsiItemKey('GSI1', key),
+        limit: pagination.limit,
+      });
+      grades = page.items;
+      metadata = {
+        hasMore: page.hasMore,
+        partial: page.partial,
+        lastEvaluatedKey: encodeKey(page.lastEvaluatedKey && { ...page.lastEvaluatedKey, ...filters }),
+      };
+    } else {
+      grades = await queryEveryPage(read);
+    }
+    const dtos = grades.map(gradeEntityToDto);
 
     // Backfill null letterGrade/gpaPoints from numericGrade for stale data
     // (matches the same logic in getStudentGrades)
@@ -615,7 +639,7 @@ export class GradesService {
       `getSectionGrades: resultCount=${dtos.length}, sectionId=${sectionId}, schoolId=${schoolId}`,
     );
 
-    return dtos;
+    return { items: dtos, ...metadata };
   }
 
   /**

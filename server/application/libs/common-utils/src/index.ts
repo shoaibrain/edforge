@@ -6,6 +6,7 @@ export * from './pagination.dto';
 export * from './runtime';
 export * from './run-lease';
 export * from './query-matches';
+export * from './query-pages';
 export * from './runtime-flags';
 export * from './flag-enforcement';
 export * from './iam-metrics';

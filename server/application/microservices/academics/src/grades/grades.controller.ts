@@ -19,6 +19,7 @@ import {
   BadRequestException,
   Logger,
 } from '@nestjs/common';
+import type { PaginatedResult } from '../common/entities/base.entity';
 import { Request } from 'express';
 import {
   GradesService,
@@ -127,9 +128,18 @@ export class GradesController {
     @Query('termId') termId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<GradeResponseDto[]> {
+    @Query('limit') limit?: string,
+    @Query('cursor') cursor?: string,
+  ): Promise<GradeResponseDto[] | PaginatedResult<GradeResponseDto>> {
     this.logger.log(`GET /academics/grades/section/${sectionId} — schoolId=${schoolId} termId=${termId || '[none]'}`);
     const context = this.buildContext(tenant, req);
+    if (limit !== undefined || cursor !== undefined) {
+      const pageSize = limit === undefined ? 50 : Number(limit);
+      if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 500) {
+        throw new BadRequestException('limit must be an integer between 1 and 500');
+      }
+      return this.gradesService.listSectionGrades(sectionId, schoolId, context, termId || undefined, { limit: pageSize, cursor });
+    }
     return this.gradesService.getSectionGrades(sectionId, schoolId, context, termId || undefined);
   }
 
