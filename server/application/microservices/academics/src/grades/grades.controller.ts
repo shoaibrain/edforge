@@ -96,7 +96,7 @@ export class GradesController {
 
   /**
    * Get aggregated grade overview for a school
-   * GET /academics/grades/overview?schoolId=xxx&academicYearId=xxx
+   * GET /academics/grades/overview?schoolId=xxx&academicYearId=xxx&termId=xxx
    */
   @Get('overview')
   @UseGuards(PermissionGuard)
@@ -106,13 +106,17 @@ export class GradesController {
     @Query('academicYearId') academicYearId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
+    @Query('termId') termId?: string,
   ): Promise<GradeOverviewResponse> {
     this.logger.log(`GET /academics/grades/overview — schoolId=${schoolId} academicYearId=${academicYearId}`);
     if (!schoolId || !academicYearId) {
       throw new BadRequestException('schoolId and academicYearId are required');
     }
+    if (termId !== undefined && (typeof termId !== 'string' || !termId.trim())) {
+      throw new BadRequestException('termId must be a non-empty string');
+    }
     const context = this.buildContext(tenant, req);
-    return this.gradesService.getGradeOverview(schoolId, academicYearId, context);
+    return this.gradesService.getGradeOverview(schoolId, academicYearId, context, termId?.trim());
   }
 
   /**

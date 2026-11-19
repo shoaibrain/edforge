@@ -9,6 +9,7 @@ import { OpaqueCursorInterceptor } from '@app/common-utils';
 import { gradeOverviewResponseSchema } from '@aibrains/shared-types';
 import { PermissionGuard } from '../../microservices/academics/src/common/guards/permission.guard';
 import { createGradingPolicyEntity } from '../../microservices/academics/src/common/entities/grading-policy.entity';
+import { createSectionEntity } from '../../microservices/academics/src/common/entities/course.entity';
 import { createGradeEntity } from '../../microservices/academics/src/common/entities/grade.entity';
 import { DynamoDBClientService } from '../../microservices/academics/src/common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../../microservices/academics/src/common/services/academics-events.service';
@@ -29,10 +30,22 @@ describe('academics gradebook reads (DynamoDB Local)', () => {
   const filters = { schoolId: 'school', termId: 'term' };
   let app: INestApplication;
 
-  function grade(student: string, section: string, course: string, term = 'term') {
-    return createGradeEntity(tenant, randomUUID(), student, 'school', course, term, 'year', {
-      sectionId: section, teacherId: 'teacher', isFinal: false, version: 1,
-      createdAt: '2026-01-01', updatedAt: '2026-01-01', createdBy: 'fixture', updatedBy: 'fixture',
+  const audit = { version: 1, createdAt: '2026-01-01', updatedAt: '2026-01-01', createdBy: 'fixture', updatedBy: 'fixture' };
+  const overviewSchool = 'overview-school';
+
+  function grade(
+    student: string, section: string, course: string, term = 'term',
+    schoolId = 'school', year = 'year',
+  ) {
+    return createGradeEntity(tenant, randomUUID(), student, schoolId, course, term, year, {
+      ...audit, sectionId: section, teacherId: 'teacher', isFinal: false,
+    });
+  }
+
+  function overviewSection(sectionId: string, courseId: string, courseName: string, academicYearId: string, termId?: string) {
+    return createSectionEntity(tenant, sectionId, overviewSchool, {
+      ...audit, courseId, courseName, academicYearId, termId, sectionNumber: sectionId,
+      primaryTeacherId: 'teacher', maxEnrollment: 30, currentEnrollment: 1, isActive: true,
     });
   }
 
@@ -76,8 +89,24 @@ describe('academics gradebook reads (DynamoDB Local)', () => {
         { letter: 'E', minPercentage: 0, maxPercentage: 34.99, gpaPoints: 0, isPassing: false },
       ],
     }));
+    const overviewPolicy = createGradingPolicyEntity(tenant, 'overview-policy', overviewSchool, {
+      ...policies[500], policyName: 'Overview policy',
+    });
     const rows = [
       ...policies,
+      overviewPolicy,
+      // These earlier grade pages are filtered out of both term and year summaries.
+      ...Array.from({ length: 2001 }, (_, i) => ({
+        ...grade('prior-grade-' + i, 'prior-section', 'a', 'term-one', overviewSchool, 'previous-year'),
+        numericGrade: 100,
+      })),
+      { ...grade('term-one-student', 'one-section', 'b', 'term-one', overviewSchool), numericGrade: 40 },
+      { ...grade('term-two-student', 'two-section', 'c', 'term-two', overviewSchool), numericGrade: 20 },
+      ...Array.from({ length: 501 }, (_, i) =>
+        overviewSection('prior-section-' + i, 'a', 'Previous year', 'previous-year', 'term-one')),
+      overviewSection('one-section', 'b', 'Mathematics', 'year', 'term-one'),
+      overviewSection('two-section', 'c', 'Science', 'year', 'term-two'),
+      overviewSection('yearlong-section', 'd', 'Yearlong seminar', 'year'),
       ...Array.from({ length: 501 }, (_, i) => grade('other-' + i, 'other', 'a')),
       { ...grade('first', 'target', 'b'), numericGrade: 40 },
       { ...grade('second', 'target', 'c'), numericGrade: 0, assignments: [] },
@@ -149,4 +178,31 @@ describe('academics gradebook reads (DynamoDB Local)', () => {
     });
   });
 
+  it('reads beyond 2,000 filtered grade rows and 500 sections, with distinct summaries for each term and the year', async () => {
+    const http = request(app.getHttpServer());
+    const overview = '/academics/grades/overview';
+    const query = { schoolId: overviewSchool, academicYearId: 'year' };
+    const first = await http.get(overview).query({ ...query, termId: 'term-one' }).expect(200);
+    expect(first.body).toMatchObject({
+      totalStudentsGraded: 1, averageGrade: 40, passRate: 100, atRiskCount: 0, totalSections: 2, sectionsWithGrades: 1,
+      coursePerformance: [{ courseId: 'b', courseName: 'Mathematics' }],
+    });
+
+    const second = await http.get(overview).query({ ...query, termId: 'term-two' }).expect(200);
+    expect(second.body).toMatchObject({
+      totalStudentsGraded: 1, averageGrade: 20, passRate: 0, atRiskCount: 1, totalSections: 2, sectionsWithGrades: 1,
+      coursePerformance: [{ courseId: 'c', courseName: 'Science' }],
+    });
+
+    const year = await http.get(overview).query(query).expect(200);
+    expect(year.body).toMatchObject({
+      totalStudentsGraded: 2, averageGrade: 30, passRate: 50, atRiskCount: 1, totalSections: 3, sectionsWithGrades: 2,
+    });
+    const noMatches = await http.get(overview).query({ ...query, termId: 'another-term' }).expect(200);
+    expect(noMatches.body).toMatchObject({ totalStudentsGraded: 0, totalSections: 1 });
+    const repeated = await http.get(overview).query({ ...query, termId: 'term-one' }).expect(200);
+    expect(repeated.body).toEqual(first.body);
+    await http.get(overview).query({ ...query, termId: '' }).expect(400);
+    await http.get(overview).query({ ...query, termId: ['term-one', 'term-two'] }).expect(400);
+  });
 });
