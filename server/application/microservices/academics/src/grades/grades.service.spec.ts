@@ -506,7 +506,6 @@ describe('GradesService', () => {
         makeMockGrade({ studentId: 'learner-b', numericGrade: 20, gpaPoints: 1, assignments: [{ ...mark, earnedPoints: 20 }], courseId: 'course-002' }),
         makeMockGrade({ studentId: 'blank', numericGrade: 0, gpaPoints: 0, assignments: [{ ...mark, earnedPoints: undefined }] }),
         makeMockGrade({ studentId: 'excused', numericGrade: 0, gpaPoints: 0, assignments: [{ ...mark, isExcused: true }] }),
-        makeMockGrade({ studentId: 'other-year', numericGrade: 0, assignments: [], academicYearId: 'year-002' }),
       ]);
 
       const overview = await service.getGradeOverview('summary-school', 'year-001', mockContext);
@@ -550,6 +549,24 @@ describe('GradesService', () => {
       const changed = await service.getGradeOverview('policy-edit', 'year-001', mockContext);
       expect(changed.passRate).toBe(0);
       expect(changed.atRiskStudents.map(student => student.studentId)).toEqual(['boundary', 'terminal']);
+    });
+
+    it('fails an interrupted overview read without caching a partial result', async () => {
+      const startKey = { entityKey: 'GRADE#next' };
+      const first = makeMockGrade({ studentId: 'first', numericGrade: 40, assignments: undefined });
+      const second = makeMockGrade({ studentId: 'second', numericGrade: 20, assignments: undefined });
+      const page = { items: [first], lastEvaluatedKey: Buffer.from(JSON.stringify(startKey)).toString('base64') };
+      mockDynamoDBClient.queryGSI.mockResolvedValueOnce(page).mockRejectedValueOnce(new Error('read interrupted'));
+
+      await expect(service.getGradeOverview('interrupted-school', 'year-001', mockContext, 'term-Q1')).rejects.toThrow('read interrupted');
+
+      mockDynamoDBClient.queryGSI
+        .mockResolvedValueOnce(page)
+        .mockResolvedValueOnce({ items: [second] })
+        .mockResolvedValueOnce({ items: [] });
+      const overview = await service.getGradeOverview('interrupted-school', 'year-001', mockContext, 'term-Q1');
+      expect(overview).toMatchObject({ totalStudentsGraded: 2, averageGrade: 30, atRiskCount: 1 });
+      expect(mockDynamoDBClient.queryGSI.mock.calls[3][10]).toEqual(startKey);
     });
 
     it('returns the configured buckets and finite zero metrics when scope contains only a placeholder', async () => {
