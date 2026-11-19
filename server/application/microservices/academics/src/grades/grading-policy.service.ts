@@ -13,6 +13,7 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { v4 as uuid, v5 as uuidv5 } from 'uuid';
+import type { ZodType } from 'zod';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { decodeKey, forEachQueryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -38,6 +39,8 @@ import {
 import { resolveArchetypeOrDegrade } from '../common/services/resolve-archetype';
 import {
   getArchetypeDefaults,
+  createGradingPolicySchema,
+  updateGradingPolicySchema,
   type ArchetypeDefaults,
   type GradingSchemeType,
   type DivisionBand,
@@ -62,6 +65,8 @@ export interface CreateGradingPolicyDto {
   policyName: string;
   description?: string;
   gpaScale: '4.0' | '5.0';
+  schemeType?: GradingSchemeType;
+  divisions?: DivisionBand[];
   letterGrades: LetterGradeEntry[];
   categoryWeights: CategoryWeight[];
   dropLowestScores?: { categoryId: string; count: number }[];
@@ -74,6 +79,8 @@ export interface UpdateGradingPolicyDto {
   policyName?: string;
   description?: string;
   gpaScale?: '4.0' | '5.0';
+  schemeType?: GradingSchemeType;
+  divisions?: DivisionBand[];
   letterGrades?: LetterGradeEntry[];
   categoryWeights?: CategoryWeight[];
   dropLowestScores?: { categoryId: string; count: number }[];
@@ -81,6 +88,24 @@ export interface UpdateGradingPolicyDto {
   minimumPassingGrade?: number;
   isDefault?: boolean;
   isActive?: boolean;
+}
+
+const schemeFields = { gpaScale: true, schemeType: true, divisions: true } as const;
+const createSchemeSchema = createGradingPolicySchema.pick(schemeFields);
+const updateSchemeSchema = updateGradingPolicySchema.pick(schemeFields);
+
+function parsePolicyScheme<T>(schema: ZodType<T>, input: unknown): T {
+  const parsed = schema.safeParse(input);
+  if (parsed.success === false) {
+    const errors = parsed.error.issues.map(({ path, message, code }) => ({ path, message, code }));
+    throw new BadRequestException({
+      code: 'INVALID_GRADING_POLICY_FIELDS',
+      message: 'Check the grading policy fields',
+      errors,
+      meta: { fields: errors.map(({ path, message }) => ({ field: path.join('.') || 'body', message })) },
+    });
+  }
+  return parsed.data;
 }
 
 /**
@@ -110,6 +135,7 @@ export class GradingPolicyService {
     dto: CreateGradingPolicyDto,
     context: RequestContext,
   ): Promise<GradingPolicyResponseDto> {
+    const scheme = parsePolicyScheme(createSchemeSchema, dto);
     this.logger.debug(
       `createGradingPolicy: entry, schoolId=${dto.schoolId}, isDefault=${dto.isDefault ?? false}, scaleEntries=${dto.letterGrades?.length ?? 0}, categoryWeights=${dto.categoryWeights?.length ?? 0}`,
     );
@@ -136,7 +162,9 @@ export class GradingPolicyService {
       {
         policyName: dto.policyName,
         description: dto.description,
-        gpaScale: dto.gpaScale,
+        gpaScale: scheme.gpaScale,
+        schemeType: scheme.schemeType,
+        divisions: scheme.divisions,
         letterGrades: dto.letterGrades,
         categoryWeights: dto.categoryWeights,
         dropLowestScores: dto.dropLowestScores,
@@ -540,6 +568,7 @@ export class GradingPolicyService {
     dto: UpdateGradingPolicyDto,
     context: RequestContext,
   ): Promise<GradingPolicyResponseDto> {
+    const changes = { ...dto, ...parsePolicyScheme(updateSchemeSchema, dto) };
     this.logger.debug(
       `updateGradingPolicy: entry, policyId=${policyId}, schoolId=${schoolId}, updatedFields=${Object.keys(dto).join(',')}`,
     );
@@ -587,6 +616,9 @@ export class GradingPolicyService {
     const fields: Array<{ key: keyof UpdateGradingPolicyDto; attr?: string }> = [
       { key: 'policyName' },
       { key: 'description' },
+      { key: 'gpaScale' },
+      { key: 'schemeType' },
+      { key: 'divisions' },
       { key: 'letterGrades' },
       { key: 'categoryWeights' },
       { key: 'dropLowestScores' },
@@ -597,7 +629,7 @@ export class GradingPolicyService {
     ];
 
     for (const field of fields) {
-      const value = dto[field.key];
+      const value = changes[field.key];
       if (value !== undefined) {
         const attrName = field.attr || (field.key as string);
         updateParts.push(`${attrName} = :${attrName}`);
