@@ -47,7 +47,7 @@ export class GradingPolicyController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<GradingPolicyResponseDto> {
-    this.logger.log(`POST /academics/grading-policies — bodyKeys=${Object.keys(dto).join(',')}`);
+    this.logger.log(`POST /academics/grading-policies — bodyKeys=${Object.keys(dto ?? {}).join(',')}`);
     const context = this.buildContext(tenant, req);
     return this.gradingPolicyService.createGradingPolicy(dto, context);
   }
@@ -101,7 +101,7 @@ export class GradingPolicyController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<GradingPolicyResponseDto> {
-    this.logger.log(`PATCH /academics/grading-policies/${policyId} — schoolId=${schoolId} bodyKeys=${Object.keys(dto).join(',')}`);
+    this.logger.log(`PATCH /academics/grading-policies/${policyId} — schoolId=${schoolId} bodyKeys=${Object.keys(dto ?? {}).join(',')}`);
     const context = this.buildContext(tenant, req);
     return this.gradingPolicyService.updateGradingPolicy(policyId, schoolId, dto, context);
   }

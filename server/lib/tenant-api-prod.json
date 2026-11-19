@@ -14631,6 +14631,7 @@
         }
       },
       "post": {
+        "description": "Create a grading policy. The body accepts gpaScale, schemeType and divisions. Array entries have label and minPercentage.",
         "parameters": [
           {
             "name": "tenantPath",
@@ -14639,7 +14640,14 @@
             "type": "string"
           }
         ],
-        "responses": {},
+        "responses": {
+          "201": {
+            "description": "Saved grading policy"
+          },
+          "400": {
+            "description": "Invalid grading policy fields. Scheme validation returns code INVALID_GRADING_POLICY_FIELDS and field paths in meta.fields."
+          }
+        },
         "security": [
           {
             "sharedApigatewayTenantApiAuthorizer": []
@@ -14736,6 +14744,7 @@
         }
       },
       "patch": {
+        "description": "Edit a grading policy. The body accepts gpaScale, schemeType and divisions. Array entries have label and minPercentage.",
         "parameters": [
           {
             "name": "tenantPath",
@@ -14748,9 +14757,22 @@
             "in": "path",
             "required": true,
             "type": "string"
+          },
+          {
+            "name": "schoolId",
+            "in": "query",
+            "required": true,
+            "type": "string"
           }
         ],
-        "responses": {},
+        "responses": {
+          "200": {
+            "description": "Saved grading policy"
+          },
+          "400": {
+            "description": "Invalid grading policy fields. Scheme validation returns code INVALID_GRADING_POLICY_FIELDS and field paths in meta.fields."
+          }
+        },
         "security": [
           {
             "sharedApigatewayTenantApiAuthorizer": []
