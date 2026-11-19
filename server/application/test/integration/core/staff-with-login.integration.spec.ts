@@ -76,7 +76,8 @@ describe('staff with a login (CORE-7.B01, DynamoDB Local + fake Cognito)', () =>
       ExpressionAttributeValues: { ':t': T1, ':p': 'STAFF#', ':e': 'STAFF' },
     }));
     expect(staffRows.Items).toHaveLength(1);
-    expect(cognito.calls.filter((c) => c === 'AdminCreateUserCommand')).toHaveLength(1);
+    // A replay may call AdminCreateUser again and adopt the existing user on UsernameExists; one user results.
+    expect(cognito.users.size).toBe(1);
   });
 
   it('CORE-7.B02: an existing staff member gets an invited login, linked both ways, with the role', async () => {
