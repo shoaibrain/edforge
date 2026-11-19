@@ -11797,7 +11797,33 @@
     },
     "/academics/grades/overview": {
       "get": {
-        "responses": {},
+        "parameters": [
+          {
+            "name": "schoolId",
+            "in": "query",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "academicYearId",
+            "in": "query",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "termId",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "minLength": 1,
+            "description": "Grading period within the selected academic year. Omit to summarize the entire academic year."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "School grade overview aggregated across all matching grade and classroom records."
+          }
+        },
         "security": [
           {
             "sharedApigatewayTenantApiAuthorizer": []
