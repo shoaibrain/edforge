@@ -101,12 +101,13 @@ export interface BulkRecordGradeDto {
 }
 
 // ============================================================================
-// Grade Overview Cache (120s TTL, keyed by tenantId:userId:schoolId:academicYearId)
+// Grade Overview Cache (120s TTL, keyed by tenant, user, school, year and term)
 // ============================================================================
 
 const GRADE_OVERVIEW_CACHE_TTL_MS = 120 * 1000;
 
 interface GradeOverviewCacheEntry {
+  schoolId: string;
   data: GradeOverviewResponse;
   cachedAt: number;
   policyKey: string;
@@ -114,20 +115,9 @@ interface GradeOverviewCacheEntry {
 
 const gradeOverviewCache = new Map<string, GradeOverviewCacheEntry>();
 
-function gradeOverviewCacheKey(
-  tenantId: string,
-  userId: string,
-  schoolId: string,
-  academicYearId: string,
-): string {
-  return `${tenantId}:${userId}:${schoolId}:${academicYearId}`;
-}
-
 function bustGradeOverviewCache(schoolId: string): void {
-  for (const key of gradeOverviewCache.keys()) {
-    if (key.includes(`:${schoolId}:`)) {
-      gradeOverviewCache.delete(key);
-    }
+  for (const [key, entry] of gradeOverviewCache) {
+    if (entry.schoolId === schoolId) gradeOverviewCache.delete(key);
   }
 }
 
@@ -801,63 +791,51 @@ export class GradesService {
   // Grade Overview (School-wide Aggregation)
   // ============================================
 
-  /**
-   * Get aggregated grade overview for a school.
-   * Replaces the N+1 client-side aggregation with a single backend query.
-   */
+  /** Aggregate all eligible grades for the school year or one grading period. */
   async getGradeOverview(
     schoolId: string,
     academicYearId: string,
     context: RequestContext,
+    termId?: string,
   ): Promise<GradeOverviewResponse> {
-    this.logger.debug(
-      `getGradeOverview: entry, schoolId=${schoolId}, academicYearId=${academicYearId}`,
-    );
     const policy = await this.gradingPolicyService.getEffectiveGradeScale(schoolId, context);
     const policyKey = JSON.stringify([policy.minimumPassingGrade, policy.roundingRule, policy.letterGrades]);
-    const cacheKey = gradeOverviewCacheKey(context.tenantId, context.userId, schoolId, academicYearId);
+    const cacheKey = JSON.stringify([context.tenantId, context.userId, schoolId, academicYearId, termId]);
     const cached = gradeOverviewCache.get(cacheKey);
     if (cached?.policyKey === policyKey && Date.now() - cached.cachedAt < GRADE_OVERVIEW_CACHE_TTL_MS) {
       return cached.data;
     }
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-
-    // Query all grades for this school via GSI1
-    const result = await this.dynamoDBClient.queryGSI<Grade>(
-      client,
-      'GSI1',
-      GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-      'GRADE#',
-      'begins_with',
-      undefined,
-      undefined,
-      undefined,
-      2000,
-    );
-
-    // Query sections for this school to build courseId → courseName lookup
-    const sectionResult = await this.dynamoDBClient.queryGSI<CourseSection>(
-      client,
-      'GSI1',
-      GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-      'SECTION#',
-      'begins_with',
-      undefined,
-      undefined,
-      undefined,
-      500,
-    );
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
-    const allGrades = this.dataScopeService.filterByStudentScope(scope, result.items)
-      .filter(grade => grade.academicYearId === academicYearId);
-    const overview = summarizeGradeOverview(
-      allGrades,
-      sectionResult.items.filter(section => section.academicYearId === academicYearId),
-      policy,
-    );
+    const partition = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+    const yearFilter = 'academicYearId = :yearId';
+    const values = termId ? { ':yearId': academicYearId, ':termId': termId } : { ':yearId': academicYearId };
 
-    gradeOverviewCache.set(cacheKey, { data: overview, cachedAt: Date.now(), policyKey });
+    const grades = await queryEveryPage<Grade>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<Grade>(
+        client, 'GSI1', partition, 'GRADE#', 'begins_with',
+        termId ? yearFilter + ' AND termId = :termId' : yearFilter,
+        values, undefined, limit, true, startKey,
+      );
+      return {
+        items: this.dataScopeService.filterByStudentScope(scope, page.items),
+        lastEvaluatedKey: decodeKey(page.lastEvaluatedKey),
+      };
+    });
+
+    // A section without a term spans the academic year, including this term.
+    const sections = await queryEveryPage<CourseSection>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<CourseSection>(
+        client, 'GSI1', partition, 'SECTION#', 'begins_with',
+        termId ? yearFilter + ' AND (termId = :termId OR attribute_not_exists(termId))' : yearFilter,
+        values, undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+
+    const overview = summarizeGradeOverview(grades, sections, policy);
+    gradeOverviewCache.set(cacheKey, { schoolId, data: overview, cachedAt: Date.now(), policyKey });
 
     this.logger.debug(
       `getGradeOverview: completed, schoolId=${schoolId}, totalStudentsGraded=${overview.totalStudentsGraded}, courseCount=${overview.coursePerformance.length}, atRiskCount=${overview.atRiskCount}`,
