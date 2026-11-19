@@ -440,19 +440,37 @@ describe('GradesService', () => {
   // getSectionGrades
   // ------------------------------------------
   describe('getSectionGrades', () => {
-    it('should return grades for a section filtered by term', async () => {
-      mockDynamoDBClient.queryGSI.mockResolvedValue({
-        items: [
-          makeMockGrade({ studentId: 'student-001', termId: 'term-Q1' }),
-          makeMockGrade({ studentId: 'student-002', termId: 'term-Q1' }),
-          makeMockGrade({ studentId: 'student-003', termId: 'term-Q2' }), // different term
-        ],
-        hasMore: false,
-      });
+    it('reads beyond an empty filtered page and applies both filters on every query', async () => {
+      const startKey = { entityKey: 'GRADE#previous' };
+      mockDynamoDBClient.queryGSI
+        .mockResolvedValueOnce({ items: [], lastEvaluatedKey: Buffer.from(JSON.stringify(startKey)).toString('base64') })
+        .mockResolvedValueOnce({ items: [makeMockGrade({ studentId: 'late-student' })] });
 
       const result = await service.getSectionGrades('section-001', 'school-001', mockContext, 'term-Q1');
+      expect(result.map(grade => grade.studentId)).toEqual(['late-student']);
+      for (const call of mockDynamoDBClient.queryGSI.mock.calls) {
+        expect(call[5]).toBe('sectionId = :section AND termId = :term');
+        expect(call[6]).toEqual({ ':section': 'section-001', ':term': 'term-Q1' });
+      }
+      expect(mockDynamoDBClient.queryGSI.mock.calls[1][10]).toEqual(startKey);
+    });
 
-      expect(result).toHaveLength(2);
+    it('does not finalize any grades if a later read fails', async () => {
+      mockDynamoDBClient.queryGSI
+        .mockResolvedValueOnce({ items: [makeMockGrade()], lastEvaluatedKey: Buffer.from('{"entityKey":"next"}').toString('base64') })
+        .mockRejectedValueOnce(new Error('read interrupted'));
+      await expect(service.bulkFinalizeGrades('section-001', 'term-Q1', 'school-001', mockContext))
+        .rejects.toThrow('read interrupted');
+      expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
+      expect(mockEventsService.publishGradeBulkFinalized).not.toHaveBeenCalled();
+    });
+
+    it('keeps out-of-scope sections empty in both response formats', async () => {
+      mockDataScopeService.isSectionInScope.mockReturnValueOnce(false).mockReturnValueOnce(false);
+      await expect(service.getSectionGrades('other', 'school-001', mockContext)).resolves.toEqual([]);
+      await expect(service.listSectionGrades('other', 'school-001', mockContext, undefined, { limit: 1 }))
+        .resolves.toEqual({ items: [], hasMore: false });
+      expect(mockDynamoDBClient.queryGSI).not.toHaveBeenCalled();
     });
   });
 
