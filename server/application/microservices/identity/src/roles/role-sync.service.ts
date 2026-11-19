@@ -475,7 +475,7 @@ export class RoleSyncService {
     if (unchanged) return;
 
     const sets = [
-      '#role = :role', 'roles = :roles', 'grants = :grants', 'isActive = :isActive',
+      '#role = :role', '#roles = :roles', 'grants = :grants', 'isActive = :isActive',
       'gsi3pk = :gsi3pk', 'gsi3sk = :gsi3sk', 'updatedAt = :now', 'updatedBy = :by', '#version = if_not_exists(#version, :zero) + :inc',
     ];
     const values: Record<string, unknown> = {
@@ -510,7 +510,7 @@ export class RoleSyncService {
       `SET ${sets.join(', ')}`,
       { ...values, ...guard?.values },
       withGuard(undefined, guard),
-      { '#role': 'role', '#version': 'version' },
+      { '#role': 'role', '#roles': 'roles', '#version': 'version' },
     ).catch((err: unknown) => versionConflictOr(err, guard));
     this.logger.log(`Role assignment ${reactivating ? 'reactivated' : 'updated'}: ${userId} → ${derived.roles.join('+')} at ${schoolId}`);
   }
