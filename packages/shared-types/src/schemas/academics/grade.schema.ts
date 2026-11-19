@@ -584,6 +584,13 @@ export const gradeOverviewResponseSchema = z.object({
     courseName: z.string(),
     numericGrade: z.number(),
     letterGrade: z.string().nullable(),
+    courses: z.array(z.object({
+      courseId: z.string(),
+      courseName: z.string(),
+      numericGrade: z.number(),
+      letterGrade: z.string().nullable(),
+      isPassing: z.boolean(),
+    })).optional(),
   })),
   totalSections: z.number(),
   sectionsWithGrades: z.number(),

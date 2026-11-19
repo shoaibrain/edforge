@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import { v4 as uuid, v5 as uuidv5 } from 'uuid';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { decodeKey, forEachQueryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import {
@@ -41,6 +42,7 @@ import {
   type GradingSchemeType,
   type DivisionBand,
 } from '@aibrains/shared-types';
+import type { EffectiveGradeScale } from './grading-policy-math';
 
 /**
  * PABSON terminal report cards grade by Division on aggregate percentage
@@ -218,33 +220,41 @@ export class GradingPolicyService {
     return this.ensureDefaultPolicy(schoolId, context);
   }
 
-  /**
-   * Query the school's active default policy (GSI1, `isDefault AND isActive`,
-   * limit 1). Returns `null` when none exists. Shared by `getDefaultPolicyEntity`
-   * and `ensureDefaultPolicy`'s lost-seed-race recovery so both read the default
-   * the same way.
-   */
+  /** Resolve the effective scale without creating rows from the grade overview read. */
+  async getEffectiveGradeScale(schoolId: string, context: RequestContext): Promise<EffectiveGradeScale> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const existing = await this.queryActiveDefault(client, schoolId, context);
+    if (existing) return existing;
+
+    const archetype = await this.resolveTenantArchetype(context.tenantId);
+    return { ...this.buildSeedFromArchetype(archetype), roundingRule: 'nearest' };
+  }
+
+  /** Find the school default even if an earlier filtered page is empty. */
   private async queryActiveDefault(
     client: DynamoDBDocumentClient,
     schoolId: string,
     context: RequestContext,
   ): Promise<GradingPolicyEntity | null> {
-    // No Limit: DynamoDB applies `Limit` BEFORE `FilterExpression`, so a
-    // `Limit: 1` here could evaluate a single non-default policy (GSI1SK sorts
-    // by policyName) and return 0 even when an active default exists later in
-    // the partition — which would wrongly trigger a re-seed and duplicate the
-    // default. A school's GRADEPOLICY partition is tiny (a handful of rows, far
-    // under one 1MB page), so a single filtered query reliably finds it.
-    const result = await this.dynamoDBClient.queryGSI<GradingPolicyEntity>(
-      client,
-      'GSI1',
-      GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-      'GRADEPOLICY#',
-      'begins_with',
-      'isDefault = :isDefault AND isActive = :isActive',
-      { ':isDefault': true, ':isActive': true },
+    const partition = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+    let policy: GradingPolicyEntity | null = null;
+    await forEachQueryPage<GradingPolicyEntity>(
+      async (startKey, limit) => {
+        const page = await this.dynamoDBClient.queryGSI<GradingPolicyEntity>(
+          client, 'GSI1', partition, 'GRADEPOLICY#', 'begins_with',
+          'isDefault = :isDefault AND isActive = :isActive', { ':isDefault': true, ':isActive': true },
+          undefined, limit, true, startKey,
+        );
+        return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+      },
+      ([match]) => {
+        if (match) {
+          policy = match;
+          return false;
+        }
+      },
     );
-    return result.items.length > 0 ? result.items[0] : null;
+    return policy;
   }
 
   /**
