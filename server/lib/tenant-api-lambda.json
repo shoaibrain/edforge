@@ -12109,9 +12109,41 @@
             "in": "path",
             "required": true,
             "type": "string"
+          },
+          {
+            "name": "schoolId",
+            "in": "query",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "termId",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500,
+            "description": "Return up to this many matching grades per page."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "description": "Opaque continuation for the same school, section and term. A cursor without a limit resumes with a page size of 50."
           }
         ],
-        "responses": {},
+        "responses": {
+          "200": {
+            "description": "Without limit or cursor, returns the full array of section grades. Paged requests return items, hasMore, partial and an optional lastEvaluatedKey. Resume with cursor while hasMore is true, including after an empty partial page."
+          }
+        },
         "security": [
           {
             "sharedApigatewayTenantApiAuthorizer": []
