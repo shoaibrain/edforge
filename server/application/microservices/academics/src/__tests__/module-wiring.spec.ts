@@ -29,12 +29,16 @@
 
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { StandardsModule } from '../standards/standards.module';
+import { CoursesService } from '../courses/courses.service';
 import { ContentStandardsService } from '../standards/content-standards.service';
 import { ContentStandardsController } from '../standards/content-standards.controller';
 import { LearningStandardsService } from '../standards/learning-standards.service';
 import { LearningStandardsController } from '../standards/learning-standards.controller';
 import { StandardsImportService } from '../standards/standards-import.service';
 import { StandardsImportController } from '../standards/standards-import.controller';
+import { CourseStandardsMigrationService } from '../standards/course-standards-migration.service';
+import { CourseStandardsMigrationController } from '../standards/course-standards-migration.controller';
+import { StandardAlignmentService } from '../standards/standard-alignment.service';
 import { ExamsModule } from '../exams/exams.module';
 import { ResultsModule } from '../results/results.module';
 import { CoursesModule } from '../courses/courses.module';
@@ -507,6 +511,14 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(getModuleProviders(StandardsModule)).toContain(StandardsImportService);
       expect(Reflect.getMetadata('controllers', StandardsModule)).toContain(StandardsImportController);
       expect(Reflect.getMetadata('design:paramtypes', StandardsImportService)).toEqual([DynamoDBClientService, AcademicAuditService, ContentStandardsService, LearningStandardsService]);
+    });
+
+    it('provides the course standards migration, and CoursesModule provides the alignment check its service injects (ACAD-8.B04)', () => {
+      expect(getModuleProviders(StandardsModule)).toEqual(expect.arrayContaining([CourseStandardsMigrationService, StandardAlignmentService]));
+      expect(Reflect.getMetadata('controllers', StandardsModule)).toContain(CourseStandardsMigrationController);
+      expect(Reflect.getMetadata('design:paramtypes', StandardAlignmentService)).toEqual([DynamoDBClientService]);
+      expect(getModuleProviders(CoursesModule)).toContain(StandardAlignmentService);
+      expect(Reflect.getMetadata('design:paramtypes', CoursesService)).toContain(StandardAlignmentService);
     });
   });
 });

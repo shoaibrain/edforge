@@ -182,3 +182,25 @@ export const learningStandardImportResponseSchema = z.object({
   })),
 });
 export type LearningStandardImportResponseDto = z.infer<typeof learningStandardImportResponseSchema>;
+
+/**
+ * ACAD-8.B04 (#1255.4) — moves a school's courses from copied `standards[]`
+ * labels to `learningStandardIds`: an entry whose `standardId` is a catalogue
+ * id, or whose code names exactly one standard (narrowed by framework title
+ * when several do), is replaced by the id; the rest stay and are listed.
+ */
+export const courseStandardsMigrationSchema = z.object({ dryRun: z.boolean().optional() });
+export type CourseStandardsMigrationDto = z.infer<typeof courseStandardsMigrationSchema>;
+
+export const courseStandardsMigrationResponseSchema = z.object({
+  dryRun: z.boolean(),
+  coursesWithCopiedStandards: z.number().int().min(0),
+  migrated: z.number().int().min(0),
+  courses: z.array(z.object({
+    courseId: z.string().uuid(),
+    courseCode: z.string(),
+    matched: z.array(z.object({ standardCode: z.string(), learningStandardId: z.string().uuid() })),
+    unmatched: z.array(z.object({ standardCode: z.string(), reason: z.enum(['not_found', 'ambiguous']) })),
+  })),
+});
+export type CourseStandardsMigrationResponseDto = z.infer<typeof courseStandardsMigrationResponseSchema>;

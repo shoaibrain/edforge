@@ -9,6 +9,7 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException, ConflictException, BadRequestException } from '@nestjs/common';
 import { CoursesService } from './courses.service';
+import { StandardAlignmentService } from '../standards/standard-alignment.service';
 import { CourseRulesService } from './course-rules.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -121,6 +122,7 @@ describe('CoursesService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         CoursesService,
+        StandardAlignmentService,
         CourseRulesService,
         { provide: DynamoDBClientService, useValue: mockDynamoDBClient },
         { provide: AcademicsEventsService, useValue: mockEventsService },

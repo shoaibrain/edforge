@@ -19,6 +19,10 @@ Consumers on `^0.115.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-8.B03)
 - `schemas/academics/learning-standard.schema`: `LEARNING_STANDARD_IMPORT_MAX_ROWS`, `learningStandardImportRowSchema`, `learningStandardImportSchema`, `LEARNING_STANDARD_IMPORT_ERROR_CODES`, `learningStandardImportResponseSchema` for `POST /academics/content-standards/:id/import`; `contentStandardResponseSchema.lastImport`.
 
+### Added (ACAD-8.B04)
+- `schemas/academics/course.schema`: optional `learningStandardIds` (uuid[], up to 100) on course create, PATCH (via the partial) and the response (Ed-Fi CourseLearningStandard).
+- `schemas/academics/learning-standard.schema`: `courseStandardsMigrationSchema`, `courseStandardsMigrationResponseSchema` for `POST /academics/courses/standards/migrate`.
+
 ## [0.115.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.114.0` must bump: a caret on 0.x does not cross minors.

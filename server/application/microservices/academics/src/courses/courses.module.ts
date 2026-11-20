@@ -6,6 +6,7 @@
  */
 
 import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { StandardAlignmentService } from '../standards/standard-alignment.service';
 import { Module } from '@nestjs/common';
 import { CoursesController } from './courses.controller';
 import { CourseOfferingController } from './course-offering.controller';
@@ -38,6 +39,7 @@ import { AuthModule } from '@app/auth';
     PermissionGuard,
     AcademicAggregatesStaffOnlyGuard,
     AcademicAuditService,
+    StandardAlignmentService,
   ],
   exports: [CoursesService, CourseOfferingService],
 })

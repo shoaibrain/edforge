@@ -19,6 +19,7 @@ import { IdentityClientService } from '../../microservices/academics/src/common/
 import { AcademicAuditService } from '../../microservices/academics/src/common/services/academic-audit.service';
 import { CoursesController } from '../../microservices/academics/src/courses/courses.controller';
 import { CoursesService } from '../../microservices/academics/src/courses/courses.service';
+import { StandardAlignmentService } from '../../microservices/academics/src/standards/standard-alignment.service';
 import { CourseRulesService } from '../../microservices/academics/src/courses/course-rules.service';
 import { createCourseEntity, createSectionEntity } from '../../microservices/academics/src/common/entities/course.entity';
 import { createSectionEnrollmentEntity } from '../../microservices/academics/src/common/entities/section-enrollment.entity';
@@ -78,6 +79,7 @@ describe('course rules (DynamoDB Local, ACAD-2.B02)', () => {
       controllers: [CoursesController],
       providers: [
         CoursesService,
+        StandardAlignmentService,
         CourseRulesService,
         { provide: DynamoDBClientService, useValue: ddb },
         { provide: AcademicsEventsService, useValue: { publishCourseCreated: jest.fn().mockResolvedValue(undefined), publishCourseUpdated: jest.fn().mockResolvedValue(undefined) } },
