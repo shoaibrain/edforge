@@ -429,8 +429,8 @@ describe('CoursesService', () => {
         expect.any(String),
         'COURSE#',
         'begins_with',
-        '(attribute_not_exists(archived) OR archived = :archived)',
-        { ':archived': false },
+        'entityType = :entityType AND (attribute_not_exists(archived) OR archived = :archived)',
+        { ':entityType': 'COURSE', ':archived': false },
         undefined,
       );
     });
@@ -443,9 +443,9 @@ describe('CoursesService', () => {
       await service.listCourses('school-001', mockContext, 50, undefined, { archived: 'true' });
       await service.listCourses('school-001', mockContext, 50, undefined, { archived: 'any' });
 
-      expect(filterOf(0)).toEqual(['isActive = :isActive AND (attribute_not_exists(archived) OR archived = :archived)', { ':isActive': true, ':archived': false }]);
-      expect(filterOf(1)).toEqual(['archived = :archived', { ':archived': true }]);
-      expect(filterOf(2)).toEqual([undefined, undefined]);
+      expect(filterOf(0)).toEqual(['entityType = :entityType AND isActive = :isActive AND (attribute_not_exists(archived) OR archived = :archived)', { ':entityType': 'COURSE', ':isActive': true, ':archived': false }]);
+      expect(filterOf(1)).toEqual(['entityType = :entityType AND archived = :archived', { ':entityType': 'COURSE', ':archived': true }]);
+      expect(filterOf(2)).toEqual(['entityType = :entityType', { ':entityType': 'COURSE' }]);
     });
 
     it('does NOT recompute total on a subsequent page (cursor present)', async () => {

@@ -1066,7 +1066,7 @@ export class AttendanceService {
     names['#version'] = 'version';
 
     // Task 4.7: Optimistic locking - check version matches
-    const expectedVersion = (updateDto as any).expectedVersion;
+    const expectedVersion = updateDto.expectedVersion;
     let conditionExpression: string | undefined;
     if (expectedVersion !== undefined) {
       conditionExpression = '#version = :expectedVersion';
