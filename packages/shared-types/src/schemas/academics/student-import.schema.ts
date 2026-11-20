@@ -14,7 +14,7 @@ export const genericStudentImportSchema = z.object({
   /** Rows as the template names them: firstName, lastName, birthDate (YYYY-MM-DD), gender, gradeLevel, guardianName, guardianPhone, guardianEmail. */
   students: z.array(z.record(z.unknown())).max(GENERIC_IMPORT_MAX_ROWS),
   schoolId: z.string(),
-  /** Classify every row and write nothing (up to 1000 rows). */
+  /** Classify every row and write nothing (up to 1000 rows). With `enrollInAcademicYearId`, returning students are classified for that year. */
   dryRun: z.boolean().optional(),
   /** Run as a background job (up to 1000 rows): 202 with the job id; poll GET /academics/students/import/jobs/:jobId. */
   background: z.boolean().optional(),
@@ -38,6 +38,13 @@ export const IMPORT_ROW_REASON_CODES = [
   'possible_duplicate',
   'create_failed',
   'enrollment_failed',
+  /** ACAD-6.B07 — the row is a student who left; the existing record is re-enrolled (`update`). */
+  'returning_student',
+  /** ACAD-6.B07 — a returning student, but no year was chosen to re-enroll them into. */
+  'returning_needs_year',
+  /** ACAD-6.B07 — the row matches more than one record, one of them a leaver: choose explicitly. */
+  'ambiguous_match',
+  'reenroll_failed',
 ] as const;
 export type ImportRowReasonCode = (typeof IMPORT_ROW_REASON_CODES)[number];
 

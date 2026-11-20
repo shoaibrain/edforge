@@ -77,7 +77,7 @@ import { seesFullContact } from './guardian-directory';
 import { compareStudents, listFingerprint } from './student-list-order';
 import { byConfidence, matchStudent, type MatchConfidence, type MatchReasonCode, type StudentMatch } from './student-matching';
 import { duplicateGroups } from './duplicate-candidates';
-import { classifyGenericRows, genericImportResult, genericJobCounts } from './generic-import';
+import { classifyGenericRows, genericImportResult, genericJobCounts, returningMatch } from './generic-import';
 import type { IemisImportJob } from '../common/entities/iemis-import-job.entity';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import {
@@ -1731,12 +1731,12 @@ export class StudentsService {
     rows: Array<Record<string, unknown>>,
     schoolId: string,
     context: RequestContext,
-    options: { dryRun?: boolean } = {},
+    options: { dryRun?: boolean; enrollInAcademicYearId?: string } = {},
   ): Promise<GenericImportResultDto> {
     this.logger.debug(`importStudents: entry, schoolId=${schoolId}, rowCount=${rows?.length || 0} dryRun=${!!options.dryRun}`);
     this.checkGenericImportSize(rows, options.dryRun ? GENERIC_IMPORT_MAX_ROWS : GENERIC_IMPORT_SYNC_MAX_ROWS);
     await this.validateSchoolExists(schoolId, context);
-    const result = await this.runGenericImport(rows, schoolId, context, { dryRun: options.dryRun });
+    const result = await this.runGenericImport(rows, schoolId, context, options);
     this.logger.log(`CSV Import${options.dryRun ? ' (dry run)' : ''}: ${result.imported} imported, ${result.skipped} skipped, ${result.errors.length} errors, ${result.duplicates.length} duplicate flags`);
     return result;
   }
@@ -1815,11 +1815,15 @@ export class StudentsService {
     context: RequestContext,
     options: { dryRun?: boolean; enrollInAcademicYearId?: string },
   ): Promise<GenericImportResultDto> {
-    const year = options.enrollInAcademicYearId && !options.dryRun ? await this.activeImportYear(schoolId, options.enrollInAcademicYearId, context) : undefined;
+    const year = options.enrollInAcademicYearId ? await this.activeImportYear(schoolId, options.enrollInAcademicYearId, context) : undefined;
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     // ACAD-6.B06 — a row naming the same child as an earlier row is held back only under enforce.
     const repeatedMode = (await flag('academics', 'acadImportRepeatedRows')) ?? 'off';
-    const classified = classifyGenericRows(rows, schoolId, await this.schoolRoster(client, context.tenantId, schoolId), { holdRepeatedRows: repeatedMode === 'enforce' });
+    const returning = await this.importReturningMatch();
+    const classified = classifyGenericRows(rows, schoolId, await this.schoolRoster(client, context.tenantId, schoolId), {
+      holdRepeatedRows: repeatedMode === 'enforce',
+      ...(returning && { returning: { yearChosen: !!year } }),
+    });
     if (classified.some((r) => r.reasons.some((x) => x.code === 'repeated_in_file'))) {
       flaggedRefusal(repeatedMode, 'AcadImportRepeatedRows', { Route: options.dryRun ? 'students.import.dryRun' : 'students.import' });
     }
@@ -1856,8 +1860,88 @@ export class StudentsService {
           }
         }
       }
+      if (year) enrolled += await this.reEnrollImportRows(classified.filter((r) => r.outcome === 'update'), schoolId, year, context);
     }
     return genericImportResult(classified, !!options.dryRun, enrolled);
+  }
+
+  /** ACAD-6.B07 (#1263.2) — whether imports re-enroll a returning student's record (`acadImportReturningMatch`, default off). */
+  private async importReturningMatch(): Promise<boolean> {
+    return ['on', 'enforce'].includes((await flag('academics', 'acadImportReturningMatch')) ?? 'off');
+  }
+
+  /** The entry date of an import into `year`: today, or the year's start when it has not begun. */
+  private importEntryDate(year: AcademicYearResponse): string {
+    const today = new Date().toISOString().slice(0, 10);
+    return today < year.startDate ? year.startDate : today;
+  }
+
+  /**
+   * ACAD-6.B07 — re-enroll each returning row's existing record by the
+   * ACAD-5.B04 path (a new association on the same Student, audited in its
+   * own transaction). A refused or failed re-enroll turns the row into a fix
+   * with the reason. Returns how many were re-enrolled.
+   */
+  private async reEnrollImportRows(rows: Array<{ outcome: string; studentId?: string; reEnrollGrade?: string; reasons: Array<{ code: string; field?: string; message: string }> }>, schoolId: string, year: AcademicYearResponse, context: RequestContext): Promise<number> {
+    let done = 0;
+    for (const r of rows) {
+      try {
+        await this.enrollmentService.reEnrollStudent(schoolId, year.yearId, r.studentId!, { gradeLevel: r.reEnrollGrade!, entryDate: this.importEntryDate(year), enrollmentType: 'returning' }, context);
+        done++;
+      } catch (err) {
+        r.outcome = 'fix';
+        const code = (err as { response?: { code?: string } }).response?.code;
+        r.reasons.push({ code: 'reenroll_failed', field: 'reEnroll', message: `${code ? `${code}: ` : ''}${(err as Error).message}` });
+      }
+    }
+    return done;
+  }
+
+  /**
+   * ACAD-6.B07 (#1263.2, ADR-08) — with `acadImportReturningMatch` on, the
+   * register rows that are students who left: a verified EMIS id match whose
+   * record left (today skipped as a duplicate), or a row without one whose
+   * only high-confidence match (name and birthday, the guardian phone
+   * corroborating) is a leaver. Those come out of `duplicates`/`toImport` as
+   * `returning`; a row matching several records, one a leaver, is held with a
+   * warning for an explicit choice. Off: nothing changes.
+   */
+  private async iemisReturningRows(
+    toImport: IemisTransformResult[],
+    duplicates: Array<{ row: number; emisStudentId: string; existingStudentId: string }>,
+    byRow: Map<number, IemisTransformResult>,
+    schoolId: string,
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+  ): Promise<{ toImport: IemisTransformResult[]; duplicates: typeof duplicates; returning: Array<{ row: number; emisStudentId?: string; existingStudentId: string; t: IemisTransformResult }>; findings: IemisFinding[] }> {
+    if (!(await this.importReturningMatch())) return { toImport, duplicates, returning: [], findings: [] };
+    const roster = (await this.schoolRoster(client, context.tenantId, schoolId)).filter((s) => !s.mergedIntoStudentId);
+    const returning: Array<{ row: number; emisStudentId?: string; existingStudentId: string; t: IemisTransformResult }> = [];
+    const findings: IemisFinding[] = [];
+    const keptDuplicates: typeof duplicates = [];
+    for (const d of duplicates) {
+      const existing = roster.find((s) => s.studentId === d.existingStudentId)
+        ?? await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(d.existingStudentId));
+      if (existing && returningMatch([{ student: existing }]) && byRow.get(d.row)) returning.push({ ...d, t: byRow.get(d.row)! });
+      else keptDuplicates.push(d);
+    }
+    const keptImport: IemisTransformResult[] = [];
+    for (const t of toImport) {
+      const dto = t.dto!;
+      const phones = (dto.guardians ?? []).flatMap((g) => [g.phone, g.alternatePhone]).filter((p): p is string => !!p);
+      const high = roster
+        .map((student) => ({ student, match: matchStudent({ firstName: dto.firstName, lastName: dto.lastName, dateOfBirth: dto.dateOfBirth, guardianPhones: phones }, student) }))
+        .filter((m) => m.match?.confidence === 'high');
+      const back = returningMatch(high);
+      if (back === 'ambiguous') {
+        findings.push({ row: t.row, field: 'match', level: 'warn', message: 'The row matches more than one record, one of them a student who left; not imported: re-enroll or admit them one by one' });
+      } else if (back) {
+        returning.push({ row: t.row, ...(t.emisStudentId && { emisStudentId: t.emisStudentId }), existingStudentId: back.studentId, t });
+      } else {
+        keptImport.push(t);
+      }
+    }
+    return { toImport: keptImport, duplicates: keptDuplicates, returning, findings };
   }
 
   /**
@@ -1897,6 +1981,8 @@ export class StudentsService {
     skipped: number;
     findings: IemisFinding[];
     duplicates: Array<{ row: number; emisStudentId: string; existingStudentId: string }>;
+    /** ACAD-6.B07 — students who left, re-enrolled by the background job when it has a year. */
+    returning: Array<{ row: number; emisStudentId?: string; existingStudentId: string }>;
   }> {
     const startMs = Date.now();
     this.logger.log(
@@ -1992,15 +2078,22 @@ export class StudentsService {
       }
     }
 
+    const back = await this.iemisReturningRows(toImport, duplicates, new Map(validTransforms.map((t) => [t.row, t])), schoolId, sharedClient, context);
+    toImport.splice(0, toImport.length, ...back.toImport);
+    duplicates.splice(0, duplicates.length, ...back.duplicates);
+    findings.push(...back.findings);
+    const returning = back.returning.map((r) => ({ row: r.row, ...(r.emisStudentId && { emisStudentId: r.emisStudentId }), existingStudentId: r.existingStudentId }));
+    const held = back.findings.length + returning.length;
+
     // Dry-run short-circuit — no DDB writes.
     if (options.dryRun) {
       const durationMs = Date.now() - startMs;
       this.logger.log(
         `importStudentsIemis(dryRun): transformed=${rows.length} valid=${validTransforms.length} ` +
-          `would-import=${toImport.length} would-skip=${duplicates.length} failed=${failed} ` +
+          `would-import=${toImport.length} would-skip=${duplicates.length} returning=${returning.length} failed=${failed} ` +
           `findings=${findings.length} durationMs=${durationMs}`,
       );
-      return { succeeded: 0, failed, skipped: duplicates.length, findings, duplicates };
+      return { succeeded: 0, failed, skipped: duplicates.length + held, findings, duplicates, returning };
     }
 
     // ── Phase 3: persist in batches of 10 ──
@@ -2039,9 +2132,10 @@ export class StudentsService {
     return {
       succeeded,
       failed: failed + runtimeFailed,
-      skipped: duplicates.length,
+      skipped: duplicates.length + held,
       findings,
       duplicates,
+      returning,
     };
   }
 
@@ -2070,6 +2164,7 @@ export class StudentsService {
     let studentsCreated = 0;
     let studentsEnrolled = 0;
     let failed = 0;
+    let heldRows = 0;
 
     const jobCtx = {
       tenantId: context.tenantId,
@@ -2167,6 +2262,28 @@ export class StudentsService {
         }
       }
 
+      // ── ACAD-6.B07: students who left are re-enrolled on their record, not created again ──
+      const back = await this.iemisReturningRows(toImport, duplicates, new Map(validTransforms.map((t) => [t.row, t])), schoolId, sharedClient, context);
+      toImport.splice(0, toImport.length, ...back.toImport);
+      duplicates.splice(0, duplicates.length, ...back.duplicates);
+      findings.push(...back.findings);
+      heldRows = back.findings.length;
+      for (const r of back.returning) {
+        if (!preValidatedYear) {
+          heldRows++;
+          findings.push({ row: r.row, field: 'reEnroll', level: 'warn', message: 'A student who left: choose the academic year to re-enroll them into' });
+          continue;
+        }
+        const attempt = { outcome: 'update', studentId: r.existingStudentId, reEnrollGrade: r.t.dto!.currentGradeLevel, reasons: [] as Array<{ code: string; field?: string; message: string }> };
+        if (await this.reEnrollImportRows([attempt], schoolId, preValidatedYear, context)) {
+          studentsEnrolled++;
+          findings.push({ row: r.row, field: 'reEnroll', level: 'warn', message: 'A student who left: the existing record was re-enrolled' });
+        } else {
+          failed++;
+          findings.push({ row: r.row, field: 'reEnroll', level: 'error', message: attempt.reasons[0]?.message ?? 'The returning student was not re-enrolled' });
+        }
+      }
+
       // ── Phase 3: persist Student rows + (optional) Enrollment in batches ──
       const BATCH_SIZE = 10;
       for (let i = 0; i < toImport.length; i += BATCH_SIZE) {
@@ -2224,7 +2341,7 @@ export class StudentsService {
           studentsCreated,
           studentsEnrolled,
           failed,
-          skipped: duplicates.length,
+          skipped: duplicates.length + heldRows,
           findings,
           duplicates,
           durationMs,
@@ -2242,7 +2359,7 @@ export class StudentsService {
             studentsCreated,
             studentsEnrolled,
             failed,
-            skipped: duplicates.length,
+            skipped: duplicates.length + heldRows,
             findings,
             duplicates,
             durationMs,

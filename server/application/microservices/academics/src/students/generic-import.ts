@@ -1,4 +1,4 @@
-import type { CreateStudentDto, GenericImportResultDto, ImportRowResultDto, ImportRowReasonCode } from '@aibrains/shared-types';
+import { RE_ENROLLABLE_STUDENT_STATUSES, type CreateStudentDto, type GenericImportResultDto, type ImportRowResultDto, type ImportRowReasonCode } from '@aibrains/shared-types';
 import { normalizeSearch } from '@app/common-utils';
 import type { Student } from '../common/entities/student.entity';
 import { normalizeGender } from '../common/utils/import-normalize';
@@ -11,6 +11,22 @@ export interface ClassifiedRow extends ImportRowResultDto {
   dto?: CreateStudentDto;
   /** Records the row may be (ACAD-5.B05 rule), strongest first. */
   matches: Array<{ student: Student; match: StudentMatch }>;
+  /** ACAD-6.B07 — for an `update` row: the grade the returning student re-enrolls into. */
+  reEnrollGrade?: string;
+}
+
+const LEFT = new Set<string>(RE_ENROLLABLE_STUDENT_STATUSES);
+
+/**
+ * ACAD-6.B07 (#1263.2, ADR-08) — the returning student a row's
+ * high-confidence matches point to: exactly one match, and that student has
+ * left. More than one match with a leaver among them is ambiguous and needs an
+ * explicit choice; a match on a current student is not a return.
+ */
+export function returningMatch(high: Array<{ student: Pick<Student, 'studentId' | 'status'> }>): { studentId: string } | 'ambiguous' | undefined {
+  const leavers = high.filter((m) => LEFT.has(m.student.status));
+  if (!leavers.length) return undefined;
+  return high.length === 1 ? { studentId: leavers[0].student.studentId } : 'ambiguous';
 }
 
 const text = (v: unknown) => String(v ?? '').trim();
@@ -27,8 +43,16 @@ const reason = (code: ImportRowReasonCode, message: string, extra: Partial<Reaso
  * still imported them. The same child as an earlier row of the file is a
  * `fix` with `holdRepeatedRows` (flag `acadImportRepeatedRows` enforce);
  * otherwise it is imported as before, with a `repeated_in_file` reason.
+ * With `returning` (ACAD-6.B07, flag `acadImportReturningMatch`), a row that
+ * is a student who left is `update` (re-enroll that record) when a year was
+ * chosen, else a `fix` asking for one.
  */
-export function classifyGenericRows(rows: Array<Record<string, unknown>>, schoolId: string, roster: Student[], options: { holdRepeatedRows?: boolean } = {}): ClassifiedRow[] {
+export function classifyGenericRows(
+  rows: Array<Record<string, unknown>>,
+  schoolId: string,
+  roster: Student[],
+  options: { holdRepeatedRows?: boolean; returning?: { yearChosen: boolean } } = {},
+): ClassifiedRow[] {
   const candidates = roster.filter((s) => !s.mergedIntoStudentId);
   const seen = new Map<string, number>();
   return rows.map((raw, i): ClassifiedRow => {
@@ -63,6 +87,15 @@ export function classifyGenericRows(rows: Array<Record<string, unknown>>, school
       .filter((m): m is { student: Student; match: StudentMatch } => !!m.match && m.match.confidence !== 'low')
       .sort((a, b) => byConfidence(a.match, b.match));
     const high = matches.filter((m) => m.match.confidence === 'high');
+    const back = options.returning && returningMatch(high);
+    if (back === 'ambiguous') {
+      return { row, outcome: 'fix', matches, reasons: [reason('ambiguous_match', 'The row matches more than one record, one of them a student who left; re-enroll or admit them one by one', { studentIds: high.map((m) => m.student.studentId) })] };
+    }
+    if (back) {
+      return options.returning!.yearChosen
+        ? { row, outcome: 'update', matches, studentId: back.studentId, reEnrollGrade: gradeLevel, reasons: [reason('returning_student', 'A student who left; the existing record is re-enrolled', { studentIds: [back.studentId] })] }
+        : { row, outcome: 'fix', matches, studentId: back.studentId, reasons: [reason('returning_needs_year', 'A student who left: choose the academic year to re-enroll them into', { studentIds: [back.studentId] })] };
+    }
     if (high.length) {
       return {
         row, outcome: 'skip', matches, studentId: high[0].student.studentId,

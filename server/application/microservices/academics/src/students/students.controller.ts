@@ -309,7 +309,7 @@ export class StudentsController {
     );
     const context = this.buildContext(tenant, req);
     if (body.dryRun) {
-      return this.studentsService.importStudents(body.students, body.schoolId, context, { dryRun: true });
+      return this.studentsService.importStudents(body.students, body.schoolId, context, { dryRun: true, enrollInAcademicYearId: body.enrollInAcademicYearId });
     }
     if (!body.background) {
       if (body.enrollInAcademicYearId) {
@@ -402,6 +402,8 @@ export class StudentsController {
         skipped: number;
         findings: Array<{ row: number; field: string; level: 'warn' | 'error'; message: string }>;
         duplicates: Array<{ row: number; emisStudentId: string; existingStudentId: string }>;
+        /** ACAD-6.B07 — students who left; the background job re-enrolls them when given a year. */
+        returning: Array<{ row: number; emisStudentId?: string; existingStudentId: string }>;
       }
     | {
         // dryRun=false async ack
