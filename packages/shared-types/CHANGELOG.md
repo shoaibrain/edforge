@@ -6,6 +6,14 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.108.0] — prepared 2026-11-20 (publish is an owner action)
+
+Consumers on `^0.107.0` must bump: a caret on 0.x does not cross minors.
+
+### Added (Academics Core S1, ACAD-1.B12)
+- `utils/academic-policy`: the one definition of school-policy arithmetic (ADR-03). `roundPercent`, `passMark`, `numericBands`, `letterBandFor` (round once, then the best band whose floor the mark reaches; terminal-fail letters never match a percent), `bandPasses`, `markState` (scored, missing, excused, blank), `isPrePrimary` and `isPrePrimaryCourse`, `attendanceDay` (one student counted once at their best weight), `attendanceRate`, `chronicDayWeight`, `absenceStanding` and `MIN_RECORDED_SCHOOL_DAYS`.
+- `utils/academic-policy.fixtures`: the shared cases (`NEB_POLICY`, `LEGACY_INTEGER_POLICY`, `LETTER_CASES`, `MARK_CASES`, `PRE_PRIMARY_CASES`, `ATTENDANCE_DAY_CASES`, `ABSENCE_CASES`) that the server and the tenant UI both run.
+
 ## [0.105.0] — prepared 2026-11-17 (publish is an owner action)
 
 Consumers on `^0.104.0` must bump: a caret on 0.x does not cross minors.

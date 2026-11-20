@@ -352,3 +352,5 @@ export type {
   PaginationQuery,
   ErrorResponse,
 } from './schemas/common';
+export * from './utils/academic-policy';
+export * from './utils/academic-policy.fixtures';
