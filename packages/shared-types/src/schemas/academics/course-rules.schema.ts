@@ -46,6 +46,8 @@ export type CourseErrorCode = z.infer<typeof courseErrorCodeSchema>;
 export const courseWarningCodeSchema = z.enum([
   'COURSE_POSSIBLE_DUPLICATE',
   'COURSE_GRADE_OUTSIDE_BAND',
+  'COURSE_CREDITS_NOT_EXPECTED',
+  'COURSE_CREDITS_DIFFER_FROM_DEFAULT',
 ]);
 export type CourseWarningCode = z.infer<typeof courseWarningCodeSchema>;
 
@@ -72,6 +74,7 @@ export const courseRuleFieldSchema = z.enum([
   'gradeLevels',
   'academicSubject',
   'creditType',
+  'credits',
   'prerequisites',
   'corequisites',
 ]);
@@ -159,6 +162,22 @@ export const courseRuleIssueSchema = z.discriminatedUnion('code', [
       band: z.array(z.string()).min(1),
       /** The school's own grade labels that fall outside it. */
       outside: z.array(z.string()).min(1),
+    }),
+  }),
+  z.object({
+    ...warningIssue,
+    code: z.literal('COURSE_CREDITS_NOT_EXPECTED'),
+    /** Credits on a course whose grades are all outside credit-bearing bands (pre-primary). */
+    meta: z.object({ credits: z.number() }),
+  }),
+  z.object({
+    ...warningIssue,
+    code: z.literal('COURSE_CREDITS_DIFFER_FROM_DEFAULT'),
+    meta: z.object({
+      credits: z.number(),
+      academicSubject: academicSubjectSchema,
+      /** The archetype's credit hours for the subject in each of the course's grades that has one. */
+      defaults: z.array(z.object({ grade: z.string(), creditHours: z.number() })).min(1),
     }),
   }),
 ]);

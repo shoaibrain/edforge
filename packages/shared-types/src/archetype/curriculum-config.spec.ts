@@ -1,6 +1,6 @@
 import { archetypeCurriculumSchema } from '../schemas/academics/grade-level-rules.schema';
 import { ACTIVE_ARCHETYPES } from '../locale/tenant-locale-defaults';
-import { ARCHETYPE_CURRICULUM_TABLE, curriculumBandForGrade, getArchetypeCurriculum } from './curriculum-config';
+import { ARCHETYPE_CURRICULUM_TABLE, courseCreditExpectation, curriculumBandForGrade, getArchetypeCurriculum } from './curriculum-config';
 
 describe('archetype curriculum config (ACAD-2.B08)', () => {
   it('has a valid row for every active archetype', () => {
@@ -71,5 +71,37 @@ describe('archetype curriculum config (ACAD-2.B08)', () => {
     expect(curriculumBandForGrade(getArchetypeCurriculum('PABSON'), 'KG-1')).toBeNull();
     expect(curriculumBandForGrade(getArchetypeCurriculum('GENERIC'), '7')).toBeNull();
     expect(curriculumBandForGrade(null, '7')).toBeNull();
+  });
+});
+
+describe('courseCreditExpectation (ACAD-2.B06)', () => {
+  const pabson = getArchetypeCurriculum('PABSON');
+
+  it('pre-primary is not credit-bearing, whatever the subject', () => {
+    expect(courseCreditExpectation(pabson, undefined, ['PG', 'NUR', 'LKG'])).toEqual({ kind: 'not_credit_bearing' });
+  });
+
+  it('gives the subject default for each grade that has one', () => {
+    expect(courseCreditExpectation(pabson, 'mathematics', ['Class 7', '8'])).toEqual({
+      kind: 'defaults', byGrade: [{ grade: 'Class 7', creditHours: 5 }, { grade: '8', creditHours: 5 }],
+    });
+    expect(courseCreditExpectation(pabson, 'english', ['5', '6'])).toEqual({
+      kind: 'defaults', byGrade: [{ grade: '5', creditHours: 4 }, { grade: '6', creditHours: 5 }],
+    });
+  });
+
+  it('keeps "no default" distinct from 0 credits', () => {
+    expect(courseCreditExpectation(pabson, 'mathematics', ['2'])).toEqual({ kind: 'no_default' });
+    expect(courseCreditExpectation(pabson, 'physics', ['11'])).toEqual({ kind: 'no_default' });
+    expect(courseCreditExpectation(pabson, undefined, ['7'])).toEqual({ kind: 'no_default' });
+    expect(courseCreditExpectation(getArchetypeCurriculum('GENERIC'), 'mathematics', ['7'])).toEqual({ kind: 'no_default' });
+    expect(courseCreditExpectation(null, 'mathematics', ['PG'])).toEqual({ kind: 'no_default' });
+  });
+
+  it('every default names a grade of its own band', () => {
+    for (const band of pabson!.bands) {
+      for (const d of band.creditHourDefaults) expect(d.grades.every((g) => band.grades.includes(g))).toBe(true);
+    }
+    expect(pabson!.bands.find((b) => b.key === 'pre_primary')!.creditHourDefaults).toEqual([]);
   });
 });

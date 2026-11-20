@@ -249,6 +249,32 @@ describe('CourseRulesService', () => {
     });
   });
 
+  describe('rule 8, credit hours (warning, ACAD-2.B06)', () => {
+    it('warns about credits on a pre-primary course', async () => {
+      const { warnings } = await evaluate({ mode: 'create', draft: { gradeLevels: ['PG', 'NUR'], credits: 10 } });
+      expect(warnings).toEqual([expect.objectContaining({ code: 'COURSE_CREDITS_NOT_EXPECTED', field: 'credits', meta: { credits: 10 } })]);
+      expect((await evaluate({ mode: 'create', draft: { gradeLevels: ['PG'], credits: 0 } })).warnings).toEqual([]);
+    });
+
+    it('warns when credits match no default for the subject in the course grades', async () => {
+      const { warnings } = await evaluate({ mode: 'create', draft: { academicSubject: 'mathematics', gradeLevels: ['6', '7'], credits: 1 } });
+      expect(warnings).toEqual([expect.objectContaining({
+        code: 'COURSE_CREDITS_DIFFER_FROM_DEFAULT',
+        meta: { credits: 1, academicSubject: 'mathematics', defaults: [{ grade: '6', creditHours: 5 }, { grade: '7', creditHours: 5 }] },
+      })]);
+      expect((await evaluate({ mode: 'create', draft: { academicSubject: 'english', gradeLevels: ['5', '6'], credits: 4 } })).warnings).toEqual([]);
+    });
+
+    it('says nothing without a default, for GENERIC, or when the PATCH leaves credits, subject and grades alone', async () => {
+      expect((await evaluate({ mode: 'create', draft: { academicSubject: 'physics', gradeLevels: ['11'], credits: 3 } })).warnings).toEqual([]);
+      const existing = course({ courseId: 'c-1', academicSubject: 'mathematics', gradeLevels: ['7'], credits: 1 });
+      expect((await evaluate({ mode: 'update', draft: { courseType: 'required' }, existing })).warnings).toEqual([]);
+      expect((await evaluate({ mode: 'update', draft: { credits: 2 }, existing })).warnings).toEqual([expect.objectContaining({ code: 'COURSE_CREDITS_DIFFER_FROM_DEFAULT' })]);
+      archetype.getArchetype.mockResolvedValue('GENERIC');
+      expect((await evaluate({ mode: 'create', draft: { academicSubject: 'mathematics', gradeLevels: ['7'], credits: 1 } })).warnings).toEqual([]);
+    });
+  });
+
   describe('impact', () => {
     it('counts sections, students by grade, exams and timetable placements', async () => {
       db.getItem.mockResolvedValue(course({ courseId: 'c-1', gradeLevels: ['6', '7', '8'] }));

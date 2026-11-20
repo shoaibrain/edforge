@@ -9,7 +9,8 @@
  * prerequisite cycle (3), no course as both prerequisite and corequisite
  * (4), course type and credit type agree (5). Warnings, which never block
  * and come back from `/validate`, create and update alike: a likely
- * duplicate (6), grades outside the subject's curriculum band (7).
+ * duplicate (6), grades outside the subject's curriculum band (7), credits
+ * against the archetype's credit-hour defaults (8).
  *
  * On create and update the code rule always refuses, as it did before.
  * Rules 1–5 are new refusals of traffic that succeeds today, so they run
@@ -29,6 +30,8 @@ import {
 import {
   COURSE_ERROR_HTTP_STATUS,
   allowedCreditTypes,
+  courseCreditExpectation,
+  getArchetypeCurriculum,
   gradesNotIn,
   gradesOutsideBand,
   isGradeInList,
@@ -69,6 +72,7 @@ export type CourseDraft = Partial<
     | 'academicSubject'
     | 'courseType'
     | 'creditType'
+    | 'credits'
     | 'prerequisites'
     | 'corequisites'
   >
@@ -140,6 +144,7 @@ export class CourseRulesService {
     if (input.includeWarnings) {
       push(await this.checkPossibleDuplicate(input, client, context, run));
       push(await this.checkGradeBand(input, context, run));
+      push(await this.checkCredits(input, context, run));
     }
 
     return { errors, warnings };
@@ -529,6 +534,45 @@ export class CourseRulesService {
       field: 'gradeLevels',
       message: `The curriculum teaches this subject in Grades ${band[0]}–${band[band.length - 1]}; ${listGrades(outside)} ${outside.length === 1 ? 'is' : 'are'} outside it.`,
       meta: { academicSubject: subject, band, outside },
+    };
+  }
+
+  /**
+   * Rule 8 (ACAD-2.B06, #1254.3). Judged when credits, subject or grades
+   * change. Pre-primary carries no credits; otherwise the credits should
+   * match a default for one of the course's grades. No default, no warning.
+   */
+  private async checkCredits(
+    input: EvaluateInput,
+    context: RequestContext,
+    run: RuleRun,
+  ): Promise<CourseRuleIssue | null> {
+    const { draft, existing } = input;
+    if (draft.credits === undefined && draft.academicSubject === undefined && draft.gradeLevels === undefined) return null;
+    const credits = draft.credits ?? existing?.credits;
+    const grades = draft.gradeLevels ?? existing?.gradeLevels ?? [];
+    const subject = draft.academicSubject ?? existing?.academicSubject;
+    if (credits === undefined || grades.length === 0) return null;
+    const archetype = await run.once('archetype', () => this.resolveArchetype(context.tenantId));
+    const expected = courseCreditExpectation(getArchetypeCurriculum(archetype), subject, grades);
+    if (expected.kind === 'not_credit_bearing') {
+      if (credits === 0) return null;
+      return {
+        code: 'COURSE_CREDITS_NOT_EXPECTED',
+        severity: 'warning',
+        field: 'credits',
+        message: `Pre-primary is not credit-bearing; this course carries ${credits}.`,
+        meta: { credits },
+      };
+    }
+    if (expected.kind !== 'defaults' || !subject || expected.byGrade.some((d) => d.creditHours === credits)) return null;
+    const hours = [...new Set(expected.byGrade.map((d) => d.creditHours))];
+    return {
+      code: 'COURSE_CREDITS_DIFFER_FROM_DEFAULT',
+      severity: 'warning',
+      field: 'credits',
+      message: `The curriculum sets ${hours.join(' or ')} credit hours for this subject in these grades; this course carries ${credits}.`,
+      meta: { credits, academicSubject: subject, defaults: expected.byGrade },
     };
   }
 
