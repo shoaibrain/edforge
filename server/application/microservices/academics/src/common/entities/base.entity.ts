@@ -69,6 +69,9 @@ export type EntityType =
   | 'LEARNING_STANDARD'
   // ACAD-8.B07 — one side of a crosswalk between two frameworks' standards
   | 'LEARNING_STANDARD_EQUIVALENCE'
+  // ACAD-8.B09 — a student's stored document; a claimed transfer certificate number
+  | 'STUDENT_DOCUMENT'
+  | 'TRANSFER_CERTIFICATE_NUMBER'
   // Sprint A.3 — Exam Subsystem
   | 'EXAM'
   | 'EXAM_COURSE'
@@ -409,6 +412,16 @@ export const EntityKeyBuilder = {
   learningStandardEquivalencePrefix: (schoolId: string, sourceId: string): string => {
     warnIfMissing('learningStandardEquivalencePrefix', { schoolId, sourceId });
     return `LS_EQUIVALENCE#${schoolId}#${sourceId}#`;
+  },
+
+  /** ACAD-8.B09 — a student's document. */
+  studentDocument: (studentId: string, documentId: string): string => {
+    warnIfMissing('studentDocument', { studentId, documentId });
+    return `STUDENT_DOCUMENT#${studentId}#${documentId}`;
+  },
+  studentDocumentPrefix: (studentId: string): string => {
+    warnIfMissing('studentDocumentPrefix', { studentId });
+    return `STUDENT_DOCUMENT#${studentId}#`;
   },
 };
 

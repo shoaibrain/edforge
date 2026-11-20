@@ -69,6 +69,7 @@ export function enrollmentEntityToDto(
     repeatGradeIndicator: entity.repeatGradeIndicator,
     calendarCode: entity.calendarCode,
     exitWithdrawTypeDescriptor: entity.exitWithdrawTypeDescriptor,
+    ...(entity.transferCertificateNumber && { transferCertificateNumber: entity.transferCertificateNumber, transferCertificateIssueDate: entity.transferCertificateIssueDate }),
     notes: entity.notes,
     // Sprint D.2.7 — cross-year handoff fields. Absent on AY1 originals
     // + on legacy rows; present on AY2 provisional + post-commit AY1.
