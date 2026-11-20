@@ -33,6 +33,8 @@
  *
  * Generic tenants ignore the Nepal-specific codes and use PK / K / 1-12.
  */
+import { resolveDescriptorEntry } from '../../ed-fi/descriptors/resolve-descriptor';
+
 export const ORDERED_GRADES = [
   'ECD', 'PPC', 'PG', 'NUR', 'LKG', 'UKG', 'PK', 'K', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12',
 ] as const;
@@ -326,4 +328,27 @@ export function validateSchoolTypeGradeRange(
   }
 
   return null;
+}
+
+/** Reporting bands that several school grade labels collapse into. */
+const REPORTING_BANDS = ['ECD', 'PPC'] as const;
+
+export interface ReportingBandOverlap {
+  band: (typeof REPORTING_BANDS)[number];
+  /** The enabled codes that report as the band: the band itself and the labels mapped to it. */
+  labels: string[];
+}
+
+/**
+ * ACAD-2.B09 (#1256.3): reporting bands a school enables beside the labels
+ * that report as them (ECD with PG or NUR, PPC with LKG or UKG), which would
+ * count the same pupils twice in reports. Labels enabled without their band,
+ * or the band alone, are fine: the school's labels are its own.
+ */
+export function reportingBandOverlaps(gradeLevels: readonly string[]): ReportingBandOverlap[] {
+  return REPORTING_BANDS.flatMap((band) => {
+    const labels = gradeLevels.filter((g) => resolveDescriptorEntry('GradeLevelDescriptor', g)?.codeShort === band);
+    const enablesBand = labels.some((g) => g.trim().toUpperCase() === band);
+    return enablesBand && labels.length > 1 ? [{ band, labels }] : [];
+  });
 }

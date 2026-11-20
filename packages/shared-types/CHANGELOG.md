@@ -36,6 +36,10 @@ Consumers on `^0.109.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-2.B07)
 - `updateCourseSchema.archived`, `courseResponseSchema.archived` (always present) and `archivedAt`, and `courseFilterSchema.archived` (`true` | `any`): an archived state separate from `isActive`, left out of course lists by default (#1254.4; POL-A6 recommended default).
 
+### Added (ACAD-2.B09)
+- `reportingBandOverlaps` (and `ReportingBandOverlap`): reporting bands enabled beside the school labels that report as them (ECD with PG/NUR, PPC with LKG/UKG), by the GradeLevelDescriptor aliases (#1256.3).
+- `updateSchoolGradeLevelsSchema.confirmBandOverlap`: accept such an overlap on purpose; not stored.
+
 ## [0.109.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.108.0` must bump: a caret on 0.x does not cross minors.
