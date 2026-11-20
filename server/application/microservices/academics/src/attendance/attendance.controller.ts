@@ -384,6 +384,7 @@ export class AttendanceController {
   /**
    * Batch per-student attendance trend for the roster sparkline.
    * GET /academics/attendance/student-trends?schoolId=xxx&studentIds=a,b,c&startDate=&endDate=
+   * (or `all=true` for every student in the caller's scope)
    * Distinct from /trend (school-wide daily summaries). MUST be defined BEFORE
    * the :date / :studentId routes so it isn't shadowed.
    */
@@ -395,13 +396,14 @@ export class AttendanceController {
     @Query('studentIds') studentIds: string,
     @Query('startDate') startDate: string,
     @Query('endDate') endDate: string,
+    @Query('all') all: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<any> {
     const ids = (studentIds || '').split(',').map((s) => s.trim()).filter(Boolean);
-    this.logger.log(`GET /academics/attendance/student-trends — schoolId=${schoolId} ids=${ids.length} startDate=${startDate || '[none]'} endDate=${endDate || '[none]'}`);
+    this.logger.log(`GET /academics/attendance/student-trends — schoolId=${schoolId} ids=${ids.length} all=${all === 'true'} startDate=${startDate || '[none]'} endDate=${endDate || '[none]'}`);
     const context = this.buildContext(tenant, req);
-    return this.attendanceService.getStudentTrends(schoolId, ids, startDate, endDate, context);
+    return this.attendanceService.getStudentTrends(schoolId, ids, startDate, endDate, context, { all: all === 'true' });
   }
 
   /**
