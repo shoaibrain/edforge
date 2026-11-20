@@ -257,10 +257,10 @@ describe('deriveLetterForPercentage', () => {
     expect(e.isPassing).toBe(false);
   });
 
-  it('finds the lowest entry for 0%', () => {
-    // PABSON_LETTERS has both E (0-31) and NG (0-0) at minPercentage=0;
-    // first match in the list (E) is what the function returns.
-    expect(deriveLetterForPercentage(0, PABSON_LETTERS).letter).toBe('E');
+  it('uses the lowest numeric band at zero even when NG appears first', () => {
+    const terminalFirst = [...PABSON_LETTERS].reverse();
+    expect(deriveLetterForPercentage(0, terminalFirst).letter).toBe('E');
+    expect(resolveNotGradedLetter(terminalFirst).letter).toBe('NG');
   });
 
   it('falls back to lowest entry for out-of-range percentage (>100)', () => {

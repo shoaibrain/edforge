@@ -1111,43 +1111,18 @@ export class GradesService {
   }
 
   private lookupLetterGrade(numericGrade: number, scale: GradingScaleEntry[]): GradeLetter | undefined {
-    if (!scale?.length) return undefined;
-    // Sort descending by minPercentage so we match highest bracket first
-    const sorted = [...scale].sort((a, b) => b.minPercentage - a.minPercentage);
-
-    // Handle grades above the highest scale entry (extra credit > 100%)
-    if (numericGrade > sorted[0].maxPercentage) {
-      return sorted[0].letter;
-    }
-
-    // Use >= minPercentage only (descending order guarantees first match is correct).
-    // This avoids gaps when scale uses integer boundaries (e.g., B: 80-89, A: 90-100
-    // would miss 89.5 with the old >= min && <= max check).
-    for (const entry of sorted) {
-      if (numericGrade >= entry.minPercentage) {
-        return entry.letter;
-      }
-    }
-    // If below all ranges, return lowest grade
-    return sorted[sorted.length - 1]?.letter;
+    return this.lookupNumericBand(numericGrade, scale)?.letter;
   }
 
   private lookupGpaPoints(numericGrade: number, scale: GradingScaleEntry[]): number | undefined {
-    if (!scale?.length) return undefined;
-    const sorted = [...scale].sort((a, b) => b.minPercentage - a.minPercentage);
+    return this.lookupNumericBand(numericGrade, scale)?.gpaPoints;
+  }
 
-    // Handle grades above the highest scale entry (extra credit > 100%)
-    if (numericGrade > sorted[0].maxPercentage) {
-      return sorted[0].gpaPoints;
-    }
-
-    // Use >= minPercentage only (matches lookupLetterGrade logic)
-    for (const entry of sorted) {
-      if (numericGrade >= entry.minPercentage) {
-        return entry.gpaPoints;
-      }
-    }
-    return sorted[sorted.length - 1]?.gpaPoints;
+  private lookupNumericBand(numericGrade: number, scale: GradingScaleEntry[]): GradingScaleEntry | undefined {
+    const bands = scale?.filter(entry => entry.isTerminalFail !== true)
+      .sort((a, b) => b.minPercentage - a.minPercentage);
+    // Descending floors also cover decimals between legacy integer endpoints and extra credit.
+    return bands?.find(entry => numericGrade >= entry.minPercentage) ?? bands?.[bands.length - 1];
   }
 
   /**
