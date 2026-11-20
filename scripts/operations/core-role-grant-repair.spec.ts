@@ -4,7 +4,7 @@
  * their other grants, and an inactive row is left alone. Dry run by default,
  * idempotent, counts only.
  */
-import { derivedGrants, planGrantRepair, readTargets, runGrantRepair, summarize, exitCode, type RoleStore, type Sources } from './core-role-grant-repair';
+import { derivedGrants, dynamoRoleStore, planGrantRepair, readTargets, runGrantRepair, summarize, exitCode, type RoleStore, type Sources } from './core-role-grant-repair';
 import { findCollapsedGrants, findStaleRoles } from './identity-roles-consistency';
 
 const T = 'tenant-1';
@@ -87,5 +87,20 @@ describe('role grant repair (CORE-13.B05)', () => {
     expect(readTargets(stale, T)).toEqual({ targets: [{ userId: 'u1', schoolId: 'S' }], rows: 2 });
     const grants = ['tenantId,userId,schoolId,isActive,roles,grantRoles', `other,u1,S,true,Teacher,Parent`].join('\n');
     expect(() => readTargets(grants, T)).toThrow('another tenant');
+  });
+});
+
+describe('dynamoRoleStore (CORE-DEPLOY-11)', () => {
+  it('writes the reserved word roles through an attribute name', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    await dynamoRoleStore({ send } as never, 'table', 'tenant-a').write(
+      { userId: 'u1', schoolId: 's1' },
+      { version: 2 } as never,
+      { outcome: 'repair', grants: [], role: 'Teacher', roles: ['Teacher', 'Parent'] },
+    );
+    const input = send.mock.calls[0][0].input;
+    expect(input.UpdateExpression).toContain('#roles = :roles');
+    expect(input.UpdateExpression).not.toMatch(/(^|[ ,])roles =/);
+    expect(input.ExpressionAttributeNames['#roles']).toBe('roles');
   });
 });
