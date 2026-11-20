@@ -13,7 +13,7 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { v4 as uuid, v5 as uuidv5 } from 'uuid';
-import type { ZodType } from 'zod';
+import { z, type ZodType } from 'zod';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { decodeKey, forEachQueryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -41,6 +41,7 @@ import {
   getArchetypeDefaults,
   createGradingPolicySchema,
   updateGradingPolicySchema,
+  letterGradeEntrySchema,
   type ArchetypeDefaults,
   type GradingSchemeType,
   type DivisionBand,
@@ -94,17 +95,27 @@ const schemeFields = { gpaScale: true, schemeType: true, divisions: true } as co
 const createSchemeSchema = createGradingPolicySchema.pick(schemeFields);
 const updateSchemeSchema = updateGradingPolicySchema.pick(schemeFields);
 
-function parsePolicyScheme<T>(schema: ZodType<T>, input: unknown): T {
+// Older policies can omit the passing flag on ordinary bands.
+const gradingScaleSchema = z.object({
+  letterGrades: z.array(letterGradeEntrySchema.partial({ isPassing: true })).min(1),
+});
+
+function invalidPolicyFields(
+  issues: ReadonlyArray<{ path: (string | number)[]; message: string; code: string }>,
+  message = 'Check the grading policy fields',
+): BadRequestException {
+  const errors = issues.map(({ path, message, code }) => ({ path, message, code }));
+  return new BadRequestException({
+    code: 'INVALID_GRADING_POLICY_FIELDS',
+    message,
+    errors,
+    meta: { fields: errors.map(({ path, message }) => ({ field: path.join('.') || 'body', message })) },
+  });
+}
+
+function parsePolicyFields<T>(schema: ZodType<T>, input: unknown): T {
   const parsed = schema.safeParse(input);
-  if (parsed.success === false) {
-    const errors = parsed.error.issues.map(({ path, message, code }) => ({ path, message, code }));
-    throw new BadRequestException({
-      code: 'INVALID_GRADING_POLICY_FIELDS',
-      message: 'Check the grading policy fields',
-      errors,
-      meta: { fields: errors.map(({ path, message }) => ({ field: path.join('.') || 'body', message })) },
-    });
-  }
+  if (parsed.success === false) throw invalidPolicyFields(parsed.error.issues);
   return parsed.data;
 }
 
@@ -135,7 +146,7 @@ export class GradingPolicyService {
     dto: CreateGradingPolicyDto,
     context: RequestContext,
   ): Promise<GradingPolicyResponseDto> {
-    const scheme = parsePolicyScheme(createSchemeSchema, dto);
+    const scheme = parsePolicyFields(createSchemeSchema, dto);
     this.logger.debug(
       `createGradingPolicy: entry, schoolId=${dto.schoolId}, isDefault=${dto.isDefault ?? false}, scaleEntries=${dto.letterGrades?.length ?? 0}, categoryWeights=${dto.categoryWeights?.length ?? 0}`,
     );
@@ -568,7 +579,7 @@ export class GradingPolicyService {
     dto: UpdateGradingPolicyDto,
     context: RequestContext,
   ): Promise<GradingPolicyResponseDto> {
-    const changes = { ...dto, ...parsePolicyScheme(updateSchemeSchema, dto) };
+    const changes = { ...dto, ...parsePolicyFields(updateSchemeSchema, dto) };
     this.logger.debug(
       `updateGradingPolicy: entry, policyId=${policyId}, schoolId=${schoolId}, updatedFields=${Object.keys(dto).join(',')}`,
     );
@@ -586,7 +597,7 @@ export class GradingPolicyService {
     }
 
     // Validate if scale is being updated
-    if (dto.letterGrades) {
+    if (dto.letterGrades !== undefined) {
       this.validateGradingScale(dto.letterGrades);
     }
 
@@ -664,49 +675,44 @@ export class GradingPolicyService {
     return gradingPolicyEntityToDto(updated);
   }
 
-  /**
-   * Validate that grading scale ranges are contiguous and non-overlapping
-   */
   private validateGradingScale(scale: LetterGradeEntry[]): void {
-    if (!scale || scale.length === 0) {
-      throw new BadRequestException('Grading scale must have at least one entry');
-    }
+    parsePolicyFields(gradingScaleSchema, { letterGrades: scale });
 
-    // Sort by minPercentage ascending for gap/overlap checks
-    const sorted = [...scale].sort((a, b) => a.minPercentage - b.minPercentage);
+    const invalidBand = (message: string, path: (string | number)[] = ['letterGrades']) =>
+      invalidPolicyFields([{ path, message, code: 'custom' }], message);
 
-    // Scale must start at 0
-    if (sorted[0].minPercentage > 0) {
-      throw new BadRequestException('Grading scale must start at 0%');
-    }
-
-    // Scale must end at 100
-    if (sorted[sorted.length - 1].maxPercentage < 100) {
-      throw new BadRequestException('Grading scale must cover up to 100%');
-    }
-
-    for (let i = 0; i < sorted.length; i++) {
-      const entry = sorted[i];
+    const bands = scale.map((entry, index) => ({ entry, index }));
+    for (const { entry, index } of bands) {
       if (entry.minPercentage > entry.maxPercentage) {
-        throw new BadRequestException(
-          `Grade ${entry.letter}: minPercentage (${entry.minPercentage}) must be <= maxPercentage (${entry.maxPercentage})`,
-        );
+        throw invalidBand('The minimum percentage must be at or below the maximum', ['letterGrades', index, 'minPercentage']);
       }
+      if (entry.isTerminalFail && entry.isPassing !== false) {
+        throw invalidBand('A terminal-fail letter must be marked as failing', ['letterGrades', index, 'isPassing']);
+      }
+    }
 
-      // Check for overlaps and gaps with next entry
-      if (i < sorted.length - 1) {
-        const next = sorted[i + 1];
-        if (entry.maxPercentage >= next.minPercentage) {
-          throw new BadRequestException(
-            `Grade scale overlap: ${entry.letter} (${entry.maxPercentage}) overlaps with ${next.letter} (${next.minPercentage})`,
-          );
-        }
-        // Gap detection: next entry should start at most 1 above current max
-        if (next.minPercentage - entry.maxPercentage > 1) {
-          throw new BadRequestException(
-            `Gap in grading scale between ${entry.maxPercentage}% (${entry.letter}) and ${next.minPercentage}% (${next.letter})`,
-          );
-        }
+    const numericBands = bands.filter(({ entry }) => !entry.isTerminalFail)
+      .sort((a, b) => a.entry.minPercentage - b.entry.minPercentage);
+    if (numericBands.length === 0) {
+      throw invalidBand('Grading scale must have at least one numeric band');
+    }
+    if (numericBands[0].entry.minPercentage > 0) {
+      throw invalidBand('Grading scale must start at 0%', ['letterGrades', numericBands[0].index, 'minPercentage']);
+    }
+    const last = numericBands[numericBands.length - 1];
+    if (last.entry.maxPercentage < 100) {
+      throw invalidBand('Grading scale must cover up to 100%', ['letterGrades', last.index, 'maxPercentage']);
+    }
+
+    for (let i = 1; i < numericBands.length; i++) {
+      const previous = numericBands[i - 1].entry;
+      const next = numericBands[i];
+      const path = ['letterGrades', next.index, 'minPercentage'];
+      if (previous.maxPercentage >= next.entry.minPercentage) {
+        throw invalidBand('Grading scale overlap between numeric bands', path);
+      }
+      if (next.entry.minPercentage - previous.maxPercentage > 1) {
+        throw invalidBand('Gap in grading scale between numeric bands', path);
       }
     }
   }
