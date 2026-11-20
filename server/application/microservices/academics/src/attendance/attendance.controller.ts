@@ -30,6 +30,8 @@ import {
   BulkAttendanceDto,
   UpdateAttendanceDto,
   AttendanceResponseDto,
+  AttendanceAlertsResponseDto,
+  ChronicAbsenceResponseDto,
   DailyAttendanceSummaryDto,
   StudentAttendanceSummaryDto,
   BulkAttendanceResponseDto,
@@ -339,7 +341,7 @@ export class AttendanceController {
     @Query('endDate') endDate: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
-  ): Promise<any> {
+  ): Promise<AttendanceAlertsResponseDto> {
     this.logger.log(`GET /academics/attendance/alerts — schoolId=${schoolId} academicYearId=${academicYearId} threshold=${threshold || '[policy]'} startDate=${startDate || '[none]'} endDate=${endDate || '[none]'}`);
     const context = this.buildContext(tenant, req);
     return this.attendanceService.getAttendanceAlerts(
@@ -369,7 +371,7 @@ export class AttendanceController {
     @Query('cursor') cursor: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
-  ): Promise<unknown> {
+  ): Promise<ChronicAbsenceResponseDto> {
     this.logger.log(`GET /academics/attendance/chronic — schoolId=${schoolId} academicYearId=${academicYearId} startDate=${startDate || '[none]'} endDate=${endDate || '[none]'} limit=${limit || '50'} cursor=${cursor ? '[provided]' : '[none]'}`);
     if (!schoolId || !academicYearId || !startDate || !endDate) {
       throw new BadRequestException('schoolId, academicYearId, startDate and endDate are required');
