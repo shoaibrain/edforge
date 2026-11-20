@@ -185,6 +185,41 @@ export const sectionRosterPdfQuerySchema = z.object({
 });
 export type SectionRosterPdfQueryDto = z.infer<typeof sectionRosterPdfQuerySchema>;
 
+/**
+ * ACAD-3.B08 (#1246.9): students in classrooms whose course does not include
+ * their grade, so schools can fix rows written before the 2.B02 check.
+ * Read-only; feeds the S10 reconciliation.
+ */
+export const sectionGradeMismatchQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  academicYearId: z.string().uuid().optional(),
+});
+export type SectionGradeMismatchQueryDto = z.infer<typeof sectionGradeMismatchQuerySchema>;
+
+export const sectionGradeMismatchReportSchema = z.object({
+  schoolId: z.string(),
+  academicYearId: z.string().optional(),
+  sectionsChecked: z.number().int().min(0),
+  studentsChecked: z.number().int().min(0),
+  mismatchCount: z.number().int().min(0),
+  sections: z.array(z.object({
+    sectionId: z.string(),
+    sectionName: z.string(),
+    courseId: z.string(),
+    courseName: z.string().optional(),
+    academicYearId: z.string(),
+    courseGrades: z.array(z.string()),
+    students: z.array(z.object({
+      studentId: z.string(),
+      studentName: z.string().optional(),
+      studentNumber: z.string().optional(),
+      /** The student's current grade, or the one stored when they joined if the record has none. */
+      gradeLevel: z.string().optional(),
+    })),
+  })),
+});
+export type SectionGradeMismatchReportDto = z.infer<typeof sectionGradeMismatchReportSchema>;
+
 /** HTTP status for each blocking code a save can raise; everything not listed is 400. */
 export const SECTION_ERROR_HTTP_STATUS: Partial<Record<SectionRuleCode, 400 | 409>> = {
   SECTION_IDENTIFIER_TAKEN: 409,

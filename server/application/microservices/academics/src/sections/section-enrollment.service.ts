@@ -37,6 +37,7 @@ import {
   SectionRosterResponseDto,
   SectionBatchEnrollResponseDto,
   type SectionEligibleStudentDto,
+  type SectionGradeMismatchReportDto,
   type SectionEligibleStudentsResponseDto,
   sectionMeetings,
   type SectionDropReason,
@@ -749,6 +750,73 @@ export class SectionEnrollmentService {
       .filter((c) => !term || matchesSearch(term, c.studentName, c.studentNumber))
       .sort((a, b) => (a.studentName ?? a.studentId).localeCompare(b.studentName ?? b.studentId));
     return { sectionId, courseGrades, items, total: items.length };
+  }
+
+  /**
+   * ACAD-3.B08 (#1246.9) — every active StudentSectionAssociation whose
+   * student's grade is outside the classroom course's grades (2.B01
+   * `isGradeInList`), per classroom, for a year or for every year. Read-only;
+   * every read covers all pages. The student's current grade is used, or the
+   * grade stored when they joined if their record has none; a student with
+   * no grade at all is reported too, as the 2.B02 enroll check refuses them.
+   */
+  async gradeMismatchReport(
+    schoolId: string,
+    academicYearId: string | undefined,
+    context: RequestContext,
+  ): Promise<SectionGradeMismatchReportDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    const sections = await queryEveryPage<CourseSection>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<CourseSection>(
+        client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), 'SECTION#', 'begins_with',
+        `attribute_exists(courseId) AND isActive = :true${academicYearId ? ' AND academicYearId = :y' : ''}`,
+        { ':true': true, ...(academicYearId && { ':y': academicYearId }) },
+        undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+    const courseIds = [...new Set(sections.map((s) => s.courseId as string))];
+    const courses = courseIds.length
+      ? await this.dynamoDBClient.batchGetItems<Course>(client, courseIds.map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.course(schoolId, id) })))
+      : [];
+    const gradesOf = new Map(courses.map((c) => [c.courseId, c.gradeLevels ?? []]));
+    const checked = sections.filter((s) => (gradesOf.get(s.courseId as string) ?? []).length > 0);
+    const rosters = await Promise.all(checked.map((s) => this.activeMembers(client, context, schoolId, s.sectionId)));
+    const studentIds = [...new Set(rosters.flat().map((m) => m.studentId))];
+    const students = studentIds.length
+      ? await this.dynamoDBClient.batchGetItems<{ entityKey: string; currentGradeLevel?: string; studentNumber?: string }>(
+          client, studentIds.map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(id) })))
+      : [];
+    const studentByKey = new Map(students.map((st) => [st.entityKey, st]));
+
+    const report: SectionGradeMismatchReportDto['sections'] = [];
+    checked.forEach((section, i) => {
+      const courseGrades = gradesOf.get(section.courseId as string) ?? [];
+      const outside = rosters[i].map((m) => {
+        const st = studentByKey.get(EntityKeyBuilder.student(m.studentId));
+        return { studentId: m.studentId, studentName: m.studentName, studentNumber: st?.studentNumber ?? m.studentNumber, gradeLevel: st?.currentGradeLevel ?? m.currentGradeLevel };
+      }).filter((m) => !m.gradeLevel || !isGradeInList(m.gradeLevel, courseGrades));
+      if (outside.length) {
+        report.push({
+          sectionId: section.sectionId,
+          sectionName: section.sectionName?.trim() || [section.courseName, section.sectionNumber].filter(Boolean).join(' '),
+          courseId: section.courseId as string,
+          courseName: section.courseName,
+          academicYearId: section.academicYearId,
+          courseGrades,
+          students: outside,
+        });
+      }
+    });
+    return {
+      schoolId,
+      ...(academicYearId && { academicYearId }),
+      sectionsChecked: checked.length,
+      studentsChecked: rosters.reduce((n, r) => n + r.length, 0),
+      mismatchCount: report.reduce((n, r) => n + r.students.length, 0),
+      sections: report,
+    };
   }
 
   /**

@@ -38,6 +38,9 @@ Consumers on `^0.110.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-3.B05)
 - `sectionRosterPdfQuerySchema` (`schoolId, include?, order, students?, printedOn?`) for `GET /academics/sections/:id/roster.pdf`.
 
+### Added (ACAD-3.B08)
+- `sectionGradeMismatchQuerySchema` and `sectionGradeMismatchReportSchema` for `GET /academics/sections/grade-mismatches`.
+
 ## [0.110.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.109.0` must bump: a caret on 0.x does not cross minors.

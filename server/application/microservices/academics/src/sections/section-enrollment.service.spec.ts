@@ -776,4 +776,36 @@ describe('SectionEnrollmentService', () => {
       mockDataScopeService.isStudentInScope.mockReturnValue(true);
     });
   });
+  describe('gradeMismatchReport (ACAD-3.B08)', () => {
+    it('reports, per classroom, the students whose current grade is outside the course grades', async () => {
+      mockDynamoDBClient.queryGSI.mockReset();
+      mockDynamoDBClient.queryGSI.mockImplementation(async (_c: unknown, _i: string, _pk: string, sk: string, _op: string, filter: string) => {
+        if (sk === 'SECTION#') {
+          expect(filter).toContain('academicYearId = :y');
+          return { items: [
+            { ...makeMockSection(), sectionId: 'ecd', courseId: 'c-ecd', sectionName: 'ECD Rose' },
+            { ...makeMockSection(), sectionId: 'nine', courseId: 'c-9' },
+            { ...makeMockSection(), sectionId: 'open', courseId: 'c-any' },
+          ], hasMore: false };
+        }
+        const id = sk.split('#')[1];
+        const rosters: Record<string, object[]> = {
+          ecd: [{ studentId: 'g12', studentName: 'Big', currentGradeLevel: 'NUR' }, { studentId: 'small', currentGradeLevel: 'ECD' }],
+          nine: [{ studentId: 'nograde', studentName: 'None' }, { studentId: 'ok', currentGradeLevel: '9' }],
+        };
+        return { items: rosters[id] ?? [], hasMore: false };
+      });
+      mockDynamoDBClient.batchGetItems.mockReset();
+      mockDynamoDBClient.batchGetItems
+        .mockResolvedValueOnce([{ courseId: 'c-ecd', gradeLevels: ['ECD'] }, { courseId: 'c-9', gradeLevels: ['9'] }, { courseId: 'c-any', gradeLevels: [] }])
+        .mockResolvedValueOnce([{ entityKey: 'STUDENT#g12', currentGradeLevel: '12', studentNumber: 'S-12' }]);
+
+      const out = await service.gradeMismatchReport('school-001', 'year-001', mockContext);
+      expect(out).toMatchObject({ sectionsChecked: 2, studentsChecked: 4, mismatchCount: 2 });
+      expect(out.sections).toEqual([
+        expect.objectContaining({ sectionId: 'ecd', sectionName: 'ECD Rose', courseGrades: ['ECD'], students: [{ studentId: 'g12', studentName: 'Big', studentNumber: 'S-12', gradeLevel: '12' }] }),
+        expect.objectContaining({ sectionId: 'nine', students: [{ studentId: 'nograde', studentName: 'None', studentNumber: undefined, gradeLevel: undefined }] }),
+      ]);
+    });
+  });
 });

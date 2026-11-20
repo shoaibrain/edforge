@@ -95,3 +95,14 @@ describe('the class list PDF needs scheduling:view, like the roster (ACAD-3.B05)
     expect(pdf).toEqual(await roleTable(createAccessHarness({ service: 'academics' }), route(SectionsController.prototype.getSectionRoster), async () => undefined));
   });
 });
+
+describe('the grade mismatch report needs scheduling:view and a staff role (ACAD-3.B08)', () => {
+  it('GET /academics/sections/grade-mismatches', async () => {
+    const route = { controller: SectionsController, handler: SectionsController.prototype.getGradeMismatches, query: { schoolId: SCHOOL } };
+    expect(await roleTable(staffOnly(), route, async () => undefined)).toEqual({
+      TenantAdmin: 'allow', Principal: 'allow', VicePrincipal: 'allow', Teacher: 'allow',
+      Accountant: 403, Staff: 'allow', Counselor: 'allow', Nurse: 403, Parent: 403, Student: 403,
+      NoRole: 403, InactiveRole: 403, ExpiredRole: 403, OtherSchoolRole: 403,
+    });
+  });
+});
