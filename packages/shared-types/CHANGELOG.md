@@ -27,6 +27,9 @@ Consumers on `^0.115.0` must bump: a caret on 0.x does not cross minors.
 - `schemas/academics/classwork.schema`: optional `learningStandardIds` on classwork item create (up to 20), update (nullable) and the response (the GradebookEntry's alignment).
 - `schemas/academics/exam-course.schema`: optional `learningStandardIds` on exam-course create, update (up to 50) and the response.
 
+### Added (ACAD-8.B06)
+- `schemas/academics/learning-standard.schema`: `standardsCoverageQuerySchema`, `standardsCoverageResponseSchema` for `GET /academics/learning-standards/coverage`.
+
 ## [0.115.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.114.0` must bump: a caret on 0.x does not cross minors.

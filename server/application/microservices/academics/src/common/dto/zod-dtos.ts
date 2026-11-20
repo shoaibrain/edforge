@@ -109,6 +109,7 @@ import {
   learningStandardsQuerySchema,
   learningStandardImportSchema,
   courseStandardsMigrationSchema,
+  standardsCoverageQuerySchema,
   updateSharedContactSchema,
   movementsQuerySchema,
   admissionSchema,
@@ -323,6 +324,7 @@ export class UpdateLearningStandardDtoZ extends createZodDto(updateLearningStand
 export class LearningStandardsQueryDtoZ extends createZodDto(learningStandardsQuerySchema) {}
 export class LearningStandardImportDtoZ extends createZodDto(learningStandardImportSchema) {}
 export class CourseStandardsMigrationDtoZ extends createZodDto(courseStandardsMigrationSchema) {}
+export class StandardsCoverageQueryDtoZ extends createZodDto(standardsCoverageQuerySchema) {}
 export class GenericStudentImportDtoZ extends createZodDto(genericStudentImportSchema) {}
 export class CreateSiblingDismissalDtoZ extends createZodDto(createSiblingDismissalSchema) {}
 export class FamilySearchQueryDtoZ extends createZodDto(familySearchQuerySchema) {}
