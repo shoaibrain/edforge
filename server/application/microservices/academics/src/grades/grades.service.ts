@@ -25,6 +25,7 @@ import { AcademicsEventsService } from '../common/services/academics-events.serv
 import { DataScopeService } from '../common/services/data-scope.service';
 import { GradingPolicyService } from './grading-policy.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
+import type { AssessmentChangeResponseDto, AssessmentRefDto, UpdateAssessmentDto } from '@aibrains/shared-types';
 import {
   Grade,
   AssignmentGrade,
@@ -869,6 +870,122 @@ export class GradesService {
     this.logger.log(`Bulk unfinalize: ${unfinalized} reopened, ${notFinal} not final, ${errors.length} errors for section ${sectionId} term ${termId}`);
     bustGradeOverviewCache(schoolId);
     return { unfinalized, notFinal, errors };
+  }
+
+  /**
+   * ACAD-4.B03 (#1252.3): rename an assessment, or change its points or due
+   * date, on every grade in the classroom term that holds it; each grade is
+   * recalculated and written with its audit row in one transaction (ADR-07).
+   */
+  updateAssessment(assignmentId: string, dto: UpdateAssessmentDto, context: RequestContext): Promise<AssessmentChangeResponseDto> {
+    return this.changeAssessment(assignmentId, dto, context, 'grades.updateAssessment', (entry) => {
+      if (dto.possiblePoints !== undefined && !entry.isExtraCredit && entry.earnedPoints !== undefined && entry.earnedPoints > dto.possiblePoints) {
+        return { refused: 'below' as const };
+      }
+      const possiblePoints = dto.possiblePoints ?? entry.possiblePoints;
+      const next: AssignmentGrade = {
+        ...entry,
+        possiblePoints,
+        percentage: entry.earnedPoints !== undefined ? Math.round((entry.earnedPoints / possiblePoints) * 10000) / 100 : undefined,
+      };
+      if (dto.assignmentName !== undefined) next.assignmentName = dto.assignmentName;
+      if (dto.dueDate === null) delete next.dueDate;
+      else if (dto.dueDate !== undefined) next.dueDate = dto.dueDate;
+      return { entry: next };
+    });
+  }
+
+  /** ACAD-4.B03 (#1252.3): delete an assessment and its marks from every grade in the classroom term. */
+  deleteAssessment(assignmentId: string, ref: AssessmentRefDto, context: RequestContext): Promise<AssessmentChangeResponseDto> {
+    return this.changeAssessment(assignmentId, ref, context, 'grades.deleteAssessment', () => ({ entry: null }));
+  }
+
+  private async changeAssessment(
+    assignmentId: string,
+    ref: AssessmentRefDto,
+    context: RequestContext,
+    route: 'grades.updateAssessment' | 'grades.deleteAssessment',
+    change: (entry: AssignmentGrade) => { entry: AssignmentGrade | null } | { refused: 'below' },
+  ): Promise<AssessmentChangeResponseDto> {
+    const { schoolId, sectionId, courseId, termId } = ref;
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    if (!this.dataScopeService.isSectionInScope(scope, sectionId)) {
+      throw new ForbiddenException('You do not have access to grade this section');
+    }
+    await assertSectionOpen(this.dynamoDBClient, context, schoolId, sectionId, route);
+    await assertTermOpen(this.dynamoDBClient, context, schoolId, sectionId, courseId, termId, route);
+
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const holding = (await this.sectionTermGrades(client, context.tenantId, schoolId, sectionId, termId))
+      .filter((g) => g.courseId === courseId && g.assignments?.some((a) => a.assignmentId === assignmentId));
+    if (holding.length === 0) {
+      throw new NotFoundException({ code: 'ASSESSMENT_NOT_FOUND', message: 'No grade in this classroom term holds the assessment.', meta: { assignmentId } });
+    }
+    const final = holding.filter((g) => g.isFinal).map((g) => g.studentId);
+    if (final.length) {
+      throw new ConflictException({ code: 'GRADE_FINALIZED', message: 'Some grades holding the assessment are finalized; reopen the term first.', meta: { assignmentId, studentIds: final } });
+    }
+    const plans = holding.map((grade) => {
+      const index = grade.assignments.findIndex((a) => a.assignmentId === assignmentId);
+      return { grade, index, result: change(grade.assignments[index]) };
+    });
+    const below = plans.filter((p) => 'refused' in p.result).map((p) => p.grade.studentId);
+    if (below.length) {
+      throw new BadRequestException({ code: 'ASSESSMENT_POINTS_BELOW_MARK', message: 'Some saved marks are higher than the new points.', meta: { assignmentId, studentIds: below } });
+    }
+
+    const policy = await this.gradingPolicyService.getDefaultPolicyEntity(schoolId, context);
+    const table = this.dynamoDBClient.getTableName();
+    const action = route === 'grades.deleteAssessment' ? 'ASSESSMENT_DELETED' : 'ASSESSMENT_UPDATED';
+    let changed = 0;
+    const errors: AssessmentChangeResponseDto['errors'] = [];
+    for (const { grade, index, result } of plans) {
+      const next = (result as { entry: AssignmentGrade | null }).entry;
+      const before = grade.assignments[index];
+      const assignments = next ? grade.assignments.map((a, i) => (i === index ? next : a)) : grade.assignments.filter((_, i) => i !== index);
+      const calculated = this.calculateGrade(assignments, policy);
+      const now = new Date().toISOString();
+      const entityKey = EntityKeyBuilder.grade(grade.studentId, grade.courseId, grade.termId);
+      try {
+        await this.audit.commit(client, context, [{
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey },
+            UpdateExpression: 'SET assignments = :assignments, categoryGrades = :categoryGrades, numericGrade = :numericGrade, '
+              + 'letterGrade = :letterGrade, gpaPoints = :gpaPoints, isPassing = :isPassing, lastCalculatedAt = :now, '
+              + 'updatedAt = :now, updatedBy = :by, version = if_not_exists(version, :zero) + :one',
+            ConditionExpression: `(attribute_not_exists(isFinal) OR isFinal = :false) AND ${grade.version === undefined ? 'attribute_not_exists(version)' : 'version = :version'}`,
+            ExpressionAttributeValues: {
+              ':assignments': assignments, ':categoryGrades': calculated.categoryGrades, ':numericGrade': calculated.numericGrade,
+              ':letterGrade': calculated.letterGrade ?? null, ':gpaPoints': calculated.gpaPoints ?? null, ':isPassing': calculated.isPassing,
+              ':now': now, ':by': context.userId, ':zero': 0, ':one': 1, ':false': false,
+              ...(grade.version !== undefined && { ':version': grade.version }),
+            },
+          },
+        }], [{
+          schoolId,
+          action,
+          target: { type: 'GradebookEntry', id: `${entityKey}#${assignmentId}` },
+          before: {
+            assignmentName: before.assignmentName, possiblePoints: before.possiblePoints, dueDate: before.dueDate ?? null,
+            ...(!next && { earnedPoints: before.earnedPoints ?? null }), numericGrade: grade.numericGrade,
+          },
+          after: next
+            ? { assignmentName: next.assignmentName, possiblePoints: next.possiblePoints, dueDate: next.dueDate ?? null, numericGrade: calculated.numericGrade }
+            : { numericGrade: calculated.numericGrade },
+        }]);
+        changed++;
+      } catch (err) {
+        const failed = err as { name?: string; message?: string };
+        errors.push({
+          studentId: grade.studentId,
+          error: failed.name === 'TransactionCanceledException' ? 'The grade changed since it was read; retry.' : failed.message ?? 'Change failed',
+        });
+      }
+    }
+    this.logger.log(`${action}: assignmentId=${assignmentId} sectionId=${sectionId} termId=${termId} changed=${changed} errors=${errors.length}`);
+    bustGradeOverviewCache(schoolId);
+    return { assignmentId, changed, errors };
   }
 
   /** Every stored grade of a classroom in a term, all pages. */

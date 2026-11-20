@@ -19,6 +19,9 @@ Consumers on `^0.111.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-4.B07)
 - `schemas/academics/section-rules.schema`: `termLockIssueSchema` (`TERM_FINALIZED`, `meta { sectionId, courseId, termId }`), `courseLockIssueSchema` (`COURSE_ARCHIVED`, `meta { courseId }`) and `academicLockIssueSchema`, the union of the three write-lock refusals with `SECTION_CLOSED`.
 
+### Added (ACAD-4.B03)
+- `schemas/academics/grade.schema`: `assessmentRefSchema` (`{ schoolId, sectionId, courseId, termId }`), `updateAssessmentSchema` (the reference plus `assignmentName?`, `possiblePoints?`, `dueDate?` with `null` clearing it; at least one change) and `assessmentChangeResponseSchema` (`{ assignmentId, changed, errors[] }`) for `PATCH` and `DELETE /academics/grades/assessments/:assignmentId`.
+
 ## [0.111.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.110.0` must bump: a caret on 0.x does not cross minors.

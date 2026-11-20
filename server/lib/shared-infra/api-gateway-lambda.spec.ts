@@ -85,7 +85,7 @@ describe('ApiGatewayLambda (C2.4)', () => {
         else if (i.type === 'http_proxy') { http++; }
       }
     }
-    expect({ aws, http, mock }).toEqual({ aws: 451, http: 0, mock: 320 });
+    expect({ aws, http, mock }).toEqual({ aws: 453, http: 0, mock: 321 });
     expect(body).toContain("'https://app.example.test'");
   });
 
