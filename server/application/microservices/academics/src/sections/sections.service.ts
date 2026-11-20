@@ -253,6 +253,7 @@ export class SectionsService {
         ...(dto.meetings && { meetings: dto.meetings }),
         ...(dto.educationalEnvironment && { educationalEnvironment: dto.educationalEnvironment }),
         ...(dto.instructionLanguage && { instructionLanguage: dto.instructionLanguage }),
+        ...(dto.keepsDailyRegister !== undefined && { keepsDailyRegister: dto.keepsDailyRegister }),
         currentEnrollment: 0,
         isActive: true,
         createdAt: now,
@@ -632,6 +633,7 @@ export class SectionsService {
       { key: 'termId' },
       { key: 'educationalEnvironment' },
       { key: 'instructionLanguage' },
+      { key: 'keepsDailyRegister' },
     ];
 
     for (const field of updateableFields) {

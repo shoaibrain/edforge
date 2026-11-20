@@ -40,6 +40,7 @@ export function sectionEntityToDto(entity: CourseSection): SectionResponseDto {
     staffHistory: entity.staffHistory,
     meetingHistory: entity.meetingHistory,
     educationalEnvironment: entity.educationalEnvironment,
+    ...(entity.keepsDailyRegister !== undefined && { keepsDailyRegister: entity.keepsDailyRegister }),
     instructionLanguage: entity.instructionLanguage,
     maxEnrollment: entity.maxEnrollment,
     currentEnrollment: entity.currentEnrollment,

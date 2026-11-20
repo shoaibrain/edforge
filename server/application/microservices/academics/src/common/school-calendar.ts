@@ -8,6 +8,9 @@ import {
   getBsMonthDays,
   gregorianToBs,
   isBsYearSupported,
+  sectionMeetings,
+  type SectionMeeting,
+  type SectionMeetingHistory,
   type SchoolCalendarDay,
   type SchoolCalendarMonth,
   type SchoolCalendarSystem,
@@ -114,4 +117,51 @@ export function monthsOf(days: readonly SchoolCalendarDay[], system: SchoolCalen
     if (d.isInstructionalDay) month.instructionalDays++;
   }
   return [...months.values()];
+}
+
+/**
+ * ACAD-7.B08 — the classroom's weekly meetings in effect on `date` (a past
+ * timetable from its history before the current one began), or undefined when
+ * it has no timetable at all.
+ */
+export function meetingsOn(
+  section: { meetings?: SectionMeeting[]; classPeriodId?: string; meetingsBeginDate?: string; meetingHistory?: SectionMeetingHistory[] },
+  date: string,
+  schoolWeek: readonly number[],
+): SectionMeeting[] | undefined {
+  if (section.meetingsBeginDate && date < section.meetingsBeginDate) {
+    const past = section.meetingHistory?.find((h) => (!h.beginDate || h.beginDate <= date) && date <= h.endDate);
+    if (past) {
+      const m = sectionMeetings(past, schoolWeek);
+      return m.length ? m : undefined;
+    }
+  }
+  const m = sectionMeetings(section, schoolWeek);
+  return m.length ? m : undefined;
+}
+
+/** Whether the classroom meets on `date`: a school day and a meeting on its weekday; undefined with no timetable. */
+export function meetsOn(
+  section: Parameters<typeof meetingsOn>[0],
+  date: string,
+  schoolWeek: readonly number[],
+  isInstructionalDay: boolean | undefined,
+): boolean | undefined {
+  if (isInstructionalDay === false) return false;
+  const meetings = meetingsOn(section, date, schoolWeek);
+  if (!meetings) return undefined;
+  const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
+  return meetings.some((m) => m.dayOfWeek === weekday);
+}
+
+/**
+ * POL-A5 (recommended default) — the classrooms due to register on a day:
+ * the school's designated register classrooms, or every classroom when the
+ * school has designated none; a classroom that does not meet that day is not due.
+ */
+export function registerDue(
+  sections: ReadonlyArray<{ keepsDailyRegister?: boolean; meetsToday?: boolean }>,
+): boolean[] {
+  const designated = sections.some((s) => s.keepsDailyRegister === true);
+  return sections.map((s) => (designated ? s.keepsDailyRegister === true : true) && s.meetsToday !== false);
 }

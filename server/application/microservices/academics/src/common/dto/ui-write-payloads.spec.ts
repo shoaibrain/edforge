@@ -164,6 +164,12 @@ describe('the UI\'s write bodies pass validation and strict fields (ACAD-1.B07)'
     expect(unknownFields(checkSectionRequestSchema, check)).toEqual([]);
   });
 
+  it('keepsDailyRegister is writable on section create and PATCH (ACAD-7.B08, POL-A5)', () => {
+    const create = { ...sectionPatch, courseId: '8d1e5f70-91a2-4b3c-84d5-f7a8b9c0d1e2', schoolId: SCHOOL, academicYearId: '6b9c3d5e-7f80-4192-a3b4-d5e6f7a8b9c0', keepsDailyRegister: true };
+    expect(unknownFields(createSectionSchema, create)).toEqual([]);
+    expect(unknownFields(updateSectionSchema, { keepsDailyRegister: false })).toEqual([]);
+  });
+
   it('a classroom drop takes an empty body (today) or a reason and end date (ACAD-3.B04)', () => {
     for (const body of [{}, { reason: 'added_by_mistake', endDate: '2026-11-20' }]) {
       expect(dropStudentFromSectionSchema.safeParse(body).success).toBe(true);

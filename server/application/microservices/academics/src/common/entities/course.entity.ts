@@ -210,6 +210,8 @@ export interface CourseSection extends BaseEntity {
   staff?: SectionStaffAssignment[];
   staffHistory?: SectionStaffHistory[];
   educationalEnvironment?: EducationalEnvironment;
+  /** ACAD-7.B08 (POL-A5): this classroom keeps the daily register. */
+  keepsDailyRegister?: boolean;
   instructionLanguage?: string;
 
   // Enrollment
