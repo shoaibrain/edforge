@@ -38,6 +38,9 @@ Consumers on `^0.112.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-5.B11)
 - `schemas/enrollment/enrollment.schema`: `transferStudentSchema.exitWithdrawTypeDescriptor` (optional) and `markNoShowSchema` (`exitWithdrawTypeDescriptor?`, `notes?`) for the no-show body.
 
+### Added (ACAD-5.B12)
+- `schemas/enrollment/enrollment.schema`: `movementsQuerySchema`, `movementSchema`, `movementsResponseSchema` and `MOVEMENTS_MAX_DAYS` (400) for `GET /academics/schools/:schoolId/movements?from&to`.
+
 ## [0.112.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.111.0` must bump: a caret on 0.x does not cross minors.

@@ -38,6 +38,10 @@ import {
   TransferStudentDto,
   ReEnrollStudentDto,
   MarkNoShowDto,
+  MovementDto,
+  MovementsQueryDto,
+  MovementsResponseDto,
+  MOVEMENTS_MAX_DAYS,
   RE_ENROLLABLE_STUDENT_STATUSES,
   EnrollmentResponseDto,
   EnrollmentSummaryDto,
@@ -51,13 +55,14 @@ import {
 import { validateTransition } from '../common/utils/enrollment-state-machine';
 import {
   clampLimit, decodeKey, encodeKey, flag, gsiItemKey, gsiKeyNames,
-  matchesSearch, queryMatches, recordCoreMetric, searchTerm,
+  matchesSearch, queryEveryPage, queryMatches, recordCoreMetric, searchTerm,
 } from '@app/common-utils';
 import { accessExpiryItem, transferAccessItems } from '../students/portal-access-lifecycle';
 import { readYearEnrollments, summariseEnrollments } from './enrollment-counts';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import type { AcademicAuditEvent } from '@app/common-utils';
-import { checkedExitType } from './exit-reasons';
+import { checkedExitType, exitTypeEntry } from './exit-reasons';
+import { createHash } from 'crypto';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
@@ -1241,6 +1246,71 @@ export class EnrollmentService {
     ).catch(() => {});
 
     return this.toEnrollmentResponse(newEnrollment);
+  }
+
+  /**
+   * ACAD-5.B12 (#1262.3, ADR-11) — the school's entries and exits between two
+   * school-local dates, inclusive: every StudentSchoolAssociation of the
+   * school (all years, all pages) whose entry date or exit date falls in the
+   * range, within the caller's student scope. Exits are withdrawals and
+   * transfers out (no-shows are withdrawals); a graduation is not a movement.
+   * Ordered by date, then name, then kind; paged by offset with a cursor
+   * bound to the range.
+   */
+  async listMovements(schoolId: string, query: MovementsQueryDto, context: RequestContext): Promise<MovementsResponseDto> {
+    const { from, to } = query;
+    const days = (Date.parse(to) - Date.parse(from)) / 86_400_000;
+    if (!(days >= 0) || days >= MOVEMENTS_MAX_DAYS) {
+      throw new BadRequestException({
+        code: 'MOVEMENTS_RANGE_INVALID',
+        message: `from must not be after to, and the range is at most ${MOVEMENTS_MAX_DAYS} days`,
+        meta: { from, to, maxDays: MOVEMENTS_MAX_DAYS },
+      });
+    }
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    if (scope.type === 'student') {
+      throw new ForbiddenException({ code: 'MOVEMENTS_STAFF_ONLY', message: 'Movements are read by school staff' });
+    }
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const all = await queryEveryPage<Enrollment>(async (startKey, pageSize) => {
+      const page = await this.dynamoDBClient.queryGSI<Enrollment>(
+        client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), 'ENROLLMENT#', 'begins_with',
+        'entityType = :entityType', { ':entityType': 'ENROLLMENT' }, undefined, pageSize, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    }, 1000);
+    const inRange = (d: string | undefined): d is string => !!d && d >= from && d <= to;
+    const movements: MovementDto[] = [];
+    for (const e of this.dataScopeService.filterByStudentScope(scope, all)) {
+      const base = { studentId: e.studentId, studentName: e.studentName, gradeLevel: e.gradeLevel, academicYearId: e.academicYearId, enrollmentId: e.enrollmentId };
+      const entry = e.entryDate ?? e.enrollmentDate;
+      if (inRange(entry)) {
+        movements.push({ kind: 'entry', date: entry, ...base, enrollmentType: e.enrollmentType as MovementDto['enrollmentType'], ...(e.previousSchoolName && { previousSchoolName: e.previousSchoolName }) });
+      }
+      const exit = e.exitWithdrawDate ?? e.withdrawalDate;
+      if ((e.status === 'withdrawn' || e.status === 'transferred') && inRange(exit)) {
+        const code = exitTypeEntry(e.exitWithdrawTypeDescriptor)?.code;
+        movements.push({
+          kind: 'exit', date: exit, ...base, exitStatus: e.status,
+          ...(e.exitWithdrawTypeDescriptor && { exitWithdrawTypeDescriptor: e.exitWithdrawTypeDescriptor }),
+          ...(code && { exitCode: code }),
+          ...((e.transferReason || e.notes) && { note: e.transferReason || e.notes }),
+        });
+      }
+    }
+    movements.sort((a, b) => a.date.localeCompare(b.date) || (a.studentName ?? '').localeCompare(b.studentName ?? '') || a.kind.localeCompare(b.kind) || a.enrollmentId.localeCompare(b.enrollmentId));
+
+    const q = createHash('sha256').update(`${schoolId}|${from}|${to}`).digest('hex').slice(0, 16);
+    const offset = query.cursor ? Number(decodeKey(query.cursor, { expected: { q }, keys: ['o', 'q'] })!.o) : 0;
+    if (!Number.isInteger(offset) || offset < 0) throw new BadRequestException('Invalid cursor');
+    const items = movements.slice(offset, offset + query.limit);
+    const next = offset + items.length;
+    const hasMore = next < movements.length;
+    return {
+      schoolId, from, to, items, hasMore, total: movements.length,
+      counts: { entries: movements.filter((m) => m.kind === 'entry').length, exits: movements.filter((m) => m.kind === 'exit').length },
+      ...(hasMore && { lastEvaluatedKey: encodeKey({ o: next, q }) }),
+    };
   }
 
   /**
