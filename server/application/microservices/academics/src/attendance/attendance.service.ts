@@ -64,6 +64,7 @@ import {
   MIN_RECORDED_SCHOOL_DAYS,
   PLATFORM_ATTENDANCE_COUNTING_POLICY,
   type AttendanceCountingPolicy,
+  type SchoolCalendarDay,
 } from '@aibrains/shared-types';
 import {
   attendanceEntityToDto,
@@ -123,6 +124,57 @@ interface StudentNameCacheEntry {
 const CALENDAR_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const OVERVIEW_CACHE_TTL_MS = 60 * 1000; // 60 seconds
 const STUDENT_NAME_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+
+export interface AttendanceBreakdowns {
+  from: string;
+  to: string;
+  byGrade: Array<{ gradeLevel: string; students: number; attended: number; recorded: number; rate: number | null }>;
+  byWeekday: Array<{ weekday: number; days: number; attended: number; recorded: number; rate: number | null }>;
+}
+
+const round1 = (n: number) => Math.round(n * 10) / 10;
+
+/**
+ * ACAD-7.B07 (#1247.6) — attendance by each student's own grade and by weekday
+ * over the school's own week, on the window's instructional days. Each rate is
+ * attended ÷ recorded under the school's counting policy (ACAD-1.B10), never
+ * ÷ enrolled; a group with no recorded day has a null rate, not 0.
+ */
+export function attendanceBreakdowns(
+  records: ReadonlyArray<Pick<SchoolAttendance, 'studentId' | 'date' | 'status'>>,
+  grades: ReadonlyMap<string, string>,
+  days: ReadonlyArray<SchoolCalendarDay>,
+  schoolWeek: readonly number[],
+  policy: AttendanceCountingPolicy,
+): AttendanceBreakdowns {
+  const schoolDay = new Map(days.filter((d) => d.isInstructionalDay).map((d) => [d.date, d.weekday]));
+  const counted = records.filter((r) => schoolDay.has(r.date) && grades.has(r.studentId));
+  const group = <K>(key: (r: (typeof counted)[number]) => K) => {
+    const out = new Map<K, typeof counted>();
+    for (const r of counted) out.set(key(r), [...(out.get(key(r)) ?? []), r]);
+    return out;
+  };
+  const weigh = (rs: typeof counted) => {
+    const w = weighSchoolDays(rs, policy);
+    return { attended: round1(w.attended), recorded: w.recorded, rate: w.recorded ? w.rate : null };
+  };
+
+  const byGradeRecords = group((r) => grades.get(r.studentId) as string);
+  const gradeStudents = new Map<string, number>();
+  for (const g of grades.values()) gradeStudents.set(g, (gradeStudents.get(g) ?? 0) + 1);
+  const byGrade = [...gradeStudents.keys()].sort().map((gradeLevel) => ({
+    gradeLevel, students: gradeStudents.get(gradeLevel) ?? 0, ...weigh(byGradeRecords.get(gradeLevel) ?? []),
+  }));
+
+  const byWeekdayRecords = group((r) => schoolDay.get(r.date) as number);
+  const byWeekday = [...schoolWeek].map((weekday) => ({
+    weekday,
+    days: [...schoolDay.values()].filter((w) => w === weekday).length,
+    ...weigh(byWeekdayRecords.get(weekday) ?? []),
+  }));
+
+  return { from: days[0]?.date ?? '', to: days[days.length - 1]?.date ?? '', byGrade, byWeekday };
+}
 
 /**
  * UTC-safe date enumeration. `new Date('YYYY-MM-DD')` parses as UTC midnight;
@@ -1836,7 +1888,7 @@ export class AttendanceService {
     const ninetyDaysAgoStr = ninetyDaysAgo.toISOString().split('T')[0];
 
     // ---- Run 3 independent tracks in parallel ----
-    const [trendTrack, sectionCompletion, alertsResult, dayStatus] = await Promise.all([
+    const [trendTrack, sectionCompletion, alertsResult, dayStatus, breakdowns] = await Promise.all([
 
       // Track A: 30-day trend + academic year avg + today's summary
       (async () => {
@@ -1908,6 +1960,9 @@ export class AttendanceService {
 
       // ACAD-7.B01 (#1247.3): the day's status from the school calendar.
       this.dayStatus(schoolId, academicYearId, date, context),
+
+      // ACAD-7.B07 (#1247.6): by grade and by weekday over the trend window.
+      this.breakdowns(client, schoolId, academicYearId, thirtyDaysAgoStr, date, context),
     ]);
 
     // Destructure parallel results
@@ -1963,6 +2018,7 @@ export class AttendanceService {
       absenceBreakdown,
       dayOfWeekPattern,
       ...dayStatus,
+      ...(breakdowns && { breakdowns }),
     };
 
     // Cache the result
@@ -1985,6 +2041,32 @@ export class AttendanceService {
     completion.sections.forEach((s, i) => { s.expected = due[i]; });
     completion.totalSections = due.filter(Boolean).length;
     completion.sectionsWithAttendance = completion.sections.filter((s, i) => due[i] && s.isComplete).length;
+  }
+
+  /**
+   * ACAD-7.B07 — grade and weekday breakdowns over [from, to]: the year's
+   * enrolled students in scope (each by their own grade), their school-day
+   * records on every page of each date, and the calendar's instructional days
+   * and school week. Left out (not zero) when any input cannot be read.
+   */
+  private async breakdowns(
+    client: DynamoDBDocumentClient, schoolId: string, academicYearId: string, from: string, to: string, context: RequestContext,
+  ): Promise<AttendanceBreakdowns | undefined> {
+    if (!this.schoolCalendar || !academicYearId) return undefined;
+    try {
+      const [calendar, policy, grades] = await Promise.all([
+        this.schoolCalendar.range(schoolId, { academicYearId, from, to }, context),
+        this.countingPolicy(schoolId, context),
+        this.yearEnrollments(client, schoolId, academicYearId, context),
+      ]);
+      const dates = calendar.days.filter((d) => d.isInstructionalDay).map((d) => d.date);
+      const { byStudent, partial } = await this.schoolDayRecords(client, schoolId, dates, new Set(grades.keys()), context);
+      if (partial) return undefined;
+      return attendanceBreakdowns([...byStudent.values()].flat(), grades, calendar.days, calendar.schoolWeek, policy);
+    } catch (err) {
+      this.logger.warn(`overview breakdowns unavailable for ${schoolId}: ${(err as Error).message}`);
+      return undefined;
+    }
   }
 
   /**
