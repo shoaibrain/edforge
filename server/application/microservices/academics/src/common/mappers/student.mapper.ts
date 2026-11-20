@@ -67,7 +67,7 @@ export function studentEntityToDto(entity: Student): StudentResponseDto {
       useMailingAddress: entity.useMailingAddress,
     },
     // Map entity guardians to DTO format
-    guardians: entity.guardians?.map(mapGuardianEntityToDto),
+    guardians: entity.guardians?.map((g) => mapGuardianEntityToDto(g, entity.guardians!)),
     // Rows written before the array landed carry only the singular attribute.
     emergencyContacts: mapEmergencyContactsEntityToDto(entity),
     medicalInfo: entity.medicalInfo ? mapMedicalInfoEntityToDto(entity.medicalInfo) : undefined,
@@ -120,7 +120,7 @@ export function studentEntityToDto(entity: Student): StudentResponseDto {
 export function studentEntityToListItemDto(entity: Student): StudentListItemDto {
   return {
     ...studentEntityToDto(entity),
-    guardians: entity.guardians?.map(mapGuardianEntityToListItem),
+    guardians: entity.guardians?.map((g) => mapGuardianEntityToListItem(g, entity.guardians!)),
   };
 }
 
@@ -379,10 +379,23 @@ export function guardianLinkFields(entity: EntityGuardian): Pick<GuardianRespons
   return { hasPortalAccess: false };
 }
 
-function mapGuardianEntityToDto(entity: EntityGuardian): GuardianResponseDto {
+/**
+ * ACAD-6.B01 (#1261.1) — the guardian's roles as responses carry them. The
+ * emergency contact is whoever is marked; with nobody marked, the primary.
+ */
+function guardianRoleFields(entity: EntityGuardian, all: EntityGuardian[]): Pick<GuardianResponseDto, 'isLegalGuardian' | 'isLocalGuardian' | 'isEmergencyContact'> {
+  const emergency = all.some((g) => g.isEmergencyContact) ? !!entity.isEmergencyContact : !!entity.isPrimary;
+  return {
+    ...(entity.isLegalGuardian && { isLegalGuardian: true }),
+    ...(entity.isLocalGuardian && { isLocalGuardian: true }),
+    ...(emergency && { isEmergencyContact: true }),
+  };
+}
+
+function mapGuardianEntityToDto(entity: EntityGuardian, all: EntityGuardian[]): GuardianResponseDto {
   return {
     guardianId: entity.guardianId,
-    relationship: entity.relationship as any, // Compatible enum
+    relationship: entity.relationship,
     firstName: entity.firstName,
     lastName: entity.lastName,
     email: entity.email,
@@ -395,6 +408,7 @@ function mapGuardianEntityToDto(entity: EntityGuardian): GuardianResponseDto {
     employer: entity.employer,
     occupation: entity.occupation,
     ...(entity.contactRestricted && { contactRestricted: true }),
+    ...guardianRoleFields(entity, all),
     ...guardianLinkFields(entity),
   };
 }
@@ -423,15 +437,16 @@ export function studentResponseForPortal(entity: Student, readerUserId: string):
 /**
  * Slim guardian for list payloads — summary fields only, no PII (D-1).
  */
-function mapGuardianEntityToListItem(entity: EntityGuardian): GuardianListItemDto {
+function mapGuardianEntityToListItem(entity: EntityGuardian, all: EntityGuardian[]): GuardianListItemDto {
   return {
     guardianId: entity.guardianId,
-    relationship: entity.relationship as any, // Compatible enum
+    relationship: entity.relationship,
     firstName: entity.firstName,
     lastName: entity.lastName,
     isPrimary: entity.isPrimary,
     canPickup: entity.canPickup,
     hasPhone: hasPhoneNumber(entity.phone) || hasPhoneNumber(entity.alternatePhone),
+    ...guardianRoleFields(entity, all),
     ...guardianLinkFields(entity),
   };
 }
@@ -444,7 +459,7 @@ function hasPhoneNumber(phone: string | undefined): boolean {
 function mapGuardianDtoToEntity(dto: GuardianDto): EntityGuardian {
   return {
     guardianId: dto.guardianId || uuid(),
-    relationship: dto.relationship as any, // Compatible enum
+    relationship: dto.relationship,
     firstName: sanitizeField(dto.firstName)!,
     lastName: sanitizeField(dto.lastName)!,
     email: sanitizeField(dto.email),
@@ -458,6 +473,9 @@ function mapGuardianDtoToEntity(dto: GuardianDto): EntityGuardian {
     occupation: sanitizeField(dto.occupation),
     address: dto.address ? mapAddressDtoToEntity(dto.address) : undefined,
     ...(dto.contactRestricted && { contactRestricted: true }),
+    ...(dto.isLegalGuardian !== undefined && { isLegalGuardian: dto.isLegalGuardian }),
+    ...(dto.isLocalGuardian !== undefined && { isLocalGuardian: dto.isLocalGuardian }),
+    ...(dto.isEmergencyContact !== undefined && { isEmergencyContact: dto.isEmergencyContact }),
   };
 }
 

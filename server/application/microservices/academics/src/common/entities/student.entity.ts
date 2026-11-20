@@ -21,6 +21,7 @@ import {
   Gender,
   StudentStatus,
 } from './base.entity';
+import type { GuardianRelationship } from '@aibrains/shared-types';
 
 /**
  * Student entity stored in DynamoDB
@@ -194,7 +195,7 @@ export interface Address {
  */
 export interface Guardian {
   guardianId: string;
-  relationship: 'mother' | 'father' | 'guardian' | 'grandparent' | 'other';
+  relationship: GuardianRelationship;
   firstName: string;
   lastName: string;
   email?: string;
@@ -219,6 +220,10 @@ export interface Guardian {
   address?: Address;
   /** CORE-11.B07 (POL-12) — a custody or no-contact restriction; see `studentResponseForPortal`. */
   contactRestricted?: boolean;
+  /** ACAD-6.B01 (#1261.1) — guardian roles beside `isPrimary`. */
+  isLegalGuardian?: boolean;
+  isLocalGuardian?: boolean;
+  isEmergencyContact?: boolean;
 }
 
 /**

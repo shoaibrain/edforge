@@ -56,6 +56,7 @@ describe('guardian link status on the DTO (CORE-5.B09)', () => {
   "guardianId",
   "hasPhone",
   "hasPortalAccess",
+  "isEmergencyContact",
   "isPrimary",
   "lastName",
   "linkStatus",
