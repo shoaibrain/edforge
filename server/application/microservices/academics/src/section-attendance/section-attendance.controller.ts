@@ -25,6 +25,7 @@ import { SectionAttendanceService } from './section-attendance.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { SectionStaffWrite } from '../common/decorators/section-staff-write.decorator';
 import {
   SectionAttendanceResponseDto,
   BulkSectionAttendanceResponseDto,
@@ -53,6 +54,7 @@ export class SectionAttendanceController {
   @Post()
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'attendance', action: 'create' })
+  @SectionStaffWrite()
   @StrictBody(createSectionAttendanceSchema, 'sectionAttendance.record')
   async recordSectionAttendance(
     @Body() dto: CreateSectionAttendanceDtoZ,
@@ -71,6 +73,7 @@ export class SectionAttendanceController {
   @Post('bulk')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'attendance', action: 'create' })
+  @SectionStaffWrite()
   @StrictBody(bulkSectionAttendanceSchema, 'sectionAttendance.bulk')
   async recordBulkSectionAttendance(
     @Body() bulkDto: BulkSectionAttendanceDtoZ,
@@ -144,6 +147,7 @@ export class SectionAttendanceController {
   @Patch(':date/:sectionId/:studentId')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'attendance', action: 'edit' })
+  @SectionStaffWrite()
   @StrictBody(updateSectionAttendanceSchema, 'sectionAttendance.update')
   async updateSectionAttendance(
     @Param('date') date: string,

@@ -62,6 +62,8 @@ import { StudentWriteSchoolGuard } from '../students/student-write-school.guard'
 import { GuardianDirectoryService } from '../students/guardian-directory';
 import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
 import { PromotionEvaluatorService } from '../promotion/promotion-evaluator.service';
+import { SectionStaffAuthorityService } from '../common/services/section-staff-authority.service';
+import { SECTION_STAFF_WRITE_KEY } from '../common/decorators/section-staff-write.decorator';
 
 function getModuleProviders(moduleClass: any): any[] {
   return Reflect.getMetadata('providers', moduleClass) ?? [];
@@ -130,6 +132,22 @@ describe('Course rules wiring (ACAD-2.B02)', () => {
 
   it('CoursesModule provides AcademicAggregatesStaffOnlyGuard for the usage read (ACAD-2.B04)', () => {
     expect(getModuleProviders(CoursesModule)).toContain(AcademicAggregatesStaffOnlyGuard);
+  });
+});
+
+describe('Section-staff write authority wiring (ACAD-4.B01)', () => {
+  const grantsStaff = (module: any) => (Reflect.getMetadata('controllers', module) ?? []).some((controller: any) =>
+    Object.getOwnPropertyNames(controller.prototype).some((name) => Reflect.getMetadata(SECTION_STAFF_WRITE_KEY, controller.prototype[name])));
+
+  it('the classwork, grades and section-attendance routes carry @SectionStaffWrite()', () => {
+    expect(consumerModules.filter(({ module }) => grantsStaff(module)).map(({ name }) => name).sort())
+      .toEqual(['ClassworkModule', 'GradesModule', 'SectionAttendanceModule']);
+  });
+
+  it.each(consumerModules)('$name provides SectionStaffAuthorityService and its deps when a route carries @SectionStaffWrite()', ({ module }) => {
+    if (!grantsStaff(module)) return;
+    const providers = getModuleProviders(module);
+    expect(providers).toEqual(expect.arrayContaining([SectionStaffAuthorityService, IdentityClientService, DynamoDBClientService, PermissionGuard]));
   });
 });
 

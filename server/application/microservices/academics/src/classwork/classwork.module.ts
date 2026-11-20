@@ -12,6 +12,7 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { SectionStaffAuthorityService } from '../common/services/section-staff-authority.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { HttpClientModule } from '@app/http-client';
 import { AuthModule } from '@app/auth';
@@ -28,6 +29,7 @@ import { AuthModule } from '@app/auth';
     AcademicsEventsService,
     IdentityClientService,
     PermissionGuard,
+    SectionStaffAuthorityService,
     DataScopeService,
   ],
   exports: [ClassworkService],

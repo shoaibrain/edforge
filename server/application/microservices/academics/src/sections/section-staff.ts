@@ -28,6 +28,20 @@ export function currentStaff(section: StaffFields): SectionStaffAssignment[] {
   ];
 }
 
+/**
+ * The staff on the classroom on `date` (ADR-05): current assignments that had
+ * begun, plus ended ones whose last day is on or after it (a change dated in
+ * the future moves people to history before their last day).
+ */
+export function staffOnDate(
+  section: StaffFields & Pick<CourseSection, 'staffHistory'>,
+  date: string,
+): SectionStaffAssignment[] {
+  const applies = (s: { beginDate?: string; endDate?: string }) =>
+    (!s.beginDate || s.beginDate <= date) && (!s.endDate || s.endDate >= date);
+  return [...currentStaff(section).filter(applies), ...(section.staffHistory ?? []).filter(applies)];
+}
+
 export function teacherIdsOf(staff: readonly SectionStaff[]): { primaryTeacherId?: string; coTeacherIds: string[] } {
   return {
     primaryTeacherId: staff.find((s) => s.classroomPosition === 'TeacherOfRecord')?.staffId,
