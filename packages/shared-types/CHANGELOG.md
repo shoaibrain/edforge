@@ -6,6 +6,14 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.111.0] — prepared 2026-11-20 (publish is an owner action)
+
+Consumers on `^0.110.0` must bump: a caret on 0.x does not cross minors.
+
+### Added (Academics Core S3, ACAD-3.B09)
+- `schemas/academics/course-section.schema`: `meetings[]` (`{ dayOfWeek, classPeriodId }`, 0 = Sunday), `staff[]` (`{ staffId, classroomPosition }`, Ed-Fi ClassroomPositionDescriptor), `educationalEnvironment`, `instructionLanguage` (ISO 639-2) on section create and PATCH, `effectiveDate` on PATCH. The response always carries `meetings` and `staff`, plus `staffHistory`, `meetingHistory` and `meetingsBeginDate`. `sectionMeetings()` reads a legacy single period as every school day.
+- `schemas/academics/section-rules.schema`: the classroom rule codes and their `meta` (`sectionRuleIssueSchema`, `SECTION_ERROR_HTTP_STATUS`), request and response schemas for `POST /academics/sections/check`, `GET /academics/sections/identifier-availability`, `GET /academics/sections/availability` and `GET /academics/sections/:id/impact`, and `sameSectionIdentifier`, `nextSectionIdentifier`, `SECTION_TEACHER_LOAD_LIMIT`.
+
 ## [0.110.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.109.0` must bump: a caret on 0.x does not cross minors.
