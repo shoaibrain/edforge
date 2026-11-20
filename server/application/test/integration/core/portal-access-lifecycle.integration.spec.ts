@@ -97,7 +97,7 @@ describe('portal access follows the student (CORE-11.B01, DynamoDB Local)', () =
     expect(student!.guardians[0]).toMatchObject({ hasPortalAccess: false });
     expect(student!.guardians[0].userId).toBeUndefined();
     expect(student!.version).toBe(3);
-    expect((await outbox()).map((i) => [i.payload.userId, i.payload.role]).sort()).toEqual([[U, 'Parent'], ['login-child-2', 'Student']]);
+    expect((await outbox()).map((i) => [i.payload.userId, i.payload.role]).sort()).toEqual([[U, 'Parent'], ['login-child-2', 'Student']].sort());
   });
 
   it('a student who came back keeps the links', async () => {
