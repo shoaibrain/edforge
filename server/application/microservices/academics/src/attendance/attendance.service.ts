@@ -23,7 +23,8 @@ import {
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { decodeKey, encodeKey, flag, queryEveryPage } from '@app/common-utils';
+import { decodeKey, encodeKey, flag, queryEveryPage, type AcademicAuditEvent } from '@app/common-utils';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService, type DataScope } from '../common/services/data-scope.service';
 import { AttendancePolicyResolverService } from './attendance-policy-resolver.service';
@@ -341,7 +342,13 @@ export class AttendanceService {
     private readonly dataScopeService: DataScopeService,
     @Optional() private readonly policyResolver?: AttendancePolicyResolverService,
     @Optional() private readonly schoolCalendar?: SchoolCalendarService,
+    @Optional() private readonly audit?: AcademicAuditService,
   ) {}
+
+  private academicAudit(): AcademicAuditService {
+    if (!this.audit) throw new Error('AttendanceService: AcademicAuditService is not provided');
+    return this.audit;
+  }
 
   /**
    * Batch-resolve student names using batchGetItems + in-memory TTL cache.
@@ -463,7 +470,7 @@ export class AttendanceService {
       }
     );
 
-    await this.dynamoDBClient.putItem(client, attendance);
+    await this.academicAudit().put(client, context, attendance, undefined, schoolMarkEvent(recordDto.schoolId, attendance.entityKey, undefined, attendance));
 
     this.logger.log(`Attendance recorded: ${recordDto.studentId} on ${recordDto.date}`);
 
@@ -567,14 +574,15 @@ export class AttendanceService {
             ':inc': 1,
             ':zero': 0,
           };
-          await this.dynamoDBClient.updateItem(
+          await this.academicAudit().update(
             client,
-            context.tenantId,
+            context,
             EntityKeyBuilder.schoolAttendance(bulkDto.date, record.studentId),
             updateExpr,
             updateValues,
             undefined,
-            { '#status': 'status', '#version': 'version' }
+            { '#status': 'status', '#version': 'version' },
+            schoolMarkEvent(bulkDto.schoolId, EntityKeyBuilder.schoolAttendance(bulkDto.date, record.studentId), existing, { status: record.status, note: record.notes }),
           );
           results.updated++;
         } else {
@@ -604,11 +612,7 @@ export class AttendanceService {
           );
 
           try {
-            await this.dynamoDBClient.putItem(
-              client,
-              attendance,
-              'attribute_not_exists(entityKey)',
-            );
+            await this.academicAudit().put(client, context, attendance, 'attribute_not_exists(entityKey)', schoolMarkEvent(bulkDto.schoolId, attendance.entityKey, undefined, attendance));
             results.created++;
           } catch (putError: any) {
             if (putError.name === 'ConditionalCheckFailedException') {
@@ -625,14 +629,15 @@ export class AttendanceService {
                 ':inc': 1,
                 ':zero': 0,
               };
-              await this.dynamoDBClient.updateItem(
+              await this.academicAudit().update(
                 client,
-                context.tenantId,
-                EntityKeyBuilder.schoolAttendance(bulkDto.date, record.studentId),
+                context,
+                attendance.entityKey,
                 updateExpr,
                 updateValues,
                 undefined,
-                { '#status': 'status', '#version': 'version' }
+                { '#status': 'status', '#version': 'version' },
+                schoolMarkEvent(bulkDto.schoolId, attendance.entityKey, undefined, attendance),
               );
               results.updated++;
             } else {
@@ -1121,14 +1126,18 @@ export class AttendanceService {
     }
 
     try {
-      const updatedAttendance = await this.dynamoDBClient.updateItem<SchoolAttendance>(
+      const updatedAttendance = await this.academicAudit().update<SchoolAttendance>(
         client,
-        context.tenantId,
-        EntityKeyBuilder.schoolAttendance(date, studentId),
+        context,
+        attendance.entityKey,
         `SET ${updates.join(', ')}`,
         values,
         conditionExpression,
-        names
+        names,
+        schoolMarkEvent(attendance.schoolId, attendance.entityKey, attendance, {
+          status: updateDto.status ?? attendance.status,
+          note: updateDto.notes ?? attendance.note,
+        }),
       );
 
       this.logger.log(`Attendance updated: ${studentId} on ${date}`);
@@ -2240,4 +2249,18 @@ export class AttendanceService {
   private toAttendanceResponse(attendance: SchoolAttendance): AttendanceResponseDto {
     return attendanceEntityToDto(attendance);
   }
+}
+
+type SchoolMark = { status?: string; note?: string };
+
+/** ACAD-10.B01 — the audit event of a school attendance mark recorded or corrected (status and note). */
+function schoolMarkEvent(schoolId: string, entityKey: string, before: SchoolMark | undefined, after: SchoolMark): AcademicAuditEvent {
+  const fields = (m: SchoolMark) => ({ status: m.status ?? null, note: m.note ?? null });
+  return {
+    schoolId,
+    action: before ? 'SCHOOL_ATTENDANCE_UPDATED' : 'SCHOOL_ATTENDANCE_RECORDED',
+    target: { type: 'StudentSchoolAttendanceEvent', id: entityKey },
+    ...(before && { before: fields(before) }),
+    after: fields(after),
+  };
 }

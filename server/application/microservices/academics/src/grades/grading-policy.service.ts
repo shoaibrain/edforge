@@ -11,11 +11,13 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  Optional,
 } from '@nestjs/common';
 import { v4 as uuid, v5 as uuidv5 } from 'uuid';
 import { z, type ZodType } from 'zod';
 import { DynamoDBDocumentClient, type TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
-import { decodeKey, queryEveryPage } from '@app/common-utils';
+import { decodeKey, queryEveryPage, type AcademicAuditEvent } from '@app/common-utils';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import {
@@ -153,6 +155,8 @@ export class GradingPolicyService {
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly eventsService: AcademicsEventsService,
+    // ACAD-10.B01: optional only for specs that build the service bare; GradesModule provides it (module-wiring).
+    @Optional() private readonly audit?: AcademicAuditService,
   ) {}
 
   private outboxInstance?: AcademicsOutbox;
@@ -215,8 +219,10 @@ export class GradingPolicyService {
     if (entity.isDefault) {
       const state = await this.readDefaultState(client, context.tenantId, dto.schoolId);
       const rederive = await this.rederiveItem(context.tenantId, dto.schoolId, entity.policyId, true);
-      await this.commitDefault(client, context, dto.schoolId, entity.policyId, state, this.putPolicy(entity), rederive && [this.outbox.transactPut(rederive)]);
+      await this.commitDefault(client, context, dto.schoolId, entity.policyId, state, this.putPolicy(entity), rederive && [this.outbox.transactPut(rederive)], policyEvent(entity, 'GRADING_POLICY_CREATED'));
       if (rederive) await this.outbox.dispatch(rederive);
+    } else if (this.audit) {
+      await this.audit.put(client, context, entity, undefined, policyEvent(entity, 'GRADING_POLICY_CREATED'));
     } else {
       await this.dynamoDBClient.putItem(client, entity);
     }
@@ -649,16 +655,21 @@ export class GradingPolicyService {
     const bandsChanged = (changes.isDefault === true && !existing.isDefault)
       || dto.letterGrades !== undefined || dto.minimumPassingGrade !== undefined || dto.roundingRule !== undefined;
     const rederive = await this.rederiveItem(context.tenantId, schoolId, policyId, defaultAfter && bandsChanged);
+    const event = policyUpdateEvent(existing, changes);
     let updated: GradingPolicyEntity | null;
     if (changes.isDefault === true) {
       const state = await this.readDefaultState(client, context.tenantId, schoolId);
-      await this.commitDefault(client, context, schoolId, policyId, state, policyUpdate, rederive && [this.outbox.transactPut(rederive)]);
+      await this.commitDefault(client, context, schoolId, policyId, state, policyUpdate, rederive && [this.outbox.transactPut(rederive)], event);
       updated = await this.dynamoDBClient.getItem<GradingPolicyEntity>(client, context.tenantId, entityKey, true);
       if (!updated) throw new NotFoundException(`Grading policy ${policyId} not found`);
     } else if (rederive) {
-      await this.dynamoDBClient.transactWrite(client, [policyUpdate, this.outbox.transactPut(rederive)]);
+      await this.transact(client, context, [policyUpdate, this.outbox.transactPut(rederive)], event);
       updated = await this.dynamoDBClient.getItem<GradingPolicyEntity>(client, context.tenantId, entityKey, true);
       if (!updated) throw new NotFoundException(`Grading policy ${policyId} not found`);
+    } else if (this.audit) {
+      updated = await this.audit.update<GradingPolicyEntity>(
+        client, context, entityKey, updateExpression, expressionValues, versionCondition, undefined, event,
+      );
     } else {
       updated = await this.dynamoDBClient.updateItem<GradingPolicyEntity>(
         client, context.tenantId, entityKey, updateExpression, expressionValues, versionCondition,
@@ -779,9 +790,15 @@ export class GradingPolicyService {
     };
   }
 
+  /** ACAD-10.B01 — `items`, with the audit row when an event is given and `acadAuditCoverage` is on. */
+  private async transact(client: DynamoDBDocumentClient, context: RequestContext, items: PolicyWrite[], event?: AcademicAuditEvent): Promise<void> {
+    if (event && this.audit) await this.audit.transact(client, context, items, [event]);
+    else await this.dynamoDBClient.transactWrite(client, items);
+  }
+
   private async commitDefault(
     client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, policyId: string,
-    state: DefaultState, policyWrite: PolicyWrite, extra: PolicyWrite[] = [],
+    state: DefaultState, policyWrite: PolicyWrite, extra: PolicyWrite[] = [], event?: AcademicAuditEvent,
   ): Promise<void> {
     const { tenantId, userId } = context;
     const tableName = this.dynamoDBClient.getTableName();
@@ -817,7 +834,7 @@ export class GradingPolicyService {
     }));
 
     try {
-      await this.dynamoDBClient.transactWrite(client, [putSelection, policyWrite, ...demotions, ...extra]);
+      await this.transact(client, context, [putSelection, policyWrite, ...demotions, ...extra], event);
     } catch (error) {
       const cancelled = error as { name?: string; CancellationReasons?: { Code?: string }[] };
       if (
@@ -834,4 +851,31 @@ export class GradingPolicyService {
 
 function comparePoliciesByName(a: GradingPolicyEntity, b: GradingPolicyEntity): number {
   return a.gsi1sk < b.gsi1sk ? -1 : a.gsi1sk > b.gsi1sk ? 1 : 0;
+}
+
+const POLICY_FIELDS = [
+  'policyName', 'gpaScale', 'schemeType', 'letterGrades', 'categoryWeights', 'dropLowestScores',
+  'roundingRule', 'minimumPassingGrade', 'isDefault', 'isActive',
+] as const;
+
+/** ACAD-10.B01 — the audit event of a grading policy created. */
+function policyEvent(entity: GradingPolicyEntity, action: string): AcademicAuditEvent {
+  return {
+    schoolId: entity.schoolId,
+    action,
+    target: { type: 'GradingPolicy', id: entity.entityKey },
+    after: Object.fromEntries(POLICY_FIELDS.filter((f) => entity[f] !== undefined).map((f) => [f, entity[f]])),
+  };
+}
+
+/** ACAD-10.B01 — the audit event of a grading policy changed: the changed policy fields, before and after. */
+function policyUpdateEvent(existing: GradingPolicyEntity, changes: Partial<Record<(typeof POLICY_FIELDS)[number], unknown>>): AcademicAuditEvent {
+  const fields = POLICY_FIELDS.filter((f) => changes[f] !== undefined);
+  return {
+    schoolId: existing.schoolId,
+    action: changes.isActive === false ? 'GRADING_POLICY_DEACTIVATED' : 'GRADING_POLICY_UPDATED',
+    target: { type: 'GradingPolicy', id: existing.entityKey },
+    before: Object.fromEntries(fields.map((f) => [f, existing[f] ?? null])),
+    after: Object.fromEntries(fields.map((f) => [f, changes[f]])),
+  };
 }

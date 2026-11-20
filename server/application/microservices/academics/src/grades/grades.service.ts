@@ -18,7 +18,7 @@ import {
 } from '@nestjs/common';
 import { assertSectionOpen, assertTermOpen } from '../common/section-state';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { decodeKey, encodeKey, flag, forEachQueryPage, gsiItemKey, gsiKeyNames, queryEveryPage, queryMatches, type DynamoKey } from '@app/common-utils';
+import { decodeKey, encodeKey, flag, forEachQueryPage, gsiItemKey, gsiKeyNames, queryEveryPage, queryMatches, type DynamoKey, type AcademicAuditEvent } from '@app/common-utils';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -308,13 +308,15 @@ export class GradesService {
         exprValues[':expectedVersion'] = grade.version ?? 0;
 
         try {
-          await this.dynamoDBClient.updateItem(
+          await this.audit.update(
             client,
-            context.tenantId,
+            context,
             entityKey,
             updateExpr,
             exprValues,
             'version = :expectedVersion',
+            undefined,
+            gradeRecordedEvent(dto.schoolId, entityKey, assignmentId, grade, assignmentGrade, calculated),
           );
           break; // Success — exit retry loop
         } catch (err: any) {
@@ -369,7 +371,7 @@ export class GradesService {
         },
       );
 
-      await this.dynamoDBClient.putItem(client, grade);
+      await this.audit.put(client, context, grade, undefined, gradeRecordedEvent(dto.schoolId, entityKey, assignmentId, undefined, assignmentGrade, calculated));
     }
 
     this.logger.debug(
@@ -712,9 +714,9 @@ export class GradesService {
 
     const now = new Date().toISOString();
 
-    const updated = await this.dynamoDBClient.updateItem<Grade>(
+    const updated = await this.audit.update<Grade>(
       client,
-      context.tenantId,
+      context,
       entityKey,
       'SET isFinal = :isFinal, publishedAt = :publishedAt, updatedAt = :updatedAt, updatedBy = :updatedBy, version = version + :inc',
       {
@@ -723,6 +725,15 @@ export class GradesService {
         ':updatedAt': now,
         ':updatedBy': context.userId,
         ':inc': 1,
+      },
+      undefined,
+      undefined,
+      {
+        schoolId: grade.schoolId,
+        action: 'GRADE_FINALIZED',
+        target: { type: 'Grade', id: entityKey },
+        before: { isFinal: false },
+        after: { isFinal: true, publishedAt: now, numericGrade: grade.numericGrade ?? null, letterGrade: grade.letterGrade ?? null },
       },
     );
 
@@ -1380,4 +1391,26 @@ export class GradesService {
 
     return undefined;
   }
+}
+
+/** ACAD-10.B01 — the audit event of one recorded mark: the assignment's entry and the grade it recalculates. */
+function gradeRecordedEvent(
+  schoolId: string,
+  entityKey: string,
+  assignmentId: string,
+  previous: Pick<Grade, 'assignments' | 'numericGrade' | 'letterGrade'> | undefined,
+  entry: AssignmentGrade,
+  calculated: { numericGrade?: number; letterGrade?: string },
+): AcademicAuditEvent {
+  const mark = (a?: AssignmentGrade) => a
+    ? { earnedPoints: a.earnedPoints ?? null, possiblePoints: a.possiblePoints, isMissing: !!a.isMissing, isExcused: !!a.isExcused }
+    : null;
+  const field = `assignment.${assignmentId}`;
+  return {
+    schoolId,
+    action: 'GRADE_RECORDED',
+    target: { type: 'Grade', id: entityKey },
+    before: { [field]: mark(previous?.assignments?.find((a) => a.assignmentId === assignmentId)), numericGrade: previous?.numericGrade ?? null, letterGrade: previous?.letterGrade ?? null },
+    after: { [field]: mark(entry), numericGrade: calculated.numericGrade ?? null, letterGrade: calculated.letterGrade ?? null },
+  };
 }

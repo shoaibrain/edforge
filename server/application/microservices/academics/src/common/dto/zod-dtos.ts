@@ -105,6 +105,7 @@ import {
   messagingSchoolQuerySchema,
   sendStaffMessageSchema,
   messageInboxQuerySchema,
+  academicAuditQuerySchema,
   updateMessagingSettingsSchema,
   sendAbsenceTextSchema,
   updateAbsenceTemplateSchema,
@@ -333,6 +334,7 @@ export class StandardsSchoolQueryDtoZ extends createZodDto(standardsSchoolQueryS
 export class MessagingSchoolQueryDtoZ extends createZodDto(messagingSchoolQuerySchema) {}
 export class SendStaffMessageDtoZ extends createZodDto(sendStaffMessageSchema) {}
 export class MessageInboxQueryDtoZ extends createZodDto(messageInboxQuerySchema) {}
+export class AcademicAuditQueryDtoZ extends createZodDto(academicAuditQuerySchema) {}
 export class UpdateMessagingSettingsDtoZ extends createZodDto(updateMessagingSettingsSchema) {}
 export class SendAbsenceTextDtoZ extends createZodDto(sendAbsenceTextSchema) {}
 export class UpdateAbsenceTemplateDtoZ extends createZodDto(updateAbsenceTemplateSchema) {}
