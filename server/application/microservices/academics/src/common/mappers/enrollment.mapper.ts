@@ -55,6 +55,7 @@ export function enrollmentEntityToDto(
     actualGraduationDate: undefined,
     previousSchoolName: entity.previousSchoolName,
     lastGradePassed: entity.lastGradePassed,
+    ...(entity.isTestRecord && { isTestRecord: true }),
     previousSchoolAddress: undefined,
     transferReason: entity.transferReason,
     sectionId: entity.sectionId,

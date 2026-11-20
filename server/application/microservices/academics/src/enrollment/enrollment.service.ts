@@ -468,6 +468,7 @@ export class EnrollmentService {
         entrySource: dto.enrollmentType === 'transfer' ? 'transfer' : 'admission',
         previousSchoolName: dto.previousSchoolName,
         lastGradePassed: dto.lastGradePassed,
+        ...(student.isTestRecord && { isTestRecord: true }),
         transferReason: dto.transferReason,
         notes: dto.notes,
         // Ed-Fi StudentSchoolAssociation fields
@@ -1133,6 +1134,7 @@ export class EnrollmentService {
         lunchStatus: currentEnrollment.lunchStatus,
         transportation: currentEnrollment.transportation,
         notes: transferData.notes,
+        ...(currentEnrollment.isTestRecord && { isTestRecord: true }),
         createdAt: now,
         createdBy: context.userId,
         updatedAt: now,

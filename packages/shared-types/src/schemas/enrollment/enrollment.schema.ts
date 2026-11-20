@@ -462,6 +462,8 @@ export const enrollmentResponseSchema = z.object({
   previousSchoolAddress: z.string().optional(),
   transferReason: z.string().optional(),
   lastGradePassed: z.string().optional(),
+  /** ACAD-5.B07 — the student is a test record; this association is not counted or reported. */
+  isTestRecord: z.boolean().optional(),
   
   sectionId: z.string().uuid().optional(),
 

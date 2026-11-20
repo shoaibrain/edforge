@@ -18,6 +18,7 @@ import {
   studentFilterSchema,
   studentDescriptorPatchSchema,
   studentMergeSchema,
+  studentTestRecordSchema,
   createStudentLoginSchema,
   guardianDirectoryQuerySchema,
   
@@ -246,6 +247,7 @@ export class UpdateStudentDtoZ extends createZodDto(updateStudentSchema) {}
 export class StudentFilterDtoZ extends createZodDto(studentFilterSchema) {}
 export class StudentDescriptorPatchDtoZ extends createZodDto(studentDescriptorPatchSchema) {}
 export class StudentMergeDtoZ extends createZodDto(studentMergeSchema) {}
+export class StudentTestRecordDtoZ extends createZodDto(studentTestRecordSchema) {}
 export class CreateStudentLoginDtoZ extends createZodDto(createStudentLoginSchema) {}
 export class GuardianDirectoryQueryDtoZ extends createZodDto(guardianDirectoryQuerySchema) {}
 
