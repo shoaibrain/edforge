@@ -8,7 +8,7 @@
  */
 import 'reflect-metadata';
 import type { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { GetCommand, QueryCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { GetCommand, QueryCommand, TransactWriteCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../../../microservices/identity/src/common/services/dynamodb-client.service';
 import { RoleSyncService } from '../../../microservices/identity/src/roles/role-sync.service';
 import { UsersService } from '../../../microservices/identity/src/users/users.service';
@@ -45,6 +45,10 @@ describe('staff with a login (CORE-7.B01, DynamoDB Local + fake Cognito)', () =>
     const ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(doc);
     jest.spyOn(ddb, 'getSystemClient').mockReturnValue(doc);
+    // transactWrite builds its own task-role client; route it to DynamoDB Local too.
+    jest.spyOn(ddb, 'transactWrite').mockImplementation(async (_client, items) => {
+      await doc.send(new TransactWriteCommand({ TransactItems: items }));
+    });
     cognito = new FakeCognito().install();
     const roleSync = new RoleSyncService(ddb);
     const assignments = new StaffAssignmentService(ddb, noop as never, roleSync, noop as never);
@@ -72,7 +76,8 @@ describe('staff with a login (CORE-7.B01, DynamoDB Local + fake Cognito)', () =>
       ExpressionAttributeValues: { ':t': T1, ':p': 'STAFF#', ':e': 'STAFF' },
     }));
     expect(staffRows.Items).toHaveLength(1);
-    expect(cognito.calls.filter((c) => c === 'AdminCreateUserCommand')).toHaveLength(1);
+    // A replay may call AdminCreateUser again and adopt the existing user on UsernameExists; one user results.
+    expect(cognito.users.size).toBe(1);
   });
 
   it('CORE-7.B02: an existing staff member gets an invited login, linked both ways, with the role', async () => {
