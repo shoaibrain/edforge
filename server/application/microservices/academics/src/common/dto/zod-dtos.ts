@@ -10,6 +10,7 @@
 
 import { createZodDto } from 'nestjs-zod';
 import { z } from 'zod';
+import * as sharedTypes from '@aibrains/shared-types';
 import {
   // Student schemas
   createStudentSchema,
@@ -387,3 +388,21 @@ export class PromotionCommitRequestDtoZ extends createZodDto(promotionCommitRequ
 export class CreateFamilyDtoZ extends createZodDto(createFamilySchema) {}
 export class UpdateFamilyDtoZ extends createZodDto(updateFamilySchema) {}
 export class AddFamilyMemberDtoZ extends createZodDto(addFamilyMemberSchema) {}
+
+// ============================================
+// Academic write bodies validated from ACAD-1.B07 on (#1246.7)
+// ============================================
+
+export class CreateGradingPolicyDtoZ extends createZodDto(sharedTypes.createGradingPolicySchema) {}
+export class UpdateGradingPolicyDtoZ extends createZodDto(sharedTypes.updateGradingPolicySchema) {}
+export class RecordAssignmentGradeDtoZ extends createZodDto(sharedTypes.recordAssignmentGradeSchema) {}
+export class BulkRecordGradeDtoZ extends createZodDto(sharedTypes.bulkRecordGradeSchema) {}
+export class BulkFinalizeGradesDtoZ extends createZodDto(sharedTypes.bulkFinalizeParamsSchema) {}
+export class CreateSectionAttendanceDtoZ extends createZodDto(sharedTypes.createSectionAttendanceSchema) {}
+export class BulkSectionAttendanceDtoZ extends createZodDto(sharedTypes.bulkSectionAttendanceSchema) {}
+export class UpdateSectionAttendanceDtoZ extends createZodDto(sharedTypes.updateSectionAttendanceSchema) {}
+export class CreateClassworkItemDtoZ extends createZodDto(sharedTypes.createClassworkItemSchema) {}
+export class UpdateClassworkItemDtoZ extends createZodDto(sharedTypes.updateClassworkItemSchema) {}
+export class ReorderClassworkItemsDtoZ extends createZodDto(sharedTypes.reorderClassworkItemsSchema) {}
+export class CreateClassworkTopicDtoZ extends createZodDto(sharedTypes.createClassworkTopicSchema) {}
+export class UpdateClassworkTopicDtoZ extends createZodDto(sharedTypes.updateClassworkTopicSchema) {}

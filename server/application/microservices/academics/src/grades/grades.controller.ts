@@ -6,6 +6,9 @@
  * permissions (PermissionGuard) based on the user's role at the target school.
  */
 
+import { bulkFinalizeParamsSchema, bulkRecordGradeSchema, recordAssignmentGradeSchema } from '@aibrains/shared-types';
+import { StrictBody } from '../common/dto/strict-body';
+import { BulkFinalizeGradesDtoZ, BulkRecordGradeDtoZ, RecordAssignmentGradeDtoZ } from '../common/dto/zod-dtos';
 import {
   Controller,
   Get,
@@ -23,8 +26,6 @@ import type { PaginatedResult } from '../common/entities/base.entity';
 import { Request } from 'express';
 import {
   GradesService,
-  RecordAssignmentGradeDto,
-  BulkRecordGradeDto,
   GradeOverviewResponse,
 } from './grades.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
@@ -47,8 +48,9 @@ export class GradesController {
   @Post('record')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'grades', action: 'create' })
+  @StrictBody(recordAssignmentGradeSchema, 'grades.record')
   async recordGrade(
-    @Body() dto: RecordAssignmentGradeDto,
+    @Body() dto: RecordAssignmentGradeDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<GradeResponseDto> {
@@ -64,8 +66,9 @@ export class GradesController {
   @Post('record/bulk')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'grades', action: 'create' })
+  @StrictBody(bulkRecordGradeSchema, 'grades.recordBulk')
   async recordBulkGrades(
-    @Body() dto: BulkRecordGradeDto,
+    @Body() dto: BulkRecordGradeDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<{ recorded: number; errors: { studentId: string; error: string }[] }> {
@@ -154,8 +157,9 @@ export class GradesController {
   @Post('finalize/bulk')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'grades', action: 'edit' })
+  @StrictBody(bulkFinalizeParamsSchema, 'grades.finalizeBulk')
   async bulkFinalizeGrades(
-    @Body() body: { sectionId: string; termId: string; schoolId: string },
+    @Body() body: BulkFinalizeGradesDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<{

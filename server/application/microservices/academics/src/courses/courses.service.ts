@@ -23,9 +23,11 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 import {
   TenantMetadataReaderService,
 } from '../common/services/tenant-metadata-reader.service';
@@ -60,6 +62,7 @@ export class CoursesService {
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly eventsService: AcademicsEventsService,
     private readonly identityClient: IdentityClientService,
+    private readonly audit: AcademicAuditService,
   ) {}
 
   /**
@@ -427,15 +430,30 @@ export class CoursesService {
       expressionValues[':gsi1sk'] = `COURSE#${departmentId}#${dto.courseName.toUpperCase()}`;
     }
 
-    const updated = await this.dynamoDBClient.updateItem<Course>(
-      client,
-      context.tenantId,
-      entityKey,
-      `SET ${updateParts.join(', ')}`,
-      expressionValues,
-      'version = :currentVersion', // Optimistic locking
-      Object.keys(expressionNames).length > 0 ? expressionNames : undefined,
-    );
+    const activation = dto.isActive !== undefined && dto.isActive !== (existing.isActive !== false);
+    if (activation) {
+      if (dto.isActive === false) await this.assertNoActiveSections(client, context.tenantId, schoolId, courseId);
+      updateParts.push('isActive = :isActive');
+      expressionValues[':isActive'] = dto.isActive;
+    }
+
+    const names = Object.keys(expressionNames).length > 0 ? expressionNames : undefined;
+    const updated = activation
+      ? await this.commitActivation(client, context, existing, dto.isActive === true, {
+        UpdateExpression: `SET ${updateParts.join(', ')}`,
+        ExpressionAttributeValues: expressionValues,
+        ExpressionAttributeNames: names,
+        ConditionExpression: 'version = :currentVersion',
+      })
+      : await this.dynamoDBClient.updateItem<Course>(
+        client,
+        context.tenantId,
+        entityKey,
+        `SET ${updateParts.join(', ')}`,
+        expressionValues,
+        'version = :currentVersion', // Optimistic locking
+        names,
+      );
     this.logger.debug(`updateCourse: courseId=${courseId} updated, newVersion=${updated.version}`);
 
     this.logger.log(`Course updated: ${courseId}`);
@@ -486,41 +504,20 @@ export class CoursesService {
       throw new NotFoundException(`Course ${courseId} not found`);
     }
 
-    // Cascade check: block if active sections exist
-    const activeSections = await this.dynamoDBClient.queryGSI<CourseSection>(
-      client,
-      'GSI1',
-      GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-      `SECTION#${courseId}#`,
-      'begins_with',
-      'isActive = :isActive',
-      { ':isActive': true },
-      undefined,
-      1, // Only need to know if at least one exists
-    );
-
-    this.logger.debug(`deleteCourse: courseId=${courseId}, activeSectionsCount=${activeSections.items.length}`);
-
-    if (activeSections.items.length > 0) {
-      throw new BadRequestException(
-        'Cannot deactivate course with active sections. Deactivate all sections first.',
-      );
+    await this.assertNoActiveSections(client, context.tenantId, schoolId, courseId);
+    if (existing.isActive !== false) {
+      await this.commitActivation(client, context, existing, false, {
+        UpdateExpression: 'SET isActive = :isActive, updatedAt = :updatedAt, updatedBy = :updatedBy, version = version + :inc',
+        ExpressionAttributeValues: {
+          ':isActive': false,
+          ':updatedAt': new Date().toISOString(),
+          ':updatedBy': context.userId,
+          ':inc': 1,
+          ':currentVersion': existing.version,
+        },
+        ConditionExpression: 'version = :currentVersion',
+      });
     }
-
-    const now = new Date().toISOString();
-
-    await this.dynamoDBClient.updateItem(
-      client,
-      context.tenantId,
-      entityKey,
-      'SET isActive = :isActive, updatedAt = :updatedAt, updatedBy = :updatedBy, version = version + :inc',
-      {
-        ':isActive': false,
-        ':updatedAt': now,
-        ':updatedBy': context.userId,
-        ':inc': 1,
-      },
-    );
 
     this.logger.debug(`deleteCourse: courseId=${courseId}, schoolId=${schoolId} soft-deleted`);
     this.logger.log(`Course soft-deleted: ${courseId}`);
@@ -530,6 +527,56 @@ export class CoursesService {
       courseId,
       schoolId,
     ).catch(err => this.logger.error('Failed to publish CourseDeleted event', err));
+  }
+
+  /** A course with an active classroom cannot be deactivated; reads past filtered-out rows. */
+  private async assertNoActiveSections(client: DynamoDBDocumentClient, tenantId: string, schoolId: string, courseId: string): Promise<void> {
+    const active = await this.dynamoDBClient.queryGSIFilled<CourseSection>(
+      client, 'GSI1', GSIKeyBuilder.schoolScope(tenantId, schoolId), `SECTION#${courseId}#`, 'begins_with',
+      'isActive = :isActive', { ':isActive': true }, undefined, 1,
+    );
+    this.logger.debug(`assertNoActiveSections: courseId=${courseId}, activeSections=${active.items.length}`);
+    if (active.items.length > 0) {
+      throw new BadRequestException({
+        code: 'COURSE_HAS_ACTIVE_SECTIONS',
+        message: 'Cannot deactivate course with active sections. Deactivate all sections first.',
+      });
+    }
+  }
+
+  /**
+   * ACAD-1.B07 (#1254.1) — activation and deactivation write the course and
+   * its academic audit row in one transaction (ACAD-1.B13). A changed version
+   * is a 409, and nothing is written.
+   */
+  private async commitActivation(
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+    existing: Course,
+    isActive: boolean,
+    update: { UpdateExpression: string; ExpressionAttributeValues: Record<string, unknown>; ExpressionAttributeNames?: Record<string, string>; ConditionExpression: string },
+  ): Promise<Course> {
+    const entityKey = EntityKeyBuilder.course(existing.schoolId, existing.courseId);
+    try {
+      await this.audit.commit(client, context, [{
+        Update: { TableName: this.dynamoDBClient.getTableName(), Key: { tenantId: context.tenantId, entityKey }, ...update },
+      }], [{
+        schoolId: existing.schoolId,
+        action: isActive ? 'COURSE_ACTIVATED' : 'COURSE_DEACTIVATED',
+        target: { type: 'COURSE', id: existing.courseId },
+        before: { isActive: existing.isActive !== false },
+        after: { isActive },
+      }]);
+    } catch (error) {
+      const cancelled = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
+      if (cancelled.name === 'TransactionCanceledException' && cancelled.CancellationReasons?.[0]?.Code === 'ConditionalCheckFailed') {
+        throw new ConflictException({ code: 'VERSION_CONFLICT', message: 'The course changed. Refresh and retry.' });
+      }
+      throw error;
+    }
+    const saved = await this.dynamoDBClient.getItem<Course>(client, context.tenantId, entityKey, true);
+    if (!saved) throw new NotFoundException(`Course ${existing.courseId} not found`);
+    return saved;
   }
 
   /**

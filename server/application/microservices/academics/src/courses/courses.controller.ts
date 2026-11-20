@@ -4,6 +4,8 @@
  * Ed-Fi Alignment: Maps to Ed-Fi Course resource operations.
  */
 
+import { createCourseSchema, updateCourseSchema } from '@aibrains/shared-types';
+import { StrictBody } from '../common/dto/strict-body';
 import {
   Controller,
   Get,
@@ -48,6 +50,7 @@ export class CoursesController {
   @Post()
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'courses', action: 'create' })
+  @StrictBody(createCourseSchema, 'courses.create')
   async createCourse(
     @Body() dto: CreateCourseDtoZ,
     @TenantCredentials() tenant: TenantContext,
@@ -126,6 +129,7 @@ export class CoursesController {
   @Patch(':id')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'courses', action: 'edit' })
+  @StrictBody(updateCourseSchema, 'courses.update')
   async updateCourse(
     @Param('id') courseId: string,
     @Query('schoolId') schoolId: string,
