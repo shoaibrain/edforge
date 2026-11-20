@@ -15,6 +15,9 @@ Consumers on `^0.109.0` must bump: a caret on 0.x does not cross minors.
 - Request and response schemas for `POST /academics/courses/validate`, `GET /academics/courses/code-availability` and `GET /academics/courses/:id/impact`.
 - Helpers `allowedCreditTypes`, `defaultCreditType`, `subjectGradeBand`, `gradesOutsideBand`, `isSameGrade`, `isGradeInList`, `gradesNotIn`, `suggestCourseCode` and `COURSE_CODE_SUBJECT_MNEMONIC`.
 
+### Added (ACAD-2.B03)
+- `courseWriteResponseSchema`: the course create and update response, with an optional `warnings[]` (`COURSE_POSSIBLE_DUPLICATE`, `COURSE_GRADE_OUTSIDE_BAND`) that never blocks the save (#1253.3).
+
 ## [0.109.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.108.0` must bump: a caret on 0.x does not cross minors.

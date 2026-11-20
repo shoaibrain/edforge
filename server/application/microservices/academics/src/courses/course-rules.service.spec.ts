@@ -217,11 +217,19 @@ describe('CourseRulesService', () => {
       expect(warnings).toEqual([]);
     });
 
-    it('is not raised by a save', async () => {
+    it('is returned by a save, never thrown (ACAD-2.B03)', async () => {
       db.queryGSI.mockImplementation(rows({ 'COURSE#': [course({ courseName: 'Algebra I' })] }));
       await expect(
         service.assertValid({ mode: 'create', schoolId: SCHOOL, draft: { courseName: 'Algebra I', gradeLevels: ['6'] } }, context),
-      ).resolves.toBeUndefined();
+      ).resolves.toEqual([expect.objectContaining({ code: 'COURSE_POSSIBLE_DUPLICATE' })]);
+    });
+
+    it('judges an update that changes only the grades by the stored name', async () => {
+      db.queryGSI.mockImplementation(rows({ 'COURSE#': [course({ courseId: 'c-1', courseName: 'Algebra I', gradeLevels: ['8'] })] }));
+      const existing = course({ courseId: 'c-2', courseName: 'Algebra I', gradeLevels: ['7'] });
+      const { warnings } = await evaluate({ mode: 'update', draft: { gradeLevels: ['7', '8'] }, existing });
+      expect(warnings).toEqual([expect.objectContaining({ code: 'COURSE_POSSIBLE_DUPLICATE' })]);
+      expect((await evaluate({ mode: 'update', draft: { courseType: 'required' }, existing })).warnings).toEqual([]);
     });
   });
 
@@ -294,7 +302,7 @@ describe('CourseRulesService', () => {
 
     it('off: the new rules are not computed, and the code rule still refuses', async () => {
       setMode();
-      await expect(service.assertValid(notOffered, context)).resolves.toBeUndefined();
+      await expect(service.assertValid(notOffered, context)).resolves.toEqual([]);
       expect(identity.getSchool).not.toHaveBeenCalled();
       db.queryGSI.mockImplementation(rows({ 'COURSE#': [course({ courseId: 'c-1', courseCode: 'NEW' })] }));
       await expect(service.assertValid(notOffered, context)).rejects.toBeInstanceOf(ConflictException);
@@ -302,7 +310,7 @@ describe('CourseRulesService', () => {
 
     it('warn: counts the would-be refusal by code and lets the write through', async () => {
       setMode('warn');
-      await expect(service.assertValid(notOffered, context)).resolves.toBeUndefined();
+      await expect(service.assertValid(notOffered, context)).resolves.toEqual([]);
       const lines = metric.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('AcadCourseRule'));
       expect(lines).toHaveLength(1);
       expect(JSON.parse(lines[0])).toMatchObject({ code: 'COURSE_GRADE_NOT_OFFERED', Mode: 'warn', AcadCourseRule: 1 });
