@@ -199,6 +199,9 @@ export type CreateCourseDto = z.infer<typeof createCourseSchema>;
 export const updateCourseSchema = createCourseSchema.partial().omit({
   schoolId: true,
   courseCode: true, // courseCode is immutable after creation
+}).extend({
+  /** ACAD-1.B07 (#1254.1): activate or deactivate the course; audited. */
+  isActive: z.boolean().optional(),
 });
 
 export type UpdateCourseDto = z.infer<typeof updateCourseSchema>;

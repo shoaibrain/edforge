@@ -5,6 +5,7 @@
  * Depends on Identity service for school validation.
  */
 
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { Module } from '@nestjs/common';
 import { CoursesController } from './courses.controller';
 import { CourseOfferingController } from './course-offering.controller';
@@ -27,6 +28,7 @@ import { AuthModule } from '@app/auth';
     AcademicsEventsService,
     IdentityClientService,
     PermissionGuard,
+    AcademicAuditService,
   ],
   exports: [CoursesService, CourseOfferingService],
 })

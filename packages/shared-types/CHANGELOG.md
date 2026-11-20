@@ -6,6 +6,13 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.109.0] — prepared 2026-11-20 (publish is an owner action)
+
+Consumers on `^0.108.0` must bump: a caret on 0.x does not cross minors.
+
+### Added (Academics Core S1, ACAD-1.B07)
+- `updateCourseSchema.isActive`: a course PATCH can activate or deactivate the course (#1254.1). The server audits both transitions.
+
 ## [0.108.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.107.0` must bump: a caret on 0.x does not cross minors.

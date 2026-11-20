@@ -5,6 +5,9 @@
  * Section attendance is the primary entry point for teachers.
  */
 
+import { bulkSectionAttendanceSchema, createSectionAttendanceSchema, updateSectionAttendanceSchema } from '@aibrains/shared-types';
+import { StrictBody } from '../common/dto/strict-body';
+import { BulkSectionAttendanceDtoZ, CreateSectionAttendanceDtoZ, UpdateSectionAttendanceDtoZ } from '../common/dto/zod-dtos';
 import {
   Controller,
   Get,
@@ -23,9 +26,6 @@ import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import {
-  CreateSectionAttendanceDto,
-  BulkSectionAttendanceDto,
-  UpdateSectionAttendanceDto,
   SectionAttendanceResponseDto,
   BulkSectionAttendanceResponseDto,
 } from '@aibrains/shared-types';
@@ -53,8 +53,9 @@ export class SectionAttendanceController {
   @Post()
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'attendance', action: 'create' })
+  @StrictBody(createSectionAttendanceSchema, 'sectionAttendance.record')
   async recordSectionAttendance(
-    @Body() dto: CreateSectionAttendanceDto,
+    @Body() dto: CreateSectionAttendanceDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<SectionAttendanceResponseDto> {
@@ -70,8 +71,9 @@ export class SectionAttendanceController {
   @Post('bulk')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'attendance', action: 'create' })
+  @StrictBody(bulkSectionAttendanceSchema, 'sectionAttendance.bulk')
   async recordBulkSectionAttendance(
-    @Body() bulkDto: BulkSectionAttendanceDto,
+    @Body() bulkDto: BulkSectionAttendanceDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<BulkSectionAttendanceResponseDto> {
@@ -142,11 +144,12 @@ export class SectionAttendanceController {
   @Patch(':date/:sectionId/:studentId')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'attendance', action: 'edit' })
+  @StrictBody(updateSectionAttendanceSchema, 'sectionAttendance.update')
   async updateSectionAttendance(
     @Param('date') date: string,
     @Param('sectionId') sectionId: string,
     @Param('studentId') studentId: string,
-    @Body() updateDto: UpdateSectionAttendanceDto,
+    @Body() updateDto: UpdateSectionAttendanceDtoZ,
     @Query('schoolId') _schoolId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,

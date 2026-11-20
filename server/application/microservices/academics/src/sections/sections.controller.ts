@@ -4,6 +4,8 @@
  * Ed-Fi Alignment: Maps to Ed-Fi Section and StudentSectionAssociation.
  */
 
+import { createSectionSchema, enrollStudentInSectionSchema, updateSectionSchema } from '@aibrains/shared-types';
+import { StrictBody } from '../common/dto/strict-body';
 import {
   Controller,
   Get,
@@ -60,6 +62,7 @@ export class SectionsController {
   @Post()
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'create' })
+  @StrictBody(createSectionSchema, 'sections.create')
   async createSection(
     @Body() dto: CreateSectionDtoZ,
     @TenantCredentials() tenant: TenantContext,
@@ -142,6 +145,7 @@ export class SectionsController {
   @Patch(':id')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @StrictBody(updateSectionSchema, 'sections.update')
   async updateSection(
     @Param('id') sectionId: string,
     @Query('schoolId') schoolId: string,
@@ -184,6 +188,7 @@ export class SectionsController {
   @Post(':id/students')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @StrictBody(enrollStudentInSectionSchema, 'sections.enroll')
   async enrollStudent(
     @Param('id') sectionId: string,
     @Query('schoolId') schoolId: string,

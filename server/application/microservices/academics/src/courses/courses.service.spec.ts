@@ -5,6 +5,7 @@
  * for the course catalog management service.
  */
 
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException, ConflictException, BadRequestException } from '@nestjs/common';
 import { CoursesService } from './courses.service';
@@ -20,6 +21,8 @@ import { CreateCourseDto, UpdateCourseDto } from '@aibrains/shared-types';
 // ============================================
 
 const mockDynamoDBClient = {
+  queryGSIFilled: jest.fn(),
+  getTableName: jest.fn().mockReturnValue('academics'),
   getClient: jest.fn().mockResolvedValue({ send: jest.fn() }),
   getItem: jest.fn(),
   putItem: jest.fn(),
@@ -30,6 +33,8 @@ const mockDynamoDBClient = {
   countGSI: jest.fn().mockResolvedValue(0),
   batchGetItems: jest.fn(),
 };
+
+const mockAudit = { commit: jest.fn().mockResolvedValue('committed') };
 
 const mockEventsService = {
   publishCourseCreated: jest.fn().mockResolvedValue(undefined),
@@ -111,6 +116,7 @@ describe('CoursesService', () => {
         { provide: DynamoDBClientService, useValue: mockDynamoDBClient },
         { provide: AcademicsEventsService, useValue: mockEventsService },
         { provide: IdentityClientService, useValue: mockIdentityClient },
+        { provide: AcademicAuditService, useValue: mockAudit },
       ],
     }).compile();
 
@@ -507,25 +513,38 @@ describe('CoursesService', () => {
   // deleteCourse
   // ------------------------------------------
   describe('deleteCourse', () => {
-    it('should soft-delete a course by setting isActive=false', async () => {
+    it('soft-deletes a course with its audit row in one transaction', async () => {
       const existing = makeMockCourseEntity();
       mockDynamoDBClient.getItem.mockResolvedValue(existing);
-      mockDynamoDBClient.updateItem.mockResolvedValue(undefined);
+      mockDynamoDBClient.queryGSIFilled.mockResolvedValue({ items: [], hasMore: false });
 
       await service.deleteCourse('course-001', 'school-001', mockContext);
 
-      expect(mockDynamoDBClient.updateItem).toHaveBeenCalledWith(
+      expect(mockAudit.commit).toHaveBeenCalledWith(
         expect.anything(),
-        'tenant-001',
-        'COURSE#school-001#course-001',
-        expect.stringContaining('isActive = :isActive'),
-        expect.objectContaining({ ':isActive': false }),
+        mockContext,
+        [expect.objectContaining({ Update: expect.objectContaining({
+          Key: { tenantId: 'tenant-001', entityKey: 'COURSE#school-001#course-001' },
+          UpdateExpression: expect.stringContaining('isActive = :isActive'),
+          ExpressionAttributeValues: expect.objectContaining({ ':isActive': false }),
+        }) })],
+        [expect.objectContaining({ action: 'COURSE_DEACTIVATED', before: { isActive: true }, after: { isActive: false } })],
       );
+      expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
       expect(mockEventsService.publishCourseDeleted).toHaveBeenCalledWith(
         'tenant-001',
         'course-001',
         'school-001',
       );
+    });
+
+    it('refuses while an active classroom exists, reading past filtered-out rows', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourseEntity());
+      mockDynamoDBClient.queryGSIFilled.mockResolvedValue({ items: [{ sectionId: 's-9' }], hasMore: false });
+
+      await expect(service.deleteCourse('course-001', 'school-001', mockContext))
+        .rejects.toMatchObject({ response: { code: 'COURSE_HAS_ACTIVE_SECTIONS' } });
+      expect(mockAudit.commit).not.toHaveBeenCalled();
     });
 
     it('should throw NotFoundException if course does not exist', async () => {
@@ -539,7 +558,7 @@ describe('CoursesService', () => {
 
     it('should not block on event publishing failure', async () => {
       mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourseEntity());
-      mockDynamoDBClient.updateItem.mockResolvedValue(undefined);
+      mockDynamoDBClient.queryGSIFilled.mockResolvedValue({ items: [], hasMore: false });
       mockEventsService.publishCourseDeleted.mockRejectedValue(new Error('EventBridge down'));
 
       await expect(service.deleteCourse('course-001', 'school-001', mockContext))

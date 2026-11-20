@@ -4,6 +4,9 @@
  * REST endpoints for managing school-level grading policies.
  */
 
+import { createGradingPolicySchema, updateGradingPolicySchema } from '@aibrains/shared-types';
+import { StrictBody } from '../common/dto/strict-body';
+import { CreateGradingPolicyDtoZ, UpdateGradingPolicyDtoZ } from '../common/dto/zod-dtos';
 import {
   Controller,
   Get,
@@ -17,11 +20,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { Request } from 'express';
-import {
-  GradingPolicyService,
-  CreateGradingPolicyDto,
-  UpdateGradingPolicyDto,
-} from './grading-policy.service';
+import { GradingPolicyService } from './grading-policy.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
@@ -42,8 +41,9 @@ export class GradingPolicyController {
   @Post()
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'grades', action: 'create' })
+  @StrictBody(createGradingPolicySchema, 'gradingPolicies.create')
   async createGradingPolicy(
-    @Body() dto: CreateGradingPolicyDto,
+    @Body() dto: CreateGradingPolicyDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<GradingPolicyResponseDto> {
@@ -94,10 +94,11 @@ export class GradingPolicyController {
   @Patch(':id')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'grades', action: 'edit' })
+  @StrictBody(updateGradingPolicySchema, 'gradingPolicies.update')
   async updateGradingPolicy(
     @Param('id') policyId: string,
     @Query('schoolId') schoolId: string,
-    @Body() dto: UpdateGradingPolicyDto,
+    @Body() dto: UpdateGradingPolicyDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<GradingPolicyResponseDto> {

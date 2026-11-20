@@ -27,6 +27,7 @@
  * in `consumerModules` in the SAME PR.
  */
 
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { ExamsModule } from '../exams/exams.module';
 import { ResultsModule } from '../results/results.module';
 import { CoursesModule } from '../courses/courses.module';
@@ -94,6 +95,18 @@ const consumerModules = [
   // structured logs) — excluded from the AcademicsEventsService check below.
   { module: FamiliesModule, name: 'FamiliesModule' },
 ];
+
+describe('Academic audit writer wiring (ACAD-1.B13)', () => {
+  it.each(consumerModules)('$name provides AcademicAuditService when any of its providers inject it', ({ module }) => {
+    const providers = getModuleProviders(module);
+    const injects = providers.some((p: any) => (Reflect.getMetadata('design:paramtypes', p) ?? []).includes(AcademicAuditService));
+    if (injects) expect(providers).toContain(AcademicAuditService);
+  });
+
+  it('CoursesModule injects it (course activation is audited, ACAD-1.B07)', () => {
+    expect(getModuleProviders(CoursesModule)).toContain(AcademicAuditService);
+  });
+});
 
 describe('Academics module-wiring contract — DI graph completeness', () => {
   describe('Every module that declares PermissionGuard also declares its IdentityClientService dep', () => {

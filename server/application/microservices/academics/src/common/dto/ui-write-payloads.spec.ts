@@ -1,0 +1,107 @@
+/**
+ * ACAD-1.B07 (ADR-01): every write body the tenant UI sends today
+ * (edforge-saas-frontend main, file references below) validates against its
+ * route's schema and carries no field the schema would refuse under
+ * `acadStrictDtos=enforce`. A new UI field fails here before it is refused.
+ */
+import type { ZodTypeAny } from 'zod';
+import {
+  bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkSectionAttendanceSchema, createClassworkItemSchema,
+  createClassworkTopicSchema, createCourseSchema, createGradingPolicySchema, createSectionSchema, recordAssignmentGradeSchema,
+  reorderClassworkItemsSchema, updateClassworkItemSchema, updateClassworkTopicSchema, updateCourseSchema, updateGradingPolicySchema,
+  updateSectionAttendanceSchema, updateSectionSchema,
+} from '@aibrains/shared-types';
+import { unknownFields } from './strict-body';
+
+const SCHOOL = '0b3c7d9e-1f2a-4b5c-8d6e-7f8091a2b3c4';
+const SECTION = '1c4d8e0f-2a3b-4c5d-9e6f-8091a2b3c4d5';
+const STUDENT = '2d5e9f1a-3b4c-4d5e-8f60-91a2b3c4d5e6';
+const TOPIC = '3e6f0a2b-4c5d-4e6f-9071-a2b3c4d5e6f7';
+const ITEM = '4f7a1b3c-5d6e-4f70-8182-b3c4d5e6f7a8';
+const STAFF = '5a8b2c4d-6e7f-4081-9293-c4d5e6f7a8b9';
+
+const letters = [
+  { letter: 'A+', minPercentage: 90, maxPercentage: 100, gpaPoints: 4, isPassing: true },
+  { letter: 'D', minPercentage: 20, maxPercentage: 89.99, gpaPoints: 1.2, isPassing: false },
+];
+// PolicyEditor.tsx:133 echoes the server's NG entries back as they were read.
+const ngEcho = { letter: 'NG', minPercentage: 0, maxPercentage: 0, gpaPoints: 0, isPassing: false, isTerminalFail: true, displayName: 'Not Graded' };
+const policyPayload = {
+  policyName: 'Standard grading policy', gpaScale: '4.0', letterGrades: [...letters, ngEcho],
+  categoryWeights: [{ categoryId: 'terminal-exam', categoryName: 'Terminal exam', weight: 100, defaultAssessmentCategory: 'summative' }],
+  dropLowestScores: [{ categoryId: 'terminal-exam', count: 1 }], roundingRule: 'nearest', minimumPassingGrade: 35, isDefault: true,
+};
+const coursePayload = {
+  courseName: 'Science', academicSubject: 'science', subjectArea: 'science', courseType: 'required', creditType: 'academic',
+  credits: 4, typicalDuration: 'year', gradeLevels: ['9', '10'], description: 'Physics and chemistry', objectives: ['Explain motion'],
+  periodsPerWeek: 6, curriculumRef: 'CDC_NCF_2076', stateSubjectCode: '007',
+  textbooks: [{ type: 'textbook', title: 'Science 9', author: 'CDC', isbn: '9789937', isRequired: true }],
+};
+const sectionPatch = {
+  sectionNumber: 'A', sectionName: '', primaryTeacherId: STAFF, coTeacherIds: [], classPeriodId: '7c0d4e6f-8091-4a2b-b3c4-e6f7a8b9c0d1', maxEnrollment: 40,
+};
+
+const UI_PAYLOADS: Array<[string, ZodTypeAny, unknown]> = [
+  ['POST grading-policies (PolicyEditor.tsx:142)', createGradingPolicySchema, { ...policyPayload, schoolId: SCHOOL }],
+  ['PATCH grading-policies full body with NG echo (PolicyEditor.tsx:140)', updateGradingPolicySchema, policyPayload],
+  ['PATCH grading-policies default switch (PoliciesTab.tsx:72)', updateGradingPolicySchema, { isDefault: true }],
+  ['POST grades/record, cleared mark (ProgressLenses.tsx:169)', recordAssignmentGradeSchema, {
+    studentId: STUDENT, studentName: 'Asha Rai', courseId: 'course-1', courseName: 'Science', sectionId: SECTION, schoolId: SCHOOL,
+    termId: 'term-1', academicYearId: 'year-1', teacherId: STAFF,
+    assignment: { assignmentId: ITEM, assignmentName: 'Unit test', assignmentType: 'assignment', categoryId: '', possiblePoints: 20 },
+  }],
+  ['POST grades/record/bulk (RecordMarksStep.tsx:176)', bulkRecordGradeSchema, {
+    courseId: 'course-1', courseName: 'Science', sectionId: SECTION, schoolId: SCHOOL, termId: 'term-1', academicYearId: 'year-1',
+    teacherId: STAFF, assignment: { assignmentName: 'Unit test', assignmentType: 'assignment', categoryId: 'unit', assessmentCategory: 'formative', possiblePoints: 20, dueDate: '2026-11-20' },
+    grades: [{ studentId: STUDENT, studentName: 'Asha Rai', earnedPoints: 18 }, { studentId: 's2', studentName: 'B' }, { studentId: 's3', studentName: 'C', isMissing: true }, { studentId: 's4', studentName: 'D', isExcused: true }],
+  }],
+  ['POST grades/record/bulk new classwork column (ClassworkEditor.tsx:107)', bulkRecordGradeSchema, {
+    courseId: 'course-1', courseName: 'Science', sectionId: SECTION, schoolId: SCHOOL, termId: 'term-1', academicYearId: 'year-1',
+    teacherId: STAFF, assignment: { assignmentId: ITEM, assignmentName: 'Quiz 4', assignmentType: 'quiz', categoryId: 'quiz', possiblePoints: 10 },
+    grades: [{ studentId: STUDENT, studentName: 'Asha Rai' }],
+  }],
+  ['POST grades/finalize/bulk (FinalizeStep.tsx:64)', bulkFinalizeParamsSchema, { sectionId: SECTION, termId: 'term-1', schoolId: SCHOOL }],
+  ['POST section-attendance/bulk (TakeAttendanceStep.tsx:130)', bulkSectionAttendanceSchema, {
+    date: '2026-11-20', schoolId: SCHOOL, sectionId: SECTION,
+    records: [{ studentId: STUDENT, status: 'absent', notes: 'Fever', excuseReason: 'Sick' }, { studentId: STAFF, status: 'present' }],
+  }],
+  ['PATCH section-attendance (useSectionAttendance.ts:159)', updateSectionAttendanceSchema, { status: 'late', notes: 'Bus', excuseReason: 'Bus', expectedVersion: 3 }],
+  ['POST classwork (ClassworkEditor.tsx:103)', createClassworkItemSchema, {
+    sectionId: SECTION, schoolId: SCHOOL, type: 'quiz', title: 'Quiz 4', description: 'Fractions', topicId: TOPIC, dueDate: '2026-11-25',
+    possiblePoints: 10, categoryId: 'quiz', categoryName: 'Quiz', assessmentCategory: 'formative', status: 'published',
+  }],
+  ['PATCH classwork with cleared fields (lib/classwork.ts:218)', updateClassworkItemSchema, {
+    title: 'Quiz 4b', description: '', topicId: null, dueDate: null, possiblePoints: null, categoryId: null, categoryName: null, assessmentCategory: null, status: 'draft',
+  }],
+  ['PATCH classwork topic move (ClassworkTab.tsx:483)', updateClassworkItemSchema, { topicId: null }],
+  ['PATCH classwork reorder', reorderClassworkItemsSchema, { schoolId: SCHOOL, sectionId: SECTION, items: [{ id: ITEM, type: 'item', sortOrder: 0, topicId: TOPIC }] }],
+  ['POST classwork topic', createClassworkTopicSchema, { sectionId: SECTION, schoolId: SCHOOL, name: 'Unit 4' }],
+  ['PATCH classwork topic', updateClassworkTopicSchema, { name: 'Unit 4: Fractions', sortOrder: 1 }],
+  ['POST sections (ClassroomFormPage.tsx:347)', createSectionSchema, {
+    ...sectionPatch, sectionName: 'Grade 9 A', coTeacherIds: undefined, courseId: '8d1e5f70-91a2-4b3c-84d5-f7a8b9c0d1e2', schoolId: SCHOOL, academicYearId: '6b9c3d5e-7f80-4192-a3b4-d5e6f7a8b9c0',
+  }],
+  ['PATCH sections full body (ClassroomFormPage.tsx:347)', updateSectionSchema, sectionPatch],
+  ['POST courses (CourseFormPage.tsx:351)', createCourseSchema, { ...coursePayload, schoolId: SCHOOL, courseCode: 'SCI-9' }],
+  ['PATCH courses full body (CourseFormPage.tsx:351)', updateCourseSchema, coursePayload],
+  ['PATCH courses active toggle (curriculum/$courseId.tsx:606)', updateCourseSchema, { isActive: false }],
+];
+
+describe('the UI\'s write bodies pass validation and strict fields (ACAD-1.B07)', () => {
+  it.each(UI_PAYLOADS)('%s', (_name, schema, body) => {
+    const parsed = schema.safeParse(body);
+    expect(parsed.success ? [] : parsed.error.issues.map(i => `${i.path.join('.')}: ${i.message}`)).toEqual([]);
+    expect(unknownFields(schema, body)).toEqual([]);
+  });
+
+  it('a section PATCH naming isActive is reported, not silently dropped (#1246.7)', () => {
+    expect(unknownFields(updateSectionSchema, { ...sectionPatch, isActive: false })).toEqual(['isActive']);
+  });
+
+  it('an immutable or unknown course field is reported', () => {
+    expect(unknownFields(updateCourseSchema, { courseCode: 'X', archived: true })).toEqual(['courseCode', 'archived']);
+  });
+
+  it('a classwork PATCH naming type is reported: the type is fixed at create', () => {
+    expect(unknownFields(updateClassworkItemSchema, { type: 'quiz' })).toEqual(['type']);
+  });
+});
