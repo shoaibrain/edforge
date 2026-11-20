@@ -1,0 +1,126 @@
+/**
+ * ACAD-4.B06 (#1249.4) — after a school's default grading policy changes, its
+ * non-final grades get their letter, grade points and pass state from the new
+ * bands. A grade stores them when a mark is recorded, so without this the
+ * gradebook keeps the old bands' letters until the next mark. Finalized grades
+ * keep theirs. The numeric grade is not recalculated: only what the bands
+ * decide changes, with the same band lookup the grade calculation uses
+ * (S1.B12 `letterBandFor`).
+ *
+ * The policy write queues one outbox item in its own transaction; the worker
+ * reads every grade of the school (all pages) on the function's own role.
+ * Staged behind `acadRederiveLetters` (POL-A3 recommended default, unsigned):
+ * off queues nothing, warn counts the grades that would change without writing,
+ * enforce writes. A grade written meanwhile is left to its own calculation.
+ */
+import { Logger } from '@nestjs/common';
+import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { letterBandFor, numericBands } from '@aibrains/shared-types';
+import { decodeKey, flag, forEachQueryPage, newOutboxItem, recordCoreMetric, type OutboxItem } from '@app/common-utils';
+import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { EntityKeyBuilder, GSIKeyBuilder } from '../common/entities/base.entity';
+import type { Grade } from '../common/entities/grade.entity';
+import type { GradingPolicyEntity } from '../common/entities/grading-policy.entity';
+import { hasScoredAssignment } from './grading-policy-math';
+
+export const REDERIVE_GRADE_LETTERS = 'REDERIVE_GRADE_LETTERS';
+
+export interface RederiveLettersPayload extends Record<string, unknown> {
+  schoolId: string;
+  policyId: string;
+}
+
+export function rederiveLettersItem(tenantId: string, payload: RederiveLettersPayload, now: Date = new Date()): OutboxItem<RederiveLettersPayload> {
+  return newOutboxItem<RederiveLettersPayload>(tenantId, REDERIVE_GRADE_LETTERS, payload, now);
+}
+
+export async function rederiveLettersQueued(): Promise<boolean> {
+  const mode = await flag('academics', 'acadRederiveLetters');
+  return mode === 'warn' || mode === 'enforce';
+}
+
+type Derived = Pick<Grade, 'letterGrade' | 'gpaPoints' | 'isPassing'>;
+
+/** What the policy's bands give a non-final grade, or undefined when nothing changes. */
+export function rederivedLetters(
+  grade: Pick<Grade, 'numericGrade' | 'letterGrade' | 'gpaPoints' | 'isPassing' | 'isFinal' | 'assignments'>,
+  policy: Pick<GradingPolicyEntity, 'letterGrades' | 'minimumPassingGrade'>,
+): Derived | undefined {
+  if (grade.isFinal) return undefined;
+  if (!(grade.assignments ?? []).filter((a) => !a.isExcused).some(hasScoredAssignment)) return undefined;
+  const band = letterBandFor(grade.numericGrade, { letterGrades: policy.letterGrades ?? [] }) ?? numericBands(policy.letterGrades).at(-1);
+  const next: Derived = { letterGrade: band?.letter, gpaPoints: band?.gpaPoints, isPassing: grade.numericGrade >= policy.minimumPassingGrade };
+  const same = next.letterGrade === (grade.letterGrade ?? undefined) && next.gpaPoints === (grade.gpaPoints ?? undefined) && next.isPassing === grade.isPassing;
+  return same ? undefined : next;
+}
+
+function isPayload(p: unknown): p is RederiveLettersPayload {
+  const v = p as Partial<RederiveLettersPayload> | null;
+  return !!v && typeof v.schoolId === 'string' && !!v.schoolId && typeof v.policyId === 'string' && !!v.policyId;
+}
+
+export interface RederiveOutcome {
+  mode: string;
+  checked: number;
+  changed: number;
+  skipped?: 'policy-not-default';
+}
+
+export class GradeLetterRederiver {
+  private readonly logger = new Logger(GradeLetterRederiver.name);
+
+  constructor(private readonly ddb: DynamoDBClientService) {}
+
+  /** Delivers one queued re-derivation; a read or write error throws so the outbox retries it. */
+  async handle(item: OutboxItem): Promise<RederiveOutcome | undefined> {
+    if (!isPayload(item.payload)) {
+      this.logger.error({ action: 'rederive_letters.malformed', outboxKey: item.entityKey });
+      return undefined;
+    }
+    const mode = (await flag('academics', 'acadRederiveLetters')) ?? 'off';
+    if (mode !== 'warn' && mode !== 'enforce') return { mode, checked: 0, changed: 0 };
+    const { schoolId, policyId } = item.payload;
+    const client = await this.ddb.getClientForJob(item.tenantId);
+    const policy = await this.ddb.getItem<GradingPolicyEntity>(client, item.tenantId, EntityKeyBuilder.gradingPolicy(schoolId, policyId), true);
+    // A later switch queued its own item; this one no longer describes the school.
+    if (!policy || !policy.isDefault || policy.isActive === false) return { mode, checked: 0, changed: 0, skipped: 'policy-not-default' };
+
+    let checked = 0;
+    let changed = 0;
+    const table = this.ddb.getTableName();
+    await forEachQueryPage<Grade>(async (startKey, limit) => {
+      const page = await this.ddb.queryGSI<Grade>(
+        client, 'GSI1', GSIKeyBuilder.schoolScope(item.tenantId, schoolId), 'GRADE#', 'begins_with',
+        'attribute_not_exists(isFinal) OR isFinal = :false', { ':false': false }, undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    }, async (grades) => {
+      for (const grade of grades) {
+        checked++;
+        const next = rederivedLetters(grade, policy);
+        if (!next) continue;
+        changed++;
+        if (mode !== 'enforce') continue;
+        try {
+          await client.send(new UpdateCommand({
+            TableName: table,
+            Key: { tenantId: item.tenantId, entityKey: grade.entityKey },
+            UpdateExpression: 'SET letterGrade = :letter, gpaPoints = :points, isPassing = :passing, lastCalculatedAt = :now, version = if_not_exists(version, :zero) + :one',
+            ConditionExpression: `(attribute_not_exists(isFinal) OR isFinal = :false) AND ${grade.version === undefined ? 'attribute_not_exists(version)' : 'version = :version'}`,
+            ExpressionAttributeValues: {
+              ':letter': next.letterGrade ?? null, ':points': next.gpaPoints ?? null, ':passing': next.isPassing,
+              ':now': new Date().toISOString(), ':zero': 0, ':one': 1, ':false': false,
+              ...(grade.version !== undefined && { ':version': grade.version }),
+            },
+          }));
+        } catch (err) {
+          if ((err as { name?: string }).name !== 'ConditionalCheckFailedException') throw err;
+          changed--;
+        }
+      }
+    });
+    recordCoreMetric('AcadRederiveLetters', { service: 'academics', Mode: mode });
+    this.logger.log({ action: 'rederive_letters.done', schoolId, policyId, mode, checked, changed });
+    return { mode, checked, changed };
+  }
+}

@@ -45,6 +45,8 @@ import {
   type DivisionBand,
 } from '@aibrains/shared-types';
 import type { EffectiveGradeScale } from './grading-policy-math';
+import { AcademicsOutbox } from '../common/services/academics-outbox';
+import { rederiveLettersItem, rederiveLettersQueued } from './letter-rederive';
 
 /**
  * PABSON terminal report cards grade by Division on aggregate percentage
@@ -153,6 +155,21 @@ export class GradingPolicyService {
     private readonly eventsService: AcademicsEventsService,
   ) {}
 
+  private outboxInstance?: AcademicsOutbox;
+
+  get outbox(): AcademicsOutbox {
+    return (this.outboxInstance ??= new AcademicsOutbox(this.dynamoDBClient));
+  }
+
+  set outbox(outbox: AcademicsOutbox) {
+    this.outboxInstance = outbox;
+  }
+
+  /** ACAD-4.B06: the re-derivation item for a write that changes the school's default bands, when the flag is on. */
+  private async rederiveItem(tenantId: string, schoolId: string, policyId: string, changesBands: boolean) {
+    return changesBands && (await rederiveLettersQueued()) ? rederiveLettersItem(tenantId, { schoolId, policyId }) : undefined;
+  }
+
   /**
    * Create a new grading policy for a school
    */
@@ -197,7 +214,9 @@ export class GradingPolicyService {
 
     if (entity.isDefault) {
       const state = await this.readDefaultState(client, context.tenantId, dto.schoolId);
-      await this.commitDefault(client, context, dto.schoolId, entity.policyId, state, this.putPolicy(entity));
+      const rederive = await this.rederiveItem(context.tenantId, dto.schoolId, entity.policyId, true);
+      await this.commitDefault(client, context, dto.schoolId, entity.policyId, state, this.putPolicy(entity), rederive && [this.outbox.transactPut(rederive)]);
+      if (rederive) await this.outbox.dispatch(rederive);
     } else {
       await this.dynamoDBClient.putItem(client, entity);
     }
@@ -617,18 +636,27 @@ export class GradingPolicyService {
     }
 
     const updateExpression = `SET ${updateParts.join(', ')}`;
+    const policyUpdate = {
+      Update: {
+        TableName: this.dynamoDBClient.getTableName(),
+        Key: { tenantId: context.tenantId, entityKey },
+        UpdateExpression: updateExpression,
+        ExpressionAttributeValues: expressionValues,
+        ConditionExpression: versionCondition,
+      },
+    };
+    const defaultAfter = changes.isDefault === true || (existing.isDefault && existing.isActive);
+    const bandsChanged = (changes.isDefault === true && !existing.isDefault)
+      || dto.letterGrades !== undefined || dto.minimumPassingGrade !== undefined || dto.roundingRule !== undefined;
+    const rederive = await this.rederiveItem(context.tenantId, schoolId, policyId, defaultAfter && bandsChanged);
     let updated: GradingPolicyEntity | null;
     if (changes.isDefault === true) {
       const state = await this.readDefaultState(client, context.tenantId, schoolId);
-      await this.commitDefault(client, context, schoolId, policyId, state, {
-        Update: {
-          TableName: this.dynamoDBClient.getTableName(),
-          Key: { tenantId: context.tenantId, entityKey },
-          UpdateExpression: updateExpression,
-          ExpressionAttributeValues: expressionValues,
-          ConditionExpression: versionCondition,
-        },
-      });
+      await this.commitDefault(client, context, schoolId, policyId, state, policyUpdate, rederive && [this.outbox.transactPut(rederive)]);
+      updated = await this.dynamoDBClient.getItem<GradingPolicyEntity>(client, context.tenantId, entityKey, true);
+      if (!updated) throw new NotFoundException(`Grading policy ${policyId} not found`);
+    } else if (rederive) {
+      await this.dynamoDBClient.transactWrite(client, [policyUpdate, this.outbox.transactPut(rederive)]);
       updated = await this.dynamoDBClient.getItem<GradingPolicyEntity>(client, context.tenantId, entityKey, true);
       if (!updated) throw new NotFoundException(`Grading policy ${policyId} not found`);
     } else {
@@ -636,6 +664,7 @@ export class GradingPolicyService {
         client, context.tenantId, entityKey, updateExpression, expressionValues, versionCondition,
       );
     }
+    if (rederive) await this.outbox.dispatch(rederive);
 
     this.logger.log(`Grading policy updated: ${policyId}`);
     this.logger.debug(
@@ -752,14 +781,14 @@ export class GradingPolicyService {
 
   private async commitDefault(
     client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, policyId: string,
-    state: DefaultState, policyWrite: PolicyWrite,
+    state: DefaultState, policyWrite: PolicyWrite, extra: PolicyWrite[] = [],
   ): Promise<void> {
     const { tenantId, userId } = context;
     const tableName = this.dynamoDBClient.getTableName();
     const { selection, legacyDefaults } = state;
     const oldIds = (selection ? [selection.policyId] : legacyDefaults.map(policy => policy.policyId))
       .filter(id => id !== policyId);
-    if (oldIds.length > 98) throw defaultConflict();
+    if (oldIds.length > 98 - extra.length) throw defaultConflict();
 
     // The selector serializes switches, including the race to set a school's first default.
     // It uses a new revision on every write so even A → B → A invalidates a stale attempt.
@@ -788,7 +817,7 @@ export class GradingPolicyService {
     }));
 
     try {
-      await this.dynamoDBClient.transactWrite(client, [putSelection, policyWrite, ...demotions]);
+      await this.dynamoDBClient.transactWrite(client, [putSelection, policyWrite, ...demotions, ...extra]);
     } catch (error) {
       const cancelled = error as { name?: string; CancellationReasons?: { Code?: string }[] };
       if (
