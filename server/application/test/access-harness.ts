@@ -137,7 +137,13 @@ export interface AccessHarness {
   persona(persona: Persona): Promise<Principal>;
   call(
     user: Principal,
-    route: { controller: Class; handler: Handler; params?: Record<string, string>; query?: Record<string, string> },
+    route: {
+      controller: Class;
+      handler: Handler;
+      params?: Record<string, string>;
+      query?: Record<string, string>;
+      body?: Record<string, unknown>;
+    },
     invoke: (tenant: Principal, req: any) => Promise<unknown>,
   ): Promise<Outcome>;
 }
@@ -258,7 +264,7 @@ export function createAccessHarness(opts: AccessHarnessOptions = {}): AccessHarn
         user,
         params: route.params ?? {},
         query: route.query ?? {},
-        body: {},
+        body: route.body ?? {},
         method: 'TEST',
         path: route.handler.name,
         headers: { authorization: 'Bearer user-jwt' },
