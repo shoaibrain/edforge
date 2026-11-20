@@ -38,6 +38,7 @@ export class GradeLevelRulesService {
       archetype: curriculum?.archetype ?? null,
       version: curriculum?.version ?? null,
       ...(curriculum?.curriculumRef && { curriculumRef: curriculum.curriculumRef }),
+      requirementLabels: curriculum?.requirementLabels ?? {},
       bands: curriculum?.bands ?? [],
       localSubjectReplacement: {
         replacedBy: settings?.localSubjectReplacement ?? null,

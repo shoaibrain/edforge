@@ -297,6 +297,21 @@ describe('CoursesService', () => {
       expect(result).not.toHaveProperty('warnings');
     });
 
+    it('stores the requirement sent, or derives it from the subject and grades (ACAD-2.B05)', async () => {
+      mockDynamoDBClient.putItem.mockResolvedValue(undefined);
+      const sent = await service.createCourse({ ...mockCreateDto, requirement: 'school_added' }, mockContext);
+      expect(mockDynamoDBClient.putItem.mock.calls[0][1]).toMatchObject({ requirement: 'school_added' });
+      expect(sent.requirement).toBe('school_added');
+
+      await service.createCourse({ ...mockCreateDto, courseCode: 'OCS-6', academicSubject: 'optional_computer_science', gradeLevels: ['6', '7'] }, mockContext);
+      expect(mockDynamoDBClient.putItem.mock.calls[1][1]).toMatchObject({ requirement: 'school_added' });
+    });
+
+    it('derives the requirement on read for a course saved without one', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourseEntity({ courseType: 'elective' }));
+      expect((await service.getCourse('course-001', 'school-001', mockContext)).requirement).toBe('optional');
+    });
+
     it('defaults the credit type from the course type when none is sent', async () => {
       mockDynamoDBClient.putItem.mockResolvedValue(undefined);
       await service.createCourse({ ...mockCreateDto, courseType: 'elective' }, mockContext);
@@ -582,6 +597,14 @@ describe('CoursesService', () => {
       const result = await service.updateCourse('course-001', 'school-001', { description: 'New' }, mockContext);
 
       expect(result).not.toHaveProperty('warnings');
+    });
+
+    it('PATCH sets the requirement (ACAD-2.B05)', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourseEntity());
+      mockDynamoDBClient.updateItem.mockResolvedValue(makeMockCourseEntity({ requirement: 'optional', version: 2 }));
+      const result = await service.updateCourse('course-001', 'school-001', { requirement: 'optional' }, mockContext);
+      expect(mockDynamoDBClient.updateItem.mock.calls[0][4]).toMatchObject({ ':requirement': 'optional' });
+      expect(result.requirement).toBe('optional');
     });
 
     it('resets a credit type the new course type no longer allows', async () => {

@@ -45,7 +45,11 @@ export const courseSubjectAreaSchema = z.enum([
 export type CourseSubjectArea = z.infer<typeof courseSubjectAreaSchema>;
 
 /**
- * Course type classification - aligned with Ed-Fi CourseLevelCharacteristicDescriptor
+ * Course type classification - aligned with Ed-Fi CourseLevelCharacteristicDescriptor.
+ * The level characteristic is honors, ap, ib, remedial, dual_enrollment,
+ * vocational. `required`, `elective` and `enrichment` are legacy requirement
+ * values kept for existing rows and clients; the requirement itself is
+ * `requirement` (ACAD-2.B05).
  */
 export const courseTypeSchema = z.enum([
   'required',
@@ -59,6 +63,42 @@ export const courseTypeSchema = z.enum([
   'vocational',
 ]);
 export type CourseType = z.infer<typeof courseTypeSchema>;
+
+/**
+ * Whether pupils must take the course (#1254.2): compulsory, optional (a
+ * choice, Optional I/II in Grades 9–10 for PABSON) or school-added. Labels
+ * come from the archetype curriculum (`requirementLabels`).
+ */
+export const courseRequirementSchema = z.enum(['compulsory', 'optional', 'school_added']);
+export type CourseRequirement = z.infer<typeof courseRequirementSchema>;
+
+const OPTIONAL_SUBJECTS = new Set(['optional_mathematics', 'optional_computer_science', 'optional_economics', 'accounting']);
+
+function wholeGrade(code: string): number | null {
+  const trimmed = code.trim();
+  if (!/^\d{1,2}$/.test(trimmed)) return null;
+  const n = Number(trimmed);
+  return n >= 1 && n <= 12 ? n : null;
+}
+
+/**
+ * The requirement of a course that does not store one, as the tenant UI
+ * derives it: an optional subject taught only below Grade 9 is school-added,
+ * other optional subjects are optional, elective and enrichment course types
+ * are optional, and everything else is compulsory.
+ */
+export function deriveCourseRequirement(course: {
+  academicSubject?: string | null;
+  courseType?: string | null;
+  gradeLevels?: readonly string[] | null;
+}): CourseRequirement {
+  if (OPTIONAL_SUBJECTS.has(course.academicSubject ?? '')) {
+    const grades = (course.gradeLevels ?? []).map(wholeGrade).filter((n): n is number => n !== null);
+    return grades.length > 0 && grades.every((n) => n < 9) ? 'school_added' : 'optional';
+  }
+  if (course.courseType === 'elective' || course.courseType === 'enrichment') return 'optional';
+  return 'compulsory';
+}
 
 /**
  * Credit type - aligned with Ed-Fi CourseLevelCharacteristicDescriptor
@@ -155,6 +195,9 @@ export const createCourseSchema = z.object({
   // Course type
   courseType: courseTypeSchema,
 
+  // ACAD-2.B05 — derived from the subject, grades and course type when omitted.
+  requirement: courseRequirementSchema.optional(),
+
   // Curriculum-specific subject identity (Sprint A.2.1 — Core descriptor).
   // Granular subject identifier; distinct from `subjectArea` (Ed-Fi rollup).
   // Optional in V1 for back-compat with legacy Course rows; Phase 2 service
@@ -239,6 +282,8 @@ export const courseResponseSchema = z.object({
 
   // Course type
   courseType: courseTypeSchema,
+  /** Stored, or derived for rows saved before ACAD-2.B05. */
+  requirement: courseRequirementSchema,
 
   // Sprint A.2.1 — Course extension fields (optional in V1 response;
   // populated on new rows + via A.2.5 dev-pabson-primary backfill).

@@ -25,6 +25,10 @@ Consumers on `^0.109.0` must bump: a caret on 0.x does not cross minors.
 - `archetype/curriculum-config`: `ARCHETYPE_CURRICULUM_TABLE`, `getArchetypeCurriculum` and `curriculumBandForGrade` (ADR-10). PABSON carries the CDC NCF 2076 bands (pre-primary, 1–3, 4–8, 9–10, 11–12) with compulsory subjects by academic subject id, the Grades 9–10 optional group and the Grades 11–12 streams; GENERIC has empty defaults (#1256.1).
 - `schemas/academics/grade-level-rules.schema`: `archetypeCurriculumSchema` and its parts, `gradeLevelRulesQuerySchema`, `gradeLevelRulesResponseSchema`, `localSubjectReplacementSchema` and `setLocalSubjectReplacementSchema` for `GET /academics/grade-level-rules` and `PUT /academics/grade-level-rules/local-subject` (#1256.2).
 
+### Added (ACAD-2.B05)
+- `courseRequirementSchema` (`compulsory | optional | school_added`) and `deriveCourseRequirement`, the tenant UI's rule for courses saved without one (#1254.2). `createCourseSchema` and `updateCourseSchema` accept `requirement`; `courseResponseSchema.requirement` is always present (stored or derived). `courseTypeSchema` is documented as the level characteristic, with `required`, `elective` and `enrichment` kept as legacy requirement values.
+- `ArchetypeCurriculum.requirementLabels` and `gradeLevelRulesResponseSchema.requirementLabels`: how each archetype names the requirements (PABSON Compulsory / Optional / School-added; GENERIC Required / Elective / School-added).
+
 ## [0.109.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.108.0` must bump: a caret on 0.x does not cross minors.

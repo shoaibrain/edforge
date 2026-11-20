@@ -17,6 +17,7 @@ import {
 } from './base.entity';
 import type {
   AcademicSubjectDescriptor,
+  CourseRequirement,
   CurriculumRef,
 } from '@aibrains/shared-types';
 
@@ -71,6 +72,8 @@ export interface Course extends BaseEntity {
 
   // Course type (Ed-Fi CourseLevelCharacteristicDescriptor aligned)
   courseType: 'required' | 'elective' | 'enrichment' | 'remedial' | 'honors' | 'ap' | 'ib' | 'dual_enrollment' | 'vocational';
+  /** ACAD-2.B05 (#1254.2); rows saved before it derive it on read. */
+  requirement?: CourseRequirement;
   
   // Prerequisites
   prerequisites?: string[];  // Course IDs

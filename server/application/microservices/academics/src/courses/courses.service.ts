@@ -54,6 +54,7 @@ import {
   getArchetypeDefaults,
   allowedCreditTypes,
   defaultCreditType,
+  deriveCourseRequirement,
   type CurriculumRef,
 } from '@aibrains/shared-types';
 import { courseEntityToDto } from '../common/mappers/course.mapper';
@@ -144,6 +145,7 @@ export class CoursesService {
         creditType: dto.creditType ?? defaultCreditType(dto.courseType),
         subjectArea: resolvedSubjectArea,
         courseType: dto.courseType,
+        requirement: dto.requirement ?? deriveCourseRequirement(dto),
         // Sprint A.2.1 — Course extension fields (pass-through from DTO).
         // Zod schema enforces enum membership at the controller pipe;
         // service layer just persists what the operator wrote.
@@ -394,6 +396,7 @@ export class CoursesService {
       { key: 'creditType' },
       { key: 'subjectArea' },
       { key: 'courseType' },
+      { key: 'requirement' },
       // Sprint A.2.1 — Course extension fields (PATCH support).
       { key: 'academicSubject' },
       { key: 'stateSubjectCode' },

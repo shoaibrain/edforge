@@ -80,7 +80,7 @@ describe('course rules (DynamoDB Local, ACAD-2.B02)', () => {
         CoursesService,
         CourseRulesService,
         { provide: DynamoDBClientService, useValue: ddb },
-        { provide: AcademicsEventsService, useValue: { publishCourseCreated: jest.fn().mockResolvedValue(undefined) } },
+        { provide: AcademicsEventsService, useValue: { publishCourseCreated: jest.fn().mockResolvedValue(undefined), publishCourseUpdated: jest.fn().mockResolvedValue(undefined) } },
         { provide: IdentityClientService, useValue: identity },
         { provide: AcademicAuditService, useValue: {} },
       ],
@@ -138,7 +138,14 @@ describe('course rules (DynamoDB Local, ACAD-2.B02)', () => {
       courseType: 'required', typicalDuration: 'year',
     }).expect(201);
     expect(res.body.warnings).toEqual([expect.objectContaining({ code: 'COURSE_POSSIBLE_DUPLICATE', meta: { matches: [expect.objectContaining({ courseId: holderId })] } })]);
-    await http().get(`/academics/courses/${res.body.courseId}`).query({ schoolId }).expect(200);
+    const read = await http().get(`/academics/courses/${res.body.courseId}`).query({ schoolId }).expect(200);
+    expect(read.body.requirement).toBe('compulsory');
+  });
+
+  it('a PATCH stores the requirement and reads it back (ACAD-2.B05)', async () => {
+    const res = await http().patch(`/academics/courses/${holderId}`).query({ schoolId }).send({ requirement: 'optional' }).expect(200);
+    expect(res.body.requirement).toBe('optional');
+    expect((await http().get(`/academics/courses/${holderId}`).query({ schoolId }).expect(200)).body.requirement).toBe('optional');
   });
 
   it('impact counts active sections, sections per student grade and timetable placements', async () => {

@@ -8,7 +8,13 @@
  * only pins the contract-level optionality.
  */
 
-import { createCourseSchema } from './course.schema';
+import {
+  courseRequirementSchema,
+  courseResponseSchema,
+  createCourseSchema,
+  deriveCourseRequirement,
+  updateCourseSchema,
+} from './course.schema';
 
 const base = {
   schoolId: '11111111-1111-1111-1111-111111111111',
@@ -39,5 +45,29 @@ describe('createCourseSchema — subjectArea optionality (single-subject rework)
   it('updateCourseSchema (partial) still derives cleanly from createCourseSchema', async () => {
     const { updateCourseSchema } = await import('./course.schema');
     expect(() => updateCourseSchema.parse({ courseName: 'Nepali (rev)' })).not.toThrow();
+  });
+});
+
+describe('course requirement (ACAD-2.B05)', () => {
+  it.each([
+    [{ academicSubject: 'optional_computer_science', gradeLevels: ['6', '7', '8'] }, 'school_added'],
+    [{ academicSubject: 'optional_mathematics', gradeLevels: ['9', '10'] }, 'optional'],
+    [{ academicSubject: 'optional_economics', gradeLevels: ['8', '9'] }, 'optional'],
+    [{ academicSubject: 'accounting', gradeLevels: ['Class 11'] }, 'optional'],
+    [{ academicSubject: 'mathematics', courseType: 'elective' }, 'optional'],
+    [{ academicSubject: 'science', courseType: 'enrichment' }, 'optional'],
+    [{ academicSubject: 'english', courseType: 'required', gradeLevels: ['9'] }, 'compulsory'],
+    [{ courseType: 'honors' }, 'compulsory'],
+    [{}, 'compulsory'],
+  ])('derives %j as %s, as the tenant UI does', (course, expected) => {
+    expect(deriveCourseRequirement(course)).toBe(expected);
+  });
+
+  it('is writable on create and update and present on the response', () => {
+    expect(courseRequirementSchema.options).toEqual(['compulsory', 'optional', 'school_added']);
+    expect(updateCourseSchema.safeParse({ requirement: 'school_added' }).success).toBe(true);
+    expect(updateCourseSchema.safeParse({ requirement: 'required' }).success).toBe(false);
+    expect(createCourseSchema.shape.requirement.isOptional()).toBe(true);
+    expect(courseResponseSchema.shape.requirement.isOptional()).toBe(false);
   });
 });

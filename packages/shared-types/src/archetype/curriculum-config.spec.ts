@@ -9,6 +9,11 @@ describe('archetype curriculum config (ACAD-2.B08)', () => {
     }
   });
 
+  it('names the course requirements per archetype (ACAD-2.B05)', () => {
+    expect(getArchetypeCurriculum('PABSON')!.requirementLabels).toEqual({ compulsory: 'Compulsory', optional: 'Optional', school_added: 'School-added' });
+    expect(getArchetypeCurriculum('GENERIC')!.requirementLabels).toEqual({ compulsory: 'Required', optional: 'Elective', school_added: 'School-added' });
+  });
+
   it('gives GENERIC empty defaults', () => {
     expect(getArchetypeCurriculum('GENERIC')).toMatchObject({ bands: [] });
   });

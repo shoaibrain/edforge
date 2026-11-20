@@ -309,7 +309,7 @@ describe('suggestCourseCode', () => {
 describe('courseWriteResponseSchema (ACAD-2.B03)', () => {
   const saved = {
     courseId: COURSE, schoolId: SCHOOL, tenantId: 't', courseCode: 'MATH-101', courseName: 'Algebra I', gradeLevels: ['9'],
-    credits: 1, subjectArea: 'mathematics', courseType: 'required', typicalDuration: 'year', isActive: true,
+    credits: 1, subjectArea: 'mathematics', courseType: 'required', requirement: 'compulsory', typicalDuration: 'year', isActive: true,
     createdAt: '2026-11-20T00:00:00.000Z', updatedAt: '2026-11-20T00:00:00.000Z',
   };
 
