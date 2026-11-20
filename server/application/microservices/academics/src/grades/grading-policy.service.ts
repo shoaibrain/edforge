@@ -549,14 +549,14 @@ export class GradingPolicyService {
       throw new BadRequestException({
         code: 'POLICY_DEFAULT_REQUIRED',
         message: 'Select another default grading policy before removing or deactivating this one.',
-        meta: { field: changes.isActive === false ? 'isActive' : 'isDefault' },
+        meta: { fields: [{ field: changes.isActive === false ? 'isActive' : 'isDefault', message: 'Select another default grading policy first' }] },
       });
     }
     if (changes.isDefault === true && !(changes.isActive ?? existing.isActive)) {
       throw new BadRequestException({
         code: 'POLICY_DEFAULT_INACTIVE',
         message: 'Activate this policy before making it the default.',
-        meta: { field: 'isActive' },
+        meta: { fields: [{ field: 'isActive', message: 'Activate this policy first' }] },
       });
     }
 
