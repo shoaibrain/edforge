@@ -16,6 +16,9 @@ Consumers on `^0.114.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-7.B01)
 - `schemas/academics/school-calendar.schema` (new): `calendarMonthSchema`, `schoolCalendarResponseSchema` (days with `isInstructionalDay`, `reason`, `source`; the school's months), `dayStatusSchema` for the overview's top-level day status, `SCHOOL_CALENDAR_SYSTEMS`, `NON_INSTRUCTIONAL_REASONS`.
 
+### Added (ACAD-7.B06)
+- `schemas/academics/monthly-attendance-report.schema` (new): `monthlyAttendanceReportResponseSchema` and its row for `GET /academics/attendance/monthly-report?calendarMonth=`.
+
 ## [0.114.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.113.0` must bump: a caret on 0.x does not cross minors.
