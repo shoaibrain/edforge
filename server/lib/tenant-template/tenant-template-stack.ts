@@ -843,6 +843,20 @@ export class TenantTemplateStack extends cdk.Stack {
     if (info.name === "academics") {
       info.environment = info.environment || {};
       info.environment.REPORTS_STAGING_BUCKET = `edforge-reports-staging-${this.account}-${this.region}`;
+      // ACAD-8.B08/B09 — classwork attachments and student documents live in
+      // the PDF-assets bucket (private, versioned, CORS for presigned PUT)
+      // under tenants/<tenant>/academics/. Presigned with tenant-vended
+      // credentials, so the tag-scoped resource keeps every URL inside the
+      // caller's tenant. No DeleteObject: removing a file only unlinks it.
+      const pdfAssetsBucketName = `edforge-pdf-assets-${this.account}-${this.region}`;
+      abacRole.addToPolicy(
+        new iam.PolicyStatement({
+          effect: iam.Effect.ALLOW,
+          actions: ["s3:PutObject", "s3:GetObject"],
+          resources: [`arn:aws:s3:::${pdfAssetsBucketName}/tenants/\${aws:PrincipalTag/tenant}/academics/*`],
+        }),
+      );
+      info.environment.PDF_ASSETS_BUCKET = pdfAssetsBucketName;
     }
 
     // Sprint F.1 — Finance bulk-PDF export grant. Extracted to a static
