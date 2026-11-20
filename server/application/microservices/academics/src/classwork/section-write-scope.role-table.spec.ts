@@ -90,7 +90,7 @@ async function routes(mode: string, sectionId: string, schoolId = SCHOOL) {
   const classworkTable = await roleTable(
     h,
     { controller: ClassworkController, handler: ClassworkController.prototype.createItem, query: { schoolId: SCHOOL } },
-    (tenant, req) => classwork.createItem({ sectionId, schoolId, type: 'assignment', title: 'Fractions' }, tenant as never, req),
+    (tenant, req) => classwork.createItem({ sectionId, schoolId, type: 'assignment', title: 'Fractions', status: 'draft' }, tenant as never, req),
   );
   const second = build(mode);
   const attendance = second.attendance;
@@ -147,7 +147,7 @@ describe('classroom scope on classwork and section-attendance writes (ACAD-1.B14
     const outcome = await h.call(
       await h.persona('Principal'),
       { controller: ClassworkController, handler: ClassworkController.prototype.createItem, query: { schoolId: SCHOOL } },
-      (tenant, req) => classwork.createItem({ sectionId: FOREIGN, schoolId: SCHOOL, type: 'assignment', title: 'x' }, tenant as never, req),
+      (tenant, req) => classwork.createItem({ sectionId: FOREIGN, schoolId: SCHOOL, type: 'assignment', title: 'x', status: 'draft' }, tenant as never, req),
     );
     expect(outcome).toEqual({ allowed: false, status: 403, code: 'SECTION_OUT_OF_SCOPE' });
     expect(table.writes).toBe(0);
