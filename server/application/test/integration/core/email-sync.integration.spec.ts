@@ -6,7 +6,7 @@
  */
 import 'reflect-metadata';
 import type { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { GetCommand, PutCommand, QueryCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { GetCommand, PutCommand, QueryCommand, TransactWriteCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../../../microservices/identity/src/common/services/dynamodb-client.service';
 import { syncAccountEmail, USER_EMAIL_CHANGED } from '../../../microservices/identity/src/users/email-change';
 import { createCoreTable, deleteCoreTable, documentClient, localDynamoDB, uniqueTableName } from './tables';
@@ -28,6 +28,10 @@ describe('account email sync (CORE-13.B08, DynamoDB Local)', () => {
     doc = documentClient(raw);
     process.env.TABLE_NAME = table;
     ddb = new DynamoDBClientService();
+    // transactWrite builds its own task-role client; route it to DynamoDB Local too.
+    jest.spyOn(ddb, 'transactWrite').mockImplementation(async (_client, items) => {
+      await doc.send(new TransactWriteCommand({ TransactItems: items }));
+    });
     await doc.send(new PutCommand({ TableName: table, Item: user }));
     await doc.send(new PutCommand({ TableName: table, Item: { tenantId: T1, entityKey: 'STAFF#s1', entityType: 'STAFF', staffId: 's1', userId: 'u1', email: 'old@example.test' } }));
   }, 60000);
