@@ -31,6 +31,8 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
 import { StandardsModule } from '../standards/standards.module';
 import { ContentStandardsService } from '../standards/content-standards.service';
 import { ContentStandardsController } from '../standards/content-standards.controller';
+import { LearningStandardsService } from '../standards/learning-standards.service';
+import { LearningStandardsController } from '../standards/learning-standards.controller';
 import { ExamsModule } from '../exams/exams.module';
 import { ResultsModule } from '../results/results.module';
 import { CoursesModule } from '../courses/courses.module';
@@ -491,6 +493,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       for (const dep of [ContentStandardsService, DynamoDBClientService, AcademicAuditService]) expect(providers).toContain(dep);
       expect(Reflect.getMetadata('controllers', StandardsModule)).toContain(ContentStandardsController);
       expect(Reflect.getMetadata('design:paramtypes', ContentStandardsService)).toEqual([DynamoDBClientService, AcademicAuditService]);
+    });
+
+    it('provides LearningStandardsService and registers its controller (ACAD-8.B02)', () => {
+      expect(getModuleProviders(StandardsModule)).toContain(LearningStandardsService);
+      expect(Reflect.getMetadata('controllers', StandardsModule)).toContain(LearningStandardsController);
+      expect(Reflect.getMetadata('design:paramtypes', LearningStandardsService)).toEqual([DynamoDBClientService, AcademicAuditService, ContentStandardsService]);
     });
   });
 });

@@ -65,6 +65,8 @@ export type EntityType =
   | 'IMPORT_MAPPING'
   // ACAD-8.B01 — a school's curriculum framework (Ed-Fi ContentStandard)
   | 'CONTENT_STANDARD'
+  // ACAD-8.B02 — a learning standard in a content standard
+  | 'LEARNING_STANDARD'
   // Sprint A.3 — Exam Subsystem
   | 'EXAM'
   | 'EXAM_COURSE'
@@ -385,6 +387,16 @@ export const EntityKeyBuilder = {
   contentStandardPrefix: (schoolId: string): string => {
     warnIfMissing('contentStandardPrefix', { schoolId });
     return `CONTENT_STANDARD#${schoolId}#`;
+  },
+
+  /** ACAD-8.B02 — a school's LearningStandard (the id carries its framework). */
+  learningStandard: (schoolId: string, learningStandardId: string): string => {
+    warnIfMissing('learningStandard', { schoolId, learningStandardId });
+    return `LEARNING_STANDARD#${schoolId}#${learningStandardId}`;
+  },
+  learningStandardPrefix: (schoolId: string): string => {
+    warnIfMissing('learningStandardPrefix', { schoolId });
+    return `LEARNING_STANDARD#${schoolId}#`;
   },
 };
 

@@ -9,7 +9,7 @@ import {
   bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkUnfinalizeParamsSchema, updateAssessmentSchema, bulkSectionAttendanceSchema, createClassworkItemSchema,
   checkSectionRequestSchema, closeSectionSchema, createClassworkTopicSchema, dropStudentFromSectionSchema, createCourseSchema, createGradingPolicySchema, createSectionSchema, recordAssignmentGradeSchema,
   reorderClassworkItemsSchema, updateClassworkItemSchema, updateClassworkTopicSchema, updateCourseSchema, updateGradingPolicySchema,
-  updateSectionAttendanceSchema, updateSectionSchema, studentDuplicateCheckSchema, reEnrollStudentSchema, admissionSchema, studentMergeSchema, createStudentSchema, updateStudentSchema, createEnrollmentSchema, sectionRollNumbersSchema, withdrawStudentSchema, transferStudentSchema, markNoShowSchema, studentTestRecordSchema, linkSharedContactSchema, updateSharedContactSchema, createSiblingDismissalSchema, genericStudentImportSchema, saveImportMappingSchema, createContentStandardSchema,
+  updateSectionAttendanceSchema, updateSectionSchema, studentDuplicateCheckSchema, reEnrollStudentSchema, admissionSchema, studentMergeSchema, createStudentSchema, updateStudentSchema, createEnrollmentSchema, sectionRollNumbersSchema, withdrawStudentSchema, transferStudentSchema, markNoShowSchema, studentTestRecordSchema, linkSharedContactSchema, updateSharedContactSchema, createSiblingDismissalSchema, genericStudentImportSchema, saveImportMappingSchema, createContentStandardSchema, createLearningStandardSchema,
 } from '@aibrains/shared-types';
 import { unknownFields } from './strict-body';
 
@@ -113,6 +113,7 @@ const UI_PAYLOADS: Array<[string, ZodTypeAny, unknown]> = [
     students: [{ firstName: 'Asha', lastName: 'Sharma', birthDate: '2016-04-14', gender: 'F', gradeLevel: '1' }], schoolId: SCHOOL, dryRun: true, background: false, enrollInAcademicYearId: STAFF,
   }],
   ['POST content-standards "Import a framework" first step (StandardsTab.tsx, edforge#1255; no UI caller yet)', createContentStandardSchema, { title: 'National Curriculum Framework', version: '2076', publisher: 'CDC', publicationYear: 2076 }],
+  ['POST learning-standards one outcome under a competency (StandardsTab.tsx, edforge#1255; no UI caller yet)', createLearningStandardSchema, { contentStandardId: STUDENT, learningStandardItemCode: 'SCI.4.1', description: 'Names the parts of a plant', academicSubjectDescriptor: 'Science', gradeLevels: ['4'], parentLearningStandardId: STAFF, learningStandardCategory: 'outcome' }],
   ['PUT schools/:s/import-mappings/:source from the Match columns step (ImportStudentsPage.tsx matches, edforge#1263)', saveImportMappingSchema, { label: 'Old SIS', columns: { fullName: 'Student Name', dateOfBirth: 'DOB', gradeLevel: 'Class', guardianPhone: 'Contact number' } }],
   ['POST schools/:s/sibling-dismissals "Not a family" (FamiliesTab.tsx notFamily, edforge#1261)', createSiblingDismissalSchema, { studentIds: [STUDENT, STAFF] }],
   ['POST schools/:s/contacts link siblings\' guardian (ACAD-6.B02, edforge#1261; no UI caller yet)', linkSharedContactSchema, { members: [{ studentId: STUDENT, guardianId: TOPIC }, { studentId: STAFF, guardianId: ITEM }] }],
