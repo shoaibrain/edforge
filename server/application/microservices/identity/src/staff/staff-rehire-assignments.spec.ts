@@ -8,7 +8,8 @@
 import { ConflictException, Logger } from '@nestjs/common';
 import { LifecycleTable } from './staff-lifecycle-table.fixture';
 import { RoleSyncService } from '../roles/role-sync.service';
-import { StaffAssignmentService, assertAssignable, primaryMarkerKey } from './staff-assignment.service';
+import { StaffAssignmentService, assertAssignable } from './staff-assignment.service';
+import { primaryMarkerKey } from '../common/entities/staff-assignment.entity';
 import { StaffLifecycleService } from './staff-lifecycle.service';
 
 const T = 'tenant-1';

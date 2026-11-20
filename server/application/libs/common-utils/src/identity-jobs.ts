@@ -1,5 +1,4 @@
 import type { JobContext, SignedJobContext } from './job-context';
-import { flag } from './runtime-flags';
 
 /**
  * CORE-5.B08 — the contract between the academics worker and the identity
@@ -13,14 +12,10 @@ export const GUARDIAN_PROVISION_SCOPE = 'guardian:provision';
 
 /**
  * CORE-5.B13 (POL-08) — the school roles that may provision a guardian's
- * portal account when the job runs; TenantAdmin always may. With the
- * `principalPortalGrant` flag on (POL-08 recommended default, unsigned), a
- * Principal of the school may too; off, TenantAdmin only, as
- * `POST /users/parent-accounts` allows. Each service reads its own flag.
+ * portal account when the job runs, besides TenantAdmin: a Principal of the
+ * school.
  */
-export async function guardianProvisionRoles(service: 'academics' | 'identity'): Promise<readonly string[]> {
-  return (await flag(service, 'principalPortalGrant')) === 'on' ? ['Principal'] : [];
-}
+export const GUARDIAN_PROVISION_ROLES: readonly string[] = ['Principal'];
 
 export interface ProvisionGuardianPortalInput {
   schoolId: string;
@@ -78,5 +73,44 @@ export interface GuardianUnlinkedDetail extends Record<string, unknown> {
   studentId: string;
   /** The user's link rows still at this school after the delete. */
   remainingLinkedStudentsAtSchool: number;
+  signature: string;
+}
+
+/**
+ * CORE-11.B01 (POL-05) — the event academics publishes when a portal user's
+ * access to a student moves school (a transfer: `toSchoolId` set) or ends at
+ * one (a withdrawal or graduation once its window closed: no `toSchoolId`).
+ * `role` is `Parent` for a linked guardian, `Student` for the student's own login.
+ */
+export const PORTAL_ACCESS_CHANGED_DETAIL_TYPE = 'PortalAccessChanged';
+
+export interface PortalAccessChangedDetail extends Record<string, unknown> {
+  eventType: typeof PORTAL_ACCESS_CHANGED_DETAIL_TYPE;
+  timestamp: string;
+  tenantId: string;
+  userId: string;
+  studentId: string;
+  role: 'Parent' | 'Student';
+  fromSchoolId: string;
+  toSchoolId?: string;
+  /** For `Parent`: the user's link rows still at `fromSchoolId` after the change. */
+  remainingLinkedStudentsAtFromSchool: number;
+  signature: string;
+}
+
+/**
+ * CORE-13.B08 (DATA-13) — identity → academics: a user's sign-in email
+ * changed in Cognito; academics updates the guardian copies linked to the
+ * user. Signed with the shared job key (`signDetail`).
+ */
+export const IDENTITY_EVENT_SOURCE = 'edforge.identity-service';
+export const USER_EMAIL_CHANGED_DETAIL_TYPE = 'UserEmailChanged';
+
+export interface UserEmailChangedDetail extends Record<string, unknown> {
+  eventType: typeof USER_EMAIL_CHANGED_DETAIL_TYPE;
+  timestamp: string;
+  tenantId: string;
+  userId: string;
+  email: string;
   signature: string;
 }

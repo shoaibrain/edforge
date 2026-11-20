@@ -4,6 +4,7 @@ const ddbSend = jest.fn();
 const snsSend = jest.fn();
 const eventsSend = jest.fn();
 const cfnSend = jest.fn();
+const s3Send = jest.fn();
 
 jest.mock('@aws-sdk/client-cognito-identity-provider', () => {
   const actual = jest.requireActual('@aws-sdk/client-cognito-identity-provider');
@@ -21,6 +22,10 @@ jest.mock('@aws-sdk/client-eventbridge', () => {
   const actual = jest.requireActual('@aws-sdk/client-eventbridge');
   return { ...actual, EventBridgeClient: jest.fn().mockImplementation(() => ({ send: (...a: unknown[]) => eventsSend(...a) })) };
 });
+jest.mock('@aws-sdk/client-s3', () => {
+  const actual = jest.requireActual('@aws-sdk/client-s3');
+  return { ...actual, S3Client: jest.fn().mockImplementation(() => ({ send: (...a: unknown[]) => s3Send(...a) })) };
+});
 jest.mock('@aws-sdk/client-cloudformation', () => {
   const actual = jest.requireActual('@aws-sdk/client-cloudformation');
   return { ...actual, CloudFormationClient: jest.fn().mockImplementation(() => ({ send: (...a: unknown[]) => cfnSend(...a) })) };
@@ -37,7 +42,11 @@ const ENV = {
   FINANCE_TABLE_NAME: 'edforge-finance-basic',
   PROVISIONING_ALERT_TOPIC_ARN: 'arn:aws:sns:ap-south-1:111111111111:edforge-provisioning-alerts',
   TENANT_ALERT_TOPIC_PREFIX: 'edforge-alerts-tenant-',
+  ANALYTICS_TABLE_NAME: 'edforge-analytics',
+  USER_SESSION_EVENTS_TABLE_NAME: 'edforge-user-session-events',
+  TENANT_OBJECT_BUCKETS: 'pdfs-bucket,pdf-assets-bucket',
 };
+const SERVICE_TABLES = ['edforge-identity-basic', 'edforge-academics-basic', 'edforge-finance-basic'];
 const CONTEXT = { invokedFunctionArn: 'arn:aws:lambda:ap-south-1:111111111111:function:edforge-tenant-deprovisioner' };
 
 type Cmd = { constructor: { name: string }; input: Record<string, any> };
@@ -68,6 +77,7 @@ function ddbWith(metadataTag: string | null | undefined, itemsPerTable = 3) {
         if (metadataTag === undefined) return {};
         return { Item: metadataTag === null ? { tenantId: { S: 'tenant-1' } } : { tenantId: { S: 'tenant-1' }, tenantTag: { S: metadataTag } } };
       case 'QueryCommand':
+        if (!SERVICE_TABLES.includes(cmd.input.TableName)) return { Items: [] };
         return { Items: Array.from({ length: itemsPerTable }, (_, i) => ({ tenantId: { S: 'tenant-1' }, entityKey: { S: `ROW#${i}` } })) };
       case 'BatchWriteItemCommand':
         return { UnprocessedItems: {} };
@@ -90,6 +100,7 @@ beforeEach(() => {
   snsSend.mockReset().mockResolvedValue({});
   eventsSend.mockReset().mockResolvedValue({ FailedEntryCount: 0, Entries: [{ EventId: 'e' }] });
   cfnSend.mockReset().mockResolvedValue({ Stacks: [{ Outputs: [{ OutputKey: 'TenantUserpoolId', OutputValue: 'ap-south-1_pool' }] }] });
+  s3Send.mockReset().mockResolvedValue({});
   jest.spyOn(console, 'log').mockImplementation(() => undefined);
   jest.spyOn(console, 'warn').mockImplementation(() => undefined);
   jest.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -104,7 +115,7 @@ describe('tenant deprovisioner', () => {
 
     expect(calls(cognitoSend, 'AdminDeleteUserCommand').map((c) => c.input.Username)).toEqual(['admin@example.com', 'teacher@example.com']);
     expect(calls(cognitoSend, 'DeleteGroupCommand')[0].input).toEqual({ UserPoolId: 'ap-south-1_pool', GroupName: 'tenant-1' });
-    expect(calls(ddbSend, 'QueryCommand').map((c) => c.input.TableName)).toEqual(['edforge-identity-basic', 'edforge-academics-basic', 'edforge-finance-basic']);
+    expect(calls(ddbSend, 'QueryCommand').map((c) => c.input.TableName)).toEqual([...SERVICE_TABLES, 'edforge-analytics']);
     const batches = calls(ddbSend, 'BatchWriteItemCommand');
     expect(batches).toHaveLength(3);
     expect(batches[0].input.RequestItems['edforge-identity-basic']).toHaveLength(3);
@@ -195,6 +206,7 @@ describe('tenant deprovisioner', () => {
         case 'GetItemCommand':
           return { Item: { tenantTag: { S: 'internal-dev' } } };
         case 'QueryCommand':
+          if (!SERVICE_TABLES.includes(cmd.input.TableName)) return { Items: [] };
           return { Items: [{ tenantId: { S: 'tenant-1' }, entityKey: { S: 'ROW#0' } }] };
         case 'BatchWriteItemCommand': {
           if (first) {
@@ -227,5 +239,77 @@ describe('tenant deprovisioner', () => {
     await expect(handler(offboarding(), CONTEXT)).rejects.toThrow('throttled');
     expect(calls(eventsSend, 'PutEventsCommand')[0].input.Entries[0].DetailType).toBe('sbt_aws_deprovisionFailure');
     expect(calls(snsSend, 'PublishCommand')[0].input.Subject).toMatch(/failed/);
+  });
+
+  it('CORE-13.B06: also deletes users with the tenant claim outside the group, collected before any delete', async () => {
+    ddbWith('internal-dev');
+    const order: string[] = [];
+    cognitoSend.mockImplementation(async (cmd: Cmd) => {
+      order.push(name(cmd));
+      if (name(cmd) === 'ListUsersInGroupCommand') return { Users: [member('admin@example.com', 'tenant-1')] };
+      if (name(cmd) === 'ListUsersCommand') {
+        return cmd.input.PaginationToken
+          ? { Users: [member('stray@example.com', 'tenant-1'), member('other@example.com', 'tenant-2')] }
+          : { Users: [member('partial@example.com', 'tenant-1')], PaginationToken: 'p2' };
+      }
+      return {};
+    });
+    const handler = freshHandler();
+    await handler(offboarding(), CONTEXT);
+    expect(calls(cognitoSend, 'AdminDeleteUserCommand').map((c) => c.input.Username)).toEqual(['admin@example.com', 'partial@example.com', 'stray@example.com']);
+    expect(calls(cognitoSend, 'ListUsersCommand')[0].input).toMatchObject({ UserPoolId: 'ap-south-1_pool', AttributesToGet: ['sub', 'custom:tenantId'] });
+    const firstClaimDelete = order.indexOf('AdminDeleteUserCommand', order.indexOf('ListUsersCommand'));
+    expect(order.lastIndexOf('ListUsersCommand')).toBeLessThan(firstClaimDelete);
+  });
+
+  it('CORE-13.B06: deletes the analytics aggregates and every deleted user\'s session events for this tenant', async () => {
+    const withSub = (Username: string, sub: string) => ({ Username, Attributes: [{ Name: 'custom:tenantId', Value: 'tenant-1' }, { Name: 'sub', Value: sub }] });
+    cognitoSend.mockImplementation(async (cmd: Cmd) => (name(cmd) === 'ListUsersInGroupCommand' ? { Users: [withSub('admin@example.com', 'sub-admin')] } : {}));
+    ddbSend.mockImplementation(async (cmd: Cmd) => {
+      switch (name(cmd)) {
+        case 'GetItemCommand':
+          return { Item: { tenantTag: { S: 'internal-dev' } } };
+        case 'QueryCommand':
+          if (cmd.input.TableName === 'edforge-identity-basic') return { Items: [{ tenantId: { S: 'tenant-1' }, entityKey: { S: 'USER#sub-jit' }, entityType: { S: 'USER' }, userId: { S: 'sub-jit' } }] };
+          if (cmd.input.TableName === 'edforge-analytics') return { Items: [{ PK: { S: 'TENANT#tenant-1' }, SK: { S: 'DAY#2026-11-01#logins' } }] };
+          if (cmd.input.TableName === 'edforge-user-session-events') return { Items: [{ PK: cmd.input.ExpressionAttributeValues[':pk'], SK: { S: 'EVENT#1' } }] };
+          return { Items: [] };
+        case 'BatchWriteItemCommand':
+          return { UnprocessedItems: {} };
+        default:
+          return {};
+      }
+    });
+    const handler = freshHandler();
+    await handler(offboarding(), CONTEXT);
+    const sessionQueries = calls(ddbSend, 'QueryCommand').filter((c) => c.input.TableName === 'edforge-user-session-events');
+    expect(sessionQueries.map((c) => c.input.ExpressionAttributeValues[':pk'].S).sort()).toEqual(['USER#sub-admin', 'USER#sub-jit']);
+    expect(sessionQueries[0].input).toMatchObject({ FilterExpression: 'tenantId = :t', ExpressionAttributeValues: expect.objectContaining({ ':t': { S: 'tenant-1' } }) });
+    const deletedTables = calls(ddbSend, 'BatchWriteItemCommand').flatMap((c) => Object.keys(c.input.RequestItems));
+    expect(deletedTables).toEqual(expect.arrayContaining(['edforge-analytics', 'edforge-user-session-events']));
+    expect(calls(ddbSend, 'BatchWriteItemCommand').find((c) => c.input.RequestItems['edforge-analytics'])!.input.RequestItems['edforge-analytics'][0])
+      .toEqual({ DeleteRequest: { Key: { PK: { S: 'TENANT#tenant-1' }, SK: { S: 'DAY#2026-11-01#logins' } } } });
+  });
+
+  it('CORE-13.B06: deletes every object version under tenants/<tid>/ in both buckets; a missing bucket or analytics table is nothing to delete', async () => {
+    ddbWith('internal-dev');
+    s3Send.mockImplementation(async (cmd: Cmd) => {
+      if (name(cmd) === 'ListObjectVersionsCommand') {
+        if (cmd.input.Bucket === 'pdfs-bucket') throw Object.assign(new Error('gone'), { name: 'NoSuchBucket' });
+        return cmd.input.KeyMarker
+          ? { Versions: [{ Key: 'tenants/tenant-1/b.png', VersionId: 'v3' }], IsTruncated: false }
+          : { Versions: [{ Key: 'tenants/tenant-1/a.png', VersionId: 'v1' }], DeleteMarkers: [{ Key: 'tenants/tenant-1/a.png', VersionId: 'v2' }], IsTruncated: true, NextKeyMarker: 'k', NextVersionIdMarker: 'v' };
+      }
+      return {};
+    });
+    const handler = freshHandler();
+    await handler(offboarding(), CONTEXT);
+    const lists = calls(s3Send, 'ListObjectVersionsCommand');
+    expect(lists.every((c) => c.input.Prefix === 'tenants/tenant-1/')).toBe(true);
+    expect(calls(s3Send, 'DeleteObjectsCommand').map((c) => c.input.Delete.Objects)).toEqual([
+      [{ Key: 'tenants/tenant-1/a.png', VersionId: 'v1' }, { Key: 'tenants/tenant-1/a.png', VersionId: 'v2' }],
+      [{ Key: 'tenants/tenant-1/b.png', VersionId: 'v3' }],
+    ]);
+    expect(calls(eventsSend, 'PutEventsCommand')[0].input.Entries[0].DetailType).toBe('sbt_aws_deprovisionSuccess');
   });
 });

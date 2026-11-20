@@ -185,6 +185,29 @@ const DEFAULT_FEATURES = {
   },
 };
 
+/**
+ * CORE-13.B07 (DATA-12) — the SETTINGS row is written if
+ * missing, with bounded retries. A failure after them is thrown, so the event
+ * is retried; the retry finds METADATA present and still writes SETTINGS.
+ */
+async function seedSettings(tableName, settingsItem, attempts = 3) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await dynamodb.send(new PutItemCommand({
+        TableName: tableName,
+        Item: settingsItem,
+        ConditionExpression: 'attribute_not_exists(tenantId) OR attribute_not_exists(entityKey)',
+      }));
+      return 'created';
+    } catch (err) {
+      if (err.name === 'ConditionalCheckFailedException') return 'exists';
+      if (attempt >= attempts) throw err;
+      console.warn(\`Workspace settings write failed (attempt \${attempt}/\${attempts}): \${err.name}\`);
+      await new Promise((resolve) => setTimeout(resolve, 200 * 2 ** (attempt - 1)));
+    }
+  }
+}
+
 exports.handler = async (event) => {
   console.log('Provisioning success event received:', JSON.stringify(event, null, 2));
 
@@ -330,14 +353,21 @@ exports.handler = async (event) => {
     // Default 'production' if not supplied — see ALLOWED_TENANT_TAGS guard above.
     item.tenantTag = { S: tenantTag };
 
-    // Use conditional write to ensure idempotency
-    await dynamodb.send(new PutItemCommand({
-      TableName: tableName,
-      Item: item,
-      ConditionExpression: 'attribute_not_exists(tenantId) OR attribute_not_exists(entityKey)',
-    }));
-    
-    console.log(\`✅ Tenant metadata seeded successfully to \${tableName} for tenant: \${tenantId} (tenantTag: \${tenantTag})\`);
+    // Use conditional write to ensure idempotency. An existing METADATA row
+    // (a retried event) skips only this write: SETTINGS is still seeded below.
+    let metadataCreated = true;
+    try {
+      await dynamodb.send(new PutItemCommand({
+        TableName: tableName,
+        Item: item,
+        ConditionExpression: 'attribute_not_exists(tenantId) OR attribute_not_exists(entityKey)',
+      }));
+      console.log(\`✅ Tenant metadata seeded successfully to \${tableName} for tenant: \${tenantId} (tenantTag: \${tenantTag})\`);
+    } catch (metadataErr) {
+      if (metadataErr.name !== 'ConditionalCheckFailedException') throw metadataErr;
+      metadataCreated = false;
+      console.log(\`ℹ️ Tenant metadata already exists for tenant: \${tenantId}; seeding workspace settings if missing\`);
+    }
 
     // Seed workspace settings with archetype-first, country-fallback defaults.
     // Precedence: US_DEFAULTS ← country overrides ← archetype overrides.
@@ -362,47 +392,23 @@ exports.handler = async (event) => {
       version: { N: '1' },
     };
 
-    try {
-      await dynamodb.send(new PutItemCommand({
-        TableName: tableName,
-        Item: settingsItem,
-        ConditionExpression: 'attribute_not_exists(tenantId) OR attribute_not_exists(entityKey)',
-      }));
-      console.log(\`✅ Workspace settings seeded for tenant: \${tenantId} (archetype: \${archetype}, country: \${countryUpper || 'none'})\`);
-    } catch (settingsErr) {
-      if (settingsErr.name === 'ConditionalCheckFailedException') {
-        console.log(\`ℹ️ Workspace settings already exist for tenant: \${tenantId}, skipping\`);
-      } else {
-        console.error('⚠️ Non-critical: failed to seed workspace settings:', settingsErr.message);
-      }
-    }
+    const settings = await seedSettings(tableName, settingsItem);
+    console.log(\`✅ Workspace settings \${settings} for tenant: \${tenantId} (archetype: \${archetype}, country: \${countryUpper || 'none'})\`);
 
     return {
       statusCode: 200,
       body: JSON.stringify({
-        message: 'Tenant metadata and workspace settings seeded successfully',
+        message: metadataCreated ? 'Tenant metadata and workspace settings seeded successfully' : 'Tenant metadata already exists, skipped',
         tenantId,
         tableName,
         country: countryUpper || 'none',
         archetype,
         tenantTag,
+        settings,
       }),
     };
   } catch (err) {
-    // Handle conditional check failure (tenant already exists)
-    if (err.name === 'ConditionalCheckFailedException') {
-      const existingTenantId = event.detail?.tenantRegistrationId || event.detail?.tenantId;
-      console.log(\`ℹ️ Tenant metadata already exists, skipping seed for tenant: \${existingTenantId}\`);
-      return {
-        statusCode: 200,
-        body: JSON.stringify({
-          message: 'Tenant metadata already exists, skipped',
-          tenantId: existingTenantId,
-        }),
-      };
-    }
-    
-    // Log and rethrow other errors
+    // Log and rethrow: the event is retried
     console.error('❌ Error seeding tenant metadata:', err);
     throw err;
   }

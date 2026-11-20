@@ -1,5 +1,5 @@
 import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
-import { newOutboxItem, type OutboxItem } from '@app/common-utils';
+import { IDENTITY_EVENT_SOURCE, newOutboxItem, type OutboxItem } from '@app/common-utils';
 import type { StaffLifecyclePlanDto } from '@aibrains/shared-types';
 
 /**
@@ -8,7 +8,6 @@ import type { StaffLifecyclePlanDto } from '@aibrains/shared-types';
  * outbox (inline, else the sweep). A rejected publish throws so it is retried.
  */
 export const STAFF_STATUS_CHANGED = 'STAFF_STATUS_CHANGED';
-export const IDENTITY_EVENT_SOURCE = 'edforge.identity-service';
 
 export interface StaffStatusChangedDetail extends Record<string, unknown> {
   eventType: 'StaffStatusChanged';

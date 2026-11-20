@@ -6,6 +6,16 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.105.0] — prepared 2026-11-17 (publish is an owner action)
+
+Consumers on `^0.104.0` must bump: a caret on 0.x does not cross minors.
+
+### Added (Platform Core S11, CORE-11.B00)
+- `guardianSchema.contactRestricted` (CORE-11.B07, POL-12) and `studentResponseSchema.hasLogin` (CORE-11.B06).
+- `guardianDirectoryQuerySchema`, `guardianDirectoryStudentSchema`, `guardianDirectoryItemSchema` and `guardianDirectoryPageSchema` for `GET /academics/schools/:schoolId/guardians` (CORE-11.B05; GP-08).
+- `historicalEnrollmentSchema` and `historicalStudentSchema`, the view a school the student left may read (CORE-11.B03; XM-04, POL-05).
+- `createStudentLoginSchema` and `studentLoginResultSchema` for `POST /academics/students/:id/account` (CORE-11.B06; GP-10, POL-06).
+
 ## [0.104.0] — prepared 2026-11-17 (publish is an owner action)
 
 Consumers on `^0.103.0` must bump: a caret on 0.x does not cross minors.

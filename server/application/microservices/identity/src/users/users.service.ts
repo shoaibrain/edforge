@@ -56,7 +56,7 @@ import { Tenant } from '../common/entities/tenant.entity';
 import { School } from '../common/entities/school.entity';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
-  clampLimit, decodeKey, decodeOffset, encodeKey, flag, recordCoreMetric,
+  clampLimit, decodeKey, decodeOffset, encodeKey, flag, recordCoreMetric, versionConflictOr, versionGuardIfOn, withGuard,
   QUERY_PAGE_SIZE, queryMatches, TABLE_KEY_NAMES, tableItemKey, normalizeSearch, searchTerm,
 } from '@app/common-utils';
 import { StaffRole } from '../common/entities/staff.entity';
@@ -517,16 +517,18 @@ export class UsersService {
       }));
     }
 
-    // Update DynamoDB
+    // Update DynamoDB. CORE-13.B02 (DATA-08) — with `versionCheck` on, only
+    // over the version read above.
+    const guard = await versionGuardIfOn('identity', user);
     const updatedUser = await this.dynamoDBClient.updateItem<User>(
       client,
       context.tenantId,
       EntityKeyBuilder.user(userId),
       `SET ${updates.join(', ')}`,
-      values,
-      undefined,
-      Object.keys(names).length > 0 ? names : undefined
-    );
+      { ...values, ...guard?.values },
+      withGuard(undefined, guard),
+      names
+    ).catch((err: unknown) => versionConflictOr(err, guard));
 
     // S2 — reactivate the roles that THIS user's deactivation cascaded off.
     // deleteUser() flips every active role to isActive:false with
@@ -1258,6 +1260,7 @@ export class UsersService {
 
     // 7. Update DynamoDB globalRole
     const now = new Date().toISOString();
+    const guard = await versionGuardIfOn('identity', user);
     await this.dynamoDBClient.updateItem(
       client,
       context.tenantId,
@@ -1268,10 +1271,11 @@ export class UsersService {
         ':updatedAt': now,
         ':updatedBy': context.userId,
         ':inc': 1,
+        ...guard?.values,
       },
-      undefined,
+      withGuard(undefined, guard),
       { '#version': 'version' }
-    );
+    ).catch((err: unknown) => versionConflictOr(err, guard));
 
     // 8. Invalidate all sessions (forces re-authentication with new role in JWT)
     const { revokedCount } = await this.authService.invalidateAllUserSessions(

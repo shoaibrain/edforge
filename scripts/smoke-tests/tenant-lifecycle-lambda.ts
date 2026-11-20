@@ -9,12 +9,16 @@
  * alert topic exists, the identity METADATA row carries tenantTag and
  * alertTopicArn, and SETTINGS#WORKSPACE exists.
  * deprovisioned: the group and the topic are gone and the tenant partition is
- * empty in the identity, academics and finance tables.
+ * empty in the identity, academics and finance tables; and (R11, CORE-13.B06)
+ * no Cognito user still carries the tenant's custom:tenantId, the tenant's
+ * analytics aggregates are gone, and no object remains under tenants/<tid>/ in
+ * the PDF buckets.
  *
  * Read-only: ReadOnlyAccess is enough. Exit 0 when every check holds.
  */
 import { CloudFormationClient, DescribeStacksCommand } from '@aws-sdk/client-cloudformation';
-import { CognitoIdentityProviderClient, GetGroupCommand, ListUsersInGroupCommand } from '@aws-sdk/client-cognito-identity-provider';
+import { CognitoIdentityProviderClient, GetGroupCommand, ListUsersCommand, ListUsersInGroupCommand } from '@aws-sdk/client-cognito-identity-provider';
+import { S3Client, ListObjectVersionsCommand } from '@aws-sdk/client-s3';
 import { DynamoDBClient, GetItemCommand, QueryCommand } from '@aws-sdk/client-dynamodb';
 import { SNSClient, GetTopicAttributesCommand } from '@aws-sdk/client-sns';
 import { STSClient, GetCallerIdentityCommand } from '@aws-sdk/client-sts';
@@ -30,6 +34,7 @@ const cognito = new CognitoIdentityProviderClient({ region });
 const ddb = new DynamoDBClient({ region });
 const sns = new SNSClient({ region });
 const sts = new STSClient({ region });
+const s3 = new S3Client({ region });
 
 type Check = { name: string; ok: boolean; detail: string };
 const checks: Check[] = [];
@@ -75,6 +80,25 @@ async function main(): Promise<void> {
     for (const table of tables) {
       const count = (await ddb.send(new QueryCommand({ TableName: table, KeyConditionExpression: 'tenantId = :t', ExpressionAttributeValues: { ':t': { S: tenantId } }, Select: 'COUNT' }))).Count ?? 0;
       record(`${table} partition empty`, count === 0, `${count} item(s)`);
+    }
+    // R11 (CORE-13.B06) — residue the deprovisioner now removes.
+    let claimUsers = 0;
+    let token: string | undefined;
+    do {
+      const page = await cognito.send(new ListUsersCommand({ UserPoolId: userPoolId, AttributesToGet: ['custom:tenantId'], PaginationToken: token }));
+      claimUsers += (page.Users ?? []).filter((u) => u.Attributes?.some((a) => a.Name === 'custom:tenantId' && a.Value === tenantId)).length;
+      token = page.PaginationToken;
+    } while (token);
+    record('R11 no Cognito user with the tenant claim', claimUsers === 0, `${claimUsers} user(s)`);
+    const analytics = await ddb.send(new QueryCommand({ TableName: 'edforge-analytics', KeyConditionExpression: 'PK = :pk', ExpressionAttributeValues: { ':pk': { S: `TENANT#${tenantId}` } }, Select: 'COUNT' }))
+      .then((r) => r.Count ?? 0)
+      .catch((err: { name?: string }) => { if (err.name === 'ResourceNotFoundException') return 0; throw err; });
+    record('R11 analytics aggregates gone', analytics === 0, `${analytics} row(s)`);
+    for (const bucket of [`edforge-pdfs-${account}-${region}`, `edforge-pdf-assets-${account}-${region}`]) {
+      const left = await s3.send(new ListObjectVersionsCommand({ Bucket: bucket, Prefix: `tenants/${tenantId}/`, MaxKeys: 1 }))
+        .then((r) => (r.Versions?.length ?? 0) + (r.DeleteMarkers?.length ?? 0))
+        .catch((err: { name?: string }) => { if (err.name === 'NoSuchBucket') return 0; throw err; });
+      record(`R11 no tenant objects in ${bucket.startsWith('edforge-pdf-assets') ? 'pdf-assets' : 'pdfs'}`, left === 0, left ? 'objects remain' : 'none');
     }
   }
 

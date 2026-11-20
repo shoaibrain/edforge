@@ -12,6 +12,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { queryEveryPage } from '../common/services/query-pages';
+import { versionConflictOr, versionGuardIfOn, withGuard } from '@app/common-utils';
 import {
   RoleAssignment,
   RoleGrant,
@@ -30,6 +32,7 @@ import {
   SchoolRole,
 } from '../common/entities/base.entity';
 import { EmploymentStatus, Staff, StaffRole } from '../common/entities/staff.entity';
+import type { StaffAssignment } from '../common/entities/staff-assignment.entity';
 import { staffRoleToSchoolRole } from '../common/utils/role-mapper';
 import { PeopleAuditService, roleAuditSnapshot, roleAuditTarget, type PeopleAuditEvent } from '../common/services/people-audit.service';
 
@@ -311,6 +314,37 @@ export class RoleSyncService {
   }
 
   /**
+   * CORE-11.B01 (POL-05) — the student's own login loses its Student grant
+   * for this student at the school (a transfer moved it, or the POL-05
+   * window closed). A grant issued after `endedAt` is kept, as for guardians.
+   */
+  async endStudentGrant(
+    userId: string,
+    schoolId: string,
+    studentId: string,
+    endedAt: string,
+    context: RequestContext,
+  ): Promise<'removed' | 'kept' | 'none'> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const existing = await this.dynamoDBClient.getItem<RoleAssignment>(client, context.tenantId, EntityKeyBuilder.roleAssignment(userId, schoolId));
+    if (!existing || !existing.isActive) return 'none';
+    const ends = (g: RoleGrant) =>
+      (!g.grantedAt || g.grantedAt <= endedAt)
+      && ((g.source === 'student' && g.sourceId === studentId) || (g.source === 'legacy' && g.role === 'Student'));
+    const before = liveGrants(existing);
+    const grants = replaceGrants(before, ends);
+    if (sameGrants(before, grants)) return 'none';
+    await this.writeFromGrants(client, userId, schoolId, existing, grants, context, 'student access ended');
+    await this.recordIfChanged({ client, userId, schoolId, existing }, context, {
+      action: 'ROLE_STUDENT_GRANT_ENDED',
+      subject: { studentId },
+      reason: 'student access ended',
+      actorKind: 'system',
+    });
+    return (rolesFromGrants(grants)?.roles ?? []).includes('Student') ? 'kept' : 'removed';
+  }
+
+  /**
    * A staff assignment or employment ended at this row's school: only the
    * staff roles go, so a guardian's Parent or a student's Student grant keeps
    * the row active.
@@ -407,16 +441,19 @@ export class RoleSyncService {
         if (!sameGrants(existing.grants, grants)) await this.storeGrants(client, userId, schoolId, grants, context);
         return;
       }
+      // CORE-13.B02 (DATA-08) — grants are read, changed and written back; with
+      // `versionCheck` on, a concurrent grant write fails instead of being lost.
+      const guard = await versionGuardIfOn('identity', existing);
       await this.dynamoDBClient.updateItem(
         client,
         context.tenantId,
         key,
         'SET isActive = :isActive, deactivatedAt = :now, deactivatedBy = :by, deactivationReason = :reason, ' +
         'grants = :grants, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc',
-        { ':isActive': false, ':now': now, ':by': context.userId, ':reason': reason, ':grants': grants, ':zero': 0, ':inc': 1 },
-        undefined,
+        { ':isActive': false, ':now': now, ':by': context.userId, ':reason': reason, ':grants': grants, ':zero': 0, ':inc': 1, ...guard?.values },
+        withGuard(undefined, guard),
         { '#version': 'version' },
-      );
+      ).catch((err: unknown) => versionConflictOr(err, guard));
       this.logger.log(`Role assignment deactivated: ${userId} at ${schoolId} (no grants left; ${reason})`);
       return;
     }
@@ -465,15 +502,16 @@ export class RoleSyncService {
       values[':previousRole'] = existing.role;
       values[':nullVal'] = null;
     }
+    const guard = await versionGuardIfOn('identity', existing);
     await this.dynamoDBClient.updateItem(
       client,
       context.tenantId,
       key,
       `SET ${sets.join(', ')}`,
-      values,
-      undefined,
+      { ...values, ...guard?.values },
+      withGuard(undefined, guard),
       { '#role': 'role', '#roles': 'roles', '#version': 'version' },
-    );
+    ).catch((err: unknown) => versionConflictOr(err, guard));
     this.logger.log(`Role assignment ${reactivating ? 'reactivated' : 'updated'}: ${userId} → ${derived.roles.join('+')} at ${schoolId}`);
   }
 
@@ -491,24 +529,32 @@ export class RoleSyncService {
     let skipped = 0;
     let errors = 0;
 
-    // Query all Staff entities for this tenant
-    const staffResult = await this.dynamoDBClient.query<Staff>(
-      client,
-      context.tenantId,
-      'STAFF#',
-      'entityType = :entityType',
-      { ':entityType': 'STAFF' },
-      undefined,
-      1000,
+    // CORE-13.B01 (DATA-05) — every page: Limit applies before the filter.
+    // CORE-13.B03 (DATA-06) — the STAFF_ASSIGNMENT rows are the source, read in
+    // the same pass over the STAFF# prefix.
+    const rows = await queryEveryPage<Staff | StaffAssignment>(
+      this.dynamoDBClient, client, context.tenantId, 'STAFF#',
+      'entityType IN (:staff, :assignment)', { ':staff': 'STAFF', ':assignment': 'STAFF_ASSIGNMENT' },
     );
+    const rowsByStaff = new Map<string, StaffAssignment[]>();
+    for (const row of rows) {
+      if (row.entityType !== 'STAFF_ASSIGNMENT') continue;
+      rowsByStaff.set(row.staffId, [...(rowsByStaff.get(row.staffId) ?? []), row]);
+    }
 
-    for (const staff of staffResult.items) {
+    for (const staff of rows.filter((r): r is Staff => r.entityType === 'STAFF')) {
       if (!staff.userId || !BACKFILL_EMPLOYMENT_STATUSES.has(staff.employmentStatus)) {
         skipped++;
         continue;
       }
 
-      const assignments = staff.schoolAssignments || [];
+      const own = rowsByStaff.get(staff.staffId) ?? [];
+      const rowSchools = new Set(own.map((a) => a.schoolId));
+      const assignments = [
+        ...own.map((a) => ({ schoolId: a.schoolId, role: a.role, endDate: a.assignmentStatus === 'active' ? undefined : a.endDate ?? a.updatedAt })),
+        // A school with no row at all predates the rows (until the 13.B04 repair); its embedded entry still counts.
+        ...(staff.schoolAssignments ?? []).filter((a) => !rowSchools.has(a.schoolId)),
+      ];
       for (const assignment of assignments) {
         if (assignment.endDate) {
           skipped++;

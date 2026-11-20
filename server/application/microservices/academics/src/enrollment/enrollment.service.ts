@@ -46,9 +46,11 @@ import {
 } from '../common/mappers';
 import { validateTransition } from '../common/utils/enrollment-state-machine';
 import {
-  clampLimit, decodeKey, encodeKey, gsiItemKey, gsiKeyNames,
-  matchesSearch, queryMatches, searchTerm,
+  clampLimit, decodeKey, encodeKey, flag, gsiItemKey, gsiKeyNames,
+  matchesSearch, queryMatches, recordCoreMetric, searchTerm,
 } from '@app/common-utils';
+import { accessExpiryItem, transferAccessItems } from '../students/portal-access-lifecycle';
+import { readYearEnrollments, summariseEnrollments } from './enrollment-counts';
 
 @Injectable()
 export class EnrollmentService {
@@ -818,6 +820,7 @@ export class EnrollmentService {
       undefined,
       { '#status': 'status' }
     );
+    await this.scheduleAccessExpiry(client, context.tenantId, studentId, schoolId, 'withdrawn', withdrawDto.withdrawalDate);
 
     // Cascade deactivation to section enrollments (best-effort)
     await this.cascadeDeactivateSectionEnrollments(
@@ -897,32 +900,6 @@ export class EnrollmentService {
       throw new BadRequestException(err.message);
     }
 
-    // Close source enrollment with Ed-Fi required exit fields
-    await this.dynamoDBClient.updateItem(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId),
-      'SET #status = :status, endDate = :endDate, exitWithdrawDate = :exitWithdrawDate, exitWithdrawTypeDescriptor = :exitWithdrawTypeDescriptor, withdrawalDate = :withdrawalDate, notes = :notes, updatedAt = :updatedAt, updatedBy = :updatedBy',
-      {
-        ':status': 'transferred',
-        ':endDate': transferData.effectiveDate,
-        ':exitWithdrawDate': transferData.effectiveDate,
-        ':exitWithdrawTypeDescriptor': 'Transferred',
-        ':withdrawalDate': transferData.effectiveDate,
-        ':notes': `Transferred to school ${transferData.toSchoolId}. Reason: ${transferData.reason || 'N/A'}`,
-        ':updatedAt': now,
-        ':updatedBy': context.userId,
-      },
-      undefined,
-      { '#status': 'status' }
-    );
-
-    // Cascade deactivation to section enrollments at source school (best-effort)
-    await this.cascadeDeactivateSectionEnrollments(
-      client, context.tenantId, studentId, academicYearId,
-      `Student transferred to another school`, context.userId,
-    );
-
     // Create new enrollment at destination school (same academic year)
     const newEnrollmentId = uuid();
     const newEnrollment = createEnrollmentEntity(
@@ -955,22 +932,78 @@ export class EnrollmentService {
       }
     );
 
-    await this.dynamoDBClient.putItem(client, newEnrollment);
+    // CORE-11.B02 (LC-13) — close the source enrollment, open the destination
+    // one and move the student's school together, or not at all. The source
+    // must still be in the status read above and the destination must not
+    // exist yet, so a racing transfer or enrollment fails instead of
+    // overwriting the other.
+    const table = this.dynamoDBClient.getTableName();
+    // CORE-11.B01 (POL-05) — with `guardianAccessLifecycle` on, the guardians'
+    // and the student's portal access moves school in the same write.
+    const accessMoves = (await flag('academics', 'guardianAccessLifecycle')) === 'on'
+      ? await this.transferAccessMoves(client, context.tenantId, studentId, schoolId, transferData.toSchoolId)
+      : [];
+    try {
+      await this.dynamoDBClient.transactWrite(client, [
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId) },
+            UpdateExpression:
+              'SET #status = :status, endDate = :endDate, exitWithdrawDate = :exitWithdrawDate, exitWithdrawTypeDescriptor = :exitWithdrawTypeDescriptor, withdrawalDate = :withdrawalDate, notes = :notes, updatedAt = :updatedAt, updatedBy = :updatedBy',
+            ConditionExpression: '#status = :current',
+            ExpressionAttributeNames: { '#status': 'status' },
+            ExpressionAttributeValues: {
+              ':status': 'transferred',
+              ':current': currentEnrollment.status,
+              ':endDate': transferData.effectiveDate,
+              ':exitWithdrawDate': transferData.effectiveDate,
+              ':exitWithdrawTypeDescriptor': 'Transferred',
+              ':withdrawalDate': transferData.effectiveDate,
+              ':notes': `Transferred to school ${transferData.toSchoolId}. Reason: ${transferData.reason || 'N/A'}`,
+              ':updatedAt': now,
+              ':updatedBy': context.userId,
+            },
+          },
+        },
+        { Put: { TableName: table, Item: newEnrollment, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        {
+          // Update student's primary school; the school roster (GSI1) moves with it.
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(studentId) },
+            UpdateExpression: 'SET primarySchoolId = :schoolId, gsi1pk = :gsi1pk, #status = :status, updatedAt = :updatedAt',
+            ConditionExpression: 'attribute_exists(entityKey)',
+            ExpressionAttributeNames: { '#status': 'status' },
+            ExpressionAttributeValues: {
+              ':schoolId': transferData.toSchoolId,
+              ':gsi1pk': GSIKeyBuilder.schoolScope(context.tenantId, transferData.toSchoolId),
+              ':status': 'active',
+              ':updatedAt': now,
+            },
+          },
+        },
+        ...accessMoves,
+      ]);
+    } catch (err: unknown) {
+      const cancelled = err as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
+      if (cancelled?.name === 'TransactionCanceledException') {
+        const failed = (i: number) => cancelled.CancellationReasons?.[i]?.Code === 'ConditionalCheckFailed';
+        if (failed(1)) {
+          throw new ConflictException({ code: 'TRANSFER_DESTINATION_EXISTS', message: 'The student already has an enrollment at the destination school for this academic year' });
+        }
+        if (failed(0)) {
+          throw new ConflictException({ code: 'ENROLLMENT_CHANGED', message: 'The enrollment changed while the transfer was being made; reload and try again' });
+        }
+        if (failed(2)) throw new NotFoundException('Student not found');
+      }
+      throw err;
+    }
 
-    // Update student's primary school; the school roster (GSI1) moves with it.
-    await this.dynamoDBClient.updateItem(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.student(studentId),
-      'SET primarySchoolId = :schoolId, gsi1pk = :gsi1pk, #status = :status, updatedAt = :updatedAt',
-      {
-        ':schoolId': transferData.toSchoolId,
-        ':gsi1pk': GSIKeyBuilder.schoolScope(context.tenantId, transferData.toSchoolId),
-        ':status': 'active',
-        ':updatedAt': now,
-      },
-      undefined,
-      { '#status': 'status' }
+    // Cascade deactivation to section enrollments at source school (best-effort)
+    await this.cascadeDeactivateSectionEnrollments(
+      client, context.tenantId, studentId, academicYearId,
+      `Student transferred to another school`, context.userId,
     );
 
     this.logger.log(`Student transferred: ${studentId} from ${schoolId} to ${transferData.toSchoolId}`);
@@ -1013,63 +1046,10 @@ export class EnrollmentService {
   ): Promise<EnrollmentSummaryDto> {
     this.logger.debug(`getEnrollmentSummary: entry, schoolId=${schoolId}, yearId=${academicYearId}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-
-    const result = await this.dynamoDBClient.queryGSI<Enrollment>(
-      client,
-      'GSI1',
-      GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-      `ENROLLMENT#${academicYearId}`,
-      'begins_with',
-      'entityType = :entityType',
-      { ':entityType': 'ENROLLMENT' },
-      undefined,
-      1000  // Get all enrollments
-    );
-
-    const byGradeLevel: Record<string, number> = {};
-    const byStatus: Record<string, number> = {
-      enrolled: 0,
-      pending: 0,
-      withdrawn: 0,
-      graduated: 0,
-      transferred: 0,
-    };
-
-    // Calculate recent enrollments/withdrawals (last 30 days)
-    const thirtyDaysAgo = new Date();
-    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-    const thirtyDaysAgoStr = thirtyDaysAgo.toISOString().split('T')[0];
-    let recentEnrollments = 0;
-    let recentWithdrawals = 0;
-
-    for (const enrollment of result.items) {
-      // Count by grade level (only enrolled)
-      if (enrollment.status === 'enrolled') {
-        byGradeLevel[enrollment.gradeLevel] = (byGradeLevel[enrollment.gradeLevel] || 0) + 1;
-        // Check for recent enrollment
-        if (enrollment.enrollmentDate >= thirtyDaysAgoStr) {
-          recentEnrollments++;
-        }
-      }
-      // Count by status
-      byStatus[enrollment.status] = (byStatus[enrollment.status] || 0) + 1;
-      
-      // Check for recent withdrawal
-      if (enrollment.status === 'withdrawn' && enrollment.withdrawalDate && enrollment.withdrawalDate >= thirtyDaysAgoStr) {
-        recentWithdrawals++;
-      }
-    }
-
-    this.logger.debug(`getEnrollmentSummary: totalEnrolled=${byStatus.enrolled}, totalRecords=${result.items.length}, recentEnrollments=${recentEnrollments}, recentWithdrawals=${recentWithdrawals}`);
-    return {
-      schoolId,
-      academicYearId,
-      totalEnrolled: byStatus.enrolled,
-      byGradeLevel,
-      byStatus,
-      recentEnrollments,
-      recentWithdrawals,
-    };
+    // CORE-12.B01 — the same definition the dashboard overview uses.
+    const counts = summariseEnrollments(await readYearEnrollments(this.dynamoDBClient, client, context.tenantId, schoolId, academicYearId));
+    this.logger.debug(`getEnrollmentSummary: totalEnrolled=${counts.totalEnrolled}, recentEnrollments=${counts.recentEnrollments}, recentWithdrawals=${counts.recentWithdrawals}`);
+    return { schoolId, academicYearId, ...counts };
   }
 
   /**
@@ -1228,6 +1208,51 @@ export class EnrollmentService {
     ).catch(() => {});
 
     return this.toEnrollmentResponse(updated);
+  }
+
+  /**
+   * CORE-11.B01 — a transfer's portal-access writes (guardian link rows move,
+   * one access-change item per portal user), from the student as stored.
+   */
+  private async transferAccessMoves(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    tenantId: string,
+    studentId: string,
+    fromSchoolId: string,
+    toSchoolId: string,
+  ) {
+    const student = await this.dynamoDBClient.getItem<Student>(client, tenantId, EntityKeyBuilder.student(studentId));
+    if (!student) return [];
+    // A guardian linked before link rows existed (CORE-5.B03) has none to move;
+    // their access still moves through the access-change item.
+    const linked = new Set<string>();
+    for (const userId of new Set((student.guardians ?? []).map((g) => g.userId).filter((id): id is string => !!id))) {
+      if (await this.dynamoDBClient.getItem(client, tenantId, EntityKeyBuilder.guardianLink(userId, studentId))) linked.add(userId);
+    }
+    return transferAccessItems(this.dynamoDBClient.getTableName(), tenantId, student, fromSchoolId, toSchoolId, new Date(), linked);
+  }
+
+  /**
+   * CORE-11.B01 (POL-05) — with `guardianAccessLifecycle` on, a withdrawal
+   * or graduation ends portal access once the POL-05 window closes: an expiry
+   * item due then re-checks the student. The status change has already been
+   * written, so a failure to schedule is logged and counted, not thrown.
+   */
+  async scheduleAccessExpiry(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    tenantId: string,
+    studentId: string,
+    schoolId: string,
+    reason: 'withdrawn' | 'graduated',
+    effectiveDate: string,
+  ): Promise<void> {
+    if ((await flag('academics', 'guardianAccessLifecycle')) !== 'on') return;
+    try {
+      await this.dynamoDBClient.putItem(client, accessExpiryItem(tenantId, { studentId, schoolId, reason }, effectiveDate), 'attribute_not_exists(entityKey)');
+    } catch (err: unknown) {
+      this.logger.error({ action: 'access_expiry.schedule_failed', reason, error: err instanceof Error ? err.message : String(err) });
+      recordCoreMetric('AccessExpiryScheduleFailed', { Service: 'academics', reason });
+    }
   }
 
   /**

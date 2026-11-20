@@ -31,6 +31,8 @@ import { SectionsModule } from '../sections/sections.module';
 import { GradesModule } from '../grades/grades.module';
 
 import { StudentWriteSchoolGuard } from './student-write-school.guard';
+import { GuardianDirectoryService } from './guardian-directory';
+import { GuardianDirectoryController } from './guardian-directory.controller';
 
 @Module({
   imports: [
@@ -41,7 +43,7 @@ import { StudentWriteSchoolGuard } from './student-write-school.guard';
     forwardRef(() => SectionsModule),
     forwardRef(() => GradesModule),
   ],
-  controllers: [StudentsController, StudentTimelineController],
+  controllers: [StudentsController, StudentTimelineController, GuardianDirectoryController],
   providers: [
     StudentsService,
     StudentIdService,
@@ -57,6 +59,8 @@ import { StudentWriteSchoolGuard } from './student-write-school.guard';
     PermissionGuard,
     StudentWriteSchoolGuard,
     IemisAuditLogger,
+    // CORE-11.B05 — the guardian directory.
+    GuardianDirectoryService,
   ],
   exports: [StudentsService, StudentIdService, IemisImportJobsService, StudentTimelineService, IemisImportStagingService, AcademicsJobsDispatcherService],
 })

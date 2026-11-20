@@ -29,6 +29,8 @@ function harness() {
     }),
     updateItem: jest.fn().mockResolvedValue({}),
     putItem: jest.fn().mockResolvedValue(undefined),
+    transactWrite: jest.fn().mockResolvedValue(undefined),
+    getTableName: () => 'edforge-academics-basic',
     query: jest.fn().mockResolvedValue({ items: [] }),
     queryGSI: jest.fn().mockResolvedValue({ items: [] }),
   };
@@ -42,11 +44,14 @@ function harness() {
   return { service, ddb };
 }
 
-/** The UpdateItem made on the student row. */
+/** The update made on the student row: an UpdateItem, or an Update in a transaction (a transfer, CORE-11.B02). */
 function studentUpdate(ddb: ReturnType<typeof harness>['ddb']) {
   const call = ddb.updateItem.mock.calls.find((c: unknown[]) => c[2] === EntityKeyBuilder.student(STUDENT));
-  if (!call) throw new Error('no update on the student row');
-  return { expression: call[3] as string, values: call[4] as Record<string, unknown> };
+  if (call) return { expression: call[3] as string, values: call[4] as Record<string, unknown> };
+  const items = ddb.transactWrite.mock.calls.flatMap((c: unknown[]) => c[1] as Array<{ Update?: { Key: { entityKey: string }; UpdateExpression: string; ExpressionAttributeValues: Record<string, unknown> } }>);
+  const update = items.map((i) => i.Update).find((u) => u?.Key.entityKey === EntityKeyBuilder.student(STUDENT));
+  if (!update) throw new Error('no update on the student row');
+  return { expression: update.UpdateExpression, values: update.ExpressionAttributeValues };
 }
 
 describe('the school roster follows the student (GSI1)', () => {

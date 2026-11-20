@@ -21,12 +21,16 @@ import {
   StaffAssignment,
   StaffAssignmentKeyBuilder,
   createStaffAssignmentEntity,
+  embeddedAssignment,
+  primaryMarkerKey,
 } from '../common/entities/staff-assignment.entity';
 import {
   Staff,
   StaffRole,
   StaffKeyBuilder,
 } from '../common/entities/staff.entity';
+import { queryEveryPage } from '../common/services/query-pages';
+import { recordCoreMetric } from '@app/common-utils';
 import { School } from '../common/entities/school.entity';
 import { Department } from '../common/entities/department.entity';
 import { RoleSyncService } from '../roles/role-sync.service';
@@ -158,6 +162,7 @@ export class StaffAssignmentService {
       );
     }
 
+    await this.refreshEmbeddedAssignments(client, context.tenantId, staffId);
     this.logger.log(`Staff assignment created: ${staffId} -> ${createDto.schoolId} (${assignmentId})`);
 
     // Sync ABAC role assignment if staff has a linked user
@@ -256,21 +261,11 @@ export class StaffAssignmentService {
   ): Promise<PaginatedResult<StaffAssignmentResponseDto>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-    const result = await this.dynamoDBClient.query<StaffAssignment>(
-      client,
-      context.tenantId,
-      `STAFF#${staffId}#ASSIGN#`,
-      'entityType = :entityType',
-      { ':entityType': 'STAFF_ASSIGNMENT' },
-      undefined,
-      100
-    );
-
-    const items = result.items.map(a => this.toResponse(a));
+    const items = (await this.assignmentRows(client, context.tenantId, staffId)).map(a => this.toResponse(a));
 
     return {
       items: await this.enrichSchoolNames(client, context.tenantId, items),
-      hasMore: result.hasMore,
+      hasMore: false,
     };
   }
 
@@ -419,6 +414,7 @@ export class StaffAssignmentService {
       );
     }
 
+    await this.refreshEmbeddedAssignments(client, context.tenantId, staffId);
     this.logger.log(`Staff assignment updated: ${assignmentId}`);
 
     // Sync ABAC role assignment if role was changed
@@ -459,6 +455,33 @@ export class StaffAssignmentService {
     );
 
     return this.toResponse(updated);
+  }
+
+  /** Every STAFF_ASSIGNMENT row of the staff member, across pages. */
+  async assignmentRows(client: DynamoDBDocumentClient, tenantId: string, staffId: string): Promise<StaffAssignment[]> {
+    return queryEveryPage<StaffAssignment>(
+      this.dynamoDBClient, client, tenantId, `STAFF#${staffId}#ASSIGN#`, 'entityType = :entityType', { ':entityType': 'STAFF_ASSIGNMENT' },
+    );
+  }
+
+  /**
+   * CORE-13.B03 (DATA-06) — the STAFF_ASSIGNMENT rows are the only source;
+   * the staff row's `schoolAssignments` is a copy rewritten from them after
+   * every assignment write. The row write has already succeeded, so a failed
+   * refresh is logged and counted, and the reconciliation (R8) reports it.
+   */
+  async refreshEmbeddedAssignments(client: DynamoDBDocumentClient, tenantId: string, staffId: string): Promise<void> {
+    try {
+      const rows = await this.assignmentRows(client, tenantId, staffId);
+      await this.dynamoDBClient.updateItem(
+        client, tenantId, StaffKeyBuilder.staff(staffId),
+        'SET schoolAssignments = :assignments', { ':assignments': rows.map(embeddedAssignment) },
+        'attribute_exists(entityKey)',
+      );
+    } catch (err: unknown) {
+      this.logger.error({ action: 'staff_assignment.embedded_refresh_failed', error: err instanceof Error ? err.message : String(err) });
+      recordCoreMetric('StaffEmbeddedRefreshFailed', { Service: 'identity' });
+    }
   }
 
   /** CORE-6.B09 — drop the primary marker when it still names this assignment. */
@@ -519,6 +542,7 @@ export class StaffAssignmentService {
 
     this.logger.log(`Staff assignment ended: ${assignmentId}`);
     if (existing.isPrimary) await this.releasePrimary(client, context.tenantId, staffId, assignmentId);
+    await this.refreshEmbeddedAssignments(client, context.tenantId, staffId);
 
     // Deactivate ABAC role assignment if staff has a linked user
     const staff = await this.dynamoDBClient.getItem<Staff>(
@@ -683,10 +707,6 @@ export function assertAssignable(staff: Pick<Staff, 'employmentStatus'> & { arch
       use: 'PATCH /staff/:staffId/employment-status',
     });
   }
-}
-
-export function primaryMarkerKey(staffId: string): string {
-  return `STAFF#${staffId}#PRIMARY_ASSIGNMENT`;
 }
 
 function primaryMarker(tenantId: string, staffId: string, assignmentId: string) {

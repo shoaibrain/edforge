@@ -138,6 +138,12 @@ export const guardianSchema = z.object({
   address: addressSchema.optional(),
   employer: z.string().max(100).optional(),
   occupation: z.string().max(100).optional(),
+  /**
+   * CORE-11.B07 (POL-12) — a custody or no-contact restriction: this
+   * guardian's contact details are hidden from other guardians and from
+   * portal views. Staff still see them.
+   */
+  contactRestricted: z.boolean().optional(),
 });
 
 export type GuardianDto = z.infer<typeof guardianSchema>;
@@ -376,6 +382,9 @@ export const studentResponseSchema = z.object({
   // Enrollment
   enrollmentDate: dateSchema.optional(),
   previousSchool: z.string().optional(),
+
+  /** CORE-11.B06 — whether the student has a portal login. No account id is exposed. */
+  hasLogin: z.boolean().optional(),
 
   // Notes
   notes: z.string().optional(),
