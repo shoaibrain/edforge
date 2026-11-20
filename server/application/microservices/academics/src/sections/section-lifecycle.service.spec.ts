@@ -42,7 +42,7 @@ describe('close a classroom (ACAD-3.B06)', () => {
       ExpressionAttributeValues: expect.objectContaining({ ':endDate': '2026-11-10', ':reason': 'merged' }),
     });
     expect(closeTx[1].Put.Item).toMatchObject({ action: 'SECTION_CLOSED', after: { status: 'closed', endDate: '2026-11-10', closeReason: 'merged' }, reason: 'Merged into B' });
-    expect(enrollment.moveStudent).toHaveBeenCalledWith('s1', 'school-1', 'a', { toSectionId: 's2', reason: 'Merged into B', effectiveDate: '2026-11-10' }, ctx);
+    expect(enrollment.moveStudent).toHaveBeenCalledWith('s1', 'school-1', 'a', { toSectionId: 's2', reason: 'Merged into B', effectiveDate: '2026-11-10' }, ctx, { fromClosingSection: true });
     expect(endTx).toHaveLength(2 + 1 + 2);
     expect(endTx[2].Update).toMatchObject({ ConditionExpression: 'currentEnrollment >= :dec', ExpressionAttributeValues: { ':dec': 2 } });
     expect(endTx.slice(3).map((i: { Put: { Item: { action: string; reason: string } } }) => [i.Put.Item.action, i.Put.Item.reason]))

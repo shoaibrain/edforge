@@ -116,6 +116,18 @@ export const sectionEnrollIssueSchema = z.discriminatedUnion('code', [
 ]);
 export type SectionEnrollIssue = z.infer<typeof sectionEnrollIssueSchema>;
 
+/**
+ * ACAD-3.B10 (#1265.1, ADR-06): a closed classroom refuses enroll, attendance,
+ * grade, classwork and classroom edits with 409 SECTION_CLOSED. Part 2
+ * (ACAD-4.B07) adds TERM_FINALIZED and COURSE_ARCHIVED to the same rule.
+ */
+export const sectionLockIssueSchema = z.object({
+  code: z.literal('SECTION_CLOSED'),
+  message: z.string(),
+  meta: z.object({ sectionId: z.string(), endDate: z.string().optional() }),
+});
+export type SectionLockIssue = z.infer<typeof sectionLockIssueSchema>;
+
 /** HTTP status for each blocking code a save can raise; everything not listed is 400. */
 export const SECTION_ERROR_HTTP_STATUS: Partial<Record<SectionRuleCode, 400 | 409>> = {
   SECTION_IDENTIFIER_TAKEN: 409,
