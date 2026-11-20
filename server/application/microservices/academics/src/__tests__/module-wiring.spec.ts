@@ -37,6 +37,11 @@ import { AbsenceTextsService } from '../messaging/absence-texts.service';
 import { AcademicAuditModule } from '../audit/academic-audit.module';
 import { AcademicAuditController } from '../audit/academic-audit.controller';
 import { AcademicAuditReaderService } from '../audit/academic-audit-reader.service';
+import { AcademicRepairsModule } from '../repairs/academic-repairs.module';
+import { AcademicRepairsController } from '../repairs/academic-repairs.controller';
+import { AcademicRepairsService } from '../repairs/academic-repairs.service';
+import { SectionEnrollmentService } from '../sections/section-enrollment.service';
+import { StudentsService } from '../students/students.service';
 import { CoursesService } from '../courses/courses.service';
 import { ExamCoursesService } from '../exams/exam-courses.service';
 import { ClassworkService } from '../classwork/classwork.service';
@@ -149,6 +154,9 @@ const consumerModules = [
   // ACAD-S10 — the academic audit read; read-only
   // (excluded from the AcademicsEventsService check below).
   { module: AcademicAuditModule, name: 'AcademicAuditModule' },
+  // ACAD-S10 — owner-approved repairs; audited, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: AcademicRepairsModule, name: 'AcademicRepairsModule' },
 ];
 
 describe('Academic audit writer wiring (ACAD-1.B13)', () => {
@@ -244,7 +252,8 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'FamiliesModule' &&
         m.name !== 'StandardsModule' &&
         m.name !== 'MessagingModule' &&
-        m.name !== 'AcademicAuditModule',
+        m.name !== 'AcademicAuditModule' &&
+        m.name !== 'AcademicRepairsModule',
     );
 
     it.each(writePathModules)(
@@ -585,6 +594,18 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       for (const dep of [AcademicAuditReaderService, DynamoDBClientService, DataScopeService, IdentityClientService]) expect(providers).toContain(dep);
       expect(Reflect.getMetadata('controllers', AcademicAuditModule)).toContain(AcademicAuditController);
       expect(Reflect.getMetadata('design:paramtypes', AcademicAuditReaderService)).toEqual([DynamoDBClientService, DataScopeService]);
+    });
+
+    it('AcademicRepairsModule provides the repairs service with its writers and readers, importing sections and students (ACAD-10.B03)', () => {
+      const providers = getModuleProviders(AcademicRepairsModule);
+      for (const dep of [AcademicRepairsService, StudentMergeService, DynamoDBClientService, DataScopeService, AcademicAuditService, TenantMetadataReaderService]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('imports', AcademicRepairsModule)).toEqual(expect.arrayContaining([SectionsModule, StudentsModule]));
+      expect(Reflect.getMetadata('exports', SectionsModule)).toContain(SectionEnrollmentService);
+      expect(Reflect.getMetadata('exports', StudentsModule)).toContain(StudentsService);
+      expect(Reflect.getMetadata('controllers', AcademicRepairsModule)).toContain(AcademicRepairsController);
+      expect(Reflect.getMetadata('design:paramtypes', AcademicRepairsService)).toEqual([
+        DynamoDBClientService, DataScopeService, AcademicAuditService, TenantMetadataReaderService, SectionEnrollmentService, StudentsService, StudentMergeService,
+      ]);
     });
 
     it('StudentsModule provides the documents service, its storage and its controller (ACAD-8.B09)', () => {
