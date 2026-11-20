@@ -13,12 +13,14 @@ import { BatchWriteCommand, GetCommand } from '@aws-sdk/lib-dynamodb';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { GlobalExceptionFilter } from '@app/exceptions';
 import request = require('supertest');
+import { ZodValidationPipe } from 'nestjs-zod';
 import { PermissionGuard } from '../../microservices/academics/src/common/guards/permission.guard';
 import { AcademicAggregatesStaffOnlyGuard } from '../../microservices/academics/src/common/guards/academic-aggregates-staff-only.guard';
 import { DynamoDBClientService } from '../../microservices/academics/src/common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../../microservices/academics/src/common/services/academics-events.service';
 import { IdentityClientService } from '../../microservices/academics/src/common/services/identity-client.service';
 import { DataScopeService } from '../../microservices/academics/src/common/services/data-scope.service';
+import { AcademicAuditService } from '../../microservices/academics/src/common/services/academic-audit.service';
 import { SectionsController } from '../../microservices/academics/src/sections/sections.controller';
 import { SectionsService } from '../../microservices/academics/src/sections/sections.service';
 import { SectionEnrollmentService } from '../../microservices/academics/src/sections/section-enrollment.service';
@@ -81,7 +83,7 @@ describe('classroom form backend (DynamoDB Local, ACAD-3.B09)', () => {
     const module = await Test.createTestingModule({
       controllers: [SectionsController],
       providers: [
-        SectionsService, SectionRulesService, SectionEnrollmentService,
+        SectionsService, SectionRulesService, SectionEnrollmentService, AcademicAuditService,
         { provide: DynamoDBClientService, useValue: ddb },
         { provide: AcademicsEventsService, useValue: { publishSectionCreated: async () => undefined, publishSectionUpdated: async () => undefined } },
         { provide: IdentityClientService, useValue: identity },
@@ -97,6 +99,7 @@ describe('classroom form backend (DynamoDB Local, ACAD-3.B09)', () => {
       next();
     });
     app.useGlobalFilters(new GlobalExceptionFilter());
+    app.useGlobalPipes(new ZodValidationPipe());
     await app.init();
   });
 
