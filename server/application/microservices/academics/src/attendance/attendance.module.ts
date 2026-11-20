@@ -5,6 +5,7 @@
 import { Module } from '@nestjs/common';
 import { AttendanceController } from './attendance.controller';
 import { AttendanceService } from './attendance.service';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -21,7 +22,7 @@ import { HttpClientModule } from '@app/http-client';
 @Module({
   imports: [AuthModule, HttpClientModule],
   controllers: [AttendanceController],
-  providers: [AttendanceService, DynamoDBClientService, AcademicsEventsService, IdentityClientService, TenantMetadataReaderService, AttendancePolicyResolverService, SchoolCalendarService, MonthlyReportService, PermissionGuard, DataScopeService, AcademicAggregatesStaffOnlyGuard],
+  providers: [AttendanceService, DynamoDBClientService, AcademicAuditService, AcademicsEventsService, IdentityClientService, TenantMetadataReaderService, AttendancePolicyResolverService, SchoolCalendarService, MonthlyReportService, PermissionGuard, DataScopeService, AcademicAggregatesStaffOnlyGuard],
   exports: [AttendanceService],
 })
 export class AttendanceModule {}

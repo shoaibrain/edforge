@@ -88,6 +88,16 @@ function exitAuditEvent(
   };
 }
 
+/** ACAD-10.B01 — the audit event of a StudentSchoolAssociation begun at the school (enroll and import). */
+function enrolledEvent(enrollment: Enrollment): AcademicAuditEvent {
+  return {
+    schoolId: enrollment.schoolId,
+    action: 'STUDENT_ENROLLED',
+    target: { type: 'StudentSchoolAssociation', id: enrollment.entityKey },
+    after: { status: enrollment.status, gradeLevel: enrollment.gradeLevel, entryDate: enrollment.entryDate, enrollmentType: enrollment.enrollmentType },
+  };
+}
+
 /** The association changed between the read and the exit's write. */
 function exitConflict(error: unknown): ConflictException | undefined {
   if ((error as { name?: string })?.name !== 'TransactionCanceledException') return undefined;
@@ -182,7 +192,7 @@ export class EnrollmentService {
 
     const { enrollment, year, entryDate, enrollmentId } = await this.buildEnrollment(createEnrollmentDto, student, client, context, now);
 
-    await this.dynamoDBClient.putItem(client, enrollment);
+    await this.auditService().put(client, context, enrollment, undefined, enrolledEvent(enrollment));
 
     // Transition student to active status and set enrollment date
     // Build update expression dynamically based on what needs to change
@@ -583,7 +593,7 @@ export class EnrollmentService {
       },
     );
 
-    await this.dynamoDBClient.putItem(sharedClient, enrollment);
+    await this.auditService().put(sharedClient, context, enrollment, undefined, enrolledEvent(enrollment));
 
     // Transition student to active + set enrollment date. Use sharedClient.
     await this.dynamoDBClient.updateItem(

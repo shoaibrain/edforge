@@ -159,7 +159,7 @@ describe('GradesService', () => {
         { provide: AcademicsEventsService, useValue: mockEventsService },
         { provide: GradingPolicyService, useValue: mockGradingPolicyService },
         { provide: DataScopeService, useValue: mockDataScopeService },
-        { provide: AcademicAuditService, useValue: {} },
+        { provide: AcademicAuditService, useFactory: () => new AcademicAuditService(mockDynamoDBClient as never) },
       ],
     }).compile();
 

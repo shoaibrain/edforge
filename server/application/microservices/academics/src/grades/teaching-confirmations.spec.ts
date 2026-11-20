@@ -10,6 +10,7 @@
  */
 import { markState } from '@aibrains/shared-types';
 import { GradesService } from './grades.service';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 import type { Grade } from '../common/entities/grade.entity';
 import type { GradingPolicyEntity } from '../common/entities/grading-policy.entity';
 import type { RequestContext } from '../common/entities/base.entity';
@@ -45,7 +46,7 @@ function service(table: GradeTable, policy: Partial<GradingPolicyEntity> | null)
     isStudentInScope: () => true,
     isSectionInScope: () => true,
   };
-  return new GradesService(table as never, events as never, policies as never, scope as never, {} as never);
+  return new GradesService(table as never, events as never, policies as never, scope as never, new AcademicAuditService(table as never));
 }
 
 const unweighted = null;

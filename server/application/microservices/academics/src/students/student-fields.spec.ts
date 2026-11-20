@@ -7,6 +7,7 @@ import { createStudentSchema, createEnrollmentSchema, updateStudentSchema } from
 import { createStudentDtoToEntity, studentEntityToDto, updateStudentDtoToEntity } from '../common/mappers/student.mapper';
 import { enrollmentEntityToDto } from '../common/mappers/enrollment.mapper';
 import { EnrollmentService } from '../enrollment/enrollment.service';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 
 const SCHOOL = '0b3c7d9e-1f2a-4b5c-8d6e-7f8091a2b3c4';
 const YEAR = '6b9c3d5e-7f80-4192-a3b4-d5e6f7a8b9c0';
@@ -44,7 +45,7 @@ describe('student fields (5.B10)', () => {
       };
       const identity: any = { getAcademicYears: jest.fn().mockResolvedValue([{ yearId: YEAR, status: 'active', startDate: '2026-04-14', endDate: '2027-04-13' }]) };
       const dataScope: any = { resolveScope: jest.fn().mockResolvedValue({ type: 'school' }), isStudentInScope: () => true };
-      const svc = new EnrollmentService(ddb, identity, dataScope, { publishEnrollmentCompleted: jest.fn().mockResolvedValue(undefined) } as never, {} as never);
+      const svc = new EnrollmentService(ddb, identity, dataScope, { publishEnrollmentCompleted: jest.fn().mockResolvedValue(undefined) } as never, {} as never, new AcademicAuditService(ddb as never));
       svc.financeWebhooks = { send: jest.fn() } as never;
       return { svc, putItem };
     }

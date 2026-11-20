@@ -296,7 +296,7 @@ export class SectionEnrollmentService {
     // (+ the classroom still open, under the ACAD-3.B10 lock).
     const lock = await sectionLockEnforced();
     try {
-      await this.dynamoDBClient.transactWrite(client, [
+      await this.audit.transact(client, context, [
         {
           // Insert enrollment (fails if already exists and active)
           Put: {
@@ -325,7 +325,12 @@ export class SectionEnrollmentService {
             },
           },
         },
-      ]);
+      ], [{
+        schoolId,
+        action: 'SECTION_STUDENT_ENROLLED',
+        target: { type: 'StudentSectionAssociation', id: enrollment.entityKey },
+        after: { isActive: true, beginDate: enrollment.enrolledAt.slice(0, 10), sectionId, courseId: section.courseId },
+      }]);
     } catch (error: any) {
       if (error.name === 'TransactionCanceledException') {
         const reasons = error.CancellationReasons || [];

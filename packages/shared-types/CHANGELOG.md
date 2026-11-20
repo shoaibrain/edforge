@@ -6,6 +6,13 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.118.0] — prepared 2026-11-20 (publish is an owner action)
+
+Consumers on `^0.117.0` must bump: a caret on 0.x does not cross minors.
+
+### Added (Academics Core S10, ACAD-10.B01)
+- `schemas/academics/academic-audit.schema` (new): `academicAuditEventSchema`, `academicAuditChangeSchema`, `academicAuditQuerySchema` (`schoolId`, `entity`, `id`, `action`, `from`, `to`, `limit`, `cursor`) and `academicAuditListResponseSchema`, for `GET /academics/audit`.
+
 ## [0.117.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.116.0` must bump: a caret on 0.x does not cross minors.

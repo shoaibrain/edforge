@@ -43,7 +43,7 @@ import {
   sectionAttendanceRangeQuerySchema,
   SECTION_ATTENDANCE_RANGE_MAX_DAYS,
 } from '@aibrains/shared-types';
-import { decodeKey, queryEveryPage } from '@app/common-utils';
+import { decodeKey, queryEveryPage, type AcademicAuditEvent } from '@app/common-utils';
 import { enumerateDatesUTC } from '../attendance/attendance.service';
 import {
   sectionAttendanceEntityToDto,
@@ -157,7 +157,7 @@ export class SectionAttendanceService {
       },
     );
 
-    await this.dynamoDBClient.putItem(client, entity);
+    await this.audit.put(client, context, entity, undefined, markEvent(dto.schoolId, entity.entityKey, undefined, entity));
 
     this.eventsService.publishSectionAttendanceRecorded(
       context.tenantId, dto.sectionId, dto.studentId,
@@ -290,14 +290,16 @@ export class SectionAttendanceService {
             ':zero': 0,
           };
 
-          await this.dynamoDBClient.updateItem(
+          const key = EntityKeyBuilder.sectionAttendance(bulkDto.date, bulkDto.sectionId, record.studentId);
+          await this.audit.update(
             client,
-            context.tenantId,
-            EntityKeyBuilder.sectionAttendance(bulkDto.date, bulkDto.sectionId, record.studentId),
+            context,
+            key,
             updateExpr,
             updateValues,
             undefined,
             { '#status': 'status', '#version': 'version' },
+            markEvent(bulkDto.schoolId, key, existing, { status: record.status, reason: reason || undefined, note: record.notes }),
           );
           results.updated++;
         } else {
@@ -328,7 +330,7 @@ export class SectionAttendanceService {
           );
 
           try {
-            await this.dynamoDBClient.putItem(client, entity, 'attribute_not_exists(entityKey)');
+            await this.audit.put(client, context, entity, 'attribute_not_exists(entityKey)', markEvent(bulkDto.schoolId, entity.entityKey, undefined, entity));
             results.created++;
           } catch (putError: any) {
             if (putError.name === 'ConditionalCheckFailedException') {
@@ -340,10 +342,10 @@ export class SectionAttendanceService {
                 'studentName = :studentName, updatedAt = :updatedAt, updatedBy = :updatedBy, ' +
                 'attendanceEventCategory = :aec, educationalEnvironment = :ee, attendanceEventReason = :aer, ' +
                 '#version = if_not_exists(#version, :zero) + :inc';
-              await this.dynamoDBClient.updateItem(
+              await this.audit.update(
                 client,
-                context.tenantId,
-                EntityKeyBuilder.sectionAttendance(bulkDto.date, bulkDto.sectionId, record.studentId),
+                context,
+                entity.entityKey,
                 fallbackUpdateExpr,
                 {
                   ':status': record.status,
@@ -361,6 +363,7 @@ export class SectionAttendanceService {
                 },
                 undefined,
                 { '#status': 'status', '#version': 'version' },
+                markEvent(bulkDto.schoolId, entity.entityKey, undefined, entity),
               );
               results.updated++;
             } else {
@@ -594,14 +597,19 @@ export class SectionAttendanceService {
     const conditionExpr = '#version = :expectedVersion';
 
     try {
-      await this.dynamoDBClient.updateItem(
+      await this.audit.update(
         client,
-        context.tenantId,
-        EntityKeyBuilder.sectionAttendance(date, sectionId, studentId),
+        context,
+        existing.entityKey,
         updateExpr,
         values,
         conditionExpr,
         names,
+        markEvent(existing.schoolId, existing.entityKey, existing, {
+          status: updateDto.status ?? existing.status,
+          reason: updateDto.excuseReason ?? existing.reason,
+          note: updateDto.notes ?? existing.note,
+        }),
       );
     } catch (error: any) {
       if (error.name === 'ConditionalCheckFailedException') {
@@ -929,4 +937,18 @@ export class SectionAttendanceService {
 
     this.logger.debug(`Attendance-taken recorded: section ${sectionId} on ${date} (${studentsRecorded}/${totalStudents})`);
   }
+}
+
+type Mark = { status?: string; reason?: string; note?: string };
+
+/** ACAD-10.B01 — the audit event of a section attendance mark recorded or corrected (status, reason and note). */
+function markEvent(schoolId: string, entityKey: string, before: Mark | undefined, after: Mark): AcademicAuditEvent {
+  const fields = (m: Mark) => ({ status: m.status ?? null, reason: m.reason ?? null, note: m.note ?? null });
+  return {
+    schoolId,
+    action: before ? 'SECTION_ATTENDANCE_UPDATED' : 'SECTION_ATTENDANCE_RECORDED',
+    target: { type: 'StudentSectionAttendanceEvent', id: entityKey },
+    ...(before && { before: fields(before) }),
+    after: fields(after),
+  };
 }
