@@ -139,9 +139,9 @@ export function dynamoRoleStore(doc: Pick<DynamoDBDocumentClient, 'send'>, table
       await doc.send(new UpdateCommand({
         TableName: table,
         Key: key(t),
-        UpdateExpression: 'SET grants = :g, #role = :role, roles = :roles, gsi3sk = :gsi3sk, updatedAt = :at, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc',
+        UpdateExpression: 'SET grants = :g, #role = :role, #roles = :roles, gsi3sk = :gsi3sk, updatedAt = :at, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc',
         ConditionExpression: hasVersion ? 'isActive = :active AND #version = :v' : 'isActive = :active AND attribute_not_exists(#version)',
-        ExpressionAttributeNames: { '#role': 'role', '#version': 'version' },
+        ExpressionAttributeNames: { '#role': 'role', '#roles': 'roles', '#version': 'version' },
         ExpressionAttributeValues: {
           ':g': plan.grants, ':role': plan.role, ':roles': plan.roles, ':gsi3sk': GSIKeyBuilder.schoolUserRole(plan.role, t.userId),
           ':at': new Date().toISOString(), ':by': ACTOR, ':zero': 0, ':inc': 1, ':active': true, ...(hasVersion && { ':v': row.version }),
@@ -178,8 +178,9 @@ export async function runGrantRepair(targets: Target[], src: Sources, apply: boo
       for (const g of plan.grants.filter((x) => !before.has(keyOf(x)))) sum.grantsAdded[`${g.role}/${g.source}`] = (sum.grantsAdded[`${g.role}/${g.source}`] ?? 0) + 1;
       if (apply) await store.write(target, row!, plan);
       sum.repaired++;
-    } catch {
+    } catch (e: unknown) {
       sum.failed++;
+      console.error(`[role-grant-repair] write failed: ${(e as { name?: string })?.name ?? 'Error'}`);
     }
   }
   return sum;
