@@ -22,13 +22,16 @@ describe('GradeLevelRulesService (ACAD-2.B08)', () => {
   it('serves the PABSON bands with no replacement before the school saves one', async () => {
     const { service } = make('PABSON');
     const rules = await service.getRules(SCHOOL, context);
-    expect(rules).toMatchObject({ schoolId: SCHOOL, archetype: 'PABSON', curriculumRef: 'CDC_NCF_2076', localSubjectReplacement: { replacedBy: null, version: 0 } });
+    expect(rules).toMatchObject({
+      schoolId: SCHOOL, archetype: 'PABSON', curriculumRef: 'CDC_NCF_2076', localSubjectReplacement: { replacedBy: null, version: 0 },
+      requirementLabels: { compulsory: 'Compulsory', optional: 'Optional', school_added: 'School-added' },
+    });
     expect(rules.bands.map((b) => b.key)).toEqual(['pre_primary', 'grades_1_3', 'grades_4_8', 'grades_9_10', 'grades_11_12']);
   });
 
   it('serves GENERIC as empty rules, and an unresolved archetype as no rules', async () => {
     expect(await make('GENERIC').service.getRules(SCHOOL, context)).toMatchObject({ archetype: 'GENERIC', bands: [] });
-    expect(await make(undefined).service.getRules(SCHOOL, context)).toMatchObject({ archetype: null, version: null, bands: [] });
+    expect(await make(undefined).service.getRules(SCHOOL, context)).toMatchObject({ archetype: null, version: null, bands: [], requirementLabels: {} });
   });
 
   it('layers the school replacement over the rules', async () => {

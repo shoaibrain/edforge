@@ -32,6 +32,7 @@ const PABSON_CURRICULUM: ArchetypeCurriculum = {
   archetype: 'PABSON',
   version: '2076.1',
   curriculumRef: 'CDC_NCF_2076',
+  requirementLabels: { compulsory: 'Compulsory', optional: 'Optional', school_added: 'School-added' },
   bands: [
     {
       key: 'pre_primary',
@@ -98,7 +99,12 @@ const PABSON_CURRICULUM: ArchetypeCurriculum = {
   ],
 };
 
-const GENERIC_CURRICULUM: ArchetypeCurriculum = { archetype: 'GENERIC', version: '1', bands: [] };
+const GENERIC_CURRICULUM: ArchetypeCurriculum = {
+  archetype: 'GENERIC',
+  version: '1',
+  requirementLabels: { compulsory: 'Required', optional: 'Elective', school_added: 'School-added' },
+  bands: [],
+};
 
 export const ARCHETYPE_CURRICULUM_TABLE: Record<ActiveArchetype, ArchetypeCurriculum> = {
   PABSON: PABSON_CURRICULUM,

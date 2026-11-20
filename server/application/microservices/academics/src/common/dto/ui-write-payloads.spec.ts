@@ -97,6 +97,11 @@ describe('the UI\'s write bodies pass validation and strict fields (ACAD-1.B07)'
     expect(unknownFields(updateSectionSchema, { ...sectionPatch, isActive: false })).toEqual(['isActive']);
   });
 
+  it('requirement is a writable course field on create and PATCH (ACAD-2.B05)', () => {
+    expect(unknownFields(createCourseSchema, { ...coursePayload, schoolId: SCHOOL, courseCode: 'SCI-9', requirement: 'compulsory' })).toEqual([]);
+    expect(unknownFields(updateCourseSchema, { requirement: 'school_added' })).toEqual([]);
+  });
+
   it('an immutable or unknown course field is reported', () => {
     expect(unknownFields(updateCourseSchema, { courseCode: 'X', archived: true })).toEqual(['courseCode', 'archived']);
   });

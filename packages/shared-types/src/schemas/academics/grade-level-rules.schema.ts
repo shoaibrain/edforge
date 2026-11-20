@@ -12,6 +12,7 @@ import { z } from 'zod';
 import { academicSubjectSchema } from '../../descriptors/academic-subject';
 import { activeArchetypeSchema } from '../identity/tenant.schema';
 import { curriculumRefSchema } from '../archetype-defaults.schema';
+import { courseRequirementSchema } from './course.schema';
 
 /** A subject the band requires; any one of `academicSubjects` meets it. */
 export const curriculumSubjectRuleSchema = z.object({
@@ -55,6 +56,8 @@ export const archetypeCurriculumSchema = z.object({
   /** Seed version; bumps when the archetype's defaults change. */
   version: z.string(),
   curriculumRef: curriculumRefSchema.optional(),
+  /** How the archetype names each course requirement (ACAD-2.B05). */
+  requirementLabels: z.record(courseRequirementSchema, z.string()),
   bands: z.array(curriculumBandSchema),
 });
 export type ArchetypeCurriculum = z.infer<typeof archetypeCurriculumSchema>;
@@ -93,6 +96,8 @@ export const gradeLevelRulesResponseSchema = z.object({
   archetype: activeArchetypeSchema.nullable(),
   version: z.string().nullable(),
   curriculumRef: curriculumRefSchema.optional(),
+  /** Empty when the archetype is unresolved. */
+  requirementLabels: z.record(courseRequirementSchema, z.string()),
   bands: z.array(curriculumBandSchema),
   localSubjectReplacement: z.object({
     replacedBy: localSubjectReplacementSchema.nullable(),
