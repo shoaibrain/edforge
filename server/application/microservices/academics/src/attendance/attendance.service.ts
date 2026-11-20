@@ -1730,13 +1730,15 @@ export class AttendanceService {
   }
 
   /**
-   * Batch per-student attendance trend for the roster sparkline (Sprint 2).
+   * Batch per-student attendance trend for the roster sparkline.
    *
-   * One bulk fetch over the window (GSI3 per date, scope-filtered) → per-student
-   * daily-rate series + aggregate rate + trend. Bounded to ≤50 studentIds so a
-   * single page of the roster resolves in one request (no N+1). Mirrors the
-   * getAttendanceAlerts fetch pattern; students with no records in the window
-   * are simply absent from the result.
+   * One read per date over the window (GSI3, every page), weighed by the
+   * school's counting policy (ACAD-1.B10), then grouped per student. The
+   * cost is per date, not per student, so there is no cap on the ids
+   * (ACAD-5.B03, #1257.4); `all` returns every student in the caller's scope
+   * instead of a list. Students with no records in the window are absent from
+   * `trends`. A date whose read failed is listed in `unavailableDates` and the
+   * result is `partial`, never a silently lower rate.
    */
   async getStudentTrends(
     schoolId: string,
@@ -1744,6 +1746,7 @@ export class AttendanceService {
     startDate: string,
     endDate: string,
     context: RequestContext,
+    options: { all?: boolean } = {},
   ): Promise<{
     trends: Record<
       string,
@@ -1755,38 +1758,35 @@ export class AttendanceService {
         absentDays: number;
       }
     >;
+    partial?: true;
+    unavailableDates?: string[];
   }> {
-    const requested = [...new Set(studentIds)].filter(Boolean).slice(0, 50);
-    if (requested.length === 0 || !startDate || !endDate) {
+    const requestedSet = new Set(studentIds.filter(Boolean));
+    if ((!options.all && requestedSet.size === 0) || !startDate || !endDate) {
       return { trends: {} };
     }
-    const requestedSet = new Set(requested);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-    // Bulk attendance fetch — one GSI3 query per date, parallel batches of 10.
     const policy = await this.countingPolicy(schoolId, context);
     const dates = enumerateDatesUTC(startDate, endDate);
     const FETCH_BATCH_SIZE = 10;
     const allRecords: SchoolAttendance[] = [];
+    const unavailable: string[] = [];
     for (let i = 0; i < dates.length; i += FETCH_BATCH_SIZE) {
       const batch = dates.slice(i, i + FETCH_BATCH_SIZE);
       const batchResults = await Promise.all(
         batch.map(async (date) => {
           try {
-            const r = await this.dynamoDBClient.queryGSI<SchoolAttendance>(
-              client,
-              'GSI3',
-              GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date),
-              'SCH_ATTEND#',
-              'begins_with',
-              undefined,
-              undefined,
-              undefined,
-              1000,
-            );
-            return r.items;
+            return await queryEveryPage<SchoolAttendance>(async (startKey, pageSize) => {
+              const r = await this.dynamoDBClient.queryGSI<SchoolAttendance>(
+                client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SCH_ATTEND#', 'begins_with',
+                undefined, undefined, undefined, pageSize, true, startKey,
+              );
+              return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+            }, 1000);
           } catch (err) {
             this.logger.warn(`getStudentTrends: GSI3 query failed for date=${date}: ${err}`);
+            unavailable.push(date);
             return [];
           }
         }),
@@ -1794,11 +1794,9 @@ export class AttendanceService {
       for (const items of batchResults) allRecords.push(...items);
     }
 
-    // Row-level security: restrict to students the caller may see, then to the
-    // requested page.
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
     const scopedRecords = this.dataScopeService.filterByStudentScope(scope, allRecords);
-    const relevant = scopedRecords.filter((r) => requestedSet.has(r.studentId));
+    const relevant = options.all ? scopedRecords : scopedRecords.filter((r) => requestedSet.has(r.studentId));
 
     const byStudent = new Map<string, SchoolAttendance[]>();
     for (const r of relevant) {
@@ -1820,9 +1818,9 @@ export class AttendanceService {
     }
 
     this.logger.debug(
-      `getStudentTrends: requested=${requested.length}, days=${dates.length}, records=${relevant.length}, withData=${Object.keys(trends).length}`,
+      `getStudentTrends: requested=${options.all ? 'all' : requestedSet.size}, days=${dates.length}, records=${relevant.length}, withData=${Object.keys(trends).length}, unavailable=${unavailable.length}`,
     );
-    return { trends };
+    return unavailable.length ? { trends, partial: true, unavailableDates: unavailable.sort() } : { trends };
   }
 
   // ============================================
