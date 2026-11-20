@@ -418,6 +418,7 @@ export class UpdateGradingPolicyDtoZ extends createZodDto(sharedTypes.updateGrad
 export class RecordAssignmentGradeDtoZ extends createZodDto(sharedTypes.recordAssignmentGradeSchema) {}
 export class BulkRecordGradeDtoZ extends createZodDto(sharedTypes.bulkRecordGradeSchema) {}
 export class BulkFinalizeGradesDtoZ extends createZodDto(sharedTypes.bulkFinalizeParamsSchema) {}
+export class BulkUnfinalizeGradesDtoZ extends createZodDto(sharedTypes.bulkUnfinalizeParamsSchema) {}
 export class CreateSectionAttendanceDtoZ extends createZodDto(sharedTypes.createSectionAttendanceSchema) {}
 export class BulkSectionAttendanceDtoZ extends createZodDto(sharedTypes.bulkSectionAttendanceSchema) {}
 export class UpdateSectionAttendanceDtoZ extends createZodDto(sharedTypes.updateSectionAttendanceSchema) {}

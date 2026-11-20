@@ -15,6 +15,7 @@ import { DataScopeService } from '../common/services/data-scope.service';
 import { Grade, AssignmentGrade } from '../common/entities/grade.entity';
 import { GradingPolicyEntity } from '../common/entities/grading-policy.entity';
 import { RequestContext } from '../common/entities/base.entity';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 
 // ============================================
 // Mocks
@@ -158,6 +159,7 @@ describe('GradesService', () => {
         { provide: AcademicsEventsService, useValue: mockEventsService },
         { provide: GradingPolicyService, useValue: mockGradingPolicyService },
         { provide: DataScopeService, useValue: mockDataScopeService },
+        { provide: AcademicAuditService, useValue: {} },
       ],
     }).compile();
 

@@ -24,6 +24,7 @@ import { DataScopeService } from '../common/services/data-scope.service';
 import { AssignmentGrade } from '../common/entities/grade.entity';
 import { GradingPolicyEntity } from '../common/entities/grading-policy.entity';
 import { LEGACY_INTEGER_POLICY, LETTER_CASES, NEB_POLICY } from '@aibrains/shared-types';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 
 // ============================================
 // Mocks (minimal — we only call calculateGrade directly)
@@ -156,6 +157,7 @@ describe('Grade Calculation Engine', () => {
         { provide: AcademicsEventsService, useValue: mockEventsService },
         { provide: GradingPolicyService, useValue: mockGradingPolicyService },
         { provide: DataScopeService, useValue: mockDataScopeService },
+        { provide: AcademicAuditService, useValue: {} },
       ],
     }).compile();
 

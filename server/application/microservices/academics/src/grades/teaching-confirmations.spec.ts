@@ -45,7 +45,7 @@ function service(table: GradeTable, policy: Partial<GradingPolicyEntity> | null)
     isStudentInScope: () => true,
     isSectionInScope: () => true,
   };
-  return new GradesService(table as never, events as never, policies as never, scope as never);
+  return new GradesService(table as never, events as never, policies as never, scope as never, {} as never);
 }
 
 const unweighted = null;

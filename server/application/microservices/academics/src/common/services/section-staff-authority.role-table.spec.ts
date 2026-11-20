@@ -117,7 +117,7 @@ function build(flags: Record<string, string>) {
     h,
     table,
     classwork: new ClassworkController(new ClassworkService(table as never, noop as never, dataScope)),
-    grades: new GradesController(new GradesService(table as never, noop as never, { getDefaultPolicyEntity: async () => null } as never, dataScope)),
+    grades: new GradesController(new GradesService(table as never, noop as never, { getDefaultPolicyEntity: async () => null } as never, dataScope, {} as never)),
     attendance: new SectionAttendanceController(new SectionAttendanceService(table as never, noop as never, h.identityClient, dataScope, noop as never, {} as never)),
   };
 }
