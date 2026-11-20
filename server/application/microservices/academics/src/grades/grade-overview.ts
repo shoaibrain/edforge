@@ -69,6 +69,7 @@ interface StudentResult {
   judged: boolean;
   lowestFailure?: Omit<GradeOverviewResponse['atRiskStudents'][number], 'courses'>;
   terminalLetter?: string;
+  studentName?: string;
 }
 
 const emptyTotals = (): Totals => ({ sum: 0, count: 0 });
@@ -174,30 +175,34 @@ export function summarizeGradeOverview(
       gradedSections.add(grade.sectionId);
     }
 
-    const judged = !unjudgedCourseIds.has(grade.courseId);
-    const result = emptyStudent(judged);
+    let result = course.students.get(grade.studentId);
+    if (!result) {
+      result = emptyStudent(!unjudgedCourseIds.has(grade.courseId));
+      course.students.set(grade.studentId, result);
+    }
     add(result.score, score);
     if (grade.gpaPoints != null && Number.isFinite(grade.gpaPoints)) add(result.gpa, grade.gpaPoints);
-    result.terminalLetter = terminal;
-    if (judged && (terminal || score < policy.minimumPassingGrade)) {
-      result.lowestFailure = {
-        studentId: grade.studentId,
-        studentName: grade.studentName || grade.studentId.slice(0, 8),
-        courseId: grade.courseId,
-        courseName,
-        numericGrade: score,
-        letterGrade: terminal || findBand(score)?.letter || null,
-      };
-    }
-
-    const existing = course.students.get(grade.studentId);
-    if (existing) addResult(existing, result);
-    else course.students.set(grade.studentId, result);
+    result.terminalLetter ??= terminal;
+    result.studentName ||= grade.studentName;
   }
 
   const students = new Map<string, StudentResult & { courses: CourseResult[] }>();
   const coursePerformance: GradeOverviewResponse['coursePerformance'] = [];
   for (const [courseId, course] of courseMap) {
+    // A course is passed or failed on the student's average across its terms and sections.
+    for (const [studentId, result] of course.students) {
+      const score = roundPercent(average(result.score), policy.roundingRule);
+      if (result.judged && (result.terminalLetter || score < policy.minimumPassingGrade)) {
+        result.lowestFailure = {
+          studentId,
+          studentName: result.studentName || studentId.slice(0, 8),
+          courseId,
+          courseName: course.name,
+          numericGrade: score,
+          letterGrade: result.terminalLetter || findBand(score)?.letter || null,
+        };
+      }
+    }
     const summary = summarizeStudents(course.students.values());
     coursePerformance.push({
       courseId,
