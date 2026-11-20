@@ -27,13 +27,16 @@ import { promotionDecisionSchema } from './promotion-rule.schema';
  * reasons can stack on one enrollment (e.g., both subject_failure AND
  * attendance_failure). `no_terminal_card` fires when the enrollment has
  * no terminal-exam ResultCard yet — operator's decision is then explicitly
- * "needs review."
+ * "needs review." `attendance_unavailable` is the same "needs review" when the
+ * attendance read failed: `details.attendancePct` is then null, not 0, and no
+ * attendance failure is asserted.
  */
 export const retentionReasonSchema = z.enum([
   'subject_failure',
   'attendance_failure',
   'subjects_required_missing',
   'no_terminal_card',
+  'attendance_unavailable',
 ]);
 export type RetentionReason = z.infer<typeof retentionReasonSchema>;
 
@@ -57,7 +60,7 @@ export const promotionEvaluationResultSchema = z.object({
     overallPassedSubjects: z.number().int().min(0),
     overallFailedSubjects: z.number().int().min(0),
     failedSubjectIds: z.array(z.string()),
-    attendancePct: z.number().min(0).max(100),
+    attendancePct: z.number().min(0).max(100).nullable(),
     passingThresholdPct: z.number().min(0).max(100),
     minAttendancePct: z.number().min(0).max(100),
   }),
@@ -88,6 +91,8 @@ export const promotionEvaluationResponseSchema = z.object({
   schoolId: z.string().uuid(),
   evaluatedCount: z.number().int().min(0),
   results: z.array(promotionEvaluationResultSchema),
+  /** Requested `enrollmentIds` that are not in the (fromAyId, gradeLevel) cohort. */
+  missingEnrollmentIds: z.array(z.string()).optional(),
   /**
    * Cursor for fetching the next page when cohort exceeds the defensive
    * 500-row cap. V1 PABSON sections rarely exceed ~40; cursor is for

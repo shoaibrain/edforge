@@ -35,7 +35,7 @@ const AY2_UUID = '55555555-5555-5555-5555-555555555555';
 // ============================================
 
 describe('retentionReasonSchema', () => {
-  it.each(['subject_failure', 'attendance_failure', 'subjects_required_missing', 'no_terminal_card'] as const)(
+  it.each(['subject_failure', 'attendance_failure', 'subjects_required_missing', 'no_terminal_card', 'attendance_unavailable'] as const)(
     'accepts %s',
     (reason) => {
       expect(retentionReasonSchema.parse(reason)).toBe(reason);
@@ -106,6 +106,15 @@ describe('promotionEvaluationResultSchema', () => {
       details: { ...validRetainedSubjectFail.details, overallPassedSubjects: 0, overallFailedSubjects: 0 },
     };
     expect(promotionEvaluationResultSchema.parse(noCard)).toBeDefined();
+  });
+
+  it('accepts attendance_unavailable with a null attendancePct (not measured, not 0)', () => {
+    const unavailable = {
+      ...validRetainedSubjectFail,
+      retainedReasons: ['attendance_unavailable' as const],
+      details: { ...validRetainedSubjectFail.details, attendancePct: null },
+    };
+    expect(promotionEvaluationResultSchema.parse(unavailable).details.attendancePct).toBeNull();
   });
 
   it('rejects attendancePct = 100.5', () => {
