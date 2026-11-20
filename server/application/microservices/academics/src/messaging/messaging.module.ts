@@ -9,11 +9,13 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
 import { MessagesController } from './messages.controller';
 import { StaffMessagesService } from './staff-messages.service';
+import { GuardianMessagesController } from './guardian-messages.controller';
+import { AbsenceTextsService } from './absence-texts.service';
 
 /** ACAD-S9 (#1251) — messaging. */
 @Module({
   imports: [AuthModule, HttpClientModule],
-  controllers: [MessagesController],
-  providers: [StaffMessagesService, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard, AcademicAggregatesStaffOnlyGuard],
+  controllers: [MessagesController, GuardianMessagesController],
+  providers: [StaffMessagesService, AbsenceTextsService, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard, AcademicAggregatesStaffOnlyGuard],
 })
 export class MessagingModule {}

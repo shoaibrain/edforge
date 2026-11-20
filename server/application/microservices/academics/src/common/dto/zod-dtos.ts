@@ -106,6 +106,10 @@ import {
   sendStaffMessageSchema,
   messageInboxQuerySchema,
   updateMessagingSettingsSchema,
+  sendAbsenceTextSchema,
+  updateAbsenceTemplateSchema,
+  recordMessageConsentSchema,
+  messageConsentQuerySchema,
   createContentStandardSchema,
   updateContentStandardSchema,
   createLearningStandardSchema,
@@ -330,6 +334,10 @@ export class MessagingSchoolQueryDtoZ extends createZodDto(messagingSchoolQueryS
 export class SendStaffMessageDtoZ extends createZodDto(sendStaffMessageSchema) {}
 export class MessageInboxQueryDtoZ extends createZodDto(messageInboxQuerySchema) {}
 export class UpdateMessagingSettingsDtoZ extends createZodDto(updateMessagingSettingsSchema) {}
+export class SendAbsenceTextDtoZ extends createZodDto(sendAbsenceTextSchema) {}
+export class UpdateAbsenceTemplateDtoZ extends createZodDto(updateAbsenceTemplateSchema) {}
+export class RecordMessageConsentDtoZ extends createZodDto(recordMessageConsentSchema) {}
+export class MessageConsentQueryDtoZ extends createZodDto(messageConsentQuerySchema) {}
 export class CreateContentStandardDtoZ extends createZodDto(createContentStandardSchema) {}
 export class UpdateContentStandardDtoZ extends createZodDto(updateContentStandardSchema) {}
 export class CreateLearningStandardDtoZ extends createZodDto(createLearningStandardSchema) {}

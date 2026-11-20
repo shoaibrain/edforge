@@ -76,6 +76,9 @@ export type EntityType =
   | 'MESSAGE_SEND'
   | 'MESSAGE_INBOX'
   | 'MESSAGING_SETTINGS'
+  // ACAD-9.B02 — a school's approved absence text; a guardian's recorded consent per channel
+  | 'ABSENCE_TEMPLATE'
+  | 'MESSAGE_CONSENT'
   // Sprint A.3 — Exam Subsystem
   | 'EXAM'
   | 'EXAM_COURSE'
@@ -444,6 +447,18 @@ export const EntityKeyBuilder = {
   messagingSettings: (schoolId: string): string => {
     warnIfMissing('messagingSettings', { schoolId });
     return `MESSAGING_SETTINGS#${schoolId}`;
+  },
+  absenceTemplate: (schoolId: string): string => {
+    warnIfMissing('absenceTemplate', { schoolId });
+    return `ABSENCE_TEMPLATE#${schoolId}`;
+  },
+  messageConsent: (studentId: string, guardianId: string, channel: string): string => {
+    warnIfMissing('messageConsent', { studentId, guardianId, channel });
+    return `MESSAGE_CONSENT#${studentId}#${guardianId}#${channel}`;
+  },
+  messageConsentPrefix: (studentId: string): string => {
+    warnIfMissing('messageConsentPrefix', { studentId });
+    return `MESSAGE_CONSENT#${studentId}#`;
   },
 };
 
