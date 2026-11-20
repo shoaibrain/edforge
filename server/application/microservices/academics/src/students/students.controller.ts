@@ -51,8 +51,11 @@ import {
   studentMergeSchema,
   StudentMergeResultDto,
   studentTestRecordSchema,
+  genericStudentImportSchema,
+  GenericImportResultDto,
+  GenericImportJobAckDto,
 } from '@aibrains/shared-types';
-import { CreateStudentDtoZ, UpdateStudentDtoZ, StudentDescriptorPatchDtoZ, CreateStudentLoginDtoZ, StudentMergeDtoZ, StudentTestRecordDtoZ } from '../common/dto/zod-dtos';
+import { CreateStudentDtoZ, UpdateStudentDtoZ, StudentDescriptorPatchDtoZ, CreateStudentLoginDtoZ, StudentMergeDtoZ, StudentTestRecordDtoZ, GenericStudentImportDtoZ } from '../common/dto/zod-dtos';
 import { StudentMergeService } from './student-merge.service';
 import { StrictBody } from '../common/dto/strict-body';
 import { MATCH_REASON_TEXT } from './student-matching';
@@ -283,24 +286,76 @@ export class StudentsController {
   /**
    * Bulk import students from CSV data
    * POST /academics/students/import
+   *
+   * ACAD-6.B06 (#1263.1): `dryRun` classifies every row (up to 1000) and
+   * writes nothing; `background` queues a job (up to 1000 rows, optionally
+   * enrolling into `enrollInAcademicYearId`) and answers 202 with its id;
+   * otherwise up to 200 rows are imported synchronously, as before. All three
+   * classify rows the same way and return each row's outcome.
    */
   @Post('import')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'students', action: 'create' })
+  @StrictBody(genericStudentImportSchema, 'students.import')
   async importStudents(
-    @Body() body: { students: Record<string, unknown>[]; schoolId: string },
+    @Body() body: GenericStudentImportDtoZ,
     @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request
-  ): Promise<{
-
-    imported: number;
-    skipped: number;
-    errors: Array<{ row: number; field: string; message: string }>;
-    duplicates: Array<{ row: number; matches: Array<{ studentId: string; name: string; confidence: string }> }>;
-  }> {
-    this.logger.log(`POST /academics/students/import — schoolId=${body.schoolId} studentCount=${body.students?.length || 0}`);
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<GenericImportResultDto | GenericImportJobAckDto> {
+    this.logger.log(
+      `POST /academics/students/import — schoolId=${body.schoolId} studentCount=${body.students?.length || 0} ` +
+        `dryRun=${!!body.dryRun} background=${!!body.background} enrollInAcademicYearId=${body.enrollInAcademicYearId ?? 'none'}`,
+    );
     const context = this.buildContext(tenant, req);
-    return this.studentsService.importStudents(body.students, body.schoolId, context);
+    if (body.dryRun) {
+      return this.studentsService.importStudents(body.students, body.schoolId, context, { dryRun: true });
+    }
+    if (!body.background) {
+      if (body.enrollInAcademicYearId) {
+        throw new BadRequestException({ code: 'IMPORT_ENROLL_NEEDS_BACKGROUND', message: 'Enrolling on import runs as a background job; send background: true' });
+      }
+      return this.studentsService.importStudents(body.students, body.schoolId, context);
+    }
+    const job = await this.studentsService.startGenericImportJob(body.students, body.schoolId, context, body.enrollInAcademicYearId);
+    await this.jobsDispatcher.dispatch(
+      {
+        jobId: job.jobId,
+        jobType: 'generic_import',
+        schoolId: body.schoolId,
+        rows: body.students,
+        enrollInAcademicYearId: body.enrollInAcademicYearId,
+        run: () => this.studentsService.executeGenericImportAsync(job.jobId, body.students, body.schoolId, context, body.enrollInAcademicYearId),
+      },
+      context,
+    );
+    res.status(HttpStatus.ACCEPTED);
+    return {
+      jobId: job.jobId,
+      status: 'queued',
+      totalRows: job.totalRows,
+      schoolId: job.schoolId,
+      ...(job.enrollInAcademicYearId && { enrollInAcademicYearId: job.enrollInAcademicYearId }),
+    };
+  }
+
+  /**
+   * ACAD-6.B06 — a generic import job: GET /academics/students/import/jobs/:jobId?schoolId=
+   * The frontend polls it until `status` is `succeeded` or `failed`; `rowOutcomes` then holds every row's outcome.
+   */
+  @Get('import/jobs/:jobId')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async getGenericImportJob(
+    @Param('jobId') jobId: string,
+    @Query('schoolId') schoolId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<IemisImportJob> {
+    this.logger.log(`GET /academics/students/import/jobs/${jobId}`);
+    if (!schoolId) throw new BadRequestException('schoolId query parameter is required');
+    const context = this.buildContext(tenant, req);
+    return this.iemisImportJobsService.getGeneric(jobId, schoolId, { tenantId: context.tenantId, jwtToken: context.jwtToken });
   }
 
   /**

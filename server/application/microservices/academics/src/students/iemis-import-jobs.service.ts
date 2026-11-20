@@ -22,6 +22,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
+import type { ImportRowResultDto } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { EntityKeyBuilder, GSIKeyBuilder } from '../common/entities/base.entity';
 import {
@@ -47,6 +48,7 @@ export class IemisImportJobsService {
     totalRows: number,
     context: { tenantId: string; userId: string; jwtToken: string },
     enrollInAcademicYearId?: string,
+    importSource?: 'generic',
   ): Promise<IemisImportJob> {
     const jobId = uuid();
     const job = createIemisImportJobEntity(
@@ -56,6 +58,7 @@ export class IemisImportJobsService {
       totalRows,
       { userId: context.userId },
       enrollInAcademicYearId,
+      importSource,
     );
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     await this.dynamoDBClient.putItem(client, job);
@@ -78,6 +81,15 @@ export class IemisImportJobsService {
     );
     if (!job) {
       throw new NotFoundException(`IEMIS import job ${jobId} not found`);
+    }
+    return job;
+  }
+
+  /** ACAD-6.B06 — a generic import job of the school; 404 for another school's job or a register job. */
+  async getGeneric(jobId: string, schoolId: string, context: { tenantId: string; jwtToken: string }): Promise<IemisImportJob> {
+    const job = await this.get(jobId, context);
+    if (job.importSource !== 'generic' || job.schoolId !== schoolId) {
+      throw new NotFoundException({ code: 'IMPORT_JOB_NOT_FOUND', message: `Import job ${jobId} not found`, meta: { jobId } });
     }
     return job;
   }
@@ -118,6 +130,7 @@ export class IemisImportJobsService {
       findings: IemisImportJobFinding[];
       duplicates: IemisImportJobDuplicate[];
       durationMs: number;
+      rowOutcomes?: ImportRowResultDto[];
     },
     context: { tenantId: string; userId: string; jwtToken: string },
   ): Promise<void> {
@@ -131,8 +144,9 @@ export class IemisImportJobsService {
       EntityKeyBuilder.iemisImportJob(jobId),
       'SET #status = :status, studentsCreated = :sc, studentsEnrolled = :se, failed = :f, skipped = :sk, ' +
         'findings = :fnd, findingsTruncated = :ft, duplicates = :dup, duplicatesTruncated = :dt, ' +
-        'completedAt = :now, durationMs = :dur, updatedAt = :now, updatedBy = :by ADD version :one REMOVE gsi15pk, gsi15sk',
+        `completedAt = :now, durationMs = :dur, updatedAt = :now, updatedBy = :by${result.rowOutcomes ? ', rowOutcomes = :rows' : ''} ADD version :one REMOVE gsi15pk, gsi15sk`,
       {
+        ...(result.rowOutcomes && { ':rows': result.rowOutcomes }),
         ':status': 'succeeded',
         ':sc': result.studentsCreated,
         ':se': result.studentsEnrolled,
@@ -168,6 +182,7 @@ export class IemisImportJobsService {
       findings: IemisImportJobFinding[];
       duplicates: IemisImportJobDuplicate[];
       durationMs: number;
+      rowOutcomes?: ImportRowResultDto[];
     },
     context: { tenantId: string; userId: string; jwtToken: string },
   ): Promise<void> {
@@ -181,8 +196,9 @@ export class IemisImportJobsService {
       EntityKeyBuilder.iemisImportJob(jobId),
       'SET #status = :status, studentsCreated = :sc, studentsEnrolled = :se, failed = :f, skipped = :sk, ' +
         'findings = :fnd, findingsTruncated = :ft, duplicates = :dup, duplicatesTruncated = :dt, ' +
-        'completedAt = :now, durationMs = :dur, #err = :err, updatedAt = :now, updatedBy = :by ADD version :one REMOVE gsi15pk, gsi15sk',
+        `completedAt = :now, durationMs = :dur, #err = :err, updatedAt = :now, updatedBy = :by${partial.rowOutcomes ? ', rowOutcomes = :rows' : ''} ADD version :one REMOVE gsi15pk, gsi15sk`,
       {
+        ...(partial.rowOutcomes && { ':rows': partial.rowOutcomes }),
         ':status': 'failed',
         ':sc': partial.studentsCreated,
         ':se': partial.studentsEnrolled,
@@ -229,7 +245,8 @@ export class IemisImportJobsService {
     const limit = Math.min(opts.limit ?? DEFAULT_LIMIT, MAX_LIMIT);
     const offset = opts.cursor ? decodeCursor(opts.cursor) : 0;
 
-    const filterParts = ['schoolId = :schoolId'];
+    // ACAD-6.B06 — generic import jobs share the row type; this list is the register's.
+    const filterParts = ['schoolId = :schoolId', 'attribute_not_exists(importSource)'];
     const attrValues: Record<string, any> = { ':schoolId': schoolId };
     if (opts.since) {
       filterParts.push('createdAt >= :since');

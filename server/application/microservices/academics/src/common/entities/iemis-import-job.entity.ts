@@ -19,6 +19,7 @@
  * re-run a dryRun to download the full CSV.
  */
 
+import type { ImportRowResultDto } from '@aibrains/shared-types';
 import {
   BaseEntity,
   EntityKeyBuilder,
@@ -83,6 +84,11 @@ export interface IemisImportJob extends BaseEntity {
   /** Error summary on terminal=failed. Single string, no stack trace
    *  (privacy + not useful to operators). */
   error?: string;
+
+  /** ACAD-6.B06 — a generic import job (`POST /academics/students/import`); absent on register (IEMIS) jobs. */
+  importSource?: 'generic';
+  /** ACAD-6.B06 — a generic job's outcome for every row (at most 1000). */
+  rowOutcomes?: ImportRowResultDto[];
 }
 
 const FINDINGS_CAP = 500;
@@ -118,6 +124,7 @@ export function createIemisImportJobEntity(
   totalRows: number,
   context: { userId: string },
   enrollInAcademicYearId?: string,
+  importSource?: 'generic',
 ): IemisImportJob {
   const now = new Date().toISOString();
   return {
@@ -129,6 +136,7 @@ export function createIemisImportJobEntity(
     status: 'queued',
     totalRows,
     enrollInAcademicYearId,
+    ...(importSource && { importSource }),
     studentsCreated: 0,
     studentsEnrolled: 0,
     failed: 0,
