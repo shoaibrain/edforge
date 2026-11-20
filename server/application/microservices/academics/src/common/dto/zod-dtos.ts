@@ -96,6 +96,8 @@ import {
   updateEnrollmentStatusSchema,
   withdrawStudentSchema,
   reEnrollStudentSchema,
+  linkSharedContactSchema,
+  updateSharedContactSchema,
   movementsQuerySchema,
   admissionSchema,
   transferStudentSchema,
@@ -300,6 +302,8 @@ export class UpdateEnrollmentDtoZ extends createZodDto(updateEnrollmentSchema) {
 export class UpdateEnrollmentStatusDtoZ extends createZodDto(updateEnrollmentStatusSchema) {}
 export class WithdrawStudentDtoZ extends createZodDto(withdrawStudentSchema) {}
 export class ReEnrollStudentDtoZ extends createZodDto(reEnrollStudentSchema) {}
+export class LinkSharedContactDtoZ extends createZodDto(linkSharedContactSchema) {}
+export class UpdateSharedContactDtoZ extends createZodDto(updateSharedContactSchema) {}
 export class MovementsQueryDtoZ extends createZodDto(movementsQuerySchema) {}
 export class AdmissionDtoZ extends createZodDto(admissionSchema) {}
 export class TransferStudentDtoZ extends createZodDto(transferStudentSchema) {}

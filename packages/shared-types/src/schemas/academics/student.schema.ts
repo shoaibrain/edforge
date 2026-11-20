@@ -176,6 +176,8 @@ export type GuardianLinkStatus = z.infer<typeof guardianLinkStatusSchema>;
 export const guardianResponseSchema = guardianSchema.extend({
   linkStatus: guardianLinkStatusSchema.optional(),
   linkFailureCode: z.string().optional(),
+  /** ACAD-6.B02 — set when this guardian is linked with siblings' guardians as one person (`shared-contact.schema`). */
+  contactUniqueId: z.string().optional(),
 });
 export type GuardianResponseDto = z.infer<typeof guardianResponseSchema>;
 

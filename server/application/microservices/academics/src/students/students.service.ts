@@ -1062,6 +1062,7 @@ export class StudentsService {
               isPrimary: g.isPrimary ?? i === 0,
               hasPortalAccess: stored?.hasPortalAccess ?? false,
               ...(stored?.userId ? { userId: stored.userId } : {}),
+              ...(stored?.contactUniqueId ? { contactUniqueId: stored.contactUniqueId } : {}),
             };
             if (portalIntent) merged.portalIntent = true;
             else delete merged.portalIntent;

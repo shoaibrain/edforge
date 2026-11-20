@@ -37,6 +37,8 @@ import { AdmissionsController } from './admissions.controller';
 import { AdmissionsService } from './admissions.service';
 import { StudentMergeService } from './student-merge.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { SharedContactsService } from './shared-contacts';
+import { SharedContactsController } from './shared-contacts.controller';
 
 @Module({
   imports: [
@@ -47,7 +49,7 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
     forwardRef(() => SectionsModule),
     forwardRef(() => GradesModule),
   ],
-  controllers: [StudentsController, StudentTimelineController, GuardianDirectoryController, AdmissionsController],
+  controllers: [StudentsController, StudentTimelineController, GuardianDirectoryController, AdmissionsController, SharedContactsController],
   providers: [
     StudentsService,
     StudentIdService,
@@ -70,6 +72,8 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
     AcademicAuditService,
     // ACAD-5.B06 — merge two records of one child.
     StudentMergeService,
+    // ACAD-6.B02 — one guardian shared by siblings.
+    SharedContactsService,
   ],
   exports: [StudentsService, StudentIdService, IemisImportJobsService, StudentTimelineService, IemisImportStagingService, AcademicsJobsDispatcherService],
 })

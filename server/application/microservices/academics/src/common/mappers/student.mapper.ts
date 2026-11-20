@@ -409,6 +409,7 @@ function mapGuardianEntityToDto(entity: EntityGuardian, all: EntityGuardian[]): 
     occupation: entity.occupation,
     ...(entity.contactRestricted && { contactRestricted: true }),
     ...guardianRoleFields(entity, all),
+    ...(entity.contactUniqueId && { contactUniqueId: entity.contactUniqueId }),
     ...guardianLinkFields(entity),
   };
 }
@@ -447,6 +448,7 @@ function mapGuardianEntityToListItem(entity: EntityGuardian, all: EntityGuardian
     canPickup: entity.canPickup,
     hasPhone: hasPhoneNumber(entity.phone) || hasPhoneNumber(entity.alternatePhone),
     ...guardianRoleFields(entity, all),
+    ...(entity.contactUniqueId && { contactUniqueId: entity.contactUniqueId }),
     ...guardianLinkFields(entity),
   };
 }
