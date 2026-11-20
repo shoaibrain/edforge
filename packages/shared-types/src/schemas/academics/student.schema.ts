@@ -453,6 +453,17 @@ export type StudentListItemLimitedDto = z.infer<typeof studentListItemLimitedSch
 export const studentListResponseSchema = createPaginatedResponseSchema(studentListItemSchema);
 export type StudentListResponseDto = z.infer<typeof studentListResponseSchema>;
 
+/**
+ * ACAD-5.B01 — `GET /academics/students?sort=`. The whole filtered roster is
+ * ordered before it is paged: `name` is surname, given name, then id; `grade`
+ * follows the grade order (unknown codes last), then name; `enrollmentDate`
+ * is oldest first (none last), then name. A sorted or `total=true` list
+ * carries `total`, and its cursor is valid only for the same sort and filters.
+ */
+export const STUDENT_LIST_SORTS = ['name', 'grade', 'enrollmentDate'] as const;
+export const studentListSortSchema = z.enum(STUDENT_LIST_SORTS);
+export type StudentListSort = z.infer<typeof studentListSortSchema>;
+
 // ============================================
 // Student Search/Filter Schema
 // ============================================
