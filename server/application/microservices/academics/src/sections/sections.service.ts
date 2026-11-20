@@ -20,7 +20,6 @@ import {
   Injectable,
   Logger,
   NotFoundException,
-  ConflictException,
   BadRequestException,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
@@ -42,11 +41,14 @@ import {
   CreateSectionDto,
   UpdateSectionDto,
   SectionResponseDto,
+  sectionMeetings,
   validateScheduleSlot,
 } from '@aibrains/shared-types';
-import type { SchoolHoursConfig } from '@aibrains/shared-types';
+import type { SchoolHoursConfig, SectionRuleIssue } from '@aibrains/shared-types';
 import { sectionEntityToDto } from '../common/mappers/section.mapper';
 import { DataScopeService } from '../common/services/data-scope.service';
+import { SectionRulesService, effectiveDateIssue, sectionRuleException, todayIso } from './section-rules.service';
+import { applyMeetingChange, applyStaffChange, currentStaff, meetingIssues, resolveStaff, teacherIdsOf } from './section-staff';
 
 @Injectable()
 export class SectionsService {
@@ -57,6 +59,7 @@ export class SectionsService {
     private readonly eventsService: AcademicsEventsService,
     private readonly identityClient: IdentityClientService,
     private readonly dataScopeService: DataScopeService,
+    private readonly sectionRules: SectionRulesService,
   ) {}
 
   /**
@@ -81,6 +84,13 @@ export class SectionsService {
     if (!dto.courseId) {
       throw new BadRequestException('courseId is required');
     }
+
+    const resolvedStaff = resolveStaff(dto);
+    const newInputIssues: SectionRuleIssue[] = [...resolvedStaff.issues];
+    if (dto.meetings) {
+      newInputIssues.push(...meetingIssues(dto.meetings, await this.sectionRules.schoolDays(dto.schoolId, context)));
+    }
+    if (newInputIssues.length === 0 && dto.staff) dto.coTeacherIds = teacherIdsOf(resolvedStaff.staff).coTeacherIds;
 
     // Validate course exists and is active
     const course = await this.dynamoDBClient.getItem<Course>(
@@ -199,10 +209,16 @@ export class SectionsService {
       }
     }
 
-    // Check for duplicate section number within the course
-    await this.assertSectionNumberUnique(
-      client, context.tenantId, dto.schoolId, dto.courseId, dto.sectionNumber,
-    );
+    await this.sectionRules.assertSave(client, context, dto.schoolId, {
+      courseId: dto.courseId,
+      academicYearId: dto.academicYearId,
+      termId: dto.termId,
+      sectionNumber: dto.sectionNumber,
+      staff: resolvedStaff.staff,
+      locationId: dto.locationId,
+      meetings: dto.meetings ?? (dto.classPeriodId ? (await this.sectionRules.schoolDays(dto.schoolId, context))
+        .map((dayOfWeek) => ({ dayOfWeek, classPeriodId: dto.classPeriodId as string })) : []),
+    }, newInputIssues, resolvedStaff.legacyDuplicates, 'sections.create');
 
     const now = new Date().toISOString();
     const sectionId = uuid();
@@ -231,6 +247,10 @@ export class SectionsService {
         locationRoomNumber,
         courseOfferingId: dto.courseOfferingId,
         maxEnrollment: dto.maxEnrollment,
+        ...(dto.staff && { staff: resolvedStaff.staff }),
+        ...(dto.meetings && { meetings: dto.meetings }),
+        ...(dto.educationalEnvironment && { educationalEnvironment: dto.educationalEnvironment }),
+        ...(dto.instructionLanguage && { instructionLanguage: dto.instructionLanguage }),
         currentEnrollment: 0,
         isActive: true,
         createdAt: now,
@@ -487,6 +507,27 @@ export class SectionsService {
       throw new NotFoundException(`Section ${sectionId} not found`);
     }
 
+    const effectiveDate = dto.effectiveDate ?? todayIso();
+    const storedStaff = currentStaff(existing);
+    const resolvedStaff = resolveStaff(dto, storedStaff);
+    const newInputIssues: SectionRuleIssue[] = [...resolvedStaff.issues, ...effectiveDateIssue(dto.effectiveDate)];
+    if (dto.meetings) {
+      newInputIssues.push(...meetingIssues(dto.meetings, await this.sectionRules.schoolDays(schoolId, context)));
+    }
+    if (newInputIssues.length) throw sectionRuleException(newInputIssues[0]);
+    const staffChange = applyStaffChange(storedStaff, resolvedStaff.staff, existing.staffHistory ?? [], effectiveDate);
+    const meetingChange = applyMeetingChange(existing, dto, effectiveDate);
+    const nextTeachers = teacherIdsOf(staffChange.staff);
+    if (staffChange.changed) dto.primaryTeacherId = nextTeachers.primaryTeacherId;
+    if (dto.staff) {
+      const added = staffChange.staff.filter((s) => !storedStaff.some((o) => o.staffId === s.staffId));
+      const identityCtx = { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId };
+      const found = await Promise.all(added.map((s) => this.identityClient.validateStaffExists(s.staffId, identityCtx)));
+      const missing = added.find((_, i) => !found[i]);
+      if (missing) throw new NotFoundException(`Staff member ${missing.staffId} not found`);
+    }
+    const timetableTouched = staffChange.changed || meetingChange.changed || (dto.locationId !== undefined && dto.locationId !== existing.locationId);
+
     // Resolve teacher name if teacher changed
     let newTeacherName: string | undefined;
     if (dto.primaryTeacherId && dto.primaryTeacherId !== existing.primaryTeacherId) {
@@ -534,13 +575,19 @@ export class SectionsService {
       }
     }
 
-    // Check uniqueness if section number changed (keyed under the section's course).
-    if (dto.sectionNumber && dto.sectionNumber !== existing.sectionNumber && existing.courseId) {
-      await this.assertSectionNumberUnique(
-        client, context.tenantId, schoolId,
-        existing.courseId,
-        dto.sectionNumber,
-      );
+    const numberChanged = !!dto.sectionNumber && dto.sectionNumber !== existing.sectionNumber;
+    if (numberChanged || timetableTouched) {
+      const schoolDays = timetableTouched ? await this.sectionRules.schoolDays(schoolId, context) : [];
+      await this.sectionRules.assertSave(client, context, schoolId, {
+        sectionId,
+        courseId: existing.courseId,
+        academicYearId: existing.academicYearId,
+        termId: dto.termId ?? existing.termId,
+        sectionNumber: numberChanged ? dto.sectionNumber : undefined,
+        staff: staffChange.staff,
+        locationId: dto.locationId ?? existing.locationId,
+        meetings: timetableTouched ? sectionMeetings(meetingChange, schoolDays) : [],
+      }, [], resolvedStaff.legacyDuplicates, 'sections.update');
     }
 
     // Capacity can't shrink below the students already assigned.
@@ -566,14 +613,13 @@ export class SectionsService {
     const updateableFields: Array<{ key: keyof UpdateSectionDto; reserved?: boolean }> = [
       { key: 'sectionNumber' },
       { key: 'sectionName' },
-      { key: 'primaryTeacherId' },
-      { key: 'coTeacherIds' },
       { key: 'roomId' },
       { key: 'locationId' },
-      { key: 'classPeriodId' },
       { key: 'courseOfferingId' },
       { key: 'maxEnrollment' },
       { key: 'termId' },
+      { key: 'educationalEnvironment' },
+      { key: 'instructionLanguage' },
     ];
 
     for (const field of updateableFields) {
@@ -582,6 +628,28 @@ export class SectionsService {
         const attrName = field.key as string;
         updateParts.push(`${attrName} = :${attrName}`);
         expressionValues[`:${attrName}`] = value;
+      }
+    }
+
+    if (staffChange.changed) {
+      Object.assign(expressionValues, {
+        ':staff': staffChange.staff,
+        ':staffHistory': staffChange.staffHistory,
+        ':primaryTeacherId': nextTeachers.primaryTeacherId,
+        ':coTeacherIds': nextTeachers.coTeacherIds,
+      });
+      updateParts.push('staff = :staff', 'staffHistory = :staffHistory', 'primaryTeacherId = :primaryTeacherId', 'coTeacherIds = :coTeacherIds');
+    }
+    if (meetingChange.changed) {
+      Object.assign(expressionValues, {
+        ':meetings': meetingChange.meetings,
+        ':meetingsBeginDate': meetingChange.meetingsBeginDate,
+        ':meetingHistory': meetingChange.meetingHistory,
+      });
+      updateParts.push('meetings = :meetings', 'meetingsBeginDate = :meetingsBeginDate', 'meetingHistory = :meetingHistory');
+      if (meetingChange.classPeriodId !== undefined) {
+        expressionValues[':classPeriodId'] = meetingChange.classPeriodId;
+        updateParts.push('classPeriodId = :classPeriodId');
       }
     }
 
@@ -687,35 +755,6 @@ export class SectionsService {
       existing.courseId,
       schoolId,
     ).catch(err => this.logger.error('Failed to publish SectionDeleted event', err));
-  }
-
-  /**
-   * Assert section number is unique within a course
-   */
-  private async assertSectionNumberUnique(
-    client: any,
-    tenantId: string,
-    schoolId: string,
-    courseId: string,
-    sectionNumber: string,
-  ): Promise<void> {
-    const result = await this.dynamoDBClient.queryGSI<CourseSection>(
-      client,
-      'GSI1',
-      GSIKeyBuilder.schoolScope(tenantId, schoolId),
-      `SECTION#${courseId}#${sectionNumber}`,
-      'begins_with',
-      undefined,
-      undefined,
-      undefined,
-      1,
-    );
-
-    if (result.items.length > 0) {
-      throw new ConflictException(
-        `Section number '${sectionNumber}' already exists for this course`,
-      );
-    }
   }
 
   /**

@@ -10,6 +10,13 @@
  * - GSI1SK: COURSE#{departmentId}#{courseName}
  */
 
+import type {
+  EducationalEnvironment,
+  SectionMeeting,
+  SectionMeetingHistory,
+  SectionStaffAssignment,
+  SectionStaffHistory,
+} from '@aibrains/shared-types';
 import {
   BaseEntity,
   EntityKeyBuilder,
@@ -192,6 +199,16 @@ export interface CourseSection extends BaseEntity {
   // Denormalized master schedule info
   periodName?: string;
   locationRoomNumber?: string;
+
+  // ACAD-3.B09: weekly meetings (empty → classPeriodId on every school day),
+  // StaffSectionAssociations with positions, and their dated history.
+  meetings?: SectionMeeting[];
+  meetingsBeginDate?: string;
+  meetingHistory?: SectionMeetingHistory[];
+  staff?: SectionStaffAssignment[];
+  staffHistory?: SectionStaffHistory[];
+  educationalEnvironment?: EducationalEnvironment;
+  instructionLanguage?: string;
 
   // Enrollment
   maxEnrollment: number;

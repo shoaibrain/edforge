@@ -1008,6 +1008,23 @@ export class IdentityClientService {
     }
   }
 
+  /** A school's class periods in order (ACAD-3.B09 availability). */
+  async listClassPeriods(schoolId: string, context: RequestContext): Promise<ClassPeriodResponse[]> {
+    try {
+      const response = await this.httpClient.get<{ items: ClassPeriodResponse[] }>(
+        `${this.identityServiceUrl}/schools/${schoolId}/class-periods`,
+        {},
+        context,
+      );
+      return response.data.items ?? [];
+    } catch (error) {
+      if ((error as { response?: { status?: number } }).response?.status === 404) {
+        return [];
+      }
+      this.handleError(error, 'listClassPeriods', schoolId);
+    }
+  }
+
   /**
    * Get location by ID
    */

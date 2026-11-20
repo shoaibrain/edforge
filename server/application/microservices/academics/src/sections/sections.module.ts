@@ -9,11 +9,13 @@ import { Module } from '@nestjs/common';
 import { SectionsController } from './sections.controller';
 import { SectionsService } from './sections.service';
 import { SectionEnrollmentService } from './section-enrollment.service';
+import { SectionRulesService } from './section-rules.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
 import { HttpClientModule } from '@app/http-client';
 import { AuthModule } from '@app/auth';
 
@@ -23,11 +25,13 @@ import { AuthModule } from '@app/auth';
   providers: [
     SectionsService,
     SectionEnrollmentService,
+    SectionRulesService,
     DynamoDBClientService,
     AcademicsEventsService,
     IdentityClientService,
     DataScopeService,
     PermissionGuard,
+    AcademicAggregatesStaffOnlyGuard,
   ],
   exports: [SectionsService, SectionEnrollmentService],
 })
