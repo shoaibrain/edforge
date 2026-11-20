@@ -52,6 +52,10 @@ describe('monthly report by school-calendar month (DynamoDB Local, ACAD-7.B06)',
         createdAt: 'x', updatedAt: 'x', createdBy: 's', updatedBy: 's', version: 1,
       } as any) as unknown as Record<string, unknown>;
     }));
+    // Reporting IDs for even students (ACAD-7.B03).
+    await putAll(Array.from({ length: 350 }, (_, k) => ({
+      tenantId, entityKey: `STUDENT#${id(2 * k)}`, entityType: 'STUDENT', studentId: id(2 * k), emisStudentId: `EMIS-${2 * k}`,
+    })));
     // One register classroom with students, recorded on every school day of Kartik but 2026-11-10.
     const sectionId = 'cccccccc-0000-4000-8000-000000000001';
     await putAll([
@@ -79,7 +83,7 @@ describe('monthly report by school-calendar month (DynamoDB Local, ACAD-7.B06)',
       listCalendarDates: async () => ({ items: [], hasMore: false }),
     } as any, { getArchetype: async () => 'PABSON' } as any);
     const scope = { resolveScope: async () => ({ type: 'school' }), isSectionInScope: () => true, filterByStudentScope: (_s: unknown, rows: unknown[]) => rows } as any;
-    report = new MonthlyReportService(ddb, scope, calendar);
+    report = new MonthlyReportService(ddb, scope, calendar, { getArchetype: async () => 'PABSON' } as any);
   });
 
   afterAll(async () => {
@@ -96,7 +100,13 @@ describe('monthly report by school-calendar month (DynamoDB Local, ACAD-7.B06)',
     const out = await report.report(schoolId, { academicYearId: yearId, calendarMonth: '2083-07' }, ctx);
     expect(out).toMatchObject({ calendarSystem: 'bikram_sambat', calendarMonth: '2083-07', startDate: '2026-10-17', endDate: '2026-11-15', rowCount: 699 });
     const three = out.rows.find((r) => r.studentId === id(3));
-    expect(three).toEqual({ studentId: id(3), studentName: 'Student 3', gradeLevel: 'LKG', presentDays: 1, absentDays: 1, excusedDays: 0, totalSchoolDays: 2, schoolDays: 25 });
+    expect(three).toEqual({
+      studentId: id(3), studentName: 'Student 3', gradeLevel: 'LKG', presentDays: 1, absentDays: 1, excusedDays: 0, totalSchoolDays: 2, schoolDays: 25,
+      reportingId: '', reportingGradeLevel: 'PPC',
+    });
+    expect(out.rows.find((r) => r.studentId === id(4))).toMatchObject({ reportingId: 'EMIS-4', gradeLevel: '5', reportingGradeLevel: '5' });
+    // 699 rows: the 350 odd students have no reporting ID (student 6, even, is the test record and has no row).
+    expect(out).toMatchObject({ reportingIdMissingCount: 350, reportingGradeUnmappedCount: 0 });
     expect(out.rows.every((r) => r.totalSchoolDays === 2)).toBe(true);
   });
 

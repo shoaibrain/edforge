@@ -22,6 +22,15 @@ export const monthlyAttendanceReportRowSchema = z.object({
    * date, to the exit date). The denominator, not the recorded days.
    */
   schoolDays: z.number().int().min(0),
+  /** ACAD-7.B03 (#1250.3): the student's reporting (EMIS) ID; '' when the school has not recorded it. */
+  reportingId: z.string(),
+  /**
+   * The reporting body's grade beside the school's own `gradeLevel` (the
+   * canonical projection, applied here at the reporting boundary). Present
+   * only when the school's archetype reports to a body; '' when the school's
+   * grade does not map.
+   */
+  reportingGradeLevel: z.string().optional(),
 });
 export type MonthlyAttendanceReportRowDto = z.infer<typeof monthlyAttendanceReportRowSchema>;
 
@@ -42,6 +51,10 @@ export const monthlyAttendanceReportResponseSchema = z.object({
   missingClassroomDays: z.array(z.object({ date: z.string(), sectionIds: z.array(z.string()) })),
   /** Associations marked as test records, left out of the rows (ACAD-5.B07). */
   excludedTestRecords: z.number().int().min(0),
+  /** Rows whose `reportingId` is blank. */
+  reportingIdMissingCount: z.number().int().min(0),
+  /** Rows whose school grade has no reporting-body grade (only with `reportingGradeLevel`). */
+  reportingGradeUnmappedCount: z.number().int().min(0),
   rowCount: z.number().int().min(0),
   rows: z.array(monthlyAttendanceReportRowSchema),
 });

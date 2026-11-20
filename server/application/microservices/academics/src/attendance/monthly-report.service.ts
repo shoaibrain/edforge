@@ -1,12 +1,15 @@
 import { BadRequestException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { decodeKey, flag, queryEveryPage } from '@app/common-utils';
-import type { MonthlyAttendanceReportResponseDto, MonthlyAttendanceReportRowDto } from '@aibrains/shared-types';
+import { getArchetypeDefaults, schoolGradeToCanonical, type MonthlyAttendanceReportResponseDto, type MonthlyAttendanceReportRowDto } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService, type DataScope } from '../common/services/data-scope.service';
 import { meetsOn, registerDue } from '../common/school-calendar';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
-import { GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
+import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
+import { resolveArchetypeOrDegrade } from '../common/services/resolve-archetype';
+import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
+import type { Student } from '../common/entities/student.entity';
 import type { Enrollment } from '../common/entities/enrollment.entity';
 import type { SchoolAttendance } from '../common/entities/school-attendance.entity';
 import type { SectionAttendance } from '../common/entities/section-attendance.entity';
@@ -27,6 +30,11 @@ const DATE_READ_BATCH = 10;
  * not the days someone recorded. Test records (ACAD-5.B07) are left out.
  * `missingClassroomDays` lists the classrooms due to register (POL-A5, see
  * registerDue) that recorded nobody on an instructional day.
+ *
+ * ACAD-7.B03 (#1250.3) — each row carries the student's reporting ID (blank
+ * when missing, counted) and, when the archetype reports to a body, that
+ * body's grade beside the school's own (schoolGradeToCanonical, applied only
+ * here at the reporting boundary).
  */
 @Injectable()
 export class MonthlyReportService {
@@ -36,6 +44,7 @@ export class MonthlyReportService {
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly dataScopeService: DataScopeService,
     private readonly schoolCalendar: SchoolCalendarService,
+    private readonly tenantMetadataReader: TenantMetadataReaderService,
   ) {}
 
   async report(
@@ -72,8 +81,9 @@ export class MonthlyReportService {
       spans.set(e.studentId, [...(spans.get(e.studentId) ?? []), span(e)]);
       if (overlaps(e)) members.add(e.studentId);
     }
-    const blank = (studentId: string): MonthlyAttendanceReportRowDto => ({ studentId, presentDays: 0, absentDays: 0, excusedDays: 0, totalSchoolDays: 0, schoolDays: 0 });
-    const byStudent = new Map<string, MonthlyAttendanceReportRowDto>();
+    type Counts = Omit<MonthlyAttendanceReportRowDto, 'reportingId' | 'reportingGradeLevel'>;
+    const blank = (studentId: string): Counts => ({ studentId, presentDays: 0, absentDays: 0, excusedDays: 0, totalSchoolDays: 0, schoolDays: 0 });
+    const byStudent = new Map<string, Counts>();
     for (const studentId of members) byStudent.set(studentId, blank(studentId));
     for (const e of enrollments) if (e.studentName && byStudent.has(e.studentId)) byStudent.get(e.studentId)!.studentName = e.studentName;
     for (const r of records) {
@@ -92,8 +102,20 @@ export class MonthlyReportService {
       const own = spans.get(row.studentId);
       row.schoolDays = instructional.filter((d) => !own || own.some((s) => s.from <= d.date && d.date <= s.to)).length;
     }
-    const rows = this.dataScopeService.filterByStudentScope(scope, [...byStudent.values()])
-      .map((r) => ({ ...r, ...(grade.has(r.studentId) && { gradeLevel: grade.get(r.studentId) }) }));
+    const scoped = this.dataScopeService.filterByStudentScope(scope, [...byStudent.values()]);
+    const [reportingIds, projectsGrades] = await Promise.all([
+      this.reportingIds(client, context.tenantId, scoped.map((r) => r.studentId)),
+      this.reportsToBody(context.tenantId),
+    ]);
+    const rows = scoped.map((r) => {
+      const gradeLevel = grade.get(r.studentId);
+      return {
+        ...r,
+        ...(gradeLevel && { gradeLevel }),
+        reportingId: reportingIds.get(r.studentId) ?? '',
+        ...(projectsGrades && { reportingGradeLevel: schoolGradeToCanonical(gradeLevel) }),
+      };
+    });
     this.logger.log(`monthly report school=${schoolId} month=${query.calendarMonth} rows=${rows.length} records=${records.length}`);
     return {
       schoolId,
@@ -107,6 +129,8 @@ export class MonthlyReportService {
       schoolDays: instructional.length,
       missingClassroomDays,
       excludedTestRecords: testStudents.size,
+      reportingIdMissingCount: rows.filter((r) => !r.reportingId).length,
+      reportingGradeUnmappedCount: rows.filter((r) => r.reportingGradeLevel === '').length,
       rowCount: rows.length,
       rows,
     };
@@ -176,6 +200,24 @@ export class MonthlyReportService {
       throw new ServiceUnavailableException({ code: 'MONTHLY_REPORT_INCOMPLETE', message: 'Some days of the month could not be read. Retry.', meta: { dates: unreadable.sort() } });
     }
     return out;
+  }
+
+  /** Each student's recorded reporting (EMIS) ID. */
+  private async reportingIds(client: DynamoDBDocumentClient, tenantId: string, studentIds: string[]): Promise<Map<string, string>> {
+    if (studentIds.length === 0) return new Map();
+    const students = await this.dynamoDBClient.batchGetItems<Student>(client, studentIds.map((id) => ({ tenantId, entityKey: EntityKeyBuilder.student(id) })));
+    return new Map(students.filter((s) => s.emisStudentId).map((s) => [s.studentId, s.emisStudentId as string]));
+  }
+
+  /** The archetype has a reporting body (compliance forms), so rows carry its grade. */
+  private async reportsToBody(tenantId: string): Promise<boolean> {
+    const archetype = await resolveArchetypeOrDegrade(this.tenantMetadataReader, tenantId, this.logger, 'monthly report leaves out the reporting grade');
+    if (!archetype) return false;
+    try {
+      return getArchetypeDefaults(archetype).complianceForms.length > 0;
+    } catch {
+      return false;
+    }
   }
 
   private yearEnrollments(client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, academicYearId: string): Promise<Enrollment[]> {

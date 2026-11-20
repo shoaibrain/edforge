@@ -31,6 +31,8 @@ const tenantClients = new TenantClientCache((credentials) =>
   )
 );
 
+const BATCH_GET_ATTEMPTS = 5;
+
 @Injectable()
 export class DynamoDBClientService implements OnApplicationShutdown {
   private readonly logger = new Logger(DynamoDBClientService.name);
@@ -566,15 +568,24 @@ export class DynamoDBClientService implements OnApplicationShutdown {
     try {
       const results: T[] = [];
       for (const chunk of chunks) {
-        const result = await client.send(new BatchGetCommand({
-          RequestItems: {
-            [this.tableName]: {
-              Keys: chunk,
+        // UnprocessedKeys (throttling, the 16 MB cap) are retried; a key still
+        // unread after the last attempt fails the call instead of reading as absent.
+        let pending: Array<Record<string, unknown>> = chunk;
+        for (let attempt = 0; pending.length > 0; attempt++) {
+          if (attempt === BATCH_GET_ATTEMPTS) {
+            throw new Error(`batchGetItems: ${pending.length} keys still unprocessed after ${BATCH_GET_ATTEMPTS} attempts`);
+          }
+          if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 50 * 2 ** attempt));
+          const result = await client.send(new BatchGetCommand({
+            RequestItems: {
+              [this.tableName]: {
+                Keys: pending,
+              },
             },
-          },
-        }));
-
-        results.push(...((result.Responses?.[this.tableName] || []) as T[]));
+          }));
+          results.push(...((result.Responses?.[this.tableName] || []) as T[]));
+          pending = (result.UnprocessedKeys?.[this.tableName]?.Keys ?? []) as Array<Record<string, unknown>>;
+        }
       }
 
       this.logger.debug(`batchGetItems: ${keys.length} keys requested, ${results.length} items returned (${chunks.length} chunks) ${Date.now() - start}ms`);
