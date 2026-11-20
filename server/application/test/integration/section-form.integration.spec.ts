@@ -26,6 +26,7 @@ import { SectionsService } from '../../microservices/academics/src/sections/sect
 import { SectionEnrollmentService } from '../../microservices/academics/src/sections/section-enrollment.service';
 import { SectionRulesService } from '../../microservices/academics/src/sections/section-rules.service';
 import { SectionLifecycleService } from '../../microservices/academics/src/sections/section-lifecycle.service';
+import { SectionRosterPdfService } from '../../microservices/academics/src/sections/section-roster-pdf.service';
 import { createCourseEntity, createSectionEntity } from '../../microservices/academics/src/common/entities/course.entity';
 import { EntityKeyBuilder } from '../../microservices/academics/src/common/entities/base.entity';
 import { createCoreTable, deleteCoreTable, documentClient, localDynamoDB, uniqueTableName } from './core/tables';
@@ -84,7 +85,7 @@ describe('classroom form backend (DynamoDB Local, ACAD-3.B09)', () => {
     const module = await Test.createTestingModule({
       controllers: [SectionsController],
       providers: [
-        SectionsService, SectionRulesService, SectionEnrollmentService, SectionLifecycleService, AcademicAuditService,
+        SectionsService, SectionRulesService, SectionEnrollmentService, SectionLifecycleService, SectionRosterPdfService, AcademicAuditService,
         { provide: DynamoDBClientService, useValue: ddb },
         { provide: AcademicsEventsService, useValue: { publishSectionCreated: async () => undefined, publishSectionUpdated: async () => undefined } },
         { provide: IdentityClientService, useValue: identity },

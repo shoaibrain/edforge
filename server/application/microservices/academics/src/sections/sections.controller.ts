@@ -38,11 +38,12 @@ import {
   UseGuards,
   UseInterceptors,
   Req,
+  Res,
   HttpCode,
   HttpStatus,
   Logger,
 } from '@nestjs/common';
-import { Request } from 'express';
+import { Request, Response } from 'express';
 import { SectionsService } from './sections.service';
 import { SectionEnrollmentService } from './section-enrollment.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
@@ -61,6 +62,7 @@ import {
   CloseSectionDtoZ,
   ReopenSectionDtoZ,
   SectionEligibleStudentsQueryDtoZ,
+  SectionRosterPdfQueryDtoZ,
   DropStudentFromSectionDtoZ,
   MoveStudentBetweenSectionsDtoZ,
   CreateSectionDtoZ,
@@ -71,6 +73,7 @@ import {
 } from '../common/dto/zod-dtos';
 import { SectionRulesService } from './section-rules.service';
 import { SectionLifecycleService } from './section-lifecycle.service';
+import { SectionRosterPdfService } from './section-roster-pdf.service';
 import { RequestContext } from '../common/entities';
 
 interface SectionListResponseDto {
@@ -90,6 +93,7 @@ export class SectionsController {
     private readonly enrollmentService: SectionEnrollmentService,
     private readonly sectionRules: SectionRulesService,
     private readonly lifecycle: SectionLifecycleService,
+    private readonly rosterPdf: SectionRosterPdfService,
   ) {}
 
   /**
@@ -384,6 +388,33 @@ export class SectionsController {
   ): Promise<SectionEligibleStudentsResponseDto> {
     this.logger.log(`GET /academics/sections/${sectionId}/eligible-students — schoolId=${query.schoolId} search=${query.search ? '[provided]' : '[none]'}`);
     return this.enrollmentService.eligibleStudents(sectionId, query.schoolId, query.search, this.buildContext(tenant, req));
+  }
+
+  /**
+   * The class list as a PDF on the school letterhead (ACAD-3.B05).
+   * GET /academics/sections/:id/roster.pdf?schoolId&include=studentId,grade&order=name|studentId|grade&students=<ids>
+   * The client sends `Accept: application/pdf`: API Gateway decodes a Lambda
+   * proxy's base64 body only for a binary media type the request accepts.
+   */
+  @Get(':id/roster.pdf')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'view' })
+  async getRosterPdf(
+    @Param('id') sectionId: string,
+    @Query() query: SectionRosterPdfQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    this.logger.log(`GET /academics/sections/${sectionId}/roster.pdf — schoolId=${query.schoolId} order=${query.order}`);
+    const { buffer, fileName } = await this.rosterPdf.render(sectionId, query, this.buildContext(tenant, req));
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `inline; filename="${encodeURIComponent(fileName)}"`,
+      'Content-Length': String(buffer.length),
+      'Cache-Control': 'private, no-store',
+    });
+    res.send(buffer);
   }
 
   /**

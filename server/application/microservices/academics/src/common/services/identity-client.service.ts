@@ -122,6 +122,19 @@ export interface ClassPeriodResponse {
   endTime: string;
 }
 
+/** Identity's `GET /schools/:schoolId/branding` (the fields printed documents use). */
+export interface SchoolBrandingFetchResponse {
+  branding: {
+    formalName?: string;
+    addressLines?: string[];
+    phone?: string;
+    email?: string;
+    tagline?: string;
+    colorPalette?: { primary: string; accent: string };
+  } | null;
+  urls?: { logo?: string };
+}
+
 /**
  * Location response from Identity Service
  */
@@ -1006,6 +1019,19 @@ export class IdentityClientService {
       }
       this.handleError(error, 'getClassPeriod', periodId);
     }
+  }
+
+  /**
+   * A school's branding and short-lived asset URLs, for printed documents
+   * (ACAD-3.B05). Same identity route finance's invoices and receipts use.
+   */
+  async getBranding(schoolId: string, context: RequestContext): Promise<SchoolBrandingFetchResponse> {
+    const response = await this.httpClient.get<SchoolBrandingFetchResponse>(
+      `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/branding`,
+      {},
+      context,
+    );
+    return response.data;
   }
 
   /** A school's class periods in order (ACAD-3.B09 availability). */

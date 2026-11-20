@@ -87,3 +87,11 @@ describe('eligible students needs scheduling:edit, like the enroll it prepares (
     });
   });
 });
+
+describe('the class list PDF needs scheduling:view, like the roster (ACAD-3.B05)', () => {
+  it('GET /academics/sections/:id/roster.pdf', async () => {
+    const route = (handler: (...args: never[]) => unknown) => ({ controller: SectionsController, handler, params: { id: SECTION }, query: { schoolId: SCHOOL } });
+    const pdf = await roleTable(createAccessHarness({ service: 'academics' }), route(SectionsController.prototype.getRosterPdf), async () => undefined);
+    expect(pdf).toEqual(await roleTable(createAccessHarness({ service: 'academics' }), route(SectionsController.prototype.getSectionRoster), async () => undefined));
+  });
+});

@@ -25,6 +25,7 @@ import { SectionsService } from '../../microservices/academics/src/sections/sect
 import { SectionEnrollmentService } from '../../microservices/academics/src/sections/section-enrollment.service';
 import { SectionRulesService } from '../../microservices/academics/src/sections/section-rules.service';
 import { SectionLifecycleService } from '../../microservices/academics/src/sections/section-lifecycle.service';
+import { SectionRosterPdfService } from '../../microservices/academics/src/sections/section-roster-pdf.service';
 import { createCourseEntity, createSectionEntity } from '../../microservices/academics/src/common/entities/course.entity';
 import { EntityKeyBuilder, GSIKeyBuilder } from '../../microservices/academics/src/common/entities/base.entity';
 import { createCoreTable, deleteCoreTable, documentClient, localDynamoDB, uniqueTableName } from './core/tables';
@@ -86,11 +87,17 @@ describe('classroom roster writes (DynamoDB Local, ACAD-3)', () => {
     }
     const ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
-    const identity = { getSchoolConfiguration: async () => ({ schoolDays: [0, 1, 2, 3, 4, 5] }) };
+    const identity = {
+      getSchoolConfiguration: async () => ({ schoolDays: [0, 1, 2, 3, 4, 5] }),
+      getBranding: async () => ({ branding: { formalName: 'Sample Secondary School', addressLines: ['Ward 4'] } }),
+      getCurrentTemplate: async () => { throw new Error('no template'); },
+      getSchool: async () => ({ name: 'Sample' }),
+      getAcademicYears: async () => [{ yearId: year, name: '2083' }],
+    };
     const module = await Test.createTestingModule({
       controllers: [SectionsController],
       providers: [
-        SectionsService, SectionRulesService, SectionEnrollmentService, SectionLifecycleService, AcademicAuditService,
+        SectionsService, SectionRulesService, SectionEnrollmentService, SectionLifecycleService, SectionRosterPdfService, AcademicAuditService,
         { provide: DynamoDBClientService, useValue: ddb },
         { provide: AcademicsEventsService, useValue: {} },
         { provide: IdentityClientService, useValue: identity },
@@ -253,6 +260,21 @@ describe('classroom roster writes (DynamoDB Local, ACAD-3)', () => {
       expect(byId[students[0]]).toMatchObject({ eligible: true, studentName: 'Pupil0 Rai', currentGradeLevel: '6' });
       const found = await http().get(`/academics/sections/${mathA.sectionId}/eligible-students`).query({ schoolId, search: 'pupil1' }).expect(200);
       expect(found.body.items.map((i: { studentId: string }) => i.studentId)).toEqual([students[1]]);
+    });
+  });
+  describe('class list PDF (ACAD-3.B05)', () => {
+    it('serves the classroom\'s class list as application/pdf', async () => {
+      const res = await http().get(`/academics/sections/${sciB.sectionId}/roster.pdf`)
+        .query({ schoolId, include: 'studentId,grade', order: 'name', printedOn: '2026-11-20' })
+        .set('Accept', 'application/pdf').buffer(true).parse((r, cb) => { const chunks: Buffer[] = []; r.on('data', (c: Buffer) => chunks.push(c)); r.on('end', () => cb(null, Buffer.concat(chunks))); })
+        .expect(200);
+      expect(res.headers['content-type']).toBe('application/pdf');
+      expect(res.headers['content-disposition']).toContain('class-list_2026-11-20.pdf');
+      expect((res.body as Buffer).subarray(0, 5).toString()).toBe('%PDF-');
+    }, 30_000);
+
+    it('refuses an unknown column', async () => {
+      await http().get(`/academics/sections/${sciB.sectionId}/roster.pdf`).query({ schoolId, include: 'phone' }).expect(400);
     });
   });
 });
