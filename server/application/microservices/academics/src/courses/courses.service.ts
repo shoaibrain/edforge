@@ -71,6 +71,12 @@ export class CoursesService {
     private readonly audit: AcademicAuditService,
   ) {}
 
+  /** Credit-type defaulting is ACAD-2.B02 rule 5 behaviour, so it ships with that rule's flag. */
+  private async courseRulesOn(): Promise<boolean> {
+    const mode = await flag('academics', 'acadCourseRules');
+    return mode === 'warn' || mode === 'enforce';
+  }
+
   /**
    * Create a new course in the catalog
    *
@@ -142,7 +148,7 @@ export class CoursesService {
         objectives: dto.objectives,
         gradeLevels: dto.gradeLevels,
         credits: dto.credits,
-        creditType: dto.creditType ?? defaultCreditType(dto.courseType),
+        creditType: dto.creditType ?? ((await this.courseRulesOn()) ? defaultCreditType(dto.courseType) : undefined),
         subjectArea: resolvedSubjectArea,
         courseType: dto.courseType,
         requirement: dto.requirement ?? deriveCourseRequirement(dto),
@@ -377,11 +383,13 @@ export class CoursesService {
       await this.validatePrerequisites(client, context.tenantId, schoolId, dto.prerequisites);
     }
 
-    // A new course type without a credit type keeps the stored credit type
-    // only when it still agrees; otherwise it moves to the new type's default.
+    // With acadCourseRules on, a new course type without a credit type keeps
+    // the stored credit type only when it still agrees; otherwise it moves to
+    // the new type's default. Off, stored rows are left as they were.
     const patch: UpdateCourseDto =
       dto.courseType && dto.creditType === undefined && existing.creditType &&
-      !allowedCreditTypes(dto.courseType).includes(existing.creditType)
+      !allowedCreditTypes(dto.courseType).includes(existing.creditType) &&
+      (await this.courseRulesOn())
         ? { ...dto, creditType: defaultCreditType(dto.courseType) }
         : dto;
 
