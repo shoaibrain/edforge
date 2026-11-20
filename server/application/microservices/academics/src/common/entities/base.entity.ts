@@ -67,6 +67,8 @@ export type EntityType =
   | 'CONTENT_STANDARD'
   // ACAD-8.B02 — a learning standard in a content standard
   | 'LEARNING_STANDARD'
+  // ACAD-8.B07 — one side of a crosswalk between two frameworks' standards
+  | 'LEARNING_STANDARD_EQUIVALENCE'
   // Sprint A.3 — Exam Subsystem
   | 'EXAM'
   | 'EXAM_COURSE'
@@ -397,6 +399,16 @@ export const EntityKeyBuilder = {
   learningStandardPrefix: (schoolId: string): string => {
     warnIfMissing('learningStandardPrefix', { schoolId });
     return `LEARNING_STANDARD#${schoolId}#`;
+  },
+
+  /** ACAD-8.B07 — one side of a LearningStandardEquivalenceAssociation (each pair has two). */
+  learningStandardEquivalence: (schoolId: string, sourceId: string, targetId: string): string => {
+    warnIfMissing('learningStandardEquivalence', { schoolId, sourceId, targetId });
+    return `LS_EQUIVALENCE#${schoolId}#${sourceId}#${targetId}`;
+  },
+  learningStandardEquivalencePrefix: (schoolId: string, sourceId: string): string => {
+    warnIfMissing('learningStandardEquivalencePrefix', { schoolId, sourceId });
+    return `LS_EQUIVALENCE#${schoolId}#${sourceId}#`;
   },
 };
 

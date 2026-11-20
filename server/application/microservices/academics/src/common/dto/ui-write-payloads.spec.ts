@@ -9,7 +9,7 @@ import {
   bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkUnfinalizeParamsSchema, updateAssessmentSchema, bulkSectionAttendanceSchema, createClassworkItemSchema,
   checkSectionRequestSchema, closeSectionSchema, createClassworkTopicSchema, dropStudentFromSectionSchema, createCourseSchema, createGradingPolicySchema, createSectionSchema, recordAssignmentGradeSchema,
   reorderClassworkItemsSchema, updateClassworkItemSchema, updateClassworkTopicSchema, updateCourseSchema, updateGradingPolicySchema,
-  updateSectionAttendanceSchema, updateSectionSchema, studentDuplicateCheckSchema, reEnrollStudentSchema, admissionSchema, studentMergeSchema, createStudentSchema, updateStudentSchema, createEnrollmentSchema, sectionRollNumbersSchema, withdrawStudentSchema, transferStudentSchema, markNoShowSchema, studentTestRecordSchema, linkSharedContactSchema, updateSharedContactSchema, createSiblingDismissalSchema, genericStudentImportSchema, saveImportMappingSchema, createContentStandardSchema, createLearningStandardSchema, learningStandardImportSchema, courseStandardsMigrationSchema,
+  updateSectionAttendanceSchema, updateSectionSchema, studentDuplicateCheckSchema, reEnrollStudentSchema, admissionSchema, studentMergeSchema, createStudentSchema, updateStudentSchema, createEnrollmentSchema, sectionRollNumbersSchema, withdrawStudentSchema, transferStudentSchema, markNoShowSchema, studentTestRecordSchema, linkSharedContactSchema, updateSharedContactSchema, createSiblingDismissalSchema, genericStudentImportSchema, saveImportMappingSchema, createContentStandardSchema, createLearningStandardSchema, learningStandardImportSchema, courseStandardsMigrationSchema, createLearningStandardEquivalenceSchema,
 } from '@aibrains/shared-types';
 import { unknownFields } from './strict-body';
 
@@ -118,6 +118,7 @@ const UI_PAYLOADS: Array<[string, ZodTypeAny, unknown]> = [
   ['PATCH courses/:id align to standards (CourseQuickLook.tsx standards block, edforge#1255; no UI caller yet)', updateCourseSchema, { learningStandardIds: [STUDENT, STAFF] }],
   ['POST courses/standards/migrate (ACAD-8.B04; operator action, no UI caller)', courseStandardsMigrationSchema, { dryRun: true }],
   ['PATCH classwork/:id tag standards (ClassworkEditor.tsx, edforge#1255; no UI caller yet)', updateClassworkItemSchema, { learningStandardIds: [STUDENT] }],
+  ['POST learning-standards/:id/equivalences crosswalk (ACAD-8.B07; no UI caller yet)', createLearningStandardEquivalenceSchema, { targetLearningStandardId: STAFF, learningStandardEquivalenceStrengthDescriptor: 'strong', effectiveDate: '2026-04-14' }],
   ['PUT schools/:s/import-mappings/:source from the Match columns step (ImportStudentsPage.tsx matches, edforge#1263)', saveImportMappingSchema, { label: 'Old SIS', columns: { fullName: 'Student Name', dateOfBirth: 'DOB', gradeLevel: 'Class', guardianPhone: 'Contact number' } }],
   ['POST schools/:s/sibling-dismissals "Not a family" (FamiliesTab.tsx notFamily, edforge#1261)', createSiblingDismissalSchema, { studentIds: [STUDENT, STAFF] }],
   ['POST schools/:s/contacts link siblings\' guardian (ACAD-6.B02, edforge#1261; no UI caller yet)', linkSharedContactSchema, { members: [{ studentId: STUDENT, guardianId: TOPIC }, { studentId: STAFF, guardianId: ITEM }] }],
