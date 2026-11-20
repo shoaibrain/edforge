@@ -20,6 +20,7 @@ import {
   type SectionAvailabilityResponseDto,
   type SectionBatchEnrollResponseDto,
   type SectionEligibleStudentsResponseDto,
+  type SectionGradeMismatchReportDto,
   type SectionIdentifierAvailabilityResponseDto,
   type SectionImpactResponseDto,
   type SectionMoveResponseDto,
@@ -62,6 +63,7 @@ import {
   CloseSectionDtoZ,
   ReopenSectionDtoZ,
   SectionEligibleStudentsQueryDtoZ,
+  SectionGradeMismatchQueryDtoZ,
   SectionRosterPdfQueryDtoZ,
   DropStudentFromSectionDtoZ,
   MoveStudentBetweenSectionsDtoZ,
@@ -213,6 +215,22 @@ export class SectionsController {
   ): Promise<SectionAvailabilityResponseDto> {
     this.logger.log(`GET /academics/sections/availability — schoolId=${query.schoolId} staff=${query.staffIds?.length ?? 0} room=${query.locationId ? 'yes' : 'no'}`);
     return this.sectionRules.availability(query, this.buildContext(tenant, req));
+  }
+
+  /**
+   * Students in classrooms whose course does not include their grade (ACAD-3.B08).
+   * GET /academics/sections/grade-mismatches?schoolId&academicYearId
+   */
+  @Get('grade-mismatches')
+  @UseGuards(PermissionGuard, AcademicAggregatesStaffOnlyGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'view' })
+  async getGradeMismatches(
+    @Query() query: SectionGradeMismatchQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<SectionGradeMismatchReportDto> {
+    this.logger.log(`GET /academics/sections/grade-mismatches — schoolId=${query.schoolId} academicYearId=${query.academicYearId ?? '[all]'}`);
+    return this.enrollmentService.gradeMismatchReport(query.schoolId, query.academicYearId, this.buildContext(tenant, req));
   }
 
   /**
