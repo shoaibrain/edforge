@@ -322,6 +322,8 @@ export class SectionsService {
       teacherId?: string;
       academicYearId?: string;
       isActive?: boolean;
+      /** ACAD-3.B06: open (default for no row status) or closed. */
+      status?: 'open' | 'closed';
       /** Section, course or teacher name, or course code; case- and diacritic-insensitive. */
       search?: string;
     },
@@ -369,6 +371,12 @@ export class SectionsService {
       expressionValues[':isActive'] = filters.isActive;
     }
 
+    const expressionNames: Record<string, string> | undefined = filters?.status ? { '#status': 'status' } : undefined;
+    if (filters?.status) {
+      filterParts.push(filters.status === 'closed' ? '#status = :closed' : '(attribute_not_exists(#status) OR #status <> :closed)');
+      expressionValues[':closed'] = 'closed';
+    }
+
     // When no schoolId but teacherId is provided, query base table across all schools
     if (!schoolId && filters?.teacherId) {
       const result = await this.dynamoDBClient.query<CourseSection>(
@@ -377,7 +385,7 @@ export class SectionsService {
         'SECTION#',
         filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
         Object.keys(expressionValues).length > 0 ? expressionValues : undefined,
-        undefined,
+        expressionNames,
         limit,
       );
       this.logger.debug(`listSections: cross-school teacher query, resultCount=${result.items.length}, hasMore=${result.hasMore}`);
@@ -399,7 +407,7 @@ export class SectionsService {
             client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), 'SECTION#', 'begins_with',
             filterParts.join(' AND '),
             Object.keys(expressionValues).length > 0 ? expressionValues : undefined,
-            undefined, pageSize, true, startKey,
+            expressionNames, pageSize, true, startKey,
           );
           return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
         },
@@ -433,7 +441,7 @@ export class SectionsService {
       'begins_with',
       filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
       Object.keys(expressionValues).length > 0 ? expressionValues : undefined,
-      undefined,
+      expressionNames,
       limit,
       true,
       exclusiveStartKey,
@@ -467,6 +475,7 @@ export class SectionsService {
           'begins_with',
           filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
           Object.keys(expressionValues).length > 0 ? expressionValues : undefined,
+          expressionNames,
         );
       } catch (err) {
         this.logger.warn(

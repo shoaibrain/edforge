@@ -10,6 +10,7 @@ import { SectionsController } from './sections.controller';
 import { SectionsService } from './sections.service';
 import { SectionEnrollmentService } from './section-enrollment.service';
 import { SectionRulesService } from './section-rules.service';
+import { SectionLifecycleService } from './section-lifecycle.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -27,6 +28,7 @@ import { AuthModule } from '@app/auth';
     SectionsService,
     SectionEnrollmentService,
     SectionRulesService,
+    SectionLifecycleService,
     AcademicAuditService,
     DynamoDBClientService,
     AcademicsEventsService,

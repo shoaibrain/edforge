@@ -59,6 +59,13 @@ export type EducationalEnvironment = z.infer<typeof educationalEnvironmentSchema
 /** Ed-Fi InstructionLanguage: an ISO 639-2 language code, e.g. `eng`, `nep`. */
 export const instructionLanguageSchema = z.string().regex(/^[a-z]{3}$/, 'Use an ISO 639-2 language code');
 
+/** ACAD-3.B06 (#1246.6): a classroom's lifecycle, apart from isActive (soft delete). */
+export const sectionStatusSchema = z.enum(['open', 'closed']);
+export type SectionStatus = z.infer<typeof sectionStatusSchema>;
+
+export const sectionCloseReasonSchema = z.enum(['end_of_year', 'merged', 'created_by_mistake', 'other']);
+export type SectionCloseReason = z.infer<typeof sectionCloseReasonSchema>;
+
 /** A current staff member with the date their assignment began, when recorded. */
 export const sectionStaffAssignmentSchema = sectionStaffSchema.extend({
   beginDate: dateSchema.optional(),
@@ -221,6 +228,12 @@ export const sectionResponseSchema = z.object({
 
   // Status
   isActive: z.boolean(),
+  /** ACAD-3.B06 lifecycle, apart from isActive: a closed classroom is read-only and listed as Closed. */
+  status: sectionStatusSchema,
+  closedAt: isoDateSchema.optional(),
+  /** The classroom's last day, when closed. */
+  endDate: dateSchema.optional(),
+  closeReason: sectionCloseReasonSchema.optional(),
 
   // Metadata
   createdAt: isoDateSchema,
@@ -230,6 +243,14 @@ export const sectionResponseSchema = z.object({
 });
 
 export type SectionResponseDto = z.infer<typeof sectionResponseSchema>;
+
+/** ACAD-3.B06: the closed classroom and how many students were moved and ended. */
+export const closeSectionResponseSchema = z.object({
+  section: sectionResponseSchema,
+  moved: z.number().int().min(0),
+  ended: z.number().int().min(0),
+});
+export type CloseSectionResponseDto = z.infer<typeof closeSectionResponseSchema>;
 
 // ============================================
 // Section List Response Schema
@@ -249,6 +270,7 @@ export const sectionFilterSchema = z.object({
   termId: z.string().uuid().optional(),
   teacherId: z.string().uuid().optional(),
   isActive: z.boolean().optional(),
+  status: sectionStatusSchema.optional(),
   searchTerm: z.string().max(100).optional(),
 });
 
@@ -267,6 +289,7 @@ export type EnrollStudentInSectionDto = z.infer<typeof enrollStudentInSectionSch
 /**
  * ACAD-3.B04 (#1246.4, ADR-11): why a StudentSectionAssociation ended. Leaving
  * the school is a withdrawal (ExitWithdrawTypeDescriptor), not a section drop.
+ * Stored rows also hold `section_closed`, written only by a classroom close.
  */
 export const sectionDropReasonSchema = z.enum(['moved', 'added_by_mistake', 'other']);
 export type SectionDropReason = z.infer<typeof sectionDropReasonSchema>;
@@ -299,6 +322,30 @@ export const sectionMoveResponseSchema = z.object({
   effectiveDate: dateSchema,
 });
 export type SectionMoveResponseDto = z.infer<typeof sectionMoveResponseSchema>;
+
+// ============================================
+// Close and reopen (ACAD-3.B06, #1246.6)
+// ============================================
+
+export const closeSectionSchema = z.object({
+  /** The classroom's last day (default today). */
+  endDate: dateSchema.optional(),
+  reason: sectionCloseReasonSchema,
+  note: z.string().trim().max(500).optional(),
+  /** Students to move to other classrooms of the same course first. */
+  moves: z.array(z.object({
+    studentIds: z.array(z.string().uuid()).min(1).max(500),
+    toSectionId: z.string().uuid(),
+  })).max(20).optional(),
+  /** End every other student's membership on endDate. When false, students left in the classroom refuse the close. */
+  endRemaining: z.boolean().default(true),
+});
+export type CloseSectionDto = z.infer<typeof closeSectionSchema>;
+
+export const reopenSectionSchema = z.object({
+  note: z.string().trim().max(500).optional(),
+});
+export type ReopenSectionDto = z.infer<typeof reopenSectionSchema>;
 
 /** ACAD-3.B02 (#1246.2): enroll many students; each is enrolled or refused on its own. */
 export const batchEnrollStudentsInSectionSchema = z.object({

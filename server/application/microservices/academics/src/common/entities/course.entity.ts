@@ -12,6 +12,8 @@
 
 import type {
   EducationalEnvironment,
+  SectionCloseReason,
+  SectionStatus,
   SectionMeeting,
   SectionMeetingHistory,
   SectionStaffAssignment,
@@ -216,6 +218,12 @@ export interface CourseSection extends BaseEntity {
 
   // Status
   isActive: boolean;
+  /** ACAD-3.B06 lifecycle; absent means open. */
+  status?: SectionStatus;
+  closedAt?: string;
+  closedBy?: string;
+  endDate?: string;
+  closeReason?: SectionCloseReason;
 
   // GSI Keys
   gsi1pk: string;  // TENANT#{tid}#SCHOOL#{schoolId}

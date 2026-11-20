@@ -26,6 +26,9 @@ Consumers on `^0.110.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-3.B03)
 - `moveStudentBetweenSectionsSchema` (`{ toSectionId, reason?, effectiveDate? }`) and `sectionMoveResponseSchema`.
 
+### Added (ACAD-3.B06)
+- `sectionStatusSchema` (`open | closed`), `sectionCloseReasonSchema`, `closeSectionSchema` (`{ endDate?, reason, note?, moves?, endRemaining }`), `closeSectionResponseSchema` (`{ section, moved, ended }`) and `reopenSectionSchema`; the section response carries `status`, `closedAt`, `endDate`, `closeReason`, and the filter takes `status`.
+
 ## [0.110.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.109.0` must bump: a caret on 0.x does not cross minors.
