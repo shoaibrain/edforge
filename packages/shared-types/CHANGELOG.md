@@ -16,6 +16,9 @@ Consumers on `^0.115.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-8.B02)
 - `schemas/academics/learning-standard.schema`: `LEARNING_STANDARD_CATEGORIES`, `createLearningStandardSchema`, `updateLearningStandardSchema`, `learningStandardsQuerySchema`, `learningStandardResponseSchema`, `learningStandardListSchema` for `GET|POST /academics/learning-standards` and `GET|PATCH /academics/learning-standards/:id`.
 
+### Added (ACAD-8.B03)
+- `schemas/academics/learning-standard.schema`: `LEARNING_STANDARD_IMPORT_MAX_ROWS`, `learningStandardImportRowSchema`, `learningStandardImportSchema`, `LEARNING_STANDARD_IMPORT_ERROR_CODES`, `learningStandardImportResponseSchema` for `POST /academics/content-standards/:id/import`; `contentStandardResponseSchema.lastImport`.
+
 ## [0.115.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.114.0` must bump: a caret on 0.x does not cross minors.
