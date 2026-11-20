@@ -13,6 +13,9 @@ Consumers on `^0.116.0` must bump: a caret on 0.x does not cross minors.
 ### Added (Academics Core S9, ACAD-9.B01)
 - `schemas/academics/messaging.schema` (new): `sendStaffMessageSchema`, `staffMessageSendSchema` (the send log with one outcome per recipient and channel), `messageInboxQuerySchema`, `messageInboxSchema`, `updateMessagingSettingsSchema`, `messagingSettingsSchema`, `messagingSchoolQuerySchema`, the channel, status and reason enums, for `POST /messages/staff`, `GET /messages/staff/:sendId`, `GET /messages/inbox` and `GET|PUT /messages/settings`.
 
+### Added (Academics Core S9, ACAD-9.B02)
+- `schemas/academics/messaging.schema`: `sendAbsenceTextSchema`, `absenceTextSendSchema`, `guardianMessageRecipientSchema`, `updateAbsenceTemplateSchema` / `absenceTemplateSchema` (placeholders `{studentFirstName}`, `{date}`), `recordMessageConsentSchema`, `messageConsentQuerySchema`, `messageConsentSchema`, `messageConsentListSchema`; the outcome reasons gain the guardian rules (`not_absent`, `no_primary_guardian`, `contact_restricted`, `no_phone`, `no_consent`, `consent_withdrawn`, `consent_phone_changed`). For `POST /messages/guardians/absence`, `GET /messages/guardians/absence/:sendId`, `GET|PUT /messages/guardians/absence/template` and `GET|PUT /messages/consents`.
+
 ## [0.116.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.115.0` must bump: a caret on 0.x does not cross minors.

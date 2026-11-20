@@ -32,6 +32,8 @@ import { StandardsModule } from '../standards/standards.module';
 import { MessagingModule } from '../messaging/messaging.module';
 import { MessagesController } from '../messaging/messages.controller';
 import { StaffMessagesService } from '../messaging/staff-messages.service';
+import { GuardianMessagesController } from '../messaging/guardian-messages.controller';
+import { AbsenceTextsService } from '../messaging/absence-texts.service';
 import { CoursesService } from '../courses/courses.service';
 import { ExamCoursesService } from '../exams/exam-courses.service';
 import { ClassworkService } from '../classwork/classwork.service';
@@ -563,6 +565,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       for (const dep of [StaffMessagesService, DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, AcademicAggregatesStaffOnlyGuard]) expect(providers).toContain(dep);
       expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(MessagesController);
       expect(Reflect.getMetadata('design:paramtypes', StaffMessagesService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]);
+    });
+
+    it('MessagingModule provides the absence texts service and registers its controller (ACAD-9.B02)', () => {
+      expect(getModuleProviders(MessagingModule)).toContain(AbsenceTextsService);
+      expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(GuardianMessagesController);
+      expect(Reflect.getMetadata('design:paramtypes', AbsenceTextsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService]);
     });
 
     it('StudentsModule provides the documents service, its storage and its controller (ACAD-8.B09)', () => {

@@ -3,14 +3,16 @@ import { createHash, randomUUID } from 'crypto';
 import { flag } from '@app/common-utils';
 import type { MessageCountsDto, MessageRecipientStatus } from '@aibrains/shared-types';
 
+export type MessagingFlag = 'acadStaffMessages' | 'acadAbsenceTexts';
+
 /** One send row, its audit row, and the rest of a transaction's 100 items. */
 export const MAX_TRANSACT_ITEMS = 100;
 
-export async function messagingOn(key: 'acadStaffMessages'): Promise<boolean> {
+export async function messagingOn(key: MessagingFlag): Promise<boolean> {
   return ['on', 'enforce'].includes((await flag('academics', key)) ?? 'off');
 }
 
-export async function requireMessaging(key: 'acadStaffMessages', code: string, what: string): Promise<void> {
+export async function requireMessaging(key: MessagingFlag, code: string, what: string): Promise<void> {
   if (!(await messagingOn(key))) {
     throw new ConflictException({ code, message: `${what} is not turned on for this tenant`, meta: { flag: key } });
   }
