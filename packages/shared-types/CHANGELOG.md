@@ -18,6 +18,9 @@ Consumers on `^0.109.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-2.B03)
 - `courseWriteResponseSchema`: the course create and update response, with an optional `warnings[]` (`COURSE_POSSIBLE_DUPLICATE`, `COURSE_GRADE_OUTSIDE_BAND`) that never blocks the save (#1253.3).
 
+### Added (ACAD-2.B04)
+- `courseUsageQuerySchema`, `courseUsageItemSchema` and `courseUsageResponseSchema` for `GET /academics/courses/usage`: offerings, active sections, distinct teachers and enrolled students per course for an academic year (#1253.2).
+
 ## [0.109.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.108.0` must bump: a caret on 0.x does not cross minors.

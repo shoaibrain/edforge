@@ -105,6 +105,7 @@ export interface StaffListResponse {
 export interface AcademicSessionResponse {
   academicSessionId: string;
   schoolId: string;
+  academicYearId?: string;
   sessionName: string;
   beginDate: string;
   endDate: string;

@@ -37,6 +37,8 @@ import {
   type Archetype,
   type CourseCodeAvailabilityResponseDto,
   type CourseImpactResponseDto,
+  type CourseUsageItemDto,
+  type CourseUsageResponseDto,
   type CourseRuleIssue,
   type CreateCourseDto,
   type GradeSectionCount,
@@ -50,6 +52,8 @@ import { resolveArchetypeOrDegrade } from '../common/services/resolve-archetype'
 import { Course, CourseSection } from '../common/entities/course.entity';
 import { SectionEnrollment } from '../common/entities/section-enrollment.entity';
 import { examCourseSchoolGsi1pk } from '../common/entities/exam-course.entity';
+import { CourseOffering } from '../common/entities/course-offering.entity';
+import { isEnrolled, readYearEnrollments } from '../enrollment/enrollment-counts';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
 
 const MAX_CYCLE_HOPS = 10;
@@ -213,6 +217,62 @@ export class CourseRulesService {
       examCount,
       timetableSlots: sections.filter((s) => !!s.classPeriodId).length,
     };
+  }
+
+  /**
+   * ACAD-2.B04 (#1253.2) — per course, the year's offerings, active sections,
+   * distinct teachers and enrolled students. An offering belongs to the year
+   * of its session; students count once per course and only while their
+   * school enrollment for the year is enrolled (CORE-12.B01).
+   */
+  async usage(schoolId: string, academicYearId: string, context: RequestContext): Promise<CourseUsageResponseDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const partition = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+    const [offerings, sections, sectionEnrollments, yearEnrollments] = await Promise.all([
+      this.queryAll<CourseOffering>(client, partition, 'COURSE#', 'entityType = :entityType', { ':entityType': 'COURSE_OFFERING' }),
+      this.queryAll<CourseSection>(client, partition, 'SECTION#', 'academicYearId = :yearId AND isActive = :isActive', { ':yearId': academicYearId, ':isActive': true }),
+      this.queryAll<SectionEnrollment>(client, partition, 'SEC_ENROLL#', 'academicYearId = :yearId AND isActive = :isActive', { ':yearId': academicYearId, ':isActive': true }),
+      readYearEnrollments(this.dynamoDBClient, client, context.tenantId, schoolId, academicYearId),
+    ]);
+
+    const sessionYear = new Map<string, string | undefined>();
+    await Promise.all([...new Set(offerings.map((o) => o.academicSessionId))].map(async (sessionId) => {
+      const session = await this.identityClient.getAcademicSession(schoolId, sessionId, {
+        userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId,
+      });
+      sessionYear.set(sessionId, session?.academicYearId);
+    }));
+
+    const enrolled = new Set(yearEnrollments.filter((e) => isEnrolled(e.status)).map((e) => e.studentId));
+    const coursed = sections.filter((s): s is CourseSection & { courseId: string } => !!s.courseId);
+    const sectionCourse = new Map(coursed.map((s) => [s.sectionId, s.courseId]));
+    const byCourse = new Map<string, { offerings: number; sections: number; teachers: Set<string>; students: Set<string> }>();
+    const entry = (courseId: string) => {
+      let e = byCourse.get(courseId);
+      if (!e) byCourse.set(courseId, (e = { offerings: 0, sections: 0, teachers: new Set(), students: new Set() }));
+      return e;
+    };
+    for (const offering of offerings) {
+      if (sessionYear.get(offering.academicSessionId) === academicYearId) entry(offering.courseId).offerings++;
+    }
+    for (const section of coursed) {
+      const e = entry(section.courseId);
+      e.sections++;
+      for (const id of [section.primaryTeacherId, ...(section.coTeacherIds ?? [])]) if (id) e.teachers.add(id);
+    }
+    for (const row of sectionEnrollments) {
+      const courseId = sectionCourse.get(row.sectionId);
+      if (courseId && enrolled.has(row.studentId)) entry(courseId).students.add(row.studentId);
+    }
+
+    const items: CourseUsageItemDto[] = [...byCourse.entries()].map(([courseId, e]) => ({
+      courseId,
+      offeringCount: e.offerings,
+      activeSectionCount: e.sections,
+      teacherCount: e.teachers.size,
+      enrolledStudentCount: e.students.size,
+    }));
+    return { academicYearId, items: items.filter((i) => i.offeringCount > 0 || i.activeSectionCount > 0) };
   }
 
   /** Active sections of a course; the deactivate guard needs the count. */

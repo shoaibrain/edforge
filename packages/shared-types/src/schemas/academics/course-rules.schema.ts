@@ -239,6 +239,36 @@ export const courseImpactResponseSchema = z.object({
 export type CourseImpactResponseDto = z.infer<typeof courseImpactResponseSchema>;
 
 // ============================================
+// GET /courses/usage
+// ============================================
+
+export const courseUsageQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  academicYearId: z.string().uuid(),
+});
+export type CourseUsageQueryDto = z.infer<typeof courseUsageQuerySchema>;
+
+export const courseUsageItemSchema = z.object({
+  courseId: z.string(),
+  /** CourseOfferings whose session belongs to the year. */
+  offeringCount: z.number().int().min(0),
+  /** Active sections of the course in the year. */
+  activeSectionCount: z.number().int().min(0),
+  /** Distinct teachers of record and co-teachers of those sections. */
+  teacherCount: z.number().int().min(0),
+  /** Distinct students in those sections who are enrolled in the school for the year. */
+  enrolledStudentCount: z.number().int().min(0),
+});
+export type CourseUsageItemDto = z.infer<typeof courseUsageItemSchema>;
+
+/** Courses with no offering and no active section in the year are left out. */
+export const courseUsageResponseSchema = z.object({
+  academicYearId: z.string().uuid(),
+  items: z.array(courseUsageItemSchema),
+});
+export type CourseUsageResponseDto = z.infer<typeof courseUsageResponseSchema>;
+
+// ============================================
 // Rule 5 — course type vs credit type
 // ============================================
 
