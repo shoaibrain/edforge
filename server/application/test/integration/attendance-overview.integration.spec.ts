@@ -5,6 +5,7 @@
  */
 import { randomUUID } from 'crypto';
 import { BatchWriteCommand } from '@aws-sdk/lib-dynamodb';
+import { attendanceOverviewResponseSchema } from '@aibrains/shared-types';
 import { AttendanceService } from '../../microservices/academics/src/attendance/attendance.service';
 import { DynamoDBClientService } from '../../microservices/academics/src/common/services/dynamodb-client.service';
 import { GSIKeyBuilder } from '../../microservices/academics/src/common/entities/base.entity';
@@ -95,6 +96,14 @@ describe('attendance overview classroom completion (DynamoDB Local, ACAD-1.B09)'
     expect(byId.get(id(2))).toMatchObject({ studentCount: 2, recordedCount: 0, isComplete: false });
     expect(byId.get(id(229))).toMatchObject({ recordedCount: 2, isComplete: true, takenBy: 'teacher-1', takenAt: '2026-11-18T03:00:00.000Z' });
     expect(sectionCompletion.sectionsWithAttendance).toBe(2);
+  });
+
+  it('the shared-types contract carries the register taker and the unavailable marker', async () => {
+    const contract = attendanceOverviewResponseSchema.shape.sectionCompletion;
+    const { sectionCompletion } = await service({ type: 'school', schoolId }).getAttendanceOverview(schoolId, year, date, { ...ctx, userId: 'contract' });
+    expect(contract.parse(sectionCompletion)).toEqual(sectionCompletion);
+    const failed = { totalSections: 0, sectionsWithAttendance: 0, sections: [], unavailable: true };
+    expect(contract.parse(failed)).toEqual(failed);
   });
 
   it('a teacher sees only their own classrooms, including the last in the index', async () => {

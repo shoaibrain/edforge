@@ -353,7 +353,10 @@ export const attendanceOverviewResponseSchema = z.object({
       studentCount: z.number().int().min(0),
       recordedCount: z.number().int().min(0),
       isComplete: z.boolean(),
+      takenBy: z.string().optional(),
+      takenAt: z.string().optional(),
     })),
+    unavailable: z.literal(true).optional(),
   }),
   trend: z.array(dailyAttendanceSummarySchema),
   periodAverages: z.object({
