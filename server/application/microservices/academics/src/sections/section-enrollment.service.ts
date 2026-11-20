@@ -16,10 +16,11 @@ import {
   ConflictException,
   ForbiddenException,
 } from '@nestjs/common';
+import { flag, flaggedRefusal } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { DataScopeService } from '../common/services/data-scope.service';
-import { CourseSection } from '../common/entities/course.entity';
+import { Course, CourseSection } from '../common/entities/course.entity';
 import {
   SectionEnrollment,
   sectionEnrollmentKey,
@@ -33,6 +34,7 @@ import {
 import {
   StudentSectionResponseDto,
   SectionRosterResponseDto,
+  isGradeInList,
 } from '@aibrains/shared-types';
 import { assertStudentAtGuardSchool } from '../students/student-school-binding';
 
@@ -47,12 +49,53 @@ export class SectionEnrollmentService {
   ) {}
 
   /**
+   * ACAD-2.B02 (#1246.1) — only students in the course's grades join its
+   * sections; Ed-Fi reports count section students under the course's grades.
+   * Skipped when the section has no course row or the course lists no grades.
+   * A new refusal, so it runs behind `acadEnrollGradeCheck`: off skips it,
+   * warn logs and counts `AcadEnrollGradeMismatch`, enforce refuses.
+   */
+  private async checkStudentGrade(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    context: RequestContext,
+    schoolId: string,
+    section: CourseSection,
+    studentId: string,
+    student: { firstName?: string; lastName?: string; currentGradeLevel?: string },
+  ): Promise<void> {
+    const mode = await flag('academics', 'acadEnrollGradeCheck');
+    if ((mode !== 'warn' && mode !== 'enforce') || !section.courseId) return;
+    const course = await this.dynamoDBClient.getItem<Course>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.course(schoolId, section.courseId),
+    );
+    const courseGrades = course?.gradeLevels ?? [];
+    const studentGrade = student.currentGradeLevel;
+    if (courseGrades.length === 0 || (studentGrade && isGradeInList(studentGrade, courseGrades))) return;
+
+    this.logger.warn(`enrollStudent: grade outside course mode=${mode} sectionId=${section.sectionId} courseId=${section.courseId}`);
+    if (!flaggedRefusal(mode, 'AcadEnrollGradeMismatch', { service: 'academics' })) return;
+    const who = [student.firstName, student.lastName].filter(Boolean).join(' ') || `Student ${studentId}`;
+    const courseLabel = course?.courseName ?? 'this course';
+    throw new BadRequestException({
+      code: 'SECTION_STUDENT_GRADE_NOT_IN_COURSE',
+      message: studentGrade
+        ? `${who} is in ${studentGrade}; ${courseLabel} is for ${courseGrades.join(', ')}.`
+        : `${who} has no current grade, so they can't join ${courseLabel} (for ${courseGrades.join(', ')}).`,
+      meta: { studentGrade, courseGrades },
+    });
+  }
+
+  /**
    * Enroll a student in a section
    *
    * Validates:
    * - Section exists and is active
    * - Section is not at capacity
    * - Student is not already enrolled in this section
+   * - Student's current grade is one of the course's grades (flag
+   *   `acadEnrollGradeCheck`)
    *
    * Atomically increments section currentEnrollment counter.
    */
@@ -105,6 +148,8 @@ export class SectionEnrollmentService {
     if (student.status === 'inactive' || student.status === 'withdrawn') {
       throw new BadRequestException(`Student ${studentId} is ${student.status} and cannot be enrolled`);
     }
+
+    await this.checkStudentGrade(client, context, schoolId, section, studentId, student);
 
     // Validate student has active annual enrollment for this school/year (SP4-3, SP5-1)
     const annualEnrollment = await this.dynamoDBClient.getItem<{

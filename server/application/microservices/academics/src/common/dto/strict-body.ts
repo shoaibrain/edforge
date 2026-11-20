@@ -19,8 +19,9 @@ function unwrap(schema: ZodTypeAny): ZodTypeAny {
 
 /**
  * The paths of body fields the schema does not declare, which Zod's default
- * strip would drop without a word. Objects that pass unknown keys through,
- * unions and records are not judged.
+ * strip would drop without a word. A discriminated union is judged by the
+ * option its discriminator names; objects that pass unknown keys through,
+ * other unions and records are not judged.
  */
 export function unknownFields(schema: ZodTypeAny, value: unknown, path = ''): string[] {
   const type = unwrap(schema);
@@ -31,6 +32,11 @@ export function unknownFields(schema: ZodTypeAny, value: unknown, path = ''): st
       const at = path ? `${path}.${key}` : key;
       return key in shape ? unknownFields(shape[key], value[key], at) : [at];
     });
+  }
+  if (type instanceof z.ZodDiscriminatedUnion) {
+    if (!isPlainObject(value)) return [];
+    const option = type.optionsMap.get(value[type.discriminator] as never);
+    return option ? unknownFields(option, value, path) : [];
   }
   if (type instanceof z.ZodArray && Array.isArray(value)) {
     return value.flatMap((item, i) => unknownFields(type.element, item, `${path}[${i}]`));

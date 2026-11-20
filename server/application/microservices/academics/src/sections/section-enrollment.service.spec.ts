@@ -121,8 +121,13 @@ function makeMockEnrollment(overrides: Partial<SectionEnrollment> = {}): Section
 describe('SectionEnrollmentService', () => {
   let service: SectionEnrollmentService;
 
+  afterAll(() => {
+    delete process.env.CORE_FLAGS_JSON;
+  });
+
   beforeEach(async () => {
     jest.clearAllMocks();
+    process.env.CORE_FLAGS_JSON = '{}';
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -157,6 +162,94 @@ describe('SectionEnrollmentService', () => {
         .mockResolvedValueOnce(makeMockSection())        // section
         .mockResolvedValueOnce(activeStudent)            // student (SP4-3)
         .mockResolvedValueOnce(activeAnnualEnrollment);  // annual enrollment (SP5-1)
+    });
+
+    describe('course grades (ACAD-2.B02, acadEnrollGradeCheck)', () => {
+      const nineTenCourse = { entityType: 'COURSE', courseId: 'course-001', courseName: 'Algebra 1', gradeLevels: ['9', '10'] };
+      const chain = (student: object, course: object | null) => {
+        mockDynamoDBClient.getItem.mockReset();
+        mockDynamoDBClient.getItem
+          .mockResolvedValueOnce(makeMockSection())
+          .mockResolvedValueOnce(student)
+          .mockResolvedValueOnce(course)
+          .mockResolvedValueOnce(activeAnnualEnrollment);
+      };
+      const setMode = (mode?: string) => {
+        process.env.CORE_FLAGS_JSON = JSON.stringify(mode ? { academics: { acadEnrollGradeCheck: mode } } : {});
+      };
+      let metric: jest.SpyInstance;
+      beforeEach(() => {
+        setMode('enforce');
+        metric = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      });
+      afterEach(() => {
+        metric.mockRestore();
+        delete process.env.CORE_FLAGS_JSON;
+      });
+
+      it('reads the section’s course', async () => {
+        chain(activeStudent, nineTenCourse);
+        await service.enrollStudent('section-001', 'school-001', 'student-001', mockContext);
+        expect(mockDynamoDBClient.getItem).toHaveBeenCalledWith(
+          expect.anything(),
+          'tenant-001',
+          'COURSE#school-001#course-001',
+        );
+      });
+
+      it('refuses a student outside the course’s grades', async () => {
+        chain({ ...activeStudent, currentGradeLevel: '8' }, nineTenCourse);
+        await expect(
+          service.enrollStudent('section-001', 'school-001', 'student-001', mockContext),
+        ).rejects.toMatchObject({
+          response: {
+            code: 'SECTION_STUDENT_GRADE_NOT_IN_COURSE',
+            meta: { studentGrade: '8', courseGrades: ['9', '10'] },
+            message: 'Alice Wonder is in 8; Algebra 1 is for 9, 10.',
+          },
+        });
+        expect(mockDynamoDBClient.transactWrite).not.toHaveBeenCalled();
+      });
+
+      it('refuses a student with no current grade', async () => {
+        chain({ ...activeStudent, currentGradeLevel: undefined }, nineTenCourse);
+        await expect(
+          service.enrollStudent('section-001', 'school-001', 'student-001', mockContext),
+        ).rejects.toBeInstanceOf(BadRequestException);
+        expect(mockDynamoDBClient.transactWrite).not.toHaveBeenCalled();
+      });
+
+      it('accepts the same grade written another way', async () => {
+        chain({ ...activeStudent, currentGradeLevel: 'Class 9' }, nineTenCourse);
+        await expect(
+          service.enrollStudent('section-001', 'school-001', 'student-001', mockContext),
+        ).resolves.toBeDefined();
+      });
+
+      it('skips the check when the course lists no grades or is missing', async () => {
+        chain({ ...activeStudent, currentGradeLevel: '3' }, { ...nineTenCourse, gradeLevels: [] });
+        await expect(service.enrollStudent('section-001', 'school-001', 'student-001', mockContext)).resolves.toBeDefined();
+        chain({ ...activeStudent, currentGradeLevel: '3' }, null);
+        await expect(service.enrollStudent('section-001', 'school-001', 'student-001', mockContext)).resolves.toBeDefined();
+      });
+
+      it('warn: counts the mismatch and enrolls', async () => {
+        setMode('warn');
+        chain({ ...activeStudent, currentGradeLevel: '8' }, nineTenCourse);
+        await expect(service.enrollStudent('section-001', 'school-001', 'student-001', mockContext)).resolves.toBeDefined();
+        expect(metric.mock.calls.some(([line]) => String(line).includes('"AcadEnrollGradeMismatch":1'))).toBe(true);
+      });
+
+      it('off: does not read the course at all', async () => {
+        setMode();
+        mockDynamoDBClient.getItem.mockReset();
+        mockDynamoDBClient.getItem
+          .mockResolvedValueOnce(makeMockSection())
+          .mockResolvedValueOnce({ ...activeStudent, currentGradeLevel: '8' })
+          .mockResolvedValueOnce(activeAnnualEnrollment);
+        await expect(service.enrollStudent('section-001', 'school-001', 'student-001', mockContext)).resolves.toBeDefined();
+        expect(mockDynamoDBClient.getItem).toHaveBeenCalledTimes(3);
+      });
     });
 
     it('should enroll a student successfully', async () => {

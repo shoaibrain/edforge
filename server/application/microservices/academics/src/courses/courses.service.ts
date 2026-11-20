@@ -7,7 +7,7 @@
  *
  * ARCHITECTURE: Uses application-level tenant isolation.
  * All queries use tenantId from JWT context as partition key.
- * School validation requires Identity service call.
+ * School validation goes through CourseRulesService (Identity service).
  *
  * Ed-Fi Alignment:
  * - Course -> Ed-Fi Course entity
@@ -27,13 +27,13 @@ import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { decodeKey } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
-import { IdentityClientService } from '../common/services/identity-client.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import {
   TenantMetadataReaderService,
 } from '../common/services/tenant-metadata-reader.service';
 import { resolveArchetypeOrDegrade } from '../common/services/resolve-archetype';
 import { deriveSubjectAreaFromAcademicSubject } from './subject-area-mapper';
+import { CourseRulesService } from './course-rules.service';
 import {
   Course,
   CourseSection,
@@ -50,6 +50,8 @@ import {
   UpdateCourseDto,
   CourseResponseDto,
   getArchetypeDefaults,
+  allowedCreditTypes,
+  defaultCreditType,
   type CurriculumRef,
 } from '@aibrains/shared-types';
 import { courseEntityToDto } from '../common/mappers/course.mapper';
@@ -62,16 +64,15 @@ export class CoursesService {
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly eventsService: AcademicsEventsService,
-    private readonly identityClient: IdentityClientService,
+    private readonly courseRules: CourseRulesService,
     private readonly audit: AcademicAuditService,
   ) {}
 
   /**
    * Create a new course in the catalog
    *
-   * Validates:
-   * - School exists in Identity service
-   * - Course code is unique within the school
+   * Validates the school exists, then the course rules (code free, grades
+   * offered, no prerequisite overlap, type and credit agree).
    */
   async createCourse(
     dto: CreateCourseDto,
@@ -80,17 +81,8 @@ export class CoursesService {
     this.logger.debug(`createCourse: entry, schoolId=${dto.schoolId}, courseCode=${dto.courseCode}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-    // Validate school exists
-    const schoolExists = await this.identityClient.validateSchoolExists(
-      dto.schoolId,
-      { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId },
-    );
-    if (!schoolExists) {
-      throw new NotFoundException(`School ${dto.schoolId} not found`);
-    }
-
-    // Check for duplicate course code within the school
-    await this.assertCourseCodeUnique(client, context.tenantId, dto.schoolId, dto.courseCode);
+    const school = await this.courseRules.fetchSchoolOrThrow(dto.schoolId, context);
+    await this.courseRules.assertValid({ mode: 'create', schoolId: dto.schoolId, draft: dto, school }, context);
 
     // Validate prerequisites exist if provided
     if (dto.prerequisites?.length) {
@@ -147,7 +139,7 @@ export class CoursesService {
         objectives: dto.objectives,
         gradeLevels: dto.gradeLevels,
         credits: dto.credits,
-        creditType: dto.creditType,
+        creditType: dto.creditType ?? defaultCreditType(dto.courseType),
         subjectArea: resolvedSubjectArea,
         courseType: dto.courseType,
         // Sprint A.2.1 — Course extension fields (pass-through from DTO).
@@ -187,6 +179,18 @@ export class CoursesService {
     ).catch(err => this.logger.error('Failed to publish CourseCreated event', err));
 
     return courseEntityToDto(course);
+  }
+
+  /** The stored course entity; the validate dry run needs the raw row. */
+  async getCourseEntity(courseId: string, schoolId: string, context: RequestContext): Promise<Course> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const course = await this.dynamoDBClient.getItem<Course>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.course(schoolId, courseId),
+    );
+    if (!course) throw new NotFoundException(`Course ${courseId} not found`);
+    return course;
   }
 
   /**
@@ -344,14 +348,27 @@ export class CoursesService {
       throw new NotFoundException(`Course ${courseId} not found`);
     }
 
-    // Validate prerequisites if updated
+    if (dto.prerequisites?.includes(courseId)) {
+      throw new BadRequestException({
+        code: 'COURSE_PREREQ_CYCLE',
+        message: 'A course cannot be a prerequisite of itself.',
+        meta: { cycle: [existing.courseCode, existing.courseCode] },
+      });
+    }
+
+    await this.courseRules.assertValid({ mode: 'update', schoolId, draft: dto, existing }, context);
+
     if (dto.prerequisites?.length) {
-      // Prevent self-referencing prerequisites
-      if (dto.prerequisites.includes(courseId)) {
-        throw new BadRequestException('A course cannot be a prerequisite of itself');
-      }
       await this.validatePrerequisites(client, context.tenantId, schoolId, dto.prerequisites);
     }
+
+    // A new course type without a credit type keeps the stored credit type
+    // only when it still agrees; otherwise it moves to the new type's default.
+    const patch: UpdateCourseDto =
+      dto.courseType && dto.creditType === undefined && existing.creditType &&
+      !allowedCreditTypes(dto.courseType).includes(existing.creditType)
+        ? { ...dto, creditType: defaultCreditType(dto.courseType) }
+        : dto;
 
     // Build update expression
     const now = new Date().toISOString();
@@ -389,7 +406,7 @@ export class CoursesService {
     ];
 
     for (const field of updateableFields) {
-      const value = dto[field.key];
+      const value = patch[field.key];
       if (value !== undefined) {
         const attrName = field.attr || (field.key as string);
         if (field.reserved) {
@@ -430,7 +447,7 @@ export class CoursesService {
 
     const activation = dto.isActive !== undefined && dto.isActive !== (existing.isActive !== false);
     if (activation) {
-      if (dto.isActive === false) await this.assertNoActiveSections(client, context.tenantId, schoolId, courseId);
+      if (dto.isActive === false) await this.assertNoActiveSections(context, schoolId, courseId);
       updateParts.push('isActive = :isActive');
       expressionValues[':isActive'] = dto.isActive;
     }
@@ -461,7 +478,7 @@ export class CoursesService {
       context.tenantId,
       courseId,
       schoolId,
-      Object.keys(dto),
+      Object.keys(patch),
     ).catch(err => this.logger.error('Failed to publish CourseUpdated event', err));
 
     // Propagate course name changes to denormalized sections (non-blocking)
@@ -502,7 +519,7 @@ export class CoursesService {
       throw new NotFoundException(`Course ${courseId} not found`);
     }
 
-    await this.assertNoActiveSections(client, context.tenantId, schoolId, courseId);
+    await this.assertNoActiveSections(context, schoolId, courseId);
     if (existing.isActive !== false) {
       await this.commitActivation(client, context, existing, false, {
         UpdateExpression: 'SET isActive = :isActive, updatedAt = :updatedAt, updatedBy = :updatedBy, version = version + :inc',
@@ -527,17 +544,15 @@ export class CoursesService {
     ).catch(err => this.logger.error('Failed to publish CourseDeleted event', err));
   }
 
-  /** A course with an active classroom cannot be deactivated; reads past filtered-out rows. */
-  private async assertNoActiveSections(client: DynamoDBDocumentClient, tenantId: string, schoolId: string, courseId: string): Promise<void> {
-    const active = await this.dynamoDBClient.queryGSIFilled<CourseSection>(
-      client, 'GSI1', GSIKeyBuilder.schoolScope(tenantId, schoolId), `SECTION#${courseId}#`, 'begins_with',
-      'isActive = :isActive', { ':isActive': true }, undefined, 1,
-    );
-    this.logger.debug(`assertNoActiveSections: courseId=${courseId}, activeSections=${active.items.length}`);
-    if (active.items.length > 0) {
+  /** A course with an active classroom cannot be deactivated; counts every active section. */
+  private async assertNoActiveSections(context: RequestContext, schoolId: string, courseId: string): Promise<void> {
+    const sectionCount = await this.courseRules.countActiveSections(courseId, schoolId, context);
+    this.logger.debug(`assertNoActiveSections: courseId=${courseId}, activeSections=${sectionCount}`);
+    if (sectionCount > 0) {
       throw new BadRequestException({
         code: 'COURSE_HAS_ACTIVE_SECTIONS',
-        message: 'Cannot deactivate course with active sections. Deactivate all sections first.',
+        message: `This course has ${sectionCount} active section${sectionCount === 1 ? '' : 's'}. Deactivate them first.`,
+        meta: { sectionCount },
       });
     }
   }
@@ -613,35 +628,6 @@ export class CoursesService {
       this._tenantMetadataReader = new TenantMetadataReaderService();
     }
     return this._tenantMetadataReader;
-  }
-
-  /**
-   * Assert course code is unique within a school.
-   * Uses GSI1 to search for courses with the same code.
-   */
-  private async assertCourseCodeUnique(
-    client: any,
-    tenantId: string,
-    schoolId: string,
-    courseCode: string,
-  ): Promise<void> {
-    const result = await this.dynamoDBClient.queryGSI<Course>(
-      client,
-      'GSI1',
-      GSIKeyBuilder.schoolScope(tenantId, schoolId),
-      'COURSE#',
-      'begins_with',
-      'courseCode = :code',
-      { ':code': courseCode },
-      undefined,
-      1,
-    );
-
-    if (result.items.length > 0) {
-      throw new ConflictException(
-        `Course with code '${courseCode}' already exists in this school`,
-      );
-    }
   }
 
   /**
