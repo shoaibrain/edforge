@@ -98,6 +98,8 @@ export const updateAttendanceSchema = createAttendanceSchema.partial().omit({
   studentId: true,
   date: true,
   schoolId: true,
+}).extend({
+  expectedVersion: z.number().int().positive().optional(),
 });
 
 export type UpdateAttendanceDto = z.infer<typeof updateAttendanceSchema>;
