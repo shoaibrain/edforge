@@ -303,6 +303,13 @@ describe('CoursesService', () => {
       expect(mockDynamoDBClient.putItem.mock.calls[0][1]).toMatchObject({ creditType: 'elective' });
     });
 
+    it.each(['off', undefined])('stores no credit type it was not sent while acadCourseRules is %s', async (mode) => {
+      process.env.CORE_FLAGS_JSON = JSON.stringify(mode ? { academics: { acadCourseRules: mode } } : {});
+      mockDynamoDBClient.putItem.mockResolvedValue(undefined);
+      await service.createCourse({ ...mockCreateDto, courseType: 'elective' }, mockContext);
+      expect(mockDynamoDBClient.putItem.mock.calls[0][1].creditType).toBeUndefined();
+    });
+
     it('should validate prerequisites if provided', async () => {
       const dtoWithPrereqs: CreateCourseDto = {
         ...mockCreateDto,
@@ -591,6 +598,17 @@ describe('CoursesService', () => {
       await service.updateCourse('course-001', 'school-001', { courseType: 'ap' }, mockContext);
 
       expect(mockDynamoDBClient.updateItem.mock.calls[0][4]).toMatchObject({ ':courseType': 'ap', ':creditType': 'ap' });
+    });
+
+    it.each(['off', undefined])('leaves a stored credit type alone while acadCourseRules is %s', async (mode) => {
+      process.env.CORE_FLAGS_JSON = JSON.stringify(mode ? { academics: { acadCourseRules: mode } } : {});
+      mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourseEntity({ creditType: 'academic' }));
+      mockDynamoDBClient.updateItem.mockResolvedValue(makeMockCourseEntity({ courseType: 'ap' }));
+
+      await service.updateCourse('course-001', 'school-001', { courseType: 'ap' }, mockContext);
+
+      expect(mockDynamoDBClient.updateItem.mock.calls[0][4]).toMatchObject({ ':courseType': 'ap' });
+      expect(mockDynamoDBClient.updateItem.mock.calls[0][4]).not.toHaveProperty(':creditType');
     });
 
     it('keeps a credit type the new course type still allows', async () => {
