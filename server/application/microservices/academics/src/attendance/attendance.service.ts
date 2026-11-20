@@ -21,8 +21,10 @@ import {
   InternalServerErrorException,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { decodeKey, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
-import { DataScopeService } from '../common/services/data-scope.service';
+import { DataScopeService, type DataScope } from '../common/services/data-scope.service';
 import { drainSectionAttendanceForDate, granularStudentSets, drainStudentSectionAttendance, granularDateSets } from '../common/services/section-attendance-granular.util';
 import {
   SchoolAttendance,
@@ -33,6 +35,7 @@ import { Enrollment } from '../common/entities/enrollment.entity';
 import { CourseSection } from '../common/entities/course.entity';
 import { SectionEnrollment } from '../common/entities/section-enrollment.entity';
 import { SectionAttendance } from '../common/entities/section-attendance.entity';
+import type { SectionAttendanceTaken } from '../common/entities/section-attendance-taken.entity';
 import { Student } from '../common/entities/student.entity';
 import {
   EntityKeyBuilder,
@@ -62,6 +65,23 @@ import {
 } from '../common/mappers';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService, CalendarDateResponse } from '../common/services/identity-client.service';
+
+interface SectionCompletion {
+  totalSections: number;
+  sectionsWithAttendance: number;
+  sections: Array<{
+    sectionId: string;
+    sectionNumber: string;
+    courseName: string;
+    studentCount: number;
+    recordedCount: number;
+    isComplete: boolean;
+    takenBy?: string;
+    takenAt?: string;
+  }>;
+  /** The classroom reads failed; the counts are not zero, they are unknown. */
+  unavailable?: true;
+}
 
 // Type alias for backward compatibility
 type RecordAttendanceDto = CreateAttendanceDto;
@@ -1869,86 +1889,8 @@ export class AttendanceService {
         return { trend, todaySummary, periodAverages };
       })(),
 
-      // Track B: Section completion (with batched enrollment queries)
-      (async () => {
-        const result = {
-          totalSections: 0,
-          sectionsWithAttendance: 0,
-          sections: [] as Array<{
-            sectionId: string;
-            sectionNumber: string;
-            courseName: string;
-            studentCount: number;
-            recordedCount: number;
-            isComplete: boolean;
-          }>,
-        };
-
-        try {
-          // Query sections and today's attendance in parallel
-          const [sectionsResult, todayAttendanceResult] = await Promise.all([
-            this.dynamoDBClient.queryGSI<CourseSection>(
-              client, 'GSI1',
-              GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-              'SECTION#', 'begins_with',
-              'entityType = :entityType AND isActive = :isActive',
-              { ':entityType': 'SECTION', ':isActive': true },
-              undefined, 200,
-            ),
-            this.dynamoDBClient.queryGSI<SchoolAttendance>(
-              client, 'GSI3',
-              GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date),
-              'SCH_ATTEND#', 'begins_with',
-              undefined, undefined, undefined, 1000,
-            ),
-          ]);
-
-          // Apply section scope filtering (Teacher → only their assigned sections)
-          const sections = scope.type === 'section'
-            ? sectionsResult.items.filter(s => this.dataScopeService.isSectionInScope(scope, s.sectionId))
-            : sectionsResult.items;
-          result.totalSections = sections.length;
-          const recordedStudentIds = new Set(todayAttendanceResult.items.map(a => a.studentId));
-
-          // Batched enrollment queries (10 at a time instead of sequential)
-          const SEC_BATCH_SIZE = 10;
-          for (let i = 0; i < sections.length; i += SEC_BATCH_SIZE) {
-            const batch = sections.slice(i, i + SEC_BATCH_SIZE);
-            const batchResults = await Promise.all(
-              batch.map(section =>
-                this.dynamoDBClient.queryGSI<SectionEnrollment>(
-                  client, 'GSI1',
-                  GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-                  `SEC_ENROLL#${section.sectionId}#`, 'begins_with',
-                  'isActive = :isActive', { ':isActive': true },
-                  undefined, 500,
-                ),
-              ),
-            );
-
-            for (let j = 0; j < batch.length; j++) {
-              const secEnrollResult = batchResults[j];
-              const studentCount = secEnrollResult.items.length;
-              const recordedCount = secEnrollResult.items.filter(e => recordedStudentIds.has(e.studentId)).length;
-              const isComplete = studentCount > 0 && recordedCount >= studentCount;
-              if (isComplete) result.sectionsWithAttendance++;
-
-              result.sections.push({
-                sectionId: batch[j].sectionId,
-                sectionNumber: batch[j].sectionNumber,
-                courseName: batch[j].courseName || batch[j].courseCode || 'Section',
-                studentCount,
-                recordedCount,
-                isComplete,
-              });
-            }
-          }
-        } catch (error) {
-          this.logger.warn(`Failed to compute section completion: ${error}`);
-        }
-
-        return result;
-      })(),
+      // Track B: each classroom's own attendance for the day (ACAD-1.B09)
+      this.sectionCompletion(client, context, schoolId, academicYearId, date, scope),
 
       // Track C: At-risk alerts
       this.getAttendanceAlerts(schoolId, academicYearId, 90, ninetyDaysAgoStr, date, context)
@@ -2015,6 +1957,87 @@ export class AttendanceService {
     this.overviewCache.set(cacheKey, { data: overview, cachedAt: Date.now() });
 
     return overview;
+  }
+
+  /**
+   * ACAD-1.B09 (#1247.1/.2) — the year's active classrooms (every page, not
+   * the first 200) and, for each, how many enrolled students have a record in
+   * that classroom's own section attendance for the day. School-day records
+   * say nothing about which classroom took the register.
+   */
+  private async sectionCompletion(
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+    schoolId: string,
+    academicYearId: string,
+    date: string,
+    scope: DataScope,
+  ): Promise<SectionCompletion> {
+    const result: SectionCompletion = { totalSections: 0, sectionsWithAttendance: 0, sections: [] };
+    const partition = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+    const gsiPages = <T>(index: string, pk: string, sk: string, filter?: string, values?: Record<string, unknown>) =>
+      queryEveryPage<T>(async (startKey, limit) => {
+        const page = await this.dynamoDBClient.queryGSI<T>(
+          client, index, pk, sk, 'begins_with', filter, values, undefined, limit, true, startKey,
+        );
+        return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+      });
+
+    try {
+      const [allSections, dayRecords] = await Promise.all([
+        gsiPages<CourseSection>(
+          'GSI1', partition, 'SECTION#',
+          'entityType = :entityType AND isActive = :isActive AND academicYearId = :yearId',
+          { ':entityType': 'SECTION', ':isActive': true, ':yearId': academicYearId },
+        ),
+        gsiPages<SectionAttendance>('GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SEC_ATTEND#'),
+      ]);
+      const sections = allSections.filter(s => this.dataScopeService.isSectionInScope(scope, s.sectionId));
+      result.totalSections = sections.length;
+
+      const recordedBySection = new Map<string, Set<string>>();
+      for (const record of dayRecords) {
+        const ids = recordedBySection.get(record.sectionId) ?? new Set<string>();
+        ids.add(record.studentId);
+        recordedBySection.set(record.sectionId, ids);
+      }
+      const markers = new Map(
+        (await this.dynamoDBClient.batchGetItems<SectionAttendanceTaken>(
+          client,
+          sections.map(s => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.sectionAttendanceTaken(date, s.sectionId) })),
+        )).map(m => [m.sectionId, m]),
+      );
+
+      const SEC_BATCH_SIZE = 10;
+      for (let i = 0; i < sections.length; i += SEC_BATCH_SIZE) {
+        const batch = sections.slice(i, i + SEC_BATCH_SIZE);
+        const rosters = await Promise.all(batch.map(section =>
+          gsiPages<SectionEnrollment>('GSI1', partition, `SEC_ENROLL#${section.sectionId}#`, 'isActive = :isActive', { ':isActive': true }),
+        ));
+        batch.forEach((section, j) => {
+          const roster = new Set(rosters[j].map(e => e.studentId));
+          const recorded = recordedBySection.get(section.sectionId) ?? new Set<string>();
+          const recordedCount = [...roster].filter(id => recorded.has(id)).length;
+          const isComplete = roster.size > 0 && recordedCount >= roster.size;
+          if (isComplete) result.sectionsWithAttendance++;
+          const marker = markers.get(section.sectionId);
+          result.sections.push({
+            sectionId: section.sectionId,
+            sectionNumber: section.sectionNumber,
+            courseName: section.courseName || section.courseCode || 'Section',
+            studentCount: roster.size,
+            recordedCount,
+            isComplete,
+            ...(marker?.takenBy && { takenBy: marker.takenBy }),
+            ...(marker?.takenAt && { takenAt: marker.takenAt }),
+          });
+        });
+      }
+    } catch (error) {
+      this.logger.warn(`Failed to compute section completion: ${error}`);
+      return { ...result, unavailable: true };
+    }
+    return result;
   }
 
   // ============================================
