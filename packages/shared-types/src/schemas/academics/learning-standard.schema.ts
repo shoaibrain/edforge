@@ -237,3 +237,35 @@ export const standardsCoverageResponseSchema = z.object({
   })),
 });
 export type StandardsCoverageResponseDto = z.infer<typeof standardsCoverageResponseSchema>;
+
+/**
+ * ACAD-8.B07 (#1255.7) — LearningStandardEquivalenceAssociation (Ed-Fi): a
+ * crosswalk between standards of two of the school's frameworks. It reads
+ * from either side.
+ */
+export const LEARNING_STANDARD_EQUIVALENCE_STRENGTHS = ['identical', 'strong', 'moderate', 'weak'] as const;
+
+export const createLearningStandardEquivalenceSchema = z.object({
+  targetLearningStandardId: z.string().uuid(),
+  learningStandardEquivalenceStrengthDescriptor: z.enum(LEARNING_STANDARD_EQUIVALENCE_STRENGTHS).optional(),
+  learningStandardEquivalenceStrengthDescription: text(500).optional(),
+  effectiveDate: dateSchema.optional(),
+});
+export type CreateLearningStandardEquivalenceDto = z.infer<typeof createLearningStandardEquivalenceSchema>;
+
+export const learningStandardEquivalenceResponseSchema = z.object({
+  sourceLearningStandardId: z.string().uuid(),
+  targetLearningStandardId: z.string().uuid(),
+  /** The other standard's framework and code, so a list reads without a lookup. */
+  targetContentStandardId: z.string().uuid(),
+  targetLearningStandardItemCode: z.string(),
+  learningStandardEquivalenceStrengthDescriptor: z.enum(LEARNING_STANDARD_EQUIVALENCE_STRENGTHS).optional(),
+  learningStandardEquivalenceStrengthDescription: z.string().optional(),
+  effectiveDate: dateSchema.optional(),
+  createdAt: isoDateSchema,
+  createdBy: z.string(),
+});
+export type LearningStandardEquivalenceResponseDto = z.infer<typeof learningStandardEquivalenceResponseSchema>;
+
+export const learningStandardEquivalenceListSchema = z.object({ items: z.array(learningStandardEquivalenceResponseSchema) });
+export type LearningStandardEquivalenceListDto = z.infer<typeof learningStandardEquivalenceListSchema>;

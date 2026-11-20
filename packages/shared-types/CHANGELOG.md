@@ -30,6 +30,9 @@ Consumers on `^0.115.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-8.B06)
 - `schemas/academics/learning-standard.schema`: `standardsCoverageQuerySchema`, `standardsCoverageResponseSchema` for `GET /academics/learning-standards/coverage`.
 
+### Added (ACAD-8.B07)
+- `schemas/academics/learning-standard.schema`: `LEARNING_STANDARD_EQUIVALENCE_STRENGTHS`, `createLearningStandardEquivalenceSchema`, `learningStandardEquivalenceResponseSchema`, `learningStandardEquivalenceListSchema` for `GET|POST /academics/learning-standards/:id/equivalences` and `DELETE …/equivalences/:targetId`.
+
 ## [0.115.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.114.0` must bump: a caret on 0.x does not cross minors.
