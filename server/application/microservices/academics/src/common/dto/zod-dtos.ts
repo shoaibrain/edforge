@@ -100,6 +100,7 @@ import {
   familySearchQuerySchema,
   createSiblingDismissalSchema,
   genericStudentImportSchema,
+  saveImportMappingSchema,
   updateSharedContactSchema,
   movementsQuerySchema,
   admissionSchema,
@@ -305,6 +306,7 @@ export class UpdateEnrollmentDtoZ extends createZodDto(updateEnrollmentSchema) {
 export class UpdateEnrollmentStatusDtoZ extends createZodDto(updateEnrollmentStatusSchema) {}
 export class WithdrawStudentDtoZ extends createZodDto(withdrawStudentSchema) {}
 export class ReEnrollStudentDtoZ extends createZodDto(reEnrollStudentSchema) {}
+export class SaveImportMappingDtoZ extends createZodDto(saveImportMappingSchema) {}
 export class GenericStudentImportDtoZ extends createZodDto(genericStudentImportSchema) {}
 export class CreateSiblingDismissalDtoZ extends createZodDto(createSiblingDismissalSchema) {}
 export class FamilySearchQueryDtoZ extends createZodDto(familySearchQuerySchema) {}

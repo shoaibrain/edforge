@@ -39,6 +39,8 @@ import { StudentMergeService } from './student-merge.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { SharedContactsService } from './shared-contacts';
 import { SharedContactsController } from './shared-contacts.controller';
+import { ImportMappingsService } from './import-mappings';
+import { ImportMappingsController } from './import-mappings.controller';
 
 @Module({
   imports: [
@@ -49,7 +51,7 @@ import { SharedContactsController } from './shared-contacts.controller';
     forwardRef(() => SectionsModule),
     forwardRef(() => GradesModule),
   ],
-  controllers: [StudentsController, StudentTimelineController, GuardianDirectoryController, AdmissionsController, SharedContactsController],
+  controllers: [StudentsController, StudentTimelineController, GuardianDirectoryController, AdmissionsController, SharedContactsController, ImportMappingsController],
   providers: [
     StudentsService,
     StudentIdService,
@@ -74,6 +76,8 @@ import { SharedContactsController } from './shared-contacts.controller';
     StudentMergeService,
     // ACAD-6.B02 — one guardian shared by siblings.
     SharedContactsService,
+    // ACAD-6.B08 — saved import column mappings.
+    ImportMappingsService,
   ],
   exports: [StudentsService, StudentIdService, IemisImportJobsService, StudentTimelineService, IemisImportStagingService, AcademicsJobsDispatcherService],
 })

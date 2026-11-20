@@ -61,6 +61,8 @@ export type EntityType =
   | 'IEMIS_IMPORT_JOB'
   // ACAD-6.B05 — "not a family" for a sibling suggestion
   | 'SIBLING_DISMISSAL'
+  // ACAD-6.B08 — a saved import column mapping
+  | 'IMPORT_MAPPING'
   // Sprint A.3 — Exam Subsystem
   | 'EXAM'
   | 'EXAM_COURSE'
@@ -365,6 +367,12 @@ export const EntityKeyBuilder = {
   siblingDismissal: (schoolId: string, pairKey: string): string => {
     warnIfMissing('siblingDismissal', { schoolId, pairKey });
     return `SIBLING_DISMISSAL#${schoolId}#${pairKey}`;
+  },
+
+  /** ACAD-6.B08 — a school's saved column mapping for one import source. */
+  importMapping: (schoolId: string, source: string): string => {
+    warnIfMissing('importMapping', { schoolId, source });
+    return `IMPORT_MAPPING#${schoolId}#${source}`;
   },
 };
 

@@ -66,6 +66,8 @@ import { AdmissionsService } from '../students/admissions.service';
 import { AdmissionsController } from '../students/admissions.controller';
 import { SharedContactsService } from '../students/shared-contacts';
 import { SharedContactsController } from '../students/shared-contacts.controller';
+import { ImportMappingsService } from '../students/import-mappings';
+import { ImportMappingsController } from '../students/import-mappings.controller';
 import { StudentMergeService } from '../students/student-merge.service';
 import { EnrollmentService } from '../enrollment/enrollment.service';
 import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
@@ -445,6 +447,14 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(SharedContactsController);
       for (const dep of [SharedContactsService, AcademicAuditService, DynamoDBClientService, DataScopeService, GuardianDirectoryService]) expect(providers).toContain(dep);
       expect(Reflect.getMetadata('design:paramtypes', SharedContactsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, GuardianDirectoryService]);
+    });
+  });
+
+  describe('ImportMappingsService wiring (ACAD-6.B08)', () => {
+    it('StudentsModule provides ImportMappingsService and registers its controller', () => {
+      expect(getModuleProviders(StudentsModule)).toContain(ImportMappingsService);
+      expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(ImportMappingsController);
+      expect(Reflect.getMetadata('design:paramtypes', ImportMappingsService)).toEqual([DynamoDBClientService]);
     });
   });
 
