@@ -29,6 +29,9 @@
 
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { StandardsModule } from '../standards/standards.module';
+import { MessagingModule } from '../messaging/messaging.module';
+import { MessagesController } from '../messaging/messages.controller';
+import { StaffMessagesService } from '../messaging/staff-messages.service';
 import { CoursesService } from '../courses/courses.service';
 import { ExamCoursesService } from '../exams/exam-courses.service';
 import { ClassworkService } from '../classwork/classwork.service';
@@ -135,6 +138,9 @@ const consumerModules = [
   // ACAD-S8 — curriculum standards; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: StandardsModule, name: 'StandardsModule' },
+  // ACAD-S9 — messaging; audited sends, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: MessagingModule, name: 'MessagingModule' },
 ];
 
 describe('Academic audit writer wiring (ACAD-1.B13)', () => {
@@ -228,7 +234,8 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'DashboardModule' &&
         m.name !== 'BoardExamsModule' &&
         m.name !== 'FamiliesModule' &&
-        m.name !== 'StandardsModule',
+        m.name !== 'StandardsModule' &&
+        m.name !== 'MessagingModule',
     );
 
     it.each(writePathModules)(
@@ -549,6 +556,13 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(providers).toContainEqual(expect.objectContaining({ provide: AcademicFileStorageService }));
       expect(Reflect.getMetadata('controllers', ClassworkModule)).toContain(ClassworkAttachmentsController);
       expect(Reflect.getMetadata('design:paramtypes', ClassworkAttachmentsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicFileStorageService]);
+    });
+
+    it('MessagingModule provides the staff messages service with its scope, audit and identity readers (ACAD-9.B01)', () => {
+      const providers = getModuleProviders(MessagingModule);
+      for (const dep of [StaffMessagesService, DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, AcademicAggregatesStaffOnlyGuard]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(MessagesController);
+      expect(Reflect.getMetadata('design:paramtypes', StaffMessagesService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]);
     });
 
     it('StudentsModule provides the documents service, its storage and its controller (ACAD-8.B09)', () => {

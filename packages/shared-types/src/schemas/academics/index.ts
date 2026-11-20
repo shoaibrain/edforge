@@ -51,3 +51,4 @@ export * from './internal-assessment.schema';
 export * from './external-exam-admit-card.schema';
 export * from './external-exam-result.schema';
 export * from './external-exam-retake.schema';
+export * from './messaging.schema';
