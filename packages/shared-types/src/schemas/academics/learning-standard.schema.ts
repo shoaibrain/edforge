@@ -40,6 +40,16 @@ export const contentStandardResponseSchema = z.object({
   publicationYear: z.number().int().optional(),
   beginDate: dateSchema.optional(),
   endDate: dateSchema.optional(),
+  /** ACAD-8.B03 — the last applied import. */
+  lastImport: z.object({
+    importVersion: z.number().int().min(1),
+    importedAt: isoDateSchema,
+    importedBy: z.string(),
+    rows: z.number().int().min(0),
+    created: z.number().int().min(0),
+    updated: z.number().int().min(0),
+    unchanged: z.number().int().min(0),
+  }).optional(),
   createdAt: isoDateSchema,
   updatedAt: isoDateSchema,
   updatedBy: z.string(),
@@ -109,3 +119,66 @@ export type LearningStandardResponseDto = z.infer<typeof learningStandardRespons
 
 export const learningStandardListSchema = z.object({ items: z.array(learningStandardResponseSchema) });
 export type LearningStandardListDto = z.infer<typeof learningStandardListSchema>;
+
+/**
+ * ACAD-8.B03 (#1255.3) — a framework's standards imported from JSON rows or a
+ * CSV file into one ContentStandard. A standard is keyed by its code, so a
+ * re-import updates rather than duplicates; a parent is named by its code.
+ * CSV headers are the row field names (`gradeLevels` separated by `;`).
+ */
+export const LEARNING_STANDARD_IMPORT_MAX_ROWS = 2000;
+
+export const learningStandardImportRowSchema = z.object({
+  learningStandardItemCode: text(60),
+  description: text(2000),
+  academicSubjectDescriptor: text(100).optional(),
+  gradeLevels: gradeLevelsSchema.optional(),
+  parentLearningStandardItemCode: text(60).optional(),
+  learningStandardCategory: learningStandardCategorySchema.optional(),
+});
+export type LearningStandardImportRowDto = z.infer<typeof learningStandardImportRowSchema>;
+
+export const learningStandardImportSchema = z.object({
+  format: z.enum(['json', 'csv']),
+  standards: z.array(learningStandardImportRowSchema).min(1).max(LEARNING_STANDARD_IMPORT_MAX_ROWS).optional(),
+  csv: z.string().min(1).max(2_000_000).optional(),
+  dryRun: z.boolean().optional(),
+}).refine((v) => (v.format === 'json' ? !!v.standards && v.csv === undefined : !!v.csv && v.standards === undefined), {
+  message: 'format json takes standards[]; format csv takes csv',
+  path: ['format'],
+});
+export type LearningStandardImportDto = z.infer<typeof learningStandardImportSchema>;
+
+export const LEARNING_STANDARD_IMPORT_ERROR_CODES = [
+  'invalid_row',
+  'duplicate_code',
+  'parent_not_found',
+  'parent_cycle',
+  'too_many_rows',
+  'csv_unreadable',
+] as const;
+
+export const learningStandardImportResponseSchema = z.object({
+  contentStandardId: z.string().uuid(),
+  dryRun: z.boolean(),
+  /** The framework's import count once this one is applied. */
+  importVersion: z.number().int().min(1),
+  rows: z.number().int().min(0),
+  created: z.number().int().min(0),
+  updated: z.number().int().min(0),
+  unchanged: z.number().int().min(0),
+  /** Standards of the framework the file does not mention; kept, not removed. */
+  notInFile: z.number().int().min(0),
+  items: z.array(z.object({
+    learningStandardItemCode: z.string(),
+    learningStandardId: z.string().uuid(),
+    outcome: z.enum(['created', 'updated', 'unchanged']),
+  })),
+  errors: z.array(z.object({
+    row: z.number().int().min(0),
+    code: z.enum(LEARNING_STANDARD_IMPORT_ERROR_CODES),
+    field: z.string().optional(),
+    message: z.string(),
+  })),
+});
+export type LearningStandardImportResponseDto = z.infer<typeof learningStandardImportResponseSchema>;

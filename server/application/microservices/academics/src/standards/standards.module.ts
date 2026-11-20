@@ -9,12 +9,14 @@ import { ContentStandardsController } from './content-standards.controller';
 import { ContentStandardsService } from './content-standards.service';
 import { LearningStandardsController } from './learning-standards.controller';
 import { LearningStandardsService } from './learning-standards.service';
+import { StandardsImportController } from './standards-import.controller';
+import { StandardsImportService } from './standards-import.service';
 
 /** ACAD-S8 (#1255) — curriculum standards. */
 @Module({
   imports: [AuthModule, HttpClientModule],
-  controllers: [ContentStandardsController, LearningStandardsController],
-  providers: [ContentStandardsService, LearningStandardsService, DynamoDBClientService, AcademicAuditService, IdentityClientService, PermissionGuard],
+  controllers: [ContentStandardsController, LearningStandardsController, StandardsImportController],
+  providers: [ContentStandardsService, LearningStandardsService, StandardsImportService, DynamoDBClientService, AcademicAuditService, IdentityClientService, PermissionGuard],
   exports: [ContentStandardsService, LearningStandardsService],
 })
 export class StandardsModule {}

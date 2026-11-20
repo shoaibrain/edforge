@@ -22,6 +22,7 @@ export interface ContentStandardEntity extends BaseEntity {
   publicationYear?: number;
   beginDate?: string;
   endDate?: string;
+  lastImport?: ContentStandardResponseDto['lastImport'];
 }
 
 export function contentStandardDto(e: ContentStandardEntity): ContentStandardResponseDto {
@@ -34,6 +35,7 @@ export function contentStandardDto(e: ContentStandardEntity): ContentStandardRes
     ...(e.publicationYear !== undefined && { publicationYear: e.publicationYear }),
     ...(e.beginDate && { beginDate: e.beginDate }),
     ...(e.endDate && { endDate: e.endDate }),
+    ...(e.lastImport && { lastImport: e.lastImport }),
     createdAt: e.createdAt,
     updatedAt: e.updatedAt,
     updatedBy: e.updatedBy,
