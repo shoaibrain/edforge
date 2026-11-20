@@ -23,6 +23,7 @@ import {
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import type { ImportRowResultDto } from '@aibrains/shared-types';
+import { decodeKey, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { EntityKeyBuilder, GSIKeyBuilder } from '../common/entities/base.entity';
 import {
@@ -241,39 +242,40 @@ export class IemisImportJobsService {
     schoolId: string,
     opts: { since?: string; limit?: number; cursor?: string },
     context: { tenantId: string; jwtToken: string },
+    source: 'iemis' | 'generic' = 'iemis',
   ): Promise<{ items: IemisImportJob[]; nextCursor?: string }> {
     const limit = Math.min(opts.limit ?? DEFAULT_LIMIT, MAX_LIMIT);
     const offset = opts.cursor ? decodeCursor(opts.cursor) : 0;
 
-    // ACAD-6.B06 — generic import jobs share the row type; this list is the register's.
-    const filterParts = ['schoolId = :schoolId', 'attribute_not_exists(importSource)'];
-    const attrValues: Record<string, any> = { ':schoolId': schoolId };
+    // ACAD-6.B06 — generic import jobs share the row type; each list holds one source.
+    const filterParts = ['schoolId = :schoolId', source === 'generic' ? 'importSource = :generic' : 'attribute_not_exists(importSource)'];
+    const attrValues: Record<string, any> = { ':schoolId': schoolId, ...(source === 'generic' && { ':generic': 'generic' }) };
     if (opts.since) {
       filterParts.push('createdAt >= :since');
       attrValues[':since'] = opts.since;
     }
 
+    // ACAD-6.B09 — every page: a generic job row carries every row's outcome,
+    // so a 1 MB page can hold few jobs.
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const result = await this.dynamoDBClient.query<IemisImportJob>(
-      client,
-      context.tenantId,
-      'IEMIS_JOB#',
-      filterParts.join(' AND '),
-      attrValues,
-      undefined,
-      undefined,
-    );
+    const jobs = await queryEveryPage<IemisImportJob>(async (startKey, pageSize) => {
+      const r = await this.dynamoDBClient.query<IemisImportJob>(
+        client, context.tenantId, 'IEMIS_JOB#', filterParts.join(' AND '), attrValues, undefined, pageSize, startKey,
+      );
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    });
 
-    const sorted = [...result.items].sort((a, b) =>
+    const sorted = [...jobs].sort((a, b) =>
       b.createdAt.localeCompare(a.createdAt),
     );
-    const page = sorted.slice(offset, offset + limit);
+    // A generic job's row outcomes are read with the job itself (GET …/import/jobs/:jobId).
+    const page = sorted.slice(offset, offset + limit).map((j) => (j.rowOutcomes ? { ...j, rowOutcomes: undefined } : j));
     const nextOffset = offset + page.length;
     const nextCursor =
       nextOffset < sorted.length ? encodeCursor(nextOffset) : undefined;
 
     this.logger.log(
-      `IemisImportJobs.list schoolId=${schoolId} since=${opts.since ?? 'none'} ` +
+      `IemisImportJobs.list source=${source} schoolId=${schoolId} since=${opts.since ?? 'none'} ` +
         `totalMatching=${sorted.length} offset=${offset} returned=${page.length} ` +
         `nextCursor=${nextCursor ?? 'none'}`,
     );
