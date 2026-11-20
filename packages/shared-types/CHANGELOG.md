@@ -16,6 +16,9 @@ Consumers on `^0.111.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-4.B04)
 - `schemas/academics/grade.schema`: `bulkUnfinalizeParamsSchema` (`{ sectionId, termId, schoolId, reason? }`) and `bulkUnfinalizeResponseSchema` (`{ unfinalized, notFinal, errors[] }`) for `POST /academics/grades/unfinalize/bulk`.
 
+### Added (ACAD-4.B07)
+- `schemas/academics/section-rules.schema`: `termLockIssueSchema` (`TERM_FINALIZED`, `meta { sectionId, courseId, termId }`), `courseLockIssueSchema` (`COURSE_ARCHIVED`, `meta { courseId }`) and `academicLockIssueSchema`, the union of the three write-lock refusals with `SECTION_CLOSED`.
+
 ## [0.111.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.110.0` must bump: a caret on 0.x does not cross minors.

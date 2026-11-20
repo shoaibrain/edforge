@@ -16,7 +16,7 @@ import {
   ConflictException,
   ForbiddenException,
 } from '@nestjs/common';
-import { assertSectionOpen } from '../common/section-state';
+import { assertSectionOpen, assertTermOpen } from '../common/section-state';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { decodeKey, encodeKey, flag, forEachQueryPage, gsiItemKey, gsiKeyNames, queryEveryPage, queryMatches, type DynamoKey } from '@app/common-utils';
 import { v4 as uuid } from 'uuid';
@@ -147,6 +147,7 @@ export class GradesService {
     dto: RecordAssignmentGradeDto,
     context: RequestContext,
     preloadedPolicy?: GradingPolicyEntity | null,
+    termChecked = false,
   ): Promise<GradeResponseDto> {
     this.logger.debug(
       `recordAssignmentGrade: entry, studentId=${dto.studentId}, courseId=${dto.courseId}, termId=${dto.termId}, schoolId=${dto.schoolId}, sectionId=${dto.sectionId}, assignmentId=${dto.assignment.assignmentId}`,
@@ -174,6 +175,9 @@ export class GradesService {
       throw new ForbiddenException('You do not have access to grade this section');
     }
     if (dto.sectionId) await assertSectionOpen(this.dynamoDBClient, context, dto.schoolId, dto.sectionId, 'grades.record');
+    if (dto.sectionId && !termChecked) {
+      await assertTermOpen(this.dynamoDBClient, context, dto.schoolId, dto.sectionId, dto.courseId, dto.termId, 'grades.record');
+    }
 
     // Find existing grade document
     let grade = await this.dynamoDBClient.getItem<Grade>(
@@ -400,6 +404,7 @@ export class GradesService {
       throw new ForbiddenException('You do not have access to grade this section');
     }
     if (dto.sectionId) await assertSectionOpen(this.dynamoDBClient, context, dto.schoolId, dto.sectionId, 'grades.recordBulk');
+    if (dto.sectionId) await assertTermOpen(this.dynamoDBClient, context, dto.schoolId, dto.sectionId, dto.courseId, dto.termId, 'grades.recordBulk');
     for (const studentGrade of dto.grades) {
       if (!this.dataScopeService.isStudentInScope(scope, studentGrade.studentId)) {
         throw new ForbiddenException(
@@ -447,6 +452,7 @@ export class GradesService {
           },
           context,
           policy,
+          true,
         );
         recorded++;
       } catch (err: any) {

@@ -15,7 +15,7 @@ import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { DataScopeService } from '../common/services/data-scope.service';
-import { assertSectionOpen } from '../common/section-state';
+import { assertSectionOpen, assertSectionTermOpen } from '../common/section-state';
 import { RequestContext, GSIKeyBuilder } from '../common/entities/base.entity';
 import {
   ClassworkItem,
@@ -154,6 +154,7 @@ export class ClassworkService {
     this.logger.debug(`createTopic: entry, sectionId=${dto.sectionId}, schoolId=${dto.schoolId}`);
     await this.dataScope.checkSectionWrite(dto.schoolId, dto.sectionId, context, 'classwork.createTopic');
     await assertSectionOpen(this.dynamoDb, context, dto.schoolId, dto.sectionId, 'classwork.createTopic');
+    await assertSectionTermOpen(this.dynamoDb, context, dto.schoolId, dto.sectionId, 'classwork.createTopic');
     const client = await this.getClient(context);
     const topicId = uuidv4();
 
@@ -193,6 +194,7 @@ export class ClassworkService {
     this.logger.debug(`updateTopic: entry, topicId=${topicId}, schoolId=${schoolId}, sectionId=${sectionId}`);
     await this.dataScope.checkSectionWrite(schoolId, sectionId, context, 'classwork.updateTopic');
     await assertSectionOpen(this.dynamoDb, context, schoolId, sectionId, 'classwork.updateTopic');
+    await assertSectionTermOpen(this.dynamoDb, context, schoolId, sectionId, 'classwork.updateTopic');
     const client = await this.getClient(context);
     const entityKey = `CLASSWORK_TOPIC#${schoolId}#${sectionId}#${topicId}`;
 
@@ -240,6 +242,7 @@ export class ClassworkService {
     this.logger.debug(`deleteTopic: entry, topicId=${topicId}, schoolId=${schoolId}, sectionId=${sectionId}`);
     await this.dataScope.checkSectionWrite(schoolId, sectionId, context, 'classwork.deleteTopic');
     await assertSectionOpen(this.dynamoDb, context, schoolId, sectionId, 'classwork.deleteTopic');
+    await assertSectionTermOpen(this.dynamoDb, context, schoolId, sectionId, 'classwork.deleteTopic');
     const client = await this.getClient(context);
     const entityKey = `CLASSWORK_TOPIC#${schoolId}#${sectionId}#${topicId}`;
 
@@ -292,6 +295,7 @@ export class ClassworkService {
     this.logger.debug(`createItem: entry, sectionId=${dto.sectionId}, schoolId=${dto.schoolId}, type=${dto.type}`);
     await this.dataScope.checkSectionWrite(dto.schoolId, dto.sectionId, context, 'classwork.createItem');
     await assertSectionOpen(this.dynamoDb, context, dto.schoolId, dto.sectionId, 'classwork.createItem');
+    await assertSectionTermOpen(this.dynamoDb, context, dto.schoolId, dto.sectionId, 'classwork.createItem');
     const client = await this.getClient(context);
     const itemId = uuidv4();
 
@@ -351,6 +355,7 @@ export class ClassworkService {
     this.logger.debug(`updateItem: entry, itemId=${itemId}, schoolId=${schoolId}, sectionId=${sectionId}`);
     await this.dataScope.checkSectionWrite(schoolId, sectionId, context, 'classwork.updateItem');
     await assertSectionOpen(this.dynamoDb, context, schoolId, sectionId, 'classwork.updateItem');
+    await assertSectionTermOpen(this.dynamoDb, context, schoolId, sectionId, 'classwork.updateItem');
     const client = await this.getClient(context);
     const entityKey = `CLASSWORK#${schoolId}#${sectionId}#${itemId}`;
 
@@ -423,6 +428,7 @@ export class ClassworkService {
     this.logger.debug(`deleteItem: entry, itemId=${itemId}, schoolId=${schoolId}, sectionId=${sectionId}`);
     await this.dataScope.checkSectionWrite(schoolId, sectionId, context, 'classwork.deleteItem');
     await assertSectionOpen(this.dynamoDb, context, schoolId, sectionId, 'classwork.deleteItem');
+    await assertSectionTermOpen(this.dynamoDb, context, schoolId, sectionId, 'classwork.deleteItem');
     const client = await this.getClient(context);
     const entityKey = `CLASSWORK#${schoolId}#${sectionId}#${itemId}`;
 
@@ -483,6 +489,7 @@ export class ClassworkService {
     this.logger.debug(`reorderItems: entry, schoolId=${schoolId}, sectionId=${sectionId}, itemCount=${reorderItems.length}`);
     await this.dataScope.checkSectionWrite(schoolId, sectionId, context, 'classwork.reorderItems');
     await assertSectionOpen(this.dynamoDb, context, schoolId, sectionId, 'classwork.reorderItems');
+    await assertSectionTermOpen(this.dynamoDb, context, schoolId, sectionId, 'classwork.reorderItems');
     const client = await this.getClient(context);
     const now = new Date().toISOString();
 

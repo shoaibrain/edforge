@@ -48,7 +48,7 @@ import type { SchoolHoursConfig, SectionRuleIssue } from '@aibrains/shared-types
 import { sectionEntityToDto } from '../common/mappers/section.mapper';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { SectionRulesService, effectiveDateIssue, sectionRuleException, todayIso } from './section-rules.service';
-import { assertSectionOpen } from '../common/section-state';
+import { assertCourseOpen, assertSectionOpen } from '../common/section-state';
 import { applyMeetingChange, applyStaffChange, currentStaff, meetingIssues, resolveStaff, teacherIdsOf } from './section-staff';
 
 @Injectable()
@@ -105,6 +105,7 @@ export class SectionsService {
     if (!course.isActive) {
       throw new BadRequestException(`Course ${dto.courseId} is inactive and cannot have new sections`);
     }
+    await assertCourseOpen(course, 'sections.create');
 
     // Parallel Identity validation — Group 1: school, academic year, primary teacher
     const identityCtx = { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId };

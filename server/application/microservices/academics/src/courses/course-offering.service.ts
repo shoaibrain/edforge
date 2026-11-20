@@ -34,6 +34,7 @@ import type {
   UpdateCourseOfferingDto,
   CourseOfferingResponseDto,
 } from '@aibrains/shared-types';
+import { assertCourseOpen } from '../common/section-state';
 
 @Injectable()
 export class CourseOfferingService {
@@ -65,6 +66,7 @@ export class CourseOfferingService {
     if (!course) {
       throw new NotFoundException(`Course ${dto.courseId} not found`);
     }
+    await assertCourseOpen(course, 'courseOfferings.create');
 
     // Validate academic session exists via Identity service
     const identityContext = { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId };
