@@ -31,6 +31,7 @@ import { ClassworkService } from './classwork.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { SectionStaffWrite } from '../common/decorators/section-staff-write.decorator';
 import { RequestContext } from '../common/entities';
 import { ClassworkItemResponseDto, ClassworkTopicResponseDto, SectionClassworkResponseDto } from '../common/mappers/classwork.mapper';
 
@@ -87,6 +88,7 @@ export class ClassworkController {
   @Post()
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'create' })
+  @SectionStaffWrite()
   @StrictBody(createClassworkItemSchema, 'classwork.createItem')
   async createItem(
     @Body() dto: CreateClassworkItemDtoZ,
@@ -144,6 +146,7 @@ export class ClassworkController {
   @Patch('reorder')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @SectionStaffWrite()
   @StrictBody(reorderClassworkItemsSchema, 'classwork.reorder')
   async reorderItems(
     @Body() dto: ReorderClassworkItemsDtoZ,
@@ -175,6 +178,7 @@ export class ClassworkController {
   @Patch(':itemId')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @SectionStaffWrite()
   @StrictBody(updateClassworkItemSchema, 'classwork.updateItem')
   async updateItem(
     @Param('itemId') itemId: string,
@@ -226,6 +230,7 @@ export class ClassworkController {
   @Delete(':itemId')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @SectionStaffWrite()
   async deleteItem(
     @Param('itemId') itemId: string,
     @Query('schoolId') schoolId: string,
@@ -258,6 +263,7 @@ export class ClassworkController {
   @Post('topics')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'create' })
+  @SectionStaffWrite()
   @StrictBody(createClassworkTopicSchema, 'classwork.createTopic')
   async createTopic(
     @Body() dto: CreateClassworkTopicDtoZ,
@@ -290,6 +296,7 @@ export class ClassworkController {
   @Patch('topics/:topicId')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @SectionStaffWrite()
   @StrictBody(updateClassworkTopicSchema, 'classwork.updateTopic')
   async updateTopic(
     @Param('topicId') topicId: string,
@@ -325,6 +332,7 @@ export class ClassworkController {
   @Delete('topics/:topicId')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @SectionStaffWrite()
   async deleteTopic(
     @Param('topicId') topicId: string,
     @Query('schoolId') schoolId: string,

@@ -18,6 +18,7 @@
 
 import {
   Injectable,
+  Optional,
   CanActivate,
   ExecutionContext,
   ForbiddenException,
@@ -31,11 +32,21 @@ import {
 } from '@app/auth/decorators/require-permission.decorator';
 import { IdentityClientService } from '../services/identity-client.service';
 import { AuditLoggerService } from '@app/logger';
+import { SECTION_STAFF_WRITE_KEY } from '../decorators/section-staff-write.decorator';
+import { SectionStaffAuthorityService } from '../services/section-staff-authority.service';
 
 /** Permission decision cache entry */
 interface PermissionCacheEntry {
   allowed: boolean;
   cachedAt: number;
+}
+
+interface GuardRequest {
+  user: { tenantId: string; userId: string; email: string; emailVerified?: boolean; globalRole: string };
+  params?: Record<string, unknown>;
+  query?: Record<string, unknown>;
+  body?: Record<string, unknown>;
+  headers?: { authorization?: string };
 }
 
 const PERMISSION_CACHE_TTL_MS = parseInt(process.env.PERMISSION_CACHE_TTL_MS || '300000', 10); // 5 min default
@@ -52,6 +63,7 @@ export class PermissionGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
     private readonly identityClient: IdentityClientService,
+    @Optional() private readonly sectionStaff?: SectionStaffAuthorityService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -116,6 +128,7 @@ export class PermissionGuard implements CanActivate {
         `${cached.allowed ? 'ALLOW' : 'DENY'}: cache=HIT userId=${user.userId} ${permission.resource}:${permission.action} schoolId=${schoolId}`,
       );
       if (!cached.allowed) {
+        if (await this.sectionStaffGrants(context, request, schoolId)) return true;
         throw new ForbiddenException(
           `Permission denied: ${permission.resource}:${permission.action}`,
         );
@@ -147,6 +160,7 @@ export class PermissionGuard implements CanActivate {
     this.cachePermissionDecision(cacheKey, result.allowed);
 
     if (!result.allowed) {
+      if (await this.sectionStaffGrants(context, request, schoolId)) return true;
       this.logger.warn(
         `Permission denied: ${user.userId} for ${permission.resource}:${permission.action} ` +
         `at school ${schoolId} — ${result.reason}`,
@@ -167,6 +181,33 @@ export class PermissionGuard implements CanActivate {
     }
 
     return true;
+  }
+
+  /** ACAD-4.B01: a refused write on a `@SectionStaffWrite()` route, granted to staff on that classroom. */
+  private async sectionStaffGrants(context: ExecutionContext, request: GuardRequest, schoolId: string): Promise<boolean> {
+    if (!this.sectionStaff) return false;
+    if (!this.reflector.getAllAndOverride<boolean>(SECTION_STAFF_WRITE_KEY, [context.getHandler(), context.getClass()])) return false;
+    const user = request.user;
+    // The grant binds one classroom, so the path, query and body must not name different ones.
+    const pick = (key: string): string | undefined | null => {
+      const values = new Set([request.params?.[key], request.query?.[key], request.body?.[key]].filter((v) => v !== undefined));
+      if (values.size > 1) return null;
+      const [value] = values;
+      return typeof value === 'string' ? value : undefined;
+    };
+    const ids = { schoolId: pick('schoolId'), sectionId: pick('sectionId'), courseId: pick('courseId') };
+    if (ids.schoolId === null || ids.sectionId === null || ids.courseId === null) return false;
+    return this.sectionStaff.grants(
+      {
+        tenantId: user.tenantId,
+        userId: user.userId,
+        email: user.email,
+        emailVerified: user.emailVerified,
+        role: user.globalRole,
+        jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
+      },
+      { schoolId, sectionId: ids.sectionId, courseId: ids.courseId, route: `${context.getClass().name}.${context.getHandler().name}` },
+    );
   }
 
   /** Cache a permission decision with LRU eviction */

@@ -31,6 +31,7 @@ import {
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { SectionStaffWrite } from '../common/decorators/section-staff-write.decorator';
 import { RequestContext } from '../common/entities';
 import { GradeResponseDto } from '../common/mappers/grade.mapper';
 
@@ -48,6 +49,7 @@ export class GradesController {
   @Post('record')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'grades', action: 'create' })
+  @SectionStaffWrite()
   @StrictBody(recordAssignmentGradeSchema, 'grades.record')
   async recordGrade(
     @Body() dto: RecordAssignmentGradeDtoZ,
@@ -66,6 +68,7 @@ export class GradesController {
   @Post('record/bulk')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'grades', action: 'create' })
+  @SectionStaffWrite()
   @StrictBody(bulkRecordGradeSchema, 'grades.recordBulk')
   async recordBulkGrades(
     @Body() dto: BulkRecordGradeDtoZ,
