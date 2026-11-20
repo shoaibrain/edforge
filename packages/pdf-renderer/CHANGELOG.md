@@ -5,6 +5,41 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 
 ## [Unreleased]
 
+## [0.12.10] — prepared 2026-11-17 (publish is an owner action)
+
+Publish **after** `@aibrains/shared-types@0.104.0`; the dependency moves to `^0.104.0`. No code change
+(Platform Core S10, CORE-10.B00 adds schemas only).
+
+## [0.12.9] — prepared 2026-11-17 (publish is an owner action)
+
+Publish **after** `@aibrains/shared-types@0.103.0`; the dependency moves to `^0.103.0`. No code change
+(Platform Core S8, CORE-8.B00 adds schemas only).
+
+## [0.12.8] — prepared 2026-11-17 (publish is an owner action)
+
+Publish **after** `@aibrains/shared-types@0.102.0`; the dependency moves to `^0.102.0`. No code change
+(Platform Core S7, CORE-7.B00 adds schemas only).
+
+## [0.12.7] — prepared 2026-11-17 (publish is an owner action)
+
+Publish **after** `@aibrains/shared-types@0.101.0`; the dependency moves to `^0.101.0`. No code change
+(Platform Core S6, CORE-6.B00 adds schemas only).
+
+## [0.12.6] — prepared 2026-11-17 (publish is an owner action)
+
+Publish **after** `@aibrains/shared-types@0.100.0`; the dependency moves to `^0.100.0`. No code change
+(Platform Core S5, CORE-5.B02 adds schemas only).
+
+## [0.12.5] — prepared 2026-11-17 (publish is an owner action)
+
+Publish **after** `@aibrains/shared-types@0.99.0`; the dependency moves to `^0.99.0`. No code change
+(Platform Core S4, CORE-4.B00 adds schemas only).
+
+## [0.12.4] — prepared 2026-11-17 (publish is an owner action)
+
+Publish **after** `@aibrains/shared-types@0.98.0`; the dependency moves to `^0.98.0`. No code change
+(Platform Core S2, CORE-2.B00 adds schemas only).
+
 ## [0.12.3] — prepared 2026-11-15 (publish is an owner action)
 
 Publish **after** `@aibrains/shared-types@0.97.0`; the dependency moves to `^0.97.0`. Carries the

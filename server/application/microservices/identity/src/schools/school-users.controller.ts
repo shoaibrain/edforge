@@ -10,14 +10,19 @@ import {
   UseGuards,
   Req,
   ForbiddenException,
+  BadRequestException,
+  NotFoundException,
 } from '@nestjs/common';
+import { z } from 'zod';
 import { Request } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
 import { UsersService } from '../users/users.service';
 import { RolesService } from '../roles/roles.service';
 import { RequestContext } from '../common/entities';
-import type { UserResponseDto } from '@aibrains/shared-types';
+import type { SchoolUserLookupResponseDto, UserResponseDto } from '@aibrains/shared-types';
+
+const lookupEmailSchema = z.string().trim().toLowerCase().email();
 
 @Controller('schools')
 @UseGuards(JwtAuthGuard)
@@ -78,6 +83,40 @@ export class SchoolUsersController {
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
     };
+  }
+
+  /**
+   * CORE-5.B10 — a user of this tenant by email, so a guardian's portal link
+   * can be repaired (5.B11): `{ userId, accountStatus }` or 404.
+   * GET /schools/:schoolId/users/lookup?email=
+   *
+   * Authorization: TenantAdmin, or an active, unexpired Principal or
+   * VicePrincipal role at the school.
+   */
+  @Get(':schoolId/users/lookup')
+  async lookupSchoolUser(
+    @Param('schoolId') schoolId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Query('email') email?: string,
+  ): Promise<SchoolUserLookupResponseDto> {
+    const context = this.buildContext(tenant, req);
+    await this.requireSchoolAdmin(context, schoolId);
+    const parsed = lookupEmailSchema.safeParse(email ?? '');
+    if (!parsed.success) throw new BadRequestException({ code: 'INVALID_EMAIL', message: 'email must be an email address' });
+    const found = await this.usersService.lookupByEmail(parsed.data, context);
+    if (!found) throw new NotFoundException({ code: 'USER_NOT_FOUND', message: 'No user with this email in the tenant' });
+    return found;
+  }
+
+  private async requireSchoolAdmin(context: RequestContext, schoolId: string): Promise<void> {
+    if (context.globalRole === 'TenantAdmin') return;
+    const role = await this.rolesService.getRole(context.userId, schoolId, context).catch(() => null);
+    const live = !!role && role.isActive && (!role.expiresAt || new Date(role.expiresAt) > new Date());
+    const held = role && Array.isArray(role.roles) && role.roles.includes(role.role) ? role.roles : role ? [role.role] : [];
+    if (!live || !held.some((r) => r === 'Principal' || r === 'VicePrincipal')) {
+      throw new ForbiddenException({ code: 'SCHOOL_USER_LOOKUP_FORBIDDEN', message: 'Requires TenantAdmin, or Principal or VicePrincipal at this school' });
+    }
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {

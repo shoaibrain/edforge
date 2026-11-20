@@ -8,3 +8,5 @@
 # endpoints gain guard-level authz. Priority + interpretation:
 # docs/alpha-launch/authz-coverage-findings.md
 
+# ── Platform Core audit (2026-11-16): moved out of the allowlist or newly
+#    detected by CORE-0.B08. Drained by the named Core tickets.

@@ -35,6 +35,7 @@ function harness() {
   const dataScope = {
     resolveScope: jest.fn().mockResolvedValue({ type: 'school' }),
     isStudentInScope: jest.fn().mockReturnValue(true),
+    checkStudentInScope: jest.fn().mockResolvedValue(true),
   };
   const events = new Proxy({}, { get: (_t, p) => (p === 'then' ? undefined : jest.fn().mockResolvedValue(undefined)) });
   const service = new EnrollmentService(ddb as any, {} as any, dataScope as any, events as any, {} as any);

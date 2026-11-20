@@ -1,7 +1,10 @@
-import { createWorkerHandler } from './worker';
+import { createWorkerHandler, productionOutboxHandlers } from './worker';
 import { StudentsService } from './students/students.service';
 import { IemisImportJobsService } from './students/iemis-import-jobs.service';
 import { IemisImportStagingService } from './students/iemis-import-staging.service';
+import { HttpClientService } from '@app/http-client';
+import { DynamoDBClientService } from './common/services/dynamodb-client.service';
+import { newOutboxItem } from '@app/common-utils';
 
 const body = (over: Record<string, unknown> = {}) => JSON.stringify({
   version: 1, jobId: 'j1', jobType: 'iemis_import', tenantId: 'tenant-1', schoolId: 's1', stagingKey: 'tenant=tenant-1/iemis-import/j1.json', enrollInAcademicYearId: 'ay1',
@@ -50,5 +53,110 @@ describe('academics workerHandler (C3.11)', () => {
     const throttled = fakeApp({ status: 'queued' });
     throttled.jobs.get.mockRejectedValue(new Error('Rate exceeded'));
     expect(await createWorkerHandler({ getApp: async () => throttled.app as never, logger })(event(body(), 'm10'))).toEqual({ batchItemFailures: [{ itemIdentifier: 'm10' }] });
+  });
+});
+
+describe('academics workerHandler — queued finance webhooks (CORE-3.B06)', () => {
+  const ORIGINAL = { ...process.env };
+  const webhook = (over: Record<string, unknown> = {}) => JSON.stringify({
+    version: 1, jobType: 'finance_webhook', jobId: 'w1', webhook: 'enrollment-completed', tenantId: 'tenant-1',
+    body: { tenantId: 'tenant-1', studentId: 'st1', enrollmentId: 'enr-1' },
+    context: { tenantId: 'tenant-1', userId: 'u1', role: 'Principal', jwtToken: 'jwt' }, ...over,
+  });
+  const record = (b: string, id = 'm1', receiveCount = '1') => ({ Records: [{ messageId: id, body: b, attributes: { ApproximateReceiveCount: receiveCount } }] }) as never;
+  function appWith(post: jest.Mock) {
+    return { get: jest.fn((t: unknown) => (t === HttpClientService ? { post } : undefined)) };
+  }
+
+  beforeEach(() => {
+    process.env.INTERNAL_API_KEY = 'key';
+    process.env.FINANCE_SERVICE_URL = 'https://api-b.example/finance';
+  });
+  afterEach(() => {
+    process.env = { ...ORIGINAL };
+  });
+
+  it('makes the call with the queued body and the operator\'s token', async () => {
+    const post = jest.fn().mockResolvedValue({ status: 201 });
+    const r = await createWorkerHandler({ getApp: async () => appWith(post) as never, logger })(record(webhook()));
+    expect(r).toEqual({ batchItemFailures: [] });
+    expect(post).toHaveBeenCalledWith(
+      'https://api-b.example/finance/internal/webhooks/enrollment-completed',
+      { tenantId: 'tenant-1', studentId: 'st1', enrollmentId: 'enr-1' },
+      { headers: { 'x-internal-api-key': 'key' } },
+      { tenantId: 'tenant-1', userId: 'u1', jwtToken: 'jwt', userRole: 'Principal' },
+    );
+  });
+
+  it('a failed call is a batch item failure (SQS redelivers, then the DLQ alarm); the redelivery calls again', async () => {
+    const post = jest.fn().mockRejectedValueOnce(Object.assign(new Error('Service Unavailable'), { response: { status: 503 } })).mockResolvedValue({ status: 201 });
+    const handler = createWorkerHandler({ getApp: async () => appWith(post) as never, logger });
+    expect(await handler(record(webhook(), 'm2', '1'))).toEqual({ batchItemFailures: [{ itemIdentifier: 'm2' }] });
+    expect(await handler(record(webhook(), 'm2', '2'))).toEqual({ batchItemFailures: [] });
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+
+  it('a malformed or foreign-tenant finance_webhook message is never called', async () => {
+    const post = jest.fn();
+    const handler = createWorkerHandler({ getApp: async () => appWith(post) as never, logger });
+    for (const bad of [webhook({ webhook: 'refund-everything' }), webhook({ context: { tenantId: 'tenant-2', userId: 'u', role: 'r', jwtToken: 'j' } })]) {
+      expect(await handler(record(bad, 'm3'))).toEqual({ batchItemFailures: [{ itemIdentifier: 'm3' }] });
+    }
+    expect(post).not.toHaveBeenCalled();
+  });
+});
+
+describe('academics workerHandler — outbox (CORE-5.B00)', () => {
+  function appWithOutbox(items: Array<Record<string, any>>) {
+    const rows = new Map(items.map((i) => [`${i.tenantId}|${i.entityKey}`, { ...i }]));
+    const system = {
+      send: jest.fn(async () => ({ Items: [...rows.values()].filter((r) => r.gsi15pk) })),
+    };
+    const ddb = {
+      getTableName: () => 't',
+      getSystemClient: () => system,
+      getItem: jest.fn(async (_c: unknown, t: string, k: string) => rows.get(`${t}|${k}`) ?? null),
+      updateItem: jest.fn(async (_c: unknown, t: string, k: string, _e: string, v: Record<string, unknown>) => Object.assign(rows.get(`${t}|${k}`)!, v[':s'] ? { status: v[':s'] } : {})),
+    };
+    return { app: { get: jest.fn((t: unknown) => (t === DynamoDBClientService ? ddb : undefined)) }, rows };
+  }
+  const outboxBody = (over: Record<string, unknown> = {}) => JSON.stringify({ version: 1, jobType: 'outbox', tenantId: 'tenant-1', outboxKey: 'OUTBOX#o1', ...over });
+
+  beforeEach(() => jest.spyOn(process.stdout, 'write').mockImplementation((() => true) as never));
+  afterEach(() => jest.restoreAllMocks());
+
+  it('an outbox message is delivered through the registered handler', async () => {
+    const { app, rows } = appWithOutbox([newOutboxItem('tenant-1', 'K', {}, new Date(), 'o1')]);
+    const handler = jest.fn().mockResolvedValue(undefined);
+    const r = await createWorkerHandler({ getApp: async () => app as never, logger, outboxHandlers: () => ({ K: handler }) })(event(outboxBody()));
+    expect(r).toEqual({ batchItemFailures: [] });
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(rows.get('tenant-1|OUTBOX#o1')).toMatchObject({ status: 'delivered' });
+  });
+
+  it('a failed delivery is acknowledged: the outbox keeps the retry, not SQS', async () => {
+    const { app } = appWithOutbox([newOutboxItem('tenant-1', 'K', {}, new Date(), 'o1')]);
+    const r = await createWorkerHandler({ getApp: async () => app as never, logger, outboxHandlers: () => ({ K: jest.fn().mockRejectedValue(new Error('down')) }) })(event(outboxBody()));
+    expect(r).toEqual({ batchItemFailures: [] });
+  });
+
+  it('a malformed outbox message is a batch item failure', async () => {
+    const { app } = appWithOutbox([]);
+    expect(await createWorkerHandler({ getApp: async () => app as never, logger })(event(outboxBody({ outboxKey: 'STUDENT#x' }), 'm7'))).toEqual({ batchItemFailures: [{ itemIdentifier: 'm7' }] });
+  });
+
+  it('the scheduled { outboxSweep: true } event delivers the due items', async () => {
+    const { app, rows } = appWithOutbox([newOutboxItem('tenant-1', 'K', {}, new Date('2026-01-01T00:00:00.000Z'), 'o1')]);
+    const handler = jest.fn().mockResolvedValue(undefined);
+    await createWorkerHandler({ getApp: async () => app as never, logger, outboxHandlers: () => ({ K: handler }) })({ outboxSweep: true });
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(rows.get('tenant-1|OUTBOX#o1')).toMatchObject({ status: 'delivered' });
+  });
+});
+
+describe('academics workerHandler — production outbox handlers (CORE-5.B08, 5.B14)', () => {
+  it('delivers PROVISION_GUARDIAN_PORTAL and GUARDIAN_UNLINKED, nothing else', () => {
+    const app = { get: () => ({ getTableName: () => 't', getSystemClient: () => ({}) }) };
+    expect(Object.keys(productionOutboxHandlers(app as never))).toEqual(['PROVISION_GUARDIAN_PORTAL', 'GUARDIAN_UNLINKED']);
   });
 });

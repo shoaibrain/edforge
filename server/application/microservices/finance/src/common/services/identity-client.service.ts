@@ -20,6 +20,8 @@ import {
   type Archetype as PdfArchetype,
   type DocType,
 } from '@aibrains/pdf-renderer';
+import { DirectReads, type StudentEnrollmentRecord } from './direct-reads';
+import { tenantDocumentClient } from './dynamodb-client.service';
 
 const ROLE_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const LINKED_STUDENTS_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
@@ -207,6 +209,8 @@ export class IdentityClientService {
   private readonly tenantTimezoneCache = new Map<string, { timeZone: string; cachedAt: number }>();
   private readonly REQUEST_TIMEOUT = 5000;
   private readonly MAX_RETRIES = 2;
+  /** CORE-3.B07/3.B08 — finance's direct reads of identity and academics rows (see direct-reads.ts). */
+  directReads = new DirectReads(tenantDocumentClient);
 
   constructor(private readonly httpClient: HttpClientService) {
     this.identityServiceUrl = process.env.IDENTITY_SERVICE_URL || 'http://identity-api.default.sc:3010';
@@ -463,36 +467,27 @@ export class IdentityClientService {
   }
 
   /**
-   * EPIC-FB BH-1.4 — list a school's academic years (identity owns them).
-   * Wraps `GET /schools/:schoolId/academic-years` (returns
-   * `{ items: academicYearResponseSchema[] }` with `{ yearId, name }` where
-   * `name` is the operator-facing label, e.g. '2082-83'). Used to resolve the
-   * generation AY *label* → the rule-pinned `academicYearId` UUID for
-   * sibling-discount scoping.
+   * EPIC-FB BH-1.4 — list a school's academic years (identity owns them),
+   * `{ yearId, name, startDate, endDate }` where `name` is the operator-facing
+   * label, e.g. '2082-83'. Used to resolve the generation AY *label* → the
+   * rule-pinned `academicYearId` UUID for sibling-discount scoping.
    *
-   * BH-1.4 service-auth — this reads identity's INTERNAL route
-   * (`GET /internal/schools/:id/academic-years`), authenticated by
-   * `x-internal-api-key` (per-tenant sha256 key shared via service-info.json),
-   * NOT the operator route. AY resolution for billing is internal logic, not an
-   * operator action, so it must not require the operator `scheduling:view`
-   * permission — which the Accountant role and the enrollment-webhook context
-   * lack (the operator route 403'd for them and AY-scoping degraded to
-   * unscoped). The forwarded operator JWT still supplies tenant-scoped DDB creds
-   * on identity's side; the internal key only removes the permission gate.
+   * Read from the identity table through finance's tenant-tagged session
+   * (`direct-reads.ts`, CORE-3.B07): AY resolution for billing is internal
+   * logic, so it must not need the operator's `scheduling:view`, which the
+   * Accountant role and the enrollment-webhook context lack.
    *
    * Three-state contract (BH-1.4 hardening — the caller MUST distinguish a
-   * definitive "no such year" from a transient "identity unreachable"):
-   *   - `Array` (possibly empty) → the HTTP call SUCCEEDED; the array is the
+   * definitive "no such year" from a transient failure):
+   *   - `Array` (possibly empty) → the read SUCCEEDED; the array is the
    *     authoritative list of years. An empty array means the school has no
-   *     years configured, NOT that identity failed.
-   *   - `null` → the call was UNAVAILABLE (identity down / 5xx / network /
-   *     misconfigured internal key / threw). The caller degrades to unscoped
-   *     sibling matching and RETRIES next invoice — never a definitive answer.
+   *     years configured.
+   *   - `null` → the read FAILED. The caller degrades to unscoped sibling
+   *     matching and RETRIES next invoice — never a definitive answer.
    *
    * 5-min cache keyed by (tenant, school): only SUCCESS (arrays) are cached; a
-   * `null`/unavailable outcome is NEVER cached so a transient blip can't poison
-   * later reads within the cache window. Tolerates both `{ items: [...] }` and
-   * a bare array response.
+   * `null` outcome is NEVER cached so a transient blip can't poison later reads
+   * within the cache window.
    */
   async getAcademicYears(
     schoolId: string,
@@ -504,39 +499,17 @@ export class IdentityClientService {
       return cached.years;
     }
     try {
-      const response = await this.httpClient.get<
-        { items: AcademicYearRow[] } | AcademicYearRow[]
-      >(
-        `${this.identityServiceUrl}/internal/schools/${encodeURIComponent(schoolId)}/academic-years`,
-        { params: { limit: 100 }, headers: { 'x-internal-api-key': process.env.INTERNAL_API_KEY || '' } },
-        // Operator JWT is still forwarded so identity's TokenVendingMachine can
-        // vend tenant-scoped DDB creds; the internal key removes only the
-        // permission gate, not tenant isolation.
-        { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
-      );
-      const raw = response.data;
-      const rows = Array.isArray(raw) ? raw : raw?.items ?? [];
-      const years = rows
-        .filter((y) => y && typeof y.yearId === 'string' && typeof y.name === 'string')
-        .map((y) => ({
-          yearId: y.yearId,
-          name: y.name,
-          startDate: typeof y.startDate === 'string' ? y.startDate : undefined,
-          endDate: typeof y.endDate === 'string' ? y.endDate : undefined,
-        }));
+      const years = await this.directReads.academicYears(schoolId, context);
       // Cache SUCCESS only — a null/unavailable outcome (catch below) is never
       // reached here, so the cache holds authoritative years exclusively.
       this.academicYearsCache.set(cacheKey, { years, cachedAt: Date.now() });
       return years;
-    } catch (error: any) {
-      // The internal route does NOT 403 on operator permissions, so any failure
-      // here is transport-class (identity down / 5xx / network / a
-      // misconfigured internal key → 401). Degrade to unscoped and retry — never
-      // throw (generation must not 5xx on an AY-scoping fetch).
-      const status = error?.response?.status;
+    } catch (error: unknown) {
+      // Degrade to unscoped and retry — never throw (generation must not 5xx
+      // on an AY-scoping read).
       this.logger.warn(
-        `getAcademicYears: failed schoolId=${schoolId} status=${status ?? 'n/a'}: ` +
-          `${error?.message ?? error} — sibling-rule AY scoping will degrade to unscoped`,
+        `getAcademicYears: failed schoolId=${schoolId}: ` +
+          `${error instanceof Error ? error.message : String(error)} — sibling-rule AY scoping will degrade to unscoped`,
       );
       // Return null (NOT []) so the caller distinguishes CALL-FAILED (transient,
       // retry, unscoped degrade) from CALL-SUCCEEDED-EMPTY. Deliberately NOT
@@ -988,8 +961,8 @@ export class IdentityClientService {
    * academics' vocabulary (`new`, `transfer`, `returning`, `re_enrollment`).
    * A student with no enrollment that year is absent.
    *
-   * Reads academics' internal route (x-internal-api-key), because the
-   * operator route needs `enrollment:view`, which the Accountant role lacks.
+   * Read from the academics table directly (`direct-reads.ts`, CORE-3.B08):
+   * the operator route needs `enrollment:view`, which the Accountant role lacks.
    * Only called when a requested fee is limited to some enrollment types, and
    * any read it cannot finish throws 503 ENROLLMENT_TYPES_UNAVAILABLE: billing
    * on a partial map would charge the fee to students it excludes.
@@ -1000,26 +973,7 @@ export class IdentityClientService {
     context: RequestContext,
   ): Promise<Map<string, string>> {
     try {
-      const types = new Map<string, string>();
-      let cursor: string | undefined;
-      for (let page = 0; page < STUDENT_ROSTER_MAX_PAGES; page++) {
-        const response = await this.httpClient.get<{
-          items: Array<{ studentId: string; enrollmentType: string }>;
-          hasMore?: boolean;
-          lastEvaluatedKey?: string;
-        }>(
-          `${this.academicsUrl()}/internal/schools/${encodeURIComponent(schoolId)}/years/${encodeURIComponent(academicYearId)}/enrollment-types`,
-          { params: { ...(cursor && { cursor }) }, headers: this.internalHeaders() },
-          { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
-        );
-        for (const row of response.data?.items ?? []) {
-          if (row.studentId && row.enrollmentType) types.set(row.studentId, row.enrollmentType);
-        }
-        if (!response.data?.hasMore) return types;
-        cursor = response.data.lastEvaluatedKey;
-        if (!cursor) throw new Error('academics reported more enrollments but returned no cursor');
-      }
-      throw new Error(`enrollments still unfinished after ${STUDENT_ROSTER_MAX_PAGES} pages`);
+      return await this.directReads.enrollmentTypesForYear(schoolId, academicYearId, context);
     } catch (error: unknown) {
       this.logger.error(
         `getEnrollmentTypesForYear: failed schoolId=${schoolId} yearId=${academicYearId}: ${error instanceof Error ? error.message : String(error)}`,
@@ -1040,12 +994,7 @@ export class IdentityClientService {
     context: RequestContext,
   ): Promise<string | null> {
     try {
-      const response = await this.httpClient.get<{ enrollmentType?: string }>(
-        `${this.academicsUrl()}/internal/schools/${encodeURIComponent(schoolId)}/years/${encodeURIComponent(academicYearId)}/students/${encodeURIComponent(studentId)}/enrollment-type`,
-        { headers: this.internalHeaders() },
-        { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
-      );
-      return response.data?.enrollmentType ?? null;
+      return (await this.studentEnrollmentRecord(schoolId, academicYearId, studentId, context))?.enrollmentType ?? null;
     } catch (error: unknown) {
       this.logger.error(
         `getStudentEnrollmentType: failed schoolId=${schoolId} yearId=${academicYearId} ` +
@@ -1068,14 +1017,9 @@ export class IdentityClientService {
     studentId: string,
     context: RequestContext,
   ): Promise<{ enrollmentType: string; entryDate: string; entrySource?: string } | null> {
-    let data: { enrollmentType?: string | null; entryDate?: string; entrySource?: string } | undefined;
+    let data: StudentEnrollmentRecord | undefined;
     try {
-      const response = await this.httpClient.get<{ enrollmentType?: string | null; entryDate?: string; entrySource?: string }>(
-        `${this.academicsUrl()}/internal/schools/${encodeURIComponent(schoolId)}/years/${encodeURIComponent(academicYearId)}/students/${encodeURIComponent(studentId)}/enrollment-type`,
-        { headers: this.internalHeaders() },
-        { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
-      );
-      data = response.data;
+      data = await this.studentEnrollmentRecord(schoolId, academicYearId, studentId, context);
     } catch (error: unknown) {
       this.logger.error(
         `getStudentEnrollmentForYear: failed schoolId=${schoolId} yearId=${academicYearId} ` +
@@ -1092,12 +1036,14 @@ export class IdentityClientService {
     };
   }
 
-  private academicsUrl(): string {
-    return process.env.ACADEMICS_SERVICE_URL || 'http://academics-api.default.sc:3010';
-  }
-
-  private internalHeaders(): Record<string, string> {
-    return { 'x-internal-api-key': process.env.INTERNAL_API_KEY || '' };
+  /** One student's enrollment for the year, read from the academics table (CORE-3.B08). */
+  private studentEnrollmentRecord(
+    schoolId: string,
+    academicYearId: string,
+    studentId: string,
+    context: RequestContext,
+  ): Promise<StudentEnrollmentRecord | undefined> {
+    return this.directReads.studentEnrollment(schoolId, academicYearId, studentId, context);
   }
 
   private enrollmentTypesUnavailable(): ServiceUnavailableException {

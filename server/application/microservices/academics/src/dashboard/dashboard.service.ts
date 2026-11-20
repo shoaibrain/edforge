@@ -45,8 +45,9 @@ function getCacheKey(
   schoolId: string,
   academicYearId: string,
   date: string,
+  scopeKey: string,
 ): string {
-  return `${tenantId}:${schoolId}:${academicYearId}:${date}`;
+  return `${tenantId}:${schoolId}:${academicYearId}:${date}:${scopeKey}`;
 }
 
 // ============================================================================
@@ -62,6 +63,16 @@ export class DashboardService {
     private readonly dataScopeService: DataScopeService,
   ) {}
 
+  private async scopeCacheKey(schoolId: string, context: RequestContext): Promise<string> {
+    if (context.role === 'TenantAdmin') return 'school';
+    try {
+      const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+      return scope.type === 'school' ? 'school' : `user:${context.userId}`;
+    } catch {
+      return `user:${context.userId}`;
+    }
+  }
+
   async getOverview(
     schoolId: string,
     academicYearId: string,
@@ -69,11 +80,16 @@ export class DashboardService {
     context: RequestContext,
   ): Promise<DashboardOverviewDto> {
     this.logger.debug(`getOverview: entry, schoolId=${schoolId}, academicYearId=${academicYearId}, date=${date}`);
+    // The overview is computed within the caller's data scope (a Teacher's
+    // sections), so a school-wide key served one caller's figures to another
+    // (CORE-2.B09). School-scope callers share an entry; anyone narrower gets
+    // their own.
     const cacheKey = getCacheKey(
       context.tenantId,
       schoolId,
       academicYearId,
       date,
+      await this.scopeCacheKey(schoolId, context),
     );
 
     // Check cache

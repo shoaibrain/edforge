@@ -18,6 +18,7 @@
     "calendar-blocks": { "target": "lambda", "fn": "identityFn" },
     "archetype-defaults": { "target": "lambda", "fn": "identityFn" },
     "reporting": { "target": "lambda", "fn": "identityFn" },
+    "audit": { "target": "lambda", "fn": "identityFn" },
     "academics": { "target": "lambda", "fn": "academicsFn" },
     "finance": { "target": "lambda", "fn": "financeFn" }
   }

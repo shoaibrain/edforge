@@ -19,6 +19,9 @@ import {
   HttpCode,
   HttpStatus,
   ForbiddenException,
+  BadRequestException,
+  ConflictException,
+  Headers,
 } from '@nestjs/common';
 import { Request } from 'express';
 import { UsersService } from './users.service';
@@ -33,18 +36,25 @@ import {
   UpdateUserDtoZ,
   UpdatePreferencesDtoZ,
   ChangeGlobalRoleDtoZ,
+  SendInvitationDtoZ,
+  UserListQueryDtoZ,
+  UserTimelineQueryDtoZ,
 } from '../common/dto/zod-dtos';
 import type {
   UserResponseDto,
-  UserListResponseDto,
   UserAssignmentsResponseDto,
   CurrentUserProfileDto,
   ParentAccountResponseDto,
   StudentAccountResponseDto,
+  UserInvitationListDto,
+  UserTimelinePageDto,
+  SendInvitationResultDto,
+  UserListPageDto,
 } from '@aibrains/shared-types';
 import { RequestContext } from '../common/entities';
 import { RequireGlobalRole } from '../common/decorators/require-global-role.decorator';
 import { GlobalRoleGuard } from '../common/guards/global-role.guard';
+import { IdempotencyConflictError, IdempotencyService } from '../common/services/idempotency.service';
 
 @Controller('users')
 @UseGuards(JwtAuthGuard)
@@ -53,6 +63,7 @@ export class UsersController {
     private readonly usersService: UsersService,
     private readonly authService: AuthService,
     private readonly rolesService: RolesService,
+    private readonly idempotency: IdempotencyService,
   ) {}
 
   /**
@@ -65,10 +76,30 @@ export class UsersController {
   async createUser(
     @Body() createUserDto: CreateUserDtoZ,
     @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request
+    @Req() req: Request,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ): Promise<UserResponseDto> {
     const context = this.buildContext(tenant, req);
-    return this.usersService.createUser(createUserDto, context);
+    if (!idempotencyKey) return this.usersService.createUser(createUserDto, context);
+    // CORE-8.B06 (DATA-04) — a retry with the same key and body gets the first response.
+    let key: string;
+    try {
+      key = this.idempotency.validateKey(idempotencyKey);
+    } catch (err: unknown) {
+      throw new BadRequestException({ code: 'INVALID_IDEMPOTENCY_KEY', message: (err as Error).message });
+    }
+    try {
+      const { value } = await this.idempotency.runOnce(context, {
+        idempotencyKey: key,
+        requestSignature: 'POST /users',
+        requestBody: createUserDto,
+        executor: () => this.usersService.createUser(createUserDto, context),
+      });
+      return value;
+    } catch (err: unknown) {
+      if (err instanceof IdempotencyConflictError) throw new ConflictException({ code: err.errorCode, message: err.message });
+      throw err;
+    }
   }
 
   /**
@@ -112,46 +143,20 @@ export class UsersController {
    * List/search users for tenant
    * GET /users?search=john&status=active&globalRole=TenantUser&schoolId=xxx&role=Teacher&limit=50&cursor=...
    */
+  /**
+   * CORE-8.B09 (UX-07, UX-09) — the users list: server-side filters
+   * (search, status, account status, global role, school, school role), a
+   * cursor, and each user with their roles per school and account status.
+   */
   @Get()
   @RequireGlobalRole('TenantAdmin')
   @UseGuards(GlobalRoleGuard)
   async listUsers(
+    @Query() query: UserListQueryDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-    @Query('limit') limit?: string,
-    @Query('cursor') cursor?: string,
-    @Query('search') search?: string,
-    @Query('status') status?: string,
-    @Query('globalRole') globalRole?: string,
-    @Query('schoolId') schoolId?: string,
-    @Query('role') role?: string,
-  ): Promise<UserListResponseDto> {
-    const context = this.buildContext(tenant, req);
-    const parsedLimit = limit ? parseInt(limit, 10) : 50;
-
-    // If any filter provided, use searchUsers
-    if (search || status || globalRole || schoolId || role) {
-      const result = await this.usersService.searchUsers(
-        context,
-        { search, status, globalRole, schoolId, role },
-        parsedLimit,
-        cursor
-      );
-      return {
-        items: result.items,
-        lastEvaluatedKey: result.lastEvaluatedKey,
-        hasMore: result.hasMore,
-        ...(result.partial ? { partial: true } : {}),
-      };
-    }
-
-    // Default: list all users
-    const result = await this.usersService.listUsers(context, parsedLimit, cursor);
-    return {
-      items: result.items,
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
-    };
+  ): Promise<UserListPageDto> {
+    return this.usersService.listUsersPage(query, this.buildContext(tenant, req));
   }
 
   /**
@@ -237,6 +242,54 @@ export class UsersController {
    * Must be defined BEFORE `@Get(':id')` to avoid NestJS routing the
    * `display-name` path-segment as an `:id` value.
    */
+  /**
+   * CORE-8.B03 (LC-09) — the invitations sent to a user, newest first.
+   * GET /users/:id/invitations
+   */
+  @Get(':id/invitations')
+  @RequireGlobalRole('TenantAdmin')
+  @UseGuards(GlobalRoleGuard)
+  async listInvitations(
+    @Param('id') userId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<UserInvitationListDto> {
+    return this.usersService.listInvitations(userId, this.buildContext(tenant, req));
+  }
+
+  /**
+   * CORE-10.B01 (DATA-01) — the user's access timeline, newest first.
+   * GET /users/:id/timeline
+   */
+  @Get(':id/timeline')
+  @RequireGlobalRole('TenantAdmin')
+  @UseGuards(GlobalRoleGuard)
+  async timeline(
+    @Param('id') userId: string,
+    @Query() query: UserTimelineQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<UserTimelinePageDto> {
+    return this.usersService.timeline(userId, query, this.buildContext(tenant, req));
+  }
+
+  /**
+   * CORE-8.B04 (LC-09) — resend a user's invitation, or re-issue it when it
+   * has lapsed. POST /users/:id/invitations
+   */
+  @Post(':id/invitations')
+  @HttpCode(HttpStatus.CREATED)
+  @RequireGlobalRole('TenantAdmin')
+  @UseGuards(GlobalRoleGuard)
+  async sendInvitation(
+    @Param('id') userId: string,
+    @Body() _body: SendInvitationDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<SendInvitationResultDto> {
+    return this.usersService.sendInvitation(userId, this.buildContext(tenant, req));
+  }
+
   @Get(':id/display-name')
   async getUserDisplayName(
     @Param('id') userId: string,

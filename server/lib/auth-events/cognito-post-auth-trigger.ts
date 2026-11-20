@@ -56,6 +56,12 @@ export interface CognitoPostAuthTriggerProps {
    * cross (they authenticate Amplify→Cognito, bypassing `POST /auth/login`).
    */
   identityTableName: string;
+  /**
+   * CORE-9.B05 (POL-09): a `YYYY-MM-DD` date (00:00 UTC) from which a
+   * TenantAdmin without an authenticator app is refused at sign-in. Unset
+   * means no requirement.
+   */
+  tenantAdminMfaRequiredFrom?: string;
 }
 
 export class CognitoPostAuthTrigger extends Construct {
@@ -90,6 +96,9 @@ export class CognitoPostAuthTrigger extends Construct {
       environment: {
         EVENT_BUS_NAME: props.eventBusName,
         TABLE_NAME: props.identityTableName,
+        ...(props.tenantAdminMfaRequiredFrom && {
+          TENANT_ADMIN_MFA_REQUIRED_FROM: props.tenantAdminMfaRequiredFrom,
+        }),
       },
       description:
         'C0a (2026-04-16): emits LoginSuccess to the analytics bus on every ' +
@@ -98,8 +107,7 @@ export class CognitoPostAuthTrigger extends Construct {
         'the saas-frontend Amplify direct sign-in flow.',
     });
 
-    // IAM — minimal: events:PutEvents on the analytics bus only. No Cognito
-    // permissions needed; Cognito invokes us, not the other way around.
+    // IAM — minimal: events:PutEvents on the analytics bus only.
     this.lambda.addToRolePolicy(
       new iam.PolicyStatement({
         sid: 'AnalyticsBusPutEvents',
@@ -122,6 +130,23 @@ export class CognitoPostAuthTrigger extends Construct {
         resources: [identityTableArn],
       }),
     );
+
+    // IAM — CORE-9.B05: AdminGetUser on this pool, to read a TenantAdmin's MFA
+    // methods. A separate policy rather than the function's default policy:
+    // the function depends on its default policy and the pool depends on the
+    // function, so naming the pool there would be a cycle. Granted whether or
+    // not the requirement date is set, so IAM has settled before it is.
+    new iam.Policy(this, 'AdminMfaLookup', {
+      roles: [this.lambda.role!],
+      statements: [
+        new iam.PolicyStatement({
+          sid: 'TenantAdminMfaLookup',
+          effect: iam.Effect.ALLOW,
+          actions: ['cognito-idp:AdminGetUser'],
+          resources: [props.userPool.userPoolArn],
+        }),
+      ],
+    });
 
     // Wire as the PostAuthentication trigger on the user pool. CDK
     // automatically grants Cognito the lambda:InvokeFunction permission.

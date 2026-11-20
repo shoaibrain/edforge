@@ -31,7 +31,11 @@ import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import { IdentityAnalyticsEventsService } from '../common/services/identity-analytics-events.service';
 import { AnalyticsEventsService } from '@app/analytics-events';
-import { AuditLoggerService } from '@app/logger';
+import { AuditLoggerService, maskEmail } from '@app/logger';
+import { accountStatusOf, type CognitoAccountState } from './account-status';
+import { emailInUse } from '../common/errors/email-in-use';
+import { InvitationHistory, invitationRow } from './invitations';
+import { UserTimeline } from './user-timeline';
 import { AuthService } from '../auth/auth.service';
 import { StaffService } from '../staff/staff.service';
 import {
@@ -52,7 +56,7 @@ import { Tenant } from '../common/entities/tenant.entity';
 import { School } from '../common/entities/school.entity';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
-  clampLimit, decodeKey, decodeOffset, encodeKey,
+  clampLimit, decodeKey, decodeOffset, encodeKey, flag, recordCoreMetric,
   QUERY_PAGE_SIZE, queryMatches, TABLE_KEY_NAMES, tableItemKey, normalizeSearch, searchTerm,
 } from '@app/common-utils';
 import { StaffRole } from '../common/entities/staff.entity';
@@ -66,7 +70,17 @@ import type {
   UserResponseDto,
   UpdatePreferencesDto,
   SchoolAssignmentDto,
+  SchoolUserLookupResponseDto,
+  UserInvitationListDto,
+  UserTimelinePageDto,
+  UserTimelineQueryDto,
+  SendInvitationResultDto,
+  AccountStatus,
+  UserListQueryDto,
+  UserListPageDto,
+  UserSchoolRolesDto,
 } from '@aibrains/shared-types';
+import { PeopleAuditService, roleAuditSnapshot, roleAuditTarget, userAuditSnapshot, userAuditTarget } from '../common/services/people-audit.service';
 
 @Injectable()
 export class UsersService {
@@ -74,6 +88,11 @@ export class UsersService {
   private readonly cognitoClient: CognitoIdentityProviderClient;
   private readonly userPoolId: string;
   private readonly auditLogger: AuditLoggerService;
+  /** CORE-4.B12 — one people audit row per account change. */
+  readonly peopleAudit: PeopleAuditService;
+  /** CORE-8.B03 — invitation history rows. */
+  readonly invitations: InvitationHistory;
+  private readonly timelineReader: UserTimeline;
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
@@ -86,6 +105,9 @@ export class UsersService {
     private readonly analytics: IdentityAnalyticsEventsService,
     private readonly analyticsRaw: AnalyticsEventsService,
   ) {
+    this.peopleAudit = new PeopleAuditService(dynamoDBClient);
+    this.invitations = new InvitationHistory(dynamoDBClient);
+    this.timelineReader = new UserTimeline(dynamoDBClient);
     this.auditLogger = new AuditLoggerService('identity-service');
     // Layer 4.6 bridge: wire the analytics emitter into the (locally-built)
     // AuditLogger so `AuditLogged` events land on the bus alongside the
@@ -106,6 +128,10 @@ export class UsersService {
   ): Promise<UserResponseDto> {
     const { tenantId } = context;
     const email = createUserDto.email.toLowerCase();
+    // CORE-8.B04 (POL-10 recommended default A, unsigned) — with inviteOnlyAccounts on, Cognito generates every temporary password.
+    if (createUserDto.temporaryPassword && (await flag('identity', 'inviteOnlyAccounts')) === 'on') {
+      throw new BadRequestException({ code: 'TEMPORARY_PASSWORD_NOT_ALLOWED', message: 'The invitation carries a generated temporary password; an admin-chosen one is not accepted' });
+    }
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     // Check if user already exists in DynamoDB
@@ -118,7 +144,7 @@ export class UsersService {
     );
 
     if (existingUser.items.length > 0) {
-      throw new ConflictException('User with this email already exists');
+      throw emailInUse();
     }
 
     try {
@@ -130,24 +156,11 @@ export class UsersService {
       );
       const tenantTier = tenantMeta?.tier || 'basic'; // TODO: using || with basic as default; is it the correct and safe? potential bug
 
-      // 1. Create user in Cognito
-      const cognitoResponse = await this.cognitoClient.send(new AdminCreateUserCommand({
-        UserPoolId: this.userPoolId,
-        Username: email,
-        DesiredDeliveryMediums: ['EMAIL'],
-        TemporaryPassword: createUserDto.temporaryPassword,
-        UserAttributes: [
-          { Name: 'email', Value: email },
-          { Name: 'email_verified', Value: 'true' },
-          { Name: 'given_name', Value: createUserDto.firstName },
-          { Name: 'family_name', Value: createUserDto.lastName },
-          { Name: 'custom:tenantId', Value: tenantId },
-          { Name: 'custom:userRole', Value: createUserDto.globalRole || 'TenantUser' },
-          { Name: 'custom:tenantTier', Value: tenantTier },
-        ],
-      }));
-
-      const userId = cognitoResponse.User?.Attributes?.find(a => a.Name === 'sub')?.Value || uuid();
+      // 1. Create the Cognito user without its invitation (CORE-8.B06: the
+      //    invitation goes out once the rows exist), or adopt one this tenant
+      //    already has that never got its USER row (an earlier attempt failed).
+      const cognitoAccount = await this.createOrAdoptCognitoUser(email, tenantId, tenantTier, createUserDto);
+      const userId = cognitoAccount.userId;
       const now = new Date().toISOString();
 
       // 2. Ensure tenant group exists in Cognito
@@ -185,6 +198,7 @@ export class UsersService {
         phone: createUserDto.phone,
         globalRole: createUserDto.globalRole || 'TenantUser',
         status: 'pending',
+        lastInvitedAt: now,
         gsi1pk: GSIKeyBuilder.emailLookup(email),
         gsi1sk: `TENANT#${tenantId}`,
         createdAt: now,
@@ -194,13 +208,33 @@ export class UsersService {
         version: 1,
       };
 
-      await this.dynamoDBClient.putItem(client, user);
+      // 5. The rows (user, invitation, preferences); if they cannot be written,
+      //    a Cognito user created by this request is removed again.
+      try {
+        await this.dynamoDBClient.putItem(client, user);
+        await this.dynamoDBClient.putItem(client, invitationRow(tenantId, userId, 'created', context.userId, now));
+        await this.dynamoDBClient.putItem(client, createDefaultPreferences(tenantId, userId, context.userId));
+      } catch (rowError: unknown) {
+        if (cognitoAccount.created) {
+          await this.cognitoClient.send(new AdminDeleteUserCommand({ UserPoolId: this.userPoolId, Username: email })).catch((cleanupError: unknown) =>
+            this.logger.error(`Could not remove the Cognito user after a failed create: ${(cleanupError as Error).message}`));
+        }
+        throw rowError;
+      }
 
-      // 5. Create default preferences
-      const preferences = createDefaultPreferences(tenantId, userId, context.userId);
-      await this.dynamoDBClient.putItem(client, preferences);
+      // 6. Send the invitation now that the account exists; a failure leaves it for a resend (8.B04).
+      await this.cognitoClient.send(new AdminCreateUserCommand({
+        UserPoolId: this.userPoolId,
+        Username: email,
+        MessageAction: 'RESEND',
+        DesiredDeliveryMediums: ['EMAIL'],
+        TemporaryPassword: createUserDto.temporaryPassword,
+      })).catch((inviteError: unknown) => {
+        recordCoreMetric('InvitationSendFailed', { service: 'identity' });
+        this.logger.error(`Invitation not sent for ${maskEmail(email)}: ${(inviteError as Error).message}`);
+      });
 
-      this.logger.log(`User created: ${userId}`);
+      this.logger.log(`User created: ${userId}${cognitoAccount.created ? '' : ' (adopted Cognito user)'}`);
 
       // 6. Auto-create linked Staff record if staff context is provided
       if (createUserDto.schoolId && createUserDto.staffRole) {
@@ -239,11 +273,12 @@ export class UsersService {
             createUserDto.schoolId,
             createUserDto.staffRole as StaffRole,
             context,
+            staffResponse.staffId,
           );
         } catch (staffError: any) {
           // Graceful degradation: User is created even if Staff creation fails
           this.logger.error(
-            `Failed to auto-create staff for user ${email}: ${staffError.message}`,
+            `Failed to auto-create staff for user ${userId} (${maskEmail(email)}): ${staffError.message}`,
             staffError.stack
           );
         }
@@ -277,11 +312,13 @@ export class UsersService {
         },
       });
 
+      await this.peopleAudit.record(context, {
+        action: 'USER_CREATED',
+        ...userAuditTarget(userId, createUserDto.schoolId),
+        after: userAuditSnapshot(user),
+      });
       return this.toUserResponse(user);
     } catch (error: any) {
-      if (error.name === 'UsernameExistsException') {
-        throw new ConflictException('User with this email already exists in Cognito');
-      }
       if (error instanceof ConflictException) {
         throw error;
       }
@@ -308,7 +345,56 @@ export class UsersService {
       throw new NotFoundException('User not found');
     }
 
-    return this.toUserResponse(user);
+    return this.toUserResponse(user, await this.cognitoState(user));
+  }
+
+  /**
+   * CORE-8.B04 (LC-09; POL-10) — send a user's invitation again. Cognito's
+   * `MessageAction: 'RESEND'` mails a new generated temporary password and
+   * restarts its validity, so the same call serves an invitation that is
+   * still open (`resent`) and one that has lapsed (`reissued`). An account
+   * that is active or disabled is refused (409). The invitation row,
+   * `lastInvitedAt` and a people-audit row are written.
+   */
+  async sendInvitation(userId: string, context: RequestContext): Promise<SendInvitationResultDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const user = await this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(userId));
+    if (!user) throw new NotFoundException('User not found');
+    const status = accountStatusOf(user, await this.cognitoState(user));
+    if (status === 'active') throw new ConflictException({ code: 'ACCOUNT_ALREADY_ACTIVE', message: 'This user has already signed in; there is no invitation to send' });
+    if (status === 'disabled') throw new ConflictException({ code: 'ACCOUNT_DISABLED', message: 'Re-enable the account before sending an invitation' });
+
+    await this.cognitoClient.send(new AdminCreateUserCommand({
+      UserPoolId: this.userPoolId,
+      Username: user.cognitoUsername,
+      MessageAction: 'RESEND',
+      DesiredDeliveryMediums: ['EMAIL'],
+    }));
+    const kind = status === 'expired' ? 'reissued' : 'resent';
+    const invitation = await this.invitations.record(client, context, userId, kind);
+    await this.peopleAudit.record(context, {
+      action: 'USER_INVITATION_SENT',
+      ...userAuditTarget(userId),
+      after: { kind, expiresAt: invitation.expiresAt },
+    });
+    this.logger.log({ action: 'users.invitation_sent', kind });
+    return { userId, invitation, accountStatus: 'invited' };
+  }
+
+  /** CORE-8.B03 (LC-09) — the invitations sent to a user, newest first. */
+  async listInvitations(userId: string, context: RequestContext): Promise<UserInvitationListDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const user = await this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(userId));
+    if (!user) throw new NotFoundException('User not found');
+    return { items: await this.invitations.list(client, context.tenantId, userId) };
+  }
+
+  /** CORE-10.B01 (DATA-01) — the user's access timeline, newest first. */
+  async timeline(userId: string, query: UserTimelineQueryDto, context: RequestContext): Promise<UserTimelinePageDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const user = await this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(userId));
+    if (!user) throw new NotFoundException('User not found');
+    return this.timelineReader.page(client, context.tenantId, userId, query);
   }
 
   /**
@@ -345,6 +431,9 @@ export class UsersService {
 
     if (!user) {
       throw new NotFoundException('User not found');
+    }
+    if (updateUserDto.status === 'inactive' || updateUserDto.status === 'suspended') {
+      await this.assertAdminRemains(client, context, user);
     }
 
     const updates: string[] = [];
@@ -452,6 +541,9 @@ export class UsersService {
         userId
       );
     }
+    if (updateUserDto.status === 'inactive' || updateUserDto.status === 'suspended') {
+      await this.revokeAccess(user, `user_${updateUserDto.status}`, context);
+    }
 
     this.logger.log(`User updated: ${userId}`);
 
@@ -498,6 +590,14 @@ export class UsersService {
       });
     }
 
+    await this.peopleAudit.record(context, {
+      action: updateUserDto.status && updateUserDto.status !== user.status
+        ? updateUserDto.status === 'active' ? 'USER_ENABLED' : 'USER_DISABLED'
+        : 'USER_UPDATED',
+      ...userAuditTarget(userId),
+      before: userAuditSnapshot(user),
+      after: userAuditSnapshot(updatedUser),
+    });
     return this.toUserResponse(updatedUser);
   }
 
@@ -525,7 +625,7 @@ export class UsersService {
 
       const now = new Date().toISOString();
       for (const role of rolesResult.items) {
-        await this.dynamoDBClient.updateItem(
+        const reactivated = await this.dynamoDBClient.updateItem<RoleAssignment>(
           client,
           context.tenantId,
           EntityKeyBuilder.roleAssignment(userId, role.schoolId),
@@ -542,6 +642,13 @@ export class UsersService {
             ':updatedBy': context.userId,
           }
         );
+        await this.peopleAudit.record(context, {
+          action: 'ROLE_REACTIVATED',
+          ...roleAuditTarget(userId, role.schoolId),
+          before: roleAuditSnapshot(role),
+          after: roleAuditSnapshot(reactivated),
+          reason: 'user reactivated',
+        });
       }
 
       if (rolesResult.items.length > 0) {
@@ -577,6 +684,7 @@ export class UsersService {
     if (!user) {
       throw new NotFoundException('User not found');
     }
+    await this.assertAdminRemains(client, context, user);
 
     // Disable in Cognito
     await this.cognitoClient.send(new AdminDisableUserCommand({
@@ -596,7 +704,7 @@ export class UsersService {
 
       const now = new Date().toISOString();
       for (const role of rolesResult.items) {
-        await this.dynamoDBClient.updateItem(
+        const deactivated = await this.dynamoDBClient.updateItem<RoleAssignment>(
           client,
           context.tenantId,
           EntityKeyBuilder.roleAssignment(userId, role.schoolId),
@@ -609,6 +717,13 @@ export class UsersService {
             ':updatedAt': now,
           }
         );
+        await this.peopleAudit.record(context, {
+          action: 'ROLE_DEACTIVATED',
+          ...roleAuditTarget(userId, role.schoolId),
+          before: roleAuditSnapshot(role),
+          after: roleAuditSnapshot(deactivated),
+          reason: 'User deactivated',
+        });
       }
 
       if (rolesResult.items.length > 0) {
@@ -619,7 +734,7 @@ export class UsersService {
     }
 
     // Update status in DynamoDB
-    await this.dynamoDBClient.updateItem(
+    const deactivatedUser = await this.dynamoDBClient.updateItem<User>(
       client,
       context.tenantId,
       EntityKeyBuilder.user(userId),
@@ -633,7 +748,14 @@ export class UsersService {
       { '#status': 'status' }
     );
 
+    await this.revokeAccess(user, 'user_deleted', context);
     this.logger.log(`User deleted (disabled): ${userId}`);
+    await this.peopleAudit.record(context, {
+      action: 'USER_DEACTIVATED',
+      ...userAuditTarget(userId),
+      before: userAuditSnapshot(user),
+      after: userAuditSnapshot(deactivatedUser),
+    });
 
     // Publish user deleted event (non-blocking)
     this.eventsService.publishUserDeleted(
@@ -906,29 +1028,31 @@ export class UsersService {
       globalRole?: string;
       schoolId?: string;
       role?: string;
+      accountStatus?: AccountStatus;
     },
     limit: number = 50,
     lastEvaluatedKey?: string
   ): Promise<PaginatedResult<UserResponseDto>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-    // Path 2: GSI3 query when schoolId is provided
+    // Path 2: GSI3 query when schoolId is provided — every page, and a role
+    // matches any role the row holds (CORE-8.B09), not only its primary one.
     if (filters.schoolId) {
       const gsi3pk = GSIKeyBuilder.schoolUsers(context.tenantId, filters.schoolId);
-      const skPrefix = filters.role ? `ROLE#${filters.role}#` : 'ROLE#';
-
-      const rolesResult = await this.dynamoDBClient.queryGSI<RoleAssignment>(
-        client,
-        'GSI3',
-        gsi3pk,
-        skPrefix,
-        'begins_with',
-        'isActive = :isActive',
-        { ':isActive': true }
-      );
+      const roleRows: RoleAssignment[] = [];
+      let startKey: Record<string, unknown> | undefined;
+      do {
+        const page = await this.dynamoDBClient.queryGSI<RoleAssignment>(
+          client, 'GSI3', gsi3pk, 'ROLE#', 'begins_with', 'isActive = :isActive', { ':isActive': true }, undefined, undefined, startKey,
+        );
+        roleRows.push(...page.items);
+        startKey = decodeKey(page.lastEvaluatedKey);
+      } while (startKey);
 
       // Get unique user IDs from role assignments
-      const userIds = [...new Set(rolesResult.items.map(r => r.userId))];
+      const userIds = [...new Set(roleRows
+        .filter(r => !filters.role || effectiveSchoolRoles(r).includes(filters.role as SchoolRole))
+        .map(r => r.userId))];
 
       // Batch fetch user details
       const users: User[] = [];
@@ -952,6 +1076,9 @@ export class UsersService {
       const schoolTerm = searchTerm(filters.search);
       if (schoolTerm) {
         filtered = filtered.filter(u => userMatchesSearch(u, schoolTerm));
+      }
+      if (filters.accountStatus) {
+        filtered = filtered.filter(u => accountStatusOf(u) === filters.accountStatus);
       }
 
       const offset = decodeOffset(lastEvaluatedKey, 'offset');
@@ -983,8 +1110,52 @@ export class UsersService {
     return this.fillUsersPage(
       context, client, filterParts.join(' AND '), values,
       Object.keys(names).length > 0 ? names : undefined,
-      filters.search, limit, lastEvaluatedKey,
+      filters.search, limit, lastEvaluatedKey, filters.accountStatus,
     );
+  }
+
+  /**
+   * CORE-8.B09 (UX-07, UX-09) — `GET /users`: every filter applied on the
+   * server (account status included), the cursor of the page, and each user
+   * with their live roles per school and their account status.
+   */
+  async listUsersPage(query: UserListQueryDto, context: RequestContext): Promise<UserListPageDto> {
+    const { limit, cursor, ...filters } = query;
+    const filtered = Object.values(filters).some((v) => v !== undefined);
+    const page = filtered
+      ? await this.searchUsers(context, filters, limit, cursor)
+      : await this.listUsers(context, limit, cursor);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const roles = await this.schoolRolesOf(client, context.tenantId, page.items.map((u) => u.userId));
+    return {
+      items: page.items.map((u) => ({ ...u, accountStatus: u.accountStatus ?? 'invited', schoolRoles: roles.get(u.userId) ?? [] })),
+      lastEvaluatedKey: page.lastEvaluatedKey,
+      hasMore: page.hasMore,
+      ...(page.partial ? { partial: true } : {}),
+    };
+  }
+
+  /** Each user's live, unexpired roles per school; ten users read at a time. */
+  private async schoolRolesOf(client: DynamoDBDocumentClient, tenantId: string, userIds: string[]): Promise<Map<string, UserSchoolRolesDto[]>> {
+    const out = new Map<string, UserSchoolRolesDto[]>();
+    const now = Date.now();
+    for (let i = 0; i < userIds.length; i += 10) {
+      await Promise.all(userIds.slice(i, i + 10).map(async (userId) => {
+        const rows: RoleAssignment[] = [];
+        let startKey: Record<string, unknown> | undefined;
+        do {
+          const page = await this.dynamoDBClient.query<RoleAssignment>(
+            client, tenantId, `USER#${userId}#ROLE#`, 'isActive = :isActive', { ':isActive': true }, undefined, 100, startKey,
+          );
+          rows.push(...page.items);
+          startKey = decodeKey(page.lastEvaluatedKey);
+        } while (startKey);
+        out.set(userId, rows
+          .filter((r) => !r.expiresAt || Date.parse(r.expiresAt) > now)
+          .map((r) => ({ schoolId: r.schoolId, roles: effectiveSchoolRoles(r) })));
+      }));
+    }
+    return out;
   }
 
   /**
@@ -1003,6 +1174,7 @@ export class UsersService {
     search: string | undefined,
     limit: number,
     cursor: string | undefined,
+    accountStatus?: AccountStatus,
   ): Promise<PaginatedResult<UserResponseDto>> {
     const term = searchTerm(search);
     const page = await queryMatches<User>({
@@ -1013,10 +1185,10 @@ export class UsersService {
         return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
       },
       keyOf: tableItemKey,
-      match: (u) => !term || userMatchesSearch(u, term),
+      match: (u) => (!term || userMatchesSearch(u, term)) && (!accountStatus || accountStatusOf(u) === accountStatus),
       limit,
       startKey: decodeKey(cursor, { expected: { tenantId: context.tenantId }, keys: TABLE_KEY_NAMES }),
-      pageSize: term ? QUERY_PAGE_SIZE : Math.max(clampLimit(limit), UNSEARCHED_READ_PAGE_SIZE),
+      pageSize: term || accountStatus ? QUERY_PAGE_SIZE : Math.max(clampLimit(limit), UNSEARCHED_READ_PAGE_SIZE),
     });
     return {
       items: page.items.map(u => this.toUserResponse(u)),
@@ -1065,23 +1237,9 @@ export class UsersService {
       throw new ConflictException(`User already has role ${newRole}`);
     }
 
-    // 5. If demoting from TenantAdmin, ensure not the last admin
-    // TODO: I think TenantAdmin should never be able to demote themself. 
-    // This will probably lock the user out of their own tenancy and application access
+    // 5. Demoting a TenantAdmin needs another active one to remain (CORE-8.B05).
     if (previousRole === 'TenantAdmin' && newRole === 'TenantUser') {
-      const adminsResult = await this.dynamoDBClient.query<User>(
-        client,
-        context.tenantId,
-        'USER#',
-        'entityType = :type AND globalRole = :role AND #status = :status',
-        { ':type': 'USER', ':role': 'TenantAdmin', ':status': 'active' },
-        { '#status': 'status' }
-      );
-
-      const activeAdmins = adminsResult.items.filter(u => u.status === 'active' || u.status === 'pending');
-      if (activeAdmins.length <= 1) {
-        throw new ConflictException('Cannot demote the last TenantAdmin');
-      }
+      await this.assertAdminRemains(client, context, user);
     }
 
     // 6. Update Cognito first (if fails, abort before DynamoDB)
@@ -1140,9 +1298,16 @@ export class UsersService {
       user.email,
       ['globalRole']
     );
+    await this.peopleAudit.record(context, {
+      action: 'USER_GLOBAL_ROLE_CHANGED',
+      ...userAuditTarget(targetUserId),
+      before: userAuditSnapshot(user),
+      after: userAuditSnapshot({ ...user, globalRole: newRole }),
+      reason: `${revokedCount} session(s) revoked`,
+    });
 
     this.logger.log(
-      `Global role changed: ${user.email} ${previousRole} → ${newRole} by ${context.userId} (${revokedCount} sessions revoked)`
+      `Global role changed: ${user.userId} ${previousRole} → ${newRole} by ${context.userId} (${revokedCount} sessions revoked)`
     );
 
     return {
@@ -1157,9 +1322,17 @@ export class UsersService {
    * Create a parent account with 'Parent' school role.
    *
    * Flow:
-   * 1. Create user via standard createUser (globalRole=TenantUser)
+   * 1. Create user via standard createUser (globalRole=TenantUser), or reuse
+   *    the account that already has this email
    * 2. Assign 'Parent' SchoolRole at the specified school
-   * 3. Publish ParentAccountCreated event (Academics service links guardian.userId)
+   * 3. Publish UserCreated. Nothing consumes it to link the guardian: the
+   *    caller links the returned userId (academics `linkGuardianToUser`, or
+   *    the provisioning worker, CORE-5.B08).
+   *
+   * CORE-5.B12 (GP-11, GP-05) — the response says what happened (`reused`,
+   * `inviteSent`), and a role write that fails is an error, not a 200 for an
+   * account the parent cannot use. A retry is safe: the account is reused and
+   * the role write is idempotent.
    */
   async createParentAccount(
     dto: CreateParentAccountDto,
@@ -1167,6 +1340,7 @@ export class UsersService {
   ): Promise<ParentAccountResponseDto> {
     // 1. Create the user account (or look up existing)
     let userResponse: UserResponseDto;
+    let reused = false;
 
     try {
       userResponse = await this.createUser(
@@ -1184,15 +1358,14 @@ export class UsersService {
       if (error instanceof ConflictException) {
         // User already exists — look up and assign Parent role
         this.logger.log(
-          `Parent account already exists for ${dto.email} — assigning Parent role`,
+          `Parent account already exists for ${maskEmail(dto.email)} — assigning Parent role`,
         );
         const existingUser = await this.findUserByEmail(dto.email, context);
         if (!existingUser) {
-          throw new ConflictException(
-            `User ${dto.email} exists but could not be looked up`,
-          );
+          throw emailInUse();
         }
         userResponse = this.toUserResponse(existingUser);
+        reused = true;
       } else {
         throw error;
       }
@@ -1205,13 +1378,15 @@ export class UsersService {
         dto.schoolId,
         'Parent',
         context,
+        dto.studentId,
       );
       this.logger.log(`Parent role assigned: ${userResponse.userId} at school ${dto.schoolId}`);
     } catch (error: any) {
-      this.logger.error(
-        `Failed to assign Parent role for ${userResponse.email}: ${error.message}`,
-        error.stack,
-      );
+      this.logger.error(`Failed to assign Parent role for user ${userResponse.userId}: ${error.message}`, error.stack);
+      throw new InternalServerErrorException({
+        code: 'PARENT_ROLE_WRITE_FAILED',
+        message: 'The parent account exists but its Parent role could not be saved; retry to finish',
+      });
     }
 
     // 3. Publish event so Academics service can link guardian.userId
@@ -1220,13 +1395,15 @@ export class UsersService {
       userResponse.userId,
       userResponse.email,
       'TenantUser',
-    ).catch(err => this.logger.error('Failed to publish ParentAccountCreated event', err));
+    ).catch(err => this.logger.error('Failed to publish UserCreated event for a parent account', err));
 
     return {
       ...userResponse,
       schoolId: dto.schoolId,
       studentId: dto.studentId,
       schoolRole: 'Parent' as const,
+      reused,
+      inviteSent: !reused,
     };
   }
 
@@ -1259,13 +1436,11 @@ export class UsersService {
       if (error instanceof ConflictException) {
         // User already exists — look up and assign Student role
         this.logger.log(
-          `Student account already exists for ${dto.email} — assigning Student role`,
+          `Student account already exists for ${maskEmail(dto.email)} — assigning Student role`,
         );
         const existingUser = await this.findUserByEmail(dto.email, context);
         if (!existingUser) {
-          throw new ConflictException(
-            `User ${dto.email} exists but could not be looked up`,
-          );
+          throw emailInUse();
         }
         userResponse = this.toUserResponse(existingUser);
       } else {
@@ -1280,11 +1455,12 @@ export class UsersService {
         dto.schoolId,
         'Student',
         context,
+        dto.studentId,
       );
       this.logger.log(`Student role assigned: ${userResponse.userId} at school ${dto.schoolId}`);
     } catch (error: any) {
       this.logger.error(
-        `Failed to assign Student role for ${userResponse.email}: ${error.message}`,
+        `Failed to assign Student role for user ${userResponse.userId}: ${error.message}`,
         error.stack,
       );
     }
@@ -1307,6 +1483,12 @@ export class UsersService {
   /**
    * Look up an existing user by email within the current tenant.
    */
+  /** CORE-5.B10 — the tenant user with this email: its id and account status only. */
+  async lookupByEmail(email: string, context: RequestContext): Promise<SchoolUserLookupResponseDto | null> {
+    const user = await this.findUserByEmail(email, context);
+    return user ? { userId: user.userId, accountStatus: user.status } : null;
+  }
+
   private async findUserByEmail(
     email: string,
     context: RequestContext,
@@ -1363,7 +1545,7 @@ export class UsersService {
   /**
    * Convert User entity to response DTO
    */
-  private toUserResponse(user: User): UserResponseDto {
+  private toUserResponse(user: User, cognito: CognitoAccountState = {}): UserResponseDto {
     return {
       userId: user.userId,
       staffId: user.staffId,
@@ -1376,11 +1558,108 @@ export class UsersService {
       address: user.address,
       globalRole: user.globalRole,
       status: user.status,
+      accountStatus: accountStatusOf(user, cognito),
+      ...(user.lastInvitedAt && { lastInvitedAt: user.lastInvitedAt }),
       lastLoginAt: user.lastLoginAt,
       mfaEnabled: user.mfaEnabled,
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
     };
+  }
+
+  /**
+   * CORE-9.B01 (SEC-10) — taking access away ends it now instead of at token
+   * expiry: every session row of the user is revoked
+   * and Cognito signs the user out everywhere (refresh tokens die), with an
+   * ACCESS_REVOKED audit row. The caller has already disabled the account in
+   * Cognito where its policy says so. Role changes and staff terminations
+   * already end sessions on their own path.
+   */
+  async revokeAccess(user: Pick<User, 'userId' | 'cognitoUsername'>, reason: string, context: RequestContext): Promise<number> {
+    const { revokedCount } = await this.authService.invalidateAllUserSessions(context.tenantId, user.userId, user.cognitoUsername, reason);
+    await this.peopleAudit.record(context, {
+      action: 'ACCESS_REVOKED',
+      ...userAuditTarget(user.userId),
+      after: { sessionsRevoked: revokedCount },
+      reason,
+    });
+    recordCoreMetric('AccessRevoked', { service: 'identity', reason });
+    return revokedCount;
+  }
+
+  /**
+   * CORE-8.B06 (DATA-04) — the Cognito user for a new account, created with
+   * `MessageAction: 'SUPPRESS'`. If the username already exists in this
+   * tenant (an earlier attempt created it and failed before its USER row),
+   * it is adopted; in another tenant the email is in use.
+   */
+  private async createOrAdoptCognitoUser(
+    email: string,
+    tenantId: string,
+    tenantTier: string,
+    dto: CreateUserDto,
+  ): Promise<{ userId: string; created: boolean }> {
+    try {
+      const response = await this.cognitoClient.send(new AdminCreateUserCommand({
+        UserPoolId: this.userPoolId,
+        Username: email,
+        MessageAction: 'SUPPRESS',
+        TemporaryPassword: dto.temporaryPassword,
+        UserAttributes: [
+          { Name: 'email', Value: email },
+          { Name: 'email_verified', Value: 'true' },
+          { Name: 'given_name', Value: dto.firstName },
+          { Name: 'family_name', Value: dto.lastName },
+          { Name: 'custom:tenantId', Value: tenantId },
+          { Name: 'custom:userRole', Value: dto.globalRole || 'TenantUser' },
+          { Name: 'custom:tenantTier', Value: tenantTier },
+        ],
+      }));
+      return { userId: response.User?.Attributes?.find((a) => a.Name === 'sub')?.Value || uuid(), created: true };
+    } catch (err: unknown) {
+      if ((err as { name?: string }).name !== 'UsernameExistsException') throw err;
+      const existing = await this.cognitoClient.send(new AdminGetUserCommand({ UserPoolId: this.userPoolId, Username: email }));
+      const attr = (name: string) => existing.UserAttributes?.find((a) => a.Name === name)?.Value;
+      const sub = attr('sub');
+      if (attr('custom:tenantId') !== tenantId || !sub) {
+        throw emailInUse();
+      }
+      return { userId: sub, created: false };
+    }
+  }
+
+  /**
+   * CORE-8.B05 (LC-12) — taking an account away from a TenantAdmin (demote,
+   * disable, delete) needs another TenantAdmin who can sign in to remain,
+   * counted over every page; nobody does it to their own account.
+   */
+  private async assertAdminRemains(client: DynamoDBDocumentClient, context: RequestContext, target: User): Promise<void> {
+    if (target.userId === context.userId) {
+      throw new ConflictException({ code: 'SELF_DEACTIVATION_FORBIDDEN', message: 'Another TenantAdmin must change your own account' });
+    }
+    if (target.globalRole !== 'TenantAdmin') return;
+    let cursor: Record<string, unknown> | undefined;
+    do {
+      const page = await this.dynamoDBClient.query<User>(
+        client, context.tenantId, 'USER#', 'entityType = :type AND globalRole = :role', { ':type': 'USER', ':role': 'TenantAdmin' }, undefined, 500, cursor,
+      );
+      if (page.items.some((u) => u.userId !== target.userId && accountStatusOf(u) === 'active')) return;
+      cursor = page.lastEvaluatedKey ? JSON.parse(Buffer.from(page.lastEvaluatedKey, 'base64').toString()) : undefined;
+    } while (cursor);
+    throw new ConflictException({ code: 'LAST_TENANT_ADMIN', message: 'This is the last TenantAdmin who can sign in; make another one first' });
+  }
+
+  /** Cognito's view of one user (Enabled, UserStatus); empty when it cannot be read, and the row decides. */
+  private async cognitoState(user: Pick<User, 'cognitoUsername'>): Promise<CognitoAccountState> {
+    if (!user.cognitoUsername || !this.userPoolId) return {};
+    try {
+      const out = await this.cognitoClient.send(new AdminGetUserCommand({ UserPoolId: this.userPoolId, Username: user.cognitoUsername }));
+      return { enabled: out.Enabled !== false, userStatus: out.UserStatus };
+    } catch (err: unknown) {
+      if ((err as { name?: string }).name === 'UserNotFoundException') return { enabled: false };
+      this.logger.warn({ action: 'users.cognito_state_unavailable', error: (err as { name?: string }).name });
+      return {};
+    }
   }
 }
 

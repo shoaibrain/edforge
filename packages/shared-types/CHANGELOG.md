@@ -6,6 +6,69 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.104.0] — prepared 2026-11-17 (publish is an owner action)
+
+Consumers on `^0.103.0` must bump: a caret on 0.x does not cross minors.
+
+### Added (Platform Core S10, CORE-10.B00)
+- `userTimelineEntrySchema` (a union on `kind`: `audit` with the people audit event and `actorName`, `invitation` with `sentByName`, `sign_in` with its outcome and device, `sessions_revoked` with a count and reason), `userTimelineQuerySchema` (limit and cursor), `userTimelinePageSchema` (with `incomplete` sources) and `userTimelineSourceSchema` for `GET /users/:id/timeline` (CORE-10.B01; DATA-01).
+
+## [0.103.0] — prepared 2026-11-17 (publish is an owner action)
+
+Consumers on `^0.102.0` must bump: a caret on 0.x does not cross minors.
+
+### Added (Platform Core S8, CORE-8.B00)
+- `accountStatusSchema` (`invited`, `expired`, `active`, `disabled`); `userResponseSchema` gains optional `accountStatus` and `lastInvitedAt` (CORE-8.B01, B03; LC-10).
+- `userSchoolRolesSchema`, `userListItemSchema` (with `schoolRoles` and a required `accountStatus`), `userListPageSchema` and `userListQuerySchema` (server-side filters, including `accountStatus`, and a cursor) for `GET /users` (CORE-8.B09; UX-07, UX-09).
+- `invitationKindSchema` (`created`, `resent`, `reissued`), `userInvitationSchema`, `userInvitationListSchema`, `sendInvitationSchema` (no fields) and `sendInvitationResultSchema` for `GET`/`POST /users/:id/invitations` (CORE-8.B03, B04; LC-09).
+
+## [0.102.0] — prepared 2026-11-17 (publish is an owner action)
+
+Consumers on `^0.101.0` must bump: a caret on 0.x does not cross minors.
+
+### Added (Platform Core S7, CORE-7.B00)
+- `staffAccessStatusSchema` (`none`, `invited`, `active`, `disabled`) and optional `accessStatus` on `staffResponseSchema` (CORE-7.B04, UX-02).
+- `staffSummaryQuerySchema` and `staffSummarySchema` for `GET /staff/summary?schoolId=`: a total plus counts by employment status, employment type and access status, every key present (CORE-7.B05).
+- `createStaffAccountSchema` (optional `temporaryPassword`) and `staffAccountResultSchema` (`created` or `linked`) for `POST /staff/:staffId/account` (CORE-7.B02).
+
+## [0.101.0] — prepared 2026-11-17 (publish is an owner action)
+
+Consumers on `^0.100.0` must bump: a caret on 0.x does not cross minors.
+
+### Added (Platform Core S6, CORE-6.B00)
+- `staffLifecycleEffectSchema` (`end_assignment`, `remove_staff_grant`, `keep_grant`, `disable_login`, `enable_login`, `end_sessions`, `demote_tenant_admin`, `clear_termination`; account effects may be `deferred` by the `lifecycleRevoke` flag), `staffLifecyclePlanSchema`, `staffLifecycleResultSchema` (`planned`, `applied`, `scheduled`) and `staffLifecycleQuerySchema` (`?dryRun=true`) for `PATCH /staff/:staffId/employment-status` (CORE-6.B01–B06).
+- `employmentHistoryResponseSchema` gains optional `effects` and `executedAt` (CORE-6.B05, B06).
+- `staffResponseSchema` gains optional `archivedAt` (CORE-6.B08, POL-07).
+- `peopleAuditTargetTypeSchema` gains `STAFF`: a staff lifecycle transition's audit row (CORE-6.B05).
+
+## [0.100.0] — prepared 2026-11-17 (publish is an owner action)
+
+Consumers on `^0.99.0` must bump: a caret on 0.x does not cross minors.
+
+### Added (Platform Core S5, CORE-5.B02)
+- `guardianLinkStatusSchema` (`linked`, `invited`, `missing`, `failed`) and `guardianResponseSchema` (the guardian input plus server-set `linkStatus` / `linkFailureCode`). `studentResponseSchema.guardians` and `guardianListItemSchema` use it (CORE-5.B09).
+- `guardianLinkResultSchema`: the repair-link response and a provisioning job's result (CORE-5.B08, B11).
+- `parentAccountResponseSchema` gains optional `reused` and `inviteSent` (CORE-5.B12).
+- `schoolUserLookupResponseSchema`: `{ userId, accountStatus }` for `GET /schools/:schoolId/users/lookup` (CORE-5.B10).
+
+## [0.99.0] — prepared 2026-11-17 (publish is an owner action)
+
+Consumers on `^0.98.0` must bump: a caret on 0.x does not cross minors.
+
+### Added (Platform Core S4, CORE-4.B00)
+- `roleGrantSchema` / `RoleGrantDto` and `roleGrantSourceSchema` (`admin`, `staff`, `guardian`, `student`, `legacy`): why a role is held at a school. `roleAssignmentResponseSchema` gains optional `grants` (CORE-4.B01).
+- `userPermissionsResponseSchema` / `UserPermissionsResponseDto` with `schools: [{ schoolId, roles, permissions }]`, the per-school union for `GET /users/me/permissions` (CORE-4.B06). The old `schoolPermissions` shape is kept for one release (`legacySchoolPermissionsSchema`).
+- `roleDefaultsResponseSchema` / `RoleDefaultsResponseDto` for `GET /roles/defaults` (CORE-4.B07).
+- `peopleAuditEventSchema`, `peopleAuditQuerySchema`, `peopleAuditListResponseSchema`, `peopleAuditTargetTypeSchema` (`ROLE_ASSIGNMENT`, `USER`): the people audit trail and `GET /audit/people` (CORE-4.B10–B13).
+
+## [0.98.0] — prepared 2026-11-17 (publish is an owner action)
+
+Consumers on `^0.97.0` must bump: a caret on 0.x does not cross minors.
+
+### Added (Platform Core S2, CORE-2.B00)
+- `staffDirectoryItemSchema` / `StaffDirectoryItemDto`: the directory projection of a staff record (POL-03, SEC-13) — `staffId`, `userId`, names, work `email`, `primarySchoolId`/`Name`, `schoolAssignments`, `role`, department, `title`, `status`, and `projection: 'directory'`. Returned by `GET /staff/:id` to staff who may not read the full HR record (CORE-2.B05/B06).
+- `studentListItemLimitedSchema` / `StudentListItemLimitedDto` and `STUDENT_SENSITIVE_LIST_FIELDS`: the student list item without `medicalInfo`, `disabilities`, `accommodations`, `specialPrograms` and `notes`, for roles without `students:medical` (POL-13, CORE-2.B03).
+
 ## [0.97.0] — prepared 2026-11-15 (publish is an owner action)
 
 Consumers on `^0.96.0` must bump: a caret on 0.x does not cross minors.

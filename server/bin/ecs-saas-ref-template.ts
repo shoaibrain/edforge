@@ -30,6 +30,9 @@ import { DestroyPolicySetter } from '../lib/utilities/destroy-policy-setter';
 import { CoreAppPlaneStack } from '../lib/bootstrap-template/core-appplane-stack';
 import { getEnv } from '../lib/utilities/helper-functions';
 import { isProdAccount } from '../lib/utilities/account-guards';
+import { parseTokenValidityMinutes } from '../lib/utilities/token-validity';
+import { parseMfaRequiredFrom } from '../lib/utilities/mfa-required-from';
+import { parseAuthClaimCheck } from '../lib/utilities/auth-claim-check';
 import { shouldSynthesizeAdvancedTemplate, shouldSynthesizeSbtScriptJobs } from '../lib/utilities/stack-gates';
 import { API_B_URL_EXPORT } from '../lib/utilities/function-names';
 import { ControlPlaneStack } from '../lib/bootstrap-template/control-plane-stack';
@@ -146,6 +149,16 @@ const sesFromName = process.env.CDK_PARAM_SES_FROM_NAME || 'EdForge';
 const sesReplyTo = process.env.CDK_PARAM_SES_REPLY_TO || 'support@edforge.app';
 const sesIdentityName = sesSendingDomain ?? 'mail.edforge.app';
 
+// CORE-9.B03 (POL-09) — tenant access/ID token lifetime in minutes. Unset keeps
+// Cognito's default (60); POL-09's recommended default is 15.
+const tokenValidityMinutes = parseTokenValidityMinutes(process.env.CDK_PARAM_TOKEN_VALIDITY_MINUTES);
+// CORE-9.B05 (POL-09) — from this date a TenantAdmin must sign in with TOTP.
+// Unset means no requirement.
+const tenantAdminMfaRequiredFrom = parseMfaRequiredFrom(process.env.CDK_PARAM_TENANT_ADMIN_MFA_REQUIRED_FROM);
+// CORE-10.B07 (SEC-12) — the services' tenant-group claim check: off, warn or
+// enforce. Unset leaves them at off.
+const authClaimCheck = parseAuthClaimCheck(process.env.CDK_PARAM_AUTH_CLAIM_CHECK);
+
 // Same operatorAlertEmail feeds shared-infra (SES reputation alarms),
 // analytics-stack AND core-appplane-stack so every operator topic gets an email
 // subscription. Falls back to CDK_PARAM_SYSTEM_ADMIN_EMAIL for compatibility.
@@ -240,6 +253,9 @@ const tenantTemplateStack = new TenantTemplateStack(app, `tenant-template-stack-
   sesReplyTo,
   sesIdentityName,
   sesConfigurationSetName,
+  tokenValidityMinutes,
+  tenantAdminMfaRequiredFrom,
+  authClaimCheck,
   terminationProtection: stackTerminationProtection,
   env
 });

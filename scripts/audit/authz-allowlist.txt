@@ -13,7 +13,6 @@
 # authorization decision is made when it is not a guard.
 
 # ── Pre-login / unauthenticated by necessity ──────────────────────────────
-POST /auth/login              # credentials exchange; must be reachable before auth
 GET /auth/health              # liveness probe
 GET /tenants/lookup           # subdomain -> tenant resolution, used before login
 
@@ -25,6 +24,7 @@ GET /auth/me                  # returns the caller's own identity
 # ── The Policy Decision Point itself — returns allow/deny, authn-only is correct ─
 POST /users/:id/roles/permissions/check
 GET /users/:id/roles/permissions/catalog   # static PERMISSION_REGISTRY catalog; no tenant data
+GET /roles/defaults                        # static DEFAULT_ROLE_PERMISSIONS matrix; no tenant data (CORE-4.B07)
 
 # ── In-handler enforced: self-or-TenantAdmin (verified in service code) ───────
 # users.controller: assertSelfOrAdmin() / explicit self+field checks.
@@ -43,10 +43,6 @@ GET /users/:userId/security/login-history
 GET /users/:userId/security/sessions
 POST /users/:userId/security/sessions                 # SR.1: register a session; STRICTLY self-only (userId !== context.userId throws) — binds the caller's own token
 PATCH /users/:userId/security/sessions/:sessionId     # SR.3: heartbeat/rotation rebind; STRICTLY self-only (userId !== context.userId throws) — rebinds the caller's own token
-POST /users/:userId/security/change-password
-POST /users/:userId/security/mfa/setup
-POST /users/:userId/security/mfa/verify
-POST /users/:userId/security/mfa/disable
 DELETE /users/:userId/security/sessions/:sessionId
 POST /users/:userId/security/sessions/revoke-all
 GET /sessions
@@ -66,8 +62,18 @@ POST /users/:id/roles
 PATCH /users/:id/roles/:schoolId
 POST /users/:id/roles/:schoolId/change
 DELETE /users/:id/roles/:schoolId
+# The two role reads are in-handler enforced (CORE-1.B08, unconditional since
+# CORE-2.B99): self and TenantAdmin read everything; an active Principal or
+# VicePrincipal reads the target's rows at the schools they lead (filtered, or
+# 403 on the single-school read); anyone else is 403 ROLE_READ_FORBIDDEN.
+# RolesController.getUserRoles / getRole → RolesService.roleReadScope.
 GET /users/:id/roles
 GET /users/:id/roles/:schoolId
+# The people audit trail (CORE-4.B13) is in-handler enforced: TenantAdmin reads
+# every row; anyone else must name a school (schoolId) where they hold an active,
+# unexpired Principal role, and reads only the rows about that school; otherwise
+# 403 PEOPLE_AUDIT_FORBIDDEN. PeopleAuditController → PeopleAuditReader.list.
+GET /audit/people
 
 # ── Authenticated tenant-scoped reference reads ───────────────────────────────
 # Read-only, isolated to the caller's tenant via JWT claims. Reference/lookup
@@ -94,6 +100,10 @@ GET /schools/:schoolId
 GET /schools/:schoolId/configuration
 # Enforced in the handler: TenantAdmin, or Principal/VicePrincipal at the school.
 GET /schools/:schoolId/users
+# CORE-5.B10 — enforced in the handler (requireSchoolAdmin): TenantAdmin, or an
+# active, unexpired Principal/VicePrincipal role at the school; otherwise 403
+# SCHOOL_USER_LOOKUP_FORBIDDEN. Returns only { userId, accountStatus } or 404.
+GET /schools/:schoolId/users/lookup
 GET /school-years
 GET /school-years/current
 GET /school-years/current-all
@@ -112,11 +122,14 @@ GET /education-organizations/networks
 GET /education-organizations/networks/:networkId
 GET /education-organizations/networks/:networkId/members
 GET /education-organizations/hierarchy
-GET /reporting/snapshots
-GET /reporting/snapshots/:snapshotId
-GET /reporting/snapshots/:snapshotId/download
-GET /academics/dashboard/overview
 GET /finance/payments/verify/:sessionId
+# IEMIS snapshot reads (SEC-08) are not reference data: they expose school
+# rosters to any tenant user. Moved to authz-baseline.txt until CORE-1.B02.
+# The academics dashboard overview (SEC-17) is guard-enforced (CORE-2.B09,
+# unconditional since CORE-3.B99): AcademicAggregatesStaffOnlyGuard refuses
+# any caller without a staff role at the school (403
+# ACADEMIC_AGGREGATES_STAFF_ONLY). The audit does not know that guard.
+GET /academics/dashboard/overview
 
 # ── In-handler enforced: resource-lookup-then-authz (verified in service code) ─
 # The URL doesn't carry a schoolId — the FinanceJob row is the source of

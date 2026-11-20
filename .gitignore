@@ -122,3 +122,7 @@ edforge-saas-frontend/
 # Cost-driven architecture redesign (CURRENT_STATE / TARGET / SCALE_PATH / MIGRATION / RISKS).
 # Same allowlist convention as /docs/operations/ and /docs/perf/.
 !/docs/architecture/
+
+# Recorded owner decisions (Platform Core POL-01..13 and earlier ADR-style notes,
+# which were force-added before this line existed). Same allowlist convention.
+!/docs/decisions/

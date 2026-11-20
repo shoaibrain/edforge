@@ -204,9 +204,31 @@ describe('TenantTemplateStack.applyServicePrincipalGrants (C1.6)', () => {
             Action: ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:Query'],
             Resource: [TABLE, `${TABLE}/index/*`],
           }),
+          Match.objectLike({
+            Action: 'ssm:GetParameter',
+            Resource: `arn:aws:ssm:${REGION}:${ACCOUNT}:parameter/edforge/core-flags/finance`,
+          }),
         ],
       }),
     });
+  });
+
+  it.each(['identity', 'academics', 'finance'])('%s may read only its own runtime-flag parameter (CORE-0.B04)', (name) => {
+    const { t } = harness(name, 'lambda');
+    t.hasResourceProperties('AWS::IAM::Policy', {
+      PolicyDocument: Match.objectLike({
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Action: 'ssm:GetParameter',
+            Effect: 'Allow',
+            Resource: `arn:aws:ssm:${REGION}:${ACCOUNT}:parameter/edforge/core-flags/${name}`,
+          }),
+        ]),
+      }),
+    });
+    const docs = JSON.stringify(t.findResources('AWS::IAM::Policy'));
+    expect(docs).not.toMatch(/parameter\/edforge\/core-flags\/\*/);
+    expect(t.findResources('AWS::SSM::Parameter')).toEqual({});
   });
 
   it('academics additionally gets GetItem on the identity table (archetype resolution)', () => {

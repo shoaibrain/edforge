@@ -7,7 +7,15 @@ import { StudentsService } from './students/students.service';
 import { IemisImportJobsService } from './students/iemis-import-jobs.service';
 import { IemisImportStagingService } from './students/iemis-import-staging.service';
 import type { IemisImportJobMessage } from './students/academics-jobs-dispatcher.service';
+import { HttpClientService } from '@app/http-client';
+import { FinanceWebhooks, isFinanceWebhookJobMessage, type FinanceWebhookJobMessage } from './enrollment/finance-webhooks';
+import type { OutboxHandler } from '@app/common-utils';
+import { AcademicsOutbox, isOutboxDispatchMessage, type OutboxDispatchMessage } from './common/services/academics-outbox';
+import { DynamoDBClientService } from './common/services/dynamodb-client.service';
 import type { RequestContext } from './common/entities/base.entity';
+import { PROVISION_GUARDIAN_PORTAL } from './students/guardian-portal-provisioning';
+import { GuardianPortalProvisioner } from './students/guardian-portal-worker';
+import { GUARDIAN_UNLINKED, GuardianUnlinkedPublisher } from './students/guardian-unlinked';
 
 /**
  * Cost-redesign C3.11 — the SQS worker entry for the IEMIS import.
@@ -21,17 +29,67 @@ import type { RequestContext } from './common/entities/base.entity';
  * `JobOutcomeError` so the functions-errors alarm fires (not a batch item
  * failure: the redelivery is dropped above, and the alarm budget has no slot
  * for a job-failure metric).
+ *
+ * CORE-3.B06 — a `finance_webhook` message is one queued finance billing call:
+ * the worker makes it, and a failed call is a batch item failure, so SQS
+ * redelivers it and, after maxReceiveCount, the DLQ alarm fires. Finance bills
+ * once per enrollmentId, so a redelivery of a call that did land is harmless.
+ *
+ * CORE-5.B00 — an `outbox` message names an outbox item; the worker delivers
+ * it (5.B08: `PROVISION_GUARDIAN_PORTAL`; 5.B14: `GUARDIAN_UNLINKED`). The outbox keeps its own attempts and backoff, so a failed delivery is
+ * acknowledged here and retried by the sweep when due. The scheduled
+ * `{ outboxSweep: true }` event runs that sweep.
  */
-export interface WorkerDeps { getApp: () => Promise<INestApplicationContext>; logger?: Logger }
-export type RecordOutcome = 'ran' | 'dropped-duplicate' | 'dropped-finished' | 'dropped-unknown';
+export interface WorkerDeps {
+  getApp: () => Promise<INestApplicationContext>;
+  logger?: Logger;
+  /** Outbox handlers by kind. */
+  outboxHandlers?: (app: INestApplicationContext) => Record<string, OutboxHandler>;
+}
+export type RecordOutcome = 'ran' | 'delivered' | 'dropped-duplicate' | 'dropped-finished' | 'dropped-unknown' | 'outbox';
+export interface OutboxSweepEvent { outboxSweep: true }
 
 export class JobOutcomeError extends Error {}
 
 export function createWorkerHandler(deps: WorkerDeps) {
   const logger = deps.logger ?? new Logger('worker');
 
+  async function deliverFinanceWebhook(record: SQSRecord, msg: FinanceWebhookJobMessage): Promise<RecordOutcome> {
+    const app = await deps.getApp();
+    const webhooks = new FinanceWebhooks(app.get(HttpClientService, { strict: false }));
+    const attempt = record.attributes?.ApproximateReceiveCount;
+    try {
+      await webhooks.post(msg.webhook, msg.body, msg.context);
+    } catch (err: unknown) {
+      const e = err as { message?: string; response?: { status?: number } };
+      logger.warn({ action: 'worker.finance_webhook_failed', jobId: msg.jobId, webhook: msg.webhook, attempt, statusCode: e.response?.status, error: e.message });
+      throw err;
+    }
+    logger.log({ action: 'worker.finance_webhook_delivered', jobId: msg.jobId, webhook: msg.webhook, attempt });
+    return 'delivered';
+  }
+
+  const handlersFor = deps.outboxHandlers ?? (() => ({}));
+  const outboxFor = (app: INestApplicationContext) => new AcademicsOutbox(app.get(DynamoDBClientService, { strict: false }));
+
+  async function deliverOutbox(msg: OutboxDispatchMessage): Promise<RecordOutcome> {
+    const app = await deps.getApp();
+    const outcome = await outboxFor(app).deliver(msg, handlersFor(app));
+    logger.log({ action: 'worker.outbox', outboxKey: msg.outboxKey, outcome });
+    return 'outbox';
+  }
+
   async function processRecord(record: SQSRecord): Promise<RecordOutcome> {
-    const msg = JSON.parse(record.body) as IemisImportJobMessage;
+    const parsed: unknown = JSON.parse(record.body);
+    if ((parsed as { jobType?: string } | null)?.jobType === 'outbox') {
+      if (!isOutboxDispatchMessage(parsed)) throw new Error(`malformed outbox message ${record.messageId}`);
+      return deliverOutbox(parsed);
+    }
+    if ((parsed as { jobType?: string } | null)?.jobType === 'finance_webhook') {
+      if (!isFinanceWebhookJobMessage(parsed)) throw new Error(`malformed finance_webhook message ${record.messageId}`);
+      return deliverFinanceWebhook(record, parsed);
+    }
+    const msg = parsed as IemisImportJobMessage;
     if (msg.version !== 1 || msg.jobType !== 'iemis_import' || !msg.jobId || !msg.stagingKey) throw new Error(`malformed job message ${record.messageId}`);
     const context: RequestContext = { ...msg.context, tenantId: msg.tenantId } as RequestContext;
     const app = await deps.getApp();
@@ -53,9 +111,15 @@ export function createWorkerHandler(deps: WorkerDeps) {
     return 'ran';
   }
 
-  return async (event: SQSEvent): Promise<SQSBatchResponse> => {
+  return async (event: SQSEvent | OutboxSweepEvent): Promise<SQSBatchResponse> => {
+    if ('outboxSweep' in event && event.outboxSweep === true) {
+      const app = await deps.getApp();
+      const counts = await outboxFor(app).sweep(handlersFor(app));
+      logger.log({ action: 'worker.outbox_sweep', ...counts });
+      return { batchItemFailures: [] };
+    }
     const batchItemFailures: SQSBatchItemFailure[] = [];
-    for (const record of event.Records) {
+    for (const record of (event as SQSEvent).Records) {
       try {
         await processRecord(record);
       } catch (err) {
@@ -80,4 +144,19 @@ export async function getApplicationContext(): Promise<INestApplicationContext> 
   return cachedApp;
 }
 
-export const workerHandler = createWorkerHandler({ getApp: getApplicationContext });
+/** The outbox kinds this worker delivers (CORE-5.B08, 5.B14). */
+export function productionOutboxHandlers(app: INestApplicationContext): Record<string, OutboxHandler> {
+  const ddb = app.get(DynamoDBClientService, { strict: false });
+  const provisioner = new GuardianPortalProvisioner(ddb);
+  const unlinked = new GuardianUnlinkedPublisher(ddb);
+  return {
+    [PROVISION_GUARDIAN_PORTAL]: async (item) => {
+      await provisioner.handle(item);
+    },
+    [GUARDIAN_UNLINKED]: async (item) => {
+      await unlinked.handle(item);
+    },
+  };
+}
+
+export const workerHandler = createWorkerHandler({ getApp: getApplicationContext, outboxHandlers: productionOutboxHandlers });

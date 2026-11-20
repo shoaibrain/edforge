@@ -123,6 +123,27 @@ export class TokenVendingMachine {
    * If isValidateToken is set to true, the method will validate the input json web token against identity provider details provided through environment variables.
    * It returns a json string containing the temporary tenant-scoped credentials.
    */
+  /**
+   * CORE-5.B01 — tenant-scoped credentials for a job, which carries a verified
+   * job context instead of an operator token: the same ABAC role, with the
+   * `tenant` session tag set from the context. The caller must have verified
+   * the context's signature first; the role's trust policy already requires
+   * the tag, and the ABAC policy limits every key to it.
+   */
+  public async assumeRoleForTenant(tenantId: string, ttl: number): Promise<string> {
+    const roleArn = process.env.IAM_ROLE_ARN;
+    if (!roleArn) throw new Error("IAM_ROLE_ARN environment variable is not set");
+    if (!tenantId) throw new Error("tenantId is required");
+    const response = await this.sts.send(new AssumeRoleCommand({
+      RoleArn: roleArn,
+      RoleSessionName: "JobSession",
+      DurationSeconds: ttl,
+      Tags: [{ Key: "tenant", Value: tenantId }],
+    }));
+    if (!response.Credentials) throw new Error("Temporary credentials not found");
+    return JSON.stringify(response.Credentials);
+  }
+
   public async assumeRole(jwtToken: string, ttl: number): Promise<string> {
     try {
       if (this.shouldValidateToken === true) {

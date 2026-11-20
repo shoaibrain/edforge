@@ -543,7 +543,7 @@ export class GradesService {
     const resolvedSchoolId = schoolId || grade.schoolId;
     if (resolvedSchoolId) {
       const scope = await this.dataScopeService.resolveScope(context.userId, resolvedSchoolId, context);
-      if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
+      if (!(await this.dataScopeService.checkStudentInScope(scope, studentId, context))) {
         throw new NotFoundException(
           `Grade for student ${studentId}, course ${courseId}, term ${termId} not found`,
         );
@@ -653,7 +653,7 @@ export class GradesService {
     const resolvedSchoolId = schoolId || result.items[0]?.schoolId;
     if (resolvedSchoolId) {
       const scope = await this.dataScopeService.resolveScope(context.userId, resolvedSchoolId, context);
-      if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
+      if (!(await this.dataScopeService.checkStudentInScope(scope, studentId, context))) {
         return []; // Out of scope — return empty for graceful degradation
       }
     }

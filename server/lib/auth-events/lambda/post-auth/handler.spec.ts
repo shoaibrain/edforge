@@ -27,6 +27,17 @@ jest.mock('@aws-sdk/client-eventbridge', () => {
 import { PutEventsCommand } from '@aws-sdk/client-eventbridge';
 
 const ddbSend = jest.fn();
+const cognitoSend = jest.fn();
+
+jest.mock('@aws-sdk/client-cognito-identity-provider', () => {
+  const actual = jest.requireActual('@aws-sdk/client-cognito-identity-provider');
+  return {
+    ...actual,
+    CognitoIdentityProviderClient: jest.fn().mockImplementation(() => ({
+      send: (...args: unknown[]) => cognitoSend(...args),
+    })),
+  };
+});
 
 // Only the document client's send is mocked; PutCommand stays real (it relies
 // on the real @aws-sdk/client-dynamodb PutItemCommand internally). new
@@ -89,6 +100,7 @@ function mkEvent(overrides: Partial<{
 beforeEach(() => {
   ebSend.mockReset().mockResolvedValue({ FailedEntryCount: 0, Entries: [{ EventId: 'e1' }] });
   ddbSend.mockReset().mockResolvedValue({});
+  cognitoSend.mockReset().mockResolvedValue({ UserMFASettingList: [], UserCreateDate: new Date('2026-01-01T00:00:00Z') });
 });
 
 describe('Cognito PostAuthentication trigger', () => {
@@ -313,6 +325,99 @@ describe('Cognito PostAuthentication trigger', () => {
       await expect(handler(event)).resolves.toEqual(event);
       expect(Date.now() - start).toBeLessThan(1000);
       expect(ddbSend).toHaveBeenCalledTimes(1); // history write ran concurrently, unaffected
+    });
+  });
+});
+
+describe('TenantAdmin must sign in with TOTP after the requirement date (CORE-9.B05)', () => {
+  const PASSED = { TENANT_ADMIN_MFA_REQUIRED_FROM: '2026-02-01' };
+  const asRole = (role: string) => mkEvent({
+    userAttributes: { sub: 'u1', email: 'a@b', 'custom:tenantId': 't1', 'custom:userRole': role },
+  });
+  const oldAccount = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+
+  it('unset: a TenantAdmin without TOTP signs in and Cognito is not asked', async () => {
+    await withEnv({}, async () => {
+      const event = asRole('TenantAdmin');
+      await expect(freshHandler()(event)).resolves.toEqual(event);
+      expect(cognitoSend).not.toHaveBeenCalled();
+    });
+  });
+
+  it('before the date: no lookup and no refusal', async () => {
+    await withEnv({ TENANT_ADMIN_MFA_REQUIRED_FROM: '2999-01-01' }, async () => {
+      await freshHandler()(asRole('TenantAdmin'));
+      expect(cognitoSend).not.toHaveBeenCalled();
+    });
+  });
+
+  it('after the date: a TenantAdmin with no TOTP is refused, with nothing recorded as a login', async () => {
+    cognitoSend.mockResolvedValue({ UserMFASettingList: [], UserCreateDate: oldAccount });
+    await withEnv(PASSED, async () => {
+      const handler = freshHandler();
+      const { MFA_REQUIRED_MESSAGE } = jest.requireActual<typeof import('./handler')>('./handler');
+      await expect(handler(asRole('TenantAdmin'))).rejects.toThrow(MFA_REQUIRED_MESSAGE);
+      expect(cognitoSend.mock.calls[0][0].input).toEqual({ UserPoolId: 'us-east-2_test', Username: '41dbb590-00f1-7074-e6a1-98262c3e9c68' });
+      expect(ddbSend).not.toHaveBeenCalled();
+      expect(ebSend).not.toHaveBeenCalled();
+    });
+  });
+
+  it('the refusal message starts with MFA_REQUIRED so the sign-in screen can recognise it', async () => {
+    const { MFA_REQUIRED_MESSAGE } = jest.requireActual<typeof import('./handler')>('./handler');
+    expect(MFA_REQUIRED_MESSAGE.startsWith('MFA_REQUIRED:')).toBe(true);
+  });
+
+  it('after the date: a TenantAdmin with TOTP signs in and the login is recorded', async () => {
+    cognitoSend.mockResolvedValue({ UserMFASettingList: ['SOFTWARE_TOKEN_MFA'], UserCreateDate: oldAccount });
+    await withEnv(PASSED, async () => {
+      const event = asRole('TenantAdmin');
+      await expect(freshHandler()(event)).resolves.toEqual(event);
+      expect(ddbSend).toHaveBeenCalledTimes(1);
+      expect(ebSend).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('SMS alone does not satisfy the requirement', async () => {
+    cognitoSend.mockResolvedValue({ UserMFASettingList: ['SMS_MFA'], UserCreateDate: oldAccount });
+    await withEnv(PASSED, async () => {
+      await expect(freshHandler()(asRole('TenantAdmin'))).rejects.toThrow('MFA_REQUIRED');
+    });
+  });
+
+  it('an admin account created within the last week may still sign in to enrol', async () => {
+    cognitoSend.mockResolvedValue({ UserMFASettingList: [], UserCreateDate: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000) });
+    await withEnv(PASSED, async () => {
+      const event = asRole('TenantAdmin');
+      await expect(freshHandler()(event)).resolves.toEqual(event);
+    });
+  });
+
+  it.each(['TenantUser', 'Teacher', 'Parent'])('after the date: %s is not asked about MFA', async (role) => {
+    await withEnv(PASSED, async () => {
+      await freshHandler()(asRole(role));
+      expect(cognitoSend).not.toHaveBeenCalled();
+    });
+  });
+
+  it('a failed lookup lets the admin in and logs the miss', async () => {
+    cognitoSend.mockRejectedValue(new Error('throttled'));
+    const errors = jest.spyOn(console, 'error').mockImplementation(() => {});
+    await withEnv(PASSED, async () => {
+      const event = asRole('TenantAdmin');
+      await expect(freshHandler()(event)).resolves.toEqual(event);
+      expect(errors.mock.calls.some(([line]) => String(line).includes('admin MFA check failed'))).toBe(true);
+    });
+    errors.mockRestore();
+  });
+
+  it('a stalled lookup is bounded and lets the admin in', async () => {
+    cognitoSend.mockReturnValue(new Promise(() => {}));
+    await withEnv({ ...PASSED, LOGIN_SIDE_EFFECT_TIMEOUT_MS: '50' }, async () => {
+      const event = asRole('TenantAdmin');
+      const start = Date.now();
+      await expect(freshHandler()(event)).resolves.toEqual(event);
+      expect(Date.now() - start).toBeLessThan(1000);
     });
   });
 });

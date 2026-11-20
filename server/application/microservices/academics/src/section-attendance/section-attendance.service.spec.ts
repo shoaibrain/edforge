@@ -41,6 +41,7 @@ describe('SectionAttendanceService — bulk reason persistence (Sprint 1)', () =
     const mockDataScope: any = {
       resolveScope: jest.fn().mockResolvedValue({}),
       isStudentInScope: jest.fn().mockReturnValue(true),
+      checkStudentInScope: jest.fn().mockResolvedValue(true),
     };
     const mockDerivation: any = { deriveSchoolAttendance: jest.fn().mockResolvedValue(undefined) };
 

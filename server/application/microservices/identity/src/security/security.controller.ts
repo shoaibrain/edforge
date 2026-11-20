@@ -11,7 +11,6 @@ import {
   Post,
   Patch,
   Delete,
-  Body,
   Param,
   Query,
   UseGuards,
@@ -25,16 +24,9 @@ import { SecurityService } from './security.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
 import {
-  ChangePasswordDtoZ,
-  MfaVerifyDtoZ,
-  MfaDisableDtoZ,
 } from '../common/dto/zod-dtos';
 import type {
   SecurityOverviewDto,
-  ChangePasswordResponseDto,
-  MfaSetupResponseDto,
-  MfaVerifyResponseDto,
-  MfaDisableResponseDto,
   SecuritySessionDto,
   SecuritySessionsListDto,
   RevokeSessionResponseDto,
@@ -60,73 +52,6 @@ export class SecurityController {
   ): Promise<SecurityOverviewDto> {
     const context = this.buildContext(tenant, req);
     return this.securityService.getSecurityOverview(userId, context);
-  }
-
-  /**
-   * Change password
-   * POST /users/{userId}/security/change-password
-   */
-  @Post('change-password')
-  @HttpCode(HttpStatus.OK)
-  async changePassword(
-    @Param('userId') userId: string,
-    @Body() changePasswordDto: ChangePasswordDtoZ,
-    @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request
-  ): Promise<ChangePasswordResponseDto> {
-    const context = this.buildContext(tenant, req);
-    return this.securityService.changePassword(userId, changePasswordDto, context);
-  }
-
-  // ============================================
-  // MFA Endpoints
-  // ============================================
-
-  /**
-   * Initiate MFA setup
-   * POST /users/{userId}/security/mfa/setup
-   */
-  @Post('mfa/setup')
-  @HttpCode(HttpStatus.OK)
-  async initiateMfaSetup(
-    @Param('userId') userId: string,
-    @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request
-  ): Promise<MfaSetupResponseDto> {
-    const context = this.buildContext(tenant, req);
-    return this.securityService.initiateMfaSetup(userId, context);
-  }
-
-  /**
-   * Verify and enable MFA
-   * POST /users/{userId}/security/mfa/verify
-   */
-  @Post('mfa/verify')
-  @HttpCode(HttpStatus.OK)
-  async verifyAndEnableMfa(
-    @Param('userId') userId: string,
-    @Body() verifyDto: MfaVerifyDtoZ,
-    @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request
-  ): Promise<MfaVerifyResponseDto> {
-    const context = this.buildContext(tenant, req);
-    return this.securityService.verifyAndEnableMfa(userId, verifyDto, context);
-  }
-
-  /**
-   * Disable MFA
-   * POST /users/{userId}/security/mfa/disable
-   */
-  @Post('mfa/disable')
-  @HttpCode(HttpStatus.OK)
-  async disableMfa(
-    @Param('userId') userId: string,
-    @Body() disableDto: MfaDisableDtoZ,
-    @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request
-  ): Promise<MfaDisableResponseDto> {
-    const context = this.buildContext(tenant, req);
-    return this.securityService.disableMfa(userId, disableDto, context);
   }
 
   // ============================================

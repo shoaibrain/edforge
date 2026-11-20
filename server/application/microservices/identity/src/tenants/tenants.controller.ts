@@ -12,6 +12,7 @@ import {
   Query,
   UseGuards,
   Req,
+  ForbiddenException,
 } from '@nestjs/common';
 import { Request } from 'express';
 import { TenantsService } from './tenants.service';
@@ -68,6 +69,7 @@ export class TenantsController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<WorkspaceSettingsResponseDto> {
+    this.assertOwnTenant(tenantId, tenant);
     const context = this.buildContext(tenant, req);
     return this.tenantsService.getWorkspaceSettings(tenantId, context);
   }
@@ -84,6 +86,7 @@ export class TenantsController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<{ confirmed: true; workspaceConfirmedAt: string }> {
+    this.assertOwnTenant(tenantId, tenant);
     const context = this.buildContext(tenant, req);
     return this.tenantsService.confirmWorkspaceSettings(tenantId, context);
   }
@@ -100,6 +103,7 @@ export class TenantsController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<{ completed: true; onboardingCompletedAt: string }> {
+    this.assertOwnTenant(tenantId, tenant);
     const context = this.buildContext(tenant, req);
     return this.tenantsService.completeOnboarding(tenantId, context);
   }
@@ -117,6 +121,7 @@ export class TenantsController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<WorkspaceSettingsResponseDto> {
+    this.assertOwnTenant(tenantId, tenant);
     const context = this.buildContext(tenant, req);
     return this.tenantsService.updateWorkspaceSettings(tenantId, updateDto, context);
   }
@@ -132,6 +137,7 @@ export class TenantsController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<TenantResponseDto> {
+    this.assertOwnTenant(tenantId, tenant);
     const context = this.buildContext(tenant, req);
     return this.tenantsService.getTenant(tenantId, context);
   }
@@ -149,8 +155,21 @@ export class TenantsController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<TenantResponseDto> {
+    this.assertOwnTenant(tenantId, tenant);
     const context = this.buildContext(tenant, req);
     return this.tenantsService.updateTenant(tenantId, updateDto, context);
+  }
+
+  /**
+   * CORE-3.B11 (XM-06): every `:tenantId` route keyed its reads and writes on
+   * the path tenant, so a caller (a TenantAdmin of one tenant on the
+   * TenantAdmin routes; any user on GET /tenants/:tenantId) could name another
+   * tenant. The tenant is the token's; a path that names another is 403.
+   */
+  private assertOwnTenant(pathTenantId: string, tenant: TenantContext): void {
+    if (pathTenantId !== tenant.tenantId) {
+      throw new ForbiddenException({ code: 'TENANT_MISMATCH', message: 'The path tenant does not match the authenticated tenant' });
+    }
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {

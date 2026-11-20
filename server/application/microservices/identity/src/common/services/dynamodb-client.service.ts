@@ -26,6 +26,7 @@ import {
   decodeKey, encodeKey, invalidStartKeyError, queryMatches, TABLE_KEY_NAMES, tableItemKey,
 } from '@app/common-utils';
 import { PaginatedResult } from '../entities/base.entity';
+import { jobTenant } from '../job-scope';
 
 // One cache per service process: DynamoDBClientService is provided in many
 // modules, and each provider is a separate instance.
@@ -60,6 +61,12 @@ export class DynamoDBClientService {
    * Get authenticated DynamoDB client for tenant
    */
   getClient(tenantId: string, jwtToken: string): Promise<DynamoDBDocumentClient> {
+    // CORE-5.B08 — a verified job runs on a session tagged with its own tenant.
+    const job = jobTenant();
+    if (job !== undefined) {
+      if (job !== tenantId) return Promise.reject(new ForbiddenException({ code: 'JOB_TENANT_MISMATCH', message: 'A job may act only in its own tenant' }));
+      return tenantClients.getForTenant(tenantId);
+    }
     return tenantClients.get(tenantId, jwtToken);
   }
 
@@ -217,6 +224,42 @@ export class DynamoDBClientService {
         : undefined,
       hasMore: !!result.LastEvaluatedKey,
     };
+  }
+
+  /**
+   * CORE-10.B01 — one page of the partition's rows whose sort key lies in
+   * [from, to], highest key first when `descending`. For time-ordered sort
+   * keys that need an upper bound `begins_with` cannot express.
+   */
+  async queryKeyRange<T>(
+    client: DynamoDBDocumentClient,
+    tenantId: string,
+    from: string,
+    to: string,
+    opts: {
+      filterExpression?: string;
+      values?: Record<string, unknown>;
+      names?: Record<string, string>;
+      limit?: number;
+      startKey?: Record<string, unknown>;
+      descending?: boolean;
+    } = {},
+  ): Promise<{ items: T[]; lastEvaluatedKey?: Record<string, unknown> }> {
+    const result = await this.withTenantGuard(
+      () => client.send(new QueryCommand({
+        TableName: this.tableName,
+        KeyConditionExpression: 'tenantId = :tenantId AND entityKey BETWEEN :from AND :to',
+        FilterExpression: opts.filterExpression,
+        ExpressionAttributeValues: { ':tenantId': tenantId, ':from': from, ':to': to, ...opts.values },
+        ExpressionAttributeNames: opts.names,
+        Limit: opts.limit,
+        ExclusiveStartKey: opts.startKey,
+        ScanIndexForward: opts.descending ? false : undefined,
+      })),
+      tenantId,
+      opts.startKey,
+    );
+    return { items: (result.Items ?? []) as T[], lastEvaluatedKey: result.LastEvaluatedKey };
   }
 
   /**

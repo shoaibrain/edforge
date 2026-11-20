@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import { DataScopeService, DataScope } from './data-scope.service';
 import { IdentityClientService } from './identity-client.service';
 import { DynamoDBClientService } from './dynamodb-client.service';
@@ -233,16 +233,11 @@ describe('DataScopeService', () => {
       ).rejects.toThrow(ForbiddenException);
     });
 
-    it('should return empty Teacher scope when resolveTeacherScope DynamoDB fails', async () => {
+    it('a Teacher scope DynamoDB failure is 503, never an empty or school-wide scope (CORE-5.B06)', async () => {
       identityClient.getUserRole.mockResolvedValue({ role: 'Teacher', staffId: 'staff-1' });
       dynamoDBClient.getClient.mockRejectedValue(new Error('DynamoDB error'));
 
-      const scope = await service.resolveScope('user-1', 'school-1', baseContext);
-      // Teacher DynamoDB failure → empty scope, NOT school-wide
-      expect(scope.type).toBe('section');
-      expect(scope.role).toBe('Teacher');
-      expect(scope.sectionIds).toEqual([]);
-      expect(scope.studentIds).toEqual([]);
+      await expect(service.resolveScope('user-1', 'school-1', baseContext)).rejects.toThrow(ServiceUnavailableException);
     });
 
     it('should return school scope on error when DATA_SCOPE_FAIL_CLOSED=false', async () => {
@@ -303,14 +298,15 @@ describe('DataScopeService', () => {
 
     it('should resolve parent scope to student-level (guardian match)', async () => {
       identityClient.getUserRole.mockResolvedValue({ role: 'Parent' });
-      dynamoDBClient.queryGSI.mockResolvedValueOnce({
-        items: [
-          { studentId: 'stu-1', guardians: [{ userId: 'user-1' }] },
-          { studentId: 'stu-2', guardians: [{ userId: 'other-parent' }] },
-        ],
+      dynamoDBClient.query = jest.fn().mockResolvedValueOnce({
+        items: [{ studentId: 'stu-1', userId: 'user-1' }, { studentId: 'stu-2', userId: 'user-1' }],
         lastEvaluatedKey: undefined,
         hasMore: false,
       });
+      dynamoDBClient.getItem = jest.fn(async (_c: unknown, _t: string, key: string) => ({
+        'STUDENT#stu-1': { studentId: 'stu-1', primarySchoolId: 'school-1', guardians: [{ userId: 'user-1' }] },
+        'STUDENT#stu-2': { studentId: 'stu-2', primarySchoolId: 'school-1', guardians: [{ userId: 'other-parent' }] },
+      } as Record<string, unknown>)[key] ?? null) as never;
 
       const scope = await service.resolveScope('user-1', 'school-1', baseContext);
       expect(scope.type).toBe('student');

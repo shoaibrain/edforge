@@ -5,3 +5,4 @@ export * from './correlation.middleware';
 export * from './request-logging.middleware';
 export * from './audit-logger.service';
 
+export * from './mask';

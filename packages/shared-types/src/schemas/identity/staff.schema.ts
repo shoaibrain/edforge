@@ -64,6 +64,13 @@ export const employmentTypeSchema = z.enum([
 export type EmploymentType = z.infer<typeof employmentTypeSchema>;
 
 /**
+ * CORE-7.B04 (UX-02) — whether the staff member can sign in: no linked
+ * login, invited and never signed in, signed in, or disabled.
+ */
+export const staffAccessStatusSchema = z.enum(['none', 'invited', 'active', 'disabled']);
+export type StaffAccessStatus = z.infer<typeof staffAccessStatusSchema>;
+
+/**
  * Staff status in the system
  */
 export const staffStatusSchema = z.enum([
@@ -316,6 +323,8 @@ export const staffResponseSchema = z.object({
   employmentStatus: employmentStatusSchema,
   hireDate: z.string(),
   terminationDate: z.string().optional(),
+  /** CORE-6.B08 (POL-07) — archived instead of deleted; set only on ended employment. */
+  archivedAt: z.string().optional(),
   departmentId: z.string().uuid().optional(),
   departmentName: z.string().optional(),         // Denormalized for display
   title: z.string().optional(),
@@ -326,6 +335,8 @@ export const staffResponseSchema = z.object({
   
   // System
   status: staffStatusSchema,
+  /** CORE-7.B04 — derived from the linked login; absent where it was not resolved. */
+  accessStatus: staffAccessStatusSchema.optional(),
   credentialsCount: z.number().optional(),
   
   // Ed-Fi Compliance
@@ -342,6 +353,33 @@ export const staffResponseSchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
 });
+
+/**
+ * Directory projection of a staff record (CORE-2.B00/B06, SEC-13, POL-03):
+ * what a staff member who is not self, TenantAdmin or a Principal/VP at the
+ * person's school sees. Work identity only — no birth date, phone, addresses,
+ * HR notes or employment history. `projection: 'directory'` tells the client
+ * it is not the full record.
+ */
+export const staffDirectoryItemSchema = staffResponseSchema
+  .pick({
+    staffId: true,
+    userId: true,
+    firstName: true,
+    lastSurname: true,
+    middleName: true,
+    email: true,
+    primarySchoolId: true,
+    primarySchoolName: true,
+    schoolAssignments: true,
+    role: true,
+    departmentId: true,
+    departmentName: true,
+    title: true,
+    status: true,
+  })
+  .extend({ projection: z.literal('directory') });
+export type StaffDirectoryItemDto = z.infer<typeof staffDirectoryItemSchema>;
 
 export type StaffResponseDto = z.infer<typeof staffResponseSchema>;
 

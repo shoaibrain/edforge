@@ -43,7 +43,11 @@ import {
   FieldChange,
   createAuditLogEntity,
 } from '../entities/audit.entity';
-import { RequestContext } from '../entities/base.entity';
+import { EntityKeyBuilder, RequestContext } from '../entities/base.entity';
+import type { User } from '../entities/user.entity';
+
+const NAME_TTL_MS = 5 * 60 * 1000;
+const NAME_CACHE_MAX = 500;
 
 export interface AuditEmitParams {
   /** The school whose audit partition the row lives under. */
@@ -65,8 +69,33 @@ export interface AuditEmitParams {
 @Injectable()
 export class AuditedWriteService {
   private readonly logger = new Logger(AuditedWriteService.name);
+  private readonly names = new Map<string, { name: string | undefined; at: number }>();
 
   constructor(private readonly dynamoDBClient: DynamoDBClientService) {}
+
+  /**
+   * CORE-10.B02 (UX-22) — the acting person's name for `changedByName`: the
+   * name on their user row, else their email, else the Cognito username
+   * (which is often an opaque id). Undefined for a system or job actor with
+   * none of these, which the audit log shows as "System".
+   */
+  async actorName(context: RequestContext): Promise<string | undefined> {
+    const key = `${context.tenantId}#${context.userId}`;
+    const hit = this.names.get(key);
+    if (hit && Date.now() - hit.at < NAME_TTL_MS) return hit.name;
+    let fromRow: string | undefined;
+    try {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      const user = await this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(context.userId));
+      fromRow = (user && ([user.firstName, user.lastName].filter(Boolean).join(' ') || user.displayName)) || undefined;
+    } catch (err: unknown) {
+      this.logger.warn(`audit actor name lookup failed: error=${err instanceof Error ? err.message : String(err)}`);
+    }
+    const name = fromRow || context.email || context.username || undefined;
+    if (this.names.size >= NAME_CACHE_MAX) this.names.clear();
+    if (fromRow) this.names.set(key, { name, at: Date.now() });
+    return name;
+  }
 
   /**
    * Emit an audit row. Always best-effort — failures are logged at error
@@ -75,6 +104,7 @@ export class AuditedWriteService {
    * write happened, not that one is about to happen).
    */
   async emit(context: RequestContext, params: AuditEmitParams): Promise<void> {
+    const changedByName = await this.actorName(context);
     const auditEntry = createAuditLogEntity(
       context.tenantId,
       params.schoolId,
@@ -85,7 +115,7 @@ export class AuditedWriteService {
         action: params.action,
         changes: params.changes,
         changedBy: context.userId,
-        changedByName: context.username,
+        changedByName,
         reason: params.reason,
         severity: params.severity,
       },

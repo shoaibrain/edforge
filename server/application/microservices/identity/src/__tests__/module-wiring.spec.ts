@@ -45,6 +45,10 @@ import { BrandingModule } from '../branding/branding.module';
 import { PdfTemplatesModule } from '../pdf-templates/pdf-templates.module';
 import { MasterScheduleModule } from '../schools/master-schedule.module';
 import { StaffModule } from '../staff/staff.module';
+import { StaffLifecycleService } from '../staff/staff-lifecycle.service';
+import { StaffAccountService } from '../staff/staff-account.service';
+import { StaffAccessService } from '../staff/staff-access.service';
+import { UsersModule } from '../users/users.module';
 import { CredentialsModule } from '../credentials/credentials.module';
 import { LeaveModule } from '../leave/leave.module';
 import { StaffTrainingsModule } from '../staff-trainings/staff-trainings.module';
@@ -55,13 +59,16 @@ import { S3PresignerService } from '../common/services/s3-presigner.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { StaffReadGuard } from '../common/guards/staff-read.guard';
-import { InternalApiKeyGuard } from '../common/guards/internal-api-key.guard';
+import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
+import { StaffRecordScopeGuard } from '../common/guards/staff-record-scope.guard';
 import { RolesService } from '../roles/roles.service';
 import { AuthModule } from '../auth/auth.module';
 import { SecurityModule } from '../security/security.module';
 import { IdentityModule } from '../identity.module';
 import { APP_GUARD } from '@nestjs/core';
 import { SessionRevokedGuard } from '../common/guards/session-revoked.guard';
+import { PeopleAuditReader } from '../roles/people-audit.reader';
+import { RolesModule } from '../roles/roles.module';
 
 /**
  * Read the `@Module({ providers: [...] })` metadata from a NestJS module
@@ -235,25 +242,33 @@ describe('Module wiring contract — DI graph completeness', () => {
         expect(providers).toContain(DynamoDBClientService);
       },
     );
-  });
 
-  // ============================================
-  // BH-1.4 service-auth — InternalApiKeyGuard gates the internal
-  // AcademicYearsInternalController (GET /internal/schools/:id/academic-years)
-  // used by finance's billing AY resolution. The guard has no injected deps,
-  // but Nest still needs it declared in the module that wires @UseGuards on the
-  // controller; a missing provider fails at bootstrap (nest build passes).
-  // ============================================
-  describe('Every feature module that uses InternalApiKeyGuard declares it as a provider', () => {
-    const consumerModules = [
-      { module: AcademicYearsModule, name: 'AcademicYearsModule' },
-    ];
+    it('StaffModule.providers contains StaffReadScopeService (CORE-2.B05; injected by StaffController and SchoolStaffController)', () => {
+      expect(getModuleProviders(StaffModule)).toContain(StaffReadScopeService);
+    });
+
+    it('StaffModule.providers contains StaffLifecycleService (CORE-6.B02; injected by StaffController)', () => {
+      expect(getModuleProviders(StaffModule)).toContain(StaffLifecycleService);
+    });
+
+    it('StaffModule.providers contains StaffAccountService (CORE-7.B01; injected by StaffController)', () => {
+      expect(getModuleProviders(StaffModule)).toContain(StaffAccountService);
+    });
+
+    it('StaffModule.providers contains StaffAccessService (CORE-7.B04; injected by StaffController and SchoolStaffController)', () => {
+      expect(getModuleProviders(StaffModule)).toContain(StaffAccessService);
+    });
+
+    it('UsersModule.providers contains IdempotencyService (CORE-8.B06; injected by UsersController)', () => {
+      expect(getModuleProviders(UsersModule)).toContain(IdempotencyService);
+    });
 
     it.each(consumerModules)(
-      '$name.providers contains InternalApiKeyGuard',
+      '$name.providers contains StaffRecordScopeGuard + StaffReadScopeService (CORE-2.B07)',
       ({ module }) => {
         const providers = getModuleProviders(module);
-        expect(providers).toContain(InternalApiKeyGuard);
+        expect(providers).toContain(StaffRecordScopeGuard);
+        expect(providers).toContain(StaffReadScopeService);
       },
     );
   });
@@ -360,6 +375,14 @@ describe('Module wiring contract — DI graph completeness', () => {
     it('IdempotencyService is a constructable class', () => {
       expect(typeof IdempotencyService).toBe('function');
       expect(IdempotencyService.name).toBe('IdempotencyService');
+    });
+  });
+
+  describe('People audit reader wiring (CORE-4.B13)', () => {
+    it('RolesModule.providers contains PeopleAuditReader + DynamoDBClientService', () => {
+      const providers = getModuleProviders(RolesModule);
+      expect(providers).toContain(PeopleAuditReader);
+      expect(providers).toContain(DynamoDBClientService);
     });
   });
 });

@@ -41,6 +41,28 @@ export const abacSchoolRoleSchema = z.enum([
 export type AbacSchoolRole = z.infer<typeof abacSchoolRoleSchema>;
 
 // ============================================
+// Role Grants (Platform Core S4, CORE-4.B00)
+// ============================================
+
+/**
+ * Where a role at a school comes from. A row holds one grant per source, so
+ * ending one (a staff assignment, a guardian link) leaves the others. Rows
+ * written before grants existed read as `legacy` grants of their roles.
+ */
+export const roleGrantSourceSchema = z.enum(['admin', 'staff', 'guardian', 'student', 'legacy']);
+export type RoleGrantSource = z.infer<typeof roleGrantSourceSchema>;
+
+export const roleGrantSchema = z.object({
+  role: abacSchoolRoleSchema,
+  source: roleGrantSourceSchema,
+  /** The record the grant follows: the staff id, the guardian link, the student id. */
+  sourceId: z.string().optional(),
+  grantedBy: z.string(),
+  grantedAt: isoDateSchema,
+});
+export type RoleGrantDto = z.infer<typeof roleGrantSchema>;
+
+// ============================================
 // Permission Override Schema
 // ============================================
 
@@ -91,6 +113,8 @@ export const roleAssignmentResponseSchema = z.object({
   role: abacSchoolRoleSchema,
   /** Every role held at the school; `role` is the most senior of them. */
   roles: z.array(abacSchoolRoleSchema).optional(),
+  /** Why each role is held (CORE-4.B01). Rows written before grants read as `legacy`. */
+  grants: z.array(roleGrantSchema).optional(),
   departmentId: z.string().optional(),
   permissionOverrides: z.array(permissionOverrideSchema).optional(),
   isActive: z.boolean(),
@@ -176,3 +200,43 @@ export const deactivateRoleSchema = z.object({
 
 export type DeactivateRoleDto = z.infer<typeof deactivateRoleSchema>;
 
+
+// ============================================
+// Resolved permissions (GET /users/me/permissions, CORE-4.B06)
+// ============================================
+
+export const schoolPermissionSetSchema = z.object({
+  schoolId: z.string(),
+  /** Every active role the caller holds at the school, most senior first. */
+  roles: z.array(abacSchoolRoleSchema),
+  /** The union of the roles' defaults with the row's overrides applied (deny wins). */
+  permissions: z.array(z.string()),
+});
+export type SchoolPermissionSetDto = z.infer<typeof schoolPermissionSetSchema>;
+
+/** @deprecated Kept for one release beside `schools`; carries the primary role only. */
+export const legacySchoolPermissionsSchema = z.object({
+  schoolId: z.string(),
+  role: z.string(),
+  departmentId: z.string().optional(),
+  defaultPermissions: z.array(z.string()),
+  overrides: z.array(z.object({ resource: z.string(), action: z.string(), effect: z.string() })),
+});
+
+export const userPermissionsResponseSchema = z.object({
+  userId: z.string(),
+  globalRole: z.string(),
+  isFullAccess: z.boolean(),
+  schools: z.array(schoolPermissionSetSchema),
+  schoolPermissions: z.array(legacySchoolPermissionsSchema),
+});
+export type UserPermissionsResponseDto = z.infer<typeof userPermissionsResponseSchema>;
+
+// ============================================
+// Role defaults (GET /roles/defaults, CORE-4.B07)
+// ============================================
+
+export const roleDefaultsResponseSchema = z.object({
+  roles: z.array(z.object({ role: abacSchoolRoleSchema, permissions: z.array(z.string()) })),
+});
+export type RoleDefaultsResponseDto = z.infer<typeof roleDefaultsResponseSchema>;

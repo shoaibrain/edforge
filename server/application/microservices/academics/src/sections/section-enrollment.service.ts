@@ -34,6 +34,7 @@ import {
   StudentSectionResponseDto,
   SectionRosterResponseDto,
 } from '@aibrains/shared-types';
+import { assertStudentAtGuardSchool } from '../students/student-school-binding';
 
 @Injectable()
 export class SectionEnrollmentService {
@@ -392,18 +393,21 @@ export class SectionEnrollmentService {
     studentId: string,
     academicYearId: string,
     context: RequestContext,
+    guardSchoolId?: string,
   ): Promise<StudentSectionResponseDto[]> {
     this.logger.debug(`getStudentSections: entry, studentId=${studentId}, academicYearId=${academicYearId}`);
+    await assertStudentAtGuardSchool(this.dynamoDBClient, context, studentId, guardSchoolId, 'sections', this.logger);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
+    // gsi2pk is the bare student id, shared across tenants: filter by tenant (CORE-1.B07).
     const result = await this.dynamoDBClient.queryGSI<SectionEnrollment>(
       client,
       'GSI2',
       studentId,
       `SEC_ENROLL#${academicYearId}#`,
       'begins_with',
-      'isActive = :isActive',
-      { ':isActive': true },
+      'isActive = :isActive AND tenantId = :tenantId',
+      { ':isActive': true, ':tenantId': context.tenantId },
       undefined,
       100,
     );

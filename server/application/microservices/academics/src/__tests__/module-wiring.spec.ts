@@ -44,6 +44,9 @@ import { ExternalExamsModule } from '../external-exams/external-exams.module';
 import { BoardExamsModule } from '../board-exams/board-exams.module';
 import { FamiliesModule } from '../families/families.module';
 import { FamilyGroupsFlagGuard } from '../families/family-groups-flag.guard';
+import { FamiliesStaffOnlyGuard } from '../families/families-staff-only.guard';
+import { EnrollmentExportGuard } from '../enrollment/enrollment-export.guard';
+import { DataScopeService } from '../common/services/data-scope.service';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
@@ -51,6 +54,8 @@ import { AttendancePolicyResolverService } from '../attendance/attendance-policy
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { StudentWriteSchoolGuard } from '../students/student-write-school.guard';
+import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
 import { PromotionEvaluatorService } from '../promotion/promotion-evaluator.service';
 
 function getModuleProviders(moduleClass: any): any[] {
@@ -293,11 +298,44 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(providers).toContain(FamilyGroupsFlagGuard);
     });
 
+    it('FamiliesModule.providers includes FamiliesStaffOnlyGuard and its DI graph (CORE-1.B03)', () => {
+      const providers = getModuleProviders(FamiliesModule);
+      expect(providers).toContain(FamiliesStaffOnlyGuard);
+      expect(providers).toContain(DataScopeService);
+      expect(providers).toContain(IdentityClientService);
+      expect(providers).toContain(DynamoDBClientService);
+    });
+
+    it('EnrollmentModule.providers includes EnrollmentExportGuard and IdentityClientService (CORE-1.B04)', () => {
+      const providers = getModuleProviders(EnrollmentModule);
+      expect(providers).toContain(EnrollmentExportGuard);
+      expect(providers).toContain(IdentityClientService);
+    });
+
     it('FamiliesModule registers both controllers (school-scoped + student view)', () => {
       const controllers = Reflect.getMetadata('controllers', FamiliesModule) ?? [];
       const names = controllers.map((c: { name?: string }) => c?.name);
       expect(names).toContain('FamiliesController');
       expect(names).toContain('StudentFamilyController');
+    });
+  });
+
+  describe('AcademicAggregatesStaffOnlyGuard wiring (CORE-2.B09)', () => {
+    it.each([
+      { module: DashboardModule, name: 'DashboardModule' },
+      { module: AttendanceModule, name: 'AttendanceModule' },
+    ])('$name.providers contains AcademicAggregatesStaffOnlyGuard + IdentityClientService', ({ module }) => {
+      const providers = getModuleProviders(module);
+      expect(providers).toContain(AcademicAggregatesStaffOnlyGuard);
+      expect(providers).toContain(IdentityClientService);
+    });
+  });
+
+  describe('StudentWriteSchoolGuard wiring (CORE-3.B01)', () => {
+    it('StudentsModule.providers contains StudentWriteSchoolGuard + DynamoDBClientService', () => {
+      const providers = getModuleProviders(StudentsModule);
+      expect(providers).toContain(StudentWriteSchoolGuard);
+      expect(providers).toContain(DynamoDBClientService);
     });
   });
 });

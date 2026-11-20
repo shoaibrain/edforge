@@ -22,6 +22,7 @@ import { EnrollmentService } from './enrollment.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { EnrollmentExportGuard } from './enrollment-export.guard';
 import { CacheTTL } from '../common/decorators/cache-ttl.decorator';
 import { CacheHeaderInterceptor } from '../common/interceptors/cache-header.interceptor';
 import { EnrollmentResponseDto, EnrollmentSummaryDto } from '@aibrains/shared-types';
@@ -272,7 +273,7 @@ export class EnrollmentController {
    * GET /academics/schools/:schoolId/years/:yearId/enrollments/export
    */
   @Get('schools/:schoolId/years/:yearId/enrollments/export')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, EnrollmentExportGuard)
   @RequirePermission({ resource: 'enrollment', action: 'view' })
   @Header('Content-Type', 'text/csv')
   async exportEnrollments(

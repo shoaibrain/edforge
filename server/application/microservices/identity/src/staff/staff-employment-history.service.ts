@@ -117,6 +117,8 @@ export class StaffEmploymentHistoryService {
       staffName: entry.staffName,
       changedByName: entry.changedByName,
       createdAt: entry.createdAt,
+      ...(entry.effects && { effects: entry.effects }),
+      ...(entry.executedAt && { executedAt: entry.executedAt }),
     };
   }
 }

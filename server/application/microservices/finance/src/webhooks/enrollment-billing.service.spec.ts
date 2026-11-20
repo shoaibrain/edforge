@@ -30,6 +30,7 @@ const mockInvoicesService = {
   listForStudents: jest.fn(),
   issue: jest.fn(),
   feesClaimedForPeriod: jest.fn(),
+  update: jest.fn(),
 };
 
 const mockStudentAccountsService = {
@@ -528,6 +529,44 @@ describe('EnrollmentBillingService', () => {
       mockIdentityClient.getAcademicYears.mockResolvedValue([]);
       await service.handleEnrollment(baseParams, mockContext);
       expect(generatedYear()).toBe('year-001');
+    });
+  });
+
+  // --------------------------------------------------------------------------
+  // CORE-1.B12 — withdrawal only touches a real student of the school
+  // --------------------------------------------------------------------------
+
+  describe('handleWithdrawal (CORE-1.B12)', () => {
+    const drafts = { items: [{ id: 'inv-1', status: 'draft' }, { id: 'inv-2', status: 'issued' }], hasMore: false };
+
+    it('an unknown student cancels nothing and lists nothing', async () => {
+      mockIdentityClient.getStudentInfo.mockResolvedValue(null);
+      mockInvoicesService.listForStudents.mockResolvedValue(drafts);
+      await expect(service.handleWithdrawal('school-001', 'student-404', mockContext)).resolves.toEqual({ cancelledCount: 0, skippedCount: 0 });
+      expect(mockIdentityClient.getStudentInfo).toHaveBeenCalledWith('student-404', mockContext, { strict: true });
+      expect(mockInvoicesService.listForStudents).not.toHaveBeenCalled();
+      expect(mockInvoicesService.update).not.toHaveBeenCalled();
+    });
+
+    it('a student of another school cancels nothing', async () => {
+      mockIdentityClient.getStudentInfo.mockResolvedValue({ firstName: 'T', lastName: 'S', schoolId: 'school-002' });
+      mockInvoicesService.listForStudents.mockResolvedValue(drafts);
+      await expect(service.handleWithdrawal('school-001', 'student-001', mockContext)).resolves.toEqual({ cancelledCount: 0, skippedCount: 0 });
+      expect(mockInvoicesService.update).not.toHaveBeenCalled();
+    });
+
+    it('a real student of the school has drafts cancelled and active invoices skipped', async () => {
+      mockIdentityClient.getStudentInfo.mockResolvedValue({ firstName: 'T', lastName: 'S', schoolId: 'school-001' });
+      mockInvoicesService.listForStudents.mockResolvedValue(drafts);
+      mockInvoicesService.update.mockResolvedValue({});
+      await expect(service.handleWithdrawal('school-001', 'student-001', mockContext)).resolves.toEqual({ cancelledCount: 1, skippedCount: 1 });
+      expect(mockInvoicesService.update).toHaveBeenCalledWith('school-001', 'inv-1', expect.objectContaining({ status: 'cancelled' }), mockContext);
+    });
+
+    it('an academics outage fails the webhook instead of reading as "no student"', async () => {
+      mockIdentityClient.getStudentInfo.mockRejectedValue(new Error('unavailable'));
+      await expect(service.handleWithdrawal('school-001', 'student-001', mockContext)).rejects.toThrow('unavailable');
+      expect(mockInvoicesService.update).not.toHaveBeenCalled();
     });
   });
 });

@@ -6,6 +6,7 @@
 
 import { Module } from '@nestjs/common';
 import { HttpClientModule } from '@app/http-client';
+import { AuthModule } from '@app/auth';
 import { EnrollmentWebhookController } from './enrollment-webhook.controller';
 import { EnrollmentBillingService } from './enrollment-billing.service';
 import { InternalApiKeyGuard } from '../common/guards/internal-api-key.guard';
@@ -17,8 +18,11 @@ import { FinanceEventsService } from '../common/services/finance-events.service'
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { ProRateService } from '../common/services/pro-rate.service';
 
+import { FinanceInternalClaimTenantGuard } from '../common/guards/internal-claim-tenant.guard';
+
 @Module({
   imports: [
+    AuthModule,
     HttpClientModule,
     StudentAccountsModule,
     InvoicesModule,
@@ -29,6 +33,7 @@ import { ProRateService } from '../common/services/pro-rate.service';
     EnrollmentBillingService,
     ProRateService,
     InternalApiKeyGuard,
+    FinanceInternalClaimTenantGuard,
     DynamoDBClientService,
     FinanceEventsService,
     IdentityClientService,

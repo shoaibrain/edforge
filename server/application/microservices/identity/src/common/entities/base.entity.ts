@@ -69,6 +69,7 @@ export type EntityType =
   | 'WORKSPACE_SETTINGS'
   // Audit
   | 'AUDIT_LOG'
+  | 'PEOPLE_AUDIT'            // CORE-4.B10 — role and user access changes
   // IEMIS (Sprint 1+)
   | 'IEMIS_AUDIT_EVENT'
   // Idempotency (Sprint S0.10 — foundation only, rollout deferred per endpoint)

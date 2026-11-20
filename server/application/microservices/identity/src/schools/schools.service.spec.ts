@@ -1260,6 +1260,17 @@ describe('SchoolsService', () => {
       expect(mockEventsService.publishSchoolUpdated).toHaveBeenCalled();
     });
 
+    it('CORE-10.B02: the audit row names the person who made the change', async () => {
+      mockDynamoDBClient.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) =>
+        (key.startsWith('USER#') ? { userId: mockContext.userId, firstName: 'Asha', lastName: 'Rai' } : mockSchool));
+      mockDynamoDBClient.updateItem.mockResolvedValue({ ...mockSchool, name: 'Updated School Name' });
+
+      await service.updateSchool('school-123', updateDto, mockContext);
+
+      const audit = mockDynamoDBClient.putItem.mock.calls.map((c: unknown[]) => c[1] as Record<string, unknown>).find((i: Record<string, unknown>) => i.entityType === 'AUDIT_LOG');
+      expect(audit).toMatchObject({ targetEntity: 'SCHOOL', action: 'update', changedBy: mockContext.userId, changedByName: 'Asha Rai' });
+    });
+
     it('should throw NotFoundException when school not found', async () => {
       mockDynamoDBClient.getItem.mockResolvedValue(null);
 

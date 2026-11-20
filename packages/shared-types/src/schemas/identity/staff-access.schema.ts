@@ -1,0 +1,49 @@
+/**
+ * Staff logins and the directory summary (Platform Core S7, CORE-7.B00;
+ * LC-07, LC-08, UX-01, UX-02, UX-05, UX-10).
+ */
+
+import { z } from 'zod';
+import { employmentStatusSchema, employmentTypeSchema, staffAccessStatusSchema } from './staff.schema';
+
+const count = z.number().int().min(0);
+const countsBy = <T extends [string, ...string[]]>(values: z.ZodEnum<T>) =>
+  z.object(Object.fromEntries(values.options.map((v) => [v, count])) as { [K in T[number]]: typeof count });
+
+/** `GET /staff/summary?schoolId=` (CORE-7.B05). */
+export const staffSummaryQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+});
+export type StaffSummaryQueryDto = z.infer<typeof staffSummaryQuerySchema>;
+
+/**
+ * Counts over every staff member with an active assignment at the school,
+ * each key present (zero when none), so the directory KPIs need no list
+ * page. `total` counts each staff member once.
+ */
+export const staffSummarySchema = z.object({
+  schoolId: z.string().uuid(),
+  total: count,
+  byEmploymentStatus: countsBy(employmentStatusSchema),
+  byEmploymentType: countsBy(employmentTypeSchema),
+  byAccessStatus: countsBy(staffAccessStatusSchema),
+});
+export type StaffSummaryDto = z.infer<typeof staffSummarySchema>;
+
+/**
+ * `POST /staff/:staffId/account` (CORE-7.B02): give an existing staff member
+ * a login. A same-tenant user with the staff member's email is linked;
+ * otherwise a TenantUser is created and invited.
+ */
+export const createStaffAccountSchema = z.object({
+  temporaryPassword: z.string().min(8).max(256).optional(),
+}).strict();
+export type CreateStaffAccountDto = z.infer<typeof createStaffAccountSchema>;
+
+export const staffAccountResultSchema = z.object({
+  staffId: z.string().uuid(),
+  userId: z.string().uuid(),
+  outcome: z.enum(['created', 'linked']),
+  accessStatus: staffAccessStatusSchema,
+});
+export type StaffAccountResultDto = z.infer<typeof staffAccountResultSchema>;

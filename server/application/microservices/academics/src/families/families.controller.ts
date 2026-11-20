@@ -37,6 +37,7 @@ import {
 import { Request } from 'express';
 import { FamiliesService, FamilyListResponseDto } from './families.service';
 import { FamilyGroupsFlagGuard } from './family-groups-flag.guard';
+import { FamiliesStaffOnlyGuard } from './families-staff-only.guard';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
@@ -95,7 +96,7 @@ export class FamiliesController {
    * GET /academics/schools/:schoolId/families?namePrefix=…&limit=…&cursor=…
    */
   @Get()
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FamiliesStaffOnlyGuard)
   @RequirePermission({ resource: 'students', action: 'view' })
   async listFamilies(
     @Param('schoolId') schoolId: string,
@@ -121,7 +122,7 @@ export class FamiliesController {
    * GET /academics/schools/:schoolId/families/:familyId
    */
   @Get(':familyId')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FamiliesStaffOnlyGuard)
   @RequirePermission({ resource: 'students', action: 'view' })
   async getFamily(
     @Param('schoolId') schoolId: string,
@@ -140,7 +141,7 @@ export class FamiliesController {
    * endpoint (FB-4.6) resolves a family's students through this route.
    */
   @Get(':familyId/members')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FamiliesStaffOnlyGuard)
   @RequirePermission({ resource: 'students', action: 'view' })
   async listMembers(
     @Param('schoolId') schoolId: string,
@@ -250,7 +251,7 @@ export class StudentFamilyController {
    * `{ family: null, siblings: [] }`, never 404 (FB-1.5).
    */
   @Get()
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FamiliesStaffOnlyGuard)
   @RequirePermission({ resource: 'students', action: 'view' })
   async getStudentFamily(
     @Param('studentId') studentId: string,

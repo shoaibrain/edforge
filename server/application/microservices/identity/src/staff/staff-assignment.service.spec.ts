@@ -29,6 +29,8 @@ describe('StaffAssignmentService', () => {
     updateItem: jest.fn(),
     query: jest.fn(),
     queryGSI: jest.fn(),
+    transactWrite: jest.fn().mockResolvedValue(undefined),
+    getTableName: jest.fn().mockReturnValue('edforge-identity-basic'),
   };
 
   const mockEventsService = {
@@ -154,8 +156,10 @@ describe('StaffAssignmentService', () => {
         beginDate: '2025-08-01',
       }, mockContext);
 
-      // putItem for assignment + updateItem for staff primarySchoolId
-      expect(mockDynamoDBClient.putItem).toHaveBeenCalled();
+      // CORE-6.B09 — the assignment and the primary marker in one transaction,
+      // then updateItem for the staff primarySchoolId.
+      const [, items] = mockDynamoDBClient.transactWrite.mock.calls.at(-1);
+      expect(items.map((i: { Put: { Item: { entityType: string } } }) => i.Put.Item.entityType)).toEqual(['STAFF_ASSIGNMENT', 'STAFF_PRIMARY_ASSIGNMENT']);
       expect(mockDynamoDBClient.updateItem).toHaveBeenCalledWith(
         'mock-client',
         'tenant-1',

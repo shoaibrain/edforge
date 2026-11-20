@@ -15,19 +15,16 @@ import {
   createParentAccountSchema,
   createStudentAccountSchema,
   updateUserSchema,
+  peopleAuditQuerySchema,
   updatePreferencesSchema,
   
   // Auth schemas
-  loginSchema,
   refreshTokenSchema,
   logoutSchema,
   forgotPasswordSchema,
   resetPasswordSchema,
   
   // Security schemas
-  changePasswordSchema,
-  mfaVerifySchema,
-  mfaDisableSchema,
   
   // Tenant schemas
   updateTenantSchema,
@@ -83,6 +80,11 @@ import {
   updateEmploymentStatusSchema,
   staffFilterSchema,
   createStaffWithUserSchema,
+  createStaffAccountSchema,
+  staffSummaryQuerySchema,
+  sendInvitationSchema,
+  userListQuerySchema,
+  userTimelineQuerySchema,
 
   // Staff Assignment schemas
   createStaffAssignmentSchema,
@@ -137,13 +139,13 @@ export class CreateUserDtoZ extends createZodDto(createUserSchema) {}
 export class CreateParentAccountDtoZ extends createZodDto(createParentAccountSchema) {}
 export class CreateStudentAccountDtoZ extends createZodDto(createStudentAccountSchema) {}
 export class UpdateUserDtoZ extends createZodDto(updateUserSchema) {}
+export class PeopleAuditQueryDtoZ extends createZodDto(peopleAuditQuerySchema) {}
 export class UpdatePreferencesDtoZ extends createZodDto(updatePreferencesSchema) {}
 
 // ============================================
 // Auth DTOs
 // ============================================
 
-export class LoginDtoZ extends createZodDto(loginSchema) {}
 export class RefreshTokenDtoZ extends createZodDto(refreshTokenSchema) {}
 export class LogoutDtoZ extends createZodDto(logoutSchema) {}
 export class ForgotPasswordDtoZ extends createZodDto(forgotPasswordSchema) {}
@@ -153,9 +155,6 @@ export class ResetPasswordDtoZ extends createZodDto(resetPasswordSchema) {}
 // Security DTOs
 // ============================================
 
-export class ChangePasswordDtoZ extends createZodDto(changePasswordSchema) {}
-export class MfaVerifyDtoZ extends createZodDto(mfaVerifySchema) {}
-export class MfaDisableDtoZ extends createZodDto(mfaDisableSchema) {}
 
 // ============================================
 // Tenant DTOs
@@ -267,6 +266,11 @@ export class AssignStaffToSchoolDtoZ extends createZodDto(assignStaffToSchoolSch
 export class UpdateEmploymentStatusDtoZ extends createZodDto(updateEmploymentStatusSchema) {}
 export class StaffFilterDtoZ extends createZodDto(staffFilterSchema) {}
 export class CreateStaffWithUserDtoZ extends createZodDto(createStaffWithUserSchema) {}
+export class CreateStaffAccountDtoZ extends createZodDto(createStaffAccountSchema) {}
+export class StaffSummaryQueryDtoZ extends createZodDto(staffSummaryQuerySchema) {}
+export class SendInvitationDtoZ extends createZodDto(sendInvitationSchema) {}
+export class UserListQueryDtoZ extends createZodDto(userListQuerySchema) {}
+export class UserTimelineQueryDtoZ extends createZodDto(userTimelineQuerySchema) {}
 
 // ============================================
 // Staff Assignment DTOs

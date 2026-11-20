@@ -73,14 +73,15 @@ describe('role changes keep roles[] in step', () => {
     it('swaps only the primary role and keeps the others', async () => {
       ddb.getItem.mockResolvedValue(row({ role: 'Principal', roles: ['Principal', 'Parent'] }));
       await service.changeRole('user-1', 'school-1', { newRole: 'Accountant' } as any, admin);
-      expect(lastUpdate().values).toMatchObject({ ':role': 'Accountant', ':roles': ['Parent', 'Accountant'] });
+      // CORE-5.B99 — roles come from the grants, most senior first.
+      expect(lastUpdate().values).toMatchObject({ ':role': 'Accountant', ':roles': ['Accountant', 'Parent'] });
     });
 
-    it('the primary is the most senior of the result, ties going to the new role', async () => {
+    it('the primary is the most senior of the result; a tie keeps the role already held', async () => {
       ddb.getItem.mockResolvedValue(row({ role: 'Principal', roles: ['Principal', 'Teacher'] }));
       await service.changeRole('user-1', 'school-1', { newRole: 'Accountant' } as any, admin);
-      // Teacher and Accountant are both seniority 60.
-      expect(lastUpdate().values).toMatchObject({ ':role': 'Accountant', ':roles': ['Teacher', 'Accountant'] });
+      // Teacher and Accountant are both seniority 60; the grant held first wins.
+      expect(lastUpdate().values).toMatchObject({ ':role': 'Teacher', ':roles': ['Teacher', 'Accountant'] });
 
       ddb.getItem.mockResolvedValue(row({ role: 'Principal', roles: ['Principal', 'Teacher'] }));
       await service.changeRole('user-1', 'school-1', { newRole: 'Staff' } as any, admin);
@@ -115,7 +116,7 @@ describe('role changes keep roles[] in step', () => {
     it('a promotion keeps the user\'s other roles', async () => {
       ddb.getItem.mockResolvedValue(row({ role: 'Teacher', roles: ['Teacher', 'Parent'] }));
       await service.updateRole('user-1', 'school-1', { role: 'Accountant' } as any, admin);
-      expect(lastUpdate().values).toMatchObject({ ':role': 'Accountant', ':roles': ['Parent', 'Accountant'] });
+      expect(lastUpdate().values).toMatchObject({ ':role': 'Accountant', ':roles': ['Accountant', 'Parent'] });
     });
 
     it('an update without a role leaves roles[] alone', async () => {

@@ -41,6 +41,8 @@ export interface Session extends BaseEntity {
   deviceInfo?: DeviceInfo;
   ipAddress?: string;
   userAgent?: string;
+  /** CORE-8.B08 — Cognito's origin_jti: one row per authentication, kept across its token refreshes. */
+  originJti?: string;
   
   // DynamoDB TTL (Unix timestamp in seconds)
   ttl: number;
@@ -76,6 +78,7 @@ export function createSessionEntity(
     deviceInfo?: DeviceInfo;
     ipAddress?: string;
     userAgent?: string;
+    originJti?: string;
   }
 ): Session {
   const now = new Date().toISOString();
@@ -99,6 +102,7 @@ export function createSessionEntity(
     deviceInfo: metadata?.deviceInfo,
     ipAddress: metadata?.ipAddress,
     userAgent: metadata?.userAgent,
+    ...(metadata?.originJti && { originJti: metadata.originJti }),
     ttl,
     gsi2pk: `TOKEN#${accessTokenHash}`,
     gsi2sk: accessExpiry,
