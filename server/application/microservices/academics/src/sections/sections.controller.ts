@@ -13,6 +13,7 @@ import {
   enrollStudentInSectionSchema,
   moveStudentBetweenSectionsSchema,
   reopenSectionSchema,
+  sectionRollNumbersSchema,
   updateSectionSchema,
   type CheckSectionRequestDto,
   type CheckSectionResponseDto,
@@ -24,6 +25,7 @@ import {
   type SectionIdentifierAvailabilityResponseDto,
   type SectionImpactResponseDto,
   type SectionMoveResponseDto,
+  type SectionRollNumbersResponseDto,
 } from '@aibrains/shared-types';
 import { ZodValidationPipe } from 'nestjs-zod';
 import { StrictBody } from '../common/dto/strict-body';
@@ -32,6 +34,7 @@ import {
   Get,
   Post,
   Patch,
+  Put,
   Delete,
   Body,
   Param,
@@ -67,6 +70,7 @@ import {
   SectionRosterPdfQueryDtoZ,
   DropStudentFromSectionDtoZ,
   MoveStudentBetweenSectionsDtoZ,
+  SectionRollNumbersDtoZ,
   CreateSectionDtoZ,
   UpdateSectionDtoZ,
   EnrollStudentInSectionDtoZ,
@@ -451,6 +455,25 @@ export class SectionsController {
     this.logger.log(`GET /academics/sections/${sectionId}/students — schoolId=${schoolId}`);
     const context = this.buildContext(tenant, req);
     return this.enrollmentService.getSectionRoster(sectionId, schoolId, context);
+  }
+
+  /**
+   * ACAD-5.B09 — set or clear the classroom's roll numbers in bulk (POL-A1).
+   * PUT /academics/sections/:id/roll-numbers?schoolId=xxx
+   */
+  @Put(':id/roll-numbers')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @StrictBody(sectionRollNumbersSchema, 'sections.rollNumbers')
+  async setRollNumbers(
+    @Param('id') sectionId: string,
+    @Query('schoolId') schoolId: string,
+    @Body() dto: SectionRollNumbersDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<SectionRollNumbersResponseDto> {
+    this.logger.log(`PUT /academics/sections/${sectionId}/roll-numbers — schoolId=${schoolId} items=${dto.items.length}`);
+    return this.enrollmentService.setRollNumbers(sectionId, schoolId, dto, this.buildContext(tenant, req));
   }
 
   /**

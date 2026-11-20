@@ -32,6 +32,9 @@ Consumers on `^0.112.0` must bump: a caret on 0.x does not cross minors.
 - `schemas/academics/student.schema`: `residency` (`STUDENT_RESIDENCIES` = `day_scholar | boarder`), `transportRouteId` (free text), `fatherName` and `motherName` on create, update (partial) and the response.
 - `schemas/enrollment/enrollment.schema`: `lastGradePassed` on `createEnrollmentSchema` (a transfer-in only) and the enrollment response.
 
+### Added (ACAD-5.B09, POL-A1 recommended default: needs sign-off)
+- `schemas/academics/course-section.schema`: `sectionRollNumbersSchema`, `sectionRollNumbersResponseSchema` and `ROLL_NUMBER_MAX_LENGTH` for `PUT /academics/sections/:id/roll-numbers`, and `studentSectionResponseSchema.rollNumber`.
+
 ## [0.112.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.111.0` must bump: a caret on 0.x does not cross minors.
