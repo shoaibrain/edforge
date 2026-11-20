@@ -50,6 +50,7 @@ import {
   UpdateStudentDto,
   StudentResponseDto,
   StudentListItemDto,
+  StudentListItemLimitedDto,
   StudentProfileResponseDto,
   StudentDescriptorPatchDto,
   IemisAuditEventPayload,
@@ -70,7 +71,8 @@ import { StudentIdService } from './student-id.service';
 import { IemisImportJobsService } from './iemis-import-jobs.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { normalizeGender } from '../common/utils/import-normalize';
-import { studentMatchesSearch } from './student-search';
+import { rosterMatchesSearch } from './student-search';
+import { seesFullContact } from './guardian-directory';
 import { compareStudents, listFingerprint } from './student-list-order';
 import {
   clampLimit, decodeKey, decodeOffset, encodeKey, gsiItemKey, gsiKeyNames,
@@ -86,6 +88,22 @@ import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 
 // Type alias for backward compatibility with controller
 export type StudentProfileDto = StudentProfileResponseDto;
+
+/**
+ * CORE-11.B07 (POL-12) for the portal list: a contact-restricted guardian's
+ * phone is not the reader's to know, so neither is whether one exists.
+ */
+function withoutRestrictedPhoneFlags<T extends StudentListItemDto | StudentListItemLimitedDto>(item: T, student: Student, readerUserId: string): T {
+  if (!item.guardians?.length) return item;
+  const guardians = item.guardians.map((g, i) => {
+    const stored = student.guardians?.[i];
+    if (!stored?.contactRestricted || stored.userId === readerUserId) return g;
+    const hidden = { ...g };
+    delete hidden.hasPhone;
+    return hidden;
+  });
+  return { ...item, guardians };
+}
 
 /** Loop guard for `countStudentsByGrade`: 100 pages of 1,000 rows. */
 const GRADE_COUNT_MAX_PAGES = 100;
@@ -595,7 +613,7 @@ export class StudentsService {
         const s = await this.dynamoDBClient.getItem<Student>(
           client, context.tenantId, EntityKeyBuilder.student(sid),
         );
-        if (s && (!linkedTerm || studentMatchesSearch(s, linkedTerm))) linked.push(s);
+        if (s && (!linkedTerm || rosterMatchesSearch(s, linkedTerm, { phones: false }))) linked.push(s);
       }
       if (filters?.sort) linked.sort(compareStudents(filters.sort));
       const offset = decodeOffset(lastEvaluatedKey, 'scopeOffset');
@@ -603,7 +621,7 @@ export class StudentsService {
       const next = offset + items.length;
       const hasMore = next < linked.length;
       return {
-        items: items.map(s => this.toStudentListItem(s, scope.role)),
+        items: items.map(s => withoutRestrictedPhoneFlags(this.toStudentListItem(s, scope.role), s, context.userId)),
         lastEvaluatedKey: hasMore ? encodeKey({ scopeOffset: next }) : undefined,
         hasMore,
         ...((filters?.sort || options.withTotal) && { total: linked.length }),
@@ -630,13 +648,14 @@ export class StudentsService {
     }
 
     const searchTerm = toSearchTerm(filters?.search);
+    const phones = seesFullContact(scope.role, context.role);
 
     if (filters?.sort || options.withTotal) {
       return this.listWholeRoster(client, context, schoolId, gsi1pk, filterExpression, expressionValues, {
         cursor: lastEvaluatedKey,
         limit: pageLimit,
         filters: filters ?? {},
-        match: (s) => (!scopeIds || scopeIds.has(s.studentId)) && (!searchTerm || studentMatchesSearch(s, searchTerm)),
+        match: (s) => (!scopeIds || scopeIds.has(s.studentId)) && (!searchTerm || rosterMatchesSearch(s, searchTerm, { phones })),
         role: scope.role,
       });
     }
@@ -688,7 +707,7 @@ export class StudentsService {
       keyOf: (s) => gsiItemKey('GSI1', s),
       match: (s) =>
         (!scopeIds || scopeIds.has(s.studentId)) &&
-        (!searchTerm || studentMatchesSearch(s, searchTerm)),
+        (!searchTerm || rosterMatchesSearch(s, searchTerm, { phones })),
       limit: pageLimit,
       startKey: exclusiveStartKey,
           });

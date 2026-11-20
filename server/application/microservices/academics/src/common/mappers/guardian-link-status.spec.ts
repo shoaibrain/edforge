@@ -54,6 +54,7 @@ describe('guardian link status on the DTO (CORE-5.B09)', () => {
   "canPickup",
   "firstName",
   "guardianId",
+  "hasPhone",
   "hasPortalAccess",
   "isPrimary",
   "lastName",
