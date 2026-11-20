@@ -128,6 +128,26 @@ export const sectionLockIssueSchema = z.object({
 });
 export type SectionLockIssue = z.infer<typeof sectionLockIssueSchema>;
 
+/** ACAD-4.B07 (#1265.2): a classroom term with finalized grades refuses grade and classwork writes for that term. */
+export const termLockIssueSchema = z.object({
+  code: z.literal('TERM_FINALIZED'),
+  message: z.string(),
+  meta: z.object({ sectionId: z.string(), courseId: z.string(), termId: z.string() }),
+});
+export type TermLockIssue = z.infer<typeof termLockIssueSchema>;
+
+/** ACAD-4.B07 (#1265.3): an archived course takes no new classrooms or offerings. */
+export const courseLockIssueSchema = z.object({
+  code: z.literal('COURSE_ARCHIVED'),
+  message: z.string(),
+  meta: z.object({ courseId: z.string() }),
+});
+export type CourseLockIssue = z.infer<typeof courseLockIssueSchema>;
+
+/** Every academic write-lock refusal (ADR-06); when several apply, SECTION_CLOSED wins, then TERM_FINALIZED, then COURSE_ARCHIVED. */
+export const academicLockIssueSchema = z.discriminatedUnion('code', [sectionLockIssueSchema, termLockIssueSchema, courseLockIssueSchema]);
+export type AcademicLockIssue = z.infer<typeof academicLockIssueSchema>;
+
 /** ACAD-3.B07 (#1246.8): who can join a classroom, and why not. */
 export const sectionEligibleStudentsQuerySchema = z.object({
   schoolId: z.string().uuid(),
