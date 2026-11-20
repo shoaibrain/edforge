@@ -154,7 +154,8 @@ export class DynamoDBClientService implements OnApplicationShutdown {
     expressionAttributeValues?: Record<string, any>,
     expressionAttributeNames?: Record<string, string>,
     limit?: number,
-    exclusiveStartKey?: Record<string, any>
+    exclusiveStartKey?: Record<string, any>,
+    consistent = false,
   ): Promise<PaginatedResult<T>> {
     const start = Date.now();
     this.logger.debug(`query: PK=tenantId skPrefix=${skPrefix || 'none'} filter=${filterExpression || 'none'} limit=${limit || 'none'}`);
@@ -183,6 +184,7 @@ export class DynamoDBClientService implements OnApplicationShutdown {
         // signal of more rows when a FilterExpression drops some.
         Limit: limit,
         ExclusiveStartKey: exclusiveStartKey,
+        ...(consistent && { ConsistentRead: true }),
       }));
 
       const items = (result.Items || []) as T[];
