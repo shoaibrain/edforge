@@ -12,7 +12,10 @@ import {
   forwardRef,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
+import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { queryEveryPage } from '../common/services/query-pages';
+import { claimSingleHolder } from '../common/services/single-holder';
 import { AuditedWriteService } from '../common/services/audited-write.service';
 import { AcademicSessionService } from '../schools/academic-session.service';
 import {
@@ -139,8 +142,8 @@ export class AcademicYearsService {
 
     // Sprint C4-followup (Saraswati activation block, 2026-05-18) — resolve
     // the `isCurrent` default. Two paths:
-    //   1. Operator explicitly passed `setAsCurrent: true` → honor it (clear
-    //      any other current AY first, see clearCurrentYear() below).
+    //   1. Operator explicitly passed `setAsCurrent: true` → honor it (the
+    //      other current AY is cleared in the same transaction, claimCurrent).
     //   2. Operator passed `setAsCurrent: false` or omitted it → check if any
     //      AY is currently flagged. If none, auto-promote this one to current.
     //
@@ -157,19 +160,6 @@ export class AcademicYearsService {
     // intent (the rare case of intentionally creating a non-current planning
     // AY survives — operator just has to pass `setAsCurrent: false` AND
     // already have a current AY).
-    let resolvedIsCurrent = createDto.setAsCurrent === true;
-    if (!resolvedIsCurrent) {
-      const existing = await this.listAcademicYears(schoolId, context, 100);
-      const hasAnyCurrent = existing.items.some(y => y.isCurrent === true);
-      if (!hasAnyCurrent) {
-        resolvedIsCurrent = true;
-        this.logger.log(
-          `Auto-promoted academic year ${yearId} to isCurrent=true ` +
-            `(school ${schoolId} had no current AY)`,
-        );
-      }
-    }
-
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     // An omitted calendarType inherits the SCHOOL's configured academicCalendarType
@@ -202,7 +192,7 @@ export class AcademicYearsService {
         startDateBS: startDateBS,
         endDateBS: endDateBS,
         status: 'planning',
-        isCurrent: resolvedIsCurrent,
+        isCurrent: true,
         calendarType: resolvedCalendarType,
         createdAt: now,
         createdBy: context.userId,
@@ -212,15 +202,19 @@ export class AcademicYearsService {
       }
     );
 
-    // If setting as current, clear other current years first. We only run
-    // clearCurrentYear when the operator EXPLICITLY asked — the auto-promote
-    // path above never collides with an existing current AY (it requires
-    // hasAnyCurrent=false to fire).
-    if (createDto.setAsCurrent) {
-      await this.clearCurrentYear(schoolId, context);
+    // ACAD-7.B09 (#1293): setAsCurrent replaces the current year; otherwise
+    // the year becomes current only when no year of the school is (the
+    // auto-promote of the first year, see above).
+    const claim = await this.claimCurrent(client, schoolId, academicYear.entityKey, context, {
+      Put: { TableName: this.dynamoDBClient.getTableName(), Item: academicYear, ConditionExpression: 'attribute_not_exists(entityKey)' },
+    }, createDto.setAsCurrent !== true);
+    const resolvedIsCurrent = claim === 'claimed';
+    if (!resolvedIsCurrent) {
+      academicYear.isCurrent = false;
+      await this.dynamoDBClient.putItem(client, academicYear, 'attribute_not_exists(entityKey)');
+    } else if (createDto.setAsCurrent !== true) {
+      this.logger.log(`Auto-promoted academic year ${yearId} to isCurrent=true (school ${schoolId} had no current AY)`);
     }
-
-    await this.dynamoDBClient.putItem(client, academicYear);
 
     this.logger.log(`Academic year created: ${academicYear.name} (${yearId}) for school ${schoolId}`);
 
@@ -282,8 +276,8 @@ export class AcademicYearsService {
     schoolId: string,
     context: RequestContext
   ): Promise<AcademicYearResponseDto> {
-    const years = await this.listAcademicYears(schoolId, context);
-    const current = years.items.find(y => y.isCurrent === true);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const current = (await this.yearRows(client, schoolId, context)).find(y => y.isCurrent === true);
 
     if (!current) {
       throw new NotFoundException({
@@ -295,7 +289,7 @@ export class AcademicYearsService {
       });
     }
 
-    return current;
+    return this.toAcademicYearResponse(current);
   }
 
   /**
@@ -464,10 +458,9 @@ export class AcademicYearsService {
     // Sprint 4 / Ticket 4.1 — auto-promote isCurrent. Runs only on the
     // transition (not on a status=active no-op or any other status edit),
     // only when nothing else is current, and only when the row hasn't
-    // already been flipped. The conditional write protects against a
-    // narrow race where another concurrent activation flips THIS row's
-    // isCurrent between our list and our write — if that happens, the
-    // post-state is already what we wanted, so we log and continue.
+    // already been flipped. claimCurrent decides and writes in one
+    // conditional transaction, so a concurrent activation cannot leave two
+    // current years.
     //
     // We do NOT roll back the status update on a failed auto-promote.
     // The operator's expressed intent (activate this year) is preserved;
@@ -477,43 +470,21 @@ export class AcademicYearsService {
       process.env.AY_AUTO_PROMOTE_ON_ACTIVATE !== 'false';
     let autoPromoted = false;
     if (isPlanningToActive && autoPromoteEnabled && !year.isCurrent) {
-      const existing = await this.listAcademicYears(schoolId, context, 100);
-      const hasOtherCurrent = existing.items.some(
-        (y) => y.isCurrent === true && y.yearId !== yearId,
-      );
-      if (!hasOtherCurrent) {
-        try {
-          await this.dynamoDBClient.updateItem<AcademicYear>(
-            client,
-            context.tenantId,
-            EntityKeyBuilder.academicYear(schoolId, yearId),
-            'SET isCurrent = :true',
-            { ':true': true, ':false': false },
-            'attribute_not_exists(isCurrent) OR isCurrent = :false',
-          );
-          autoPromoted = true;
-          updatedYear.isCurrent = true;
-          this.logger.log(
-            `Auto-promoted academic year ${yearId} to isCurrent=true ` +
-              `(planning→active on school ${schoolId} with no other current AY)`,
-          );
-        } catch (err: any) {
-          if (err.name === 'ConditionalCheckFailedException') {
-            // Row's isCurrent was already true (a concurrent flip or a
-            // re-entry from a retry). Target state is correct — log and
-            // continue, no rollback.
-            this.logger.warn(
-              `Auto-promote on year ${yearId} skipped — ` +
-                `conditional check failed (likely concurrent write or re-entry).`,
-            );
-          } else {
-            // Unexpected error — log and continue. Don't fail the status
-            // transition (the operator's primary intent).
-            this.logger.error(
-              `Auto-promote on year ${yearId} failed: ${err.message ?? err}`,
-            );
-          }
-        }
+      let claim: 'claimed' | 'held' | 'failed';
+      try {
+        claim = await this.claimCurrent(client, schoolId, year.entityKey, context, this.setCurrentItem(year.entityKey, context), true);
+      } catch (err: any) {
+        // Don't fail the status transition (the operator's primary intent).
+        this.logger.error(`Auto-promote on year ${yearId} failed: ${err.message ?? err}`);
+        claim = 'failed';
+      }
+      if (claim === 'claimed') {
+        autoPromoted = true;
+        updatedYear.isCurrent = true;
+        this.logger.log(
+          `Auto-promoted academic year ${yearId} to isCurrent=true ` +
+            `(planning→active on school ${schoolId} with no other current AY)`,
+        );
       } else {
         this.logger.log(
           `Auto-promote on year ${yearId} skipped — another AY already current.`,
@@ -632,45 +603,54 @@ export class AcademicYearsService {
       throw new NotFoundException('Academic year not found');
     }
 
-    // Clear current flag from other years
-    await this.clearCurrentYear(schoolId, context);
-
-    // Set this year as current
-    const updatedYear = await this.dynamoDBClient.updateItem<AcademicYear>(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.academicYear(schoolId, yearId),
-      'SET isCurrent = :isCurrent, updatedAt = :updatedAt, updatedBy = :updatedBy',
-      {
-        ':isCurrent': true,
-        ':updatedAt': new Date().toISOString(),
-        ':updatedBy': context.userId,
-      }
-    );
+    await this.claimCurrent(client, schoolId, year.entityKey, context, this.setCurrentItem(year.entityKey, context), false);
+    const updatedYear: AcademicYear = { ...year, isCurrent: true, updatedBy: context.userId };
 
     this.logger.log(`Academic year ${yearId} set as current for school ${schoolId}`);
 
     return this.toAcademicYearResponse(updatedYear);
   }
 
-  /**
-   * Clear current year flag from all years
-   */
-  private async clearCurrentYear(schoolId: string, context: RequestContext): Promise<void> {
-    const years = await this.listAcademicYears(schoolId, context);
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+  /** Every academic-year row of the school (terms and holidays share the prefix), all pages. */
+  private yearRows(client: DynamoDBDocumentClient, schoolId: string, context: RequestContext): Promise<AcademicYear[]> {
+    return queryEveryPage<AcademicYear>(
+      this.dynamoDBClient, client, context.tenantId, `SCHOOL#${schoolId}#YEAR#`,
+      'entityType = :entityType', { ':entityType': 'ACADEMIC_YEAR' },
+    );
+  }
 
-    for (const year of years.items) {
-      if (year.isCurrent) {
-        await this.dynamoDBClient.updateItem(
-          client,
-          context.tenantId,
-          EntityKeyBuilder.academicYear(schoolId, year.yearId),
-          'SET isCurrent = :isCurrent',
-          { ':isCurrent': false }
-        );
-      }
-    }
+  /**
+   * ACAD-7.B09 (#1293) — the school's single current year, decided over every
+   * year row and set in one transaction with the previous one cleared.
+   */
+  private claimCurrent(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    targetKey: string,
+    context: RequestContext,
+    setTarget: NonNullable<TransactWriteCommandInput['TransactItems']>[number],
+    onlyIfNone: boolean,
+  ): Promise<'claimed' | 'held'> {
+    return claimSingleHolder(this.dynamoDBClient, client, context.tenantId, {
+      lockKey: `SCHOOL#${schoolId}#HOLDER#CURRENT_YEAR`,
+      targetKey,
+      setTarget,
+      onlyIfNone,
+      flagged: async () => (await this.yearRows(client, schoolId, context)).filter((y) => y.isCurrent === true),
+      clear: { UpdateExpression: 'SET isCurrent = :false', ExpressionAttributeValues: { ':false': false } },
+    });
+  }
+
+  private setCurrentItem(entityKey: string, context: RequestContext): NonNullable<TransactWriteCommandInput['TransactItems']>[number] {
+    return {
+      Update: {
+        TableName: this.dynamoDBClient.getTableName(),
+        Key: { tenantId: context.tenantId, entityKey },
+        UpdateExpression: 'SET isCurrent = :true, updatedAt = :now, updatedBy = :by',
+        ExpressionAttributeValues: { ':true': true, ':now': new Date().toISOString(), ':by': context.userId },
+        ConditionExpression: 'attribute_exists(entityKey)',
+      },
+    };
   }
 
   // ============================================
@@ -1185,8 +1165,8 @@ export class AcademicYearsService {
     excludeYearId: string | undefined,
     context: RequestContext,
   ): Promise<void> {
-    const existing = await this.listAcademicYears(schoolId, context, 100);
-    for (const other of existing.items) {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    for (const other of await this.yearRows(client, schoolId, context)) {
       if (excludeYearId && other.yearId === excludeYearId) continue;
       const overlaps = startDate <= other.endDate && other.startDate <= endDate;
       if (overlaps) {

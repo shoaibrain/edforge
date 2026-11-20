@@ -44,6 +44,7 @@ describe('AcademicYearsService', () => {
     createdAt: '2026-05-01T00:00:00.000Z',
     updatedAt: '2026-05-01T00:00:00.000Z',
     version: 1,
+    entityKey: `SCHOOL#school-1#YEAR#${overrides.yearId ?? 'year-default'}`,
     ...overrides,
   });
 
@@ -57,6 +58,20 @@ describe('AcademicYearsService', () => {
       query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     };
     mockDynamoDBClient.queryFilled = DynamoDBClientService.prototype.queryFilled.bind(mockDynamoDBClient);
+    // ACAD-7.B09: current-year claims are one transaction; replay its items on
+    // the single-row mocks so the assertions below read the same calls.
+    mockDynamoDBClient.getTableName = jest.fn(() => 'edforge-identity');
+    mockDynamoDBClient.transactWrite = jest.fn(async (client: unknown, items: any[]) => {
+      for (const it of items) {
+        if (it.Put) await mockDynamoDBClient.putItem(client, it.Put.Item, it.Put.ConditionExpression);
+        if (it.Update) {
+          await mockDynamoDBClient.updateItem(
+            client, it.Update.Key.tenantId, it.Update.Key.entityKey, it.Update.UpdateExpression,
+            it.Update.ExpressionAttributeValues, it.Update.ConditionExpression,
+          );
+        }
+      }
+    });
     mockAcademicSessionService = {
       createSession: jest.fn().mockResolvedValue({ academicSessionId: 'sess-1' }),
     };
@@ -593,9 +608,12 @@ describe('AcademicYearsService', () => {
         ([, , , expr]: any[]) => typeof expr === 'string' && expr.includes('isCurrent'),
       );
       expect(isCurrentWrites.length).toBe(1);
-      // Conditional guards against a concurrent flip.
+      // ACAD-7.B09: the flip is one conditional transaction with the
+      // current-year lock row (version-checked), so a concurrent flip fails it.
       const [, , , , , condition] = isCurrentWrites[0];
-      expect(condition).toContain('isCurrent');
+      expect(condition).toBe('attribute_exists(entityKey)');
+      const lock = mockDynamoDBClient.putItem.mock.calls.map((c: any[]) => c[1]).find((e: any) => e?.entityType === 'SINGLE_HOLDER');
+      expect(lock?.entityKey).toBe('SCHOOL#school-1#HOLDER#CURRENT_YEAR');
     });
 
     it('does NOT auto-promote when another AY is already current', async () => {
