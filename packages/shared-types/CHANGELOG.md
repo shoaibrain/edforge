@@ -13,6 +13,9 @@ Consumers on `^0.117.0` must bump: a caret on 0.x does not cross minors.
 ### Added (Academics Core S10, ACAD-10.B01)
 - `schemas/academics/academic-audit.schema` (new): `academicAuditEventSchema`, `academicAuditChangeSchema`, `academicAuditQuerySchema` (`schoolId`, `entity`, `id`, `action`, `from`, `to`, `limit`, `cursor`) and `academicAuditListResponseSchema`, for `GET /academics/audit`.
 
+### Added (Academics Core S10, ACAD-10.B03)
+- `schemas/academics/academic-repair.schema` (new): `repairSectionCountersSchema`, `repairGradeMismatchSchema`, `repairDuplicatesSchema`, `repairExamScoreStudentsSchema` and `academicRepairResultSchema`, for `POST /academics/repairs/{section-counters,grade-mismatch,duplicates,exam-score-students}`.
+
 ## [0.117.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.116.0` must bump: a caret on 0.x does not cross minors.
