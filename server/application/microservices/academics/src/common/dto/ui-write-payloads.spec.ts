@@ -6,7 +6,7 @@
  */
 import type { ZodTypeAny } from 'zod';
 import {
-  bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkUnfinalizeParamsSchema, bulkSectionAttendanceSchema, createClassworkItemSchema,
+  bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkUnfinalizeParamsSchema, updateAssessmentSchema, bulkSectionAttendanceSchema, createClassworkItemSchema,
   checkSectionRequestSchema, closeSectionSchema, createClassworkTopicSchema, dropStudentFromSectionSchema, createCourseSchema, createGradingPolicySchema, createSectionSchema, recordAssignmentGradeSchema,
   reorderClassworkItemsSchema, updateClassworkItemSchema, updateClassworkTopicSchema, updateCourseSchema, updateGradingPolicySchema,
   updateSectionAttendanceSchema, updateSectionSchema,
@@ -141,6 +141,16 @@ describe('the UI\'s write bodies pass validation and strict fields (ACAD-1.B07)'
       expect(unknownFields(bulkUnfinalizeParamsSchema, body)).toEqual([]);
     }
     expect(unknownFields(bulkUnfinalizeParamsSchema, { sectionId: SECTION, termId: 'term-1', schoolId: SCHOOL, studentIds: [STUDENT] })).toEqual(['studentIds']);
+  });
+
+  it('an assessment PATCH takes its classroom term and a name, points or due date (ACAD-4.B03; no UI caller yet)', () => {
+    const ref = { schoolId: SCHOOL, sectionId: SECTION, courseId: 'course-1', termId: 'term-1' };
+    for (const body of [{ ...ref, assignmentName: 'Unit test 2' }, { ...ref, possiblePoints: 25, dueDate: '2026-11-21' }, { ...ref, dueDate: null }]) {
+      expect(updateAssessmentSchema.safeParse(body).success).toBe(true);
+      expect(unknownFields(updateAssessmentSchema, body)).toEqual([]);
+    }
+    expect(updateAssessmentSchema.safeParse(ref).success).toBe(false);
+    expect(unknownFields(updateAssessmentSchema, { ...ref, assignmentType: 'quiz' })).toEqual(['assignmentType']);
   });
 
   it('an immutable or unknown course field is reported', () => {

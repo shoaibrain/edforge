@@ -6,14 +6,18 @@
  * permissions (PermissionGuard) based on the user's role at the target school.
  */
 
-import { bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkUnfinalizeParamsSchema, recordAssignmentGradeSchema, type BulkUnfinalizeResponseDto } from '@aibrains/shared-types';
+import {
+  assessmentRefSchema, bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkUnfinalizeParamsSchema, recordAssignmentGradeSchema, updateAssessmentSchema,
+  type AssessmentChangeResponseDto, type BulkUnfinalizeResponseDto,
+} from '@aibrains/shared-types';
 import { StrictBody } from '../common/dto/strict-body';
-import { BulkFinalizeGradesDtoZ, BulkRecordGradeDtoZ, BulkUnfinalizeGradesDtoZ, RecordAssignmentGradeDtoZ } from '../common/dto/zod-dtos';
+import { BulkFinalizeGradesDtoZ, BulkRecordGradeDtoZ, BulkUnfinalizeGradesDtoZ, RecordAssignmentGradeDtoZ, UpdateAssessmentDtoZ } from '../common/dto/zod-dtos';
 import {
   Controller,
   Get,
   Post,
   Patch,
+  Delete,
   Body,
   Param,
   Query,
@@ -202,6 +206,50 @@ export class GradesController {
     }
     const context = this.buildContext(tenant, req);
     return this.gradesService.bulkUnfinalizeGrades(body.sectionId, body.termId, body.schoolId, context, body.reason);
+  }
+
+  /**
+   * Rename an assessment or change its points or due date after marks exist (ACAD-4.B03), audited
+   * PATCH /academics/grades/assessments/:assignmentId
+   */
+  @Patch('assessments/:assignmentId')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'grades', action: 'edit' })
+  @SectionStaffWrite()
+  @StrictBody(updateAssessmentSchema, 'grades.updateAssessment')
+  async updateAssessment(
+    @Param('assignmentId') assignmentId: string,
+    @Body() body: UpdateAssessmentDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<AssessmentChangeResponseDto> {
+    this.logger.log(`PATCH /academics/grades/assessments/${assignmentId} — sectionId=${body.sectionId} termId=${body.termId} bodyKeys=${Object.keys(body).join(',')}`);
+    return this.gradesService.updateAssessment(assignmentId, body, this.buildContext(tenant, req));
+  }
+
+  /**
+   * Delete an assessment and its marks in a classroom term (ACAD-4.B03), audited
+   * DELETE /academics/grades/assessments/:assignmentId?schoolId&sectionId&courseId&termId
+   */
+  @Delete('assessments/:assignmentId')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'grades', action: 'edit' })
+  @SectionStaffWrite()
+  async deleteAssessment(
+    @Param('assignmentId') assignmentId: string,
+    @Query() query: Record<string, string>,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<AssessmentChangeResponseDto> {
+    this.logger.log(`DELETE /academics/grades/assessments/${assignmentId} — sectionId=${query.sectionId} termId=${query.termId}`);
+    const ref = assessmentRefSchema.safeParse(query);
+    if (!ref.success) {
+      throw new BadRequestException({
+        code: 'ASSESSMENT_REF_REQUIRED', message: 'schoolId, sectionId, courseId and termId are required.',
+        meta: { fields: [...new Set(ref.error.issues.map((i) => i.path.join('.')))] },
+      });
+    }
+    return this.gradesService.deleteAssessment(assignmentId, ref.data, this.buildContext(tenant, req));
   }
 
   /**
