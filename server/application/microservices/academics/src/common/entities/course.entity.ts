@@ -102,6 +102,8 @@ export interface Course extends BaseEntity {
   
   // Standards alignment
   standards?: CourseStandard[];
+  /** ACAD-8.B04 — CourseLearningStandard: ids of the school's learning standards. */
+  learningStandardIds?: string[];
   
   // Materials
   textbooks?: CourseMaterial[];

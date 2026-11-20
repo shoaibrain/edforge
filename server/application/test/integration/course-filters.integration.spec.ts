@@ -17,6 +17,7 @@ import { AcademicsEventsService } from '../../microservices/academics/src/common
 import { IdentityClientService } from '../../microservices/academics/src/common/services/identity-client.service';
 import { CoursesController } from '../../microservices/academics/src/courses/courses.controller';
 import { CoursesService } from '../../microservices/academics/src/courses/courses.service';
+import { StandardAlignmentService } from '../../microservices/academics/src/standards/standard-alignment.service';
 import { CourseRulesService } from '../../microservices/academics/src/courses/course-rules.service';
 import { AcademicAuditService } from '../../microservices/academics/src/common/services/academic-audit.service';
 import { createCourseEntity } from '../../microservices/academics/src/common/entities/course.entity';
@@ -77,6 +78,7 @@ describe('course list filters (DynamoDB Local, ACAD-1.B08)', () => {
       controllers: [CoursesController],
       providers: [
         CoursesService,
+        StandardAlignmentService,
         CourseRulesService,
         { provide: DynamoDBClientService, useValue: ddb },
         { provide: AcademicsEventsService, useValue: {} },

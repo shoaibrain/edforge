@@ -11,12 +11,15 @@ import { LearningStandardsController } from './learning-standards.controller';
 import { LearningStandardsService } from './learning-standards.service';
 import { StandardsImportController } from './standards-import.controller';
 import { StandardsImportService } from './standards-import.service';
+import { CourseStandardsMigrationController } from './course-standards-migration.controller';
+import { CourseStandardsMigrationService } from './course-standards-migration.service';
+import { StandardAlignmentService } from './standard-alignment.service';
 
 /** ACAD-S8 (#1255) — curriculum standards. */
 @Module({
   imports: [AuthModule, HttpClientModule],
-  controllers: [ContentStandardsController, LearningStandardsController, StandardsImportController],
-  providers: [ContentStandardsService, LearningStandardsService, StandardsImportService, DynamoDBClientService, AcademicAuditService, IdentityClientService, PermissionGuard],
-  exports: [ContentStandardsService, LearningStandardsService],
+  controllers: [ContentStandardsController, LearningStandardsController, StandardsImportController, CourseStandardsMigrationController],
+  providers: [ContentStandardsService, LearningStandardsService, StandardsImportService, CourseStandardsMigrationService, StandardAlignmentService, DynamoDBClientService, AcademicAuditService, IdentityClientService, PermissionGuard],
+  exports: [ContentStandardsService, LearningStandardsService, StandardAlignmentService],
 })
 export class StandardsModule {}

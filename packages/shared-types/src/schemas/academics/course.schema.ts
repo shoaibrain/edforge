@@ -226,8 +226,11 @@ export const createCourseSchema = z.object({
   // Year-specific
   academicYearId: z.string().uuid().optional(),
 
-  // Standards alignment (Ed-Fi: LearningStandard)
+  // Standards alignment (Ed-Fi: LearningStandard). `standards` copies labels
+  // and is refused once acadStandardIds enforces; ACAD-8.B04 moves it to
+  // `learningStandardIds` (CourseLearningStandard, ids of the school's catalogue).
   standards: z.array(courseStandardSchema).max(50).optional(),
+  learningStandardIds: z.array(z.string().uuid()).max(100).optional(),
 
   // Materials
   textbooks: z.array(courseMaterialSchema).max(20).optional(),
@@ -310,6 +313,7 @@ export const courseResponseSchema = z.object({
 
   // Standards
   standards: z.array(courseStandardSchema).optional(),
+  learningStandardIds: z.array(z.string().uuid()).optional(),
 
   // Materials
   textbooks: z.array(courseMaterialSchema).optional(),

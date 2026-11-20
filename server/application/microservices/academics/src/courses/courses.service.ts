@@ -27,6 +27,7 @@ import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { decodeKey, flag } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
+import { StandardAlignmentService } from '../standards/standard-alignment.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import {
   TenantMetadataReaderService,
@@ -69,6 +70,7 @@ export class CoursesService {
     private readonly eventsService: AcademicsEventsService,
     private readonly courseRules: CourseRulesService,
     private readonly audit: AcademicAuditService,
+    private readonly alignment: StandardAlignmentService,
   ) {}
 
   /**
@@ -86,6 +88,8 @@ export class CoursesService {
 
     const school = await this.courseRules.fetchSchoolOrThrow(dto.schoolId, context);
     const warnings = await this.courseRules.assertValid({ mode: 'create', schoolId: dto.schoolId, draft: dto, school }, context);
+    await this.alignment.checkCopiedCourseStandards(dto.standards, 'courses.create');
+    await this.alignment.check(client, dto.schoolId, dto.learningStandardIds, context, { field: 'learningStandardIds', route: 'courses.create' });
 
     // Validate prerequisites exist if provided
     if (dto.prerequisites?.length) {
@@ -159,6 +163,7 @@ export class CoursesService {
         isActive: true,
         academicYearId: dto.academicYearId,
         standards: dto.standards as Course['standards'],
+        ...(dto.learningStandardIds?.length && { learningStandardIds: [...new Set(dto.learningStandardIds)] }),
         textbooks: dto.textbooks as Course['textbooks'],
         createdAt: now,
         createdBy: context.userId,
@@ -371,6 +376,8 @@ export class CoursesService {
     }
 
     const warnings = await this.courseRules.assertValid({ mode: 'update', schoolId, draft: dto, existing }, context);
+    await this.alignment.checkCopiedCourseStandards(dto.standards, 'courses.update');
+    await this.alignment.check(client, schoolId, dto.learningStandardIds, context, { field: 'learningStandardIds', route: 'courses.update' });
 
     if (dto.prerequisites?.length) {
       await this.validatePrerequisites(client, context.tenantId, schoolId, dto.prerequisites);
@@ -417,6 +424,7 @@ export class CoursesService {
       { key: 'periodsPerWeek' },
       { key: 'academicYearId' },
       { key: 'standards', reserved: true },
+      { key: 'learningStandardIds' },
       { key: 'textbooks' },
     ];
 

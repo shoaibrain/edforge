@@ -19,6 +19,7 @@ import { IdentityClientService } from '../../microservices/academics/src/common/
 import { AcademicAuditService } from '../../microservices/academics/src/common/services/academic-audit.service';
 import { CoursesController } from '../../microservices/academics/src/courses/courses.controller';
 import { CoursesService } from '../../microservices/academics/src/courses/courses.service';
+import { StandardAlignmentService } from '../../microservices/academics/src/standards/standard-alignment.service';
 import { CourseRulesService } from '../../microservices/academics/src/courses/course-rules.service';
 import { createCourseEntity, createSectionEntity } from '../../microservices/academics/src/common/entities/course.entity';
 import { createCoreTable, deleteCoreTable, documentClient, localDynamoDB, uniqueTableName } from './core/tables';
@@ -63,6 +64,7 @@ describe('course archive (DynamoDB Local, ACAD-2.B07)', () => {
       controllers: [CoursesController],
       providers: [
         CoursesService,
+        StandardAlignmentService,
         CourseRulesService,
         AcademicAuditService,
         { provide: DynamoDBClientService, useValue: ddb },

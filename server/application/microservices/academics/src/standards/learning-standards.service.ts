@@ -35,6 +35,20 @@ export function learningStandardId(contentStandardId: string, code: string): str
   return standardId(contentStandardId, code);
 }
 
+/** The school's standards with these ids; the ones it does not hold are `missing`. */
+export async function resolveLearningStandards(
+  dynamoDBClient: DynamoDBClientService,
+  client: DynamoDBDocumentClient,
+  schoolId: string,
+  ids: string[],
+  context: RequestContext,
+): Promise<{ found: LearningStandardEntity[]; missing: string[] }> {
+  const unique = [...new Set(ids)];
+  const found = await dynamoDBClient.batchGetItems<LearningStandardEntity>(client, unique.map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.learningStandard(schoolId, id) })));
+  const held = new Set(found.map((s) => s.learningStandardId));
+  return { found, missing: unique.filter((id) => !held.has(id)) };
+}
+
 export function learningStandardDto(e: LearningStandardEntity): LearningStandardResponseDto {
   return {
     learningStandardId: e.learningStandardId,
@@ -101,12 +115,8 @@ export class LearningStandardsService {
     return row;
   }
 
-  /** The school's standards with these ids; the ones it does not hold are `missing`. */
   async resolve(client: DynamoDBDocumentClient, schoolId: string, ids: string[], context: RequestContext): Promise<{ found: LearningStandardEntity[]; missing: string[] }> {
-    const unique = [...new Set(ids)];
-    const found = await this.dynamoDBClient.batchGetItems<LearningStandardEntity>(client, unique.map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.learningStandard(schoolId, id) })));
-    const held = new Set(found.map((s) => s.learningStandardId));
-    return { found, missing: unique.filter((id) => !held.has(id)) };
+    return resolveLearningStandards(this.dynamoDBClient, client, schoolId, ids, context);
   }
 
   async create(schoolId: string, dto: CreateLearningStandardDto, context: RequestContext): Promise<LearningStandardResponseDto> {
