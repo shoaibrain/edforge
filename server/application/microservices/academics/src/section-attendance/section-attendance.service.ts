@@ -93,6 +93,7 @@ export class SectionAttendanceService {
     if (!this.dataScopeService.isStudentInScope(scope, dto.studentId)) {
       throw new ForbiddenException('You do not have access to record attendance for this student');
     }
+    await this.dataScopeService.checkSectionWrite(dto.schoolId, dto.sectionId, context, 'sectionAttendance.record', scope);
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const now = new Date().toISOString();
@@ -188,6 +189,7 @@ export class SectionAttendanceService {
         );
       }
     }
+    await this.dataScopeService.checkSectionWrite(bulkDto.schoolId, bulkDto.sectionId, context, 'sectionAttendance.bulk', writeScope);
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const now = new Date().toISOString();
@@ -462,6 +464,7 @@ export class SectionAttendanceService {
     if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
       throw new ForbiddenException('You do not have access to update this attendance record');
     }
+    await this.dataScopeService.checkSectionWrite(existing.schoolId, sectionId, context, 'sectionAttendance.update', scope);
 
     const now = new Date().toISOString();
 

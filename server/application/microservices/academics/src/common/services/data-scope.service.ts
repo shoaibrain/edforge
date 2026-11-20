@@ -23,7 +23,7 @@
 
 import { BadRequestException, Injectable, Logger, ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { recordCoreMetric } from '@app/common-utils';
+import { decodeKey, flag, flaggedRefusal, queryEveryPage, recordCoreMetric } from '@app/common-utils';
 import { IdentityClientService } from './identity-client.service';
 import { DynamoDBClientService } from './dynamodb-client.service';
 import { RequestContext, GSIKeyBuilder, EntityKeyBuilder } from '../entities';
@@ -285,17 +285,15 @@ export class DataScopeService {
       // Matching coTeacherIds grants a section's roster to its co-teachers
       // (assistants) in addition to the primary teacher. The resulting 'section'
       // scope (sectionIds + studentIds) gates per-section attendance writes.
-      const sectionsResult = await this.dynamoDBClient.queryGSI<CourseSection>(
+      const sections = await this.everyGSI1Page<CourseSection>(
         client,
-        'GSI1',
         GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
         'SECTION#',
-        'begins_with',
         '(primaryTeacherId = :teacherId OR contains(coTeacherIds, :teacherId)) AND isActive = :isActive',
         { ':teacherId': staffId, ':isActive': true },
       );
 
-      const sectionIds = sectionsResult.items.map(s => s.sectionId);
+      const sectionIds = sections.map(s => s.sectionId);
 
       if (sectionIds.length === 0) {
         this.logger.debug(`Teacher ${staffId} has no sections at school ${schoolId}`);
@@ -306,19 +304,17 @@ export class DataScopeService {
       const studentIdSet = new Set<string>();
       const enrollmentResults = await Promise.all(
         sectionIds.map(sectionId =>
-          this.dynamoDBClient.queryGSI<SectionEnrollment>(
+          this.everyGSI1Page<SectionEnrollment>(
             client,
-            'GSI1',
             GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
             `SEC_ENROLL#${sectionId}#`,
-            'begins_with',
             'isActive = :isActive',
             { ':isActive': true },
           ),
         ),
       );
-      for (const result of enrollmentResults) {
-        for (const enrollment of result.items) {
+      for (const enrollments of enrollmentResults) {
+        for (const enrollment of enrollments) {
           if (enrollment.studentId) {
             studentIdSet.add(enrollment.studentId);
           }
@@ -517,6 +513,54 @@ export class DataScopeService {
       { ':tenantId': context.tenantId, ':schoolId': schoolId },
     );
     return past.items.length > 0;
+  }
+
+  /**
+   * ACAD-1.B14 — a classwork or section-attendance write names a classroom, and
+   * the classroom must be in the caller's scope at this school. Staged behind
+   * `acadSectionWriteScope`: off skips the check, warn counts would-be refusals.
+   */
+  async checkSectionWrite(
+    schoolId: string,
+    sectionId: string,
+    context: RequestContext,
+    route: string,
+    scope?: DataScope,
+  ): Promise<void> {
+    const mode = await flag('academics', 'acadSectionWriteScope');
+    if (mode !== 'warn' && mode !== 'enforce') return;
+    const resolved = scope ?? await this.resolveScope(context.userId, schoolId, context);
+    if (await this.sectionWritable(resolved, schoolId, sectionId, context)) return;
+    this.logger.warn(`section write scope: refused route=${route} role=${resolved.role} userId=${context.userId} sectionId=${sectionId} schoolId=${schoolId} mode=${mode}`);
+    if (flaggedRefusal(mode, 'AcadSectionWriteScope', { service: 'academics', route })) {
+      throw new ForbiddenException({ code: 'SECTION_OUT_OF_SCOPE', message: 'This classroom is outside your access.' });
+    }
+  }
+
+  private async sectionWritable(scope: DataScope, schoolId: string, sectionId: string, context: RequestContext): Promise<boolean> {
+    if (scope.schoolId !== schoolId || !this.isSectionInScope(scope, sectionId)) return false;
+    if (scope.type !== 'school') return true;
+    // A school scope admits any section id, so the classroom must exist at this school.
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const section = await this.dynamoDBClient.getItem<CourseSection>(
+      client, context.tenantId, EntityKeyBuilder.section(schoolId, sectionId),
+    );
+    return !!section && section.isActive !== false;
+  }
+
+  private everyGSI1Page<T>(
+    client: DynamoDBDocumentClient,
+    partition: string,
+    skPrefix: string,
+    filter: string,
+    values: Record<string, unknown>,
+  ): Promise<T[]> {
+    return queryEveryPage<T>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<T>(
+        client, 'GSI1', partition, skPrefix, 'begins_with', filter, values, undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
   }
 
   /**
