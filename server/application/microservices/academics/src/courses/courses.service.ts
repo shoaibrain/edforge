@@ -251,8 +251,9 @@ export class CoursesService {
     const exclusiveStartKey = decodeKey(cursor, { expected: { gsi1pk: partition } });
 
     // Build filter expressions
-    const filterParts: string[] = [];
-    const expressionValues: Record<string, any> = {};
+    // Course offerings share the COURSE# sort-key prefix on GSI1.
+    const filterParts: string[] = ['entityType = :entityType'];
+    const expressionValues: Record<string, any> = { ':entityType': 'COURSE' };
     const expressionNames: Record<string, string> = {};
 
     const equal = { subjectArea: filters?.subjectArea, courseType: filters?.courseType, departmentId: filters?.departmentId,
