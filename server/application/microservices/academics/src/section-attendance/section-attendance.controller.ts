@@ -13,6 +13,8 @@ import {
   Get,
   Post,
   Patch,
+  Delete,
+  HttpCode,
   Body,
   Param,
   Query,
@@ -176,6 +178,29 @@ export class SectionAttendanceController {
     return this.sectionAttendanceService.updateSectionAttendance(
       date, sectionId, studentId, updateDto, context,
     );
+  }
+
+  /**
+   * Clear one student's saved mark for a date (ACAD-4.B05), audited.
+   * DELETE /academics/section-attendance/:date/:sectionId/:studentId?schoolId=xxx
+   */
+  @Delete(':date/:sectionId/:studentId')
+  @HttpCode(204)
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'attendance', action: 'edit' })
+  @SectionStaffWrite()
+  async clearSectionAttendance(
+    @Param('date') date: string,
+    @Param('sectionId') sectionId: string,
+    @Param('studentId') studentId: string,
+    @Query('schoolId') schoolId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<void> {
+    this.logger.log(`DELETE /academics/section-attendance/${date}/${sectionId}/${studentId} — schoolId=${schoolId}`);
+    if (!schoolId) throw new BadRequestException({ code: 'SCHOOL_ID_REQUIRED', message: 'schoolId is required' });
+    const context = this.buildContext(tenant, req);
+    await this.sectionAttendanceService.clearSectionAttendance(date, sectionId, studentId, schoolId, context);
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {

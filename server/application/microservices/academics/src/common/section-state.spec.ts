@@ -61,7 +61,7 @@ function services() {
   return {
     table,
     classwork: new ClassworkService(db, noop as never, scope as never),
-    attendance: new SectionAttendanceService(db, noop as never, noop as never, scope as never, noop as never),
+    attendance: new SectionAttendanceService(db, noop as never, noop as never, scope as never, noop as never, {} as never),
     grades: new GradesService(db, noop as never, noop as never, scope as never),
     enrollment,
     sections: new SectionsService(db, noop as never, noop as never, scope as never, noop as never),

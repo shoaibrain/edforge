@@ -16,7 +16,8 @@ import {
   ConflictException,
   ForbiddenException,
 } from '@nestjs/common';
-import { assertSectionOpen } from '../common/section-state';
+import { SECTION_OPEN, assertSectionOpen, sectionLockEnforced } from '../common/section-state';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
@@ -82,6 +83,7 @@ export class SectionAttendanceService {
     private readonly identityClient: IdentityClientService,
     private readonly dataScopeService: DataScopeService,
     private readonly derivationService: SchoolAttendancDerivationService,
+    private readonly audit: AcademicAuditService,
   ) {}
 
   // ============================================================================
@@ -624,6 +626,84 @@ export class SectionAttendanceService {
     ).catch(err => this.logger.error('Failed to derive school attendance after update', err));
 
     return sectionAttendanceEntityToDto(updated || existing);
+  }
+
+  /**
+   * ACAD-4.B05 (#1252.6): clear one student's saved mark for a date. The
+   * record is deleted with its academic audit row in one transaction (ADR-07);
+   * a record changed since it was read, or a classroom closed meanwhile (under
+   * the 3.B10 lock), refuses the delete inside that transaction.
+   */
+  async clearSectionAttendance(
+    date: string,
+    sectionId: string,
+    studentId: string,
+    schoolId: string,
+    context: RequestContext,
+  ): Promise<void> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const key = EntityKeyBuilder.sectionAttendance(date, sectionId, studentId);
+    const existing = await this.dynamoDBClient.getItem<SectionAttendance>(client, context.tenantId, key);
+    if (!existing || existing.schoolId !== schoolId) {
+      throw new NotFoundException({ code: 'SECTION_ATTENDANCE_NOT_FOUND', message: 'Section attendance record not found' });
+    }
+
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
+      throw new ForbiddenException('You do not have access to update this attendance record');
+    }
+    await this.dataScopeService.checkSectionWrite(schoolId, sectionId, context, 'sectionAttendance.clear', scope);
+    await assertSectionOpen(this.dynamoDBClient, context, schoolId, sectionId, 'sectionAttendance.clear');
+
+    const table = this.dynamoDBClient.getTableName();
+    const lock = await sectionLockEnforced();
+    const items = [
+      {
+        Delete: {
+          TableName: table,
+          Key: { tenantId: context.tenantId, entityKey: key },
+          ConditionExpression: existing.version === undefined ? 'attribute_exists(entityKey) AND attribute_not_exists(#version)' : '#version = :version',
+          ExpressionAttributeNames: { '#version': 'version' },
+          ...(existing.version !== undefined && { ExpressionAttributeValues: { ':version': existing.version } }),
+        },
+      },
+      ...(lock ? [{
+        ConditionCheck: {
+          TableName: table,
+          Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.section(schoolId, sectionId) },
+          ConditionExpression: SECTION_OPEN.condition,
+          ExpressionAttributeNames: { ...SECTION_OPEN.names },
+          ExpressionAttributeValues: { ...SECTION_OPEN.values },
+        },
+      }] : []),
+    ];
+    try {
+      await this.audit.commit(client, context, items, [{
+        schoolId,
+        action: 'SECTION_ATTENDANCE_CLEARED',
+        target: { type: 'StudentSectionAttendanceEvent', id: key },
+        before: {
+          sectionId, studentId, date, status: existing.status,
+          ...(existing.reason && { excuseReason: existing.reason }),
+          ...(existing.note && { notes: existing.note }),
+        },
+      }]);
+    } catch (error) {
+      const cancelled = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
+      const reasons = cancelled?.name === 'TransactionCanceledException' ? cancelled.CancellationReasons ?? [] : [];
+      if (reasons[1]?.Code === 'ConditionalCheckFailed' && lock) {
+        throw new ConflictException({ code: 'SECTION_CLOSED', message: 'This classroom is closed; reopen it to make changes.', meta: { sectionId } });
+      }
+      if (reasons[0]?.Code === 'ConditionalCheckFailed') {
+        throw new ConflictException('Record was modified by another user. Refresh and try again.');
+      }
+      throw error;
+    }
+
+    this.logger.log(`Section attendance cleared: date=${date} sectionId=${sectionId} studentId=${studentId}`);
+    this.derivationService.deriveSchoolAttendance(
+      context.tenantId, studentId, schoolId, date, context.jwtToken, context.userId,
+    ).catch(err => this.logger.error('Failed to derive school attendance after clear', err));
   }
 
   // ============================================================================

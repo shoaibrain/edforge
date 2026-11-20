@@ -52,6 +52,7 @@ describe('SectionAttendanceService — bulk reason persistence (Sprint 1)', () =
       {} as any,
       mockDataScope,
       mockDerivation,
+      {} as never,
     );
 
     // Neutralize the surrounding I/O so the bulk loop is the unit under test.
