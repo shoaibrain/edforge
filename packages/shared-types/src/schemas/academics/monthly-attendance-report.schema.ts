@@ -66,6 +66,27 @@ export const monthlyAttendanceReportResponseSchema = z.object({
   }).optional(),
 });
 
+/** ACAD-7.B05 (#1250.5): one download of a month's return. */
+export const monthlyReportDownloadSchema = z.object({
+  downloadId: z.string(),
+  calendarMonth: calendarMonthSchema,
+  templateId: z.string(),
+  downloadedAt: z.string(),
+  downloadedBy: z.string(),
+  downloadedByName: z.string().optional(),
+});
+export type MonthlyReportDownloadDto = z.infer<typeof monthlyReportDownloadSchema>;
+
+export const monthlyReportDownloadsResponseSchema = z.object({
+  schoolId: z.string(),
+  academicYearId: z.string(),
+  /** Every download of the year, newest first. */
+  items: z.array(monthlyReportDownloadSchema),
+  /** The latest download of each month, for the month picker ("Downloaded 3 Ashwin"). */
+  latestByMonth: z.record(calendarMonthSchema, monthlyReportDownloadSchema),
+});
+export type MonthlyReportDownloadsResponseDto = z.infer<typeof monthlyReportDownloadsResponseSchema>;
+
 /** `json` (the default) or `auto`: the platform picks the template; the caller never names a reporting body. */
 export const MONTHLY_REPORT_FORMATS = ['json', 'auto'] as const;
 export const monthlyReportFormatSchema = z.enum(MONTHLY_REPORT_FORMATS);

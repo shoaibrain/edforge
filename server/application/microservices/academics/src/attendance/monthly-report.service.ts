@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { randomUUID } from 'crypto';
 import { decodeKey, flag, queryEveryPage } from '@app/common-utils';
 import {
   getArchetypeDefaults,
@@ -8,6 +9,8 @@ import {
   schoolGradeToCanonical,
   type MonthlyAttendanceReportResponseDto,
   type MonthlyAttendanceReportRowDto,
+  type MonthlyReportDownloadDto,
+  type MonthlyReportDownloadsResponseDto,
 } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService, type DataScope } from '../common/services/data-scope.service';
@@ -47,6 +50,10 @@ const DATE_READ_BATCH = 10;
  * ACAD-7.B04 (#1250.4) — `format=auto` adds the return in the template of the
  * school's archetype (monthlyAttendanceTemplateFor); the caller never names a
  * reporting body.
+ *
+ * ACAD-7.B05 (#1250.5) — each `format=auto` download is logged (who, which
+ * month, when) before the file is returned; a log that cannot be written
+ * fails the download rather than leave it unrecorded.
  */
 @Injectable()
 export class MonthlyReportService {
@@ -132,6 +139,7 @@ export class MonthlyReportService {
     });
     this.logger.log(`monthly report school=${schoolId} month=${query.calendarMonth} rows=${rows.length} records=${records.length}`);
     const file = query.format === 'auto' ? await this.file(schoolId, archetype, query.calendarMonth, rows, context) : undefined;
+    if (file) await this.logDownload(client, context, schoolId, calendar.academicYearId, query.calendarMonth, file.templateId);
     return {
       schoolId,
       academicYearId: calendar.academicYearId,
@@ -225,6 +233,40 @@ export class MonthlyReportService {
     return new Map(students.filter((s) => s.emisStudentId).map((s) => [s.studentId, s.emisStudentId as string]));
   }
 
+  /** The year's downloads, newest first, and the latest per month. */
+  async downloads(schoolId: string, academicYearId: string, context: RequestContext): Promise<MonthlyReportDownloadsResponseDto> {
+    if (!academicYearId) throw new BadRequestException({ code: 'ACADEMIC_YEAR_REQUIRED', message: 'academicYearId is required.', meta: {} });
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const rows = await queryEveryPage<MonthlyReportDownloadDto>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.query<MonthlyReportDownloadDto>(
+        client, context.tenantId, downloadPrefix(schoolId, academicYearId), undefined, undefined, undefined, limit, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+    const items = rows
+      .map(({ downloadId, calendarMonth, templateId, downloadedAt, downloadedBy, downloadedByName }) => ({
+        downloadId, calendarMonth, templateId, downloadedAt, downloadedBy, ...(downloadedByName && { downloadedByName }),
+      }))
+      .sort((a, b) => b.downloadedAt.localeCompare(a.downloadedAt));
+    const latestByMonth: Record<string, MonthlyReportDownloadDto> = {};
+    for (const d of items) if (!latestByMonth[d.calendarMonth]) latestByMonth[d.calendarMonth] = d;
+    return { schoolId, academicYearId, items, latestByMonth };
+  }
+
+  private async logDownload(client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, academicYearId: string, calendarMonth: string, templateId: string) {
+    const downloadId = randomUUID();
+    const downloadedAt = new Date().toISOString();
+    const name = context.username || context.email || undefined;
+    await this.dynamoDBClient.putItem(client, {
+      tenantId: context.tenantId,
+      entityKey: `${downloadPrefix(schoolId, academicYearId)}${downloadedAt}#${downloadId}`,
+      entityType: 'MONTHLY_REPORT_DOWNLOAD',
+      schoolId, academicYearId, downloadId, calendarMonth, templateId, downloadedAt,
+      downloadedBy: context.userId,
+      ...(name && { downloadedByName: name }),
+    }, 'attribute_not_exists(entityKey)');
+  }
+
   private async file(schoolId: string, archetype: string | undefined, calendarMonth: string, rows: MonthlyAttendanceReportRowDto[], context: RequestContext) {
     const template = monthlyAttendanceTemplateFor(archetype);
     const needsCode = template.columns.some((c) => c.field === 'schoolReportingCode');
@@ -290,3 +332,5 @@ function reportsToBody(archetype: string | undefined): boolean {
     return false;
   }
 }
+
+const downloadPrefix = (schoolId: string, academicYearId: string) => `MONTHLY_REPORT_DOWNLOAD#${schoolId}#${academicYearId}#`;

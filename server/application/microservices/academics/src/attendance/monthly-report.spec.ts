@@ -34,6 +34,7 @@ function make(opts: {
   inScope?: (id: string) => boolean;
   archetype?: string;
   students?: Record<string, unknown>[];
+  downloads?: Record<string, unknown>[];
 } = {}) {
   const ddb = {
     getClient: jest.fn().mockResolvedValue({}),
@@ -44,6 +45,8 @@ function make(opts: {
       return { items: (sk === 'SEC_ATTEND#' ? opts.sectionRecords : opts.records)?.[date] ?? [] };
     }),
     batchGetItems: jest.fn().mockResolvedValue(opts.students ?? []),
+    putItem: jest.fn().mockResolvedValue(undefined),
+    query: jest.fn().mockResolvedValue({ items: opts.downloads ?? [] }),
   };
   const reader = { getArchetype: jest.fn().mockResolvedValue(opts.archetype) };
   const scope = {
@@ -143,6 +146,33 @@ describe('MonthlyReportService', () => {
     expect((await generic.svc.report(SCHOOL, { calendarMonth: '2026-10' }, ctx)).file).toBeUndefined();
   });
 
+  it('ACAD-7.B05: a format=auto download is logged once; a json read is not; a failed log fails the download', async () => {
+    const { svc, ddb } = make({ archetype: 'PABSON' });
+    await svc.report(SCHOOL, { calendarMonth: '2083-07' }, { ...ctx, username: 'principal-1' });
+    expect(ddb.putItem).not.toHaveBeenCalled();
+    await svc.report(SCHOOL, { calendarMonth: '2083-07', format: 'auto' }, { ...ctx, username: 'principal-1' });
+    expect(ddb.putItem).toHaveBeenCalledTimes(1);
+    const [, row, condition] = ddb.putItem.mock.calls[0];
+    expect(row).toMatchObject({
+      entityType: 'MONTHLY_REPORT_DOWNLOAD', schoolId: SCHOOL, academicYearId: 'ay', calendarMonth: '2083-07',
+      templateId: 'IEMIS_NPL_MONTHLY_ATTENDANCE', downloadedBy: 'u', downloadedByName: 'principal-1',
+    });
+    expect(row.entityKey.startsWith(`MONTHLY_REPORT_DOWNLOAD#${SCHOOL}#ay#`)).toBe(true);
+    expect(condition).toBe('attribute_not_exists(entityKey)');
+    ddb.putItem.mockRejectedValueOnce(new Error('throttled'));
+    await expect(svc.report(SCHOOL, { calendarMonth: '2083-07', format: 'auto' }, ctx)).rejects.toThrow('throttled');
+  });
+
+  it('ACAD-7.B05: downloads list newest first with the latest per month', async () => {
+    const d = (calendarMonth: string, downloadedAt: string) => ({ downloadId: downloadedAt, calendarMonth, templateId: 'T', downloadedAt, downloadedBy: 'u', entityKey: 'k', tenantId: 't' });
+    const { svc } = make({ downloads: [d('2083-06', '2026-10-20T00:00:00Z'), d('2083-07', '2026-11-18T00:00:00Z'), d('2083-06', '2026-10-25T00:00:00Z')] });
+    const out = await svc.downloads(SCHOOL, 'ay', ctx);
+    expect(out.items.map((i) => i.downloadedAt)).toEqual(['2026-11-18T00:00:00Z', '2026-10-25T00:00:00Z', '2026-10-20T00:00:00Z']);
+    expect(out.items[0]).not.toHaveProperty('entityKey');
+    expect(Object.fromEntries(Object.entries(out.latestByMonth).map(([m, v]) => [m, v.downloadedAt]))).toEqual({ '2083-07': '2026-11-18T00:00:00Z', '2083-06': '2026-10-25T00:00:00Z' });
+    await expect(svc.downloads(SCHOOL, '', ctx)).rejects.toMatchObject({ status: 400 });
+  });
+
   it('an unreadable date is 503 MONTHLY_REPORT_INCOMPLETE, and calendarMonth is required', async () => {
     await expect(make({ fail: '2026-10-18' }).svc.report(SCHOOL, { calendarMonth: '2083-07' }, ctx))
       .rejects.toMatchObject({ status: 503, response: { code: 'MONTHLY_REPORT_INCOMPLETE', meta: { dates: ['2026-10-18'] } } });
@@ -153,7 +183,7 @@ describe('MonthlyReportService', () => {
 describe('GET /academics/attendance/monthly-report role table', () => {
   afterEach(() => jest.restoreAllMocks());
 
-  it('attendance:export over the 14 personas, as POST /attendance/iemis-export', async () => {
+  it('attendance:export over the 14 personas for the report and its download log, as POST /attendance/iemis-export', async () => {
     const run = (route: 'monthly' | 'iemis') => {
       const h = createAccessHarness({ service: 'academics' });
       const attendance = { getIemisAttendanceExport: jest.fn().mockResolvedValue({ rows: [] }) };
@@ -167,6 +197,10 @@ describe('GET /academics/attendance/monthly-report role table', () => {
     };
     const table = await run('monthly');
     expect(table).toEqual(await run('iemis'));
+    const h = createAccessHarness({ service: 'academics' });
+    const downloads = new AttendanceController({} as never, {} as never, {} as never, { downloads: jest.fn().mockResolvedValue({ items: [] }) } as never);
+    expect(await roleTable(h, { controller: AttendanceController, handler: AttendanceController.prototype.getMonthlyReportDownloads, query: { schoolId: SCHOOL } },
+      (tenant, req) => downloads.getMonthlyReportDownloads(SCHOOL, 'ay', tenant as never, req))).toEqual(table);
     const controller = new AttendanceController({} as never, {} as never, {} as never, { report: jest.fn() } as never);
     const tenant = { userId: 'tenant-admin', tenantId: 't', email: '', globalRole: 'TenantAdmin' };
     await expect(controller.getMonthlyReport(SCHOOL, undefined, '2083-07', tenant as never, { headers: {} } as never, 'IEMIS'))
