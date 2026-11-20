@@ -9,7 +9,7 @@ import {
   bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkUnfinalizeParamsSchema, updateAssessmentSchema, bulkSectionAttendanceSchema, createClassworkItemSchema,
   checkSectionRequestSchema, closeSectionSchema, createClassworkTopicSchema, dropStudentFromSectionSchema, createCourseSchema, createGradingPolicySchema, createSectionSchema, recordAssignmentGradeSchema,
   reorderClassworkItemsSchema, updateClassworkItemSchema, updateClassworkTopicSchema, updateCourseSchema, updateGradingPolicySchema,
-  updateSectionAttendanceSchema, updateSectionSchema, studentDuplicateCheckSchema, reEnrollStudentSchema, admissionSchema, studentMergeSchema, createStudentSchema, updateStudentSchema, createEnrollmentSchema, sectionRollNumbersSchema, withdrawStudentSchema, transferStudentSchema, markNoShowSchema, studentTestRecordSchema, linkSharedContactSchema, updateSharedContactSchema, createSiblingDismissalSchema,
+  updateSectionAttendanceSchema, updateSectionSchema, studentDuplicateCheckSchema, reEnrollStudentSchema, admissionSchema, studentMergeSchema, createStudentSchema, updateStudentSchema, createEnrollmentSchema, sectionRollNumbersSchema, withdrawStudentSchema, transferStudentSchema, markNoShowSchema, studentTestRecordSchema, linkSharedContactSchema, updateSharedContactSchema, createSiblingDismissalSchema, genericStudentImportSchema,
 } from '@aibrains/shared-types';
 import { unknownFields } from './strict-body';
 
@@ -105,6 +105,12 @@ const UI_PAYLOADS: Array<[string, ZodTypeAny, unknown]> = [
       { relationship: 'father', firstName: 'Hari', lastName: 'Rai', phone: '9801234567', isPrimary: true, canPickup: true, hasPortalAccess: false, isLegalGuardian: true },
       { relationship: 'local_guardian', firstName: 'Mina', lastName: 'Gurung', phone: '9807654321', alternatePhone: '014123456', isPrimary: false, canPickup: true, hasPortalAccess: false, isLocalGuardian: true, isEmergencyContact: true },
     ],
+  }],
+  ['POST students/import, the generic rows (ImportStudentsPage.tsx runImport, lib/school/import.ts importPayload)', genericStudentImportSchema, {
+    students: [{ firstName: 'Asha', lastName: 'Sharma', birthDate: '2016-04-14', gender: 'F', gradeLevel: '1', guardianName: 'Sita Sharma', guardianPhone: '9841000000' }], schoolId: SCHOOL,
+  }],
+  ['POST students/import dry run and background job (ACAD-6.B06, edforge#1263)', genericStudentImportSchema, {
+    students: [{ firstName: 'Asha', lastName: 'Sharma', birthDate: '2016-04-14', gender: 'F', gradeLevel: '1' }], schoolId: SCHOOL, dryRun: true, background: false, enrollInAcademicYearId: STAFF,
   }],
   ['POST schools/:s/sibling-dismissals "Not a family" (FamiliesTab.tsx notFamily, edforge#1261)', createSiblingDismissalSchema, { studentIds: [STUDENT, STAFF] }],
   ['POST schools/:s/contacts link siblings\' guardian (ACAD-6.B02, edforge#1261; no UI caller yet)', linkSharedContactSchema, { members: [{ studentId: STUDENT, guardianId: TOPIC }, { studentId: STAFF, guardianId: ITEM }] }],

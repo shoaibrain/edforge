@@ -33,6 +33,9 @@ import { GradeLetterRederiver, REDERIVE_GRADE_LETTERS } from './grades/letter-re
  * failure: the redelivery is dropped above, and the alarm budget has no slot
  * for a job-failure metric).
  *
+ * ACAD-6.B06 — a `generic_import` message runs the generic import's
+ * background job the same way (executeGenericImportAsync).
+ *
  * CORE-3.B06 — a `finance_webhook` message is one queued finance billing call:
  * the worker makes it, and a failed call is a batch item failure, so SQS
  * redelivers it and, after maxReceiveCount, the DLQ alarm fires. Finance bills
@@ -93,7 +96,7 @@ export function createWorkerHandler(deps: WorkerDeps) {
       return deliverFinanceWebhook(record, parsed);
     }
     const msg = parsed as IemisImportJobMessage;
-    if (msg.version !== 1 || msg.jobType !== 'iemis_import' || !msg.jobId || !msg.stagingKey) throw new Error(`malformed job message ${record.messageId}`);
+    if (msg.version !== 1 || (msg.jobType !== 'iemis_import' && msg.jobType !== 'generic_import') || !msg.jobId || !msg.stagingKey) throw new Error(`malformed job message ${record.messageId}`);
     const context: RequestContext = { ...msg.context, tenantId: msg.tenantId } as RequestContext;
     const app = await deps.getApp();
     const jobs = app.get(IemisImportJobsService, { strict: false });
@@ -104,12 +107,17 @@ export function createWorkerHandler(deps: WorkerDeps) {
     const staging = app.get(IemisImportStagingService, { strict: false });
     const rows = await staging.get(msg.stagingKey, context);
     const started = Date.now();
-    await app.get(StudentsService, { strict: false }).executeIemisImportAsync(msg.jobId, rows, msg.schoolId, context, msg.enrollInAcademicYearId);
+    const students = app.get(StudentsService, { strict: false });
+    if (msg.jobType === 'generic_import') {
+      await students.executeGenericImportAsync(msg.jobId, rows as unknown as Array<Record<string, unknown>>, msg.schoolId, context, msg.enrollInAcademicYearId);
+    } else {
+      await students.executeIemisImportAsync(msg.jobId, rows, msg.schoolId, context, msg.enrollInAcademicYearId);
+    }
     await staging.delete(msg.stagingKey, context);
     logger.log({ action: 'worker.ran', jobId: msg.jobId, rows: rows.length, durationMs: Date.now() - started });
     const after = await jobs.get(msg.jobId, context);
     if (after && (after.status === 'queued' || after.status === 'running')) {
-      throw new JobOutcomeError(`job ${msg.jobId} (iemis_import) is still '${after.status}' after the import returned`);
+      throw new JobOutcomeError(`job ${msg.jobId} (${msg.jobType}) is still '${after.status}' after the import returned`);
     }
     return 'ran';
   }

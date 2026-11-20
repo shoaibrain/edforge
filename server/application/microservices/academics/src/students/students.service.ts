@@ -24,6 +24,7 @@ import { guardianLinkTransaction } from './guardian-link-transaction';
 import { guardianUnlinkedItem } from './guardian-unlinked';
 import { createGuardianLink } from '../common/entities/guardian-link.entity';
 import { guardianLinkFields } from '../common/mappers/student.mapper';
+import { GENERIC_IMPORT_MAX_ROWS, GENERIC_IMPORT_SYNC_MAX_ROWS, type GenericImportResultDto } from '@aibrains/shared-types';
 import type { CreateStudentLoginDto, DuplicateCandidateGroupDto, StudentTestRecordDto, GuardianLinkResultDto, HistoricalStudentDto, StudentListSort, StudentLoginResultDto } from '@aibrains/shared-types';
 import type { Enrollment } from '../common/entities/enrollment.entity';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
@@ -32,7 +33,7 @@ import { flag, GUARDIAN_PROVISION_SCOPE, recordIamFailure, versionConflictOr, ve
 import { provisionItems } from './guardian-portal-provisioning';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
-import { IdentityClientService, RequestScopedSchoolCache } from '../common/services/identity-client.service';
+import { IdentityClientService, RequestScopedSchoolCache, type AcademicYearResponse } from '../common/services/identity-client.service';
 import {
   Student,
   createStudentEntity,
@@ -71,12 +72,13 @@ import { AttendanceService } from '../attendance/attendance.service';
 import { StudentIdService } from './student-id.service';
 import { IemisImportJobsService } from './iemis-import-jobs.service';
 import { DataScopeService } from '../common/services/data-scope.service';
-import { normalizeGender } from '../common/utils/import-normalize';
 import { rosterMatchesSearch } from './student-search';
 import { seesFullContact } from './guardian-directory';
 import { compareStudents, listFingerprint } from './student-list-order';
 import { byConfidence, matchStudent, type MatchConfidence, type MatchReasonCode, type StudentMatch } from './student-matching';
 import { duplicateGroups } from './duplicate-candidates';
+import { classifyGenericRows, genericImportResult, genericJobCounts } from './generic-import';
+import type { IemisImportJob } from '../common/entities/iemis-import-job.entity';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import {
   clampLimit, decodeKey, decodeOffset, encodeKey, gsiItemKey, gsiKeyNames,
@@ -1719,170 +1721,138 @@ export class StudentsService {
   // ============================================================================
 
   /**
-   * Bulk import students from parsed CSV rows.
-   * Each row is validated against CreateStudentDto schema.
-   * Runs de-duplication check per student, flags potential matches.
-   *
-   * Response: { imported, skipped, errors, duplicates }
+   * Bulk import students from parsed CSV rows (`POST /academics/students/import`).
+   * ACAD-6.B06 (#1263.1): every row is classified once by
+   * `classifyGenericRows` (ADR-08), so the dry run reports exactly what the
+   * import then does. Up to 200 rows synchronously; a dry run reads up to
+   * 1000 and writes nothing.
    */
   async importStudents(
     rows: Array<Record<string, unknown>>,
     schoolId: string,
     context: RequestContext,
-  ): Promise<{
-    imported: number;
-    skipped: number;
-    errors: Array<{ row: number; field: string; message: string }>;
-    duplicates: Array<{ row: number; matches: Array<{ studentId: string; name: string; confidence: string }> }>;
-  }> {
-    this.logger.debug(`importStudents: entry, schoolId=${schoolId}, rowCount=${rows?.length || 0}`);
+    options: { dryRun?: boolean } = {},
+  ): Promise<GenericImportResultDto> {
+    this.logger.debug(`importStudents: entry, schoolId=${schoolId}, rowCount=${rows?.length || 0} dryRun=${!!options.dryRun}`);
+    this.checkGenericImportSize(rows, options.dryRun ? GENERIC_IMPORT_MAX_ROWS : GENERIC_IMPORT_SYNC_MAX_ROWS);
+    await this.validateSchoolExists(schoolId, context);
+    const result = await this.runGenericImport(rows, schoolId, context, { dryRun: options.dryRun });
+    this.logger.log(`CSV Import${options.dryRun ? ' (dry run)' : ''}: ${result.imported} imported, ${result.skipped} skipped, ${result.errors.length} errors, ${result.duplicates.length} duplicate flags`);
+    return result;
+  }
+
+  private checkGenericImportSize(rows: unknown[] | undefined, max: number): void {
     if (!rows || rows.length === 0) {
       throw new BadRequestException('No student data provided');
     }
-    if (rows.length > 200) {
-      throw new BadRequestException('Maximum 200 students per import');
+    if (rows.length > max) {
+      throw new BadRequestException(`Maximum ${max} students per import`);
     }
+  }
 
+  /**
+   * ACAD-6.B06 — queue a background generic import of up to 1000 rows. The
+   * school and the enrollment year are checked before the job is written, so
+   * the caller gets a 400 rather than a failed job.
+   */
+  async startGenericImportJob(
+    rows: Array<Record<string, unknown>>,
+    schoolId: string,
+    context: RequestContext,
+    enrollInAcademicYearId?: string,
+  ): Promise<IemisImportJob> {
+    this.checkGenericImportSize(rows, GENERIC_IMPORT_MAX_ROWS);
     await this.validateSchoolExists(schoolId, context);
+    if (enrollInAcademicYearId) await this.activeImportYear(schoolId, enrollInAcademicYearId, context);
+    return this.iemisImportJobsService.create(schoolId, rows.length, context, enrollInAcademicYearId, 'generic');
+  }
 
-    const errors: Array<{ row: number; field: string; message: string }> = [];
-    const duplicates: Array<{ row: number; matches: Array<{ studentId: string; name: string; confidence: string }> }> = [];
-    let imported = 0;
-    let skipped = 0;
-
-    // ── Phase 1: Validate all rows and build DTOs ──
-    const validatedRows: Array<{ rowNum: number; dto: CreateStudentDto }> = [];
-
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
-      const rowNum = i + 1; // 1-based for user display
-
-      // Validate required fields
-      const firstName = String(row.firstName || '').trim();
-      const lastName = String(row.lastName || '').trim();
-      const dateOfBirth = String(row.birthDate || row.dateOfBirth || '').trim();
-      // Accept M/F/Male/Female/male/female/MALE/FEMALE etc. via the shared
-      // normalizer — Saraswati's IEMIS export uses "Male"/"Female" title-case
-      // and older legacy exports use "M"/"F", so strict lowercase was a
-      // 100%-fail condition before P0.5.
-      const gender = normalizeGender(row.gender);
-      const gradeLevel = String(row.gradeLevel || row.currentGradeLevel || '').trim();
-
-      if (!firstName) {
-        errors.push({ row: rowNum, field: 'firstName', message: 'First name is required' });
-        continue;
-      }
-      if (!lastName) {
-        errors.push({ row: rowNum, field: 'lastName', message: 'Last name is required' });
-        continue;
-      }
-      if (!dateOfBirth || !/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth)) {
-        errors.push({ row: rowNum, field: 'birthDate', message: 'Birth date is required (YYYY-MM-DD format)' });
-        continue;
-      }
-      if (!gender) {
-        errors.push({
-          row: rowNum,
-          field: 'gender',
-          message: `Unknown gender value: "${row.gender}". Accepted: M, F, Male, Female, Other, or prefer_not_to_say (case-insensitive).`,
-        });
-        continue;
-      }
-      if (!gradeLevel) {
-        errors.push({ row: rowNum, field: 'gradeLevel', message: 'Grade level is required' });
-        continue;
-      }
-
-      // De-duplication check
-      try {
-        const dupResults = await this.checkDuplicateDetailed(firstName, lastName, dateOfBirth, schoolId, context);
-        const highConfidence = dupResults.filter(d => d.confidence === 'high');
-
-        if (highConfidence.length > 0) {
-          duplicates.push({
-            row: rowNum,
-            matches: highConfidence.map(d => ({
-              studentId: d.student.studentId,
-              name: d.student.fullName,
-              confidence: d.confidence,
-            })),
-          });
-          skipped++;
-          continue;
-        }
-
-        // Flag medium-confidence duplicates but still import
-        const mediumConfidence = dupResults.filter(d => d.confidence === 'medium');
-        if (mediumConfidence.length > 0) {
-          duplicates.push({
-            row: rowNum,
-            matches: mediumConfidence.map(d => ({
-              studentId: d.student.studentId,
-              name: d.student.fullName,
-              confidence: d.confidence,
-            })),
-          });
-        }
-      } catch {
-        // If dedup check fails, proceed with import
-        this.logger.debug(`De-dup check failed for row ${rowNum}, proceeding`);
-      }
-
-      // Build student DTO
-      const guardianName = String(row.guardianName || '').trim();
-      const guardianPhone = String(row.guardianPhone || '').trim();
-      const guardianEmail = String(row.guardianEmail || '').trim();
-
-      validatedRows.push({
-        rowNum,
-        dto: {
-          firstName,
-          lastName,
-          dateOfBirth,
-          gender: gender as 'male' | 'female' | 'other' | 'prefer_not_to_say',
-          schoolId,
-          currentGradeLevel: gradeLevel,
-          guardians: guardianName ? [{
-            firstName: guardianName.split(' ')[0] || guardianName,
-            lastName: guardianName.split(' ').slice(1).join(' ') || lastName,
-            relationship: 'guardian' as const,
-            phone: guardianPhone || undefined,
-            email: guardianEmail || undefined,
-            isPrimary: true,
-            hasPortalAccess: false,
-            canPickup: true,
-          }] : undefined,
-        },
+  /** ACAD-6.B06 — the background generic import: the same run as the synchronous one, recorded on the job row. */
+  async executeGenericImportAsync(
+    jobId: string,
+    rows: Array<Record<string, unknown>>,
+    schoolId: string,
+    context: RequestContext,
+    enrollInAcademicYearId?: string,
+  ): Promise<void> {
+    const startMs = Date.now();
+    const jobCtx = { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken };
+    let result: GenericImportResultDto | undefined;
+    try {
+      await this.iemisImportJobsService.markRunning(jobId, jobCtx);
+      result = await this.runGenericImport(rows, schoolId, context, { enrollInAcademicYearId });
+      await this.iemisImportJobsService.markCompleted(jobId, { ...genericJobCounts(result), durationMs: Date.now() - startMs }, jobCtx);
+    } catch (err) {
+      const errMessage = (err as Error)?.message ?? 'Unknown error';
+      const partial = result ? genericJobCounts(result) : { studentsCreated: 0, studentsEnrolled: 0, failed: 0, skipped: 0, findings: [], duplicates: [] };
+      await this.iemisImportJobsService.markFailed(jobId, errMessage, { ...partial, durationMs: Date.now() - startMs }, jobCtx).catch((markErr) => {
+        this.logger.error(`markFailed itself failed for jobId=${jobId} — original error: ${errMessage} — markFailed error: ${(markErr as Error).message}`);
       });
     }
+  }
 
-    // ── Phase 2: Write validated students in batches of 10 ──
-    const BATCH_SIZE = 10;
-    for (let batchStart = 0; batchStart < validatedRows.length; batchStart += BATCH_SIZE) {
-      const batch = validatedRows.slice(batchStart, batchStart + BATCH_SIZE);
+  /** The academic year an import enrolls into: it must exist at the school and be active. */
+  private async activeImportYear(schoolId: string, yearId: string, context: RequestContext): Promise<AcademicYearResponse> {
+    const years = await this.identityClient.getAcademicYears(schoolId, { tenantId: context.tenantId, jwtToken: context.jwtToken } as never);
+    const found = years.find((y) => y.yearId === yearId);
+    if (!found) throw new BadRequestException(`enrollInAcademicYearId ${yearId} not found for school ${schoolId}`);
+    if (found.status !== 'active') {
+      throw new BadRequestException(`Academic year must be in 'active' status for enrollment-on-import (got '${found.status}')`);
+    }
+    return found;
+  }
 
-      const results = await Promise.allSettled(
-        batch.map(async ({ rowNum, dto }) => {
-          await this.createStudent(dto, context);
-          return rowNum;
-        })
-      );
-
-      for (let j = 0; j < results.length; j++) {
-        const result = results[j];
-        if (result.status === 'fulfilled') {
-          imported++;
-        } else {
-          const { rowNum } = batch[j];
-          const message = result.reason?.message || 'Failed to create student';
-          errors.push({ row: rowNum, field: 'general', message });
+  /**
+   * Classify every row against the whole roster (one full read), then, unless
+   * a dry run, create the `new` rows in batches of 10 and, with a year,
+   * enroll each created student. A row whose create fails becomes `fix`
+   * with the reason; an enrollment failure is kept as a reason on the
+   * created row.
+   */
+  private async runGenericImport(
+    rows: Array<Record<string, unknown>>,
+    schoolId: string,
+    context: RequestContext,
+    options: { dryRun?: boolean; enrollInAcademicYearId?: string },
+  ): Promise<GenericImportResultDto> {
+    const year = options.enrollInAcademicYearId && !options.dryRun ? await this.activeImportYear(schoolId, options.enrollInAcademicYearId, context) : undefined;
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const classified = classifyGenericRows(rows, schoolId, await this.schoolRoster(client, context.tenantId, schoolId));
+    let enrolled = 0;
+    if (!options.dryRun) {
+      const schoolCache = new RequestScopedSchoolCache(this.identityClient);
+      const toCreate = classified.filter((r) => r.outcome === 'new');
+      const BATCH_SIZE = 10;
+      for (let i = 0; i < toCreate.length; i += BATCH_SIZE) {
+        const batch = toCreate.slice(i, i + BATCH_SIZE);
+        const results = await Promise.allSettled(batch.map((r) => this.createStudent(r.dto!, context, schoolCache)));
+        for (const [j, res] of results.entries()) {
+          const r = batch[j];
+          if (res.status === 'rejected') {
+            r.outcome = 'fix';
+            r.reasons.push({ code: 'create_failed', field: 'general', message: (res.reason as Error)?.message || 'Failed to create student' });
+            continue;
+          }
+          r.studentId = res.value.studentId;
+          if (!year) continue;
+          try {
+            await this.enrollmentService.createEnrollmentForImport({
+              studentId: res.value.studentId,
+              studentName: `${res.value.firstName} ${res.value.lastName}`.trim(),
+              schoolId,
+              gradeLevel: res.value.currentGradeLevel,
+              year,
+              sharedClient: client,
+              context,
+            });
+            enrolled++;
+          } catch (enrollErr) {
+            r.reasons.push({ code: 'enrollment_failed', field: 'enrollment', message: `Student created but enrollment failed: ${(enrollErr as Error).message}` });
+          }
         }
       }
     }
-
-    this.logger.log(`CSV Import: ${imported} imported, ${skipped} skipped, ${errors.length} errors, ${duplicates.length} duplicate flags`);
-
-    return { imported, skipped, errors, duplicates };
+    return genericImportResult(classified, !!options.dryRun, enrolled);
   }
 
   /**

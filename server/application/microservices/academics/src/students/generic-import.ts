@@ -1,0 +1,141 @@
+import type { CreateStudentDto, GenericImportResultDto, ImportRowResultDto, ImportRowReasonCode } from '@aibrains/shared-types';
+import { normalizeSearch } from '@app/common-utils';
+import type { Student } from '../common/entities/student.entity';
+import { normalizeGender } from '../common/utils/import-normalize';
+import { byConfidence, matchStudent, type StudentMatch } from './student-matching';
+
+type Reason = ImportRowResultDto['reasons'][number];
+
+/** One generic import row as the classifier leaves it: its outcome, and the student to create for a `new` row. */
+export interface ClassifiedRow extends ImportRowResultDto {
+  dto?: CreateStudentDto;
+  /** Records the row may be (ACAD-5.B05 rule), strongest first. */
+  matches: Array<{ student: Student; match: StudentMatch }>;
+}
+
+const text = (v: unknown) => String(v ?? '').trim();
+const reason = (code: ImportRowReasonCode, message: string, extra: Partial<Reason> = {}): Reason => ({ code, message, ...extra });
+
+/**
+ * ACAD-6.B06 (#1263.1, ADR-08) — the one classification of generic import
+ * rows, used by the dry run, the synchronous import and the background job:
+ * `skip` an empty row; `fix` a row missing a name, a valid birth date, a
+ * known gender or a grade, or naming the same child as an earlier row; `skip`
+ * a row the roster already holds (a high-confidence match by the ACAD-5.B05
+ * rule, leavers included); otherwise `new`, with any medium-confidence match
+ * kept as a `possible_duplicate` reason, as the import has always flagged and
+ * still imported them.
+ */
+export function classifyGenericRows(rows: Array<Record<string, unknown>>, schoolId: string, roster: Student[]): ClassifiedRow[] {
+  const candidates = roster.filter((s) => !s.mergedIntoStudentId);
+  const seen = new Map<string, number>();
+  return rows.map((raw, i): ClassifiedRow => {
+    const row = i + 1;
+    const fix = (code: ImportRowReasonCode, field: string, message: string): ClassifiedRow => ({ row, outcome: 'fix', reasons: [reason(code, message, { field })], matches: [] });
+    const firstName = text(raw.firstName);
+    const lastName = text(raw.lastName);
+    const dateOfBirth = text(raw.birthDate || raw.dateOfBirth);
+    const gradeLevel = text(raw.gradeLevel || raw.currentGradeLevel);
+    if (Object.values(raw).every((v) => text(v) === '')) return { row, outcome: 'skip', reasons: [reason('empty_row', 'The row is empty')], matches: [] };
+    if (!firstName) return fix('first_name_required', 'firstName', 'First name is required');
+    if (!lastName) return fix('last_name_required', 'lastName', 'Last name is required');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth)) return fix('birth_date_invalid', 'birthDate', 'Birth date is required (YYYY-MM-DD format)');
+    // Accept M/F/Male/Female/... via the shared normalizer (P0.5).
+    const gender = normalizeGender(raw.gender);
+    if (!gender) {
+      return fix('gender_unknown', 'gender', `Unknown gender value: "${text(raw.gender)}". Accepted: M, F, Male, Female, Other, or prefer_not_to_say (case-insensitive).`);
+    }
+    if (!gradeLevel) return fix('grade_required', 'gradeLevel', 'Grade level is required');
+
+    const key = `${normalizeSearch(`${firstName} ${lastName}`)}|${dateOfBirth}`;
+    const earlier = seen.get(key);
+    if (earlier !== undefined) {
+      return { row, outcome: 'fix', reasons: [reason('repeated_in_file', `The same child as row ${earlier}`, { otherRow: earlier })], matches: [] };
+    }
+    seen.set(key, row);
+
+    const guardianName = text(raw.guardianName);
+    const guardianPhone = text(raw.guardianPhone);
+    const guardianEmail = text(raw.guardianEmail);
+    const matches = candidates
+      .map((student) => ({ student, match: matchStudent({ firstName, lastName, dateOfBirth, guardianPhones: guardianPhone ? [guardianPhone] : undefined }, student) }))
+      .filter((m): m is { student: Student; match: StudentMatch } => !!m.match && m.match.confidence !== 'low')
+      .sort((a, b) => byConfidence(a.match, b.match));
+    const high = matches.filter((m) => m.match.confidence === 'high');
+    if (high.length) {
+      return {
+        row, outcome: 'skip', matches, studentId: high[0].student.studentId,
+        reasons: [reason('already_here', high[0].match.reason, { studentIds: high.map((m) => m.student.studentId) })],
+      };
+    }
+    const dto: CreateStudentDto = {
+      firstName,
+      lastName,
+      dateOfBirth,
+      gender: gender as CreateStudentDto['gender'],
+      schoolId,
+      currentGradeLevel: gradeLevel,
+      guardians: guardianName ? [{
+        firstName: guardianName.split(' ')[0] || guardianName,
+        lastName: guardianName.split(' ').slice(1).join(' ') || lastName,
+        relationship: 'guardian' as const,
+        phone: guardianPhone || undefined,
+        email: guardianEmail || undefined,
+        isPrimary: true,
+        hasPortalAccess: false,
+        canPickup: true,
+      }] : undefined,
+    } as CreateStudentDto;
+    return {
+      row, outcome: 'new', matches, dto,
+      reasons: matches.length ? [reason('possible_duplicate', matches[0].match.reason, { studentIds: matches.map((m) => m.student.studentId) })] : [],
+    };
+  });
+}
+
+/** The row as a response carries it: no draft student, no matched records. */
+export function rowResult(r: ClassifiedRow): ImportRowResultDto {
+  return { row: r.row, outcome: r.outcome, reasons: r.reasons, ...(r.studentId && { studentId: r.studentId }) };
+}
+
+/** The import's response: today's counters and lists, plus every row's outcome and the counts by outcome. */
+export function genericImportResult(rows: ClassifiedRow[], dryRun: boolean, enrolled: number): GenericImportResultDto {
+  const counts = { new: 0, update: 0, fix: 0, skip: 0 };
+  for (const r of rows) counts[r.outcome]++;
+  return {
+    dryRun,
+    imported: dryRun ? 0 : rows.filter((r) => r.outcome === 'new' && r.studentId).length,
+    enrolled,
+    skipped: counts.skip,
+    errors: rows.filter((r) => r.outcome === 'fix').map((r) => {
+      const last = r.reasons[r.reasons.length - 1];
+      return { row: r.row, field: last.field ?? 'general', message: last.message };
+    }),
+    duplicates: rows
+      .map((r) => ({ r, ms: r.outcome === 'skip' ? r.matches.filter((m) => m.match.confidence === 'high') : r.outcome === 'new' ? r.matches : [] }))
+      .filter(({ ms }) => ms.length)
+      .map(({ r, ms }) => ({
+        row: r.row,
+        matches: ms.map((m) => ({ studentId: m.student.studentId, name: `${m.student.firstName} ${m.student.lastName}`.trim(), confidence: m.match.confidence })),
+      })),
+    rows: rows.map(rowResult),
+    counts,
+  };
+}
+
+const WARN_CODES = new Set<ImportRowReasonCode>(['possible_duplicate', 'enrollment_failed']);
+
+/** A finished generic import as the job row records it (the IEMIS job shape, plus every row's outcome). */
+export function genericJobCounts(result: GenericImportResultDto) {
+  return {
+    studentsCreated: result.imported,
+    studentsEnrolled: result.enrolled,
+    failed: result.counts.fix,
+    skipped: result.skipped,
+    findings: result.rows.flatMap((r) => r.reasons
+      .filter((x) => r.outcome === 'fix' || WARN_CODES.has(x.code))
+      .map((x) => ({ row: r.row, field: x.field ?? x.code, level: (r.outcome === 'fix' ? 'error' : 'warn') as 'error' | 'warn', message: x.message }))),
+    duplicates: [],
+    rowOutcomes: result.rows,
+  };
+}

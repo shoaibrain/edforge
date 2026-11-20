@@ -23,6 +23,9 @@ Consumers on `^0.113.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-6.B05)
 - `schemas/academics/family.schema`: `createSiblingDismissalSchema`, `siblingDismissalResponseSchema`, `siblingDismissalListSchema`, `SIBLING_DISMISSAL_MAX_STUDENTS` for `POST`/`GET /academics/schools/:schoolId/sibling-dismissals`.
 
+### Added (ACAD-6.B06)
+- `schemas/academics/student-import.schema` (new): `genericStudentImportSchema` (`dryRun`, `background`, `enrollInAcademicYearId`), `importRowResultSchema`, `IMPORT_ROW_OUTCOMES`, `IMPORT_ROW_REASON_CODES`, `genericImportResultSchema`, `genericImportJobAckSchema`, `GENERIC_IMPORT_SYNC_MAX_ROWS`, `GENERIC_IMPORT_MAX_ROWS` for `POST /academics/students/import` and `GET /academics/students/import/jobs/:jobId`.
+
 ## [0.113.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.112.0` must bump: a caret on 0.x does not cross minors.
