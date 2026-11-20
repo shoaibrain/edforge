@@ -6,7 +6,7 @@
  */
 import { randomUUID } from 'crypto';
 import { BatchWriteCommand } from '@aws-sdk/lib-dynamodb';
-import { attendanceCountingPolicySchema } from '@aibrains/shared-types';
+import { attendanceAlertsResponseSchema, attendanceCountingPolicySchema, chronicAbsenceResponseSchema } from '@aibrains/shared-types';
 import { decodeOffset } from '@app/common-utils';
 import { AttendanceService } from '../../microservices/academics/src/attendance/attendance.service';
 import { DynamoDBClientService } from '../../microservices/academics/src/common/services/dynamodb-client.service';
@@ -114,6 +114,15 @@ describe('attendance policy rates and the chronic list (DynamoDB Local, ACAD-1.B
     const { alerts } = await service(attendanceCountingPolicySchema.parse({ excusedTreatment: 'present_for_rate' }))
       .getAttendanceAlerts(schoolId, year, undefined, first, last, ctx('alerts-2'));
     expect(alerts.map(a => a.studentId)).not.toContain(student(511));
+  });
+
+  it('the chronic list and the alerts match their shared-types contracts', async () => {
+    const svc = service();
+    const page = await svc.getChronicAbsence(schoolId, year, first, last, ctx('contract'), { limit: 3, offset: 0 });
+    expect(page.hasMore).toBe(true);
+    expect(chronicAbsenceResponseSchema.strict().parse(page)).toEqual(page);
+    const alerts = await svc.getAttendanceAlerts(schoolId, year, undefined, first, last, ctx('contract'));
+    expect(attendanceAlertsResponseSchema.strict().parse(alerts)).toEqual(alerts);
   });
 });
 

@@ -14,6 +14,13 @@ Consumers on `^0.107.0` must bump: a caret on 0.x does not cross minors.
 - `utils/academic-policy`: the one definition of school-policy arithmetic (ADR-03). `roundPercent`, `passMark`, `numericBands`, `letterBandFor` (round once, then the best band whose floor the mark reaches; terminal-fail letters never match a percent), `bandPasses`, `markState` (scored, missing, excused, blank), `isPrePrimary` and `isPrePrimaryCourse`, `attendanceDay` (one student counted once at their best weight), `attendanceRate`, `chronicDayWeight`, `absenceStanding` and `MIN_RECORDED_SCHOOL_DAYS`.
 - `utils/academic-policy.fixtures`: the shared cases (`NEB_POLICY`, `LEGACY_INTEGER_POLICY`, `LETTER_CASES`, `MARK_CASES`, `PRE_PRIMARY_CASES`, `ATTENDANCE_DAY_CASES`, `ABSENCE_CASES`) that the server and the tenant UI both run.
 
+### Added (Academics Core S1, ACAD-1.B09)
+- `attendanceOverviewResponseSchema.sectionCompletion`: each classroom carries optional `takenBy` and `takenAt` (who took today's register and when), and `unavailable: true` marks a classroom read that failed, so the counts are unknown rather than zero.
+
+### Added (Academics Core S1, ACAD-1.B10)
+- `chronicAbsenceResponseSchema` and `chronicAbsenceStudentSchema` for `GET /academics/attendance/chronic` (items, total, tooNewCount, chronicThresholdPct, minimumRecordedDays, paging and `partial`).
+- `attendanceAlertsResponseSchema` and `attendanceAlertSchema` for `GET /academics/attendance/alerts`, with `partial: true` when a date could not be read.
+
 ## [0.105.0] — prepared 2026-11-17 (publish is an owner action)
 
 Consumers on `^0.104.0` must bump: a caret on 0.x does not cross minors.
