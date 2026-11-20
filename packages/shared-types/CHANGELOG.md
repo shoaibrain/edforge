@@ -35,6 +35,9 @@ Consumers on `^0.110.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-3.B07)
 - `sectionEligibleStudentsQuerySchema` and `sectionEligibleStudentsResponseSchema` (`{ sectionId, courseGrades, items: [{ studentId, …, eligible, reason?, meta? }], total }`).
 
+### Added (ACAD-3.B05)
+- `sectionRosterPdfQuerySchema` (`schoolId, include?, order, students?, printedOn?`) for `GET /academics/sections/:id/roster.pdf`.
+
 ## [0.110.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.109.0` must bump: a caret on 0.x does not cross minors.

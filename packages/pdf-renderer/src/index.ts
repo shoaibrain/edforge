@@ -68,3 +68,8 @@ export { statementDescriptor } from './descriptors/statement';
 // `outputFormat: 'merged_pdf'`.
 export { mergePdfBuffers } from './merge-pdfs';
 export type { MergePdfBuffersOptions } from './merge-pdfs';
+
+// ACAD-3.B05 — a classroom's class list on the school letterhead. Rendered
+// directly by the academics service (no stored template of its own).
+export { ClassListPdf, renderClassListPdf } from './documents/ClassListPdf';
+export type { ClassListTemplateConfig, ClassListDocumentData, ClassListRow } from './documents/ClassListPdf';

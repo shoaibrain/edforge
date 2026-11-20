@@ -164,6 +164,27 @@ export const sectionEligibleStudentsResponseSchema = z.object({
 });
 export type SectionEligibleStudentsResponseDto = z.infer<typeof sectionEligibleStudentsResponseSchema>;
 
+/** ACAD-3.B05 (#1246.5): the class list PDF on the school letterhead. */
+export const sectionRosterPdfQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  /** Comma-separated optional columns: studentId, grade. */
+  include: z
+    .string()
+    .transform((v) => v.split(',').map((s) => s.trim()).filter(Boolean))
+    .pipe(z.array(z.enum(['studentId', 'grade'])))
+    .optional(),
+  order: z.enum(['name', 'studentId', 'grade']).default('name'),
+  /** Comma-separated student ids: print only these. */
+  students: z
+    .string()
+    .transform((v) => v.split(',').map((s) => s.trim()).filter(Boolean))
+    .pipe(z.array(z.string().uuid()).max(500))
+    .optional(),
+  /** The school day printed on the list (default: today, UTC). */
+  printedOn: dateSchema.optional(),
+});
+export type SectionRosterPdfQueryDto = z.infer<typeof sectionRosterPdfQuerySchema>;
+
 /** HTTP status for each blocking code a save can raise; everything not listed is 400. */
 export const SECTION_ERROR_HTTP_STATUS: Partial<Record<SectionRuleCode, 400 | 409>> = {
   SECTION_IDENTIFIER_TAKEN: 409,

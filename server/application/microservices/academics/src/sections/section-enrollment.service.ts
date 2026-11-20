@@ -664,7 +664,7 @@ export class SectionEnrollmentService {
   }
 
   /** A classroom's active memberships, across every page. */
-  private activeMembers(
+  activeMembers(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
     context: RequestContext,
     schoolId: string,
