@@ -16,10 +16,82 @@
 
 import { z } from 'zod';
 import {
+  dateSchema,
   isoDateSchema,
   createPaginatedResponseSchema,
 } from '../common';
 import { courseSubjectAreaSchema } from './course.schema';
+
+// ============================================
+// Meetings, staff positions, environment and language (ACAD-3.B09, #1264)
+// ============================================
+
+/**
+ * One weekly meeting (Ed-Fi Section → ClassPeriod). `dayOfWeek` is the school
+ * configuration's day number: 0 = Sunday … 6 = Saturday.
+ */
+export const sectionMeetingSchema = z.object({
+  dayOfWeek: z.number().int().min(0).max(6),
+  classPeriodId: z.string().uuid(),
+});
+export type SectionMeeting = z.infer<typeof sectionMeetingSchema>;
+
+/** Ed-Fi ClassroomPositionDescriptor codes a member of a classroom's staff can hold. */
+export const classroomPositionSchema = z.enum([
+  'TeacherOfRecord',
+  'AssistantTeacher',
+  'SupportTeacher',
+  'SubstituteTeacher',
+]);
+export type ClassroomPosition = z.infer<typeof classroomPositionSchema>;
+
+/** Ed-Fi StaffSectionAssociation, embedded on the section. */
+export const sectionStaffSchema = z.object({
+  staffId: z.string().uuid(),
+  classroomPosition: classroomPositionSchema,
+});
+export type SectionStaff = z.infer<typeof sectionStaffSchema>;
+
+/** Ed-Fi EducationalEnvironmentDescriptor values the classroom form offers. */
+export const educationalEnvironmentSchema = z.enum(['Classroom', 'Laboratory', 'Virtual/Online', 'Independent study']);
+export type EducationalEnvironment = z.infer<typeof educationalEnvironmentSchema>;
+
+/** Ed-Fi InstructionLanguage: an ISO 639-2 language code, e.g. `eng`, `nep`. */
+export const instructionLanguageSchema = z.string().regex(/^[a-z]{3}$/, 'Use an ISO 639-2 language code');
+
+/** A current staff member with the date their assignment began, when recorded. */
+export const sectionStaffAssignmentSchema = sectionStaffSchema.extend({
+  beginDate: dateSchema.optional(),
+});
+export type SectionStaffAssignment = z.infer<typeof sectionStaffAssignmentSchema>;
+
+/** An ended StaffSectionAssociation: `endDate` is its last day. */
+export const sectionStaffHistorySchema = sectionStaffAssignmentSchema.extend({
+  endDate: dateSchema,
+});
+export type SectionStaffHistory = z.infer<typeof sectionStaffHistorySchema>;
+
+/** A timetable that was replaced: the meetings and single period it held, and its last day. */
+export const sectionMeetingHistorySchema = z.object({
+  meetings: z.array(sectionMeetingSchema),
+  classPeriodId: z.string().uuid().optional(),
+  beginDate: dateSchema.optional(),
+  endDate: dateSchema,
+});
+export type SectionMeetingHistory = z.infer<typeof sectionMeetingHistorySchema>;
+
+/**
+ * A classroom's weekly meetings. A classroom saved before meetings existed
+ * stores one class period, which means that period on every school day.
+ */
+export function sectionMeetings(
+  section: { meetings?: SectionMeeting[]; classPeriodId?: string },
+  schoolDays: readonly number[],
+): SectionMeeting[] {
+  if (section.meetings?.length) return section.meetings;
+  const classPeriodId = section.classPeriodId;
+  return classPeriodId ? schoolDays.map((dayOfWeek) => ({ dayOfWeek, classPeriodId })) : [];
+}
 
 // ============================================
 // Create Section Schema
@@ -60,6 +132,13 @@ const createSectionObject = z.object({
     .int()
     .min(1, 'Max enrollment must be at least 1')
     .max(500, 'Max enrollment must not exceed 500'),
+
+  // ACAD-3.B09: the weekly timetable, staff with positions, environment, language.
+  // When staff is sent it must name primaryTeacherId as the one TeacherOfRecord.
+  meetings: z.array(sectionMeetingSchema).max(70).optional(),
+  staff: z.array(sectionStaffSchema).min(1).max(6).optional(),
+  educationalEnvironment: educationalEnvironmentSchema.optional(),
+  instructionLanguage: instructionLanguageSchema.optional(),
 });
 
 export const createSectionSchema = createSectionObject;
@@ -76,6 +155,9 @@ export const updateSectionSchema = createSectionObject.partial().omit({
   courseId: true,
   schoolId: true,
   academicYearId: true,
+}).extend({
+  /** First day a staff or timetable change applies; earlier days keep the old assignment (default: today). */
+  effectiveDate: dateSchema.optional(),
 });
 
 export type UpdateSectionDto = z.infer<typeof updateSectionSchema>;
@@ -121,6 +203,17 @@ export const sectionResponseSchema = z.object({
   locationId: z.string().uuid().optional(),
   periodName: z.string().optional(),
   locationRoomNumber: z.string().optional(),
+
+  // ACAD-3.B09. `staff` is derived from primaryTeacherId / coTeacherIds on
+  // classrooms saved before positions existed; `meetings` is empty there and
+  // `classPeriodId` means every school day (see sectionMeetings).
+  meetings: z.array(sectionMeetingSchema),
+  meetingsBeginDate: dateSchema.optional(),
+  staff: z.array(sectionStaffAssignmentSchema),
+  staffHistory: z.array(sectionStaffHistorySchema).optional(),
+  meetingHistory: z.array(sectionMeetingHistorySchema).optional(),
+  educationalEnvironment: educationalEnvironmentSchema.optional(),
+  instructionLanguage: instructionLanguageSchema.optional(),
 
   // Enrollment
   maxEnrollment: z.number().int(),
