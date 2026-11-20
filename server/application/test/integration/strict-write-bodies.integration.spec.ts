@@ -21,6 +21,7 @@ import { IdentityClientService } from '../../microservices/academics/src/common/
 import { AcademicAuditService } from '../../microservices/academics/src/common/services/academic-audit.service';
 import { CoursesController } from '../../microservices/academics/src/courses/courses.controller';
 import { CoursesService } from '../../microservices/academics/src/courses/courses.service';
+import { CourseRulesService } from '../../microservices/academics/src/courses/course-rules.service';
 import { createCourseEntity, createSectionEntity } from '../../microservices/academics/src/common/entities/course.entity';
 import { GSIKeyBuilder } from '../../microservices/academics/src/common/entities/base.entity';
 import { createCoreTable, deleteCoreTable, documentClient, localDynamoDB, uniqueTableName } from './core/tables';
@@ -64,6 +65,7 @@ describe('strict write bodies and audited course activation (DynamoDB Local, ACA
       controllers: [CoursesController],
       providers: [
         CoursesService,
+        CourseRulesService,
         AcademicAuditService,
         { provide: DynamoDBClientService, useValue: ddb },
         { provide: AcademicsEventsService, useValue: { publishCourseUpdated: async () => undefined, publishCourseDeleted: async () => undefined } },

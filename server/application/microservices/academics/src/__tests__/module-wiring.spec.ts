@@ -31,6 +31,7 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
 import { ExamsModule } from '../exams/exams.module';
 import { ResultsModule } from '../results/results.module';
 import { CoursesModule } from '../courses/courses.module';
+import { CourseRulesService } from '../courses/course-rules.service';
 import { GradesModule } from '../grades/grades.module';
 import { EnrollmentModule } from '../enrollment/enrollment.module';
 import { AttendanceModule } from '../attendance/attendance.module';
@@ -105,6 +106,15 @@ describe('Academic audit writer wiring (ACAD-1.B13)', () => {
 
   it('CoursesModule injects it (course activation is audited, ACAD-1.B07)', () => {
     expect(getModuleProviders(CoursesModule)).toContain(AcademicAuditService);
+  });
+});
+
+describe('Course rules wiring (ACAD-2.B02)', () => {
+  it('CoursesModule provides CourseRulesService and its IdentityClientService dependency', () => {
+    const providers = getModuleProviders(CoursesModule);
+    expect(providers).toContain(CourseRulesService);
+    expect(providers).toContain(IdentityClientService);
+    expect(providers).toContain(DynamoDBClientService);
   });
 });
 

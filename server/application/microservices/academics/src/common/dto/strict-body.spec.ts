@@ -33,6 +33,16 @@ describe('unknownFields (ACAD-1.B07)', () => {
   it('flags a field the schema omitted (non-writable)', () => {
     expect(unknownFields(schema, { either: 'x' })).toEqual(['either']);
   });
+
+  it('judges a discriminated union by the option its discriminator names (ACAD-2.B02)', () => {
+    const union = z.discriminatedUnion('mode', [
+      z.object({ mode: z.literal('create'), course: z.object({ name: z.string() }) }),
+      z.object({ mode: z.literal('update'), id: z.string(), course: z.object({ name: z.string() }) }),
+    ]);
+    expect(unknownFields(union, { mode: 'create', course: { name: 'n', extra: 1 }, id: 'x' })).toEqual(['course.extra', 'id']);
+    expect(unknownFields(union, { mode: 'update', id: 'x', course: { name: 'n' } })).toEqual([]);
+    expect(unknownFields(union, { mode: 'other', anything: 1 })).toEqual([]);
+  });
 });
 
 describe('StrictBodyInterceptor (acadStrictDtos)', () => {
