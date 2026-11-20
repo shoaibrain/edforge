@@ -41,6 +41,8 @@ export function courseEntityToDto(entity: Course): CourseResponseDto {
     typicalDuration: entity.typicalDuration,
     periodsPerWeek: entity.periodsPerWeek,
     isActive: entity.isActive,
+    archived: entity.archived === true,
+    ...(entity.archived === true && entity.archivedAt && { archivedAt: entity.archivedAt }),
     academicYearId: entity.academicYearId,
     standards: entity.standards,
     textbooks: entity.textbooks,

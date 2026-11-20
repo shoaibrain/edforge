@@ -24,7 +24,7 @@ import {
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { decodeKey } from '@app/common-utils';
+import { decodeKey, flag } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
@@ -241,6 +241,8 @@ export class CoursesService {
       gradeLevel?: string;
       academicSubject?: string;
       curriculumRef?: string;
+      /** ACAD-2.B07: archived courses are left out unless asked for. */
+      archived?: 'true' | 'any';
     },
   ): Promise<PaginatedResult<CourseResponseDto>> {
     this.logger.debug(`listCourses: entry, schoolId=${schoolId}, limit=${limit}, hasCursor=${!!cursor}, hasFilters=${!!filters}`);
@@ -269,6 +271,14 @@ export class CoursesService {
     if (filters?.isActive !== undefined) {
       filterParts.push('isActive = :isActive');
       expressionValues[':isActive'] = filters.isActive;
+    }
+
+    if (filters?.archived === 'true') {
+      filterParts.push('archived = :archived');
+      expressionValues[':archived'] = true;
+    } else if (filters?.archived !== 'any') {
+      filterParts.push('(attribute_not_exists(archived) OR archived = :archived)');
+      expressionValues[':archived'] = false;
     }
 
     if (filters?.searchTerm) {
@@ -450,16 +460,33 @@ export class CoursesService {
       expressionValues[':gsi1sk'] = `COURSE#${departmentId}#${dto.courseName.toUpperCase()}`;
     }
 
+    const transitions: CourseTransition[] = [];
     const activation = dto.isActive !== undefined && dto.isActive !== (existing.isActive !== false);
     if (activation) {
       if (dto.isActive === false) await this.assertNoActiveSections(context, schoolId, courseId);
       updateParts.push('isActive = :isActive');
       expressionValues[':isActive'] = dto.isActive;
+      transitions.push(activationTransition(existing, dto.isActive === true));
+    }
+
+    const archiving = dto.archived !== undefined && dto.archived !== (existing.archived === true);
+    if (archiving) {
+      await this.assertArchiveEnabled(courseId);
+      if (dto.archived) await this.assertNoActiveSections(context, schoolId, courseId);
+      updateParts.push('archived = :archived', 'archivedAt = :archivedAt', 'archivedBy = :archivedBy');
+      expressionValues[':archived'] = dto.archived;
+      expressionValues[':archivedAt'] = dto.archived ? now : null;
+      expressionValues[':archivedBy'] = dto.archived ? context.userId : null;
+      transitions.push({
+        action: dto.archived ? 'COURSE_ARCHIVED' : 'COURSE_UNARCHIVED',
+        before: { archived: existing.archived === true },
+        after: { archived: dto.archived === true },
+      });
     }
 
     const names = Object.keys(expressionNames).length > 0 ? expressionNames : undefined;
-    const updated = activation
-      ? await this.commitActivation(client, context, existing, dto.isActive === true, {
+    const updated = transitions.length > 0
+      ? await this.commitAudited(client, context, existing, transitions, {
         UpdateExpression: `SET ${updateParts.join(', ')}`,
         ExpressionAttributeValues: expressionValues,
         ExpressionAttributeNames: names,
@@ -526,7 +553,7 @@ export class CoursesService {
 
     await this.assertNoActiveSections(context, schoolId, courseId);
     if (existing.isActive !== false) {
-      await this.commitActivation(client, context, existing, false, {
+      await this.commitAudited(client, context, existing, [activationTransition(existing, false)], {
         UpdateExpression: 'SET isActive = :isActive, updatedAt = :updatedAt, updatedBy = :updatedBy, version = version + :inc',
         ExpressionAttributeValues: {
           ':isActive': false,
@@ -563,28 +590,41 @@ export class CoursesService {
   }
 
   /**
-   * ACAD-1.B07 (#1254.1) — activation and deactivation write the course and
-   * its academic audit row in one transaction (ACAD-1.B13). A changed version
-   * is a 409, and nothing is written.
+   * ACAD-2.B07 (#1254.4, POL-A6 recommended default) — archiving is a
+   * separate state from inactive and test records. Until the decision is
+   * signed and `acadCourseArchive` is on, no course can change it.
    */
-  private async commitActivation(
+  private async assertArchiveEnabled(courseId: string): Promise<void> {
+    if ((await flag('academics', 'acadCourseArchive')) === 'on') return;
+    this.logger.warn(`updateCourse: archive change refused, acadCourseArchive off, courseId=${courseId}`);
+    throw new BadRequestException({
+      code: 'COURSE_ARCHIVE_NOT_ENABLED',
+      message: 'Archiving courses is not enabled yet.',
+    });
+  }
+
+  /**
+   * ACAD-1.B07 (#1254.1), ACAD-2.B07 (#1254.4) — activation, deactivation,
+   * archive and unarchive write the course and one academic audit row per
+   * transition in one transaction (ACAD-1.B13). A changed version is a 409,
+   * and nothing is written.
+   */
+  private async commitAudited(
     client: DynamoDBDocumentClient,
     context: RequestContext,
     existing: Course,
-    isActive: boolean,
+    transitions: CourseTransition[],
     update: { UpdateExpression: string; ExpressionAttributeValues: Record<string, unknown>; ExpressionAttributeNames?: Record<string, string>; ConditionExpression: string },
   ): Promise<Course> {
     const entityKey = EntityKeyBuilder.course(existing.schoolId, existing.courseId);
     try {
       await this.audit.commit(client, context, [{
         Update: { TableName: this.dynamoDBClient.getTableName(), Key: { tenantId: context.tenantId, entityKey }, ...update },
-      }], [{
+      }], transitions.map((t) => ({
         schoolId: existing.schoolId,
-        action: isActive ? 'COURSE_ACTIVATED' : 'COURSE_DEACTIVATED',
         target: { type: 'COURSE', id: existing.courseId },
-        before: { isActive: existing.isActive !== false },
-        after: { isActive },
-      }]);
+        ...t,
+      })));
     } catch (error) {
       const cancelled = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
       if (cancelled.name === 'TransactionCanceledException' && cancelled.CancellationReasons?.[0]?.Code === 'ConditionalCheckFailed') {
@@ -711,4 +751,18 @@ export class CoursesService {
 
 function withWarnings(course: CourseResponseDto, warnings: CourseRuleIssue[]): CourseWriteResponseDto {
   return warnings.length > 0 ? { ...course, warnings } : course;
+}
+
+interface CourseTransition {
+  action: 'COURSE_ACTIVATED' | 'COURSE_DEACTIVATED' | 'COURSE_ARCHIVED' | 'COURSE_UNARCHIVED';
+  before: Record<string, unknown>;
+  after: Record<string, unknown>;
+}
+
+function activationTransition(existing: Course, isActive: boolean): CourseTransition {
+  return {
+    action: isActive ? 'COURSE_ACTIVATED' : 'COURSE_DEACTIVATED',
+    before: { isActive: existing.isActive !== false },
+    after: { isActive },
+  };
 }

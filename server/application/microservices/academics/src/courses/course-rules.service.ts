@@ -490,7 +490,7 @@ export class CourseRulesService {
     const self = input.existing?.courseId;
     const courses = await this.schoolCourses(run, client, context, input.schoolId);
     const matches = courses
-      .filter((c) => c.isActive !== false && c.courseId !== self)
+      .filter((c) => c.isActive !== false && c.archived !== true && c.courseId !== self)
       .filter((c) => normalizeCourseName(c.courseName) === target)
       .filter((c) => (c.gradeLevels ?? []).some((g) => isGradeInList(g, grades)))
       .map((c) => ({

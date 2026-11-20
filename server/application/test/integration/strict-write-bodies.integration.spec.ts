@@ -121,18 +121,18 @@ describe('strict write bodies and audited course activation (DynamoDB Local, ACA
   it('off: an unknown field is dropped as before and the rest saves', async () => {
     const row = course();
     await seed(row);
-    await patch(row.courseId, { courseName: 'Physics', archived: true }).expect(200);
+    await patch(row.courseId, { courseName: 'Physics', isTestRecord: true }).expect(200);
     const saved = await read(row.courseId);
     expect(saved).toMatchObject({ courseName: 'Physics', version: 2 });
-    expect(saved.archived).toBeUndefined();
+    expect(saved.isTestRecord).toBeUndefined();
   });
 
   it('enforce: a mixed valid and unknown body is refused whole and the record is untouched', async () => {
     mode('enforce');
     const row = course();
     await seed(row);
-    const res = await patch(row.courseId, { courseName: 'Physics', isActive: false, archived: true }).expect(400);
-    expect(res.body).toMatchObject({ code: 'UNKNOWN_FIELDS', meta: { fields: [{ field: 'archived' }] } });
+    const res = await patch(row.courseId, { courseName: 'Physics', isActive: false, isTestRecord: true }).expect(400);
+    expect(res.body).toMatchObject({ code: 'UNKNOWN_FIELDS', meta: { fields: [{ field: 'isTestRecord' }] } });
     expect(await read(row.courseId)).toMatchObject({ courseName: 'Science', isActive: true, version: 1 });
     expect(await audits(row.courseId)).toHaveLength(0);
   });

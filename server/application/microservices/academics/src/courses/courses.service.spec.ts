@@ -429,10 +429,23 @@ describe('CoursesService', () => {
         expect.any(String),
         'COURSE#',
         'begins_with',
-        undefined,
-        undefined,
+        '(attribute_not_exists(archived) OR archived = :archived)',
+        { ':archived': false },
         undefined,
       );
+    });
+
+    it('leaves archived courses out by default, and lists only them or both on request (ACAD-2.B07)', async () => {
+      mockDynamoDBClient.queryGSIFilled.mockResolvedValue({ items: [], hasMore: false });
+      const filterOf = (n: number) => [mockDynamoDBClient.queryGSIFilled.mock.calls[n][5], mockDynamoDBClient.queryGSIFilled.mock.calls[n][6]];
+
+      await service.listCourses('school-001', mockContext, 50, undefined, { isActive: true });
+      await service.listCourses('school-001', mockContext, 50, undefined, { archived: 'true' });
+      await service.listCourses('school-001', mockContext, 50, undefined, { archived: 'any' });
+
+      expect(filterOf(0)).toEqual(['isActive = :isActive AND (attribute_not_exists(archived) OR archived = :archived)', { ':isActive': true, ':archived': false }]);
+      expect(filterOf(1)).toEqual(['archived = :archived', { ':archived': true }]);
+      expect(filterOf(2)).toEqual([undefined, undefined]);
     });
 
     it('does NOT recompute total on a subsequent page (cursor present)', async () => {
@@ -597,6 +610,63 @@ describe('CoursesService', () => {
       const result = await service.updateCourse('course-001', 'school-001', { description: 'New' }, mockContext);
 
       expect(result).not.toHaveProperty('warnings');
+    });
+
+    describe('archive (ACAD-2.B07, acadCourseArchive)', () => {
+      const archiveOn = () => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadCourseRules: 'enforce', acadCourseArchive: 'on' } }); };
+
+      it('refuses an archive change while the flag is off, before writing', async () => {
+        mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourseEntity());
+        await expect(service.updateCourse('course-001', 'school-001', { archived: true }, mockContext))
+          .rejects.toMatchObject({ response: { code: 'COURSE_ARCHIVE_NOT_ENABLED' } });
+        expect(mockAudit.commit).not.toHaveBeenCalled();
+        expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
+      });
+
+      it('lets a PATCH that keeps the archived state through while the flag is off', async () => {
+        mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourseEntity());
+        mockDynamoDBClient.updateItem.mockResolvedValue(makeMockCourseEntity({ version: 2 }));
+        await expect(service.updateCourse('course-001', 'school-001', { archived: false, courseName: 'X' }, mockContext)).resolves.toBeDefined();
+        expect(mockAudit.commit).not.toHaveBeenCalled();
+      });
+
+      it('archives with its audit row in one transaction and keeps isActive', async () => {
+        archiveOn();
+        mockDynamoDBClient.getItem
+          .mockResolvedValueOnce(makeMockCourseEntity())
+          .mockResolvedValueOnce(makeMockCourseEntity({ archived: true, archivedAt: '2026-11-20T00:00:00.000Z', version: 2 }));
+
+        const result = await service.updateCourse('course-001', 'school-001', { archived: true }, mockContext);
+
+        const [, , items, events] = mockAudit.commit.mock.calls[0];
+        expect(items[0].Update.UpdateExpression).toContain('archived = :archived');
+        expect(items[0].Update.UpdateExpression).not.toContain('isActive');
+        expect(items[0].Update.ExpressionAttributeValues).toMatchObject({ ':archived': true, ':archivedBy': 'admin-user-001' });
+        expect(events).toEqual([expect.objectContaining({ action: 'COURSE_ARCHIVED', before: { archived: false }, after: { archived: true }, target: { type: 'COURSE', id: 'course-001' } })]);
+        expect(result).toMatchObject({ archived: true, isActive: true, archivedAt: '2026-11-20T00:00:00.000Z' });
+      });
+
+      it('refuses archiving while active sections exist', async () => {
+        archiveOn();
+        mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourseEntity());
+        mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [{ sectionId: 's-1' }], hasMore: false });
+        await expect(service.updateCourse('course-001', 'school-001', { archived: true }, mockContext))
+          .rejects.toMatchObject({ response: { code: 'COURSE_HAS_ACTIVE_SECTIONS', meta: { sectionCount: 1 } } });
+        expect(mockAudit.commit).not.toHaveBeenCalled();
+      });
+
+      it('unarchives and reactivates in one transaction with one audit row each', async () => {
+        archiveOn();
+        mockDynamoDBClient.getItem
+          .mockResolvedValueOnce(makeMockCourseEntity({ archived: true, isActive: false }))
+          .mockResolvedValueOnce(makeMockCourseEntity({ archived: false, version: 2 }));
+
+        await service.updateCourse('course-001', 'school-001', { archived: false, isActive: true }, mockContext);
+
+        expect(mockAudit.commit).toHaveBeenCalledTimes(1);
+        expect(mockAudit.commit.mock.calls[0][3].map((e: { action: string }) => e.action)).toEqual(['COURSE_ACTIVATED', 'COURSE_UNARCHIVED']);
+        expect(mockAudit.commit.mock.calls[0][2][0].Update.ExpressionAttributeValues).toMatchObject({ ':archived': false, ':archivedAt': null });
+      });
     });
 
     it('PATCH sets the requirement (ACAD-2.B05)', async () => {

@@ -103,7 +103,7 @@ describe('the UI\'s write bodies pass validation and strict fields (ACAD-1.B07)'
   });
 
   it('an immutable or unknown course field is reported', () => {
-    expect(unknownFields(updateCourseSchema, { courseCode: 'X', archived: true })).toEqual(['courseCode', 'archived']);
+    expect(unknownFields(updateCourseSchema, { courseCode: 'X', isTestRecord: true })).toEqual(['courseCode', 'isTestRecord']);
   });
 
   it('a classwork PATCH naming type is reported: the type is fixed at create', () => {

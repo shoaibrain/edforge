@@ -245,6 +245,8 @@ export const updateCourseSchema = createCourseSchema.partial().omit({
 }).extend({
   /** ACAD-1.B07 (#1254.1): activate or deactivate the course; audited. */
   isActive: z.boolean().optional(),
+  /** ACAD-2.B07 (#1254.4): archive or unarchive the course; audited. */
+  archived: z.boolean().optional(),
 });
 
 export type UpdateCourseDto = z.infer<typeof updateCourseSchema>;
@@ -301,6 +303,9 @@ export const courseResponseSchema = z.object({
 
   // Status
   isActive: z.boolean(),
+  /** ACAD-2.B07: separate from isActive; archived courses are left out of lists by default. */
+  archived: z.boolean(),
+  archivedAt: isoDateSchema.optional(),
   academicYearId: z.string().uuid().optional(),
 
   // Standards
@@ -337,6 +342,8 @@ export const courseFilterSchema = z.object({
   creditType: creditTypeSchema.optional(),
   gradeLevel: z.string().max(10).optional(),
   isActive: z.boolean().optional(),
+  /** ACAD-2.B07: `true` lists only archived courses, `any` both; absent leaves them out. */
+  archived: z.enum(['true', 'any']).optional(),
   academicYearId: z.string().uuid().optional(),
   searchTerm: z.string().max(100).optional(),
   // Sprint A.2.1 — filter by curriculum-specific descriptors.

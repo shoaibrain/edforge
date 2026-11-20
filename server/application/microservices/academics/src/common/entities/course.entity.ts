@@ -74,6 +74,10 @@ export interface Course extends BaseEntity {
   courseType: 'required' | 'elective' | 'enrichment' | 'remedial' | 'honors' | 'ap' | 'ib' | 'dual_enrollment' | 'vocational';
   /** ACAD-2.B05 (#1254.2); rows saved before it derive it on read. */
   requirement?: CourseRequirement;
+  /** ACAD-2.B07 (#1254.4): closed to future use, history kept; separate from isActive. */
+  archived?: boolean;
+  archivedAt?: string | null;
+  archivedBy?: string | null;
   
   // Prerequisites
   prerequisites?: string[];  // Course IDs
