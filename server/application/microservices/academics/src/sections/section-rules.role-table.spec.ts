@@ -60,3 +60,19 @@ describe('move needs scheduling:edit, like enroll (ACAD-3.B03)', () => {
     });
   });
 });
+
+describe('close and reopen need scheduling:delete, like deactivating a classroom (ACAD-3.B06)', () => {
+  it.each([
+    ['POST /academics/sections/:id/close', SectionsController.prototype.closeSection],
+    ['POST /academics/sections/:id/reopen', SectionsController.prototype.reopenSection],
+  ] as const)('%s', async (_route, handler) => {
+    const route = (h: (...args: never[]) => unknown) => ({ controller: SectionsController, handler: h, params: { id: SECTION }, query: { schoolId: SCHOOL } });
+    const result = await roleTable(createAccessHarness({ service: 'academics' }), route(handler), async () => undefined);
+    expect(result).toEqual(await roleTable(createAccessHarness({ service: 'academics' }), route(SectionsController.prototype.deleteSection), async () => undefined));
+    expect(result).toEqual({
+      TenantAdmin: 'allow', Principal: 'allow', VicePrincipal: 403, Teacher: 403,
+      Accountant: 403, Staff: 403, Counselor: 403, Nurse: 403, Parent: 403, Student: 403,
+      NoRole: 403, InactiveRole: 403, ExpiredRole: 403, OtherSchoolRole: 403,
+    });
+  });
+});

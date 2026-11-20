@@ -7,13 +7,16 @@
 import {
   batchEnrollStudentsInSectionSchema,
   checkSectionRequestSchema,
+  closeSectionSchema,
   createSectionSchema,
   dropStudentFromSectionSchema,
   enrollStudentInSectionSchema,
   moveStudentBetweenSectionsSchema,
+  reopenSectionSchema,
   updateSectionSchema,
   type CheckSectionRequestDto,
   type CheckSectionResponseDto,
+  type CloseSectionResponseDto,
   type SectionAvailabilityResponseDto,
   type SectionBatchEnrollResponseDto,
   type SectionIdentifierAvailabilityResponseDto,
@@ -54,6 +57,8 @@ import {
 } from '@aibrains/shared-types';
 import {
   BatchEnrollStudentsInSectionDtoZ,
+  CloseSectionDtoZ,
+  ReopenSectionDtoZ,
   DropStudentFromSectionDtoZ,
   MoveStudentBetweenSectionsDtoZ,
   CreateSectionDtoZ,
@@ -63,6 +68,7 @@ import {
   SectionIdentifierAvailabilityQueryDtoZ,
 } from '../common/dto/zod-dtos';
 import { SectionRulesService } from './section-rules.service';
+import { SectionLifecycleService } from './section-lifecycle.service';
 import { RequestContext } from '../common/entities';
 
 interface SectionListResponseDto {
@@ -81,6 +87,7 @@ export class SectionsController {
     private readonly sectionsService: SectionsService,
     private readonly enrollmentService: SectionEnrollmentService,
     private readonly sectionRules: SectionRulesService,
+    private readonly lifecycle: SectionLifecycleService,
   ) {}
 
   /**
@@ -121,6 +128,7 @@ export class SectionsController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
     @Query('search') search?: string,
+    @Query('status') status?: string,
   ): Promise<SectionListResponseDto> {
     this.logger.log(`GET /academics/sections — schoolId=${schoolId} courseId=${courseId || '[none]'} teacherId=${teacherId || '[none]'} academicYearId=${academicYearId || '[none]'} isActive=${isActive || '[none]'} limit=${limit || '50'} cursor=${cursor ? '[provided]' : '[none]'}`);
     const context = this.buildContext(tenant, req);
@@ -136,6 +144,7 @@ export class SectionsController {
         academicYearId,
         isActive: isActive !== undefined ? isActive === 'true' : undefined,
         search,
+        status: status === 'open' || status === 'closed' ? status : undefined,
       },
     );
 
@@ -272,6 +281,46 @@ export class SectionsController {
     this.logger.log(`DELETE /academics/sections/${sectionId} — schoolId=${schoolId}`);
     const context = this.buildContext(tenant, req);
     return this.sectionsService.deleteSection(sectionId, schoolId, context);
+  }
+
+  /**
+   * Close a classroom: move listed students, end the rest, mark it closed (ACAD-3.B06).
+   * POST /academics/sections/:id/close?schoolId=xxx
+   */
+  @Post(':id/close')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'delete' })
+  @StrictBody(closeSectionSchema, 'sections.close')
+  async closeSection(
+    @Param('id') sectionId: string,
+    @Query('schoolId') schoolId: string,
+    @Body() dto: CloseSectionDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<CloseSectionResponseDto> {
+    this.logger.log(`POST /academics/sections/${sectionId}/close — schoolId=${schoolId} reason=${dto.reason} moves=${dto.moves?.length ?? 0}`);
+    return this.lifecycle.close(sectionId, schoolId, dto, this.buildContext(tenant, req));
+  }
+
+  /**
+   * Reopen a closed classroom; ended memberships stay ended (ACAD-3.B06).
+   * POST /academics/sections/:id/reopen?schoolId=xxx
+   */
+  @Post(':id/reopen')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'delete' })
+  @StrictBody(reopenSectionSchema, 'sections.reopen')
+  async reopenSection(
+    @Param('id') sectionId: string,
+    @Query('schoolId') schoolId: string,
+    @Body() dto: ReopenSectionDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<SectionResponseDto> {
+    this.logger.log(`POST /academics/sections/${sectionId}/reopen — schoolId=${schoolId}`);
+    return this.lifecycle.reopen(sectionId, schoolId, dto, this.buildContext(tenant, req));
   }
 
   // ------------------------------------------

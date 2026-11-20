@@ -7,7 +7,7 @@
 import type { ZodTypeAny } from 'zod';
 import {
   bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkSectionAttendanceSchema, createClassworkItemSchema,
-  checkSectionRequestSchema, createClassworkTopicSchema, dropStudentFromSectionSchema, createCourseSchema, createGradingPolicySchema, createSectionSchema, recordAssignmentGradeSchema,
+  checkSectionRequestSchema, closeSectionSchema, createClassworkTopicSchema, dropStudentFromSectionSchema, createCourseSchema, createGradingPolicySchema, createSectionSchema, recordAssignmentGradeSchema,
   reorderClassworkItemsSchema, updateClassworkItemSchema, updateClassworkTopicSchema, updateCourseSchema, updateGradingPolicySchema,
   updateSectionAttendanceSchema, updateSectionSchema,
 } from '@aibrains/shared-types';
@@ -126,6 +126,13 @@ describe('the UI\'s write bodies pass validation and strict fields (ACAD-1.B07)'
       expect(unknownFields(dropStudentFromSectionSchema, body)).toEqual([]);
     }
     expect(dropStudentFromSectionSchema.safeParse({ reason: 'dropped' }).success).toBe(false);
+  });
+
+  it('the close page body is accepted (ACAD-3.B06; CloseClassroomPage.tsx: date, reason, move target or end here)', () => {
+    const body = { endDate: '2026-11-20', reason: 'end_of_year', moves: [{ studentIds: [STUDENT], toSectionId: SECTION }] };
+    expect(closeSectionSchema.safeParse(body).success).toBe(true);
+    expect(unknownFields(closeSectionSchema, body)).toEqual([]);
+    expect(closeSectionSchema.parse({ reason: 'merged' }).endRemaining).toBe(true);
   });
 
   it('an immutable or unknown course field is reported', () => {

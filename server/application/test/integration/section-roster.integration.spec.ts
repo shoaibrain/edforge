@@ -24,6 +24,7 @@ import { SectionsController } from '../../microservices/academics/src/sections/s
 import { SectionsService } from '../../microservices/academics/src/sections/sections.service';
 import { SectionEnrollmentService } from '../../microservices/academics/src/sections/section-enrollment.service';
 import { SectionRulesService } from '../../microservices/academics/src/sections/section-rules.service';
+import { SectionLifecycleService } from '../../microservices/academics/src/sections/section-lifecycle.service';
 import { createCourseEntity, createSectionEntity } from '../../microservices/academics/src/common/entities/course.entity';
 import { EntityKeyBuilder } from '../../microservices/academics/src/common/entities/base.entity';
 import { createCoreTable, deleteCoreTable, documentClient, localDynamoDB, uniqueTableName } from './core/tables';
@@ -86,7 +87,7 @@ describe('classroom roster writes (DynamoDB Local, ACAD-3)', () => {
     const module = await Test.createTestingModule({
       controllers: [SectionsController],
       providers: [
-        SectionsService, SectionRulesService, SectionEnrollmentService, AcademicAuditService,
+        SectionsService, SectionRulesService, SectionEnrollmentService, SectionLifecycleService, AcademicAuditService,
         { provide: DynamoDBClientService, useValue: ddb },
         { provide: AcademicsEventsService, useValue: {} },
         { provide: IdentityClientService, useValue: identity },
@@ -202,6 +203,39 @@ describe('classroom roster writes (DynamoDB Local, ACAD-3)', () => {
       expect(res.body.code).toBe('SECTION_STUDENT_ALREADY_ENROLLED');
       expect([await enrolled(sciA.sectionId), await enrolled(sciB.sectionId)]).toEqual(before);
       expect(await association(sciA.sectionId, students[0])).toMatchObject({ isActive: true });
+    });
+  });
+  describe('close and reopen (ACAD-3.B06)', () => {
+    it('moves the listed students, ends the rest, closes with audit rows, and lists it as Closed', async () => {
+      const [stayed, moving] = [students[0], students[1]];
+      const b = await enrolled(sciB.sectionId);
+      const res = await http().post(`/academics/sections/${sciA.sectionId}/close`).query({ schoolId })
+        .send({ reason: 'merged', note: 'Merged into B', moves: [{ studentIds: [moving], toSectionId: sciB.sectionId }] }).expect(200);
+      expect(res.body).toMatchObject({ moved: 1, ended: 1, section: { status: 'closed', closeReason: 'merged', currentEnrollment: 0 } });
+      expect(await association(sciB.sectionId, moving)).toMatchObject({ isActive: true });
+      expect(await association(sciA.sectionId, stayed)).toMatchObject({ isActive: false, dropReason: 'section_closed' });
+      expect(await enrolled(sciB.sectionId)).toBe(b + 1);
+      const actions = (await audits()).map((a) => a.action);
+      expect(actions.filter((a) => a === 'SECTION_CLOSED')).toHaveLength(1);
+      const closed = await http().get('/academics/sections').query({ schoolId, status: 'closed' }).expect(200);
+      expect(closed.body.items.map((x: { sectionId: string }) => x.sectionId)).toEqual([sciA.sectionId]);
+      const open = await http().get('/academics/sections').query({ schoolId, status: 'open' }).expect(200);
+      expect(open.body.items.map((x: { sectionId: string }) => x.sectionId)).not.toContain(sciA.sectionId);
+    });
+
+    it('a second close keeps the first one and has nothing left to do', async () => {
+      const res = await http().post(`/academics/sections/${sciA.sectionId}/close`).query({ schoolId }).send({ reason: 'other' }).expect(200);
+      expect(res.body).toMatchObject({ moved: 0, ended: 0, section: { closeReason: 'merged' } });
+      expect((await audits()).filter((a) => a.action === 'SECTION_CLOSED')).toHaveLength(1);
+    });
+
+    it('reopens with an audit row; ended memberships stay ended', async () => {
+      const res = await http().post(`/academics/sections/${sciA.sectionId}/reopen`).query({ schoolId }).send({}).expect(200);
+      expect(res.body).toMatchObject({ status: 'open' });
+      expect(res.body.closeReason).toBeUndefined();
+      expect(await association(sciA.sectionId, students[0])).toMatchObject({ isActive: false });
+      expect((await audits()).filter((a) => a.action === 'SECTION_REOPENED')).toHaveLength(1);
+      await http().post(`/academics/sections/${sciA.sectionId}/reopen`).query({ schoolId }).send({}).expect(409);
     });
   });
 });
