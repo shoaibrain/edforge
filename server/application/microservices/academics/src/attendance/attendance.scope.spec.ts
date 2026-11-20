@@ -46,7 +46,7 @@ describe('SectionAttendanceService.getStudentSectionAttendance — scope (CORE-2
       resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: 'school-1', role: 'Accountant' }),
       checkStudentInScope: jest.fn().mockResolvedValue(false),
     };
-    const svc = new SectionAttendanceService(ddb as never, {} as never, {} as never, dataScope as never, {} as never);
+    const svc = new SectionAttendanceService(ddb as never, {} as never, {} as never, dataScope as never, {} as never, {} as never);
     await expect(svc.getStudentSectionAttendance('student-1', ctx, undefined, undefined, undefined, 'school-1')).resolves.toEqual([]);
     expect(dataScope.checkStudentInScope).toHaveBeenCalledWith(expect.anything(), 'student-1', ctx);
   });

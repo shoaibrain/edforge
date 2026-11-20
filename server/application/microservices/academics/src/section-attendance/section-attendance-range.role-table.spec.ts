@@ -24,7 +24,7 @@ function build() {
   const h = createAccessHarness({ service: 'academics' });
   jest.spyOn(h.identityClient, 'getOwnStaffId').mockResolvedValue({ staffId: 'staff-teacher', failed: false });
   const table = new EmptyTable();
-  const service = new SectionAttendanceService(table as never, noop as never, h.identityClient, new DataScopeService(h.identityClient, table as never), noop as never);
+  const service = new SectionAttendanceService(table as never, noop as never, h.identityClient, new DataScopeService(h.identityClient, table as never), noop as never, {} as never);
   return { h, controller: new SectionAttendanceController(service) };
 }
 

@@ -80,7 +80,7 @@ function build(mode: string) {
   const dataScope = new DataScopeService(h.identityClient, table as never);
   const classwork = new ClassworkController(new ClassworkService(table as never, noop as never, dataScope));
   const attendance = new SectionAttendanceController(
-    new SectionAttendanceService(table as never, noop as never, h.identityClient, dataScope, noop as never),
+    new SectionAttendanceService(table as never, noop as never, h.identityClient, dataScope, noop as never, {} as never),
   );
   return { h, table, classwork, attendance };
 }

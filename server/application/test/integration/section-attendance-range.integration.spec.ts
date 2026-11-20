@@ -64,7 +64,7 @@ describe('section attendance for a date range (DynamoDB Local, ACAD-4.B02)', () 
   const service = (studentIds?: string[]) => new SectionAttendanceService(ddb, noop as never, noop as never, {
     resolveScope: async () => (studentIds ? { type: 'section', schoolId, sectionIds: [sectionId], studentIds } : { type: 'school', schoolId }),
     isStudentInScope: (scope: { type: string; studentIds?: string[] }, id: string) => scope.type === 'school' || !!scope.studentIds?.includes(id),
-  } as never, noop as never);
+  } as never, noop as never, {} as never);
 
   it('groups every record of the classroom by date, reading past the first page, dates with records only', async () => {
     const result = await service().getSectionAttendanceRange({ sectionId, schoolId, from: '2026-11-17', to: '2026-11-20' }, ctx);
