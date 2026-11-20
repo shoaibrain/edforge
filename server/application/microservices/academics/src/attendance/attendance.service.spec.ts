@@ -1,3 +1,4 @@
+import { attendanceCountingPolicySchema } from '@aibrains/shared-types';
 /**
  * Unit spec for attendance.service.ts — pilot greenlight C2 PR-B.
  *
@@ -19,7 +20,7 @@ import {
   enumerateDatesUTC,
   midpointDateUTC,
   dayBeforeUTC,
-  countAttendingAbsent,
+  weighSchoolDays,
   computeRecentVsBaselineTrend,
   computeStudentTrendFromRecords,
   formatAttendanceCoverageMetric,
@@ -369,37 +370,28 @@ describe('midpointDateUTC + dayBeforeUTC', () => {
   });
 });
 
-describe('countAttendingAbsent', () => {
-  const r = (status: SchoolAttendance['status']) =>
-    ({ status } as SchoolAttendance);
+describe('weighSchoolDays (ACAD-1.B10: the school counting policy)', () => {
+  const r = (status: SchoolAttendance['status']) => ({ status } as SchoolAttendance);
 
-  it('treats present+late+tardy+half_day+remote as attending', () => {
-    const recs = [
-      r('present'),
-      r('late'),
-      r('tardy'),
-      r('half_day'),
-      r('remote'),
-    ];
-    expect(countAttendingAbsent(recs)).toEqual({ attending: 5, absent: 0 });
+  it('counts the attending categories, a half day as half, and caps the rate at 100', () => {
+    expect(weighSchoolDays([r('present'), r('late'), r('tardy'), r('remote'), r('half_day')]))
+      .toEqual({ attended: 4.5, absent: 0, recorded: 5, rate: 90 });
   });
 
-  it('treats absent as absent', () => {
-    expect(countAttendingAbsent([r('absent'), r('absent')])).toEqual({
-      attending: 0,
-      absent: 2,
-    });
+  it('an excused day reduces the rate by default and counts present when the policy says so', () => {
+    const recs = [r('present'), r('excused'), r('absent')];
+    expect(weighSchoolDays(recs)).toEqual({ attended: 1, absent: 1, recorded: 3, rate: 33.3 });
+    const presentForRate = attendanceCountingPolicySchema.parse({ excusedTreatment: 'present_for_rate' });
+    expect(weighSchoolDays(recs, presentForRate)).toMatchObject({ attended: 2, rate: 66.7 });
   });
 
-  it('excludes excused from both counts (matches old per-record switch)', () => {
-    expect(countAttendingAbsent([r('present'), r('excused'), r('absent')])).toEqual({
-      attending: 1,
-      absent: 1,
-    });
+  it('follows a school that counts early departure as attended', () => {
+    const policy = attendanceCountingPolicySchema.parse({ attendingCategories: ['present', 'early_departure'] });
+    expect(weighSchoolDays([r('early_departure'), r('late')], policy)).toMatchObject({ attended: 1, rate: 50 });
   });
 
   it('handles empty input', () => {
-    expect(countAttendingAbsent([])).toEqual({ attending: 0, absent: 0 });
+    expect(weighSchoolDays([])).toEqual({ attended: 0, absent: 0, recorded: 0, rate: 0 });
   });
 });
 
