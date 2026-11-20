@@ -9,7 +9,7 @@ import {
   bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkUnfinalizeParamsSchema, updateAssessmentSchema, bulkSectionAttendanceSchema, createClassworkItemSchema,
   checkSectionRequestSchema, closeSectionSchema, createClassworkTopicSchema, dropStudentFromSectionSchema, createCourseSchema, createGradingPolicySchema, createSectionSchema, recordAssignmentGradeSchema,
   reorderClassworkItemsSchema, updateClassworkItemSchema, updateClassworkTopicSchema, updateCourseSchema, updateGradingPolicySchema,
-  updateSectionAttendanceSchema, updateSectionSchema, studentDuplicateCheckSchema, reEnrollStudentSchema, admissionSchema, studentMergeSchema,
+  updateSectionAttendanceSchema, updateSectionSchema, studentDuplicateCheckSchema, reEnrollStudentSchema, admissionSchema, studentMergeSchema, createStudentSchema, updateStudentSchema, createEnrollmentSchema,
 } from '@aibrains/shared-types';
 import { unknownFields } from './strict-body';
 
@@ -95,6 +95,15 @@ const UI_PAYLOADS: Array<[string, ZodTypeAny, unknown]> = [
     family: { familyId: STAFF, relationshipNote: 'sibling' },
   }],
   ['POST students/:id/merge (StudentQuickLook.tsx Merge, edforge#1258)', studentMergeSchema, { schoolId: SCHOOL, duplicateStudentId: STUDENT, reason: 'Registered twice', dryRun: true }],
+  ['POST students with boarding, transport and parents (AddStudentPage.tsx, edforge#1260)', createStudentSchema, {
+    schoolId: SCHOOL, firstName: 'Asha', lastName: 'Rai', dateOfBirth: '2016-03-04', gender: 'female', currentGradeLevel: '3',
+    residency: 'boarder', transportRouteId: 'Route 3', fatherName: 'Hari Rai', motherName: 'Sita Rai', previousSchool: 'Shanti School',
+  }],
+  ['PATCH students/:id boarding, transport and parents (edforge#1260)', updateStudentSchema, { residency: 'day_scholar', transportRouteId: 'Route 1', fatherName: 'Hari Rai', motherName: 'Sita Rai' }],
+  ['POST enrollments transfer-in with lastGradePassed (edforge#1260)', createEnrollmentSchema, {
+    studentId: STUDENT, schoolId: SCHOOL, academicYearId: '6b9c3d5e-7f80-4192-a3b4-d5e6f7a8b9c0', gradeLevel: '4', enrollmentType: 'transfer', enrollmentDate: '2026-05-01',
+    previousSchoolName: 'Shanti School', lastGradePassed: '3',
+  }],
   ['POST students/check-duplicate (useStudents.ts:333)', studentDuplicateCheckSchema, { firstName: 'Priya', lastName: 'Adhikari', dateOfBirth: '2015-02-03', schoolId: SCHOOL }],
   ['POST students/check-duplicate with guardian phones (ACAD-5.B05)', studentDuplicateCheckSchema, { firstName: 'Priya', lastName: 'Adhikari', dateOfBirth: '2015-02-03', schoolId: SCHOOL, guardianPhones: ['+977 980-123-4567'] }],
 ];

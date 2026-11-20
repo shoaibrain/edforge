@@ -383,6 +383,8 @@ export const createEnrollmentSchema = z.object({
   previousSchoolName: z.string().max(200).optional(),
   previousSchoolAddress: z.string().max(500).optional(),
   transferReason: z.string().max(500).optional(),
+  /** ACAD-5.B10 (#1260.4) — the last grade passed at the previous school; a transfer-in only. */
+  lastGradePassed: z.string().min(1).max(10).optional(),
   
   // Section
   sectionId: z.string().uuid().optional(),
@@ -459,6 +461,7 @@ export const enrollmentResponseSchema = z.object({
   previousSchoolName: z.string().optional(),
   previousSchoolAddress: z.string().optional(),
   transferReason: z.string().optional(),
+  lastGradePassed: z.string().optional(),
   
   sectionId: z.string().uuid().optional(),
 

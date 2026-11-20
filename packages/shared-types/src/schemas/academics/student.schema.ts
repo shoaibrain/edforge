@@ -230,6 +230,11 @@ export type StudentContactInfoDto = z.infer<typeof studentContactInfoSchema>;
 // Create Student Schema
 // ============================================
 
+/** ACAD-5.B10 — whether the student lives at the school (boarder) or goes home each day. */
+export const STUDENT_RESIDENCIES = ['day_scholar', 'boarder'] as const;
+export const studentResidencySchema = z.enum(STUDENT_RESIDENCIES);
+export type StudentResidency = z.infer<typeof studentResidencySchema>;
+
 export const createStudentSchema = z.object({
   // Basic Info
   firstName: z.string().min(2).max(50),
@@ -300,6 +305,14 @@ export const createStudentSchema = z.object({
   // Enrollment
   enrollmentDate: dateSchema.optional(),
   previousSchool: z.string().max(200).optional(),
+
+  // ACAD-5.B10 (#1260.2, .3) — what a front desk records and official
+  // returns ask for. `residency` is boarding, not Ed-Fi ResidencyStatus (on
+  // the enrollment); the transport route is free text until routes exist.
+  residency: studentResidencySchema.optional(),
+  transportRouteId: z.string().min(1).max(100).optional(),
+  fatherName: z.string().min(1).max(200).optional(),
+  motherName: z.string().min(1).max(200).optional(),
 
   // Notes
   notes: z.string().max(2000).optional(),
@@ -382,6 +395,12 @@ export const studentResponseSchema = z.object({
   // Enrollment
   enrollmentDate: dateSchema.optional(),
   previousSchool: z.string().optional(),
+
+  // ACAD-5.B10
+  residency: studentResidencySchema.optional(),
+  transportRouteId: z.string().optional(),
+  fatherName: z.string().optional(),
+  motherName: z.string().optional(),
 
   /** CORE-11.B06 — whether the student has a portal login. No account id is exposed. */
   hasLogin: z.boolean().optional(),

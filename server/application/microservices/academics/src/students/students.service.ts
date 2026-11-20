@@ -402,6 +402,10 @@ export class StudentsService {
         homeLanguage: entityData.homeLanguage,
         countryOfBirth: entityData.countryOfBirth,
         previousSchool: entityData.previousSchool,
+        residency: entityData.residency,
+        transportRouteId: entityData.transportRouteId,
+        fatherName: entityData.fatherName,
+        motherName: entityData.motherName,
         notes: entityData.notes,
         // Sprint D0a.4 — Ed-Fi descriptor fields (pass-through from the
         // CreateStudentDto built by the IEMIS transformer in D0a.2). The

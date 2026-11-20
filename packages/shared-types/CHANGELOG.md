@@ -28,6 +28,10 @@ Consumers on `^0.112.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-5.B06)
 - `schemas/academics/student.schema`: `studentMergeSchema` and `studentMergeResultSchema` for `POST /academics/students/:id/merge`, and `studentResponseSchema.mergedIntoStudentId`.
 
+### Added (ACAD-5.B10)
+- `schemas/academics/student.schema`: `residency` (`STUDENT_RESIDENCIES` = `day_scholar | boarder`), `transportRouteId` (free text), `fatherName` and `motherName` on create, update (partial) and the response.
+- `schemas/enrollment/enrollment.schema`: `lastGradePassed` on `createEnrollmentSchema` (a transfer-in only) and the enrollment response.
+
 ## [0.112.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.111.0` must bump: a caret on 0.x does not cross minors.
