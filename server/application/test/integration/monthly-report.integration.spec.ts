@@ -3,6 +3,9 @@
  * DynamoDB Local. Kartik 2083 runs 2026-10-17 to 2026-11-15, across two
  * Gregorian months; 700 students fill more than one page per date. Records
  * outside the BS month are not counted, and every student's day is.
+ * ACAD-7.B02: the denominator is the calendar's instructional days from each
+ * student's entry date; a test record has no row; a register classroom that
+ * recorded nobody on a school day is listed.
  */
 import 'reflect-metadata';
 import { randomUUID } from 'crypto';
@@ -41,10 +44,27 @@ describe('monthly report by school-calendar month (DynamoDB Local, ACAD-7.B06)',
     await createCoreTable(raw, table);
     process.env.TABLE_NAME = table;
     for (const level of ['log', 'debug', 'warn'] as const) jest.spyOn(Logger.prototype, level).mockImplementation(() => {});
-    await putAll(Array.from({ length: 700 }, (_, n) => createEnrollmentEntity(tenantId, randomUUID(), id(n), schoolId, yearId, {
-      gradeLevel: n % 2 ? 'LKG' : '5', status: 'enrolled', entryDate: '2026-04-14', enrollmentDate: '2026-04-14', startDate: '2026-04-14',
-      createdAt: 'x', updatedAt: 'x', createdBy: 's', updatedBy: 's', version: 1,
-    } as any) as unknown as Record<string, unknown>));
+    await putAll(Array.from({ length: 700 }, (_, n) => {
+      const entryDate = n === 5 ? '2026-11-01' : '2026-04-14';
+      return createEnrollmentEntity(tenantId, randomUUID(), id(n), schoolId, yearId, {
+        gradeLevel: n % 2 ? 'LKG' : '5', status: 'enrolled', entryDate, enrollmentDate: entryDate, startDate: entryDate,
+        ...(n === 6 && { isTestRecord: true }),
+        createdAt: 'x', updatedAt: 'x', createdBy: 's', updatedBy: 's', version: 1,
+      } as any) as unknown as Record<string, unknown>;
+    }));
+    // One register classroom with students, recorded on every school day of Kartik but 2026-11-10.
+    const sectionId = 'cccccccc-0000-4000-8000-000000000001';
+    await putAll([
+      { tenantId, entityKey: `SECTION#${schoolId}#${sectionId}`, entityType: 'SECTION', sectionId, schoolId, academicYearId: yearId, isActive: true,
+        currentEnrollment: 30, classPeriodId: 'dddddddd-0000-4000-8000-000000000001', gsi1pk: `TENANT#${tenantId}#SCHOOL#${schoolId}`, gsi1sk: `SECTION#${sectionId}` },
+      ...Array.from({ length: 30 }, (_, n) => {
+        const date = new Date(Date.parse('2026-10-17T00:00:00Z') + n * 86_400_000).toISOString().slice(0, 10);
+        return { date, weekday: new Date(`${date}T00:00:00Z`).getUTCDay() };
+      }).filter((d) => d.weekday !== 6 && d.date !== '2026-11-10').map(({ date }) => ({
+        tenantId, entityKey: `SEC_ATTEND#${date}#${sectionId}#${id(0)}`, entityType: 'SECTION_ATTENDANCE', sectionId, studentId: id(0), schoolId, date,
+        gsi3pk: `TENANT#${tenantId}#SCHOOL#${schoolId}#DATE#${date}`, gsi3sk: `SEC_ATTEND#${sectionId}#${id(0)}`,
+      })),
+    ]);
     // Inside Kartik: 2026-10-17 (its first day) and 2026-11-15 (its last); outside: 10-16 and 11-16.
     const inside = ['2026-10-17', '2026-11-15'];
     await putAll(inside.flatMap((date) => Array.from({ length: 700 }, (_, n) => day(n, date, n === 3 && date === '2026-11-15' ? 'absent' : 'present'))));
@@ -58,7 +78,7 @@ describe('monthly report by school-calendar month (DynamoDB Local, ACAD-7.B06)',
       getSchoolConfiguration: async () => ({ schoolDays: [0, 1, 2, 3, 4, 5] }),
       listCalendarDates: async () => ({ items: [], hasMore: false }),
     } as any, { getArchetype: async () => 'PABSON' } as any);
-    const scope = { resolveScope: async () => ({ type: 'school' }), filterByStudentScope: (_s: unknown, rows: unknown[]) => rows } as any;
+    const scope = { resolveScope: async () => ({ type: 'school' }), isSectionInScope: () => true, filterByStudentScope: (_s: unknown, rows: unknown[]) => rows } as any;
     report = new MonthlyReportService(ddb, scope, calendar);
   });
 
@@ -74,14 +94,26 @@ describe('monthly report by school-calendar month (DynamoDB Local, ACAD-7.B06)',
 
   it('counts exactly the BS month, every page of every date, with the school grade', async () => {
     const out = await report.report(schoolId, { academicYearId: yearId, calendarMonth: '2083-07' }, ctx);
-    expect(out).toMatchObject({ calendarSystem: 'bikram_sambat', calendarMonth: '2083-07', startDate: '2026-10-17', endDate: '2026-11-15', rowCount: 700 });
+    expect(out).toMatchObject({ calendarSystem: 'bikram_sambat', calendarMonth: '2083-07', startDate: '2026-10-17', endDate: '2026-11-15', rowCount: 699 });
     const three = out.rows.find((r) => r.studentId === id(3));
-    expect(three).toEqual({ studentId: id(3), studentName: 'Student 3', gradeLevel: 'LKG', presentDays: 1, absentDays: 1, excusedDays: 0, totalSchoolDays: 2 });
+    expect(three).toEqual({ studentId: id(3), studentName: 'Student 3', gradeLevel: 'LKG', presentDays: 1, absentDays: 1, excusedDays: 0, totalSchoolDays: 2, schoolDays: 25 });
     expect(out.rows.every((r) => r.totalSchoolDays === 2)).toBe(true);
   });
 
-  it('an empty Gregorian-adjacent month has no rows', async () => {
-    const out = await report.report(schoolId, { academicYearId: yearId, calendarMonth: '2083-09' }, ctx);
-    expect(out.rowCount).toBe(0);
+  it('ACAD-7.B02: calendar school days from the entry date, no test record, and the classroom day that was not recorded', async () => {
+    const out = await report.report(schoolId, { academicYearId: yearId, calendarMonth: '2083-07' }, ctx);
+    // Kartik 2083: 30 days, 5 Saturdays off in a Sun–Fri week.
+    expect(out).toMatchObject({ schoolDays: 25, throughDate: '2026-11-15', excludedTestRecords: 1 });
+    expect(out.rows.find((r) => r.studentId === id(5))?.schoolDays).toBe(13);
+    expect(out.rows.find((r) => r.studentId === id(6))).toBeUndefined();
+    expect(out.missingClassroomDays).toEqual([{ date: '2026-11-10', sectionIds: ['cccccccc-0000-4000-8000-000000000001'] }]);
+  });
+
+  it('an earlier month lists every member, with its own denominator', async () => {
+    const out = await report.report(schoolId, { academicYearId: yearId, calendarMonth: '2083-06' }, ctx);
+    // Student 5 joins in Kartik: a stray Ashwin record (2026-10-16) is shown, over no school days of theirs.
+    expect(out.rows.filter((r) => [id(5), id(6)].includes(r.studentId)).map((r) => [r.studentId, r.schoolDays, r.absentDays])).toEqual([[id(5), 0, 1]]);
+    expect(out.rowCount).toBe(699);
+    expect(out.rows.filter((r) => r.studentId !== id(5)).every((r) => r.schoolDays === out.schoolDays)).toBe(true);
   });
 });

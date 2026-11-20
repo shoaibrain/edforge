@@ -1,13 +1,17 @@
 import { BadRequestException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { decodeKey, queryEveryPage } from '@app/common-utils';
+import { decodeKey, flag, queryEveryPage } from '@app/common-utils';
 import type { MonthlyAttendanceReportResponseDto, MonthlyAttendanceReportRowDto } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
-import { DataScopeService } from '../common/services/data-scope.service';
+import { DataScopeService, type DataScope } from '../common/services/data-scope.service';
+import { meetsOn, registerDue } from '../common/school-calendar';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
 import { GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { Enrollment } from '../common/entities/enrollment.entity';
 import type { SchoolAttendance } from '../common/entities/school-attendance.entity';
+import type { SectionAttendance } from '../common/entities/section-attendance.entity';
+import type { CourseSection } from '../common/entities/course.entity';
+import type { SchoolCalendarDay } from '@aibrains/shared-types';
 
 const DATE_READ_BATCH = 10;
 
@@ -16,6 +20,13 @@ const DATE_READ_BATCH = 10;
  * calendar month, under a route that names no reporting body. A read: the
  * month's school-day records and the year's enrollments, every page; a date
  * that cannot be read fails the report instead of shortening it.
+ *
+ * ACAD-7.B02 (#1250.2) — every student who belonged to the school during the
+ * month has a row, and `schoolDays` is the calendar's instructional days from
+ * their entry date to their exit date (through today for the current month),
+ * not the days someone recorded. Test records (ACAD-5.B07) are left out.
+ * `missingClassroomDays` lists the classrooms due to register (POL-A5, see
+ * registerDue) that recorded nobody on an instructional day.
  */
 @Injectable()
 export class MonthlyReportService {
@@ -34,25 +45,52 @@ export class MonthlyReportService {
   ): Promise<MonthlyAttendanceReportResponseDto> {
     if (!query.calendarMonth) throw new BadRequestException({ code: 'INVALID_CALENDAR_MONTH', message: 'calendarMonth is required (YYYY-MM in the school calendar).', meta: {} });
     const calendar = await this.schoolCalendar.range(schoolId, { academicYearId: query.academicYearId, calendarMonth: query.calendarMonth }, context);
+    const today = new Date().toISOString().slice(0, 10);
+    const throughDate = calendar.endDate < today ? calendar.endDate : today;
+    const elapsed = calendar.days.filter((d) => d.date <= throughDate);
+    const instructional = elapsed.filter((d) => d.isInstructionalDay);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const [enrollments, records, scope] = await Promise.all([
       this.yearEnrollments(client, context, schoolId, calendar.academicYearId),
       this.schoolDayRecords(client, context, schoolId, calendar.days.map((d) => d.date)),
       this.dataScopeService.resolveScope(context.userId, schoolId, context),
     ]);
+    const missingClassroomDays = await this.missingClassroomDays(client, context, schoolId, calendar.academicYearId, instructional, calendar.schoolWeek, scope);
 
+    const span = (e: Enrollment) => ({
+      from: (e.entryDate || e.enrollmentDate || '').slice(0, 10) || calendar.startDate,
+      to: (e.exitWithdrawDate || e.withdrawalDate || '').slice(0, 10) || '9999-12-31',
+    });
+    const overlaps = (e: Enrollment) => span(e).from <= calendar.endDate && span(e).to >= calendar.startDate;
+    const testStudents = new Set(enrollments.filter((e) => e.isTestRecord && overlaps(e)).map((e) => e.studentId));
     const grade = new Map<string, string>();
-    for (const e of enrollments) if (e.gradeLevel && !grade.has(e.studentId)) grade.set(e.studentId, e.gradeLevel);
+    const spans = new Map<string, Array<{ from: string; to: string }>>();
+    const members = new Set<string>();
+    for (const e of enrollments) {
+      if (e.isTestRecord) continue;
+      if (e.gradeLevel && !grade.has(e.studentId)) grade.set(e.studentId, e.gradeLevel);
+      spans.set(e.studentId, [...(spans.get(e.studentId) ?? []), span(e)]);
+      if (overlaps(e)) members.add(e.studentId);
+    }
+    const blank = (studentId: string): MonthlyAttendanceReportRowDto => ({ studentId, presentDays: 0, absentDays: 0, excusedDays: 0, totalSchoolDays: 0, schoolDays: 0 });
     const byStudent = new Map<string, MonthlyAttendanceReportRowDto>();
+    for (const studentId of members) byStudent.set(studentId, blank(studentId));
+    for (const e of enrollments) if (e.studentName && byStudent.has(e.studentId)) byStudent.get(e.studentId)!.studentName = e.studentName;
     for (const r of records) {
       if (r.academicYearId && r.academicYearId !== calendar.academicYearId) continue;
-      const row = byStudent.get(r.studentId) ?? { studentId: r.studentId, presentDays: 0, absentDays: 0, excusedDays: 0, totalSchoolDays: 0 };
+      if (testStudents.has(r.studentId) && !members.has(r.studentId)) continue;
+      const row = byStudent.get(r.studentId) ?? blank(r.studentId);
       if (r.studentName) row.studentName = r.studentName;
       if (r.status === 'absent') row.absentDays++;
       else if (r.status === 'excused') row.excusedDays++;
       else row.presentDays++;
       row.totalSchoolDays++;
       byStudent.set(r.studentId, row);
+    }
+    for (const row of byStudent.values()) {
+      // A recorded student with no association of this year is counted over the whole month.
+      const own = spans.get(row.studentId);
+      row.schoolDays = instructional.filter((d) => !own || own.some((s) => s.from <= d.date && d.date <= s.to)).length;
     }
     const rows = this.dataScopeService.filterByStudentScope(scope, [...byStudent.values()])
       .map((r) => ({ ...r, ...(grade.has(r.studentId) && { gradeLevel: grade.get(r.studentId) }) }));
@@ -65,9 +103,79 @@ export class MonthlyReportService {
       startDate: calendar.startDate,
       endDate: calendar.endDate,
       generatedAt: new Date().toISOString(),
+      throughDate,
+      schoolDays: instructional.length,
+      missingClassroomDays,
+      excludedTestRecords: testStudents.size,
       rowCount: rows.length,
       rows,
     };
+  }
+
+  /**
+   * Instructional days on which a classroom due to register recorded nobody.
+   * Due: an active classroom of the year with students that meets that day;
+   * under `acadRegisterSections` (POL-A5 recommended default) only the
+   * designated register classrooms, or all when the school designated none.
+   */
+  private async missingClassroomDays(
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+    schoolId: string,
+    academicYearId: string,
+    days: SchoolCalendarDay[],
+    schoolWeek: number[],
+    scope: DataScope,
+  ): Promise<Array<{ date: string; sectionIds: string[] }>> {
+    if (days.length === 0) return [];
+    const sections = (await queryEveryPage<CourseSection>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<CourseSection>(
+        client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), 'SECTION#', 'begins_with',
+        'entityType = :entityType AND isActive = :isActive AND academicYearId = :yearId',
+        { ':entityType': 'SECTION', ':isActive': true, ':yearId': academicYearId }, undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    })).filter((s) => (s.currentEnrollment ?? 0) > 0 && this.dataScopeService.isSectionInScope(scope, s.sectionId));
+    if (sections.length === 0) return [];
+    const policy = ['on', 'enforce'].includes((await flag('academics', 'acadRegisterSections')) ?? 'off');
+    const recorded = await this.sectionsRecorded(client, context, schoolId, days.map((d) => d.date));
+    const out: Array<{ date: string; sectionIds: string[] }> = [];
+    for (const day of days) {
+      const meeting = sections.map((s) => ({ s, meetsToday: meetsOn(s, day.date, schoolWeek, true) }));
+      const due = policy
+        ? registerDue(meeting.map((m) => ({ keepsDailyRegister: m.s.keepsDailyRegister, meetsToday: m.meetsToday })))
+        : meeting.map((m) => m.meetsToday !== false);
+      const missing = meeting.filter((m, i) => due[i] && !recorded.get(day.date)?.has(m.s.sectionId)).map((m) => m.s.sectionId).sort();
+      if (missing.length) out.push({ date: day.date, sectionIds: missing });
+    }
+    return out;
+  }
+
+  /** The classrooms with any section attendance record, per date (every page). */
+  private async sectionsRecorded(client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, dates: string[]): Promise<Map<string, Set<string>>> {
+    const out = new Map<string, Set<string>>();
+    const unreadable: string[] = [];
+    for (let i = 0; i < dates.length; i += DATE_READ_BATCH) {
+      await Promise.all(dates.slice(i, i + DATE_READ_BATCH).map(async (date) => {
+        try {
+          const rows = await queryEveryPage<SectionAttendance>(async (startKey, limit) => {
+            const page = await this.dynamoDBClient.queryGSI<SectionAttendance>(
+              client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SEC_ATTEND#', 'begins_with',
+              undefined, undefined, undefined, limit, true, startKey,
+            );
+            return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+          });
+          out.set(date, new Set(rows.map((r) => r.sectionId)));
+        } catch (err) {
+          this.logger.warn(`monthly report: classroom read failed for ${date}: ${(err as Error).message}`);
+          unreadable.push(date);
+        }
+      }));
+    }
+    if (unreadable.length) {
+      throw new ServiceUnavailableException({ code: 'MONTHLY_REPORT_INCOMPLETE', message: 'Some days of the month could not be read. Retry.', meta: { dates: unreadable.sort() } });
+    }
+    return out;
   }
 
   private yearEnrollments(client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, academicYearId: string): Promise<Enrollment[]> {
