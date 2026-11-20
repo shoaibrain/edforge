@@ -14,7 +14,10 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
+import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { queryEveryPage } from '../common/services/query-pages';
+import { claimSingleHolder } from '../common/services/single-holder';
 import {
   BellSchedule,
   BellScheduleKeyBuilder,
@@ -96,11 +99,6 @@ export class BellScheduleService {
       }
     }
 
-    // If setting as default, unset any existing default
-    if (createDto.isDefault) {
-      await this.unsetCurrentDefault(schoolId, context);
-    }
-
     // Calculate instructional time from periods
     const totalInstructionalTime =
       createDto.totalInstructionalTime ??
@@ -131,7 +129,13 @@ export class BellScheduleService {
       },
     );
 
-    await this.dynamoDBClient.putItem(client, entity);
+    if (entity.isDefault) {
+      await this.claimDefault(client, schoolId, entity.entityKey, context, {
+        Put: { TableName: this.dynamoDBClient.getTableName(), Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' },
+      });
+    } else {
+      await this.dynamoDBClient.putItem(client, entity);
+    }
 
     this.logger.log(
       `BellSchedule created: ${entity.bellScheduleName} (${bellScheduleId}) for school ${schoolId}`,
@@ -284,9 +288,8 @@ export class BellScheduleService {
       }
     }
 
-    // If setting as default, unset current default first
     if (updateDto.isDefault === true && !entity.isDefault) {
-      await this.unsetCurrentDefault(schoolId, context);
+      await this.claimDefault(client, schoolId, entity.entityKey, context, this.setDefaultItem(entity.entityKey, context));
     }
 
     const updates: string[] = [];
@@ -340,9 +343,9 @@ export class BellScheduleService {
       updates.push('endDate = :endDate');
       values[':endDate'] = updateDto.endDate;
     }
-    if (updateDto.isDefault !== undefined) {
+    if (updateDto.isDefault === false) {
       updates.push('isDefault = :isDefault');
-      values[':isDefault'] = updateDto.isDefault;
+      values[':isDefault'] = false;
     }
     if (updateDto.isActive !== undefined) {
       updates.push('isActive = :isActive');
@@ -355,7 +358,7 @@ export class BellScheduleService {
     }
 
     if (updates.length === 0) {
-      return this.toResponse(entity);
+      return this.toResponse(updateDto.isDefault === true ? { ...entity, isDefault: true } : entity);
     }
 
     updates.push('updatedAt = :updatedAt', 'updatedBy = :updatedBy');
@@ -441,21 +444,8 @@ export class BellScheduleService {
       throw new NotFoundException('Bell schedule not found');
     }
 
-    // Unset current default
-    await this.unsetCurrentDefault(schoolId, context);
-
-    // Set this schedule as default
-    const updated = await this.dynamoDBClient.updateItem<BellSchedule>(
-      client,
-      context.tenantId,
-      BellScheduleKeyBuilder.bellSchedule(schoolId, bellScheduleId),
-      'SET isDefault = :isDefault, updatedAt = :updatedAt, updatedBy = :updatedBy',
-      {
-        ':isDefault': true,
-        ':updatedAt': new Date().toISOString(),
-        ':updatedBy': context.userId,
-      },
-    );
+    await this.claimDefault(client, schoolId, entity.entityKey, context, this.setDefaultItem(entity.entityKey, context));
+    const updated = { ...entity, isDefault: true, updatedBy: context.userId };
 
     this.logger.log(`BellSchedule set as default: ${bellScheduleId} for school ${schoolId}`);
 
@@ -467,37 +457,42 @@ export class BellScheduleService {
   // ============================================
 
   /**
-   * Unset the current default bell schedule for a school.
-   * Note: Not atomic — acceptable for MVP single-admin usage.
+   * ACAD-7.B09 (#1292) — the school's single default schedule: every page of
+   * its schedules is checked and the previous default is cleared in the same
+   * transaction that sets the new one (see claimSingleHolder).
    */
-  private async unsetCurrentDefault(
+  private async claimDefault(
+    client: DynamoDBDocumentClient,
     schoolId: string,
+    targetKey: string,
     context: RequestContext,
+    setTarget: NonNullable<TransactWriteCommandInput['TransactItems']>[number],
   ): Promise<void> {
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const result = await this.dynamoDBClient.query<BellSchedule>(
-      client,
-      context.tenantId,
-      BellScheduleKeyBuilder.bellSchedulesPrefix(schoolId),
-      'entityType = :entityType',
-      { ':entityType': 'BELLSCHEDULE' },
-      undefined,
-      50,
-    );
+    await claimSingleHolder(this.dynamoDBClient, client, context.tenantId, {
+      lockKey: `SCHOOL#${schoolId}#HOLDER#BELL_DEFAULT`,
+      targetKey,
+      setTarget,
+      flagged: () => queryEveryPage<BellSchedule>(
+        this.dynamoDBClient, client, context.tenantId, BellScheduleKeyBuilder.bellSchedulesPrefix(schoolId),
+        'entityType = :entityType AND isDefault = :true', { ':entityType': 'BELLSCHEDULE', ':true': true },
+      ),
+      clear: {
+        UpdateExpression: 'SET isDefault = :false, updatedAt = :now',
+        ExpressionAttributeValues: { ':false': false, ':now': new Date().toISOString() },
+      },
+    });
+  }
 
-    const currentDefault = result.items.find((s) => s.isDefault);
-    if (currentDefault) {
-      await this.dynamoDBClient.updateItem<BellSchedule>(
-        client,
-        context.tenantId,
-        BellScheduleKeyBuilder.bellSchedule(schoolId, currentDefault.bellScheduleId),
-        'SET isDefault = :isDefault, updatedAt = :updatedAt',
-        {
-          ':isDefault': false,
-          ':updatedAt': new Date().toISOString(),
-        },
-      );
-    }
+  private setDefaultItem(entityKey: string, context: RequestContext): NonNullable<TransactWriteCommandInput['TransactItems']>[number] {
+    return {
+      Update: {
+        TableName: this.dynamoDBClient.getTableName(),
+        Key: { tenantId: context.tenantId, entityKey },
+        UpdateExpression: 'SET isDefault = :true, updatedAt = :now, updatedBy = :by',
+        ExpressionAttributeValues: { ':true': true, ':now': new Date().toISOString(), ':by': context.userId },
+        ConditionExpression: 'attribute_exists(entityKey)',
+      },
+    };
   }
 
   // ============================================
