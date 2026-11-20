@@ -1,12 +1,20 @@
 import { BadRequestException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { decodeKey, flag, queryEveryPage } from '@app/common-utils';
-import { getArchetypeDefaults, schoolGradeToCanonical, type MonthlyAttendanceReportResponseDto, type MonthlyAttendanceReportRowDto } from '@aibrains/shared-types';
+import {
+  getArchetypeDefaults,
+  monthlyAttendanceTemplateFor,
+  renderMonthlyAttendanceCsv,
+  schoolGradeToCanonical,
+  type MonthlyAttendanceReportResponseDto,
+  type MonthlyAttendanceReportRowDto,
+} from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService, type DataScope } from '../common/services/data-scope.service';
 import { meetsOn, registerDue } from '../common/school-calendar';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
 import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
+import { IdentityClientService } from '../common/services/identity-client.service';
 import { resolveArchetypeOrDegrade } from '../common/services/resolve-archetype';
 import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
@@ -35,6 +43,10 @@ const DATE_READ_BATCH = 10;
  * when missing, counted) and, when the archetype reports to a body, that
  * body's grade beside the school's own (schoolGradeToCanonical, applied only
  * here at the reporting boundary).
+ *
+ * ACAD-7.B04 (#1250.4) — `format=auto` adds the return in the template of the
+ * school's archetype (monthlyAttendanceTemplateFor); the caller never names a
+ * reporting body.
  */
 @Injectable()
 export class MonthlyReportService {
@@ -45,11 +57,12 @@ export class MonthlyReportService {
     private readonly dataScopeService: DataScopeService,
     private readonly schoolCalendar: SchoolCalendarService,
     private readonly tenantMetadataReader: TenantMetadataReaderService,
+    private readonly identityClient: IdentityClientService,
   ) {}
 
   async report(
     schoolId: string,
-    query: { academicYearId?: string; calendarMonth: string },
+    query: { academicYearId?: string; calendarMonth: string; format?: 'json' | 'auto' },
     context: RequestContext,
   ): Promise<MonthlyAttendanceReportResponseDto> {
     if (!query.calendarMonth) throw new BadRequestException({ code: 'INVALID_CALENDAR_MONTH', message: 'calendarMonth is required (YYYY-MM in the school calendar).', meta: {} });
@@ -103,10 +116,11 @@ export class MonthlyReportService {
       row.schoolDays = instructional.filter((d) => !own || own.some((s) => s.from <= d.date && d.date <= s.to)).length;
     }
     const scoped = this.dataScopeService.filterByStudentScope(scope, [...byStudent.values()]);
-    const [reportingIds, projectsGrades] = await Promise.all([
+    const [reportingIds, archetype] = await Promise.all([
       this.reportingIds(client, context.tenantId, scoped.map((r) => r.studentId)),
-      this.reportsToBody(context.tenantId),
+      resolveArchetypeOrDegrade(this.tenantMetadataReader, context.tenantId, this.logger, 'monthly report uses the generic layout without a reporting grade'),
     ]);
+    const projectsGrades = reportsToBody(archetype);
     const rows = scoped.map((r) => {
       const gradeLevel = grade.get(r.studentId);
       return {
@@ -117,6 +131,7 @@ export class MonthlyReportService {
       };
     });
     this.logger.log(`monthly report school=${schoolId} month=${query.calendarMonth} rows=${rows.length} records=${records.length}`);
+    const file = query.format === 'auto' ? await this.file(schoolId, archetype, query.calendarMonth, rows, context) : undefined;
     return {
       schoolId,
       academicYearId: calendar.academicYearId,
@@ -133,6 +148,7 @@ export class MonthlyReportService {
       reportingGradeUnmappedCount: rows.filter((r) => r.reportingGradeLevel === '').length,
       rowCount: rows.length,
       rows,
+      ...(file && { file }),
     };
   }
 
@@ -209,15 +225,18 @@ export class MonthlyReportService {
     return new Map(students.filter((s) => s.emisStudentId).map((s) => [s.studentId, s.emisStudentId as string]));
   }
 
-  /** The archetype has a reporting body (compliance forms), so rows carry its grade. */
-  private async reportsToBody(tenantId: string): Promise<boolean> {
-    const archetype = await resolveArchetypeOrDegrade(this.tenantMetadataReader, tenantId, this.logger, 'monthly report leaves out the reporting grade');
-    if (!archetype) return false;
-    try {
-      return getArchetypeDefaults(archetype).complianceForms.length > 0;
-    } catch {
-      return false;
-    }
+  private async file(schoolId: string, archetype: string | undefined, calendarMonth: string, rows: MonthlyAttendanceReportRowDto[], context: RequestContext) {
+    const template = monthlyAttendanceTemplateFor(archetype);
+    const needsCode = template.columns.some((c) => c.field === 'schoolReportingCode');
+    const school = needsCode
+      ? await this.identityClient.getSchool(schoolId, { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId } as RequestContext)
+      : undefined;
+    return {
+      templateId: template.templateId,
+      fileName: `attendance-${calendarMonth}.csv`,
+      contentType: 'text/csv' as const,
+      content: renderMonthlyAttendanceCsv(template, { calendarMonth, schoolReportingCode: school?.emisSchoolCode, rows }),
+    };
   }
 
   private yearEnrollments(client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, academicYearId: string): Promise<Enrollment[]> {
@@ -259,5 +278,15 @@ export class MonthlyReportService {
       });
     }
     return out;
+  }
+}
+
+/** The archetype has a reporting body (compliance forms), so rows carry its grade. */
+function reportsToBody(archetype: string | undefined): boolean {
+  if (!archetype) return false;
+  try {
+    return getArchetypeDefaults(archetype).complianceForms.length > 0;
+  } catch {
+    return false;
   }
 }

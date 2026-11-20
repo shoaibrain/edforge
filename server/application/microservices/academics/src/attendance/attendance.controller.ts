@@ -38,6 +38,7 @@ import {
   IemisAttendanceExportResponseDto,
   SchoolCalendarResponseDto,
   MonthlyAttendanceReportResponseDto,
+  monthlyReportFormatSchema,
   yearMonthSchema,
 } from '@aibrains/shared-types';
 import { RequestContext } from '../common/entities';
@@ -172,7 +173,8 @@ export class AttendanceController {
    * ACAD-7.B06 (#1250) — the monthly attendance report by school-calendar
    * month (`calendarMonth=2083-07` for a BS school), a read under a neutral
    * route. Same gate as the IEMIS export, whose callers keep working.
-   * GET /academics/attendance/monthly-report?schoolId=&academicYearId=&calendarMonth=
+   * `format=auto` adds the return in the archetype's template (ACAD-7.B04).
+   * GET /academics/attendance/monthly-report?schoolId=&academicYearId=&calendarMonth=&format=json|auto
    */
   @Get('monthly-report')
   @UseGuards(PermissionGuard)
@@ -183,10 +185,15 @@ export class AttendanceController {
     @Query('calendarMonth') calendarMonth: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
+    @Query('format') format?: string,
   ): Promise<MonthlyAttendanceReportResponseDto> {
     if (!schoolId) throw new BadRequestException('schoolId query parameter is required');
+    const parsedFormat = monthlyReportFormatSchema.safeParse(format ?? 'json');
+    if (!parsedFormat.success) {
+      throw new BadRequestException({ code: 'INVALID_REPORT_FORMAT', message: 'format is json or auto; the platform chooses the reporting template.', meta: { format } });
+    }
     this.logger.log(`GET /academics/attendance/monthly-report — schoolId=${schoolId} calendarMonth=${calendarMonth}`);
-    return this.monthlyReport.report(schoolId, { academicYearId: academicYearId || undefined, calendarMonth }, this.buildContext(tenant, req));
+    return this.monthlyReport.report(schoolId, { academicYearId: academicYearId || undefined, calendarMonth, format: parsedFormat.data }, this.buildContext(tenant, req));
   }
 
   /**
