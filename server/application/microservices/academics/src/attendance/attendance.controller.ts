@@ -404,7 +404,7 @@ export class AttendanceController {
 
   /**
    * Get students below attendance threshold
-   * GET /academics/attendance/alerts?schoolId=xxx&academicYearId=xxx&threshold=90&startDate=&endDate=
+   * GET /academics/attendance/alerts?schoolId=xxx&academicYearId=xxx&threshold=90&startDate=&endDate=&limit=20&cursor=
    * MUST be defined BEFORE :date/:studentId route
    */
   @Get('alerts')
@@ -416,10 +416,12 @@ export class AttendanceController {
     @Query('threshold') threshold: string,
     @Query('startDate') startDate: string,
     @Query('endDate') endDate: string,
+    @Query('limit') limit: string,
+    @Query('cursor') cursor: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<any> {
-    this.logger.log(`GET /academics/attendance/alerts — schoolId=${schoolId} academicYearId=${academicYearId} threshold=${threshold || '[policy]'} startDate=${startDate || '[none]'} endDate=${endDate || '[none]'}`);
+    this.logger.log(`GET /academics/attendance/alerts — schoolId=${schoolId} academicYearId=${academicYearId} threshold=${threshold || '[policy]'} startDate=${startDate || '[none]'} endDate=${endDate || '[none]'} limit=${limit || '20'} cursor=${cursor ? '[provided]' : '[none]'}`);
     const context = this.buildContext(tenant, req);
     return this.attendanceService.getAttendanceAlerts(
       schoolId,
@@ -428,6 +430,7 @@ export class AttendanceController {
       startDate,
       endDate,
       context,
+      { limit: Math.min(Math.max(parseInt(limit || '20', 10) || 20, 1), 200), offset: decodeOffset(cursor, 'offset') },
     );
   }
 
