@@ -4,7 +4,7 @@
  */
 import 'reflect-metadata';
 import type { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { GetCommand, PutCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { GetCommand, PutCommand, TransactWriteCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../../../microservices/identity/src/common/services/dynamodb-client.service';
 import { RoleSyncService } from '../../../microservices/identity/src/roles/role-sync.service';
 import { StaffAssignmentService } from '../../../microservices/identity/src/staff/staff-assignment.service';
@@ -29,6 +29,10 @@ describe('assignment rows are the source (CORE-13.B03, DynamoDB Local)', () => {
     process.env.TABLE_NAME = table;
     const ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(doc);
+    // transactWrite builds its own task-role client; route it to DynamoDB Local too.
+    jest.spyOn(ddb, 'transactWrite').mockImplementation(async (_client, items) => {
+      await doc.send(new TransactWriteCommand({ TransactItems: items }));
+    });
     assignments = new StaffAssignmentService(ddb, noop as never, new RoleSyncService(ddb), { emit: jest.fn() } as never);
     await doc.send(new PutCommand({ TableName: table, Item: {
       tenantId: T1, entityKey: 'STAFF#s1', entityType: 'STAFF', staffId: 's1', firstName: 'A', lastSurname: 'B',

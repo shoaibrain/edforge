@@ -2612,10 +2612,10 @@ export class StudentsService {
    * write is conditioned on the student version read, so repeating the call
    * is safe.
    *
-   * CORE-5.B13 (POL-08) — with `principalPortalGrant` on, a caller who is not
-   * TenantAdmin always provisions through the queue: the worker runs it on the
-   * signed job context, where a Principal of the school is allowed, instead
-   * of identity's TenantAdmin-only HTTP route.
+   * CORE-5.B13 (POL-08) — a caller who is not TenantAdmin always provisions
+   * through the queue: the worker runs it on the signed job context, where a
+   * Principal of the school is allowed, instead of identity's TenantAdmin-only
+   * HTTP route.
    */
   async repairGuardianLink(studentId: string, guardianId: string, context: RequestContext): Promise<GuardianLinkResultDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -2642,8 +2642,7 @@ export class StudentsService {
       return this.recordLinkFailure(client, context, student, index, 'ACCOUNT_DISABLED');
     }
 
-    const principalGrant = context.role !== 'TenantAdmin' && (await flag('academics', 'principalPortalGrant')) === 'on';
-    if (principalGrant || !found) {
+    if (context.role !== 'TenantAdmin' || !found) {
       const queued = await this.guardianProvisioning(studentId, schoolId, [{ ...guardian, userId: undefined, portalIntent: true }], context);
       if (queued?.length) {
         const guardians = [...student.guardians!];
