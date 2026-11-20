@@ -340,6 +340,35 @@ export class StudentsController {
   }
 
   /**
+   * ACAD-6.B09 (#1263.4) — the school's generic import jobs, newest first:
+   * GET /academics/students/import/jobs?schoolId=&since=&limit=&cursor=
+   * The register's list (`import/iemis/jobs`) in the same shape; row outcomes
+   * are read per job.
+   */
+  @Get('import/jobs')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async listGenericImportJobs(
+    @Query('schoolId') schoolId: string,
+    @Query('since') since: string | undefined,
+    @Query('limit') limitStr: string | undefined,
+    @Query('cursor') cursor: string | undefined,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<{ items: IemisImportJob[]; nextCursor?: string }> {
+    this.logger.log(`GET /academics/students/import/jobs — schoolId=${schoolId} since=${since ?? 'none'} limit=${limitStr ?? 'default'} cursor=${cursor ? 'set' : 'none'}`);
+    if (!schoolId) throw new BadRequestException('schoolId query parameter is required');
+    let limit: number | undefined;
+    if (limitStr !== undefined) {
+      const parsed = parseInt(limitStr, 10);
+      if (Number.isNaN(parsed) || parsed < 1) throw new BadRequestException('limit must be a positive integer');
+      limit = parsed;
+    }
+    const context = this.buildContext(tenant, req);
+    return this.iemisImportJobsService.list(schoolId, { since, limit, cursor }, { tenantId: context.tenantId, jwtToken: context.jwtToken }, 'generic');
+  }
+
+  /**
    * ACAD-6.B06 — a generic import job: GET /academics/students/import/jobs/:jobId?schoolId=
    * The frontend polls it until `status` is `succeeded` or `failed`; `rowOutcomes` then holds every row's outcome.
    */
