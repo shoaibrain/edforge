@@ -11,6 +11,8 @@ import { CoursesController } from './courses.controller';
 import { CourseOfferingController } from './course-offering.controller';
 import { CoursesService } from './courses.service';
 import { CourseRulesService } from './course-rules.service';
+import { GradeLevelRulesController } from './grade-level-rules.controller';
+import { GradeLevelRulesService } from './grade-level-rules.service';
 import { CourseOfferingService } from './course-offering.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -22,10 +24,11 @@ import { AuthModule } from '@app/auth';
 
 @Module({
   imports: [AuthModule, HttpClientModule],
-  controllers: [CoursesController, CourseOfferingController],
+  controllers: [CoursesController, CourseOfferingController, GradeLevelRulesController],
   providers: [
     CoursesService,
     CourseRulesService,
+    GradeLevelRulesService,
     CourseOfferingService,
     DynamoDBClientService,
     AcademicsEventsService,

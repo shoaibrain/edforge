@@ -15,6 +15,7 @@ export * from './grade.schema';
 export * from './assignment.schema';
 export * from './course.schema';
 export * from './course-rules.schema';
+export * from './grade-level-rules.schema';
 export * from './course-section.schema';
 export * from './course-offering.schema';
 export * from './grading-policy.schema';

@@ -189,6 +189,11 @@ export {
   ARCHETYPE_DEFAULTS_TABLE,
   getArchetypeDefaults,
 } from './archetype/archetype-defaults';
+export {
+  ARCHETYPE_CURRICULUM_TABLE,
+  getArchetypeCurriculum,
+  curriculumBandForGrade,
+} from './archetype/curriculum-config';
 
 // ============================================
 // Governance-body profile aggregator (Sprint GB0)

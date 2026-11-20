@@ -53,6 +53,8 @@ export type EntityType =
   | 'CLASSROOM'
   | 'STANDARD'
   | 'COURSE_OFFERING'
+  // ACAD-2.B08 — a school's settings over its archetype curriculum
+  | 'CURRICULUM_SETTINGS'
   | 'CLASSWORK'
   | 'CLASSWORK_TOPIC'
   | 'IEMIS_AUDIT_EVENT'

@@ -21,6 +21,10 @@ Consumers on `^0.109.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-2.B04)
 - `courseUsageQuerySchema`, `courseUsageItemSchema` and `courseUsageResponseSchema` for `GET /academics/courses/usage`: offerings, active sections, distinct teachers and enrolled students per course for an academic year (#1253.2).
 
+### Added (ACAD-2.B08)
+- `archetype/curriculum-config`: `ARCHETYPE_CURRICULUM_TABLE`, `getArchetypeCurriculum` and `curriculumBandForGrade` (ADR-10). PABSON carries the CDC NCF 2076 bands (pre-primary, 1–3, 4–8, 9–10, 11–12) with compulsory subjects by academic subject id, the Grades 9–10 optional group and the Grades 11–12 streams; GENERIC has empty defaults (#1256.1).
+- `schemas/academics/grade-level-rules.schema`: `archetypeCurriculumSchema` and its parts, `gradeLevelRulesQuerySchema`, `gradeLevelRulesResponseSchema`, `localSubjectReplacementSchema` and `setLocalSubjectReplacementSchema` for `GET /academics/grade-level-rules` and `PUT /academics/grade-level-rules/local-subject` (#1256.2).
+
 ## [0.109.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.108.0` must bump: a caret on 0.x does not cross minors.

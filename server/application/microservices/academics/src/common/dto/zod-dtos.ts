@@ -53,6 +53,8 @@ import {
   updateCourseSchema,
   courseCodeAvailabilityQuerySchema,
   courseUsageQuerySchema,
+  gradeLevelRulesQuerySchema,
+  setLocalSubjectReplacementSchema,
   courseFilterSchema,
 
   // Section schemas
@@ -318,6 +320,8 @@ export class UpdateCourseDtoZ extends createZodDto(updateCourseSchema) {}
 export class CourseFilterDtoZ extends createZodDto(courseFilterSchema) {}
 export class CourseCodeAvailabilityQueryDtoZ extends createZodDto(courseCodeAvailabilityQuerySchema) {}
 export class CourseUsageQueryDtoZ extends createZodDto(courseUsageQuerySchema) {}
+export class GradeLevelRulesQueryDtoZ extends createZodDto(gradeLevelRulesQuerySchema) {}
+export class SetLocalSubjectReplacementDtoZ extends createZodDto(setLocalSubjectReplacementSchema) {}
 
 // ============================================
 // Section DTOs

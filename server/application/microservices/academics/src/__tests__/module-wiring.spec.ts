@@ -32,6 +32,8 @@ import { ExamsModule } from '../exams/exams.module';
 import { ResultsModule } from '../results/results.module';
 import { CoursesModule } from '../courses/courses.module';
 import { CourseRulesService } from '../courses/course-rules.service';
+import { GradeLevelRulesService } from '../courses/grade-level-rules.service';
+import { GradeLevelRulesController } from '../courses/grade-level-rules.controller';
 import { GradesModule } from '../grades/grades.module';
 import { EnrollmentModule } from '../enrollment/enrollment.module';
 import { AttendanceModule } from '../attendance/attendance.module';
@@ -115,6 +117,11 @@ describe('Course rules wiring (ACAD-2.B02)', () => {
     expect(providers).toContain(CourseRulesService);
     expect(providers).toContain(IdentityClientService);
     expect(providers).toContain(DynamoDBClientService);
+  });
+
+  it('CoursesModule serves the grade-level rules with their audit writer (ACAD-2.B08)', () => {
+    expect(Reflect.getMetadata('controllers', CoursesModule)).toContain(GradeLevelRulesController);
+    expect(getModuleProviders(CoursesModule)).toEqual(expect.arrayContaining([GradeLevelRulesService, AcademicAuditService, DynamoDBClientService]));
   });
 
   it('CoursesModule provides AcademicAggregatesStaffOnlyGuard for the usage read (ACAD-2.B04)', () => {
