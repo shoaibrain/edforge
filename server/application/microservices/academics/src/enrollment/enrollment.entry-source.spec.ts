@@ -6,6 +6,7 @@
 import { EnrollmentService } from './enrollment.service';
 import { FinanceWebhooks } from './finance-webhooks';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 
 const TENANT = 'tenant-1';
 const FROM = 'school-from';
@@ -38,7 +39,7 @@ function harness(existing: Record<string, unknown> | null = null) {
   };
   const events = new Proxy({}, { get: (_t, p) => (p === 'then' ? undefined : jest.fn().mockResolvedValue(undefined)) });
   const http = { post: jest.fn().mockResolvedValue({}) };
-  const service = new EnrollmentService(ddb as any, http as any, dataScope as any, events as any, {} as any);
+  const service = new EnrollmentService(ddb as any, http as any, dataScope as any, events as any, {} as any, new AcademicAuditService(ddb as any));
   (service as any).identityClient = {
     getAcademicYears: jest.fn().mockResolvedValue([
       { yearId: YEAR, status: 'active', startDate: '2026-01-01', endDate: '2026-12-31' },

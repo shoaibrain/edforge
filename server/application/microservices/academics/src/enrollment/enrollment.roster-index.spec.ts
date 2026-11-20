@@ -6,6 +6,7 @@
  */
 import { EnrollmentService } from './enrollment.service';
 import { EntityKeyBuilder, GSIKeyBuilder } from '../common/entities/base.entity';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 
 const TENANT = 'tenant-1';
 const FROM = 'school-from';
@@ -40,7 +41,7 @@ function harness() {
     checkStudentInScope: jest.fn().mockResolvedValue(true),
   };
   const events = new Proxy({}, { get: (_t, p) => (p === 'then' ? undefined : jest.fn().mockResolvedValue(undefined)) });
-  const service = new EnrollmentService(ddb as any, {} as any, dataScope as any, events as any, {} as any);
+  const service = new EnrollmentService(ddb as any, {} as any, dataScope as any, events as any, {} as any, new AcademicAuditService(ddb as any));
   return { service, ddb };
 }
 

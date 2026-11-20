@@ -9,7 +9,7 @@ import {
   bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkUnfinalizeParamsSchema, updateAssessmentSchema, bulkSectionAttendanceSchema, createClassworkItemSchema,
   checkSectionRequestSchema, closeSectionSchema, createClassworkTopicSchema, dropStudentFromSectionSchema, createCourseSchema, createGradingPolicySchema, createSectionSchema, recordAssignmentGradeSchema,
   reorderClassworkItemsSchema, updateClassworkItemSchema, updateClassworkTopicSchema, updateCourseSchema, updateGradingPolicySchema,
-  updateSectionAttendanceSchema, updateSectionSchema, studentDuplicateCheckSchema, reEnrollStudentSchema, admissionSchema, studentMergeSchema, createStudentSchema, updateStudentSchema, createEnrollmentSchema, sectionRollNumbersSchema,
+  updateSectionAttendanceSchema, updateSectionSchema, studentDuplicateCheckSchema, reEnrollStudentSchema, admissionSchema, studentMergeSchema, createStudentSchema, updateStudentSchema, createEnrollmentSchema, sectionRollNumbersSchema, withdrawStudentSchema, transferStudentSchema, markNoShowSchema,
 } from '@aibrains/shared-types';
 import { unknownFields } from './strict-body';
 
@@ -105,6 +105,9 @@ const UI_PAYLOADS: Array<[string, ZodTypeAny, unknown]> = [
     previousSchoolName: 'Shanti School', lastGradePassed: '3',
   }],
   ['PUT sections/:id/roll-numbers bulk edit (edforge#1260.1, POL-A1)', sectionRollNumbersSchema, { items: [{ studentId: STUDENT, rollNumber: '12' }, { studentId: STAFF, rollNumber: null }] }],
+  ['POST …/withdraw with a catalog URI (StudentActionDialog.tsx:73)', withdrawStudentSchema, { withdrawalDate: '2026-11-18', reason: 'Moved away', exitWithdrawTypeDescriptor: 'uri://ed-fi.org/ExitWithdrawTypeDescriptor#Migrated' }],
+  ['POST …/transfer with an exit type (ACAD-5.B11)', transferStudentSchema, { newSchoolId: SCHOOL, effectiveDate: '2026-11-18', transferReason: 'Family moved', exitWithdrawTypeDescriptor: 'TransferredToOtherSchool' }],
+  ['POST …/no-show with a reason (ACAD-5.B11)', markNoShowSchema, { exitWithdrawTypeDescriptor: 'DroppedOut', notes: 'Never attended' }],
   ['POST students/check-duplicate (useStudents.ts:333)', studentDuplicateCheckSchema, { firstName: 'Priya', lastName: 'Adhikari', dateOfBirth: '2015-02-03', schoolId: SCHOOL }],
   ['POST students/check-duplicate with guardian phones (ACAD-5.B05)', studentDuplicateCheckSchema, { firstName: 'Priya', lastName: 'Adhikari', dateOfBirth: '2015-02-03', schoolId: SCHOOL, guardianPhones: ['+977 980-123-4567'] }],
 ];
