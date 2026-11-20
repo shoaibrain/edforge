@@ -60,6 +60,9 @@ import { AcademicsEventsService } from '../common/services/academics-events.serv
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { StudentWriteSchoolGuard } from '../students/student-write-school.guard';
 import { GuardianDirectoryService } from '../students/guardian-directory';
+import { AdmissionsService } from '../students/admissions.service';
+import { AdmissionsController } from '../students/admissions.controller';
+import { EnrollmentService } from '../enrollment/enrollment.service';
 import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
 import { PromotionEvaluatorService } from '../promotion/promotion-evaluator.service';
 import { SectionStaffAuthorityService } from '../common/services/section-staff-authority.service';
@@ -402,6 +405,20 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(providers).toContain(GuardianDirectoryService);
       expect(providers).toContain(DynamoDBClientService);
       expect(providers).toContain(DataScopeService);
+    });
+  });
+  describe('AdmissionsService wiring (ACAD-5.B08)', () => {
+    it('StudentsModule provides AdmissionsService and its own dependencies, and imports EnrollmentModule for EnrollmentService', () => {
+      const providers = getModuleProviders(StudentsModule);
+      expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(AdmissionsController);
+      for (const dep of [AdmissionsService, AcademicAuditService, DynamoDBClientService, DataScopeService, StudentWriteSchoolGuard]) {
+        expect(providers).toContain(dep);
+      }
+      expect(Reflect.getMetadata('design:paramtypes', AdmissionsService)).toEqual(
+        expect.arrayContaining([AcademicAuditService, EnrollmentService, DataScopeService, DynamoDBClientService]),
+      );
+      expect(getModuleProviders(EnrollmentModule)).toContain(EnrollmentService);
+      expect(Reflect.getMetadata('exports', EnrollmentModule)).toContain(EnrollmentService);
     });
   });
 });

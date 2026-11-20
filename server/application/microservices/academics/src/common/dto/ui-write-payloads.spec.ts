@@ -9,7 +9,7 @@ import {
   bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkUnfinalizeParamsSchema, updateAssessmentSchema, bulkSectionAttendanceSchema, createClassworkItemSchema,
   checkSectionRequestSchema, closeSectionSchema, createClassworkTopicSchema, dropStudentFromSectionSchema, createCourseSchema, createGradingPolicySchema, createSectionSchema, recordAssignmentGradeSchema,
   reorderClassworkItemsSchema, updateClassworkItemSchema, updateClassworkTopicSchema, updateCourseSchema, updateGradingPolicySchema,
-  updateSectionAttendanceSchema, updateSectionSchema, studentDuplicateCheckSchema, reEnrollStudentSchema,
+  updateSectionAttendanceSchema, updateSectionSchema, studentDuplicateCheckSchema, reEnrollStudentSchema, admissionSchema,
 } from '@aibrains/shared-types';
 import { unknownFields } from './strict-body';
 
@@ -85,6 +85,15 @@ const UI_PAYLOADS: Array<[string, ZodTypeAny, unknown]> = [
   ['PATCH courses full body (CourseFormPage.tsx:351)', updateCourseSchema, coursePayload],
   ['PATCH courses active toggle (curriculum/$courseId.tsx:606)', updateCourseSchema, { isActive: false }],
   ['POST …/students/:id/re-enroll, the stub\'s body (backend-pending.ts, edforge#1258)', reEnrollStudentSchema, { gradeLevel: '6', entryDate: '2026-05-01', enrollmentType: 'returning' }],
+  ['POST …/admissions from the Add student page\'s student and enrollment payloads (AddStudentPage.tsx studentPayload/enrollmentPayload, edforge#1259)', admissionSchema, {
+    requestId: '9e2f6a1b-0c3d-4e5f-8a6b-7c8d9e0f1a2b',
+    student: {
+      schoolId: SCHOOL, firstName: 'Asha', lastName: 'Rai', dateOfBirth: '2016-03-04', gender: 'female', currentGradeLevel: '1',
+      guardians: [{ relationship: 'mother', firstName: 'Kamala', lastName: 'Rai', phone: '9801234567', isPrimary: true, canPickup: true, hasPortalAccess: false }],
+    },
+    enrollment: { gradeLevel: '1', enrollmentType: 'new', enrollmentDate: '2026-05-01' },
+    family: { familyId: STAFF, relationshipNote: 'sibling' },
+  }],
   ['POST students/check-duplicate (useStudents.ts:333)', studentDuplicateCheckSchema, { firstName: 'Priya', lastName: 'Adhikari', dateOfBirth: '2015-02-03', schoolId: SCHOOL }],
   ['POST students/check-duplicate with guardian phones (ACAD-5.B05)', studentDuplicateCheckSchema, { firstName: 'Priya', lastName: 'Adhikari', dateOfBirth: '2015-02-03', schoolId: SCHOOL, guardianPhones: ['+977 980-123-4567'] }],
 ];
