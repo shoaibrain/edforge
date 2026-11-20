@@ -59,6 +59,8 @@ export type EntityType =
   | 'CLASSWORK_TOPIC'
   | 'IEMIS_AUDIT_EVENT'
   | 'IEMIS_IMPORT_JOB'
+  // ACAD-6.B05 — "not a family" for a sibling suggestion
+  | 'SIBLING_DISMISSAL'
   // Sprint A.3 — Exam Subsystem
   | 'EXAM'
   | 'EXAM_COURSE'
@@ -357,6 +359,12 @@ export const EntityKeyBuilder = {
   familyMember: (familyId: string, studentId: string): string => {
     warnIfMissing('familyMember', { familyId, studentId });
     return `FAMILY_MEMBER#${familyId}#${studentId}`;
+  },
+
+  /** ACAD-6.B05 — a dismissed sibling suggestion; `pairKey` is the sorted student ids joined by commas. */
+  siblingDismissal: (schoolId: string, pairKey: string): string => {
+    warnIfMissing('siblingDismissal', { schoolId, pairKey });
+    return `SIBLING_DISMISSAL#${schoolId}#${pairKey}`;
   },
 };
 

@@ -20,6 +20,9 @@ Consumers on `^0.113.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-6.B03)
 - `schemas/academics/family.schema`: `familySearchQuerySchema`, `familySearchItemSchema`, `familySearchPageSchema`, `FAMILY_SEARCH_MATCHES` for `GET /academics/schools/:schoolId/families/search`.
 
+### Added (ACAD-6.B05)
+- `schemas/academics/family.schema`: `createSiblingDismissalSchema`, `siblingDismissalResponseSchema`, `siblingDismissalListSchema`, `SIBLING_DISMISSAL_MAX_STUDENTS` for `POST`/`GET /academics/schools/:schoolId/sibling-dismissals`.
+
 ## [0.113.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.112.0` must bump: a caret on 0.x does not cross minors.
