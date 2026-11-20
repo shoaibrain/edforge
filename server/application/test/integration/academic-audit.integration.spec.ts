@@ -64,9 +64,19 @@ describe('academic audit writer (DynamoDB Local, ACAD-1.B13)', () => {
     const rows = await audits();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
-      entityType: 'ACADEMIC_AUDIT', action: 'COURSE_DEACTIVATED', changedBy: 'user-1', changedByName: 'teacher@example.test',
+      entityType: 'ACADEMIC_AUDIT', action: 'COURSE_DEACTIVATED', changedBy: 'user-1',
       changes: [{ field: 'isActive', oldValue: true, newValue: false }],
     });
+    expect(rows[0].changedByName).toBeUndefined();
+    expect(JSON.stringify(rows[0])).not.toContain('teacher@example.test');
+  });
+
+  it('one mutation with several events commits a row for each, and its retry records nothing twice', async () => {
+    const second = { ...event('m-multi'), action: 'COURSE_RENAMED', before: { courseName: 'A' }, after: { courseName: 'B' } };
+    await expect(audit.commit(client, context, [deactivate(1)], [event('m-multi'), second])).resolves.toBe('committed');
+    expect((await audits()).map(row => row.action).sort()).toEqual(['COURSE_DEACTIVATED', 'COURSE_RENAMED']);
+    await expect(audit.commit(client, context, [deactivate(1)], [event('m-multi'), second])).resolves.toBe('already-recorded');
+    expect(await audits()).toHaveLength(2);
   });
 
   it('rolls both back when the change fails its condition', async () => {
