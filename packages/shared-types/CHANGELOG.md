@@ -21,6 +21,9 @@ Consumers on `^0.107.0` must bump: a caret on 0.x does not cross minors.
 - `chronicAbsenceResponseSchema` and `chronicAbsenceStudentSchema` for `GET /academics/attendance/chronic` (items, total, tooNewCount, chronicThresholdPct, minimumRecordedDays, paging and `partial`).
 - `attendanceAlertsResponseSchema` and `attendanceAlertSchema` for `GET /academics/attendance/alerts`, with `partial: true` when a date could not be read.
 
+### Added (Academics Core S1, ACAD-1.B11)
+- `attendanceAlertsResponseSchema` gains the paging fields `hasMore` and `lastEvaluatedKey` (the request takes `limit` and `cursor`); `totalAtRiskCount` stays the full count.
+
 ## [0.105.0] — prepared 2026-11-17 (publish is an owner action)
 
 Consumers on `^0.104.0` must bump: a caret on 0.x does not cross minors.

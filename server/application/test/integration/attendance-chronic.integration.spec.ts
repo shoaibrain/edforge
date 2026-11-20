@@ -202,6 +202,7 @@ describe('attendance alerts return every student under the threshold (DynamoDB L
     const rates = pages.flatMap(p => p.alerts.map(a => a.attendanceRate));
     expect(rates).toEqual([...rates].sort((a, b) => a - b));
     expect(pages[1].lastEvaluatedKey).toBeUndefined();
+    for (const page of pages) expect(attendanceAlertsResponseSchema.strict().parse(page)).toEqual(page);
   });
 
   it('small pages walk the same list in the same order', async () => {
