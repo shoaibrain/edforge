@@ -26,6 +26,9 @@ Consumers on `^0.113.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-6.B06)
 - `schemas/academics/student-import.schema` (new): `genericStudentImportSchema` (`dryRun`, `background`, `enrollInAcademicYearId`), `importRowResultSchema`, `IMPORT_ROW_OUTCOMES`, `IMPORT_ROW_REASON_CODES`, `genericImportResultSchema`, `genericImportJobAckSchema`, `GENERIC_IMPORT_SYNC_MAX_ROWS`, `GENERIC_IMPORT_MAX_ROWS` for `POST /academics/students/import` and `GET /academics/students/import/jobs/:jobId`.
 
+### Added (ACAD-6.B07)
+- `IMPORT_ROW_REASON_CODES`: `returning_student`, `returning_needs_year`, `ambiguous_match`, `reenroll_failed` (a returning student is an `update` row).
+
 ## [0.113.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.112.0` must bump: a caret on 0.x does not cross minors.
