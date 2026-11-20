@@ -643,3 +643,55 @@ export const closeYearSchema = z.object({
 });
 
 export type CloseYearDto = z.infer<typeof closeYearSchema>;
+
+// ============================================
+// Movements read (ACAD-5.B12, ADR-11)
+// ============================================
+
+/** At most this many days between `from` and `to`, inclusive. */
+export const MOVEMENTS_MAX_DAYS = 400;
+
+/**
+ * `GET /academics/schools/:schoolId/movements?from&to&limit&cursor` — who
+ * joined and who left the school between two school-local dates (inclusive).
+ */
+export const movementsQuerySchema = z.object({
+  from: dateSchema,
+  to: dateSchema,
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+  cursor: z.string().optional(),
+});
+export type MovementsQueryDto = z.infer<typeof movementsQuerySchema>;
+
+/**
+ * One movement. An entry is a StudentSchoolAssociation's `entryDate` with its
+ * enrollment type; an exit is its `exitWithdrawDate` with the status it ended
+ * in (withdrawn or transferred), the exit type as stored, the catalog code it
+ * resolves to (or none) and the note. A year-end graduation is not a
+ * movement; the enrollment summary counts it separately (CORE-12.B01).
+ */
+export const movementSchema = z.object({
+  kind: z.enum(['entry', 'exit']),
+  date: dateSchema,
+  studentId: z.string().uuid(),
+  studentName: z.string().optional(),
+  gradeLevel: z.string(),
+  academicYearId: z.string().uuid(),
+  enrollmentId: z.string(),
+  enrollmentType: enrollmentTypeSchema.optional(),
+  previousSchoolName: z.string().optional(),
+  exitStatus: z.enum(['withdrawn', 'transferred']).optional(),
+  exitWithdrawTypeDescriptor: z.string().optional(),
+  exitCode: z.string().optional(),
+  note: z.string().optional(),
+});
+export type MovementDto = z.infer<typeof movementSchema>;
+
+export const movementsResponseSchema = createPaginatedResponseSchema(movementSchema).extend({
+  schoolId: z.string().uuid(),
+  from: dateSchema,
+  to: dateSchema,
+  /** Entries and exits in the whole range, for the summary line. */
+  counts: z.object({ entries: z.number().int().min(0), exits: z.number().int().min(0) }),
+});
+export type MovementsResponseDto = z.infer<typeof movementsResponseSchema>;

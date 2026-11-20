@@ -26,7 +26,7 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { EnrollmentExportGuard } from './enrollment-export.guard';
 import { CacheTTL } from '../common/decorators/cache-ttl.decorator';
 import { CacheHeaderInterceptor } from '../common/interceptors/cache-header.interceptor';
-import { EnrollmentResponseDto, EnrollmentSummaryDto, markNoShowSchema, reEnrollStudentSchema, type MarkNoShowDto } from '@aibrains/shared-types';
+import { EnrollmentResponseDto, EnrollmentSummaryDto, markNoShowSchema, reEnrollStudentSchema, type MarkNoShowDto, type MovementsResponseDto } from '@aibrains/shared-types';
 import { StrictBody } from '../common/dto/strict-body';
 import {
   CreateEnrollmentDtoZ,
@@ -35,6 +35,7 @@ import {
   TransferStudentDtoZ,
   CloseYearDtoZ,
   ReEnrollStudentDtoZ,
+  MovementsQueryDtoZ,
 } from '../common/dto/zod-dtos';
 import { RequestContext } from '../common/entities';
 
@@ -106,6 +107,23 @@ export class EnrollmentController {
       hasMore: result.hasMore,
       ...(result.partial ? { partial: true } : {}),
     };
+  }
+
+  /**
+   * ACAD-5.B12 — entries and exits between two dates.
+   * GET /academics/schools/:schoolId/movements?from&to&limit&cursor
+   */
+  @Get('schools/:schoolId/movements')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'enrollment', action: 'view' })
+  async listMovements(
+    @Param('schoolId') schoolId: string,
+    @Query() query: MovementsQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<MovementsResponseDto> {
+    this.logger.log(`GET /academics/schools/${schoolId}/movements — from=${query.from} to=${query.to}`);
+    return this.enrollmentService.listMovements(schoolId, query, this.buildContext(tenant, req));
   }
 
   /**
