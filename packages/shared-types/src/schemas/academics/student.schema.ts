@@ -472,6 +472,82 @@ export const studentListSortSchema = z.enum(STUDENT_LIST_SORTS);
 export type StudentListSort = z.infer<typeof studentListSortSchema>;
 
 // ============================================
+// Duplicate check and candidates (ACAD-5.B05, ADR-08)
+// ============================================
+
+export const STUDENT_MATCH_REASONS = ['name_dob_exact', 'name_dob_similar', 'surname_dob', 'name_phone', 'guardian_phone'] as const;
+export const studentMatchReasonSchema = z.enum(STUDENT_MATCH_REASONS);
+export const studentMatchConfidenceSchema = z.enum(['high', 'medium', 'low']);
+
+/**
+ * `POST /academics/students/check-duplicate`. `guardianPhones` are the
+ * incoming child's guardian phones in any format; a matching phone only
+ * corroborates a name match (siblings share phones).
+ */
+export const studentDuplicateCheckSchema = z.object({
+  firstName: z.string().min(1).max(100),
+  lastName: z.string().min(1).max(100),
+  dateOfBirth: dateSchema,
+  schoolId: z.string().uuid(),
+  guardianPhones: z.array(z.string().max(30)).max(10).optional(),
+});
+export type StudentDuplicateCheckDto = z.infer<typeof studentDuplicateCheckSchema>;
+
+/**
+ * One masked match (CORE-3.B03): the record to open, never another
+ * student's details. Students who left are included, with their status and
+ * the calendar year of their last exit from the school.
+ */
+export const studentDuplicateMatchSchema = z.object({
+  studentId: z.string().uuid(),
+  firstName: z.string(),
+  lastName: z.string(),
+  dateOfBirth: dateSchema,
+  confidence: studentMatchConfidenceSchema,
+  matchReasons: z.array(z.string()),
+  reasonCodes: z.array(studentMatchReasonSchema),
+  status: studentStatusSchema,
+  exitYear: z.string().regex(/^\d{4}$/).optional(),
+});
+export type StudentDuplicateMatchDto = z.infer<typeof studentDuplicateMatchSchema>;
+
+export const studentDuplicateCheckResponseSchema = z.object({
+  hasDuplicates: z.boolean(),
+  matches: z.array(studentDuplicateMatchSchema),
+});
+export type StudentDuplicateCheckResponseDto = z.infer<typeof studentDuplicateCheckResponseSchema>;
+
+/** A student in a candidates group: the school's own roster, so names are not masked. */
+export const duplicateCandidateStudentSchema = z.object({
+  studentId: z.string().uuid(),
+  firstName: z.string(),
+  lastName: z.string(),
+  studentNumber: z.string().optional(),
+  dateOfBirth: dateSchema,
+  currentGradeLevel: z.string(),
+  status: studentStatusSchema,
+});
+
+/**
+ * `GET /academics/students/duplicate-candidates?schoolId=` — records that may
+ * be the same child, grouped (a group is every record linked by a high or
+ * medium match), with each matching pair and its reasons. Strongest first.
+ */
+export const duplicateCandidateGroupSchema = z.object({
+  confidence: z.enum(['high', 'medium']),
+  students: z.array(duplicateCandidateStudentSchema).min(2),
+  pairs: z.array(z.object({
+    studentIds: z.tuple([z.string().uuid(), z.string().uuid()]),
+    confidence: z.enum(['high', 'medium']),
+    reasonCodes: z.array(studentMatchReasonSchema),
+  })).min(1),
+});
+export type DuplicateCandidateGroupDto = z.infer<typeof duplicateCandidateGroupSchema>;
+
+export const duplicateCandidatesResponseSchema = createPaginatedResponseSchema(duplicateCandidateGroupSchema);
+export type DuplicateCandidatesResponseDto = z.infer<typeof duplicateCandidatesResponseSchema>;
+
+// ============================================
 // Student Search/Filter Schema
 // ============================================
 

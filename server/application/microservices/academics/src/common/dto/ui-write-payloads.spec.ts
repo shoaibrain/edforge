@@ -9,7 +9,7 @@ import {
   bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkUnfinalizeParamsSchema, updateAssessmentSchema, bulkSectionAttendanceSchema, createClassworkItemSchema,
   checkSectionRequestSchema, closeSectionSchema, createClassworkTopicSchema, dropStudentFromSectionSchema, createCourseSchema, createGradingPolicySchema, createSectionSchema, recordAssignmentGradeSchema,
   reorderClassworkItemsSchema, updateClassworkItemSchema, updateClassworkTopicSchema, updateCourseSchema, updateGradingPolicySchema,
-  updateSectionAttendanceSchema, updateSectionSchema,
+  updateSectionAttendanceSchema, updateSectionSchema, studentDuplicateCheckSchema,
 } from '@aibrains/shared-types';
 import { unknownFields } from './strict-body';
 
@@ -84,6 +84,8 @@ const UI_PAYLOADS: Array<[string, ZodTypeAny, unknown]> = [
   ['POST courses (CourseFormPage.tsx:351)', createCourseSchema, { ...coursePayload, schoolId: SCHOOL, courseCode: 'SCI-9' }],
   ['PATCH courses full body (CourseFormPage.tsx:351)', updateCourseSchema, coursePayload],
   ['PATCH courses active toggle (curriculum/$courseId.tsx:606)', updateCourseSchema, { isActive: false }],
+  ['POST students/check-duplicate (useStudents.ts:333)', studentDuplicateCheckSchema, { firstName: 'Priya', lastName: 'Adhikari', dateOfBirth: '2015-02-03', schoolId: SCHOOL }],
+  ['POST students/check-duplicate with guardian phones (ACAD-5.B05)', studentDuplicateCheckSchema, { firstName: 'Priya', lastName: 'Adhikari', dateOfBirth: '2015-02-03', schoolId: SCHOOL, guardianPhones: ['+977 980-123-4567'] }],
 ];
 
 describe('the UI\'s write bodies pass validation and strict fields (ACAD-1.B07)', () => {
