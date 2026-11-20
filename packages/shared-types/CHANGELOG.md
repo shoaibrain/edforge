@@ -6,6 +6,13 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.108.0] — prepared 2026-11-20 (publish is an owner action)
+
+Consumers on `^0.107.0` must bump: a caret on 0.x does not cross minors.
+
+### Added (Academics Core S1, ACAD-1.B09)
+- `attendanceOverviewResponseSchema.sectionCompletion`: each classroom carries optional `takenBy` and `takenAt` (who took today's register and when), and `unavailable: true` marks a classroom read that failed, so the counts are unknown rather than zero.
+
 ## [0.105.0] — prepared 2026-11-17 (publish is an owner action)
 
 Consumers on `^0.104.0` must bump: a caret on 0.x does not cross minors.
