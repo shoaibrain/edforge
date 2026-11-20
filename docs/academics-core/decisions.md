@@ -1,6 +1,6 @@
 # Academics Core owner decisions
 
-**Status (2026-11-20).** The owner adopted the recommended default for POL-A1, A3, A4, A5 (with the fallback below) and A6, and parked POL-A2 with messaging. Each section records its decision. A flag that depends on a decision is still turned on only after deploy, through off, warn and enforce. The register is on #1279.
+**Status (2026-11-20).** The owner adopted the recommended default for POL-A1, A3, A4, A5 (with the rule below for schools that designate none) and A6, and parked POL-A2 with messaging. Each section records its decision. A flag that depends on a decision is still turned on only after deploy, through off, warn and enforce. The register is on #1279.
 
 ## POL-A1 · Where do section and roll number belong?
 
@@ -50,7 +50,7 @@
 
 **Blocked.** ACAD-7.B08 and completeness reporting in ACAD-7.B02 need the designation and legacy default. ACAD-1.B09 can correct section-event attribution now. Source requests #1247, #1250 and #1264.
 
-**Decision (signed 2026-11-20).** Recommended default adopted. A school that designates no register classroom keeps school-level daily attendance as its register, and no classroom is reported missing. Unblocks `acadRegisterSections`.
+**Decision (signed 2026-11-20).** Recommended default adopted. A school that designates no register classroom keeps today's behaviour: every classroom that meets that day is due, so completeness reporting still works for schools that never designate one. Unblocks `acadRegisterSections`.
 
 ## POL-A6 · Are archived courses and test student records the same lifecycle state?
 
