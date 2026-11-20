@@ -24,6 +24,7 @@ import {
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { decodeKey } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -229,33 +230,32 @@ export class CoursesService {
       isActive?: boolean;
       departmentId?: string;
       searchTerm?: string;
+      gradeLevel?: string;
+      academicSubject?: string;
+      curriculumRef?: string;
     },
   ): Promise<PaginatedResult<CourseResponseDto>> {
     this.logger.debug(`listCourses: entry, schoolId=${schoolId}, limit=${limit}, hasCursor=${!!cursor}, hasFilters=${!!filters}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-
-    let exclusiveStartKey: Record<string, any> | undefined;
-    if (cursor) {
-      try {
-        exclusiveStartKey = JSON.parse(Buffer.from(cursor, 'base64').toString());
-      } catch {
-        // Invalid cursor, ignore
-      }
-    }
+    const partition = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+    const exclusiveStartKey = decodeKey(cursor, { expected: { gsi1pk: partition } });
 
     // Build filter expressions
     const filterParts: string[] = [];
     const expressionValues: Record<string, any> = {};
     const expressionNames: Record<string, string> = {};
 
-    if (filters?.subjectArea) {
-      filterParts.push('subjectArea = :subjectArea');
-      expressionValues[':subjectArea'] = filters.subjectArea;
+    const equal = { subjectArea: filters?.subjectArea, courseType: filters?.courseType, departmentId: filters?.departmentId,
+      academicSubject: filters?.academicSubject, curriculumRef: filters?.curriculumRef };
+    for (const [field, value] of Object.entries(equal)) {
+      if (!value) continue;
+      filterParts.push(`${field} = :${field}`);
+      expressionValues[`:${field}`] = value;
     }
 
-    if (filters?.courseType) {
-      filterParts.push('courseType = :courseType');
-      expressionValues[':courseType'] = filters.courseType;
+    if (filters?.gradeLevel) {
+      filterParts.push('contains(gradeLevels, :gradeLevel)');
+      expressionValues[':gradeLevel'] = filters.gradeLevel;
     }
 
     if (filters?.isActive !== undefined) {
@@ -263,20 +263,17 @@ export class CoursesService {
       expressionValues[':isActive'] = filters.isActive;
     }
 
-    if (filters?.departmentId) {
-      filterParts.push('departmentId = :departmentId');
-      expressionValues[':departmentId'] = filters.departmentId;
-    }
-
     if (filters?.searchTerm) {
       filterParts.push('(contains(courseName, :search) OR contains(courseCode, :search))');
       expressionValues[':search'] = filters.searchTerm;
     }
 
-    const result = await this.dynamoDBClient.queryGSI<Course>(
+    // A filtered page is filled across reads, so a selective filter never
+    // returns a short or empty page while later rows still match.
+    const result = await this.dynamoDBClient.queryGSIFilled<Course>(
       client,
       'GSI1',
-      GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
+      partition,
       'COURSE#',
       'begins_with',
       filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
@@ -299,7 +296,7 @@ export class CoursesService {
         total = await this.dynamoDBClient.countGSI(
           client,
           'GSI1',
-          GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
+          partition,
           'COURSE#',
           'begins_with',
           filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
@@ -318,6 +315,7 @@ export class CoursesService {
       items: result.items.map(courseEntityToDto),
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
+      ...(result.partial && { partial: true }),
       total,
     };
   }

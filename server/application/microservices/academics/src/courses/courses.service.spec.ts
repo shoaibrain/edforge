@@ -307,7 +307,7 @@ describe('CoursesService', () => {
         makeMockCourseEntity({ courseId: 'c1', courseCode: 'MATH101' }),
         makeMockCourseEntity({ courseId: 'c2', courseCode: 'ENG101', courseName: 'English 1', subjectArea: 'english_language_arts' }),
       ];
-      mockDynamoDBClient.queryGSI.mockResolvedValue({
+      mockDynamoDBClient.queryGSIFilled.mockResolvedValue({
         items: courses,
         hasMore: false,
         lastEvaluatedKey: undefined,
@@ -323,7 +323,7 @@ describe('CoursesService', () => {
       // A filtered Query applies its filter after the Limit, so the first page's
       // item count can understate the real match count; `total` must come from
       // the COUNT pass, which the page-derived `items.length` cannot see.
-      mockDynamoDBClient.queryGSI.mockResolvedValue({
+      mockDynamoDBClient.queryGSIFilled.mockResolvedValue({
         items: [makeMockCourseEntity({ courseId: 'c1', courseCode: 'MATH101' })],
         hasMore: true,
         lastEvaluatedKey: 'cursor-2',
@@ -347,11 +347,11 @@ describe('CoursesService', () => {
     });
 
     it('does NOT recompute total on a subsequent page (cursor present)', async () => {
-      mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [], hasMore: false, lastEvaluatedKey: undefined });
+      mockDynamoDBClient.queryGSIFilled.mockResolvedValue({ items: [], hasMore: false, lastEvaluatedKey: undefined });
       mockDynamoDBClient.countGSI.mockClear();
 
       const cursor = Buffer.from(
-        JSON.stringify({ tenantId: 'tenant-001', entityKey: 'COURSE#school-001#c1' }),
+        JSON.stringify({ tenantId: 'tenant-001', entityKey: 'COURSE#school-001#c1', gsi1pk: 'TENANT#tenant-001#SCHOOL#school-001', gsi1sk: 'COURSE#MATH101' }),
       ).toString('base64');
       const result = await service.listCourses('school-001', mockContext, 50, cursor);
 
@@ -360,7 +360,7 @@ describe('CoursesService', () => {
     });
 
     it('should pass filter expressions for subjectArea', async () => {
-      mockDynamoDBClient.queryGSI.mockResolvedValue({
+      mockDynamoDBClient.queryGSIFilled.mockResolvedValue({
         items: [],
         hasMore: false,
         lastEvaluatedKey: undefined,
@@ -370,7 +370,7 @@ describe('CoursesService', () => {
         subjectArea: 'mathematics',
       });
 
-      expect(mockDynamoDBClient.queryGSI).toHaveBeenCalledWith(
+      expect(mockDynamoDBClient.queryGSIFilled).toHaveBeenCalledWith(
         expect.anything(),
         'GSI1',
         expect.any(String),
@@ -386,7 +386,7 @@ describe('CoursesService', () => {
     });
 
     it('should pass search term filter', async () => {
-      mockDynamoDBClient.queryGSI.mockResolvedValue({
+      mockDynamoDBClient.queryGSIFilled.mockResolvedValue({
         items: [],
         hasMore: false,
         lastEvaluatedKey: undefined,
@@ -396,7 +396,7 @@ describe('CoursesService', () => {
         searchTerm: 'algebra',
       });
 
-      expect(mockDynamoDBClient.queryGSI).toHaveBeenCalledWith(
+      expect(mockDynamoDBClient.queryGSIFilled).toHaveBeenCalledWith(
         expect.anything(),
         'GSI1',
         expect.any(String),
