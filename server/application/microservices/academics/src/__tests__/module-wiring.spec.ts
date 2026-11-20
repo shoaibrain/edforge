@@ -47,6 +47,7 @@ import { PromotionModule } from '../promotion/promotion.module';
 import { ExternalExamsModule } from '../external-exams/external-exams.module';
 import { BoardExamsModule } from '../board-exams/board-exams.module';
 import { FamiliesModule } from '../families/families.module';
+import { FamilySearchService } from '../families/family-search';
 import { FamilyGroupsFlagGuard } from '../families/family-groups-flag.guard';
 import { FamiliesStaffOnlyGuard } from '../families/families-staff-only.guard';
 import { EnrollmentExportGuard } from '../enrollment/enrollment-export.guard';
@@ -380,6 +381,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       const names = controllers.map((c: { name?: string }) => c?.name);
       expect(names).toContain('FamiliesController');
       expect(names).toContain('StudentFamilyController');
+    });
+
+    it('FamiliesModule provides FamilySearchService and its dependencies (ACAD-6.B03)', () => {
+      const providers = getModuleProviders(FamiliesModule);
+      for (const dep of [FamilySearchService, GuardianDirectoryService, DataScopeService, DynamoDBClientService]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('design:paramtypes', FamilySearchService)).toEqual([DynamoDBClientService, DataScopeService, GuardianDirectoryService]);
     });
   });
 

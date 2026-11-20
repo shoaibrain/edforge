@@ -17,6 +17,9 @@ Consumers on `^0.113.0` must bump: a caret on 0.x does not cross minors.
 - `schemas/academics/shared-contact.schema` (new): `linkSharedContactSchema`, `updateSharedContactSchema`, `sharedContactResponseSchema`, `SHARED_CONTACT_MAX_MEMBERS` for `POST /academics/schools/:schoolId/contacts` and `PATCH …/contacts/:contactUniqueId`.
 - `guardianResponseSchema.contactUniqueId` (and so on the list item): the shared contact a guardian row is linked to.
 
+### Added (ACAD-6.B03)
+- `schemas/academics/family.schema`: `familySearchQuerySchema`, `familySearchItemSchema`, `familySearchPageSchema`, `FAMILY_SEARCH_MATCHES` for `GET /academics/schools/:schoolId/families/search`.
+
 ## [0.113.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.112.0` must bump: a caret on 0.x does not cross minors.
