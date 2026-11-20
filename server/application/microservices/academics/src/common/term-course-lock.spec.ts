@@ -66,7 +66,7 @@ function services() {
   const db = table as never;
   return {
     table,
-    classwork: new ClassworkService(db, noop as never, scope as never),
+    classwork: new ClassworkService(db, noop as never, scope as never, { check: async () => undefined } as never),
     grades: new GradesService(db, noop as never, noop as never, scope as never, {} as never),
     sections: new SectionsService(db, noop as never, noop as never, scope as never, { schoolDays: async () => [0, 1, 2, 3, 4, 5] } as never),
     offerings: new CourseOfferingService(db, noop as never),

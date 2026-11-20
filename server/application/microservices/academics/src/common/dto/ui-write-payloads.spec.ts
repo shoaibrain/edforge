@@ -117,6 +117,7 @@ const UI_PAYLOADS: Array<[string, ZodTypeAny, unknown]> = [
   ['POST content-standards/:id/import "Import a framework" (StandardsTab.tsx, edforge#1255; no UI caller yet)', learningStandardImportSchema, { format: 'csv', csv: 'code,text,grades,parentCode\nSCI.4.1,Names the parts of a plant,4,SCI.B2', dryRun: true }],
   ['PATCH courses/:id align to standards (CourseQuickLook.tsx standards block, edforge#1255; no UI caller yet)', updateCourseSchema, { learningStandardIds: [STUDENT, STAFF] }],
   ['POST courses/standards/migrate (ACAD-8.B04; operator action, no UI caller)', courseStandardsMigrationSchema, { dryRun: true }],
+  ['PATCH classwork/:id tag standards (ClassworkEditor.tsx, edforge#1255; no UI caller yet)', updateClassworkItemSchema, { learningStandardIds: [STUDENT] }],
   ['PUT schools/:s/import-mappings/:source from the Match columns step (ImportStudentsPage.tsx matches, edforge#1263)', saveImportMappingSchema, { label: 'Old SIS', columns: { fullName: 'Student Name', dateOfBirth: 'DOB', gradeLevel: 'Class', guardianPhone: 'Contact number' } }],
   ['POST schools/:s/sibling-dismissals "Not a family" (FamiliesTab.tsx notFamily, edforge#1261)', createSiblingDismissalSchema, { studentIds: [STUDENT, STAFF] }],
   ['POST schools/:s/contacts link siblings\' guardian (ACAD-6.B02, edforge#1261; no UI caller yet)', linkSharedContactSchema, { members: [{ studentId: STUDENT, guardianId: TOPIC }, { studentId: STAFF, guardianId: ITEM }] }],

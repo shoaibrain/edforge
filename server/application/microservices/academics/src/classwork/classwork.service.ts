@@ -15,6 +15,7 @@ import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { DataScopeService } from '../common/services/data-scope.service';
+import { StandardAlignmentService } from '../standards/standard-alignment.service';
 import { assertSectionOpen, assertSectionTermOpen } from '../common/section-state';
 import { RequestContext, GSIKeyBuilder } from '../common/entities/base.entity';
 import {
@@ -51,6 +52,7 @@ export interface CreateClassworkItemDto {
   possiblePoints?: number;
   dueDate?: string;
   status?: ClassworkItemStatus;
+  learningStandardIds?: string[];
 }
 
 export interface UpdateClassworkItemDto {
@@ -64,6 +66,7 @@ export interface UpdateClassworkItemDto {
   dueDate?: string | null;
   status?: ClassworkItemStatus;
   sortOrder?: number;
+  learningStandardIds?: string[] | null;
 }
 
 export interface CreateClassworkTopicDto {
@@ -92,6 +95,7 @@ export class ClassworkService {
     private readonly dynamoDb: DynamoDBClientService,
     private readonly eventsService: AcademicsEventsService,
     private readonly dataScope: DataScopeService,
+    private readonly alignment: StandardAlignmentService,
   ) {}
 
   // ============================================================================
@@ -297,6 +301,7 @@ export class ClassworkService {
     await assertSectionOpen(this.dynamoDb, context, dto.schoolId, dto.sectionId, 'classwork.createItem');
     await assertSectionTermOpen(this.dynamoDb, context, dto.schoolId, dto.sectionId, 'classwork.createItem');
     const client = await this.getClient(context);
+    await this.alignment.check(client, dto.schoolId, dto.learningStandardIds, context, { field: 'learningStandardIds', route: 'classwork.createItem' });
     const itemId = uuidv4();
 
     // Resolve topic name if topicId provided
@@ -331,6 +336,7 @@ export class ClassworkService {
         possiblePoints: dto.possiblePoints,
         dueDate: dto.dueDate,
         status: dto.status || 'draft',
+        ...(dto.learningStandardIds?.length && { learningStandardIds: [...new Set(dto.learningStandardIds)] }),
         createdBy: context.userId,
       },
     );
@@ -363,6 +369,7 @@ export class ClassworkService {
     if (!existing) {
       throw new NotFoundException(`Classwork item ${itemId} not found`);
     }
+    await this.alignment.check(client, schoolId, dto.learningStandardIds, context, { field: 'learningStandardIds', route: 'classwork.updateItem' });
 
     const updates: Record<string, any> = {
       updatedAt: new Date().toISOString(),
@@ -395,6 +402,7 @@ export class ClassworkService {
       }
     }
     if (dto.sortOrder !== undefined) updates.sortOrder = dto.sortOrder;
+    if (dto.learningStandardIds !== undefined) updates.learningStandardIds = [...new Set(dto.learningStandardIds ?? [])];
 
     const { updateExpression, expressionAttributeValues, expressionAttributeNames, conditionExpression } =
       this.buildUpdateExpression(updates, existing.version ?? 0);

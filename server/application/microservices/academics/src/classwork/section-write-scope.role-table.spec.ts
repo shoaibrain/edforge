@@ -78,7 +78,7 @@ function build(mode: string) {
   }));
   const table = new AcademicsTable();
   const dataScope = new DataScopeService(h.identityClient, table as never);
-  const classwork = new ClassworkController(new ClassworkService(table as never, noop as never, dataScope));
+  const classwork = new ClassworkController(new ClassworkService(table as never, noop as never, dataScope, { check: async () => undefined } as never));
   const attendance = new SectionAttendanceController(
     new SectionAttendanceService(table as never, noop as never, h.identityClient, dataScope, noop as never, {} as never),
   );

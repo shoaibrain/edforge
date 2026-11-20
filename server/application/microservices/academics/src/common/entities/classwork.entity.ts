@@ -91,6 +91,9 @@ export interface ClassworkItem extends BaseEntity {
   // Attachments
   attachments?: ClassworkAttachment[];
 
+  /** ACAD-8.B05 — the GradebookEntry's learning standards. */
+  learningStandardIds?: string[];
+
   // GSI Keys
   gsi1pk: string;  // TENANT#{tid}#SCHOOL#{schoolId}
   gsi1sk: string;  // CLASSWORK#{sectionId}#{itemId}
@@ -138,6 +141,7 @@ export function createClassworkItemEntity(
     dueDate?: string;
     status: ClassworkItemStatus;
     attachments?: ClassworkAttachment[];
+    learningStandardIds?: string[];
     createdBy: string;
   },
 ): ClassworkItem {
@@ -163,6 +167,7 @@ export function createClassworkItemEntity(
     dueDate: data.dueDate,
     status: data.status,
     attachments: data.attachments,
+    ...(data.learningStandardIds?.length && { learningStandardIds: data.learningStandardIds }),
     createdAt: now,
     createdBy: data.createdBy,
     updatedAt: now,
