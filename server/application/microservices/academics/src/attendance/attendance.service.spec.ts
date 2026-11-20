@@ -16,7 +16,6 @@ import { attendanceCountingPolicySchema } from '@aibrains/shared-types';
 import { BadRequestException } from '@nestjs/common';
 import {
   AttendanceService,
-  deriveNonInstructionalReason,
   enumerateDatesUTC,
   midpointDateUTC,
   dayBeforeUTC,
@@ -25,6 +24,7 @@ import {
   computeStudentTrendFromRecords,
   formatAttendanceCoverageMetric,
 } from './attendance.service';
+import { deriveNonInstructionalReason } from '../common/school-calendar';
 import type { CalendarDateResponse } from '../common/services/identity-client.service';
 import type { SchoolAttendance } from '../common/entities/school-attendance.entity';
 

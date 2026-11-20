@@ -72,6 +72,8 @@ import {
 } from '../common/mappers';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService, CalendarDateResponse } from '../common/services/identity-client.service';
+import { deriveNonInstructionalReason } from '../common/school-calendar';
+import { SchoolCalendarService } from '../common/services/school-calendar.service';
 
 const POLICY_CACHE_TTL_MS = 60_000;
 
@@ -116,40 +118,6 @@ interface StudentNameCacheEntry {
 const CALENDAR_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const OVERVIEW_CACHE_TTL_MS = 60 * 1000; // 60 seconds
 const STUDENT_NAME_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
-
-/**
- * Reason taxonomy for DATE_NOT_INSTRUCTIONAL — mirrors the classification
- * exposed by @edforge/pilot-fixtures (`shiftProfileForDate`).
- */
-export type NonInstructionalReason =
-  | 'holiday'
-  | 'vacation'
-  | 'weekend'
-  | 'break'
-  | 'non_instructional';
-
-/**
- * Derive the most specific reason a calendar-date row is non-instructional.
- *
- * Precedence (intentionally aligned with identity's ShiftResolverService):
- *   1. isWeekend                   → 'weekend'
- *   2. event.eventType='break'     → 'vacation'  (school vacation block)
- *   3. isHoliday                   → 'holiday'   (national/religious)
- *   4. otherwise                   → 'non_instructional'  (fall-through:
- *                                    e.g. teacher_only days carried as
- *                                    isInstructionalDay=false)
- *
- * Exported for spec coverage. Pure — no I/O.
- */
-export function deriveNonInstructionalReason(
-  cd: CalendarDateResponse,
-): NonInstructionalReason {
-  if (cd.isWeekend) return 'weekend';
-  const events = cd.calendarEvents ?? [];
-  if (events.some((e) => e.eventType === 'break')) return 'vacation';
-  if (cd.isHoliday) return 'holiday';
-  return 'non_instructional';
-}
 
 /**
  * UTC-safe date enumeration. `new Date('YYYY-MM-DD')` parses as UTC midnight;
@@ -315,6 +283,7 @@ export class AttendanceService {
     private readonly identityClient: IdentityClientService,
     private readonly dataScopeService: DataScopeService,
     @Optional() private readonly policyResolver?: AttendancePolicyResolverService,
+    @Optional() private readonly schoolCalendar?: SchoolCalendarService,
   ) {}
 
   /**
@@ -1862,7 +1831,7 @@ export class AttendanceService {
     const ninetyDaysAgoStr = ninetyDaysAgo.toISOString().split('T')[0];
 
     // ---- Run 3 independent tracks in parallel ----
-    const [trendTrack, sectionCompletion, alertsResult] = await Promise.all([
+    const [trendTrack, sectionCompletion, alertsResult, dayStatus] = await Promise.all([
 
       // Track A: 30-day trend + academic year avg + today's summary
       (async () => {
@@ -1931,6 +1900,9 @@ export class AttendanceService {
           this.logger.warn(`Failed to compute at-risk students: ${error}`);
           return { alerts: [] as any[], totalAtRiskCount: 0 };
         }),
+
+      // ACAD-7.B01 (#1247.3): the day's status from the school calendar.
+      this.dayStatus(schoolId, academicYearId, date, context),
     ]);
 
     // Destructure parallel results
@@ -1984,12 +1956,28 @@ export class AttendanceService {
       totalAtRiskCount,
       absenceBreakdown,
       dayOfWeekPattern,
+      ...dayStatus,
     };
 
     // Cache the result
     this.overviewCache.set(cacheKey, { data: overview, cachedAt: Date.now() });
 
     return overview;
+  }
+
+  /**
+   * `{ isInstructionalDay, reason? }` for the date from the school calendar;
+   * empty when the calendar cannot be read (unknown, not "instructional").
+   */
+  private async dayStatus(schoolId: string, academicYearId: string, date: string, context: RequestContext): Promise<{ isInstructionalDay?: boolean; reason?: string }> {
+    if (!this.schoolCalendar) return {};
+    try {
+      const [day] = (await this.schoolCalendar.range(schoolId, { academicYearId: academicYearId || undefined, from: date, to: date }, context)).days;
+      return day ? { isInstructionalDay: day.isInstructionalDay, ...(day.reason && { reason: day.reason }) } : {};
+    } catch (err) {
+      this.logger.warn(`overview day status unavailable for ${schoolId} ${date}: ${(err as Error).message}`);
+      return {};
+    }
   }
 
   /**

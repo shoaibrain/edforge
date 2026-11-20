@@ -580,6 +580,21 @@ export class IdentityClientService {
     }
   }
 
+  /** One academic year of the school, or null when it does not exist. */
+  async getAcademicYear(schoolId: string, yearId: string, context: RequestContext): Promise<AcademicYearResponse | null> {
+    try {
+      const response = await this.httpClient.get<AcademicYearResponse>(
+        `${this.identityServiceUrl}/schools/${schoolId}/academic-years/${yearId}`,
+        {},
+        context,
+      );
+      return response.data;
+    } catch (error) {
+      if ((error as { response?: { status?: number } }).response?.status === 404) return null;
+      this.handleError(error, 'getAcademicYear', `${schoolId}/${yearId}`);
+    }
+  }
+
   /**
    * Get all academic years for a school
    */
@@ -1125,6 +1140,30 @@ export class IdentityClientService {
         return null;
       }
       this.handleError(error, 'getCalendarDate', `${schoolId}/${date}`);
+    }
+  }
+
+  /**
+   * ACAD-7.B01 — the school's CalendarDate rows of one academic year between
+   * two dates (inclusive). Identity returns the AY-scoped set filtered in full;
+   * `hasMore` means the window held more rows than `limit`, so the caller
+   * must not treat the answer as complete.
+   */
+  async listCalendarDates(
+    schoolId: string,
+    query: { academicYearId: string; startDate: string; endDate: string; limit: number },
+    context: RequestContext,
+  ): Promise<{ items: CalendarDateResponse[]; hasMore: boolean }> {
+    try {
+      const qs = new URLSearchParams({ ...query, limit: String(query.limit) }).toString();
+      const response = await this.httpClient.get<{ items: CalendarDateResponse[]; hasMore?: boolean }>(
+        `${this.identityServiceUrl}/schools/${schoolId}/calendar-dates?${qs}`,
+        {},
+        context,
+      );
+      return { items: response.data.items ?? [], hasMore: !!response.data.hasMore };
+    } catch (error) {
+      this.handleError(error, 'listCalendarDates', schoolId);
     }
   }
 
