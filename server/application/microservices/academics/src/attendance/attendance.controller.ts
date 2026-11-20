@@ -37,11 +37,13 @@ import {
   PresenceLockResponseDto,
   IemisAttendanceExportResponseDto,
   SchoolCalendarResponseDto,
+  MonthlyAttendanceReportResponseDto,
   yearMonthSchema,
 } from '@aibrains/shared-types';
 import { RequestContext } from '../common/entities';
 import { AttendancePolicyResolverService } from './attendance-policy-resolver.service';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
+import { MonthlyReportService } from './monthly-report.service';
 
 // Type alias for backward compatibility
 type RecordAttendanceDto = CreateAttendanceDto;
@@ -62,6 +64,7 @@ export class AttendanceController {
     private readonly attendanceService: AttendanceService,
     private readonly attendancePolicyResolver: AttendancePolicyResolverService,
     private readonly schoolCalendar: SchoolCalendarService,
+    private readonly monthlyReport: MonthlyReportService,
   ) {}
 
   /**
@@ -163,6 +166,27 @@ export class AttendanceController {
     this.logger.log(`POST /academics/attendance/iemis-export — schoolId=${schoolId} yearMonth=${yearMonth}`);
     const context = this.buildContext(tenant, req);
     return this.attendanceService.getIemisAttendanceExport(schoolId, yearMonth, academicYearId || undefined, context);
+  }
+
+  /**
+   * ACAD-7.B06 (#1250) — the monthly attendance report by school-calendar
+   * month (`calendarMonth=2083-07` for a BS school), a read under a neutral
+   * route. Same gate as the IEMIS export, whose callers keep working.
+   * GET /academics/attendance/monthly-report?schoolId=&academicYearId=&calendarMonth=
+   */
+  @Get('monthly-report')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'attendance', action: 'export' })
+  async getMonthlyReport(
+    @Query('schoolId') schoolId: string,
+    @Query('academicYearId') academicYearId: string | undefined,
+    @Query('calendarMonth') calendarMonth: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<MonthlyAttendanceReportResponseDto> {
+    if (!schoolId) throw new BadRequestException('schoolId query parameter is required');
+    this.logger.log(`GET /academics/attendance/monthly-report — schoolId=${schoolId} calendarMonth=${calendarMonth}`);
+    return this.monthlyReport.report(schoolId, { academicYearId: academicYearId || undefined, calendarMonth }, this.buildContext(tenant, req));
   }
 
   /**

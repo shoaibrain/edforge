@@ -106,7 +106,7 @@ describe('GET /academics/attendance/school-calendar role table', () => {
       const h = createAccessHarness({ service: 'academics' });
       const calendar = { range: jest.fn().mockResolvedValue({ days: [] }) };
       const resolver = { resolveEffectivePolicy: jest.fn().mockResolvedValue({}) };
-      const controller = new AttendanceController({} as never, resolver as never, calendar as never);
+      const controller = new AttendanceController({} as never, resolver as never, calendar as never, {} as never);
       return route === 'school-calendar'
         ? roleTable(h, { controller: AttendanceController, handler: AttendanceController.prototype.getSchoolCalendar, query: { schoolId: SCHOOL } },
           (tenant, req) => controller.getSchoolCalendar(SCHOOL, undefined, '2083-07', undefined, undefined, tenant as never, req))

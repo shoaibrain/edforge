@@ -14,13 +14,14 @@ import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggr
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AttendancePolicyResolverService } from './attendance-policy-resolver.service';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
+import { MonthlyReportService } from './monthly-report.service';
 import { AuthModule } from '@app/auth';
 import { HttpClientModule } from '@app/http-client';
 
 @Module({
   imports: [AuthModule, HttpClientModule],
   controllers: [AttendanceController],
-  providers: [AttendanceService, DynamoDBClientService, AcademicsEventsService, IdentityClientService, TenantMetadataReaderService, AttendancePolicyResolverService, SchoolCalendarService, PermissionGuard, DataScopeService, AcademicAggregatesStaffOnlyGuard],
+  providers: [AttendanceService, DynamoDBClientService, AcademicsEventsService, IdentityClientService, TenantMetadataReaderService, AttendancePolicyResolverService, SchoolCalendarService, MonthlyReportService, PermissionGuard, DataScopeService, AcademicAggregatesStaffOnlyGuard],
   exports: [AttendanceService],
 })
 export class AttendanceModule {}

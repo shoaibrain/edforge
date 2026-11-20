@@ -18,7 +18,7 @@ const req = { headers: { authorization: 'Bearer jwt' } } as any;
 
 function makeController() {
   const resolver = { resolveEffectivePolicy: jest.fn<any>() };
-  const controller = new AttendanceController({} as any, resolver as any, {} as any);
+  const controller = new AttendanceController({} as any, resolver as any, {} as any, {} as any);
   return { controller, resolver };
 }
 
