@@ -1573,6 +1573,7 @@ export class StudentsService {
     const roster = await this.schoolRoster(client, context.tenantId, schoolId);
     const input = { firstName, lastName, dateOfBirth, guardianPhones: options.guardianPhones };
     const matches = roster
+      .filter((s) => !s.mergedIntoStudentId)
       .map((s) => ({ s, m: matchStudent(input, s) }))
       .filter((x): x is { s: Student; m: StudentMatch } => !!x.m)
       .sort((a, b) => byConfidence(a.m, b.m));
@@ -1610,7 +1611,7 @@ export class StudentsService {
     if (!Number.isInteger(offset) || offset < 0) throw new BadRequestException('Invalid cursor');
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const groups = duplicateGroups(await this.schoolRoster(client, context.tenantId, schoolId));
+    const groups = duplicateGroups((await this.schoolRoster(client, context.tenantId, schoolId)).filter((s) => !s.mergedIntoStudentId));
     const items = groups.slice(offset, offset + clampLimit(limit));
     const next = offset + items.length;
     const hasMore = next < groups.length;

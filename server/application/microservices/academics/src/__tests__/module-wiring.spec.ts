@@ -62,6 +62,7 @@ import { StudentWriteSchoolGuard } from '../students/student-write-school.guard'
 import { GuardianDirectoryService } from '../students/guardian-directory';
 import { AdmissionsService } from '../students/admissions.service';
 import { AdmissionsController } from '../students/admissions.controller';
+import { StudentMergeService } from '../students/student-merge.service';
 import { EnrollmentService } from '../enrollment/enrollment.service';
 import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
 import { PromotionEvaluatorService } from '../promotion/promotion-evaluator.service';
@@ -419,6 +420,14 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       );
       expect(getModuleProviders(EnrollmentModule)).toContain(EnrollmentService);
       expect(Reflect.getMetadata('exports', EnrollmentModule)).toContain(EnrollmentService);
+    });
+  });
+
+  describe('StudentMergeService wiring (ACAD-5.B06)', () => {
+    it('StudentsModule provides StudentMergeService and its dependencies', () => {
+      const providers = getModuleProviders(StudentsModule);
+      for (const dep of [StudentMergeService, AcademicAuditService, DynamoDBClientService, DataScopeService]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('design:paramtypes', StudentMergeService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService]);
     });
   });
 });

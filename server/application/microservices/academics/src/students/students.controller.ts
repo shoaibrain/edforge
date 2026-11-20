@@ -47,8 +47,11 @@ import {
   StudentDuplicateCheckDto,
   StudentDuplicateCheckResponseDto,
   DuplicateCandidatesResponseDto,
+  studentMergeSchema,
+  StudentMergeResultDto,
 } from '@aibrains/shared-types';
-import { CreateStudentDtoZ, UpdateStudentDtoZ, StudentDescriptorPatchDtoZ, CreateStudentLoginDtoZ } from '../common/dto/zod-dtos';
+import { CreateStudentDtoZ, UpdateStudentDtoZ, StudentDescriptorPatchDtoZ, CreateStudentLoginDtoZ, StudentMergeDtoZ } from '../common/dto/zod-dtos';
+import { StudentMergeService } from './student-merge.service';
 import { StrictBody } from '../common/dto/strict-body';
 import { MATCH_REASON_TEXT } from './student-matching';
 import { RequestContext } from '../common/entities';
@@ -93,6 +96,7 @@ export class StudentsController {
     private readonly gradesService: GradesService,
     private readonly gpaCalculatorService: GpaCalculatorService,
     private readonly jobsDispatcher: AcademicsJobsDispatcherService,
+    private readonly studentMerge: StudentMergeService,
   ) {}
 
   /**
@@ -744,6 +748,26 @@ export class StudentsController {
     this.logger.log(`PATCH /academics/students/${studentId} — schoolId=${_schoolId} body keys=${Object.keys(updateStudentDto).join(',')}`);
     const context = this.buildContext(tenant, req);
     return this.studentsService.updateStudent(studentId, updateStudentDto, context);
+  }
+
+  /**
+   * ACAD-5.B06 (#1258.4) — merge a duplicate record into this one, audited.
+   * POST /academics/students/:id/merge { schoolId, duplicateStudentId, reason?, dryRun? }
+   */
+  @Post(':id/merge')
+  @UseGuards(PermissionGuard, StudentWriteSchoolGuard)
+  @RequirePermission({ resource: 'students', action: 'delete' })
+  @StrictBody(studentMergeSchema, 'students.merge')
+  async mergeStudents(
+    @Param('id') studentId: string,
+    @Body() dto: StudentMergeDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<StudentMergeResultDto> {
+    this.logger.log(`POST /academics/students/${studentId}/merge — duplicate=${dto.duplicateStudentId} dryRun=${!!dto.dryRun}`);
+    const context = this.buildContext(tenant, req);
+    context.schoolId = dto.schoolId;
+    return this.studentMerge.merge(studentId, dto, context);
   }
 
   /**

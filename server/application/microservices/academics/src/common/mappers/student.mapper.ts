@@ -80,6 +80,7 @@ export function studentEntityToDto(entity: Student): StudentResponseDto {
     enrollmentDate: entity.enrollmentDate,
     previousSchool: entity.previousSchool,
     hasLogin: !!entity.portalUserId,
+    ...(entity.mergedIntoStudentId && { mergedIntoStudentId: entity.mergedIntoStudentId }),
     notes: entity.notes,
     // ── Sprint 3 Ed-Fi descriptor fields ──
     // Set via PATCH /academics/students/:id/descriptors and surfaced by the

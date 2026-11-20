@@ -89,6 +89,8 @@ export interface Student extends BaseEntity {
   status: StudentStatus;
   enrollmentDate?: string;
   withdrawalDate?: string;
+  /** ACAD-5.B06 — this record was merged into that student; read it instead. */
+  mergedIntoStudentId?: string;
   previousSchool?: string;
 
   // Special programs

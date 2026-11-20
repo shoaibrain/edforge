@@ -385,6 +385,8 @@ export const studentResponseSchema = z.object({
 
   /** CORE-11.B06 — whether the student has a portal login. No account id is exposed. */
   hasLogin: z.boolean().optional(),
+  /** ACAD-5.B06 — set on a record merged into another; read that record instead. */
+  mergedIntoStudentId: z.string().uuid().optional(),
 
   // Notes
   notes: z.string().optional(),
@@ -546,6 +548,36 @@ export type DuplicateCandidateGroupDto = z.infer<typeof duplicateCandidateGroupS
 
 export const duplicateCandidatesResponseSchema = createPaginatedResponseSchema(duplicateCandidateGroupSchema);
 export type DuplicateCandidatesResponseDto = z.infer<typeof duplicateCandidatesResponseSchema>;
+
+// ============================================
+// Merge two records of one child (ACAD-5.B06)
+// ============================================
+
+/**
+ * `POST /academics/students/:id/merge` — `:id` survives. The duplicate's
+ * associations, section memberships, grades, attendance, exam scores and
+ * family membership move to the survivor, its guardians are added where
+ * missing, and the duplicate is left `inactive` with `mergedIntoStudentId`.
+ * `dryRun` reports what would move and writes nothing.
+ */
+export const studentMergeSchema = z.object({
+  schoolId: z.string().uuid(),
+  duplicateStudentId: z.string().uuid(),
+  reason: z.string().min(1).max(500).optional(),
+  dryRun: z.boolean().optional(),
+});
+export type StudentMergeDto = z.infer<typeof studentMergeSchema>;
+
+export const studentMergeResultSchema = z.object({
+  survivorStudentId: z.string().uuid(),
+  duplicateStudentId: z.string().uuid(),
+  dryRun: z.boolean(),
+  /** Rows moved (or that would move), by entity type. */
+  moved: z.record(z.string(), z.number().int().min(0)),
+  guardiansAdded: z.number().int().min(0),
+  survivorStatus: studentStatusSchema,
+});
+export type StudentMergeResultDto = z.infer<typeof studentMergeResultSchema>;
 
 // ============================================
 // Student Search/Filter Schema

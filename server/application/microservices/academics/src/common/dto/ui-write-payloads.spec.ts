@@ -9,7 +9,7 @@ import {
   bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkUnfinalizeParamsSchema, updateAssessmentSchema, bulkSectionAttendanceSchema, createClassworkItemSchema,
   checkSectionRequestSchema, closeSectionSchema, createClassworkTopicSchema, dropStudentFromSectionSchema, createCourseSchema, createGradingPolicySchema, createSectionSchema, recordAssignmentGradeSchema,
   reorderClassworkItemsSchema, updateClassworkItemSchema, updateClassworkTopicSchema, updateCourseSchema, updateGradingPolicySchema,
-  updateSectionAttendanceSchema, updateSectionSchema, studentDuplicateCheckSchema, reEnrollStudentSchema, admissionSchema,
+  updateSectionAttendanceSchema, updateSectionSchema, studentDuplicateCheckSchema, reEnrollStudentSchema, admissionSchema, studentMergeSchema,
 } from '@aibrains/shared-types';
 import { unknownFields } from './strict-body';
 
@@ -94,6 +94,7 @@ const UI_PAYLOADS: Array<[string, ZodTypeAny, unknown]> = [
     enrollment: { gradeLevel: '1', enrollmentType: 'new', enrollmentDate: '2026-05-01' },
     family: { familyId: STAFF, relationshipNote: 'sibling' },
   }],
+  ['POST students/:id/merge (StudentQuickLook.tsx Merge, edforge#1258)', studentMergeSchema, { schoolId: SCHOOL, duplicateStudentId: STUDENT, reason: 'Registered twice', dryRun: true }],
   ['POST students/check-duplicate (useStudents.ts:333)', studentDuplicateCheckSchema, { firstName: 'Priya', lastName: 'Adhikari', dateOfBirth: '2015-02-03', schoolId: SCHOOL }],
   ['POST students/check-duplicate with guardian phones (ACAD-5.B05)', studentDuplicateCheckSchema, { firstName: 'Priya', lastName: 'Adhikari', dateOfBirth: '2015-02-03', schoolId: SCHOOL, guardianPhones: ['+977 980-123-4567'] }],
 ];
