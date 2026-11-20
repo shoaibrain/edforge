@@ -146,6 +146,8 @@ const createSectionObject = z.object({
   staff: z.array(sectionStaffSchema).min(1).max(6).optional(),
   educationalEnvironment: educationalEnvironmentSchema.optional(),
   instructionLanguage: instructionLanguageSchema.optional(),
+  /** ACAD-7.B08 (#1247.7, POL-A5): this classroom keeps the school's daily register. */
+  keepsDailyRegister: z.boolean().optional(),
 });
 
 export const createSectionSchema = createSectionObject;
@@ -221,6 +223,7 @@ export const sectionResponseSchema = z.object({
   meetingHistory: z.array(sectionMeetingHistorySchema).optional(),
   educationalEnvironment: educationalEnvironmentSchema.optional(),
   instructionLanguage: instructionLanguageSchema.optional(),
+  keepsDailyRegister: z.boolean().optional(),
 
   // Enrollment
   maxEnrollment: z.number().int(),

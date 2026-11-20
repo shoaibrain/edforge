@@ -23,7 +23,7 @@ import {
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { decodeKey, encodeKey, queryEveryPage } from '@app/common-utils';
+import { decodeKey, encodeKey, flag, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService, type DataScope } from '../common/services/data-scope.service';
 import { AttendancePolicyResolverService } from './attendance-policy-resolver.service';
@@ -72,7 +72,7 @@ import {
 } from '../common/mappers';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService, CalendarDateResponse } from '../common/services/identity-client.service';
-import { deriveNonInstructionalReason } from '../common/school-calendar';
+import { deriveNonInstructionalReason, meetsOn, registerDue } from '../common/school-calendar';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
 
 const POLICY_CACHE_TTL_MS = 60_000;
@@ -89,6 +89,11 @@ interface SectionCompletion {
     isComplete: boolean;
     takenBy?: string;
     takenAt?: string;
+    /** ACAD-7.B08: the classroom meets on the date (school day + timetable); absent with no timetable. */
+    meetsToday?: boolean;
+    keepsDailyRegister?: boolean;
+    /** POL-A5 under acadRegisterSections: the classroom is due to register that day. */
+    expected?: boolean;
   }>;
   /** The classroom reads failed; the counts are not zero, they are unknown. */
   unavailable?: true;
@@ -1907,6 +1912,7 @@ export class AttendanceService {
 
     // Destructure parallel results
     const { trend, todaySummary, periodAverages } = trendTrack;
+    await this.applyRegisterPolicy(sectionCompletion, dayStatus);
     const atRiskStudents = alertsResult.alerts;
     const totalAtRiskCount = alertsResult.totalAtRiskCount;
 
@@ -1966,6 +1972,22 @@ export class AttendanceService {
   }
 
   /**
+   * ACAD-7.B08 (#1247.7). No classroom meets on a non-instructional day. Under
+   * `acadRegisterSections` (POL-A5 recommended default, off until signed),
+   * only the classrooms due to register count towards the day's totals, so a
+   * subject classroom is not reported missing.
+   */
+  private async applyRegisterPolicy(completion: SectionCompletion, day: { isInstructionalDay?: boolean }): Promise<void> {
+    if (completion.unavailable) return;
+    if (day.isInstructionalDay === false) for (const s of completion.sections) if (s.meetsToday !== undefined) s.meetsToday = false;
+    if (!['on', 'enforce'].includes((await flag('academics', 'acadRegisterSections')) ?? 'off')) return;
+    const due = registerDue(completion.sections);
+    completion.sections.forEach((s, i) => { s.expected = due[i]; });
+    completion.totalSections = due.filter(Boolean).length;
+    completion.sectionsWithAttendance = completion.sections.filter((s, i) => due[i] && s.isComplete).length;
+  }
+
+  /**
    * `{ isInstructionalDay, reason? }` for the date from the school calendar;
    * empty when the calendar cannot be read (unknown, not "instructional").
    */
@@ -2005,13 +2027,14 @@ export class AttendanceService {
       });
 
     try {
-      const [allSections, dayRecords] = await Promise.all([
+      const [allSections, dayRecords, schoolWeek] = await Promise.all([
         gsiPages<CourseSection>(
           'GSI1', partition, 'SECTION#',
           'entityType = :entityType AND isActive = :isActive AND academicYearId = :yearId',
           { ':entityType': 'SECTION', ':isActive': true, ':yearId': academicYearId },
         ),
         gsiPages<SectionAttendance>('GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SEC_ATTEND#'),
+        this.schoolCalendar ? this.schoolCalendar.schoolWeek(schoolId, context.tenantId, context) : Promise.resolve(undefined),
       ]);
       const sections = allSections.filter(s => this.dataScopeService.isSectionInScope(scope, s.sectionId));
       result.totalSections = sections.length;
@@ -2051,6 +2074,8 @@ export class AttendanceService {
             isComplete,
             ...(marker?.takenBy && { takenBy: marker.takenBy }),
             ...(marker?.takenAt && { takenAt: marker.takenAt }),
+            ...(schoolWeek && { meetsToday: meetsOn(section, date, schoolWeek, undefined) }),
+            ...(section.keepsDailyRegister !== undefined && { keepsDailyRegister: section.keepsDailyRegister }),
           });
         });
       }

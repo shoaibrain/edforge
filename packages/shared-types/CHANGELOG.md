@@ -19,6 +19,9 @@ Consumers on `^0.114.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-7.B06)
 - `schemas/academics/monthly-attendance-report.schema` (new): `monthlyAttendanceReportResponseSchema` and its row for `GET /academics/attendance/monthly-report?calendarMonth=`.
 
+### Added (ACAD-7.B08)
+- `schemas/academics/course-section.schema`: optional `keepsDailyRegister` on section create, PATCH (via the partial) and the response (POL-A5 register classrooms).
+
 ## [0.114.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.113.0` must bump: a caret on 0.x does not cross minors.
