@@ -125,7 +125,7 @@ export class SectionLifecycleService {
     if (!resuming) section = await this.markClosed(client, context, section, endDate, dto);
 
     for (const p of pending) {
-      await this.enrollment.moveStudent(sectionId, schoolId, p.studentId, { toSectionId: p.toSectionId, reason: dto.note, effectiveDate: endDate }, context);
+      await this.enrollment.moveStudent(sectionId, schoolId, p.studentId, { toSectionId: p.toSectionId, reason: dto.note, effectiveDate: endDate }, context, { fromClosingSection: true });
     }
     for (let i = 0; i < remaining.length; i += END_BATCH) {
       await this.endBatch(client, context, schoolId, sectionId, remaining.slice(i, i + END_BATCH), endDate);

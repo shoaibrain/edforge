@@ -16,6 +16,7 @@ import {
   ConflictException,
   ForbiddenException,
 } from '@nestjs/common';
+import { assertSectionOpen } from '../common/section-state';
 import { decodeKey, encodeKey, flag, forEachQueryPage, gsiItemKey, gsiKeyNames, queryEveryPage, queryMatches, type DynamoKey } from '@app/common-utils';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -169,6 +170,7 @@ export class GradesService {
     if (dto.sectionId && !this.dataScopeService.isSectionInScope(scope, dto.sectionId)) {
       throw new ForbiddenException('You do not have access to grade this section');
     }
+    if (dto.sectionId) await assertSectionOpen(this.dynamoDBClient, context, dto.schoolId, dto.sectionId, 'grades.record');
 
     // Find existing grade document
     let grade = await this.dynamoDBClient.getItem<Grade>(
@@ -394,6 +396,7 @@ export class GradesService {
     if (dto.sectionId && !this.dataScopeService.isSectionInScope(scope, dto.sectionId)) {
       throw new ForbiddenException('You do not have access to grade this section');
     }
+    if (dto.sectionId) await assertSectionOpen(this.dynamoDBClient, context, dto.schoolId, dto.sectionId, 'grades.recordBulk');
     for (const studentGrade of dto.grades) {
       if (!this.dataScopeService.isStudentInScope(scope, studentGrade.studentId)) {
         throw new ForbiddenException(
@@ -746,6 +749,7 @@ export class GradesService {
     if (!this.dataScopeService.isSectionInScope(scope, sectionId)) {
       throw new ForbiddenException('You do not have access to finalize grades for this section');
     }
+    await assertSectionOpen(this.dynamoDBClient, context, schoolId, sectionId, 'grades.finalizeBulk');
 
     const grades = await this.getSectionGrades(sectionId, schoolId, context, termId);
 

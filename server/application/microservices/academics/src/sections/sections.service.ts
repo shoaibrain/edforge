@@ -48,6 +48,7 @@ import type { SchoolHoursConfig, SectionRuleIssue } from '@aibrains/shared-types
 import { sectionEntityToDto } from '../common/mappers/section.mapper';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { SectionRulesService, effectiveDateIssue, sectionRuleException, todayIso } from './section-rules.service';
+import { assertSectionOpen } from '../common/section-state';
 import { applyMeetingChange, applyStaffChange, currentStaff, meetingIssues, resolveStaff, teacherIdsOf } from './section-staff';
 
 @Injectable()
@@ -516,6 +517,7 @@ export class SectionsService {
       throw new NotFoundException(`Section ${sectionId} not found`);
     }
 
+    await assertSectionOpen(this.dynamoDBClient, context, schoolId, sectionId, 'sections.update', existing);
     const effectiveDate = dto.effectiveDate ?? todayIso();
     const storedStaff = currentStaff(existing);
     const resolvedStaff = resolveStaff(dto, storedStaff);

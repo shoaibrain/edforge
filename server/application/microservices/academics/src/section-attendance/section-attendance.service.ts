@@ -16,6 +16,7 @@ import {
   ConflictException,
   ForbiddenException,
 } from '@nestjs/common';
+import { assertSectionOpen } from '../common/section-state';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
@@ -94,6 +95,7 @@ export class SectionAttendanceService {
       throw new ForbiddenException('You do not have access to record attendance for this student');
     }
     await this.dataScopeService.checkSectionWrite(dto.schoolId, dto.sectionId, context, 'sectionAttendance.record', scope);
+    await assertSectionOpen(this.dynamoDBClient, context, dto.schoolId, dto.sectionId, 'sectionAttendance.record');
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const now = new Date().toISOString();
@@ -190,6 +192,7 @@ export class SectionAttendanceService {
       }
     }
     await this.dataScopeService.checkSectionWrite(bulkDto.schoolId, bulkDto.sectionId, context, 'sectionAttendance.bulk', writeScope);
+    await assertSectionOpen(this.dynamoDBClient, context, bulkDto.schoolId, bulkDto.sectionId, 'sectionAttendance.bulk');
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const now = new Date().toISOString();
@@ -465,6 +468,7 @@ export class SectionAttendanceService {
       throw new ForbiddenException('You do not have access to update this attendance record');
     }
     await this.dataScopeService.checkSectionWrite(existing.schoolId, sectionId, context, 'sectionAttendance.update', scope);
+    await assertSectionOpen(this.dynamoDBClient, context, existing.schoolId, sectionId, 'sectionAttendance.update');
 
     const now = new Date().toISOString();
 

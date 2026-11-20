@@ -43,6 +43,7 @@ import {
 import { assertStudentAtGuardSchool } from '../students/student-school-binding';
 import { SectionRulesService, effectiveDateIssue, todayIso } from './section-rules.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { SECTION_OPEN, assertSectionOpen, sectionClosedException, sectionLockEnforced, sectionWriteBlock } from '../common/section-state';
 import { needsSchoolDays, rosterConflict } from './roster-checks';
 
 @Injectable()
@@ -186,6 +187,7 @@ export class SectionEnrollmentService {
     if (!section.isActive) {
       throw new BadRequestException({ code: 'SECTION_INACTIVE', message: `Section ${sectionId} is inactive` });
     }
+    await assertSectionOpen(this.dynamoDBClient, context, schoolId, sectionId, 'sections.enroll', section);
 
     if (section.currentEnrollment >= section.maxEnrollment) {
       throw new BadRequestException({
@@ -284,6 +286,8 @@ export class SectionEnrollmentService {
     );
 
     // Atomic transaction: insert enrollment + increment counter + capacity guard
+    // (+ the classroom still open, under the ACAD-3.B10 lock).
+    const lock = await sectionLockEnforced();
     try {
       await this.dynamoDBClient.transactWrite(client, [
         {
@@ -304,11 +308,13 @@ export class SectionEnrollmentService {
               entityKey: EntityKeyBuilder.section(schoolId, sectionId),
             },
             UpdateExpression: 'SET currentEnrollment = currentEnrollment + :inc, updatedAt = :updatedAt',
-            ConditionExpression: 'currentEnrollment < maxEnrollment AND isActive = :true',
+            ConditionExpression: `currentEnrollment < maxEnrollment AND isActive = :true${lock ? ` AND ${SECTION_OPEN.condition}` : ''}`,
+            ...(lock && { ExpressionAttributeNames: { ...SECTION_OPEN.names } }),
             ExpressionAttributeValues: {
               ':inc': 1,
               ':updatedAt': new Date().toISOString(),
               ':true': true,
+              ...(lock && SECTION_OPEN.values),
             },
           },
         },
@@ -324,6 +330,7 @@ export class SectionEnrollmentService {
           });
         }
         if (reasons[1]?.Code === 'ConditionalCheckFailed') {
+          if (lock) await this.throwIfClosed(client, context, schoolId, sectionId);
           throw new BadRequestException({
             code: 'SECTION_AT_CAPACITY',
             message: `Section ${sectionId} is at capacity or inactive`,
@@ -349,6 +356,18 @@ export class SectionEnrollmentService {
     };
   }
 
+  /** After a cancelled write on the section row: SECTION_CLOSED when a close won the race. */
+  private async throwIfClosed(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    context: RequestContext,
+    schoolId: string,
+    sectionId: string,
+  ): Promise<void> {
+    const now = await this.dynamoDBClient.getItem<CourseSection>(client, context.tenantId, EntityKeyBuilder.section(schoolId, sectionId));
+    const block = now ? sectionWriteBlock(now) : undefined;
+    if (block) throw sectionClosedException(block);
+  }
+
   /**
    * ACAD-3.B02 (#1246.2) — enroll many students, each through `enrollStudent`
    * with all its checks and its own transaction, so one refusal never undoes
@@ -369,6 +388,7 @@ export class SectionEnrollmentService {
     if (!this.dataScopeService.isSectionInScope(scope, sectionId)) {
       throw new ForbiddenException({ code: 'SECTION_OUT_OF_SCOPE', message: 'You do not have access to enroll students in this section' });
     }
+    await assertSectionOpen(this.dynamoDBClient, context, schoolId, sectionId, 'sections.enrollBatch', section);
 
     const results: SectionBatchEnrollResponseDto['results'] = [];
     for (const studentId of [...new Set(studentIds)]) {
@@ -487,6 +507,7 @@ export class SectionEnrollmentService {
       );
     }
 
+    await assertSectionOpen(this.dynamoDBClient, context, schoolId, sectionId, 'sections.drop');
     const reason = drop.reason ?? 'other';
     const endDate = this.resolveEndDate(enrollment, drop.endDate);
     const now = new Date().toISOString();
@@ -532,6 +553,8 @@ export class SectionEnrollmentService {
     studentId: string,
     move: { toSectionId: string; reason?: string; effectiveDate?: string },
     context: RequestContext,
+    /** A classroom close moves its own students out after marking itself closed. */
+    options: { fromClosingSection?: boolean } = {},
   ): Promise<SectionMoveResponseDto> {
     const { toSectionId } = move;
     if (toSectionId === sectionId) {
@@ -553,6 +576,8 @@ export class SectionEnrollmentService {
       throw new NotFoundException({ code: 'SECTION_STUDENT_NOT_ENROLLED', message: `Student ${studentId} is not enrolled in section ${sectionId}` });
     }
     if (!to.isActive) throw new BadRequestException({ code: 'SECTION_INACTIVE', message: `Section ${toSectionId} is inactive`, meta: { sectionId: toSectionId } });
+    if (!options.fromClosingSection) await assertSectionOpen(this.dynamoDBClient, context, schoolId, sectionId, 'sections.move', from);
+    await assertSectionOpen(this.dynamoDBClient, context, schoolId, toSectionId, 'sections.move', to);
     if (!from.courseId || to.courseId !== from.courseId || to.academicYearId !== from.academicYearId) {
       throw new BadRequestException({
         code: 'SECTION_MOVE_DIFFERENT_COURSE',
@@ -582,6 +607,7 @@ export class SectionEnrollmentService {
       beginDate: effectiveDate,
     };
     const table = this.dynamoDBClient.getTableName();
+    const lock = await sectionLockEnforced();
     const items = [
       ...this.endAssociationItems(context, schoolId, sectionId, studentId, { endDate: effectiveDate, reason: 'moved', now }),
       {
@@ -597,8 +623,9 @@ export class SectionEnrollmentService {
           TableName: table,
           Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.section(schoolId, toSectionId) },
           UpdateExpression: 'SET currentEnrollment = currentEnrollment + :inc, updatedAt = :updatedAt',
-          ConditionExpression: 'currentEnrollment < maxEnrollment AND isActive = :true',
-          ExpressionAttributeValues: { ':inc': 1, ':updatedAt': now, ':true': true },
+          ConditionExpression: `currentEnrollment < maxEnrollment AND isActive = :true${lock ? ` AND ${SECTION_OPEN.condition}` : ''}`,
+          ...(lock && { ExpressionAttributeNames: { ...SECTION_OPEN.names } }),
+          ExpressionAttributeValues: { ':inc': 1, ':updatedAt': now, ':true': true, ...(lock && SECTION_OPEN.values) },
         },
       },
     ];
@@ -622,6 +649,7 @@ export class SectionEnrollmentService {
           throw new ConflictException({ code: 'SECTION_STUDENT_ALREADY_ENROLLED', message: `Student ${studentId} is already in section ${toSectionId}`, meta: { sectionId: toSectionId } });
         }
         if (failed(3)) {
+          if (lock) await this.throwIfClosed(client, context, schoolId, toSectionId);
           throw new BadRequestException({ code: 'SECTION_AT_CAPACITY', message: `Section ${toSectionId} is at capacity or inactive`, meta: { sectionId: toSectionId } });
         }
       }
