@@ -130,4 +130,19 @@ describe('classroom roster writes (DynamoDB Local, ACAD-3)', () => {
       setFlags({});
     });
   });
+  describe('batch enroll (ACAD-3.B02)', () => {
+    it('enrolls who can join, refuses the rest with their codes, and counts only the enrolled', async () => {
+      setFlags({ acadEnrollRosterChecks: 'enforce' });
+      const before = await enrolled(sciB.sectionId);
+      const res = await http().post(`/academics/sections/${sciB.sectionId}/students/batch`).query({ schoolId })
+        .send({ studentIds: [students[1], students[2], students[2], students[0]] }).expect(200);
+      expect(res.body.results).toEqual([
+        expect.objectContaining({ studentId: students[1], status: 'refused', code: 'SECTION_COURSE_ALREADY_TAKEN' }),
+        { studentId: students[2], status: 'enrolled' },
+        expect.objectContaining({ studentId: students[0], status: 'refused', code: 'SECTION_STUDENT_ALREADY_ENROLLED' }),
+      ]);
+      expect(await enrolled(sciB.sectionId)).toBe(before + 1);
+      setFlags({});
+    });
+  });
 });

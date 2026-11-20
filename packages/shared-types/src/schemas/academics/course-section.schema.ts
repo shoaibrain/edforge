@@ -264,6 +264,23 @@ export const enrollStudentInSectionSchema = z.object({
 
 export type EnrollStudentInSectionDto = z.infer<typeof enrollStudentInSectionSchema>;
 
+/** ACAD-3.B02 (#1246.2): enroll many students; each is enrolled or refused on its own. */
+export const batchEnrollStudentsInSectionSchema = z.object({
+  studentIds: z.array(z.string().uuid()).min(1).max(100),
+});
+export type BatchEnrollStudentsInSectionDto = z.infer<typeof batchEnrollStudentsInSectionSchema>;
+
+export const sectionBatchEnrollResponseSchema = z.object({
+  results: z.array(z.object({
+    studentId: z.string(),
+    status: z.enum(['enrolled', 'refused']),
+    /** The single enroll's error code, e.g. SECTION_AT_CAPACITY, SECTION_COURSE_ALREADY_TAKEN. */
+    code: z.string().optional(),
+    message: z.string().optional(),
+  })),
+});
+export type SectionBatchEnrollResponseDto = z.infer<typeof sectionBatchEnrollResponseSchema>;
+
 export const studentSectionResponseSchema = z.object({
   studentId: z.string().uuid(),
   studentName: z.string().optional(),

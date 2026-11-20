@@ -36,3 +36,16 @@ describe('classroom form endpoints (ACAD-3.B09)', () => {
     });
   });
 });
+
+describe('batch enroll needs scheduling:edit, like the single enroll (ACAD-3.B02)', () => {
+  it('POST /academics/sections/:id/students/batch', async () => {
+    const route = (handler: (...args: never[]) => unknown) => ({ controller: SectionsController, handler, params: { id: SECTION }, query: { schoolId: SCHOOL } });
+    const batch = await roleTable(createAccessHarness({ service: 'academics' }), route(SectionsController.prototype.enrollStudents), async () => undefined);
+    expect(batch).toEqual(await roleTable(createAccessHarness({ service: 'academics' }), route(SectionsController.prototype.enrollStudent), async () => undefined));
+    expect(batch).toEqual({
+      TenantAdmin: 'allow', Principal: 'allow', VicePrincipal: 'allow', Teacher: 403,
+      Accountant: 403, Staff: 403, Counselor: 403, Nurse: 403, Parent: 403, Student: 403,
+      NoRole: 403, InactiveRole: 403, ExpiredRole: 403, OtherSchoolRole: 403,
+    });
+  });
+});

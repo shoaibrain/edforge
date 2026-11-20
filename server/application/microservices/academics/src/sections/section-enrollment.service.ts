@@ -15,6 +15,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
 } from '@nestjs/common';
 import { decodeKey, flag, flaggedRefusal, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -34,6 +35,7 @@ import {
 import {
   StudentSectionResponseDto,
   SectionRosterResponseDto,
+  SectionBatchEnrollResponseDto,
   isGradeInList,
 } from '@aibrains/shared-types';
 import { assertStudentAtGuardSchool } from '../students/student-school-binding';
@@ -90,7 +92,8 @@ export class SectionEnrollmentService {
     const mode = await flag('academics', 'acadEnrollRosterChecks');
     if (mode !== 'warn' && mode !== 'enforce') return;
     const others = await this.studentSectionsInYear(client, context, schoolId, studentId, section.academicYearId);
-    if (others.length === 0) return;
+    // Already here: the enroll transaction refuses it as SECTION_STUDENT_ALREADY_ENROLLED.
+    if (others.length === 0 || others.some((s) => s.sectionId === section.sectionId)) return;
     const schoolDays = needsSchoolDays([section, ...others]) ? await this.sectionRules.schoolDays(schoolId, context) : [];
     const conflict = rosterConflict(section, others, schoolDays);
     if (!conflict) return;
@@ -171,23 +174,24 @@ export class SectionEnrollmentService {
     );
 
     if (!section) {
-      throw new NotFoundException(`Section ${sectionId} not found`);
+      throw new NotFoundException({ code: 'SECTION_NOT_FOUND', message: `Section ${sectionId} not found` });
     }
 
     if (!section.isActive) {
-      throw new BadRequestException(`Section ${sectionId} is inactive`);
+      throw new BadRequestException({ code: 'SECTION_INACTIVE', message: `Section ${sectionId} is inactive` });
     }
 
     if (section.currentEnrollment >= section.maxEnrollment) {
-      throw new BadRequestException(
-        `Section ${sectionId} is at capacity (${section.maxEnrollment}/${section.maxEnrollment})`,
-      );
+      throw new BadRequestException({
+        code: 'SECTION_AT_CAPACITY',
+        message: `Section ${sectionId} is at capacity (${section.maxEnrollment}/${section.maxEnrollment})`,
+      });
     }
 
     // Write authorization: Teacher can only enroll students in their own sections
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
     if (!this.dataScopeService.isSectionInScope(scope, sectionId)) {
-      throw new ForbiddenException('You do not have access to enroll students in this section');
+      throw new ForbiddenException({ code: 'SECTION_OUT_OF_SCOPE', message: 'You do not have access to enroll students in this section' });
     }
 
     // Validate student exists (SP4-3)
@@ -197,10 +201,10 @@ export class SectionEnrollmentService {
       EntityKeyBuilder.student(studentId),
     );
     if (!student) {
-      throw new NotFoundException(`Student ${studentId} not found`);
+      throw new NotFoundException({ code: 'STUDENT_NOT_FOUND', message: `Student ${studentId} not found` });
     }
     if (student.status === 'inactive' || student.status === 'withdrawn') {
-      throw new BadRequestException(`Student ${studentId} is ${student.status} and cannot be enrolled`);
+      throw new BadRequestException({ code: 'STUDENT_NOT_ACTIVE', message: `Student ${studentId} is ${student.status} and cannot be enrolled` });
     }
 
     await this.checkStudentGrade(client, context, schoolId, section, studentId, student);
@@ -220,17 +224,19 @@ export class SectionEnrollmentService {
       EntityKeyBuilder.enrollment(schoolId, section.academicYearId, studentId),
     );
     if (!annualEnrollment) {
-      throw new BadRequestException(
-        `Student must have an active enrollment at school ${schoolId} in academic year ${section.academicYearId}`,
-      );
+      throw new BadRequestException({
+        code: 'STUDENT_NOT_ENROLLED_FOR_YEAR',
+        message: `Student must have an active enrollment at school ${schoolId} in academic year ${section.academicYearId}`,
+      });
     }
 
     // Verify enrollment is in an active status (not withdrawn/transferred/graduated)
     const activeStatuses = ['enrolled', 'active', 'pending'];
     if (annualEnrollment.status && !activeStatuses.includes(annualEnrollment.status)) {
-      throw new BadRequestException(
-        `Student ${studentId} has a "${annualEnrollment.status}" enrollment and cannot be rostered into a section`,
-      );
+      throw new BadRequestException({
+        code: 'STUDENT_NOT_ENROLLED_FOR_YEAR',
+        message: `Student ${studentId} has a "${annualEnrollment.status}" enrollment and cannot be rostered into a section`,
+      });
     }
 
     // Verify enrollment date range is current (not past-exited)
@@ -238,9 +244,10 @@ export class SectionEnrollmentService {
     if (exitDate) {
       const today = new Date().toISOString().split('T')[0];
       if (exitDate < today) {
-        throw new BadRequestException(
-          `Student ${studentId}'s enrollment ended on ${exitDate} and cannot be rostered into a section`,
-        );
+        throw new BadRequestException({
+          code: 'STUDENT_NOT_ENROLLED_FOR_YEAR',
+          message: `Student ${studentId}'s enrollment ended on ${exitDate} and cannot be rostered into a section`,
+        });
       }
     }
 
@@ -305,14 +312,16 @@ export class SectionEnrollmentService {
         const reasons = error.CancellationReasons || [];
         // First item = Put (duplicate), Second item = Update (capacity)
         if (reasons[0]?.Code === 'ConditionalCheckFailed') {
-          throw new ConflictException(
-            `Student ${studentId} is already enrolled in section ${sectionId}`,
-          );
+          throw new ConflictException({
+            code: 'SECTION_STUDENT_ALREADY_ENROLLED',
+            message: `Student ${studentId} is already enrolled in section ${sectionId}`,
+          });
         }
         if (reasons[1]?.Code === 'ConditionalCheckFailed') {
-          throw new BadRequestException(
-            `Section ${sectionId} is at capacity or inactive`,
-          );
+          throw new BadRequestException({
+            code: 'SECTION_AT_CAPACITY',
+            message: `Section ${sectionId} is at capacity or inactive`,
+          });
         }
       }
       throw error;
@@ -332,6 +341,52 @@ export class SectionEnrollmentService {
       enrolledAt: enrollment.enrolledAt,
       enrolledBy: enrollment.enrolledBy,
     };
+  }
+
+  /**
+   * ACAD-3.B02 (#1246.2) — enroll many students, each through `enrollStudent`
+   * with all its checks and its own transaction, so one refusal never undoes
+   * another student's place. Problems with the classroom itself refuse the
+   * whole request before anyone is enrolled.
+   */
+  async enrollStudents(
+    sectionId: string,
+    schoolId: string,
+    studentIds: string[],
+    context: RequestContext,
+  ): Promise<SectionBatchEnrollResponseDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const section = await this.dynamoDBClient.getItem<CourseSection>(client, context.tenantId, EntityKeyBuilder.section(schoolId, sectionId));
+    if (!section) throw new NotFoundException({ code: 'SECTION_NOT_FOUND', message: `Section ${sectionId} not found` });
+    if (!section.isActive) throw new BadRequestException({ code: 'SECTION_INACTIVE', message: `Section ${sectionId} is inactive` });
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    if (!this.dataScopeService.isSectionInScope(scope, sectionId)) {
+      throw new ForbiddenException({ code: 'SECTION_OUT_OF_SCOPE', message: 'You do not have access to enroll students in this section' });
+    }
+
+    const results: SectionBatchEnrollResponseDto['results'] = [];
+    for (const studentId of [...new Set(studentIds)]) {
+      try {
+        await this.enrollStudent(sectionId, schoolId, studentId, context);
+        results.push({ studentId, status: 'enrolled' });
+      } catch (error) {
+        if (!(error instanceof HttpException)) {
+          this.logger.error(`enrollStudents: unexpected failure sectionId=${sectionId}`, error as Error);
+          results.push({ studentId, status: 'refused', code: 'ENROLL_FAILED', message: 'The student could not be enrolled; try again.' });
+          continue;
+        }
+        const body = error.getResponse();
+        const refusal = typeof body === 'object' && body ? body as { code?: string; message?: string | string[] } : {};
+        results.push({
+          studentId,
+          status: 'refused',
+          code: refusal.code ?? 'ENROLL_REFUSED',
+          message: Array.isArray(refusal.message) ? refusal.message.join('; ') : refusal.message ?? error.message,
+        });
+      }
+    }
+    this.logger.log(`enrollStudents: sectionId=${sectionId} enrolled=${results.filter((r) => r.status === 'enrolled').length} refused=${results.filter((r) => r.status === 'refused').length}`);
+    return { results };
   }
 
   /**
