@@ -569,6 +569,29 @@ describe('GradesService', () => {
       expect(mockDynamoDBClient.queryGSI.mock.calls[3][10]).toEqual(startKey);
     });
 
+    it('shows pre-primary marks without judging them when acadPrePrimaryUnjudged is on (POL-A3 default)', async () => {
+      const grades = [
+        makeMockGrade({ studentId: 'kg-learner', numericGrade: 10, assignments: undefined, courseId: 'course-kg' }),
+        makeMockGrade({ studentId: 'grade-one', numericGrade: 50, assignments: undefined }),
+      ];
+      schoolRead(grades);
+      const judged = await service.getGradeOverview('pre-primary', 'year-001', mockContext);
+      expect(judged).toMatchObject({ passRate: 50, atRiskCount: 1 });
+
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadPrePrimaryUnjudged: 'on' } });
+      try {
+        schoolRead(grades);
+        mockDynamoDBClient.queryGSI.mockResolvedValueOnce({
+          items: [{ courseId: 'course-kg', gradeLevels: ['LKG', 'UKG'] }, { courseId: 'course-001', gradeLevels: ['1'] }],
+        });
+        const overview = await service.getGradeOverview('pre-primary', 'year-001', mockContext);
+        expect(overview).toMatchObject({ totalStudentsGraded: 2, averageGrade: 30, passRate: 100, atRiskCount: 0, atRiskStudents: [] });
+        expect(overview.coursePerformance.find(course => course.courseId === 'course-kg')).toMatchObject({ studentCount: 1, avgGrade: 10, passRate: 0 });
+      } finally {
+        delete process.env.CORE_FLAGS_JSON;
+      }
+    });
+
     it('returns the configured buckets and finite zero metrics when scope contains only a placeholder', async () => {
       const placeholder = makeMockGrade({ numericGrade: 0, assignments: [] });
       mockDataScopeService.filterByStudentScope.mockReturnValueOnce([placeholder]);

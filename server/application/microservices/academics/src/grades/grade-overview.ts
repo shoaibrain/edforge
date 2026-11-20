@@ -1,6 +1,7 @@
 import type { AssignmentGrade, Grade } from '../common/entities/grade.entity';
 import type { CourseSection } from '../common/entities/course.entity';
-import { hasScoredAssignment, roundGradePercent, type EffectiveGradeScale } from './grading-policy-math';
+import { letterBandFor, roundPercent } from '@aibrains/shared-types';
+import { hasScoredAssignment, type EffectiveGradeScale } from './grading-policy-math';
 
 interface CourseResult {
   courseId: string;
@@ -64,15 +65,17 @@ interface Totals {
 interface StudentResult {
   score: Totals;
   gpa: Totals;
+  /** False when every course is pre-primary: shown with marks, never passed or failed. */
+  judged: boolean;
   lowestFailure?: Omit<GradeOverviewResponse['atRiskStudents'][number], 'courses'>;
   terminalLetter?: string;
 }
 
 const emptyTotals = (): Totals => ({ sum: 0, count: 0 });
-const emptyStudent = (): StudentResult => ({ score: emptyTotals(), gpa: emptyTotals() });
+const emptyStudent = (judged = false): StudentResult => ({ score: emptyTotals(), gpa: emptyTotals(), judged });
 const average = ({ sum, count }: Totals): number => count > 0 ? sum / count : 0;
 const rate = (n: number, total: number): number => total > 0 ? n * 100 / total : 0;
-const roundedAverage = (totals: Totals): number => roundGradePercent(average(totals));
+const roundedAverage = (totals: Totals): number => roundPercent(average(totals));
 
 function add(totals: Totals, value: number): void {
   totals.sum += value;
@@ -82,6 +85,7 @@ function add(totals: Totals, value: number): void {
 function addResult(target: StudentResult, source: StudentResult): void {
   add(target.score, average(source.score));
   if (source.gpa.count > 0) add(target.gpa, average(source.gpa));
+  target.judged ||= source.judged;
   target.terminalLetter ??= source.terminalLetter;
   if (source.lowestFailure && (
     !target.lowestFailure || source.lowestFailure.numericGrade < target.lowestFailure.numericGrade
@@ -98,6 +102,7 @@ function summarizeStudents(results: Iterable<StudentResult>) {
   for (const result of results) {
     add(scores, average(result.score));
     if (result.gpa.count > 0) add(gpas, average(result.gpa));
+    if (!result.judged) continue;
     judged++;
     if (!result.lowestFailure) passing++;
   }
@@ -108,12 +113,11 @@ export function summarizeGradeOverview(
   grades: readonly Grade[],
   sections: readonly CourseSection[],
   policy: EffectiveGradeScale,
+  unjudgedCourseIds: ReadonlySet<string> = new Set(),
 ): GradeOverviewResponse {
   const bands = [...policy.letterGrades].sort((a, b) => b.minPercentage - a.minPercentage);
-  const ordinaryBands = bands.filter(band => !band.isTerminalFail);
   const terminalLetters = new Set(bands.filter(band => band.isTerminalFail).map(band => band.letter));
-  // The lower boundary also covers decimals between legacy integer bands.
-  const findBand = (score: number) => ordinaryBands.find(band => score >= band.minPercentage);
+  const findBand = (score: number) => letterBandFor(score, policy);
   const distribution = bands.map(band => ({
     range: band.isTerminalFail ? band.letter : `${band.letter} (${band.minPercentage}-${band.maxPercentage})`,
     count: 0,
@@ -157,7 +161,7 @@ export function summarizeGradeOverview(
     // Older numeric-only rows omit assignments. An explicit list can contain placeholders.
     if (grade.assignments && !grade.assignments.some(hasScoredAssignment)) continue;
 
-    const score = roundGradePercent(numeric, policy.roundingRule);
+    const score = roundPercent(numeric, policy.roundingRule);
     const terminal = grade.letterGrade && terminalLetters.has(grade.letterGrade) ? grade.letterGrade : undefined;
     const courseName = grade.courseName || courseNames.get(grade.courseId) || grade.courseId;
     let course = courseMap.get(grade.courseId);
@@ -170,11 +174,12 @@ export function summarizeGradeOverview(
       gradedSections.add(grade.sectionId);
     }
 
-    const result = emptyStudent();
+    const judged = !unjudgedCourseIds.has(grade.courseId);
+    const result = emptyStudent(judged);
     add(result.score, score);
     if (grade.gpaPoints != null && Number.isFinite(grade.gpaPoints)) add(result.gpa, grade.gpaPoints);
     result.terminalLetter = terminal;
-    if (terminal || score < policy.minimumPassingGrade) {
+    if (judged && (terminal || score < policy.minimumPassingGrade)) {
       result.lowestFailure = {
         studentId: grade.studentId,
         studentName: grade.studentName || grade.studentId.slice(0, 8),
@@ -210,7 +215,7 @@ export function summarizeGradeOverview(
         students.set(studentId, student);
       }
       addResult(student, result);
-      const score = roundGradePercent(average(result.score), policy.roundingRule);
+      const score = roundPercent(average(result.score), policy.roundingRule);
       student.courses.push({
         courseId,
         courseName: course.name,
@@ -223,7 +228,7 @@ export function summarizeGradeOverview(
 
   const atRiskStudents: GradeOverviewResponse['atRiskStudents'] = [];
   for (const student of students.values()) {
-    const score = roundGradePercent(average(student.score), policy.roundingRule);
+    const score = roundPercent(average(student.score), policy.roundingRule);
     const letter = student.terminalLetter ?? findBand(score)?.letter;
     const bucket = letter && buckets.get(letter);
     if (bucket) bucket.count++;
@@ -250,7 +255,7 @@ export function summarizeGradeOverview(
       totalAssignmentEntries,
       gradedEntries,
       ungradedStubs,
-      completionRate: roundGradePercent(rate(gradedEntries, totalAssignmentEntries)),
+      completionRate: roundPercent(rate(gradedEntries, totalAssignmentEntries)),
     },
     categoryPerformance: Array.from(categories, ([categoryId, { name, totals }]) => ({
       categoryId,

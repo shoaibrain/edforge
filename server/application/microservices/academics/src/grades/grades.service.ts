@@ -16,7 +16,7 @@ import {
   ConflictException,
   ForbiddenException,
 } from '@nestjs/common';
-import { decodeKey, encodeKey, gsiItemKey, gsiKeyNames, queryEveryPage, queryMatches, type DynamoKey } from '@app/common-utils';
+import { decodeKey, encodeKey, flag, forEachQueryPage, gsiItemKey, gsiKeyNames, queryEveryPage, queryMatches, type DynamoKey } from '@app/common-utils';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -31,7 +31,7 @@ import {
   GradingScaleEntry,
   CategoryWeight,
 } from '../common/entities/grade.entity';
-import { CourseSection } from '../common/entities/course.entity';
+import { Course, CourseSection } from '../common/entities/course.entity';
 import { GradingPolicyEntity } from '../common/entities/grading-policy.entity';
 import {
   EntityKeyBuilder,
@@ -42,6 +42,7 @@ import {
 } from '../common/entities/base.entity';
 import { GradeResponseDto, gradeEntityToDto } from '../common/mappers/grade.mapper';
 import { summarizeGradeOverview, type GradeOverviewResponse } from './grade-overview';
+import { isPrePrimaryCourse, letterBandFor, numericBands, roundPercent } from '@aibrains/shared-types';
 import { hasScoredAssignment } from './grading-policy-math';
 
 export type { GradeOverviewResponse } from './grade-overview';
@@ -799,7 +800,9 @@ export class GradesService {
     termId?: string,
   ): Promise<GradeOverviewResponse> {
     const policy = await this.gradingPolicyService.getEffectiveGradeScale(schoolId, context);
-    const policyKey = JSON.stringify([policy.minimumPassingGrade, policy.roundingRule, policy.letterGrades]);
+    // POL-A3 recommended default (pre-primary not judged), off until the owner signs it.
+    const judgePrePrimary = (await flag('academics', 'acadPrePrimaryUnjudged')) !== 'on';
+    const policyKey = JSON.stringify([policy.minimumPassingGrade, policy.roundingRule, policy.letterGrades, judgePrePrimary]);
     const cacheKey = JSON.stringify([context.tenantId, context.userId, schoolId, academicYearId, termId]);
     const cached = gradeOverviewCache.get(cacheKey);
     if (cached?.policyKey === policyKey && Date.now() - cached.cachedAt < GRADE_OVERVIEW_CACHE_TTL_MS) {
@@ -834,7 +837,19 @@ export class GradesService {
       return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
     });
 
-    const overview = summarizeGradeOverview(grades, sections, policy);
+    const unjudged = new Set<string>();
+    if (!judgePrePrimary) {
+      await forEachQueryPage<Course>(async (startKey, limit) => {
+        const page = await this.dynamoDBClient.queryGSI<Course>(
+          client, 'GSI1', partition, 'COURSE#', 'begins_with', undefined, undefined, undefined, limit, true, startKey,
+        );
+        return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+      }, courses => {
+        for (const course of courses) if (isPrePrimaryCourse(course.gradeLevels)) unjudged.add(course.courseId);
+      });
+    }
+
+    const overview = summarizeGradeOverview(grades, sections, policy, unjudged);
     gradeOverviewCache.set(cacheKey, { schoolId, data: overview, cachedAt: Date.now(), policyKey });
 
     this.logger.debug(
@@ -929,7 +944,7 @@ export class GradesService {
     }
 
     const numericGrade = totalPossible > 0
-      ? this.applyRounding((totalEarned / totalPossible) * 100, policy?.roundingRule)
+      ? roundPercent((totalEarned / totalPossible) * 100, policy?.roundingRule)
       : 0;
 
     const letterGrade = policy ? this.lookupLetterGrade(numericGrade, policy.letterGrades) : undefined;
@@ -1025,7 +1040,7 @@ export class GradesService {
       }
 
       const percentage = possible > 0
-        ? this.applyRounding((earned / possible) * 100, policy.roundingRule)
+        ? roundPercent((earned / possible) * 100, policy.roundingRule)
         : 0;
 
       categoryGrades.push({
@@ -1062,7 +1077,7 @@ export class GradesService {
         }
       }
       if (ucPossible > 0) {
-        const ucPct = this.applyRounding((ucEarned / ucPossible) * 100, policy.roundingRule);
+        const ucPct = roundPercent((ucEarned / ucPossible) * 100, policy.roundingRule);
         const remainingWeight = 100 - totalWeight;
         if (remainingWeight > 0) {
           weightedSum += ucPct * (remainingWeight / 100);
@@ -1073,7 +1088,7 @@ export class GradesService {
 
     // Normalize if not all categories have assignments
     const numericGrade = totalWeight > 0
-      ? this.applyRounding((weightedSum / (totalWeight / 100)), policy.roundingRule)
+      ? roundPercent((weightedSum / (totalWeight / 100)), policy.roundingRule)
       : 0;
 
     const letterGrade = this.lookupLetterGrade(numericGrade, policy.letterGrades);
@@ -1119,10 +1134,8 @@ export class GradesService {
   }
 
   private lookupNumericBand(numericGrade: number, scale: GradingScaleEntry[]): GradingScaleEntry | undefined {
-    const bands = scale?.filter(entry => entry.isTerminalFail !== true)
-      .sort((a, b) => b.minPercentage - a.minPercentage);
-    // Descending floors also cover decimals between legacy integer endpoints and extra credit.
-    return bands?.find(entry => numericGrade >= entry.minPercentage) ?? bands?.[bands.length - 1];
+    // Below every floor (a negative adjustment) still earns the lowest band.
+    return letterBandFor(numericGrade, { letterGrades: scale ?? [] }) ?? numericBands(scale).at(-1);
   }
 
   /**
@@ -1154,18 +1167,5 @@ export class GradesService {
     if (SUMMATIVE_TYPES.some(t => typeLower.includes(t))) return 'summative';
 
     return undefined;
-  }
-
-  private applyRounding(value: number, rule?: 'up' | 'down' | 'nearest'): number {
-    const factor = 100; // Round to 2 decimal places
-    switch (rule) {
-      case 'up':
-        return Math.ceil(value * factor) / factor;
-      case 'down':
-        return Math.floor(value * factor) / factor;
-      case 'nearest':
-      default:
-        return Math.round(value * factor) / factor;
-    }
   }
 }
