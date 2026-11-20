@@ -22,6 +22,8 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { decodeKey, flag, flaggedRefusal, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import {
@@ -30,8 +32,10 @@ import {
 } from '../common/entities/exam-score.entity';
 import { ExamCourse } from '../common/entities/exam-course.entity';
 import { Exam } from '../common/entities/exam.entity';
+import { Enrollment } from '../common/entities/enrollment.entity';
 import {
   EntityKeyBuilder,
+  GSIKeyBuilder,
   RequestContext,
   PaginatedResult,
 } from '../common/entities/base.entity';
@@ -166,33 +170,13 @@ export class ExamScoresService {
     // 3b. Validate componentScores (P1.5b) against the course's component split.
     validateComponentScores(dto.rawScore, dto.componentScores, examCourse);
 
-    // 4. Resolve studentId + academicYearId + termId from enrollment.
-    //    Enrollment is in academics; we use a denormalized lookup pattern.
-    //    Per master plan A.3.7: "POST with non-existent enrollmentId → 404".
-    //    Operator supplies enrollmentId; service does NOT call identity for
-    //    student lookup (Enrollment entity carries studentId denormalized).
-    const enrollment = await this.dynamoDBClient.queryGSI<{
-      enrollmentId: string;
-      studentId: string;
-      academicYearId: string;
-      schoolId: string;
-    }>(
-      client,
-      'GSI1',
-      `tenant#${context.tenantId}#school#${examCourse.schoolId}`,
-      `enrollment#${dto.enrollmentId}`,
-      'begins_with',
-      undefined,
-      undefined,
-      undefined,
-      1,
+    // 4. The score belongs to an enrollment of the exam's school and year.
+    const enrollments = await this.resolveEnrollments(
+      client, context, examCourse.schoolId, exam.academicYearId, [dto.enrollmentId],
     );
-    // Note: the existing enrollment entity in academics uses uppercase GSI keys
-    // (per its createEnrollmentEntity factory). For V1 we accept that the
-    // enrollment FK validation may not find via GSI; operator-supplied
-    // enrollmentId is trusted. Tighten in Sprint 0.3 / A.3.7 followup.
-    const resolvedStudentId = enrollment.items[0]?.studentId ?? 'unknown';
-    const resolvedAcademicYearId = enrollment.items[0]?.academicYearId ?? exam.academicYearId;
+    const enrollment = enrollments.get(dto.enrollmentId);
+    const resolvedStudentId = enrollment?.studentId ?? 'unknown';
+    const resolvedAcademicYearId = enrollment?.academicYearId ?? exam.academicYearId;
 
     const now = new Date().toISOString();
     const examScoreId = uuid();
@@ -464,22 +448,18 @@ export class ExamScoresService {
       });
     }
 
-    // 2. Idempotency: scan existing scores for this correlationId
-    const existingForCorrelation = await this.dynamoDBClient.queryGSI<ExamScore>(
-      client,
-      'GSI1',
-      `tenant#${context.tenantId}#school#${schoolId}`,
-      `exam-score#${examId}#`,
-      'begins_with',
-      'correlationId = :corr',
-      { ':corr': dto.correlationId },
-      undefined,
-      1000,
-      true,
+    // 2. Idempotency: every score of this exam already written under the
+    //    correlationId, across all pages, compared item by item.
+    const priorScores = await this.gsiEveryPage<ExamScore>(
+      client, 'GSI1', `tenant#${context.tenantId}#school#${schoolId}`, `exam-score#${examId}#`,
+      'correlationId = :corr', { ':corr': dto.correlationId },
     );
-    const matchingCount = existingForCorrelation.items.length;
+    const matchingCount = priorScores.length;
+    const priorItems = new Set(priorScores.map((p) => `${p.examCourseId}#${p.enrollmentId}`));
+    const sameItems = matchingCount === dto.scores.length
+      && dto.scores.every((sc) => priorItems.has(`${sc.examCourseId}#${sc.enrollmentId}`));
 
-    if (matchingCount > 0 && matchingCount === dto.scores.length) {
+    if (matchingCount > 0 && sameItems) {
       // Full match → idempotent return
       this.logger.log(`recordBulk: idempotent re-write detected (correlationId=${dto.correlationId}, count=${matchingCount})`);
       return {
@@ -498,29 +478,18 @@ export class ExamScoresService {
       };
     }
 
-    if (matchingCount > 0 && matchingCount !== dto.scores.length) {
+    if (matchingCount > 0) {
       throw new ConflictException({
         errorCode: 'BULK_PARTIAL_RETRY_NOT_SUPPORTED',
-        message: `correlationId ${dto.correlationId} already has ${matchingCount} scores; expected ${dto.scores.length}. Use a fresh correlationId.`,
+        message: `correlationId ${dto.correlationId} already has ${matchingCount} scores that do not match the ${dto.scores.length} submitted. Use a fresh correlationId.`,
         existingCount: matchingCount,
         expectedCount: dto.scores.length,
       });
     }
 
-    // 3. Load ExamCourses for maxMarks validation (single query of all ExamCourses)
-    const examCourses = await this.dynamoDBClient.queryGSI<ExamCourse>(
-      client,
-      'GSI2',
-      `exam#${examId}`,
-      'course#',
-      'begins_with',
-      undefined,
-      undefined,
-      undefined,
-      100,
-      true,
-    );
-    const examCourseById = new Map(examCourses.items.map(ec => [ec.examCourseId, ec]));
+    // 3. Load every ExamCourse of the exam for maxMarks validation
+    const examCourses = await this.gsiEveryPage<ExamCourse>(client, 'GSI2', `exam#${examId}`, 'course#');
+    const examCourseById = new Map(examCourses.map(ec => [ec.examCourseId, ec]));
 
     // 4. Validate each score against maxMarks
     for (const s of dto.scores) {
@@ -539,6 +508,10 @@ export class ExamScoresService {
       }
       validateComponentScores(s.rawScore, s.componentScores, ec);
     }
+
+    const enrollments = await this.resolveEnrollments(
+      client, context, schoolId, exam.academicYearId, dto.scores.map((sc) => sc.enrollmentId),
+    );
 
     // 5. Chunk + transactWrite
     const now = new Date().toISOString();
@@ -566,7 +539,7 @@ export class ExamScoresService {
           s.enrollmentId,
           schoolId,
           {
-            studentId: 'unknown', // V1 simplification — Phase 3 smoke + A.3.7 followup tightens
+            studentId: enrollments.get(s.enrollmentId)?.studentId ?? 'unknown',
             academicYearId: exam.academicYearId,
             termId: exam.termId,
             rawScore: s.rawScore,
@@ -632,5 +605,53 @@ export class ExamScoresService {
       chunks,
       alreadyProcessed: false,
     };
+  }
+
+  /**
+   * The enrollments of `ids` in the school and year (StudentSchoolAssociation),
+   * from every page of the year's enrollment rows. An unresolved id is refused
+   * under `acadExamScoreEnrollment=enforce` (404 EXAM_SCORE_ENROLLMENT_NOT_FOUND);
+   * warn logs and counts it; off keeps the placeholder student.
+   */
+  private async resolveEnrollments(
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+    schoolId: string,
+    academicYearId: string,
+    ids: string[],
+  ): Promise<Map<string, Enrollment>> {
+    const wanted = new Set(ids);
+    const rows = await this.gsiEveryPage<Enrollment>(
+      client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), `ENROLLMENT#${academicYearId}#`,
+    );
+    const found = new Map(rows.filter((e) => wanted.has(e.enrollmentId)).map((e) => [e.enrollmentId, e]));
+    const missing = [...wanted].filter((id) => !found.has(id));
+    if (missing.length === 0) return found;
+    const mode = (await flag('academics', 'acadExamScoreEnrollment')) ?? 'off';
+    this.logger.warn(`exam score: ${missing.length} enrollment(s) not in school ${schoolId} year ${academicYearId} mode=${mode}`);
+    if (flaggedRefusal(mode, 'AcadExamScoreEnrollmentMissing', { service: 'academics' })) {
+      throw new NotFoundException({
+        code: 'EXAM_SCORE_ENROLLMENT_NOT_FOUND',
+        message: `${missing.length} enrollment(s) are not in this exam's school and academic year.`,
+        meta: { enrollmentIds: missing.slice(0, 50), academicYearId },
+      });
+    }
+    return found;
+  }
+
+  private gsiEveryPage<T>(
+    client: DynamoDBDocumentClient,
+    index: string,
+    pk: string,
+    skPrefix: string,
+    filter?: string,
+    values?: Record<string, unknown>,
+  ): Promise<T[]> {
+    return queryEveryPage<T>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<T>(
+        client, index, pk, skPrefix, 'begins_with', filter, values, undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
   }
 }

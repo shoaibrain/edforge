@@ -93,7 +93,7 @@ describe('BoardExamsService.getOrSeedBoardExams', () => {
     const result = await service.getOrSeedBoardExams(SCHOOL, ctx);
 
     expect(putItem).not.toHaveBeenCalled();
-    expect(result).toBe(existing);
+    expect(result).toEqual(existing);
   });
 
   it('grade-gates: a grade-5-max school gets no board exams', async () => {
@@ -148,7 +148,7 @@ describe('BoardExamsService.getOrSeedBoardExams', () => {
     const result = await service.getOrSeedBoardExams(SCHOOL, ctx);
 
     expect(putItem).toHaveBeenCalled(); // attempted
-    expect(result).toBe(winner); // returned the re-queried winner rows
+    expect(result).toEqual(winner); // returned the re-queried winner rows
   });
 
   it('getSchool failure gates to 0 → seeds nothing rather than guessing high', async () => {
