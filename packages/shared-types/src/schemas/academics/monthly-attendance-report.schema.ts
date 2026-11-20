@@ -16,6 +16,12 @@ export const monthlyAttendanceReportRowSchema = z.object({
   excusedDays: z.number().int().min(0),
   /** Recorded school days (present + absent + excused). */
   totalSchoolDays: z.number().int().min(0),
+  /**
+   * ACAD-7.B02 (#1250.2): instructional days of the month, through
+   * `throughDate`, while the student belonged to the school (from the entry
+   * date, to the exit date). The denominator, not the recorded days.
+   */
+  schoolDays: z.number().int().min(0),
 });
 export type MonthlyAttendanceReportRowDto = z.infer<typeof monthlyAttendanceReportRowSchema>;
 
@@ -28,6 +34,14 @@ export const monthlyAttendanceReportResponseSchema = z.object({
   startDate: z.string(),
   endDate: z.string(),
   generatedAt: z.string(),
+  /** The last day counted: the month's end, or today for the current month. */
+  throughDate: z.string(),
+  /** Instructional days of the month through `throughDate`. */
+  schoolDays: z.number().int().min(0),
+  /** Instructional days on which some classroom due to register has no record. */
+  missingClassroomDays: z.array(z.object({ date: z.string(), sectionIds: z.array(z.string()) })),
+  /** Associations marked as test records, left out of the rows (ACAD-5.B07). */
+  excludedTestRecords: z.number().int().min(0),
   rowCount: z.number().int().min(0),
   rows: z.array(monthlyAttendanceReportRowSchema),
 });
