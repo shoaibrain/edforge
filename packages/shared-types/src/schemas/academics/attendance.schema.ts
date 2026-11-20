@@ -404,10 +404,16 @@ export const attendanceAlertSchema = z.object({
   trend: z.enum(['improving', 'declining', 'stable']),
 });
 
-/** GET /academics/attendance/alerts. `partial` means a date could not be read, so the list may be short. */
+/**
+ * GET /academics/attendance/alerts, worst first and paged (`limit`, `cursor`).
+ * `totalAtRiskCount` counts every student at risk, not the page. `partial`
+ * means a date could not be read, so the list may be short.
+ */
 export const attendanceAlertsResponseSchema = z.object({
   alerts: z.array(attendanceAlertSchema),
   totalAtRiskCount: z.number().int().min(0),
+  hasMore: z.boolean(),
+  lastEvaluatedKey: z.string().optional(),
   partial: z.literal(true).optional(),
 });
 
