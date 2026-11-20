@@ -171,6 +171,7 @@ export class TenantTemplateStack extends cdk.Stack {
         "<EVENT_BUS_NAME>": props.eventBusName, // SBT Event Bus Name for microservice domain events
         ...TenantTemplateStack.internalApiKeyReplacements(this),
         ...jobContextKey,
+        ...TenantTemplateStack.cursorKeyReplacements(this),
         // <TIER> is deliberately NOT substituted here: createStorageIfNeeded()
         // derives the table construct id from the placeholder, and resolving it
         // early renames the tables (a replacement of the production data
@@ -341,6 +342,8 @@ export class TenantTemplateStack extends cdk.Stack {
             jobs.queue.grantConsumeMessages(worker.role);
             worker.fn.addEventSource(new lambdaEventSources.SqsEventSource(jobs.queue, { batchSize: 1, maxConcurrency: 2, reportBatchItemFailures: true }));
             TenantTemplateStack.scheduleOutboxSweep(this, worker.fn, props.tier);
+            // CORE-13.B08 — identity's UserEmailChanged updates the guardian copies.
+            jobDeadLetterQueues["academics-events"] = TenantTemplateStack.routeUserEmailChanged(this, props.eventBusName, worker.fn, props.tier).deadLetterQueue;
             TenantTemplateStack.grantIdentityJobsInvoke(this, worker, props.tier);
             jobs.queue.grantSendMessages(svc.role);
             svc.fn.addEnvironment("ACADEMICS_JOBS_QUEUE_URL", jobs.queue.queueUrl);
@@ -1011,10 +1014,27 @@ export class TenantTemplateStack extends cdk.Stack {
     });
     const rule = new events.Rule(scope, "GuardianUnlinkedRule", {
       ruleName: `edforge-guardian-unlinked-${tier.toLowerCase()}`,
-      description: "Routes academics GuardianUnlinked events to the identity jobs function (CORE-5.B14)",
+      description: "Routes academics GuardianUnlinked (CORE-5.B14) and PortalAccessChanged (CORE-11.B01) events to the identity jobs function",
       eventBus: events.EventBus.fromEventBusName(scope, "SbtEventBusForGuardianUnlinked", eventBusName),
-      eventPattern: { source: ["edforge.academics-service"], detailType: ["GuardianUnlinked"] },
+      eventPattern: { source: ["edforge.academics-service"], detailType: ["GuardianUnlinked", "PortalAccessChanged"] },
       targets: [new eventsTargets.LambdaFunction(identityJobsFn, { deadLetterQueue, maxEventAge: cdk.Duration.hours(2), retryAttempts: 8 })],
+    });
+    return { rule, deadLetterQueue };
+  }
+
+  /** CORE-13.B08 (DATA-13) — identity's `UserEmailChanged` to the academics worker, which updates the guardian copies. */
+  static routeUserEmailChanged(scope: Construct, eventBusName: string, academicsWorkerFn: lambda.IFunction, tier: string): { rule: events.Rule; deadLetterQueue: sqs.Queue } {
+    const deadLetterQueue = new sqs.Queue(scope, "UserEmailChangedDlq", {
+      queueName: `edforge-academics-events-dlq-${tier.toLowerCase()}`,
+      retentionPeriod: cdk.Duration.days(14),
+      enforceSSL: true,
+    });
+    const rule = new events.Rule(scope, "UserEmailChangedRule", {
+      ruleName: `edforge-user-email-changed-${tier.toLowerCase()}`,
+      description: "Routes identity UserEmailChanged events (CORE-13.B08) to the academics worker",
+      eventBus: events.EventBus.fromEventBusName(scope, "SbtEventBusForUserEmailChanged", eventBusName),
+      eventPattern: { source: ["edforge.identity-service"], detailType: ["UserEmailChanged"] },
+      targets: [new eventsTargets.LambdaFunction(academicsWorkerFn, { deadLetterQueue, maxEventAge: cdk.Duration.hours(2), retryAttempts: 8 })],
     });
     return { rule, deadLetterQueue };
   }
@@ -1116,6 +1136,24 @@ export class TenantTemplateStack extends cdk.Stack {
       },
     ]);
     return { "<JOB_CONTEXT_KEY>": secret.secretValue.unsafeUnwrap() };
+  }
+
+  /**
+   * CORE-13.B09 (SEC-18) — the key the services seal pagination cursors with
+   * (`CURSOR_KEY`). Generated, never in the template, as the job-context key.
+   */
+  static cursorKeyReplacements(scope: Construct): Record<string, string> {
+    const secret = new secretsmanager.Secret(scope, "CursorKeySecret", {
+      description: "Key that seals pagination cursors (CORE-13.B09)",
+      generateSecretString: { passwordLength: 64, excludePunctuation: true, includeSpace: false },
+    });
+    NagSuppressions.addResourceSuppressions(secret, [
+      {
+        id: "AwsSolutions-SMG4",
+        reason: "Read only at deploy time through a dynamic reference; an automatic rotation would leave the functions on the old key until the next deploy and every cursor a client holds would stop opening. A key change is a deliberate rollout (CORE-13.B09).",
+      },
+    ]);
+    return { "<CURSOR_KEY>": secret.secretValue.unsafeUnwrap() };
   }
 
   static applyFinancePdfGrant(

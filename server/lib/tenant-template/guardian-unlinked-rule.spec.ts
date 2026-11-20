@@ -12,11 +12,11 @@ describe('TenantTemplateStack.routeGuardianUnlinked (CORE-5.B14)', () => {
     return Template.fromStack(stack);
   }
 
-  it('a rule on the domain-event bus matches only academics GuardianUnlinked and targets the identity jobs function', () => {
+  it('a rule on the domain-event bus matches only academics GuardianUnlinked and PortalAccessChanged (CORE-11.B01) and targets the identity jobs function', () => {
     build().hasResourceProperties('AWS::Events::Rule', {
       Name: 'edforge-guardian-unlinked-basic',
       EventBusName: 'sbt-bus',
-      EventPattern: { source: ['edforge.academics-service'], 'detail-type': ['GuardianUnlinked'] },
+      EventPattern: { source: ['edforge.academics-service'], 'detail-type': ['GuardianUnlinked', 'PortalAccessChanged'] },
       Targets: [Match.objectLike({
         Arn: { 'Fn::GetAtt': [Match.stringLikeRegexp('^IdentityJobs'), 'Arn'] },
         RetryPolicy: { MaximumEventAgeInSeconds: 7200, MaximumRetryAttempts: 8 },

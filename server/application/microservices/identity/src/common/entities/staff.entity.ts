@@ -233,10 +233,12 @@ export function createStaffEntity(
     entityType: 'STAFF',
     staffId,
     ...data,
+    // CORE-13.B08 (DATA-13) — stored trimmed and lower-cased, as users are.
+    email: data.email.trim().toLowerCase(),
     // GSI Keys (lowercase)
     gsi1pk: StaffKeyBuilder.schoolLookup(tenantId, data.primarySchoolId),
     gsi1sk: StaffKeyBuilder.staff(staffId),
-    gsi2pk: StaffKeyBuilder.emailLookup(data.email),
+    gsi2pk: StaffKeyBuilder.emailLookup(data.email.trim()),
     gsi2sk: StaffKeyBuilder.staff(staffId),
   };
 }

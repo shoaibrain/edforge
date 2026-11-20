@@ -14,13 +14,14 @@ import {
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { forEachQueryPage } from '../common/services/query-pages';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import { IdentityAnalyticsEventsService } from '../common/services/identity-analytics-events.service';
 import { StaffEmploymentHistoryService } from './staff-employment-history.service';
 import { StaffAssignmentService } from './staff-assignment.service';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
-  clampLimit, decodeKey, DynamoKey, encodeKey,
+  clampLimit, decodeKey, DynamoKey, encodeKey, versionConflictOr, versionGuardIfOn, withGuard,
   QUERY_PAGE_SIZE, queryMatches, TABLE_KEY_NAMES, tableItemKey, normalizeSearch, searchTerm,
 } from '@app/common-utils';
 import {
@@ -44,7 +45,6 @@ import type {
   StaffResponseDto,
   StaffDirectoryItemDto,
   StaffFilterDto,
-  AssignStaffToSchoolDto,
 } from '@aibrains/shared-types';
 
 /**
@@ -244,8 +244,9 @@ export class StaffService {
     // on the Staff item; all assignment reads (GET /staff/:id/assignments, UI
     // Assignments tab, listAssignmentsBySchool) query STAFF_ASSIGNMENT rows.
     // Without this write the primary is invisible to every assignment read.
-    // Failures are logged but do not abort staff creation — the backfill script
-    // at scripts/backfill-staff-primary-assignments.ts compensates for gaps.
+    // Failures are logged but do not abort staff creation — core-iam-reconcile
+    // reports the gap (R8) and scripts/operations/core-staff-assignment-repair.ts
+    // creates the missing row (CORE-13.B04).
     await this.staffAssignmentService.createAssignment(
       staffId,
       {
@@ -569,15 +570,17 @@ export class StaffService {
     values[':inc'] = 1;
     names['#version'] = 'version';
 
+    // CORE-13.B02 (DATA-08) — with `versionCheck` on, only over the version read above.
+    const guard = await versionGuardIfOn('identity', staff);
     const updatedStaff = await this.dynamoDBClient.updateItem<Staff>(
       client,
       context.tenantId,
       StaffKeyBuilder.staff(staffId),
       `SET ${updates.join(', ')}`,
-      values,
-      undefined,
-      Object.keys(names).length > 0 ? names : undefined
-    );
+      { ...values, ...guard?.values },
+      withGuard(undefined, guard),
+      names
+    ).catch((err: unknown) => versionConflictOr(err, guard));
 
     this.logger.log(`Staff updated: ${staffId}`);
 
@@ -589,118 +592,6 @@ export class StaffService {
       schoolId: staff.primarySchoolId,
       metadata: { source: 'staff', staffId, updatedBy: context.userId },
     });
-
-    return this.toStaffResponse(updatedStaff);
-  }
-
-  // ============================================
-  // Assign Staff to School
-  // ============================================
-
-  async assignToSchool(
-    staffId: string,
-    assignmentDto: AssignStaffToSchoolDto,
-    context: RequestContext
-  ): Promise<StaffResponseDto> {
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const staff = await this.dynamoDBClient.getItem<Staff>(
-      client,
-      context.tenantId,
-      StaffKeyBuilder.staff(staffId)
-    );
-
-    if (!staff) {
-      throw new NotFoundException('Staff member not found');
-    }
-
-    // Check if already assigned to this school
-    const existingAssignment = staff.schoolAssignments.find(
-      a => a.schoolId === assignmentDto.schoolId && !a.endDate
-    );
-
-    if (existingAssignment) {
-      throw new ConflictException('Staff is already assigned to this school');
-    }
-
-    // Resolve department if provided
-    let assignDeptName: string | undefined;
-    if (assignmentDto.departmentId) {
-      assignDeptName = await this.resolveDepartment(
-        assignmentDto.schoolId,
-        assignmentDto.departmentId,
-        context,
-      );
-    }
-
-    // Create new assignment
-    const newAssignment: StaffSchoolAssignment = {
-      schoolId: assignmentDto.schoolId,
-      role: assignmentDto.role as StaffRole,
-      departmentId: assignmentDto.departmentId,
-      departmentName: assignDeptName,
-      isPrimary: assignmentDto.isPrimary,
-      beginDate: assignmentDto.beginDate,
-      endDate: assignmentDto.endDate,
-      positionTitle: assignmentDto.positionTitle,
-      fullTimeEquivalency: assignmentDto.fullTimeEquivalency,
-    };
-
-    // If this is primary, unset other primary assignments
-    let updatedAssignments = [...staff.schoolAssignments];
-    if (assignmentDto.isPrimary) {
-      updatedAssignments = updatedAssignments.map(a => ({
-        ...a,
-        isPrimary: false,
-      }));
-    }
-    updatedAssignments.push(newAssignment);
-
-    const updates: string[] = [
-      'schoolAssignments = :schoolAssignments',
-      'updatedAt = :updatedAt',
-      'updatedBy = :updatedBy',
-      '#version = #version + :inc',
-    ];
-
-    const values: Record<string, any> = {
-      ':schoolAssignments': updatedAssignments,
-      ':updatedAt': new Date().toISOString(),
-      ':updatedBy': context.userId,
-      ':inc': 1,
-    };
-
-    const names: Record<string, string> = { '#version': 'version' };
-
-    // Update primary school if this is the new primary
-    if (assignmentDto.isPrimary) {
-      updates.push('primarySchoolId = :primarySchoolId');
-      updates.push('gsi1pk = :gsi1pk');
-      values[':primarySchoolId'] = assignmentDto.schoolId;
-      values[':gsi1pk'] = StaffKeyBuilder.schoolLookup(context.tenantId, assignmentDto.schoolId);
-    }
-
-    const updatedStaff = await this.dynamoDBClient.updateItem<Staff>(
-      client,
-      context.tenantId,
-      StaffKeyBuilder.staff(staffId),
-      `SET ${updates.join(', ')}`,
-      values,
-      undefined,
-      names
-    );
-
-    this.logger.log(`Staff assigned to school: ${staffId} -> ${assignmentDto.schoolId}`);
-
-    // Sync ABAC role assignment if staff has a linked user
-    if (staff.userId) {
-      await this.roleSyncService.syncRoleAssignment(
-        staff.userId,
-        assignmentDto.schoolId,
-        assignmentDto.role as StaffRole,
-        context,
-        staffId,
-      ).catch(err => this.logger.error('Failed to sync role assignment on school assignment', err));
-    }
 
     return this.toStaffResponse(updatedStaff);
   }
@@ -720,23 +611,14 @@ export class StaffService {
 
     const searchLower = searchTerm.toLowerCase();
 
-    const result = await this.dynamoDBClient.query<Staff>(
-      client,
-      context.tenantId,
-      'STAFF#',
-      'entityType = :entityType',
-      { ':entityType': 'STAFF' },
-      undefined,
-      100  // Get more to filter
-    );
-
-    // Filter in memory (not ideal for large datasets)
-    const filtered = result.items.filter(s =>
-      s.firstName.toLowerCase().includes(searchLower) ||
-      s.lastSurname.toLowerCase().includes(searchLower) ||
-      s.email.toLowerCase().includes(searchLower) ||
-      s.staffUniqueId.toLowerCase().includes(searchLower)
-    );
+    // CORE-13.B01 (DATA-05) — page until one match beyond `limit` is found or
+    // the partition ends; a single 100-row page missed staff further in.
+    const filtered: Staff[] = [];
+    await forEachQueryPage<Staff>(this.dynamoDBClient, client, context.tenantId, 'STAFF#', 'entityType = :entityType', { ':entityType': 'STAFF' }, (items) => {
+      filtered.push(...items.filter((s) =>
+        [s.firstName, s.lastSurname, s.email, s.staffUniqueId].some((v) => (v ?? '').toLowerCase().includes(searchLower))));
+      return filtered.length <= limit;
+    });
 
     const items = filtered.slice(0, limit).map(s => this.toStaffResponse(s));
 

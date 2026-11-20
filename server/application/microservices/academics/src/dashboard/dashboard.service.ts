@@ -11,11 +11,12 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
+import { IdentityClientService } from '../common/services/identity-client.service';
+import { isEnrolled, readYearEnrollments, summariseEnrollments } from '../enrollment/enrollment-counts';
 import {
   GSIKeyBuilder,
   RequestContext,
 } from '../common/entities/base.entity';
-import { Enrollment } from '../common/entities/enrollment.entity';
 import { CourseSection } from '../common/entities/course.entity';
 import { SchoolAttendance } from '../common/entities/school-attendance.entity';
 import { drainSectionAttendanceForDate, granularStudentSets } from '../common/services/section-attendance-granular.util';
@@ -61,7 +62,19 @@ export class DashboardService {
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly dataScopeService: DataScopeService,
+    private readonly identityClient?: IdentityClientService,
   ) {}
+
+  /** CORE-12.B01 — the school's current academic year, when the caller names none. */
+  private async currentYearId(schoolId: string, context: RequestContext): Promise<string | undefined> {
+    try {
+      const years = await this.identityClient?.getAcademicYears(schoolId, context);
+      return years?.find((y) => y.isCurrent)?.yearId;
+    } catch (error) {
+      this.logger.warn({ action: 'dashboard.current_year_unavailable', error: error instanceof Error ? error.message : String(error) });
+      return undefined;
+    }
+  }
 
   private async scopeCacheKey(schoolId: string, context: RequestContext): Promise<string> {
     if (context.role === 'TenantAdmin') return 'school';
@@ -75,10 +88,11 @@ export class DashboardService {
 
   async getOverview(
     schoolId: string,
-    academicYearId: string,
+    requestedYearId: string | undefined,
     date: string,
     context: RequestContext,
   ): Promise<DashboardOverviewDto> {
+    const academicYearId = requestedYearId || (await this.currentYearId(schoolId, context)) || '';
     this.logger.debug(`getOverview: entry, schoolId=${schoolId}, academicYearId=${academicYearId}, date=${date}`);
     // The overview is computed within the caller's data scope (a Teacher's
     // sections), so a school-wide key served one caller's figures to another
@@ -108,7 +122,7 @@ export class DashboardService {
     // Run all three queries in parallel
     const [enrollmentData, sectionsData, attendanceData] = await Promise.all([
       this.queryEnrollmentSummary(client, context, schoolId, academicYearId),
-      this.queryActiveSectionsCount(client, context, schoolId),
+      this.queryActiveSectionsCount(client, context, schoolId, academicYearId),
       this.queryAttendanceSummary(client, context, schoolId, date, academicYearId),
     ]);
 
@@ -130,7 +144,7 @@ export class DashboardService {
   }
 
   // --------------------------------------------------------------------------
-  // Enrollment Summary (mirrors EnrollmentService.getEnrollmentSummary)
+  // Enrollment summary and active sections (CORE-12.B01: one definition each)
   // --------------------------------------------------------------------------
 
   private async queryEnrollmentSummary(
@@ -140,159 +154,50 @@ export class DashboardService {
     academicYearId: string,
   ): Promise<DashboardEnrollmentSummary> {
     try {
-      const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
-      const skPrefix = `ENROLLMENT#${academicYearId}`;
-
-      this.logger.debug(
-        `queryEnrollmentSummary: querying GSI1PK=${gsi1pk}, SK_prefix=${skPrefix}`,
-      );
-
-      const result = await this.dynamoDBClient.queryGSI<Enrollment>(
-        client,
-        'GSI1',
-        gsi1pk,
-        skPrefix,
-        'begins_with',
-        'entityType = :entityType',
-        { ':entityType': 'ENROLLMENT' },
-        undefined,
-        1000,
-      );
-
-      this.logger.debug(
-        `queryEnrollmentSummary: returned ${result.items.length} enrollment items`,
-      );
-
-      const byGradeLevel: Record<string, number> = {};
-      const byStatus: Record<string, number> = {
-        enrolled: 0,
-        pending: 0,
-        withdrawn: 0,
-        graduated: 0,
-        transferred: 0,
-      };
-
-      const thirtyDaysAgo = new Date();
-      thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-      const thirtyDaysAgoStr = thirtyDaysAgo.toISOString().split('T')[0];
-      let recentEnrollments = 0;
-      let recentWithdrawals = 0;
-
-      for (const enrollment of result.items) {
-        if (enrollment.status === 'enrolled') {
-          byGradeLevel[enrollment.gradeLevel] =
-            (byGradeLevel[enrollment.gradeLevel] || 0) + 1;
-          if (enrollment.enrollmentDate >= thirtyDaysAgoStr) {
-            recentEnrollments++;
-          }
-        }
-        byStatus[enrollment.status] =
-          (byStatus[enrollment.status] || 0) + 1;
-
-        if (
-          enrollment.status === 'withdrawn' &&
-          enrollment.withdrawalDate &&
-          enrollment.withdrawalDate >= thirtyDaysAgoStr
-        ) {
-          recentWithdrawals++;
-        }
-      }
-
-      return {
-        totalEnrolled: byStatus.enrolled,
-        byGradeLevel,
-        byStatus,
-        recentEnrollments,
-        recentWithdrawals,
-      };
+      if (!academicYearId) return summariseEnrollments([]);
+      return summariseEnrollments(await readYearEnrollments(this.dynamoDBClient, client, context.tenantId, schoolId, academicYearId));
     } catch (error) {
       this.logger.error(
         `Enrollment summary failed for school=${schoolId} year=${academicYearId}`,
         error instanceof Error ? error.stack : String(error),
       );
-      return {
-        totalEnrolled: 0,
-        byGradeLevel: {},
-        byStatus: { enrolled: 0, pending: 0, withdrawn: 0, graduated: 0, transferred: 0 },
-        recentEnrollments: 0,
-        recentWithdrawals: 0,
-      };
+      return summariseEnrollments([]);
     }
   }
 
-  // --------------------------------------------------------------------------
-  // Active Sections Count
-  // --------------------------------------------------------------------------
-
+  /**
+   * Active sections of the academic year, counted as the classrooms list
+   * counts them: a course is set (legacy homeroom rows have none), the
+   * section is active, and it belongs to the year. Every page is read; a
+   * Teacher counts only their own sections.
+   */
   private async queryActiveSectionsCount(
     client: any,
     context: RequestContext,
     schoolId: string,
+    academicYearId: string,
   ): Promise<number> {
     try {
-      const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
-
-      this.logger.debug(`queryActiveSectionsCount: querying GSI1PK=${gsi1pk}, SK_prefix=SECTION#`);
-
-      let result = await this.dynamoDBClient.queryGSI<CourseSection>(
-        client,
-        'GSI1',
-        gsi1pk,
-        'SECTION#',
-        'begins_with',
-        'isActive = :isActive',
-        { ':isActive': true },
-        undefined,
-        1000,
-      );
-
-      // Resilience: if boolean filter returns 0, retry without filter
-      // (handles DynamoDB string/boolean type mismatch for isActive field)
-      if (result.items.length === 0) {
-        this.logger.debug(
-          'queryActiveSectionsCount: filtered query returned 0, retrying without isActive filter',
+      if (!academicYearId) return 0;
+      const sections: CourseSection[] = [];
+      let startKey: Record<string, unknown> | undefined;
+      do {
+        const page = await this.dynamoDBClient.queryGSI<CourseSection>(
+          client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), 'SECTION#', 'begins_with',
+          'attribute_exists(courseId) AND academicYearId = :academicYearId', { ':academicYearId': academicYearId },
+          undefined, 1000, true, startKey,
         );
-        const unfilteredResult =
-          await this.dynamoDBClient.queryGSI<CourseSection>(
-            client,
-            'GSI1',
-            gsi1pk,
-            'SECTION#',
-            'begins_with',
-            undefined,
-            undefined,
-            undefined,
-            1000,
-          );
-        // Manually filter for active sections (handles boolean or string)
-        result = {
-          ...unfilteredResult,
-          items: unfilteredResult.items.filter(
-            (s: any) => s.isActive === true || s.isActive === 'true',
-          ),
-        };
-        this.logger.debug(
-          `queryActiveSectionsCount: unfiltered=${unfilteredResult.items.length} total, ${result.items.length} active after manual filter`,
-        );
-      } else {
-        this.logger.debug(
-          `queryActiveSectionsCount: returned ${result.items.length} active sections`,
-        );
-      }
+        sections.push(...page.items);
+        startKey = page.lastEvaluatedKey ? JSON.parse(Buffer.from(page.lastEvaluatedKey, 'base64').toString()) : undefined;
+      } while (startKey);
+      // isActive is stored as a boolean, or as the string 'true' on older rows.
+      const active = sections.filter((s) => s.isActive === true || (s.isActive as unknown) === 'true');
 
-      // Apply section scope for teachers (they only see their sections)
-      const scope = await this.dataScopeService.resolveScope(
-        context.userId,
-        schoolId,
-        context,
-      );
+      const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
       if (scope.type === 'section') {
-        return result.items.filter((s) =>
-          this.dataScopeService.isSectionInScope(scope, s.sectionId),
-        ).length;
+        return active.filter((s) => this.dataScopeService.isSectionInScope(scope, s.sectionId)).length;
       }
-
-      return result.items.length;
+      return active.length;
     } catch (error) {
       this.logger.error(
         `Sections count failed for school=${schoolId}`,
@@ -342,21 +247,10 @@ export class DashboardService {
       // Get enrollment count for totalStudents denominator
       let totalStudents = scopedAttendance.length;
       try {
-        const enrollmentResult = await this.dynamoDBClient.queryGSI<Enrollment>(
-          client,
-          'GSI1',
-          GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-          `ENROLLMENT#${academicYearId}`,
-          'begins_with',
-          'entityType = :entityType AND #status = :enrolled',
-          { ':entityType': 'ENROLLMENT', ':enrolled': 'enrolled' },
-          { '#status': 'status' },
-          1000,
-        );
-        const scopedEnrollments = this.dataScopeService.filterByStudentScope(
-          scope,
-          enrollmentResult.items,
-        );
+        const enrolled = academicYearId
+          ? (await readYearEnrollments(this.dynamoDBClient, client, context.tenantId, schoolId, academicYearId)).filter((e) => isEnrolled(e.status))
+          : [];
+        const scopedEnrollments = this.dataScopeService.filterByStudentScope(scope, enrolled);
         if (scopedEnrollments.length > 0) {
           totalStudents = scopedEnrollments.length;
         }

@@ -4,6 +4,7 @@ import { NestFactory } from '@nestjs/core';
 import type { SQSBatchItemFailure, SQSBatchResponse, SQSEvent, SQSRecord } from 'aws-lambda';
 import { AcademicsModule } from './academics.module';
 import { StudentsService } from './students/students.service';
+import { GuardianEmailSync, isUserEmailChangedEvent, type UserEmailChangedEnvelope } from './students/guardian-email-sync';
 import { IemisImportJobsService } from './students/iemis-import-jobs.service';
 import { IemisImportStagingService } from './students/iemis-import-staging.service';
 import type { IemisImportJobMessage } from './students/academics-jobs-dispatcher.service';
@@ -16,6 +17,7 @@ import type { RequestContext } from './common/entities/base.entity';
 import { PROVISION_GUARDIAN_PORTAL } from './students/guardian-portal-provisioning';
 import { GuardianPortalProvisioner } from './students/guardian-portal-worker';
 import { GUARDIAN_UNLINKED, GuardianUnlinkedPublisher } from './students/guardian-unlinked';
+import { AccessExpiryHandler, GUARDIAN_ACCESS_EXPIRY, PORTAL_ACCESS_CHANGED, PortalAccessChangedPublisher } from './students/portal-access-lifecycle';
 
 /**
  * Cost-redesign C3.11 — the SQS worker entry for the IEMIS import.
@@ -111,7 +113,15 @@ export function createWorkerHandler(deps: WorkerDeps) {
     return 'ran';
   }
 
-  return async (event: SQSEvent | OutboxSweepEvent): Promise<SQSBatchResponse> => {
+  return async (event: SQSEvent | OutboxSweepEvent | UserEmailChangedEnvelope): Promise<SQSBatchResponse> => {
+    // CORE-13.B08 — identity's UserEmailChanged, delivered by its EventBridge
+    // rule. A thrown error is retried by EventBridge, then dead-lettered.
+    if (isUserEmailChangedEvent(event)) {
+      const app = await deps.getApp();
+      const outcome = await new GuardianEmailSync(app.get(DynamoDBClientService, { strict: false })).handle(event);
+      logger.log({ action: 'worker.user_email_changed', outcome });
+      return { batchItemFailures: [] };
+    }
     if ('outboxSweep' in event && event.outboxSweep === true) {
       const app = await deps.getApp();
       const counts = await outboxFor(app).sweep(handlersFor(app));
@@ -149,12 +159,21 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
   const ddb = app.get(DynamoDBClientService, { strict: false });
   const provisioner = new GuardianPortalProvisioner(ddb);
   const unlinked = new GuardianUnlinkedPublisher(ddb);
+  const accessChanged = new PortalAccessChangedPublisher(ddb);
+  const accessExpiry = new AccessExpiryHandler(ddb);
   return {
     [PROVISION_GUARDIAN_PORTAL]: async (item) => {
       await provisioner.handle(item);
     },
     [GUARDIAN_UNLINKED]: async (item) => {
       await unlinked.handle(item);
+    },
+    // CORE-11.B01 — portal access moves or ends with the student.
+    [PORTAL_ACCESS_CHANGED]: async (item) => {
+      await accessChanged.handle(item);
+    },
+    [GUARDIAN_ACCESS_EXPIRY]: async (item) => {
+      await accessExpiry.handle(item);
     },
   };
 }

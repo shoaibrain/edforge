@@ -86,7 +86,8 @@ content_files=()
 while IFS= read -r path; do
   content_files+=("$REPO_ROOT/$path")
 done < <(git -C "$REPO_ROOT" ls-files 'docs/deploys/INDEX.md' 'docs/operations/*report*.md' \
-  'docs/operations/finance-accountant-review.md' 'docs/operations/finance-go-live-checklist.md')
+  'docs/operations/finance-accountant-review.md' 'docs/operations/finance-go-live-checklist.md' \
+  'scripts/cleanup-orphans/README.md')
 
 if [[ "${#content_files[@]}" -gt 0 ]]; then
   if ! hits="$(scan_content "${content_files[@]}")"; then

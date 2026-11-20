@@ -23,10 +23,11 @@ import { guardianLinkTransaction } from './guardian-link-transaction';
 import { guardianUnlinkedItem } from './guardian-unlinked';
 import { createGuardianLink } from '../common/entities/guardian-link.entity';
 import { guardianLinkFields } from '../common/mappers/student.mapper';
-import type { GuardianLinkResultDto } from '@aibrains/shared-types';
+import type { CreateStudentLoginDto, GuardianLinkResultDto, HistoricalStudentDto, StudentLoginResultDto } from '@aibrains/shared-types';
+import type { Enrollment } from '../common/entities/enrollment.entity';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
-import { flag, GUARDIAN_PROVISION_SCOPE, recordIamFailure, type OutboxItem } from '@app/common-utils';
+import { flag, GUARDIAN_PROVISION_SCOPE, recordIamFailure, versionConflictOr, versionGuardIfOn, withGuard, type OutboxItem } from '@app/common-utils';
 import { provisionItems } from './guardian-portal-provisioning';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -59,6 +60,7 @@ import {
   studentEntityToDto,
   studentListItemForRole,
   studentEntityToProfileDto,
+  studentResponseForPortal,
   createStudentDtoToEntity,
   updateStudentDtoToEntity,
 } from '../common/mappers';
@@ -109,6 +111,15 @@ function sanitizeForAudit(value: unknown): unknown {
   return value;
 }
 
+/**
+ * CORE-11.B06 (GP-10, POL-06) — the email registration creates a student
+ * login with: the entered email, or none once `studentLoginExplicit` is on
+ * (a login then exists only through `POST /academics/students/:id/account`).
+ */
+export async function registrationLoginEmail(email: string | undefined): Promise<string | undefined> {
+  return (await flag('academics', 'studentLoginExplicit')) === 'on' ? undefined : email;
+}
+
 @Injectable()
 export class StudentsService {
   private readonly logger = new Logger(StudentsService.name);
@@ -150,6 +161,27 @@ export class StudentsService {
    * CORE-5.B14 (LC-14) — one outbox item per deleted guardian link row, to
    * ride the delete's transaction; the worker publishes `GuardianUnlinked`.
    */
+  /**
+   * CORE-11.B02 (LC-13) — whether any of the student's section enrollments in
+   * this tenant is active. Reads every page: a `Limit` applies before the
+   * filter, so `Limit: 1` saw only the first row and missed an active one
+   * behind an inactive one. GSI2's key is the bare student id, shared across
+   * tenants, so the tenant is filtered too (CORE-1.B07).
+   */
+  private async hasActiveSectionEnrollment(client: DynamoDBDocumentClient, tenantId: string, studentId: string): Promise<boolean> {
+    let startKey: Record<string, unknown> | undefined;
+    do {
+      const page = await this.dynamoDBClient.queryGSI<{ isActive?: boolean }>(
+        client, 'GSI2', studentId, 'SEC_ENROLL#', 'begins_with',
+        'isActive = :isActive AND tenantId = :tenantId', { ':isActive': true, ':tenantId': tenantId },
+        undefined, 100, true, startKey,
+      );
+      if (page.items.length > 0) return true;
+      startKey = page.lastEvaluatedKey ? JSON.parse(Buffer.from(page.lastEvaluatedKey, 'base64').toString()) : undefined;
+    } while (startKey);
+    return false;
+  }
+
   private unlinkedItems(tenantId: string, schoolId: string, studentId: string, userIds: Iterable<string>): OutboxItem[] {
     return [...userIds].map((userId) => guardianUnlinkedItem(tenantId, { userId, schoolId, studentId }));
   }
@@ -376,14 +408,16 @@ export class StudentsService {
       'pending',
     ).catch(err => this.logger.error('Failed to publish StudentCreated event', err));
 
-    // Provision portal accounts for guardians with hasPortalAccess and student if email provided (non-blocking)
+    // Provision portal accounts for guardians with hasPortalAccess, and the
+    // student's login where registration still creates one (non-blocking).
+    const studentLoginEmail = await registrationLoginEmail(createStudentDto.contactInfo?.email);
     this.provisionPortalAccounts(
       studentId,
       createStudentDto.schoolId,
       queued ? [] : guardians,
       createStudentDto.firstName,
       createStudentDto.lastName,
-      createStudentDto.contactInfo?.email,
+      studentLoginEmail,
       context,
     ).catch((err: any) => this.logger.error('Failed to provision portal accounts', err));
 
@@ -397,7 +431,7 @@ export class StudentsService {
     studentId: string,
     context: RequestContext,
     schoolId?: string,
-  ): Promise<StudentResponseDto> {
+  ): Promise<StudentResponseDto | HistoricalStudentDto> {
     this.logger.debug(`getStudent: entry, studentId=${studentId}, schoolId=${schoolId || 'not provided'}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
@@ -415,8 +449,10 @@ export class StudentsService {
     // F-19 (FIN-1.15): the student must belong to the school asked about. A
     // school the student transferred from still resolves them, so its
     // statements and receipts keep working.
+    let pastEnrollments: Enrollment[] | undefined;
     if (schoolId && student.primarySchoolId && student.primarySchoolId !== schoolId) {
-      if (!(await this.hasEnrollmentAtSchool(client, studentId, schoolId))) {
+      pastEnrollments = await this.enrollmentsAtSchool(client, context.tenantId, studentId, schoolId);
+      if (pastEnrollments.length === 0) {
         this.logger.debug(`getStudent: studentId=${studentId} is not a student of schoolId=${schoolId}`);
         throw new NotFoundException('Student not found');
       }
@@ -424,16 +460,24 @@ export class StudentsService {
 
     // Row-level security: verify student is in user's data scope
     const resolvedSchoolId = schoolId || student.primarySchoolId;
+    let portalReader = false;
     if (resolvedSchoolId) {
       const scope = await this.dataScopeService.resolveScope(context.userId, resolvedSchoolId, context);
       if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
         this.logger.debug(`getStudent: studentId=${studentId} out of scope for userId=${context.userId}`);
         throw new NotFoundException('Student not found');
       }
+      // A student-level scope is a guardian's or the student's own (portal) view.
+      portalReader = scope.type === 'student';
     }
 
     this.logger.debug(`getStudent: found, studentId=${studentId}`);
-    return this.toStudentResponse(student);
+    // CORE-11.B03 (POL-05) — a school the student left reads the historical
+    // view only, behind `historicalStudentView`.
+    if (pastEnrollments && (await flag('academics', 'historicalStudentView')) === 'on') {
+      return this.historicalView(student, schoolId!, pastEnrollments);
+    }
+    return portalReader ? studentResponseForPortal(student, context.userId) : this.toStudentResponse(student);
   }
 
   /**
@@ -441,16 +485,59 @@ export class StudentsService {
    * (GSI2: studentId → ENROLLMENT#…; one page of 100, as
    * EnrollmentService.getStudentEnrollmentHistory reads it).
    */
-  private async hasEnrollmentAtSchool(
+  /**
+   * The student's enrollments at one school, every page, in this tenant only
+   * (GSI2's key is the bare student id, shared across tenants: CORE-1.B07).
+   */
+  private async enrollmentsAtSchool(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    tenantId: string,
     studentId: string,
     schoolId: string,
-  ): Promise<boolean> {
-    const page = await this.dynamoDBClient.queryGSI<{ schoolId?: string }>(
-      client, 'GSI2', studentId, 'ENROLLMENT#', 'begins_with',
-      undefined, undefined, undefined, 100, false,
-    );
-    return page.items.some((e) => e.schoolId === schoolId);
+  ): Promise<Enrollment[]> {
+    const found: Enrollment[] = [];
+    let startKey: Record<string, unknown> | undefined;
+    do {
+      const page = await this.dynamoDBClient.queryGSI<Enrollment>(
+        client, 'GSI2', studentId, 'ENROLLMENT#', 'begins_with',
+        'tenantId = :tenantId AND schoolId = :schoolId', { ':tenantId': tenantId, ':schoolId': schoolId },
+        undefined, 100, false, startKey,
+      );
+      found.push(...page.items.filter((e) => e.schoolId === schoolId));
+      startKey = page.lastEvaluatedKey ? JSON.parse(Buffer.from(page.lastEvaluatedKey, 'base64').toString()) : undefined;
+    } while (startKey);
+    return found;
+  }
+
+  /**
+   * CORE-11.B03 (XM-04, POL-05) — what a school the student left may read:
+   * who they were and their enrollments there. Enough for that school's
+   * invoices, statements and receipts; no guardian, contact, health or notes.
+   */
+  private historicalView(student: Student, schoolId: string, enrollments: Enrollment[]): HistoricalStudentDto {
+    return {
+      historical: true,
+      studentId: student.studentId,
+      schoolId: student.primarySchoolId,
+      historicalSchoolId: schoolId,
+      firstName: student.firstName,
+      lastName: student.lastName,
+      fullName: buildFullName(student),
+      ...(student.studentNumber && { studentNumber: student.studentNumber }),
+      ...(student.emisStudentId && { emisStudentId: student.emisStudentId }),
+      currentGradeLevel: student.currentGradeLevel,
+      status: student.status,
+      ...(student.enrollmentDate && { enrollmentDate: student.enrollmentDate }),
+      enrollmentsAtSchool: enrollments
+        .map((e) => ({
+          academicYearId: e.academicYearId,
+          gradeLevel: e.gradeLevel,
+          status: e.status,
+          ...(e.entryDate && { entryDate: e.entryDate }),
+          ...(e.exitWithdrawDate && { exitWithdrawDate: e.exitWithdrawDate }),
+        }))
+        .sort((a, b) => a.academicYearId.localeCompare(b.academicYearId)),
+    };
   }
 
   /**
@@ -825,6 +912,9 @@ export class StudentsService {
       ? await this.guardianProvisioning(studentId, student.primarySchoolId, addedGuardians, context)
       : undefined;
     const outboxItems = [...(queued ?? []), ...this.unlinkedItems(context.tenantId, student.primarySchoolId, studentId, unlinkedUserIds)];
+    // CORE-13.B02 (DATA-08) — with `versionCheck` on, the write needs the version read above.
+    const guard = await versionGuardIfOn('academics', student);
+    Object.assign(values, guard?.values);
     let updatedStudent: Student;
     if (unlinkedUserIds.size === 0 && !queued?.length) {
       updatedStudent = await this.dynamoDBClient.updateItem<Student>(
@@ -833,9 +923,9 @@ export class StudentsService {
         EntityKeyBuilder.student(studentId),
         `SET ${updates.join(', ')}`,
         values,
-        undefined,
-        Object.keys(names).length > 0 ? names : undefined
-      );
+        withGuard(undefined, guard),
+        names
+      ).catch((err: unknown) => versionConflictOr(err, guard));
     } else {
       // CORE-5.B03 — removing a linked guardian removes its link row, and
       // CORE-5.B07 — adding one to provision queues its outbox item, in the
@@ -849,14 +939,14 @@ export class StudentsService {
             UpdateExpression: `SET ${updates.join(', ')}`,
             ExpressionAttributeValues: values,
             ...(Object.keys(names).length > 0 && { ExpressionAttributeNames: names }),
-            ConditionExpression: 'attribute_exists(entityKey)',
+            ConditionExpression: withGuard('attribute_exists(entityKey)', guard),
           },
         },
         ...[...unlinkedUserIds].map((userId) => ({
           Delete: { TableName: table, Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.guardianLink(userId, studentId) } },
         })),
         ...outboxItems.map((item) => this.outbox.transactPut(item)),
-      ]);
+      ]).catch((err: unknown) => versionConflictOr(err, guard, 0));
       await Promise.all(outboxItems.map((item) => this.outbox.dispatch(item)));
       updatedStudent = (await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId), true))!;
       if (unlinkedUserIds.size) this.logger.log(`Guardian links removed: student=${studentId} count=${unlinkedUserIds.size}`);
@@ -1014,19 +1104,7 @@ export class StudentsService {
     }
 
     // Cascade check: block if active section enrollments exist
-    const activeEnrollments = await this.dynamoDBClient.queryGSI<any>(
-      client,
-      'GSI2',
-      studentId,
-      'SEC_ENROLL#',
-      'begins_with',
-      'isActive = :isActive',
-      { ':isActive': true },
-      undefined,
-      1,
-    );
-
-    if (activeEnrollments.items.length > 0) {
+    if (await this.hasActiveSectionEnrollment(client, context.tenantId, studentId)) {
       throw new BadRequestException(
         'Cannot deactivate student with active section enrollments. Drop all enrollments first.',
       );
@@ -2222,6 +2300,41 @@ export class StudentsService {
   }
 
   /**
+   * CORE-11.B06 (GP-10, POL-06) — create the student's portal login on
+   * request: for the given email, or the student's contact email. One login
+   * per student: a student who has one, or a race that set one first, is 409.
+   */
+  async createStudentLogin(studentId: string, dto: CreateStudentLoginDto, context: RequestContext): Promise<StudentLoginResultDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const student = await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
+    if (!student) throw new NotFoundException('Student not found');
+    if (student.portalUserId) throw new ConflictException({ code: 'STUDENT_LOGIN_EXISTS', message: 'This student already has a login' });
+    const email = dto.email ?? student.email;
+    if (!email) throw new BadRequestException({ code: 'STUDENT_EMAIL_REQUIRED', message: 'Give an email for the login; the student has no contact email' });
+
+    const account = await this.identityClient.createStudentAccount(
+      { email, firstName: student.firstName, lastName: student.lastName, schoolId: student.primarySchoolId, studentId },
+      { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken },
+    );
+    if (!account) throw new ConflictException({ code: 'STUDENT_ACCOUNT_CONFLICT', message: 'An account with this email already exists' });
+    try {
+      await this.dynamoDBClient.updateItem(
+        client, context.tenantId, EntityKeyBuilder.student(studentId),
+        'SET portalUserId = :portalUserId, updatedAt = :updatedAt, updatedBy = :updatedBy',
+        { ':portalUserId': account.userId, ':updatedAt': new Date().toISOString(), ':updatedBy': context.userId },
+        'attribute_exists(entityKey) AND attribute_not_exists(portalUserId)',
+      );
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'ConditionalCheckFailedException') {
+        throw new ConflictException({ code: 'STUDENT_LOGIN_EXISTS', message: 'This student already has a login' });
+      }
+      throw err;
+    }
+    this.logger.log({ action: 'student.login_created', studentId });
+    return { studentId, loginStatus: 'invited' };
+  }
+
+  /**
    * CORE-5.B11 (GP-01 remediation) — repair one guardian's portal link from
    * the guardian's email (5.B10 lookup), on the operator's token:
    *   - the guardian already names the account with that email → no change
@@ -2235,10 +2348,10 @@ export class StudentsService {
    * write is conditioned on the student version read, so repeating the call
    * is safe.
    *
-   * CORE-5.B13 (POL-08) — with `principalPortalGrant` on, a caller who is not
-   * TenantAdmin always provisions through the queue: the worker runs it on the
-   * signed job context, where a Principal of the school is allowed, instead
-   * of identity's TenantAdmin-only HTTP route.
+   * CORE-5.B13 (POL-08) — a caller who is not TenantAdmin always provisions
+   * through the queue: the worker runs it on the signed job context, where a
+   * Principal of the school is allowed, instead of identity's TenantAdmin-only
+   * HTTP route.
    */
   async repairGuardianLink(studentId: string, guardianId: string, context: RequestContext): Promise<GuardianLinkResultDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -2265,8 +2378,7 @@ export class StudentsService {
       return this.recordLinkFailure(client, context, student, index, 'ACCOUNT_DISABLED');
     }
 
-    const principalGrant = context.role !== 'TenantAdmin' && (await flag('academics', 'principalPortalGrant')) === 'on';
-    if (principalGrant || !found) {
+    if (context.role !== 'TenantAdmin' || !found) {
       const queued = await this.guardianProvisioning(studentId, schoolId, [{ ...guardian, userId: undefined, portalIntent: true }], context);
       if (queued?.length) {
         const guardians = [...student.guardians!];

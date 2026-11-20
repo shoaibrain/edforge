@@ -75,4 +75,29 @@ describe('families role table (CORE-1.B03)', () => {
     const h = harness();
     expect(await h.call(await h.persona('Parent'), listRoute, noop)).toEqual({ allowed: false, status: 403, code: 'FAMILIES_STAFF_ONLY' });
   });
+
+  describe('own-family view (CORE-11.B04, POL-04)', () => {
+    afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+    const flagOn = () => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { ownFamilyView: 'on' } }); };
+    const linked = () => harness((role) => (role === 'Parent'
+      ? { type: 'student', schoolId: SCHOOL, studentIds: [STUDENT], role: 'Parent' }
+      : { type: 'school', schoolId: SCHOOL, role }));
+    const notLinked = () => harness((role) => ({ type: 'student', schoolId: SCHOOL, studentIds: ['someone-else'], role }));
+
+    it('flag on: a Parent linked to the child reads the child\'s family; school family routes stay staff-only', async () => {
+      flagOn();
+      expect((await roleTable(linked(), studentFamilyRoute, noop, ['Parent'])).Parent).toBe('allow');
+      expect((await roleTable(linked(), listRoute, noop, ['Parent'])).Parent).toBe(403);
+    });
+
+    it('flag on: a Parent not linked to the child, and every Student, are refused', async () => {
+      flagOn();
+      expect((await roleTable(notLinked(), studentFamilyRoute, noop, ['Parent'])).Parent).toBe(403);
+      expect((await roleTable(linked(), studentFamilyRoute, noop, ['Student'])).Student).toBe(403);
+    });
+
+    it('flag off: a linked Parent is refused as before', async () => {
+      expect((await roleTable(linked(), studentFamilyRoute, noop, ['Parent'])).Parent).toBe(403);
+    });
+  });
 });

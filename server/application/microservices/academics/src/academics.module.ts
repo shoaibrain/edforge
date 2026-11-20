@@ -10,6 +10,7 @@
  */
 
 import { Module } from '@nestjs/common';
+import { OpaqueCursorInterceptor } from '@app/common-utils';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { RevokedSessionGuard } from './common/guards/revoked-session.guard';
 import { ConfigModule } from '@nestjs/config';
@@ -71,6 +72,9 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     // etc.) emit `feature.usage` events tagged with the caller's role. Until
     // now this fired only on identity routes, so parent/student writes here
     // were invisible to adoption metrics.
+    // CORE-13.B09 (SEC-18) — first, so it is the outermost: cursors are opened
+    // before anything reads them and sealed after everything else.
+    { provide: APP_INTERCEPTOR, useClass: OpaqueCursorInterceptor },
     { provide: APP_INTERCEPTOR, useClass: FeatureUsageInterceptor },
     // CORE-9.B02 — a revoked identity session is refused here too.
     { provide: APP_GUARD, useClass: RevokedSessionGuard },

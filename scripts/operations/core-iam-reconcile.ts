@@ -22,6 +22,10 @@
  *         the student's school that includes Parent
  *   R6  ended-employment staff whose login is still enabled — Cognito
  *       `Enabled` with --user-pool-id, otherwise the USER row's status
+ *   R8  staff assignments (DATA-06, CORE-13.B04): an open embedded entry
+ *       with no STAFF_ASSIGNMENT row at that school; an active row the
+ *       embedded copy lacks; more than one active primary row; the staff's
+ *       primarySchoolId not among its active rows
  *   R12 TenantAdmin accounts (count, how many are linked to staff, and by
  *       creation path — CORE-8.B12: self-heal (the row was made at the user's
  *       own first sign-in, as for the provisioned tenant admin), admin-created,
@@ -81,6 +85,14 @@ export interface StaffRow {
   staffId: string;
   userId?: string;
   employmentStatus?: string;
+  primarySchoolId?: string;
+  schoolAssignments?: Array<{ schoolId: string; endDate?: string; isPrimary?: boolean }>;
+}
+export interface AssignmentRow {
+  staffId: string;
+  schoolId: string;
+  assignmentStatus?: string;
+  isPrimary?: boolean;
 }
 export interface GuardianRow {
   guardianId?: string;
@@ -103,6 +115,8 @@ export interface ReconcileInput {
   roles: RoleRow[];
   staff: StaffRow[];
   students: StudentRow[];
+  /** STAFF_ASSIGNMENT rows; undefined when they were not loaded (R8 is skipped). */
+  assignments?: AssignmentRow[];
   /** Members of the tenant's Cognito group; undefined when the pool was not read. */
   cognitoMembers?: CognitoMember[];
   /**
@@ -126,6 +140,10 @@ export type FindingCode =
   | 'R5_LINK_TO_OTHER_TENANT_USER'
   | 'R5_USER_NOT_PARENT_AT_SCHOOL'
   | 'R6_ENDED_STAFF_LOGIN_ENABLED'
+  | 'R8_ASSIGN_EMBEDDED_ONLY'
+  | 'R8_ASSIGN_ROW_ONLY'
+  | 'R8_MULTI_PRIMARY'
+  | 'R8_PRIMARY_NOT_ASSIGNED'
   | 'R12_TENANT_ADMIN';
 
 export const INFORMATIONAL: ReadonlySet<FindingCode> = new Set(['R12_TENANT_ADMIN']);
@@ -135,7 +153,8 @@ export const FINDING_CODES: readonly FindingCode[] = [
   'R1_GROUP_MEMBER_WITHOUT_USER', 'R1_USER_NOT_IN_GROUP', 'R2_PENDING_AFTER_SIGN_IN', 'R3_ACTIVE_ROLE_ENDED_STAFF',
   'R4_STAFF_USER_LINK_MISMATCH', 'R4_USER_BACKS_MULTIPLE_STAFF', 'R5_PORTAL_FLAG_WITHOUT_LINK',
   'R5_LINK_WITHOUT_USER', 'R5_LINK_TO_OTHER_TENANT_USER', 'R5_USER_NOT_PARENT_AT_SCHOOL',
-  'R6_ENDED_STAFF_LOGIN_ENABLED', 'R12_TENANT_ADMIN',
+  'R6_ENDED_STAFF_LOGIN_ENABLED', 'R8_ASSIGN_EMBEDDED_ONLY', 'R8_ASSIGN_ROW_ONLY', 'R8_MULTI_PRIMARY', 'R8_PRIMARY_NOT_ASSIGNED',
+  'R12_TENANT_ADMIN',
 ];
 
 export interface Finding {
@@ -260,6 +279,33 @@ export function reconcile(input: ReconcileInput): ReconcileResult {
         findings.push({ code: 'R5_USER_NOT_PARENT_AT_SCHOOL', ...at, userId: g.userId, schoolId: st.primarySchoolId, detail: role ? heldRoles(role).join('+') : 'no live role' });
       }
     }
+  }
+
+  // R8
+  if (input.assignments) {
+    const rowsByStaff = new Map<string, AssignmentRow[]>();
+    for (const a of input.assignments) rowsByStaff.set(a.staffId, [...(rowsByStaff.get(a.staffId) ?? []), a]);
+    for (const s of input.staff) {
+      const rows = rowsByStaff.get(s.staffId) ?? [];
+      const active = rows.filter((a) => a.assignmentStatus === 'active');
+      const activeSchools = new Set(active.map((a) => a.schoolId));
+      const rowSchools = new Set(rows.map((a) => a.schoolId));
+      const open = (s.schoolAssignments ?? []).filter((e) => !e.endDate);
+      const openSchools = new Set(open.map((e) => e.schoolId));
+      for (const e of open) {
+        if (!rowSchools.has(e.schoolId)) findings.push({ code: 'R8_ASSIGN_EMBEDDED_ONLY', tenantId, staffId: s.staffId, schoolId: e.schoolId });
+      }
+      for (const a of active) {
+        if (!openSchools.has(a.schoolId)) findings.push({ code: 'R8_ASSIGN_ROW_ONLY', tenantId, staffId: s.staffId, schoolId: a.schoolId });
+      }
+      const primaries = active.filter((a) => a.isPrimary);
+      if (primaries.length > 1) findings.push({ code: 'R8_MULTI_PRIMARY', tenantId, staffId: s.staffId, detail: String(primaries.length) });
+      if (active.length && s.primarySchoolId && !activeSchools.has(s.primarySchoolId)) {
+        findings.push({ code: 'R8_PRIMARY_NOT_ASSIGNED', tenantId, staffId: s.staffId, schoolId: s.primarySchoolId });
+      }
+    }
+  } else {
+    skipped.push('R8 (assignment rows not loaded)');
   }
 
   // R12
@@ -404,16 +450,17 @@ async function main(): Promise<void> {
   if (args.csv) assertCsvPathOutsideRepo(args.csv, path.resolve(__dirname, '..', '..'));
   const doc = DynamoDBDocumentClient.from(new DynamoDBClient({ region: args.region }));
   process.stderr.write(`[core-iam-reconcile] region=${args.region} cognito=${args.userPoolId ? 'yes' : 'no'}\n`);
-  const [users, roles, staff, students] = await Promise.all([
+  const [users, roles, staff, students, assignments] = await Promise.all([
     queryEntity<UserRow>(doc, args.identityTable, args.tenant, 'USER'),
     queryEntity<RoleRow>(doc, args.identityTable, args.tenant, 'ROLE_ASSIGNMENT'),
     queryEntity<StaffRow>(doc, args.identityTable, args.tenant, 'STAFF'),
     queryEntity<StudentRow>(doc, args.academicsTable, args.tenant, 'STUDENT'),
+    queryEntity<AssignmentRow>(doc, args.identityTable, args.tenant, 'STAFF_ASSIGNMENT'),
   ]);
   const cognito = args.userPoolId ? new CognitoIdentityProviderClient({ region: args.region }) : undefined;
   const cognitoMembers = cognito ? await loadCognitoMembers(cognito, args.userPoolId!, args.tenant) : undefined;
   const linkedUsersInPool = cognito ? await lookUpInPool(cognito, args.userPoolId!, linkedUserIdsOutsideTenant(students, users)) : undefined;
-  const res = reconcile({ tenantId: args.tenant, users, roles, staff, students, cognitoMembers, linkedUsersInPool });
+  const res = reconcile({ tenantId: args.tenant, users, roles, staff, students, assignments, cognitoMembers, linkedUsersInPool });
   process.stderr.write(`[core-iam-reconcile] loaded users=${users.length} roles=${roles.length} staff=${staff.length} students=${students.length}\n`);
   for (const line of summarize(res)) console.log(line);
   if (args.csv) {

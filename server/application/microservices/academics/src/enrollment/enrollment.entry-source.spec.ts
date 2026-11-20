@@ -27,6 +27,7 @@ function harness(existing: Record<string, unknown> | null = null) {
     updateItem: jest.fn().mockResolvedValue({}),
     putItem: jest.fn().mockResolvedValue(undefined),
     transactWrite: jest.fn().mockResolvedValue(undefined),
+    getTableName: () => 'edforge-academics-basic',
     query: jest.fn().mockResolvedValue({ items: [] }),
     queryGSI: jest.fn().mockResolvedValue({ items: [] }),
   };

@@ -55,6 +55,7 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { StudentWriteSchoolGuard } from '../students/student-write-school.guard';
+import { GuardianDirectoryService } from '../students/guardian-directory';
 import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
 import { PromotionEvaluatorService } from '../promotion/promotion-evaluator.service';
 
@@ -336,6 +337,15 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       const providers = getModuleProviders(StudentsModule);
       expect(providers).toContain(StudentWriteSchoolGuard);
       expect(providers).toContain(DynamoDBClientService);
+    });
+  });
+
+  describe('GuardianDirectoryService wiring (CORE-11.B05)', () => {
+    it('StudentsModule.providers contains GuardianDirectoryService and what it needs', () => {
+      const providers = getModuleProviders(StudentsModule);
+      expect(providers).toContain(GuardianDirectoryService);
+      expect(providers).toContain(DynamoDBClientService);
+      expect(providers).toContain(DataScopeService);
     });
   });
 });
