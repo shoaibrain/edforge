@@ -1,6 +1,6 @@
 /**
- * ACAD-8.B04 (#1255.4) — CourseLearningStandard: the alignment check (new
- * field always checked; copied labels staged by acadStandardIds), the
+ * ACAD-8.B04 (#1255.4) — CourseLearningStandard: the alignment check (ids
+ * of the school's catalogue; copied labels staged by acadStandardIds), the
  * migration's matching and the role table. The course write and the
  * migration over DynamoDB Local are in course-standards.integration.spec.ts.
  */
@@ -31,16 +31,6 @@ describe('StandardAlignmentService', () => {
     flags({ acadStandards: 'on' });
     expect(await code(svc.check({} as any, SCHOOL, [HELD], ctx, at))).toBe('ok');
     await expect(svc.check({} as any, SCHOOL, [HELD, UNKNOWN], ctx, at)).rejects.toMatchObject({ response: { code: 'LEARNING_STANDARD_UNKNOWN', meta: { field: 'learningStandardIds', learningStandardIds: [UNKNOWN] } } });
-  });
-
-  it('an existing field is checked only as acadStandardIds stages it: off passes, warn logs, enforce refuses', async () => {
-    const existing = { ...at, existing: true };
-    flags({});
-    expect(await code(svc.check({} as any, SCHOOL, [UNKNOWN], ctx, existing))).toBe('ok');
-    flags({ acadStandardIds: 'warn' });
-    expect(await code(svc.check({} as any, SCHOOL, [UNKNOWN], ctx, existing))).toBe('ok');
-    flags({ acadStandardIds: 'enforce' });
-    expect(await code(svc.check({} as any, SCHOOL, [UNKNOWN], ctx, existing))).toBe('LEARNING_STANDARD_UNKNOWN');
   });
 
   it('copied course standards[] pass while off, are refused once acadStandardIds enforces', async () => {

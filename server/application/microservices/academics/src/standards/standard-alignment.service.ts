@@ -10,13 +10,6 @@ export interface AlignmentField {
   /** The request field, for the error and the log. */
   field: string;
   route: string;
-  /**
-   * A field that existed before ACAD-S8 (`assignment.learningStandardIds`):
-   * its ids are checked only as `acadStandardIds` stages it (warn, enforce),
-   * so current writes keep working. A new field is always checked, and needs
-   * `acadStandards` on.
-   */
-  existing?: boolean;
 }
 
 /**
@@ -30,17 +23,14 @@ export class StandardAlignmentService {
 
   constructor(private readonly dynamoDBClient: DynamoDBClientService) {}
 
+  /** A new alignment field: it needs `acadStandards` on and the school's own ids. */
   async check(client: DynamoDBDocumentClient, schoolId: string, ids: string[] | null | undefined, context: RequestContext, at: AlignmentField): Promise<void> {
     if (!ids?.length) return;
-    const mode = at.existing ? ((await flag('academics', 'acadStandardIds')) ?? 'off') : 'enforce';
-    if (at.existing && mode !== 'warn' && mode !== 'enforce') return;
-    if (!at.existing) await assertStandardsOn();
+    await assertStandardsOn();
     const { missing } = await resolveLearningStandards(this.dynamoDBClient, client, schoolId, ids, context);
     if (!missing.length) return;
-    this.logger.warn(`unknown learning standards route=${at.route} field=${at.field} mode=${mode} count=${missing.length}`);
-    if (!at.existing || flaggedRefusal(mode, 'AcadUnknownLearningStandard', { service: 'academics', route: at.route })) {
-      throw new BadRequestException({ code: 'LEARNING_STANDARD_UNKNOWN', message: 'Align to standards of this school\'s catalogue', meta: { field: at.field, learningStandardIds: missing } });
-    }
+    this.logger.warn(`unknown learning standards route=${at.route} field=${at.field} count=${missing.length}`);
+    throw new BadRequestException({ code: 'LEARNING_STANDARD_UNKNOWN', message: 'Align to standards of this school\'s catalogue', meta: { field: at.field, learningStandardIds: missing } });
   }
 
   /** Copied `course.standards[]` labels, staged by `acadStandardIds`: warn logs, enforce refuses. */
