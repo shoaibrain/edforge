@@ -11,6 +11,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
+import { flag, flaggedRefusal } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import { AuditedWriteService } from '../common/services/audited-write.service';
@@ -50,8 +51,37 @@ import {
   getLockedFieldsMessage,
   // Phase 1 — grade-levels feature
   ORDERED_GRADES,
+  reportingBandOverlaps,
   type UpdateSchoolGradeLevelsDto,
 } from '@aibrains/shared-types';
+
+/**
+ * ACAD-2.B09 (#1256.3) — refuses a grade change that newly enables a
+ * reporting band beside the labels that report as it (ECD with PG/NUR, PPC
+ * with LKG/UKG), unless the caller confirms it. An overlap the school already
+ * had does not block other edits. Behind the identity flag
+ * `acadGradeBandOverlap`: off skips it, warn logs and counts
+ * `AcadGradeBandOverlap`, enforce refuses.
+ */
+async function checkBandOverlap(
+  previous: readonly string[],
+  next: readonly string[],
+  confirmed: boolean,
+  log: (message: string) => void,
+): Promise<void> {
+  const mode = await flag('identity', 'acadGradeBandOverlap');
+  if ((mode !== 'warn' && mode !== 'enforce') || confirmed) return;
+  const had = new Set(reportingBandOverlaps(previous).flatMap((o) => o.labels.map((l) => `${o.band}:${l}`)));
+  const overlaps = reportingBandOverlaps(next);
+  if (!overlaps.some((o) => o.labels.some((l) => !had.has(`${o.band}:${l}`)))) return;
+  log(`grade band overlap mode=${mode} bands=${overlaps.map((o) => o.band).join(',')}`);
+  if (!flaggedRefusal(mode, 'AcadGradeBandOverlap', { service: 'identity' })) return;
+  throw new BadRequestException({
+    code: 'GRADE_BAND_OVERLAP',
+    message: 'A reporting band is enabled beside grades that report as it, so reports would count the same pupils twice. Confirm to keep both.',
+    meta: { overlaps },
+  });
+}
 
 /**
  * Phase 1 helper — derive the array of local grade-level codes covered
@@ -796,6 +826,15 @@ export class SchoolsService {
       names['#localEducationAgencyId'] = 'localEducationAgencyId';
     }
 
+    if (updateDto.enabledGradeLevels !== undefined) {
+      await checkBandOverlap(
+        school.enabledGradeLevels ?? (school.gradeRange ? deriveLocalGradeCodesInRange(school.gradeRange.start, school.gradeRange.end) : []),
+        updateDto.enabledGradeLevels,
+        false,
+        (m) => this.logger.warn(`updateSchool: ${m} schoolId=${schoolId}`),
+      );
+    }
+
     // Ed-Fi array fields
     const arrayFields = [
       'schoolCategories', 'gradeLevels', 'identificationCodes',
@@ -926,6 +965,13 @@ export class SchoolsService {
       (school.gradeRange
         ? deriveLocalGradeCodesInRange(school.gradeRange.start, school.gradeRange.end)
         : []);
+    await checkBandOverlap(
+      previousEnabled,
+      updateDto.enabledGradeLevels,
+      updateDto.confirmBandOverlap === true,
+      (m) => this.logger.warn(`updateGradeLevels: ${m} schoolId=${schoolId}`),
+    );
+
     const previousSet = new Set(previousEnabled);
     const newSet = new Set(updateDto.enabledGradeLevels);
     const added = updateDto.enabledGradeLevels.filter((c) => !previousSet.has(c));
