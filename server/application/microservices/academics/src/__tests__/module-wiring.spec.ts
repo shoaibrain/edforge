@@ -48,6 +48,7 @@ import { ExternalExamsModule } from '../external-exams/external-exams.module';
 import { BoardExamsModule } from '../board-exams/board-exams.module';
 import { FamiliesModule } from '../families/families.module';
 import { FamilySearchService } from '../families/family-search';
+import { SiblingDismissalsService } from '../families/sibling-dismissals';
 import { FamilyGroupsFlagGuard } from '../families/family-groups-flag.guard';
 import { FamiliesStaffOnlyGuard } from '../families/families-staff-only.guard';
 import { EnrollmentExportGuard } from '../enrollment/enrollment-export.guard';
@@ -387,6 +388,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       const providers = getModuleProviders(FamiliesModule);
       for (const dep of [FamilySearchService, GuardianDirectoryService, DataScopeService, DynamoDBClientService]) expect(providers).toContain(dep);
       expect(Reflect.getMetadata('design:paramtypes', FamilySearchService)).toEqual([DynamoDBClientService, DataScopeService, GuardianDirectoryService]);
+    });
+
+    it('FamiliesModule provides SiblingDismissalsService and registers its controller (ACAD-6.B05)', () => {
+      expect(getModuleProviders(FamiliesModule)).toContain(SiblingDismissalsService);
+      expect((Reflect.getMetadata('controllers', FamiliesModule) ?? []).map((c: { name?: string }) => c?.name)).toContain('SiblingDismissalsController');
+      expect(Reflect.getMetadata('design:paramtypes', SiblingDismissalsService)).toEqual([DynamoDBClientService]);
     });
   });
 

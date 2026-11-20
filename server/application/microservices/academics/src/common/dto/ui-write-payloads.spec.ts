@@ -9,7 +9,7 @@ import {
   bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkUnfinalizeParamsSchema, updateAssessmentSchema, bulkSectionAttendanceSchema, createClassworkItemSchema,
   checkSectionRequestSchema, closeSectionSchema, createClassworkTopicSchema, dropStudentFromSectionSchema, createCourseSchema, createGradingPolicySchema, createSectionSchema, recordAssignmentGradeSchema,
   reorderClassworkItemsSchema, updateClassworkItemSchema, updateClassworkTopicSchema, updateCourseSchema, updateGradingPolicySchema,
-  updateSectionAttendanceSchema, updateSectionSchema, studentDuplicateCheckSchema, reEnrollStudentSchema, admissionSchema, studentMergeSchema, createStudentSchema, updateStudentSchema, createEnrollmentSchema, sectionRollNumbersSchema, withdrawStudentSchema, transferStudentSchema, markNoShowSchema, studentTestRecordSchema, linkSharedContactSchema, updateSharedContactSchema,
+  updateSectionAttendanceSchema, updateSectionSchema, studentDuplicateCheckSchema, reEnrollStudentSchema, admissionSchema, studentMergeSchema, createStudentSchema, updateStudentSchema, createEnrollmentSchema, sectionRollNumbersSchema, withdrawStudentSchema, transferStudentSchema, markNoShowSchema, studentTestRecordSchema, linkSharedContactSchema, updateSharedContactSchema, createSiblingDismissalSchema,
 } from '@aibrains/shared-types';
 import { unknownFields } from './strict-body';
 
@@ -106,6 +106,7 @@ const UI_PAYLOADS: Array<[string, ZodTypeAny, unknown]> = [
       { relationship: 'local_guardian', firstName: 'Mina', lastName: 'Gurung', phone: '9807654321', alternatePhone: '014123456', isPrimary: false, canPickup: true, hasPortalAccess: false, isLocalGuardian: true, isEmergencyContact: true },
     ],
   }],
+  ['POST schools/:s/sibling-dismissals "Not a family" (FamiliesTab.tsx notFamily, edforge#1261)', createSiblingDismissalSchema, { studentIds: [STUDENT, STAFF] }],
   ['POST schools/:s/contacts link siblings\' guardian (ACAD-6.B02, edforge#1261; no UI caller yet)', linkSharedContactSchema, { members: [{ studentId: STUDENT, guardianId: TOPIC }, { studentId: STAFF, guardianId: ITEM }] }],
   ['PATCH schools/:s/contacts/:id one edit for every child (ACAD-6.B02, edforge#1261; no UI caller yet)', updateSharedContactSchema, { phone: '9801234567', alternatePhone: null, email: 'parent@example.com' }],
   ['PATCH students/:id boarding, transport and parents (edforge#1260)', updateStudentSchema, { residency: 'day_scholar', transportRouteId: 'Route 1', fatherName: 'Hari Rai', motherName: 'Sita Rai' }],

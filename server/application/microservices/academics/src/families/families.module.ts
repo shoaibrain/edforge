@@ -19,6 +19,8 @@ import { FamiliesService } from './families.service';
 import { FamilyGroupsFlagGuard } from './family-groups-flag.guard';
 import { FamiliesStaffOnlyGuard } from './families-staff-only.guard';
 import { FamilySearchService } from './family-search';
+import { SiblingDismissalsService } from './sibling-dismissals';
+import { SiblingDismissalsController } from './sibling-dismissals.controller';
 import { GuardianDirectoryService } from '../students/guardian-directory';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -29,7 +31,7 @@ import { AuthModule } from '@app/auth';
 
 @Module({
   imports: [AuthModule, HttpClientModule],
-  controllers: [FamiliesController, StudentFamilyController],
+  controllers: [FamiliesController, StudentFamilyController, SiblingDismissalsController],
   providers: [
     FamiliesService,
     FamilyGroupsFlagGuard,
@@ -45,6 +47,8 @@ import { AuthModule } from '@app/auth';
     // ACAD-6.B03 — family search over the CORE-11.B05 directory's roster and gathering.
     FamilySearchService,
     GuardianDirectoryService,
+    // ACAD-6.B05 — "not a family" for sibling suggestions.
+    SiblingDismissalsService,
   ],
   exports: [FamiliesService],
 })

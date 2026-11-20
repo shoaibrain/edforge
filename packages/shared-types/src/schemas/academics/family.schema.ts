@@ -195,3 +195,30 @@ export const familySearchPageSchema = z.object({
   total: z.number().int().min(0),
 });
 export type FamilySearchPageDto = z.infer<typeof familySearchPageSchema>;
+
+// ============================================================================
+// ACAD-6.B05 (#1261.5) — dismissed sibling suggestions
+// ============================================================================
+
+export const SIBLING_DISMISSAL_MAX_STUDENTS = 10;
+
+/** POST /academics/schools/:schoolId/sibling-dismissals — "not a family" for these students. */
+export const createSiblingDismissalSchema = z.object({
+  studentIds: z.array(uuidSchema).min(2).max(SIBLING_DISMISSAL_MAX_STUDENTS),
+});
+export type CreateSiblingDismissalDto = z.infer<typeof createSiblingDismissalSchema>;
+
+export const siblingDismissalResponseSchema = z.object({
+  /** The sorted student ids joined by commas: the suggestion key the Families tab uses. */
+  key: z.string(),
+  studentIds: z.array(z.string()),
+  dismissedBy: z.string(),
+  dismissedAt: z.string(),
+});
+export type SiblingDismissalResponseDto = z.infer<typeof siblingDismissalResponseSchema>;
+
+export const siblingDismissalListSchema = z.object({
+  items: z.array(siblingDismissalResponseSchema),
+  total: z.number().int().min(0),
+});
+export type SiblingDismissalListDto = z.infer<typeof siblingDismissalListSchema>;
