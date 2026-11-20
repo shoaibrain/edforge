@@ -25,7 +25,8 @@ describe('generic import (DynamoDB Local, ACAD-6.B06)', () => {
   const year = randomUUID();
   const raw = localDynamoDB();
   const client = documentClient(raw);
-  const env = { TABLE_NAME: process.env.TABLE_NAME, JOB_CONTEXT_KEY: process.env.JOB_CONTEXT_KEY };
+  const env = { TABLE_NAME: process.env.TABLE_NAME, JOB_CONTEXT_KEY: process.env.JOB_CONTEXT_KEY, CORE_FLAGS_JSON: process.env.CORE_FLAGS_JSON };
+  const setRepeated = (mode: string) => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadImportRepeatedRows: mode } }); };
   const ctx = { tenantId, userId: 'fixture-office', email: 'office', jwtToken: 'jwt', role: 'User', schoolId } as any;
   const meta = { createdAt: 'now', updatedAt: 'now', createdBy: 's', updatedBy: 's', version: 1 };
   let students: StudentsService;
@@ -86,7 +87,14 @@ describe('generic import (DynamoDB Local, ACAD-6.B06)', () => {
   const outcomes = (r: { rows: Array<{ outcome: string; reasons: Array<{ code: string }> }> }) => r.rows.map((x) => [x.outcome, x.reasons[0]?.code ?? null]);
   const expected = [['new', null], ['skip', 'already_here'], ['fix', 'repeated_in_file'], ['fix', 'last_name_required'], ['skip', 'empty_row']];
 
+  it('with acadImportRepeatedRows off, the dry run reports a repeated row as new with its reason', async () => {
+    setRepeated('off');
+    const dry = await students.importStudents(file('A'), schoolId, ctx, { dryRun: true });
+    expect(dry.rows[2]).toMatchObject({ outcome: 'new', reasons: [{ code: 'repeated_in_file', otherRow: 1 }] });
+  });
+
   it('the dry run writes nothing and the import then does exactly what it said', async () => {
+    setRepeated('enforce');
     const dry = await students.importStudents(file('A'), schoolId, ctx, { dryRun: true });
     expect(outcomes(dry)).toEqual(expected);
     expect(dry).toMatchObject({ dryRun: true, imported: 0, counts: { new: 1, update: 0, fix: 2, skip: 2 } });

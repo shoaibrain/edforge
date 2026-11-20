@@ -29,7 +29,7 @@ import type { CreateStudentLoginDto, DuplicateCandidateGroupDto, StudentTestReco
 import type { Enrollment } from '../common/entities/enrollment.entity';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
-import { flag, GUARDIAN_PROVISION_SCOPE, recordIamFailure, versionConflictOr, versionGuardIfOn, withGuard, type OutboxItem } from '@app/common-utils';
+import { flag, flaggedRefusal, GUARDIAN_PROVISION_SCOPE, recordIamFailure, versionConflictOr, versionGuardIfOn, withGuard, type OutboxItem } from '@app/common-utils';
 import { provisionItems } from './guardian-portal-provisioning';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -1817,7 +1817,12 @@ export class StudentsService {
   ): Promise<GenericImportResultDto> {
     const year = options.enrollInAcademicYearId && !options.dryRun ? await this.activeImportYear(schoolId, options.enrollInAcademicYearId, context) : undefined;
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const classified = classifyGenericRows(rows, schoolId, await this.schoolRoster(client, context.tenantId, schoolId));
+    // ACAD-6.B06 — a row naming the same child as an earlier row is held back only under enforce.
+    const repeatedMode = (await flag('academics', 'acadImportRepeatedRows')) ?? 'off';
+    const classified = classifyGenericRows(rows, schoolId, await this.schoolRoster(client, context.tenantId, schoolId), { holdRepeatedRows: repeatedMode === 'enforce' });
+    if (classified.some((r) => r.reasons.some((x) => x.code === 'repeated_in_file'))) {
+      flaggedRefusal(repeatedMode, 'AcadImportRepeatedRows', { Route: options.dryRun ? 'students.import.dryRun' : 'students.import' });
+    }
     let enrolled = 0;
     if (!options.dryRun) {
       const schoolCache = new RequestScopedSchoolCache(this.identityClient);

@@ -17,15 +17,20 @@ const row = (over: Record<string, unknown> = {}) => ({ firstName: 'Asha', lastNa
 const onRoster = (over: Record<string, unknown> = {}) => ({ studentId: 'here-1', firstName: 'Asha', lastName: 'Rai', dateOfBirth: '2016-03-04', status: 'active', guardians: [], ...over }) as any;
 
 describe('classifyGenericRows', () => {
-  it('fix rows say what to fix; an empty row is skipped; the same child twice in the file is a fix naming the first row', () => {
+  it('fix rows say what to fix; an empty row is skipped; the same child twice in the file is a fix naming the first row when held', () => {
     const out = classifyGenericRows([
       row(), {}, row({ firstName: '' }), row({ birthDate: '04/03/2016' }), row({ gender: 'x' }), row({ gradeLevel: '' }), row({ firstName: 'ASHA ' }),
-    ], SCHOOL, []);
+    ], SCHOOL, [], { holdRepeatedRows: true });
     expect(out.map((r) => [r.outcome, r.reasons[0]?.code])).toEqual([
       ['new', undefined], ['skip', 'empty_row'], ['fix', 'first_name_required'], ['fix', 'birth_date_invalid'], ['fix', 'gender_unknown'], ['fix', 'grade_required'], ['fix', 'repeated_in_file'],
     ]);
     expect(out[6].reasons[0].otherRow).toBe(1);
     expect(out[0].dto).toMatchObject({ firstName: 'Asha', gender: 'female', currentGradeLevel: '3', schoolId: SCHOOL, guardians: [{ firstName: 'Sita', lastName: 'Rai', phone: '9801234567', isPrimary: true }] });
+  });
+
+  it('without the hold (acadImportRepeatedRows not enforce) a repeated row is imported as before, with the reason', () => {
+    const out = classifyGenericRows([row(), row({ firstName: 'asha' })], SCHOOL, []);
+    expect(out.map((r) => [r.outcome, r.reasons[0]?.code])).toEqual([['new', undefined], ['new', 'repeated_in_file']]);
   });
 
   it('a child already on the roster is skipped with the record; a similar one is new with a possible_duplicate reason; merged records are not candidates', () => {
@@ -43,7 +48,7 @@ describe('classifyGenericRows', () => {
 
 describe('genericImportResult', () => {
   it('keeps today\'s counters and lists, adds the rows and counts; a dry run imports nothing', () => {
-    const rows = classifyGenericRows([row(), row({ firstName: 'Bina' }), row({ lastName: '' }), {}], SCHOOL, [onRoster()]);
+    const rows = classifyGenericRows([row(), row({ firstName: 'Bina' }), row({ lastName: '' }), {}], SCHOOL, [onRoster()], { holdRepeatedRows: true });
     const dry = genericImportResult(rows, true, 0);
     expect(dry).toMatchObject({ dryRun: true, imported: 0, skipped: 2, counts: { new: 1, update: 0, fix: 1, skip: 2 } });
     expect(dry.errors).toEqual([{ row: 3, field: 'lastName', message: 'Last name is required' }]);

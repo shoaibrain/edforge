@@ -20,13 +20,15 @@ const reason = (code: ImportRowReasonCode, message: string, extra: Partial<Reaso
  * ACAD-6.B06 (#1263.1, ADR-08) — the one classification of generic import
  * rows, used by the dry run, the synchronous import and the background job:
  * `skip` an empty row; `fix` a row missing a name, a valid birth date, a
- * known gender or a grade, or naming the same child as an earlier row; `skip`
+ * known gender or a grade; `skip`
  * a row the roster already holds (a high-confidence match by the ACAD-5.B05
  * rule, leavers included); otherwise `new`, with any medium-confidence match
  * kept as a `possible_duplicate` reason, as the import has always flagged and
- * still imported them.
+ * still imported them. The same child as an earlier row of the file is a
+ * `fix` with `holdRepeatedRows` (flag `acadImportRepeatedRows` enforce);
+ * otherwise it is imported as before, with a `repeated_in_file` reason.
  */
-export function classifyGenericRows(rows: Array<Record<string, unknown>>, schoolId: string, roster: Student[]): ClassifiedRow[] {
+export function classifyGenericRows(rows: Array<Record<string, unknown>>, schoolId: string, roster: Student[], options: { holdRepeatedRows?: boolean } = {}): ClassifiedRow[] {
   const candidates = roster.filter((s) => !s.mergedIntoStudentId);
   const seen = new Map<string, number>();
   return rows.map((raw, i): ClassifiedRow => {
@@ -49,10 +51,9 @@ export function classifyGenericRows(rows: Array<Record<string, unknown>>, school
 
     const key = `${normalizeSearch(`${firstName} ${lastName}`)}|${dateOfBirth}`;
     const earlier = seen.get(key);
-    if (earlier !== undefined) {
-      return { row, outcome: 'fix', reasons: [reason('repeated_in_file', `The same child as row ${earlier}`, { otherRow: earlier })], matches: [] };
-    }
-    seen.set(key, row);
+    const repeated = earlier !== undefined ? reason('repeated_in_file', `The same child as row ${earlier}`, { otherRow: earlier }) : undefined;
+    if (repeated && options.holdRepeatedRows) return { row, outcome: 'fix', reasons: [repeated], matches: [] };
+    if (earlier === undefined) seen.set(key, row);
 
     const guardianName = text(raw.guardianName);
     const guardianPhone = text(raw.guardianPhone);
@@ -88,7 +89,10 @@ export function classifyGenericRows(rows: Array<Record<string, unknown>>, school
     } as CreateStudentDto;
     return {
       row, outcome: 'new', matches, dto,
-      reasons: matches.length ? [reason('possible_duplicate', matches[0].match.reason, { studentIds: matches.map((m) => m.student.studentId) })] : [],
+      reasons: [
+        ...(repeated ? [repeated] : []),
+        ...(matches.length ? [reason('possible_duplicate', matches[0].match.reason, { studentIds: matches.map((m) => m.student.studentId) })] : []),
+      ],
     };
   });
 }
@@ -123,7 +127,7 @@ export function genericImportResult(rows: ClassifiedRow[], dryRun: boolean, enro
   };
 }
 
-const WARN_CODES = new Set<ImportRowReasonCode>(['possible_duplicate', 'enrollment_failed']);
+const WARN_CODES = new Set<ImportRowReasonCode>(['possible_duplicate', 'enrollment_failed', 'repeated_in_file']);
 
 /** A finished generic import as the job row records it (the IEMIS job shape, plus every row's outcome). */
 export function genericJobCounts(result: GenericImportResultDto) {
