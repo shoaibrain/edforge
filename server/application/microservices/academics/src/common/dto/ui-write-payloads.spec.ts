@@ -99,6 +99,13 @@ const UI_PAYLOADS: Array<[string, ZodTypeAny, unknown]> = [
     schoolId: SCHOOL, firstName: 'Asha', lastName: 'Rai', dateOfBirth: '2016-03-04', gender: 'female', currentGradeLevel: '3',
     residency: 'boarder', transportRouteId: 'Route 3', fatherName: 'Hari Rai', motherName: 'Sita Rai', previousSchool: 'Shanti School',
   }],
+  ['POST students with guardian roles and a local guardian (AddStudentPage.tsx GuardianDraft.isLegalGuardian, edforge#1261)', createStudentSchema, {
+    schoolId: SCHOOL, firstName: 'Asha', lastName: 'Rai', dateOfBirth: '2016-03-04', gender: 'female', currentGradeLevel: '1',
+    guardians: [
+      { relationship: 'father', firstName: 'Hari', lastName: 'Rai', phone: '9801234567', isPrimary: true, canPickup: true, hasPortalAccess: false, isLegalGuardian: true },
+      { relationship: 'local_guardian', firstName: 'Mina', lastName: 'Gurung', phone: '9807654321', alternatePhone: '014123456', isPrimary: false, canPickup: true, hasPortalAccess: false, isLocalGuardian: true, isEmergencyContact: true },
+    ],
+  }],
   ['PATCH students/:id boarding, transport and parents (edforge#1260)', updateStudentSchema, { residency: 'day_scholar', transportRouteId: 'Route 1', fatherName: 'Hari Rai', motherName: 'Sita Rai' }],
   ['POST enrollments transfer-in with lastGradePassed (edforge#1260)', createEnrollmentSchema, {
     studentId: STUDENT, schoolId: SCHOOL, academicYearId: '6b9c3d5e-7f80-4192-a3b4-d5e6f7a8b9c0', gradeLevel: '4', enrollmentType: 'transfer', enrollmentDate: '2026-05-01',
