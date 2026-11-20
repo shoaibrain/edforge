@@ -9,7 +9,7 @@ import {
   bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkUnfinalizeParamsSchema, updateAssessmentSchema, bulkSectionAttendanceSchema, createClassworkItemSchema,
   checkSectionRequestSchema, closeSectionSchema, createClassworkTopicSchema, dropStudentFromSectionSchema, createCourseSchema, createGradingPolicySchema, createSectionSchema, recordAssignmentGradeSchema,
   reorderClassworkItemsSchema, updateClassworkItemSchema, updateClassworkTopicSchema, updateCourseSchema, updateGradingPolicySchema,
-  updateSectionAttendanceSchema, updateSectionSchema, studentDuplicateCheckSchema,
+  updateSectionAttendanceSchema, updateSectionSchema, studentDuplicateCheckSchema, reEnrollStudentSchema,
 } from '@aibrains/shared-types';
 import { unknownFields } from './strict-body';
 
@@ -84,6 +84,7 @@ const UI_PAYLOADS: Array<[string, ZodTypeAny, unknown]> = [
   ['POST courses (CourseFormPage.tsx:351)', createCourseSchema, { ...coursePayload, schoolId: SCHOOL, courseCode: 'SCI-9' }],
   ['PATCH courses full body (CourseFormPage.tsx:351)', updateCourseSchema, coursePayload],
   ['PATCH courses active toggle (curriculum/$courseId.tsx:606)', updateCourseSchema, { isActive: false }],
+  ['POST …/students/:id/re-enroll, the stub\'s body (backend-pending.ts, edforge#1258)', reEnrollStudentSchema, { gradeLevel: '6', entryDate: '2026-05-01', enrollmentType: 'returning' }],
   ['POST students/check-duplicate (useStudents.ts:333)', studentDuplicateCheckSchema, { firstName: 'Priya', lastName: 'Adhikari', dateOfBirth: '2015-02-03', schoolId: SCHOOL }],
   ['POST students/check-duplicate with guardian phones (ACAD-5.B05)', studentDuplicateCheckSchema, { firstName: 'Priya', lastName: 'Adhikari', dateOfBirth: '2015-02-03', schoolId: SCHOOL, guardianPhones: ['+977 980-123-4567'] }],
 ];
