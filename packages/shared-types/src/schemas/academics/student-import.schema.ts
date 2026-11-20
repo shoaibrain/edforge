@@ -86,3 +86,33 @@ export const genericImportJobAckSchema = z.object({
   enrollInAcademicYearId: z.string().optional(),
 });
 export type GenericImportJobAckDto = z.infer<typeof genericImportJobAckSchema>;
+
+// ============================================================================
+// ACAD-6.B08 (#1263.3) — saved column mappings per school and source
+// ============================================================================
+
+/** The import fields a file column can be matched to (the import page's `IMPORT_FIELDS`). */
+export const IMPORT_MAPPING_FIELDS = ['firstName', 'lastName', 'fullName', 'dateOfBirth', 'gender', 'gradeLevel', 'reportingId', 'guardianName', 'guardianPhone', 'guardianEmail'] as const;
+export type ImportMappingField = (typeof IMPORT_MAPPING_FIELDS)[number];
+
+/** A source: `template`, `register`, `other`, or the school's own name for another system, as a slug. */
+export const importMappingSourceSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,39}$/, 'A lowercase slug of letters, digits, - or _ (up to 40)');
+
+/** PUT /academics/schools/:schoolId/import-mappings/:source — the file header each field reads from. */
+export const saveImportMappingSchema = z.object({
+  label: z.string().trim().min(1).max(80).optional(),
+  columns: z.object(Object.fromEntries(IMPORT_MAPPING_FIELDS.map((f) => [f, z.string().trim().min(1).max(100).optional()])) as Record<ImportMappingField, z.ZodOptional<z.ZodString>>),
+});
+export type SaveImportMappingDto = z.infer<typeof saveImportMappingSchema>;
+
+export const importMappingResponseSchema = z.object({
+  source: z.string(),
+  label: z.string().optional(),
+  columns: z.record(z.string()),
+  updatedBy: z.string(),
+  updatedAt: z.string(),
+});
+export type ImportMappingResponseDto = z.infer<typeof importMappingResponseSchema>;
+
+export const importMappingListSchema = z.object({ items: z.array(importMappingResponseSchema) });
+export type ImportMappingListDto = z.infer<typeof importMappingListSchema>;

@@ -29,6 +29,9 @@ Consumers on `^0.113.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-6.B07)
 - `IMPORT_ROW_REASON_CODES`: `returning_student`, `returning_needs_year`, `ambiguous_match`, `reenroll_failed` (a returning student is an `update` row).
 
+### Added (ACAD-6.B08)
+- `schemas/academics/student-import.schema`: `IMPORT_MAPPING_FIELDS`, `importMappingSourceSchema`, `saveImportMappingSchema`, `importMappingResponseSchema`, `importMappingListSchema` for `GET /academics/schools/:schoolId/import-mappings` and `PUT …/import-mappings/:source`.
+
 ## [0.113.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.112.0` must bump: a caret on 0.x does not cross minors.
