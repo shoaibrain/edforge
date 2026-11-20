@@ -102,6 +102,7 @@ export class CoursesController {
     @Query('gradeLevel') gradeLevel: string,
     @Query('academicSubject') academicSubject: string,
     @Query('curriculumRef') curriculumRef: string,
+    @Query('archived') archived: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<CourseListResponseDto> {
@@ -122,6 +123,7 @@ export class CoursesController {
         gradeLevel,
         academicSubject,
         curriculumRef,
+        archived: archived === 'true' || archived === 'any' ? archived : undefined,
       },
     );
 

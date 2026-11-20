@@ -33,6 +33,9 @@ Consumers on `^0.109.0` must bump: a caret on 0.x does not cross minors.
 - `CurriculumBand.creditHourDefaults` (`curriculumCreditHoursSchema`) and `courseCreditExpectation`, which tells "not credit-bearing" (pre-primary), "defaults" and "no default" apart (#1254.3). PABSON carries a seed for Grades 4–5, 6–8 and 9–10, for the owner to confirm; Grades 1–3, 11–12 and GENERIC have none.
 - Warning codes `COURSE_CREDITS_NOT_EXPECTED` and `COURSE_CREDITS_DIFFER_FROM_DEFAULT`, and the `credits` rule field.
 
+### Added (ACAD-2.B07)
+- `updateCourseSchema.archived`, `courseResponseSchema.archived` (always present) and `archivedAt`, and `courseFilterSchema.archived` (`true` | `any`): an archived state separate from `isActive`, left out of course lists by default (#1254.4; POL-A6 recommended default).
+
 ## [0.109.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.108.0` must bump: a caret on 0.x does not cross minors.

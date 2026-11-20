@@ -233,6 +233,11 @@ describe('CourseRulesService', () => {
     });
   });
 
+  it('rule 6 ignores archived courses (ACAD-2.B07)', async () => {
+    db.queryGSI.mockImplementation(rows({ 'COURSE#': [course({ courseName: 'Algebra I', archived: true })] }));
+    expect((await evaluate({ mode: 'create', draft: { courseName: 'Algebra I', gradeLevels: ['6'] } })).warnings).toEqual([]);
+  });
+
   describe('rule 7, grade band (warning)', () => {
     it('warns about Physics in Grade 7 for a PABSON school', async () => {
       const { warnings } = await evaluate({ mode: 'create', draft: { academicSubject: 'physics', gradeLevels: ['7'] } });
