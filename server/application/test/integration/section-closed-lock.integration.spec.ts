@@ -64,7 +64,7 @@ describe('closed classroom write lock (DynamoDB Local, ACAD-3.B10)', () => {
     else process.env.CORE_FLAGS_JSON = oldFlags;
   });
 
-  const attendance = () => new SectionAttendanceService(ddb, noop as never, noop as never, scope as never, noop as never, {} as never);
+  const attendance = () => new SectionAttendanceService(ddb, noop as never, noop as never, scope as never, noop as never, new AcademicAuditService(ddb));
   const bulk = () => attendance().recordBulkSectionAttendance({
     sectionId: closed.sectionId, schoolId, date: '2026-11-19', records: [{ studentId: student, status: 'present' }],
   } as never, ctx);
