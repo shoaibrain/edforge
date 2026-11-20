@@ -36,10 +36,12 @@ import {
   StudentSectionResponseDto,
   SectionRosterResponseDto,
   SectionBatchEnrollResponseDto,
+  type SectionDropReason,
   isGradeInList,
 } from '@aibrains/shared-types';
 import { assertStudentAtGuardSchool } from '../students/student-school-binding';
-import { SectionRulesService } from './section-rules.service';
+import { SectionRulesService, effectiveDateIssue, todayIso } from './section-rules.service';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { needsSchoolDays, rosterConflict } from './roster-checks';
 
 @Injectable()
@@ -51,6 +53,7 @@ export class SectionEnrollmentService {
     private readonly eventsService: AcademicsEventsService,
     private readonly dataScopeService: DataScopeService,
     private readonly sectionRules: SectionRulesService,
+    private readonly audit: AcademicAuditService,
   ) {}
 
   /** The student's live classrooms in a year, across every page. */
@@ -390,16 +393,74 @@ export class SectionEnrollmentService {
   }
 
   /**
-   * Remove a student from a section (drop)
-   *
-   * Soft-deletes the enrollment record and decrements the counter.
+   * The two writes that end a StudentSectionAssociation (ACAD-3.B04, ADR-11):
+   * the association, with its reason and last day, and the section's counter.
+   */
+  endAssociationItems(
+    context: RequestContext,
+    schoolId: string,
+    sectionId: string,
+    studentId: string,
+    end: { endDate: string; reason: string; now: string },
+  ): NonNullable<Parameters<DynamoDBClientService['transactWrite']>[1]> {
+    const tableName = this.dynamoDBClient.getTableName();
+    return [
+      {
+        Update: {
+          TableName: tableName,
+          Key: { tenantId: context.tenantId, entityKey: sectionEnrollmentKey(schoolId, sectionId, studentId) },
+          UpdateExpression: 'SET isActive = :isActive, droppedAt = :droppedAt, droppedBy = :droppedBy, dropReason = :dropReason, endDate = :endDate, updatedAt = :updatedAt, updatedBy = :updatedBy',
+          ConditionExpression: 'isActive = :true',
+          ExpressionAttributeValues: {
+            ':isActive': false,
+            ':droppedAt': end.now,
+            ':droppedBy': context.userId,
+            ':dropReason': end.reason,
+            ':endDate': end.endDate,
+            ':updatedAt': end.now,
+            ':updatedBy': context.userId,
+            ':true': true,
+          },
+        },
+      },
+      {
+        Update: {
+          TableName: tableName,
+          Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.section(schoolId, sectionId) },
+          UpdateExpression: 'SET currentEnrollment = currentEnrollment - :dec, updatedAt = :updatedAt',
+          ConditionExpression: 'currentEnrollment > :zero',
+          ExpressionAttributeValues: { ':dec': 1, ':updatedAt': end.now, ':zero': 0 },
+        },
+      },
+    ];
+  }
+
+  /** A section association's last day: today by default, never before it began nor more than a day ahead. */
+  resolveEndDate(enrollment: Pick<SectionEnrollment, 'enrolledAt'>, endDate: string | undefined, now = new Date()): string {
+    const date = endDate ?? todayIso(now);
+    const began = enrollment.enrolledAt?.slice(0, 10);
+    const ahead = effectiveDateIssue(date, now).length > 0;
+    if (ahead || (began && date < began)) {
+      throw new BadRequestException({
+        code: 'SECTION_END_DATE_INVALID',
+        message: ahead ? 'The last day can be today or an earlier date.' : 'The last day is before the student joined the classroom.',
+        meta: { endDate: date, ...(began && { enrolledOn: began }) },
+      });
+    }
+    return date;
+  }
+
+  /**
+   * Remove a student from a section (drop). ACAD-3.B04 (#1246.4): ends the
+   * StudentSectionAssociation with a bounded reason and an end date, and
+   * writes the academic audit row in the same transaction (ADR-07).
    */
   async dropStudent(
     sectionId: string,
     schoolId: string,
     studentId: string,
     context: RequestContext,
-    reason?: string,
+    drop: { reason?: SectionDropReason; endDate?: string } = {},
   ): Promise<void> {
     this.logger.debug(`dropStudent: entry, sectionId=${sectionId}, schoolId=${schoolId}, studentId=${studentId}`);
     // Write authorization: Teacher can only drop students from their own sections
@@ -409,7 +470,6 @@ export class SectionEnrollmentService {
     }
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const tableName = this.dynamoDBClient.getTableName();
     const enrollmentKey = sectionEnrollmentKey(schoolId, sectionId, studentId);
 
     const enrollment = await this.dynamoDBClient.getItem<SectionEnrollment>(
@@ -424,47 +484,19 @@ export class SectionEnrollmentService {
       );
     }
 
+    const reason = drop.reason ?? 'other';
+    const endDate = this.resolveEndDate(enrollment, drop.endDate);
     const now = new Date().toISOString();
 
-    // Atomic transaction: soft-delete enrollment + decrement counter.
-    const txItems: NonNullable<Parameters<DynamoDBClientService['transactWrite']>[1]> = [
-      {
-        Update: {
-          TableName: tableName,
-          Key: { tenantId: context.tenantId, entityKey: enrollmentKey },
-          UpdateExpression: 'SET isActive = :isActive, droppedAt = :droppedAt, droppedBy = :droppedBy, dropReason = :dropReason, updatedAt = :updatedAt, updatedBy = :updatedBy',
-          ConditionExpression: 'isActive = :true',
-          ExpressionAttributeValues: {
-            ':isActive': false,
-            ':droppedAt': now,
-            ':droppedBy': context.userId,
-            ':dropReason': reason || 'dropped',
-            ':updatedAt': now,
-            ':updatedBy': context.userId,
-            ':true': true,
-          },
-        },
-      },
-      {
-        Update: {
-          TableName: tableName,
-          Key: {
-            tenantId: context.tenantId,
-            entityKey: EntityKeyBuilder.section(schoolId, sectionId),
-          },
-          UpdateExpression: 'SET currentEnrollment = currentEnrollment - :dec, updatedAt = :updatedAt',
-          ConditionExpression: 'currentEnrollment > :zero',
-          ExpressionAttributeValues: {
-            ':dec': 1,
-            ':updatedAt': now,
-            ':zero': 0,
-          },
-        },
-      },
-    ];
-
     try {
-      await this.dynamoDBClient.transactWrite(client, txItems);
+      await this.audit.commit(client, context, this.endAssociationItems(context, schoolId, sectionId, studentId, { endDate, reason, now }), [{
+        schoolId,
+        action: 'SECTION_STUDENT_DROPPED',
+        target: { type: 'StudentSectionAssociation', id: enrollmentKey },
+        before: { isActive: true },
+        after: { isActive: false, endDate, dropReason: reason },
+        reason,
+      }]);
     } catch (error: any) {
       if (error.name === 'TransactionCanceledException') {
         const reasons = error.CancellationReasons || [];
@@ -481,7 +513,7 @@ export class SectionEnrollmentService {
     }
 
     this.logger.debug(`dropStudent: transaction committed, sectionId=${sectionId}, studentId=${studentId}`);
-    this.logger.log(`Student ${studentId} dropped from section ${sectionId}`);
+    this.logger.log(`Student ${studentId} dropped from section ${sectionId} reason=${reason}`);
   }
 
   /**

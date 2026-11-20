@@ -8,6 +8,7 @@ import {
   batchEnrollStudentsInSectionSchema,
   checkSectionRequestSchema,
   createSectionSchema,
+  dropStudentFromSectionSchema,
   enrollStudentInSectionSchema,
   updateSectionSchema,
   type CheckSectionRequestDto,
@@ -51,6 +52,7 @@ import {
 } from '@aibrains/shared-types';
 import {
   BatchEnrollStudentsInSectionDtoZ,
+  DropStudentFromSectionDtoZ,
   CreateSectionDtoZ,
   UpdateSectionDtoZ,
   EnrollStudentInSectionDtoZ,
@@ -339,16 +341,18 @@ export class SectionsController {
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'delete' })
   @HttpCode(HttpStatus.NO_CONTENT)
+  @StrictBody(dropStudentFromSectionSchema, 'sections.drop')
   async dropStudent(
     @Param('id') sectionId: string,
     @Param('studentId') studentId: string,
     @Query('schoolId') schoolId: string,
+    @Body() dto: DropStudentFromSectionDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<void> {
-    this.logger.log(`DELETE /academics/sections/${sectionId}/students/${studentId} — schoolId=${schoolId}`);
+    this.logger.log(`DELETE /academics/sections/${sectionId}/students/${studentId} — schoolId=${schoolId} reason=${dto?.reason ?? '[none]'}`);
     const context = this.buildContext(tenant, req);
-    return this.enrollmentService.dropStudent(sectionId, schoolId, studentId, context);
+    return this.enrollmentService.dropStudent(sectionId, schoolId, studentId, context, { reason: dto?.reason, endDate: dto?.endDate });
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {

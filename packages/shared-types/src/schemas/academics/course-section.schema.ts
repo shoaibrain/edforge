@@ -264,6 +264,21 @@ export const enrollStudentInSectionSchema = z.object({
 
 export type EnrollStudentInSectionDto = z.infer<typeof enrollStudentInSectionSchema>;
 
+/**
+ * ACAD-3.B04 (#1246.4, ADR-11): why a StudentSectionAssociation ended. Leaving
+ * the school is a withdrawal (ExitWithdrawTypeDescriptor), not a section drop.
+ */
+export const sectionDropReasonSchema = z.enum(['moved', 'added_by_mistake', 'other']);
+export type SectionDropReason = z.infer<typeof sectionDropReasonSchema>;
+
+/** Optional body of `DELETE /academics/sections/{id}/students/{studentId}`. */
+export const dropStudentFromSectionSchema = z.object({
+  reason: sectionDropReasonSchema.optional(),
+  /** Last day in the classroom (default today). */
+  endDate: dateSchema.optional(),
+});
+export type DropStudentFromSectionDto = z.infer<typeof dropStudentFromSectionSchema>;
+
 /** ACAD-3.B02 (#1246.2): enroll many students; each is enrolled or refused on its own. */
 export const batchEnrollStudentsInSectionSchema = z.object({
   studentIds: z.array(z.string().uuid()).min(1).max(100),

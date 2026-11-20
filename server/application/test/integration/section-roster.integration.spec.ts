@@ -8,10 +8,11 @@ import 'reflect-metadata';
 import { randomUUID } from 'crypto';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { BatchWriteCommand, GetCommand } from '@aws-sdk/lib-dynamodb';
+import { BatchWriteCommand, GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { GlobalExceptionFilter } from '@app/exceptions';
 import request = require('supertest');
+import { ZodValidationPipe } from 'nestjs-zod';
 import { PermissionGuard } from '../../microservices/academics/src/common/guards/permission.guard';
 import { AcademicAggregatesStaffOnlyGuard } from '../../microservices/academics/src/common/guards/academic-aggregates-staff-only.guard';
 import { DynamoDBClientService } from '../../microservices/academics/src/common/services/dynamodb-client.service';
@@ -63,6 +64,12 @@ describe('classroom roster writes (DynamoDB Local, ACAD-3)', () => {
 
   const row = async (key: string) => (await client.send(new GetCommand({ TableName: table, Key: { tenantId, entityKey: key } }))).Item;
   const enrolled = async (sectionId: string) => (await row(EntityKeyBuilder.section(schoolId, sectionId)))?.currentEnrollment;
+  const audits = async () => ((await client.send(new QueryCommand({
+    TableName: table,
+    KeyConditionExpression: 'tenantId = :t AND begins_with(entityKey, :p)',
+    ExpressionAttributeValues: { ':t': tenantId, ':p': 'AUDIT#' },
+  }))).Items ?? []);
+  const association = (sectionId: string, studentId: string) => row(`SEC_ENROLL#${schoolId}#${sectionId}#${studentId}`);
   const setFlags = (flags: Record<string, string>) => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: flags }); };
 
   beforeAll(async () => {
@@ -95,6 +102,7 @@ describe('classroom roster writes (DynamoDB Local, ACAD-3)', () => {
       next();
     });
     app.useGlobalFilters(new GlobalExceptionFilter());
+    app.useGlobalPipes(new ZodValidationPipe());
     await app.init();
   });
 
@@ -143,6 +151,28 @@ describe('classroom roster writes (DynamoDB Local, ACAD-3)', () => {
       ]);
       expect(await enrolled(sciB.sectionId)).toBe(before + 1);
       setFlags({});
+    });
+  });
+  describe('drop with reason and end date (ACAD-3.B04)', () => {
+    it('stores the reason and end date and its audit row, and decrements the counter', async () => {
+      const before = await enrolled(sciB.sectionId);
+      await http().delete(`/academics/sections/${sciB.sectionId}/students/${students[2]}`).query({ schoolId })
+        .send({ reason: 'added_by_mistake', endDate: new Date().toISOString().slice(0, 10) }).expect(204);
+      expect(await association(sciB.sectionId, students[2])).toMatchObject({ isActive: false, dropReason: 'added_by_mistake', endDate: expect.any(String) });
+      expect(await enrolled(sciB.sectionId)).toBe(before - 1);
+      expect((await audits()).filter((a) => a.action === 'SECTION_STUDENT_DROPPED')).toEqual([
+        expect.objectContaining({ reason: 'added_by_mistake', target: { type: 'StudentSectionAssociation', id: `SEC_ENROLL#${schoolId}#${sciB.sectionId}#${students[2]}` } }),
+      ]);
+    });
+
+    it("today's DELETE with no body still drops, as reason other", async () => {
+      await http().delete(`/academics/sections/${mathB.sectionId}/students/${students[1]}`).query({ schoolId }).expect(204);
+      expect(await association(mathB.sectionId, students[1])).toMatchObject({ isActive: false, dropReason: 'other' });
+    });
+
+    it('refuses an unknown reason', async () => {
+      await http().delete(`/academics/sections/${sciA.sectionId}/students/${students[1]}`).query({ schoolId }).send({ reason: 'expelled' }).expect(400);
+      expect(await association(sciA.sectionId, students[1])).toMatchObject({ isActive: true });
     });
   });
 });

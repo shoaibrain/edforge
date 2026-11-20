@@ -7,6 +7,7 @@
  */
 
 import { SectionRulesService } from './section-rules.service';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { SectionEnrollmentService } from './section-enrollment.service';
@@ -139,6 +140,7 @@ describe('SectionEnrollmentService', () => {
         { provide: AcademicsEventsService, useValue: mockEventsService },
         { provide: DataScopeService, useValue: mockDataScopeService },
         { provide: SectionRulesService, useValue: mockSectionRules },
+        AcademicAuditService,
       ],
     }).compile();
 
@@ -418,18 +420,35 @@ describe('SectionEnrollmentService', () => {
       expect(items[0].Update.Key.entityKey).toBe('SEC_ENROLL#school-001#section-001#student-001');
       expect(items[0].Update.ExpressionAttributeValues[':isActive']).toBe(false);
       expect(items[0].Update.ExpressionAttributeValues[':droppedBy']).toBe('admin-user-001');
-      expect(items[0].Update.ExpressionAttributeValues[':dropReason']).toBe('dropped');
+      expect(items[0].Update.ExpressionAttributeValues[':dropReason']).toBe('other');
+      expect(items[0].Update.ExpressionAttributeValues[':endDate']).toBe(new Date().toISOString().slice(0, 10));
       // decrement the section counter
       expect(items[1].Update.Key.entityKey).toBe('SECTION#school-001#section-001');
       expect(items[1].Update.UpdateExpression).toContain('currentEnrollment = currentEnrollment - :dec');
       expect(items[1].Update.ExpressionAttributeValues[':dec']).toBe(1);
     });
 
-    it('should accept a custom drop reason', async () => {
-      await service.dropStudent('section-001', 'school-001', 'student-001', mockContext, 'schedule_change');
+    it('stores the reason and end date with its audit row in the same transaction (ACAD-3.B04)', async () => {
+      await service.dropStudent('section-001', 'school-001', 'student-001', mockContext, { reason: 'added_by_mistake', endDate: '2026-11-02' });
 
       const items = mockDynamoDBClient.transactWrite.mock.calls[0][1];
-      expect(items[0].Update.ExpressionAttributeValues[':dropReason']).toBe('schedule_change');
+      expect(items).toHaveLength(3);
+      expect(items[0].Update.ExpressionAttributeValues).toMatchObject({ ':dropReason': 'added_by_mistake', ':endDate': '2026-11-02' });
+      expect(items[2].Put.Item).toMatchObject({
+        entityType: 'ACADEMIC_AUDIT', action: 'SECTION_STUDENT_DROPPED', reason: 'added_by_mistake',
+        target: { type: 'StudentSectionAssociation', id: 'SEC_ENROLL#school-001#section-001#student-001' },
+        after: { isActive: false, endDate: '2026-11-02', dropReason: 'added_by_mistake' },
+      });
+      expect(items[2].Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
+    });
+
+    it('refuses an end date before the student joined or more than a day ahead (ACAD-3.B04)', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(makeMockEnrollment({ enrolledAt: '2026-10-01T08:00:00.000Z' }));
+      await expect(service.dropStudent('section-001', 'school-001', 'student-001', mockContext, { endDate: '2026-09-30' }))
+        .rejects.toMatchObject({ response: { code: 'SECTION_END_DATE_INVALID', meta: { endDate: '2026-09-30', enrolledOn: '2026-10-01' } } });
+      await expect(service.dropStudent('section-001', 'school-001', 'student-001', mockContext, { endDate: '2999-01-01' }))
+        .rejects.toMatchObject({ response: { code: 'SECTION_END_DATE_INVALID' } });
+      expect(mockDynamoDBClient.transactWrite).not.toHaveBeenCalled();
     });
 
     it('should throw NotFoundException if enrollment does not exist', async () => {
@@ -454,11 +473,11 @@ describe('SectionEnrollmentService', () => {
       expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
     });
 
-    it('drops via a single read + a 2-leg transaction (soft-delete + counter decrement)', async () => {
+    it('drops via a single read + one transaction (soft-delete, counter decrement, audit row)', async () => {
       await service.dropStudent('section-001', 'school-001', 'student-001', mockContext);
 
       const items = mockDynamoDBClient.transactWrite.mock.calls[0][1];
-      expect(items).toHaveLength(2);
+      expect(items).toHaveLength(3);
       expect(mockDynamoDBClient.getItem).toHaveBeenCalledTimes(1);
     });
 

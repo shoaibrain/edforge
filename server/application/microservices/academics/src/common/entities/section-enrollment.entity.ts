@@ -47,6 +47,8 @@ export interface SectionEnrollment extends BaseEntity {
   droppedAt?: string;
   droppedBy?: string;
   dropReason?: string;
+  /** Ed-Fi StudentSectionAssociation.endDate: the last day in the classroom (ACAD-3.B04). */
+  endDate?: string;
 
   // GSI Keys
   gsi1pk: string;

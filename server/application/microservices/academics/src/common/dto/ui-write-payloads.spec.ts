@@ -7,7 +7,7 @@
 import type { ZodTypeAny } from 'zod';
 import {
   bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkSectionAttendanceSchema, createClassworkItemSchema,
-  checkSectionRequestSchema, createClassworkTopicSchema, createCourseSchema, createGradingPolicySchema, createSectionSchema, recordAssignmentGradeSchema,
+  checkSectionRequestSchema, createClassworkTopicSchema, dropStudentFromSectionSchema, createCourseSchema, createGradingPolicySchema, createSectionSchema, recordAssignmentGradeSchema,
   reorderClassworkItemsSchema, updateClassworkItemSchema, updateClassworkTopicSchema, updateCourseSchema, updateGradingPolicySchema,
   updateSectionAttendanceSchema, updateSectionSchema,
 } from '@aibrains/shared-types';
@@ -118,6 +118,14 @@ describe('the UI\'s write bodies pass validation and strict fields (ACAD-1.B07)'
     const check = { mode: 'update', schoolId: SCHOOL, sectionId: SECTION, section: patch };
     expect(checkSectionRequestSchema.safeParse(check).success).toBe(true);
     expect(unknownFields(checkSectionRequestSchema, check)).toEqual([]);
+  });
+
+  it('a classroom drop takes an empty body (today) or a reason and end date (ACAD-3.B04)', () => {
+    for (const body of [{}, { reason: 'added_by_mistake', endDate: '2026-11-20' }]) {
+      expect(dropStudentFromSectionSchema.safeParse(body).success).toBe(true);
+      expect(unknownFields(dropStudentFromSectionSchema, body)).toEqual([]);
+    }
+    expect(dropStudentFromSectionSchema.safeParse({ reason: 'dropped' }).success).toBe(false);
   });
 
   it('an immutable or unknown course field is reported', () => {
