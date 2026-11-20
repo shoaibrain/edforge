@@ -16,6 +16,7 @@
 
 import { Injectable, Logger } from '@nestjs/common';
 import { getArchetypeDefaults, type BoardExamDefinition } from '@aibrains/shared-types';
+import { decodeKey, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import {
@@ -130,12 +131,12 @@ export class BoardExamsService {
       context.tenantId,
       context.jwtToken,
     );
-    const res = await this.dynamoDBClient.query<BoardExamEntity>(
-      client,
-      context.tenantId,
-      `BOARD_EXAM#${schoolId}#`,
-    );
-    return res.items;
+    return queryEveryPage<BoardExamEntity>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.query<BoardExamEntity>(
+        client, context.tenantId, `BOARD_EXAM#${schoolId}#`, undefined, undefined, undefined, limit, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
   }
 
   /**
