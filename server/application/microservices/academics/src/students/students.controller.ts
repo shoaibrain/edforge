@@ -7,6 +7,7 @@ import {
   Get,
   Post,
   Patch,
+  Put,
   Delete,
   Body,
   Param,
@@ -49,8 +50,9 @@ import {
   DuplicateCandidatesResponseDto,
   studentMergeSchema,
   StudentMergeResultDto,
+  studentTestRecordSchema,
 } from '@aibrains/shared-types';
-import { CreateStudentDtoZ, UpdateStudentDtoZ, StudentDescriptorPatchDtoZ, CreateStudentLoginDtoZ, StudentMergeDtoZ } from '../common/dto/zod-dtos';
+import { CreateStudentDtoZ, UpdateStudentDtoZ, StudentDescriptorPatchDtoZ, CreateStudentLoginDtoZ, StudentMergeDtoZ, StudentTestRecordDtoZ } from '../common/dto/zod-dtos';
 import { StudentMergeService } from './student-merge.service';
 import { StrictBody } from '../common/dto/strict-body';
 import { MATCH_REASON_TEXT } from './student-matching';
@@ -748,6 +750,26 @@ export class StudentsController {
     this.logger.log(`PATCH /academics/students/${studentId} — schoolId=${_schoolId} body keys=${Object.keys(updateStudentDto).join(',')}`);
     const context = this.buildContext(tenant, req);
     return this.studentsService.updateStudent(studentId, updateStudentDto, context);
+  }
+
+  /**
+   * ACAD-5.B07 (#1258.5) — a school leader marks or unmarks a test record (POL-A6).
+   * PUT /academics/students/:id/test-record { schoolId, isTestRecord, reason? }
+   */
+  @Put(':id/test-record')
+  @UseGuards(PermissionGuard, StudentWriteSchoolGuard)
+  @RequirePermission({ resource: 'students', action: 'delete' })
+  @StrictBody(studentTestRecordSchema, 'students.testRecord')
+  async setTestRecord(
+    @Param('id') studentId: string,
+    @Body() dto: StudentTestRecordDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<StudentResponseDto> {
+    this.logger.log(`PUT /academics/students/${studentId}/test-record — isTestRecord=${dto.isTestRecord}`);
+    const context = this.buildContext(tenant, req);
+    context.schoolId = dto.schoolId;
+    return this.studentsService.setTestRecord(studentId, dto, context);
   }
 
   /**

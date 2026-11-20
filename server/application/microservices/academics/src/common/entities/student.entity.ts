@@ -91,6 +91,8 @@ export interface Student extends BaseEntity {
   withdrawalDate?: string;
   /** ACAD-5.B06 — this record was merged into that student; read it instead. */
   mergedIntoStudentId?: string;
+  /** ACAD-5.B07 (POL-A6) — a test or sample record, left out of counts and official reporting. */
+  isTestRecord?: boolean;
   previousSchool?: string;
   /** ACAD-5.B10 (#1260.2, .3) — boarding, the transport route (free text) and the parents' names official returns ask for. */
   residency?: 'day_scholar' | 'boarder';

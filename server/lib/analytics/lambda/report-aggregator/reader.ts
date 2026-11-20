@@ -139,6 +139,8 @@ export async function listEnrollmentsForSchoolYear(
     );
     for (const i of page.Items ?? []) {
       const raw = unmarshall(i);
+      // ACAD-5.B07 (POL-A6) — a test record never reaches an official return.
+      if (raw.isTestRecord === true) continue;
       items.push({
         enrollmentId: raw.enrollmentId as string,
         gradeLevel: (raw.gradeLevel as string) ?? '',

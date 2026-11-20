@@ -16,6 +16,7 @@ import {
   ForbiddenException,
   Inject,
   forwardRef,
+  Optional,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { maskEmail } from '@app/logger';
@@ -23,7 +24,7 @@ import { guardianLinkTransaction } from './guardian-link-transaction';
 import { guardianUnlinkedItem } from './guardian-unlinked';
 import { createGuardianLink } from '../common/entities/guardian-link.entity';
 import { guardianLinkFields } from '../common/mappers/student.mapper';
-import type { CreateStudentLoginDto, DuplicateCandidateGroupDto, GuardianLinkResultDto, HistoricalStudentDto, StudentListSort, StudentLoginResultDto } from '@aibrains/shared-types';
+import type { CreateStudentLoginDto, DuplicateCandidateGroupDto, StudentTestRecordDto, GuardianLinkResultDto, HistoricalStudentDto, StudentListSort, StudentLoginResultDto } from '@aibrains/shared-types';
 import type { Enrollment } from '../common/entities/enrollment.entity';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
@@ -76,6 +77,7 @@ import { seesFullContact } from './guardian-directory';
 import { compareStudents, listFingerprint } from './student-list-order';
 import { byConfidence, matchStudent, type MatchConfidence, type MatchReasonCode, type StudentMatch } from './student-matching';
 import { duplicateGroups } from './duplicate-candidates';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 import {
   clampLimit, decodeKey, decodeOffset, encodeKey, gsiItemKey, gsiKeyNames,
   queryEveryPage, queryMatches, searchTerm as toSearchTerm,
@@ -160,6 +162,7 @@ export class StudentsService {
     private readonly attendanceService: AttendanceService,
     private readonly iemisAuditLogger: IemisAuditLogger,
     private readonly iemisImportJobsService: IemisImportJobsService,
+    @Optional() private readonly auditService?: AcademicAuditService,
   ) {}
 
   private outboxInstance?: AcademicsOutbox;
@@ -439,6 +442,73 @@ export class StudentsService {
 
     const queued = await this.guardianProvisioning(studentId, createStudentDto.schoolId, guardians, context);
     return { client, student, guardians, queued };
+  }
+
+  /**
+   * ACAD-5.B07 (#1258.5, POL-A6 recommended default) — a school leader marks
+   * or unmarks a test record. The marker is written on the student and on
+   * every StudentSchoolAssociation of theirs, with the audit row, in one
+   * transaction, so the enrolled counts and the reporting snapshot, which read
+   * associations, leave them out. Marking is staged behind `acadTestRecords`
+   * (default off); unmarking is always allowed so the flag can be rolled back.
+   */
+  async setTestRecord(studentId: string, dto: StudentTestRecordDto, context: RequestContext): Promise<StudentResponseDto> {
+    if (dto.isTestRecord && !['on', 'enforce'].includes((await flag('academics', 'acadTestRecords')) ?? 'off')) {
+      throw new ConflictException({ code: 'TEST_RECORDS_DISABLED', message: 'Marking test records is not turned on for this tenant (POL-A6)', meta: { flag: 'acadTestRecords' } });
+    }
+    const scope = await this.dataScopeService.resolveScope(context.userId, dto.schoolId, context);
+    if (scope.type !== 'school') {
+      throw new ForbiddenException({ code: 'TEST_RECORD_SCHOOL_ONLY', message: 'Test records are marked by school leaders', meta: { schoolId: dto.schoolId } });
+    }
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const student = await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
+    if (!student || student.primarySchoolId !== dto.schoolId) {
+      throw new NotFoundException({ code: 'STUDENT_NOT_FOUND', message: 'Student not found at this school', meta: { studentId } });
+    }
+    if (!!student.isTestRecord === dto.isTestRecord) return this.toStudentResponse(student);
+
+    const enrollments = await queryEveryPage<Enrollment>(async (startKey, pageSize) => {
+      const r = await this.dynamoDBClient.queryGSI<Enrollment>(
+        client, 'GSI2', studentId, 'ENROLLMENT#', 'begins_with', 'tenantId = :tenantId', { ':tenantId': context.tenantId }, undefined, pageSize, true, startKey,
+      );
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    });
+    const table = this.dynamoDBClient.getTableName();
+    const now = new Date().toISOString();
+    const mark = (entityKey: string, condition: string) => ({
+      Update: {
+        TableName: table,
+        Key: { tenantId: context.tenantId, entityKey },
+        UpdateExpression: dto.isTestRecord ? 'SET isTestRecord = :true, updatedAt = :now' : 'REMOVE isTestRecord SET updatedAt = :now',
+        ConditionExpression: condition,
+        ExpressionAttributeValues: { ':now': now, ...(dto.isTestRecord && { ':true': true }), ...(condition.includes(':v') && { ':v': student.version ?? 0 }) },
+      },
+    });
+    try {
+      await this.academicAudit().commit(client, context, [
+        mark(EntityKeyBuilder.student(studentId), '(attribute_not_exists(version) OR version = :v)'),
+        ...enrollments.map((e) => mark(e.entityKey, 'attribute_exists(entityKey)')),
+      ], [{
+        schoolId: dto.schoolId,
+        action: dto.isTestRecord ? 'STUDENT_TEST_RECORD_MARKED' : 'STUDENT_TEST_RECORD_UNMARKED',
+        target: { type: 'Student', id: studentId },
+        before: { isTestRecord: !!student.isTestRecord },
+        after: { isTestRecord: dto.isTestRecord, associations: enrollments.length },
+        ...(dto.reason && { reason: dto.reason }),
+      }]);
+    } catch (error) {
+      if ((error as { name?: string }).name === 'TransactionCanceledException') {
+        throw new ConflictException({ code: 'STUDENT_CHANGED', message: 'The student record changed meanwhile; read it again and retry', meta: { studentId } });
+      }
+      throw error;
+    }
+    this.logger.log(`test record: studentId=${studentId} isTestRecord=${dto.isTestRecord} associations=${enrollments.length}`);
+    return this.toStudentResponse({ ...student, isTestRecord: dto.isTestRecord || undefined, updatedAt: now });
+  }
+
+  private academicAudit(): AcademicAuditService {
+    if (!this.auditService) throw new Error('StudentsService: AcademicAuditService is not provided');
+    return this.auditService;
   }
 
   /** A queued provisioning item as a TransactWrite Put, for a caller's own transaction (ACAD-5.B08). */

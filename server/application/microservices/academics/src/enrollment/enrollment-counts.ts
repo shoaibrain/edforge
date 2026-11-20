@@ -25,6 +25,8 @@ export function summariseEnrollments(items: Enrollment[], now: Date = new Date()
   let recentEnrollments = 0;
   let recentWithdrawals = 0;
   for (const e of items) {
+    // ACAD-5.B07 — a test record is not a real enrollment.
+    if (e.isTestRecord) continue;
     const status = isEnrolled(e.status) ? 'enrolled' : e.status;
     byStatus[status] = (byStatus[status] ?? 0) + 1;
     if (status === 'enrolled') {

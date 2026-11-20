@@ -406,6 +406,8 @@ export const studentResponseSchema = z.object({
   hasLogin: z.boolean().optional(),
   /** ACAD-5.B06 — set on a record merged into another; read that record instead. */
   mergedIntoStudentId: z.string().uuid().optional(),
+  /** ACAD-5.B07 — a test or sample record, left out of counts and official reporting. */
+  isTestRecord: z.boolean().optional(),
 
   // Notes
   notes: z.string().optional(),
@@ -597,6 +599,24 @@ export const studentMergeResultSchema = z.object({
   survivorStatus: studentStatusSchema,
 });
 export type StudentMergeResultDto = z.infer<typeof studentMergeResultSchema>;
+
+// ============================================
+// Test records (ACAD-5.B07, POL-A6 recommended default)
+// ============================================
+
+/**
+ * `PUT /academics/students/:id/test-record` — a school leader marks (or
+ * unmarks) a test or sample record. A marked student and their
+ * StudentSchoolAssociations are left out of the enrolled counts and the
+ * official reporting snapshot. A test record is its own state, separate from
+ * archived courses and from real history (withdrawn, graduated, transferred).
+ */
+export const studentTestRecordSchema = z.object({
+  schoolId: z.string().uuid(),
+  isTestRecord: z.boolean(),
+  reason: z.string().min(1).max(500).optional(),
+});
+export type StudentTestRecordDto = z.infer<typeof studentTestRecordSchema>;
 
 // ============================================
 // Student Search/Filter Schema
