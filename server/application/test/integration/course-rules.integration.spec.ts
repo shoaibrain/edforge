@@ -125,11 +125,19 @@ describe('course rules (DynamoDB Local, ACAD-2.B02)', () => {
   it('validate reports every rule and the duplicate warning, and writes nothing', async () => {
     const res = await http().post('/academics/courses/validate').send({
       mode: 'create',
-      course: { schoolId, courseCode: 'NEW-1', courseName: '  zz   mathematics ', gradeLevels: ['10', '11'], courseType: 'ap', creditType: 'honors' },
+      schoolId,
+      course: { courseCode: 'NEW-1', courseName: '  zz   mathematics ', gradeLevels: ['10', '11'], courseType: 'ap', creditType: 'honors' },
     }).expect(200);
     expect(res.body.errors.map((e: { code: string }) => e.code)).toEqual(['COURSE_GRADE_NOT_OFFERED', 'COURSE_CREDIT_TYPE_MISMATCH']);
     expect(res.body.warnings).toEqual([expect.objectContaining({ code: 'COURSE_POSSIBLE_DUPLICATE', meta: { matches: [expect.objectContaining({ courseId: holderId })] } })]);
     await http().get('/academics/courses/code-availability').query({ schoolId, code: 'NEW-1' }).expect(200, { available: true });
+  });
+
+  it('validate refuses a body school that is not the query school the request was authorized for', async () => {
+    const res = await http().post('/academics/courses/validate').query({ schoolId: randomUUID() })
+      .send({ mode: 'create', schoolId, course: { courseCode: 'ZZ-MATH' } }).expect(400);
+    expect(res.body).toMatchObject({ code: 'SCHOOL_MISMATCH' });
+    expect(JSON.stringify(res.body)).not.toContain(holderId);
   });
 
   it('impact counts active sections, sections per student grade and timetable placements', async () => {

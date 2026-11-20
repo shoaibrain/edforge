@@ -20,7 +20,9 @@ import {
   HttpCode,
   HttpStatus,
   Logger,
+  BadRequestException,
 } from '@nestjs/common';
+import { recordIamFailure } from '@app/common-utils';
 import { Request } from 'express';
 import { ZodValidationPipe } from 'nestjs-zod';
 import { CoursesService } from './courses.service';
@@ -146,10 +148,18 @@ export class CoursesController {
     @Req() req: Request,
   ): Promise<ValidateCourseResponseDto> {
     this.logger.log(`POST /academics/courses/validate — mode=${body.mode} bodyKeys=${Object.keys(body.course).join(',')}`);
+    const authorizedSchool = req.params?.schoolId || req.query?.schoolId;
+    if (authorizedSchool !== undefined && authorizedSchool !== body.schoolId) {
+      recordIamFailure('SchoolBindingViolation', 'academics', { route: 'courses.validate', reason: 'SCHOOL_MISMATCH' });
+      throw new BadRequestException({
+        code: 'SCHOOL_MISMATCH',
+        message: 'The body schoolId does not match the school this request is authorised for',
+      });
+    }
     const context = this.buildContext(tenant, req);
     if (body.mode === 'create') {
       return this.courseRules.evaluate(
-        { mode: 'create', schoolId: body.course.schoolId, draft: body.course, includeWarnings: true },
+        { mode: 'create', schoolId: body.schoolId, draft: body.course, includeWarnings: true },
         context,
       );
     }
