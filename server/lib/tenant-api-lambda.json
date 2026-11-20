@@ -12256,6 +12256,9 @@
           },
           "400": {
             "description": "Invalid grading policy fields. Scheme validation returns code INVALID_GRADING_POLICY_FIELDS and field paths in meta.fields."
+          },
+          "409": {
+            "description": "The default changed during the operation. Refresh and retry when POLICY_DEFAULT_CONFLICT is returned."
           }
         },
         "security": [
@@ -12357,7 +12360,10 @@
             "description": "Saved grading policy"
           },
           "400": {
-            "description": "Invalid grading policy fields. Scheme validation returns code INVALID_GRADING_POLICY_FIELDS and field paths in meta.fields."
+            "description": "Invalid grading policy fields. Scheme validation returns INVALID_GRADING_POLICY_FIELDS. Removing or deactivating the active default returns POLICY_DEFAULT_REQUIRED."
+          },
+          "409": {
+            "description": "The default changed during the operation. Refresh and retry when POLICY_DEFAULT_CONFLICT is returned."
           }
         },
         "security": [

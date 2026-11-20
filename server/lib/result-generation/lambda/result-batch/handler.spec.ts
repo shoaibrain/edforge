@@ -193,6 +193,21 @@ describe('result-batch-lambda', () => {
     expect(ddbMock.commandCalls(TransactWriteItemsCommand)).toHaveLength(1);
   });
 
+  it('reads the selected default directly instead of waiting for the policy index', async () => {
+    setupHappyPath('final');
+    ddbMock.on(GetItemCommand, { Key: marshall({ tenantId: TENANT, entityKey: `GRADEPOLICYDEFAULT#${SCHOOL}` }) })
+      .resolves({ Item: marshall({ policyId: 'selected' }) });
+    ddbMock.on(GetItemCommand, {
+      Key: marshall({ tenantId: TENANT, entityKey: `GRADEPOLICY#${SCHOOL}#selected` }),
+      ConsistentRead: true,
+    }).resolves({ Item: marshall({
+      policyId: 'selected', isActive: true, isDefault: true, letterGrades: PABSON_LETTERS,
+    }) });
+
+    expect(await handler(buildEvent(), {} as any, () => {})).toMatchObject({ cardsCreated: 2 });
+    expect(ddbMock.commandCalls(QueryCommand)).toHaveLength(3);
+  });
+
   // Convention-lock: Enrollment GSI1 keys are UPPERCASE (pre-S3.2 legacy),
   // unlike every other entity in this Lambda (exam-score etc. are lowercase).
   // A reviewer "normalizing" this to lowercase silently returns 0 enrollments
