@@ -57,6 +57,7 @@ import { EntityKeyBuilder } from '../common/entities/base.entity';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
 import { AttendancePolicyResolverService } from '../attendance/attendance-policy-resolver.service';
+import { SchoolCalendarService } from '../common/services/school-calendar.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
@@ -330,6 +331,11 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       const providers = getModuleProviders(AttendanceModule);
       expect(providers).toContain(AttendancePolicyResolverService);
       expect(providers).toContain(TenantMetadataReaderService);
+    });
+
+    it('AttendanceModule.providers includes the ACAD-7.B01 school calendar and its deps', () => {
+      const providers = getModuleProviders(AttendanceModule);
+      expect(providers).toEqual(expect.arrayContaining([SchoolCalendarService, IdentityClientService, TenantMetadataReaderService]));
     });
   });
 

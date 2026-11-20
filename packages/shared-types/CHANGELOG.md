@@ -13,6 +13,9 @@ Consumers on `^0.114.0` must bump: a caret on 0.x does not cross minors.
 ### Changed (Academics Core S7, ACAD-7.B09)
 - `schemas/academics/promotion-evaluation.schema`: retention reason `attendance_unavailable`; `details.attendancePct` is nullable (null when the attendance read failed, never 0); the evaluation response may carry `missingEnrollmentIds` (requested ids outside the cohort).
 
+### Added (ACAD-7.B01)
+- `schemas/academics/school-calendar.schema` (new): `calendarMonthSchema`, `schoolCalendarResponseSchema` (days with `isInstructionalDay`, `reason`, `source`; the school's months), `dayStatusSchema` for the overview's top-level day status, `SCHOOL_CALENDAR_SYSTEMS`, `NON_INSTRUCTIONAL_REASONS`.
+
 ## [0.114.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.113.0` must bump: a caret on 0.x does not cross minors.

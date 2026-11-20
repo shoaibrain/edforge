@@ -36,10 +36,12 @@ import {
   AttendancePolicyResponseDto,
   PresenceLockResponseDto,
   IemisAttendanceExportResponseDto,
+  SchoolCalendarResponseDto,
   yearMonthSchema,
 } from '@aibrains/shared-types';
 import { RequestContext } from '../common/entities';
 import { AttendancePolicyResolverService } from './attendance-policy-resolver.service';
+import { SchoolCalendarService } from '../common/services/school-calendar.service';
 
 // Type alias for backward compatibility
 type RecordAttendanceDto = CreateAttendanceDto;
@@ -59,6 +61,7 @@ export class AttendanceController {
   constructor(
     private readonly attendanceService: AttendanceService,
     private readonly attendancePolicyResolver: AttendancePolicyResolverService,
+    private readonly schoolCalendar: SchoolCalendarService,
   ) {}
 
   /**
@@ -82,6 +85,32 @@ export class AttendanceController {
     }
     const context = this.buildContext(tenant, req);
     return this.attendancePolicyResolver.resolveEffectivePolicy(schoolId, context);
+  }
+
+  /**
+   * ACAD-7.B01 (#1247.3, #1250.1) — the school calendar: each day's
+   * instructional status and the school's months (BS for a Bikram Sambat
+   * archetype). One of `calendarMonth` (school calendar, e.g. 2083-07), `from`
+   * and `to`, or neither for the whole academic year (default: the current one).
+   * GET /academics/attendance/school-calendar?schoolId=&academicYearId=&calendarMonth=|from=&to=
+   */
+  @Get('school-calendar')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'attendance', action: 'view' })
+  async getSchoolCalendar(
+    @Query('schoolId') schoolId: string,
+    @Query('academicYearId') academicYearId: string | undefined,
+    @Query('calendarMonth') calendarMonth: string | undefined,
+    @Query('from') from: string | undefined,
+    @Query('to') to: string | undefined,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<SchoolCalendarResponseDto> {
+    if (!schoolId) throw new BadRequestException('schoolId query parameter is required');
+    if (calendarMonth && (from || to)) {
+      throw new BadRequestException({ code: 'INVALID_DATE_RANGE', message: 'Send calendarMonth or from/to, not both.', meta: {} });
+    }
+    return this.schoolCalendar.range(schoolId, { academicYearId: academicYearId || undefined, calendarMonth, from, to }, this.buildContext(tenant, req));
   }
 
   /**
