@@ -103,6 +103,15 @@ describe('GradeLevelRulesService (ACAD-2.B08)', () => {
     await expect(service.setLocalSubjectReplacement(SCHOOL, { replacedBy: null }, context)).rejects.toMatchObject({ response: { code: 'VERSION_CONFLICT' } });
   });
 
+  it('refuses an archived replacing course, which is closed to future use', async () => {
+    const { service, db, audit } = make('PABSON');
+    db.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) =>
+      (key.startsWith('CURRICULUM_SETTINGS#') ? null : { courseId: COURSE, isActive: true, archived: true }));
+    await expect(service.setLocalSubjectReplacement(SCHOOL, { replacedBy: { courseId: COURSE } }, context))
+      .rejects.toMatchObject({ response: { code: 'LOCAL_SUBJECT_COURSE_NOT_FOUND', meta: { courseId: COURSE } } });
+    expect(audit.commit).not.toHaveBeenCalled();
+  });
+
   it('refuses a replacing course that is not an active course of the school', async () => {
     const { service, audit } = make('PABSON');
     await expect(service.setLocalSubjectReplacement(SCHOOL, { replacedBy: { courseId: COURSE } }, context))

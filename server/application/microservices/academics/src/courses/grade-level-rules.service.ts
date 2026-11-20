@@ -76,10 +76,10 @@ export class GradeLevelRulesService {
     const replacedBy = dto.replacedBy;
     if (replacedBy && 'courseId' in replacedBy) {
       const course = await this.dynamoDBClient.getItem<Course>(client, context.tenantId, EntityKeyBuilder.course(schoolId, replacedBy.courseId));
-      if (!course || course.isActive === false) {
+      if (!course || course.isActive === false || course.archived === true) {
         throw new BadRequestException({
           code: 'LOCAL_SUBJECT_COURSE_NOT_FOUND',
-          message: 'The replacing course is not an active course of this school.',
+          message: 'The replacing course is not an active, unarchived course of this school.',
           meta: { courseId: replacedBy.courseId },
         });
       }
