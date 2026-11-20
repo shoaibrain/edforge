@@ -19,6 +19,7 @@ import { GuardianPortalProvisioner } from './students/guardian-portal-worker';
 import { GUARDIAN_UNLINKED, GuardianUnlinkedPublisher } from './students/guardian-unlinked';
 import { AccessExpiryHandler, GUARDIAN_ACCESS_EXPIRY, PORTAL_ACCESS_CHANGED, PortalAccessChangedPublisher } from './students/portal-access-lifecycle';
 import { GradeLetterRederiver, REDERIVE_GRADE_LETTERS } from './grades/letter-rederive';
+import { PUBLISH_SCHEDULED_CLASSWORK, ScheduledClassworkPublisher } from './classwork/scheduled-publish';
 
 /**
  * Cost-redesign C3.11 — the SQS worker entry for the IEMIS import.
@@ -163,7 +164,7 @@ export async function getApplicationContext(): Promise<INestApplicationContext> 
   return cachedApp;
 }
 
-/** The outbox kinds this worker delivers (CORE-5.B08, 5.B14, ACAD-4.B06). */
+/** The outbox kinds this worker delivers (CORE-5.B08, 5.B14, ACAD-4.B06, ACAD-8.B08). */
 export function productionOutboxHandlers(app: INestApplicationContext): Record<string, OutboxHandler> {
   const ddb = app.get(DynamoDBClientService, { strict: false });
   const provisioner = new GuardianPortalProvisioner(ddb);
@@ -171,6 +172,7 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
   const accessChanged = new PortalAccessChangedPublisher(ddb);
   const accessExpiry = new AccessExpiryHandler(ddb);
   const letters = new GradeLetterRederiver(ddb);
+  const scheduledClasswork = new ScheduledClassworkPublisher(ddb);
   return {
     [PROVISION_GUARDIAN_PORTAL]: async (item) => {
       await provisioner.handle(item);
@@ -188,6 +190,10 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
     // ACAD-4.B06 — letters follow a changed default grading policy.
     [REDERIVE_GRADE_LETTERS]: async (item) => {
       await letters.handle(item);
+    },
+    // ACAD-8.B08 — a scheduled classwork item is published when due.
+    [PUBLISH_SCHEDULED_CLASSWORK]: async (item) => {
+      await scheduledClasswork.handle(item);
     },
   };
 }

@@ -33,6 +33,9 @@ Consumers on `^0.115.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-8.B07)
 - `schemas/academics/learning-standard.schema`: `LEARNING_STANDARD_EQUIVALENCE_STRENGTHS`, `createLearningStandardEquivalenceSchema`, `learningStandardEquivalenceResponseSchema`, `learningStandardEquivalenceListSchema` for `GET|POST /academics/learning-standards/:id/equivalences` and `DELETE …/equivalences/:targetId`.
 
+### Added (ACAD-8.B08)
+- `schemas/academics/classwork.schema`: optional `scheduledAt` on classwork item create and update (nullable); `classworkAttachmentSchema` gains `kind` (`file` | `link`) and `fileUrl` becomes optional (a file has none; the list signs a `downloadUrl`); `classworkItemScopeQuerySchema`, `ATTACHMENT_CONTENT_TYPES`, `ATTACHMENT_MAX_BYTES`, `CLASSWORK_MAX_ATTACHMENTS`, `addClassworkAttachmentSchema`, `addClassworkAttachmentResponseSchema`, `classworkAttachmentListSchema` for `GET|POST /academics/classwork/:itemId/attachments`, `POST …/:attachmentId/complete` and `DELETE …/:attachmentId`.
+
 ## [0.115.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.114.0` must bump: a caret on 0.x does not cross minors.

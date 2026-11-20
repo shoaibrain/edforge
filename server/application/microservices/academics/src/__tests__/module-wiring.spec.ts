@@ -44,6 +44,9 @@ import { StandardAlignmentService } from '../standards/standard-alignment.servic
 import { StandardsCoverageService } from '../standards/standards-coverage.service';
 import { StandardEquivalencesService } from '../standards/standard-equivalences.service';
 import { StandardEquivalencesController } from '../standards/standard-equivalences.controller';
+import { ClassworkAttachmentsService } from '../classwork/classwork-attachments.service';
+import { ClassworkAttachmentsController } from '../classwork/classwork-attachments.controller';
+import { AcademicFileStorageService } from '../common/services/academic-file-storage.service';
 import { ExamsModule } from '../exams/exams.module';
 import { ResultsModule } from '../results/results.module';
 import { CoursesModule } from '../courses/courses.module';
@@ -536,6 +539,14 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(getModuleProviders(StandardsModule)).toContain(StandardEquivalencesService);
       expect(Reflect.getMetadata('controllers', StandardsModule)).toContain(StandardEquivalencesController);
       expect(Reflect.getMetadata('design:paramtypes', StandardEquivalencesService)).toEqual([DynamoDBClientService, AcademicAuditService, LearningStandardsService]);
+    });
+
+    it('ClassworkModule provides the attachments service, its storage and its controller (ACAD-8.B08)', () => {
+      const providers = getModuleProviders(ClassworkModule);
+      expect(providers).toContain(ClassworkAttachmentsService);
+      expect(providers).toContainEqual(expect.objectContaining({ provide: AcademicFileStorageService }));
+      expect(Reflect.getMetadata('controllers', ClassworkModule)).toContain(ClassworkAttachmentsController);
+      expect(Reflect.getMetadata('design:paramtypes', ClassworkAttachmentsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicFileStorageService]);
     });
 
     it('ClassworkModule and ExamsModule provide the alignment check their services inject (ACAD-8.B05)', () => {

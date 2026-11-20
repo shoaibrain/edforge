@@ -8,6 +8,9 @@
 import { Module } from '@nestjs/common';
 import { ClassworkController } from './classwork.controller';
 import { ClassworkService } from './classwork.service';
+import { ClassworkAttachmentsController } from './classwork-attachments.controller';
+import { ClassworkAttachmentsService } from './classwork-attachments.service';
+import { AcademicFileStorageService } from '../common/services/academic-file-storage.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -23,7 +26,7 @@ import { AuthModule } from '@app/auth';
     AuthModule,
     HttpClientModule,
   ],
-  controllers: [ClassworkController],
+  controllers: [ClassworkController, ClassworkAttachmentsController],
   providers: [
     ClassworkService,
     DynamoDBClientService,
@@ -33,6 +36,8 @@ import { AuthModule } from '@app/auth';
     SectionStaffAuthorityService,
     DataScopeService,
     StandardAlignmentService,
+    ClassworkAttachmentsService,
+    { provide: AcademicFileStorageService, useFactory: () => new AcademicFileStorageService() },
   ],
   exports: [ClassworkService],
 })
