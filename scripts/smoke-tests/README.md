@@ -126,3 +126,24 @@ ready entry for the "Sanitized Timeline":
 2. Paste the printed `### <date> — Finance term rehearsal …` block into
    `docs/deploys/INDEX.md` and fill in the PR numbers.
 3. Run `npm run lint:deploy-evidence` before opening the PR.
+
+## Academics Core smoke (`academics-core-smoke.ts`, ACAD-10.B04)
+
+The production gate of the Academics Core epic: a read-only walk of the epic's
+routes (S1–S10) on one school, as a TenantAdmin. Every probe is a GET except the
+ACAD-10.B03 counter repair, which is sent as a dry run (no `apply`) and writes
+nothing. A probe whose arguments are missing is skipped, never guessed.
+
+```bash
+EDFORGE_API_BASE="<api-base-url>" EDFORGE_JWT="<TenantAdmin id token>" \
+npm run smoke:academics-core -- --school <schoolId> --year <academicYearId> \
+  --calendar-month <YYYY-MM> --from <YYYY-MM-DD> --to <YYYY-MM-DD> \
+  --environment non-prod --report <path outside the repo>
+```
+
+The report lists ticket, route template, status, row count and time only. It is
+checked against the `lint:deploy-evidence` patterns (UUIDs, ARNs, account ids,
+emails, JWTs, AWS hosts) and URLs before it is written, and the run fails if it
+would carry one. Run it on the non-production environment first, then on
+production after the approval gate; only a summary goes into
+`docs/deploys/INDEX.md`.
