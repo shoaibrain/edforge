@@ -55,6 +55,7 @@ import {
   courseUsageQuerySchema,
   gradeLevelRulesQuerySchema,
   setLocalSubjectReplacementSchema,
+  unplacedStudentsQuerySchema,
   courseFilterSchema,
 
   // Section schemas
@@ -322,6 +323,7 @@ export class CourseCodeAvailabilityQueryDtoZ extends createZodDto(courseCodeAvai
 export class CourseUsageQueryDtoZ extends createZodDto(courseUsageQuerySchema) {}
 export class GradeLevelRulesQueryDtoZ extends createZodDto(gradeLevelRulesQuerySchema) {}
 export class SetLocalSubjectReplacementDtoZ extends createZodDto(setLocalSubjectReplacementSchema) {}
+export class UnplacedStudentsQueryDtoZ extends createZodDto(unplacedStudentsQuerySchema) {}
 
 // ============================================
 // Section DTOs
