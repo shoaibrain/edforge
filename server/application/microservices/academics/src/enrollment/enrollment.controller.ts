@@ -25,13 +25,15 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { EnrollmentExportGuard } from './enrollment-export.guard';
 import { CacheTTL } from '../common/decorators/cache-ttl.decorator';
 import { CacheHeaderInterceptor } from '../common/interceptors/cache-header.interceptor';
-import { EnrollmentResponseDto, EnrollmentSummaryDto } from '@aibrains/shared-types';
+import { EnrollmentResponseDto, EnrollmentSummaryDto, reEnrollStudentSchema } from '@aibrains/shared-types';
+import { StrictBody } from '../common/dto/strict-body';
 import {
   CreateEnrollmentDtoZ,
   UpdateEnrollmentDtoZ,
   WithdrawStudentDtoZ,
   TransferStudentDtoZ,
   CloseYearDtoZ,
+  ReEnrollStudentDtoZ,
 } from '../common/dto/zod-dtos';
 import { RequestContext } from '../common/entities';
 
@@ -204,6 +206,27 @@ export class EnrollmentController {
     return this.enrollmentService.withdrawStudent(
       schoolId, yearId, studentId, withdrawDto, context
     );
+  }
+
+  /**
+   * ACAD-5.B04 — re-enroll a student who left, on the same record.
+   * POST /academics/schools/:schoolId/years/:yearId/students/:studentId/re-enroll
+   */
+  @Post('schools/:schoolId/years/:yearId/students/:studentId/re-enroll')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'enrollment', action: 'create' })
+  @StrictBody(reEnrollStudentSchema, 'enrollment.reEnroll')
+  async reEnrollStudent(
+    @Param('schoolId') schoolId: string,
+    @Param('yearId') yearId: string,
+    @Param('studentId') studentId: string,
+    @Body() dto: ReEnrollStudentDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<EnrollmentResponseDto> {
+    this.logger.log(`POST /academics/schools/${schoolId}/years/${yearId}/students/${studentId}/re-enroll`);
+    const context = this.buildContext(tenant, req);
+    return this.enrollmentService.reEnrollStudent(schoolId, yearId, studentId, dto, context);
   }
 
   /**

@@ -19,6 +19,9 @@ Consumers on `^0.112.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-5.B05)
 - `schemas/academics/student.schema`: `studentDuplicateCheckSchema` (adds optional `guardianPhones`), `studentDuplicateMatchSchema` and `studentDuplicateCheckResponseSchema` (a match carries `status`, `exitYear` and `reasonCodes`), `duplicateCandidateGroupSchema` and `duplicateCandidatesResponseSchema` for `GET /academics/students/duplicate-candidates`, and `STUDENT_MATCH_REASONS`.
 
+### Added (ACAD-5.B04)
+- `schemas/enrollment/enrollment.schema`: `reEnrollStudentSchema` (`gradeLevel`, `entryDate`, `enrollmentType: 'returning'`, optional `previousSchoolName` and `notes`) and `RE_ENROLLABLE_STUDENT_STATUSES` for `POST …/students/:studentId/re-enroll`.
+
 ## [0.112.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.111.0` must bump: a caret on 0.x does not cross minors.

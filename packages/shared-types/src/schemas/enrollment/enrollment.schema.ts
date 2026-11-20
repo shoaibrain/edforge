@@ -554,6 +554,28 @@ export const withdrawStudentSchema = z.object({
 export type WithdrawStudentDto = z.infer<typeof withdrawStudentSchema>;
 
 // ============================================
+// Re-enroll a returning student (ACAD-5.B04, ADR-08)
+// ============================================
+
+/**
+ * `POST /academics/schools/:schoolId/years/:yearId/students/:studentId/re-enroll`.
+ * A student who left (withdrawn, transferred, graduated or inactive) gets a
+ * new StudentSchoolAssociation for the year on the same Student record.
+ */
+export const reEnrollStudentSchema = z.object({
+  gradeLevel: z.string().min(1).max(10),
+  entryDate: dateSchema,
+  enrollmentType: z.literal('returning').default('returning'),
+  previousSchoolName: z.string().max(200).optional(),
+  notes: z.string().max(2000).optional(),
+});
+
+export type ReEnrollStudentDto = z.infer<typeof reEnrollStudentSchema>;
+
+/** Student statuses a re-enroll accepts: the student has left. */
+export const RE_ENROLLABLE_STUDENT_STATUSES = ['withdrawn', 'transferred', 'graduated', 'inactive'] as const;
+
+// ============================================
 // Transfer Student Schema  
 // ============================================
 

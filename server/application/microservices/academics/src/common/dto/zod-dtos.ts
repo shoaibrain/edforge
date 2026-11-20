@@ -93,6 +93,7 @@ import {
   updateEnrollmentSchema,
   updateEnrollmentStatusSchema,
   withdrawStudentSchema,
+  reEnrollStudentSchema,
   transferStudentSchema,
   transferEnrollmentSchema,
   enrollmentFilterSchema,
@@ -292,6 +293,7 @@ export class CreateEnrollmentDtoZ extends createZodDto(createEnrollmentSchema) {
 export class UpdateEnrollmentDtoZ extends createZodDto(updateEnrollmentSchema) {}
 export class UpdateEnrollmentStatusDtoZ extends createZodDto(updateEnrollmentStatusSchema) {}
 export class WithdrawStudentDtoZ extends createZodDto(withdrawStudentSchema) {}
+export class ReEnrollStudentDtoZ extends createZodDto(reEnrollStudentSchema) {}
 export class TransferStudentDtoZ extends createZodDto(transferStudentSchema) {}
 export class TransferEnrollmentDtoZ extends createZodDto(transferEnrollmentSchema) {}
 export class EnrollmentFilterDtoZ extends createZodDto(enrollmentFilterSchema) {}
