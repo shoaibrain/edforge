@@ -8,7 +8,7 @@ import 'reflect-metadata';
 import { randomUUID } from 'crypto';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { BatchWriteCommand } from '@aws-sdk/lib-dynamodb';
+import { BatchWriteCommand, GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { GlobalExceptionFilter } from '@app/exceptions';
 import request = require('supertest');
@@ -21,6 +21,7 @@ import { CoursesController } from '../../microservices/academics/src/courses/cou
 import { CoursesService } from '../../microservices/academics/src/courses/courses.service';
 import { CourseRulesService } from '../../microservices/academics/src/courses/course-rules.service';
 import { createCourseEntity, createSectionEntity } from '../../microservices/academics/src/common/entities/course.entity';
+import { EntityKeyBuilder } from '../../microservices/academics/src/common/entities/base.entity';
 import { createSectionEnrollmentEntity } from '../../microservices/academics/src/common/entities/section-enrollment.entity';
 import { createCoreTable, deleteCoreTable, documentClient, localDynamoDB, uniqueTableName } from './core/tables';
 
@@ -80,7 +81,7 @@ describe('course rules (DynamoDB Local, ACAD-2.B02)', () => {
         CoursesService,
         CourseRulesService,
         { provide: DynamoDBClientService, useValue: ddb },
-        { provide: AcademicsEventsService, useValue: { publishCourseCreated: jest.fn().mockResolvedValue(undefined) } },
+        { provide: AcademicsEventsService, useValue: { publishCourseCreated: jest.fn().mockResolvedValue(undefined), publishCourseUpdated: jest.fn().mockResolvedValue(undefined) } },
         { provide: IdentityClientService, useValue: identity },
         { provide: AcademicAuditService, useValue: {} },
       ],
@@ -138,6 +139,22 @@ describe('course rules (DynamoDB Local, ACAD-2.B02)', () => {
       .send({ mode: 'create', schoolId, course: { courseCode: 'ZZ-MATH' } }).expect(400);
     expect(res.body).toMatchObject({ code: 'SCHOOL_MISMATCH' });
     expect(JSON.stringify(res.body)).not.toContain(holderId);
+  });
+
+  it('with acadCourseRules off, create stores no credit type it was not sent and a course-type PATCH keeps the stored one', async () => {
+    const created = await http().post('/academics/courses').send({
+      courseCode: 'CT-NEW', courseName: 'Credit type off', schoolId, gradeLevels: ['9'], credits: 1, subjectArea: 'mathematics',
+      courseType: 'elective', typicalDuration: 'year',
+    }).expect(201);
+    const createdRow = await client.send(new GetCommand({ TableName: table, Key: { tenantId, entityKey: EntityKeyBuilder.course(schoolId, created.body.courseId) } }));
+    expect(createdRow.Item).toBeDefined();
+    expect(createdRow.Item).not.toHaveProperty('creditType');
+
+    const storedId = randomUUID();
+    await client.send(new PutCommand({ TableName: table, Item: { ...course(storedId, 'CT-OLD', 'Credit type kept', ['9']), creditType: 'academic' } }));
+    await http().patch(`/academics/courses/${storedId}`).query({ schoolId }).send({ courseType: 'ap' }).expect(200);
+    const stored = await client.send(new GetCommand({ TableName: table, Key: { tenantId, entityKey: EntityKeyBuilder.course(schoolId, storedId) } }));
+    expect(stored.Item).toMatchObject({ courseType: 'ap', creditType: 'academic' });
   });
 
   it('impact counts active sections, sections per student grade and timetable placements', async () => {
