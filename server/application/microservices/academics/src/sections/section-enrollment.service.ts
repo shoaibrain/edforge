@@ -37,6 +37,7 @@ import {
   SectionRosterResponseDto,
   SectionBatchEnrollResponseDto,
   type SectionDropReason,
+  type SectionMoveResponseDto,
   isGradeInList,
 } from '@aibrains/shared-types';
 import { assertStudentAtGuardSchool } from '../students/student-school-binding';
@@ -91,10 +92,12 @@ export class SectionEnrollmentService {
     schoolId: string,
     section: CourseSection,
     studentId: string,
+    leavingSectionId?: string,
   ): Promise<void> {
     const mode = await flag('academics', 'acadEnrollRosterChecks');
     if (mode !== 'warn' && mode !== 'enforce') return;
-    const others = await this.studentSectionsInYear(client, context, schoolId, studentId, section.academicYearId);
+    const others = (await this.studentSectionsInYear(client, context, schoolId, studentId, section.academicYearId))
+      .filter((s) => s.sectionId !== leavingSectionId);
     // Already here: the enroll transaction refuses it as SECTION_STUDENT_ALREADY_ENROLLED.
     if (others.length === 0 || others.some((s) => s.sectionId === section.sectionId)) return;
     const schoolDays = needsSchoolDays([section, ...others]) ? await this.sectionRules.schoolDays(schoolId, context) : [];
@@ -514,6 +517,118 @@ export class SectionEnrollmentService {
 
     this.logger.debug(`dropStudent: transaction committed, sectionId=${sectionId}, studentId=${studentId}`);
     this.logger.log(`Student ${studentId} dropped from section ${sectionId} reason=${reason}`);
+  }
+
+  /**
+   * ACAD-3.B03 (#1246.3) — move a student to another classroom of the same
+   * course and year in one transaction: the association here ends (reason
+   * `moved`), one there begins, both counters move, and the audit row is
+   * written with them (ADR-07, ADR-11). The target gets the capacity guard and
+   * the 3.B01 roster checks against the student's other classrooms.
+   */
+  async moveStudent(
+    sectionId: string,
+    schoolId: string,
+    studentId: string,
+    move: { toSectionId: string; reason?: string; effectiveDate?: string },
+    context: RequestContext,
+  ): Promise<SectionMoveResponseDto> {
+    const { toSectionId } = move;
+    if (toSectionId === sectionId) {
+      throw new BadRequestException({ code: 'SECTION_MOVE_SAME_SECTION', message: 'The student is already in this classroom.', meta: { toSectionId } });
+    }
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    if (!this.dataScopeService.isSectionInScope(scope, sectionId) || !this.dataScopeService.isSectionInScope(scope, toSectionId)) {
+      throw new ForbiddenException({ code: 'SECTION_OUT_OF_SCOPE', message: 'You do not have access to move students between these classrooms' });
+    }
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const [from, to, enrollment] = await Promise.all([
+      this.dynamoDBClient.getItem<CourseSection>(client, context.tenantId, EntityKeyBuilder.section(schoolId, sectionId)),
+      this.dynamoDBClient.getItem<CourseSection>(client, context.tenantId, EntityKeyBuilder.section(schoolId, toSectionId)),
+      this.dynamoDBClient.getItem<SectionEnrollment>(client, context.tenantId, sectionEnrollmentKey(schoolId, sectionId, studentId)),
+    ]);
+    if (!from) throw new NotFoundException({ code: 'SECTION_NOT_FOUND', message: `Section ${sectionId} not found` });
+    if (!to) throw new NotFoundException({ code: 'SECTION_NOT_FOUND', message: `Section ${toSectionId} not found`, meta: { sectionId: toSectionId } });
+    if (!enrollment || !enrollment.isActive) {
+      throw new NotFoundException({ code: 'SECTION_STUDENT_NOT_ENROLLED', message: `Student ${studentId} is not enrolled in section ${sectionId}` });
+    }
+    if (!to.isActive) throw new BadRequestException({ code: 'SECTION_INACTIVE', message: `Section ${toSectionId} is inactive`, meta: { sectionId: toSectionId } });
+    if (!from.courseId || to.courseId !== from.courseId || to.academicYearId !== from.academicYearId) {
+      throw new BadRequestException({
+        code: 'SECTION_MOVE_DIFFERENT_COURSE',
+        message: 'A student moves only between classrooms of the same course and year.',
+        meta: { toSectionId },
+      });
+    }
+    if (to.currentEnrollment >= to.maxEnrollment) {
+      throw new BadRequestException({ code: 'SECTION_AT_CAPACITY', message: `Section ${toSectionId} is at capacity`, meta: { sectionId: toSectionId } });
+    }
+    await this.checkRoster(client, context, schoolId, to, studentId, sectionId);
+
+    const effectiveDate = this.resolveEndDate(enrollment, move.effectiveDate);
+    const now = new Date().toISOString();
+    const arriving = {
+      ...createSectionEnrollmentEntity(context.tenantId, schoolId, toSectionId, studentId, {
+        courseId: to.courseId,
+        academicYearId: to.academicYearId,
+        courseCode: to.courseCode,
+        courseName: to.courseName,
+        sectionNumber: to.sectionNumber,
+        studentName: enrollment.studentName,
+        studentNumber: enrollment.studentNumber,
+        currentGradeLevel: enrollment.currentGradeLevel,
+        enrolledBy: context.userId,
+      }),
+      beginDate: effectiveDate,
+    };
+    const table = this.dynamoDBClient.getTableName();
+    const items = [
+      ...this.endAssociationItems(context, schoolId, sectionId, studentId, { endDate: effectiveDate, reason: 'moved', now }),
+      {
+        Put: {
+          TableName: table,
+          Item: arriving,
+          ConditionExpression: 'attribute_not_exists(entityKey) OR isActive = :false',
+          ExpressionAttributeValues: { ':false': false },
+        },
+      },
+      {
+        Update: {
+          TableName: table,
+          Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.section(schoolId, toSectionId) },
+          UpdateExpression: 'SET currentEnrollment = currentEnrollment + :inc, updatedAt = :updatedAt',
+          ConditionExpression: 'currentEnrollment < maxEnrollment AND isActive = :true',
+          ExpressionAttributeValues: { ':inc': 1, ':updatedAt': now, ':true': true },
+        },
+      },
+    ];
+    try {
+      await this.audit.commit(client, context, items, [{
+        schoolId,
+        action: 'SECTION_STUDENT_MOVED',
+        target: { type: 'StudentSectionAssociation', id: sectionEnrollmentKey(schoolId, sectionId, studentId) },
+        before: { sectionId },
+        after: { sectionId: toSectionId, effectiveDate },
+        ...(move.reason && { reason: move.reason }),
+      }]);
+    } catch (error) {
+      const cancelled = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
+      if (cancelled.name === 'TransactionCanceledException') {
+        const failed = (i: number) => cancelled.CancellationReasons?.[i]?.Code === 'ConditionalCheckFailed';
+        if (failed(0) || failed(1)) {
+          throw new ConflictException({ code: 'SECTION_ENROLLMENT_CHANGED', message: `Student ${studentId}'s place in section ${sectionId} changed concurrently; retry` });
+        }
+        if (failed(2)) {
+          throw new ConflictException({ code: 'SECTION_STUDENT_ALREADY_ENROLLED', message: `Student ${studentId} is already in section ${toSectionId}`, meta: { sectionId: toSectionId } });
+        }
+        if (failed(3)) {
+          throw new BadRequestException({ code: 'SECTION_AT_CAPACITY', message: `Section ${toSectionId} is at capacity or inactive`, meta: { sectionId: toSectionId } });
+        }
+      }
+      throw error;
+    }
+    this.logger.log(`moveStudent: studentId=${studentId} from=${sectionId} to=${toSectionId}`);
+    return { studentId, fromSectionId: sectionId, toSectionId, effectiveDate };
   }
 
   /**

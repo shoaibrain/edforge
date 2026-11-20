@@ -674,4 +674,55 @@ describe('SectionEnrollmentService', () => {
       expect(spy).not.toHaveBeenCalled();
     });
   });
+  describe('moveStudent (ACAD-3.B03)', () => {
+    const to = () => ({ ...makeMockSection(), sectionId: 'section-002', sectionNumber: '002', entityKey: 'SECTION#school-001#section-002' });
+    const reads = (target: object | null, enrollment: object | null = makeMockEnrollment()) => {
+      mockDynamoDBClient.getItem.mockReset();
+      mockDynamoDBClient.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) => {
+        if (key === 'SECTION#school-001#section-001') return makeMockSection();
+        if (key === 'SECTION#school-001#section-002') return target;
+        return enrollment;
+      });
+    };
+
+    it('ends here, begins there, moves both counters and audits, in one transaction', async () => {
+      reads(to());
+      const out = await service.moveStudent('section-001', 'school-001', 'student-001', { toSectionId: 'section-002', reason: 'Timetable', effectiveDate: '2026-11-03' }, mockContext);
+      expect(out).toEqual({ studentId: 'student-001', fromSectionId: 'section-001', toSectionId: 'section-002', effectiveDate: '2026-11-03' });
+      const items = mockDynamoDBClient.transactWrite.mock.calls[0][1];
+      expect(items).toHaveLength(5);
+      expect(items[0].Update.ExpressionAttributeValues).toMatchObject({ ':dropReason': 'moved', ':endDate': '2026-11-03' });
+      expect(items[1].Update.Key.entityKey).toBe('SECTION#school-001#section-001');
+      expect(items[2].Put.Item).toMatchObject({ entityKey: 'SEC_ENROLL#school-001#section-002#student-001', isActive: true, beginDate: '2026-11-03', studentName: 'John Doe' });
+      expect(items[3].Update).toMatchObject({ Key: { entityKey: 'SECTION#school-001#section-002' }, ConditionExpression: 'currentEnrollment < maxEnrollment AND isActive = :true' });
+      expect(items[4].Put.Item).toMatchObject({ action: 'SECTION_STUDENT_MOVED', before: { sectionId: 'section-001' }, after: { sectionId: 'section-002' }, reason: 'Timetable' });
+    });
+
+    it('refuses another course, a full or inactive target, the same classroom and a student not here, before writing', async () => {
+      reads({ ...to(), courseId: 'course-009' });
+      await expect(service.moveStudent('section-001', 'school-001', 'student-001', { toSectionId: 'section-002' }, mockContext))
+        .rejects.toMatchObject({ response: { code: 'SECTION_MOVE_DIFFERENT_COURSE' } });
+      reads({ ...to(), currentEnrollment: 30 });
+      await expect(service.moveStudent('section-001', 'school-001', 'student-001', { toSectionId: 'section-002' }, mockContext))
+        .rejects.toMatchObject({ response: { code: 'SECTION_AT_CAPACITY' } });
+      reads({ ...to(), isActive: false });
+      await expect(service.moveStudent('section-001', 'school-001', 'student-001', { toSectionId: 'section-002' }, mockContext))
+        .rejects.toMatchObject({ response: { code: 'SECTION_INACTIVE' } });
+      await expect(service.moveStudent('section-001', 'school-001', 'student-001', { toSectionId: 'section-001' }, mockContext))
+        .rejects.toMatchObject({ response: { code: 'SECTION_MOVE_SAME_SECTION' } });
+      reads(to(), null);
+      await expect(service.moveStudent('section-001', 'school-001', 'student-001', { toSectionId: 'section-002' }, mockContext))
+        .rejects.toMatchObject({ response: { code: 'SECTION_STUDENT_NOT_ENROLLED' } });
+      expect(mockDynamoDBClient.transactWrite).not.toHaveBeenCalled();
+    });
+
+    it('maps a cancelled leg to its code', async () => {
+      reads(to());
+      mockDynamoDBClient.transactWrite.mockRejectedValueOnce(Object.assign(new Error('x'), {
+        name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'None' }, { Code: 'None' }, { Code: 'ConditionalCheckFailed' }],
+      }));
+      await expect(service.moveStudent('section-001', 'school-001', 'student-001', { toSectionId: 'section-002' }, mockContext))
+        .rejects.toMatchObject({ status: 409, response: { code: 'SECTION_STUDENT_ALREADY_ENROLLED' } });
+    });
+  });
 });

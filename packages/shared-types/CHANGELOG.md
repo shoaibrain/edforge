@@ -23,6 +23,9 @@ Consumers on `^0.110.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-3.B04)
 - `sectionDropReasonSchema` (`moved | added_by_mistake | other`) and `dropStudentFromSectionSchema` (`{ reason?, endDate? }`).
 
+### Added (ACAD-3.B03)
+- `moveStudentBetweenSectionsSchema` (`{ toSectionId, reason?, effectiveDate? }`) and `sectionMoveResponseSchema`.
+
 ## [0.110.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.109.0` must bump: a caret on 0.x does not cross minors.

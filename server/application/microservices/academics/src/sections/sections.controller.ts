@@ -10,6 +10,7 @@ import {
   createSectionSchema,
   dropStudentFromSectionSchema,
   enrollStudentInSectionSchema,
+  moveStudentBetweenSectionsSchema,
   updateSectionSchema,
   type CheckSectionRequestDto,
   type CheckSectionResponseDto,
@@ -17,6 +18,7 @@ import {
   type SectionBatchEnrollResponseDto,
   type SectionIdentifierAvailabilityResponseDto,
   type SectionImpactResponseDto,
+  type SectionMoveResponseDto,
 } from '@aibrains/shared-types';
 import { ZodValidationPipe } from 'nestjs-zod';
 import { StrictBody } from '../common/dto/strict-body';
@@ -53,6 +55,7 @@ import {
 import {
   BatchEnrollStudentsInSectionDtoZ,
   DropStudentFromSectionDtoZ,
+  MoveStudentBetweenSectionsDtoZ,
   CreateSectionDtoZ,
   UpdateSectionDtoZ,
   EnrollStudentInSectionDtoZ,
@@ -331,6 +334,27 @@ export class SectionsController {
     this.logger.log(`GET /academics/sections/${sectionId}/students — schoolId=${schoolId}`);
     const context = this.buildContext(tenant, req);
     return this.enrollmentService.getSectionRoster(sectionId, schoolId, context);
+  }
+
+  /**
+   * Move a student to another classroom of the same course, in one transaction (ACAD-3.B03).
+   * POST /academics/sections/:id/students/:studentId/move?schoolId=xxx
+   */
+  @Post(':id/students/:studentId/move')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @StrictBody(moveStudentBetweenSectionsSchema, 'sections.move')
+  async moveStudent(
+    @Param('id') sectionId: string,
+    @Param('studentId') studentId: string,
+    @Query('schoolId') schoolId: string,
+    @Body() dto: MoveStudentBetweenSectionsDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<SectionMoveResponseDto> {
+    this.logger.log(`POST /academics/sections/${sectionId}/students/${studentId}/move — schoolId=${schoolId} toSectionId=${dto.toSectionId}`);
+    return this.enrollmentService.moveStudent(sectionId, schoolId, studentId, dto, this.buildContext(tenant, req));
   }
 
   /**

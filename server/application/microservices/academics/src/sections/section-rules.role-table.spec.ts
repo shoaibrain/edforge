@@ -49,3 +49,14 @@ describe('batch enroll needs scheduling:edit, like the single enroll (ACAD-3.B02
     });
   });
 });
+
+describe('move needs scheduling:edit, like enroll (ACAD-3.B03)', () => {
+  it('POST /academics/sections/:id/students/:studentId/move', async () => {
+    const route = { controller: SectionsController, handler: SectionsController.prototype.moveStudent, params: { id: SECTION, studentId: SECTION }, query: { schoolId: SCHOOL } };
+    expect(await roleTable(createAccessHarness({ service: 'academics' }), route, async () => undefined)).toEqual({
+      TenantAdmin: 'allow', Principal: 'allow', VicePrincipal: 'allow', Teacher: 403,
+      Accountant: 403, Staff: 403, Counselor: 403, Nurse: 403, Parent: 403, Student: 403,
+      NoRole: 403, InactiveRole: 403, ExpiredRole: 403, OtherSchoolRole: 403,
+    });
+  });
+});

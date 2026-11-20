@@ -44,6 +44,8 @@ export interface SectionEnrollment extends BaseEntity {
   isActive: boolean;
   enrolledAt: string;
   enrolledBy: string;
+  /** Ed-Fi StudentSectionAssociation.beginDate, set when a move starts it (ACAD-3.B03). */
+  beginDate?: string;
   droppedAt?: string;
   droppedBy?: string;
   dropReason?: string;
