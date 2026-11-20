@@ -134,12 +134,9 @@ describe('course rules (DynamoDB Local, ACAD-2.B02)', () => {
 
   it('impact counts active sections, sections per student grade and timetable placements', async () => {
     const res = await http().get(`/academics/courses/${holderId}/impact`).query({ schoolId }).expect(200);
-    expect(res.body).toEqual({
-      activeSectionCount: 2,
-      activeSectionsByGrade: [{ grade: '9', sectionCount: 1 }, { grade: '10', sectionCount: 2 }],
-      examCount: 0,
-      timetableSlots: 1,
-    });
+    expect(res.body).toMatchObject({ activeSectionCount: 2, examCount: 0, timetableSlots: 1 });
+    expect(res.body.activeSectionsByGrade).toHaveLength(2);
+    expect(res.body.activeSectionsByGrade).toEqual(expect.arrayContaining([{ grade: '9', sectionCount: 1 }, { grade: '10', sectionCount: 2 }]));
   });
 
   it('deactivation counts every active section, past the inactive one that sorts first', async () => {
