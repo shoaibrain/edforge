@@ -172,19 +172,33 @@ export type CourseRuleIssue = z.infer<typeof courseRuleIssueSchema>;
  * A dry run of create or update. The create draft is partial because the
  * page validates while the person is still filling the form; rules only
  * run on the fields that are present.
+ *
+ * Both modes name the school at the top level, where the permission guard
+ * reads it, so the school that is authorized is the school that is evaluated.
  */
-export const validateCourseRequestSchema = z.discriminatedUnion('mode', [
-  z.object({
-    mode: z.literal('create'),
-    course: createCourseSchema.partial().extend({ schoolId: z.string().uuid() }),
-  }),
-  z.object({
-    mode: z.literal('update'),
-    schoolId: z.string().uuid(),
-    courseId: z.string().uuid(),
-    course: updateCourseSchema,
-  }),
-]);
+export const validateCourseRequestSchema = z
+  .discriminatedUnion('mode', [
+    z.object({
+      mode: z.literal('create'),
+      schoolId: z.string().uuid(),
+      course: createCourseSchema.partial(),
+    }),
+    z.object({
+      mode: z.literal('update'),
+      schoolId: z.string().uuid(),
+      courseId: z.string().uuid(),
+      course: updateCourseSchema,
+    }),
+  ])
+  .superRefine((body, ctx) => {
+    if (body.mode === 'create' && body.course.schoolId !== undefined && body.course.schoolId !== body.schoolId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['course', 'schoolId'],
+        message: 'course.schoolId must match schoolId',
+      });
+    }
+  });
 export type ValidateCourseRequestDto = z.infer<typeof validateCourseRequestSchema>;
 
 export const validateCourseResponseSchema = z.object({
