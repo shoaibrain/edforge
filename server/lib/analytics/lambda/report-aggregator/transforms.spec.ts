@@ -6,8 +6,8 @@
  * are exercised end-to-end via handler.spec.ts.
  */
 
+import { schoolGradeToCanonical } from '@aibrains/shared-types';
 import {
-  schoolGradeToCanonical,
   ethnicityDescriptorToBand,
   computeExamGpa,
   computeExamTotalMarks,

@@ -12,6 +12,7 @@
 import { stringify as csvStringify } from 'csv-stringify/sync';
 import {
   FLASH_I_COLUMNS,
+  schoolGradeToCanonical,
   type FlashIColumnSpec,
 } from '@aibrains/shared-types';
 import type { ReportRow } from './types';
@@ -20,7 +21,6 @@ import {
   ethnicityDescriptorToBand,
   gregorianDateToBsString,
   languageDescriptorToName,
-  schoolGradeToCanonical,
   sexDescriptorToMF,
 } from './transforms';
 

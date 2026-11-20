@@ -25,6 +25,10 @@ Consumers on `^0.114.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-7.B02)
 - `schemas/academics/monthly-attendance-report.schema`: per-row `schoolDays` (instructional days from entry to exit); top-level `throughDate`, `schoolDays`, `missingClassroomDays` and `excludedTestRecords`.
 
+### Added (ACAD-7.B03)
+- `ed-fi/descriptors`: `schoolGradeToCanonical` (moved unchanged from the analytics report-aggregator transforms, so the Flash I/II generators and the academics monthly report share one projection).
+- `schemas/academics/monthly-attendance-report.schema`: per-row `reportingId` and `reportingGradeLevel`; top-level `reportingIdMissingCount` and `reportingGradeUnmappedCount`.
+
 ## [0.114.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.113.0` must bump: a caret on 0.x does not cross minors.

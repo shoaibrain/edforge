@@ -32,6 +32,8 @@ function make(opts: {
   enrollments?: Record<string, unknown>[];
   sections?: Record<string, unknown>[];
   inScope?: (id: string) => boolean;
+  archetype?: string;
+  students?: Record<string, unknown>[];
 } = {}) {
   const ddb = {
     getClient: jest.fn().mockResolvedValue({}),
@@ -41,14 +43,16 @@ function make(opts: {
       const date = pk.slice(-10);
       return { items: (sk === 'SEC_ATTEND#' ? opts.sectionRecords : opts.records)?.[date] ?? [] };
     }),
+    batchGetItems: jest.fn().mockResolvedValue(opts.students ?? []),
   };
+  const reader = { getArchetype: jest.fn().mockResolvedValue(opts.archetype) };
   const scope = {
     resolveScope: jest.fn().mockResolvedValue({}),
     isSectionInScope: () => true,
     filterByStudentScope: (_s: unknown, rows: Array<{ studentId: string }>) => rows.filter((r) => (opts.inScope ?? (() => true))(r.studentId)),
   };
   const calendar = calendarOf(DAYS);
-  return { svc: new MonthlyReportService(ddb as any, scope as any, calendar as any), calendar };
+  return { svc: new MonthlyReportService(ddb as any, scope as any, calendar as any, reader as any), calendar, ddb };
 }
 
 describe('MonthlyReportService', () => {
@@ -63,7 +67,7 @@ describe('MonthlyReportService', () => {
     });
     const out = await svc.report(SCHOOL, { academicYearId: 'ay', calendarMonth: '2083-07' }, ctx);
     expect(calendar.range).toHaveBeenCalledWith(SCHOOL, { academicYearId: 'ay', calendarMonth: '2083-07' }, ctx);
-    expect(out.rows).toEqual([{ studentId: 's1', studentName: 'A', gradeLevel: 'NUR', presentDays: 1, absentDays: 0, excusedDays: 0, totalSchoolDays: 1, schoolDays: 3 }]);
+    expect(out.rows).toEqual([{ studentId: 's1', studentName: 'A', gradeLevel: 'NUR', presentDays: 1, absentDays: 0, excusedDays: 0, totalSchoolDays: 1, schoolDays: 3, reportingId: '' }]);
     expect(out).toMatchObject({ calendarMonth: '2083-07', calendarSystem: 'bikram_sambat', startDate: '2026-10-17', endDate: '2026-10-21', rowCount: 1, schoolDays: 3, throughDate: '2026-10-21' });
   });
 
@@ -96,6 +100,27 @@ describe('MonthlyReportService', () => {
     const on = await make({ sections, sectionRecords: sectionRecords2 }).svc.report(SCHOOL, { calendarMonth: '2083-07' }, ctx);
     delete process.env.CORE_FLAGS_JSON;
     expect(on.missingClassroomDays).toEqual([{ date: '2026-10-18', sectionIds: ['home'] }, { date: '2026-10-21', sectionIds: ['home'] }]);
+  });
+
+  it('ACAD-7.B03: the reporting ID (blank counted) and, for an archetype with a reporting body, its grade beside the school\'s', async () => {
+    const enrollments = [
+      { studentId: 'a', gradeLevel: 'NUR', entryDate: '2026-04-14' },
+      { studentId: 'b', gradeLevel: 'LKG', entryDate: '2026-04-14' },
+      { studentId: 'c', gradeLevel: 'Class 4', entryDate: '2026-04-14' },
+      { studentId: 'd', gradeLevel: 'Bridge', entryDate: '2026-04-14' },
+    ];
+    const students = [{ studentId: 'a', emisStudentId: 'E-1' }, { studentId: 'c', emisStudentId: 'E-3' }, { studentId: 'b' }];
+    const { svc, ddb } = make({ enrollments, students, archetype: 'PABSON' });
+    const out = await svc.report(SCHOOL, { calendarMonth: '2083-07' }, ctx);
+    expect(Object.fromEntries(out.rows.map((r) => [r.studentId, [r.gradeLevel, r.reportingGradeLevel, r.reportingId]]))).toEqual({
+      a: ['NUR', 'ECD', 'E-1'], b: ['LKG', 'PPC', ''], c: ['Class 4', '4', 'E-3'], d: ['Bridge', '', ''],
+    });
+    expect(out).toMatchObject({ reportingIdMissingCount: 2, reportingGradeUnmappedCount: 1 });
+    expect(ddb.batchGetItems.mock.calls[0][1]).toHaveLength(4);
+
+    const generic = await make({ enrollments, students, archetype: 'GENERIC' }).svc.report(SCHOOL, { calendarMonth: '2026-10' }, ctx);
+    expect(generic.rows.every((r) => r.reportingGradeLevel === undefined)).toBe(true);
+    expect(generic.reportingGradeUnmappedCount).toBe(0);
   });
 
   it('an unreadable date is 503 MONTHLY_REPORT_INCOMPLETE, and calendarMonth is required', async () => {

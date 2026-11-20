@@ -22,6 +22,7 @@ export { DESCRIPTOR_CATALOGS, validateCatalog, type DescriptorType } from './cat
 export {
   resolveDescriptor,
   resolveDescriptorEntry,
+  schoolGradeToCanonical,
   getDisplayName,
   getDescriptorDisplayNames,
   listDescriptorUris,
