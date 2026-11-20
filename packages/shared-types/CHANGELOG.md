@@ -33,6 +33,9 @@ Consumers on `^0.114.0` must bump: a caret on 0.x does not cross minors.
 - `archetype/reporting-templates` (new): `IEMIS_NPL_MONTHLY_ATTENDANCE`, `GENERIC_MONTHLY_ATTENDANCE`, `MONTHLY_ATTENDANCE_TEMPLATE_BY_ARCHETYPE`, `monthlyAttendanceTemplateFor`, `renderMonthlyAttendanceCsv`.
 - `schemas/academics/monthly-attendance-report.schema`: optional `file` on the response; `MONTHLY_REPORT_FORMATS` / `monthlyReportFormatSchema`.
 
+### Added (ACAD-7.B05)
+- `schemas/academics/monthly-attendance-report.schema`: `monthlyReportDownloadSchema` and `monthlyReportDownloadsResponseSchema` for `GET /academics/attendance/monthly-report/downloads`.
+
 ## [0.114.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.113.0` must bump: a caret on 0.x does not cross minors.

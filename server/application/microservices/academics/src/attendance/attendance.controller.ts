@@ -38,6 +38,7 @@ import {
   IemisAttendanceExportResponseDto,
   SchoolCalendarResponseDto,
   MonthlyAttendanceReportResponseDto,
+  MonthlyReportDownloadsResponseDto,
   monthlyReportFormatSchema,
   yearMonthSchema,
 } from '@aibrains/shared-types';
@@ -167,6 +168,24 @@ export class AttendanceController {
     this.logger.log(`POST /academics/attendance/iemis-export — schoolId=${schoolId} yearMonth=${yearMonth}`);
     const context = this.buildContext(tenant, req);
     return this.attendanceService.getIemisAttendanceExport(schoolId, yearMonth, academicYearId || undefined, context);
+  }
+
+  /**
+   * ACAD-7.B05 (#1250.5) — who downloaded which month's return and when, for
+   * the month picker ("Downloaded 3 Ashwin"). Same gate as the report.
+   * GET /academics/attendance/monthly-report/downloads?schoolId=&academicYearId=
+   */
+  @Get('monthly-report/downloads')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'attendance', action: 'export' })
+  async getMonthlyReportDownloads(
+    @Query('schoolId') schoolId: string,
+    @Query('academicYearId') academicYearId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<MonthlyReportDownloadsResponseDto> {
+    if (!schoolId) throw new BadRequestException('schoolId query parameter is required');
+    return this.monthlyReport.downloads(schoolId, academicYearId, this.buildContext(tenant, req));
   }
 
   /**

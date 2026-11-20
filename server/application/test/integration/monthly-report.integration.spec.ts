@@ -125,6 +125,21 @@ describe('monthly report by school-calendar month (DynamoDB Local, ACAD-7.B06)',
     expect(out.missingClassroomDays).toEqual([{ date: '2026-11-10', sectionIds: ['cccccccc-0000-4000-8000-000000000001'] }]);
   });
 
+  it('ACAD-7.B05: each format=auto download is logged and listed across pages, newest first', async () => {
+    await putAll(Array.from({ length: 520 }, (_, n) => ({
+      tenantId, entityKey: `MONTHLY_REPORT_DOWNLOAD#${schoolId}#${yearId}#2026-05-01T00:00:${String(n % 60).padStart(2, '0')}.${String(n).padStart(3, '0')}Z#${n}`,
+      entityType: 'MONTHLY_REPORT_DOWNLOAD', downloadId: `old-${n}`, calendarMonth: '2083-01', templateId: 'IEMIS_NPL_MONTHLY_ATTENDANCE',
+      downloadedAt: `2026-05-01T00:00:${String(n % 60).padStart(2, '0')}.${String(n).padStart(3, '0')}Z`, downloadedBy: 'someone',
+    })));
+    await report.report(schoolId, { academicYearId: yearId, calendarMonth: '2083-07', format: 'auto' }, { ...ctx, username: 'principal-1' });
+    const log = await report.downloads(schoolId, yearId, ctx);
+    expect(log.items.length).toBeGreaterThanOrEqual(522);
+    expect(log.items[0]).toMatchObject({ calendarMonth: '2083-07', downloadedBy: 'principal', downloadedByName: 'principal-1', templateId: 'IEMIS_NPL_MONTHLY_ATTENDANCE' });
+    expect(log.latestByMonth['2083-07'].downloadId).toBe(log.items[0].downloadId);
+    expect(log.latestByMonth['2083-01'].calendarMonth).toBe('2083-01');
+    expect((await report.downloads(schoolId, randomUUID(), ctx)).items).toEqual([]);
+  });
+
   it('an earlier month lists every member, with its own denominator', async () => {
     const out = await report.report(schoolId, { academicYearId: yearId, calendarMonth: '2083-06' }, ctx);
     // Student 5 joins in Kartik: a stray Ashwin record (2026-10-16) is shown, over no school days of theirs.
