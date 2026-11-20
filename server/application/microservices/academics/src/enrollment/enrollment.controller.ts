@@ -16,6 +16,7 @@ import {
   Res,
   Header,
   Logger,
+  BadRequestException,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { EnrollmentService } from './enrollment.service';
@@ -25,7 +26,7 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { EnrollmentExportGuard } from './enrollment-export.guard';
 import { CacheTTL } from '../common/decorators/cache-ttl.decorator';
 import { CacheHeaderInterceptor } from '../common/interceptors/cache-header.interceptor';
-import { EnrollmentResponseDto, EnrollmentSummaryDto, reEnrollStudentSchema } from '@aibrains/shared-types';
+import { EnrollmentResponseDto, EnrollmentSummaryDto, markNoShowSchema, reEnrollStudentSchema, type MarkNoShowDto } from '@aibrains/shared-types';
 import { StrictBody } from '../common/dto/strict-body';
 import {
   CreateEnrollmentDtoZ,
@@ -262,12 +263,18 @@ export class EnrollmentController {
     @Param('schoolId') schoolId: string,
     @Param('yearId') yearId: string,
     @Param('studentId') studentId: string,
+    @Body() body: MarkNoShowDto | undefined,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<EnrollmentResponseDto> {
-    this.logger.log(`POST /academics/schools/${schoolId}/years/${yearId}/students/${studentId}/no-show`);
+    this.logger.log(`POST /academics/schools/${schoolId}/years/${yearId}/students/${studentId}/no-show — reason=${body?.exitWithdrawTypeDescriptor ? '[provided]' : '[default]'}`);
+    // The route took no body before ACAD-5.B11; an absent body stays valid.
+    const parsed = markNoShowSchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException({ code: 'VALIDATION_ERROR', message: 'Invalid no-show body', meta: { fields: parsed.error.issues.map((i) => i.path.join('.')) } });
+    }
     const context = this.buildContext(tenant, req);
-    return this.enrollmentService.markNoShow(schoolId, yearId, studentId, context);
+    return this.enrollmentService.markNoShow(schoolId, yearId, studentId, context, parsed.data);
   }
 
   /**

@@ -37,6 +37,7 @@ import {
   WithdrawStudentDto,
   TransferStudentDto,
   ReEnrollStudentDto,
+  MarkNoShowDto,
   RE_ENROLLABLE_STUDENT_STATUSES,
   EnrollmentResponseDto,
   EnrollmentSummaryDto,
@@ -56,6 +57,7 @@ import { accessExpiryItem, transferAccessItems } from '../students/portal-access
 import { readYearEnrollments, summariseEnrollments } from './enrollment-counts';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import type { AcademicAuditEvent } from '@app/common-utils';
+import { checkedExitType } from './exit-reasons';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
@@ -65,6 +67,29 @@ type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[numb
  * the new association already exists (a concurrent re-enroll or enrollment),
  * or the student's status changed since it was read.
  */
+/** ACAD-5.B11 — the audit event of a school exit, on the association that ends. */
+function exitAuditEvent(
+  schoolId: string, academicYearId: string, studentId: string, action: string,
+  before: Pick<Enrollment, 'status' | 'exitWithdrawDate' | 'exitWithdrawTypeDescriptor'>, after: Record<string, unknown>, reason?: string,
+): AcademicAuditEvent {
+  return {
+    schoolId,
+    action,
+    target: { type: 'StudentSchoolAssociation', id: EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId) },
+    before: { status: before.status, exitWithdrawDate: before.exitWithdrawDate ?? null, exitWithdrawTypeDescriptor: before.exitWithdrawTypeDescriptor ?? null },
+    after,
+    ...(reason && { reason }),
+  };
+}
+
+/** The association changed between the read and the exit's write. */
+function exitConflict(error: unknown): ConflictException | undefined {
+  if ((error as { name?: string })?.name !== 'TransactionCanceledException') return undefined;
+  const reasons = (error as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons ?? [];
+  if (reasons[1]?.Code === 'ConditionalCheckFailed' && reasons[0]?.Code !== 'ConditionalCheckFailed') return undefined;
+  return new ConflictException({ code: 'ENROLLMENT_CHANGED', message: 'The enrollment changed meanwhile; reload and try again' });
+}
+
 export function reEnrollConflict(error: unknown, first: number, studentId: string): ConflictException | undefined {
   const cancelled = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
   if (cancelled?.name !== 'TransactionCanceledException') return undefined;
@@ -337,6 +362,11 @@ export class EnrollmentService {
     );
   }
 
+  private auditService(): AcademicAuditService {
+    if (!this.audit) throw new Error('EnrollmentService: AcademicAuditService is not provided');
+    return this.audit;
+  }
+
   /** ACAD-5.B04 — `POST …/students/:studentId/re-enroll`: `planReEnroll` committed with its audit row. */
   async reEnrollStudent(
     schoolId: string,
@@ -345,12 +375,11 @@ export class EnrollmentService {
     dto: ReEnrollStudentDto,
     context: RequestContext,
   ): Promise<EnrollmentResponseDto> {
-    if (!this.audit) throw new Error('EnrollmentService: AcademicAuditService is not provided');
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const plan = await this.planReEnroll(client, schoolId, academicYearId, studentId, dto, context, new Date().toISOString());
     let outcome: 'committed' | 'already-recorded';
     try {
-      outcome = await this.audit.commit(client, context, plan.items, [plan.event]);
+      outcome = await this.auditService().commit(client, context, plan.items, [plan.event]);
     } catch (error) {
       throw reEnrollConflict(error, 0, studentId) ?? error;
     }
@@ -948,44 +977,53 @@ export class EnrollmentService {
       );
     }
 
-    // Build update expression with Ed-Fi fields
-    const withdrawUpdateExpr = 'SET #status = :status, exitWithdrawDate = :exitWithdrawDate, withdrawalDate = :withdrawalDate, endDate = :endDate, exitWithdrawTypeDescriptor = :exitWithdrawTypeDescriptor, notes = :notes, updatedAt = :updatedAt, updatedBy = :updatedBy';
-    const withdrawValues: Record<string, any> = {
-      ':status': 'withdrawn',
-      ':exitWithdrawDate': withdrawDto.withdrawalDate,
-      ':withdrawalDate': withdrawDto.withdrawalDate,
-      ':endDate': withdrawDto.withdrawalDate,
-      ':exitWithdrawTypeDescriptor': withdrawDto.exitWithdrawTypeDescriptor,
-      ':notes': withdrawalNotes,
-      ':updatedAt': now,
-      ':updatedBy': context.userId,
+    const exitType = await checkedExitType('enrollment.withdraw', withdrawDto.exitWithdrawTypeDescriptor, withdrawDto.exitWithdrawTypeDescriptor);
+    const table = this.dynamoDBClient.getTableName();
+    // ACAD-5.B11 (ADR-07) — the association's exit, the student's status and
+    // the audit row commit together; a concurrent change of the association
+    // refuses instead of overwriting it.
+    try {
+      await this.auditService().commit(client, context, [
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId) },
+            UpdateExpression: 'SET #status = :status, exitWithdrawDate = :exitWithdrawDate, withdrawalDate = :withdrawalDate, endDate = :endDate, exitWithdrawTypeDescriptor = :exitWithdrawTypeDescriptor, notes = :notes, updatedAt = :updatedAt, updatedBy = :updatedBy',
+            ConditionExpression: '#status = :current',
+            ExpressionAttributeNames: { '#status': 'status' },
+            ExpressionAttributeValues: {
+              ':status': 'withdrawn',
+              ':current': enrollment.status,
+              ':exitWithdrawDate': withdrawDto.withdrawalDate,
+              ':withdrawalDate': withdrawDto.withdrawalDate,
+              ':endDate': withdrawDto.withdrawalDate,
+              ':exitWithdrawTypeDescriptor': exitType,
+              ':notes': withdrawalNotes,
+              ':updatedAt': now,
+              ':updatedBy': context.userId,
+            },
+          },
+        },
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(studentId) },
+            UpdateExpression: 'SET #status = :status, withdrawalDate = :withdrawalDate, updatedAt = :updatedAt',
+            ConditionExpression: 'attribute_exists(entityKey)',
+            ExpressionAttributeNames: { '#status': 'status' },
+            ExpressionAttributeValues: { ':status': 'withdrawn', ':withdrawalDate': withdrawDto.withdrawalDate, ':updatedAt': now },
+          },
+        },
+      ], [exitAuditEvent(schoolId, academicYearId, studentId, 'STUDENT_WITHDRAWN', enrollment, {
+        status: 'withdrawn', exitWithdrawDate: withdrawDto.withdrawalDate, exitWithdrawTypeDescriptor: exitType,
+      }, withdrawDto.reason)]);
+    } catch (err: unknown) {
+      throw exitConflict(err) ?? err;
+    }
+    const updatedEnrollment: Enrollment = {
+      ...enrollment, status: 'withdrawn', exitWithdrawDate: withdrawDto.withdrawalDate, withdrawalDate: withdrawDto.withdrawalDate,
+      endDate: withdrawDto.withdrawalDate, exitWithdrawTypeDescriptor: exitType, notes: withdrawalNotes, updatedAt: now, updatedBy: context.userId,
     };
-
-    // Update enrollment
-    const updatedEnrollment = await this.dynamoDBClient.updateItem<Enrollment>(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId),
-      withdrawUpdateExpr,
-      withdrawValues,
-      undefined,
-      { '#status': 'status' }
-    );
-
-    // Update student status
-    await this.dynamoDBClient.updateItem(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.student(studentId),
-      'SET #status = :status, withdrawalDate = :withdrawalDate, updatedAt = :updatedAt',
-      {
-        ':status': 'withdrawn',
-        ':withdrawalDate': withdrawDto.withdrawalDate,
-        ':updatedAt': now,
-      },
-      undefined,
-      { '#status': 'status' }
-    );
     await this.scheduleAccessExpiry(client, context.tenantId, studentId, schoolId, 'withdrawn', withdrawDto.withdrawalDate);
 
     // Cascade deactivation to section enrollments (best-effort)
@@ -1109,8 +1147,9 @@ export class EnrollmentService {
     const accessMoves = (await flag('academics', 'guardianAccessLifecycle')) === 'on'
       ? await this.transferAccessMoves(client, context.tenantId, studentId, schoolId, transferData.toSchoolId)
       : [];
+    const exitType = await checkedExitType('enrollment.transfer', transferDto.exitWithdrawTypeDescriptor, 'Transferred');
     try {
-      await this.dynamoDBClient.transactWrite(client, [
+      await this.auditService().commit(client, context, [
         {
           Update: {
             TableName: table,
@@ -1124,7 +1163,7 @@ export class EnrollmentService {
               ':current': currentEnrollment.status,
               ':endDate': transferData.effectiveDate,
               ':exitWithdrawDate': transferData.effectiveDate,
-              ':exitWithdrawTypeDescriptor': 'Transferred',
+              ':exitWithdrawTypeDescriptor': exitType,
               ':withdrawalDate': transferData.effectiveDate,
               ':notes': `Transferred to school ${transferData.toSchoolId}. Reason: ${transferData.reason || 'N/A'}`,
               ':updatedAt': now,
@@ -1150,7 +1189,9 @@ export class EnrollmentService {
           },
         },
         ...accessMoves,
-      ]);
+      ], [exitAuditEvent(schoolId, academicYearId, studentId, 'STUDENT_TRANSFERRED_OUT', currentEnrollment, {
+        status: 'transferred', exitWithdrawDate: transferData.effectiveDate, exitWithdrawTypeDescriptor: exitType, toSchoolId: transferData.toSchoolId,
+      }, transferData.reason)]);
     } catch (err: unknown) {
       const cancelled = err as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
       if (cancelled?.name === 'TransactionCanceledException') {
@@ -1320,6 +1361,7 @@ export class EnrollmentService {
     academicYearId: string,
     studentId: string,
     context: RequestContext,
+    body: MarkNoShowDto = {},
   ): Promise<EnrollmentResponseDto> {
     this.logger.debug(`markNoShow: entry, schoolId=${schoolId}, yearId=${academicYearId}, studentId=${studentId}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -1338,27 +1380,35 @@ export class EnrollmentService {
 
     const now = new Date().toISOString();
     const today = now.split('T')[0];
+    const exitType = await checkedExitType('enrollment.noShow', body.exitWithdrawTypeDescriptor, 'No show');
+    const notes = body.notes?.trim() ? `Marked as no-show — student never attended. ${body.notes.trim()}` : 'Marked as no-show — student never attended';
 
-    const updated = await this.dynamoDBClient.updateItem<Enrollment>(
-      client, context.tenantId, sk,
-      'SET #status = :status, exitWithdrawDate = :exitDate, exitWithdrawTypeDescriptor = :exitType, ' +
-      'withdrawalDate = :withdrawalDate, notes = :notes, endDate = :endDate, ' +
-      'updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc',
-      {
-        ':status': 'withdrawn',
-        ':exitDate': today,
-        ':exitType': 'No show',
-        ':withdrawalDate': today,
-        ':notes': 'Marked as no-show — student never attended',
-        ':endDate': today,
-        ':updatedAt': now,
-        ':updatedBy': context.userId,
-        ':inc': 1,
-        ':currentVersion': enrollment.version,
-      },
-      '#version = :currentVersion',
-      { '#status': 'status', '#version': 'version' },
-    );
+    try {
+      await this.auditService().commit(client, context, [{
+        Update: {
+          TableName: this.dynamoDBClient.getTableName(),
+          Key: { tenantId: context.tenantId, entityKey: sk },
+          UpdateExpression:
+            'SET #status = :status, exitWithdrawDate = :exitDate, exitWithdrawTypeDescriptor = :exitType, ' +
+            'withdrawalDate = :withdrawalDate, notes = :notes, endDate = :endDate, ' +
+            'updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc',
+          ConditionExpression: '#version = :currentVersion',
+          ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
+          ExpressionAttributeValues: {
+            ':status': 'withdrawn', ':exitDate': today, ':exitType': exitType, ':withdrawalDate': today, ':notes': notes,
+            ':endDate': today, ':updatedAt': now, ':updatedBy': context.userId, ':inc': 1, ':currentVersion': enrollment.version,
+          },
+        },
+      }], [exitAuditEvent(schoolId, academicYearId, studentId, 'STUDENT_NO_SHOW', enrollment, {
+        status: 'withdrawn', exitWithdrawDate: today, exitWithdrawTypeDescriptor: exitType,
+      }, body.notes?.trim() || undefined)]);
+    } catch (err: unknown) {
+      throw exitConflict(err) ?? err;
+    }
+    const updated: Enrollment = {
+      ...enrollment, status: 'withdrawn', exitWithdrawDate: today, exitWithdrawTypeDescriptor: exitType, withdrawalDate: today,
+      notes, endDate: today, updatedAt: now, updatedBy: context.userId, version: (enrollment.version ?? 0) + 1,
+    };
 
     await this.cascadeDeactivateSectionEnrollments(
       client, context.tenantId, studentId, academicYearId, 'No-show withdrawal', context.userId,
@@ -1369,7 +1419,7 @@ export class EnrollmentService {
     // Audit trail
     this.appendAuditEntry(
       client, context.tenantId, sk, 'NO_SHOW',
-      { exitWithdrawDate: today, exitWithdrawTypeDescriptor: 'No show' },
+      { exitWithdrawDate: today, exitWithdrawTypeDescriptor: exitType },
       context,
     ).catch(() => {});
 

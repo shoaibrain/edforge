@@ -35,6 +35,9 @@ Consumers on `^0.112.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-5.B09, POL-A1 recommended default: needs sign-off)
 - `schemas/academics/course-section.schema`: `sectionRollNumbersSchema`, `sectionRollNumbersResponseSchema` and `ROLL_NUMBER_MAX_LENGTH` for `PUT /academics/sections/:id/roll-numbers`, and `studentSectionResponseSchema.rollNumber`.
 
+### Added (ACAD-5.B11)
+- `schemas/enrollment/enrollment.schema`: `transferStudentSchema.exitWithdrawTypeDescriptor` (optional) and `markNoShowSchema` (`exitWithdrawTypeDescriptor?`, `notes?`) for the no-show body.
+
 ## [0.112.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.111.0` must bump: a caret on 0.x does not cross minors.

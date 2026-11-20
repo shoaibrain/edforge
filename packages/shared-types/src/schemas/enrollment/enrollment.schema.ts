@@ -586,12 +586,31 @@ export const transferStudentSchema = z.object({
   newSchoolId: z.string().uuid(),
   effectiveDate: dateSchema,
   transferReason: z.string().max(500).optional(),
+  /**
+   * ACAD-5.B11 (#1262.1) — the exit type on the source association, a code,
+   * alias or URI from the ExitWithdrawTypeDescriptor catalog. Defaults to a
+   * transfer; `transferReason` is its note.
+   */
+  exitWithdrawTypeDescriptor: z.string().min(1).max(100).optional(),
   notes: z.string().max(2000).optional(),
   newGradeLevel: z.string().max(10).optional(),
   sendRecords: z.boolean().default(true),
 });
 
 export type TransferStudentDto = z.infer<typeof transferStudentSchema>;
+
+/**
+ * ACAD-5.B11 (#1262.1) — `POST …/students/:studentId/no-show` takes an
+ * optional body: an exit type from the ExitWithdrawTypeDescriptor catalog
+ * (code, alias or URI) and a note. Without one the association records the
+ * existing "No show" marker.
+ */
+export const markNoShowSchema = z.object({
+  exitWithdrawTypeDescriptor: z.string().min(1).max(100).optional(),
+  notes: z.string().max(500).optional(),
+});
+
+export type MarkNoShowDto = z.infer<typeof markNoShowSchema>;
 
 // ============================================
 // Enrollment Summary Schema
