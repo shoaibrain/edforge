@@ -1612,7 +1612,9 @@ export class AttendanceService {
   /**
    * Get students below an attendance-rate threshold (default: the school
    * policy's `atRiskThresholdPct`). Rates follow the school's counting policy
-   * (ACAD-1.B10); enrollments and each date are read in full.
+   * (ACAD-1.B10); enrollments and each date are read in full. Every breaching
+   * student is returned, worst first, a page at a time (ACAD-1.B11); the
+   * default first page is today's top 20.
    */
   async getAttendanceAlerts(
     schoolId: string,
@@ -1621,6 +1623,7 @@ export class AttendanceService {
     startDate: string,
     endDate: string,
     context: RequestContext,
+    page: { limit: number; offset: number } = { limit: 20, offset: 0 },
   ): Promise<{
     alerts: Array<{
       studentId: string;
@@ -1632,6 +1635,8 @@ export class AttendanceService {
       trend: 'improving' | 'declining' | 'stable';
     }>;
     totalAtRiskCount: number;
+    hasMore: boolean;
+    lastEvaluatedKey?: string;
     partial?: true;
   }> {
     this.logger.debug(`getAttendanceAlerts: entry, schoolId=${schoolId}, academicYearId=${academicYearId}, threshold=${threshold ?? 'policy'}, startDate=${startDate}, endDate=${endDate}`);
@@ -1641,7 +1646,7 @@ export class AttendanceService {
       this.yearEnrollments(client, schoolId, academicYearId, context),
     ]);
     const limit = threshold ?? policy.atRiskThresholdPct;
-    if (grades.size === 0) return { alerts: [], totalAtRiskCount: 0 };
+    if (grades.size === 0) return { alerts: [], totalAtRiskCount: 0, hasMore: false };
 
     const dates = enumerateDatesUTC(startDate, endDate);
     const { byStudent, partial } = await this.schoolDayRecords(client, schoolId, dates, new Set(grades.keys()), context);
@@ -1655,8 +1660,9 @@ export class AttendanceService {
         breaching.push({ studentId, attendanceRate: stats.rate, totalDays: recs.length, absentDays: stats.absent, records: recs });
       }
     }
-    breaching.sort((a, b) => a.attendanceRate - b.attendanceRate);
-    const top = breaching.slice(0, 20);
+    breaching.sort((a, b) => a.attendanceRate - b.attendanceRate || a.studentId.localeCompare(b.studentId));
+    const top = breaching.slice(page.offset, page.offset + page.limit);
+    const next = page.offset + top.length;
     const names = await this.resolveStudentNames(client, context.tenantId, top.map(b => b.studentId));
     const alerts = top.map((b) => ({
       studentId: b.studentId,
@@ -1669,7 +1675,13 @@ export class AttendanceService {
     }));
 
     this.logger.debug(`getAttendanceAlerts: days=${dates.length}, breaching=${breaching.length}, returning=${alerts.length}, partial=${partial}`);
-    return { alerts, totalAtRiskCount: breaching.length, ...(partial && { partial: true as const }) };
+    return {
+      alerts,
+      totalAtRiskCount: breaching.length,
+      hasMore: next < breaching.length,
+      ...(next < breaching.length && { lastEvaluatedKey: encodeKey({ offset: next }) }),
+      ...(partial && { partial: true as const }),
+    };
   }
 
   /**
@@ -1931,7 +1943,7 @@ export class AttendanceService {
       this.getAttendanceAlerts(schoolId, academicYearId, undefined, ninetyDaysAgoStr, date, context)
         .catch(error => {
           this.logger.warn(`Failed to compute at-risk students: ${error}`);
-          return { alerts: [] as any[], totalAtRiskCount: 0 };
+          return { alerts: [] as any[], totalAtRiskCount: 0, hasMore: false };
         }),
     ]);
 

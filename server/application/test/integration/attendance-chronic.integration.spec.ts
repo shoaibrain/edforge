@@ -116,3 +116,101 @@ describe('attendance policy rates and the chronic list (DynamoDB Local, ACAD-1.B
     expect(alerts.map(a => a.studentId)).not.toContain(student(511));
   });
 });
+
+describe('attendance alerts return every student under the threshold (DynamoDB Local, ACAD-1.B11)', () => {
+  const table = uniqueTableName('attendance-alerts');
+  const raw = localDynamoDB();
+  const client = documentClient(raw);
+  const tenantId = randomUUID();
+  const schoolId = randomUUID();
+  const year = randomUUID();
+  const oldTable = process.env.TABLE_NAME;
+  const dates = Array.from({ length: 10 }, (_, i) => `2026-10-${String(i + 1).padStart(2, '0')}`);
+  const student = (i: number) => `pupil-${String(i).padStart(3, '0')}`;
+  const ctx = (userId: string) => ({ tenantId, userId, email: '', role: 'TenantAdmin', jwtToken: '' });
+
+  // 30 students under 90% (absent on 2–6 of 10 days; 6 at each level), 20 at 100%.
+  const absences = (i: number) => (i < 30 ? 2 + (i % 5) : 0);
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < 50; i++) {
+    rows.push({
+      tenantId, entityKey: `ENROLLMENT#${student(i)}#${year}`, entityType: 'ENROLLMENT', studentId: student(i), schoolId,
+      academicYearId: year, status: 'enrolled', gradeLevel: i < 25 ? '6' : '7',
+      gsi1pk: GSIKeyBuilder.schoolScope(tenantId, schoolId), gsi1sk: `ENROLLMENT#${year}#${student(i)}`,
+    });
+    dates.forEach((date, d) => rows.push({
+      tenantId, entityKey: `SCH_ATTEND#${date}#${student(i)}`, studentId: student(i), schoolId, date,
+      status: d < absences(i) ? 'absent' : 'present',
+      gsi3pk: GSIKeyBuilder.attendanceDate(tenantId, schoolId, date), gsi3sk: `SCH_ATTEND#${student(i)}`,
+    }));
+  }
+  // A second enrollment row for the same student must not count them twice.
+  rows.push({ ...rows[0], entityKey: `ENROLLMENT#${student(0)}#${year}#again`, gsi1sk: `ENROLLMENT#${year}#${student(0)}#again` });
+
+  function service(scope: { type: string; studentIds?: string[] }) {
+    const ddb = new DynamoDBClientService();
+    jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
+    const dataScope = {
+      resolveScope: async () => ({ schoolId, ...scope }),
+      filterByStudentScope: (s: typeof scope, items: Array<{ studentId: string }>) =>
+        s.type === 'school' ? items : items.filter(e => s.studentIds?.includes(e.studentId)),
+    };
+    return new AttendanceService(ddb, {} as never, {} as never, dataScope as never);
+  }
+
+  beforeAll(async () => {
+    await createCoreTable(raw, table);
+    process.env.TABLE_NAME = table;
+    for (let i = 0; i < rows.length; i += 25) {
+      await client.send(new BatchWriteCommand({ RequestItems: { [table]: rows.slice(i, i + 25).map(Item => ({ PutRequest: { Item } })) } }));
+    }
+  }, 120_000);
+
+  afterAll(async () => {
+    process.env.TABLE_NAME = oldTable;
+    await deleteCoreTable(raw, table);
+    raw.destroy();
+  });
+
+  async function everyPage(svc: AttendanceService, limit: number, userId: string) {
+    const pages = [];
+    let offset = 0;
+    for (;;) {
+      const page = await svc.getAttendanceAlerts(schoolId, year, undefined, dates[0], dates[9], ctx(userId), { limit, offset });
+      pages.push(page);
+      if (!page.hasMore) break;
+      offset = decodeOffset(page.lastEvaluatedKey, 'offset');
+    }
+    return pages;
+  }
+
+  it('the default page is the worst 20 with the full total, and later pages reach everyone once', async () => {
+    const pages = await everyPage(service({ type: 'school' }), 20, 'alerts-paged');
+    expect(pages.map(p => p.alerts.length)).toEqual([20, 10]);
+    expect(pages.every(p => p.totalAtRiskCount === 30)).toBe(true);
+    const ids = pages.flatMap(p => p.alerts.map(a => a.studentId));
+    expect(new Set(ids).size).toBe(30);
+    const rates = pages.flatMap(p => p.alerts.map(a => a.attendanceRate));
+    expect(rates).toEqual([...rates].sort((a, b) => a - b));
+    expect(pages[1].lastEvaluatedKey).toBeUndefined();
+  });
+
+  it('small pages walk the same list in the same order', async () => {
+    const svc = service({ type: 'school' });
+    const big = (await everyPage(svc, 200, 'alerts-big')).flatMap(p => p.alerts.map(a => a.studentId));
+    const small = (await everyPage(svc, 7, 'alerts-small')).flatMap(p => p.alerts.map(a => a.studentId));
+    expect(small).toEqual(big);
+  });
+
+  it('a page past the end is empty and keeps the total', async () => {
+    const page = await service({ type: 'school' }).getAttendanceAlerts(schoolId, year, undefined, dates[0], dates[9], ctx('alerts-end'), { limit: 20, offset: 60 });
+    expect(page).toMatchObject({ alerts: [], totalAtRiskCount: 30, hasMore: false });
+  });
+
+  it('a teacher pages only the students in their classrooms', async () => {
+    const studentIds = [student(1), student(2), student(40)];
+    const pages = await everyPage(service({ type: 'section', studentIds }), 1, 'alerts-teacher');
+    expect(pages.flatMap(p => p.alerts.map(a => a.studentId)).sort()).toEqual([student(1), student(2)]);
+    expect(pages[0].totalAtRiskCount).toBe(2);
+  });
+});
