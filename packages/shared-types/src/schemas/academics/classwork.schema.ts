@@ -72,6 +72,8 @@ export const classworkItemResponseSchema = z.object({
   publishedAt: isoDateSchema.optional(),
   scheduledAt: isoDateSchema.optional(),
   attachments: z.array(classworkAttachmentSchema).optional(),
+  /** ACAD-8.B05 — the GradebookEntry's learning standards (ids of the school's catalogue). */
+  learningStandardIds: z.array(z.string().uuid()).optional(),
   createdAt: isoDateSchema,
   updatedAt: isoDateSchema,
   createdBy: z.string(),
@@ -121,6 +123,7 @@ export const createClassworkItemSchema = z.object({
   possiblePoints: z.number().min(0).max(10000).optional(),
   dueDate: dateSchema.optional(),
   status: classworkItemStatusSchema.default('draft'),
+  learningStandardIds: z.array(z.string().uuid()).max(20).optional(),
 });
 export type CreateClassworkItemDto = z.infer<typeof createClassworkItemSchema>;
 
@@ -139,6 +142,7 @@ export const updateClassworkItemSchema = z.object({
   dueDate: dateSchema.nullable().optional(),
   status: classworkItemStatusSchema.optional(),
   sortOrder: z.number().int().min(0).optional(),
+  learningStandardIds: z.array(z.string().uuid()).max(20).nullable().optional(),
 });
 export type UpdateClassworkItemDto = z.infer<typeof updateClassworkItemSchema>;
 

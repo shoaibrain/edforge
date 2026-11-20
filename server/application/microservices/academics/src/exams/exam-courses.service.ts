@@ -19,6 +19,7 @@ import {
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
+import { StandardAlignmentService } from '../standards/standard-alignment.service';
 import {
   ExamCourse,
   createExamCourseEntity,
@@ -46,6 +47,7 @@ export class ExamCoursesService {
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly eventsService: AcademicsEventsService,
+    private readonly alignment: StandardAlignmentService,
   ) {}
 
   // ============================================================================
@@ -134,6 +136,7 @@ export class ExamCoursesService {
       });
     }
 
+    await this.alignment.check(client, dto.schoolId, dto.learningStandardIds, context, { field: 'learningStandardIds', route: 'exam-courses.create' });
     const now = new Date().toISOString();
     const examCourseId = uuid();
 
@@ -148,6 +151,7 @@ export class ExamCoursesService {
       passingMarks,
       creditHours: dto.creditHours,
       components: dto.components,
+      ...(dto.learningStandardIds?.length && { learningStandardIds: [...new Set(dto.learningStandardIds)] }),
       createdAt: now,
       createdBy: context.userId,
       updatedAt: now,
@@ -284,6 +288,11 @@ export class ExamCoursesService {
       ':currentVersion': existing.version,
     };
 
+    await this.alignment.check(client, existing.schoolId, dto.learningStandardIds, context, { field: 'learningStandardIds', route: 'exam-courses.update' });
+    if (dto.learningStandardIds !== undefined) {
+      updateParts.push('learningStandardIds = :learningStandardIds');
+      expressionValues[':learningStandardIds'] = [...new Set(dto.learningStandardIds)];
+    }
     const fields: Array<keyof UpdateExamCourseDto> = ['maxMarks', 'passingMarks', 'creditHours'];
     for (const f of fields) {
       const v = dto[f];

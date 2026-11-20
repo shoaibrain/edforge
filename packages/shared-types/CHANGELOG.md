@@ -23,6 +23,10 @@ Consumers on `^0.115.0` must bump: a caret on 0.x does not cross minors.
 - `schemas/academics/course.schema`: optional `learningStandardIds` (uuid[], up to 100) on course create, PATCH (via the partial) and the response (Ed-Fi CourseLearningStandard).
 - `schemas/academics/learning-standard.schema`: `courseStandardsMigrationSchema`, `courseStandardsMigrationResponseSchema` for `POST /academics/courses/standards/migrate`.
 
+### Added (ACAD-8.B05)
+- `schemas/academics/classwork.schema`: optional `learningStandardIds` on classwork item create (up to 20), update (nullable) and the response (the GradebookEntry's alignment).
+- `schemas/academics/exam-course.schema`: optional `learningStandardIds` on exam-course create, update (up to 50) and the response.
+
 ## [0.115.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.114.0` must bump: a caret on 0.x does not cross minors.

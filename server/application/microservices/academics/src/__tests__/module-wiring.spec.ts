@@ -30,6 +30,8 @@
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { StandardsModule } from '../standards/standards.module';
 import { CoursesService } from '../courses/courses.service';
+import { ExamCoursesService } from '../exams/exam-courses.service';
+import { ClassworkService } from '../classwork/classwork.service';
 import { ContentStandardsService } from '../standards/content-standards.service';
 import { ContentStandardsController } from '../standards/content-standards.controller';
 import { LearningStandardsService } from '../standards/learning-standards.service';
@@ -519,6 +521,13 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(Reflect.getMetadata('design:paramtypes', StandardAlignmentService)).toEqual([DynamoDBClientService]);
       expect(getModuleProviders(CoursesModule)).toContain(StandardAlignmentService);
       expect(Reflect.getMetadata('design:paramtypes', CoursesService)).toContain(StandardAlignmentService);
+    });
+
+    it('ClassworkModule and ExamsModule provide the alignment check their services inject (ACAD-8.B05)', () => {
+      expect(getModuleProviders(ClassworkModule)).toContain(StandardAlignmentService);
+      expect(getModuleProviders(ExamsModule)).toContain(StandardAlignmentService);
+      expect(Reflect.getMetadata('design:paramtypes', ClassworkService)).toContain(StandardAlignmentService);
+      expect(Reflect.getMetadata('design:paramtypes', ExamCoursesService)).toContain(StandardAlignmentService);
     });
   });
 });

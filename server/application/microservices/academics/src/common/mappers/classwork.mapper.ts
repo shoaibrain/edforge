@@ -31,6 +31,7 @@ export interface ClassworkItemResponseDto {
     fileUrl: string;
     fileSize?: number;
   }[];
+  learningStandardIds?: string[];
   createdAt: string;
   updatedAt: string;
   createdBy: string;
@@ -72,6 +73,7 @@ export function classworkItemEntityToDto(entity: ClassworkItem): ClassworkItemRe
     publishedAt: entity.publishedAt,
     scheduledAt: entity.scheduledAt,
     attachments: entity.attachments,
+    ...(entity.learningStandardIds?.length && { learningStandardIds: entity.learningStandardIds }),
     createdAt: entity.createdAt,
     updatedAt: entity.updatedAt,
     createdBy: entity.createdBy,
