@@ -241,6 +241,10 @@ describe('deriveLetterForPercentage', () => {
     expect(deriveLetterForPercentage(90, PABSON_LETTERS).letter).toBe('A+');
   });
 
+  it('rounds once before the lookup: 89.995% is A+, not the lowest band', () => {
+    expect(deriveLetterForPercentage(89.995, PABSON_LETTERS).letter).toBe('A+');
+  });
+
   it('finds A for 89% (boundary)', () => {
     expect(deriveLetterForPercentage(89, PABSON_LETTERS).letter).toBe('A');
   });

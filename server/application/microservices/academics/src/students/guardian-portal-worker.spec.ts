@@ -45,7 +45,7 @@ describe('guardian portal provisioning worker (CORE-5.B08)', () => {
   it('a new account: one transaction links it (invited), writes the link row, conditioned on the version read', async () => {
     const { provisioner, ddb, jobs, identity, jobClient } = build();
     await expect(provisioner.handle(item())).resolves.toBe('invited');
-    expect(jobs.authorise).toHaveBeenCalledWith(JOB, { scope: 'guardian:provision', schoolId: 'school-1', roles: [] });
+    expect(jobs.authorise).toHaveBeenCalledWith(JOB, { scope: 'guardian:provision', schoolId: 'school-1', roles: ['Principal'] });
     expect(identity.provisionGuardianPortal).toHaveBeenCalledWith({
       version: 1, command: 'provisionGuardianPortal', job: JOB,
       input: { schoolId: 'school-1', studentId: 's1', guardianId: G1, email: 'pat@example.test', firstName: 'Pat', lastName: 'Rai' },
