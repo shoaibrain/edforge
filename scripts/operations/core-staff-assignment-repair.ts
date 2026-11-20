@@ -71,7 +71,12 @@ export interface RepairPlan {
   review?: 'primary-ambiguous';
 }
 
-const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+// DynamoDB returns map keys sorted, so compare with sorted keys or a converged row re-plans forever.
+const canonical = (v: unknown): unknown =>
+  Array.isArray(v) ? v.map(canonical)
+    : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical((v as Record<string, unknown>)[k])]))
+      : v;
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
 
 /** Pure: what one staff member needs. Empty when its rows and embedded copy already agree. */
 export function planRepair(tenantId: string, state: StaffState, now: Date = new Date(), newId: () => string = randomUUID): RepairPlan {
