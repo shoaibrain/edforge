@@ -17,12 +17,14 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { assertSectionOpen } from '../common/section-state';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { decodeKey, encodeKey, flag, forEachQueryPage, gsiItemKey, gsiKeyNames, queryEveryPage, queryMatches, type DynamoKey } from '@app/common-utils';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { GradingPolicyService } from './grading-policy.service';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 import {
   Grade,
   AssignmentGrade,
@@ -132,6 +134,7 @@ export class GradesService {
     private readonly eventsService: AcademicsEventsService,
     private readonly gradingPolicyService: GradingPolicyService,
     private readonly dataScopeService: DataScopeService,
+    private readonly audit: AcademicAuditService,
   ) {}
 
   /**
@@ -790,6 +793,88 @@ export class GradesService {
     bustGradeOverviewCache(schoolId);
 
     return { finalized, alreadyFinalized, errors };
+  }
+
+  /**
+   * ACAD-4.B04 (#1252.4): reopen a classroom's finalized grades for a term.
+   * Reads every grade of the classroom in the term (all pages, as finalize
+   * does) and clears `isFinal` on each finalized one, with its academic audit
+   * row in the same transaction (ADR-07). A grade changed since it was read
+   * is reported in `errors` and left as it is. Lifts the 4.B07 term lock.
+   */
+  async bulkUnfinalizeGrades(
+    sectionId: string,
+    termId: string,
+    schoolId: string,
+    context: RequestContext,
+    reason?: string,
+  ): Promise<{ unfinalized: number; notFinal: number; errors: Array<{ studentId: string; courseId: string; error: string }> }> {
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    if (!this.dataScopeService.isSectionInScope(scope, sectionId)) {
+      throw new ForbiddenException('You do not have access to reopen grades for this section');
+    }
+    await assertSectionOpen(this.dynamoDBClient, context, schoolId, sectionId, 'grades.unfinalizeBulk');
+
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const grades = await this.sectionTermGrades(client, context.tenantId, schoolId, sectionId, termId);
+    const table = this.dynamoDBClient.getTableName();
+    let unfinalized = 0;
+    let notFinal = 0;
+    const errors: Array<{ studentId: string; courseId: string; error: string }> = [];
+
+    for (const grade of grades) {
+      if (!grade.isFinal) {
+        notFinal++;
+        continue;
+      }
+      const entityKey = EntityKeyBuilder.grade(grade.studentId, grade.courseId, grade.termId);
+      const now = new Date().toISOString();
+      try {
+        await this.audit.commit(client, context, [{
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey },
+            UpdateExpression: 'SET isFinal = :false, updatedAt = :now, updatedBy = :by, version = if_not_exists(version, :zero) + :one REMOVE publishedAt',
+            ConditionExpression: grade.version === undefined ? 'isFinal = :true AND attribute_not_exists(version)' : 'isFinal = :true AND version = :version',
+            ExpressionAttributeValues: {
+              ':false': false, ':true': true, ':now': now, ':by': context.userId, ':zero': 0, ':one': 1,
+              ...(grade.version !== undefined && { ':version': grade.version }),
+            },
+          },
+        }], [{
+          schoolId,
+          action: 'GRADE_UNFINALIZED',
+          target: { type: 'Grade', id: entityKey },
+          before: { isFinal: true, ...(grade.publishedAt && { publishedAt: grade.publishedAt }) },
+          after: { isFinal: false },
+          ...(reason && { reason }),
+        }]);
+        unfinalized++;
+      } catch (err) {
+        const cancelled = err as { name?: string; message?: string };
+        errors.push({
+          studentId: grade.studentId,
+          courseId: grade.courseId,
+          error: cancelled.name === 'TransactionCanceledException' ? 'The grade changed since it was read; retry.' : cancelled.message ?? 'Unfinalize failed',
+        });
+      }
+    }
+
+    this.logger.log(`Bulk unfinalize: ${unfinalized} reopened, ${notFinal} not final, ${errors.length} errors for section ${sectionId} term ${termId}`);
+    bustGradeOverviewCache(schoolId);
+    return { unfinalized, notFinal, errors };
+  }
+
+  /** Every stored grade of a classroom in a term, all pages. */
+  private sectionTermGrades(client: DynamoDBDocumentClient, tenantId: string, schoolId: string, sectionId: string, termId: string): Promise<Grade[]> {
+    return queryEveryPage<Grade>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<Grade>(
+        client, 'GSI1', GSIKeyBuilder.schoolScope(tenantId, schoolId), 'GRADE#', 'begins_with',
+        'sectionId = :section AND termId = :term', { ':section': sectionId, ':term': termId },
+        undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
   }
 
   // ============================================

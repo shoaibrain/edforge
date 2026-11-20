@@ -6,9 +6,9 @@
  * permissions (PermissionGuard) based on the user's role at the target school.
  */
 
-import { bulkFinalizeParamsSchema, bulkRecordGradeSchema, recordAssignmentGradeSchema } from '@aibrains/shared-types';
+import { bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkUnfinalizeParamsSchema, recordAssignmentGradeSchema, type BulkUnfinalizeResponseDto } from '@aibrains/shared-types';
 import { StrictBody } from '../common/dto/strict-body';
-import { BulkFinalizeGradesDtoZ, BulkRecordGradeDtoZ, RecordAssignmentGradeDtoZ } from '../common/dto/zod-dtos';
+import { BulkFinalizeGradesDtoZ, BulkRecordGradeDtoZ, BulkUnfinalizeGradesDtoZ, RecordAssignmentGradeDtoZ } from '../common/dto/zod-dtos';
 import {
   Controller,
   Get,
@@ -181,6 +181,27 @@ export class GradesController {
       body.schoolId,
       context,
     );
+  }
+
+  /**
+   * Reopen a classroom's finalized grades for a term (ACAD-4.B04), audited
+   * POST /academics/grades/unfinalize/bulk
+   */
+  @Post('unfinalize/bulk')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'grades', action: 'edit' })
+  @StrictBody(bulkUnfinalizeParamsSchema, 'grades.unfinalizeBulk')
+  async bulkUnfinalizeGrades(
+    @Body() body: BulkUnfinalizeGradesDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<BulkUnfinalizeResponseDto> {
+    this.logger.log(`POST /academics/grades/unfinalize/bulk — sectionId=${body.sectionId} termId=${body.termId} schoolId=${body.schoolId}`);
+    if (!body.sectionId || !body.termId || !body.schoolId) {
+      throw new BadRequestException('sectionId, termId, and schoolId are required');
+    }
+    const context = this.buildContext(tenant, req);
+    return this.gradesService.bulkUnfinalizeGrades(body.sectionId, body.termId, body.schoolId, context, body.reason);
   }
 
   /**

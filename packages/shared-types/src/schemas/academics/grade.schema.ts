@@ -636,6 +636,23 @@ export const bulkFinalizeResponseSchema = z.object({
 });
 export type BulkFinalizeResponseDto = z.infer<typeof bulkFinalizeResponseSchema>;
 
+/** ACAD-4.B04 (#1252.4): reopen a classroom's finalized term grades. */
+export const bulkUnfinalizeParamsSchema = bulkFinalizeParamsSchema.extend({
+  reason: z.string().trim().min(1).max(500).optional(),
+});
+export type BulkUnfinalizeParamsDto = z.infer<typeof bulkUnfinalizeParamsSchema>;
+
+export const bulkUnfinalizeResponseSchema = z.object({
+  unfinalized: z.number(),
+  notFinal: z.number(),
+  errors: z.array(z.object({
+    studentId: z.string(),
+    courseId: z.string(),
+    error: z.string(),
+  })),
+});
+export type BulkUnfinalizeResponseDto = z.infer<typeof bulkUnfinalizeResponseSchema>;
+
 // ============================================
 // Section Gradebook Response Schema
 // ============================================

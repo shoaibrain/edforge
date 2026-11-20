@@ -6,7 +6,7 @@
  */
 import type { ZodTypeAny } from 'zod';
 import {
-  bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkSectionAttendanceSchema, createClassworkItemSchema,
+  bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkUnfinalizeParamsSchema, bulkSectionAttendanceSchema, createClassworkItemSchema,
   checkSectionRequestSchema, closeSectionSchema, createClassworkTopicSchema, dropStudentFromSectionSchema, createCourseSchema, createGradingPolicySchema, createSectionSchema, recordAssignmentGradeSchema,
   reorderClassworkItemsSchema, updateClassworkItemSchema, updateClassworkTopicSchema, updateCourseSchema, updateGradingPolicySchema,
   updateSectionAttendanceSchema, updateSectionSchema,
@@ -133,6 +133,14 @@ describe('the UI\'s write bodies pass validation and strict fields (ACAD-1.B07)'
     expect(closeSectionSchema.safeParse(body).success).toBe(true);
     expect(unknownFields(closeSectionSchema, body)).toEqual([]);
     expect(closeSectionSchema.parse({ reason: 'merged' }).endRemaining).toBe(true);
+  });
+
+  it('bulk unfinalize takes the finalize body, with an optional reason (ACAD-4.B04; no UI caller yet)', () => {
+    for (const body of [{ sectionId: SECTION, termId: 'term-1', schoolId: SCHOOL }, { sectionId: SECTION, termId: 'term-1', schoolId: SCHOOL, reason: 'Wrong marks' }]) {
+      expect(bulkUnfinalizeParamsSchema.safeParse(body).success).toBe(true);
+      expect(unknownFields(bulkUnfinalizeParamsSchema, body)).toEqual([]);
+    }
+    expect(unknownFields(bulkUnfinalizeParamsSchema, { sectionId: SECTION, termId: 'term-1', schoolId: SCHOOL, studentIds: [STUDENT] })).toEqual(['studentIds']);
   });
 
   it('an immutable or unknown course field is reported', () => {
