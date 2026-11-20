@@ -364,12 +364,38 @@ export const sectionBatchEnrollResponseSchema = z.object({
 });
 export type SectionBatchEnrollResponseDto = z.infer<typeof sectionBatchEnrollResponseSchema>;
 
+/**
+ * ACAD-5.B09 (#1260.1, POL-A1 recommended default) — roll numbers on the
+ * classroom's StudentSectionAssociations, set in bulk:
+ * `PUT /academics/sections/:id/roll-numbers?schoolId=`. A roll is a
+ * school-local label, unique among the classroom's current students; `null`
+ * clears one. A move or drop ends the association with its roll, so the
+ * printed roll stays readable on the ended row.
+ */
+export const ROLL_NUMBER_MAX_LENGTH = 10;
+export const sectionRollNumbersSchema = z.object({
+  items: z.array(z.object({
+    studentId: z.string().uuid(),
+    rollNumber: z.string().trim().min(1).max(ROLL_NUMBER_MAX_LENGTH).nullable(),
+  })).min(1).max(99),
+});
+export type SectionRollNumbersDto = z.infer<typeof sectionRollNumbersSchema>;
+
+export const sectionRollNumbersResponseSchema = z.object({
+  sectionId: z.string().uuid(),
+  updated: z.number().int().min(0),
+  items: z.array(z.object({ studentId: z.string().uuid(), rollNumber: z.string().nullable() })),
+});
+export type SectionRollNumbersResponseDto = z.infer<typeof sectionRollNumbersResponseSchema>;
+
 export const studentSectionResponseSchema = z.object({
   studentId: z.string().uuid(),
   studentName: z.string().optional(),
   studentNumber: z.string().optional(),
   currentGradeLevel: z.string().optional(),
   sectionId: z.string().uuid(),
+  /** ACAD-5.B09 — the student's roll number in this classroom (POL-A1). */
+  rollNumber: z.string().optional(),
   enrolledAt: isoDateSchema,
   enrolledBy: z.string().optional(),
   // Enriched section details (resolved from CourseSection entity)

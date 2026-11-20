@@ -345,6 +345,7 @@ export class SectionGradeMismatchQueryDtoZ extends createZodDto(sharedTypes.sect
 export class CloseSectionDtoZ extends createZodDto(sharedTypes.closeSectionSchema) {}
 export class ReopenSectionDtoZ extends createZodDto(sharedTypes.reopenSectionSchema) {}
 export class MoveStudentBetweenSectionsDtoZ extends createZodDto(sharedTypes.moveStudentBetweenSectionsSchema) {}
+export class SectionRollNumbersDtoZ extends createZodDto(sharedTypes.sectionRollNumbersSchema) {}
 export class DropStudentFromSectionDtoZ extends createZodDto(sharedTypes.dropStudentFromSectionSchema) {}
 export class BatchEnrollStudentsInSectionDtoZ extends createZodDto(sharedTypes.batchEnrollStudentsInSectionSchema) {}
 export class SectionIdentifierAvailabilityQueryDtoZ extends createZodDto(sharedTypes.sectionIdentifierAvailabilityQuerySchema) {}

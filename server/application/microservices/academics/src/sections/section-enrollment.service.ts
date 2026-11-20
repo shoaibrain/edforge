@@ -34,6 +34,8 @@ import {
 } from '../common/entities/base.entity';
 import {
   StudentSectionResponseDto,
+  SectionRollNumbersDto,
+  SectionRollNumbersResponseDto,
   SectionRosterResponseDto,
   SectionBatchEnrollResponseDto,
   type SectionEligibleStudentDto,
@@ -664,6 +666,88 @@ export class SectionEnrollmentService {
     return { studentId, fromSectionId: sectionId, toSectionId, effectiveDate };
   }
 
+  /**
+   * ACAD-5.B09 (#1260.1) — set or clear roll numbers on the classroom's
+   * current StudentSectionAssociations in one transaction with one audit
+   * row. Builds the POL-A1 recommended default (the roll lives on the dated
+   * association; which classroom is the register is the school's choice,
+   * POL-A5), staged behind `acadRollNumbers` (default off).
+   */
+  async setRollNumbers(
+    sectionId: string,
+    schoolId: string,
+    dto: SectionRollNumbersDto,
+    context: RequestContext,
+  ): Promise<SectionRollNumbersResponseDto> {
+    if (!['on', 'enforce'].includes((await flag('academics', 'acadRollNumbers')) ?? 'off')) {
+      throw new ConflictException({ code: 'ROLL_NUMBERS_DISABLED', message: 'Roll numbers are not turned on for this tenant (POL-A1)', meta: { flag: 'acadRollNumbers' } });
+    }
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    if (!this.dataScopeService.isSectionInScope(scope, sectionId)) {
+      throw new ForbiddenException({ code: 'SECTION_OUT_OF_SCOPE', message: 'You do not have access to this classroom' });
+    }
+    await this.dataScopeService.checkSectionWrite(schoolId, sectionId, context, 'sections.rollNumbers', scope);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const section = await this.dynamoDBClient.getItem<CourseSection>(client, context.tenantId, EntityKeyBuilder.section(schoolId, sectionId));
+    if (!section) throw new NotFoundException({ code: 'SECTION_NOT_FOUND', message: `Section ${sectionId} not found` });
+    await assertSectionOpen(this.dynamoDBClient, context, schoolId, sectionId, 'sections.rollNumbers', section);
+
+    const ids = dto.items.map((i) => i.studentId);
+    const repeated = ids.filter((id, i) => ids.indexOf(id) !== i);
+    if (repeated.length) {
+      throw new BadRequestException({ code: 'ROLL_NUMBER_STUDENT_REPEATED', message: 'A student appears more than once', meta: { studentIds: [...new Set(repeated)] } });
+    }
+    const members = new Map((await this.activeMembers(client, context, schoolId, sectionId)).map((m) => [m.studentId, m]));
+    const missing = ids.filter((id) => !members.has(id));
+    if (missing.length) {
+      throw new BadRequestException({ code: 'SECTION_STUDENT_NOT_ENROLLED', message: 'These students are not in this classroom', meta: { studentIds: missing } });
+    }
+
+    const next = new Map([...members].map(([id, m]) => [id, m.rollNumber ?? null]));
+    for (const { studentId, rollNumber } of dto.items) next.set(studentId, rollNumber);
+    const holders = new Map<string, string[]>();
+    for (const [id, roll] of next) {
+      if (roll === null) continue;
+      const key = roll.toLowerCase();
+      holders.set(key, [...(holders.get(key) ?? []), id]);
+    }
+    const taken = [...holders].filter(([, holding]) => holding.length > 1).map(([, studentIds]) => ({ rollNumber: next.get(studentIds[0])!, studentIds: studentIds.sort() }));
+    if (taken.length) {
+      throw new ConflictException({ code: 'ROLL_NUMBER_TAKEN', message: 'A roll number would be held by more than one student in this classroom', meta: { taken } });
+    }
+
+    const changed = dto.items.filter(({ studentId, rollNumber }) => (members.get(studentId)!.rollNumber ?? null) !== rollNumber);
+    if (changed.length) {
+      const table = this.dynamoDBClient.getTableName();
+      const now = new Date().toISOString();
+      const items = changed.map(({ studentId, rollNumber }) => ({
+        Update: {
+          TableName: table,
+          Key: { tenantId: context.tenantId, entityKey: sectionEnrollmentKey(schoolId, sectionId, studentId) },
+          UpdateExpression: rollNumber === null ? 'REMOVE rollNumber SET updatedAt = :now' : 'SET rollNumber = :roll, updatedAt = :now',
+          ConditionExpression: 'isActive = :true',
+          ExpressionAttributeValues: { ':true': true, ':now': now, ...(rollNumber !== null && { ':roll': rollNumber }) },
+        },
+      }));
+      try {
+        await this.audit.commit(client, context, items, [{
+          schoolId,
+          action: 'SECTION_ROLL_NUMBERS_SET',
+          target: { type: 'Section', id: sectionId },
+          before: { rollNumbers: Object.fromEntries(changed.map((c) => [c.studentId, members.get(c.studentId)!.rollNumber ?? null])) },
+          after: { rollNumbers: Object.fromEntries(changed.map((c) => [c.studentId, c.rollNumber])) },
+        }]);
+      } catch (error) {
+        if ((error as { name?: string }).name === 'TransactionCanceledException') {
+          throw new ConflictException({ code: 'SECTION_ENROLLMENT_CHANGED', message: 'A student left this classroom meanwhile; read the roster again and retry' });
+        }
+        throw error;
+      }
+    }
+    this.logger.log(`setRollNumbers: sectionId=${sectionId} requested=${dto.items.length} changed=${changed.length}`);
+    return { sectionId, updated: changed.length, items: dto.items.map(({ studentId, rollNumber }) => ({ studentId, rollNumber })) };
+  }
+
   /** A classroom's active memberships, across every page. */
   activeMembers(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
@@ -856,6 +940,7 @@ export class SectionEnrollmentService {
 
     const students: StudentSectionResponseDto[] = result.items.map(e => ({
       studentId: e.studentId,
+      ...(e.rollNumber && { rollNumber: e.rollNumber }),
       studentName: e.studentName,
       studentNumber: e.studentNumber,
       currentGradeLevel: e.currentGradeLevel,
@@ -939,6 +1024,7 @@ export class SectionEnrollmentService {
 
         return {
           studentId: e.studentId,
+          ...(e.rollNumber && { rollNumber: e.rollNumber }),
           studentName: e.studentName,
           studentNumber: e.studentNumber,
           currentGradeLevel: e.currentGradeLevel,

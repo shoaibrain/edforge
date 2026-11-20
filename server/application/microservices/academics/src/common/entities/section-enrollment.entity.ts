@@ -51,6 +51,8 @@ export interface SectionEnrollment extends BaseEntity {
   dropReason?: string;
   /** Ed-Fi StudentSectionAssociation.endDate: the last day in the classroom (ACAD-3.B04). */
   endDate?: string;
+  /** ACAD-5.B09 (POL-A1) — the student's roll number in this classroom; kept on the row when the association ends. */
+  rollNumber?: string;
 
   // GSI Keys
   gsi1pk: string;
