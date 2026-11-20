@@ -63,7 +63,7 @@ describe('GSI2 tenant filter (CORE-1.B07, DynamoDB Local)', () => {
   });
 
   it('student sections return only the caller tenant\'s section enrollment', async () => {
-    const svc = new SectionEnrollmentService(ddb, {} as never, {} as never);
+    const svc = new SectionEnrollmentService(ddb, {} as never, {} as never, {} as never);
     const got = await svc.getStudentSections(SHARED_STUDENT, '2026', ctx(T2));
     expect(got.map((s) => s.sectionId)).toEqual([`sec-${T2}`]);
   });
