@@ -19,6 +19,7 @@ import {
   type CloseSectionResponseDto,
   type SectionAvailabilityResponseDto,
   type SectionBatchEnrollResponseDto,
+  type SectionEligibleStudentsResponseDto,
   type SectionIdentifierAvailabilityResponseDto,
   type SectionImpactResponseDto,
   type SectionMoveResponseDto,
@@ -59,6 +60,7 @@ import {
   BatchEnrollStudentsInSectionDtoZ,
   CloseSectionDtoZ,
   ReopenSectionDtoZ,
+  SectionEligibleStudentsQueryDtoZ,
   DropStudentFromSectionDtoZ,
   MoveStudentBetweenSectionsDtoZ,
   CreateSectionDtoZ,
@@ -365,6 +367,23 @@ export class SectionsController {
   ): Promise<SectionBatchEnrollResponseDto> {
     this.logger.log(`POST /academics/sections/${sectionId}/students/batch — schoolId=${schoolId} count=${dto.studentIds.length}`);
     return this.enrollmentService.enrollStudents(sectionId, schoolId, dto.studentIds, this.buildContext(tenant, req));
+  }
+
+  /**
+   * Who can join the classroom, each with the reason they can't (ACAD-3.B07).
+   * GET /academics/sections/:id/eligible-students?schoolId=xxx&search=
+   */
+  @Get(':id/eligible-students')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  async getEligibleStudents(
+    @Param('id') sectionId: string,
+    @Query() query: SectionEligibleStudentsQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<SectionEligibleStudentsResponseDto> {
+    this.logger.log(`GET /academics/sections/${sectionId}/eligible-students — schoolId=${query.schoolId} search=${query.search ? '[provided]' : '[none]'}`);
+    return this.enrollmentService.eligibleStudents(sectionId, query.schoolId, query.search, this.buildContext(tenant, req));
   }
 
   /**

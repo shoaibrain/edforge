@@ -26,7 +26,7 @@ import { SectionEnrollmentService } from '../../microservices/academics/src/sect
 import { SectionRulesService } from '../../microservices/academics/src/sections/section-rules.service';
 import { SectionLifecycleService } from '../../microservices/academics/src/sections/section-lifecycle.service';
 import { createCourseEntity, createSectionEntity } from '../../microservices/academics/src/common/entities/course.entity';
-import { EntityKeyBuilder } from '../../microservices/academics/src/common/entities/base.entity';
+import { EntityKeyBuilder, GSIKeyBuilder } from '../../microservices/academics/src/common/entities/base.entity';
 import { createCoreTable, deleteCoreTable, documentClient, localDynamoDB, uniqueTableName } from './core/tables';
 
 describe('classroom roster writes (DynamoDB Local, ACAD-3)', () => {
@@ -60,7 +60,10 @@ describe('classroom roster writes (DynamoDB Local, ACAD-3)', () => {
   const students = Array.from({ length: 4 }, () => randomUUID());
   const studentRows = students.flatMap((id, i) => [
     { tenantId, entityKey: EntityKeyBuilder.student(id), entityType: 'STUDENT', studentId: id, firstName: `Pupil${i}`, lastName: 'Rai', status: 'active', currentGradeLevel: '6' },
-    { tenantId, entityKey: EntityKeyBuilder.enrollment(schoolId, year, id), entityType: 'ENROLLMENT', status: 'enrolled' },
+    {
+      tenantId, entityKey: EntityKeyBuilder.enrollment(schoolId, year, id), entityType: 'ENROLLMENT', status: 'enrolled', studentId: id,
+      studentName: `Pupil${i} Rai`, gradeLevel: '6', gsi1pk: GSIKeyBuilder.schoolScope(tenantId, schoolId), gsi1sk: `ENROLLMENT#${year}#6`,
+    },
   ]);
 
   const row = async (key: string) => (await client.send(new GetCommand({ TableName: table, Key: { tenantId, entityKey: key } }))).Item;
@@ -91,7 +94,7 @@ describe('classroom roster writes (DynamoDB Local, ACAD-3)', () => {
         { provide: DynamoDBClientService, useValue: ddb },
         { provide: AcademicsEventsService, useValue: {} },
         { provide: IdentityClientService, useValue: identity },
-        { provide: DataScopeService, useValue: { resolveScope: async () => ({ type: 'school', schoolId }), isSectionInScope: () => true } },
+        { provide: DataScopeService, useValue: { resolveScope: async () => ({ type: 'school', schoolId }), isSectionInScope: () => true, isStudentInScope: () => true } },
       ],
     }).overrideGuard(JwtAuthGuard).useValue({ canActivate: () => true })
       .overrideGuard(PermissionGuard).useValue({ canActivate: () => true })
@@ -236,6 +239,20 @@ describe('classroom roster writes (DynamoDB Local, ACAD-3)', () => {
       expect(await association(sciA.sectionId, students[0])).toMatchObject({ isActive: false });
       expect((await audits()).filter((a) => a.action === 'SECTION_REOPENED')).toHaveLength(1);
       await http().post(`/academics/sections/${sciA.sectionId}/reopen`).query({ schoolId }).send({}).expect(409);
+    });
+  });
+  describe('eligible students (ACAD-3.B07)', () => {
+    it('gives each of the year\'s students whether they can join and the enroll\'s reason when not', async () => {
+      await enroll(mathB.sectionId, students[2]).expect(201);
+      await enroll(sciA.sectionId, students[3]).expect(201);
+      const res = await http().get(`/academics/sections/${mathA.sectionId}/eligible-students`).query({ schoolId }).expect(200);
+      const byId = Object.fromEntries(res.body.items.map((i: { studentId: string; eligible: boolean; reason?: string; meta?: object }) => [i.studentId, i]));
+      expect(res.body.total).toBe(4);
+      expect(byId[students[2]]).toMatchObject({ eligible: false, reason: 'SECTION_COURSE_ALREADY_TAKEN', meta: { sectionId: mathB.sectionId } });
+      expect(byId[students[3]]).toMatchObject({ eligible: false, reason: 'SECTION_STUDENT_CLASH', meta: { sectionId: sciA.sectionId, dayOfWeek: 3, classPeriodId: p1 } });
+      expect(byId[students[0]]).toMatchObject({ eligible: true, studentName: 'Pupil0 Rai', currentGradeLevel: '6' });
+      const found = await http().get(`/academics/sections/${mathA.sectionId}/eligible-students`).query({ schoolId, search: 'pupil1' }).expect(200);
+      expect(found.body.items.map((i: { studentId: string }) => i.studentId)).toEqual([students[1]]);
     });
   });
 });

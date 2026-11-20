@@ -17,7 +17,7 @@ import {
   ForbiddenException,
   HttpException,
 } from '@nestjs/common';
-import { decodeKey, flag, flaggedRefusal, queryEveryPage } from '@app/common-utils';
+import { decodeKey, flag, flaggedRefusal, matchesSearch, queryEveryPage, searchTerm } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { DataScopeService } from '../common/services/data-scope.service';
@@ -36,6 +36,9 @@ import {
   StudentSectionResponseDto,
   SectionRosterResponseDto,
   SectionBatchEnrollResponseDto,
+  type SectionEligibleStudentDto,
+  type SectionEligibleStudentsResponseDto,
+  sectionMeetings,
   type SectionDropReason,
   type SectionMoveResponseDto,
   isGradeInList,
@@ -45,6 +48,7 @@ import { SectionRulesService, effectiveDateIssue, todayIso } from './section-rul
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { SECTION_OPEN, assertSectionOpen, sectionClosedException, sectionLockEnforced, sectionWriteBlock } from '../common/section-state';
 import { needsSchoolDays, rosterConflict } from './roster-checks';
+import { isEnrolled, readYearEnrollments } from '../enrollment/enrollment-counts';
 
 @Injectable()
 export class SectionEnrollmentService {
@@ -657,6 +661,94 @@ export class SectionEnrollmentService {
     }
     this.logger.log(`moveStudent: studentId=${studentId} from=${sectionId} to=${toSectionId}`);
     return { studentId, fromSectionId: sectionId, toSectionId, effectiveDate };
+  }
+
+  /** A classroom's active memberships, across every page. */
+  private activeMembers(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    context: RequestContext,
+    schoolId: string,
+    sectionId: string,
+  ): Promise<SectionEnrollment[]> {
+    return queryEveryPage<SectionEnrollment>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<SectionEnrollment>(
+        client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), `SEC_ENROLL#${sectionId}#`, 'begins_with',
+        'isActive = :isActive', { ':isActive': true }, undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+  }
+
+  /**
+   * ACAD-3.B07 (#1246.8) — the students of the classroom's year in the
+   * course's grades who are not in it yet, each with whether they can join
+   * and, if not, the enroll's own refusal code: not enrolled for the year,
+   * already in a classroom of the course, or in a classroom meeting at the
+   * same time (the 3.B01 rule). Every read covers all pages; students
+   * outside the caller's scope are left out.
+   */
+  async eligibleStudents(
+    sectionId: string,
+    schoolId: string,
+    search: string | undefined,
+    context: RequestContext,
+  ): Promise<SectionEligibleStudentsResponseDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const section = await this.dynamoDBClient.getItem<CourseSection>(client, context.tenantId, EntityKeyBuilder.section(schoolId, sectionId));
+    if (!section || !section.courseId || section.isActive === false) {
+      throw new NotFoundException({ code: 'SECTION_NOT_FOUND', message: `Section ${sectionId} not found` });
+    }
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    if (!this.dataScopeService.isSectionInScope(scope, sectionId)) {
+      throw new ForbiddenException({ code: 'SECTION_OUT_OF_SCOPE', message: 'You do not have access to this classroom' });
+    }
+    const course = await this.dynamoDBClient.getItem<Course>(client, context.tenantId, EntityKeyBuilder.course(schoolId, section.courseId));
+    const courseGrades = course?.gradeLevels ?? [];
+    const term = searchTerm(search);
+
+    const [enrollments, sections] = await Promise.all([
+      readYearEnrollments(this.dynamoDBClient, client, context.tenantId, schoolId, section.academicYearId),
+      this.sectionRules.yearSections(client, context, schoolId, section.academicYearId),
+    ]);
+    const schoolDays = needsSchoolDays([section, ...sections]) ? await this.sectionRules.schoolDays(schoolId, context) : [];
+    const mine = new Set(sectionMeetings(section, schoolDays).map((m) => `${m.dayOfWeek}|${m.classPeriodId}`));
+    const related = sections.filter((s) => s.sectionId !== sectionId && (
+      s.courseId === section.courseId || sectionMeetings(s, schoolDays).some((m) => mine.has(`${m.dayOfWeek}|${m.classPeriodId}`))
+    ));
+    const [here, ...rosters] = await Promise.all([sectionId, ...related.map((s) => s.sectionId)]
+      .map((id) => this.activeMembers(client, context, schoolId, id)));
+    const hereIds = new Set(here.map((m) => m.studentId));
+    const placesOf = new Map<string, CourseSection[]>();
+    related.forEach((s, i) => {
+      for (const m of rosters[i]) placesOf.set(m.studentId, [...(placesOf.get(m.studentId) ?? []), s]);
+    });
+
+    const candidates = enrollments.filter((e) =>
+      !hereIds.has(e.studentId)
+      && (courseGrades.length === 0 || (!!e.gradeLevel && isGradeInList(e.gradeLevel, courseGrades)))
+      && this.dataScopeService.isStudentInScope(scope, e.studentId));
+    const students = candidates.length
+      ? await this.dynamoDBClient.batchGetItems<{ entityKey: string; studentNumber?: string; firstName?: string; lastName?: string }>(
+          client, candidates.map((e) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(e.studentId) })))
+      : [];
+    const byKey = new Map(students.map((st) => [st.entityKey, st]));
+
+    const items: SectionEligibleStudentDto[] = candidates.map((e) => {
+      const st = byKey.get(EntityKeyBuilder.student(e.studentId));
+      const base = {
+        studentId: e.studentId,
+        studentName: e.studentName ?? ([st?.firstName, st?.lastName].filter(Boolean).join(' ') || undefined),
+        studentNumber: st?.studentNumber,
+        currentGradeLevel: e.gradeLevel,
+        enrollmentStatus: e.status,
+      };
+      if (!isEnrolled(e.status) && e.status !== 'pending') return { ...base, eligible: false, reason: 'STUDENT_NOT_ENROLLED_FOR_YEAR' as const };
+      const conflict = rosterConflict(section, placesOf.get(e.studentId) ?? [], schoolDays);
+      return conflict ? { ...base, eligible: false, reason: conflict.code, meta: conflict.meta } : { ...base, eligible: true };
+    })
+      .filter((c) => !term || matchesSearch(term, c.studentName, c.studentNumber))
+      .sort((a, b) => (a.studentName ?? a.studentId).localeCompare(b.studentName ?? b.studentId));
+    return { sectionId, courseGrades, items, total: items.length };
   }
 
   /**
