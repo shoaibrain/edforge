@@ -83,7 +83,7 @@ describe('monthly report by school-calendar month (DynamoDB Local, ACAD-7.B06)',
       listCalendarDates: async () => ({ items: [], hasMore: false }),
     } as any, { getArchetype: async () => 'PABSON' } as any);
     const scope = { resolveScope: async () => ({ type: 'school' }), isSectionInScope: () => true, filterByStudentScope: (_s: unknown, rows: unknown[]) => rows } as any;
-    report = new MonthlyReportService(ddb, scope, calendar, { getArchetype: async () => 'PABSON' } as any);
+    report = new MonthlyReportService(ddb, scope, calendar, { getArchetype: async () => 'PABSON' } as any, { getSchool: async () => ({ emisSchoolCode: '600123' }) } as any);
   });
 
   afterAll(async () => {
@@ -107,6 +107,12 @@ describe('monthly report by school-calendar month (DynamoDB Local, ACAD-7.B06)',
     expect(out.rows.find((r) => r.studentId === id(4))).toMatchObject({ reportingId: 'EMIS-4', gradeLevel: '5', reportingGradeLevel: '5' });
     // 699 rows: the 350 odd students have no reporting ID (student 6, even, is the test record and has no row).
     expect(out).toMatchObject({ reportingIdMissingCount: 350, reportingGradeUnmappedCount: 0 });
+    // ACAD-7.B04: the PABSON return, one line per row plus the header.
+    const auto = await report.report(schoolId, { academicYearId: yearId, calendarMonth: '2083-07', format: 'auto' }, ctx);
+    const lines = auto.file!.content.trimEnd().split('\r\n');
+    expect(auto.file!.templateId).toBe('IEMIS_NPL_MONTHLY_ATTENDANCE');
+    expect(lines).toHaveLength(700);
+    expect(lines).toContain(`600123,2083-07,EMIS-4,Student 4,5,2,0,25`);
     expect(out.rows.every((r) => r.totalSchoolDays === 2)).toBe(true);
   });
 

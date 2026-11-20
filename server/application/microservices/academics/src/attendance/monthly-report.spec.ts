@@ -52,7 +52,8 @@ function make(opts: {
     filterByStudentScope: (_s: unknown, rows: Array<{ studentId: string }>) => rows.filter((r) => (opts.inScope ?? (() => true))(r.studentId)),
   };
   const calendar = calendarOf(DAYS);
-  return { svc: new MonthlyReportService(ddb as any, scope as any, calendar as any, reader as any), calendar, ddb };
+  const identity = { getSchool: jest.fn().mockResolvedValue({ emisSchoolCode: '600123' }) };
+  return { svc: new MonthlyReportService(ddb as any, scope as any, calendar as any, reader as any, identity as any), calendar, ddb, identity };
 }
 
 describe('MonthlyReportService', () => {
@@ -123,6 +124,25 @@ describe('MonthlyReportService', () => {
     expect(generic.reportingGradeUnmappedCount).toBe(0);
   });
 
+  it('ACAD-7.B04: format=auto returns the archetype\'s template; json returns no file', async () => {
+    const enrollments = [{ studentId: 'b', gradeLevel: 'LKG', entryDate: '2026-04-14', studentName: 'Sita' }];
+    const students = [{ studentId: 'b', emisStudentId: 'E-2' }];
+    const pabson = make({ enrollments, students, archetype: 'PABSON' });
+    const out = await pabson.svc.report(SCHOOL, { calendarMonth: '2083-07', format: 'auto' }, ctx);
+    expect(out.file).toEqual({
+      templateId: 'IEMIS_NPL_MONTHLY_ATTENDANCE', fileName: 'attendance-2083-07.csv', contentType: 'text/csv',
+      content: 'school_iemis_code,month_bs,student_iemis_id,student_name,grade_level,total_attendance_days,absent_days,school_days\r\n600123,2083-07,E-2,Sita,PPC,0,0,3\r\n',
+    });
+    expect(pabson.identity.getSchool).toHaveBeenCalledWith(SCHOOL, expect.objectContaining({ tenantId: 't' }));
+
+    const generic = make({ enrollments, students, archetype: 'GENERIC' });
+    const g = await generic.svc.report(SCHOOL, { calendarMonth: '2026-10', format: 'auto' }, ctx);
+    expect(g.file?.templateId).toBe('GENERIC_MONTHLY_ATTENDANCE');
+    expect(g.file?.content.split('\r\n')[1]).toBe('2026-10,b,Sita,LKG,0,0,0,3,0');
+    expect(generic.identity.getSchool).not.toHaveBeenCalled();
+    expect((await generic.svc.report(SCHOOL, { calendarMonth: '2026-10' }, ctx)).file).toBeUndefined();
+  });
+
   it('an unreadable date is 503 MONTHLY_REPORT_INCOMPLETE, and calendarMonth is required', async () => {
     await expect(make({ fail: '2026-10-18' }).svc.report(SCHOOL, { calendarMonth: '2083-07' }, ctx))
       .rejects.toMatchObject({ status: 503, response: { code: 'MONTHLY_REPORT_INCOMPLETE', meta: { dates: ['2026-10-18'] } } });
@@ -147,6 +167,10 @@ describe('GET /academics/attendance/monthly-report role table', () => {
     };
     const table = await run('monthly');
     expect(table).toEqual(await run('iemis'));
+    const controller = new AttendanceController({} as never, {} as never, {} as never, { report: jest.fn() } as never);
+    const tenant = { userId: 'tenant-admin', tenantId: 't', email: '', globalRole: 'TenantAdmin' };
+    await expect(controller.getMonthlyReport(SCHOOL, undefined, '2083-07', tenant as never, { headers: {} } as never, 'IEMIS'))
+      .rejects.toMatchObject({ status: 400, response: { code: 'INVALID_REPORT_FORMAT' } });
     expect(table.Teacher).toBe(403);
     expect(table.Principal).toBe('allow');
   });

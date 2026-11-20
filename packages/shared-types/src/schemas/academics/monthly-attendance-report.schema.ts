@@ -57,5 +57,16 @@ export const monthlyAttendanceReportResponseSchema = z.object({
   reportingGradeUnmappedCount: z.number().int().min(0),
   rowCount: z.number().int().min(0),
   rows: z.array(monthlyAttendanceReportRowSchema),
+  /** ACAD-7.B04 (#1250.4): with `format=auto`, the return in the template of the school's archetype. */
+  file: z.object({
+    templateId: z.string(),
+    fileName: z.string(),
+    contentType: z.literal('text/csv'),
+    content: z.string(),
+  }).optional(),
 });
+
+/** `json` (the default) or `auto`: the platform picks the template; the caller never names a reporting body. */
+export const MONTHLY_REPORT_FORMATS = ['json', 'auto'] as const;
+export const monthlyReportFormatSchema = z.enum(MONTHLY_REPORT_FORMATS);
 export type MonthlyAttendanceReportResponseDto = z.infer<typeof monthlyAttendanceReportResponseSchema>;
