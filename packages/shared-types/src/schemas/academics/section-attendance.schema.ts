@@ -114,6 +114,34 @@ export const sectionAttendanceListResponseSchema = createPaginatedResponseSchema
 export type SectionAttendanceListResponseDto = z.infer<typeof sectionAttendanceListResponseSchema>;
 
 // ============================================
+// Section Attendance for a Date Range (ACAD-4.B02, #1252.2)
+// ============================================
+
+/** Longest range one read covers, in calendar days, both ends included. */
+export const SECTION_ATTENDANCE_RANGE_MAX_DAYS = 62;
+
+export const sectionAttendanceRangeQuerySchema = z.object({
+  sectionId: z.string().uuid(),
+  schoolId: z.string().uuid(),
+  from: dateSchema,
+  to: dateSchema,
+});
+export type SectionAttendanceRangeQuery = z.infer<typeof sectionAttendanceRangeQuerySchema>;
+
+/** The classroom's records from `from` to `to`, one entry per date that has records, oldest first. */
+export const sectionAttendanceRangeResponseSchema = z.object({
+  sectionId: z.string().uuid(),
+  schoolId: z.string().uuid(),
+  from: dateSchema,
+  to: dateSchema,
+  dates: z.array(z.object({
+    date: dateSchema,
+    items: z.array(sectionAttendanceResponseSchema),
+  })),
+});
+export type SectionAttendanceRangeResponseDto = z.infer<typeof sectionAttendanceRangeResponseSchema>;
+
+// ============================================
 // Bulk Section Attendance Record
 // ============================================
 
