@@ -35,6 +35,7 @@ import { GuardianDirectoryService } from './guardian-directory';
 import { GuardianDirectoryController } from './guardian-directory.controller';
 import { AdmissionsController } from './admissions.controller';
 import { AdmissionsService } from './admissions.service';
+import { StudentMergeService } from './student-merge.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 
 @Module({
@@ -67,6 +68,8 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
     // ACAD-5.B08 — one-call admission.
     AdmissionsService,
     AcademicAuditService,
+    // ACAD-5.B06 — merge two records of one child.
+    StudentMergeService,
   ],
   exports: [StudentsService, StudentIdService, IemisImportJobsService, StudentTimelineService, IemisImportStagingService, AcademicsJobsDispatcherService],
 })
