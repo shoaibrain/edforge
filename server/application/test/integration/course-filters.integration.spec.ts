@@ -64,6 +64,11 @@ describe('course list filters (DynamoDB Local, ACAD-1.B08)', () => {
   beforeAll(async () => {
     await createCoreTable(raw, table);
     process.env.TABLE_NAME = table;
+    // An offering row shares the course index prefix and must never be listed.
+    await client.send(new BatchWriteCommand({ RequestItems: { [table]: [{ PutRequest: { Item: {
+      tenantId, entityKey: `COURSE_OFFERING#${schoolId}#offering-1`, entityType: 'COURSE_OFFERING', courseId: courses[0].courseId,
+      gradeLevels: ['10'], gsi1pk: courses[0].gsi1pk, gsi1sk: `COURSE#${courses[0].courseId}#ACADSESSION#session-1`,
+    } } }] } }));
     for (let i = 0; i < courses.length; i += 25) {
       await client.send(new BatchWriteCommand({
         RequestItems: { [table]: courses.slice(i, i + 25).map(Item => ({ PutRequest: { Item } })) },

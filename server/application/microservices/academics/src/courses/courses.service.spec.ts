@@ -335,8 +335,8 @@ describe('CoursesService', () => {
         expect.any(String),
         'COURSE#',
         'begins_with',
-        undefined,
-        undefined,
+        'entityType = :entityType',
+        { ':entityType': 'COURSE' },
         undefined,
       );
     });
