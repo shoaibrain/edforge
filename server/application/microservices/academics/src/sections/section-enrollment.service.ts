@@ -16,7 +16,7 @@ import {
   ConflictException,
   ForbiddenException,
 } from '@nestjs/common';
-import { flag, flaggedRefusal } from '@app/common-utils';
+import { decodeKey, flag, flaggedRefusal, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { DataScopeService } from '../common/services/data-scope.service';
@@ -37,6 +37,8 @@ import {
   isGradeInList,
 } from '@aibrains/shared-types';
 import { assertStudentAtGuardSchool } from '../students/student-school-binding';
+import { SectionRulesService } from './section-rules.service';
+import { needsSchoolDays, rosterConflict } from './roster-checks';
 
 @Injectable()
 export class SectionEnrollmentService {
@@ -46,7 +48,57 @@ export class SectionEnrollmentService {
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly eventsService: AcademicsEventsService,
     private readonly dataScopeService: DataScopeService,
+    private readonly sectionRules: SectionRulesService,
   ) {}
+
+  /** The student's live classrooms in a year, across every page. */
+  async studentSectionsInYear(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    context: RequestContext,
+    schoolId: string,
+    studentId: string,
+    academicYearId: string,
+  ): Promise<CourseSection[]> {
+    // gsi2pk is the bare student id, shared across tenants: filter by tenant (CORE-1.B07).
+    const memberships = await queryEveryPage<SectionEnrollment>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<SectionEnrollment>(
+        client, 'GSI2', studentId, `SEC_ENROLL#${academicYearId}#`, 'begins_with',
+        'isActive = :isActive AND tenantId = :tenantId AND schoolId = :schoolId',
+        { ':isActive': true, ':tenantId': context.tenantId, ':schoolId': schoolId },
+        undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+    const sections = await Promise.all(memberships.map((m) =>
+      this.dynamoDBClient.getItem<CourseSection>(client, context.tenantId, EntityKeyBuilder.section(m.schoolId, m.sectionId))));
+    return sections.filter((s): s is CourseSection => !!s && s.isActive !== false);
+  }
+
+  /**
+   * ACAD-3.B01 (#1246.1) — not the same course twice in a year, and not two
+   * classrooms at the same day and period. A new refusal, so it runs behind
+   * `acadEnrollRosterChecks`: off skips it, warn logs and counts
+   * `AcadEnrollRosterCheck` by code, enforce refuses with 409.
+   */
+  private async checkRoster(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    context: RequestContext,
+    schoolId: string,
+    section: CourseSection,
+    studentId: string,
+  ): Promise<void> {
+    const mode = await flag('academics', 'acadEnrollRosterChecks');
+    if (mode !== 'warn' && mode !== 'enforce') return;
+    const others = await this.studentSectionsInYear(client, context, schoolId, studentId, section.academicYearId);
+    if (others.length === 0) return;
+    const schoolDays = needsSchoolDays([section, ...others]) ? await this.sectionRules.schoolDays(schoolId, context) : [];
+    const conflict = rosterConflict(section, others, schoolDays);
+    if (!conflict) return;
+    this.logger.warn(`enrollStudent: ${conflict.code} mode=${mode} sectionId=${section.sectionId}`);
+    if (flaggedRefusal(mode, 'AcadEnrollRosterCheck', { service: 'academics', code: conflict.code })) {
+      throw new ConflictException(conflict);
+    }
+  }
 
   /**
    * ACAD-2.B02 (#1246.1) — only students in the course's grades join its
@@ -96,6 +148,8 @@ export class SectionEnrollmentService {
    * - Student is not already enrolled in this section
    * - Student's current grade is one of the course's grades (flag
    *   `acadEnrollGradeCheck`)
+   * - Not in another classroom of the course, nor one meeting at the same
+   *   time, this year (flag `acadEnrollRosterChecks`)
    *
    * Atomically increments section currentEnrollment counter.
    */
@@ -150,6 +204,7 @@ export class SectionEnrollmentService {
     }
 
     await this.checkStudentGrade(client, context, schoolId, section, studentId, student);
+    await this.checkRoster(client, context, schoolId, section, studentId);
 
     // Validate student has active annual enrollment for this school/year (SP4-3, SP5-1)
     const annualEnrollment = await this.dynamoDBClient.getItem<{

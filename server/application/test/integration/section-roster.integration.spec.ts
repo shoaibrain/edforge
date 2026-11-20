@@ -1,0 +1,133 @@
+/**
+ * ACAD-3 roster writes over DynamoDB Local: the real sections controller,
+ * enrollment service and audit writer; identity is a stub. Each ticket adds
+ * its case here (3.B01 roster checks, 3.B02 batch, 3.B03 move, 3.B04 drop,
+ * 3.B06 close and reopen, 3.B10 write lock).
+ */
+import 'reflect-metadata';
+import { randomUUID } from 'crypto';
+import { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { BatchWriteCommand, GetCommand } from '@aws-sdk/lib-dynamodb';
+import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
+import { GlobalExceptionFilter } from '@app/exceptions';
+import request = require('supertest');
+import { PermissionGuard } from '../../microservices/academics/src/common/guards/permission.guard';
+import { AcademicAggregatesStaffOnlyGuard } from '../../microservices/academics/src/common/guards/academic-aggregates-staff-only.guard';
+import { DynamoDBClientService } from '../../microservices/academics/src/common/services/dynamodb-client.service';
+import { AcademicsEventsService } from '../../microservices/academics/src/common/services/academics-events.service';
+import { IdentityClientService } from '../../microservices/academics/src/common/services/identity-client.service';
+import { DataScopeService } from '../../microservices/academics/src/common/services/data-scope.service';
+import { AcademicAuditService } from '../../microservices/academics/src/common/services/academic-audit.service';
+import { SectionsController } from '../../microservices/academics/src/sections/sections.controller';
+import { SectionsService } from '../../microservices/academics/src/sections/sections.service';
+import { SectionEnrollmentService } from '../../microservices/academics/src/sections/section-enrollment.service';
+import { SectionRulesService } from '../../microservices/academics/src/sections/section-rules.service';
+import { createCourseEntity, createSectionEntity } from '../../microservices/academics/src/common/entities/course.entity';
+import { EntityKeyBuilder } from '../../microservices/academics/src/common/entities/base.entity';
+import { createCoreTable, deleteCoreTable, documentClient, localDynamoDB, uniqueTableName } from './core/tables';
+
+describe('classroom roster writes (DynamoDB Local, ACAD-3)', () => {
+  const table = uniqueTableName('section-roster');
+  const tenantId = randomUUID();
+  const schoolId = randomUUID();
+  const year = randomUUID();
+  const [p1, p2] = [randomUUID(), randomUUID()];
+  const raw = localDynamoDB();
+  const client = documentClient(raw);
+  const oldTable = process.env.TABLE_NAME;
+  const oldFlags = process.env.CORE_FLAGS_JSON;
+  let app: INestApplication;
+  const http = () => request(app.getHttpServer());
+  const meta = { createdAt: 'now', createdBy: 'op', updatedAt: 'now', updatedBy: 'op', version: 1 };
+  const course = (code: string) => createCourseEntity(tenantId, randomUUID(), schoolId, {
+    courseCode: code, courseName: code, gradeLevels: ['6'], credits: 1, subjectArea: 'science', courseType: 'required',
+    typicalDuration: 'year', isActive: true, ...meta,
+  } as never);
+  const science = course('SCI-6');
+  const maths = course('MATH-6');
+  const section = (c: { courseId: string; courseName: string }, n: string, o: Record<string, unknown> = {}) =>
+    createSectionEntity(tenantId, randomUUID(), schoolId, {
+      courseId: c.courseId, courseName: c.courseName, academicYearId: year, sectionNumber: n, primaryTeacherId: randomUUID(),
+      maxEnrollment: 30, currentEnrollment: 0, isActive: true, ...meta, ...o,
+    } as never);
+  const sciA = section(science, 'A', { classPeriodId: p1 });
+  const sciB = section(science, 'B', { meetings: [{ dayOfWeek: 2, classPeriodId: p2 }] });
+  const mathA = section(maths, 'A', { meetings: [{ dayOfWeek: 3, classPeriodId: p1 }] });
+  const mathB = section(maths, 'B', { meetings: [{ dayOfWeek: 3, classPeriodId: p2 }] });
+  const students = Array.from({ length: 4 }, () => randomUUID());
+  const studentRows = students.flatMap((id, i) => [
+    { tenantId, entityKey: EntityKeyBuilder.student(id), entityType: 'STUDENT', studentId: id, firstName: `Pupil${i}`, lastName: 'Rai', status: 'active', currentGradeLevel: '6' },
+    { tenantId, entityKey: EntityKeyBuilder.enrollment(schoolId, year, id), entityType: 'ENROLLMENT', status: 'enrolled' },
+  ]);
+
+  const row = async (key: string) => (await client.send(new GetCommand({ TableName: table, Key: { tenantId, entityKey: key } }))).Item;
+  const enrolled = async (sectionId: string) => (await row(EntityKeyBuilder.section(schoolId, sectionId)))?.currentEnrollment;
+  const setFlags = (flags: Record<string, string>) => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: flags }); };
+
+  beforeAll(async () => {
+    await createCoreTable(raw, table);
+    process.env.TABLE_NAME = table;
+    setFlags({});
+    const rows = [science, maths, sciA, sciB, mathA, mathB, ...studentRows];
+    for (let i = 0; i < rows.length; i += 25) {
+      await client.send(new BatchWriteCommand({ RequestItems: { [table]: rows.slice(i, i + 25).map(Item => ({ PutRequest: { Item } })) } }));
+    }
+    const ddb = new DynamoDBClientService();
+    jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
+    const identity = { getSchoolConfiguration: async () => ({ schoolDays: [0, 1, 2, 3, 4, 5] }) };
+    const module = await Test.createTestingModule({
+      controllers: [SectionsController],
+      providers: [
+        SectionsService, SectionRulesService, SectionEnrollmentService, AcademicAuditService,
+        { provide: DynamoDBClientService, useValue: ddb },
+        { provide: AcademicsEventsService, useValue: {} },
+        { provide: IdentityClientService, useValue: identity },
+        { provide: DataScopeService, useValue: { resolveScope: async () => ({ type: 'school', schoolId }), isSectionInScope: () => true } },
+      ],
+    }).overrideGuard(JwtAuthGuard).useValue({ canActivate: () => true })
+      .overrideGuard(PermissionGuard).useValue({ canActivate: () => true })
+      .overrideGuard(AcademicAggregatesStaffOnlyGuard).useValue({ canActivate: () => true })
+      .compile();
+    app = module.createNestApplication();
+    app.use((req, _res, next) => {
+      req.user = { tenantId, userId: 'fixture-operator', email: 'operator@school.test', globalRole: 'TenantAdmin' };
+      next();
+    });
+    app.useGlobalFilters(new GlobalExceptionFilter());
+    await app.init();
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    await deleteCoreTable(raw, table);
+    raw.destroy();
+    if (oldTable === undefined) delete process.env.TABLE_NAME;
+    else process.env.TABLE_NAME = oldTable;
+    if (oldFlags === undefined) delete process.env.CORE_FLAGS_JSON;
+    else process.env.CORE_FLAGS_JSON = oldFlags;
+  });
+
+  const enroll = (sectionId: string, studentId: string) =>
+    http().post(`/academics/sections/${sectionId}/students`).query({ schoolId }).send({ studentId });
+
+  describe('roster checks (ACAD-3.B01)', () => {
+    it('flag off: a second classroom of the same course is accepted as today', async () => {
+      await enroll(sciA.sectionId, students[0]).expect(201);
+      await enroll(sciB.sectionId, students[0]).expect(201);
+      expect([await enrolled(sciA.sectionId), await enrolled(sciB.sectionId)]).toEqual([1, 1]);
+    });
+
+    it('enforce: refuses the same course twice and a clash with a legacy every-day period, and changes no counter', async () => {
+      setFlags({ acadEnrollRosterChecks: 'enforce' });
+      await enroll(sciA.sectionId, students[1]).expect(201);
+      const twice = await enroll(sciB.sectionId, students[1]).expect(409);
+      expect(twice.body).toMatchObject({ code: 'SECTION_COURSE_ALREADY_TAKEN', meta: { sectionId: sciA.sectionId } });
+      const clash = await enroll(mathA.sectionId, students[1]).expect(409);
+      expect(clash.body).toMatchObject({ code: 'SECTION_STUDENT_CLASH', meta: { sectionId: sciA.sectionId, dayOfWeek: 3, classPeriodId: p1 } });
+      await enroll(mathB.sectionId, students[1]).expect(201);
+      expect([await enrolled(sciB.sectionId), await enrolled(mathA.sectionId), await enrolled(mathB.sectionId)]).toEqual([1, 0, 1]);
+      setFlags({});
+    });
+  });
+});
