@@ -46,10 +46,13 @@ import {
   CreateFamilyDtoZ,
   UpdateFamilyDtoZ,
   AddFamilyMemberDtoZ,
+  FamilySearchQueryDtoZ,
 } from '../common/dto/zod-dtos';
+import { FamilySearchService } from './family-search';
 import type {
   FamilyResponseDto,
   FamilyMemberDto,
+  FamilySearchPageDto,
   StudentFamilyViewDto,
 } from '@aibrains/shared-types';
 
@@ -70,7 +73,7 @@ function buildContext(tenant: TenantContext, req: Request): RequestContext {
 export class FamiliesController {
   private readonly logger = new Logger(FamiliesController.name);
 
-  constructor(private readonly familiesService: FamiliesService) {}
+  constructor(private readonly familiesService: FamiliesService, private readonly familySearch: FamilySearchService) {}
 
   /**
    * POST /academics/schools/:schoolId/families
@@ -116,6 +119,23 @@ export class FamiliesController {
     }
     const context = buildContext(tenant, req);
     return this.familiesService.listFamilies(schoolId, { namePrefix, limit, cursor }, context);
+  }
+
+  /**
+   * ACAD-6.B03 — GET /academics/schools/:schoolId/families/search?q=&limit=&cursor=
+   * Declared before `:familyId` so "search" is not read as a family id.
+   */
+  @Get('search')
+  @UseGuards(PermissionGuard, FamiliesStaffOnlyGuard)
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async searchFamilies(
+    @Param('schoolId') schoolId: string,
+    @Query() query: FamilySearchQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<FamilySearchPageDto> {
+    this.logger.log(`GET /academics/schools/${schoolId}/families/search — limit=${query.limit ?? 'default'} cursor=${query.cursor ? 'set' : 'none'}`);
+    return this.familySearch.search(schoolId, query, buildContext(tenant, req));
   }
 
   /**

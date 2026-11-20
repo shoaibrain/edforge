@@ -34,6 +34,7 @@ function harness(scopeFor?: (role: string) => DataScope) {
 
 const listRoute = { controller: FamiliesController, handler: FamiliesController.prototype.listFamilies, params: { schoolId: SCHOOL } };
 const membersRoute = { controller: FamiliesController, handler: FamiliesController.prototype.listMembers, params: { schoolId: SCHOOL, familyId: 'f' } };
+const searchRoute = { controller: FamiliesController, handler: FamiliesController.prototype.searchFamilies, params: { schoolId: SCHOOL }, query: { q: 'Rai' } };
 const getRoute = { controller: FamiliesController, handler: FamiliesController.prototype.getFamily, params: { schoolId: SCHOOL, familyId: 'f' } };
 const studentFamilyRoute = {
   controller: StudentFamilyController,
@@ -52,6 +53,7 @@ describe('families role table (CORE-1.B03)', () => {
     ['list', listRoute],
     ['get', getRoute],
     ['members', membersRoute],
+    ['search (ACAD-6.B03)', searchRoute],
   ])('%s: school family routes are staff leaders only', async (_n, route) => {
     expect(await roleTable(harness(), route, noop)).toEqual(ENFORCED_SCHOOL_ROUTES);
   });
