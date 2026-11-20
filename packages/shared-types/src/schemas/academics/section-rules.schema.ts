@@ -101,6 +101,21 @@ export const sectionRuleIssueSchema = z.discriminatedUnion('code', [
 export type SectionRuleIssue = z.infer<typeof sectionRuleIssueSchema>;
 export type SectionRuleCode = SectionRuleIssue['code'];
 
+/**
+ * ACAD-3.B01 (#1246.1): roster refusals on `POST /academics/sections/{id}/students`,
+ * beside 2.B02's `SECTION_STUDENT_GRADE_NOT_IN_COURSE`. `meta.sectionId` is the
+ * student's other classroom. Both leave the API as 409.
+ */
+export const sectionEnrollIssueSchema = z.discriminatedUnion('code', [
+  z.object({ code: z.literal('SECTION_COURSE_ALREADY_TAKEN'), message: z.string(), meta: z.object({ sectionId: z.string() }) }),
+  z.object({
+    code: z.literal('SECTION_STUDENT_CLASH'),
+    message: z.string(),
+    meta: z.object({ sectionId: z.string(), dayOfWeek: z.number().int().min(0).max(6), classPeriodId: z.string() }),
+  }),
+]);
+export type SectionEnrollIssue = z.infer<typeof sectionEnrollIssueSchema>;
+
 /** HTTP status for each blocking code a save can raise; everything not listed is 400. */
 export const SECTION_ERROR_HTTP_STATUS: Partial<Record<SectionRuleCode, 400 | 409>> = {
   SECTION_IDENTIFIER_TAKEN: 409,

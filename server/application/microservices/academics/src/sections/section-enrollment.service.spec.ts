@@ -6,6 +6,7 @@
  * and student section listing.
  */
 
+import { SectionRulesService } from './section-rules.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { SectionEnrollmentService } from './section-enrollment.service';
@@ -118,6 +119,8 @@ function makeMockEnrollment(overrides: Partial<SectionEnrollment> = {}): Section
 // Tests
 // ============================================
 
+const mockSectionRules = { schoolDays: jest.fn().mockResolvedValue([0, 1, 2, 3, 4, 5]) };
+
 describe('SectionEnrollmentService', () => {
   let service: SectionEnrollmentService;
 
@@ -135,6 +138,7 @@ describe('SectionEnrollmentService', () => {
         { provide: DynamoDBClientService, useValue: mockDynamoDBClient },
         { provide: AcademicsEventsService, useValue: mockEventsService },
         { provide: DataScopeService, useValue: mockDataScopeService },
+        { provide: SectionRulesService, useValue: mockSectionRules },
       ],
     }).compile();
 
@@ -162,6 +166,61 @@ describe('SectionEnrollmentService', () => {
         .mockResolvedValueOnce(makeMockSection())        // section
         .mockResolvedValueOnce(activeStudent)            // student (SP4-3)
         .mockResolvedValueOnce(activeAnnualEnrollment);  // annual enrollment (SP5-1)
+    });
+
+    describe('roster checks (ACAD-3.B01, acadEnrollRosterChecks)', () => {
+      const other = (o: object) => ({ ...makeMockSection(), sectionId: 'section-002', sectionNumber: '002', ...o });
+      const chain = (others: object[]) => {
+        mockDynamoDBClient.getItem.mockReset();
+        mockDynamoDBClient.getItem.mockResolvedValueOnce(makeMockSection({ classPeriodId: 'period-1' })).mockResolvedValueOnce(activeStudent);
+        for (const o of others) mockDynamoDBClient.getItem.mockResolvedValueOnce(o);
+        mockDynamoDBClient.getItem.mockResolvedValueOnce(activeAnnualEnrollment);
+        mockDynamoDBClient.queryGSI.mockResolvedValueOnce({
+          items: others.map((o) => ({ schoolId: 'school-001', sectionId: (o as { sectionId: string }).sectionId })), hasMore: false,
+        });
+      };
+      const setMode = (mode?: string) => {
+        process.env.CORE_FLAGS_JSON = JSON.stringify(mode ? { academics: { acadEnrollRosterChecks: mode } } : {});
+      };
+      let metric: jest.SpyInstance;
+      beforeEach(() => { metric = jest.spyOn(process.stdout, 'write').mockImplementation(() => true); });
+      afterEach(() => { metric.mockRestore(); });
+
+      it('enforce: refuses the same course twice in the year with the other classroom', async () => {
+        setMode('enforce');
+        chain([other({})]);
+        await expect(service.enrollStudent('section-001', 'school-001', 'student-001', mockContext)).rejects.toMatchObject({
+          status: 409, response: { code: 'SECTION_COURSE_ALREADY_TAKEN', meta: { sectionId: 'section-002' } },
+        });
+        expect(mockDynamoDBClient.transactWrite).not.toHaveBeenCalled();
+        expect(mockDynamoDBClient.queryGSI.mock.calls[0].slice(1, 6)).toEqual([
+          'GSI2', 'student-001', 'SEC_ENROLL#year-001#', 'begins_with', 'isActive = :isActive AND tenantId = :tenantId AND schoolId = :schoolId',
+        ]);
+      });
+
+      it('enforce: refuses a timetable clash with its day and period', async () => {
+        setMode('enforce');
+        chain([other({ courseId: 'course-002', meetings: [{ dayOfWeek: 3, classPeriodId: 'period-1' }] })]);
+        await expect(service.enrollStudent('section-001', 'school-001', 'student-001', mockContext)).rejects.toMatchObject({
+          response: { code: 'SECTION_STUDENT_CLASH', meta: { sectionId: 'section-002', dayOfWeek: 3, classPeriodId: 'period-1' } },
+        });
+        expect(mockSectionRules.schoolDays).toHaveBeenCalled();
+      });
+
+      it('warn: counts the refusal and enrolls', async () => {
+        setMode('warn');
+        chain([other({})]);
+        mockDynamoDBClient.transactWrite.mockResolvedValue(undefined);
+        await expect(service.enrollStudent('section-001', 'school-001', 'student-001', mockContext)).resolves.toBeDefined();
+        expect(metric.mock.calls.map((c) => String(c[0])).join('')).toContain('AcadEnrollRosterCheck');
+      });
+
+      it('off: reads nothing more than before', async () => {
+        setMode();
+        mockDynamoDBClient.transactWrite.mockResolvedValue(undefined);
+        await service.enrollStudent('section-001', 'school-001', 'student-001', mockContext);
+        expect(mockDynamoDBClient.queryGSI).not.toHaveBeenCalled();
+      });
     });
 
     describe('course grades (ACAD-2.B02, acadEnrollGradeCheck)', () => {
