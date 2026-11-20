@@ -38,6 +38,14 @@ export const curriculumStreamSchema = z.object({
 });
 export type CurriculumStream = z.infer<typeof curriculumStreamSchema>;
 
+/** Credit hours a subject carries in some of a band's grades (about 32 working hours a year each). */
+export const curriculumCreditHoursSchema = z.object({
+  academicSubject: academicSubjectSchema,
+  grades: z.array(z.string()).min(1),
+  creditHours: z.number().min(0),
+});
+export type CurriculumCreditHours = z.infer<typeof curriculumCreditHoursSchema>;
+
 export const curriculumBandSchema = z.object({
   key: z.string(),
   label: z.string(),
@@ -48,6 +56,8 @@ export const curriculumBandSchema = z.object({
   compulsory: z.array(curriculumSubjectRuleSchema),
   optionalGroups: z.array(curriculumOptionalGroupSchema),
   streams: z.array(curriculumStreamSchema),
+  /** ACAD-2.B06. A subject not listed has no default, which is not 0. */
+  creditHourDefaults: z.array(curriculumCreditHoursSchema),
 });
 export type CurriculumBand = z.infer<typeof curriculumBandSchema>;
 

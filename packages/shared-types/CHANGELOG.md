@@ -29,6 +29,10 @@ Consumers on `^0.109.0` must bump: a caret on 0.x does not cross minors.
 - `courseRequirementSchema` (`compulsory | optional | school_added`) and `deriveCourseRequirement`, the tenant UI's rule for courses saved without one (#1254.2). `createCourseSchema` and `updateCourseSchema` accept `requirement`; `courseResponseSchema.requirement` is always present (stored or derived). `courseTypeSchema` is documented as the level characteristic, with `required`, `elective` and `enrichment` kept as legacy requirement values.
 - `ArchetypeCurriculum.requirementLabels` and `gradeLevelRulesResponseSchema.requirementLabels`: how each archetype names the requirements (PABSON Compulsory / Optional / School-added; GENERIC Required / Elective / School-added).
 
+### Added (ACAD-2.B06)
+- `CurriculumBand.creditHourDefaults` (`curriculumCreditHoursSchema`) and `courseCreditExpectation`, which tells "not credit-bearing" (pre-primary), "defaults" and "no default" apart (#1254.3). PABSON carries a seed for Grades 4–5, 6–8 and 9–10, for the owner to confirm; Grades 1–3, 11–12 and GENERIC have none.
+- Warning codes `COURSE_CREDITS_NOT_EXPECTED` and `COURSE_CREDITS_DIFFER_FROM_DEFAULT`, and the `credits` rule field.
+
 ## [0.109.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.108.0` must bump: a caret on 0.x does not cross minors.

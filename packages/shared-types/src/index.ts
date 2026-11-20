@@ -193,7 +193,9 @@ export {
   ARCHETYPE_CURRICULUM_TABLE,
   getArchetypeCurriculum,
   curriculumBandForGrade,
+  courseCreditExpectation,
 } from './archetype/curriculum-config';
+export type { CourseCreditExpectation } from './archetype/curriculum-config';
 
 // ============================================
 // Governance-body profile aggregator (Sprint GB0)

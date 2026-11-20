@@ -10,16 +10,28 @@
  * `apps/academics/src/lib/school/curriculum.ts`), which the spec pins. Like
  * `PABSON_COURSE_CATALOG`, the optional groups and streams are a seed: the
  * owner confirms them against the CDC and NEB documents before they drive
- * any refusal.
+ * any refusal. The credit-hour defaults are a seed in the same sense: they
+ * only raise warnings. Grades 1–3 (integrated, planned in hours) and 11–12
+ * (set per NEB subject) carry none yet, which reads as "no default", not 0.
  */
 
 import { resolveDescriptorEntry } from '../ed-fi/descriptors/resolve-descriptor';
 import type { AcademicSubjectDescriptor } from '../descriptors/academic-subject';
 import type { ActiveArchetype } from '../schemas/identity/tenant.schema';
-import type { ArchetypeCurriculum, CurriculumBand, CurriculumSubjectRule } from '../schemas/academics/grade-level-rules.schema';
+import type {
+  ArchetypeCurriculum,
+  CurriculumBand,
+  CurriculumCreditHours,
+  CurriculumSubjectRule,
+} from '../schemas/academics/grade-level-rules.schema';
 
 const subject = (key: string, label: string, ...academicSubjects: AcademicSubjectDescriptor[]): CurriculumSubjectRule =>
   ({ key, label, academicSubjects });
+
+const credits = (grades: string[], hours: Partial<Record<AcademicSubjectDescriptor, number>>): CurriculumCreditHours[] =>
+  Object.entries(hours).map(([academicSubject, creditHours]) => ({
+    academicSubject: academicSubject as AcademicSubjectDescriptor, grades, creditHours: creditHours as number,
+  }));
 
 const NEPALI = subject('nepali', 'Nepali', 'nepali');
 const ENGLISH = subject('english', 'English', 'english');
@@ -42,6 +54,7 @@ const PABSON_CURRICULUM: ArchetypeCurriculum = {
       compulsory: [],
       optionalGroups: [],
       streams: [],
+      creditHourDefaults: [],
     },
     {
       key: 'grades_1_3',
@@ -55,6 +68,7 @@ const PABSON_CURRICULUM: ArchetypeCurriculum = {
       ],
       optionalGroups: [],
       streams: [],
+      creditHourDefaults: [],
     },
     {
       key: 'grades_4_8',
@@ -68,6 +82,14 @@ const PABSON_CURRICULUM: ArchetypeCurriculum = {
       ],
       optionalGroups: [],
       streams: [],
+      creditHourDefaults: [
+        ...credits(['4', '5'], {
+          nepali: 5, english: 4, mathematics: 4, science: 4, social_studies: 4, health_physical_creative_arts: 4, local_subject: 4,
+        }),
+        ...credits(['6', '7', '8'], {
+          nepali: 5, english: 5, mathematics: 5, science: 5, social_studies: 4, health_physical_creative_arts: 4, local_subject: 4,
+        }),
+      ],
     },
     {
       key: 'grades_9_10',
@@ -82,6 +104,10 @@ const PABSON_CURRICULUM: ArchetypeCurriculum = {
         academicSubjects: ['optional_mathematics', 'optional_computer_science', 'optional_economics', 'accounting'],
       }],
       streams: [],
+      creditHourDefaults: credits(['9', '10'], {
+        nepali: 4, english: 4, mathematics: 4, science: 5, social_studies: 4,
+        optional_mathematics: 4, optional_computer_science: 4, optional_economics: 4, accounting: 4,
+      }),
     },
     {
       key: 'grades_11_12',
@@ -95,6 +121,7 @@ const PABSON_CURRICULUM: ArchetypeCurriculum = {
         { key: 'management', label: 'Management', academicSubjects: ['accounting', 'optional_economics', 'mathematics'] },
         { key: 'humanities', label: 'Humanities', academicSubjects: ['social_studies', 'optional_economics'] },
       ],
+      creditHourDefaults: [],
     },
   ],
 };
@@ -130,4 +157,32 @@ export function curriculumBandForGrade(
   const canonical = resolveDescriptorEntry('GradeLevelDescriptor', gradeLabel)?.codeShort;
   if (!canonical) return null;
   return curriculum.bands.find((band) => band.grades.includes(canonical)) ?? null;
+}
+
+export type CourseCreditExpectation =
+  | { kind: 'not_credit_bearing' }
+  | { kind: 'no_default' }
+  | { kind: 'defaults'; byGrade: Array<{ grade: string; creditHours: number }> };
+
+/**
+ * What a course's credits should be under the archetype's curriculum
+ * (ACAD-2.B06): not credit-bearing when every grade sits in a band that is
+ * not (pre-primary), the defaults for the subject in the course's grades, or
+ * no default. "No default" is never read as 0 credits.
+ */
+export function courseCreditExpectation(
+  curriculum: Pick<ArchetypeCurriculum, 'bands'> | null,
+  academicSubject: AcademicSubjectDescriptor | null | undefined,
+  gradeLevels: readonly string[],
+): CourseCreditExpectation {
+  const bands = gradeLevels.map((grade) => ({ grade, band: curriculumBandForGrade(curriculum, grade) }));
+  if (bands.length > 0 && bands.every(({ band }) => band && !band.creditBearing)) return { kind: 'not_credit_bearing' };
+  if (!academicSubject) return { kind: 'no_default' };
+  const byGrade = bands.flatMap(({ grade, band }) => {
+    if (!band) return [];
+    const canonical = resolveDescriptorEntry('GradeLevelDescriptor', grade)?.codeShort;
+    const hit = band.creditHourDefaults.find((d) => d.academicSubject === academicSubject && !!canonical && d.grades.includes(canonical));
+    return hit ? [{ grade, creditHours: hit.creditHours }] : [];
+  });
+  return byGrade.length > 0 ? { kind: 'defaults', byGrade } : { kind: 'no_default' };
 }
