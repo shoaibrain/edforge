@@ -19,6 +19,7 @@ import {
   UseGuards,
   Req,
   Logger,
+  BadRequestException,
 } from '@nestjs/common';
 import { Request } from 'express';
 import { SectionAttendanceService } from './section-attendance.service';
@@ -29,6 +30,7 @@ import { SectionStaffWrite } from '../common/decorators/section-staff-write.deco
 import {
   SectionAttendanceResponseDto,
   BulkSectionAttendanceResponseDto,
+  SectionAttendanceRangeResponseDto,
 } from '@aibrains/shared-types';
 import { RequestContext } from '../common/entities';
 
@@ -88,6 +90,7 @@ export class SectionAttendanceController {
   /**
    * Get section attendance for a date
    * GET /academics/section-attendance?sectionId=xxx&schoolId=xxx&date=yyyy-mm-dd
+   * or, grouped by date (ACAD-4.B02), &from=yyyy-mm-dd&to=yyyy-mm-dd
    */
   @Get()
   @UseGuards(PermissionGuard)
@@ -99,9 +102,19 @@ export class SectionAttendanceController {
     @Query('limit') limit: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<SectionAttendanceListResponseDto> {
-    this.logger.log(`GET /academics/section-attendance — sectionId=${sectionId} schoolId=${schoolId} date=${date} limit=${limit || '100'}`);
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ): Promise<SectionAttendanceListResponseDto | SectionAttendanceRangeResponseDto> {
+    this.logger.log(`GET /academics/section-attendance — sectionId=${sectionId} schoolId=${schoolId} date=${date} from=${from} to=${to} limit=${limit || '100'}`);
     const context = this.buildContext(tenant, req);
+    if (from !== undefined || to !== undefined) {
+      if (date !== undefined) {
+        throw new BadRequestException({
+          code: 'SECTION_ATTENDANCE_RANGE_INVALID', message: 'Send either date, or from and to.', meta: { fields: ['date'] },
+        });
+      }
+      return this.sectionAttendanceService.getSectionAttendanceRange({ sectionId, schoolId, from, to }, context);
+    }
     const result = await this.sectionAttendanceService.getSectionAttendanceByDate(
       sectionId, schoolId, date, context,
       limit ? parseInt(limit, 10) : 100,
