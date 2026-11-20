@@ -18,13 +18,12 @@ Flags that are still read by the code:
 
 | Service | Flag | Live value | What `on` does |
 |---|---|---|---|
-| identity, academics | `principalPortalGrant` | `on` | A Principal may grant parent and student portal access at their own school (POL-08) |
 | identity | `inviteOnlyAccounts` | not set (`off`) | Accounts are created only through invitations (POL-10) |
 | academics | `studentLoginExplicit` | `on` | A student login is created only by the explicit action (POL-06) |
 | academics | `ownFamilyView` | `on` | A linked guardian or student sees their own family only (POL-04) |
 | academics | `historicalStudentView` | `on` | After a transfer the old school keeps a read-only projection (POL-05) |
 | academics | `guardianAccessLifecycle` | `on` | Withdraw, graduate and transfer update guardian and student access; access ends 90 days later (POL-05) |
-| identity, academics, finance | `versionCheck` | see the deploy ledger | Updates to USER, ROLE, STAFF and STUDENT fail with 409 `VERSION_CONFLICT` if the row changed after it was read |
+| identity, academics, finance | `versionCheck` | `on` | Updates to USER, ROLE, STAFF and STUDENT fail with 409 `VERSION_CONFLICT` if the row changed after it was read |
 
 Flip one flag (read, edit, write back the whole object):
 
