@@ -7,7 +7,7 @@
 import type { ZodTypeAny } from 'zod';
 import {
   bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkSectionAttendanceSchema, createClassworkItemSchema,
-  createClassworkTopicSchema, createCourseSchema, createGradingPolicySchema, createSectionSchema, recordAssignmentGradeSchema,
+  checkSectionRequestSchema, createClassworkTopicSchema, createCourseSchema, createGradingPolicySchema, createSectionSchema, recordAssignmentGradeSchema,
   reorderClassworkItemsSchema, updateClassworkItemSchema, updateClassworkTopicSchema, updateCourseSchema, updateGradingPolicySchema,
   updateSectionAttendanceSchema, updateSectionSchema,
 } from '@aibrains/shared-types';
@@ -100,6 +100,24 @@ describe('the UI\'s write bodies pass validation and strict fields (ACAD-1.B07)'
   it('requirement is a writable course field on create and PATCH (ACAD-2.B05)', () => {
     expect(unknownFields(createCourseSchema, { ...coursePayload, schoolId: SCHOOL, courseCode: 'SCI-9', requirement: 'compulsory' })).toEqual([]);
     expect(unknownFields(updateCourseSchema, { requirement: 'school_added' })).toEqual([]);
+  });
+
+  it('the classroom form fields waiting on the backend are writable (ACAD-3.B09; ClassroomFormPage.tsx save, classroom-checks.ts CLASSROOM_PENDING)', () => {
+    const formFields = {
+      meetings: [{ dayOfWeek: 0, classPeriodId: sectionPatch.classPeriodId }, { dayOfWeek: 2, classPeriodId: sectionPatch.classPeriodId }],
+      staff: [{ staffId: STAFF, classroomPosition: 'TeacherOfRecord' }, { staffId: STUDENT, classroomPosition: 'AssistantTeacher' }],
+      educationalEnvironment: 'Virtual/Online',
+      instructionLanguage: 'nep',
+    };
+    const create = { ...sectionPatch, ...formFields, courseId: '8d1e5f70-91a2-4b3c-84d5-f7a8b9c0d1e2', schoolId: SCHOOL, academicYearId: '6b9c3d5e-7f80-4192-a3b4-d5e6f7a8b9c0' };
+    const patch = { ...sectionPatch, ...formFields, effectiveDate: '2026-11-20' };
+    for (const [schema, body] of [[createSectionSchema, create], [updateSectionSchema, patch]] as const) {
+      expect(schema.safeParse(body).success).toBe(true);
+      expect(unknownFields(schema, body)).toEqual([]);
+    }
+    const check = { mode: 'update', schoolId: SCHOOL, sectionId: SECTION, section: patch };
+    expect(checkSectionRequestSchema.safeParse(check).success).toBe(true);
+    expect(unknownFields(checkSectionRequestSchema, check)).toEqual([]);
   });
 
   it('an immutable or unknown course field is reported', () => {

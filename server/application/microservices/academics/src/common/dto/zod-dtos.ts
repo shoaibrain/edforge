@@ -333,6 +333,8 @@ export class CreateSectionDtoZ extends createZodDto(createSectionSchema) {}
 export class UpdateSectionDtoZ extends createZodDto(updateSectionSchema) {}
 export class SectionFilterDtoZ extends createZodDto(sectionFilterSchema) {}
 export class EnrollStudentInSectionDtoZ extends createZodDto(enrollStudentInSectionSchema) {}
+export class SectionIdentifierAvailabilityQueryDtoZ extends createZodDto(sharedTypes.sectionIdentifierAvailabilityQuerySchema) {}
+export class SectionAvailabilityQueryDtoZ extends createZodDto(sharedTypes.sectionAvailabilityQuerySchema) {}
 
 // ============================================
 // CourseOffering DTOs

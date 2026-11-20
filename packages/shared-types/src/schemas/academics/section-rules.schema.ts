@@ -188,7 +188,8 @@ export type SectionAvailabilityResponseDto = z.infer<typeof sectionAvailabilityR
 export const sectionImpactResponseSchema = z.object({
   sectionId: z.string().uuid(),
   enrolledStudents: z.number().int().min(0),
-  attendanceRecords: z.number().int().min(0),
+  /** Days the register was taken (bulk section attendance writes the day marker). */
+  attendanceDays: z.number().int().min(0),
   gradeRecords: z.number().int().min(0),
   classworkItems: z.number().int().min(0),
   /** Once attendance or marks exist the identifier is the classroom's record name and stays as it is. */

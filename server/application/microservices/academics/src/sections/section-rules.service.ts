@@ -1,0 +1,410 @@
+/**
+ * Section Rules Service — the classroom integrity rules shared by create,
+ * update and the `/sections/check` dry run (ACAD-3.B09, #1264), so the
+ * classroom form's checks and the save agree. Codes and `meta` shapes come
+ * from `@aibrains/shared-types` (section-rules.schema).
+ *
+ * On save, new input is always checked (staff[] positions, meetings[],
+ * effectiveDate), and the identifier stays unique as before, now within the
+ * course and academic year (Ed-Fi Section is unique per course offering and
+ * session). Teacher and room clashes, duplicates built from the legacy
+ * teacher fields and case-insensitive identifier matching are new refusals
+ * of saves that succeed today, so they run behind the academics flag
+ * `acadSectionRules`: off skips them, warn logs and counts `AcadSectionRule`
+ * by code, enforce refuses. `/check` always reports every rule.
+ */
+import { BadRequestException, ConflictException, HttpException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import {
+  SECTION_ERROR_HTTP_STATUS,
+  SECTION_TEACHER_LOAD_LIMIT,
+  nextSectionIdentifier,
+  sameSectionIdentifier,
+  sectionMeetings,
+  type CheckSectionRequestDto,
+  type CheckSectionResponseDto,
+  type SectionAvailabilityQueryDto,
+  type SectionAvailabilityResponseDto,
+  type SectionBusyCell,
+  type SectionIdentifierAvailabilityQueryDto,
+  type SectionIdentifierAvailabilityResponseDto,
+  type SectionImpactResponseDto,
+  type SectionMeeting,
+  type SectionRuleIssue,
+  type SectionStaff,
+} from '@aibrains/shared-types';
+import { decodeKey, flag, flaggedRefusal, queryEveryPage } from '@app/common-utils';
+import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { IdentityClientService } from '../common/services/identity-client.service';
+import { DataScopeService } from '../common/services/data-scope.service';
+import { Course, CourseSection } from '../common/entities/course.entity';
+import type { SectionAttendanceTaken } from '../common/entities/section-attendance-taken.entity';
+import { EntityKeyBuilder, GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
+import { currentStaff, meetingIssues, resolveStaff } from './section-staff';
+
+/** What the server assumes when a school has no configuration (as the school-hours check does). */
+const DEFAULT_SCHOOL_DAYS = [1, 2, 3, 4, 5];
+
+/** The classroom as a write would leave it; rules read only what is present. */
+export interface SectionDraft {
+  sectionId?: string;
+  courseId?: string;
+  academicYearId?: string;
+  termId?: string;
+  sectionNumber?: string;
+  staff: SectionStaff[];
+  locationId?: string;
+  meetings: SectionMeeting[];
+  maxEnrollment?: number;
+  enrolled?: number;
+}
+
+type Client = DynamoDBDocumentClient;
+
+const label = (s: Pick<CourseSection, 'sectionNumber' | 'courseName' | 'sectionName'>) =>
+  s.sectionName?.trim() || [s.sectionNumber, s.courseName].filter(Boolean).join(' ');
+
+/** Two classrooms run at the same time of year: same year, and not two different terms. */
+const sameTime = (s: Pick<CourseSection, 'academicYearId' | 'termId'>, d: Pick<SectionDraft, 'academicYearId' | 'termId'>) =>
+  !!d.academicYearId && s.academicYearId === d.academicYearId && !(s.termId && d.termId && s.termId !== d.termId);
+
+export function todayIso(now = new Date()): string {
+  return now.toISOString().slice(0, 10);
+}
+
+/** Latest date a change can apply from: a day of slack, as a school ahead of UTC can already be on tomorrow. */
+function latestEffectiveDate(now = new Date()): string {
+  const d = new Date(now);
+  d.setUTCDate(d.getUTCDate() + 1);
+  return todayIso(d);
+}
+
+export function effectiveDateIssue(effectiveDate: string | undefined, now = new Date()): SectionRuleIssue[] {
+  if (!effectiveDate || effectiveDate <= latestEffectiveDate(now)) return [];
+  return [{
+    code: 'SECTION_EFFECTIVE_DATE_IN_FUTURE', severity: 'error', field: 'effectiveDate',
+    message: 'Changes can apply from today or an earlier date.', meta: { effectiveDate },
+  }];
+}
+
+/** Teacher and room clashes between the draft's meetings and other live classrooms at the same time of year. */
+export function busyCells(
+  draft: Pick<SectionDraft, 'sectionId' | 'academicYearId' | 'termId' | 'locationId'> & { staffIds: string[] },
+  sections: readonly CourseSection[],
+  schoolDays: readonly number[],
+): SectionBusyCell[] {
+  const staff = new Set(draft.staffIds);
+  const cells: SectionBusyCell[] = [];
+  for (const s of sections) {
+    if (s.isActive === false || s.sectionId === draft.sectionId || !sameTime(s, draft)) continue;
+    const shared = currentStaff(s).map((m) => m.staffId).filter((id) => staff.has(id));
+    const sharedRoom = !!draft.locationId && s.locationId === draft.locationId;
+    if (shared.length === 0 && !sharedRoom) continue;
+    for (const m of sectionMeetings(s, schoolDays)) {
+      for (const staffId of shared) cells.push({ ...m, reason: 'teacher', sectionId: s.sectionId, label: label(s), staffId });
+      if (sharedRoom) cells.push({ ...m, reason: 'room', sectionId: s.sectionId, label: label(s) });
+    }
+  }
+  return cells;
+}
+
+export function clashIssues(draft: SectionDraft, sections: readonly CourseSection[], schoolDays: readonly number[]): SectionRuleIssue[] {
+  const busy = busyCells({ ...draft, staffIds: draft.staff.map((s) => s.staffId) }, sections, schoolDays);
+  const placed = new Set(draft.meetings.map((m) => `${m.dayOfWeek}|${m.classPeriodId}`));
+  const issues: SectionRuleIssue[] = [];
+  const seen = new Set<string>();
+  for (const b of busy) {
+    const key = `${b.reason}|${b.staffId ?? ''}|${b.dayOfWeek}|${b.classPeriodId}`;
+    if (!placed.has(`${b.dayOfWeek}|${b.classPeriodId}`) || seen.has(key)) continue;
+    seen.add(key);
+    issues.push(b.reason === 'teacher'
+      ? {
+          code: 'SECTION_TEACHER_CLASH', severity: 'error', field: 'meetings',
+          message: `A teacher already teaches ${b.label} at this time.`,
+          meta: { dayOfWeek: b.dayOfWeek, classPeriodId: b.classPeriodId, staffId: b.staffId as string, sectionId: b.sectionId },
+        }
+      : {
+          code: 'SECTION_ROOM_CLASH', severity: 'error', field: 'locationId',
+          message: `The room is already used by ${b.label} at this time.`,
+          meta: { dayOfWeek: b.dayOfWeek, classPeriodId: b.classPeriodId, locationId: draft.locationId as string, sectionId: b.sectionId },
+        });
+  }
+  return issues;
+}
+
+export function loadWarnings(draft: SectionDraft, sections: readonly CourseSection[], schoolDays: readonly number[]): SectionRuleIssue[] {
+  if (draft.meetings.length === 0) return [];
+  return draft.staff.flatMap(({ staffId }) => {
+    let periods = draft.meetings.length;
+    for (const s of sections) {
+      if (s.isActive === false || s.sectionId === draft.sectionId || !sameTime(s, draft)) continue;
+      if (currentStaff(s).some((m) => m.staffId === staffId)) periods += sectionMeetings(s, schoolDays).length;
+    }
+    return periods > SECTION_TEACHER_LOAD_LIMIT
+      ? [{
+          code: 'SECTION_TEACHER_OVERLOADED' as const, severity: 'warning' as const, field: 'staff' as const,
+          message: `A teacher would teach ${periods} periods a week.`,
+          meta: { staffId, periods, limit: SECTION_TEACHER_LOAD_LIMIT },
+        }]
+      : [];
+  });
+}
+
+export function sectionRuleException(issue: SectionRuleIssue): HttpException {
+  const body = { code: issue.code, message: issue.message, meta: issue.meta };
+  return SECTION_ERROR_HTTP_STATUS[issue.code] === 409 ? new ConflictException(body) : new BadRequestException(body);
+}
+
+@Injectable()
+export class SectionRulesService {
+  private readonly logger = new Logger(SectionRulesService.name);
+
+  constructor(
+    private readonly dynamoDBClient: DynamoDBClientService,
+    private readonly identityClient: IdentityClientService,
+    private readonly dataScopeService: DataScopeService,
+  ) {}
+
+  async schoolDays(schoolId: string, context: RequestContext): Promise<number[]> {
+    const config = await this.identityClient.getSchoolConfiguration(schoolId, this.identityCtx(context));
+    const days = (config?.schoolDays ?? []).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6);
+    return days.length ? [...new Set(days)].sort((a, b) => a - b) : DEFAULT_SCHOOL_DAYS;
+  }
+
+  /** Every live classroom of the school in a year, across every page. */
+  yearSections(client: Client, context: RequestContext, schoolId: string, academicYearId: string, courseId?: string): Promise<CourseSection[]> {
+    return queryEveryPage<CourseSection>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<CourseSection>(
+        client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), courseId ? `SECTION#${courseId}#` : 'SECTION#', 'begins_with',
+        'attribute_exists(courseId) AND academicYearId = :y AND isActive = :true', { ':y': academicYearId, ':true': true },
+        undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+  }
+
+  identifierIssue(
+    sections: readonly CourseSection[],
+    draft: Pick<SectionDraft, 'sectionId' | 'sectionNumber'>,
+    ignoreCase: boolean,
+  ): SectionRuleIssue[] {
+    const wanted = draft.sectionNumber?.trim();
+    if (!wanted) return [];
+    const others = sections.filter((s) => s.sectionId !== draft.sectionId);
+    const taken = others.find((s) => (ignoreCase ? sameSectionIdentifier(s.sectionNumber, wanted) : s.sectionNumber.trim() === wanted));
+    if (!taken) return [];
+    return [{
+      code: 'SECTION_IDENTIFIER_TAKEN', severity: 'error', field: 'sectionNumber',
+      message: `Section number '${wanted}' already exists for this course this year`,
+      meta: { existingSectionId: taken.sectionId, suggestion: nextSectionIdentifier(others.map((s) => s.sectionNumber)) },
+    }];
+  }
+
+  /**
+   * The refusals a create or update raises beyond its existing checks. New
+   * input issues and the identifier always refuse; the flagged rules refuse
+   * only under `acadSectionRules=enforce`.
+   */
+  async assertSave(
+    client: Client,
+    context: RequestContext,
+    schoolId: string,
+    draft: SectionDraft,
+    newInputIssues: SectionRuleIssue[],
+    legacyDuplicates: string[],
+    route: string,
+  ): Promise<void> {
+    if (newInputIssues.length) throw sectionRuleException(newInputIssues[0]);
+    const mode = await flag('academics', 'acadSectionRules');
+    const flagged = mode === 'warn' || mode === 'enforce';
+    if (draft.courseId && draft.academicYearId && draft.sectionNumber !== undefined) {
+      const courseSections = await this.yearSections(client, context, schoolId, draft.academicYearId, draft.courseId);
+      const exact = this.identifierIssue(courseSections, draft, false);
+      if (exact.length) throw sectionRuleException(exact[0]);
+      if (flagged) await this.flagged(mode, route, this.identifierIssue(courseSections, draft, true));
+    }
+    if (!flagged) return;
+    const issues: SectionRuleIssue[] = legacyDuplicates.length
+      ? [{
+          code: 'SECTION_STAFF_DUPLICATE', severity: 'error', field: 'staff',
+          message: 'A person is listed more than once on the classroom staff.', meta: { staffIds: legacyDuplicates },
+        }]
+      : [];
+    if (draft.academicYearId && draft.meetings.length && (draft.staff.length || draft.locationId)) {
+      const sections = await this.yearSections(client, context, schoolId, draft.academicYearId);
+      issues.push(...clashIssues(draft, sections, await this.schoolDays(schoolId, context)));
+    }
+    await this.flagged(mode, route, issues);
+  }
+
+  private async flagged(mode: string, route: string, issues: SectionRuleIssue[]): Promise<void> {
+    for (const issue of issues) {
+      this.logger.warn(`section rule: ${issue.code} mode=${mode} route=${route}`);
+      if (flaggedRefusal(mode as never, 'AcadSectionRule', { service: 'academics', route, code: issue.code })) {
+        throw sectionRuleException(issue);
+      }
+    }
+  }
+
+  /** The dry run behind `POST /academics/sections/check`: every rule, never a write. */
+  async check(body: CheckSectionRequestDto, context: RequestContext): Promise<CheckSectionResponseDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const schoolId = body.mode === 'create' ? body.section.schoolId : body.schoolId;
+    await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    let existing: CourseSection | undefined;
+    if (body.mode === 'update') {
+      existing = await this.dynamoDBClient.getItem<CourseSection>(client, context.tenantId, EntityKeyBuilder.section(schoolId, body.sectionId)) ?? undefined;
+      if (!existing || !existing.courseId) throw new NotFoundException(`Section ${body.sectionId} not found`);
+    }
+    const dto = body.section;
+    const resolved = resolveStaff(dto, existing ? currentStaff(existing) : []);
+    const schoolDays = await this.schoolDays(schoolId, context);
+    const draft: SectionDraft = {
+      sectionId: existing?.sectionId,
+      courseId: existing?.courseId ?? ('courseId' in dto ? dto.courseId : undefined),
+      academicYearId: existing?.academicYearId ?? ('academicYearId' in dto ? dto.academicYearId : undefined),
+      termId: dto.termId ?? existing?.termId,
+      sectionNumber: dto.sectionNumber ?? existing?.sectionNumber,
+      staff: resolved.staff,
+      locationId: dto.locationId ?? existing?.locationId,
+      meetings: sectionMeetings(
+        dto.meetings
+          ? { meetings: dto.meetings }
+          : { meetings: dto.classPeriodId && dto.classPeriodId !== existing?.classPeriodId ? [] : existing?.meetings, classPeriodId: dto.classPeriodId ?? existing?.classPeriodId },
+        schoolDays,
+      ),
+      maxEnrollment: dto.maxEnrollment ?? existing?.maxEnrollment,
+      enrolled: existing?.currentEnrollment,
+    };
+
+    const issues: SectionRuleIssue[] = [
+      ...resolved.issues,
+      ...(dto.meetings ? meetingIssues(dto.meetings, schoolDays) : []),
+      ...effectiveDateIssue('effectiveDate' in dto ? dto.effectiveDate : undefined),
+    ];
+    if (resolved.legacyDuplicates.length) {
+      issues.push({
+        code: 'SECTION_STAFF_DUPLICATE', severity: 'error', field: 'staff',
+        message: 'A person is listed more than once on the classroom staff.', meta: { staffIds: resolved.legacyDuplicates },
+      });
+    }
+    if (body.mode === 'create' && draft.academicYearId) {
+      const years = await this.identityClient.getAcademicYears(schoolId, this.identityCtx(context));
+      const year = years.find((y) => y.yearId === draft.academicYearId);
+      if (!year || (year.status !== 'active' && year.status !== 'planning')) {
+        issues.push({
+          code: 'SECTION_YEAR_CLOSED', severity: 'error', field: 'academicYearId',
+          message: year ? `The academic year is ${year.status} and takes no new classrooms.` : 'The academic year was not found.',
+          meta: { academicYearId: draft.academicYearId, status: year?.status ?? 'not_found' },
+        });
+      }
+    }
+    let course: Course | null = null;
+    if (draft.courseId) {
+      course = await this.dynamoDBClient.getItem<Course>(client, context.tenantId, EntityKeyBuilder.course(schoolId, draft.courseId));
+      if (!course || !course.isActive) {
+        issues.push({
+          code: 'SECTION_COURSE_INACTIVE', severity: 'error', field: 'courseId',
+          message: course ? 'The course is inactive.' : 'The course was not found.', meta: { courseId: draft.courseId },
+        });
+      } else if (course.archived) {
+        issues.push({ code: 'COURSE_ARCHIVED', severity: 'error', field: 'courseId', message: 'The course is archived.', meta: { courseId: draft.courseId } });
+      }
+    }
+    const warnings: SectionRuleIssue[] = [];
+    if (draft.academicYearId) {
+      const sections = await this.yearSections(client, context, schoolId, draft.academicYearId);
+      if (draft.courseId) issues.push(...this.identifierIssue(sections.filter((s) => s.courseId === draft.courseId), draft, true));
+      issues.push(...clashIssues(draft, sections, schoolDays));
+      warnings.push(...loadWarnings(draft, sections, schoolDays));
+    }
+    if (draft.maxEnrollment !== undefined && draft.enrolled !== undefined && draft.maxEnrollment < draft.enrolled) {
+      issues.push({
+        code: 'SECTION_CAPACITY_BELOW_ENROLLMENT', severity: 'error', field: 'maxEnrollment',
+        message: `${draft.enrolled} students are already in the classroom.`,
+        meta: { maxEnrollment: draft.maxEnrollment, enrolled: draft.enrolled },
+      });
+    }
+    if (course?.periodsPerWeek && draft.meetings.length && draft.meetings.length !== course.periodsPerWeek) {
+      warnings.push({
+        code: 'SECTION_MEETINGS_DIFFER_FROM_COURSE', severity: 'warning', field: 'meetings',
+        message: `The course has ${course.periodsPerWeek} periods a week; the classroom meets ${draft.meetings.length}.`,
+        meta: { placed: draft.meetings.length, periodsPerWeek: course.periodsPerWeek },
+      });
+    }
+    return { errors: issues, warnings };
+  }
+
+  async identifierAvailability(
+    query: SectionIdentifierAvailabilityQueryDto,
+    context: RequestContext,
+  ): Promise<SectionIdentifierAvailabilityResponseDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    await this.dataScopeService.resolveScope(context.userId, query.schoolId, context);
+    const sections = (await this.yearSections(client, context, query.schoolId, query.academicYearId, query.courseId))
+      .filter((s) => s.sectionId !== query.excludeSectionId);
+    const nextIdentifier = nextSectionIdentifier(sections.map((s) => s.sectionNumber));
+    if (!query.identifier) return { nextIdentifier };
+    const taken = sections.find((s) => sameSectionIdentifier(s.sectionNumber, query.identifier as string));
+    return { available: !taken, ...(taken && { existingSectionId: taken.sectionId }), nextIdentifier };
+  }
+
+  async availability(query: SectionAvailabilityQueryDto, context: RequestContext): Promise<SectionAvailabilityResponseDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    await this.dataScopeService.resolveScope(context.userId, query.schoolId, context);
+    const [sections, schoolDays, periods] = await Promise.all([
+      this.yearSections(client, context, query.schoolId, query.academicYearId),
+      this.schoolDays(query.schoolId, context),
+      this.identityClient.listClassPeriods(query.schoolId, this.identityCtx(context)),
+    ]);
+    const busy = busyCells(
+      { sectionId: query.excludeSectionId, academicYearId: query.academicYearId, termId: query.termId, locationId: query.locationId, staffIds: query.staffIds ?? [] },
+      sections,
+      schoolDays,
+    );
+    const taken = new Set(busy.map((b) => `${b.dayOfWeek}|${b.classPeriodId}`));
+    const free = schoolDays.flatMap((dayOfWeek) =>
+      periods.filter((p) => !taken.has(`${dayOfWeek}|${p.periodId}`)).map((p) => ({ dayOfWeek, classPeriodId: p.periodId })));
+    return {
+      schoolDays,
+      classPeriods: periods.map((p) => ({ classPeriodId: p.periodId, classPeriodName: p.classPeriodName })),
+      busy,
+      free,
+    };
+  }
+
+  /** What belongs to a classroom, for the edit page: students, attendance days, marks, classwork. */
+  async impact(sectionId: string, schoolId: string, context: RequestContext): Promise<SectionImpactResponseDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const section = await this.dynamoDBClient.getItem<CourseSection>(client, context.tenantId, EntityKeyBuilder.section(schoolId, sectionId));
+    if (!section || !section.courseId) throw new NotFoundException(`Section ${sectionId} not found`);
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    if (!this.dataScopeService.isSectionInScope(scope, sectionId)) throw new NotFoundException(`Section ${sectionId} not found`);
+    const schoolScope = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+    const [taken, gradeRecords, classworkItems] = await Promise.all([
+      queryEveryPage<SectionAttendanceTaken>(async (startKey, limit) => {
+        const page = await this.dynamoDBClient.query<SectionAttendanceTaken>(
+          client, context.tenantId, 'SEC_ATTEND_TAKEN#', 'sectionId = :s AND schoolId = :school', { ':s': sectionId, ':school': schoolId },
+          undefined, limit, startKey,
+        );
+        return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+      }),
+      this.dynamoDBClient.countGSI(client, 'GSI1', schoolScope, `GRADE#${section.courseId}#`, 'begins_with', 'sectionId = :s', { ':s': sectionId }),
+      this.dynamoDBClient.countGSI(client, 'GSI1', schoolScope, `CLASSWORK#${sectionId}#`, 'begins_with'),
+    ]);
+    const firstRecordDate = taken.map((t) => t.date).sort()[0];
+    return {
+      sectionId,
+      enrolledStudents: section.currentEnrollment ?? 0,
+      attendanceDays: taken.length,
+      gradeRecords,
+      classworkItems,
+      identifierLocked: taken.length > 0 || gradeRecords > 0,
+      ...(firstRecordDate && { firstRecordDate }),
+    };
+  }
+
+  private identityCtx(context: RequestContext) {
+    return { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId };
+  }
+}

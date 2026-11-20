@@ -4,7 +4,18 @@
  * Ed-Fi Alignment: Maps to Ed-Fi Section and StudentSectionAssociation.
  */
 
-import { createSectionSchema, enrollStudentInSectionSchema, updateSectionSchema } from '@aibrains/shared-types';
+import {
+  checkSectionRequestSchema,
+  createSectionSchema,
+  enrollStudentInSectionSchema,
+  updateSectionSchema,
+  type CheckSectionRequestDto,
+  type CheckSectionResponseDto,
+  type SectionAvailabilityResponseDto,
+  type SectionIdentifierAvailabilityResponseDto,
+  type SectionImpactResponseDto,
+} from '@aibrains/shared-types';
+import { ZodValidationPipe } from 'nestjs-zod';
 import { StrictBody } from '../common/dto/strict-body';
 import {
   Controller,
@@ -28,6 +39,7 @@ import { SectionEnrollmentService } from './section-enrollment.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
 import { CacheTTL } from '../common/decorators/cache-ttl.decorator';
 import { CacheHeaderInterceptor } from '../common/interceptors/cache-header.interceptor';
 import {
@@ -35,7 +47,14 @@ import {
   StudentSectionResponseDto,
   SectionRosterResponseDto,
 } from '@aibrains/shared-types';
-import { CreateSectionDtoZ, UpdateSectionDtoZ, EnrollStudentInSectionDtoZ } from '../common/dto/zod-dtos';
+import {
+  CreateSectionDtoZ,
+  UpdateSectionDtoZ,
+  EnrollStudentInSectionDtoZ,
+  SectionAvailabilityQueryDtoZ,
+  SectionIdentifierAvailabilityQueryDtoZ,
+} from '../common/dto/zod-dtos';
+import { SectionRulesService } from './section-rules.service';
 import { RequestContext } from '../common/entities';
 
 interface SectionListResponseDto {
@@ -53,6 +72,7 @@ export class SectionsController {
   constructor(
     private readonly sectionsService: SectionsService,
     private readonly enrollmentService: SectionEnrollmentService,
+    private readonly sectionRules: SectionRulesService,
   ) {}
 
   /**
@@ -118,6 +138,75 @@ export class SectionsController {
       total: result.total,
       ...(result.partial ? { partial: true } : {}),
     };
+  }
+
+  /**
+   * Dry run of create or edit: every classroom rule, nothing written (ACAD-3.B09).
+   * POST /academics/sections/check
+   */
+  @Post('check')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @StrictBody(checkSectionRequestSchema, 'sections.check')
+  async checkSection(
+    // A union body: createZodDto can't make a class of it, so the pipe takes the schema.
+    @Body(new ZodValidationPipe(checkSectionRequestSchema)) body: CheckSectionRequestDto,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<CheckSectionResponseDto> {
+    this.logger.log(`POST /academics/sections/check — mode=${body.mode} bodyKeys=${Object.keys(body.section).join(',')}`);
+    return this.sectionRules.check(body, this.buildContext(tenant, req));
+  }
+
+  /**
+   * Whether an identifier is free for a course this year, and the next free one.
+   * GET /academics/sections/identifier-availability?schoolId&courseId&academicYearId&identifier
+   * Declared before GET :id so the path is not read as a section id.
+   */
+  @Get('identifier-availability')
+  @UseGuards(PermissionGuard, AcademicAggregatesStaffOnlyGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'view' })
+  async getIdentifierAvailability(
+    @Query() query: SectionIdentifierAvailabilityQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<SectionIdentifierAvailabilityResponseDto> {
+    this.logger.log(`GET /academics/sections/identifier-availability — schoolId=${query.schoolId} courseId=${query.courseId}`);
+    return this.sectionRules.identifierAvailability(query, this.buildContext(tenant, req));
+  }
+
+  /**
+   * Busy and free periods across the school week for chosen staff and a room.
+   * GET /academics/sections/availability?schoolId&academicYearId&staffIds&locationId
+   */
+  @Get('availability')
+  @UseGuards(PermissionGuard, AcademicAggregatesStaffOnlyGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'view' })
+  async getAvailability(
+    @Query() query: SectionAvailabilityQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<SectionAvailabilityResponseDto> {
+    this.logger.log(`GET /academics/sections/availability — schoolId=${query.schoolId} staff=${query.staffIds?.length ?? 0} room=${query.locationId ? 'yes' : 'no'}`);
+    return this.sectionRules.availability(query, this.buildContext(tenant, req));
+  }
+
+  /**
+   * Students, attendance days, marks and classwork that belong to a classroom.
+   * GET /academics/sections/:id/impact?schoolId=xxx
+   */
+  @Get(':id/impact')
+  @UseGuards(PermissionGuard, AcademicAggregatesStaffOnlyGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'view' })
+  async getSectionImpact(
+    @Param('id') sectionId: string,
+    @Query('schoolId') schoolId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<SectionImpactResponseDto> {
+    this.logger.log(`GET /academics/sections/${sectionId}/impact — schoolId=${schoolId}`);
+    return this.sectionRules.impact(sectionId, schoolId, this.buildContext(tenant, req));
   }
 
   /**

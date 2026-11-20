@@ -6,6 +6,7 @@
 
 import { CourseSection } from '../entities/course.entity';
 import { SectionResponseDto } from '@aibrains/shared-types';
+import { currentStaff } from '../../sections/section-staff';
 
 /**
  * Convert CourseSection entity to SectionResponseDto
@@ -33,6 +34,13 @@ export function sectionEntityToDto(entity: CourseSection): SectionResponseDto {
     locationId: entity.locationId,
     periodName: entity.periodName,
     locationRoomNumber: entity.locationRoomNumber,
+    meetings: entity.meetings ?? [],
+    meetingsBeginDate: entity.meetingsBeginDate,
+    staff: currentStaff(entity),
+    staffHistory: entity.staffHistory,
+    meetingHistory: entity.meetingHistory,
+    educationalEnvironment: entity.educationalEnvironment,
+    instructionLanguage: entity.instructionLanguage,
     maxEnrollment: entity.maxEnrollment,
     currentEnrollment: entity.currentEnrollment,
     isActive: entity.isActive,
