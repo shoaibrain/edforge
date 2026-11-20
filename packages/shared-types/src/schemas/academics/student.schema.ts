@@ -48,6 +48,9 @@ export const guardianRelationshipSchema = z.enum([
   'aunt',
   'uncle',
   'other',
+  /** ACAD-6.B01 (#1261.1) — the adult a boarder's school deals with locally. */
+  'local_guardian',
+  'elder_sibling',
 ]);
 export type GuardianRelationship = z.infer<typeof guardianRelationshipSchema>;
 
@@ -144,6 +147,16 @@ export const guardianSchema = z.object({
    * portal views. Staff still see them.
    */
   contactRestricted: z.boolean().optional(),
+  /**
+   * ACAD-6.B01 (#1261.1) — roles beside `isPrimary`. Ed-Fi
+   * StudentContactAssociation `legalGuardian` and `emergencyContactStatus`;
+   * `isLocalGuardian` marks the adult responsible for a boarder near the
+   * school. When no guardian of the student is marked `isEmergencyContact`,
+   * responses report the primary guardian as the emergency contact.
+   */
+  isLegalGuardian: z.boolean().optional(),
+  isLocalGuardian: z.boolean().optional(),
+  isEmergencyContact: z.boolean().optional(),
 });
 
 export type GuardianDto = z.infer<typeof guardianSchema>;
