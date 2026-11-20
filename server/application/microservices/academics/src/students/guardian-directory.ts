@@ -27,6 +27,23 @@ export const normalisePhone = (phone: string | undefined): string | undefined =>
   return digits && digits.length >= 7 ? digits : undefined;
 };
 
+/**
+ * ACAD-5.B02 (ADR-09) — whether a typed phone matches a stored one, both
+ * reduced to digits the same way. The typed number may carry a country code
+ * the stored one lacks ("+977 980-1234567" finds "9801234567"); fewer than 7
+ * typed digits never match, so a name search is not read as a phone.
+ */
+export function phoneMatches(stored: string | undefined, typed: string): boolean {
+  const s = normalisePhone(stored);
+  const t = normalisePhone(typed);
+  return !!s && !!t && (s.includes(t) || t.endsWith(s));
+}
+
+/** Whether the reader sees guardians' contact details in full (office and leadership roles). */
+export function seesFullContact(scopeRole: string | undefined, contextRole: string | undefined): boolean {
+  return FULL_CONTACT_ROLES.has(scopeRole ?? '') || contextRole === 'TenantAdmin';
+}
+
 export function maskPhone(phone: string | undefined): string | undefined {
   const digits = phone?.replace(/\D/g, '');
   return digits ? `${'*'.repeat(Math.max(0, digits.length - 3))}${digits.slice(-3)}` : undefined;
@@ -77,6 +94,7 @@ export function gatherGuardians(tenantId: string, students: Student[]): Gathered
 /** Every search word appears in the guardian's name, email or phone, or a linked student's name. */
 export function matchesSearch(g: GatheredGuardian, search: string | undefined): boolean {
   if (!search) return true;
+  if (phoneMatches(g.phone, search)) return true;
   const haystack = [g.firstName, g.lastName, g.email, g.phone?.replace(/\D/g, ''), ...g.students.flatMap((s) => [s.firstName, s.lastName])]
     .filter(Boolean).join(' ').toLowerCase();
   return search.toLowerCase().split(/\s+/).filter(Boolean).every((word) => haystack.includes(word));
@@ -123,7 +141,7 @@ export class GuardianDirectoryService {
     const inScope = scope.type === 'school' ? roster : roster.filter((s) => scope.studentIds?.includes(s.studentId));
     const current = inScope.filter((s) => !GONE.has(s.status));
 
-    const fullContact = FULL_CONTACT_ROLES.has(scope.role ?? '') || context.role === 'TenantAdmin';
+    const fullContact = seesFullContact(scope.role, context.role);
     const all = gatherGuardians(context.tenantId, current)
       .filter((g) => !query.linkStatus || g.linkStatus === query.linkStatus)
       .filter((g) => matchesSearch(g, query.search));

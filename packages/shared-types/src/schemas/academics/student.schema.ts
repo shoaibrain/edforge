@@ -418,6 +418,13 @@ export const guardianListItemSchema = guardianResponseSchema.omit({
   address: true,
   employer: true,
   occupation: true,
+}).extend({
+  /**
+   * ACAD-5.B02 (#1257.6) — whether a phone or alternate phone (at least 7
+   * digits) is on record. Not the number. Left out for a contact-restricted
+   * guardian when a portal reader other than that guardian lists the student.
+   */
+  hasPhone: z.boolean().optional(),
 });
 export type GuardianListItemDto = z.infer<typeof guardianListItemSchema>;
 

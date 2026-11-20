@@ -417,8 +417,14 @@ function mapGuardianEntityToListItem(entity: EntityGuardian): GuardianListItemDt
     lastName: entity.lastName,
     isPrimary: entity.isPrimary,
     canPickup: entity.canPickup,
+    hasPhone: hasPhoneNumber(entity.phone) || hasPhoneNumber(entity.alternatePhone),
     ...guardianLinkFields(entity),
   };
+}
+
+/** ACAD-5.B02 — at least 7 digits, the guardian directory's phone rule. */
+function hasPhoneNumber(phone: string | undefined): boolean {
+  return (phone?.replace(/\D/g, '').length ?? 0) >= 7;
 }
 
 function mapGuardianDtoToEntity(dto: GuardianDto): EntityGuardian {
