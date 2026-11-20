@@ -43,8 +43,14 @@ import {
   GuardianLinkResultDto,
   StudentLoginResultDto,
   HistoricalStudentDto,
+  studentDuplicateCheckSchema,
+  StudentDuplicateCheckDto,
+  StudentDuplicateCheckResponseDto,
+  DuplicateCandidatesResponseDto,
 } from '@aibrains/shared-types';
 import { CreateStudentDtoZ, UpdateStudentDtoZ, StudentDescriptorPatchDtoZ, CreateStudentLoginDtoZ } from '../common/dto/zod-dtos';
+import { StrictBody } from '../common/dto/strict-body';
+import { MATCH_REASON_TEXT } from './student-matching';
 import { RequestContext } from '../common/entities';
 import { GradeResponseDto } from '../common/mappers/grade.mapper';
 
@@ -209,41 +215,63 @@ export class StudentsController {
   @Post('check-duplicate')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'students', action: 'create' })
+  @StrictBody(studentDuplicateCheckSchema, 'students.checkDuplicate')
   async checkDuplicateDetailed(
-    @Body() body: { firstName: string; lastName: string; dateOfBirth: string; schoolId: string },
+    @Body() body: StudentDuplicateCheckDto,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
-  ): Promise<{
-
-    hasDuplicates: boolean;
-    matches: Array<{
-      studentId: string;
-      firstName: string;
-      lastName: string;
-      dateOfBirth: string;
-      confidence: string;
-      matchReasons: string[];
-    }>;
-  }> {
-    this.logger.log(`POST /academics/students/check-duplicate — firstName=[provided] lastName=[provided] dateOfBirth=[provided] schoolId=${body.schoolId}`);
+  ): Promise<StudentDuplicateCheckResponseDto> {
+    // Only the new field is validated: the rest of the body is checked as it
+    // always was, with unknown fields staged by acadStrictDtos.
+    const phones = studentDuplicateCheckSchema.shape.guardianPhones.safeParse(body.guardianPhones);
+    if (!phones.success) {
+      throw new BadRequestException({ code: 'VALIDATION_ERROR', message: 'guardianPhones must be at most 10 phone strings', meta: { field: 'guardianPhones' } });
+    }
+    this.logger.log(`POST /academics/students/check-duplicate — firstName=[provided] lastName=[provided] dateOfBirth=[provided] guardianPhones=${body.guardianPhones?.length ?? 0} schoolId=${body.schoolId}`);
     const context = this.buildContext(tenant, req);
     const results = await this.studentsService.checkDuplicateDetailed(
-      body.firstName, body.lastName, body.dateOfBirth, body.schoolId, context
+      body.firstName, body.lastName, body.dateOfBirth, body.schoolId, context, { guardianPhones: phones.data, withExitYear: true },
     );
     return {
       hasDuplicates: results.some(r => r.confidence === 'high' || r.confidence === 'medium'),
       // Masked (CORE-3.B03, XM-03): the caller learns that a likely duplicate
-      // exists and which record to open, not another student's details.
-      // dateOfBirth echoes the caller's own input (every match shares it).
+      // exists, which record to open and whether that child has left (#1258.2),
+      // not another student's details. dateOfBirth echoes the caller's own
+      // input, or the record's on a name-and-phone match.
       matches: results.map(r => ({
         studentId: r.student.studentId,
         firstName: maskName(r.student.firstName),
         lastName: maskName(r.student.lastName),
-        dateOfBirth: r.student.dateOfBirth,
+        dateOfBirth: r.reasons.includes('name_phone') ? body.dateOfBirth : r.student.dateOfBirth,
         confidence: r.confidence,
-        matchReasons: [r.reason],
+        matchReasons: r.reasons.map((code) => MATCH_REASON_TEXT[code]),
+        reasonCodes: r.reasons,
+        status: r.student.status,
+        ...(r.exitYear && { exitYear: r.exitYear }),
       })),
     };
+  }
+
+  /**
+   * ACAD-5.B05 (#1258.3) — groups of records at the school that may be the same child.
+   * GET /academics/students/duplicate-candidates?schoolId=&limit=&cursor=
+   * MUST be defined BEFORE :id routes to avoid route conflict
+   */
+  @Get('duplicate-candidates')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'students', action: 'create' })
+  async listDuplicateCandidates(
+    @Query('schoolId') schoolId: string,
+    @Query('limit') limit: string,
+    @Query('cursor') cursor: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<DuplicateCandidatesResponseDto> {
+    if (!schoolId) throw new BadRequestException('schoolId is required');
+    this.logger.log(`GET /academics/students/duplicate-candidates — schoolId=${schoolId}`);
+    const context = this.buildContext(tenant, req);
+    context.schoolId = schoolId;
+    return this.studentsService.findDuplicateCandidates(schoolId, context, limit ? parseInt(limit, 10) : 50, cursor);
   }
 
   /**

@@ -23,7 +23,7 @@ import { guardianLinkTransaction } from './guardian-link-transaction';
 import { guardianUnlinkedItem } from './guardian-unlinked';
 import { createGuardianLink } from '../common/entities/guardian-link.entity';
 import { guardianLinkFields } from '../common/mappers/student.mapper';
-import type { CreateStudentLoginDto, GuardianLinkResultDto, HistoricalStudentDto, StudentListSort, StudentLoginResultDto } from '@aibrains/shared-types';
+import type { CreateStudentLoginDto, DuplicateCandidateGroupDto, GuardianLinkResultDto, HistoricalStudentDto, StudentListSort, StudentLoginResultDto } from '@aibrains/shared-types';
 import type { Enrollment } from '../common/entities/enrollment.entity';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
@@ -74,9 +74,11 @@ import { normalizeGender } from '../common/utils/import-normalize';
 import { rosterMatchesSearch } from './student-search';
 import { seesFullContact } from './guardian-directory';
 import { compareStudents, listFingerprint } from './student-list-order';
+import { byConfidence, matchStudent, type MatchConfidence, type MatchReasonCode, type StudentMatch } from './student-matching';
+import { duplicateGroups } from './duplicate-candidates';
 import {
   clampLimit, decodeKey, decodeOffset, encodeKey, gsiItemKey, gsiKeyNames,
-  queryMatches, searchTerm as toSearchTerm,
+  queryEveryPage, queryMatches, searchTerm as toSearchTerm,
 } from '@app/common-utils';
 import {
   transformIemisRow,
@@ -104,6 +106,9 @@ function withoutRestrictedPhoneFlags<T extends StudentListItemDto | StudentListI
   });
   return { ...item, guardians };
 }
+
+/** Statuses of a student who has left the school. */
+const LEFT_STATUSES = new Set(['withdrawn', 'transferred', 'graduated', 'inactive']);
 
 /** Loop guard for `countStudentsByGrade`: 100 pages of 1,000 rows. */
 const GRADE_COUNT_MAX_PAGES = 100;
@@ -1517,115 +1522,87 @@ export class StudentsService {
   }
 
   /**
-   * Detailed duplicate check with confidence levels.
-   * - high: exact match on firstName + lastName + dateOfBirth
-   * - medium: fuzzy name match with same dateOfBirth
-   * - low: partial match (same last name + dateOfBirth)
+   * ACAD-5.B05 (ADR-08) — records at the school that may be the same child,
+   * by the shared matching rule (`student-matching.ts`): every status,
+   * students who left included, across every page of the roster. A guardian
+   * phone corroborates a name match and never matches alone. Leavers carry
+   * the calendar year of their last exit from the school.
    */
   async checkDuplicateDetailed(
     firstName: string,
     lastName: string,
     dateOfBirth: string,
     schoolId: string,
-    context: RequestContext
-  ): Promise<Array<{ student: StudentResponseDto; confidence: 'high' | 'medium' | 'low'; reason: string }>> {
+    context: RequestContext,
+    options: { guardianPhones?: string[]; withExitYear?: boolean } = {},
+  ): Promise<Array<{ student: StudentResponseDto; confidence: MatchConfidence; reason: string; reasons: MatchReasonCode[]; exitYear?: string }>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-
-    const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
-
-    const result = await this.dynamoDBClient.queryGSI<Student>(
-      client,
-      'GSI1',
-      gsi1pk,
-      'STUDENT#',
-      'begins_with',
-      'entityType = :entityType',
-      { ':entityType': 'STUDENT' },
-      undefined,
-      1000,
-    );
-
-    const firstNameLower = firstName.toLowerCase().trim();
-    const lastNameLower = lastName.toLowerCase().trim();
-    const duplicates: Array<{ student: StudentResponseDto; confidence: 'high' | 'medium' | 'low'; reason: string }> = [];
-
-    for (const s of result.items) {
-      const sFirstLower = s.firstName.toLowerCase().trim();
-      const sLastLower = s.lastName.toLowerCase().trim();
-
-      if (sFirstLower === firstNameLower && sLastLower === lastNameLower && s.dateOfBirth === dateOfBirth) {
-        // Exact match - high confidence
-        duplicates.push({
-          student: this.toStudentResponse(s),
-          confidence: 'high',
-          reason: 'Exact match on name and date of birth',
-        });
-      } else if (s.dateOfBirth === dateOfBirth && sLastLower === lastNameLower) {
-        // Same DOB + last name, different first name - could be sibling or typo
-        const nameSimilarity = this.calculateSimilarity(firstNameLower, sFirstLower);
-        if (nameSimilarity >= 0.7) {
-          duplicates.push({
-            student: this.toStudentResponse(s),
-            confidence: 'medium',
-            reason: `Similar first name (${Math.round(nameSimilarity * 100)}% match) with same last name and date of birth`,
-          });
-        } else {
-          duplicates.push({
-            student: this.toStudentResponse(s),
-            confidence: 'low',
-            reason: 'Same last name and date of birth',
-          });
-        }
-      } else if (s.dateOfBirth === dateOfBirth) {
-        // Same DOB only - check both names fuzzy
-        const firstSim = this.calculateSimilarity(firstNameLower, sFirstLower);
-        const lastSim = this.calculateSimilarity(lastNameLower, sLastLower);
-        if (firstSim >= 0.8 && lastSim >= 0.8) {
-          duplicates.push({
-            student: this.toStudentResponse(s),
-            confidence: 'medium',
-            reason: `Similar name (${Math.round(firstSim * 100)}%/${Math.round(lastSim * 100)}% match) with same date of birth`,
-          });
-        }
-      }
+    const roster = await this.schoolRoster(client, context.tenantId, schoolId);
+    const input = { firstName, lastName, dateOfBirth, guardianPhones: options.guardianPhones };
+    const matches = roster
+      .map((s) => ({ s, m: matchStudent(input, s) }))
+      .filter((x): x is { s: Student; m: StudentMatch } => !!x.m)
+      .sort((a, b) => byConfidence(a.m, b.m));
+    const out = [];
+    for (const { s, m } of matches) {
+      out.push({
+        student: this.toStudentResponse(s),
+        confidence: m.confidence,
+        reason: m.reason,
+        reasons: m.reasons,
+        ...(options.withExitYear && LEFT_STATUSES.has(s.status) && { exitYear: await this.exitYear(client, context.tenantId, s.studentId, schoolId) }),
+      });
     }
-
-    // Sort by confidence: high first, then medium, then low
-    const order = { high: 0, medium: 1, low: 2 };
-    duplicates.sort((a, b) => order[a.confidence] - order[b.confidence]);
-
-    return duplicates;
+    return out;
   }
 
   /**
-   * Calculate Levenshtein-based similarity between two strings.
-   * Returns value between 0 (completely different) and 1 (identical).
+   * ACAD-5.B05 (#1258.3) — every group of records at the school that may be
+   * the same child: records linked by a high or medium match under the same
+   * rule as the duplicate check, strongest group first, paged by offset with
+   * the total. School-wide readers only.
    */
-  private calculateSimilarity(a: string, b: string): number {
-    if (a === b) return 1;
-    if (a.length === 0 || b.length === 0) return 0;
+  async findDuplicateCandidates(
+    schoolId: string,
+    context: RequestContext,
+    limit = 50,
+    cursor?: string,
+  ): Promise<PaginatedResult<DuplicateCandidateGroupDto>> {
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    if (scope.type !== 'school') {
+      throw new ForbiddenException({ code: 'DUPLICATE_CANDIDATES_SCHOOL_ONLY', message: 'Duplicate candidates are read school-wide', meta: { schoolId } });
+    }
+    const q = listFingerprint(schoolId, { read: 'duplicate-candidates' });
+    const offset = cursor ? Number(decodeKey(cursor, { expected: { q }, keys: ['o', 'q'] })!.o) : 0;
+    if (!Number.isInteger(offset) || offset < 0) throw new BadRequestException('Invalid cursor');
 
-    const maxLen = Math.max(a.length, b.length);
-    const distance = this.levenshteinDistance(a, b);
-    return 1 - distance / maxLen;
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const groups = duplicateGroups(await this.schoolRoster(client, context.tenantId, schoolId));
+    const items = groups.slice(offset, offset + clampLimit(limit));
+    const next = offset + items.length;
+    const hasMore = next < groups.length;
+    return { items, hasMore, total: groups.length, ...(hasMore && { lastEvaluatedKey: encodeKey({ o: next, q }) }) };
   }
 
-  private levenshteinDistance(a: string, b: string): number {
-    const matrix: number[][] = [];
-    for (let i = 0; i <= b.length; i++) matrix[i] = [i];
-    for (let j = 0; j <= a.length; j++) matrix[0][j] = j;
+  /** Every student row on the school's roster (GSI1), every status, every page. */
+  private async schoolRoster(client: DynamoDBDocumentClient, tenantId: string, schoolId: string): Promise<Student[]> {
+    const gsi1pk = GSIKeyBuilder.schoolScope(tenantId, schoolId);
+    return queryEveryPage<Student>(async (startKey, pageSize) => {
+      const r = await this.dynamoDBClient.queryGSI<Student>(
+        client, 'GSI1', gsi1pk, 'STUDENT#', 'begins_with', 'entityType = :entityType', { ':entityType': 'STUDENT' },
+        undefined, pageSize, true, startKey,
+      );
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    }, 1000);
+  }
 
-    for (let i = 1; i <= b.length; i++) {
-      for (let j = 1; j <= a.length; j++) {
-        const cost = b[i - 1] === a[j - 1] ? 0 : 1;
-        matrix[i][j] = Math.min(
-          matrix[i - 1][j] + 1,
-          matrix[i][j - 1] + 1,
-          matrix[i - 1][j - 1] + cost,
-        );
-      }
-    }
-    return matrix[b.length][a.length];
+  /** The calendar year of the student's latest exit from the school, from their enrollments there. */
+  private async exitYear(client: DynamoDBDocumentClient, tenantId: string, studentId: string, schoolId: string): Promise<string | undefined> {
+    const exits = (await this.enrollmentsAtSchool(client, tenantId, studentId, schoolId))
+      .map((e) => e.exitWithdrawDate ?? e.withdrawalDate ?? e.endDate)
+      .filter((d): d is string => !!d)
+      .sort();
+    return exits.length ? exits[exits.length - 1].slice(0, 4) : undefined;
   }
 
   // ============================================================================
