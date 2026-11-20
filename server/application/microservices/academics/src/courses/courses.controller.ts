@@ -32,6 +32,9 @@ interface CourseListResponseDto {
   items: CourseResponseDto[];
   lastEvaluatedKey?: string;
   hasMore: boolean;
+  partial?: boolean;
+  /** Matching courses across every page; first page only. */
+  total?: number;
 }
 
 @Controller('academics/courses')
@@ -74,10 +77,13 @@ export class CoursesController {
     @Query('isActive') isActive: string,
     @Query('departmentId') departmentId: string,
     @Query('search') search: string,
+    @Query('gradeLevel') gradeLevel: string,
+    @Query('academicSubject') academicSubject: string,
+    @Query('curriculumRef') curriculumRef: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<CourseListResponseDto> {
-    this.logger.log(`GET /academics/courses — schoolId=${schoolId} subjectArea=${subjectArea || '[none]'} courseType=${courseType || '[none]'} isActive=${isActive || '[none]'} departmentId=${departmentId || '[none]'} search=${search || '[none]'} limit=${limit || '50'} cursor=${cursor ? '[provided]' : '[none]'}`);
+    this.logger.log(`GET /academics/courses — schoolId=${schoolId} subjectArea=${subjectArea || '[none]'} courseType=${courseType || '[none]'} isActive=${isActive || '[none]'} departmentId=${departmentId || '[none]'} search=${search || '[none]'} gradeLevel=${gradeLevel || '[none]'} academicSubject=${academicSubject || '[none]'} curriculumRef=${curriculumRef || '[none]'} limit=${limit || '50'} cursor=${cursor ? '[provided]' : '[none]'}`);
     const context = this.buildContext(tenant, req);
 
     const result = await this.coursesService.listCourses(
@@ -91,6 +97,9 @@ export class CoursesController {
         isActive: isActive !== undefined ? isActive === 'true' : undefined,
         departmentId,
         searchTerm: search,
+        gradeLevel,
+        academicSubject,
+        curriculumRef,
       },
     );
 
@@ -98,6 +107,8 @@ export class CoursesController {
       items: result.items,
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
+      ...(result.partial && { partial: true }),
+      ...(result.total !== undefined && { total: result.total }),
     };
   }
 
