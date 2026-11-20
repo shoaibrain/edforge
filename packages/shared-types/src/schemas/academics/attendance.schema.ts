@@ -353,7 +353,10 @@ export const attendanceOverviewResponseSchema = z.object({
       studentCount: z.number().int().min(0),
       recordedCount: z.number().int().min(0),
       isComplete: z.boolean(),
+      takenBy: z.string().optional(),
+      takenAt: z.string().optional(),
     })),
+    unavailable: z.literal(true).optional(),
   }),
   trend: z.array(dailyAttendanceSummarySchema),
   periodAverages: z.object({
@@ -385,6 +388,59 @@ export const attendanceOverviewResponseSchema = z.object({
 });
 
 export type AttendanceOverviewResponseDto = z.infer<typeof attendanceOverviewResponseSchema>;
+
+// ============================================
+// Attendance alerts and chronic absence (ACAD-1.B10)
+// ============================================
+
+/** A student below the at-risk threshold. Rates follow the school's counting policy. */
+export const attendanceAlertSchema = z.object({
+  studentId: z.string(),
+  studentName: z.string(),
+  gradeLevel: z.string().optional(),
+  attendanceRate: z.number().min(0).max(100),
+  totalDays: z.number().int().min(0),
+  absentDays: z.number().min(0),
+  trend: z.enum(['improving', 'declining', 'stable']),
+});
+
+/** GET /academics/attendance/alerts. `partial` means a date could not be read, so the list may be short. */
+export const attendanceAlertsResponseSchema = z.object({
+  alerts: z.array(attendanceAlertSchema),
+  totalAtRiskCount: z.number().int().min(0),
+  partial: z.literal(true).optional(),
+});
+
+export type AttendanceAlertDto = z.infer<typeof attendanceAlertSchema>;
+export type AttendanceAlertsResponseDto = z.infer<typeof attendanceAlertsResponseSchema>;
+
+export const chronicAbsenceStudentSchema = z.object({
+  studentId: z.string(),
+  studentName: z.string(),
+  gradeLevel: z.string().optional(),
+  attendanceRate: z.number().min(0).max(100),
+  recordedDays: z.number().int().min(0),
+  absentDays: z.number().min(0),
+});
+
+/**
+ * GET /academics/attendance/chronic: chronically absent students, worst first.
+ * `total` counts every chronic student, not the page; students with fewer than
+ * `minimumRecordedDays` recorded days are only counted in `tooNewCount`.
+ */
+export const chronicAbsenceResponseSchema = z.object({
+  items: z.array(chronicAbsenceStudentSchema),
+  total: z.number().int().min(0),
+  tooNewCount: z.number().int().min(0),
+  chronicThresholdPct: z.number().min(0).max(100),
+  minimumRecordedDays: z.number().int().min(0),
+  hasMore: z.boolean(),
+  lastEvaluatedKey: z.string().optional(),
+  partial: z.literal(true).optional(),
+});
+
+export type ChronicAbsenceStudentDto = z.infer<typeof chronicAbsenceStudentSchema>;
+export type ChronicAbsenceResponseDto = z.infer<typeof chronicAbsenceResponseSchema>;
 
 // ============================================
 // Cross-section presence locks (D4)
