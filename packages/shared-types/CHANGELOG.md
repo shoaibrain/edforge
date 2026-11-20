@@ -6,6 +6,13 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.116.0] — prepared 2026-11-20 (publish is an owner action)
+
+Consumers on `^0.115.0` must bump: a caret on 0.x does not cross minors.
+
+### Added (Academics Core S8, ACAD-8.B01)
+- `schemas/academics/learning-standard.schema` (new): `standardsSchoolQuerySchema` (`?schoolId=` on every standards route), `createContentStandardSchema`, `updateContentStandardSchema`, `contentStandardResponseSchema`, `contentStandardListSchema` for `GET|POST /academics/content-standards` and `GET|PATCH /academics/content-standards/:id`.
+
 ## [0.115.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.114.0` must bump: a caret on 0.x does not cross minors.

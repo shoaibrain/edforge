@@ -9,7 +9,7 @@ import {
   bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkUnfinalizeParamsSchema, updateAssessmentSchema, bulkSectionAttendanceSchema, createClassworkItemSchema,
   checkSectionRequestSchema, closeSectionSchema, createClassworkTopicSchema, dropStudentFromSectionSchema, createCourseSchema, createGradingPolicySchema, createSectionSchema, recordAssignmentGradeSchema,
   reorderClassworkItemsSchema, updateClassworkItemSchema, updateClassworkTopicSchema, updateCourseSchema, updateGradingPolicySchema,
-  updateSectionAttendanceSchema, updateSectionSchema, studentDuplicateCheckSchema, reEnrollStudentSchema, admissionSchema, studentMergeSchema, createStudentSchema, updateStudentSchema, createEnrollmentSchema, sectionRollNumbersSchema, withdrawStudentSchema, transferStudentSchema, markNoShowSchema, studentTestRecordSchema, linkSharedContactSchema, updateSharedContactSchema, createSiblingDismissalSchema, genericStudentImportSchema, saveImportMappingSchema,
+  updateSectionAttendanceSchema, updateSectionSchema, studentDuplicateCheckSchema, reEnrollStudentSchema, admissionSchema, studentMergeSchema, createStudentSchema, updateStudentSchema, createEnrollmentSchema, sectionRollNumbersSchema, withdrawStudentSchema, transferStudentSchema, markNoShowSchema, studentTestRecordSchema, linkSharedContactSchema, updateSharedContactSchema, createSiblingDismissalSchema, genericStudentImportSchema, saveImportMappingSchema, createContentStandardSchema,
 } from '@aibrains/shared-types';
 import { unknownFields } from './strict-body';
 
@@ -112,6 +112,7 @@ const UI_PAYLOADS: Array<[string, ZodTypeAny, unknown]> = [
   ['POST students/import dry run and background job (ACAD-6.B06, edforge#1263)', genericStudentImportSchema, {
     students: [{ firstName: 'Asha', lastName: 'Sharma', birthDate: '2016-04-14', gender: 'F', gradeLevel: '1' }], schoolId: SCHOOL, dryRun: true, background: false, enrollInAcademicYearId: STAFF,
   }],
+  ['POST content-standards "Import a framework" first step (StandardsTab.tsx, edforge#1255; no UI caller yet)', createContentStandardSchema, { title: 'National Curriculum Framework', version: '2076', publisher: 'CDC', publicationYear: 2076 }],
   ['PUT schools/:s/import-mappings/:source from the Match columns step (ImportStudentsPage.tsx matches, edforge#1263)', saveImportMappingSchema, { label: 'Old SIS', columns: { fullName: 'Student Name', dateOfBirth: 'DOB', gradeLevel: 'Class', guardianPhone: 'Contact number' } }],
   ['POST schools/:s/sibling-dismissals "Not a family" (FamiliesTab.tsx notFamily, edforge#1261)', createSiblingDismissalSchema, { studentIds: [STUDENT, STAFF] }],
   ['POST schools/:s/contacts link siblings\' guardian (ACAD-6.B02, edforge#1261; no UI caller yet)', linkSharedContactSchema, { members: [{ studentId: STUDENT, guardianId: TOPIC }, { studentId: STAFF, guardianId: ITEM }] }],
