@@ -45,6 +45,7 @@ const mockDataScopeService = {
   hasAccessToSchool: jest.fn().mockResolvedValue(true),
   resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: 'school-001' }),
   isSectionInScope: jest.fn().mockReturnValue(true),
+  isStudentInScope: jest.fn().mockReturnValue(true),
 };
 
 // ============================================
@@ -120,7 +121,7 @@ function makeMockEnrollment(overrides: Partial<SectionEnrollment> = {}): Section
 // Tests
 // ============================================
 
-const mockSectionRules = { schoolDays: jest.fn().mockResolvedValue([0, 1, 2, 3, 4, 5]) };
+const mockSectionRules = { schoolDays: jest.fn().mockResolvedValue([0, 1, 2, 3, 4, 5]), yearSections: jest.fn().mockResolvedValue([]) };
 
 describe('SectionEnrollmentService', () => {
   let service: SectionEnrollmentService;
@@ -723,6 +724,56 @@ describe('SectionEnrollmentService', () => {
       }));
       await expect(service.moveStudent('section-001', 'school-001', 'student-001', { toSectionId: 'section-002' }, mockContext))
         .rejects.toMatchObject({ status: 409, response: { code: 'SECTION_STUDENT_ALREADY_ENROLLED' } });
+    });
+  });
+  describe('eligibleStudents (ACAD-3.B07)', () => {
+    const enrollmentRow = (studentId: string, gradeLevel: string, status = 'enrolled', studentName = studentId) => ({ studentId, gradeLevel, status, studentName });
+    const setup = (sections: object[], rosters: Record<string, string[]>) => {
+      mockDynamoDBClient.getItem.mockReset();
+      mockDynamoDBClient.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) =>
+        key.startsWith('SECTION#') ? makeMockSection({ classPeriodId: 'p1' }) : { courseId: 'course-001', gradeLevels: ['9', '10'] });
+      mockSectionRules.yearSections.mockResolvedValue(sections);
+      mockDynamoDBClient.queryGSI.mockImplementation(async (_c: unknown, _i: string, _pk: string, sk: string) => {
+        if (sk.startsWith('ENROLLMENT#')) {
+          return { items: [enrollmentRow('here', '9'), enrollmentRow('ready', '9', 'enrolled', 'Bina'), enrollmentRow('twice', '10'),
+            enrollmentRow('busy', '9'), enrollmentRow('left', '9', 'withdrawn'), enrollmentRow('young', '5')], hasMore: false };
+        }
+        const id = sk.split('#')[1];
+        return { items: (rosters[id] ?? []).map((studentId) => ({ studentId, isActive: true })), hasMore: false };
+      });
+      mockDynamoDBClient.batchGetItems.mockResolvedValue([{ entityKey: 'STUDENT#ready', studentNumber: 'S-7' }]);
+    };
+
+    it('lists the year\'s students in the course grades who are not here, with the enroll\'s own reasons', async () => {
+      setup([
+        { ...makeMockSection(), sectionId: 'other-same-course' },
+        { ...makeMockSection(), sectionId: 'other-course', courseId: 'course-009', meetings: [{ dayOfWeek: 2, classPeriodId: 'p1' }] },
+        { ...makeMockSection(), sectionId: 'unrelated', courseId: 'course-008', meetings: [{ dayOfWeek: 2, classPeriodId: 'p2' }] },
+      ], { 'section-001': ['here'], 'other-same-course': ['twice'], 'other-course': ['busy'], unrelated: ['ready'] });
+      const out = await service.eligibleStudents('section-001', 'school-001', undefined, mockContext);
+      expect(out.courseGrades).toEqual(['9', '10']);
+      expect(Object.fromEntries(out.items.map((i) => [i.studentId, [i.eligible, i.reason, i.meta?.sectionId]]))).toEqual({
+        ready: [true, undefined, undefined],
+        twice: [false, 'SECTION_COURSE_ALREADY_TAKEN', 'other-same-course'],
+        busy: [false, 'SECTION_STUDENT_CLASH', 'other-course'],
+        left: [false, 'STUDENT_NOT_ENROLLED_FOR_YEAR', undefined],
+      });
+      expect(out.total).toBe(4);
+      expect(mockDynamoDBClient.queryGSI.mock.calls.map((c) => c[3])).not.toContain('SEC_ENROLL#unrelated#');
+    });
+
+    it('searches by name or student number', async () => {
+      setup([], {});
+      expect((await service.eligibleStudents('section-001', 'school-001', 's-7', mockContext)).items.map((i) => i.studentId)).toEqual(['ready']);
+      expect((await service.eligibleStudents('section-001', 'school-001', 'bin', mockContext)).items.map((i) => i.studentId)).toEqual(['ready']);
+    });
+
+    it('leaves out students outside the caller\'s scope', async () => {
+      setup([], {});
+      mockDataScopeService.isStudentInScope.mockImplementation((_s: unknown, id: string) => id === 'busy');
+      const out = await service.eligibleStudents('section-001', 'school-001', undefined, mockContext);
+      expect(out.items.map((i) => i.studentId)).toEqual(['busy']);
+      mockDataScopeService.isStudentInScope.mockReturnValue(true);
     });
   });
 });

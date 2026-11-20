@@ -333,6 +333,7 @@ export class CreateSectionDtoZ extends createZodDto(createSectionSchema) {}
 export class UpdateSectionDtoZ extends createZodDto(updateSectionSchema) {}
 export class SectionFilterDtoZ extends createZodDto(sectionFilterSchema) {}
 export class EnrollStudentInSectionDtoZ extends createZodDto(enrollStudentInSectionSchema) {}
+export class SectionEligibleStudentsQueryDtoZ extends createZodDto(sharedTypes.sectionEligibleStudentsQuerySchema) {}
 export class CloseSectionDtoZ extends createZodDto(sharedTypes.closeSectionSchema) {}
 export class ReopenSectionDtoZ extends createZodDto(sharedTypes.reopenSectionSchema) {}
 export class MoveStudentBetweenSectionsDtoZ extends createZodDto(sharedTypes.moveStudentBetweenSectionsSchema) {}

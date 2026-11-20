@@ -128,6 +128,42 @@ export const sectionLockIssueSchema = z.object({
 });
 export type SectionLockIssue = z.infer<typeof sectionLockIssueSchema>;
 
+/** ACAD-3.B07 (#1246.8): who can join a classroom, and why not. */
+export const sectionEligibleStudentsQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  /** Name or student number; two characters or more. */
+  search: z.string().max(100).optional(),
+});
+export type SectionEligibleStudentsQueryDto = z.infer<typeof sectionEligibleStudentsQuerySchema>;
+
+export const sectionEligibleStudentSchema = z.object({
+  studentId: z.string(),
+  studentName: z.string().optional(),
+  studentNumber: z.string().optional(),
+  currentGradeLevel: z.string().optional(),
+  /** The student's enrollment status for the classroom's year. */
+  enrollmentStatus: z.string(),
+  eligible: z.boolean(),
+  /** Why not, as the enroll would refuse: the same codes. */
+  reason: z.enum(['STUDENT_NOT_ENROLLED_FOR_YEAR', 'SECTION_COURSE_ALREADY_TAKEN', 'SECTION_STUDENT_CLASH']).optional(),
+  /** The other classroom, with the shared day and period for a clash. */
+  meta: z.object({
+    sectionId: z.string(),
+    dayOfWeek: z.number().int().optional(),
+    classPeriodId: z.string().optional(),
+  }).optional(),
+});
+export type SectionEligibleStudentDto = z.infer<typeof sectionEligibleStudentSchema>;
+
+export const sectionEligibleStudentsResponseSchema = z.object({
+  sectionId: z.string(),
+  /** The course's grades; empty means every grade is listed. */
+  courseGrades: z.array(z.string()),
+  items: z.array(sectionEligibleStudentSchema),
+  total: z.number().int().min(0),
+});
+export type SectionEligibleStudentsResponseDto = z.infer<typeof sectionEligibleStudentsResponseSchema>;
+
 /** HTTP status for each blocking code a save can raise; everything not listed is 400. */
 export const SECTION_ERROR_HTTP_STATUS: Partial<Record<SectionRuleCode, 400 | 409>> = {
   SECTION_IDENTIFIER_TAKEN: 409,

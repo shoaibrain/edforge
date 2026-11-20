@@ -76,3 +76,14 @@ describe('close and reopen need scheduling:delete, like deactivating a classroom
     });
   });
 });
+
+describe('eligible students needs scheduling:edit, like the enroll it prepares (ACAD-3.B07)', () => {
+  it('GET /academics/sections/:id/eligible-students', async () => {
+    const route = { controller: SectionsController, handler: SectionsController.prototype.getEligibleStudents, params: { id: SECTION }, query: { schoolId: SCHOOL } };
+    expect(await roleTable(createAccessHarness({ service: 'academics' }), route, async () => undefined)).toEqual({
+      TenantAdmin: 'allow', Principal: 'allow', VicePrincipal: 'allow', Teacher: 403,
+      Accountant: 403, Staff: 403, Counselor: 403, Nurse: 403, Parent: 403, Student: 403,
+      NoRole: 403, InactiveRole: 403, ExpiredRole: 403, OtherSchoolRole: 403,
+    });
+  });
+});
