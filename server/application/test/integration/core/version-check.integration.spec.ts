@@ -31,7 +31,7 @@ describe('optimistic concurrency on staff (CORE-13.B02, DynamoDB Local)', () => 
     ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(doc);
     svc = Object.create(StaffService.prototype) as StaffService;
-    Object.assign(svc, { dynamoDBClient: ddb, analytics: { emitUserUpdated: jest.fn() } });
+    Object.assign(svc, { dynamoDBClient: ddb, analytics: { emitUserUpdated: jest.fn() }, logger: { log: jest.fn(), debug: jest.fn(), warn: jest.fn(), error: jest.fn() } });
     await doc.send(new PutCommand({ TableName: table, Item: row }));
   }, 60000);
 
