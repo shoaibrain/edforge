@@ -160,14 +160,15 @@ export function deriveLetterForPercentage(
   percentage: number,
   letterGrades: LetterGradeEntryDto[],
 ): LetterGradeEntryDto {
-  if (letterGrades.length === 0) {
-    throw new Error('GradingPolicy.letterGrades is empty — no letters defined');
+  const numericBands = letterGrades.filter(entry => entry.isTerminalFail !== true);
+  if (numericBands.length === 0) {
+    throw new Error('GradingPolicy numeric bands are empty');
   }
-  const match = letterGrades.find(
+  const match = numericBands.find(
     (l) => percentage >= l.minPercentage && percentage <= l.maxPercentage,
   );
   if (match) return match;
-  return letterGrades.reduce((lo, cur) =>
+  return numericBands.reduce((lo, cur) =>
     cur.minPercentage < lo.minPercentage ? cur : lo,
   );
 }

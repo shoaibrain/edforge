@@ -26,6 +26,7 @@ import {
 import { marshall } from '@aws-sdk/util-dynamodb';
 
 import { handler } from './handler';
+import { deriveLetterForPercentage, resolveNotGradedLetter } from '../shared/term-aggregation';
 import type { EventBridgeExamStatusTransitioned } from '../shared/types';
 
 const ddbMock = mockClient(DynamoDBClient);
@@ -168,6 +169,12 @@ function setupHappyPath(
 
   ddbMock.on(TransactWriteItemsCommand).resolves({});
 }
+
+it('uses the numeric band for zero and reserves NG for an explicit terminal result', () => {
+  const terminalFirst = [...PABSON_LETTERS].reverse();
+  expect(deriveLetterForPercentage(0, terminalFirst).letter).toBe('E');
+  expect(resolveNotGradedLetter(terminalFirst).letter).toBe('NG');
+});
 
 describe('result-batch-lambda', () => {
   beforeEach(() => {

@@ -92,22 +92,22 @@ export interface TermAggregationOutput {
 
 /**
  * Derive a letterGradeEntry from raw percentage by range lookup.
- * Returns the matching entry, or the NG/terminal-fail entry if defined,
- * or the first entry as last-resort fallback.
+ * Uses numeric bands for scored work and the lowest numeric band as fallback.
  */
 export function deriveLetterForPercentage(
   percentage: number,
   letterGrades: LetterGradeEntryDto[],
 ): LetterGradeEntryDto {
-  if (letterGrades.length === 0) {
-    throw new Error('GradingPolicy.letterGrades is empty — no letters defined');
+  const numericBands = letterGrades.filter(entry => entry.isTerminalFail !== true);
+  if (numericBands.length === 0) {
+    throw new Error('GradingPolicy numeric bands are empty');
   }
-  const match = letterGrades.find(
+  const match = numericBands.find(
     (l) => percentage >= l.minPercentage && percentage <= l.maxPercentage,
   );
   if (match) return match;
-  // No range matched — return the lowest-percentage entry (typically F or NG)
-  return letterGrades.reduce((lo, cur) =>
+  // No range matched — return the lowest-percentage entry (typically F or E)
+  return numericBands.reduce((lo, cur) =>
     cur.minPercentage < lo.minPercentage ? cur : lo,
   );
 }

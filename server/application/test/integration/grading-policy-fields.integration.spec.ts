@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import { randomUUID } from 'crypto';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { createGradingPolicySchema, updateGradingPolicySchema, gradingPolicyResponseSchema } from '@aibrains/shared-types';
+import { createGradingPolicySchema, getArchetypeDefaults, updateGradingPolicySchema, gradingPolicyResponseSchema } from '@aibrains/shared-types';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { GlobalExceptionFilter } from '@app/exceptions';
 import request = require('supertest');
@@ -121,5 +121,44 @@ describe('grading policy scheme fields (DynamoDB Local)', () => {
     });
     const fetched = await http.get(policyRoute).query({ schoolId }).expect(200);
     expect(fetched.body).toMatchObject({ policyName: policy.policyName, ...initialScheme });
+  });
+
+  it('saves the PABSON scale with NG first and persists its edited display name', async () => {
+    const http = request(app.getHttpServer());
+    const scale = getArchetypeDefaults('PABSON').letterGrades.map(({ minPct, maxPct, ...entry }) => ({
+      ...entry, minPercentage: minPct, maxPercentage: maxPct,
+    })).reverse();
+    expect(scale[0]).toMatchObject({ letter: 'NG', minPercentage: 0, maxPercentage: 0, isTerminalFail: true });
+    const created = await http.post(route).send({ ...policy, letterGrades: scale, minimumPassingGrade: 35 }).expect(201);
+    expect(created.body.letterGrades).toEqual(scale);
+    const policyRoute = route + '/' + created.body.policyId;
+    const edited = scale.map(entry => entry.isTerminalFail ? { ...entry, displayName: 'Not graded yet' } : entry);
+    const updated = await http.patch(policyRoute).query({ schoolId }).send({ letterGrades: edited }).expect(200);
+    expect(updated.body.letterGrades).toEqual(edited);
+    const fetched = await http.get(policyRoute).query({ schoolId }).expect(200);
+    expect(fetched.body.letterGrades).toEqual(edited);
+  });
+
+  it('rejects a terminal-only scale, a numeric overlap, a numeric coverage gap, and a passing terminal marker', async () => {
+    const http = request(app.getHttpServer());
+    const created = await http.post(route).send(policy).expect(201);
+    const policyRoute = route + '/' + created.body.policyId;
+    const terminal = { letter: 'NG', minPercentage: 0, maxPercentage: 0, gpaPoints: 0, isPassing: false, isTerminalFail: true };
+    const [high, low] = policy.letterGrades;
+    const cases = [
+      { bands: [terminal], field: 'letterGrades' },
+      { bands: [terminal, { ...low, maxPercentage: 60 }, high], field: 'letterGrades.2.minPercentage' },
+      { bands: [terminal, { ...low, maxPercentage: 50 }, high], field: 'letterGrades.2.minPercentage' },
+      { bands: [{ ...terminal, isPassing: true }, low, high], field: 'letterGrades.0.isPassing' },
+    ];
+    for (const { bands, field } of cases) {
+      const failed = await http.patch(policyRoute).query({ schoolId }).send({ letterGrades: bands }).expect(400);
+      expect(failed.body).toMatchObject({
+        code: 'INVALID_GRADING_POLICY_FIELDS',
+        meta: { fields: [{ field }] },
+      });
+    }
+    const fetched = await http.get(policyRoute).query({ schoolId }).expect(200);
+    expect(fetched.body.letterGrades).toEqual(policy.letterGrades);
   });
 });
