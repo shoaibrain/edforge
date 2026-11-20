@@ -57,7 +57,7 @@ describe('CourseRulesService', () => {
     queryGSI: jest.fn(),
     countGSI: jest.fn().mockResolvedValue(0),
   };
-  const identity = { getSchool: jest.fn() };
+  const identity = { getSchool: jest.fn(), getAcademicSession: jest.fn() };
   const archetype = { getArchetype: jest.fn() };
 
   const evaluate = (input: Partial<EvaluateInput> & Pick<EvaluateInput, 'mode' | 'draft'>) =>
@@ -321,6 +321,56 @@ describe('CourseRulesService', () => {
       await expect(service.assertValid(notOffered, context)).rejects.toMatchObject({
         response: { code: 'COURSE_GRADE_NOT_OFFERED', meta: { grades: ['11'] } },
       });
+    });
+  });
+
+  describe('usage (ACAD-2.B04)', () => {
+    const YEAR = 'year-1';
+    it('counts year offerings, active sections, distinct teachers and enrolled students per course', async () => {
+      db.queryGSI.mockImplementation(async (_c: unknown, _i: string, pk: string, sk: string) => {
+        if (sk === 'COURSE#') return { items: [
+          { courseId: 'c-1', academicSessionId: 'term-1' }, { courseId: 'c-1', academicSessionId: 'term-2' },
+          { courseId: 'c-2', academicSessionId: 'old-term' },
+        ], hasMore: false };
+        if (sk === 'SECTION#') return { items: [
+          { sectionId: 's1', courseId: 'c-1', primaryTeacherId: 't1', coTeacherIds: ['t2'] },
+          { sectionId: 's2', courseId: 'c-1', primaryTeacherId: 't2' },
+          { sectionId: 's3', courseId: 'c-3', primaryTeacherId: 't3' },
+          { sectionId: 'homeroom', primaryTeacherId: 't9' },
+        ], hasMore: false };
+        if (sk === 'SEC_ENROLL#') return { items: [
+          { sectionId: 's1', studentId: 'a' }, { sectionId: 's2', studentId: 'a' }, { sectionId: 's2', studentId: 'b' },
+          { sectionId: 's2', studentId: 'gone' }, { sectionId: 's3', studentId: 'c' },
+        ], hasMore: false };
+        if (sk === `ENROLLMENT#${YEAR}#`) return { items: [
+          { studentId: 'a', status: 'enrolled' }, { studentId: 'b', status: 'active' }, { studentId: 'gone', status: 'withdrawn' },
+          { studentId: 'c', status: 'enrolled' },
+        ], hasMore: false };
+        return { items: [], hasMore: false };
+      });
+      identity.getAcademicSession.mockImplementation(async (_s: string, id: string) =>
+        id === 'old-term' ? { academicSessionId: id, academicYearId: 'year-0' } : { academicSessionId: id, academicYearId: YEAR });
+
+      const result = await service.usage(SCHOOL, YEAR, context);
+
+      expect(result.academicYearId).toBe(YEAR);
+      expect(result.items).toEqual(expect.arrayContaining([
+        { courseId: 'c-1', offeringCount: 2, activeSectionCount: 2, teacherCount: 2, enrolledStudentCount: 2 },
+        { courseId: 'c-3', offeringCount: 0, activeSectionCount: 1, teacherCount: 1, enrolledStudentCount: 1 },
+      ]));
+      expect(result.items).toHaveLength(2);
+      expect(identity.getAcademicSession).toHaveBeenCalledTimes(3);
+      expect(db.queryGSI).toHaveBeenCalledWith(
+        expect.anything(), 'GSI1', expect.any(String), 'SECTION#', 'begins_with',
+        'academicYearId = :yearId AND isActive = :isActive', { ':yearId': YEAR, ':isActive': true },
+        undefined, 500, true, undefined,
+      );
+    });
+
+    it('leaves out an offering whose session is not found', async () => {
+      db.queryGSI.mockImplementation(rows({ 'COURSE#': [{ courseId: 'c-1', academicSessionId: 'gone' }] }));
+      identity.getAcademicSession.mockResolvedValue(null);
+      await expect(service.usage(SCHOOL, YEAR, context)).resolves.toEqual({ academicYearId: YEAR, items: [] });
     });
   });
 

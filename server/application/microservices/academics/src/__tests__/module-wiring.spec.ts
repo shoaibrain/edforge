@@ -116,6 +116,10 @@ describe('Course rules wiring (ACAD-2.B02)', () => {
     expect(providers).toContain(IdentityClientService);
     expect(providers).toContain(DynamoDBClientService);
   });
+
+  it('CoursesModule provides AcademicAggregatesStaffOnlyGuard for the usage read (ACAD-2.B04)', () => {
+    expect(getModuleProviders(CoursesModule)).toContain(AcademicAggregatesStaffOnlyGuard);
+  });
 });
 
 describe('Academics module-wiring contract — DI graph completeness', () => {

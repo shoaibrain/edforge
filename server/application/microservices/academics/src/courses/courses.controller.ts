@@ -33,6 +33,7 @@ import {
   CourseWriteResponseDto,
   CourseCodeAvailabilityResponseDto,
   CourseImpactResponseDto,
+  CourseUsageResponseDto,
   ValidateCourseResponseDto,
   type ValidateCourseRequestDto,
 } from '@aibrains/shared-types';
@@ -40,7 +41,9 @@ import {
   CreateCourseDtoZ,
   UpdateCourseDtoZ,
   CourseCodeAvailabilityQueryDtoZ,
+  CourseUsageQueryDtoZ,
 } from '../common/dto/zod-dtos';
+import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
 import { RequestContext } from '../common/entities';
 
 interface CourseListResponseDto {
@@ -176,6 +179,23 @@ export class CoursesController {
   ): Promise<CourseCodeAvailabilityResponseDto> {
     this.logger.log(`GET /academics/courses/code-availability — schoolId=${query.schoolId} code=${query.code}`);
     return this.courseRules.codeAvailability(query.schoolId, query.code, this.buildContext(tenant, req));
+  }
+
+  /**
+   * Per course for a year: offerings, active sections, teachers, enrolled students.
+   * GET /academics/courses/usage?schoolId=xxx&academicYearId=yyy
+   * School-wide figures, so a staff role at the school is required too.
+   */
+  @Get('usage')
+  @UseGuards(PermissionGuard, AcademicAggregatesStaffOnlyGuard)
+  @RequirePermission({ resource: 'courses', action: 'view' })
+  async getCourseUsage(
+    @Query() query: CourseUsageQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<CourseUsageResponseDto> {
+    this.logger.log(`GET /academics/courses/usage — schoolId=${query.schoolId} academicYearId=${query.academicYearId}`);
+    return this.courseRules.usage(query.schoolId, query.academicYearId, this.buildContext(tenant, req));
   }
 
   /**

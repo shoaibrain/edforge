@@ -14,7 +14,7 @@ const COURSE = '22222222-2222-2222-2222-222222222222';
 
 function makeController() {
   const courses = { getCourseEntity: jest.fn<any>() };
-  const rules = { evaluate: jest.fn<any>(), codeAvailability: jest.fn<any>(), impact: jest.fn<any>() };
+  const rules = { evaluate: jest.fn<any>(), codeAvailability: jest.fn<any>(), impact: jest.fn<any>(), usage: jest.fn<any>() };
   const controller = new CoursesController(courses as any, rules as any);
   return { controller, courses, rules };
 }
@@ -66,6 +66,12 @@ describe('CoursesController course rule endpoints', () => {
     expect(h.rules.impact).toHaveBeenCalledWith(COURSE, SCHOOL, expect.objectContaining({ tenantId: 't1' }));
   });
 
+  it('delegates usage for the school and year', async () => {
+    h.rules.usage.mockResolvedValue({ academicYearId: COURSE, items: [] });
+    await h.controller.getCourseUsage({ schoolId: SCHOOL, academicYearId: COURSE }, tenant, req);
+    expect(h.rules.usage).toHaveBeenCalledWith(SCHOOL, COURSE, expect.objectContaining({ tenantId: 't1' }));
+  });
+
   it('declares the static routes before GET :id, so they are not read as a course id', () => {
     const proto = CoursesController.prototype as any;
     const order = Object.getOwnPropertyNames(proto);
@@ -73,5 +79,7 @@ describe('CoursesController course rule endpoints', () => {
     expect(Reflect.getMetadata(PATH_METADATA, proto.validateCourse)).toBe('validate');
     expect(Reflect.getMetadata(PATH_METADATA, proto.getCourseImpact)).toBe(':id/impact');
     expect(order.indexOf('getCodeAvailability')).toBeLessThan(order.indexOf('getCourse'));
+    expect(Reflect.getMetadata(PATH_METADATA, proto.getCourseUsage)).toBe('usage');
+    expect(order.indexOf('getCourseUsage')).toBeLessThan(order.indexOf('getCourse'));
   });
 });
