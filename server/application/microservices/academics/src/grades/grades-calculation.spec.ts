@@ -389,6 +389,24 @@ describe('Grade Calculation Engine', () => {
   // 2.6c: Letter Grade, GPA, Rounding, Edge Cases
   // ==========================================
   describe('Letter Grade Lookup', () => {
+    it('uses the regular letter and GPA points for zero even when the terminal letter is first', () => {
+      const policy: GradingPolicyEntity = {
+        ...decimalPolicy,
+        categoryWeights: [],
+        letterGrades: [
+          { letter: 'NG', minPercentage: 0, maxPercentage: 0, gpaPoints: 0, isPassing: false, isTerminalFail: true },
+          ...decimalPolicy.letterGrades.map(band => band.letter === 'F' ? { ...band, gpaPoints: 0.8 } : band),
+        ],
+      };
+
+      const scoredZero = makeAssignment({
+        assignmentId: 'zero', assignmentName: 'Scored zero', earnedPoints: 0, possiblePoints: 100,
+      });
+      expect(service.calculateGrade([scoredZero], policy)).toMatchObject({
+        numericGrade: 0, letterGrade: 'F', gpaPoints: 0.8, isPassing: false,
+      });
+    });
+
     it('should return A for 95%', () => {
       const assignments = [
         makeAssignment({ assignmentId: 'a1', assignmentName: 'HW1', categoryId: 'hw', possiblePoints: 100, earnedPoints: 95 }),
