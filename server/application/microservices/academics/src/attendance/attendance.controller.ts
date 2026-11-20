@@ -17,6 +17,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { Request } from 'express';
+import { decodeOffset } from '@app/common-utils';
 import { AttendanceService } from './attendance.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
@@ -339,15 +340,44 @@ export class AttendanceController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<any> {
-    this.logger.log(`GET /academics/attendance/alerts — schoolId=${schoolId} academicYearId=${academicYearId} threshold=${threshold || '90'} startDate=${startDate || '[none]'} endDate=${endDate || '[none]'}`);
+    this.logger.log(`GET /academics/attendance/alerts — schoolId=${schoolId} academicYearId=${academicYearId} threshold=${threshold || '[policy]'} startDate=${startDate || '[none]'} endDate=${endDate || '[none]'}`);
     const context = this.buildContext(tenant, req);
     return this.attendanceService.getAttendanceAlerts(
       schoolId,
       academicYearId,
-      threshold ? parseFloat(threshold) : 90,
+      threshold ? parseFloat(threshold) : undefined,
       startDate,
       endDate,
       context,
+    );
+  }
+
+  /**
+   * Students chronically absent this academic year (ACAD-1.B10), paged.
+   * GET /academics/attendance/chronic?schoolId=&academicYearId=&startDate=&endDate=&limit=&cursor=
+   * MUST be defined BEFORE :date/:studentId route
+   */
+  @Get('chronic')
+  @UseGuards(PermissionGuard, AcademicAggregatesStaffOnlyGuard)
+  @RequirePermission({ resource: 'attendance', action: 'view' })
+  async getChronicAbsence(
+    @Query('schoolId') schoolId: string,
+    @Query('academicYearId') academicYearId: string,
+    @Query('startDate') startDate: string,
+    @Query('endDate') endDate: string,
+    @Query('limit') limit: string,
+    @Query('cursor') cursor: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<unknown> {
+    this.logger.log(`GET /academics/attendance/chronic — schoolId=${schoolId} academicYearId=${academicYearId} startDate=${startDate || '[none]'} endDate=${endDate || '[none]'} limit=${limit || '50'} cursor=${cursor ? '[provided]' : '[none]'}`);
+    if (!schoolId || !academicYearId || !startDate || !endDate) {
+      throw new BadRequestException('schoolId, academicYearId, startDate and endDate are required');
+    }
+    const pageSize = Math.min(Math.max(parseInt(limit || '50', 10) || 50, 1), 200);
+    const context = this.buildContext(tenant, req);
+    return this.attendanceService.getChronicAbsence(
+      schoolId, academicYearId, startDate, endDate, context, { limit: pageSize, offset: decodeOffset(cursor, 'offset') },
     );
   }
 
