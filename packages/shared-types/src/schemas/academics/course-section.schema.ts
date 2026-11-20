@@ -279,6 +279,27 @@ export const dropStudentFromSectionSchema = z.object({
 });
 export type DropStudentFromSectionDto = z.infer<typeof dropStudentFromSectionSchema>;
 
+/**
+ * ACAD-3.B03 (#1246.3): move a student to another classroom of the same course
+ * and year. The association here ends on `effectiveDate` (reason `moved`) and
+ * one there begins on it.
+ */
+export const moveStudentBetweenSectionsSchema = z.object({
+  toSectionId: z.string().uuid(),
+  /** Why, in the school's words; kept on the audit row. */
+  reason: z.string().trim().max(500).optional(),
+  effectiveDate: dateSchema.optional(),
+});
+export type MoveStudentBetweenSectionsDto = z.infer<typeof moveStudentBetweenSectionsSchema>;
+
+export const sectionMoveResponseSchema = z.object({
+  studentId: z.string(),
+  fromSectionId: z.string(),
+  toSectionId: z.string(),
+  effectiveDate: dateSchema,
+});
+export type SectionMoveResponseDto = z.infer<typeof sectionMoveResponseSchema>;
+
 /** ACAD-3.B02 (#1246.2): enroll many students; each is enrolled or refused on its own. */
 export const batchEnrollStudentsInSectionSchema = z.object({
   studentIds: z.array(z.string().uuid()).min(1).max(100),

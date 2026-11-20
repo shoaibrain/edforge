@@ -175,4 +175,33 @@ describe('classroom roster writes (DynamoDB Local, ACAD-3)', () => {
       expect(await association(sciA.sectionId, students[1])).toMatchObject({ isActive: true });
     });
   });
+  describe('move between classrooms (ACAD-3.B03)', () => {
+    it('ends here and begins there with both counters and one audit row, in one transaction', async () => {
+      await enroll(sciA.sectionId, students[3]).expect(201);
+      const [a, b] = [await enrolled(sciA.sectionId), await enrolled(sciB.sectionId)];
+      const res = await http().post(`/academics/sections/${sciA.sectionId}/students/${students[3]}/move`).query({ schoolId })
+        .send({ toSectionId: sciB.sectionId, reason: 'Timetable change' }).expect(200);
+      expect(res.body).toMatchObject({ fromSectionId: sciA.sectionId, toSectionId: sciB.sectionId });
+      expect([await enrolled(sciA.sectionId), await enrolled(sciB.sectionId)]).toEqual([a - 1, b + 1]);
+      expect(await association(sciA.sectionId, students[3])).toMatchObject({ isActive: false, dropReason: 'moved', endDate: res.body.effectiveDate });
+      expect(await association(sciB.sectionId, students[3])).toMatchObject({ isActive: true, beginDate: res.body.effectiveDate });
+      expect((await audits()).filter((x) => x.action === 'SECTION_STUDENT_MOVED')).toEqual([expect.objectContaining({ reason: 'Timetable change' })]);
+    });
+
+    it('refuses a classroom of another course and leaves both rosters as they were', async () => {
+      const res = await http().post(`/academics/sections/${sciB.sectionId}/students/${students[3]}/move`).query({ schoolId })
+        .send({ toSectionId: mathA.sectionId }).expect(400);
+      expect(res.body.code).toBe('SECTION_MOVE_DIFFERENT_COURSE');
+      expect(await association(sciB.sectionId, students[3])).toMatchObject({ isActive: true });
+    });
+
+    it('a move into a classroom the student is already in fails as a whole', async () => {
+      const before = [await enrolled(sciA.sectionId), await enrolled(sciB.sectionId)];
+      const res = await http().post(`/academics/sections/${sciA.sectionId}/students/${students[0]}/move`).query({ schoolId })
+        .send({ toSectionId: sciB.sectionId }).expect(409);
+      expect(res.body.code).toBe('SECTION_STUDENT_ALREADY_ENROLLED');
+      expect([await enrolled(sciA.sectionId), await enrolled(sciB.sectionId)]).toEqual(before);
+      expect(await association(sciA.sectionId, students[0])).toMatchObject({ isActive: true });
+    });
+  });
 });
