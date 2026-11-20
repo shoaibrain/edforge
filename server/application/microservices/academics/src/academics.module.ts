@@ -34,6 +34,7 @@ import { ExternalExamsModule } from './external-exams/external-exams.module';
 import { BoardExamsModule } from './board-exams/board-exams.module';
 import { FamiliesModule } from './families/families.module';
 import { StandardsModule } from './standards/standards.module';
+import { MessagingModule } from './messaging/messaging.module';
 import { DynamoDBClientService } from './common/services/dynamodb-client.service';
 import { IdentityClientService } from './common/services/identity-client.service';
 import { AcademicsEventsService } from './common/services/academics-events.service';
@@ -64,6 +65,7 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     BoardExamsModule,
     FamiliesModule,
     StandardsModule,
+    MessagingModule,
   ],
   providers: [
     DynamoDBClientService,

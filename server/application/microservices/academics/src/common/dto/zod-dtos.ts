@@ -102,6 +102,10 @@ import {
   genericStudentImportSchema,
   saveImportMappingSchema,
   standardsSchoolQuerySchema,
+  messagingSchoolQuerySchema,
+  sendStaffMessageSchema,
+  messageInboxQuerySchema,
+  updateMessagingSettingsSchema,
   createContentStandardSchema,
   updateContentStandardSchema,
   createLearningStandardSchema,
@@ -322,6 +326,10 @@ export class WithdrawStudentDtoZ extends createZodDto(withdrawStudentSchema) {}
 export class ReEnrollStudentDtoZ extends createZodDto(reEnrollStudentSchema) {}
 export class SaveImportMappingDtoZ extends createZodDto(saveImportMappingSchema) {}
 export class StandardsSchoolQueryDtoZ extends createZodDto(standardsSchoolQuerySchema) {}
+export class MessagingSchoolQueryDtoZ extends createZodDto(messagingSchoolQuerySchema) {}
+export class SendStaffMessageDtoZ extends createZodDto(sendStaffMessageSchema) {}
+export class MessageInboxQueryDtoZ extends createZodDto(messageInboxQuerySchema) {}
+export class UpdateMessagingSettingsDtoZ extends createZodDto(updateMessagingSettingsSchema) {}
 export class CreateContentStandardDtoZ extends createZodDto(createContentStandardSchema) {}
 export class UpdateContentStandardDtoZ extends createZodDto(updateContentStandardSchema) {}
 export class CreateLearningStandardDtoZ extends createZodDto(createLearningStandardSchema) {}

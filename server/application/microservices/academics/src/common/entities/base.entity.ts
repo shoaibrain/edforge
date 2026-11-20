@@ -72,6 +72,10 @@ export type EntityType =
   // ACAD-8.B09 — a student's stored document; a claimed transfer certificate number
   | 'STUDENT_DOCUMENT'
   | 'TRANSFER_CERTIFICATE_NUMBER'
+  // ACAD-9.B01 — a message send and its log; a staff inbox row; a school's messaging choices
+  | 'MESSAGE_SEND'
+  | 'MESSAGE_INBOX'
+  | 'MESSAGING_SETTINGS'
   // Sprint A.3 — Exam Subsystem
   | 'EXAM'
   | 'EXAM_COURSE'
@@ -422,6 +426,24 @@ export const EntityKeyBuilder = {
   studentDocumentPrefix: (studentId: string): string => {
     warnIfMissing('studentDocumentPrefix', { studentId });
     return `STUDENT_DOCUMENT#${studentId}#`;
+  },
+
+  messageSend: (schoolId: string, sendId: string): string => {
+    warnIfMissing('messageSend', { schoolId, sendId });
+    return `MESSAGE_SEND#${schoolId}#${sendId}`;
+  },
+  /** Newest first: the sort key carries the time counted down from a fixed ceiling. */
+  messageInbox: (schoolId: string, staffId: string, sentAt: string, sendId: string): string => {
+    warnIfMissing('messageInbox', { schoolId, staffId, sentAt, sendId });
+    return `MESSAGE_INBOX#${schoolId}#${staffId}#${String(9_999_999_999_999 - Date.parse(sentAt)).padStart(13, '0')}#${sendId}`;
+  },
+  messageInboxPrefix: (schoolId: string, staffId: string): string => {
+    warnIfMissing('messageInboxPrefix', { schoolId, staffId });
+    return `MESSAGE_INBOX#${schoolId}#${staffId}#`;
+  },
+  messagingSettings: (schoolId: string): string => {
+    warnIfMissing('messagingSettings', { schoolId });
+    return `MESSAGING_SETTINGS#${schoolId}`;
   },
 };
 
