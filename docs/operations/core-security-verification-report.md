@@ -11,8 +11,8 @@ emails or hostnames.
 | Backend commit deployed | `65e989ab` (Platform Core S13 through 13.B11) |
 | Overall result, IAM mode | PASS (identity and academics) |
 | Overall result, route coverage | PASS |
-| Overall result, role-table smoke | PASS on `89635bb0`; re-run on `65e989ab` pending (see below) |
-| Skipped checks | the role-table smoke re-run on `65e989ab` |
+| Overall result, role-table smoke | PASS on `89635bb0`, accepted by the owner as the final run (see below) |
+| Skipped checks | none for sign-off; the re-run on the final commit was waived by the owner |
 
 ## 1. Tenant isolation in IAM
 
@@ -51,8 +51,9 @@ are used for cross-school checks.
 - **Since then:** 13.B10 + 13.B11 changed only the cursor handling and docs. Checked on
   `65e989ab` with the admin token: a sealed cursor returns the next page (200), and a raw cursor
   is refused with 400 `INVALID_CURSOR`.
-- **Re-run on `65e989ab`:** pending. The persona passwords must be reset, which needs a temporary
-  `AdminSetUserPassword` grant on the deployer.
+- **Re-run on the final commit:** waived by the owner on 2026-11-20, and the run on `89635bb0` is
+  accepted as the evidence. Running the persona smoke on a schedule, with the persona passwords in a
+  secret store, is tracked in the DevOps epic (#1482).
 
 ## 4. Session revocation
 
