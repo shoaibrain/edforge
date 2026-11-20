@@ -24,7 +24,8 @@ const mockDynamoDBClient = {
   putItem: jest.fn(),
   updateItem: jest.fn(),
   query: jest.fn(),
-  queryGSI: jest.fn(),
+  transactWrite: jest.fn(),
+  getTableName: jest.fn().mockReturnValue('academics-fixture'),
 };
 
 const mockEventsService = {
@@ -94,6 +95,9 @@ describe('GradingPolicyService', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    mockDynamoDBClient.getItem.mockReset().mockResolvedValue(null);
+    mockDynamoDBClient.query.mockReset().mockResolvedValue({ items: [], hasMore: false });
+    mockDynamoDBClient.transactWrite.mockReset().mockResolvedValue(undefined);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -112,7 +116,7 @@ describe('GradingPolicyService', () => {
   describe('createGradingPolicy', () => {
     beforeEach(() => {
       mockDynamoDBClient.putItem.mockResolvedValue(undefined);
-      mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [], hasMore: false });
+      mockDynamoDBClient.query.mockResolvedValue({ items: [], hasMore: false });
     });
 
     it('should create a grading policy successfully', async () => {
@@ -136,7 +140,7 @@ describe('GradingPolicyService', () => {
       expect(result.isDefault).toBe(true);
       expect(result.letterGrades).toHaveLength(5);
       expect(result.categoryWeights).toHaveLength(3);
-      expect(mockDynamoDBClient.putItem).toHaveBeenCalledTimes(1);
+      expect(mockDynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
     });
 
     it('should throw BadRequestException if weights do not sum to 100', async () => {
@@ -204,7 +208,7 @@ describe('GradingPolicyService', () => {
     });
 
     it('should unset existing default when creating a new default policy', async () => {
-      mockDynamoDBClient.queryGSI.mockResolvedValue({
+      mockDynamoDBClient.query.mockResolvedValue({
         items: [makeMockPolicy()],
         hasMore: false,
       });
@@ -224,9 +228,12 @@ describe('GradingPolicyService', () => {
         mockContext,
       );
 
-      // Should unset existing default + create new
-      expect(mockDynamoDBClient.updateItem).toHaveBeenCalledTimes(1);
-      expect(mockDynamoDBClient.putItem).toHaveBeenCalledTimes(1);
+      expect(mockDynamoDBClient.transactWrite).toHaveBeenCalledWith(expect.anything(), [
+        expect.objectContaining({ Put: expect.objectContaining({ ConditionExpression: 'attribute_not_exists(entityKey)' }) }),
+        expect.objectContaining({ Put: expect.objectContaining({ Item: expect.objectContaining({ isDefault: true }) }) }),
+        expect.objectContaining({ Update: expect.objectContaining({ Key: { tenantId: 'tenant-001', entityKey: 'GRADEPOLICY#school-001#policy-001' } }) }),
+      ]);
+      expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
     });
 
     it('should publish GradingPolicyCreated event', async () => {
@@ -279,58 +286,35 @@ describe('GradingPolicyService', () => {
   // ------------------------------------------
   describe('listGradingPolicies', () => {
     it('should return active policies for a school', async () => {
-      mockDynamoDBClient.queryGSI.mockResolvedValue({
-        items: [makeMockPolicy(), makeMockPolicy({ policyId: 'policy-002', policyName: 'Honors' })],
+      mockDynamoDBClient.query.mockResolvedValue({
+        items: [makeMockPolicy(), makeMockPolicy({ policyId: 'policy-002', policyName: 'Honors', gsi1sk: 'GRADEPOLICY#HONORS' })],
         hasMore: false,
       });
 
       const result = await service.listGradingPolicies('school-001', mockContext);
 
       expect(result).toHaveLength(2);
-      expect(result[0].policyName).toBe('Standard Grading');
+      expect(result.map(policy => policy.policyName)).toEqual(['Honors', 'Standard Grading']);
     });
 
-    it('seeds the archetype default when no policies exist (B.3 read-path seed)', async () => {
-      // 1) list query → empty → triggers get-or-seed
-      // 2) getDefaultPolicyEntity → queryActiveDefault → empty → ensureDefaultPolicy seeds
-      // 3) re-query list → returns the seeded default (no more empty list)
-      mockDynamoDBClient.queryGSI
-        .mockResolvedValueOnce({ items: [], hasMore: false })
-        .mockResolvedValueOnce({ items: [], hasMore: false })
-        .mockResolvedValueOnce({ items: [makeMockPolicy()], hasMore: false });
-      mockDynamoDBClient.putItem.mockResolvedValue(undefined);
-      (service as any).getTenantMetadataReader = () => ({
-        getArchetype: jest.fn().mockResolvedValue(undefined),
+    it('saves a standard default when a legacy school has only non-default policies', async () => {
+      mockDynamoDBClient.query.mockResolvedValueOnce({
+        items: [makeMockPolicy({ isDefault: false, policyName: 'Honors' })],
+        hasMore: false,
       });
-
-      const result = await service.listGradingPolicies('school-001', mockContext);
-
-      expect(result).toHaveLength(1);
-      expect(mockDynamoDBClient.putItem).toHaveBeenCalledTimes(1);
-    });
-
-    it('never returns [] even if the post-seed re-query stays empty (B.3 fallback)', async () => {
-      // Pathological soft-deleted-default path: every query is empty, and the
-      // seed's conditional write loses to the (inactive) existing row, so
-      // ensureDefaultPolicy returns an in-memory entity. listGradingPolicies
-      // must still surface that entity rather than an empty list.
-      const condFail = Object.assign(new Error('The conditional request failed'), {
-        name: 'ConditionalCheckFailedException',
-      });
-      mockDynamoDBClient.queryGSI
-        .mockResolvedValueOnce({ items: [], hasMore: false }) // list
-        .mockResolvedValueOnce({ items: [], hasMore: false }) // queryActiveDefault (pre-seed)
-        .mockResolvedValueOnce({ items: [], hasMore: false }) // queryActiveDefault (lost-race recovery)
-        .mockResolvedValueOnce({ items: [], hasMore: false }); // re-query list (still empty)
-      mockDynamoDBClient.putItem.mockRejectedValueOnce(condFail);
       (service as any).getTenantMetadataReader = () => ({
         getArchetype: jest.fn().mockResolvedValue('PABSON'),
       });
 
       const result = await service.listGradingPolicies('school-001', mockContext);
 
-      expect(result).toHaveLength(1);
-      expect(result[0].letterGrades).toHaveLength(10); // PABSON CEHRD scale
+      expect(result).toHaveLength(2);
+      expect(result.filter(policy => policy.isDefault)).toEqual([
+        expect.objectContaining({ policyName: 'Standard grading policy', letterGrades: expect.arrayContaining([
+          expect.objectContaining({ letter: 'NG', isTerminalFail: true }),
+        ]) }),
+      ]);
+      expect(mockDynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -379,23 +363,20 @@ describe('GradingPolicyService', () => {
       ).rejects.toThrow(BadRequestException);
     });
 
-    it('should unset existing default when setting isDefault=true', async () => {
-      mockDynamoDBClient.getItem.mockResolvedValue(makeMockPolicy({ isDefault: false }));
-      mockDynamoDBClient.queryGSI.mockResolvedValue({
-        items: [makeMockPolicy({ policyId: 'other-policy' })],
-        hasMore: false,
-      });
-      mockDynamoDBClient.updateItem.mockResolvedValue(makeMockPolicy({ isDefault: true }));
+    it('switches the default and patches the selected policy in one version-checked write', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValueOnce(makeMockPolicy({ isDefault: false }))
+        .mockResolvedValueOnce({ policyId: 'other-policy', revision: 'previous' })
+        .mockResolvedValueOnce(makeMockPolicy({ isDefault: true }));
 
-      await service.updateGradingPolicy(
-        'policy-001',
-        'school-001',
-        { isDefault: true },
-        mockContext,
-      );
+      const result = await service.updateGradingPolicy('policy-001', 'school-001', { isDefault: true }, mockContext);
 
-      // 1 call to unset old default + 1 call to update this policy
-      expect(mockDynamoDBClient.updateItem).toHaveBeenCalledTimes(2);
+      expect(result.isDefault).toBe(true);
+      expect(mockDynamoDBClient.transactWrite).toHaveBeenCalledWith(expect.anything(), [
+        expect.objectContaining({ Put: expect.objectContaining({ ExpressionAttributeValues: { ':previous': 'previous' } }) }),
+        expect.objectContaining({ Update: expect.objectContaining({ ConditionExpression: 'version = :currentVersion' }) }),
+        expect.objectContaining({ Update: expect.objectContaining({ Key: { tenantId: 'tenant-001', entityKey: 'GRADEPOLICY#school-001#other-policy' } }) }),
+      ]);
+      expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
     });
   });
 
@@ -406,16 +387,16 @@ describe('GradingPolicyService', () => {
     it('finds the saved school default after an empty filtered page without seeding', async () => {
       const mockPolicy = makeMockPolicy();
       const startKey = { entityKey: 'GRADEPOLICY#first-page' };
-      mockDynamoDBClient.queryGSI
+      mockDynamoDBClient.query
         .mockResolvedValueOnce({ items: [], hasMore: true, lastEvaluatedKey: Buffer.from(JSON.stringify(startKey)).toString('base64') })
         .mockResolvedValueOnce({ items: [mockPolicy], hasMore: false });
       await expect(service.getEffectiveGradeScale('school-001', mockContext)).resolves.toBe(mockPolicy);
-      expect(mockDynamoDBClient.queryGSI.mock.calls[1][10]).toEqual(startKey);
+      expect(mockDynamoDBClient.query.mock.calls[1][7]).toEqual(startKey);
       expect(mockDynamoDBClient.putItem).not.toHaveBeenCalled();
     });
 
     it('uses the existing archetype fallback without writing a policy from the overview read', async () => {
-      mockDynamoDBClient.queryGSI.mockResolvedValueOnce({ items: [], hasMore: false });
+      mockDynamoDBClient.query.mockResolvedValueOnce({ items: [], hasMore: false });
       (service as any).getTenantMetadataReader = () => ({
         getArchetype: jest.fn().mockResolvedValue('PABSON'),
       });
@@ -429,7 +410,7 @@ describe('GradingPolicyService', () => {
 
   describe('getDefaultPolicyEntity', () => {
     it('should return the default policy for a school', async () => {
-      mockDynamoDBClient.queryGSI.mockResolvedValue({
+      mockDynamoDBClient.query.mockResolvedValue({
         items: [makeMockPolicy()],
         hasMore: false,
       });
@@ -444,7 +425,7 @@ describe('GradingPolicyService', () => {
       // Pre-D.1.3 this returned null; getDefaultPolicyEntity now falls through to
       // ensureDefaultPolicy. With no archetype resolvable in-test, it seeds the
       // US-default scale rather than returning null.
-      mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [], hasMore: false });
+      mockDynamoDBClient.query.mockResolvedValue({ items: [], hasMore: false });
       mockDynamoDBClient.putItem.mockResolvedValue(undefined);
       (service as any).getTenantMetadataReader = () => ({
         getArchetype: jest.fn().mockResolvedValue(undefined),
@@ -454,7 +435,7 @@ describe('GradingPolicyService', () => {
 
       expect(result).not.toBeNull();
       expect(result!.letterGrades.map((l) => l.letter)).toEqual(['A', 'B', 'C', 'D', 'F']);
-      expect(mockDynamoDBClient.putItem).toHaveBeenCalledTimes(1);
+      expect(mockDynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -571,10 +552,15 @@ describe('GradingPolicyService', () => {
 
       await service.ensureDefaultPolicy('school-001', mockContext);
 
-      expect(mockDynamoDBClient.putItem).toHaveBeenCalledWith(
+      expect(mockDynamoDBClient.transactWrite).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ isDefault: true }),
-        'attribute_not_exists(entityKey)',
+        [
+          expect.objectContaining({ Put: expect.objectContaining({ ConditionExpression: 'attribute_not_exists(entityKey)' }) }),
+          expect.objectContaining({ Put: expect.objectContaining({
+            Item: expect.objectContaining({ isDefault: true, policyName: 'Standard grading policy' }),
+            ConditionExpression: 'attribute_not_exists(entityKey)',
+          }) }),
+        ],
       );
     });
 
@@ -593,24 +579,25 @@ describe('GradingPolicyService', () => {
     it('lost seed race (ConditionalCheckFailed) → adopts the winner, no duplicate', async () => {
       stubResolver(service, 'PABSON');
       const condFail = Object.assign(new Error('The conditional request failed'), {
-        name: 'ConditionalCheckFailedException',
+        name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'ConditionalCheckFailed' }],
       });
-      mockDynamoDBClient.putItem.mockRejectedValueOnce(condFail);
+      mockDynamoDBClient.transactWrite.mockRejectedValueOnce(condFail);
       const winner = makeMockPolicy({ policyId: 'winner-policy', isDefault: true });
-      mockDynamoDBClient.queryGSI.mockResolvedValueOnce({ items: [winner], hasMore: false });
+      mockDynamoDBClient.query.mockResolvedValueOnce({ items: [], hasMore: false })
+        .mockResolvedValueOnce({ items: [winner], hasMore: false });
 
       const policy = await service.ensureDefaultPolicy('school-001', mockContext);
 
       expect(policy.policyId).toBe('winner-policy');
-      expect(mockDynamoDBClient.putItem).toHaveBeenCalledTimes(1);
+      expect(mockDynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
     });
 
-    it('re-throws a non-conditional putItem error (does not mask infra failures)', async () => {
+    it('re-throws a non-conditional DynamoDB error (does not mask infra failures)', async () => {
       stubResolver(service, 'PABSON');
       const throttled = Object.assign(new Error('throughput exceeded'), {
         name: 'ProvisionedThroughputExceededException',
       });
-      mockDynamoDBClient.putItem.mockRejectedValueOnce(throttled);
+      mockDynamoDBClient.transactWrite.mockRejectedValueOnce(throttled);
 
       await expect(
         service.ensureDefaultPolicy('school-001', mockContext),
