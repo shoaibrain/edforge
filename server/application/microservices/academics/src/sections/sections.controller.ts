@@ -5,6 +5,7 @@
  */
 
 import {
+  batchEnrollStudentsInSectionSchema,
   checkSectionRequestSchema,
   createSectionSchema,
   enrollStudentInSectionSchema,
@@ -12,6 +13,7 @@ import {
   type CheckSectionRequestDto,
   type CheckSectionResponseDto,
   type SectionAvailabilityResponseDto,
+  type SectionBatchEnrollResponseDto,
   type SectionIdentifierAvailabilityResponseDto,
   type SectionImpactResponseDto,
 } from '@aibrains/shared-types';
@@ -48,6 +50,7 @@ import {
   SectionRosterResponseDto,
 } from '@aibrains/shared-types';
 import {
+  BatchEnrollStudentsInSectionDtoZ,
   CreateSectionDtoZ,
   UpdateSectionDtoZ,
   EnrollStudentInSectionDtoZ,
@@ -288,6 +291,26 @@ export class SectionsController {
     this.logger.log(`POST /academics/sections/${sectionId}/students — schoolId=${schoolId} studentId=${dto.studentId}`);
     const context = this.buildContext(tenant, req);
     return this.enrollmentService.enrollStudent(sectionId, schoolId, dto.studentId, context);
+  }
+
+  /**
+   * Enroll many students; each is enrolled or refused with its code (ACAD-3.B02).
+   * POST /academics/sections/:id/students/batch?schoolId=xxx
+   */
+  @Post(':id/students/batch')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @StrictBody(batchEnrollStudentsInSectionSchema, 'sections.enrollBatch')
+  async enrollStudents(
+    @Param('id') sectionId: string,
+    @Query('schoolId') schoolId: string,
+    @Body() dto: BatchEnrollStudentsInSectionDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<SectionBatchEnrollResponseDto> {
+    this.logger.log(`POST /academics/sections/${sectionId}/students/batch — schoolId=${schoolId} count=${dto.studentIds.length}`);
+    return this.enrollmentService.enrollStudents(sectionId, schoolId, dto.studentIds, this.buildContext(tenant, req));
   }
 
   /**

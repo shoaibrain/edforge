@@ -17,6 +17,9 @@ Consumers on `^0.110.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-3.B01)
 - `sectionEnrollIssueSchema`: the enroll refusals `SECTION_COURSE_ALREADY_TAKEN` (`meta { sectionId }`) and `SECTION_STUDENT_CLASH` (`meta { sectionId, dayOfWeek, classPeriodId }`).
 
+### Added (ACAD-3.B02)
+- `batchEnrollStudentsInSectionSchema` (`{ studentIds[] }`, 1–100) and `sectionBatchEnrollResponseSchema` (`{ results: [{ studentId, status: 'enrolled' | 'refused', code?, message? }] }`).
+
 ## [0.110.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.109.0` must bump: a caret on 0.x does not cross minors.

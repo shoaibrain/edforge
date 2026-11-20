@@ -629,4 +629,30 @@ describe('SectionEnrollmentService', () => {
       });
     });
   });
+  describe('enrollStudents (ACAD-3.B02)', () => {
+    it('enrolls each student on its own and reports every refusal with its code', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValueOnce(makeMockSection());
+      const spy = jest.spyOn(service, 'enrollStudent')
+        .mockResolvedValueOnce({} as never)
+        .mockRejectedValueOnce(new ConflictException({ code: 'SECTION_COURSE_ALREADY_TAKEN', message: 'In 9B already', meta: { sectionId: 's2' } }))
+        .mockRejectedValueOnce(new Error('boom'));
+      const out = await service.enrollStudents('section-001', 'school-001', ['a', 'b', 'a', 'c'], mockContext);
+      expect(spy).toHaveBeenCalledTimes(3);
+      expect(out.results).toEqual([
+        { studentId: 'a', status: 'enrolled' },
+        { studentId: 'b', status: 'refused', code: 'SECTION_COURSE_ALREADY_TAKEN', message: 'In 9B already' },
+        { studentId: 'c', status: 'refused', code: 'ENROLL_FAILED', message: 'The student could not be enrolled; try again.' },
+      ]);
+    });
+
+    it('refuses the whole batch for a missing or out-of-scope classroom before enrolling anyone', async () => {
+      const spy = jest.spyOn(service, 'enrollStudent');
+      mockDynamoDBClient.getItem.mockResolvedValueOnce(null);
+      await expect(service.enrollStudents('section-001', 'school-001', ['a'], mockContext)).rejects.toMatchObject({ response: { code: 'SECTION_NOT_FOUND' } });
+      mockDynamoDBClient.getItem.mockResolvedValueOnce(makeMockSection());
+      mockDataScopeService.isSectionInScope.mockReturnValueOnce(false);
+      await expect(service.enrollStudents('section-001', 'school-001', ['a'], mockContext)).rejects.toMatchObject({ response: { code: 'SECTION_OUT_OF_SCOPE' } });
+      expect(spy).not.toHaveBeenCalled();
+    });
+  });
 });
