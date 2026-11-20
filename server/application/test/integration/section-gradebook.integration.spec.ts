@@ -12,6 +12,7 @@ import { createGradingPolicyEntity } from '../../microservices/academics/src/com
 import { createSectionEntity } from '../../microservices/academics/src/common/entities/course.entity';
 import { createGradeEntity } from '../../microservices/academics/src/common/entities/grade.entity';
 import { DynamoDBClientService } from '../../microservices/academics/src/common/services/dynamodb-client.service';
+import { AcademicAuditService } from '../../microservices/academics/src/common/services/academic-audit.service';
 import { AcademicsEventsService } from '../../microservices/academics/src/common/services/academics-events.service';
 import { DataScopeService } from '../../microservices/academics/src/common/services/data-scope.service';
 import { GradingPolicyService } from '../../microservices/academics/src/grades/grading-policy.service';
@@ -61,6 +62,7 @@ describe('academics gradebook reads (DynamoDB Local)', () => {
         GradesService,
         { provide: DynamoDBClientService, useValue: ddb },
         GradingPolicyService,
+        AcademicAuditService,
         { provide: AcademicsEventsService, useValue: {
           publishGradeFinalized: async () => undefined, publishGradeBulkFinalized: async () => undefined,
         } },
