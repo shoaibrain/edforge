@@ -28,6 +28,9 @@
  */
 
 import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { StandardsModule } from '../standards/standards.module';
+import { ContentStandardsService } from '../standards/content-standards.service';
+import { ContentStandardsController } from '../standards/content-standards.controller';
 import { ExamsModule } from '../exams/exams.module';
 import { ResultsModule } from '../results/results.module';
 import { CoursesModule } from '../courses/courses.module';
@@ -111,6 +114,9 @@ const consumerModules = [
   // consumer-less by the epic's adversarial review, Appendix B #9; audit is
   // structured logs) — excluded from the AcademicsEventsService check below.
   { module: FamiliesModule, name: 'FamiliesModule' },
+  // ACAD-S8 — curriculum standards; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: StandardsModule, name: 'StandardsModule' },
 ];
 
 describe('Academic audit writer wiring (ACAD-1.B13)', () => {
@@ -203,7 +209,8 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       (m) =>
         m.name !== 'DashboardModule' &&
         m.name !== 'BoardExamsModule' &&
-        m.name !== 'FamiliesModule',
+        m.name !== 'FamiliesModule' &&
+        m.name !== 'StandardsModule',
     );
 
     it.each(writePathModules)(
@@ -475,6 +482,15 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       const providers = getModuleProviders(StudentsModule);
       for (const dep of [StudentMergeService, AcademicAuditService, DynamoDBClientService, DataScopeService]) expect(providers).toContain(dep);
       expect(Reflect.getMetadata('design:paramtypes', StudentMergeService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService]);
+    });
+  });
+
+  describe('StandardsModule wiring (ACAD-8.B01)', () => {
+    it('provides ContentStandardsService with its audit writer and registers its controller', () => {
+      const providers = getModuleProviders(StandardsModule);
+      for (const dep of [ContentStandardsService, DynamoDBClientService, AcademicAuditService]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('controllers', StandardsModule)).toContain(ContentStandardsController);
+      expect(Reflect.getMetadata('design:paramtypes', ContentStandardsService)).toEqual([DynamoDBClientService, AcademicAuditService]);
     });
   });
 });

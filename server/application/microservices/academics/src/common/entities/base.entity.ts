@@ -63,6 +63,8 @@ export type EntityType =
   | 'SIBLING_DISMISSAL'
   // ACAD-6.B08 — a saved import column mapping
   | 'IMPORT_MAPPING'
+  // ACAD-8.B01 — a school's curriculum framework (Ed-Fi ContentStandard)
+  | 'CONTENT_STANDARD'
   // Sprint A.3 — Exam Subsystem
   | 'EXAM'
   | 'EXAM_COURSE'
@@ -373,6 +375,16 @@ export const EntityKeyBuilder = {
   importMapping: (schoolId: string, source: string): string => {
     warnIfMissing('importMapping', { schoolId, source });
     return `IMPORT_MAPPING#${schoolId}#${source}`;
+  },
+
+  /** ACAD-8.B01 — a school's ContentStandard. */
+  contentStandard: (schoolId: string, contentStandardId: string): string => {
+    warnIfMissing('contentStandard', { schoolId, contentStandardId });
+    return `CONTENT_STANDARD#${schoolId}#${contentStandardId}`;
+  },
+  contentStandardPrefix: (schoolId: string): string => {
+    warnIfMissing('contentStandardPrefix', { schoolId });
+    return `CONTENT_STANDARD#${schoolId}#`;
   },
 };
 
