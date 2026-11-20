@@ -4,7 +4,7 @@ import { NestFactory } from '@nestjs/core';
 import { createParentAccountSchema } from '@aibrains/shared-types';
 import {
   GUARDIAN_PROVISION_SCOPE,
-  guardianProvisionRoles,
+  GUARDIAN_PROVISION_ROLES,
   JobContextError,
   jobActorAllowed,
   recordIamFailure,
@@ -131,7 +131,7 @@ export function createIdentityJobsHandler(deps: JobsDeps) {
       const ddb = app.get(DynamoDBClientService, { strict: false });
       const client = await ddb.getClient(ctx.tenantId, '');
       const read = (tenantId: string, key: string) => ddb.getItem<Record<string, unknown>>(client, tenantId, key);
-      if (!(await jobActorAllowed(read, ctx, { schoolId: input.data.schoolId, roles: await guardianProvisionRoles('identity') }))) {
+      if (!(await jobActorAllowed(read, ctx, { schoolId: input.data.schoolId, roles: GUARDIAN_PROVISION_ROLES }))) {
         logger.warn({ action: 'identity_job.actor_refused', schoolId: input.data.schoolId });
         return refused('JOB_ACTOR_REVOKED', 403);
       }
