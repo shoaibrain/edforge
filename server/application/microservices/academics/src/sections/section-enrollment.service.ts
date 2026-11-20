@@ -51,6 +51,7 @@ import { SectionRulesService, effectiveDateIssue, todayIso } from './section-rul
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { SECTION_OPEN, assertSectionOpen, sectionClosedException, sectionLockEnforced, sectionWriteBlock } from '../common/section-state';
 import { needsSchoolDays, rosterConflict } from './roster-checks';
+import { membersOutsideCourse } from './grade-mismatch';
 import { isEnrolled, readYearEnrollments } from '../enrollment/enrollment-counts';
 
 @Injectable()
@@ -882,10 +883,7 @@ export class SectionEnrollmentService {
     const report: SectionGradeMismatchReportDto['sections'] = [];
     checked.forEach((section, i) => {
       const courseGrades = gradesOf.get(section.courseId as string) ?? [];
-      const outside = rosters[i].map((m) => {
-        const st = studentByKey.get(EntityKeyBuilder.student(m.studentId));
-        return { studentId: m.studentId, studentName: m.studentName, studentNumber: st?.studentNumber ?? m.studentNumber, gradeLevel: st?.currentGradeLevel ?? m.currentGradeLevel };
-      }).filter((m) => !m.gradeLevel || !isGradeInList(m.gradeLevel, courseGrades));
+      const outside = membersOutsideCourse(rosters[i], (id) => studentByKey.get(EntityKeyBuilder.student(id)), courseGrades);
       if (outside.length) {
         report.push({
           sectionId: section.sectionId,

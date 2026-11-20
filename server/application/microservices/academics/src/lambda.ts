@@ -51,3 +51,5 @@ export const handler: ProxyHandler = async (event, context, callback) => {
 
 // Cost-redesign C3.11 — the SQS worker function (handler: index.workerHandler) from the same bundle.
 export { workerHandler } from './worker';
+// ACAD-10.B02 — the nightly read-only academic reconciliation (handler: index.reconcileHandler) from the same bundle.
+export { reconcileHandler } from './reconcile/reconcile-handler';
