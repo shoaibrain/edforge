@@ -20,6 +20,7 @@ import type { CurriculumRef } from '../archetype-defaults.schema';
 import {
   createCourseSchema,
   updateCourseSchema,
+  courseResponseSchema,
   courseTypeSchema,
   creditTypeSchema,
   type CourseType,
@@ -191,6 +192,16 @@ export const validateCourseResponseSchema = z.object({
   warnings: z.array(courseRuleIssueSchema),
 });
 export type ValidateCourseResponseDto = z.infer<typeof validateCourseResponseSchema>;
+
+// ============================================
+// POST /courses, PATCH /courses/:courseId
+// ============================================
+
+/** The saved course, with the warnings the save raised (never blocking). */
+export const courseWriteResponseSchema = courseResponseSchema.extend({
+  warnings: z.array(courseRuleIssueSchema).optional(),
+});
+export type CourseWriteResponseDto = z.infer<typeof courseWriteResponseSchema>;
 
 // ============================================
 // GET /courses/code-availability

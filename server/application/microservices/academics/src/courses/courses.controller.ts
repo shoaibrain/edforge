@@ -30,6 +30,7 @@ import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import {
   CourseResponseDto,
+  CourseWriteResponseDto,
   CourseCodeAvailabilityResponseDto,
   CourseImpactResponseDto,
   ValidateCourseResponseDto,
@@ -73,7 +74,7 @@ export class CoursesController {
     @Body() dto: CreateCourseDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<CourseResponseDto> {
+  ): Promise<CourseWriteResponseDto> {
     this.logger.log(`POST /academics/courses — bodyKeys=${Object.keys(dto).join(',')}`);
     const context = this.buildContext(tenant, req);
     return this.coursesService.createCourse(dto, context);
@@ -226,7 +227,7 @@ export class CoursesController {
     @Body() dto: UpdateCourseDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<CourseResponseDto> {
+  ): Promise<CourseWriteResponseDto> {
     this.logger.log(`PATCH /academics/courses/${courseId} — schoolId=${schoolId} bodyKeys=${Object.keys(dto).join(',')}`);
     const context = this.buildContext(tenant, req);
     return this.coursesService.updateCourse(courseId, schoolId, dto, context);

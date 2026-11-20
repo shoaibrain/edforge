@@ -7,9 +7,9 @@
  * Blocking rules: course code free, grades offered by the school (1), no
  * grade removed while students of it are in an active section (2), no
  * prerequisite cycle (3), no course as both prerequisite and corequisite
- * (4), course type and credit type agree (5). Warnings, only from
- * `/validate`: a likely duplicate (6), grades outside the subject's
- * curriculum band (7).
+ * (4), course type and credit type agree (5). Warnings, which never block
+ * and come back from `/validate`, create and update alike: a likely
+ * duplicate (6), grades outside the subject's curriculum band (7).
  *
  * On create and update the code rule always refuses, as it did before.
  * Rules 1–5 are new refusals of traffic that succeeds today, so they run
@@ -141,17 +141,21 @@ export class CourseRulesService {
     return { errors, warnings };
   }
 
-  /** Run the blocking rules and throw the first refused failure as a coded error. */
-  async assertValid(input: Omit<EvaluateInput, 'includeWarnings' | 'codeRuleOnly'>, context: RequestContext): Promise<void> {
+  /**
+   * Run the rules for a save: throw the first refused failure as a coded
+   * error, otherwise return the warnings for the response.
+   */
+  async assertValid(input: Omit<EvaluateInput, 'includeWarnings' | 'codeRuleOnly'>, context: RequestContext): Promise<CourseRuleIssue[]> {
     const mode = await flag('academics', 'acadCourseRules');
     const flagged = mode === 'warn' || mode === 'enforce';
-    const { errors } = await this.evaluate({ ...input, includeWarnings: false, codeRuleOnly: !flagged }, context);
+    const { errors, warnings } = await this.evaluate({ ...input, includeWarnings: true, codeRuleOnly: !flagged }, context);
     const taken = errors.find((issue) => issue.code === 'COURSE_CODE_TAKEN');
     if (taken) throw toHttpException(taken);
-    if (errors.length === 0) return;
+    if (errors.length === 0) return warnings;
     this.logger.warn(`course rules: ${input.mode} would be refused mode=${mode} codes=${errors.map((e) => e.code).join(',')}`);
     const refused = errors.map((issue) => flaggedRefusal(mode, 'AcadCourseRule', { service: 'academics', code: issue.code }));
     if (refused.some(Boolean)) throw toHttpException(errors[0]);
+    return warnings;
   }
 
   /** The school, with its 404 translated to a NotFoundException. */
@@ -402,14 +406,18 @@ export class CourseRulesService {
   // Warnings (validate only)
   // ============================================
 
-  /** Rule 6: same name (case and spacing ignored) and a shared grade among active courses. */
+  /**
+   * Rule 6: same name (case and spacing ignored) and a shared grade among
+   * active courses. An update is judged as the course will be, but only when
+   * it changes the name or the grades.
+   */
   private async checkPossibleDuplicate(
     input: EvaluateInput,
     client: Client,
     context: RequestContext,
     run: RuleRun,
   ): Promise<CourseRuleIssue | null> {
-    const name = input.draft.courseName;
+    const name = input.draft.courseName ?? (input.draft.gradeLevels ? input.existing?.courseName : undefined);
     if (!name) return null;
     const grades = input.draft.gradeLevels ?? input.existing?.gradeLevels ?? [];
     if (grades.length === 0) return null;

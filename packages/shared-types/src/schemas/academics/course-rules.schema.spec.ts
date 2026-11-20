@@ -9,6 +9,7 @@ import {
   courseErrorCodeSchema,
   courseImpactResponseSchema,
   courseRuleIssueSchema,
+  courseWriteResponseSchema,
   defaultCreditType,
   gradesNotIn,
   gradesOutsideBand,
@@ -302,5 +303,24 @@ describe('suggestCourseCode', () => {
     expect(code.length).toBeLessThanOrEqual(20);
     expect(code).toMatch(/^[A-Z0-9_-]{2,20}$/i);
     expect(code.endsWith('-')).toBe(false);
+  });
+});
+
+describe('courseWriteResponseSchema (ACAD-2.B03)', () => {
+  const saved = {
+    courseId: COURSE, schoolId: SCHOOL, tenantId: 't', courseCode: 'MATH-101', courseName: 'Algebra I', gradeLevels: ['9'],
+    credits: 1, subjectArea: 'mathematics', courseType: 'required', typicalDuration: 'year', isActive: true,
+    createdAt: '2026-11-20T00:00:00.000Z', updatedAt: '2026-11-20T00:00:00.000Z',
+  };
+
+  it('is the saved course, with or without warnings', () => {
+    expect(courseWriteResponseSchema.safeParse(saved).success).toBe(true);
+    expect(courseWriteResponseSchema.safeParse({
+      ...saved,
+      warnings: [{
+        code: 'COURSE_POSSIBLE_DUPLICATE', severity: 'warning', message: 'x',
+        meta: { matches: [{ courseId: OTHER, courseCode: 'MATH-102', courseName: 'Algebra I', gradeLevels: ['9'] }] },
+      }],
+    }).success).toBe(true);
   });
 });

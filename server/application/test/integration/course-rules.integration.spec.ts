@@ -132,6 +132,15 @@ describe('course rules (DynamoDB Local, ACAD-2.B02)', () => {
     await http().get('/academics/courses/code-availability').query({ schoolId, code: 'NEW-1' }).expect(200, { available: true });
   });
 
+  it('create saves a likely duplicate and returns the warning with it (ACAD-2.B03)', async () => {
+    const res = await http().post('/academics/courses').send({
+      courseCode: 'ZZ-MATH-B', courseName: 'ZZ  MATHEMATICS', schoolId, gradeLevels: ['10'], credits: 1, subjectArea: 'mathematics',
+      courseType: 'required', typicalDuration: 'year',
+    }).expect(201);
+    expect(res.body.warnings).toEqual([expect.objectContaining({ code: 'COURSE_POSSIBLE_DUPLICATE', meta: { matches: [expect.objectContaining({ courseId: holderId })] } })]);
+    await http().get(`/academics/courses/${res.body.courseId}`).query({ schoolId }).expect(200);
+  });
+
   it('impact counts active sections, sections per student grade and timetable placements', async () => {
     const res = await http().get(`/academics/courses/${holderId}/impact`).query({ schoolId }).expect(200);
     expect(res.body).toEqual({

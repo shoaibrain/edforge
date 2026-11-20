@@ -273,6 +273,30 @@ describe('CoursesService', () => {
       ).rejects.toMatchObject({ response: { code: 'COURSE_CREDIT_TYPE_MISMATCH', meta: { allowed: ['ap'] } } });
     });
 
+    it('returns a possible-duplicate warning and still creates the course (ACAD-2.B03)', async () => {
+      process.env.CORE_FLAGS_JSON = '{}';
+      mockDynamoDBClient.queryGSI.mockResolvedValue({
+        items: [makeMockCourseEntity({ courseId: 'other-1', courseCode: 'ALG-OLD', courseName: '  ALGEBRA   1', gradeLevels: ['10'] })],
+        hasMore: false,
+      });
+      mockDynamoDBClient.putItem.mockResolvedValue(undefined);
+
+      const result = await service.createCourse(mockCreateDto, mockContext);
+
+      expect(mockDynamoDBClient.putItem).toHaveBeenCalledTimes(1);
+      expect(result.warnings).toEqual([expect.objectContaining({
+        code: 'COURSE_POSSIBLE_DUPLICATE',
+        severity: 'warning',
+        meta: { matches: [expect.objectContaining({ courseId: 'other-1', courseCode: 'ALG-OLD' })] },
+      })]);
+    });
+
+    it('leaves warnings out when there are none', async () => {
+      mockDynamoDBClient.putItem.mockResolvedValue(undefined);
+      const result = await service.createCourse(mockCreateDto, mockContext);
+      expect(result).not.toHaveProperty('warnings');
+    });
+
     it('defaults the credit type from the course type when none is sent', async () => {
       mockDynamoDBClient.putItem.mockResolvedValue(undefined);
       await service.createCourse({ ...mockCreateDto, courseType: 'elective' }, mockContext);
@@ -529,6 +553,35 @@ describe('CoursesService', () => {
       await expect(service.updateCourse('course-001', 'school-001', dto, mockContext)).rejects.toMatchObject({
         response: { code: 'COURSE_PREREQ_CYCLE', meta: { cycle: ['MATH101', 'MATH101'] } },
       });
+    });
+
+    it('warns when a grade change makes the course look like another one (ACAD-2.B03)', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourseEntity({ gradeLevels: ['9'] }));
+      mockDynamoDBClient.queryGSI.mockResolvedValue({
+        items: [makeMockCourseEntity(), makeMockCourseEntity({ courseId: 'other-1', courseCode: 'ALG-B', gradeLevels: ['10'] })],
+        hasMore: false,
+      });
+      mockDynamoDBClient.updateItem.mockResolvedValue(makeMockCourseEntity({ gradeLevels: ['9', '10'], version: 2 }));
+
+      const result = await service.updateCourse('course-001', 'school-001', { gradeLevels: ['9', '10'] }, mockContext);
+
+      expect(result.warnings).toEqual([expect.objectContaining({
+        code: 'COURSE_POSSIBLE_DUPLICATE',
+        meta: { matches: [expect.objectContaining({ courseId: 'other-1' })] },
+      })]);
+    });
+
+    it('does not judge duplicates on a PATCH that changes neither name nor grades', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourseEntity());
+      mockDynamoDBClient.queryGSI.mockResolvedValue({
+        items: [makeMockCourseEntity({ courseId: 'other-1', courseCode: 'ALG-B' })],
+        hasMore: false,
+      });
+      mockDynamoDBClient.updateItem.mockResolvedValue(makeMockCourseEntity({ version: 2 }));
+
+      const result = await service.updateCourse('course-001', 'school-001', { description: 'New' }, mockContext);
+
+      expect(result).not.toHaveProperty('warnings');
     });
 
     it('resets a credit type the new course type no longer allows', async () => {

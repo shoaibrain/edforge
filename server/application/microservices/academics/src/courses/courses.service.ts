@@ -49,6 +49,8 @@ import {
   CreateCourseDto,
   UpdateCourseDto,
   CourseResponseDto,
+  type CourseRuleIssue,
+  type CourseWriteResponseDto,
   getArchetypeDefaults,
   allowedCreditTypes,
   defaultCreditType,
@@ -77,12 +79,12 @@ export class CoursesService {
   async createCourse(
     dto: CreateCourseDto,
     context: RequestContext,
-  ): Promise<CourseResponseDto> {
+  ): Promise<CourseWriteResponseDto> {
     this.logger.debug(`createCourse: entry, schoolId=${dto.schoolId}, courseCode=${dto.courseCode}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     const school = await this.courseRules.fetchSchoolOrThrow(dto.schoolId, context);
-    await this.courseRules.assertValid({ mode: 'create', schoolId: dto.schoolId, draft: dto, school }, context);
+    const warnings = await this.courseRules.assertValid({ mode: 'create', schoolId: dto.schoolId, draft: dto, school }, context);
 
     // Validate prerequisites exist if provided
     if (dto.prerequisites?.length) {
@@ -178,7 +180,7 @@ export class CoursesService {
       dto.courseName,
     ).catch(err => this.logger.error('Failed to publish CourseCreated event', err));
 
-    return courseEntityToDto(course);
+    return withWarnings(courseEntityToDto(course), warnings);
   }
 
   /** The stored course entity; the validate dry run needs the raw row. */
@@ -332,7 +334,7 @@ export class CoursesService {
     schoolId: string,
     dto: UpdateCourseDto,
     context: RequestContext,
-  ): Promise<CourseResponseDto> {
+  ): Promise<CourseWriteResponseDto> {
     this.logger.debug(`updateCourse: entry, courseId=${courseId}, schoolId=${schoolId}, updatedFields=${Object.keys(dto).join(',')}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const entityKey = EntityKeyBuilder.course(schoolId, courseId);
@@ -356,7 +358,7 @@ export class CoursesService {
       });
     }
 
-    await this.courseRules.assertValid({ mode: 'update', schoolId, draft: dto, existing }, context);
+    const warnings = await this.courseRules.assertValid({ mode: 'update', schoolId, draft: dto, existing }, context);
 
     if (dto.prerequisites?.length) {
       await this.validatePrerequisites(client, context.tenantId, schoolId, dto.prerequisites);
@@ -491,7 +493,7 @@ export class CoursesService {
       ).catch((err: any) => this.logger.error('Failed to propagate course name to sections', err));
     }
 
-    return courseEntityToDto(updated);
+    return withWarnings(courseEntityToDto(updated), warnings);
   }
 
   /**
@@ -702,4 +704,8 @@ export class CoursesService {
 
     this.logger.log(`Propagated course name to ${result.items.length} sections for course ${courseId}`);
   }
+}
+
+function withWarnings(course: CourseResponseDto, warnings: CourseRuleIssue[]): CourseWriteResponseDto {
+  return warnings.length > 0 ? { ...course, warnings } : course;
 }
