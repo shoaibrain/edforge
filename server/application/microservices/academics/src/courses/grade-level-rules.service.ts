@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, Logger } from '@nestjs/common';
+import { flag, VERSION_CONFLICT } from '@app/common-utils';
 import {
   getArchetypeCurriculum,
   type GradeLevelRulesResponseDto,
@@ -50,7 +51,10 @@ export class GradeLevelRulesService {
   /**
    * Records or clears what the school teaches in place of the local subject.
    * The setting and its audit row commit together; a stale `expectedVersion`
-   * is a 409 and writes nothing.
+   * is a 409 and writes nothing. With the academics `versionCheck` flag on, a
+   * change to a saved setting must carry the version it read: without one the
+   * write would be conditioned only on the version just read here, so a stale
+   * client could overwrite a newer setting.
    */
   async setLocalSubjectReplacement(
     schoolId: string,
@@ -62,7 +66,10 @@ export class GradeLevelRulesService {
     const existing = await this.dynamoDBClient.getItem<CurriculumSettings>(client, context.tenantId, key, true);
     const current = existing?.version ?? 0;
     if (dto.expectedVersion !== undefined && dto.expectedVersion !== current) {
-      throw new ConflictException({ code: 'VERSION_CONFLICT', message: 'The curriculum settings changed. Refresh and retry.' });
+      throw new ConflictException({ code: VERSION_CONFLICT, message: 'The curriculum settings changed. Refresh and retry.' });
+    }
+    if (existing && dto.expectedVersion === undefined && (await flag('academics', 'versionCheck')) === 'on') {
+      throw new ConflictException({ code: VERSION_CONFLICT, message: 'Send the version read with the curriculum settings (expectedVersion).' });
     }
 
     const replacedBy = dto.replacedBy;
@@ -108,7 +115,7 @@ export class GradeLevelRulesService {
     } catch (error) {
       const cancelled = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
       if (cancelled.name === 'TransactionCanceledException' && cancelled.CancellationReasons?.[0]?.Code === 'ConditionalCheckFailed') {
-        throw new ConflictException({ code: 'VERSION_CONFLICT', message: 'The curriculum settings changed. Refresh and retry.' });
+        throw new ConflictException({ code: VERSION_CONFLICT, message: 'The curriculum settings changed. Refresh and retry.' });
       }
       throw error;
     }
