@@ -1,5 +1,4 @@
 import type { JobContext, SignedJobContext } from './job-context';
-import { flag } from './runtime-flags';
 
 /**
  * CORE-5.B08 — the contract between the academics worker and the identity
@@ -13,14 +12,10 @@ export const GUARDIAN_PROVISION_SCOPE = 'guardian:provision';
 
 /**
  * CORE-5.B13 (POL-08) — the school roles that may provision a guardian's
- * portal account when the job runs; TenantAdmin always may. With the
- * `principalPortalGrant` flag on (POL-08 recommended default, unsigned), a
- * Principal of the school may too; off, TenantAdmin only, as
- * `POST /users/parent-accounts` allows. Each service reads its own flag.
+ * portal account when the job runs, besides TenantAdmin: a Principal of the
+ * school.
  */
-export async function guardianProvisionRoles(service: 'academics' | 'identity'): Promise<readonly string[]> {
-  return (await flag(service, 'principalPortalGrant')) === 'on' ? ['Principal'] : [];
-}
+export const GUARDIAN_PROVISION_ROLES: readonly string[] = ['Principal'];
 
 export interface ProvisionGuardianPortalInput {
   schoolId: string;
