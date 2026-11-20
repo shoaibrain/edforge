@@ -244,6 +244,32 @@ export class StudentsService {
     schoolCache?: RequestScopedSchoolCache,
   ): Promise<StudentResponseDto> {
     this.logger.debug(`createStudent: entry, schoolId=${createStudentDto.schoolId}`);
+    const { client, student, guardians, queued } = await this.planStudent(createStudentDto, context, schoolCache);
+
+    if (queued?.length) {
+      await this.dynamoDBClient.transactWrite(client, [
+        { Put: { TableName: this.dynamoDBClient.getTableName(), Item: student } },
+        ...queued.map((item) => this.outbox.transactPut(item)),
+      ]);
+    } else {
+      await this.dynamoDBClient.putItem(client, student);
+    }
+    await this.afterStudentCreated(student, guardians, queued, createStudentDto, context);
+    return this.toStudentResponse(student);
+  }
+
+  /**
+   * The new student row and its guardians' queued portal provisioning
+   * (CORE-5.B07), checked against the school, the student number and the
+   * IEMIS id, not yet written. `createStudent` and the ACAD-5.B08 admission
+   * write them, each in its own transaction, then call `afterStudentCreated`.
+   */
+  async planStudent(
+    createStudentDto: CreateStudentDto,
+    context: RequestContext,
+    schoolCache?: RequestScopedSchoolCache,
+    ids: { studentId?: string } = {},
+  ): Promise<{ client: DynamoDBDocumentClient; student: Student; guardians: Guardian[]; queued: OutboxItem[] | undefined }> {
 
     // BASIC CRITICAL: fetch the school from identity service. Two jobs in one call:
     //   1. Existence check (getSchool throws NotFoundException on 404 — fail-closed
@@ -298,7 +324,7 @@ export class StudentsService {
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const now = new Date().toISOString();
-    const studentId = uuid();
+    const studentId = ids.studentId ?? uuid();
     const studentNumber = createStudentDto.studentNumber || await this.studentIdService.generateStudentUniqueId(
       context.tenantId,
       createStudentDto.schoolId,
@@ -408,15 +434,24 @@ export class StudentsService {
     );
 
     const queued = await this.guardianProvisioning(studentId, createStudentDto.schoolId, guardians, context);
-    if (queued?.length) {
-      await this.dynamoDBClient.transactWrite(client, [
-        { Put: { TableName: this.dynamoDBClient.getTableName(), Item: student } },
-        ...queued.map((item) => this.outbox.transactPut(item)),
-      ]);
-      await Promise.all(queued.map((item) => this.outbox.dispatch(item)));
-    } else {
-      await this.dynamoDBClient.putItem(client, student);
-    }
+    return { client, student, guardians, queued };
+  }
+
+  /** A queued provisioning item as a TransactWrite Put, for a caller's own transaction (ACAD-5.B08). */
+  outboxPut(item: OutboxItem) {
+    return this.outbox.transactPut(item);
+  }
+
+  /** After the student row committed: dispatch queued provisioning, publish the event, provision portal access. */
+  async afterStudentCreated(
+    student: Student,
+    guardians: Guardian[],
+    queued: OutboxItem[] | undefined,
+    createStudentDto: CreateStudentDto,
+    context: RequestContext,
+  ): Promise<void> {
+    const studentId = student.studentId;
+    if (queued?.length) await Promise.all(queued.map((item) => this.outbox.dispatch(item)));
 
     this.logger.debug(`createStudent: student persisted, studentId=${studentId}, schoolId=${createStudentDto.schoolId}`);
     this.logger.log(`Student created: ${student.firstName} ${student.lastName} (${studentId})`);
@@ -429,7 +464,7 @@ export class StudentsService {
       createStudentDto.firstName,
       createStudentDto.lastName,
       createStudentDto.currentGradeLevel,
-      'pending',
+      student.status,
     ).catch(err => this.logger.error('Failed to publish StudentCreated event', err));
 
     // Provision portal accounts for guardians with hasPortalAccess, and the
@@ -444,8 +479,6 @@ export class StudentsService {
       studentLoginEmail,
       context,
     ).catch((err: any) => this.logger.error('Failed to provision portal accounts', err));
-
-    return this.toStudentResponse(student);
   }
 
   /**

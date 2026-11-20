@@ -22,6 +22,9 @@ Consumers on `^0.112.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-5.B04)
 - `schemas/enrollment/enrollment.schema`: `reEnrollStudentSchema` (`gradeLevel`, `entryDate`, `enrollmentType: 'returning'`, optional `previousSchoolName` and `notes`) and `RE_ENROLLABLE_STUDENT_STATUSES` for `POST …/students/:studentId/re-enroll`.
 
+### Added (ACAD-5.B08)
+- `schemas/enrollment/admission.schema`: `admissionSchema` (`requestId?`, `student` or `reEnrollStudentId`, `enrollment`, `family?` as `{ familyId }` or `{ create }`, `confirmNewStudent?`), `admissionEnrollmentSchema`, `admissionFamilySchema` and `admissionResponseSchema` (`{ studentId, studentNumber, enrollmentId, familyId?, outcome }`) for `POST /academics/schools/:schoolId/years/:yearId/admissions`.
+
 ## [0.112.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.111.0` must bump: a caret on 0.x does not cross minors.

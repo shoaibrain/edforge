@@ -259,7 +259,8 @@ export class EnrollmentService {
     dto: ReEnrollStudentDto,
     context: RequestContext,
     now: string,
-  ): Promise<{ items: TransactItem[]; event: AcademicAuditEvent; enrollment: Enrollment; finish: () => Promise<void> }> {
+    ids: { enrollmentId?: string; mutationId?: string } = {},
+  ): Promise<{ items: TransactItem[]; event: AcademicAuditEvent; enrollment: Enrollment; student: Student; finish: () => Promise<void> }> {
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
     if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
       throw new ForbiddenException('You do not have access to enroll this student');
@@ -287,7 +288,7 @@ export class EnrollmentService {
     const { enrollment, year, entryDate } = await this.buildEnrollment({
       studentId, schoolId, academicYearId, gradeLevel: dto.gradeLevel, enrollmentType: 'returning', enrollmentDate: dto.entryDate,
       previousSchoolName: dto.previousSchoolName, notes: dto.notes, primarySchool: true, fullTimeEquivalency: 1, repeatGradeIndicator: false,
-    }, student, client, context, now);
+    }, student, client, context, now, ids.enrollmentId);
 
     const table = this.dynamoDBClient.getTableName();
     const movesSchool = student.primarySchoolId !== schoolId;
@@ -313,23 +314,27 @@ export class EnrollmentService {
       target: { type: 'Student', id: studentId },
       before: { status: student.status, schoolId: student.primarySchoolId, gradeLevel: student.currentGradeLevel },
       after: { status: 'active', schoolId, gradeLevel: dto.gradeLevel, academicYearId, enrollmentId: enrollment.enrollmentId, entryDate },
-      mutationId: `re-enroll:${studentId}:${schoolId}:${academicYearId}`,
+      mutationId: ids.mutationId ?? `re-enroll:${studentId}:${schoolId}:${academicYearId}`,
     };
-    const finish = async () => {
-      this.eventsService.publishEnrollmentCompleted(context.tenantId, enrollment.enrollmentId, studentId, schoolId, academicYearId, dto.gradeLevel)
-        .catch(err => this.logger.error(`Failed to publish EnrollmentCompleted event: ${err.message}`, err.stack));
-      await this.financeWebhooks.send(
-        'enrollment-completed',
-        {
-          tenantId: context.tenantId, studentId, schoolId, academicYearId, gradeLevel: dto.gradeLevel, enrollmentId: enrollment.enrollmentId,
-          enrollmentType: 'returning', entrySource: 'admission', enrollmentDate: entryDate,
-          studentName: `${student.firstName} ${student.lastName}`.trim(), termStartDate: year.startDate, termEndDate: year.endDate,
-        },
-        context,
-        { tenantId: context.tenantId, studentId, schoolId, enrollmentId: enrollment.enrollmentId },
-      );
-    };
-    return { items, event, enrollment, finish };
+    const finish = () => this.announceEnrollment(enrollment, student, year, context);
+    return { items, event, enrollment, student, finish };
+  }
+
+  /** After a new association committed outside `createEnrollment`: the event and the finance notice. */
+  async announceEnrollment(enrollment: Enrollment, student: Pick<Student, 'firstName' | 'lastName'>, year: AcademicYearResponse, context: RequestContext): Promise<void> {
+    const { enrollmentId, studentId, schoolId, academicYearId, gradeLevel } = enrollment;
+    this.eventsService.publishEnrollmentCompleted(context.tenantId, enrollmentId, studentId, schoolId, academicYearId, gradeLevel)
+      .catch(err => this.logger.error(`Failed to publish EnrollmentCompleted event: ${err.message}`, err.stack));
+    await this.financeWebhooks.send(
+      'enrollment-completed',
+      {
+        tenantId: context.tenantId, studentId, schoolId, academicYearId, gradeLevel, enrollmentId,
+        enrollmentType: enrollment.enrollmentType ?? 'new', entrySource: enrollment.entrySource ?? 'admission', enrollmentDate: enrollment.entryDate,
+        studentName: `${student.firstName} ${student.lastName}`.trim(), termStartDate: year.startDate, termEndDate: year.endDate,
+      },
+      context,
+      { tenantId: context.tenantId, studentId, schoolId, enrollmentId },
+    );
   }
 
   /** ACAD-5.B04 — `POST …/students/:studentId/re-enroll`: `planReEnroll` committed with its audit row. */
@@ -359,12 +364,13 @@ export class EnrollmentService {
    * academic year exists and is active, the entry date falls inside it, and
    * no other school holds the student's primary enrollment for the year.
    */
-  private async buildEnrollment(
+  async buildEnrollment(
     dto: CreateEnrollmentDto,
     student: Student,
     client: DynamoDBDocumentClient,
     context: RequestContext,
     now: string,
+    enrollmentId: string = uuid(),
   ): Promise<{ enrollment: Enrollment; year: AcademicYearResponse; entryDate: string; enrollmentId: string }> {
     // Validate academic year exists and is active
     const identityCtx = {
@@ -398,7 +404,7 @@ export class EnrollmentService {
       );
     }
 
-    const enrollmentId = uuid();
+    
 
     const enrollment = createEnrollmentEntity(
       context.tenantId,
