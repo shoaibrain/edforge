@@ -23,7 +23,7 @@ import { guardianLinkTransaction } from './guardian-link-transaction';
 import { guardianUnlinkedItem } from './guardian-unlinked';
 import { createGuardianLink } from '../common/entities/guardian-link.entity';
 import { guardianLinkFields } from '../common/mappers/student.mapper';
-import type { CreateStudentLoginDto, GuardianLinkResultDto, HistoricalStudentDto, StudentLoginResultDto } from '@aibrains/shared-types';
+import type { CreateStudentLoginDto, GuardianLinkResultDto, HistoricalStudentDto, StudentListSort, StudentLoginResultDto } from '@aibrains/shared-types';
 import type { Enrollment } from '../common/entities/enrollment.entity';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
@@ -71,6 +71,7 @@ import { IemisImportJobsService } from './iemis-import-jobs.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { normalizeGender } from '../common/utils/import-normalize';
 import { studentMatchesSearch } from './student-search';
+import { compareStudents, listFingerprint } from './student-list-order';
 import {
   clampLimit, decodeKey, decodeOffset, encodeKey, gsiItemKey, gsiKeyNames,
   queryMatches, searchTerm as toSearchTerm,
@@ -552,8 +553,9 @@ export class StudentsService {
       gradeLevel?: string;
       status?: string;
       search?: string;
+      sort?: StudentListSort;
     },
-    options: { linkedOnly?: boolean } = {},
+    options: { linkedOnly?: boolean; withTotal?: boolean } = {},
   ): Promise<PaginatedResult<StudentListItemDto>> {
     this.logger.debug(
       `listStudents: entry, schoolId=${schoolId}, limit=${limit}, hasSearch=${!!filters?.search}, scopeFilters=${JSON.stringify({ gradeLevel: filters?.gradeLevel, status: filters?.status })}`,
@@ -595,6 +597,7 @@ export class StudentsService {
         );
         if (s && (!linkedTerm || studentMatchesSearch(s, linkedTerm))) linked.push(s);
       }
+      if (filters?.sort) linked.sort(compareStudents(filters.sort));
       const offset = decodeOffset(lastEvaluatedKey, 'scopeOffset');
       const items = linked.slice(offset, offset + pageLimit);
       const next = offset + items.length;
@@ -603,12 +606,12 @@ export class StudentsService {
         items: items.map(s => this.toStudentListItem(s, scope.role)),
         lastEvaluatedKey: hasMore ? encodeKey({ scopeOffset: next }) : undefined,
         hasMore,
+        ...((filters?.sort || options.withTotal) && { total: linked.length }),
       };
     }
 
     // Query by school using GSI1
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
-    const exclusiveStartKey = decodeKey(lastEvaluatedKey, { expected: { tenantId: context.tenantId, gsi1pk }, keys: gsiKeyNames('GSI1') });
     
     // Build filter expression
     let filterExpression = 'entityType = :entityType';
@@ -627,6 +630,18 @@ export class StudentsService {
     }
 
     const searchTerm = toSearchTerm(filters?.search);
+
+    if (filters?.sort || options.withTotal) {
+      return this.listWholeRoster(client, context, schoolId, gsi1pk, filterExpression, expressionValues, {
+        cursor: lastEvaluatedKey,
+        limit: pageLimit,
+        filters: filters ?? {},
+        match: (s) => (!scopeIds || scopeIds.has(s.studentId)) && (!searchTerm || studentMatchesSearch(s, searchTerm)),
+        role: scope.role,
+      });
+    }
+
+    const exclusiveStartKey = decodeKey(lastEvaluatedKey, { expected: { tenantId: context.tenantId, gsi1pk }, keys: gsiKeyNames('GSI1') });
 
     // A grade or status filter applies after Limit, so it reads through the
     // filling path below too.
@@ -687,6 +702,58 @@ export class StudentsService {
       lastEvaluatedKey: encodeKey(page.lastEvaluatedKey),
       hasMore: page.hasMore,
       partial: page.partial,
+    };
+  }
+
+  /**
+   * ACAD-5.B01 — the filtered, scoped roster read to the end, ordered when a
+   * sort is asked for (index order otherwise), then paged by offset. The
+   * cursor names the query it belongs to, so it cannot resume another one.
+   */
+  private async listWholeRoster(
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+    schoolId: string,
+    gsi1pk: string,
+    filterExpression: string,
+    expressionValues: Record<string, unknown>,
+    opts: {
+      cursor?: string;
+      limit: number;
+      filters: { gradeLevel?: string; status?: string; search?: string; sort?: StudentListSort };
+      match: (s: Student) => boolean;
+      role: string | undefined;
+    },
+  ): Promise<PaginatedResult<StudentListItemDto>> {
+    const { gradeLevel, status, search, sort } = opts.filters;
+    const q = listFingerprint(schoolId, { gradeLevel, status, search, sort });
+    const offset = opts.cursor ? Number(decodeKey(opts.cursor, { expected: { q }, keys: ['o', 'q'] })!.o) : 0;
+    if (!Number.isInteger(offset) || offset < 0) throw new BadRequestException('Invalid cursor');
+
+    const matched: Student[] = [];
+    let startKey: Record<string, unknown> | undefined;
+    let pages = 0;
+    do {
+      if (++pages > GRADE_COUNT_MAX_PAGES) {
+        throw new ServiceUnavailableException(`listStudents: school ${schoolId} still unfinished after ${GRADE_COUNT_MAX_PAGES} pages`);
+      }
+      const result = await this.dynamoDBClient.queryGSI<Student>(
+        client, 'GSI1', gsi1pk, 'STUDENT#', 'begins_with', filterExpression, expressionValues,
+        status ? { '#status': 'status' } : undefined, 1000, true, startKey,
+      );
+      matched.push(...result.items.filter(opts.match));
+      startKey = decodeKey(result.lastEvaluatedKey);
+    } while (startKey);
+    if (sort) matched.sort(compareStudents(sort));
+
+    const items = matched.slice(offset, offset + opts.limit);
+    const next = offset + items.length;
+    const hasMore = next < matched.length;
+    return {
+      items: items.map(s => this.toStudentListItem(s, opts.role)),
+      lastEvaluatedKey: hasMore ? encodeKey({ o: next, q }) : undefined,
+      hasMore,
+      total: matched.length,
     };
   }
 

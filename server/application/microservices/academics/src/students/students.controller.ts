@@ -39,6 +39,7 @@ import {
   StudentAttendanceSummaryDto,
   StudentSectionResponseDto,
   studentStatusSchema,
+  studentListSortSchema,
   GuardianLinkResultDto,
   StudentLoginResultDto,
   HistoricalStudentDto,
@@ -52,6 +53,8 @@ interface StudentListResponseDto {
   items: StudentListItemDto[];
   lastEvaluatedKey?: string;
   hasMore: boolean;
+  total?: number;
+  partial?: boolean;
 }
 
 interface EnrollmentListResponseDto {
@@ -118,10 +121,20 @@ export class StudentsController {
     @Query('status') status: string,
     @Query('search') search: string,
     @Query('linked') linked: string,
+    @Query('sort') sort: string,
+    @Query('total') total: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<StudentListResponseDto> {
-    this.logger.log(`GET /academics/students — schoolId=${schoolId} gradeLevel=${gradeLevel || 'all'} status=${status || 'all'} search=${search ? '[provided]' : '[none]'} limit=${limit || '50'} cursor=${cursor ? '[provided]' : '[none]'}`);
+    this.logger.log(`GET /academics/students — schoolId=${schoolId} gradeLevel=${gradeLevel || 'all'} status=${status || 'all'} search=${search ? '[provided]' : '[none]'} sort=${sort || 'none'} limit=${limit || '50'} cursor=${cursor ? '[provided]' : '[none]'}`);
+    const sorted = sort === undefined ? undefined : studentListSortSchema.safeParse(sort);
+    if (sorted && !sorted.success) {
+      throw new BadRequestException({
+        code: 'STUDENT_LIST_SORT_INVALID',
+        message: `sort must be one of: ${studentListSortSchema.options.join(', ')}`,
+        meta: { sort },
+      });
+    }
     const context = this.buildContext(tenant, req);
     context.schoolId = schoolId;
 
@@ -130,14 +143,15 @@ export class StudentsController {
       context,
       limit ? parseInt(limit, 10) : 50,
       cursor,
-      { gradeLevel, status, search },
-      { linkedOnly: linked === 'true' },
+      { gradeLevel, status, search, sort: sorted?.data },
+      { linkedOnly: linked === 'true', withTotal: total === 'true' },
     );
 
     return {
       items: result.items,
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
+      ...(result.total !== undefined ? { total: result.total } : {}),
       ...(result.partial ? { partial: true } : {}),
     };
   }
