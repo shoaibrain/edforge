@@ -92,6 +92,11 @@ export interface Student extends BaseEntity {
   /** ACAD-5.B06 — this record was merged into that student; read it instead. */
   mergedIntoStudentId?: string;
   previousSchool?: string;
+  /** ACAD-5.B10 (#1260.2, .3) — boarding, the transport route (free text) and the parents' names official returns ask for. */
+  residency?: 'day_scholar' | 'boarder';
+  transportRouteId?: string;
+  fatherName?: string;
+  motherName?: string;
 
   // Special programs
   specialPrograms?: string[];

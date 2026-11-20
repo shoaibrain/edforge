@@ -372,6 +372,13 @@ export class EnrollmentService {
     now: string,
     enrollmentId: string = uuid(),
   ): Promise<{ enrollment: Enrollment; year: AcademicYearResponse; entryDate: string; enrollmentId: string }> {
+    if (dto.lastGradePassed && dto.enrollmentType !== 'transfer') {
+      throw new BadRequestException({
+        code: 'LAST_GRADE_PASSED_TRANSFER_ONLY',
+        message: 'lastGradePassed is recorded on a transfer-in enrollment (enrollmentType transfer)',
+        meta: { field: 'lastGradePassed', enrollmentType: dto.enrollmentType },
+      });
+    }
     // Validate academic year exists and is active
     const identityCtx = {
       tenantId: context.tenantId,
@@ -426,6 +433,7 @@ export class EnrollmentService {
         enrollmentType: dto.enrollmentType || 'new',
         entrySource: dto.enrollmentType === 'transfer' ? 'transfer' : 'admission',
         previousSchoolName: dto.previousSchoolName,
+        lastGradePassed: dto.lastGradePassed,
         transferReason: dto.transferReason,
         notes: dto.notes,
         // Ed-Fi StudentSchoolAssociation fields

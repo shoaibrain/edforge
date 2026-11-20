@@ -56,6 +56,8 @@ export interface Enrollment extends BaseEntity {
   // Previous school info (for transfers)
   previousSchoolId?: string;
   previousSchoolName?: string;
+  /** ACAD-5.B10 (#1260.4) — last grade passed at the previous school, on a transfer-in. */
+  lastGradePassed?: string;
   transferReason?: string;
   
   // Additional info

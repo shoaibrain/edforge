@@ -67,6 +67,11 @@ const PERSISTED_AS: Record<string, string[]> = {
   scholarshipAmountNpr: ['scholarshipAmountNpr'],
   hasEcedExperience: ['hasEcedExperience'],
   previousSchool: ['previousSchool'],
+  // ACAD-5.B10
+  residency: ['residency'],
+  transportRouteId: ['transportRouteId'],
+  fatherName: ['fatherName'],
+  motherName: ['motherName'],
   notes: ['notes'],
 };
 
@@ -132,6 +137,10 @@ function fullDto(): CreateStudentDto {
     hasEcedExperience: true,
     enrollmentDate: '2026-04-15',
     previousSchool: 'Previous School',
+    residency: 'boarder',
+    transportRouteId: 'Route 3',
+    fatherName: 'Father Name',
+    motherName: 'Mother Name',
     notes: 'Operator note',
   } as unknown as CreateStudentDto;
 }
@@ -191,7 +200,7 @@ describe('#504 — every field the create contract declares is accounted for', (
   it('the contract declares the field count this spec was written against', () => {
     // A bare tripwire: if this number moves, a field was added or removed and
     // the mapping table below needs a decision, not a silent pass.
-    expect(declared.length).toBe(35);
+    expect(declared.length).toBe(39);
   });
 
   it.each(Object.keys(createStudentSchema.shape))(

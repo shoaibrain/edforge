@@ -79,6 +79,10 @@ export function studentEntityToDto(entity: Student): StudentResponseDto {
     countryOfBirth: entity.countryOfBirth,
     enrollmentDate: entity.enrollmentDate,
     previousSchool: entity.previousSchool,
+    residency: entity.residency,
+    transportRouteId: entity.transportRouteId,
+    fatherName: entity.fatherName,
+    motherName: entity.motherName,
     hasLogin: !!entity.portalUserId,
     ...(entity.mergedIntoStudentId && { mergedIntoStudentId: entity.mergedIntoStudentId }),
     notes: entity.notes,
@@ -209,6 +213,10 @@ export function createStudentDtoToEntity(dto: CreateStudentDto): Partial<Student
     status: 'active',
     enrollmentDate: dto.enrollmentDate || new Date().toISOString().split('T')[0],
     previousSchool: sanitizeField(dto.previousSchool),
+    residency: dto.residency,
+    transportRouteId: sanitizeField(dto.transportRouteId),
+    fatherName: sanitizeField(dto.fatherName),
+    motherName: sanitizeField(dto.motherName),
     // Extract from contactInfo object
     email: sanitizeField(dto.contactInfo?.email),
     phone: dto.contactInfo?.phone,
@@ -307,6 +315,10 @@ export function updateStudentDtoToEntity(dto: UpdateStudentDto): Partial<Student
 
   if (dto.enrollmentDate !== undefined) updates.enrollmentDate = dto.enrollmentDate;
   if (dto.previousSchool !== undefined) updates.previousSchool = sanitizeField(dto.previousSchool);
+  if (dto.residency !== undefined) updates.residency = dto.residency;
+  if (dto.transportRouteId !== undefined) updates.transportRouteId = sanitizeField(dto.transportRouteId);
+  if (dto.fatherName !== undefined) updates.fatherName = sanitizeField(dto.fatherName);
+  if (dto.motherName !== undefined) updates.motherName = sanitizeField(dto.motherName);
   if (dto.notes !== undefined) updates.notes = sanitizeField(dto.notes);
 
   // scholarshipAmountNpr + hasEcedExperience are the two CEHRD Flash fields the
