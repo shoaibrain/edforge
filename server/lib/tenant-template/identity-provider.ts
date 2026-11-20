@@ -1,4 +1,4 @@
-import { aws_cognito, aws_ssm, Stack, type StackProps, Tags } from 'aws-cdk-lib';
+import { aws_cognito, aws_ssm, Duration, Stack, type StackProps, Tags } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { type IdentityDetails } from '../interfaces/identity-details';
 import { isProdAccount } from '../utilities/account-guards';
@@ -34,6 +34,14 @@ interface IdentityProviderStackProps extends StackProps {
   /** Verified SES sending identity (domain), e.g. `mail.edforge.app`. */
   sesIdentityName?: string
   sesConfigurationSetName?: string
+  /**
+   * CORE-9.B03 (SEC-10; POL-09 recommended default A: 15) — the access and
+   * ID token lifetime in minutes, so a revoked user's tokens die soon even in
+   * a service that does not check sessions. Unset keeps Cognito's default
+   * (60). Set by `CDK_PARAM_TOKEN_VALIDITY_MINUTES` once POL-09 is signed.
+   * A client property: changing it never replaces the user pool.
+   */
+  tokenValidityMinutes?: number
 }
 
 export class IdentityProvider extends Construct {
@@ -71,6 +79,12 @@ export class IdentityProvider extends Construct {
       deletionProtection: isProdAccount(),
 
       accountRecovery: aws_cognito.AccountRecovery.EMAIL_ONLY,
+      // CORE-9.B04 (SEC-11) — TOTP is available for anyone who enrols it (no
+      // SMS). Optional, so nobody is challenged until they do; POL-09's
+      // TenantAdmin requirement is enforced at sign-in (9.B05). A mutable
+      // pool property: it does not replace the pool.
+      mfa: aws_cognito.Mfa.OPTIONAL,
+      mfaSecondFactor: { otp: true, sms: false },
       // FIN-H.4: a new email takes effect only once its code is confirmed.
       keepOriginal: { email: true },
       standardAttributes: {
@@ -229,6 +243,8 @@ export class IdentityProvider extends Construct {
     this.tenantUserPoolClient = new aws_cognito.UserPoolClient(this, 'tenantUserPoolClient', {
       userPool: this.tenantUserPool,
       generateSecret: false,
+      // userPassword stays: the identity smoke (scripts/smoke-tests/identity-service-flow.ts)
+      // and scripts/local-setup.sh sign in with USER_PASSWORD_AUTH (CORE-9.B04 inventory).
       authFlows: {
         userPassword: true,
         adminUserPassword: false,
@@ -237,6 +253,10 @@ export class IdentityProvider extends Construct {
       },
       readAttributes: readAttributes,
       writeAttributes: writeAttributes,
+      ...(props.tokenValidityMinutes && {
+        accessTokenValidity: Duration.minutes(props.tokenValidityMinutes),
+        idTokenValidity: Duration.minutes(props.tokenValidityMinutes),
+      }),
       oAuth: {
         callbackUrls: callbackUrls,
         logoutUrls: callbackUrls,
@@ -245,9 +265,11 @@ export class IdentityProvider extends Construct {
           aws_cognito.OAuthScope.OPENID,
           aws_cognito.OAuthScope.PROFILE
         ],
+        // CORE-9.B04 (SEC-11) — the implicit grant (tokens in the URL) is off;
+        // the apps sign in through Amplify, and a hosted-UI flow uses the code grant.
         flows: {
           authorizationCodeGrant: true,
-          implicitCodeGrant: true
+          implicitCodeGrant: false
         }
       }
     });

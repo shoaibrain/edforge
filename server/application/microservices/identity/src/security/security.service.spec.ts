@@ -212,6 +212,8 @@ describe('SecurityService — registerSession (SR.1: Amplify-login session captu
       getClient: jest.fn().mockResolvedValue({ send: jest.fn() }),
       getSystemClient: jest.fn().mockReturnValue({ send: jest.fn() }),
       queryGSI: jest.fn(),
+      // CORE-8.B08 — the origin_jti session row (none yet).
+      getItem: jest.fn().mockResolvedValue(null),
       // recordLoginEvent scans recent login-history to find a trigger row.
       query: jest.fn().mockResolvedValue({ items: [] }),
       putItem: jest.fn().mockResolvedValue(undefined),
@@ -268,6 +270,7 @@ describe('SecurityService — registerSession (SR.1: Amplify-login session captu
       `USER#${USER_ID}`,
       'SET lastLoginAt = :now, updatedAt = :now, lastLoginIp = :ip',
       expect.objectContaining({ ':ip': '9.9.9.9', ':now': expect.any(String) }),
+      'attribute_exists(entityType)',
     );
   });
 
@@ -417,6 +420,7 @@ describe('SecurityService — registerSession (SR.1: Amplify-login session captu
       `USER#${USER_ID}`,
       'SET lastLoginAt = :now, updatedAt = :now, lastLoginIp = :ip',
       expect.objectContaining({ ':ip': '9.9.9.9', ':now': expect.any(String) }),
+      'attribute_exists(entityType)',
     );
     expect(dto.sessionId).toBe('s-existing');
     expect(dto.isCurrent).toBe(true); // existing.accessTokenHash === current-token hash

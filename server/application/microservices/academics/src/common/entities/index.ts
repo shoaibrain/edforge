@@ -4,6 +4,7 @@
 
 export * from './base.entity';
 export * from './student.entity';
+export * from './guardian-link.entity';
 export * from './enrollment.entity';
 export * from './attendance.entity';
 export * from './school-attendance.entity';

@@ -91,6 +91,8 @@ function build(opts: { guardians?: any[] } = {}) {
     query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     queryGSI: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     updateItem: jest.fn(async () => ({ ...student })),
+    getTableName: jest.fn().mockReturnValue('edforge-academics-basic'),
+    transactWrite: jest.fn().mockResolvedValue(undefined),
   };
 
   const svc = new (StudentsService as any)(
@@ -101,7 +103,7 @@ function build(opts: { guardians?: any[] } = {}) {
     },
     { getSchool: jest.fn().mockResolvedValue({ schoolId: 'school-1' }) },
     { generateStudentUniqueId: jest.fn() },
-    {} as any,
+    { invalidateScope: jest.fn() },
     {} as any,
     {} as any,
   );
@@ -265,5 +267,52 @@ describe('updateStudent — guardian merge (#503)', () => {
 
       expect(writtenGuardians(dynamoDBClient)).toBeUndefined();
     });
+  });
+});
+
+describe('updateStudent — removing a linked guardian removes its link row (CORE-5.B03)', () => {
+  const linkKey = (userId: string) => ({ tenantId: TENANT, entityKey: `GUARDIAN_LINK#${userId}#${STUDENT_ID}` });
+
+  it('the student update and the link-row delete are one transaction, the update conditioned on the student existing', async () => {
+    const other = storedGuardian({ guardianId: GUARDIAN_B, userId: undefined, hasPortalAccess: false, email: 'b@example.test' });
+    const { svc, dynamoDBClient } = build({ guardians: [storedGuardian(), other] });
+    await svc.updateStudent(STUDENT_ID, { guardians: [payloadGuardian({ guardianId: GUARDIAN_B, email: 'b@example.test' })] }, ctx);
+
+    expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
+    const [items] = [dynamoDBClient.transactWrite.mock.calls[0][1]];
+    expect(items[0].Update).toMatchObject({
+      Key: { tenantId: TENANT, entityKey: `STUDENT#${STUDENT_ID}` },
+      ConditionExpression: 'attribute_exists(entityKey)',
+    });
+    expect(items[0].Update.ExpressionAttributeValues[':guardians'].map((g: any) => g.guardianId)).toEqual([GUARDIAN_B]);
+    expect(items[1]).toEqual({ Delete: { TableName: 'edforge-academics-basic', Key: linkKey(LINKED_USER_ID) } });
+    // CORE-5.B14 — the unlink is announced by an outbox item in the same transaction.
+    expect(items).toHaveLength(3);
+    expect(items[2].Put).toMatchObject({
+      ConditionExpression: 'attribute_not_exists(entityKey)',
+      Item: { kind: 'GUARDIAN_UNLINKED', payload: { userId: LINKED_USER_ID, schoolId: 'school-1', studentId: STUDENT_ID } },
+    });
+    expect(dynamoDBClient.getItem).toHaveBeenLastCalledWith(expect.anything(), TENANT, `STUDENT#${STUDENT_ID}`, true);    expect((svc as any).dataScopeService.invalidateScope).toHaveBeenCalledWith(LINKED_USER_ID, 'school-1');
+  });
+
+  it('the link row stays when a remaining guardian still names the same user', async () => {
+    const twin = storedGuardian({ guardianId: GUARDIAN_B, email: 'b@example.test' });
+    const { svc, dynamoDBClient } = build({ guardians: [storedGuardian(), twin] });
+    await svc.updateStudent(STUDENT_ID, { guardians: [payloadGuardian({ guardianId: GUARDIAN_B, email: 'b@example.test' })] }, ctx);
+    expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+    expect(dynamoDBClient.updateItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('removing a guardian that was never linked is the plain update, as before', async () => {
+    const other = storedGuardian({ guardianId: GUARDIAN_B, userId: undefined, hasPortalAccess: false, email: 'b@example.test' });
+    const { svc, dynamoDBClient } = build({ guardians: [storedGuardian(), other] });
+    await svc.updateStudent(STUDENT_ID, { guardians: [payloadGuardian()] }, ctx);
+    expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('a failed transaction fails the update', async () => {
+    const { svc, dynamoDBClient } = build({ guardians: [storedGuardian()] });
+    dynamoDBClient.transactWrite.mockRejectedValueOnce(new Error('Transaction cancelled'));
+    await expect(svc.updateStudent(STUDENT_ID, { guardians: [] }, ctx)).rejects.toThrow('Transaction cancelled');
   });
 });

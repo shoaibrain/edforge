@@ -60,7 +60,8 @@ describe('multi-role users and the finance checks', () => {
     await h.user('u-tp', ['Parent', 'Teacher']);
     const ctx = { tenantId: h.tenantAdmin().tenantId, userId: 'u-tp', email: '', role: 'User', jwtToken: 'user-jwt' } as any;
     expect(await h.identityClient.getUserRole('u-tp', SCHOOL, ctx)).toEqual({ role: 'Teacher' });
-    expect(await h.identityClient.getSchoolRoles('u-tp', SCHOOL, ctx)).toEqual(['Parent', 'Teacher']);
+    // Roles come from the grants, most senior first (CORE-5.B99).
+    expect(await h.identityClient.getSchoolRoles('u-tp', SCHOOL, ctx)).toEqual(['Teacher', 'Parent']);
   });
 
   it('Parent is the least senior role, so it is never the primary role of a user who holds another', async () => {

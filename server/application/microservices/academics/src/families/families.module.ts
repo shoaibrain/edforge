@@ -17,6 +17,8 @@ import { Module } from '@nestjs/common';
 import { FamiliesController, StudentFamilyController } from './families.controller';
 import { FamiliesService } from './families.service';
 import { FamilyGroupsFlagGuard } from './family-groups-flag.guard';
+import { FamiliesStaffOnlyGuard } from './families-staff-only.guard';
+import { DataScopeService } from '../common/services/data-scope.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
@@ -34,6 +36,10 @@ import { AuthModule } from '@app/auth';
     // (not inherited from root). See module-wiring.spec.ts.
     IdentityClientService,
     PermissionGuard,
+    // FamiliesStaffOnlyGuard (CORE-1.B03) needs DataScopeService for the
+    // in-scope Teacher/Counselor/Nurse path.
+    DataScopeService,
+    FamiliesStaffOnlyGuard,
   ],
   exports: [FamiliesService],
 })

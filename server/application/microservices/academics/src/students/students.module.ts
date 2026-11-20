@@ -30,6 +30,8 @@ import { AttendanceModule } from '../attendance/attendance.module';
 import { SectionsModule } from '../sections/sections.module';
 import { GradesModule } from '../grades/grades.module';
 
+import { StudentWriteSchoolGuard } from './student-write-school.guard';
+
 @Module({
   imports: [
     AuthModule,
@@ -53,6 +55,7 @@ import { GradesModule } from '../grades/grades.module';
     IdentityClientService,
     DataScopeService,
     PermissionGuard,
+    StudentWriteSchoolGuard,
     IemisAuditLogger,
   ],
   exports: [StudentsService, StudentIdService, IemisImportJobsService, StudentTimelineService, IemisImportStagingService, AcademicsJobsDispatcherService],

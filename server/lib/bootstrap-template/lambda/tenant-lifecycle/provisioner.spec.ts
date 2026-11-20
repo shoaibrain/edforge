@@ -99,6 +99,7 @@ describe('tenant provisioner', () => {
       'custom:tenantTier': 'BASIC',
       'custom:tenantName': 'saraswati',
     });
+    expect(attrs).not.toHaveProperty('phone_number');
     expect(calls(cognitoSend, 'CreateGroupCommand')[0].input).toEqual({ UserPoolId: 'ap-south-1_pool', GroupName: 'tenant-1' });
     expect(calls(cognitoSend, 'AdminAddUserToGroupCommand')[0].input).toEqual({ UserPoolId: 'ap-south-1_pool', Username: 'admin@example.com', GroupName: 'tenant-1' });
     expect(calls(snsSend, 'CreateTopicCommand')[0].input).toEqual({ Name: 'edforge-alerts-tenant-tenant-1' });
@@ -131,6 +132,7 @@ describe('tenant provisioner', () => {
   it('is idempotent: an existing user and group are not errors, and a retry converges', async () => {
     cognitoSend.mockImplementation(async (cmd: Cmd) => {
       if (name(cmd) === 'AdminCreateUserCommand') throw Object.assign(new Error('exists'), { name: 'UsernameExistsException' });
+      if (name(cmd) === 'AdminGetUserCommand') return { UserAttributes: [{ Name: 'custom:tenantId', Value: 'tenant-1' }] };
       if (name(cmd) === 'CreateGroupCommand') throw Object.assign(new Error('exists'), { name: 'GroupExistsException' });
       return {};
     });
@@ -139,6 +141,27 @@ describe('tenant provisioner', () => {
     expect(calls(cognitoSend, 'AdminAddUserToGroupCommand')).toHaveLength(1);
     const detail = JSON.parse(calls(eventsSend, 'PutEventsCommand')[0].input.Entries[0].Detail);
     expect(detail.jobOutput.tenantRegistrationData.registrationStatus).toBe('Created');
+  });
+
+  it.each([
+    ['another tenant', [{ Name: 'custom:tenantId', Value: 'tenant-2' }]],
+    ['no tenant at all', []],
+  ])('refuses an admin email whose existing user belongs to %s (SEC-04): never joins the group, no throw', async (_case, attrs) => {
+    cognitoSend.mockImplementation(async (cmd: Cmd) => {
+      if (name(cmd) === 'AdminCreateUserCommand') throw Object.assign(new Error('exists'), { name: 'UsernameExistsException' });
+      if (name(cmd) === 'AdminGetUserCommand') return { UserAttributes: attrs };
+      return {};
+    });
+    const handler = freshHandler();
+    await expect(handler(onboarding())).resolves.toBeUndefined();
+    expect(calls(cognitoSend, 'AdminAddUserToGroupCommand')).toHaveLength(0);
+    expect(calls(cognitoSend, 'CreateGroupCommand')).toHaveLength(0);
+    expect(calls(snsSend, 'CreateTopicCommand')).toHaveLength(0);
+    const put = calls(eventsSend, 'PutEventsCommand');
+    expect(put).toHaveLength(1);
+    expect(put[0].input.Entries[0].DetailType).toBe('sbt_aws_provisionFailure');
+    expect(JSON.parse(put[0].input.Entries[0].Detail).jobOutput.reason).toBe('ADMIN_EMAIL_BELONGS_TO_ANOTHER_TENANT');
+    expect(calls(snsSend, 'PublishCommand')[0].input.Subject).toMatch(/refused/);
   });
 
   it('refuses a non-BASIC tier: provisionFailure + operator alert, nothing created, no throw', async () => {

@@ -88,34 +88,64 @@ async function readMetadata(tenantId: string): Promise<{ tenantTag?: string } | 
   return { tenantTag: res.Item.tenantTag?.S };
 }
 
-async function deleteUsersAndGroup(userPoolId: string, tenantId: string): Promise<number> {
-  let deleted = 0;
+/** EMF line (namespace EdForge/Core, no extra IAM) for a group member skipped because it belongs to another tenant. */
+export function foreignUserSkippedMetric(at = Date.now()): string {
+  return JSON.stringify({
+    _aws: {
+      Timestamp: at,
+      CloudWatchMetrics: [{ Namespace: 'EdForge/Core', Dimensions: [[]], Metrics: [{ Name: 'LifecycleForeignUserSkipped', Unit: 'Count' }] }],
+    },
+    LifecycleForeignUserSkipped: 1,
+  });
+}
+
+/**
+ * Deletes the tenant group's users, then the group. Members are collected
+ * before any delete (deleting while paging can skip members), and a member
+ * whose custom:tenantId is not this tenant is never deleted: the pool is
+ * shared, and a foreign user in this group is a SEC-04 artefact, not ours to
+ * remove. Deleting the group still drops that membership.
+ */
+async function deleteUsersAndGroup(userPoolId: string, tenantId: string): Promise<{ deleted: number; foreignSkipped: number }> {
+  const members: Array<{ username: string; tenantId?: string }> = [];
   let nextToken: string | undefined;
   do {
     let page;
     try {
       page = await cognito.send(new ListUsersInGroupCommand({ UserPoolId: userPoolId, GroupName: tenantId, NextToken: nextToken }));
     } catch (err) {
-      if (errorName(err) === 'ResourceNotFoundException') return deleted;
+      if (errorName(err) === 'ResourceNotFoundException') return { deleted: 0, foreignSkipped: 0 };
       throw err;
     }
     for (const user of page.Users ?? []) {
       if (!user.Username) continue;
-      try {
-        await cognito.send(new AdminDeleteUserCommand({ UserPoolId: userPoolId, Username: user.Username }));
-        deleted += 1;
-      } catch (err) {
-        if (errorName(err) !== 'UserNotFoundException') throw err;
-      }
+      members.push({ username: user.Username, tenantId: user.Attributes?.find((a) => a.Name === 'custom:tenantId')?.Value });
     }
     nextToken = page.NextToken;
   } while (nextToken);
+
+  let deleted = 0;
+  let foreignSkipped = 0;
+  for (const member of members) {
+    if (member.tenantId !== tenantId) {
+      foreignSkipped += 1;
+      console.log(foreignUserSkippedMetric());
+      log('warn', 'skipped a group member that belongs to another tenant', { tenantId, memberTenant: member.tenantId ?? 'none' });
+      continue;
+    }
+    try {
+      await cognito.send(new AdminDeleteUserCommand({ UserPoolId: userPoolId, Username: member.username }));
+      deleted += 1;
+    } catch (err) {
+      if (errorName(err) !== 'UserNotFoundException') throw err;
+    }
+  }
   try {
     await cognito.send(new DeleteGroupCommand({ UserPoolId: userPoolId, GroupName: tenantId }));
   } catch (err) {
     if (errorName(err) !== 'ResourceNotFoundException') throw err;
   }
-  return deleted;
+  return { deleted, foreignSkipped };
 }
 
 /** Deletes every item whose partition key is the tenant, 25 at a time, retrying unprocessed keys. */
@@ -195,14 +225,21 @@ export async function handler(event: EventBridgeEvent<string, OffboardingDetail>
     if (refusal) throw new PermanentFailure(refusal);
 
     const userPoolId = await tenantUserPoolId();
-    const usersDeleted = await deleteUsersAndGroup(userPoolId, tenantId);
+    const { deleted: usersDeleted, foreignSkipped } = await deleteUsersAndGroup(userPoolId, tenantId);
+    if (foreignSkipped > 0) {
+      await alertOperator(`[EdForge] Deprovisioning kept ${foreignSkipped} user(s) of another tenant: ${tenantId}`, {
+        ...ctx,
+        foreignUsersSkipped: foreignSkipped,
+        action: "Those users were in this tenant's group but carry another tenant's custom:tenantId; they were not deleted. Investigate how they joined the group.",
+      }).catch((e) => log('error', `could not publish the operator alert: ${(e as Error).message}`, ctx));
+    }
     const itemsDeleted: Record<string, number> = {};
     for (const table of TABLES) {
       itemsDeleted[table] = await deleteTenantPartition(table, tenantId);
     }
     await deleteAlertTopic(context, tenantId);
     await putLifecycleEvent(SUCCESS_DETAIL_TYPE, deprovisionSuccessDetail(tenantRegistrationId, tenantId));
-    log('info', 'tenant deprovisioned', { ...ctx, tenantTag: metadata?.tenantTag, usersDeleted, itemsDeleted });
+    log('info', 'tenant deprovisioned', { ...ctx, tenantTag: metadata?.tenantTag, usersDeleted, foreignSkipped, itemsDeleted });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const permanent = err instanceof PermanentFailure;

@@ -106,6 +106,8 @@ export class ReportingSnapshotController {
 
   /** GET /reporting/snapshots?schoolId=&templateId=&academicYearBs=&status= */
   @Get()
+  @RequireGlobalRole('TenantAdmin')
+  @UseGuards(GlobalRoleGuard)
   async list(
     @Query() query: Record<string, string>,
     @TenantCredentials() tenant: TenantContext,
@@ -127,6 +129,8 @@ export class ReportingSnapshotController {
 
   /** GET /reporting/snapshots/:snapshotId/download?schoolId= */
   @Get(':snapshotId/download')
+  @RequireGlobalRole('TenantAdmin')
+  @UseGuards(GlobalRoleGuard)
   async download(
     @Param('snapshotId') snapshotId: string,
     @Query('schoolId') schoolId: string,
@@ -148,6 +152,8 @@ export class ReportingSnapshotController {
 
   /** GET /reporting/snapshots/:snapshotId?schoolId= */
   @Get(':snapshotId')
+  @RequireGlobalRole('TenantAdmin')
+  @UseGuards(GlobalRoleGuard)
   async read(
     @Param('snapshotId') snapshotId: string,
     @Query('schoolId') schoolId: string,

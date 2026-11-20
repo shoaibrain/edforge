@@ -24,6 +24,7 @@ import { TenantCredentials, TenantContext } from '@app/auth';
 import { RequireGlobalRole } from '../common/decorators/require-global-role.decorator';
 import { GlobalRoleGuard } from '../common/guards/global-role.guard';
 import { StaffReadGuard } from '../common/guards/staff-read.guard';
+import { StaffRecordScopeGuard } from '../common/guards/staff-record-scope.guard';
 import { RequestContext } from '../common/entities/base.entity';
 import type {
   CreateLeaveRequestDto,
@@ -68,7 +69,7 @@ export class LeaveController {
   // ============================================
 
   @Get(':leaveId')
-  @UseGuards(StaffReadGuard)
+  @UseGuards(StaffReadGuard, StaffRecordScopeGuard)
   async getLeaveRequest(
     @Param('staffId') staffId: string,
     @Param('leaveId') leaveId: string,
@@ -84,7 +85,7 @@ export class LeaveController {
   // ============================================
 
   @Get()
-  @UseGuards(StaffReadGuard)
+  @UseGuards(StaffReadGuard, StaffRecordScopeGuard)
   async listLeaveRequests(
     @Param('staffId') staffId: string,
     @Query() filter: LeaveFilterDto,

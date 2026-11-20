@@ -2,6 +2,7 @@
  * Roles Controller - ABAC Role Assignment Endpoints
  */
 
+import { recordIamFailure } from '@app/common-utils';
 import {
   Controller,
   Get,
@@ -14,6 +15,8 @@ import {
   Req,
   HttpCode,
   HttpStatus,
+  ForbiddenException,
+  Logger,
 } from '@nestjs/common';
 import { Request } from 'express';
 import { RolesService } from './roles.service';
@@ -21,6 +24,7 @@ import { RoleSyncService } from './role-sync.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
 import { RequireGlobalRole } from '../common/decorators/require-global-role.decorator';
+import { GlobalRoleGuard } from '../common/guards/global-role.guard';
 import {
   AssignRoleDtoZ,
   UpdateRoleDtoZ,
@@ -32,13 +36,18 @@ import type {
   RoleAssignmentResponseDto,
   UserRolesResponseDto,
   CheckPermissionResponseDto,
+  RoleDefaultsResponseDto,
 } from '@aibrains/shared-types';
 import { RequestContext } from '../common/entities';
+import { DEFAULT_ROLE_PERMISSIONS } from '../common/entities/role-assignment.entity';
+import type { SchoolRole } from '../common/entities/base.entity';
 import { PERMISSION_REGISTRY, PermissionDefinition } from '../common/constants/permission-registry';
 
 @Controller('users/:id/roles')
 @UseGuards(JwtAuthGuard)
 export class RolesController {
+  private readonly logger = new Logger(RolesController.name);
+
   constructor(private readonly rolesService: RolesService) {}
 
   /**
@@ -67,7 +76,13 @@ export class RolesController {
     @Req() req: Request
   ): Promise<UserRolesResponseDto> {
     const context = this.buildContext(tenant, req);
-    return this.rolesService.getUserRoles(userId, context);
+    const scope = await this.rolesService.roleReadScope(userId, context);
+    if (scope.all) return this.rolesService.getUserRoles(userId, context);
+    if (scope.leadSchools.size === 0) {
+      this.refuseRoleRead(scope.callerRole, context, userId);
+    }
+    const result = await this.rolesService.getUserRoles(userId, context);
+    return { ...result, schoolRoles: result.schoolRoles.filter((r) => scope.leadSchools.has(r.schoolId)) };
   }
 
   /**
@@ -82,6 +97,8 @@ export class RolesController {
     @Req() req: Request
   ): Promise<RoleAssignmentResponseDto> {
     const context = this.buildContext(tenant, req);
+    const scope = await this.rolesService.roleReadScope(userId, context);
+    if (!scope.all && !scope.leadSchools.has(schoolId)) this.refuseRoleRead(scope.callerRole, context, userId);
     return this.rolesService.getRole(userId, schoolId, context);
   }
 
@@ -158,6 +175,13 @@ export class RolesController {
     return this.rolesService.checkPermission(checkPermissionDto, context);
   }
 
+  /** CORE-1.B08 (SEC-07): only self, TenantAdmin and school leaders read another user's roles. */
+  private refuseRoleRead(callerRole: string, context: RequestContext, targetUserId: string): never {
+    this.logger.warn(`role read refused: callerRole=${callerRole} callerId=${context.userId} targetId=${targetUserId}`);
+    recordIamFailure('RoleReadOutOfScope', 'identity', { callerRole });
+    throw new ForbiddenException({ code: 'ROLE_READ_FORBIDDEN', message: "Cannot read another user's roles" });
+  }
+
   private buildContext(tenant: TenantContext, req: Request): RequestContext {
     return {
       userId: tenant.userId,
@@ -180,12 +204,29 @@ export class RolesAdminController {
   constructor(private readonly roleSyncService: RoleSyncService) {}
 
   /**
+   * CORE-4.B07 — every school role's default permissions, read-only, for the
+   * Roles & Permissions matrix. Product configuration, the same in every
+   * tenant; any signed-in tenant user may read it.
+   * GET /roles/defaults
+   */
+  @Get('defaults')
+  getRoleDefaults(): RoleDefaultsResponseDto {
+    return {
+      roles: (Object.keys(DEFAULT_ROLE_PERMISSIONS) as SchoolRole[]).map((role) => ({
+        role,
+        permissions: [...DEFAULT_ROLE_PERMISSIONS[role]],
+      })),
+    };
+  }
+
+  /**
    * Backfill RoleAssignments from existing Staff school assignments.
    * One-time operation for existing data; idempotent.
    * POST /roles/backfill-from-staff
    */
   @Post('backfill-from-staff')
   @RequireGlobalRole('TenantAdmin')
+  @UseGuards(GlobalRoleGuard)
   @HttpCode(HttpStatus.OK)
   async backfillRoleAssignments(
     @TenantCredentials() tenant: TenantContext,

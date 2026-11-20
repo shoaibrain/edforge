@@ -32,12 +32,14 @@ import { GpaCalculatorService, GpaResult } from '../grades/gpa-calculator.servic
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { StudentWriteSchoolGuard } from './student-write-school.guard';
 import {
   StudentResponseDto,
   StudentListItemDto,
   StudentAttendanceSummaryDto,
   StudentSectionResponseDto,
   studentStatusSchema,
+  GuardianLinkResultDto,
 } from '@aibrains/shared-types';
 import { CreateStudentDtoZ, UpdateStudentDtoZ, StudentDescriptorPatchDtoZ } from '../common/dto/zod-dtos';
 import { RequestContext } from '../common/entities';
@@ -58,6 +60,12 @@ interface EnrollmentListResponseDto {
 interface AttendanceListResponseDto {
   items: any[];
   hasMore: boolean;
+}
+
+/** First letter, then one `*` per remaining character (at least one). */
+export function maskName(name: string | undefined): string {
+  const trimmed = (name ?? '').trim();
+  return trimmed ? `${trimmed[0]}${'*'.repeat(Math.max(trimmed.length - 1, 1))}` : '';
 }
 
 @Controller('academics/students')
@@ -81,7 +89,7 @@ export class StudentsController {
    * POST /academics/students
    */
   @Post()
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, StudentWriteSchoolGuard)
   @RequirePermission({ resource: 'students', action: 'create' })
   async createStudent(
     @Body() createStudentDto: CreateStudentDtoZ,
@@ -164,7 +172,7 @@ export class StudentsController {
    */
   @Get('check-duplicate')
   @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'students', action: 'view' })
+  @RequirePermission({ resource: 'students', action: 'create' })
   async checkDuplicate(
     @Query('firstName') firstName: string,
     @Query('lastName') lastName: string,
@@ -172,20 +180,19 @@ export class StudentsController {
     @Query('schoolId') schoolId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
-  ): Promise<{ exists: boolean; matches: StudentResponseDto[] }> {
+  ): Promise<{ exists: boolean; matches: Array<{ studentId: string; firstName: string; lastName: string }> }> {
     this.logger.log(`GET /academics/students/check-duplicate — firstName=[provided] lastName=[provided] dateOfBirth=[provided] schoolId=${schoolId}`);
     const context = this.buildContext(tenant, req);
-    return this.studentsService.checkDuplicate(firstName, lastName, dateOfBirth, schoolId, context);
+    const result = await this.studentsService.checkDuplicate(firstName, lastName, dateOfBirth, schoolId, context);
+    return {
+      exists: result.exists,
+      matches: result.matches.map((m) => ({ studentId: m.studentId, firstName: maskName(m.firstName), lastName: maskName(m.lastName) })),
+    };
   }
 
-  /**
-   * Detailed duplicate check with confidence levels
-   * POST /academics/students/check-duplicate
-   * Returns { hasDuplicates, matches[] } for frontend DuplicateCheckResult
-   */
   @Post('check-duplicate')
   @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'students', action: 'view' })
+  @RequirePermission({ resource: 'students', action: 'create' })
   async checkDuplicateDetailed(
     @Body() body: { firstName: string; lastName: string; dateOfBirth: string; schoolId: string },
     @TenantCredentials() tenant: TenantContext,
@@ -198,8 +205,6 @@ export class StudentsController {
       firstName: string;
       lastName: string;
       dateOfBirth: string;
-      currentGradeLevel?: string;
-      status?: string;
       confidence: string;
       matchReasons: string[];
     }>;
@@ -211,13 +216,14 @@ export class StudentsController {
     );
     return {
       hasDuplicates: results.some(r => r.confidence === 'high' || r.confidence === 'medium'),
+      // Masked (CORE-3.B03, XM-03): the caller learns that a likely duplicate
+      // exists and which record to open, not another student's details.
+      // dateOfBirth echoes the caller's own input (every match shares it).
       matches: results.map(r => ({
         studentId: r.student.studentId,
-        firstName: r.student.firstName,
-        lastName: r.student.lastName,
+        firstName: maskName(r.student.firstName),
+        lastName: maskName(r.student.lastName),
         dateOfBirth: r.student.dateOfBirth,
-        currentGradeLevel: r.student.currentGradeLevel,
-        status: r.student.status,
         confidence: r.confidence,
         matchReasons: [r.reason],
       })),
@@ -554,14 +560,14 @@ export class StudentsController {
   @RequirePermission({ resource: 'scheduling', action: 'view' })
   async getStudentSections(
     @Param('id') studentId: string,
-    @Query('schoolId') _schoolId: string, // extracted by PermissionGuard
+    @Query('schoolId') schoolId: string,
     @Query('academicYearId') academicYearId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<StudentSectionResponseDto[]> {
-    this.logger.log(`GET /academics/students/${studentId}/sections — schoolId=${_schoolId} academicYearId=${academicYearId || '[none]'}`);
+    this.logger.log(`GET /academics/students/${studentId}/sections — schoolId=${schoolId} academicYearId=${academicYearId || '[none]'}`);
     const context = this.buildContext(tenant, req);
-    return this.sectionEnrollmentService.getStudentSections(studentId, academicYearId, context);
+    return this.sectionEnrollmentService.getStudentSections(studentId, academicYearId, context, schoolId);
   }
 
   /**
@@ -628,11 +634,11 @@ export class StudentsController {
   async linkGuardianToUser(
     @Param('id') studentId: string,
     @Body() body: { userId: string; guardianId?: string; guardianEmail: string },
-    @Query('schoolId') _schoolId: string,
+    @Query('schoolId') schoolId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<{ linked: boolean }> {
-    this.logger.log(`POST /academics/students/${studentId}/link-guardian — schoolId=${_schoolId} userId=${body.userId} guardianId=${body.guardianId || '[none]'} guardianEmail=[provided]`);
+    this.logger.log(`POST /academics/students/${studentId}/link-guardian — schoolId=${schoolId} userId=${body.userId} guardianId=${body.guardianId || '[none]'} guardianEmail=[provided]`);
     const context = this.buildContext(tenant, req);
     await this.studentsService.linkGuardianToUser(
       studentId,
@@ -640,12 +646,31 @@ export class StudentsController {
       body.guardianId,
       body.guardianEmail,
       context,
+      schoolId ?? '',
     );
     return { linked: true };
   }
 
+  /**
+   * CORE-5.B11 — repair a guardian's portal link from the guardian's email.
+   * POST /academics/students/:id/guardians/:guardianId/repair-link?schoolId=xxx
+   */
+  @Post(':id/guardians/:guardianId/repair-link')
+  @UseGuards(PermissionGuard, StudentWriteSchoolGuard)
+  @RequirePermission({ resource: 'students', action: 'edit' })
+  async repairGuardianLink(
+    @Param('id') studentId: string,
+    @Param('guardianId') guardianId: string,
+    @Query('schoolId') _schoolId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<GuardianLinkResultDto> {
+    this.logger.log(`POST /academics/students/${studentId}/guardians/${guardianId}/repair-link — schoolId=${_schoolId}`);
+    return this.studentsService.repairGuardianLink(studentId, guardianId, this.buildContext(tenant, req));
+  }
+
   @Patch(':id')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, StudentWriteSchoolGuard)
   @RequirePermission({ resource: 'students', action: 'edit' })
   async updateStudent(
     @Param('id') studentId: string,
@@ -670,7 +695,7 @@ export class StudentsController {
    * diff only — no PII ever leaks into the audit row.
    */
   @Patch(':id/descriptors')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, StudentWriteSchoolGuard)
   @RequirePermission({ resource: 'students', action: 'edit' })
   async updateStudentDescriptors(
     @Param('id') studentId: string,
@@ -690,7 +715,7 @@ export class StudentsController {
    * DELETE /academics/students/:id?schoolId=xxx
    */
   @Delete(':id')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, StudentWriteSchoolGuard)
   @RequirePermission({ resource: 'students', action: 'delete' })
   @HttpCode(HttpStatus.NO_CONTENT)
   async deleteStudent(

@@ -2,6 +2,7 @@
  * Roles Service - ABAC Role Assignment Management
  */
 
+import { recordIamFailure } from '@app/common-utils';
 import {
   Injectable,
   Logger,
@@ -12,13 +13,22 @@ import {
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import {
+  effectiveGrants,
   effectiveSchoolRoles,
+  replaceGrants,
+  rolesFromGrants,
+  sameGrants,
+  ROLE_SENIORITY,
   RoleAssignment,
+  RoleGrant,
   createRoleAssignment,
   DEFAULT_ROLE_PERMISSIONS,
   PermissionAction,
 } from '../common/entities/role-assignment.entity';
 import { matchesPermission } from '../common/utils/permission-matcher';
+import { liveGrants } from './role-sync.service';
+import { PeopleAuditService, roleAuditSnapshot, roleAuditTarget } from '../common/services/people-audit.service';
+import { PERMISSION_REGISTRY } from '../common/constants/permission-registry';
 import {
   EntityKeyBuilder,
   GSIKeyBuilder,
@@ -35,29 +45,43 @@ import type {
   CheckPermissionResponseDto,
   DeactivateRoleDto,
   ChangeSchoolRoleDto,
+  UserPermissionsResponseDto,
 } from '@aibrains/shared-types';
 
-/** Role seniority levels — higher number = more senior */
-const ROLE_SENIORITY: Record<string, number> = {
-  Principal: 100,
-  VicePrincipal: 80,
-  Teacher: 60,
-  Accountant: 60,
-  Counselor: 50,
-  Nurse: 50,
-  Staff: 40,
-  Student: 20,
-  Parent: 10,
-};
+/**
+ * Every registry `resource:action` a role row allows, decided as
+ * `checkPermission` decides it: a matching deny override refuses, a matching
+ * allow override grants, otherwise any default of any role on the row grants
+ * (CORE-4.B06, DATA-11).
+ */
+export function resolveRowPermissions(row: Pick<RoleAssignment, 'role' | 'roles' | 'permissionOverrides'>): string[] {
+  const defaults = effectiveSchoolRoles(row).flatMap((r) => DEFAULT_ROLE_PERMISSIONS[r] || []);
+  const out: string[] = [];
+  for (const { resource, actions } of PERMISSION_REGISTRY) {
+    for (const action of actions) {
+      const overrides = (row.permissionOverrides ?? []).filter((o) => matchesPermission(`${o.resource}:${o.action}`, resource, action));
+      const allowed = overrides.some((o) => o.effect === 'deny')
+        ? false
+        : overrides.some((o) => o.effect === 'allow') || defaults.some((p) => matchesPermission(p, resource, action));
+      if (allowed) out.push(`${resource}:${action}`);
+    }
+  }
+  return out;
+}
 
 @Injectable()
 export class RolesService {
   private readonly logger = new Logger(RolesService.name);
 
+  /** CORE-4.B10 — one people audit row per role write. */
+  readonly peopleAudit: PeopleAuditService;
+
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly eventsService: IdentityEventsService,
-  ) {}
+  ) {
+    this.peopleAudit = new PeopleAuditService(dynamoDBClient);
+  }
 
   /**
    * Assign a role to a user for a specific school
@@ -93,6 +117,10 @@ export class RolesService {
       }
     }
 
+    await this.assertCanDelegate('assign', userId, assignRoleDto.schoolId, context, {
+      permissionOverrides: !!assignRoleDto.permissionOverrides?.length,
+    });
+
     // Only TenantAdmin can assign Principal
     if (assignRoleDto.role === 'Principal' && context.globalRole !== 'TenantAdmin') {
       throw new ForbiddenException('Only TenantAdmin can assign Principal role');
@@ -121,31 +149,43 @@ export class RolesService {
       const primary = updatedRoles.reduce((best, cur) =>
         (ROLE_SENIORITY[cur] ?? 0) > (ROLE_SENIORITY[best] ?? 0) ? cur : best,
       );
+      const g = this.adminGrants(existingRole, (gs) => replaceGrants(gs, () => false, this.adminGrant(assignRoleDto.role, context)));
+      const next = this.rolesFor(g, { role: primary, roles: updatedRoles });
       const updated = await this.dynamoDBClient.updateItem<RoleAssignment>(
         client,
         context.tenantId,
         EntityKeyBuilder.roleAssignment(userId, assignRoleDto.schoolId),
         'SET #role = :role, #roles = :roles, updatedAt = :updatedAt, ' +
-          'updatedBy = :updatedBy, #version = #version + :inc',
+          'updatedBy = :updatedBy, #version = #version + :inc' +
+          ', grants = :grants',
         {
-          ':role': primary,
-          ':roles': updatedRoles,
+          ':role': next.role,
+          ':roles': next.roles,
           ':updatedAt': now,
           ':updatedBy': context.userId,
           ':inc': 1,
+          ':grants': g.grants,
         },
         undefined,
         { '#role': 'role', '#roles': 'roles', '#version': 'version' },
       );
       this.logger.log(
-        `Role added (multi-role): ${userId} += ${assignRoleDto.role} at school ${assignRoleDto.schoolId}; set now [${updatedRoles.join(', ')}]`,
+        `Role added (multi-role): ${userId} += ${assignRoleDto.role} at school ${assignRoleDto.schoolId}; set now [${next.roles.join(', ')}]`,
       );
+      await this.peopleAudit.record(context, {
+        action: 'ROLE_ADDED',
+        ...roleAuditTarget(userId, assignRoleDto.schoolId),
+        before: roleAuditSnapshot(existingRole),
+        after: roleAuditSnapshot(updated),
+      });
       return this.toRoleAssignmentResponse(updated);
     }
 
     // Reactivation path: if inactive role exists, reactivate via updateItem
     if (existingRole && !existingRole.isActive) {
       const now = new Date().toISOString();
+      const g = this.adminGrants(existingRole, (gs) => replaceGrants(gs, () => false, this.adminGrant(assignRoleDto.role, context)));
+      const next = this.rolesFor(g, { role: assignRoleDto.role, roles: [assignRoleDto.role] });
       const reactivated = await this.dynamoDBClient.updateItem<RoleAssignment>(
         client,
         context.tenantId,
@@ -155,10 +195,11 @@ export class RolesService {
         'reactivatedAt = :reactivatedAt, reactivatedFrom = :reactivatedFrom, ' +
         'deactivatedAt = :nullVal, deactivatedBy = :nullVal, deactivationReason = :nullVal, ' +
         'gsi3pk = :gsi3pk, gsi3sk = :gsi3sk, ' +
-        'updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc',
+        'updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc' +
+        ', grants = :grants',
         {
-          ':role': assignRoleDto.role,
-          ':roles': [assignRoleDto.role],
+          ':role': next.role,
+          ':roles': next.roles,
           ':isActive': true,
           ':assignedAt': now,
           ':assignedBy': context.userId,
@@ -169,16 +210,23 @@ export class RolesService {
           ':reactivatedFrom': existingRole.role,
           ':nullVal': null,
           ':gsi3pk': GSIKeyBuilder.schoolUsers(context.tenantId, assignRoleDto.schoolId),
-          ':gsi3sk': GSIKeyBuilder.schoolUserRole(assignRoleDto.role, userId),
+          ':gsi3sk': GSIKeyBuilder.schoolUserRole(next.role, userId),
           ':updatedAt': now,
           ':updatedBy': context.userId,
           ':inc': 1,
+          ':grants': g.grants,
         },
         undefined,
         { '#role': 'role', '#roles': 'roles', '#version': 'version' }
       );
 
       this.logger.log(`Role reactivated: ${userId} -> ${assignRoleDto.role} at school ${assignRoleDto.schoolId} (was ${existingRole.role})`);
+      await this.peopleAudit.record(context, {
+        action: 'ROLE_REACTIVATED',
+        ...roleAuditTarget(userId, assignRoleDto.schoolId),
+        before: roleAuditSnapshot(existingRole),
+        after: roleAuditSnapshot(reactivated),
+      });
       return this.toRoleAssignmentResponse(reactivated);
     }
 
@@ -196,6 +244,8 @@ export class RolesService {
       }
     );
 
+    const g = this.adminGrants(null, () => [this.adminGrant(assignRoleDto.role, context)]);
+    roleAssignment.grants = g.grants;
     await this.dynamoDBClient.putItem(client, roleAssignment);
 
     this.logger.log(`Role assigned: ${userId} -> ${assignRoleDto.role} at school ${assignRoleDto.schoolId}`);
@@ -215,6 +265,11 @@ export class RolesService {
       })}`,
     );
 
+    await this.peopleAudit.record(context, {
+      action: 'ROLE_ASSIGNED',
+      ...roleAuditTarget(userId, assignRoleDto.schoolId),
+      after: roleAuditSnapshot(roleAssignment),
+    });
     return this.toRoleAssignmentResponse(roleAssignment);
   }
 
@@ -238,7 +293,16 @@ export class RolesService {
       throw new NotFoundException('User not found');
     }
 
-    // Get school roles
+    return {
+      userId,
+      globalRole: user.globalRole,
+      schoolRoles: (await this.activeRoleRows(userId, context)).map(r => this.toRoleAssignmentResponse(r)),
+    };
+  }
+
+  /** The user's active, unexpired role rows. */
+  private async activeRoleRows(userId: string, context: RequestContext): Promise<RoleAssignment[]> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const rolesResult = await this.dynamoDBClient.query<RoleAssignment>(
       client,
       context.tenantId,
@@ -246,18 +310,28 @@ export class RolesService {
       'isActive = :isActive',
       { ':isActive': true }
     );
-
-    // Read-side filtering: exclude expired roles
     const now = new Date();
-    const activeRoles = rolesResult.items.filter(
-      r => !r.expiresAt || new Date(r.expiresAt) > now
-    );
+    return rolesResult.items.filter(r => !r.expiresAt || new Date(r.expiresAt) > now);
+  }
 
-    return {
-      userId,
-      globalRole: user.globalRole,
-      schoolRoles: activeRoles.map(r => this.toRoleAssignmentResponse(r)),
-    };
+  /**
+   * Whose role rows `context` may read for `targetUserId` (CORE-1.B08,
+   * SEC-07): everything for TenantAdmin or oneself; otherwise only the schools
+   * where the caller holds an active Principal or VicePrincipal role.
+   */
+  async roleReadScope(
+    targetUserId: string,
+    context: RequestContext,
+  ): Promise<{ all: boolean; leadSchools: Set<string>; callerRole: string }> {
+    if (context.globalRole === 'TenantAdmin') return { all: true, leadSchools: new Set(), callerRole: 'TenantAdmin' };
+    if (targetUserId === context.userId) return { all: true, leadSchools: new Set(), callerRole: 'Self' };
+
+    const own = await this.activeRoleRows(context.userId, context);
+    const leadSchools = new Set(
+      own.filter((r) => effectiveSchoolRoles(r).some((x) => x === 'Principal' || x === 'VicePrincipal')).map((r) => r.schoolId),
+    );
+    const callerRole = leadSchools.size > 0 ? 'Leader' : own[0]?.role ?? 'none';
+    return { all: false, leadSchools, callerRole };
   }
 
   /**
@@ -328,6 +402,11 @@ export class RolesService {
       }
     }
 
+    await this.assertCanDelegate('update', userId, schoolId, context, {
+      permissionOverrides: updateRoleDto.permissionOverrides !== undefined,
+      reactivation: !existingRole.isActive && updateRoleDto.isActive === true,
+    });
+
     // Only TenantAdmin can set Principal role
     if (updateRoleDto.role === 'Principal' && context.globalRole !== 'TenantAdmin') {
       throw new ForbiddenException('Only TenantAdmin can assign Principal role');
@@ -337,8 +416,25 @@ export class RolesService {
     const values: Record<string, any> = {};
     const names: Record<string, string> = {};
 
-    if (updateRoleDto.role) {
-      const next = this.replacePrimaryRole(existingRole, updateRoleDto.role);
+    const g = this.adminGrants(existingRole, (gs) => {
+      if (updateRoleDto.isActive === false) return [];
+      let next = gs;
+      if (!existingRole.isActive && updateRoleDto.isActive === true && next.length === 0) {
+        next = [this.adminGrant(existingRole.role, context)];
+      }
+      if (updateRoleDto.role) {
+        next = replaceGrants(next, (x) => x.role === existingRole.role, this.adminGrant(updateRoleDto.role, context));
+      }
+      return next;
+    });
+    const fromGrants = updateRoleDto.isActive !== false ? rolesFromGrants(g.grants) : null;
+    const roleSet = updateRoleDto.role
+      ? this.rolesFor(g, this.replacePrimaryRole(existingRole, updateRoleDto.role))
+      : fromGrants && (fromGrants.role !== existingRole.role || fromGrants.roles.join(',') !== effectiveSchoolRoles(existingRole).join(','))
+        ? fromGrants
+        : null;
+    if (roleSet) {
+      const next = roleSet;
       updates.push('#role = :role', '#roles = :roles', 'gsi3sk = :gsi3sk');
       values[':role'] = next.role;
       values[':roles'] = next.roles;
@@ -372,6 +468,11 @@ export class RolesService {
       values[':expiresAt'] = updateRoleDto.expiresAt;
     }
 
+    if (updates.length > 0 || !sameGrants(existingRole.grants, g.grants)) {
+      updates.push('grants = :grants');
+      values[':grants'] = g.grants;
+    }
+
     if (updates.length === 0) {
       return this.toRoleAssignmentResponse(existingRole);
     }
@@ -393,6 +494,13 @@ export class RolesService {
     );
 
     this.logger.log(`Role updated: ${userId} at school ${schoolId}`);
+
+    await this.peopleAudit.record(context, {
+      action: 'ROLE_UPDATED',
+      ...roleAuditTarget(userId, schoolId),
+      before: roleAuditSnapshot(existingRole),
+      after: roleAuditSnapshot(updatedRole),
+    });
 
     return this.toRoleAssignmentResponse(updatedRole);
   }
@@ -445,6 +553,8 @@ export class RolesService {
       }
     }
 
+    await this.assertCanDelegate('change', userId, schoolId, context);
+
     // Only TenantAdmin can assign Principal
     if (changeDto.newRole === 'Principal' && context.globalRole !== 'TenantAdmin') {
       throw new ForbiddenException('Only TenantAdmin can assign Principal role');
@@ -452,7 +562,10 @@ export class RolesService {
 
     const now = new Date().toISOString();
     const previousRole = existingRole.role;
-    const next = this.replacePrimaryRole(existingRole, changeDto.newRole);
+    const g = this.adminGrants(existingRole, (gs) =>
+      replaceGrants(gs, (x) => x.role === existingRole.role, this.adminGrant(changeDto.newRole, context)),
+    );
+    const next = this.rolesFor(g, this.replacePrimaryRole(existingRole, changeDto.newRole));
 
     // Atomic update: same SK, swap role, preserve history
     const updatedRole = await this.dynamoDBClient.updateItem<RoleAssignment>(
@@ -463,7 +576,8 @@ export class RolesService {
       'assignedAt = :now, assignedBy = :assignedBy, ' +
       'departmentId = :departmentId, permissionOverrides = :permissionOverrides, expiresAt = :expiresAt, ' +
       'gsi3sk = :gsi3sk, ' +
-      'updatedAt = :now, updatedBy = :updatedBy, #version = #version + :inc',
+      'updatedAt = :now, updatedBy = :updatedBy, #version = #version + :inc' +
+      ', grants = :grants',
       {
         ':role': next.role,
         ':roles': next.roles,
@@ -477,6 +591,7 @@ export class RolesService {
         ':updatedBy': context.userId,
         ':inc': 1,
         ':true': true,
+        ':grants': g.grants,
       },
       'isActive = :true',
       { '#role': 'role', '#roles': 'roles', '#version': 'version' }
@@ -495,6 +610,13 @@ export class RolesService {
     this.logger.log(
       `Role changed: ${userId} at school ${schoolId}: ${previousRole} → ${changeDto.newRole}`
     );
+
+    await this.peopleAudit.record(context, {
+      action: 'ROLE_CHANGED',
+      ...roleAuditTarget(userId, schoolId),
+      before: roleAuditSnapshot(existingRole),
+      after: roleAuditSnapshot(updatedRole),
+    });
 
     return this.toRoleAssignmentResponse(updatedRole);
   }
@@ -522,22 +644,90 @@ export class RolesService {
         throw new ForbiddenException('Only TenantAdmin or School Principal can deactivate roles');
       }
     }
+    await this.assertCanDelegate('deactivate', userId, schoolId, context);
 
-    await this.dynamoDBClient.updateItem(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.roleAssignment(userId, schoolId),
-      'SET isActive = :isActive, deactivatedAt = :deactivatedAt, deactivatedBy = :deactivatedBy, deactivationReason = :reason, updatedAt = :updatedAt',
-      {
-        ':isActive': false,
-        ':deactivatedAt': new Date().toISOString(),
-        ':deactivatedBy': context.userId,
-        ':reason': deactivateDto.reason,
-        ':updatedAt': new Date().toISOString(),
+    // An admin's deactivation ends every grant at the school.
+    const before = await this.dynamoDBClient.getItem<RoleAssignment>(client, context.tenantId, EntityKeyBuilder.roleAssignment(userId, schoolId));
+    let after: RoleAssignment;
+    try {
+      after = await this.dynamoDBClient.updateItem<RoleAssignment>(
+        client,
+        context.tenantId,
+        EntityKeyBuilder.roleAssignment(userId, schoolId),
+        'SET isActive = :isActive, deactivatedAt = :deactivatedAt, deactivatedBy = :deactivatedBy, deactivationReason = :reason, updatedAt = :updatedAt' +
+          ', grants = :grants',
+        {
+          ':isActive': false,
+          ':deactivatedAt': new Date().toISOString(),
+          ':deactivatedBy': context.userId,
+          ':reason': deactivateDto.reason,
+          ':updatedAt': new Date().toISOString(),
+          ':grants': [],
+        },
+        // An UpdateItem on a missing key creates the item: without this, deactivating a
+        // role the user never had wrote a phantom row of nothing but deactivation fields (DATA-03).
+        'attribute_exists(entityKey)',
+      );
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'ConditionalCheckFailedException') {
+        throw new NotFoundException('Role assignment not found');
       }
-    );
+      throw err;
+    }
 
     this.logger.log(`Role deactivated: ${userId} at school ${schoolId}`);
+    await this.peopleAudit.record(context, {
+      action: 'ROLE_DEACTIVATED',
+      ...roleAuditTarget(userId, schoolId),
+      before: roleAuditSnapshot(before),
+      after: roleAuditSnapshot(after),
+      reason: deactivateDto.reason,
+    });
+  }
+
+  /**
+   * CORE-3.B04 (SEC-03, POL-11 recommended default). The role writes above check only that a non-TenantAdmin caller
+   * has a Principal row at the school and that the new role is junior. They do
+   * not check that the Principal row is active and unexpired, that the target is
+   * not the caller, that the target's current roles are junior to the caller
+   * (a peer Principal could be changed or deactivated), or that reactivation and
+   * permission overrides stay with TenantAdmin. Any of those refuses
+   * DELEGATION_DENIED with the reason.
+   */
+  private async assertCanDelegate(
+    action: 'assign' | 'update' | 'change' | 'deactivate',
+    targetUserId: string,
+    schoolId: string,
+    context: RequestContext,
+    opts: { permissionOverrides?: boolean; reactivation?: boolean } = {},
+  ): Promise<void> {
+    if (context.globalRole === 'TenantAdmin') return;
+
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const [assigner, target] = await Promise.all([
+      this.dynamoDBClient.getItem<RoleAssignment>(client, context.tenantId, EntityKeyBuilder.roleAssignment(context.userId, schoolId)),
+      this.dynamoDBClient.getItem<RoleAssignment>(client, context.tenantId, EntityKeyBuilder.roleAssignment(targetUserId, schoolId)),
+    ]);
+    const now = new Date();
+    const assignerSeniority = assigner ? Math.max(...effectiveSchoolRoles(assigner).map((r) => ROLE_SENIORITY[r] ?? 0)) : 0;
+
+    let reason: string | undefined;
+    if (!assigner || !assigner.isActive || (assigner.expiresAt && new Date(assigner.expiresAt) <= now)) {
+      reason = 'ASSIGNER_NOT_ACTIVE';
+    } else if (targetUserId === context.userId) {
+      reason = 'SELF_MUTATION';
+    } else if (target?.isActive && effectiveSchoolRoles(target).some((r) => (ROLE_SENIORITY[r] ?? 0) >= assignerSeniority)) {
+      reason = 'TARGET_NOT_JUNIOR';
+    } else if (opts.reactivation || (action === 'assign' && target && !target.isActive)) {
+      reason = 'REACTIVATION_ADMIN_ONLY';
+    } else if (opts.permissionOverrides) {
+      reason = 'OVERRIDES_ADMIN_ONLY';
+    }
+    if (!reason) return;
+
+    this.logger.warn(`role ${action} refused: reason=${reason} assigner=${context.userId} target=${targetUserId} schoolId=${schoolId}`);
+    recordIamFailure('DelegationDenied', 'identity', { action, reason });
+    throw new ForbiddenException({ code: 'DELEGATION_DENIED', reason, message: `Role ${action} not allowed: ${reason}` });
   }
 
   /**
@@ -618,24 +808,14 @@ export class RolesService {
   async getUserPermissions(
     userId: string,
     context: RequestContext
-  ): Promise<{
-    userId: string;
-    globalRole: string;
-    isFullAccess: boolean;
-    schoolPermissions: Array<{
-      schoolId: string;
-      role: string;
-      departmentId?: string;
-      defaultPermissions: string[];
-      overrides: Array<{ resource: string; action: string; effect: string }>;
-    }>;
-  }> {
+  ): Promise<UserPermissionsResponseDto> {
     // TenantAdmin has full access — no need to resolve per-school
     if (context.globalRole === 'TenantAdmin') {
       return {
         userId,
         globalRole: context.globalRole,
         isFullAccess: true,
+        schools: [],
         schoolPermissions: [],
       };
     }
@@ -657,6 +837,14 @@ export class RolesService {
       r => !r.expiresAt || new Date(r.expiresAt) > now
     );
 
+    // CORE-4.B06 (DATA-11): every role held at the school and what they allow
+    // together. `schoolPermissions` (primary role only) stays one release.
+    const schools = activeRoles.map((row) => ({
+      schoolId: row.schoolId,
+      roles: [...effectiveSchoolRoles(row)].sort((a, b) => (ROLE_SENIORITY[b] ?? 0) - (ROLE_SENIORITY[a] ?? 0)),
+      permissions: resolveRowPermissions(row),
+    }));
+
     const schoolPermissions = activeRoles.map(role => ({
       schoolId: role.schoolId,
       role: role.role,
@@ -673,6 +861,7 @@ export class RolesService {
       userId,
       globalRole: context.globalRole,
       isFullAccess: false,
+      schools,
       schoolPermissions,
     };
   }
@@ -701,19 +890,30 @@ export class RolesService {
 
     for (const role of rolesResult.items) {
       if (role.expiresAt && new Date(role.expiresAt) < now) {
-        await this.dynamoDBClient.updateItem(
+        const expired = await this.dynamoDBClient.updateItem<RoleAssignment>(
           client,
           context.tenantId,
           EntityKeyBuilder.roleAssignment(role.userId, role.schoolId),
-          'SET isActive = :isActive, deactivatedAt = :deactivatedAt, deactivatedBy = :deactivatedBy, deactivationReason = :reason, updatedAt = :updatedAt',
+          'SET isActive = :isActive, deactivatedAt = :deactivatedAt, deactivatedBy = :deactivatedBy, deactivationReason = :reason, updatedAt = :updatedAt' +
+            ', grants = :grants',
           {
             ':isActive': false,
             ':deactivatedAt': nowIso,
             ':deactivatedBy': 'SYSTEM_CLEANUP',
             ':reason': 'expired',
             ':updatedAt': nowIso,
+            ':grants': [],
           }
         );
+        await this.peopleAudit.record(context, {
+          action: 'ROLE_EXPIRED',
+          ...roleAuditTarget(role.userId, role.schoolId),
+          before: roleAuditSnapshot(role),
+          after: roleAuditSnapshot(expired),
+          reason: 'expired',
+          actorKind: 'system',
+          actorUserId: 'SYSTEM_CLEANUP',
+        });
         deactivatedCount++;
       }
     }
@@ -724,6 +924,30 @@ export class RolesService {
       deactivatedCount,
       scannedCount: rolesResult.items.length,
     };
+  }
+
+  /**
+   * CORE-4.B03 — the grants an admin write leaves. Admin grants carry
+   * `source: 'admin'`; an admin role change replaces the old primary role's
+   * grants, whatever their source.
+   */
+  private adminGrants(
+    existing: RoleAssignment | null | undefined,
+    change: (grants: RoleGrant[]) => RoleGrant[],
+  ): { grants: RoleGrant[] } {
+    return { grants: change(liveGrants(existing)) };
+  }
+
+  private adminGrant(role: SchoolRole, context: RequestContext): RoleGrant {
+    return { role, source: 'admin', grantedBy: context.userId, grantedAt: new Date().toISOString() };
+  }
+
+  /** The roles the grants give; `old` only when no grant remains. */
+  private rolesFor(
+    g: { grants: RoleGrant[] },
+    old: { role: SchoolRole; roles: SchoolRole[] },
+  ): { role: SchoolRole; roles: SchoolRole[] } {
+    return rolesFromGrants(g.grants) ?? old;
   }
 
   /**
@@ -753,6 +977,7 @@ export class RolesService {
       schoolId: role.schoolId,
       role: role.role,
       roles: effectiveSchoolRoles(role),
+      grants: effectiveGrants(role),
       departmentId: role.departmentId,
       permissionOverrides: role.permissionOverrides?.map(o => ({
         resource: o.resource,

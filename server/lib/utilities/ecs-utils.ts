@@ -1,5 +1,6 @@
 import * as cdk from 'aws-cdk-lib';
 import { IdentityDetails } from '../interfaces/identity-details';
+import type { AuthClaimCheck } from './auth-claim-check';
 
 /**
  * Environment every service function gets regardless of service-info.json:
@@ -9,6 +10,7 @@ import { IdentityDetails } from '../interfaces/identity-details';
 export function defaultServiceEnvironment(
   stack: cdk.Stack,
   idpDetails: IdentityDetails,
+  authClaimCheck?: AuthClaimCheck,
 ): Record<string, string> {
   return {
     AWS_REGION: cdk.Stack.of(stack).region,
@@ -16,5 +18,7 @@ export function defaultServiceEnvironment(
     COGNITO_USER_POOL_ID: idpDetails.details.userPoolId,
     COGNITO_CLIENT_ID: idpDetails.details.appClientId,
     COGNITO_REGION: cdk.Stack.of(stack).region,
+    // CORE-10.B07 — the tenant-group claim check (CDK_PARAM_AUTH_CLAIM_CHECK).
+    ...(authClaimCheck && { AUTH_CLAIM_CHECK: authClaimCheck }),
   };
 }

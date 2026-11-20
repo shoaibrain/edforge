@@ -5,9 +5,11 @@
  * Uses circuit breaker and retry strategy for resilience.
  */
 
-import { Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { maskEmail } from '@app/logger';
 import { HttpClientService, RequestContext } from '@app/http-client';
 import { recordScopeEmailFallback, scopeEmailFallbackEnabled } from '../utils/scope-metrics';
+
 import { FEATURE_FLAG_KEYS, type FeatureFlagKey, type AttendancePolicy, isFeatureEnabled as isFeatureEnabledPure } from '@aibrains/shared-types';
 import {
   getDescriptor,
@@ -159,6 +161,9 @@ export interface ParentAccountResponse {
   studentId: string;
   schoolRole: 'Parent';
   status: string;
+  /** CORE-5.B12 — an existing account was reused; no invitation was sent. */
+  reused?: boolean;
+  inviteSent?: boolean;
 }
 
 /**
@@ -177,7 +182,7 @@ export interface StudentAccountResponse {
 
 /** Cache entry for user role lookups */
 interface RoleCacheEntry {
-  data: { role: string; staffId?: string } | null;
+  data: { role: string; roles?: string[]; staffId?: string } | null;
   cachedAt: number;
 }
 
@@ -598,6 +603,55 @@ export class IdentityClientService {
   }
 
   /**
+   * Whether `userId` is a user of the caller's tenant (CORE-3.B02). Uses the
+   * intra-tenant `GET /users/:id/display-name`, which any signed-in user may
+   * call and which answers null for an unknown id; `GET /users/:id` is
+   * self-or-TenantAdmin and would refuse a Principal. A transport failure
+   * throws rather than reading as "no such user".
+   */
+  async userExistsInTenant(userId: string, context: RequestContext): Promise<boolean> {
+    try {
+      const response = await this.httpClient.get<{ displayName: string | null }>(
+        `${this.identityServiceUrl}/users/${encodeURIComponent(userId)}/display-name`,
+        {},
+        context,
+      );
+      return response.data?.displayName != null;
+    } catch (error) {
+      const failure = error as { response?: { status?: number }; message?: string };
+      if (failure.response?.status === 404) return false;
+      this.logger.warn(`userExistsInTenant: lookup failed for ${userId}: ${failure.message}`);
+      throw new ServiceUnavailableException('The user could not be looked up; try again');
+    }
+  }
+
+  /**
+   * CORE-5.B10/5.B11 — the tenant user with this email, as identity's
+   * school-scoped lookup returns it, or null when there is none (404). A
+   * refusal is 403 REPAIR_LINK_FORBIDDEN; any other failure is 503.
+   */
+  async lookupSchoolUser(
+    schoolId: string,
+    email: string,
+    context: RequestContext,
+  ): Promise<{ userId: string; accountStatus: string } | null> {
+    try {
+      const response = await this.httpClient.get<{ userId: string; accountStatus: string }>(
+        `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/users/lookup?email=${encodeURIComponent(email)}`,
+        {},
+        context,
+      );
+      return response.data;
+    } catch (error) {
+      const status = (error as { response?: { status?: number } }).response?.status;
+      if (status === 404) return null;
+      if (status === 403) throw new ForbiddenException({ code: 'REPAIR_LINK_FORBIDDEN', message: 'Only TenantAdmin, or the Principal or VicePrincipal of the school, can repair a portal link' });
+      this.logger.warn(`lookupSchoolUser failed: status=${status ?? 'none'}`);
+      throw new ServiceUnavailableException('The user lookup failed; try again');
+    }
+  }
+
+  /**
    * The staffId on the caller's own identity user record. `GET /users/:id`
    * allows self-access, and every scope is resolved for the caller.
    * `failed` is set when the lookup itself failed (anything but a 404).
@@ -738,7 +792,7 @@ export class IdentityClientService {
     context: RequestContext,
     email?: string,
     emailVerified?: boolean,
-  ): Promise<{ role: string; staffId?: string } | null> {
+  ): Promise<{ role: string; roles?: string[]; staffId?: string } | null> {
     // Check cache first (avoids repeated Identity Service + staff email lookups)
     const cacheKey = `${userId}:${schoolId}`;
     const cached = this.roleCache.get(cacheKey);
@@ -752,18 +806,35 @@ export class IdentityClientService {
 
     // Step 1: Fetch role from identity service
     let role: string;
+    let roles: string[];
     try {
       const response = await this.httpClient.get<{
         role: string;
+        roles?: string[];
         userId: string;
         schoolId: string;
         departmentId?: string;
+        isActive?: boolean;
+        expiresAt?: string;
       }>(
         `${this.identityServiceUrl}/users/${userId}/roles/${schoolId}`,
         {},
         context,
       );
       role = response.data.role;
+      // Every role held at the school (CORE-4.B09); older responses carry `role` only.
+      roles = Array.isArray(response.data.roles) && response.data.roles.includes(role) ? response.data.roles : [role];
+      // The single-school role read returns the row whatever its state, so a
+      // deactivated or expired role still produced a data scope (SEC-09).
+      // CORE-2.B08 treats it as no role.
+      const revoked = response.data.isActive === false
+        ? 'inactive'
+        : response.data.expiresAt && new Date(response.data.expiresAt) <= new Date() ? 'expired' : undefined;
+      if (revoked) {
+        this.logger.warn(`getUserRole: no scope for ${revoked} role userId=${userId} schoolId=${schoolId}`);
+        this.roleCache.set(cacheKey, { data: null, cachedAt: Date.now() });
+        return null;
+      }
       this.logger.debug(`getUserRole: userId=${userId} schoolId=${schoolId} role=${role} ${Date.now() - start}ms`);
     } catch (error: any) {
       if (error.response?.status === 404) {
@@ -800,7 +871,7 @@ export class IdentityClientService {
       }
     }
 
-    const result = { role, staffId };
+    const result = { role, roles, staffId };
     this.roleCache.set(cacheKey, { data: result, cachedAt: Date.now() });
     return result;
   }
@@ -1049,7 +1120,7 @@ export class IdentityClientService {
         return null;
       }
       this.logger.error(
-        `Failed to create parent account for ${dto.email}: ${error.message}`,
+        `Failed to create parent account for ${maskEmail(dto.email)} (student ${dto.studentId}): ${error.message}`,
         { status: error.response?.status },
       );
       throw error;
@@ -1086,7 +1157,7 @@ export class IdentityClientService {
         return null;
       }
       this.logger.error(
-        `Failed to create student account for ${dto.email}: ${error.message}`,
+        `Failed to create student account for ${maskEmail(dto.email)} (student ${dto.studentId}): ${error.message}`,
         { status: error.response?.status },
       );
       throw error;

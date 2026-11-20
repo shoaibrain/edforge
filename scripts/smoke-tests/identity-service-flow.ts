@@ -1741,17 +1741,11 @@ class SmokeTestRunner {
     this.record('9.4 Revoke session via security', 'SKIP', 0, { error: 'Would break test' });
     this.record('9.5 Revoke all sessions', 'SKIP', 0, { error: 'Would break test' });
 
-    // 9.6 Initiate MFA setup
-    const res6 = await this.client.post<{ secret: string }>(`/users/${targetUserId}/security/mfa/setup`, {});
-    this.assertStatus(res6, [200, 400], '9.6 Initiate MFA setup');
-
-    // 9.7-9.9 MFA verification requires TOTP code
-    this.record('9.7 Verify MFA', 'SKIP', 0, { error: 'Requires TOTP code' });
-    this.record('9.8 Get security - MFA pending', 'SKIP', 0, { error: 'Depends on 9.7' });
-    this.record('9.9 Disable MFA', 'SKIP', 0, { error: 'Requires TOTP code' });
-
-    // 9.10 Change password (skip - would break auth)
-    this.record('9.10 Change password', 'SKIP', 0, { error: 'Would break auth' });
+    // 9.6-9.10 MFA and change-password moved to the client (Amplify, against
+    // Cognito); CORE-10.B06 removed the server endpoints.
+    for (const step of ['9.6 Initiate MFA setup', '9.7 Verify MFA', '9.8 Get security - MFA pending', '9.9 Disable MFA', '9.10 Change password']) {
+      this.record(step, 'SKIP', 0, { error: 'Client-side since CORE-10.B06' });
+    }
 
     // 9.11 Security score
     const res11 = await this.client.get<SecurityResponse>(`/users/${targetUserId}/security`);

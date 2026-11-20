@@ -20,7 +20,7 @@ import { StaffEmploymentHistoryService } from './staff-employment-history.servic
 import { StaffAssignmentService } from './staff-assignment.service';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
-  clampLimit, decodeKey, DynamoKey, encodeKey, gsiItemKey, gsiKeyNames,
+  clampLimit, decodeKey, DynamoKey, encodeKey,
   QUERY_PAGE_SIZE, queryMatches, TABLE_KEY_NAMES, tableItemKey, normalizeSearch, searchTerm,
 } from '@app/common-utils';
 import {
@@ -31,7 +31,10 @@ import {
   StaffKeyBuilder,
 } from '../common/entities/staff.entity';
 import { Department } from '../common/entities/department.entity';
+import { emailInUse } from '../common/errors/email-in-use';
+import type { StaffAssignment } from '../common/entities/staff-assignment.entity';
 import {
+  EntityKeyBuilder,
   RequestContext,
   PaginatedResult,
 } from '../common/entities/base.entity';
@@ -39,9 +42,9 @@ import type {
   CreateStaffDto,
   UpdateStaffDto,
   StaffResponseDto,
+  StaffDirectoryItemDto,
   StaffFilterDto,
   AssignStaffToSchoolDto,
-  UpdateEmploymentStatusDto,
 } from '@aibrains/shared-types';
 
 /**
@@ -76,6 +79,7 @@ export function staffEntityToDto(staff: Staff): StaffResponseDto {
     employmentStatus: staff.employmentStatus,
     hireDate: staff.hireDate,
     terminationDate: staff.terminationDate,
+    ...(staff.archivedAt && { archivedAt: staff.archivedAt }),
     departmentId: staff.departmentId,
     departmentName: staff.departmentName,
     title: staff.title,
@@ -91,6 +95,31 @@ export function staffEntityToDto(staff: Staff): StaffResponseDto {
     appointmentDate: staff.appointmentDate,
     createdAt: staff.createdAt,
     updatedAt: staff.updatedAt,
+  };
+}
+
+/**
+ * Directory projection of a staff record (CORE-2.B06, POL-03): work identity
+ * only, for staff who may not read a colleague's HR record. Built field by
+ * field so a field added to the full DTO is never leaked by default.
+ */
+export function staffDtoToDirectoryItem(staff: StaffResponseDto): StaffDirectoryItemDto {
+  return {
+    staffId: staff.staffId,
+    userId: staff.userId,
+    firstName: staff.firstName,
+    lastSurname: staff.lastSurname,
+    middleName: staff.middleName,
+    email: staff.email,
+    primarySchoolId: staff.primarySchoolId,
+    primarySchoolName: staff.primarySchoolName,
+    schoolAssignments: staff.schoolAssignments,
+    role: staff.role,
+    departmentId: staff.departmentId,
+    departmentName: staff.departmentName,
+    title: staff.title,
+    status: staff.status,
+    projection: 'directory',
   };
 }
 
@@ -134,6 +163,9 @@ export class StaffService {
 
     // Check for duplicate staffUniqueId within tenant
     await this.checkStaffUniqueIdNotExists(createDto.staffUniqueId, context);
+
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    if (createDto.userId) await this.assertLinkableUser(client, createDto.userId, context);
 
     // Resolve department if provided
     let departmentName: string | undefined;
@@ -202,8 +234,8 @@ export class StaffService {
       }
     );
 
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    await this.dynamoDBClient.putItem(client, staff);
+    if (createDto.userId) await this.putLinked(client, staff, createDto.userId, context);
+    else await this.dynamoDBClient.putItem(client, staff);
 
     this.logger.log(`Staff created: ${staff.firstName} ${staff.lastSurname} (${staffId})`);
 
@@ -238,6 +270,7 @@ export class StaffService {
         createDto.primarySchoolId,
         createDto.role as StaffRole,
         context,
+        staffId,
       ).catch(err => this.logger.error('Failed to sync role assignment on staff creation', err));
     }
 
@@ -299,45 +332,76 @@ export class StaffService {
   // List Staff by School
   // ============================================
 
+  /**
+   * CORE-7.B06 (UX-11) — a school's staff directory: everyone with an active
+   * assignment at the school, or the school as primary (so staff whose
+   * employment ended stay findable by the employment-status filter), less
+   * archived records. Role and department match the assignment at this
+   * school where there is one. Sorted by surname, first name and id; the
+   * cursor is the last row returned.
+   */
   async listStaffBySchool(
     schoolId: string,
     context: RequestContext,
     filter?: StaffFilterDto
   ): Promise<PaginatedResult<StaffResponseDto>> {
+    const limit = clampLimit(filter?.limit || 20);
+    const term = searchTerm(filter?.search);
+    const after = decodeDirectoryCursor(filter?.cursor);
+    const rows = (await this.schoolStaff(schoolId, context))
+      .filter(({ staff, assignment }) =>
+        (!filter?.employmentStatus || staff.employmentStatus === filter.employmentStatus)
+        && (!filter?.role || (assignment?.role ?? staff.role) === filter.role)
+        && (!filter?.departmentId || (assignment?.departmentId ?? staff.departmentId) === filter.departmentId)
+        && (!term || staffMatchesSearch(staff, term)))
+      .map(({ staff }) => staff)
+      .sort((a, b) => directorySortKey(a).localeCompare(directorySortKey(b)))
+      .filter((staff) => !after || directorySortKey(staff) > after);
+    const page = rows.slice(0, limit);
+    const hasMore = rows.length > limit;
+    return {
+      items: page.map((staff) => this.toStaffResponse(staff)),
+      hasMore,
+      lastEvaluatedKey: hasMore ? encodeDirectoryCursor(directorySortKey(page[page.length - 1])) : undefined,
+    };
+  }
+
+  /** Everyone on a school's staff, each with their active assignment there (if any), all pages; archived left out. */
+  async schoolStaff(schoolId: string, context: RequestContext): Promise<Array<{ staff: Staff; assignment?: StaffAssignment }>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const limit = filter?.limit || 20;
-
     const schoolPk = StaffKeyBuilder.schoolLookup(context.tenantId, schoolId);
-    const exclusiveStartKey = decodeKey(filter?.cursor, { expected: { tenantId: context.tenantId, gsi1pk: schoolPk }, keys: gsiKeyNames('GSI1') });
+    const readAll = async <T>(sk: string, entityType: string): Promise<T[]> => {
+      const out: T[] = [];
+      let startKey: DynamoKey | undefined;
+      do {
+        const page = await this.dynamoDBClient.queryGSI<T>(
+          client, 'GSI1', schoolPk, sk, 'begins_with', 'entityType = :entityType', { ':entityType': entityType }, undefined, 500, startKey,
+        );
+        out.push(...page.items);
+        startKey = decodeKey(page.lastEvaluatedKey);
+      } while (startKey);
+      return out;
+    };
+    const [primary, assignments] = await Promise.all([
+      readAll<Staff>('STAFF#', 'STAFF'),
+      readAll<StaffAssignment>('ASSIGN#', 'STAFF_ASSIGNMENT'),
+    ]);
+    const active = new Map<string, StaffAssignment>();
+    for (const a of assignments) if (a.assignmentStatus === 'active' && !active.has(a.staffId)) active.set(a.staffId, a);
 
-    const filterParts: string[] = ['entityType = :entityType'];
-    const expressionValues: Record<string, any> = { ':entityType': 'STAFF' };
-
-    if (filter?.role) {
-      filterParts.push('#role = :role');
-      expressionValues[':role'] = filter.role;
+    const staff = new Map(primary.map((s) => [s.staffId, s]));
+    const missing = [...active.keys()].filter((id) => !staff.has(id));
+    for (let i = 0; i < missing.length; i += 100) {
+      const keys = missing.slice(i, i + 100).map((id) => ({ tenantId: context.tenantId, entityKey: StaffKeyBuilder.staff(id) }));
+      for (const s of await this.dynamoDBClient.batchGetItems<Staff>(client, keys)) staff.set(s.staffId, s);
     }
-
-    if (filter?.employmentStatus) {
-      filterParts.push('employmentStatus = :employmentStatus');
-      expressionValues[':employmentStatus'] = filter.employmentStatus;
+    for (const id of missing.filter((x) => !staff.has(x))) {
+      const s = await this.dynamoDBClient.getItem<Staff>(client, context.tenantId, StaffKeyBuilder.staff(id));
+      if (s) staff.set(id, s);
     }
-
-    const read = (startKey: DynamoKey | undefined, pageSize: number) =>
-      this.dynamoDBClient.queryGSI<Staff>(
-        client,
-        'GSI1',
-        schoolPk,
-        'STAFF#',
-        'begins_with',
-        filterParts.join(' AND '),
-        expressionValues,
-        filter?.role ? { '#role': 'role' } : undefined,
-        pageSize,
-        startKey,
-      );
-
-    return this.searchStaffPage(read, (s) => gsiItemKey('GSI1', s), filter?.search, limit, exclusiveStartKey);
+    return [...staff.values()]
+      .filter((s) => s.entityType === 'STAFF' && !s.archivedAt)
+      .map((s) => ({ staff: s, assignment: active.get(s.staffId) }));
   }
 
   // ============================================
@@ -348,19 +412,17 @@ export class StaffService {
     context: RequestContext,
     filter?: StaffFilterDto
   ): Promise<PaginatedResult<StaffResponseDto>> {
+    // CORE-7.B06 (UX-11) — a school filter is the school's directory, not the primary school alone.
+    if (filter?.schoolId) return this.listStaffBySchool(filter.schoolId, context, filter);
+
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const limit = filter?.limit || 20;
 
     const exclusiveStartKey = decodeKey(filter?.cursor, { expected: { tenantId: context.tenantId }, keys: TABLE_KEY_NAMES });
 
-    const filterParts: string[] = ['entityType = :entityType'];
+    const filterParts: string[] = ['entityType = :entityType', 'attribute_not_exists(archivedAt)'];
     const expressionValues: Record<string, any> = { ':entityType': 'STAFF' };
     const expressionNames: Record<string, string> = {};
-
-    if (filter?.schoolId) {
-      filterParts.push('primarySchoolId = :schoolId');
-      expressionValues[':schoolId'] = filter.schoolId;
-    }
 
     if (filter?.role) {
       filterParts.push('#role = :role');
@@ -371,6 +433,11 @@ export class StaffService {
     if (filter?.employmentStatus) {
       filterParts.push('employmentStatus = :employmentStatus');
       expressionValues[':employmentStatus'] = filter.employmentStatus;
+    }
+
+    if (filter?.departmentId) {
+      filterParts.push('departmentId = :departmentId');
+      expressionValues[':departmentId'] = filter.departmentId;
     }
 
     const read = (startKey: DynamoKey | undefined, pageSize: number) =>
@@ -440,6 +507,7 @@ export class StaffService {
     if (!staff) {
       throw new NotFoundException('Staff member not found');
     }
+    assertNoLockedStaffFields(staff, updateDto);
 
     // Build update expression
     const updates: string[] = [];
@@ -491,27 +559,6 @@ export class StaffService {
       values[':emergencyContacts'] = updateDto.emergencyContacts;
     }
 
-    if (updateDto.status) {
-      updates.push('#status = :status');
-      values[':status'] = updateDto.status;
-      names['#status'] = 'status';
-    }
-
-    if (updateDto.employmentStatus) {
-      updates.push('employmentStatus = :employmentStatus');
-      values[':employmentStatus'] = updateDto.employmentStatus;
-    }
-
-    if (updateDto.terminationDate) {
-      updates.push('terminationDate = :terminationDate');
-      values[':terminationDate'] = updateDto.terminationDate;
-    }
-
-    if (updateDto.terminationReason) {
-      updates.push('terminationReason = :terminationReason');
-      values[':terminationReason'] = updateDto.terminationReason;
-    }
-
     if (updates.length === 0) {
       return this.toStaffResponse(staff);
     }
@@ -542,107 +589,6 @@ export class StaffService {
       schoolId: staff.primarySchoolId,
       metadata: { source: 'staff', staffId, updatedBy: context.userId },
     });
-
-    return this.toStaffResponse(updatedStaff);
-  }
-
-  // ============================================
-  // Update Employment Status
-  // ============================================
-
-  async updateEmploymentStatus(
-    staffId: string,
-    statusDto: UpdateEmploymentStatusDto,
-    context: RequestContext
-  ): Promise<StaffResponseDto> {
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const staff = await this.dynamoDBClient.getItem<Staff>(
-      client,
-      context.tenantId,
-      StaffKeyBuilder.staff(staffId)
-    );
-
-    if (!staff) {
-      throw new NotFoundException('Staff member not found');
-    }
-
-    const updates: string[] = [
-      'employmentStatus = :employmentStatus',
-      'updatedAt = :updatedAt',
-      'updatedBy = :updatedBy',
-      '#version = #version + :inc',
-    ];
-
-    const values: Record<string, any> = {
-      ':employmentStatus': statusDto.employmentStatus,
-      ':updatedAt': new Date().toISOString(),
-      ':updatedBy': context.userId,
-      ':inc': 1,
-    };
-
-    const names: Record<string, string> = {
-      '#version': 'version',
-    };
-
-    // If terminated, set termination date
-    if (['terminated', 'retired', 'resigned'].includes(statusDto.employmentStatus)) {
-      updates.push('terminationDate = :terminationDate');
-      values[':terminationDate'] = statusDto.effectiveDate;
-      
-      if (statusDto.reason) {
-        updates.push('terminationReason = :terminationReason');
-        values[':terminationReason'] = statusDto.reason;
-      }
-
-      // Also set status to inactive
-      updates.push('#status = :status');
-      values[':status'] = 'inactive';
-      names['#status'] = 'status';
-    }
-
-    const updatedStaff = await this.dynamoDBClient.updateItem<Staff>(
-      client,
-      context.tenantId,
-      StaffKeyBuilder.staff(staffId),
-      `SET ${updates.join(', ')}`,
-      values,
-      undefined,
-      names
-    );
-
-    this.logger.log(`Staff employment status updated: ${staffId} -> ${statusDto.employmentStatus}`);
-
-    // Deactivate all ABAC role assignments when staff leaves
-    if (['terminated', 'retired', 'resigned'].includes(statusDto.employmentStatus) && staff.userId) {
-      await this.roleSyncService.deactivateAllRoleAssignments(
-        staff.userId,
-        `employment_${statusDto.employmentStatus}`,
-        context,
-      ).catch(err => this.logger.error('Failed to deactivate role assignments on employment status change', err));
-    }
-
-    // Record employment history (non-blocking)
-    this.employmentHistoryService.recordStatusChange(
-      staffId,
-      staff.employmentStatus,
-      statusDto.employmentStatus,
-      statusDto.effectiveDate,
-      context,
-      statusDto.reason,
-      statusDto.notes,
-      `${staff.firstName} ${staff.lastSurname}`,
-    ).catch(err => this.logger.error('Failed to record employment history', err));
-
-    // Publish event (non-blocking)
-    this.eventsService.publishEvent({
-      eventType: 'StaffStatusChanged',
-      timestamp: new Date().toISOString(),
-      tenantId: context.tenantId,
-      staffId,
-      previousStatus: staff.employmentStatus,
-      newStatus: statusDto.employmentStatus,
-      effectiveDate: statusDto.effectiveDate,
-    }).catch(err => this.logger.error('Failed to publish StaffStatusChanged event', err));
 
     return this.toStaffResponse(updatedStaff);
   }
@@ -752,46 +698,11 @@ export class StaffService {
         assignmentDto.schoolId,
         assignmentDto.role as StaffRole,
         context,
+        staffId,
       ).catch(err => this.logger.error('Failed to sync role assignment on school assignment', err));
     }
 
     return this.toStaffResponse(updatedStaff);
-  }
-
-  // ============================================
-  // Delete Staff (Soft Delete)
-  // ============================================
-
-  async deleteStaff(
-    staffId: string,
-    context: RequestContext
-  ): Promise<void> {
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const staff = await this.dynamoDBClient.getItem<Staff>(
-      client,
-      context.tenantId,
-      StaffKeyBuilder.staff(staffId)
-    );
-
-    if (!staff) {
-      throw new NotFoundException('Staff member not found');
-    }
-
-    await this.dynamoDBClient.updateItem(
-      client,
-      context.tenantId,
-      StaffKeyBuilder.staff(staffId),
-      'SET #status = :status, employmentStatus = :employmentStatus, updatedAt = :updatedAt',
-      {
-        ':status': 'inactive',
-        ':employmentStatus': 'terminated',
-        ':updatedAt': new Date().toISOString(),
-      },
-      undefined,
-      { '#status': 'status' }
-    );
-
-    this.logger.log(`Staff deleted (soft): ${staffId}`);
   }
 
   // ============================================
@@ -898,10 +809,49 @@ export class StaffService {
     return department.name;
   }
 
+  /**
+   * CORE-7.B03 (DATA-07) — a staff record's `userId` must be a user of this
+   * tenant that backs no other staff record (by `USER.staffId`, or a legacy
+   * STAFF row that names the user without the back link).
+   */
+  private async assertLinkableUser(client: Awaited<ReturnType<DynamoDBClientService['getClient']>>, userId: string, context: RequestContext): Promise<void> {
+    const user = await this.dynamoDBClient.getItem<{ staffId?: string }>(client, context.tenantId, EntityKeyBuilder.user(userId));
+    if (!user) throw new BadRequestException({ code: 'USER_NOT_FOUND', message: 'userId is not a user of this tenant' });
+    const linked = user.staffId ?? (await this.dynamoDBClient.firstMatch<Staff>(client, context.tenantId, 'STAFF#', {
+      filterExpression: 'entityType = :entityType AND userId = :userId',
+      expressionAttributeValues: { ':entityType': 'STAFF', ':userId': userId },
+    }))?.staffId;
+    if (linked) throw new BadRequestException({ code: 'USER_ALREADY_LINKED', message: 'This user already backs another staff record' });
+  }
+
+  /** The staff record and the user's back link in one write; a user linked meanwhile is the same 400. */
+  private async putLinked(client: Awaited<ReturnType<DynamoDBClientService['getClient']>>, staff: Staff, userId: string, context: RequestContext): Promise<void> {
+    const table = this.dynamoDBClient.getTableName();
+    try {
+      await this.dynamoDBClient.transactWrite(client, [
+        { Put: { TableName: table, Item: staff, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.user(userId) },
+            UpdateExpression: 'SET staffId = :staffId, updatedAt = :now, updatedBy = :by',
+            ConditionExpression: 'attribute_exists(entityKey) AND (attribute_not_exists(staffId) OR staffId = :staffId)',
+            ExpressionAttributeValues: { ':staffId': staff.staffId, ':now': staff.createdAt, ':by': context.userId },
+          },
+        },
+      ]);
+    } catch (err: unknown) {
+      if ((err as { name?: string }).name === 'TransactionCanceledException') {
+        throw new BadRequestException({ code: 'USER_ALREADY_LINKED', message: 'This user already backs another staff record' });
+      }
+      throw err;
+    }
+  }
+
   private async checkEmailNotExists(email: string, context: RequestContext): Promise<void> {
     const existing = await this.getStaffByEmail(email, context);
     if (existing) {
-      throw new ConflictException('A staff member with this email already exists');
+      throw emailInUse();
     }
   }
 
@@ -941,4 +891,63 @@ export function staffMatchesSearch(
     `${first} ${last}`,
     staff.email,
   ].some(candidate => normalizeSearch(candidate).includes(term));
+}
+
+const EMPLOYMENT_STATUS_ROUTE = 'PATCH /staff/:staffId/employment-status';
+
+/**
+ * CORE-6.B07 (LC-04) — fields `PATCH /staff/:staffId` does not change, with
+ * where each one is changed. The lifecycle fields go through the lifecycle
+ * command, so a status edit can no longer skip its effects.
+ */
+export const LOCKED_STAFF_FIELDS: Readonly<Record<string, string>> = {
+  employmentStatus: EMPLOYMENT_STATUS_ROUTE,
+  terminationDate: EMPLOYMENT_STATUS_ROUTE,
+  terminationReason: EMPLOYMENT_STATUS_ROUTE,
+  status: EMPLOYMENT_STATUS_ROUTE,
+  role: 'POST /staff/:staffId/assignments (a role belongs to a school assignment)',
+  hireDate: `set when the staff member is created; a rehire is ${EMPLOYMENT_STATUS_ROUTE}`,
+  email: 'the sign-in identity of the linked login; it is not changed from the staff record',
+  userId: 'POST /staff/with-user links a login when the staff member is created',
+};
+
+/**
+ * 400 STAFF_FIELD_NOT_EDITABLE for any locked field the request changes. A
+ * locked field sent with its current value (an edit form sending the whole
+ * record back) is ignored.
+ */
+export function assertNoLockedStaffFields(staff: Staff, dto: object): void {
+  const sent = dto as Record<string, unknown>;
+  const current = staff as unknown as Record<string, unknown>;
+  const changed = Object.entries(LOCKED_STAFF_FIELDS)
+    .filter(([field]) => sent[field] !== undefined && sent[field] !== current[field])
+    .map(([field, use]) => ({ field, use }));
+  if (changed.length) {
+    throw new BadRequestException({
+      code: 'STAFF_FIELD_NOT_EDITABLE',
+      message: `PATCH /staff/:staffId does not change ${changed.map((c) => c.field).join(', ')}`,
+      fields: changed,
+    });
+  }
+}
+
+/** CORE-7.B06 — directory order: surname, first name, then id so equal names keep a stable order. */
+function directorySortKey(staff: Pick<Staff, 'lastSurname' | 'firstName' | 'staffId'>): string {
+  return `${normalizeSearch(staff.lastSurname ?? '')}\u0000${normalizeSearch(staff.firstName ?? '')}\u0000${staff.staffId}`;
+}
+
+function encodeDirectoryCursor(key: string): string {
+  return Buffer.from(JSON.stringify({ after: key })).toString('base64url');
+}
+
+function decodeDirectoryCursor(cursor: string | undefined): string | undefined {
+  if (!cursor) return undefined;
+  let after: unknown;
+  try {
+    after = (JSON.parse(Buffer.from(cursor, 'base64url').toString()) as { after?: unknown }).after;
+  } catch {
+    after = undefined;
+  }
+  if (typeof after !== 'string') throw new BadRequestException({ code: 'INVALID_CURSOR', message: 'The cursor is not valid for this list' });
+  return after;
 }

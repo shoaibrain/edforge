@@ -178,3 +178,51 @@ describe('getTimeline — AY metadata fallback', () => {
     expect(result.enrollments[0]!.academicYearStartDate).toBeUndefined();
   });
 });
+
+// ============================================
+// CORE-1.B05 — school binding
+// ============================================
+
+describe('getTimeline — school binding (CORE-1.B05)', () => {
+
+  it('a student of another school is a 404 and the timeline is never read', async () => {
+    const { service, ddb } = makeService({ years: [makeEnrollment('2026', 'e-2026')] });
+    (ddb as unknown as { getItem: jest.Mock }).getItem = jest.fn(async () => ({ studentId: STUDENT, primarySchoolId: 'other-school' }));
+    const write = jest.spyOn(process.stdout, 'write').mockImplementation((() => true) as never);
+    try {
+      await expect(service.getTimeline({ studentId: STUDENT, schoolId: SCHOOL }, { ...CTX, role: 'User' })).rejects.toThrow(/not found/);
+      expect(ddb.queryGSI).not.toHaveBeenCalled();
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it('the student at the guard school reads normally', async () => {
+    const { service, ddb } = makeService({ years: [makeEnrollment('2026', 'e-2026')] });
+    (ddb as unknown as { getItem: jest.Mock }).getItem = jest.fn(async () => ({ studentId: STUDENT, primarySchoolId: SCHOOL }));
+    const result = await service.getTimeline({ studentId: STUDENT, schoolId: SCHOOL }, { ...CTX, role: 'User' });
+    expect(result.enrollments).toHaveLength(1);
+  });
+});
+
+// ============================================
+// CORE-1.B07 — tenant filter on the bare-studentId GSI2 key
+// ============================================
+
+describe('getTimeline — tenant filter (CORE-1.B07)', () => {
+  it('filters the GSI2 query by the caller\'s tenant', async () => {
+    const { service, ddb } = makeService({ years: [] });
+    await service.getTimeline({ studentId: STUDENT }, CTX);
+    expect(ddb.queryGSI).toHaveBeenCalledWith(
+      expect.anything(),
+      'GSI2',
+      STUDENT,
+      'ENROLLMENT#',
+      'begins_with',
+      'tenantId = :tenantId',
+      { ':tenantId': TENANT },
+      undefined,
+      expect.any(Number),
+    );
+  });
+});

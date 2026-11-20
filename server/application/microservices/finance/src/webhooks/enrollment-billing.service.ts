@@ -326,6 +326,15 @@ export class EnrollmentBillingService {
     studentId: string,
     context: RequestContext,
   ): Promise<{ cancelledCount: number; skippedCount: number }> {
+    // Only a real student of this school, in the caller's tenant, has invoices
+    // to cancel (CORE-1.B12). Strict: an academics outage fails the webhook
+    // rather than reading as "no such student".
+    const student = await this.identityClient.getStudentInfo(studentId, context, { strict: true });
+    if (!student || (student.schoolId && student.schoolId !== schoolId)) {
+      this.logger.warn({ action: 'withdrawal.unknown_student', studentId, schoolId, found: !!student });
+      return { cancelledCount: 0, skippedCount: 0 };
+    }
+
     const invoiceResult = await this.invoicesService.listForStudents(
       schoolId, [studentId], context, { limit: 500 },
     );

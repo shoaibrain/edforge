@@ -11,16 +11,11 @@ import {
   NotFoundException,
   BadRequestException,
   ForbiddenException,
-  UnauthorizedException,
 } from '@nestjs/common';
 import {
   CognitoIdentityProviderClient,
-  ChangePasswordCommand,
   AdminSetUserPasswordCommand,
   AdminGetUserCommand,
-  AssociateSoftwareTokenCommand,
-  VerifySoftwareTokenCommand,
-  SetUserMFAPreferenceCommand,
   AdminSetUserMFAPreferenceCommand,
   AdminDisableUserCommand,
   AdminEnableUserCommand,
@@ -29,6 +24,8 @@ import {
 import * as crypto from 'crypto';
 import { v4 as uuid } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { recordSignIn } from '../users/account-status';
+import { sessionIdForOrigin } from '@app/auth';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import {
   Session,
@@ -43,13 +40,6 @@ import {
 } from '../common/entities/base.entity';
 import type {
   SecurityOverviewDto,
-  ChangePasswordDto,
-  ChangePasswordResponseDto,
-  MfaSetupResponseDto,
-  MfaVerifyDto,
-  MfaVerifyResponseDto,
-  MfaDisableDto,
-  MfaDisableResponseDto,
   SecuritySessionDto,
   SecuritySessionsListDto,
   RevokeSessionResponseDto,
@@ -180,224 +170,6 @@ export class SecurityService {
   }
 
   /**
-   * Change user password
-   * POST /users/{id}/security/change-password
-   */
-  async changePassword(
-    userId: string,
-    changePasswordDto: ChangePasswordDto,
-    context: RequestContext
-  ): Promise<ChangePasswordResponseDto> {
-    // Users can only change their own password
-    if (userId !== context.userId) {
-      throw new ForbiddenException('Cannot change password for other users');
-    }
-
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-
-    // Get user to get Cognito username
-    const user = await this.dynamoDBClient.getItem<User>(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.user(userId)
-    );
-
-    if (!user) {
-      throw new NotFoundException('User not found');
-    }
-
-    try {
-      // Change password in Cognito using access token
-      await this.cognitoClient.send(new ChangePasswordCommand({
-        AccessToken: context.jwtToken,
-        PreviousPassword: changePasswordDto.currentPassword,
-        ProposedPassword: changePasswordDto.newPassword,
-      }));
-
-      const now = new Date().toISOString();
-
-      // Update user record with password change timestamp
-      await this.dynamoDBClient.updateItem(
-        client,
-        context.tenantId,
-        EntityKeyBuilder.user(userId),
-        'SET passwordLastChangedAt = :timestamp, updatedAt = :timestamp',
-        { ':timestamp': now }
-      );
-
-      this.logger.log(`Password changed for user: ${userId}`);
-
-      return {
-        success: true,
-        message: 'Password changed successfully',
-        passwordLastChangedAt: now,
-      };
-    } catch (error: any) {
-      if (error.name === 'NotAuthorizedException') {
-        throw new UnauthorizedException('Current password is incorrect');
-      }
-      if (error.name === 'InvalidPasswordException') {
-        throw new BadRequestException('New password does not meet requirements');
-      }
-      this.logger.error(`Password change failed: ${error.message}`, error.stack);
-      throw new BadRequestException('Failed to change password');
-    }
-  }
-
-  /**
-   * Initiate MFA setup
-   * POST /users/{id}/security/mfa/setup
-   */
-  async initiateMfaSetup(
-    userId: string,
-    context: RequestContext
-  ): Promise<MfaSetupResponseDto> {
-    // Users can only setup MFA for themselves
-    if (userId !== context.userId) {
-      throw new ForbiddenException('Cannot setup MFA for other users');
-    }
-
-    try {
-      // Associate software token with user
-      const response = await this.cognitoClient.send(new AssociateSoftwareTokenCommand({
-        AccessToken: context.jwtToken,
-      }));
-
-      const secretCode = response.SecretCode || '';
-      const email = context.email;
-      
-      // Generate QR code URL for authenticator apps
-      const qrCodeUrl = `otpauth://totp/EdForge:${email}?secret=${secretCode}&issuer=EdForge`;
-      
-      this.logger.log(`MFA setup initiated for user: ${userId}`);
-
-      return {
-        secretKey: secretCode,
-        qrCodeUrl,
-        manualEntryKey: secretCode,
-        expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(), // 10 minutes
-      };
-    } catch (error: any) {
-      this.logger.error(`MFA setup failed: ${error.message}`, error.stack);
-      throw new BadRequestException('Failed to initiate MFA setup');
-    }
-  }
-
-  /**
-   * Verify and enable MFA
-   * POST /users/{id}/security/mfa/verify
-   */
-  async verifyAndEnableMfa(
-    userId: string,
-    verifyDto: MfaVerifyDto,
-    context: RequestContext
-  ): Promise<MfaVerifyResponseDto> {
-    // Users can only enable MFA for themselves
-    if (userId !== context.userId) {
-      throw new ForbiddenException('Cannot enable MFA for other users');
-    }
-
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-
-    try {
-      // Verify the software token
-      await this.cognitoClient.send(new VerifySoftwareTokenCommand({
-        AccessToken: context.jwtToken,
-        UserCode: verifyDto.code,
-        FriendlyDeviceName: 'Authenticator App',
-      }));
-
-      // Enable TOTP MFA for the user
-      await this.cognitoClient.send(new SetUserMFAPreferenceCommand({
-        AccessToken: context.jwtToken,
-        SoftwareTokenMfaSettings: {
-          Enabled: true,
-          PreferredMfa: true,
-        },
-      }));
-
-      // Generate backup codes
-      const backupCodes = this.generateBackupCodes();
-
-      // Update user record
-      await this.dynamoDBClient.updateItem(
-        client,
-        context.tenantId,
-        EntityKeyBuilder.user(userId),
-        'SET mfaEnabled = :mfaEnabled, updatedAt = :updatedAt',
-        {
-          ':mfaEnabled': true,
-          ':updatedAt': new Date().toISOString(),
-        }
-      );
-
-      this.logger.log(`MFA enabled for user: ${userId}`);
-
-      return {
-        success: true,
-        backupCodes,
-        message: 'MFA enabled successfully. Save your backup codes securely.',
-      };
-    } catch (error: any) {
-      if (error.name === 'CodeMismatchException') {
-        throw new BadRequestException('Invalid verification code');
-      }
-      this.logger.error(`MFA verification failed: ${error.message}`, error.stack);
-      throw new BadRequestException('Failed to enable MFA');
-    }
-  }
-
-  /**
-   * Disable MFA
-   * POST /users/{id}/security/mfa/disable
-   */
-  async disableMfa(
-    userId: string,
-    disableDto: MfaDisableDto,
-    context: RequestContext
-  ): Promise<MfaDisableResponseDto> {
-    // Users can only disable MFA for themselves
-    if (userId !== context.userId) {
-      throw new ForbiddenException('Cannot disable MFA for other users');
-    }
-
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-
-    try {
-      // Disable TOTP MFA for the user
-      await this.cognitoClient.send(new SetUserMFAPreferenceCommand({
-        AccessToken: context.jwtToken,
-        SoftwareTokenMfaSettings: {
-          Enabled: false,
-          PreferredMfa: false,
-        },
-      }));
-
-      // Update user record
-      await this.dynamoDBClient.updateItem(
-        client,
-        context.tenantId,
-        EntityKeyBuilder.user(userId),
-        'SET mfaEnabled = :mfaEnabled, updatedAt = :updatedAt',
-        {
-          ':mfaEnabled': false,
-          ':updatedAt': new Date().toISOString(),
-        }
-      );
-
-      this.logger.log(`MFA disabled for user: ${userId}`);
-
-      return {
-        success: true,
-        message: 'MFA disabled successfully',
-      };
-    } catch (error: any) {
-      this.logger.error(`MFA disable failed: ${error.message}`, error.stack);
-      throw new BadRequestException('Failed to disable MFA');
-    }
-  }
-
-  /**
    * Get active sessions
    * GET /users/{id}/security/sessions
    */
@@ -429,6 +201,20 @@ export class SecurityService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const accessTokenHash = this.hashToken(context.jwtToken);
     const nowIso = new Date().toISOString();
+
+    // CORE-8.B08 (LC-15) — one row per authentication, keyed by origin_jti:
+    // a reload or a refreshed token updates it instead of adding a row.
+    const originJti = this.originJti(context.jwtToken);
+    if (originJti) {
+      const sessionId = sessionIdForOrigin(userId, originJti);
+      const existingOrigin = await this.dynamoDBClient.getItem<Session>(client, context.tenantId, EntityKeyBuilder.session(sessionId));
+      if (existingOrigin) {
+        if (existingOrigin.status === 'revoked') throw new ForbiddenException('Session has been revoked');
+        const rebound = await this.rebindSession(client, context.tenantId, existingOrigin, context.jwtToken, nowIso);
+        await this.touchUserLastActive(client, context.tenantId, userId, meta.ipAddress, nowIso);
+        return this.toSessionDto(rebound, accessTokenHash);
+      }
+    }
 
     // Already registered for this exact access token → just refresh last-active.
     const existing = await this.dynamoDBClient.queryGSI<Session>(
@@ -465,16 +251,24 @@ export class SecurityService {
     );
     const session = createSessionEntity(
       context.tenantId,
-      uuid(),
+      originJti ? sessionIdForOrigin(userId, originJti) : uuid(),
       userId,
       accessTokenHash,
       '', // no refresh-token hash — Amplify holds the refresh token client-side
       this.accessTokenExpiry(context.jwtToken),
       idleExpiry,
       userId,
-      { deviceInfo, ipAddress: meta.ipAddress, userAgent: meta.userAgent }
+      { deviceInfo, ipAddress: meta.ipAddress, userAgent: meta.userAgent, originJti }
     );
-    await this.dynamoDBClient.putItem(client, session);
+    try {
+      await this.dynamoDBClient.putItem(client, session, 'attribute_not_exists(entityKey)');
+    } catch (err: unknown) {
+      // Two registrations of one authentication at once: the other one created the row.
+      if ((err as { name?: string }).name !== 'ConditionalCheckFailedException') throw err;
+      const raced = await this.dynamoDBClient.getItem<Session>(client, context.tenantId, session.entityKey);
+      if (raced?.status === 'revoked') throw new ForbiddenException('Session has been revoked');
+      return this.toSessionDto(raced ?? session, accessTokenHash);
+    }
 
     await this.touchUserLastActive(client, context.tenantId, userId, meta.ipAddress, nowIso);
 
@@ -506,9 +300,10 @@ export class SecurityService {
    * registration (new login OR reload). The admin "Last active" column reads
    * user.lastLoginAt; the FE logs in via Amplify-direct, which bypasses
    * auth.service.login (the only other writer), so without this the column
-   * stays empty. Non-fatal: a session row already exists — this is enrichment.
-   * Leaves lastLoginIp UNCHANGED when no IP is available so a reload never
-   * erases a previously-captured audit IP.
+   * stays empty. The first one also activates a pending account (CORE-8.B01).
+   * Non-fatal: a session row already exists — this is enrichment. Leaves
+   * lastLoginIp UNCHANGED when no IP is available so a reload never erases a
+   * previously-captured audit IP.
    */
   private async touchUserLastActive(
     client: DynamoDBDocumentClient,
@@ -517,20 +312,8 @@ export class SecurityService {
     ipAddress: string | undefined,
     nowIso: string,
   ): Promise<void> {
-    const setClauses = ['lastLoginAt = :now', 'updatedAt = :now'];
-    const values: Record<string, unknown> = { ':now': nowIso };
-    if (ipAddress) {
-      setClauses.push('lastLoginIp = :ip');
-      values[':ip'] = ipAddress;
-    }
     try {
-      await this.dynamoDBClient.updateItem(
-        client,
-        tenantId,
-        EntityKeyBuilder.user(userId),
-        `SET ${setClauses.join(', ')}`,
-        values,
-      );
+      await recordSignIn(this.dynamoDBClient, client, tenantId, userId, { ipAddress, now: nowIso });
     } catch (err) {
       this.logger.warn(
         `Failed to refresh lastLoginAt for user ${userId}: ${(err as Error).message}`,
@@ -576,6 +359,39 @@ export class SecurityService {
    * break `isCurrent`. Refuses a revoked session (a heartbeat must not
    * resurrect one). PATCH /users/:id/security/sessions/:sessionId
    */
+  /** Point a session row at the caller's current access token and extend its idle window (CORE-8.B08, and the heartbeat). */
+  private async rebindSession(client: DynamoDBDocumentClient, tenantId: string, session: Session, jwtToken: string, nowIso: string): Promise<Session> {
+    const accessTokenHash = this.hashToken(jwtToken);
+    const accessExpiry = this.accessTokenExpiry(jwtToken).toISOString();
+    const idleExpiry = new Date(Date.now() + SESSION_CONFIG.REFRESH_TOKEN_EXPIRY_SECONDS * 1000);
+    await this.dynamoDBClient.updateItem(
+      client,
+      tenantId,
+      EntityKeyBuilder.session(session.sessionId),
+      'SET accessTokenHash = :hash, gsi2pk = :gsi2pk, gsi2sk = :accessExp, accessTokenExpiresAt = :accessExp, refreshTokenExpiresAt = :idleExp, #ttl = :ttl, updatedAt = :now',
+      {
+        ':hash': accessTokenHash,
+        ':gsi2pk': `TOKEN#${accessTokenHash}`,
+        ':accessExp': accessExpiry,
+        ':idleExp': idleExpiry.toISOString(),
+        ':ttl': Math.floor(idleExpiry.getTime() / 1000),
+        ':now': nowIso,
+      },
+      undefined,
+      { '#ttl': 'ttl' }
+    );
+    return {
+      ...session,
+      accessTokenHash,
+      gsi2pk: `TOKEN#${accessTokenHash}`,
+      gsi2sk: accessExpiry,
+      accessTokenExpiresAt: accessExpiry,
+      refreshTokenExpiresAt: idleExpiry.toISOString(),
+      ttl: Math.floor(idleExpiry.getTime() / 1000),
+      updatedAt: nowIso,
+    };
+  }
+
   async touchSession(
     userId: string,
     sessionId: string,
@@ -604,41 +420,8 @@ export class SecurityService {
       throw new ForbiddenException('Session has been revoked');
     }
 
-    const accessTokenHash = this.hashToken(context.jwtToken);
-    const accessExpiry = this.accessTokenExpiry(context.jwtToken).toISOString();
-    const idleExpiry = new Date(
-      Date.now() + SESSION_CONFIG.REFRESH_TOKEN_EXPIRY_SECONDS * 1000
-    );
-    const nowIso = new Date().toISOString();
-
-    await this.dynamoDBClient.updateItem(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.session(sessionId),
-      'SET accessTokenHash = :hash, gsi2pk = :gsi2pk, gsi2sk = :accessExp, accessTokenExpiresAt = :accessExp, refreshTokenExpiresAt = :idleExp, #ttl = :ttl, updatedAt = :now',
-      {
-        ':hash': accessTokenHash,
-        ':gsi2pk': `TOKEN#${accessTokenHash}`,
-        ':accessExp': accessExpiry,
-        ':idleExp': idleExpiry.toISOString(),
-        ':ttl': Math.floor(idleExpiry.getTime() / 1000),
-        ':now': nowIso,
-      },
-      undefined,
-      { '#ttl': 'ttl' }
-    );
-
-    return this.toSessionDto(
-      {
-        ...session,
-        accessTokenHash,
-        gsi2pk: `TOKEN#${accessTokenHash}`,
-        accessTokenExpiresAt: accessExpiry,
-        refreshTokenExpiresAt: idleExpiry.toISOString(),
-        updatedAt: nowIso,
-      },
-      accessTokenHash
-    );
+    const rebound = await this.rebindSession(client, context.tenantId, session, context.jwtToken, new Date().toISOString());
+    return this.toSessionDto(rebound, rebound.accessTokenHash);
   }
 
   async getActiveSessions(
@@ -1209,18 +992,6 @@ export class SecurityService {
     score = Math.max(0, Math.min(100, score));
 
     return { score, recommendations };
-  }
-
-  /**
-   * Generate backup codes for MFA
-   */
-  private generateBackupCodes(): string[] {
-    const codes: string[] = [];
-    for (let i = 0; i < 10; i++) {
-      const code = crypto.randomBytes(4).toString('hex').toUpperCase();
-      codes.push(`${code.slice(0, 4)}-${code.slice(4)}`);
-    }
-    return codes;
   }
 
   /**

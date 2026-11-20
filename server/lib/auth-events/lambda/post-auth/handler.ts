@@ -23,15 +23,25 @@
  *   routes this to `auth.login.success`.
  *
  * SAFETY:
- *   This trigger MUST NOT throw. PostAuthentication failures can break
- *   user logins. We wrap everything in try/catch and always return the
- *   event unchanged (Cognito requires the event back).
+ *   The side effects never throw: PostAuthentication failures fail the
+ *   user's login, so both are caught and bounded and the event is returned
+ *   unchanged (Cognito requires the event back).
+ *
+ *   The one deliberate throw is CORE-9.B05 (POL-09): once
+ *   TENANT_ADMIN_MFA_REQUIRED_FROM has passed, a TenantAdmin without an
+ *   authenticator app is refused. Cognito reports the refusal to the client as
+ *   "PostAuthentication failed with error MFA_REQUIRED: ...". If the MFA lookup
+ *   itself fails or stalls, the sign-in is allowed and the miss is logged.
  */
 
 import {
   EventBridgeClient,
   PutEventsCommand,
 } from '@aws-sdk/client-eventbridge';
+import {
+  AdminGetUserCommand,
+  CognitoIdentityProviderClient,
+} from '@aws-sdk/client-cognito-identity-provider';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, PutCommand } from '@aws-sdk/lib-dynamodb';
 import { randomUUID } from 'node:crypto';
@@ -46,6 +56,11 @@ const eb = new EventBridgeClient({
 const ddb = DynamoDBDocumentClient.from(
   new DynamoDBClient({ region: process.env.AWS_REGION, maxAttempts: 1 }),
 );
+
+const cognito = new CognitoIdentityProviderClient({
+  region: process.env.AWS_REGION,
+  maxAttempts: 1,
+});
 
 const EVENT_BUS_NAME = process.env.EVENT_BUS_NAME;
 const EVENT_SOURCE = 'edforge.identity-service';
@@ -68,6 +83,15 @@ const LOGIN_HISTORY_TTL_SECONDS = 180 * 24 * 60 * 60; // 180 days
 // timeout. Tunable via env for tests / ops.
 const SIDE_EFFECT_TIMEOUT_MS =
   Number(process.env.LOGIN_SIDE_EFFECT_TIMEOUT_MS) || 1500;
+
+// CORE-9.B05 (POL-09). A TenantAdmin account created less than this long ago
+// may still sign in without TOTP: with MFA optional on the pool, Cognito never
+// offers an MFA-setup challenge, so a new admin has to sign in once to enrol.
+// Matches the invitation's validity (INVITE_VALID_DAYS in the identity service).
+export const NEW_ADMIN_MFA_GRACE_DAYS = 7;
+export const MFA_REQUIRED_MESSAGE =
+  'MFA_REQUIRED: administrator accounts must sign in with an authenticator app';
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 // ---------------------------------------------------------------------------
 // Types
@@ -285,13 +309,65 @@ async function emitLoginSuccess(
 }
 
 // ---------------------------------------------------------------------------
+// TenantAdmin MFA requirement (CORE-9.B05)
+// ---------------------------------------------------------------------------
+async function withinBudget<T>(op: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), ms);
+  });
+  try {
+    return await Promise.race([op, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * True when this sign-in must be refused: the requirement date has passed,
+ * the user is a TenantAdmin, their account is past its first-week grace, and
+ * Cognito lists no TOTP among their activated MFA methods.
+ */
+async function adminMfaMissing(
+  event: CognitoPostAuthEvent,
+  rawRole: string | undefined,
+  tenantId: string,
+  userId: string,
+): Promise<boolean> {
+  const requiredFrom = process.env.TENANT_ADMIN_MFA_REQUIRED_FROM;
+  if (!requiredFrom || rawRole !== 'TenantAdmin') return false;
+  const now = Date.now();
+  const from = Date.parse(`${requiredFrom}T00:00:00Z`);
+  if (!Number.isFinite(from) || now < from) return false;
+
+  let user;
+  try {
+    user = await withinBudget(
+      cognito.send(new AdminGetUserCommand({ UserPoolId: event.userPoolId, Username: event.userName })),
+      SIDE_EFFECT_TIMEOUT_MS,
+    );
+  } catch (err) {
+    log('error', 'admin MFA check failed — sign-in allowed', { userId, tenantId, error: (err as Error).message });
+    return false;
+  }
+  if (!user) {
+    log('warn', `admin MFA check exceeded ${SIDE_EFFECT_TIMEOUT_MS}ms — sign-in allowed`, { userId, tenantId });
+    return false;
+  }
+  if (user.UserMFASettingList?.includes('SOFTWARE_TOKEN_MFA')) return false;
+  const created = user.UserCreateDate ? new Date(user.UserCreateDate).getTime() : undefined;
+  if (created !== undefined && now < created + NEW_ADMIN_MFA_GRACE_DAYS * DAY_MS) return false;
+  return true;
+}
+
+// ---------------------------------------------------------------------------
 // Handler
 // ---------------------------------------------------------------------------
 export const handler = async (
   event: CognitoPostAuthEvent,
 ): Promise<CognitoPostAuthEvent> => {
-  // Always return the event — Cognito requires it, and nothing here may block
-  // the login. The two side-effects run CONCURRENTLY and are each bounded by
+  // Always return the event — Cognito requires it, and apart from the
+  // TenantAdmin MFA refusal nothing here may block the login. The two side-effects run CONCURRENTLY and are each bounded by
   // SIDE_EFFECT_TIMEOUT_MS (well under the Lambda timeout), so neither a thrown
   // error NOR a network/SDK stall can fail or delay the user's login.
   const attrs = event.request?.userAttributes ?? {};
@@ -305,6 +381,11 @@ export const handler = async (
       triggerSource: event.triggerSource,
     });
     return event;
+  }
+
+  if (await adminMfaMissing(event, rawRole, tenantId, userId)) {
+    log('warn', 'tenant admin sign-in refused: no authenticator app', { userId, tenantId });
+    throw new Error(MFA_REQUIRED_MESSAGE);
   }
 
   await Promise.allSettled([

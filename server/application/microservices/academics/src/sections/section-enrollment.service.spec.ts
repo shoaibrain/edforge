@@ -445,11 +445,36 @@ describe('SectionEnrollmentService', () => {
         'student-001',
         'SEC_ENROLL#year-001#',
         'begins_with',
-        'isActive = :isActive',
-        { ':isActive': true },
+        'isActive = :isActive AND tenantId = :tenantId',
+        { ':isActive': true, ':tenantId': mockContext.tenantId },
         undefined,
         100,
       );
+    });
+
+    describe('school binding (CORE-1.B06)', () => {
+
+      it('a student of another school is a 404 and no section enrollment is read', async () => {
+        mockDynamoDBClient.getItem.mockResolvedValueOnce({ studentId: 'student-001', primarySchoolId: 'school-elsewhere' });
+        const write = jest.spyOn(process.stdout, 'write').mockImplementation((() => true) as never);
+        try {
+          await expect(
+            service.getStudentSections('student-001', 'year-001', { ...mockContext, role: 'User' }, 'school-001'),
+          ).rejects.toThrow(/not found/);
+          expect(mockDynamoDBClient.queryGSI).not.toHaveBeenCalled();
+        } finally {
+          write.mockRestore();
+        }
+      });
+
+      it('the student at the guard school reads normally', async () => {
+        mockDynamoDBClient.getItem.mockResolvedValueOnce({ studentId: 'student-001', primarySchoolId: 'school-001' });
+        mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [], hasMore: false });
+        await expect(
+          service.getStudentSections('student-001', 'year-001', { ...mockContext, role: 'User' }, 'school-001'),
+        ).resolves.toEqual([]);
+        expect(mockDynamoDBClient.queryGSI).toHaveBeenCalled();
+      });
     });
   });
 });

@@ -21,14 +21,18 @@
  * Set DATA_SCOPE_FAIL_CLOSED=false to opt out (not recommended for production).
  */
 
-import { Injectable, Logger, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { recordCoreMetric } from '@app/common-utils';
 import { IdentityClientService } from './identity-client.service';
 import { DynamoDBClientService } from './dynamodb-client.service';
-import { RequestContext, GSIKeyBuilder } from '../entities';
+import { RequestContext, GSIKeyBuilder, EntityKeyBuilder } from '../entities';
 import type { CourseSection } from '../entities/course.entity';
 import type { SectionEnrollment } from '../entities/section-enrollment.entity';
 import type { Student } from '../entities/student.entity';
+import type { GuardianLink } from '../entities/guardian-link.entity';
 import { recordScopeEmailFallback, scopeEmailFallbackEnabled } from '../utils/scope-metrics';
+import { ROLE_CONTEXTS, requestedRoleContext, type RoleContext } from '../role-context';
 
 /**
  * Data scope describing what rows a user can access
@@ -54,6 +58,9 @@ const SCHOOL_SCOPE_ROLES = new Set([
   'Nurse',
   'Staff',
 ]);
+
+/** Staff roles, most senior first — the role `X-Role-Context: Staff` acts in. */
+const STAFF_ROLE_ORDER = ['Principal', 'VicePrincipal', 'Teacher', 'Accountant', 'Counselor', 'Nurse', 'Staff'];
 
 /** Fail-closed by default; set to 'false' to opt out */
 const FAIL_CLOSED = process.env.DATA_SCOPE_FAIL_CLOSED !== 'false';
@@ -100,8 +107,13 @@ export class DataScopeService {
       return { type: 'school', schoolId, role: 'TenantAdmin' };
     }
 
+    const requested = requestedRoleContext();
+    if (requested !== undefined && !(ROLE_CONTEXTS as readonly string[]).includes(requested)) {
+      throw new BadRequestException({ code: 'INVALID_ROLE_CONTEXT', message: `X-Role-Context must be one of ${ROLE_CONTEXTS.join(', ')}` });
+    }
+
     // Check scope cache
-    const cacheKey = `${userId}:${schoolId}`;
+    const cacheKey = `${userId}:${schoolId}:${requested ?? ''}`;
     const cached = this.scopeCache.get(cacheKey);
     if (cached && Date.now() - cached.cachedAt < SCOPE_CACHE_TTL_MS) {
       this.logger.debug(`resolveScope: userId=${userId} schoolId=${schoolId} cache=HIT type=${cached.data.type}`);
@@ -129,7 +141,8 @@ export class DataScopeService {
         throw new ForbiddenException('No role found at this school');
       }
 
-      const { role, staffId } = roleResponse;
+      const { staffId } = roleResponse;
+      const role = this.actingRole(roleResponse, requested as RoleContext | undefined, userId, schoolId);
 
       let scope: DataScope;
 
@@ -164,8 +177,9 @@ export class DataScopeService {
       this.cacheScope(cacheKey, scope);
       return scope;
     } catch (error: any) {
-      // Re-throw ForbiddenException directly (from null-role or inner scope checks)
-      if (error instanceof ForbiddenException) {
+      // Re-throw ForbiddenException directly (from null-role or inner scope checks),
+      // and a scope read that could not finish (CORE-5.B06) as the 503 it is.
+      if (error instanceof ForbiddenException || error instanceof ServiceUnavailableException) {
         throw error;
       }
 
@@ -181,6 +195,30 @@ export class DataScopeService {
   }
 
   /**
+   * CORE-4.B09 (GP-06) — the role a request acts in. Without `X-Role-Context`
+   * it is the primary role (the most senior; a staff role whenever the caller
+   * holds one). `Staff` takes the most senior staff role held, `Parent` and
+   * `Student` that role; a role the caller does not hold at the school is 403.
+   */
+  private actingRole(
+    held: { role: string; roles?: string[] },
+    requested: RoleContext | undefined,
+    userId: string,
+    schoolId: string,
+  ): string {
+    if (!requested) return held.role;
+    const roles = held.roles ?? [held.role];
+    const role = requested === 'Staff'
+      ? STAFF_ROLE_ORDER.includes(held.role) ? held.role : STAFF_ROLE_ORDER.find((r) => roles.includes(r))
+      : roles.includes(requested) ? requested : undefined;
+    if (!role) {
+      this.logger.warn(`X-Role-Context ${requested} refused: user ${userId} holds [${roles.join(', ')}] at ${schoolId}`);
+      throw new ForbiddenException({ code: 'ROLE_CONTEXT_NOT_HELD', message: `You do not hold a ${requested} role at this school` });
+    }
+    return role;
+  }
+
+  /**
    * The students linked to the caller themselves, whatever role scope they
    * hold at the school: children whose guardian record names the user, and a
    * student record whose portal user is the user. A Teacher who is also a
@@ -188,7 +226,7 @@ export class DataScopeService {
    * is also a Parent gets their children, not the school. Links are by user
    * id only, never by email.
    *
-   * Fail-closed: on any error, an empty student scope.
+   * A failed read is 503 SCOPE_UNAVAILABLE (CORE-5.B06).
    */
   async resolveLinkedScope(
     userId: string,
@@ -225,8 +263,7 @@ export class DataScopeService {
 
       return { type: 'student', schoolId, studentIds: [...studentIds], role: 'Linked' };
     } catch (error: any) {
-      this.logger.error(`Linked scope resolution failed for ${userId}: ${error.message}`);
-      return { type: 'student', schoolId, studentIds: [], role: 'Linked' };
+      throw this.scopeUnavailable('Linked', userId, error);
     }
   }
 
@@ -234,7 +271,7 @@ export class DataScopeService {
    * Resolve a teacher's section scope by looking up their assigned sections
    * and the students enrolled in those sections.
    *
-   * Fail-closed: if DynamoDB queries fail, returns empty scope (not school-wide).
+   * A failed read is 503 SCOPE_UNAVAILABLE (CORE-5.B06), never school-wide or empty.
    */
   private async resolveTeacherScope(
     staffId: string,
@@ -301,18 +338,15 @@ export class DataScopeService {
         role: 'Teacher',
       };
     } catch (error: any) {
-      // Fail-closed for Teachers: empty scope, NOT school-wide
-      this.logger.error(`Teacher scope resolution failed for ${staffId}: ${error.message}`);
-      return { type: 'section', schoolId, sectionIds: [], studentIds: [], role: 'Teacher' };
+      throw this.scopeUnavailable('Teacher', staffId, error);
     }
   }
-
   /**
-   * Resolve a parent's scope by finding students whose guardian records
-   * have a matching userId.
+   * A parent's children at the school (CORE-5.B05, GP-04): the parent's own
+   * `GUARDIAN_LINK#{userId}#` rows, each checked against the student row: the
+   * student exists, is at this school and still names the user as a guardian.
    *
-   * Queries all students at the school and filters for guardian.userId match.
-   * Fail-closed: if resolution fails, returns empty student scope.
+   * A failed read is 503 SCOPE_UNAVAILABLE (CORE-5.B06).
    */
   private async resolveParentScope(
     userId: string,
@@ -321,27 +355,7 @@ export class DataScopeService {
   ): Promise<DataScope> {
     try {
       const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-
-      // Query students at this school via GSI1
-      const studentsResult = await this.dynamoDBClient.queryGSI<Student>(
-        client,
-        'GSI1',
-        GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-        'STUDENT#',
-        'begins_with',
-        'entityType = :entityType',
-        { ':entityType': 'STUDENT' },
-        undefined,
-        1000,
-      );
-
-      // Find students whose guardian list includes this userId
-      const studentIds: string[] = [];
-      for (const student of studentsResult.items) {
-        if (student.guardians?.some(g => g.userId === userId)) {
-          studentIds.push(student.studentId);
-        }
-      }
+      const studentIds = await this.linkedChildren(client, userId, schoolId, context.tenantId);
 
       this.logger.debug(
         `Parent ${userId} scope: ${studentIds.length} student(s) at school ${schoolId}`,
@@ -349,10 +363,55 @@ export class DataScopeService {
 
       return { type: 'student', schoolId, studentIds, role: 'Parent' };
     } catch (error: any) {
-      // Fail-closed: empty scope
-      this.logger.error(`Parent scope resolution failed for ${userId}: ${error.message}`);
-      return { type: 'student', schoolId, studentIds: [], role: 'Parent' };
+      throw this.scopeUnavailable('Parent', userId, error);
     }
+  }
+
+  private async linkedChildren(client: DynamoDBDocumentClient, userId: string, schoolId: string, tenantId: string): Promise<string[]> {
+    const links: GuardianLink[] = [];
+    let startKey: Record<string, unknown> | undefined;
+    do {
+      const page = await this.dynamoDBClient.query<GuardianLink>(
+        client, tenantId, EntityKeyBuilder.guardianLinkPrefix(userId), undefined, undefined, undefined, 1000, startKey,
+      );
+      links.push(...page.items);
+      startKey = page.lastEvaluatedKey ? JSON.parse(Buffer.from(page.lastEvaluatedKey, 'base64').toString()) : undefined;
+    } while (startKey);
+
+    const studentIds = [...new Set(links.map(l => l.studentId))];
+    const students = await Promise.all(
+      studentIds.map(id => this.dynamoDBClient.getItem<Student>(client, tenantId, EntityKeyBuilder.student(id))),
+    );
+    return students
+      .filter((student): student is Student =>
+        !!student
+        && student.primarySchoolId === schoolId
+        && (student.guardians?.some(g => g.userId === userId) ?? false))
+      .map(student => student.studentId);
+  }
+
+  /** Every student on the school roster (GSI1), all pages. */
+  private async schoolStudents(client: DynamoDBDocumentClient, schoolId: string, tenantId: string): Promise<Student[]> {
+    const students: Student[] = [];
+    let startKey: Record<string, unknown> | undefined;
+    do {
+      const page = await this.dynamoDBClient.queryGSI<Student>(
+        client,
+        'GSI1',
+        GSIKeyBuilder.schoolScope(tenantId, schoolId),
+        'STUDENT#',
+        'begins_with',
+        'entityType = :entityType',
+        { ':entityType': 'STUDENT' },
+        undefined,
+        1000,
+        true,
+        startKey,
+      );
+      students.push(...page.items);
+      startKey = page.lastEvaluatedKey ? JSON.parse(Buffer.from(page.lastEvaluatedKey, 'base64').toString()) : undefined;
+    } while (startKey);
+    return students;
   }
 
   /**
@@ -362,7 +421,7 @@ export class DataScopeService {
    *   1. portalUserId === userId (direct link set during portal provisioning)
    *   2. email match, only for records with no portalUserId (counted)
    *
-   * Fail-closed: if resolution fails, returns empty student scope.
+   * A failed read is 503 SCOPE_UNAVAILABLE (CORE-5.B06).
    */
   private async resolveStudentScope(
     userId: string,
@@ -371,18 +430,7 @@ export class DataScopeService {
   ): Promise<DataScope> {
     try {
       const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-
-      const studentsResult = await this.dynamoDBClient.queryGSI<Student>(
-        client,
-        'GSI1',
-        GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-        'STUDENT#',
-        'begins_with',
-        'entityType = :entityType',
-        { ':entityType': 'STUDENT' },
-        undefined,
-        1000,
-      );
+      const students = await this.schoolStudents(client, schoolId, context.tenantId);
 
       // Match by portalUserId; email only for records with no portal link and
       // only for a verified email (FIN-H.4). Each email match, or refusal, is counted.
@@ -391,7 +439,7 @@ export class DataScopeService {
       let byEmail = false;
       let refused: 'refused_unverified' | 'refused_disabled' | undefined;
       const fallbackOn = scopeEmailFallbackEnabled();
-      for (const student of studentsResult.items) {
+      for (const student of students) {
         if (student.portalUserId) {
           if (student.portalUserId === userId) studentIds.push(student.studentId);
           continue;
@@ -414,10 +462,19 @@ export class DataScopeService {
 
       return { type: 'student', schoolId, studentIds, role: 'Student' };
     } catch (error: any) {
-      // Fail-closed: empty scope
-      this.logger.error(`Student scope resolution failed for ${userId}: ${error.message}`);
-      return { type: 'student', schoolId, studentIds: [], role: 'Student' };
+      throw this.scopeUnavailable('Student', userId, error);
     }
+  }
+
+  /**
+   * CORE-5.B06 (GP-01 rank 6) — a scope read that fails is a 503, never an
+   * empty scope: an empty list told a parent they had no children and a
+   * teacher they had no class, while the store was only unavailable.
+   */
+  private scopeUnavailable(role: string, subjectId: string, error: { message?: string }): ServiceUnavailableException {
+    this.logger.error(`${role} scope resolution failed for ${subjectId}: ${error?.message}`);
+    recordCoreMetric('ScopeUnavailable', { service: 'academics', role });
+    return new ServiceUnavailableException({ code: 'SCOPE_UNAVAILABLE', message: 'Unable to resolve data scope right now; try again' });
   }
 
   /**
@@ -428,6 +485,38 @@ export class DataScopeService {
     const inScope = scope.studentIds?.includes(studentId) ?? false;
     this.logger.debug(`isStudentInScope: studentId=${studentId} scopeType=${scope.type} result=${inScope}`);
     return inScope;
+  }
+
+  /**
+   * `isStudentInScope` for one student's record (CORE-2.B01, XM-02). A school
+   * scope says nothing about the student, so it used to admit any student id
+   * in the tenant. A school-scope caller must also be at the student's school: the student's
+   * `primarySchoolId`, or — POL-05 recommended default, historical access — a
+   * school the student was enrolled at. TenantAdmin is not bound.
+   */
+  async checkStudentInScope(scope: DataScope, studentId: string, context: RequestContext): Promise<boolean> {
+    if (scope.type !== 'school') return this.isStudentInScope(scope, studentId);
+    if (scope.role === 'TenantAdmin' || context.role === 'TenantAdmin') return true;
+    if (await this.studentAttendsSchool(studentId, scope.schoolId, context)) return true;
+    this.logger.warn(`student read scope: refused role=${scope.role} userId=${context.userId} studentId=${studentId} schoolId=${scope.schoolId}`);
+    return false;
+  }
+
+  private async studentAttendsSchool(studentId: string, schoolId: string, context: RequestContext): Promise<boolean> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const student = await this.dynamoDBClient.getItem<{ primarySchoolId?: string }>(client, context.tenantId, EntityKeyBuilder.student(studentId));
+    if (!student) return false;
+    if (student.primarySchoolId === schoolId) return true;
+    const past = await this.dynamoDBClient.queryGSI<{ schoolId?: string }>(
+      client,
+      'GSI2',
+      studentId,
+      'ENROLLMENT#',
+      'begins_with',
+      'tenantId = :tenantId AND schoolId = :schoolId',
+      { ':tenantId': context.tenantId, ':schoolId': schoolId },
+    );
+    return past.items.length > 0;
   }
 
   /**
@@ -483,8 +572,11 @@ export class DataScopeService {
    * Called when a user's role changes (Task 6.2).
    */
   invalidateScope(userId: string, schoolId: string): void {
-    const key = `${userId}:${schoolId}`;
-    this.scopeCache.delete(key);
-    this.logger.debug(`Scope cache invalidated for ${key}`);
+    // Entries are kept per X-Role-Context (`user:school:context`).
+    const prefix = `${userId}:${schoolId}:`;
+    for (const key of [...this.scopeCache.keys()]) {
+      if (key.startsWith(prefix)) this.scopeCache.delete(key);
+    }
+    this.logger.debug(`Scope cache invalidated for ${userId}:${schoolId}`);
   }
 }

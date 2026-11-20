@@ -9,6 +9,8 @@ import * as eventsTargets from "aws-cdk-lib/aws-events-targets";
 import * as cloudwatch from "aws-cdk-lib/aws-cloudwatch";
 import * as sqs from "aws-cdk-lib/aws-sqs";
 import * as sns from "aws-cdk-lib/aws-sns";
+import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
+import { NagSuppressions } from "cdk-nag";
 import * as cwActions from "aws-cdk-lib/aws-cloudwatch-actions";
 import { type Construct } from "constructs";
 import { type Table } from "aws-cdk-lib/aws-dynamodb";
@@ -22,15 +24,20 @@ import { FinanceSchedules, FunctionsErrorsAlarm, apiFunctionEnvironment, schedul
 import { ServiceJobsQueue, JobsDlqAlarm } from "./service-jobs-queue";
 import { FinanceReconciliation, parseTenantList } from "../finance-reconciliation/finance-reconciliation";
 import { FinanceErrorRateAlarm } from "./finance-alarms";
+import { CoreIamAlarm } from "./core-iam-alarm";
+import { CoreReconcile } from "../core-reconcile/core-reconcile";
+import type { AuthClaimCheck } from "../utilities/auth-claim-check";
 import * as lambdaEventSources from "aws-cdk-lib/aws-lambda-event-sources";
 import { withApiBServiceUrls } from "../utilities/service-urls";
-import { API_B_URL_EXPORT } from "../utilities/function-names";
+import { API_B_URL_EXPORT, serviceFunctionName } from "../utilities/function-names";
 import { ContainerInfo } from "../interfaces/container-info";
+
+/** Must match DEFAULT_FLAG_PARAM_PREFIX in libs/common-utils/src/runtime-flags.ts. */
+export const CORE_FLAGS_PARAM_PREFIX = "/edforge/core-flags";
 import { EcsDynamoDB } from "./ecs-dynamodb";
 import { CognitoPostAuthTrigger } from "../auth-events/cognito-post-auth-trigger";
 import * as path from "path";
 import * as fs from "fs";
-import * as crypto from "crypto";
 import {
   AwsCustomResource,
   AwsCustomResourcePolicy,
@@ -64,6 +71,10 @@ interface TenantTemplateStackProps extends cdk.StackProps {
   sesReplyTo?: string;
   sesIdentityName?: string;
   sesConfigurationSetName?: string;
+  /** CORE-9.B03 — access and ID token lifetime in minutes (POL-09); unset keeps Cognito's default. */
+  tokenValidityMinutes?: number;
+  tenantAdminMfaRequiredFrom?: string;
+  authClaimCheck?: AuthClaimCheck;
 }
 
 /**
@@ -99,6 +110,7 @@ export class TenantTemplateStack extends cdk.Stack {
       sesReplyTo: props.sesReplyTo,
       sesIdentityName: props.sesIdentityName,
       sesConfigurationSetName: props.sesConfigurationSetName,
+      tokenValidityMinutes: props.tokenValidityMinutes,
     });
 
     // C0a (2026-04-17, corrective) — Cognito PostAuthentication trigger.
@@ -122,7 +134,18 @@ export class TenantTemplateStack extends cdk.Stack {
       // with tenantName !== tier, revisit this AND the academics grant together
       // (both share the coupling). Best-effort write, so a miss silently no-ops.
       identityTableName: `edforge-identity-${props.tier.toLowerCase()}`,
+      tenantAdminMfaRequiredFrom: props.tenantAdminMfaRequiredFrom,
     });
+
+    // CORE-10.B04 — one alarm over every Platform Core IAM failure metric. The
+    // alarm budget is full, so it exists only once the owner opts in.
+    if (process.env.CDK_PARAM_CORE_IAM_ALARM === "true") {
+      new CoreIamAlarm(this, "CoreIamAlarm", { tier: props.tier, operatorTopicArn: process.env.CDK_PARAM_OPERATOR_TOPIC_ARN });
+    }
+
+    // CORE-10.B05 — nightly read-only R1–R12 reconciliation; its increase
+    // signal feeds the alarm above.
+    new CoreReconcile(this, "CoreReconcile", { tier: props.tier, userPool: identityProvider.tenantUserPool });
 
     // Configuration values with clear defaults
 
@@ -142,17 +165,12 @@ export class TenantTemplateStack extends cdk.Stack {
         path.resolve(__dirname, "../service-info.json"),
         "utf8"
       );
-      // Generate a per-tenant internal API key for service-to-service webhook auth.
-      // Deterministic per tenant name so redeploys don't rotate the key unexpectedly.
-      const internalApiKey = crypto
-        .createHash('sha256')
-        .update(`edforge-internal-api-key:${props.tenantName}`)
-        .digest('hex');
-
+      const jobContextKey = TenantTemplateStack.jobContextKeyReplacements(this);
       const replacements: { [key: string]: string } = {
         "<NAMESPACE>": props.tenantName,
         "<EVENT_BUS_NAME>": props.eventBusName, // SBT Event Bus Name for microservice domain events
-        "<INTERNAL_API_KEY>": internalApiKey,
+        ...TenantTemplateStack.internalApiKeyReplacements(this),
+        ...jobContextKey,
         // <TIER> is deliberately NOT substituted here: createStorageIfNeeded()
         // derives the table construct id from the placeholder, and resolving it
         // early renames the tables (a replacement of the production data
@@ -197,7 +215,7 @@ export class TenantTemplateStack extends cdk.Stack {
             environment: withApiBServiceUrls(
               apiFunctionEnvironment(
                 {
-                  ...defaultServiceEnvironment(this, identityProvider.identityDetails),
+                  ...defaultServiceEnvironment(this, identityProvider.identityDetails, props.authClaimCheck),
                   ...(info.environment as unknown as Record<string, string>),
                   // Nest's enableCors reads CORS_ORIGINS; the containers never needed it
                   // (the frontend reaches API-A same-origin), a function on API-B does.
@@ -244,6 +262,42 @@ export class TenantTemplateStack extends cdk.Stack {
             if (opsTopicArn) {
               emitFailureAlarm.addAlarmAction(new cwActions.SnsAction(sns.Topic.fromTopicArn(this, "OperatorAlertTopicRef", opsTopicArn)));
             }
+
+            // CORE-5.B08 — the identity jobs function (index.jobsHandler). The
+            // academics worker invokes it with a signed job context to create or
+            // reuse a guardian's portal account; it verifies the context with the
+            // same key and runs on a session tagged with the job's tenant.
+            const identityJobs = new LambdaService(this, `${info.name}-Jobs`, {
+              serviceName: info.name,
+              tier: props.tier,
+              assetPath: this.lambdaAssetPath(info.name),
+              environment: {
+                ...defaultServiceEnvironment(this, identityProvider.identityDetails, props.authClaimCheck),
+                ...(info.environment as unknown as Record<string, string>),
+                JOB_CONTEXT_KEY: jobContextKey["<JOB_CONTEXT_KEY>"],
+              },
+              handler: "index.jobsHandler",
+              nameSuffix: "jobs",
+              logRetention: serviceLogRetention(info.name),
+              timeout: cdk.Duration.seconds(60),
+              description: `identity jobs (guardian portal provisioning on a signed job context), ${props.tier} tier`,
+            });
+            TenantTemplateStack.applyServicePrincipalGrants(this, {
+              info,
+              role: identityJobs.role,
+              abacRole,
+              tableArn: storage.table.tableArn,
+              userPoolArn: identityProvider.tenantUserPool.userPoolArn,
+              identityTableArn: `arn:aws:dynamodb:${this.region}:${this.account}:table/edforge-identity-${props.tier.toLowerCase()}`,
+              additionalPolicyJson: TenantTemplateStack.renderAdditionalPolicy(info, identityProvider),
+              additionalPolicyId: `${info.name}JobsAdditionalPolicy`,
+            });
+            // CORE-5.B14 — identity's event consumer: academics' signed
+            // GuardianUnlinked events reach the same function.
+            const unlinked = TenantTemplateStack.routeGuardianUnlinked(this, props.eventBusName, identityJobs.fn, props.tier);
+            // CORE-6.B04 — identity's outbox (staff account effects) is swept on the same function.
+            TenantTemplateStack.scheduleOutboxSweep(this, identityJobs.fn, props.tier, "identity");
+            jobDeadLetterQueues["identity-events"] = unlinked.deadLetterQueue;
           }
 
           // C3.4 — finance's timers run as EventBridge Scheduler schedules on a
@@ -263,7 +317,7 @@ export class TenantTemplateStack extends cdk.Stack {
               assetPath: this.lambdaAssetPath(info.name),
               environment: workerFunctionEnvironment(withApiBServiceUrls(
                 {
-                  ...defaultServiceEnvironment(this, identityProvider.identityDetails),
+                  ...defaultServiceEnvironment(this, identityProvider.identityDetails, props.authClaimCheck),
                   ...(info.environment as unknown as Record<string, string>),
                   ACADEMICS_JOBS_QUEUE_URL: jobs.queue.queueUrl,
                 },
@@ -286,6 +340,8 @@ export class TenantTemplateStack extends cdk.Stack {
             });
             jobs.queue.grantConsumeMessages(worker.role);
             worker.fn.addEventSource(new lambdaEventSources.SqsEventSource(jobs.queue, { batchSize: 1, maxConcurrency: 2, reportBatchItemFailures: true }));
+            TenantTemplateStack.scheduleOutboxSweep(this, worker.fn, props.tier);
+            TenantTemplateStack.grantIdentityJobsInvoke(this, worker, props.tier);
             jobs.queue.grantSendMessages(svc.role);
             svc.fn.addEnvironment("ACADEMICS_JOBS_QUEUE_URL", jobs.queue.queueUrl);
             abacRole.addToPolicy(
@@ -304,7 +360,7 @@ export class TenantTemplateStack extends cdk.Stack {
               assetPath: this.lambdaAssetPath(info.name),
               environment: scheduledFunctionEnvironment(withApiBServiceUrls(
                 {
-                  ...defaultServiceEnvironment(this, identityProvider.identityDetails),
+                  ...defaultServiceEnvironment(this, identityProvider.identityDetails, props.authClaimCheck),
                   ...(info.environment as unknown as Record<string, string>),
                 },
                 cdk.Fn.importValue(API_B_URL_EXPORT),
@@ -352,7 +408,7 @@ export class TenantTemplateStack extends cdk.Stack {
               assetPath: this.lambdaAssetPath(info.name),
               environment: workerFunctionEnvironment(withApiBServiceUrls(
                 {
-                  ...defaultServiceEnvironment(this, identityProvider.identityDetails),
+                  ...defaultServiceEnvironment(this, identityProvider.identityDetails, props.authClaimCheck),
                   ...(info.environment as unknown as Record<string, string>),
                   FINANCE_JOBS_QUEUE_URL: jobs.queue.queueUrl,
                 },
@@ -792,6 +848,7 @@ export class TenantTemplateStack extends cdk.Stack {
     // a build-generated `service-info.json`). The helper itself is a
     // no-op for non-finance containers; the if-guard lives inside it.
     TenantTemplateStack.applyFinancePdfGrant(this, info, abacRole);
+    TenantTemplateStack.applyFinanceDirectReadGrant(this, info, abacRole, tier);
 
     // Add environment variables for TokenVendingMachine
     info.environment = info.environment || {};
@@ -878,6 +935,17 @@ export class TenantTemplateStack extends cdk.Stack {
         resources: [opts.tableArn, `${opts.tableArn}/index/*`],
       })
     );
+    // Platform Core runtime flags (CORE-0.B04): each service reads only its own
+    // parameter. The parameter is created by the operator on the first flip,
+    // never by this stack, so a deploy cannot reset a flipped flag.
+    const stack = cdk.Stack.of(scope);
+    opts.role.addToPolicy(
+      new iam.PolicyStatement({
+        effect: iam.Effect.ALLOW,
+        actions: ["ssm:GetParameter"],
+        resources: [`arn:aws:ssm:${stack.region}:${stack.account}:parameter${CORE_FLAGS_PARAM_PREFIX}/${opts.info.name}`],
+      })
+    );
     if (opts.info.name === 'academics') {
       opts.role.addToPolicy(
         new iam.PolicyStatement({
@@ -907,6 +975,56 @@ export class TenantTemplateStack extends cdk.Stack {
         })
       );
     }
+  }
+
+  /**
+   * CORE-5.B00 — every five minutes the academics worker delivers the outbox
+   * items whose next attempt is due (a dispatch that failed after commit, or a
+   * retry). The worker reads them from the sparse GSI15 with its own role,
+   * which already has Query on the table's indexes.
+   */
+  /**
+   * CORE-5.B08 — the academics worker invokes the identity jobs function, by
+   * its fixed name, to provision a guardian's portal account.
+   */
+  static grantIdentityJobsInvoke(scope: Construct, worker: { role: iam.IRole; fn: lambda.Function }, tier: string): string {
+    const name = serviceFunctionName("identity", tier, "jobs");
+    worker.role.addToPrincipalPolicy(new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ["lambda:InvokeFunction"],
+      resources: [cdk.Stack.of(scope).formatArn({ service: "lambda", resource: "function", resourceName: name, arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME })],
+    }));
+    worker.fn.addEnvironment("IDENTITY_JOBS_FUNCTION_NAME", name);
+    return name;
+  }
+
+  /**
+   * CORE-5.B14 — academics' `GuardianUnlinked` events go to the identity jobs
+   * function, which verifies their signature before acting. Retries for two
+   * hours; what still fails lands in a DLQ the jobs DLQ alarm watches.
+   */
+  static routeGuardianUnlinked(scope: Construct, eventBusName: string, identityJobsFn: lambda.IFunction, tier: string): { rule: events.Rule; deadLetterQueue: sqs.Queue } {
+    const deadLetterQueue = new sqs.Queue(scope, "GuardianUnlinkedDlq", {
+      queueName: `edforge-identity-events-dlq-${tier.toLowerCase()}`,
+      retentionPeriod: cdk.Duration.days(14),
+      enforceSSL: true,
+    });
+    const rule = new events.Rule(scope, "GuardianUnlinkedRule", {
+      ruleName: `edforge-guardian-unlinked-${tier.toLowerCase()}`,
+      description: "Routes academics GuardianUnlinked events to the identity jobs function (CORE-5.B14)",
+      eventBus: events.EventBus.fromEventBusName(scope, "SbtEventBusForGuardianUnlinked", eventBusName),
+      eventPattern: { source: ["edforge.academics-service"], detailType: ["GuardianUnlinked"] },
+      targets: [new eventsTargets.LambdaFunction(identityJobsFn, { deadLetterQueue, maxEventAge: cdk.Duration.hours(2), retryAttempts: 8 })],
+    });
+    return { rule, deadLetterQueue };
+  }
+
+  static scheduleOutboxSweep(scope: Construct, workerFn: lambda.IFunction, tier: string, service: "academics" | "identity" = "academics"): events.Rule {
+    return new events.Rule(scope, service === "academics" ? "AcademicsOutboxSweep" : "IdentityOutboxSweep", {
+      description: `${service} outbox sweep, ${tier} tier`,
+      schedule: events.Schedule.rate(cdk.Duration.minutes(5)),
+      targets: [new eventsTargets.LambdaFunction(workerFn, { event: events.RuleTargetInput.fromObject({ outboxSweep: true }), retryAttempts: 0 })],
+    });
   }
 
   /**
@@ -957,6 +1075,49 @@ export class TenantTemplateStack extends cdk.Stack {
    * (which reads a build-generated `service-info.json` and pulls in the
    * full ECS/VPC graph).
    */
+  /**
+   * CORE-1.B11 (SEC-15 containment): the service-to-service key. It used to be
+   * sha256 of the tenant name, derivable by anyone who knows the name. Now a
+   * Secrets Manager secret, generated once, reaches each function through a
+   * CloudFormation dynamic reference (no runtime fetch, no new IAM). The
+   * one-release INTERNAL_API_KEY_PREVIOUS was dropped by CORE-3.B12.
+   */
+  static internalApiKeyReplacements(scope: Construct): Record<string, string> {
+    const secret = new secretsmanager.Secret(scope, "InternalApiKeySecret", {
+      description: "Service-to-service x-internal-api-key (CORE-1.B11)",
+      generateSecretString: { passwordLength: 64, excludePunctuation: true, includeSpace: false },
+    });
+    NagSuppressions.addResourceSuppressions(secret, [
+      {
+        id: "AwsSolutions-SMG4",
+        reason: "Read only at deploy time through a dynamic reference; an automatic rotation would leave every function on the old value until the next deploy. A key change is a deliberate two-release rollout (CORE-1.B11).",
+      },
+    ]);
+    return {
+      "<INTERNAL_API_KEY>": secret.secretValue.unsafeUnwrap(),
+    };
+  }
+
+  /**
+   * CORE-5.B01 — the key academics signs and verifies job contexts with
+   * (`JOB_CONTEXT_KEY`), so a queued job no longer carries the operator's
+   * token. Generated, never in the template: the functions get a
+   * CloudFormation dynamic reference resolved at deploy time.
+   */
+  static jobContextKeyReplacements(scope: Construct): Record<string, string> {
+    const secret = new secretsmanager.Secret(scope, "JobContextKeySecret", {
+      description: "HMAC key for signed job contexts (CORE-5.B01)",
+      generateSecretString: { passwordLength: 64, excludePunctuation: true, includeSpace: false },
+    });
+    NagSuppressions.addResourceSuppressions(secret, [
+      {
+        id: "AwsSolutions-SMG4",
+        reason: "Read only at deploy time through a dynamic reference; an automatic rotation would leave the functions on the old key until the next deploy, and every queued job would fail verification. A key change is a deliberate rollout (CORE-5.B01).",
+      },
+    ]);
+    return { "<JOB_CONTEXT_KEY>": secret.secretValue.unsafeUnwrap() };
+  }
+
   static applyFinancePdfGrant(
     scope: Construct,
     info: ContainerInfo,
@@ -978,5 +1139,44 @@ export class TenantTemplateStack extends cdk.Stack {
     );
     info.environment = info.environment || ({} as ContainerInfo['environment']);
     info.environment.PDF_OUTPUT_BUCKET = pdfsBucketName;
+  }
+
+  /**
+   * CORE-3.B07/3.B08 — finance reads identity's academic-year rows and
+   * academics' enrollment rows through its TVM session
+   * (`finance/src/common/services/direct-reads.ts`) instead of the
+   * `/internal/*` routes. Read-only, main table only (no index), and limited by
+   * `dynamodb:LeadingKeys` to the session's tenant tag, so IAM keeps the
+   * tenant boundary. The table name follows the same tier rule as the
+   * academics → identity grant.
+   */
+  static applyFinanceDirectReadGrant(
+    scope: Construct,
+    info: ContainerInfo,
+    abacRole: iam.IRole,
+    tier: string,
+  ): void {
+    if (info.name !== 'finance') {
+      return;
+    }
+    const stack = cdk.Stack.of(scope);
+    const reads: Record<'IDENTITY_TABLE_NAME' | 'ACADEMICS_TABLE_NAME', { table: string; actions: string[] }> = {
+      IDENTITY_TABLE_NAME: { table: `edforge-identity-${tier.toLowerCase()}`, actions: ['dynamodb:Query'] },
+      ACADEMICS_TABLE_NAME: { table: `edforge-academics-${tier.toLowerCase()}`, actions: ['dynamodb:GetItem', 'dynamodb:Query'] },
+    };
+    info.environment = info.environment || ({} as ContainerInfo['environment']);
+    for (const [envName, { table, actions }] of Object.entries(reads) as Array<[keyof typeof reads, { table: string; actions: string[] }]>) {
+      abacRole.addToPrincipalPolicy(
+        new iam.PolicyStatement({
+          effect: iam.Effect.ALLOW,
+          actions,
+          resources: [`arn:aws:dynamodb:${stack.region}:${stack.account}:table/${table}`],
+          conditions: {
+            'ForAllValues:StringEquals': { 'dynamodb:LeadingKeys': ['${aws:PrincipalTag/tenant}'] },
+          },
+        }),
+      );
+      info.environment[envName] = table;
+    }
   }
 }

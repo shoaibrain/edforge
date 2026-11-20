@@ -37,7 +37,7 @@ describe('IdentityClientService.getUserRole: Teacher staff link (FIN-H.4)', () =
     const client = http({ ownStaffId: 'staff-own', byEmail: 'staff-by-email' });
     const svc = new IdentityClientService(client);
     const role = await svc.getUserRole('teacher-1', 'school-1', ctx, 'teacher@school.org', true);
-    expect(role).toEqual({ role: 'Teacher', staffId: 'staff-own' });
+    expect(role).toEqual({ role: 'Teacher', roles: ['Teacher'], staffId: 'staff-own' });
     expect(client.get.mock.calls.some(([u]: [string]) => u.endsWith('/staff/by-email'))).toBe(false);
     expect(fallbackLines(stdout)).toHaveLength(0);
   });
@@ -45,7 +45,7 @@ describe('IdentityClientService.getUserRole: Teacher staff link (FIN-H.4)', () =
   it('falls back to the email lookup when the user record has no link, and counts it', async () => {
     const svc = new IdentityClientService(http({ ownStaffId: null, byEmail: 'staff-by-email' }));
     const role = await svc.getUserRole('teacher-1', 'school-1', ctx, 'teacher@school.org', true);
-    expect(role).toEqual({ role: 'Teacher', staffId: 'staff-by-email' });
+    expect(role).toEqual({ role: 'Teacher', roles: ['Teacher'], staffId: 'staff-by-email' });
     const [line] = fallbackLines(stdout);
     expect(JSON.parse(line).Kind).toBe('teacher');
   });
@@ -79,7 +79,7 @@ describe('IdentityClientService.getUserRole: Teacher staff link (FIN-H.4)', () =
   it('leaves staffId empty (empty Teacher scope) when neither link exists, and counts nothing', async () => {
     const svc = new IdentityClientService(http({ ownStaffId: null, byEmail: null }));
     const role = await svc.getUserRole('teacher-1', 'school-1', ctx, 'teacher@school.org', true);
-    expect(role).toEqual({ role: 'Teacher', staffId: undefined });
+    expect(role).toEqual({ role: 'Teacher', roles: ['Teacher'], staffId: undefined });
     expect(fallbackLines(stdout)).toHaveLength(0);
   });
 
@@ -87,7 +87,7 @@ describe('IdentityClientService.getUserRole: Teacher staff link (FIN-H.4)', () =
     const client = http({ ownStaffId: null, byEmail: 'staff-by-email' });
     const svc = new IdentityClientService(client);
     const role = await svc.getUserRole('teacher-1', 'school-1', ctx, 'teacher@school.org', false);
-    expect(role).toEqual({ role: 'Teacher', staffId: undefined });
+    expect(role).toEqual({ role: 'Teacher', roles: ['Teacher'], staffId: undefined });
     expect(client.get.mock.calls.some(([u]: [string]) => u.endsWith('/staff/by-email'))).toBe(false);
     const [line] = fallbackLines(stdout);
     expect(JSON.parse(line)).toMatchObject({ Kind: 'teacher', Outcome: 'refused_unverified' });
@@ -102,7 +102,7 @@ describe('IdentityClientService.getUserRole: Teacher staff link (FIN-H.4)', () =
   it('does not look up a staff link for non-Teacher roles', async () => {
     const client = http({ role: 'Principal' });
     const svc = new IdentityClientService(client);
-    expect(await svc.getUserRole('teacher-1', 'school-1', ctx, 'p@school.org')).toEqual({ role: 'Principal', staffId: undefined });
+    expect(await svc.getUserRole('teacher-1', 'school-1', ctx, 'p@school.org')).toEqual({ role: 'Principal', roles: ['Principal'], staffId: undefined });
     expect(client.get).toHaveBeenCalledTimes(1);
   });
 });

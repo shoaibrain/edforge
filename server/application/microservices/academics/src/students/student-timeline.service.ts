@@ -23,10 +23,13 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { Enrollment } from '../common/entities/enrollment.entity';
 import { RequestContext } from '../common/entities/base.entity';
 import { enrollmentEntityToDto } from '../common/mappers/enrollment.mapper';
+import { assertStudentAtGuardSchool } from './student-school-binding';
 import type { EnrollmentResponseDto } from '@aibrains/shared-types';
 
 export interface StudentTimelineParams {
   studentId: string;
+  /** The school PermissionGuard authorised against (`?schoolId=`). */
+  schoolId?: string;
   fromAyId?: string;
   toAyId?: string;
   limit?: number;
@@ -68,18 +71,21 @@ export class StudentTimelineService {
     this.logger.debug(
       `getTimeline: entry studentId=${studentId} fromAyId=${fromAyId ?? '*'} toAyId=${toAyId ?? '*'} limit=${limit}`,
     );
+    await assertStudentAtGuardSchool(this.dynamoDBClient, context, studentId, params.schoolId, 'timeline', this.logger);
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-    // GSI2: gsi2pk = studentId, gsi2sk = ENROLLMENT#{yearId}
+    // GSI2: gsi2pk = studentId, gsi2sk = ENROLLMENT#{yearId}. The key is the
+    // bare student id, shared by every tenant on the table, so the tenant is
+    // a filter (XM-03, CORE-1.B07) until the key carries it (GSI audit R2.2).
     const result = await this.dynamoDBClient.queryGSI<Enrollment>(
       client,
       'GSI2',
       studentId,
       'ENROLLMENT#',
       'begins_with',
-      undefined,
-      undefined,
+      'tenantId = :tenantId',
+      { ':tenantId': context.tenantId },
       undefined,
       Math.min(limit * 4, 200), // small over-fetch to accommodate filter
     );

@@ -6,6 +6,8 @@ import { Module, OnModuleInit, Logger } from '@nestjs/common';
 import { RolesController, RolesAdminController } from './roles.controller';
 import { RolesService } from './roles.service';
 import { RoleSyncService } from './role-sync.service';
+import { PeopleAuditController } from './people-audit.controller';
+import { PeopleAuditReader } from './people-audit.reader';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import { AuthModule } from '@app/auth';
@@ -17,8 +19,8 @@ import {
 
 @Module({
   imports: [AuthModule],
-  controllers: [RolesController, RolesAdminController],
-  providers: [RolesService, RoleSyncService, DynamoDBClientService, IdentityEventsService],
+  controllers: [RolesController, RolesAdminController, PeopleAuditController],
+  providers: [RolesService, RoleSyncService, PeopleAuditReader, DynamoDBClientService, IdentityEventsService],
   exports: [RolesService, RoleSyncService],
 })
 export class RolesModule implements OnModuleInit {

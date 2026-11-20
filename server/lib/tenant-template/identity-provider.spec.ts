@@ -191,3 +191,61 @@ describe('IdentityProvider — no self sign-up (FIN-H.5)', () => {
     expect(pool.AdminCreateUserConfig.AllowAdminCreateUserOnly).toBe(true);
   });
 });
+
+describe('IdentityProvider — token lifetime (CORE-9.B03, POL-09)', () => {
+  function synth (tokenValidityMinutes?: number): Template {
+    const app = new App();
+    const stack = new Stack(app, 'TenantStack', { env: { account: '123456789012', region: 'ap-south-1' } });
+    new IdentityProvider(stack, 'IdentityProvider', {
+      tenantId: 'basic', tier: 'BASIC', clientAppUrl: 'https://edforge.app', corsAllowedOrigins: 'https://edforge.app', useFederation: 'false',
+      tokenValidityMinutes,
+    });
+    return Template.fromStack(stack);
+  }
+
+  it('set: the client issues access and ID tokens for that many minutes', () => {
+    synth(15).hasResourceProperties('AWS::Cognito::UserPoolClient', {
+      AccessTokenValidity: 15,
+      IdTokenValidity: 15,
+      TokenValidityUnits: Match.objectLike({ AccessToken: 'minutes', IdToken: 'minutes' }),
+    });
+  });
+
+  it('unset: no lifetime on the client, so Cognito keeps its default', () => {
+    const client = Object.values(synth().findResources('AWS::Cognito::UserPoolClient'))[0] as { Properties: Record<string, unknown> };
+    expect(client.Properties).not.toHaveProperty('AccessTokenValidity');
+    expect(client.Properties).not.toHaveProperty('IdTokenValidity');
+  });
+
+  it('the user pool is identical either way, so the change cannot replace it', () => {
+    expect(synth(15).findResources('AWS::Cognito::UserPool')).toEqual(synth().findResources('AWS::Cognito::UserPool'));
+  });
+});
+
+describe('IdentityProvider — pool hardening (CORE-9.B04)', () => {
+  function synth (): Template {
+    const app = new App();
+    const stack = new Stack(app, 'TenantStack', { env: { account: '123456789012', region: 'ap-south-1' } });
+    new IdentityProvider(stack, 'IdentityProvider', {
+      tenantId: 'basic', tier: 'BASIC', clientAppUrl: 'https://edforge.app', corsAllowedOrigins: 'https://edforge.app', useFederation: 'false',
+    });
+    return Template.fromStack(stack);
+  }
+
+  it('TOTP is an optional second factor; SMS is not offered', () => {
+    synth().hasResourceProperties('AWS::Cognito::UserPool', {
+      MfaConfiguration: 'OPTIONAL',
+      EnabledMfas: ['SOFTWARE_TOKEN_MFA'],
+    });
+  });
+
+  it('the client offers the code grant only (no implicit grant)', () => {
+    synth().hasResourceProperties('AWS::Cognito::UserPoolClient', { AllowedOAuthFlows: ['code'] });
+  });
+
+  it('the flows the smoke and local setup use stay: USER_PASSWORD_AUTH and SRP', () => {
+    synth().hasResourceProperties('AWS::Cognito::UserPoolClient', {
+      ExplicitAuthFlows: Match.arrayWith(['ALLOW_USER_PASSWORD_AUTH', 'ALLOW_USER_SRP_AUTH']),
+    });
+  });
+});

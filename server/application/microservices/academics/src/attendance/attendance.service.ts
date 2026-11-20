@@ -946,7 +946,7 @@ export class AttendanceService {
     // Row-level security: if schoolId is available, check scope
     if (schoolId) {
       const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
-      if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
+      if (!(await this.dataScopeService.checkStudentInScope(scope, studentId, context))) {
         return []; // Out of scope — return empty for graceful degradation
       }
     }
@@ -1347,7 +1347,7 @@ export class AttendanceService {
     // Row-level security: check scope (schoolId is always available here)
     if (schoolId) {
       const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
-      if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
+      if (!(await this.dataScopeService.checkStudentInScope(scope, studentId, context))) {
         // Return empty summary for out-of-scope students (graceful degradation)
         return {
           studentId, studentName, schoolId, academicYearId,

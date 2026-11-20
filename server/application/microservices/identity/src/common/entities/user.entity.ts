@@ -54,6 +54,10 @@ export interface User extends BaseEntity {
   // Security
   lastLoginAt?: string;
   lastLoginIp?: string;
+  /** CORE-8.B01 — when the first sign-in moved the account from pending to active. */
+  activatedAt?: string;
+  /** CORE-8.B03 — when the latest invitation was sent. */
+  lastInvitedAt?: string;
   failedLoginAttempts?: number;
   lockedUntil?: string;
   mfaEnabled?: boolean;

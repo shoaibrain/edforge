@@ -16,6 +16,7 @@ import type { EventBridgeEvent } from 'aws-lambda';
 import {
   CognitoIdentityProviderClient,
   AdminCreateUserCommand,
+  AdminGetUserCommand,
   AdminAddUserToGroupCommand,
   CreateGroupCommand,
 } from '@aws-sdk/client-cognito-identity-provider';
@@ -96,9 +97,6 @@ async function ensureUser(userPoolId: string, username: string, t: { tenantId: s
         UserAttributes: [
           { Name: 'email', Value: t.email },
           { Name: 'email_verified', Value: 'true' },
-          // The script set this placeholder for every tenant admin; kept so
-          // existing users and new users look alike to the identity service.
-          { Name: 'phone_number', Value: '+11234567890' },
           { Name: 'custom:userRole', Value: 'TenantAdmin' },
           { Name: 'custom:tenantId', Value: t.tenantId },
           { Name: 'custom:tenantTier', Value: 'BASIC' },
@@ -108,9 +106,16 @@ async function ensureUser(userPoolId: string, username: string, t: { tenantId: s
     );
     return 'created';
   } catch (err) {
-    if (errorName(err) === 'UsernameExistsException') return 'exists';
-    throw err;
+    if (errorName(err) !== 'UsernameExistsException') throw err;
   }
+  // The BASIC pool is shared by every tenant, so an existing username may be
+  // another tenant's user (SEC-04). Only a retry of this tenant's own
+  // onboarding may reuse it; adding a foreign user to this tenant's group
+  // would hand them this tenant's admin.
+  const existing = await cognito.send(new AdminGetUserCommand({ UserPoolId: userPoolId, Username: username }));
+  const ownerTenant = existing.UserAttributes?.find((a) => a.Name === 'custom:tenantId')?.Value;
+  if (ownerTenant !== t.tenantId) throw new PermanentFailure('ADMIN_EMAIL_BELONGS_TO_ANOTHER_TENANT');
+  return 'exists';
 }
 
 async function ensureGroup(userPoolId: string, groupName: string): Promise<'created' | 'exists'> {

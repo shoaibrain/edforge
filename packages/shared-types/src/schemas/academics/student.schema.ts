@@ -142,6 +142,34 @@ export const guardianSchema = z.object({
 
 export type GuardianDto = z.infer<typeof guardianSchema>;
 
+/**
+ * Whether a guardian's portal account is really linked (Platform Core S5,
+ * CORE-5.B02, GP-07): `linked` — the account exists and the link row is
+ * written; `invited` — provisioning is under way; `missing` — no link (the
+ * guardian cannot see the child); `failed` — provisioning failed, with
+ * `linkFailureCode`. The server sets it; `hasPortalAccess` on a response is
+ * derived from it (5.B09). No account id is exposed.
+ */
+export const guardianLinkStatusSchema = z.enum(['linked', 'invited', 'missing', 'failed']);
+export type GuardianLinkStatus = z.infer<typeof guardianLinkStatusSchema>;
+
+/** A guardian as a response carries it: the input fields plus the server-set link status. */
+export const guardianResponseSchema = guardianSchema.extend({
+  linkStatus: guardianLinkStatusSchema.optional(),
+  linkFailureCode: z.string().optional(),
+});
+export type GuardianResponseDto = z.infer<typeof guardianResponseSchema>;
+
+/** POST /academics/students/:id/guardians/:guardianId/repair-link (CORE-5.B11), and a provisioning job's result (CORE-5.B08). */
+export const guardianLinkResultSchema = z.object({
+  guardianId: z.string(),
+  linkStatus: guardianLinkStatusSchema,
+  linkFailureCode: z.string().optional(),
+  /** Whether an existing account was linked rather than a new one invited. */
+  reused: z.boolean().optional(),
+});
+export type GuardianLinkResultDto = z.infer<typeof guardianLinkResultSchema>;
+
 // ============================================
 // Emergency Contact Schema
 // ============================================
@@ -315,7 +343,7 @@ export const studentResponseSchema = z.object({
   contactInfo: studentContactInfoSchema.optional(),
   
   // Family
-  guardians: z.array(guardianSchema).optional(),
+  guardians: z.array(guardianResponseSchema).optional(),
   emergencyContacts: z.array(emergencyContactSchema).optional(),
   
   // Health
@@ -373,7 +401,7 @@ export type StudentResponseDto = z.infer<typeof studentResponseSchema>;
  * `guardianSchema`. NOTE: responses are not Zod-parsed on the wire, so the
  * mapper must drop these fields too — the schema documents the contract.
  */
-export const guardianListItemSchema = guardianSchema.omit({
+export const guardianListItemSchema = guardianResponseSchema.omit({
   email: true,
   phone: true,
   phoneType: true,
@@ -392,6 +420,22 @@ export const studentListItemSchema = studentResponseSchema
   .omit({ guardians: true })
   .extend({ guardians: z.array(guardianListItemSchema).optional() });
 export type StudentListItemDto = z.infer<typeof studentListItemSchema>;
+
+/** Fields POL-13 keeps off a student list for roles without `students:medical` (CORE-2.B00/B03). */
+export const STUDENT_SENSITIVE_LIST_FIELDS = ['medicalInfo', 'disabilities', 'accommodations', 'specialPrograms', 'notes'] as const;
+
+/**
+ * The list item a Teacher (or any role without `students:medical`) receives:
+ * the list item without medical, disability, programme and notes fields.
+ */
+export const studentListItemLimitedSchema = studentListItemSchema.omit({
+  medicalInfo: true,
+  disabilities: true,
+  accommodations: true,
+  specialPrograms: true,
+  notes: true,
+});
+export type StudentListItemLimitedDto = z.infer<typeof studentListItemLimitedSchema>;
 
 // ============================================
 // Student List Response Schema

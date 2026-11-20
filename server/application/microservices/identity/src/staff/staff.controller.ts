@@ -17,22 +17,24 @@ import {
   Req,
   HttpCode,
   HttpStatus,
-  Inject,
-  forwardRef,
   NotFoundException,
-  InternalServerErrorException,
-  Logger,
+  ForbiddenException,
 } from '@nestjs/common';
 import { Request } from 'express';
-import { StaffService } from './staff.service';
+import { StaffService, staffEntityToDto } from './staff.service';
 import { StaffAssignmentService } from './staff-assignment.service';
 import { StaffEmploymentHistoryService } from './staff-employment-history.service';
-import { UsersService } from '../users/users.service';
+import { StaffLifecycleService } from './staff-lifecycle.service';
+import { StaffAccountService } from './staff-account.service';
+import { StaffAccessService } from './staff-access.service';
+import { staffSummary } from './staff-summary';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
 import { RequireGlobalRole } from '../common/decorators/require-global-role.decorator';
 import { GlobalRoleGuard } from '../common/guards/global-role.guard';
 import { StaffReadGuard } from '../common/guards/staff-read.guard';
+import { StaffRecordScopeGuard } from '../common/guards/staff-record-scope.guard';
+import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
 import { RequestContext } from '../common/entities/base.entity';
 import {
   CreateStaffDtoZ,
@@ -42,26 +44,33 @@ import {
   CreateStaffAssignmentDtoZ,
   UpdateStaffAssignmentDtoZ,
   CreateStaffWithUserDtoZ,
+  CreateStaffAccountDtoZ,
+  StaffSummaryQueryDtoZ,
 } from '../common/dto/zod-dtos';
 import type {
   StaffResponseDto,
+  StaffDirectoryItemDto,
   StaffListResponseDto,
   StaffAssignmentResponseDto,
   StaffAssignmentListResponseDto,
   EmploymentHistoryListResponseDto,
   StaffWithUserResponseDto,
+  StaffLifecycleResultDto,
+  StaffAccountResultDto,
+  StaffSummaryDto,
 } from '@aibrains/shared-types';
+import { staffLifecycleQuerySchema } from '@aibrains/shared-types';
 
 @Controller('staff')
 @UseGuards(JwtAuthGuard)
 export class StaffController {
-  private readonly logger = new Logger(StaffController.name);
-
   constructor(
     private readonly staffService: StaffService,
     private readonly employmentHistoryService: StaffEmploymentHistoryService,
-    @Inject(forwardRef(() => UsersService))
-    private readonly usersService: UsersService,
+    private readonly staffReadScope: StaffReadScopeService,
+    private readonly lifecycle: StaffLifecycleService,
+    private readonly staffAccounts: StaffAccountService,
+    private readonly access: StaffAccessService,
   ) {}
 
   // ============================================
@@ -97,55 +106,27 @@ export class StaffController {
     const context = this.buildContext(tenant, req);
 
     if (!createDto.createUserAccount) {
-      // Just create staff without a user account
       const staff = await this.staffService.createStaff(createDto, context);
       return { staff, userCreated: false };
     }
+    return this.staffAccounts.createWithLogin(createDto, context);
+  }
 
-    try {
-      // Delegate to UsersService which handles Cognito + DynamoDB + Staff atomically
-      const userResponse = await this.usersService.createUser(
-        {
-          email: createDto.email,
-          firstName: createDto.firstName,
-          lastName: createDto.lastSurname,
-          globalRole: createDto.globalRole,
-          temporaryPassword: createDto.temporaryPassword,
-          schoolId: createDto.primarySchoolId,
-          staffRole: createDto.role,
-          departmentId: createDto.departmentId,
-        },
-        context
-      );
-
-      // Fetch the staff record that was auto-created
-      const staffByEmail = await this.staffService.getStaffByEmail(createDto.email, context);
-
-      if (staffByEmail) {
-        return {
-          staff: staffByEmail,
-          userId: userResponse.userId,
-          userCreated: true,
-        };
-      }
-
-      // If staff wasn't auto-created (edge case), create it now linked to the user
-      const staff = await this.staffService.createStaff(
-        { ...createDto, userId: userResponse.userId },
-        context
-      );
-
-      return {
-        staff,
-        userId: userResponse.userId,
-        userCreated: true,
-      };
-    } catch (error: any) {
-      this.logger.error(`Atomic staff+user creation failed: ${error.message}`, error.stack);
-      throw new InternalServerErrorException(
-        `Failed to create staff with user account: ${error.message}`
-      );
-    }
+  /**
+   * CORE-7.B02 (LC-08) — give an existing staff member a login: link the
+   * tenant's user with the same email, or create and invite one.
+   */
+  @Post(':staffId/account')
+  @HttpCode(HttpStatus.CREATED)
+  @RequireGlobalRole('TenantAdmin')
+  @UseGuards(GlobalRoleGuard)
+  async createStaffAccount(
+    @Param('staffId') staffId: string,
+    @Body() dto: CreateStaffAccountDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<StaffAccountResultDto> {
+    return this.staffAccounts.giveLogin(staffId, dto, this.buildContext(tenant, req));
   }
 
   // ============================================
@@ -160,12 +141,35 @@ export class StaffController {
     @Req() req: Request
   ): Promise<StaffListResponseDto> {
     const context = this.buildContext(tenant, req);
-    return this.staffService.listStaff(context, filter);
+    const page = await this.staffService.listStaff(context, filter);
+    return { ...page, items: (await this.access.withAccess(await this.staffReadScope.view(page.items, context), context)) as StaffListResponseDto['items'] };
   }
 
   // ============================================
   // Lookup Staff by Email (User-to-Staff bridge)
   // ============================================
+
+  /**
+   * CORE-7.B05 (UX-01, UX-05, UX-10) — the directory KPIs for a school, over
+   * the same population as the school's directory. Counts by employment
+   * status are HR detail the directory projection leaves out (POL-03), so
+   * only TenantAdmin and the school's Principal or VicePrincipal get them.
+   */
+  @Get('summary')
+  @UseGuards(StaffReadGuard)
+  async getStaffSummary(
+    @Query() query: StaffSummaryQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<StaffSummaryDto> {
+    const context = this.buildContext(tenant, req);
+    if (context.globalRole !== 'TenantAdmin' && !(await this.staffReadScope.leadSchools(context)).has(query.schoolId)) {
+      throw new ForbiddenException({ code: 'STAFF_SUMMARY_RESTRICTED', message: 'The staff summary is for TenantAdmin and the school\'s Principal or VicePrincipal' });
+    }
+    const rows = await this.staffService.schoolStaff(query.schoolId, context);
+    const access = await this.access.withAccess(rows.map((r) => ({ userId: r.staff.userId })), context);
+    return staffSummary(query.schoolId, rows.map((r, i) => ({ ...r.staff, accessStatus: access[i].accessStatus })));
+  }
 
   @Get('by-email')
   @UseGuards(StaffReadGuard)
@@ -173,13 +177,13 @@ export class StaffController {
     @Query('email') email: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
-  ): Promise<StaffResponseDto> {
+  ): Promise<StaffResponseDto | StaffDirectoryItemDto> {
     const context = this.buildContext(tenant, req);
     const staff = await this.staffService.getStaffByEmail(email, context);
     if (!staff) {
       throw new NotFoundException(`No staff member found with email: ${email}`);
     }
-    return staff;
+    return (await this.access.withAccess(await this.staffReadScope.view([staff], context), context))[0];
   }
 
   // ============================================
@@ -195,7 +199,8 @@ export class StaffController {
     @Req() req: Request
   ): Promise<StaffListResponseDto> {
     const context = this.buildContext(tenant, req);
-    return this.staffService.searchStaff(term, context, limit ? parseInt(limit, 10) : 20);
+    const page = await this.staffService.searchStaff(term, context, limit ? parseInt(limit, 10) : 20);
+    return { ...page, items: (await this.access.withAccess(await this.staffReadScope.view(page.items, context), context)) as StaffListResponseDto['items'] };
   }
 
   // ============================================
@@ -208,9 +213,10 @@ export class StaffController {
     @Param('staffId') staffId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
-  ): Promise<StaffResponseDto> {
+  ): Promise<StaffResponseDto | StaffDirectoryItemDto> {
     const context = this.buildContext(tenant, req);
-    return this.staffService.getStaff(staffId, context);
+    const [item] = await this.staffReadScope.view([await this.staffService.getStaff(staffId, context)], context);
+    return (await this.access.withAccess([item], context, { cognito: true }))[0];
   }
 
   // ============================================
@@ -234,6 +240,13 @@ export class StaffController {
   // Update Employment Status
   // ============================================
 
+  /**
+   * The staff lifecycle command: `?dryRun=true` returns the effect plan of the
+   * transition and writes nothing (CORE-6.B02); otherwise the transition runs
+   * (CORE-6.B03) and the updated staff member is returned, or, dated after
+   * today, it is scheduled and `{ outcome: 'scheduled', plan, scheduledId }`
+   * is returned (CORE-6.B06).
+   */
   @Patch(':staffId/employment-status')
   @RequireGlobalRole('TenantAdmin')
   @UseGuards(GlobalRoleGuard)
@@ -241,10 +254,17 @@ export class StaffController {
     @Param('staffId') staffId: string,
     @Body() statusDto: UpdateEmploymentStatusDtoZ,
     @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request
-  ): Promise<StaffResponseDto> {
+    @Req() req: Request,
+    @Query('dryRun') dryRun?: string,
+  ): Promise<StaffResponseDto | StaffLifecycleResultDto> {
     const context = this.buildContext(tenant, req);
-    return this.staffService.updateEmploymentStatus(staffId, statusDto, context);
+    if (staffLifecycleQuerySchema.parse({ dryRun }).dryRun) {
+      return { outcome: 'planned', plan: await this.lifecycle.plan(staffId, statusDto, context) };
+    }
+    const result = await this.lifecycle.execute(staffId, statusDto, context);
+    return result.outcome === 'applied'
+      ? staffEntityToDto(result.staff)
+      : { outcome: 'scheduled', plan: result.plan, scheduledId: result.scheduledId };
   }
 
   // ============================================
@@ -252,7 +272,7 @@ export class StaffController {
   // ============================================
 
   @Get(':staffId/employment-history')
-  @UseGuards(StaffReadGuard)
+  @UseGuards(StaffReadGuard, StaffRecordScopeGuard)
   async getEmploymentHistory(
     @Param('staffId') staffId: string,
     @TenantCredentials() tenant: TenantContext,
@@ -263,9 +283,14 @@ export class StaffController {
   }
 
   // ============================================
-  // Delete Staff (Soft Delete)
+  // Archive Staff (CORE-6.B08, POL-07)
   // ============================================
 
+  /**
+   * DELETE archives: employment must have ended (409 otherwise); with
+   * `?terminate=true` the staff member is terminated today first. Nothing is
+   * removed.
+   */
   @Delete(':staffId')
   @HttpCode(HttpStatus.NO_CONTENT)
   @RequireGlobalRole('TenantAdmin')
@@ -273,10 +298,11 @@ export class StaffController {
   async deleteStaff(
     @Param('staffId') staffId: string,
     @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request
+    @Req() req: Request,
+    @Query('terminate') terminate?: string,
   ): Promise<void> {
     const context = this.buildContext(tenant, req);
-    return this.staffService.deleteStaff(staffId, context);
+    await this.lifecycle.archive(staffId, context, { terminateFirst: terminate === 'true' });
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {
@@ -298,7 +324,11 @@ export class StaffController {
 @Controller('schools/:schoolId/staff')
 @UseGuards(JwtAuthGuard)
 export class SchoolStaffController {
-  constructor(private readonly staffService: StaffService) {}
+  constructor(
+    private readonly staffService: StaffService,
+    private readonly staffReadScope: StaffReadScopeService,
+    private readonly access: StaffAccessService,
+  ) {}
 
   // ============================================
   // Create Staff in School
@@ -333,7 +363,8 @@ export class SchoolStaffController {
     @Req() req: Request
   ): Promise<StaffListResponseDto> {
     const context = this.buildContext(tenant, req);
-    return this.staffService.listStaffBySchool(schoolId, context, filter);
+    const page = await this.staffService.listStaffBySchool(schoolId, context, filter);
+    return { ...page, items: (await this.access.withAccess(await this.staffReadScope.view(page.items, context), context)) as StaffListResponseDto['items'] };
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {

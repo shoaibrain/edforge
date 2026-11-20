@@ -173,6 +173,7 @@
           "IDENTITY_SERVICE_URL": "http://identity-api.<NAMESPACE>.sc:3010",
           "FINANCE_SERVICE_URL": "http://finance-api.<NAMESPACE>.sc:3010",
           "INTERNAL_API_KEY": "<INTERNAL_API_KEY>",
+          "JOB_CONTEXT_KEY": "<JOB_CONTEXT_KEY>",
           "PORT": "3010",
           "ANALYTICS_ENABLED": "true",
           "FAMILY_GROUPS_ENABLED": "true",

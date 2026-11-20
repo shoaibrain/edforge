@@ -67,3 +67,45 @@ describe('authz-coverage: family-tier ownership (#718)', () => {
     expect(problems).toEqual([]);
   });
 });
+
+describe('authz decorator without its guard (SEC-02)', () => {
+  const src = `
+    @Controller('roles')
+    @UseGuards(JwtAuthGuard)
+    export class RolesAdminController {
+      @Post('backfill-from-staff')
+      @RequireGlobalRole('TenantAdmin')
+      backfill() {}
+
+      @Post('guarded')
+      @UseGuards(GlobalRoleGuard)
+      @RequireGlobalRole('TenantAdmin')
+      guarded() {}
+
+      @Get('perm')
+      @RequirePermission({ resource: 'students', action: 'view' })
+      permNoGuard() {}
+
+      @Get('perm-guarded')
+      @UseGuards(PermissionGuard)
+      @RequirePermission({ resource: 'students', action: 'view' })
+      permGuarded() {}
+    }
+  `;
+  const r = analyzeSource(src, 'identity', 'roles.controller.ts');
+  const by = (k: string) => r.find((x) => x.key === k);
+
+  it('classifies @RequireGlobalRole without GlobalRoleGuard as authn-only and names the guard', () => {
+    expect(by('POST /roles/backfill-from-staff')?.classification).toBe('authn-only');
+    expect(by('POST /roles/backfill-from-staff')?.note).toContain('GlobalRoleGuard');
+  });
+
+  it('classifies @RequirePermission without PermissionGuard as authn-only', () => {
+    expect(by('GET /roles/perm')?.classification).toBe('authn-only');
+  });
+
+  it('classifies a decorator with its guard as authz', () => {
+    expect(by('POST /roles/guarded')?.classification).toBe('authz');
+    expect(by('GET /roles/perm-guarded')?.classification).toBe('authz');
+  });
+});
