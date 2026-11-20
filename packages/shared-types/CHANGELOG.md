@@ -6,6 +6,15 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.110.0] — prepared 2026-11-20 (publish is an owner action)
+
+Consumers on `^0.109.0` must bump: a caret on 0.x does not cross minors.
+
+### Added (Academics Core S2, ACAD-2.B01; adopts PR #1164)
+- `schemas/academics/course-rules.schema`: the course integrity contract shared by create, update and the dry run. Blocking codes `COURSE_CODE_TAKEN` (409), `COURSE_GRADE_NOT_OFFERED`, `COURSE_GRADE_HAS_SECTIONS`, `COURSE_PREREQ_CYCLE` (`meta.cycle`), `COURSE_PREREQ_COREQ_OVERLAP`, `COURSE_CREDIT_TYPE_MISMATCH`, `COURSE_HAS_ACTIVE_SECTIONS` (`meta.sectionCount`) and `SECTION_STUDENT_GRADE_NOT_IN_COURSE`; warnings `COURSE_POSSIBLE_DUPLICATE` and `COURSE_GRADE_OUTSIDE_BAND`; `courseRuleIssueSchema` (a union on `code`, each with its `meta`), `COURSE_ERROR_HTTP_STATUS`.
+- Request and response schemas for `POST /academics/courses/validate`, `GET /academics/courses/code-availability` and `GET /academics/courses/:id/impact`.
+- Helpers `allowedCreditTypes`, `defaultCreditType`, `subjectGradeBand`, `gradesOutsideBand`, `isSameGrade`, `isGradeInList`, `gradesNotIn`, `suggestCourseCode` and `COURSE_CODE_SUBJECT_MNEMONIC`.
+
 ## [0.109.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.108.0` must bump: a caret on 0.x does not cross minors.
