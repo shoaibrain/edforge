@@ -97,16 +97,28 @@ describe('courseRuleIssueSchema', () => {
 });
 
 describe('validateCourseRequestSchema', () => {
-  it('accepts a partial create draft that carries the school', () => {
+  it('accepts a partial create draft that names the school at the top level', () => {
     const parsed = validateCourseRequestSchema.parse({
       mode: 'create',
-      course: { schoolId: SCHOOL, courseName: 'Algebra I', gradeLevels: ['6', '7'] },
+      schoolId: SCHOOL,
+      course: { courseName: 'Algebra I', gradeLevels: ['6', '7'] },
     });
     expect(parsed.mode).toBe('create');
   });
 
-  it('refuses a create draft without a school', () => {
-    expect(() => validateCourseRequestSchema.parse({ mode: 'create', course: { courseName: 'Algebra I' } })).toThrow();
+  it('refuses a create draft without a top-level school', () => {
+    expect(() =>
+      validateCourseRequestSchema.parse({ mode: 'create', course: { schoolId: SCHOOL, courseName: 'Algebra I' } }),
+    ).toThrow();
+  });
+
+  it('refuses a create draft whose course names another school', () => {
+    expect(() =>
+      validateCourseRequestSchema.parse({ mode: 'create', schoolId: SCHOOL, course: { schoolId: COURSE } }),
+    ).toThrow(/must match schoolId/);
+    expect(
+      validateCourseRequestSchema.parse({ mode: 'create', schoolId: SCHOOL, course: { schoolId: SCHOOL } }).mode,
+    ).toBe('create');
   });
 
   it('refuses an update without the school', () => {
@@ -127,10 +139,10 @@ describe('validateCourseRequestSchema', () => {
 
   it('still applies field rules to a draft', () => {
     expect(() =>
-      validateCourseRequestSchema.parse({ mode: 'create', course: { schoolId: SCHOOL, credits: 15 } }),
+      validateCourseRequestSchema.parse({ mode: 'create', schoolId: SCHOOL, course: { credits: 15 } }),
     ).toThrow();
     expect(() =>
-      validateCourseRequestSchema.parse({ mode: 'create', course: { schoolId: SCHOOL, courseCode: 'MATH 08476' } }),
+      validateCourseRequestSchema.parse({ mode: 'create', schoolId: SCHOOL, course: { courseCode: 'MATH 08476' } }),
     ).toThrow();
   });
 });

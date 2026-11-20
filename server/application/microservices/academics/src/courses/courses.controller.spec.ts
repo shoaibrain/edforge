@@ -25,11 +25,11 @@ describe('CoursesController course rule endpoints', () => {
     h = makeController();
   });
 
-  it('validates a create draft with warnings, against the draft’s school', async () => {
+  it('validates a create draft with warnings, against the body’s school', async () => {
     h.rules.evaluate.mockResolvedValue({ errors: [], warnings: [] });
-    const course = { schoolId: SCHOOL, courseName: 'Algebra I' };
+    const course = { courseName: 'Algebra I' };
 
-    await expect(h.controller.validateCourse({ mode: 'create', course }, tenant, req)).resolves.toEqual({
+    await expect(h.controller.validateCourse({ mode: 'create', schoolId: SCHOOL, course }, tenant, req)).resolves.toEqual({
       errors: [],
       warnings: [],
     });
@@ -53,6 +53,20 @@ describe('CoursesController course rule endpoints', () => {
       { mode: 'update', schoolId: SCHOOL, draft: course, existing, includeWarnings: true },
       expect.anything(),
     );
+  });
+
+  it.each([
+    ['create', { mode: 'create', schoolId: SCHOOL, course: {} }],
+    ['update', { mode: 'update', schoolId: SCHOOL, courseId: COURSE, course: {} }],
+  ])('refuses a %s whose query school is not the body school, before reading anything', async (_mode, body) => {
+    const other = { ...req, query: { schoolId: COURSE } };
+
+    await expect(h.controller.validateCourse(body as any, tenant, other)).rejects.toMatchObject({
+      status: 400,
+      response: { code: 'SCHOOL_MISMATCH' },
+    });
+    expect(h.courses.getCourseEntity).not.toHaveBeenCalled();
+    expect(h.rules.evaluate).not.toHaveBeenCalled();
   });
 
   it('delegates code availability and impact', async () => {
