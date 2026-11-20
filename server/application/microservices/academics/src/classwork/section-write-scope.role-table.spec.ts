@@ -161,6 +161,31 @@ describe('classroom scope on classwork and section-attendance writes (ACAD-1.B14
     expect(lines.some(l => l.includes('"AcadSectionWriteScope":1') && l.includes('"Mode":"warn"'))).toBe(true);
   });
 
+  it('warn lets the write through when the scope check itself fails; enforce does not', async () => {
+    const lines: string[] = [];
+    jest.spyOn(process.stdout, 'write').mockImplementation(((line: string) => { lines.push(line); return true; }) as never);
+    const body = { sectionId: OWN, schoolId: SCHOOL, type: 'assignment', title: 'Fractions', status: 'draft' } as const;
+    const attempt = (mode: string) => {
+      const { h, table, classwork } = build(mode);
+      jest.spyOn(table, 'getItem').mockRejectedValue(Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' }));
+      const outcome = h.persona('Principal').then(user => h.call(
+        user,
+        { controller: ClassworkController, handler: ClassworkController.prototype.createItem, query: { schoolId: SCHOOL } },
+        (tenant, req) => classwork.createItem(body, tenant as never, req),
+      ));
+      return { outcome, table };
+    };
+
+    const warned = attempt('warn');
+    expect(await warned.outcome).toEqual({ allowed: true });
+    expect(warned.table.writes).toBe(1);
+    expect(lines.some(l => l.includes('"AcadSectionWriteScope":1') && l.includes('"reason":"check_failed"'))).toBe(true);
+
+    const enforced = attempt('enforce');
+    await expect(enforced.outcome).rejects.toThrow('throttled');
+    expect(enforced.table.writes).toBe(0);
+  });
+
   it('a teacher whose classroom is past the first page of the school\'s classrooms is in scope', async () => {
     const { h } = build('enforce');
     await h.user('many-sections', ['Teacher']);
