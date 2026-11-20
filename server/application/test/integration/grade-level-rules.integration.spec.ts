@@ -94,6 +94,23 @@ describe('grade-level rules (DynamoDB Local, ACAD-2.B08)', () => {
     expect((await audits()).map((a) => a.action).sort()).toEqual(['CURRICULUM_LOCAL_SUBJECT_REPLACED', 'CURRICULUM_LOCAL_SUBJECT_RESTORED']);
   });
 
+  it('with versionCheck on, refuses a change to the saved setting that sends no version, without writing', async () => {
+    const oldFlags = process.env.CORE_FLAGS_JSON;
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { versionCheck: 'on' } });
+    try {
+      const before = await audits();
+      const missing = await http().put('/academics/grade-level-rules/local-subject').query({ schoolId })
+        .send({ replacedBy: { academicSubject: 'english' } }).expect(409);
+      expect(missing.body.code).toBe('VERSION_CONFLICT');
+      expect(await audits()).toHaveLength(before.length);
+      const rules = await http().get('/academics/grade-level-rules').query({ schoolId }).expect(200);
+      expect(rules.body.localSubjectReplacement).toMatchObject({ replacedBy: null, version: 2 });
+    } finally {
+      if (oldFlags === undefined) delete process.env.CORE_FLAGS_JSON;
+      else process.env.CORE_FLAGS_JSON = oldFlags;
+    }
+  });
+
   it('refuses an unknown course and a replacement naming both a course and a subject', async () => {
     await http().put('/academics/grade-level-rules/local-subject').query({ schoolId })
       .send({ replacedBy: { courseId: randomUUID() } }).expect(400);
