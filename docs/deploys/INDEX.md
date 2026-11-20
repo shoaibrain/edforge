@@ -29,6 +29,41 @@ operator-specific deployment evidence. The entries below preserve durable public
 status without raw log links, account IDs, ARNs, tenant UUIDs, operator emails,
 JWT claims, or environment-specific hostnames.
 
+### 2026-11-18 to 2026-11-20 — Platform Core epic S0–S13 (identity, people, access) — Green
+
+- **Scope:** the 14 Platform Core sprints (tracker #926), deployed sprint by sprint, each
+  from its own tip in a dedicated worktree with `scripts/deploy.sh`. S0–S10 landed in `main`
+  via #1314; S11–S13 land with the deploy PR that carries this entry.
+- **Stacks:** `tenant-template-stack-basic` every sprint. `shared-infra-stack` for the new
+  routes (S4, S5, S8, S10, S11). `controlplane-stack` for the lifecycle functions (S1, S9,
+  S13). No table or user-pool replacement in any diff. The S9 pool change modified the pool
+  in place: MFA `OPTIONAL`, implicit OAuth flow dropped.
+- **Flags:** staged off → warn → enforce/on per sprint in `/edforge/core-flags/<service>`.
+  The owner compressed the soak windows to an exercise-and-check on test traffic. The B99
+  tickets made the S1–S5 flags permanent. `principalPortalGrant` was removed at `on` once POL-08 was
+  accepted (#1111). Still flags: `studentLoginExplicit`, `ownFamilyView`, `historicalStudentView`,
+  `guardianAccessLifecycle`, `versionCheck` (all `on`) and `inviteOnlyAccounts` (off).
+  Keys for removed flags were deleted from SSM.
+- **Findings fixed during the deploy:** CORE-DEPLOY-2 (reserved word `roles`
+  unescaped in the grant writer, a `ValidationException` on real DynamoDB). CORE-DEPLOY-3 to
+  -10 were spec-only fixes so the core integration specs run on DynamoDB Local (100/100 at
+  the end). CORE-DEPLOY-1 (a harness expectation for a Teacher's family-members read) is
+  still open and known.
+- **Data repairs (dry run first, then applied on the owner's word, internal tenant first):**
+  the 5.B04 guardian-link backfill, the 6.B10 ended-staff repair, the 8.B02 pending-account
+  backfill (also on the pilot: 2 accounts) and the GG repair-link. For the 13.B04/13.B05 dry
+  runs, the pilot needs nothing.
+- **Validation per sprint:** unit suites, server-lib, scripts, core integration on DynamoDB
+  Local, the static gates (lint, routes, OpenAPI, authz, deploy-evidence, CDK typecheck),
+  `cdk diff`, then `core:smoke` across the persona roles, the three finance suites
+  (8/8, 26/26, 50 passed / 0 failed / 10 skipped) and `core-iam-reconcile` (R1–R12 never
+  grew).
+- **Security report:** [core-security-verification-report.md](../operations/core-security-verification-report.md).
+  Runbook: [core-iam-runbook.md](../operations/core-iam-runbook.md).
+- **Follow-ups:** METADATA rows of tenants provisioned before cost-redesign Sprint 7 have no
+  `alertTopicArn` (backfill). ID tokens last 60 minutes, not POL-09's 15. The TOTP grace
+  date is unset. CI restoration (13.G05) is the owner's.
+
 ### 2026-09-22 — School reads scope to the caller's role assignments — Green
 
 - **Scope:** PR #492 (issue #484). `GET /schools` carried no guard and no
