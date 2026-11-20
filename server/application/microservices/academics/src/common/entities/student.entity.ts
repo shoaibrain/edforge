@@ -224,6 +224,8 @@ export interface Guardian {
   isLegalGuardian?: boolean;
   isLocalGuardian?: boolean;
   isEmergencyContact?: boolean;
+  /** ACAD-6.B02 — the shared person (Ed-Fi Contact) this row is linked to; set only by the contacts routes. */
+  contactUniqueId?: string;
 }
 
 /**

@@ -9,7 +9,7 @@ import {
   bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkUnfinalizeParamsSchema, updateAssessmentSchema, bulkSectionAttendanceSchema, createClassworkItemSchema,
   checkSectionRequestSchema, closeSectionSchema, createClassworkTopicSchema, dropStudentFromSectionSchema, createCourseSchema, createGradingPolicySchema, createSectionSchema, recordAssignmentGradeSchema,
   reorderClassworkItemsSchema, updateClassworkItemSchema, updateClassworkTopicSchema, updateCourseSchema, updateGradingPolicySchema,
-  updateSectionAttendanceSchema, updateSectionSchema, studentDuplicateCheckSchema, reEnrollStudentSchema, admissionSchema, studentMergeSchema, createStudentSchema, updateStudentSchema, createEnrollmentSchema, sectionRollNumbersSchema, withdrawStudentSchema, transferStudentSchema, markNoShowSchema, studentTestRecordSchema,
+  updateSectionAttendanceSchema, updateSectionSchema, studentDuplicateCheckSchema, reEnrollStudentSchema, admissionSchema, studentMergeSchema, createStudentSchema, updateStudentSchema, createEnrollmentSchema, sectionRollNumbersSchema, withdrawStudentSchema, transferStudentSchema, markNoShowSchema, studentTestRecordSchema, linkSharedContactSchema, updateSharedContactSchema,
 } from '@aibrains/shared-types';
 import { unknownFields } from './strict-body';
 
@@ -106,6 +106,8 @@ const UI_PAYLOADS: Array<[string, ZodTypeAny, unknown]> = [
       { relationship: 'local_guardian', firstName: 'Mina', lastName: 'Gurung', phone: '9807654321', alternatePhone: '014123456', isPrimary: false, canPickup: true, hasPortalAccess: false, isLocalGuardian: true, isEmergencyContact: true },
     ],
   }],
+  ['POST schools/:s/contacts link siblings\' guardian (ACAD-6.B02, edforge#1261; no UI caller yet)', linkSharedContactSchema, { members: [{ studentId: STUDENT, guardianId: TOPIC }, { studentId: STAFF, guardianId: ITEM }] }],
+  ['PATCH schools/:s/contacts/:id one edit for every child (ACAD-6.B02, edforge#1261; no UI caller yet)', updateSharedContactSchema, { phone: '9801234567', alternatePhone: null, email: 'parent@example.com' }],
   ['PATCH students/:id boarding, transport and parents (edforge#1260)', updateStudentSchema, { residency: 'day_scholar', transportRouteId: 'Route 1', fatherName: 'Hari Rai', motherName: 'Sita Rai' }],
   ['POST enrollments transfer-in with lastGradePassed (edforge#1260)', createEnrollmentSchema, {
     studentId: STUDENT, schoolId: SCHOOL, academicYearId: '6b9c3d5e-7f80-4192-a3b4-d5e6f7a8b9c0', gradeLevel: '4', enrollmentType: 'transfer', enrollmentDate: '2026-05-01',

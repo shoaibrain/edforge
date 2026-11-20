@@ -50,12 +50,13 @@ export function maskPhone(phone: string | undefined): string | undefined {
 }
 
 /**
- * The same person across a school's students: by normalised email, else by
- * normalised phone, else the guardian row alone. Hashed, so the key carries
+ * The same person across a school's students: by the shared contact the
+ * school linked (ACAD-6.B02), else by normalised email, else by normalised
+ * phone, else the guardian row alone. Hashed, so the key carries
  * no contact detail.
  */
-export function guardianKey(tenantId: string, g: Pick<Guardian, 'email' | 'phone' | 'guardianId'>, studentId: string): string {
-  const basis = normaliseEmail(g.email) ? `e:${normaliseEmail(g.email)}` : normalisePhone(g.phone) ? `p:${normalisePhone(g.phone)}` : `g:${studentId}:${g.guardianId}`;
+export function guardianKey(tenantId: string, g: Pick<Guardian, 'email' | 'phone' | 'guardianId' | 'contactUniqueId'>, studentId: string): string {
+  const basis = g.contactUniqueId ? `c:${g.contactUniqueId}` : normaliseEmail(g.email) ? `e:${normaliseEmail(g.email)}` : normalisePhone(g.phone) ? `p:${normalisePhone(g.phone)}` : `g:${studentId}:${g.guardianId}`;
   return createHash('sha256').update(`${tenantId}|${basis}`).digest('hex').slice(0, 24);
 }
 
@@ -153,7 +154,8 @@ export class GuardianDirectoryService {
     return { items, hasMore: next !== undefined, total: all.length, ...(next !== undefined && { lastEvaluatedKey: encodeKey({ o: next }) }) };
   }
 
-  private async roster(client: Parameters<DynamoDBClientService['queryGSI']>[0], tenantId: string, schoolId: string): Promise<Student[]> {
+  /** Every student row on the school's roster, every status, every page. */
+  async roster(client: Parameters<DynamoDBClientService['queryGSI']>[0], tenantId: string, schoolId: string): Promise<Student[]> {
     const students: Student[] = [];
     let startKey: Record<string, unknown> | undefined;
     do {

@@ -13,6 +13,10 @@ Consumers on `^0.113.0` must bump: a caret on 0.x does not cross minors.
 ### Added (Academics Core S6, ACAD-6.B01)
 - `schemas/academics/student.schema`: optional `isLegalGuardian`, `isLocalGuardian` and `isEmergencyContact` on `guardianSchema` (and so on the guardian response and list item); relationships `local_guardian` and `elder_sibling`.
 
+### Added (ACAD-6.B02)
+- `schemas/academics/shared-contact.schema` (new): `linkSharedContactSchema`, `updateSharedContactSchema`, `sharedContactResponseSchema`, `SHARED_CONTACT_MAX_MEMBERS` for `POST /academics/schools/:schoolId/contacts` and `PATCH …/contacts/:contactUniqueId`.
+- `guardianResponseSchema.contactUniqueId` (and so on the list item): the shared contact a guardian row is linked to.
+
 ## [0.113.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.112.0` must bump: a caret on 0.x does not cross minors.
