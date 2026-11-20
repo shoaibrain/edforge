@@ -3,13 +3,19 @@ import {
   getArchetypeCurriculum,
   type GradeLevelRulesResponseDto,
   type SetLocalSubjectReplacementDto,
+  type UnplacedStudentsGradeDto,
+  type UnplacedStudentsResponseDto,
 } from '@aibrains/shared-types';
+import { decodeKey, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { DataScopeService } from '../common/services/data-scope.service';
 import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
 import { resolveArchetypeOrDegrade } from '../common/services/resolve-archetype';
-import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
-import type { Course } from '../common/entities/course.entity';
+import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
+import type { Course, CourseSection } from '../common/entities/course.entity';
+import type { SectionEnrollment } from '../common/entities/section-enrollment.entity';
+import { isEnrolled, readYearEnrollments } from '../enrollment/enrollment-counts';
 import { curriculumSettingsKey, type CurriculumSettings } from '../common/entities/curriculum-settings.entity';
 
 /**
@@ -24,6 +30,7 @@ export class GradeLevelRulesService {
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly audit: AcademicAuditService,
+    private readonly dataScope: DataScopeService,
   ) {}
 
   async getRules(schoolId: string, context: RequestContext): Promise<GradeLevelRulesResponseDto> {
@@ -115,6 +122,44 @@ export class GradeLevelRulesService {
     }
     this.logger.log(`local subject replacement set schoolId=${schoolId} kind=${replacedBy ? Object.keys(replacedBy)[0] : 'none'}`);
     return this.getRules(schoolId, context);
+  }
+
+  /**
+   * ACAD-2.B10 (#1256.4) — per grade, the students enrolled for the year
+   * (CORE-12.B01) who have no active StudentSectionAssociation in an active
+   * section of that year, within the caller's data scope.
+   */
+  async unplacedStudents(schoolId: string, academicYearId: string, context: RequestContext): Promise<UnplacedStudentsResponseDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const partition = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+    const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
+    const readAll = <T>(prefix: string) => queryEveryPage<T>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<T>(
+        client, 'GSI1', partition, prefix, 'begins_with', 'academicYearId = :yearId AND isActive = :isActive',
+        { ':yearId': academicYearId, ':isActive': true }, undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+    const [enrollments, sections, seats] = await Promise.all([
+      readYearEnrollments(this.dynamoDBClient, client, context.tenantId, schoolId, academicYearId),
+      readAll<CourseSection>('SECTION#'),
+      readAll<SectionEnrollment>('SEC_ENROLL#'),
+    ]);
+
+    const activeSections = new Set(sections.map((s) => s.sectionId));
+    const placed = new Set(seats.filter((s) => activeSections.has(s.sectionId)).map((s) => s.studentId));
+    const enrolled = this.dataScope.filterByStudentScope(scope, enrollments.filter((e) => isEnrolled(e.status)));
+    const byGrade = new Map<string, UnplacedStudentsGradeDto>();
+    for (const e of enrolled) {
+      let grade = byGrade.get(e.gradeLevel);
+      if (!grade) byGrade.set(e.gradeLevel, (grade = { gradeLevel: e.gradeLevel, enrolledCount: 0, unplacedCount: 0, students: [] }));
+      grade.enrolledCount++;
+      if (placed.has(e.studentId)) continue;
+      grade.unplacedCount++;
+      grade.students.push({ studentId: e.studentId, ...(e.studentName && { studentName: e.studentName }) });
+    }
+    this.logger.debug(`unplacedStudents: schoolId=${schoolId} grades=${byGrade.size} scope=${scope.type}`);
+    return { academicYearId, grades: [...byGrade.values()] };
   }
 
   private tenantMetadataReader(): TenantMetadataReaderService {

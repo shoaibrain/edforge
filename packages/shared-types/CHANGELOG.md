@@ -40,6 +40,9 @@ Consumers on `^0.109.0` must bump: a caret on 0.x does not cross minors.
 - `reportingBandOverlaps` (and `ReportingBandOverlap`): reporting bands enabled beside the school labels that report as them (ECD with PG/NUR, PPC with LKG/UKG), by the GradeLevelDescriptor aliases (#1256.3).
 - `updateSchoolGradeLevelsSchema.confirmBandOverlap`: accept such an overlap on purpose; not stored.
 
+### Added (ACAD-2.B10)
+- `unplacedStudentsQuerySchema`, `unplacedStudentsGradeSchema` and `unplacedStudentsResponseSchema` for `GET /academics/grade-level-rules/unplaced-students`: per grade, students enrolled for the year and those in no active section (#1256.4).
+
 ## [0.109.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.108.0` must bump: a caret on 0.x does not cross minors.

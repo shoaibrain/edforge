@@ -13,9 +13,13 @@ function make(archetype: string | undefined, settings: unknown = null) {
     getTableName: jest.fn().mockReturnValue('academics'),
   };
   const audit = { commit: jest.fn().mockResolvedValue('committed') };
-  const service = new GradeLevelRulesService(db as never, audit as never);
+  const dataScope = {
+    resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: SCHOOL }),
+    filterByStudentScope: jest.fn((_scope: unknown, items: unknown[]) => items),
+  };
+  const service = new GradeLevelRulesService(db as never, audit as never, dataScope as never);
   (service as unknown as { _tenantMetadataReader: unknown })._tenantMetadataReader = { getArchetype: jest.fn().mockResolvedValue(archetype) };
-  return { service, db, audit };
+  return { service, db, audit, dataScope };
 }
 
 describe('GradeLevelRulesService (ACAD-2.B08)', () => {
@@ -80,5 +84,51 @@ describe('GradeLevelRulesService (ACAD-2.B08)', () => {
       .rejects.toMatchObject({ response: { code: 'LOCAL_SUBJECT_COURSE_NOT_FOUND', meta: { courseId: COURSE } } });
     await expect(service.setLocalSubjectReplacement(SCHOOL, { replacedBy: { courseId: COURSE } }, context)).rejects.toBeInstanceOf(BadRequestException);
     expect(audit.commit).not.toHaveBeenCalled();
+  });
+
+  describe('unplaced students (ACAD-2.B10)', () => {
+    const YEAR = 'year-1';
+    const seed = (h: ReturnType<typeof make>) => {
+      (h.db as Record<string, jest.Mock>).queryGSI = jest.fn(async (_c: unknown, _i: string, _pk: string, sk: string, _op: string, filter: string, values: Record<string, unknown>) => {
+        if (sk === `ENROLLMENT#${YEAR}#`) return { items: [
+          { studentId: 'a', studentName: 'Asha', gradeLevel: '1', status: 'enrolled' },
+          { studentId: 'b', gradeLevel: '1', status: 'active' },
+          { studentId: 'c', gradeLevel: '1', status: 'withdrawn' },
+          { studentId: 'd', studentName: 'Dev', gradeLevel: '2', status: 'enrolled' },
+          { studentId: 'e', gradeLevel: '2', status: 'enrolled' },
+        ], hasMore: false };
+        expect(filter).toBe('academicYearId = :yearId AND isActive = :isActive');
+        expect(values).toEqual({ ':yearId': YEAR, ':isActive': true });
+        if (sk === 'SECTION#') return { items: [{ sectionId: 's-2' }], hasMore: false };
+        if (sk === 'SEC_ENROLL#') return { items: [
+          { sectionId: 's-2', studentId: 'e' },
+          { sectionId: 's-closed', studentId: 'b' },
+        ], hasMore: false };
+        return { items: [], hasMore: false };
+      });
+    };
+
+    it('lists enrolled students per grade with no active section of the year', async () => {
+      const h = make('PABSON');
+      seed(h);
+      const result = await h.service.unplacedStudents(SCHOOL, YEAR, context);
+      expect(result).toEqual({
+        academicYearId: YEAR,
+        grades: [
+          { gradeLevel: '1', enrolledCount: 2, unplacedCount: 2, students: [{ studentId: 'a', studentName: 'Asha' }, { studentId: 'b' }] },
+          { gradeLevel: '2', enrolledCount: 2, unplacedCount: 1, students: [{ studentId: 'd', studentName: 'Dev' }] },
+        ],
+      });
+    });
+
+    it('counts only the students in the caller\'s data scope', async () => {
+      const h = make('PABSON');
+      seed(h);
+      h.dataScope.resolveScope.mockResolvedValue({ type: 'section', schoolId: SCHOOL, studentIds: ['a'] });
+      h.dataScope.filterByStudentScope.mockImplementation((_s: unknown, items: Array<{ studentId: string }>) => items.filter((i) => i.studentId === 'a'));
+      const result = await h.service.unplacedStudents(SCHOOL, YEAR, context);
+      expect(h.dataScope.resolveScope).toHaveBeenCalledWith('u1', SCHOOL, context);
+      expect(result.grades).toEqual([{ gradeLevel: '1', enrolledCount: 1, unplacedCount: 1, students: [{ studentId: 'a', studentName: 'Asha' }] }]);
+    });
   });
 });

@@ -118,3 +118,30 @@ export const gradeLevelRulesResponseSchema = z.object({
   }),
 });
 export type GradeLevelRulesResponseDto = z.infer<typeof gradeLevelRulesResponseSchema>;
+
+// ============================================
+// GET /academics/grade-level-rules/unplaced-students (ACAD-2.B10)
+// ============================================
+
+export const unplacedStudentsQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  academicYearId: z.string().uuid(),
+});
+export type UnplacedStudentsQueryDto = z.infer<typeof unplacedStudentsQuerySchema>;
+
+export const unplacedStudentsGradeSchema = z.object({
+  /** The school's own grade label, as the enrollment holds it. */
+  gradeLevel: z.string(),
+  /** Students enrolled in the grade for the year, within the caller's scope. */
+  enrolledCount: z.number().int().min(0),
+  /** Of them, those in no active section of the year. */
+  unplacedCount: z.number().int().min(0),
+  students: z.array(z.object({ studentId: z.string(), studentName: z.string().optional() })),
+});
+export type UnplacedStudentsGradeDto = z.infer<typeof unplacedStudentsGradeSchema>;
+
+export const unplacedStudentsResponseSchema = z.object({
+  academicYearId: z.string().uuid(),
+  grades: z.array(unplacedStudentsGradeSchema),
+});
+export type UnplacedStudentsResponseDto = z.infer<typeof unplacedStudentsResponseSchema>;

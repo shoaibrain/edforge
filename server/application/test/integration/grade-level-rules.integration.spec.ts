@@ -8,7 +8,7 @@ import 'reflect-metadata';
 import { randomUUID } from 'crypto';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { BatchWriteCommand, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { ZodValidationPipe } from 'nestjs-zod';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { GlobalExceptionFilter } from '@app/exceptions';
@@ -16,9 +16,13 @@ import request = require('supertest');
 import { PermissionGuard } from '../../microservices/academics/src/common/guards/permission.guard';
 import { DynamoDBClientService } from '../../microservices/academics/src/common/services/dynamodb-client.service';
 import { AcademicAuditService } from '../../microservices/academics/src/common/services/academic-audit.service';
+import { DataScopeService } from '../../microservices/academics/src/common/services/data-scope.service';
+import { AcademicAggregatesStaffOnlyGuard } from '../../microservices/academics/src/common/guards/academic-aggregates-staff-only.guard';
+import { createSectionEnrollmentEntity } from '../../microservices/academics/src/common/entities/section-enrollment.entity';
+import { createEnrollmentEntity } from '../../microservices/academics/src/common/entities/enrollment.entity';
 import { GradeLevelRulesController } from '../../microservices/academics/src/courses/grade-level-rules.controller';
 import { GradeLevelRulesService } from '../../microservices/academics/src/courses/grade-level-rules.service';
-import { createCourseEntity } from '../../microservices/academics/src/common/entities/course.entity';
+import { createCourseEntity, createSectionEntity } from '../../microservices/academics/src/common/entities/course.entity';
 import { createCoreTable, deleteCoreTable, documentClient, localDynamoDB, uniqueTableName } from './core/tables';
 
 describe('grade-level rules (DynamoDB Local, ACAD-2.B08)', () => {
@@ -49,9 +53,18 @@ describe('grade-level rules (DynamoDB Local, ACAD-2.B08)', () => {
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
     const module = await Test.createTestingModule({
       controllers: [GradeLevelRulesController],
-      providers: [GradeLevelRulesService, AcademicAuditService, { provide: DynamoDBClientService, useValue: ddb }],
+      providers: [
+        GradeLevelRulesService,
+        AcademicAuditService,
+        { provide: DynamoDBClientService, useValue: ddb },
+        { provide: DataScopeService, useValue: {
+          resolveScope: async () => ({ type: 'school', schoolId }),
+          filterByStudentScope: (_scope: unknown, items: unknown[]) => items,
+        } },
+      ],
     }).overrideGuard(JwtAuthGuard).useValue({ canActivate: () => true })
-      .overrideGuard(PermissionGuard).useValue({ canActivate: () => true }).compile();
+      .overrideGuard(PermissionGuard).useValue({ canActivate: () => true })
+      .overrideGuard(AcademicAggregatesStaffOnlyGuard).useValue({ canActivate: () => true }).compile();
     (module.get(GradeLevelRulesService) as unknown as { _tenantMetadataReader: unknown })._tenantMetadataReader = { getArchetype: async () => 'PABSON' };
     app = module.createNestApplication();
     app.use((req, _res, next) => {
@@ -100,4 +113,37 @@ describe('grade-level rules (DynamoDB Local, ACAD-2.B08)', () => {
     await http().put('/academics/grade-level-rules/local-subject').query({ schoolId })
       .send({ replacedBy: { courseId, academicSubject: 'english' } }).expect(400);
   });
+
+  it('unplaced students: every enrolled pupil per grade with no active section of the year, across pages (ACAD-2.B10)', async () => {
+    const year = randomUUID();
+    const meta = { createdAt: 'now', createdBy: 'op', updatedAt: 'now', updatedBy: 'op', version: 1 };
+    const section = (isActive: boolean, academicYearId = year) => createSectionEntity(tenantId, randomUUID(), schoolId, {
+      courseId, academicYearId, sectionNumber: randomUUID().slice(0, 4), primaryTeacherId: 't', maxEnrollment: 999, currentEnrollment: 0, isActive, ...meta,
+    } as never);
+    const open = section(true);
+    const closed = section(false);
+    const enroll = (studentId: string, gradeLevel: string, status = 'enrolled') =>
+      createEnrollmentEntity(tenantId, randomUUID(), studentId, schoolId, year, { gradeLevel, status, enrollmentDate: '2026-04-14', ...meta } as never);
+    const seat = (sectionId: string, studentId: string) =>
+      createSectionEnrollmentEntity(tenantId, schoolId, sectionId, studentId, { courseId, academicYearId: year, enrolledBy: 'op' });
+    const placedFour = Array.from({ length: 520 }, () => randomUUID());
+    const loneFour = randomUUID();
+    const closedOnlyFour = randomUUID();
+    const gradeOne = Array.from({ length: 3 }, () => randomUUID());
+    const rows = [
+      open, closed,
+      ...placedFour.map((s) => enroll(s, '4')), ...placedFour.map((s) => seat(open.sectionId, s)),
+      enroll(loneFour, '4'), enroll(closedOnlyFour, '4'), seat(closed.sectionId, closedOnlyFour),
+      ...gradeOne.map((s) => enroll(s, '1')), enroll(randomUUID(), '1', 'withdrawn'),
+    ];
+    for (let i = 0; i < rows.length; i += 25) {
+      await client.send(new BatchWriteCommand({ RequestItems: { [table]: rows.slice(i, i + 25).map(Item => ({ PutRequest: { Item } })) } }));
+    }
+
+    const res = await http().get('/academics/grade-level-rules/unplaced-students').query({ schoolId, academicYearId: year }).expect(200);
+    const byGrade = Object.fromEntries(res.body.grades.map((g: { gradeLevel: string }) => [g.gradeLevel, g]));
+    expect(byGrade['4']).toMatchObject({ enrolledCount: 522, unplacedCount: 2 });
+    expect(byGrade['4'].students.map((s: { studentId: string }) => s.studentId).sort()).toEqual([loneFour, closedOnlyFour].sort());
+    expect(byGrade['1']).toMatchObject({ enrolledCount: 3, unplacedCount: 3 });
+  }, 120_000);
 });

@@ -124,6 +124,10 @@ describe('Course rules wiring (ACAD-2.B02)', () => {
     expect(getModuleProviders(CoursesModule)).toEqual(expect.arrayContaining([GradeLevelRulesService, AcademicAuditService, DynamoDBClientService]));
   });
 
+  it('CoursesModule provides DataScopeService and its deps for the unplaced-students read (ACAD-2.B10)', () => {
+    expect(getModuleProviders(CoursesModule)).toEqual(expect.arrayContaining([DataScopeService, IdentityClientService, DynamoDBClientService]));
+  });
+
   it('CoursesModule provides AcademicAggregatesStaffOnlyGuard for the usage read (ACAD-2.B04)', () => {
     expect(getModuleProviders(CoursesModule)).toContain(AcademicAggregatesStaffOnlyGuard);
   });

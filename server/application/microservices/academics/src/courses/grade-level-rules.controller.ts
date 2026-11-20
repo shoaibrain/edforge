@@ -1,11 +1,16 @@
 import { Body, Controller, Get, Logger, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { Request } from 'express';
-import { setLocalSubjectReplacementSchema, type GradeLevelRulesResponseDto } from '@aibrains/shared-types';
+import {
+  setLocalSubjectReplacementSchema,
+  type GradeLevelRulesResponseDto,
+  type UnplacedStudentsResponseDto,
+} from '@aibrains/shared-types';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
 import { StrictBody } from '../common/dto/strict-body';
-import { GradeLevelRulesQueryDtoZ, SetLocalSubjectReplacementDtoZ } from '../common/dto/zod-dtos';
+import { GradeLevelRulesQueryDtoZ, SetLocalSubjectReplacementDtoZ, UnplacedStudentsQueryDtoZ } from '../common/dto/zod-dtos';
 import { RequestContext } from '../common/entities';
 import { GradeLevelRulesService } from './grade-level-rules.service';
 
@@ -28,6 +33,22 @@ export class GradeLevelRulesController {
   ): Promise<GradeLevelRulesResponseDto> {
     this.logger.log(`GET /academics/grade-level-rules — schoolId=${query.schoolId}`);
     return this.rules.getRules(query.schoolId, this.buildContext(tenant, req));
+  }
+
+  /**
+   * GET /academics/grade-level-rules/unplaced-students?schoolId=xxx&academicYearId=yyy
+   * A staff view of the school's grades, so a staff role at the school is required too.
+   */
+  @Get('unplaced-students')
+  @UseGuards(PermissionGuard, AcademicAggregatesStaffOnlyGuard)
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async getUnplacedStudents(
+    @Query() query: UnplacedStudentsQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<UnplacedStudentsResponseDto> {
+    this.logger.log(`GET /academics/grade-level-rules/unplaced-students — schoolId=${query.schoolId} academicYearId=${query.academicYearId}`);
+    return this.rules.unplacedStudents(query.schoolId, query.academicYearId, this.buildContext(tenant, req));
   }
 
   /** PUT /academics/grade-level-rules/local-subject?schoolId=xxx */
