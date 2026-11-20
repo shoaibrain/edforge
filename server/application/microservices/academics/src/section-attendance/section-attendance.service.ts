@@ -38,7 +38,12 @@ import {
   UpdateSectionAttendanceDto,
   SectionAttendanceResponseDto,
   BulkSectionAttendanceResponseDto,
+  SectionAttendanceRangeResponseDto,
+  sectionAttendanceRangeQuerySchema,
+  SECTION_ATTENDANCE_RANGE_MAX_DAYS,
 } from '@aibrains/shared-types';
+import { decodeKey, queryEveryPage } from '@app/common-utils';
+import { enumerateDatesUTC } from '../attendance/attendance.service';
 import {
   sectionAttendanceEntityToDto,
   createBulkSectionAttendanceResponse,
@@ -436,6 +441,53 @@ export class SectionAttendanceService {
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
     };
+  }
+
+  /**
+   * ACAD-4.B02 (#1252.2): the classroom's records from `from` to `to`, grouped
+   * by date. Only dates with records are listed: which days are school days
+   * is the S7 school-calendar service's to say. Every page of every date is read.
+   */
+  async getSectionAttendanceRange(
+    query: { sectionId?: string; schoolId?: string; from?: string; to?: string },
+    context: RequestContext,
+  ): Promise<SectionAttendanceRangeResponseDto> {
+    const parsed = sectionAttendanceRangeQuerySchema.safeParse(query);
+    if (!parsed.success) {
+      throw new BadRequestException({
+        code: 'SECTION_ATTENDANCE_RANGE_INVALID',
+        message: 'sectionId, schoolId, from and to (YYYY-MM-DD) are required.',
+        meta: { fields: [...new Set(parsed.error.issues.map((i) => i.path.join('.')))] },
+      });
+    }
+    const { sectionId, schoolId, from, to } = parsed.data;
+    const dates = enumerateDatesUTC(from, to);
+    if (dates.length === 0 || dates.length > SECTION_ATTENDANCE_RANGE_MAX_DAYS) {
+      throw new BadRequestException({
+        code: 'SECTION_ATTENDANCE_RANGE_INVALID',
+        message: `from must not be after to, and the range covers at most ${SECTION_ATTENDANCE_RANGE_MAX_DAYS} days.`,
+        meta: { from, to, maxDays: SECTION_ATTENDANCE_RANGE_MAX_DAYS },
+      });
+    }
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    const perDate = await Promise.all(dates.map((date) => queryEveryPage<SectionAttendance>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<SectionAttendance>(
+        client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), `SEC_ATTEND#${sectionId}#`,
+        'begins_with', undefined, undefined, undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    })));
+    const grouped = dates
+      .map((date, i) => ({
+        date,
+        items: perDate[i]
+          .filter((item) => this.dataScopeService.isStudentInScope(scope, item.studentId))
+          .map((item) => sectionAttendanceEntityToDto(item)),
+      }))
+      .filter((d) => d.items.length > 0);
+    this.logger.debug(`getSectionAttendanceRange: sectionId=${sectionId} ${from}..${to} dates=${grouped.length}`);
+    return { sectionId, schoolId, from, to, dates: grouped };
   }
 
   // ============================================================================
