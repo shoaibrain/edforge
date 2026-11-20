@@ -16,12 +16,8 @@ export class AcademicAuditService {
   constructor(private readonly dynamoDBClient: DynamoDBClientService) {}
 
   row(context: RequestContext, event: AcademicAuditEvent, now = new Date()) {
-    // Academics cannot read identity's user rows, so the name is the sign-in identity.
-    const row = academicAuditRow(
-      { tenantId: context.tenantId, userId: context.userId, name: context.email || context.username || undefined },
-      event,
-      now,
-    );
+    // The token carries no display name, and an email does not belong in the row.
+    const row = academicAuditRow({ tenantId: context.tenantId, userId: context.userId }, event, now);
     return {
       ...row,
       gsi1pk: GSIKeyBuilder.schoolScope(context.tenantId, event.schoolId),
@@ -40,7 +36,11 @@ export class AcademicAuditService {
     events: AcademicAuditEvent[],
   ): Promise<'committed' | 'already-recorded'> {
     const table = this.dynamoDBClient.getTableName();
-    const audits = events.map(event => auditPut(table, this.row(context, event)) as TransactItem);
+    // One mutation can record several events; each needs its own deterministic row key.
+    const audits = events.map((event, i) => auditPut(table, this.row(context, {
+      ...event,
+      ...(event.mutationId && { mutationId: `${event.mutationId}#${i}` }),
+    })) as TransactItem);
     try {
       await this.dynamoDBClient.transactWrite(client, [...items, ...audits]);
       return 'committed';

@@ -27,6 +27,7 @@ Consumers on `^0.108.0` must bump: a caret on 0.x does not cross minors.
 
 ### Added (Academics Core S1, ACAD-1.B07)
 - `updateCourseSchema.isActive`: a course PATCH can activate or deactivate the course (#1254.1). The server audits both transitions.
+- `updateAttendanceSchema.expectedVersion`: the school attendance PATCH carries the version it read, so the server can refuse a stale correction with 409 once the body is validated.
 
 ## [0.108.0] — prepared 2026-11-20 (publish is an owner action)
 
