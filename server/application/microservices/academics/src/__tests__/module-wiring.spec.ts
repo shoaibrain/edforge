@@ -47,6 +47,8 @@ import { StandardEquivalencesController } from '../standards/standard-equivalenc
 import { ClassworkAttachmentsService } from '../classwork/classwork-attachments.service';
 import { ClassworkAttachmentsController } from '../classwork/classwork-attachments.controller';
 import { AcademicFileStorageService } from '../common/services/academic-file-storage.service';
+import { StudentDocumentsService } from '../students/student-documents.service';
+import { StudentDocumentsController } from '../students/student-documents.controller';
 import { ExamsModule } from '../exams/exams.module';
 import { ResultsModule } from '../results/results.module';
 import { CoursesModule } from '../courses/courses.module';
@@ -547,6 +549,14 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(providers).toContainEqual(expect.objectContaining({ provide: AcademicFileStorageService }));
       expect(Reflect.getMetadata('controllers', ClassworkModule)).toContain(ClassworkAttachmentsController);
       expect(Reflect.getMetadata('design:paramtypes', ClassworkAttachmentsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicFileStorageService]);
+    });
+
+    it('StudentsModule provides the documents service, its storage and its controller (ACAD-8.B09)', () => {
+      const providers = getModuleProviders(StudentsModule);
+      expect(providers).toContain(StudentDocumentsService);
+      expect(providers).toContainEqual(expect.objectContaining({ provide: AcademicFileStorageService }));
+      expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(StudentDocumentsController);
+      expect(Reflect.getMetadata('design:paramtypes', StudentDocumentsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicFileStorageService]);
     });
 
     it('ClassworkModule and ExamsModule provide the alignment check their services inject (ACAD-8.B05)', () => {

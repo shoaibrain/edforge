@@ -87,6 +87,9 @@ export interface Enrollment extends BaseEntity {
   repeatGradeIndicator?: boolean;
   calendarCode?: string;
   exitWithdrawTypeDescriptor?: string;
+  /** ACAD-8.B09 — the transfer certificate issued on leaving. */
+  transferCertificateNumber?: string;
+  transferCertificateIssueDate?: string;
 
   // Documents
   documentsReceived?: string[];

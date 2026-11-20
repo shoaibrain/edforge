@@ -1,0 +1,58 @@
+/**
+ * ACAD-8.B09 (#1260.5) — a student's documents: the photo, the birth
+ * certificate and the transfer certificate (or another document), stored
+ * privately. A certificate's number is Ed-Fi's
+ * `issuerDocumentIdentificationCode` on the student's identification
+ * document; for a birth certificate it is the birth certificate number.
+ */
+import { z } from 'zod';
+import { isoDateSchema } from '../common';
+import { ATTACHMENT_MAX_BYTES } from './classwork.schema';
+
+export const STUDENT_DOCUMENT_TYPES = ['photo', 'birth_certificate', 'transfer_certificate', 'other'] as const;
+export const studentDocumentTypeSchema = z.enum(STUDENT_DOCUMENT_TYPES);
+export type StudentDocumentType = z.infer<typeof studentDocumentTypeSchema>;
+
+export const STUDENT_DOCUMENT_CONTENT_TYPES = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'] as const;
+
+export const studentDocumentQuerySchema = z.object({ schoolId: z.string().uuid() });
+export type StudentDocumentQueryDto = z.infer<typeof studentDocumentQuerySchema>;
+
+export const addStudentDocumentSchema = z.object({
+  documentType: studentDocumentTypeSchema,
+  fileName: z.string().trim().min(1).max(255),
+  fileType: z.enum(STUDENT_DOCUMENT_CONTENT_TYPES),
+  fileSize: z.number().int().positive().max(ATTACHMENT_MAX_BYTES),
+  issuerDocumentIdentificationCode: z.string().trim().min(1).max(60).optional(),
+  documentTitle: z.string().trim().min(1).max(255).optional(),
+}).refine((v) => v.documentType !== 'photo' || v.fileType.startsWith('image/'), { message: 'A photo is an image', path: ['fileType'] })
+  .refine((v) => v.documentType !== 'photo' || v.issuerDocumentIdentificationCode === undefined, { message: 'A photo has no number', path: ['issuerDocumentIdentificationCode'] });
+export type AddStudentDocumentDto = z.infer<typeof addStudentDocumentSchema>;
+
+export const studentDocumentResponseSchema = z.object({
+  documentId: z.string().uuid(),
+  studentId: z.string().uuid(),
+  schoolId: z.string().uuid(),
+  documentType: studentDocumentTypeSchema,
+  fileName: z.string(),
+  fileType: z.string(),
+  fileSize: z.number().int(),
+  issuerDocumentIdentificationCode: z.string().optional(),
+  documentTitle: z.string().optional(),
+  status: z.enum(['pending', 'ready']),
+  uploadedAt: isoDateSchema,
+  uploadedBy: z.string(),
+  /** Signed for ten minutes on the list. */
+  downloadUrl: z.string().optional(),
+});
+export type StudentDocumentResponseDto = z.infer<typeof studentDocumentResponseSchema>;
+
+export const addStudentDocumentResponseSchema = z.object({
+  document: studentDocumentResponseSchema,
+  uploadUrl: z.string(),
+  uploadExpiresIn: z.number().int(),
+});
+export type AddStudentDocumentResponseDto = z.infer<typeof addStudentDocumentResponseSchema>;
+
+export const studentDocumentListSchema = z.object({ items: z.array(studentDocumentResponseSchema) });
+export type StudentDocumentListDto = z.infer<typeof studentDocumentListSchema>;

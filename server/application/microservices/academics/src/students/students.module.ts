@@ -21,6 +21,9 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
+import { StudentDocumentsController } from './student-documents.controller';
+import { StudentDocumentsService } from './student-documents.service';
+import { AcademicFileStorageService } from '../common/services/academic-file-storage.service';
 import { IemisAuditLogger } from '../common/services/iemis-audit-logger.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { HttpClientModule } from '@app/http-client';
@@ -51,7 +54,7 @@ import { ImportMappingsController } from './import-mappings.controller';
     forwardRef(() => SectionsModule),
     forwardRef(() => GradesModule),
   ],
-  controllers: [StudentsController, StudentTimelineController, GuardianDirectoryController, AdmissionsController, SharedContactsController, ImportMappingsController],
+  controllers: [StudentsController, StudentTimelineController, GuardianDirectoryController, AdmissionsController, SharedContactsController, ImportMappingsController, StudentDocumentsController],
   providers: [
     StudentsService,
     StudentIdService,
@@ -64,6 +67,8 @@ import { ImportMappingsController } from './import-mappings.controller';
     AcademicsEventsService,
     IdentityClientService,
     DataScopeService,
+    StudentDocumentsService,
+    { provide: AcademicFileStorageService, useFactory: () => new AcademicFileStorageService() },
     PermissionGuard,
     StudentWriteSchoolGuard,
     IemisAuditLogger,

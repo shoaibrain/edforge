@@ -113,6 +113,8 @@ import {
   createLearningStandardEquivalenceSchema,
   classworkItemScopeQuerySchema,
   addClassworkAttachmentSchema,
+  studentDocumentQuerySchema,
+  addStudentDocumentSchema,
   updateSharedContactSchema,
   movementsQuerySchema,
   admissionSchema,
@@ -331,6 +333,8 @@ export class StandardsCoverageQueryDtoZ extends createZodDto(standardsCoverageQu
 export class CreateLearningStandardEquivalenceDtoZ extends createZodDto(createLearningStandardEquivalenceSchema) {}
 export class ClassworkItemScopeQueryDtoZ extends createZodDto(classworkItemScopeQuerySchema) {}
 export class AddClassworkAttachmentDtoZ extends createZodDto(addClassworkAttachmentSchema) {}
+export class StudentDocumentQueryDtoZ extends createZodDto(studentDocumentQuerySchema) {}
+export class AddStudentDocumentDtoZ extends createZodDto(addStudentDocumentSchema) {}
 export class GenericStudentImportDtoZ extends createZodDto(genericStudentImportSchema) {}
 export class CreateSiblingDismissalDtoZ extends createZodDto(createSiblingDismissalSchema) {}
 export class FamilySearchQueryDtoZ extends createZodDto(familySearchQuerySchema) {}

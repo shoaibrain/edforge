@@ -477,6 +477,9 @@ export const enrollmentResponseSchema = z.object({
   repeatGradeIndicator: z.boolean().optional(),
   calendarCode: z.string().optional(),
   exitWithdrawTypeDescriptor: z.string().optional(),
+  /** ACAD-8.B09 — the transfer certificate issued on leaving. */
+  transferCertificateNumber: z.string().optional(),
+  transferCertificateIssueDate: dateSchema.optional(),
 
   notes: z.string().optional(),
 
@@ -547,6 +550,17 @@ export type UpdateEnrollmentDto = z.infer<typeof updateEnrollmentSchema>;
 // Withdraw Student Schema
 // ============================================
 
+/**
+ * ACAD-8.B09 (#1262.2) — the transfer certificate (TC) a school issues to a
+ * leaver: its number (unique at the school) and issue date, recorded on the
+ * ending StudentSchoolAssociation.
+ */
+export const transferCertificateSchema = z.object({
+  transferCertificateNumber: z.string().trim().min(1).max(40),
+  issueDate: dateSchema,
+});
+export type TransferCertificateDto = z.infer<typeof transferCertificateSchema>;
+
 export const withdrawStudentSchema = z.object({
   withdrawalDate: dateSchema,
   reason: z.string().max(500),
@@ -554,6 +568,7 @@ export const withdrawStudentSchema = z.object({
   lastDayAttended: dateSchema.optional(),
   exitCode: z.string().max(20).optional(),
   exitWithdrawTypeDescriptor: z.string().min(1, 'Exit type is required for Ed-Fi compliance').max(100),
+  transferCertificate: transferCertificateSchema.optional(),
 });
 
 export type WithdrawStudentDto = z.infer<typeof withdrawStudentSchema>;
@@ -597,6 +612,7 @@ export const transferStudentSchema = z.object({
   notes: z.string().max(2000).optional(),
   newGradeLevel: z.string().max(10).optional(),
   sendRecords: z.boolean().default(true),
+  transferCertificate: transferCertificateSchema.optional(),
 });
 
 export type TransferStudentDto = z.infer<typeof transferStudentSchema>;

@@ -36,6 +36,10 @@ Consumers on `^0.115.0` must bump: a caret on 0.x does not cross minors.
 ### Added (ACAD-8.B08)
 - `schemas/academics/classwork.schema`: optional `scheduledAt` on classwork item create and update (nullable); `classworkAttachmentSchema` gains `kind` (`file` | `link`) and `fileUrl` becomes optional (a file has none; the list signs a `downloadUrl`); `classworkItemScopeQuerySchema`, `ATTACHMENT_CONTENT_TYPES`, `ATTACHMENT_MAX_BYTES`, `CLASSWORK_MAX_ATTACHMENTS`, `addClassworkAttachmentSchema`, `addClassworkAttachmentResponseSchema`, `classworkAttachmentListSchema` for `GET|POST /academics/classwork/:itemId/attachments`, `POST …/:attachmentId/complete` and `DELETE …/:attachmentId`.
 
+### Added (ACAD-8.B09)
+- `schemas/enrollment/enrollment.schema`: `transferCertificateSchema` (`transferCertificateNumber`, `issueDate`), optional `transferCertificate` on `withdrawStudentSchema` and `transferStudentSchema`; the enrollment response carries `transferCertificateNumber` and `transferCertificateIssueDate`.
+- `schemas/academics/student-document.schema` (new): `STUDENT_DOCUMENT_TYPES`, `STUDENT_DOCUMENT_CONTENT_TYPES`, `studentDocumentQuerySchema`, `addStudentDocumentSchema`, `studentDocumentResponseSchema`, `addStudentDocumentResponseSchema`, `studentDocumentListSchema` for `GET|POST /academics/students/:studentId/documents`, `POST …/:documentId/complete` and `DELETE …/:documentId`.
+
 ## [0.115.0] — prepared 2026-11-20 (publish is an owner action)
 
 Consumers on `^0.114.0` must bump: a caret on 0.x does not cross minors.

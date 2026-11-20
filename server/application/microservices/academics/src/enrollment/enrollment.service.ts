@@ -64,6 +64,7 @@ import type { AcademicAuditEvent } from '@app/common-utils';
 import { checkedExitType, exitTypeEntry } from './exit-reasons';
 import { createHash } from 'crypto';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
+import { transferCertificateConflict, transferCertificateWrite } from './transfer-certificate';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -985,6 +986,7 @@ export class EnrollmentService {
 
     const exitType = await checkedExitType('enrollment.withdraw', withdrawDto.exitWithdrawTypeDescriptor, withdrawDto.exitWithdrawTypeDescriptor);
     const table = this.dynamoDBClient.getTableName();
+    const tc = await transferCertificateWrite(table, context.tenantId, schoolId, studentId, withdrawDto.transferCertificate, now);
     // ACAD-5.B11 (ADR-07) — the association's exit, the student's status and
     // the audit row commit together; a concurrent change of the association
     // refuses instead of overwriting it.
@@ -994,7 +996,7 @@ export class EnrollmentService {
           Update: {
             TableName: table,
             Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId) },
-            UpdateExpression: 'SET #status = :status, exitWithdrawDate = :exitWithdrawDate, withdrawalDate = :withdrawalDate, endDate = :endDate, exitWithdrawTypeDescriptor = :exitWithdrawTypeDescriptor, notes = :notes, updatedAt = :updatedAt, updatedBy = :updatedBy',
+            UpdateExpression: `SET #status = :status, exitWithdrawDate = :exitWithdrawDate, withdrawalDate = :withdrawalDate, endDate = :endDate, exitWithdrawTypeDescriptor = :exitWithdrawTypeDescriptor, notes = :notes, updatedAt = :updatedAt, updatedBy = :updatedBy${tc?.set ?? ''}`,
             ConditionExpression: '#status = :current',
             ExpressionAttributeNames: { '#status': 'status' },
             ExpressionAttributeValues: {
@@ -1007,6 +1009,7 @@ export class EnrollmentService {
               ':notes': withdrawalNotes,
               ':updatedAt': now,
               ':updatedBy': context.userId,
+              ...tc?.values,
             },
           },
         },
@@ -1020,15 +1023,17 @@ export class EnrollmentService {
             ExpressionAttributeValues: { ':status': 'withdrawn', ':withdrawalDate': withdrawDto.withdrawalDate, ':updatedAt': now },
           },
         },
+        ...(tc ? [tc.claim] : []),
       ], [exitAuditEvent(schoolId, academicYearId, studentId, 'STUDENT_WITHDRAWN', enrollment, {
-        status: 'withdrawn', exitWithdrawDate: withdrawDto.withdrawalDate, exitWithdrawTypeDescriptor: exitType,
+        status: 'withdrawn', exitWithdrawDate: withdrawDto.withdrawalDate, exitWithdrawTypeDescriptor: exitType, ...tc?.after,
       }, withdrawDto.reason)]);
     } catch (err: unknown) {
-      throw exitConflict(err) ?? err;
+      throw (tc && transferCertificateConflict(err, 2, withdrawDto.transferCertificate?.transferCertificateNumber)) ?? exitConflict(err) ?? err;
     }
     const updatedEnrollment: Enrollment = {
       ...enrollment, status: 'withdrawn', exitWithdrawDate: withdrawDto.withdrawalDate, withdrawalDate: withdrawDto.withdrawalDate,
       endDate: withdrawDto.withdrawalDate, exitWithdrawTypeDescriptor: exitType, notes: withdrawalNotes, updatedAt: now, updatedBy: context.userId,
+      ...tc?.after,
     };
     await this.scheduleAccessExpiry(client, context.tenantId, studentId, schoolId, 'withdrawn', withdrawDto.withdrawalDate);
 
@@ -1155,6 +1160,8 @@ export class EnrollmentService {
       ? await this.transferAccessMoves(client, context.tenantId, studentId, schoolId, transferData.toSchoolId)
       : [];
     const exitType = await checkedExitType('enrollment.transfer', transferDto.exitWithdrawTypeDescriptor, 'Transferred');
+    const tc = await transferCertificateWrite(table, context.tenantId, schoolId, studentId, transferDto.transferCertificate, now);
+    const tcIndex = 3 + accessMoves.length;
     try {
       await this.auditService().commit(client, context, [
         {
@@ -1162,7 +1169,7 @@ export class EnrollmentService {
             TableName: table,
             Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId) },
             UpdateExpression:
-              'SET #status = :status, endDate = :endDate, exitWithdrawDate = :exitWithdrawDate, exitWithdrawTypeDescriptor = :exitWithdrawTypeDescriptor, withdrawalDate = :withdrawalDate, notes = :notes, updatedAt = :updatedAt, updatedBy = :updatedBy',
+              `SET #status = :status, endDate = :endDate, exitWithdrawDate = :exitWithdrawDate, exitWithdrawTypeDescriptor = :exitWithdrawTypeDescriptor, withdrawalDate = :withdrawalDate, notes = :notes, updatedAt = :updatedAt, updatedBy = :updatedBy${tc?.set ?? ''}`,
             ConditionExpression: '#status = :current',
             ExpressionAttributeNames: { '#status': 'status' },
             ExpressionAttributeValues: {
@@ -1175,6 +1182,7 @@ export class EnrollmentService {
               ':notes': `Transferred to school ${transferData.toSchoolId}. Reason: ${transferData.reason || 'N/A'}`,
               ':updatedAt': now,
               ':updatedBy': context.userId,
+              ...tc?.values,
             },
           },
         },
@@ -1196,10 +1204,13 @@ export class EnrollmentService {
           },
         },
         ...accessMoves,
+        ...(tc ? [tc.claim] : []),
       ], [exitAuditEvent(schoolId, academicYearId, studentId, 'STUDENT_TRANSFERRED_OUT', currentEnrollment, {
-        status: 'transferred', exitWithdrawDate: transferData.effectiveDate, exitWithdrawTypeDescriptor: exitType, toSchoolId: transferData.toSchoolId,
+        status: 'transferred', exitWithdrawDate: transferData.effectiveDate, exitWithdrawTypeDescriptor: exitType, toSchoolId: transferData.toSchoolId, ...tc?.after,
       }, transferData.reason)]);
     } catch (err: unknown) {
+      const taken = tc && transferCertificateConflict(err, tcIndex, transferDto.transferCertificate?.transferCertificateNumber);
+      if (taken) throw taken;
       const cancelled = err as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
       if (cancelled?.name === 'TransactionCanceledException') {
         const failed = (i: number) => cancelled.CancellationReasons?.[i]?.Code === 'ConditionalCheckFailed';
