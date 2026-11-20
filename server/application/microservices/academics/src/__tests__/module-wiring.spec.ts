@@ -41,6 +41,7 @@ import { StandardsImportController } from '../standards/standards-import.control
 import { CourseStandardsMigrationService } from '../standards/course-standards-migration.service';
 import { CourseStandardsMigrationController } from '../standards/course-standards-migration.controller';
 import { StandardAlignmentService } from '../standards/standard-alignment.service';
+import { StandardsCoverageService } from '../standards/standards-coverage.service';
 import { ExamsModule } from '../exams/exams.module';
 import { ResultsModule } from '../results/results.module';
 import { CoursesModule } from '../courses/courses.module';
@@ -521,6 +522,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(Reflect.getMetadata('design:paramtypes', StandardAlignmentService)).toEqual([DynamoDBClientService]);
       expect(getModuleProviders(CoursesModule)).toContain(StandardAlignmentService);
       expect(Reflect.getMetadata('design:paramtypes', CoursesService)).toContain(StandardAlignmentService);
+    });
+
+    it('provides StandardsCoverageService and the staff-only guard the coverage route uses (ACAD-8.B06)', () => {
+      expect(getModuleProviders(StandardsModule)).toEqual(expect.arrayContaining([StandardsCoverageService, AcademicAggregatesStaffOnlyGuard, IdentityClientService]));
+      expect(Reflect.getMetadata('design:paramtypes', StandardsCoverageService)).toEqual([DynamoDBClientService, LearningStandardsService]);
+      expect(Reflect.getMetadata('design:paramtypes', LearningStandardsController)).toEqual([LearningStandardsService, StandardsCoverageService]);
     });
 
     it('ClassworkModule and ExamsModule provide the alignment check their services inject (ACAD-8.B05)', () => {

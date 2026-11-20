@@ -204,3 +204,36 @@ export const courseStandardsMigrationResponseSchema = z.object({
   })),
 });
 export type CourseStandardsMigrationResponseDto = z.infer<typeof courseStandardsMigrationResponseSchema>;
+
+/**
+ * ACAD-8.B06 (#1255.6) — standards coverage for a school year, per course and
+ * grade. An outcome is a standard with no child. "Aligned" (the plan) is the
+ * outcomes under the course's learningStandardIds that apply to the grade
+ * (no grade levels, or the grade among them); "assessed" (the evidence) is
+ * the aligned outcomes named by at least one published classwork item of the
+ * course's sections in the year or one of its exam papers in the year.
+ */
+export const standardsCoverageQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  academicYearId: z.string().uuid(),
+  courseId: z.string().uuid().optional(),
+  gradeLevel: z.string().min(1).max(20).optional(),
+});
+export type StandardsCoverageQueryDto = z.infer<typeof standardsCoverageQuerySchema>;
+
+export const standardsCoverageResponseSchema = z.object({
+  schoolId: z.string().uuid(),
+  academicYearId: z.string().uuid(),
+  courses: z.array(z.object({
+    courseId: z.string().uuid(),
+    courseCode: z.string(),
+    courseName: z.string(),
+    gradeLevel: z.string(),
+    aligned: z.number().int().min(0),
+    assessed: z.number().int().min(0),
+    alignedOutcomeIds: z.array(z.string().uuid()),
+    assessedOutcomeIds: z.array(z.string().uuid()),
+    evidence: z.object({ classworkItems: z.number().int().min(0), examPapers: z.number().int().min(0) }),
+  })),
+});
+export type StandardsCoverageResponseDto = z.infer<typeof standardsCoverageResponseSchema>;
