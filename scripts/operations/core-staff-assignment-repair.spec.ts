@@ -79,6 +79,12 @@ describe('planRepair (CORE-13.B04)', () => {
     const r = row('A', { isPrimary: true });
     expect(planRepair(T, { staff: { staffId: 's1', primarySchoolId: 'A', schoolAssignments: [emb('A', { isPrimary: true })] }, rows: [r], markerAssignmentId: r.id }, NOW).actions).toEqual([]);
   });
+
+  it('a copy read back from DynamoDB (keys sorted) still agrees (CORE-DEPLOY-11)', () => {
+    const r = row('A', { isPrimary: true });
+    const stored = Object.fromEntries(Object.entries(emb('A', { isPrimary: true })).sort(([x], [y]) => x.localeCompare(y)));
+    expect(planRepair(T, { staff: { staffId: 's1', primarySchoolId: 'A', schoolAssignments: [stored as ReturnType<typeof emb>] }, rows: [r], markerAssignmentId: r.id }, NOW).actions).toEqual([]);
+  });
 });
 
 describe('runRepair (CORE-13.B04)', () => {
