@@ -738,7 +738,7 @@ export class StudentsService {
         );
         if (s && (!linkedTerm || rosterMatchesSearch(s, linkedTerm, { phones: false }))) linked.push(s);
       }
-      if (filters?.sort) linked.sort(compareStudents(filters.sort));
+      if (filters?.sort) linked.sort(compareStudents(filters.sort, await this.schoolGradeOrder(filters.sort, schoolId, context)));
       const offset = decodeOffset(lastEvaluatedKey, 'scopeOffset');
       const items = linked.slice(offset, offset + pageLimit);
       const next = offset + items.length;
@@ -848,6 +848,24 @@ export class StudentsService {
   }
 
   /**
+   * The school's own grade codes in its order, for `sort=grade`. Without
+   * them (identity unavailable, or a school that lists none) the sort falls
+   * back to the platform grade order.
+   */
+  private async schoolGradeOrder(sort: StudentListSort, schoolId: string, context: RequestContext): Promise<string[]> {
+    if (sort !== 'grade') return [];
+    try {
+      const school = await this.identityClient.getSchool(schoolId, {
+        tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role, userName: context.username,
+      });
+      return school.enabledGradeLevels ?? [];
+    } catch (err) {
+      this.logger.warn(`schoolGradeOrder: school grades unavailable, platform grade order used: ${(err as Error).message}`);
+      return [];
+    }
+  }
+
+  /**
    * ACAD-5.B01 — the filtered, scoped roster read to the end, ordered when a
    * sort is asked for (index order otherwise), then paged by offset. The
    * cursor names the query it belongs to, so it cannot resume another one.
@@ -886,7 +904,7 @@ export class StudentsService {
       matched.push(...result.items.filter(opts.match));
       startKey = decodeKey(result.lastEvaluatedKey);
     } while (startKey);
-    if (sort) matched.sort(compareStudents(sort));
+    if (sort) matched.sort(compareStudents(sort, await this.schoolGradeOrder(sort, schoolId, context)));
 
     const items = matched.slice(offset, offset + opts.limit);
     const next = offset + items.length;
