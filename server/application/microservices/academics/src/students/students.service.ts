@@ -1794,7 +1794,9 @@ export class StudentsService {
     } catch (err) {
       const errMessage = (err as Error)?.message ?? 'Unknown error';
       const partial = result ? genericJobCounts(result) : { studentsCreated: 0, studentsEnrolled: 0, failed: 0, skipped: 0, findings: [], duplicates: [] };
-      await this.iemisImportJobsService.markFailed(jobId, errMessage, { ...partial, durationMs: Date.now() - startMs }, jobCtx).catch((markErr) => {
+      const fail = (outcome: typeof partial) => this.iemisImportJobsService.markFailed(jobId, errMessage, { ...outcome, durationMs: Date.now() - startMs }, jobCtx);
+      // Whatever the row outcomes do to the write, the job must not stay `running`.
+      await fail(partial).catch(() => fail({ ...partial, rowOutcomes: undefined })).catch((markErr) => {
         this.logger.error(`markFailed itself failed for jobId=${jobId} — original error: ${errMessage} — markFailed error: ${(markErr as Error).message}`);
       });
     }
