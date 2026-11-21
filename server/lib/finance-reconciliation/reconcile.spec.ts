@@ -497,6 +497,33 @@ describe('reconcile — ADJUSTMENTS_VS_CREDITED', () => {
   });
 });
 
+describe('reconcile — COUNTER_DISCOUNT_LINES (#1484)', () => {
+  const discounted = (grandTotal: number, counterDiscounts: unknown[] | undefined) =>
+    reconcile(
+      [account({ balance: grandTotal })],
+      [invoice({ grandTotal, amountDue: grandTotal, counterDiscounts, lineItems: [{ total: 3000 }, { total: 600 }] })],
+      [entry('invoice', 4100, 0, 'inv-1'), entry('discount', grandTotal - 4100, 0, 'pay-1')],
+    );
+
+  it('is clean when the header follows the lines', () => {
+    expect(checks(discounted(3600, [{ paymentId: 'pay-1' }]))).not.toContain('COUNTER_DISCOUNT_LINES');
+  });
+
+  it('names an invoice whose header and lines disagree', () => {
+    expect(discounted(3700, [{ paymentId: 'pay-1' }]).filter((x) => x.check === 'COUNTER_DISCOUNT_LINES')).toEqual([
+      expect.objectContaining({ invoiceId: 'inv-1', expected: 3600, actual: 3700 }),
+    ]);
+  });
+
+  it('allows for a difference the invoice carried before its first discount', () => {
+    expect(checks(discounted(3700, [{ headerDrift: 100 }]))).not.toContain('COUNTER_DISCOUNT_LINES');
+  });
+
+  it('does not check a row never discounted at payment', () => {
+    expect(checks(discounted(3700, undefined))).not.toContain('COUNTER_DISCOUNT_LINES');
+  });
+});
+
 describe('reconcile — OPENING_LEGS_VS_COUNTER', () => {
   const pay = (over: Partial<PaymentRow>): PaymentRow => ({
     tenantId: T,

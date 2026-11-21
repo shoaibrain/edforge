@@ -67,6 +67,27 @@ export interface InvoiceLineItemData {
   discountRuleId?: string;
 }
 
+export interface CounterDiscountEntry {
+  paymentId: string;
+  lineItemId: string;
+  /** Added to the line's `discount` (before tax). */
+  discount: number;
+  /** Change to the line's `taxAmount` (0 or negative). */
+  tax: number;
+  /** Change to the line's `total` (negative): what came off the invoice. */
+  total: number;
+  reason: string;
+  grantedBy: string;
+  at: string;
+  /**
+   * `grandTotal − Σ line totals` the invoice already carried, when not 0.
+   * Discounts move both together, so reconcile allows for it.
+   */
+  headerDrift?: number;
+  /** The invoice's status when the discount was given; a void of a discount-only entry restores `overdue`. */
+  statusBefore?: string;
+}
+
 export interface TaxSummaryItem {
   taxType: string;
   taxableAmount: number;
@@ -210,6 +231,12 @@ export interface InvoiceEntity extends BaseEntity {
   statusHistory?: StatusHistoryEntry[];
   /** FIN-5.5 — every lowering of the charge, oldest first; Σ amount = `amountCredited`. */
   adjustments?: InvoiceAdjustment[];
+  /**
+   * #1484 — fee-line discounts given while a payment was taken, oldest
+   * first. Each records what it changed on its line, so voiding the payment
+   * takes exactly that back off.
+   */
+  counterDiscounts?: CounterDiscountEntry[];
 
   // GSI keys
   gsi1pk: string;
