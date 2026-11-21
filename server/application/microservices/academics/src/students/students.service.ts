@@ -1808,7 +1808,16 @@ export class StudentsService {
     const jobCtx = { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken };
     let result: GenericImportResultDto | undefined;
     try {
-      await this.iemisImportJobsService.markRunning(jobId, jobCtx);
+      try {
+        await this.iemisImportJobsService.markRunning(jobId, jobCtx);
+      } catch (err) {
+        // Another delivery claimed the job: it is that run's to finish, not this one's to fail.
+        if ((err as { name?: string })?.name === 'ConditionalCheckFailedException') {
+          this.logger.warn(`executeGenericImportAsync: jobId=${jobId} already claimed; this delivery is dropped`);
+          return;
+        }
+        throw err;
+      }
       result = await this.runGenericImport(rows, schoolId, context, { enrollInAcademicYearId });
       await this.iemisImportJobsService.markCompleted(jobId, { ...genericJobCounts(result), durationMs: Date.now() - startMs }, jobCtx);
     } catch (err) {
