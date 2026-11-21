@@ -473,9 +473,10 @@ export class SectionEnrollmentService {
   }
 
   /** A section association's last day: today by default, never before it began nor more than a day ahead. */
-  resolveEndDate(enrollment: Pick<SectionEnrollment, 'enrolledAt'>, endDate: string | undefined, now = new Date()): string {
+  resolveEndDate(enrollment: Pick<SectionEnrollment, 'enrolledAt' | 'beginDate'>, endDate: string | undefined, now = new Date()): string {
     const date = endDate ?? todayIso(now);
-    const began = enrollment.enrolledAt?.slice(0, 10);
+    // A back-dated move begins the association before the row was written.
+    const began = (enrollment.beginDate ?? enrollment.enrolledAt)?.slice(0, 10);
     const ahead = effectiveDateIssue(date, now).length > 0;
     if (ahead || (began && date < began)) {
       throw new BadRequestException({
