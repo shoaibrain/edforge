@@ -690,7 +690,9 @@ export class SectionAttendanceService {
         schoolId,
         action: 'SECTION_ATTENDANCE_CLEARED',
         target: { type: 'StudentSectionAttendanceEvent', id: key },
+        // The whole deleted record, without its table and index keys, so the audit row can restore it.
         before: {
+          ...Object.fromEntries(Object.entries(existing).filter(([k]) => k !== 'tenantId' && k !== 'entityKey' && !/^gsi\d+(pk|sk)$/.test(k))),
           sectionId, studentId, date, status: existing.status,
           ...(existing.reason && { excuseReason: existing.reason }),
           ...(existing.note && { notes: existing.note }),
