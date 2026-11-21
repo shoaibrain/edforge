@@ -2,6 +2,8 @@
  * ACAD-3.B10 (#1265.1, ADR-06): one rule for a closed classroom, called by
  * every enroll, section-attendance, grade, classwork and classroom-edit write.
  * Each write path is driven against a closed classroom under each flag mode.
+ * The single finalize and a record naming no classroom are locked by the
+ * grade's own classroom (ACAD-REVIEW-22).
  */
 import { SECTION_OPEN, assertSectionOpen, sectionWriteBlock } from './section-state';
 import { ClassworkService } from '../classwork/classwork.service';
@@ -10,7 +12,7 @@ import { GradesService } from '../grades/grades.service';
 import { SectionEnrollmentService } from '../sections/section-enrollment.service';
 import { SectionsService } from '../sections/sections.service';
 import { AcademicAuditService } from './services/academic-audit.service';
-import type { RequestContext } from './entities/base.entity';
+import { EntityKeyBuilder, type RequestContext } from './entities/base.entity';
 
 const TENANT = 'tenant-1';
 const SCHOOL = 'school-1';
@@ -85,6 +87,14 @@ const WRITES: Array<[string, (s: Services, sectionId: string) => Promise<unknown
   ['grades.record', (s, id) => s.grades.recordAssignmentGrade({ ...grade, sectionId: id, assignment: { assignmentId: 'a1', assignmentName: 'Quiz', assignmentType: 'quiz', possiblePoints: 10, earnedPoints: 5 } } as never, ctx)],
   ['grades.recordBulk', (s, id) => s.grades.recordBulkGrades({ ...grade, sectionId: id, assignment: { assignmentName: 'Quiz', assignmentType: 'quiz', possiblePoints: 10 }, grades: [{ studentId: STUDENT, earnedPoints: 5 }] } as never, ctx)],
   ['grades.finalizeBulk', (s, id) => s.grades.bulkFinalizeGrades(id, 'term-1', SCHOOL, ctx)],
+  ['grades.finalize', (s, id) => {
+    s.table.rows[EntityKeyBuilder.grade(STUDENT, 'course-1', 'term-1')] = { ...grade, sectionId: id, isFinal: false, version: 1 };
+    return s.grades.finalizeGrade(STUDENT, 'course-1', 'term-1', ctx);
+  }],
+  ['grades.record naming no classroom (the grade\'s classroom)', (s, id) => {
+    s.table.rows[EntityKeyBuilder.grade(STUDENT, 'course-1', 'term-1')] = { ...grade, sectionId: id, isFinal: false, assignments: [], version: 1 };
+    return s.grades.recordAssignmentGrade({ ...grade, assignment: { assignmentId: 'a1', assignmentName: 'Quiz', assignmentType: 'quiz', possiblePoints: 10, earnedPoints: 5 } } as never, ctx);
+  }],
   ['sections.enroll', (s, id) => s.enrollment.enrollStudent(id, SCHOOL, 'student-2', ctx)],
   ['sections.enrollBatch', (s, id) => s.enrollment.enrollStudents(id, SCHOOL, ['student-2'], ctx)],
   ['sections.drop', (s, id) => s.enrollment.dropStudent(id, SCHOOL, STUDENT, ctx)],
