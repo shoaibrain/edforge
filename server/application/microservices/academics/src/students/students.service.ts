@@ -477,15 +477,21 @@ export class StudentsService {
     });
     const table = this.dynamoDBClient.getTableName();
     const now = new Date().toISOString();
-    const mark = (entityKey: string, condition: string) => ({
-      Update: {
-        TableName: table,
-        Key: { tenantId: context.tenantId, entityKey },
-        UpdateExpression: dto.isTestRecord ? 'SET isTestRecord = :true, updatedAt = :now' : 'REMOVE isTestRecord SET updatedAt = :now',
-        ConditionExpression: condition,
-        ExpressionAttributeValues: { ':now': now, ...(dto.isTestRecord && { ':true': true }), ...(condition.includes(':v') && { ':v': student.version ?? 0 }) },
-      },
-    });
+    const mark = (entityKey: string, condition: string) => {
+      const versioned = condition.includes(':v');
+      const set = `updatedAt = :now${versioned ? ', version = if_not_exists(version, :zero) + :inc' : ''}`;
+      return {
+        Update: {
+          TableName: table,
+          Key: { tenantId: context.tenantId, entityKey },
+          UpdateExpression: dto.isTestRecord ? `SET isTestRecord = :true, ${set}` : `REMOVE isTestRecord SET ${set}`,
+          ConditionExpression: condition,
+          ExpressionAttributeValues: {
+            ':now': now, ...(dto.isTestRecord && { ':true': true }), ...(versioned && { ':v': student.version ?? 0, ':zero': 0, ':inc': 1 }),
+          },
+        },
+      };
+    };
     try {
       await this.academicAudit().commit(client, context, [
         mark(EntityKeyBuilder.student(studentId), '(attribute_not_exists(version) OR version = :v)'),
