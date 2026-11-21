@@ -47,6 +47,8 @@ interface GuardRequest {
   query?: Record<string, unknown>;
   body?: Record<string, unknown>;
   headers?: { authorization?: string };
+  /** Set when the section-staff grant let the request through (ACAD-4.B01). */
+  sectionStaffGrant?: string;
 }
 
 const PERMISSION_CACHE_TTL_MS = parseInt(process.env.PERMISSION_CACHE_TTL_MS || '300000', 10); // 5 min default
@@ -197,7 +199,7 @@ export class PermissionGuard implements CanActivate {
     };
     const ids = { schoolId: pick('schoolId'), sectionId: pick('sectionId'), courseId: pick('courseId') };
     if (ids.schoolId === null || ids.sectionId === null || ids.courseId === null) return false;
-    return this.sectionStaff.grants(
+    const granted = await this.sectionStaff.grants(
       {
         tenantId: user.tenantId,
         userId: user.userId,
@@ -208,6 +210,9 @@ export class PermissionGuard implements CanActivate {
       },
       { schoolId, sectionId: ids.sectionId, courseId: ids.courseId, route: `${context.getClass().name}.${context.getHandler().name}` },
     );
+    // The services bind a granted write to the classroom's own students.
+    if (granted) request.sectionStaffGrant = ids.sectionId;
+    return granted;
   }
 
   /** Cache a permission decision with LRU eviction */

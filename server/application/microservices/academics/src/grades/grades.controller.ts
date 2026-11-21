@@ -286,6 +286,7 @@ export class GradesController {
       role: tenant.globalRole,
       jwtToken: req.headers.authorization?.replace('Bearer ', '') || '',
       username: tenant.username,
+      sectionStaffGrant: (req as Request & { sectionStaffGrant?: string }).sectionStaffGrant,
     };
   }
 }

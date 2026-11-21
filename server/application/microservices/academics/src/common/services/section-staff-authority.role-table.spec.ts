@@ -15,7 +15,8 @@ import { GradesController } from '../../grades/grades.controller';
 import { GradesService } from '../../grades/grades.service';
 import { SectionAttendanceController } from '../../section-attendance/section-attendance.controller';
 import { SectionAttendanceService } from '../../section-attendance/section-attendance.service';
-import { GSIKeyBuilder } from '../entities/base.entity';
+import { EntityKeyBuilder, GSIKeyBuilder } from '../entities/base.entity';
+import { sectionEnrollmentKey } from '../entities/section-enrollment.entity';
 
 const OWN = '22222222-0000-4000-8000-000000000001';
 const LEGACY = '22222222-0000-4000-8000-000000000002';
@@ -25,6 +26,8 @@ const OTHER = '22222222-0000-4000-8000-000000000005';
 const COURSE = '33333333-0000-4000-8000-000000000001';
 const ITEM = '44444444-0000-4000-8000-000000000001';
 const STUDENT = 'student-1';
+/** Enrolled only in OTHER, the classroom next door. */
+const NEIGHBOUR = 'student-2';
 
 const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
 
@@ -75,6 +78,9 @@ class AcademicsTable {
       tenantId: TENANT, entityKey: `SEC_ENROLL#${sectionId}#${STUDENT}`, studentId: STUDENT, sectionId, isActive: true,
       gsi1pk: GSIKeyBuilder.schoolScope(TENANT, SCHOOL), gsi1sk: `SEC_ENROLL#${sectionId}#${STUDENT}`,
     })),
+    ...[[OWN, STUDENT], [LEGACY, STUDENT], [OTHER, STUDENT], [OTHER, NEIGHBOUR]].map(([sectionId, studentId]) => ({
+      tenantId: TENANT, entityKey: sectionEnrollmentKey(SCHOOL, sectionId, studentId), studentId, sectionId, schoolId: SCHOOL, isActive: true,
+    })),
     ...[OWN, OTHER].map((sectionId) => ({
       tenantId: TENANT, entityKey: `CLASSWORK#${SCHOOL}#${sectionId}#${ITEM}`, itemId: ITEM, sectionId, schoolId: SCHOOL,
       title: 'Old', type: 'assignment', status: 'draft', version: 1,
@@ -93,7 +99,9 @@ class AcademicsTable {
       && (values[':isActive'] === undefined || r.isActive === values[':isActive']));
     return { items, hasMore: false };
   }
-  async batchGetItems() { return []; }
+  async batchGetItems(_c: unknown, keys: Array<{ tenantId: string; entityKey: string }>) {
+    return keys.map((k) => this.rows.find((r) => r.tenantId === k.tenantId && r.entityKey === k.entityKey)).filter(Boolean);
+  }
   async putItem() { this.writes++; }
   async updateItem(_c: unknown, tenantId: string, entityKey: string) {
     this.writes++;
@@ -113,21 +121,26 @@ function build(flags: Record<string, string>) {
   });
   jest.spyOn(h.identityClient, 'getOwnStaffId').mockImplementation(async (userId: unknown) => ({ staffId: STAFF_ID[userId as string], failed: false }));
   const dataScope = new DataScopeService(h.identityClient, table as never);
+  const audit = { put: () => table.putItem(), update: () => table.updateItem({}, '', '') };
   return {
     h,
     table,
     classwork: new ClassworkController(new ClassworkService(table as never, noop as never, dataScope, { check: async () => undefined } as never)),
-    grades: new GradesController(new GradesService(table as never, noop as never, { getDefaultPolicyEntity: async () => null } as never, dataScope, {} as never)),
+    grades: new GradesController(new GradesService(table as never, noop as never, { getDefaultPolicyEntity: async () => null } as never, dataScope, audit as never)),
     attendance: new SectionAttendanceController(new SectionAttendanceService(table as never, noop as never, h.identityClient, dataScope, noop as never, {} as never)),
   };
 }
 
 type Routes = ReturnType<typeof build>;
 const createItem = (sectionId: string) => ({ sectionId, schoolId: SCHOOL, type: 'assignment', title: 'Fractions', status: 'draft' });
-const bulkMarks = (sectionId: string, courseId = COURSE) => ({
+const bulkMarks = (sectionId: string, courseId = COURSE, studentId = STUDENT) => ({
   schoolId: SCHOOL, sectionId, courseId, courseName: 'Maths', termId: 'term-1', academicYearId: 'year-1', teacherId: 'staff-teacher',
   assignment: { assignmentId: ITEM, assignmentName: 'Quiz', assignmentType: 'quiz', possiblePoints: 10 },
-  grades: [{ studentId: STUDENT, earnedPoints: 7 }],
+  grades: [{ studentId, earnedPoints: 7 }],
+});
+const oneMark = (sectionId: string, studentId = STUDENT) => ({
+  schoolId: SCHOOL, sectionId, courseId: COURSE, courseName: 'Maths', termId: 'term-1', academicYearId: 'year-1', teacherId: 'staff-teacher', studentId,
+  assignment: { assignmentId: ITEM, assignmentName: 'Quiz', assignmentType: 'quiz', possiblePoints: 10, earnedPoints: 7 },
 });
 const bulkAttendance = (sectionId: string) => ({ date: day(0), schoolId: SCHOOL, sectionId, records: [{ studentId: STUDENT, status: 'present' }] });
 
@@ -143,6 +156,10 @@ const ROUTES = {
   'bulk marks (grades:create)': (r: Routes, sectionId: string) => [
     { controller: GradesController, handler: GradesController.prototype.recordBulkGrades, body: bulkMarks(sectionId) },
     (t: any, req: any) => r.grades.recordBulkGrades(bulkMarks(sectionId) as never, t, req),
+  ] as const,
+  'record a mark (grades:create)': (r: Routes, sectionId: string) => [
+    { controller: GradesController, handler: GradesController.prototype.recordGrade, body: oneMark(sectionId) },
+    (t: any, req: any) => r.grades.recordGrade(oneMark(sectionId) as never, t, req),
   ] as const,
   'bulk section attendance (attendance:create)': (r: Routes, sectionId: string) => [
     { controller: SectionAttendanceController, handler: SectionAttendanceController.prototype.recordBulkSectionAttendance, body: bulkAttendance(sectionId) },
@@ -174,6 +191,7 @@ const OFF: Record<RouteName, Persona[]> = {
   'classwork create (scheduling:create)': ['TenantAdmin', 'Principal'],
   'classwork edit (scheduling:edit)': ['TenantAdmin', 'Principal', 'VicePrincipal'],
   'bulk marks (grades:create)': ['TenantAdmin', 'Principal'],
+  'record a mark (grades:create)': ['TenantAdmin', 'Principal'],
   'bulk section attendance (attendance:create)': ['TenantAdmin', 'Principal', 'VicePrincipal', 'Teacher'],
 };
 /** Staff on the classroom today: the teacher of record, an assistant (VicePrincipal) and a support teacher (Staff role). */
@@ -231,6 +249,43 @@ describe('section-staff write authority (ACAD-4.B01)', () => {
     const result = await one({ acadSectionStaffWrite: 'enforce' }, 'Teacher', 'bulk marks (grades:create)', OWN,
       bulkMarks(OWN, '33333333-0000-4000-8000-000000000009'));
     expect(result).toEqual({ allowed: false, status: 403 });
+  });
+
+  describe('a granted mark reaches only the classroom\'s own students (ACAD-REVIEW-33)', () => {
+    const flags = { acadSectionStaffWrite: 'enforce' };
+    const marks = (r: Routes, studentId: string) => ({
+      bulk: [
+        { controller: GradesController, handler: GradesController.prototype.recordBulkGrades, body: bulkMarks(OWN, COURSE, studentId) },
+        (t: any, req: any) => r.grades.recordBulkGrades(bulkMarks(OWN, COURSE, studentId) as never, t, req),
+      ],
+      one: [
+        { controller: GradesController, handler: GradesController.prototype.recordGrade, body: oneMark(OWN, studentId) },
+        (t: any, req: any) => r.grades.recordGrade(oneMark(OWN, studentId) as never, t, req),
+      ],
+    } as const);
+
+    it.each(['bulk', 'one'] as const)('%s: an assistant (VicePrincipal) on OWN marking a student enrolled only in OTHER is refused, nothing written', async (kind) => {
+      const r = build(flags);
+      const [spec, invoke] = marks(r, NEIGHBOUR)[kind];
+      expect(await r.h.call(await r.h.persona('VicePrincipal'), spec as never, invoke as never))
+        .toEqual({ allowed: false, status: 403, code: 'SECTION_STUDENT_NOT_ENROLLED' });
+      expect(r.table.writes).toBe(0);
+    });
+
+    it('a Principal (grades:create by role) is not bound by the grant rule', async () => {
+      const r = build(flags);
+      const [spec, invoke] = marks(r, NEIGHBOUR).one;
+      expect(await r.h.call(await r.h.persona('Principal'), spec as never, invoke as never)).toEqual({ allowed: true });
+    });
+
+    it('an existing grade of another classroom is not re-marked through the grant', async () => {
+      const r = build(flags);
+      r.table.rows.push({ tenantId: TENANT, entityKey: EntityKeyBuilder.grade(STUDENT, COURSE, 'term-1'), studentId: STUDENT, courseId: COURSE, termId: 'term-1', schoolId: SCHOOL, sectionId: OTHER, assignments: [], version: 1 });
+      const [spec, invoke] = marks(r, STUDENT).one;
+      expect(await r.h.call(await r.h.persona('VicePrincipal'), spec as never, invoke as never))
+        .toEqual({ allowed: false, status: 403, code: 'GRADE_OTHER_SECTION' });
+      expect(r.table.writes).toBe(0);
+    });
   });
 
   it('enforce: a request that names two classrooms is refused', async () => {
