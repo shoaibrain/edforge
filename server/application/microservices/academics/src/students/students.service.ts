@@ -1893,11 +1893,14 @@ export class StudentsService {
    * own transaction). A refused or failed re-enroll turns the row into a fix
    * with the reason. Returns how many were re-enrolled.
    */
-  private async reEnrollImportRows(rows: Array<{ outcome: string; studentId?: string; reEnrollGrade?: string; reasons: Array<{ code: string; field?: string; message: string }> }>, schoolId: string, year: AcademicYearResponse, context: RequestContext): Promise<number> {
+  private async reEnrollImportRows(rows: Array<{ outcome: string; studentId?: string; reEnrollGrade?: string; emisStudentId?: string; reasons: Array<{ code: string; field?: string; message: string }> }>, schoolId: string, year: AcademicYearResponse, context: RequestContext): Promise<number> {
     let done = 0;
     for (const r of rows) {
       try {
-        await this.enrollmentService.reEnrollStudent(schoolId, year.yearId, r.studentId!, { gradeLevel: r.reEnrollGrade!, entryDate: this.importEntryDate(year), enrollmentType: 'returning' }, context);
+        await this.enrollmentService.reEnrollStudent(
+          schoolId, year.yearId, r.studentId!, { gradeLevel: r.reEnrollGrade!, entryDate: this.importEntryDate(year), enrollmentType: 'returning' }, context,
+          r.emisStudentId ? { emisStudentId: r.emisStudentId } : {},
+        );
         done++;
       } catch (err) {
         r.outcome = 'fix';
@@ -1946,6 +1949,8 @@ export class StudentsService {
       const back = returningMatch(high);
       if (back === 'ambiguous') {
         findings.push({ row: t.row, field: 'match', level: 'warn', message: 'The row matches more than one record, one of them a student who left; not imported: re-enroll or admit them one by one' });
+      } else if (back && t.emisStudentId && high[0].student.emisStudentId && high[0].student.emisStudentId !== t.emisStudentId) {
+        findings.push({ row: t.row, field: 'match', level: 'warn', message: 'The row matches a student who left by name and birthday, but their EMIS id is another one; not imported: check whether it is the same child' });
       } else if (back) {
         returning.push({ row: t.row, ...(t.emisStudentId && { emisStudentId: t.emisStudentId }), existingStudentId: back.studentId, t });
       } else {
@@ -2285,7 +2290,7 @@ export class StudentsService {
           findings.push({ row: r.row, field: 'reEnroll', level: 'warn', message: 'A student who left: choose the academic year to re-enroll them into' });
           continue;
         }
-        const attempt = { outcome: 'update', studentId: r.existingStudentId, reEnrollGrade: r.t.dto!.currentGradeLevel, reasons: [] as Array<{ code: string; field?: string; message: string }> };
+        const attempt = { outcome: 'update', studentId: r.existingStudentId, reEnrollGrade: r.t.dto!.currentGradeLevel, emisStudentId: r.emisStudentId, reasons: [] as Array<{ code: string; field?: string; message: string }> };
         if (await this.reEnrollImportRows([attempt], schoolId, preValidatedYear, context)) {
           studentsEnrolled++;
           findings.push({ row: r.row, field: 'reEnroll', level: 'warn', message: 'A student who left: the existing record was re-enrolled' });

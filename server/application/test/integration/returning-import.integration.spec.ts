@@ -139,4 +139,33 @@ describe('returning students on import (DynamoDB Local, ACAD-6.B07)', () => {
     expect(await get(EntityKeyBuilder.student(registerLeaverId))).toMatchObject({ status: 'active' });
     expect(await get(EntityKeyBuilder.enrollment(schoolId, year, registerLeaverId))).toMatchObject({ enrollmentType: 'returning' });
   });
+
+  it('on, register: a name-and-birthday leaver takes the row\'s new EMIS id; one with another EMIS id is held (ACAD-REVIEW-54)', async () => {
+    const rowNew: IemisRow = { ...iemisRow, 'S.N': 2, 'Student Id': '1111111111111112', FullName: 'Bikash Thapa', DOB: '2075-05-05' };
+    const rowOther: IemisRow = { ...iemisRow, 'S.N': 3, 'Student Id': '3333333333333334', FullName: 'Chandra Gurung', DOB: '2075-06-06' };
+    const [noEmisId, otherEmisId] = [randomUUID(), randomUUID()];
+    const leaverOf = (row: IemisRow, id: string, emisStudentId?: string) => {
+      const dto = transformIemisRow(row, 1, { archetype: 'PABSON', schoolId }).dto!;
+      return createStudentEntity(tenantId, id, schoolId, {
+        schoolId, primarySchoolId: schoolId, studentNumber: id.slice(0, 6), status: 'withdrawn', currentGradeLevel: '1', gender: 'male',
+        firstName: dto.firstName, lastName: dto.lastName, dateOfBirth: dto.dateOfBirth, ...(emisStudentId && { emisStudentId }), ...meta,
+      } as any);
+    };
+    await client.send(new BatchWriteCommand({ RequestItems: { [table]: [leaverOf(rowNew, noEmisId), leaverOf(rowOther, otherEmisId, '2222222222222223')]
+      .map((Item) => ({ PutRequest: { Item: JSON.parse(JSON.stringify(Item)) } })) } }));
+
+    const dry = await students.importStudentsIemis([rowNew, rowOther], schoolId, ctx, { dryRun: true });
+    expect(dry.returning).toEqual([expect.objectContaining({ row: 1, emisStudentId: '1111111111111112', existingStudentId: noEmisId })]);
+
+    const before = await count('STUDENT#', 'STUDENT');
+    const job = await jobs.create(schoolId, 2, ctx, year);
+    await students.executeIemisImportAsync(job.jobId, [rowNew, rowOther], schoolId, ctx, year);
+    const done = await jobs.get(job.jobId, ctx);
+    expect(done).toMatchObject({ status: 'succeeded', studentsCreated: 0, studentsEnrolled: 1 });
+    expect(done.findings).toEqual(expect.arrayContaining([expect.objectContaining({ row: 2, field: 'match', level: 'warn' })]));
+    expect(await count('STUDENT#', 'STUDENT')).toBe(before);
+    expect(await get(EntityKeyBuilder.student(noEmisId))).toMatchObject({ status: 'active', emisStudentId: '1111111111111112', gsi7sk: `STUDENT#${noEmisId}` });
+    expect(await get(EntityKeyBuilder.student(otherEmisId))).toMatchObject({ status: 'withdrawn', emisStudentId: '2222222222222223' });
+    expect(await get(EntityKeyBuilder.enrollment(schoolId, year, otherEmisId))).toBeUndefined();
+  });
 });
