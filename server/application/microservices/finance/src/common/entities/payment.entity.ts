@@ -157,6 +157,11 @@ export interface PaymentEntity extends BaseEntity {
   applications?: PaymentApplication[];
   /** #1484 — fee-line discounts given with this payment; not money received. */
   discounts?: PaymentDiscount[];
+  /**
+   * #1484 — invoices the payment only discounted (no money went to them), so
+   * `listByInvoice` finds the payment from them too. Entity-internal.
+   */
+  discountInvoiceIds?: string[];
 
   // GSI keys
   gsi1pk: string;

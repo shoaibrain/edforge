@@ -104,6 +104,14 @@ function previousBalanceStudentIds(payment: Pick<PaymentEntity, 'applications' |
   return [...new Set(ids)];
 }
 
+/**
+ * #1484 — a receipt that lists a discount on another student's invoice may
+ * only go to a caller who may see that student too.
+ */
+function withDiscountStudents(studentIds: string[], payment: Pick<Payment, 'discounts'>): string[] {
+  return [...new Set([...studentIds, ...(payment.discounts ?? []).flatMap(d => (d.studentId ? [d.studentId] : []))])];
+}
+
 /** The most of a student's GSI2 a payment search reads per range. */
 const STUDENT_PAYMENT_MAX_PAGES = 10;
 
@@ -1710,7 +1718,7 @@ export class PaymentsService {
       gsi1pk,
       'PAYMENT',
       'begins_with',
-      'invoiceId = :invoiceId OR contains(applicationInvoiceIds, :invoiceId)',
+      'invoiceId = :invoiceId OR contains(applicationInvoiceIds, :invoiceId) OR contains(discountInvoiceIds, :invoiceId)',
       { ':invoiceId': invoiceId },
     );
 
@@ -1737,9 +1745,13 @@ export class PaymentsService {
       !e.invoiceId && (e.applicationInvoiceIds?.length ?? 0) >= 2;
     // Every row here paid the invoice whose student the controller already
     // checked; only a row naming other students too needs the linked set.
+    // #1484 — a discount on another student's invoice also needs the check.
+    const discountStudents = (e: PaymentEntity) =>
+      [...new Set((e.discounts ?? []).flatMap(d => (d.studentId ? [d.studentId] : [])))];
     const needsCheck = entities.map((e, i) =>
       isMultiTarget(e)
-      || (targets[i] ? new Set(targets[i]!.map(t => t.studentId)).size > 1 : !e.invoiceId));
+      || (targets[i] ? new Set(targets[i]!.map(t => t.studentId)).size > 1 : !e.invoiceId)
+      || discountStudents(e).some(id => !(targets[i] ?? []).some(t => t.studentId === id)));
     const dtos = this.toDtosWithTargets(entities, targets);
     if (!needsCheck.some(Boolean)) return dtos;
 
@@ -1754,10 +1766,13 @@ export class PaymentsService {
       // Unresolved targets (a missing invoice) count as NOT owned.
       const ownsAll = !!rowTargets
         && rowTargets.every(t => linked.has(t.studentId))
-        && previousBalanceStudentIds(entities[i]).every(id => linked.has(id));
+        && previousBalanceStudentIds(entities[i]).every(id => linked.has(id))
+        && discountStudents(entities[i]).every(id => linked.has(id));
       if (ownsAll) return dto;
       delete dto.applications;
-      delete dto.discounts;
+      const ownDiscounts = (dto.discounts ?? []).filter(d => d.studentId !== undefined && linked.has(d.studentId));
+      if (ownDiscounts.length > 0) dto.discounts = ownDiscounts;
+      else delete dto.discounts;
       delete dto.familyId;
       delete dto.studentId;
       delete dto.studentName;
@@ -1923,7 +1938,7 @@ export class PaymentsService {
       ...state,
       ...(payment.discounts ? { discounts: payment.discounts } : {}),
     };
-    return { receipt, ownershipStudentIds: [invoice.studentId] };
+    return { receipt, ownershipStudentIds: withDiscountStudents([invoice.studentId], payment) };
   }
 
   /**
@@ -1996,7 +2011,7 @@ export class PaymentsService {
       ...state,
       ...(payment.discounts ? { discounts: payment.discounts } : {}),
     };
-    return { receipt, ownershipStudentIds: sources.studentIds };
+    return { receipt, ownershipStudentIds: withDiscountStudents(sources.studentIds, payment) };
   }
 
   /** How `loadReceiptSources` reads the rows a receipt is drawn from. */
@@ -3312,6 +3327,9 @@ export class PaymentsService {
     if (plans.length === 0) return;
     for (const plan of plans) for (const entry of plan.entries) entry.paymentId = payment.paymentId;
     payment.discounts = plans.flatMap(plan => plan.paymentDiscounts);
+    const paid = new Set((payment.applications ?? []).flatMap(a => (a.targetType === 'invoice' ? [a.invoiceId] : [])));
+    const discountOnly = plans.map(plan => plan.invoiceId).filter(id => !paid.has(id));
+    if (discountOnly.length > 0) payment.discountInvoiceIds = discountOnly;
   }
 
   /** #1484 — the ledger row a counter discount writes: a negative debit, not money received. */

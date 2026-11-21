@@ -4715,11 +4715,20 @@ export class InvoicesService {
     const discountReversal = opts.counterDiscountsOf && !this.isDeadStatus(invoice.status)
       ? reverseCounterDiscount(invoice, opts.counterDiscountsOf)
       : null;
-    const { newStatus, newAmountDue, lifecycleEnded } = this.deriveReversalOutcome(
+    const derived = this.deriveReversalOutcome(
       invoice,
       newAmountPaid,
       discountReversal ? discountReversal.grandTotal : invoice.grandTotal,
     );
+    const { newAmountDue, lifecycleEnded } = derived;
+    // A discount-only entry put no money on the invoice: voiding it gives an
+    // overdue invoice its overdue status back.
+    const newStatus = discountReversal
+      && cmpMoney(reversalAmount, 0) <= 0
+      && discountReversal.statusBefore === 'overdue'
+      && cmpMoney(newAmountDue, 0) > 0
+      ? 'overdue'
+      : derived.newStatus;
 
     const now = new Date().toISOString();
 

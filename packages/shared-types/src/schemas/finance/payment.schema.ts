@@ -107,6 +107,8 @@ export type PaymentTarget = z.infer<typeof paymentTargetSchema>;
 
 export const paymentDiscountSchema = z.object({
   invoiceId: uuidSchema,
+  /** Whose invoice it is. */
+  studentId: z.string().optional(),
   lineItemId: z.string(),
   description: z.string(),
   amount: z.number(),
@@ -442,8 +444,8 @@ const counterDiscountFields = {
 };
 
 /**
- * `amount` may be 0 only when the entry carries `discounts` that clear the
- * invoice (superRefine on `recordManualPaymentSchema`).
+ * `amount` may be 0 only when the entry carries `discounts`
+ * (superRefine on `recordManualPaymentSchema`).
  */
 export const manualPaymentInvoiceApplicationInputSchema = z.object({
   targetType: z.literal('invoice').optional(),
@@ -567,7 +569,7 @@ export const recordManualPaymentSchema = z.object({
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['applications', i, 'amount'],
-        message: 'An invoice entry may pay 0 only when its discounts clear it.',
+        message: 'An invoice entry may pay 0 only when it carries discounts.',
       });
     }
   }

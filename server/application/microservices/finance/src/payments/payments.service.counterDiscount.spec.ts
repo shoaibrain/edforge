@@ -74,7 +74,7 @@ function makeAccount(): BillingAccountEntity {
   } as BillingAccountEntity;
 }
 
-function build(invoices: InvoiceEntity[], extra: { payment?: PaymentEntity; schoolRoles?: string[] } = {}) {
+function build(invoices: InvoiceEntity[], extra: { payment?: PaymentEntity; schoolRoles?: string[]; linked?: string[] } = {}) {
   const byId = new Map(invoices.map(i => [i.invoiceId, i]));
   const account = makeAccount();
   const dynamoDBClient: any = {
@@ -103,6 +103,7 @@ function build(invoices: InvoiceEntity[], extra: { payment?: PaymentEntity; scho
   const identity: any = {
     getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
     getSchoolRoles: jest.fn().mockResolvedValue(extra.schoolRoles ?? []),
+    getLinkedStudentIds: jest.fn().mockResolvedValue(extra.linked ?? []),
   };
   const service = new PaymentsService(
     dynamoDBClient,
@@ -158,7 +159,7 @@ describe('request contract', () => {
       .toThrow(/each fee line once/);
     expect(() => parse({ gateway: 'cash', amount: 100, idempotencyKey: KEY, applications: [
       { invoiceId: INV_A, amount: 0 }, { invoiceId: INV_B, amount: 100 },
-    ] })).toThrow(/pay 0 only/);
+    ] })).toThrow(/pay 0 only when it carries discounts/);
   });
 
   it('refuses discounts on a previous-balance entry and top-level discounts with applications', () => {
@@ -210,7 +211,7 @@ describe('single invoice', () => {
     expect(audits(written)[1].after.invoices[0]).toMatchObject({ before: { grandTotal: 2400, amountDue: 2400 }, after: { grandTotal: 1900, amountDue: 0 } });
     expect(written[written.length - 1].Put.Item.entityType).toBe('PAYMENT_IDEMPOTENCY');
 
-    expect(result.discounts).toEqual([{ invoiceId: INV_A, lineItemId: 'l1', description: 'Fee l1', amount: 500, reduction: 500, reason: 'Sibling concession' }]);
+    expect(result.discounts).toEqual([{ invoiceId: INV_A, studentId: STUDENT, lineItemId: 'l1', description: 'Fee l1', amount: 500, reduction: 500, reason: 'Sibling concession' }]);
     expect(result.invoiceAmountDue).toBe(0);
     expect(() => paymentResponseSchema.parse(result)).not.toThrow();
   });
@@ -245,6 +246,16 @@ describe('single invoice', () => {
     account.openingBalance = 0;
     expect(await rejection(service.recordManualPayment(SCHOOL, parse({ ...dto(), amount: 2000 }), admin)))
       .toMatchObject({ status: 400, code: 'PAYMENT_EXCEEDS_ALLOCATABLE', params: { invoiceDue: 1900 } });
+  });
+
+  it('refuses a discount that clears the invoice on the single-invoice body', async () => {
+    const inv = makeInvoice(INV_A, [line('l1', 1500)]);
+    const { service, dynamoDBClient } = build([inv]);
+    expect(await rejection(service.recordManualPayment(SCHOOL, parse({
+      invoiceId: INV_A, amount: 100, gateway: 'cash', idempotencyKey: KEY,
+      discounts: [{ lineItemId: 'l1', amount: 1500 }], discountReason: 'Full waiver',
+    }), admin))).toMatchObject({ status: 400, code: 'INVALID_PAYMENT_APPLICATIONS', params: { invoiceId: INV_A } });
+    expect(dynamoDBClient.transactWrite).not.toHaveBeenCalled();
   });
 
   it('writes a payment without discounts exactly as before', async () => {
@@ -285,6 +296,9 @@ describe('several invoices', () => {
     expect(result.invoiceId).toBe(INV_B);
     expect(result.discounts?.map(d => d.invoiceId)).toEqual([INV_B, INV_A]);
     expect(() => paymentResponseSchema.parse(result)).not.toThrow();
+    const stored = written[0].Put.Item;
+    expect(stored.discountInvoiceIds).toEqual([INV_A]);
+    expect(stored.discounts.map((d: any) => d.studentId)).toEqual([STUDENT, STUDENT]);
   });
 
   it('keeps an overdue invoice overdue when its discount alone does not clear it', async () => {
@@ -314,6 +328,33 @@ describe('several invoices', () => {
         { invoiceId: INV_B, amount: 500 },
       ],
     }), admin))).toMatchObject({ status: 409, code: 'PAYMENT_APPLICATION_EXCEEDS_DUE', params: { amountDue: 400 } });
+  });
+});
+
+describe('guardian view', () => {
+  const SIBLING = '33333333-3333-4333-8333-333333333333';
+  const row = {
+    paymentId: 'pay-1', invoiceId: INV_B, studentId: STUDENT, studentAccountId: ACCOUNT, schoolId: SCHOOL, amount: 1000,
+    currency: 'NPR', gateway: 'cash', status: 'completed', receiptNumber: 'RCP-1', metadata: {}, refunds: [],
+    applications: [{ targetType: 'invoice', invoiceId: INV_B, amount: 1000 }],
+    discounts: [
+      { invoiceId: INV_B, studentId: STUDENT, lineItemId: 'b1', description: 'Tuition', amount: 100, reduction: 100, reason: 'Sibling' },
+      { invoiceId: INV_A, studentId: SIBLING, lineItemId: 'a1', description: 'Lab', amount: 50, reduction: 50, reason: 'Hardship' },
+    ],
+    createdAt: '', updatedAt: '',
+  } as unknown as PaymentEntity;
+  const targets = [[{ kind: 'invoice', invoiceId: INV_B, invoiceNumber: 'INV-B', studentId: STUDENT, studentName: 'Asha', amount: 1000 }]];
+
+  it("hides a sibling's discount from a guardian linked to one student only", async () => {
+    const { service } = build([], { linked: [STUDENT] });
+    const [dto] = await (service as any).mapWithMultiTargetRedaction(SCHOOL, [row], targets, admin);
+    expect(dto.discounts).toEqual([expect.objectContaining({ invoiceId: INV_B })]);
+  });
+
+  it('shows every discount to a guardian linked to both', async () => {
+    const { service } = build([], { linked: [STUDENT, SIBLING] });
+    const [dto] = await (service as any).mapWithMultiTargetRedaction(SCHOOL, [row], targets, admin);
+    expect(dto.discounts).toHaveLength(2);
   });
 });
 
@@ -350,6 +391,36 @@ describe('void', () => {
     expect(ledgerRows(items()).map(r => [r.entryType, r.debit, r.credit])).toEqual([['discount', plan.reduction, 0], ['adjustment', 0, -1000]]);
     expect(update(items(), account.entityKey).ExpressionAttributeValues[':newBalance']).toBe(3000 + plan.reduction + 1000);
     expect(audits(items())[0].after.discountsRestored).toEqual([{ invoiceId: INV_A, restored: plan.reduction }]);
+  });
+
+  it('after a later payment on the same invoice, a void takes back only its own money and discount', async () => {
+    const { after, payment, plan } = discountedState();
+    const later = { ...after, amountPaid: 1500, amountDue: after.amountDue - 500, version: 5 } as InvoiceEntity;
+    const { service, items } = build([later], { payment });
+    await service.voidPayment(SCHOOL, 'pay-1', 'Cheque bounced', admin);
+    const values = update(items(), later.entityKey).ExpressionAttributeValues;
+    expect(values).toMatchObject({ ':amountPaid': 500, ':gt': plan.grandTotal + plan.reduction, ':cd': [] });
+    expect(values[':amountDue']).toBe(plan.grandTotal + plan.reduction - 500);
+    expect(values[':newStatus']).toBe('partially_paid');
+  });
+
+  it('gives a discount-only overdue invoice its overdue status back', async () => {
+    const before = makeInvoice(INV_A, [line('a1', 900), line('a2', 100)], { status: 'overdue' });
+    const plan = planCounterDiscount(before, [{ lineItemId: 'a1', amount: 400 }], 'Hardship', { paymentId: 'pay-1', userId: 'principal-1', at: 'now' });
+    const discounted = { ...before, ...plan, invoiceId: INV_A, counterDiscounts: plan.entries, amountDue: 600, version: 4 } as InvoiceEntity;
+    const paidInvoice = makeInvoice(INV_B, [line('b1', 1000)], { amountPaid: 1000, amountDue: 0, status: 'paid' });
+    const payment = {
+      tenantId: TENANT, entityKey: EntityKeyBuilder.payment(SCHOOL, 'pay-1'), entityType: 'PAYMENT', paymentId: 'pay-1',
+      invoiceId: INV_B, studentId: STUDENT, studentAccountId: ACCOUNT, schoolId: SCHOOL, amount: 1000, currency: 'NPR',
+      gateway: 'cash', status: 'completed', receiptNumber: 'RCP-1', metadata: {}, refunds: [], version: 1,
+      applications: [{ targetType: 'invoice', invoiceId: INV_B, amount: 1000 }],
+      discounts: plan.paymentDiscounts, discountInvoiceIds: [INV_A],
+    } as unknown as PaymentEntity;
+    const { service, items } = build([discounted, paidInvoice], { payment });
+    await service.voidPayment(SCHOOL, 'pay-1', 'Wrong family', admin);
+    expect(update(items(), discounted.entityKey).ExpressionAttributeValues).toMatchObject({
+      ':newStatus': 'overdue', ':amountDue': 1000, ':gt': 1000, ':amountPaid': 0,
+    });
   });
 
   it('leaves a cancelled invoice closed: money back only, no discount re-raised', async () => {

@@ -62,7 +62,7 @@ describe('planCounterDiscount (#1484)', () => {
     expect(plan.lineItems[1]).toBe(inv.lineItems[1]);
     expect(plan).toMatchObject({ discountTotal: 300, taxTotal: 0, grandTotal: 1200 });
     expect(plan.entries).toEqual([
-      { paymentId: 'pay-1', lineItemId: 'a', discount: 300, tax: 0, total: -300, reason: 'Hardship', grantedBy: 'principal-1', at: META.at },
+      { paymentId: 'pay-1', lineItemId: 'a', discount: 300, tax: 0, total: -300, reason: 'Hardship', grantedBy: 'principal-1', at: META.at, statusBefore: 'issued' },
     ]);
     expect(plan.paymentDiscounts).toEqual([
       { invoiceId: 'inv-1', lineItemId: 'a', description: 'Fee a', amount: 300, reduction: 300, reason: 'Hardship' },
@@ -87,6 +87,8 @@ describe('planCounterDiscount (#1484)', () => {
     const inv = invoice([line('a')], { grandTotal: 1010, amountDue: 1010 });
     const plan = planCounterDiscount(inv, [{ lineItemId: 'a', amount: 100 }], 'Legacy row', META);
     expect(plan.grandTotal).toBe(910);
+    expect(plan.entries[0].headerDrift).toBe(10);
+    expect(planCounterDiscount(invoice([line('a')]), [{ lineItemId: 'a', amount: 1 }], 'x x', META).entries[0].headerDrift).toBeUndefined();
   });
 
   it('allows a discount equal to what is left of the line', () => {
@@ -149,6 +151,20 @@ describe('reverseCounterDiscount (#1484)', () => {
     expect(back.lineItems[0]).toMatchObject({ discount: 50, total: 950, discountReason: 'Second' });
     expect(back.grandTotal).toBe(950);
     expect(back.remaining).toEqual(second.entries);
+  });
+
+  it('recomputes tax when an earlier discount is voided under a later one (no paisa drift)', () => {
+    // 10.00 at 13%: tax 1.30. A takes 0.04 (tax 1.29), B takes 0.04 (tax still 1.29).
+    const inv = invoice([line('a', { amount: 10, taxRate: 13, taxType: 'vat' })]);
+    const a = planCounterDiscount(inv, [{ lineItemId: 'a', amount: 0.04 }], 'A', META);
+    const afterA = { ...inv, ...a, amountDue: a.grandTotal, counterDiscounts: a.entries } as InvoiceEntity;
+    const b = planCounterDiscount(afterA, [{ lineItemId: 'a', amount: 0.04 }], 'B', { ...META, paymentId: 'pay-2' });
+    const afterBoth = { ...afterA, ...b, counterDiscounts: [...a.entries, ...b.entries] } as InvoiceEntity;
+
+    const back = reverseCounterDiscount(afterBoth, 'pay-1')!;
+    expect(back.lineItems[0]).toMatchObject({ discount: 0.04, taxAmount: 1.29, total: 11.25 });
+    expect(back.grandTotal).toBe(11.25);
+    expect(back.restored).toBe(0.04);
   });
 
   it('is null when the payment gave the invoice no discount', () => {
