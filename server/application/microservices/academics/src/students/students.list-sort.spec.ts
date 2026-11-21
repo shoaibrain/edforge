@@ -61,6 +61,12 @@ describe('compareStudents', () => {
     expect(order('grade')).toEqual(['s2', 's4', 's3', 's1', 's5']);
   });
 
+  it('grade: the school\'s own codes in the school\'s order first (school-first, ACAD-REVIEW-55)', () => {
+    const local = ['Class 10', 'Nursery', 'Class 1', 'KG-1', 'Class 2', 'KG-2', 'LKG'].map((g, i) => student(`l${i}`, 'A', 'B', g));
+    const school = ['Nursery', 'KG-1', 'KG-2', 'Class 1', 'Class 2', 'Class 10'];
+    expect([...local].sort(compareStudents('grade', school)).map((s) => s.currentGradeLevel)).toEqual([...school, 'LKG']);
+  });
+
   it('enrollmentDate: oldest first, none last, then name', () => {
     expect(order('enrollmentDate')).toEqual(['s5', 's2', 's1', 's4', 's3']);
   });
@@ -137,5 +143,30 @@ describe('StudentsService.listStudents sort and total', () => {
     expect(queryGSI).toHaveBeenCalledTimes(1);
     expect(queryGSI.mock.calls[0][8]).toBe(2);
     expect(res.total).toBeUndefined();
+  });
+});
+
+describe('sort=grade reads the school\'s grade codes (ACAD-REVIEW-55)', () => {
+  const local = [student('a', 'Asha', 'Rai', 'Class 1'), student('b', 'Bina', 'Rai', 'Nursery'), student('c', 'Chandra', 'Rai', 'KG-1')];
+  const make = (getSchool: jest.Mock) => {
+    const ddb: any = { getClient: jest.fn().mockResolvedValue({}), queryGSI: jest.fn().mockResolvedValue({ items: local, hasMore: false }) };
+    const dataScope: any = { resolveScope: jest.fn().mockResolvedValue({ type: 'school' }) };
+    return new (StudentsService as any)(ddb, {}, { getSchool }, {}, dataScope, {}, {}, {}, {}) as StudentsService;
+  };
+
+  it('orders by the school\'s enabledGradeLevels', async () => {
+    const getSchool = jest.fn().mockResolvedValue({ enabledGradeLevels: ['Nursery', 'KG-1', 'Class 1'] });
+    const res = await make(getSchool).listStudents('school-1', ctx, 10, undefined, { sort: 'grade' });
+    expect(res.items.map((s: any) => s.studentId)).toEqual(['b', 'c', 'a']);
+    expect(getSchool).toHaveBeenCalledWith('school-1', expect.objectContaining({ tenantId: 'tenant-a' }));
+  });
+
+  it('falls back to the platform order when the school cannot be read, and reads it only for sort=grade', async () => {
+    const failing = jest.fn().mockRejectedValue(new Error('identity down'));
+    const res = await make(failing).listStudents('school-1', ctx, 10, undefined, { sort: 'grade' });
+    expect(res.items.map((s: any) => s.studentId)).toEqual(['a', 'c', 'b']);
+    const unused = jest.fn();
+    await make(unused).listStudents('school-1', ctx, 10, undefined, { sort: 'name' });
+    expect(unused).not.toHaveBeenCalled();
   });
 });
