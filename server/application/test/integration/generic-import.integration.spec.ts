@@ -160,4 +160,15 @@ describe('generic import (DynamoDB Local, ACAD-6.B06)', () => {
     completed.mockRestore();
     failed.mockRestore();
   });
+
+  it('a second delivery that loses the job claim leaves the running job alone (ACAD-REVIEW-60)', async () => {
+    const rows = file('E');
+    const job = await students.startGenericImportJob(rows, schoolId, ctx);
+    await jobs.markRunning(job.jobId, ctx);
+    const failed = jest.spyOn(jobs, 'markFailed');
+    await students.executeGenericImportAsync(job.jobId, rows, schoolId, ctx);
+    expect(failed).not.toHaveBeenCalled();
+    expect(await jobs.getGeneric(job.jobId, schoolId, ctx)).toMatchObject({ status: 'running', studentsCreated: 0 });
+    failed.mockRestore();
+  });
 });
