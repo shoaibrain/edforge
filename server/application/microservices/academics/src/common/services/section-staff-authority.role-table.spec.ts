@@ -5,7 +5,9 @@
  * over identity's real role rows (access harness) and an in-memory academics
  * table. Role defaults are unchanged; only the grant is new.
  */
-import { createAccessHarness, roleTable, SCHOOL, TENANT, type Persona } from '../../../../../test/access-harness';
+import { createAccessHarness, roleTable, routesOf, SCHOOL, TENANT, type Persona } from '../../../../../test/access-harness';
+import { SECTION_STAFF_WRITE_KEY } from '../decorators/section-staff-write.decorator';
+import { ClassworkAttachmentsController } from '../../classwork/classwork-attachments.controller';
 import { PermissionGuard } from '../guards/permission.guard';
 import { SectionStaffAuthorityService } from './section-staff-authority.service';
 import { DataScopeService } from './data-scope.service';
@@ -303,5 +305,41 @@ describe('section-staff write authority (ACAD-4.B01)', () => {
     const flags = { acadSectionStaffWrite: 'enforce', acadSectionWriteScope: 'enforce' };
     expect(await one(flags, 'Teacher', 'classwork create (scheduling:create)', OWN)).toEqual({ allowed: true });
     expect(await one(flags, 'Teacher', 'classwork edit (scheduling:edit)', OWN)).toEqual({ allowed: true });
+  });
+});
+
+/**
+ * ACAD-REVIEW-37: the grant boundary on every `@SectionStaffWrite()` handler,
+ * not only the routes driven end to end above. The permission guard decides the
+ * grant, so each route runs through it for the 14 personas: on the caller's
+ * own classroom the grant adds exactly the classroom's staff to the role
+ * defaults; on a classroom they do not staff it adds nobody.
+ */
+describe('section-staff grant on every decorated route (ACAD-4.B01, ACAD-REVIEW-37)', () => {
+  const controllers = [ClassworkController, ClassworkAttachmentsController, GradesController, SectionAttendanceController];
+  const decorated = controllers.flatMap((controller) => routesOf(controller)
+    .filter((r) => Reflect.getMetadata(SECTION_STAFF_WRITE_KEY, r.handler))
+    .map((r) => [`${r.method} ${r.path} (${controller.name}.${r.name})`, controller, r.handler] as const));
+
+  it('covers all 18 decorated handlers', () => {
+    expect(decorated).toHaveLength(18);
+  });
+
+  const run = (flags: Record<string, string>, controller: (typeof controllers)[number], handler: (...args: never[]) => unknown, sectionId: string) => {
+    const { h } = build(flags);
+    return roleTable(h, {
+      controller, handler,
+      params: { itemId: ITEM, topicId: 'topic-1', attachmentId: 'att-1', assignmentId: ITEM, date: day(0), studentId: STUDENT },
+      query: { schoolId: SCHOOL, sectionId },
+      body: { schoolId: SCHOOL, sectionId },
+    }, async () => undefined);
+  };
+
+  it.each(decorated)('%s', async (_name, controller, handler) => {
+    const off = await run({}, controller, handler, OWN);
+    const allowedOff = (Object.keys(off) as Persona[]).filter((p) => off[p] === 'allow');
+    expect(await run({ acadSectionStaffWrite: 'enforce' }, controller, handler, OWN)).toEqual(refusedAllBut([...new Set([...allowedOff, ...ON_STAFF])]));
+    expect(await run({ acadSectionStaffWrite: 'enforce' }, controller, handler, OTHER)).toEqual(off);
+    expect(['Parent', 'Student', 'NoRole', 'InactiveRole', 'ExpiredRole', 'OtherSchoolRole'].every((p) => off[p as Persona] === 403)).toBe(true);
   });
 });
