@@ -146,7 +146,7 @@ describe('merge two student records (DynamoDB Local, ACAD-5.B06)', () => {
     await expect(merge.merge(old.studentId, { schoolId, duplicateStudentId: fresh.studentId }, ctx)).rejects.toMatchObject({ response: { code: 'STUDENT_ALREADY_MERGED' } });
   });
 
-  it('versionCheck on: a duplicate edited after the read is MERGE_CHANGED and nothing changes (ACAD-REVIEW-43)', async () => {
+  it('versionCheck on: a duplicate edited after the read is VERSION_CONFLICT and nothing changes (ACAD-REVIEW-43, ACAD-REVIEW-48)', async () => {
     process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadStudentMerge: 'enforce', versionCheck: 'on' } });
     const { old, fresh } = await pair();
     const getItem = ddb.getItem.bind(ddb);
@@ -155,11 +155,34 @@ describe('merge two student records (DynamoDB Local, ACAD-5.B06)', () => {
       if (key === EntityKeyBuilder.student(fresh.studentId) && item) await write([{ ...item, firstName: 'Edited', version: item.version + 1 }]);
       return item;
     });
-    await expect(merge.merge(old.studentId, { schoolId, duplicateStudentId: fresh.studentId }, ctx)).rejects.toMatchObject({ response: { code: 'MERGE_CHANGED' } });
+    await expect(merge.merge(old.studentId, { schoolId, duplicateStudentId: fresh.studentId }, ctx)).rejects.toMatchObject({ response: { code: 'VERSION_CONFLICT' } });
     spy.mockRestore();
     expect(await get(EntityKeyBuilder.student(fresh.studentId))).toMatchObject({ firstName: 'Edited', version: 2 });
     expect((await get(EntityKeyBuilder.student(fresh.studentId)))!.mergedIntoStudentId).toBeUndefined();
     expect(await get(EntityKeyBuilder.student(old.studentId))).toMatchObject({ version: 1 });
+  });
+
+  it('versionCheck on: a survivor edited after the read is VERSION_CONFLICT and its edit stands (ACAD-REVIEW-48)', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadStudentMerge: 'enforce', versionCheck: 'on' } });
+    const { old, fresh } = await pair();
+    const getItem = ddb.getItem.bind(ddb);
+    const spy = jest.spyOn(ddb, 'getItem').mockImplementation(async (c: any, t: string, key: string, ...rest: any[]) => {
+      const item: any = await (getItem as any)(c, t, key, ...rest);
+      if (key === EntityKeyBuilder.student(old.studentId) && item) await write([{ ...item, firstName: 'Edited', version: item.version + 1 }]);
+      return item;
+    });
+    await expect(merge.merge(old.studentId, { schoolId, duplicateStudentId: fresh.studentId }, ctx)).rejects.toMatchObject({ response: { code: 'VERSION_CONFLICT' } });
+    spy.mockRestore();
+    expect(await get(EntityKeyBuilder.student(old.studentId))).toMatchObject({ firstName: 'Edited', version: 2 });
+    expect((await get(EntityKeyBuilder.student(fresh.studentId)))!.mergedIntoStudentId).toBeUndefined();
+  });
+
+  it('versionCheck on: a merge bumps both records\' version (ACAD-REVIEW-48)', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadStudentMerge: 'enforce', versionCheck: 'on' } });
+    const { old, fresh } = await pair();
+    await merge.merge(old.studentId, { schoolId, duplicateStudentId: fresh.studentId }, ctx);
+    expect(await get(EntityKeyBuilder.student(old.studentId))).toMatchObject({ version: 2 });
+    expect(await get(EntityKeyBuilder.student(fresh.studentId))).toMatchObject({ version: 2, mergedIntoStudentId: old.studentId });
   });
 
   it('both enrolled in the same year is MERGE_CONFLICT and nothing changes', async () => {

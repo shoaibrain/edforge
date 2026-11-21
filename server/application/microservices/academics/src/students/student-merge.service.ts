@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import type { StudentMergeDto, StudentMergeResultDto } from '@aibrains/shared-types';
-import { decodeKey, flag, queryEveryPage, versionGuardIfOn, withGuard } from '@app/common-utils';
+import { decodeKey, flag, queryEveryPage, versionConflictOr, versionGuardIfOn, withGuard } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
@@ -132,17 +132,18 @@ export class StudentMergeService {
         items.push({ Delete: { TableName: table, Key: { tenantId: context.tenantId, entityKey: from.entityKey }, ConditionExpression: 'attribute_exists(entityKey)' } });
       }
     }
-    const survivorVersion = survivor!.version ?? 0;
+    const survivorGuard = await versionGuardIfOn('academics', survivor);
     const duplicateGuard = await versionGuardIfOn('academics', duplicate);
+    const survivorAt = items.length;
     items.push({
       Update: {
         TableName: table,
         Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(survivorId) },
-        UpdateExpression: `SET guardians = :g, updatedAt = :now, updatedBy = :by, version = :next${takeOver ? ', #status = :status, currentGradeLevel = :grade, enrollmentDate = :entry REMOVE withdrawalDate' : ''}`,
-        ConditionExpression: '(attribute_not_exists(version) OR version = :v) AND attribute_not_exists(mergedIntoStudentId)',
-        ...(takeOver && { ExpressionAttributeNames: { '#status': 'status' } }),
+        UpdateExpression: `SET guardians = :g, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc${takeOver ? ', #status = :status, currentGradeLevel = :grade, enrollmentDate = :entry REMOVE withdrawalDate' : ''}`,
+        ConditionExpression: withGuard('attribute_not_exists(mergedIntoStudentId)', survivorGuard),
+        ExpressionAttributeNames: { '#version': 'version', ...(takeOver && { '#status': 'status' }) },
         ExpressionAttributeValues: {
-          ':g': guardians, ':now': now, ':by': context.userId, ':v': survivorVersion, ':next': survivorVersion + 1,
+          ':g': guardians, ':now': now, ':by': context.userId, ':zero': 0, ':inc': 1, ...survivorGuard?.values,
           ...(takeOver && { ':status': duplicate!.status, ':grade': duplicate!.currentGradeLevel, ':entry': duplicate!.enrollmentDate ?? now.slice(0, 10) }),
         },
       },
@@ -172,6 +173,10 @@ export class StudentMergeService {
         mutationId: `merge:${duplicateId}:${survivorId}`,
       }]);
     } catch (error) {
+      const reasons = (error as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons;
+      for (const [at, guard] of [[survivorAt, survivorGuard], [survivorAt + 1, duplicateGuard]] as const) {
+        if (guard && reasons?.[at]?.Code === 'ConditionalCheckFailed') versionConflictOr(error, guard, at);
+      }
       if ((error as { name?: string }).name === 'TransactionCanceledException') {
         throw new ConflictException({ code: 'MERGE_CHANGED', message: 'One of the records changed while merging; read them again and retry', meta: { survivorStudentId: survivorId, duplicateStudentId: duplicateId } });
       }
