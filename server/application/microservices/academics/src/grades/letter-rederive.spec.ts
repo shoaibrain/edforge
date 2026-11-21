@@ -41,6 +41,18 @@ describe('rederivedLetters (ACAD-4.B06)', () => {
     expect(rederivedLetters(grade, neb)).toEqual({ letterGrade: 'E', gpaPoints: 0.8, isPassing: false });
   });
 
+  it('re-letters each category from its stored percentage; a category without a letter keeps none (ACAD-REVIEW-40)', () => {
+    const categoryGrades = [
+      { categoryId: 't', categoryName: 'Tests', weight: 60, earnedPoints: 55, possiblePoints: 100, percentage: 55, letterGrade: 'F' },
+      { categoryId: 'h', categoryName: 'Homework', weight: 40, earnedPoints: 0, possiblePoints: 0, percentage: 0 },
+    ];
+    const grade = { numericGrade: 55, letterGrade: 'C+', gpaPoints: 2.4, isPassing: true, isFinal: false, assignments: scored, categoryGrades } as never;
+    expect(rederivedLetters(grade, neb)).toEqual({
+      letterGrade: 'C+', gpaPoints: 2.4, isPassing: true,
+      categoryGrades: [{ ...categoryGrades[0], letterGrade: 'C+' }, categoryGrades[1]],
+    });
+  });
+
   it('nothing changes when the bands give the same result', () => {
     const grade = { numericGrade: 85, letterGrade: 'B', gpaPoints: 3, isPassing: true, isFinal: false, assignments: scored } as never;
     expect(rederivedLetters(grade, legacy)).toBeUndefined();
@@ -94,11 +106,15 @@ describe('policy writes queue the re-derivation (ACAD-4.B06)', () => {
     expect(queued(db.transactions[0])[0]).toMatchObject({ Put: { Item: { kind: REDERIVE_GRADE_LETTERS, payload: { schoolId: 'school-1', policyId: 'p1' } } } });
   });
 
-  it('enforce: a name change, or a band change on a policy that is not the default, queues nothing', async () => {
+  it('enforce: a name change, a rounding change, or a band change on a policy that is not the default, queues nothing', async () => {
     setMode('enforce');
     const named = build();
     await named.service.updateGradingPolicy('p1', 'school-1', { policyName: 'Renamed' } as never, ctx);
     expect(named.db.transactions).toHaveLength(0);
+    // Letters are re-derived from the stored numeric grade, so a rounding change alone has nothing to re-derive (ACAD-REVIEW-40).
+    const rounded = build();
+    await rounded.service.updateGradingPolicy('p1', 'school-1', { roundingRule: 'down' } as never, ctx);
+    expect(rounded.db.transactions).toHaveLength(0);
     const other = build(policy({ isDefault: false }));
     await other.service.updateGradingPolicy('p1', 'school-1', { letterGrades: NEB_POLICY.letterGrades } as never, ctx);
     expect(other.db.transactions).toHaveLength(0);

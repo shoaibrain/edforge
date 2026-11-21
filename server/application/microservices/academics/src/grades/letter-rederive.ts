@@ -39,19 +39,24 @@ export async function rederiveLettersQueued(): Promise<boolean> {
   return mode === 'warn' || mode === 'enforce';
 }
 
-type Derived = Pick<Grade, 'letterGrade' | 'gpaPoints' | 'isPassing'>;
+type Derived = Pick<Grade, 'letterGrade' | 'gpaPoints' | 'isPassing'> & { categoryGrades?: Grade['categoryGrades'] };
 
-/** What the policy's bands give a non-final grade, or undefined when nothing changes. */
+/** What the policy's bands give a non-final grade, its per-category letters included, or undefined when nothing changes. */
 export function rederivedLetters(
-  grade: Pick<Grade, 'numericGrade' | 'letterGrade' | 'gpaPoints' | 'isPassing' | 'isFinal' | 'assignments'>,
+  grade: Pick<Grade, 'numericGrade' | 'letterGrade' | 'gpaPoints' | 'isPassing' | 'isFinal' | 'assignments' | 'categoryGrades'>,
   policy: Pick<GradingPolicyEntity, 'letterGrades' | 'minimumPassingGrade'>,
 ): Derived | undefined {
   if (grade.isFinal) return undefined;
   if (!(grade.assignments ?? []).filter((a) => !a.isExcused).some(hasScoredAssignment)) return undefined;
-  const band = letterBandFor(grade.numericGrade, { letterGrades: policy.letterGrades ?? [] }) ?? numericBands(policy.letterGrades).at(-1);
+  const bandOf = (percent: number) => letterBandFor(percent, { letterGrades: policy.letterGrades ?? [] }) ?? numericBands(policy.letterGrades).at(-1);
+  const band = bandOf(grade.numericGrade);
   const next: Derived = { letterGrade: band?.letter, gpaPoints: band?.gpaPoints, isPassing: grade.numericGrade >= policy.minimumPassingGrade };
+  const categories = grade.categoryGrades ?? [];
+  const relettered = categories.map((c) => (c.letterGrade === undefined ? c : { ...c, letterGrade: bandOf(c.percentage)?.letter }));
+  const categoriesChanged = relettered.some((c, i) => c.letterGrade !== categories[i].letterGrade);
+  if (categoriesChanged) next.categoryGrades = relettered;
   const same = next.letterGrade === (grade.letterGrade ?? undefined) && next.gpaPoints === (grade.gpaPoints ?? undefined) && next.isPassing === grade.isPassing;
-  return same ? undefined : next;
+  return same && !categoriesChanged ? undefined : next;
 }
 
 function isPayload(p: unknown): p is RederiveLettersPayload {
@@ -126,11 +131,11 @@ export class GradeLetterRederiver {
           await client.send(new UpdateCommand({
             TableName: table,
             Key: { tenantId: item.tenantId, entityKey: grade.entityKey },
-            UpdateExpression: 'SET letterGrade = :letter, gpaPoints = :points, isPassing = :passing, lastCalculatedAt = :now, version = if_not_exists(version, :zero) + :one',
+            UpdateExpression: `SET letterGrade = :letter, gpaPoints = :points, isPassing = :passing, lastCalculatedAt = :now, version = if_not_exists(version, :zero) + :one${next.categoryGrades ? ', categoryGrades = :categories' : ''}`,
             ConditionExpression: `(attribute_not_exists(isFinal) OR isFinal = :false) AND ${grade.version === undefined ? 'attribute_not_exists(version)' : 'version = :version'}`,
             ExpressionAttributeValues: {
               ':letter': next.letterGrade ?? null, ':points': next.gpaPoints ?? null, ':passing': next.isPassing,
-              ':now': new Date().toISOString(), ':zero': 0, ':one': 1, ':false': false,
+              ':now': new Date().toISOString(), ':zero': 0, ':one': 1, ':false': false, ...(next.categoryGrades && { ':categories': next.categoryGrades }),
               ...(grade.version !== undefined && { ':version': grade.version }),
             },
           }));

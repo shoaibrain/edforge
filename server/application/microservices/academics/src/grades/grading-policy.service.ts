@@ -650,7 +650,7 @@ export class GradingPolicyService {
     };
     const defaultAfter = changes.isDefault === true || (existing.isDefault && existing.isActive);
     const bandsChanged = (changes.isDefault === true && !existing.isDefault)
-      || dto.letterGrades !== undefined || dto.minimumPassingGrade !== undefined || dto.roundingRule !== undefined;
+      || dto.letterGrades !== undefined || dto.minimumPassingGrade !== undefined;
     const rederive = await this.rederiveItem(context.tenantId, schoolId, policyId, defaultAfter && bandsChanged);
     const event = policyUpdateEvent(existing, changes);
     let updated: GradingPolicyEntity | null;
