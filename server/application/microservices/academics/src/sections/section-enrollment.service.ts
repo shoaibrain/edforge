@@ -700,7 +700,11 @@ export class SectionEnrollmentService {
     }
     await this.dataScopeService.checkSectionWrite(schoolId, sectionId, context, 'sections.rollNumbers', scope);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const section = await this.dynamoDBClient.getItem<CourseSection>(client, context.tenantId, EntityKeyBuilder.section(schoolId, sectionId));
+    // The section's roll token is read before the rolls, both consistently: a PUT that commits after
+    // this read moves the token, so this one cannot commit on rolls it did not see.
+    const section = await this.dynamoDBClient.getItem<CourseSection & { rollNumbersVersion?: number }>(
+      client, context.tenantId, EntityKeyBuilder.section(schoolId, sectionId), true,
+    );
     if (!section) throw new NotFoundException({ code: 'SECTION_NOT_FOUND', message: `Section ${sectionId} not found` });
     await assertSectionOpen(this.dynamoDBClient, context, schoolId, sectionId, 'sections.rollNumbers', section);
 
@@ -709,7 +713,13 @@ export class SectionEnrollmentService {
     if (repeated.length) {
       throw new BadRequestException({ code: 'ROLL_NUMBER_STUDENT_REPEATED', message: 'A student appears more than once', meta: { studentIds: [...new Set(repeated)] } });
     }
-    const members = new Map((await this.activeMembers(client, context, schoolId, sectionId)).map((m) => [m.studentId, m]));
+    const current = await queryEveryPage<SectionEnrollment>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.query<SectionEnrollment>(
+        client, context.tenantId, `SEC_ENROLL#${schoolId}#${sectionId}#`, 'isActive = :isActive', { ':isActive': true }, undefined, limit, startKey, true,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+    const members = new Map(current.map((m) => [m.studentId, m]));
     const missing = ids.filter((id) => !members.has(id));
     if (missing.length) {
       throw new BadRequestException({ code: 'SECTION_STUDENT_NOT_ENROLLED', message: 'These students are not in this classroom', meta: { studentIds: missing } });
@@ -732,7 +742,16 @@ export class SectionEnrollmentService {
     if (changed.length) {
       const table = this.dynamoDBClient.getTableName();
       const now = new Date().toISOString();
-      const items = changed.map(({ studentId, rollNumber }) => ({
+      const token = section.rollNumbersVersion;
+      const items = [{
+        Update: {
+          TableName: table,
+          Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.section(schoolId, sectionId) },
+          UpdateExpression: 'SET rollNumbersVersion = if_not_exists(rollNumbersVersion, :zero) + :inc',
+          ConditionExpression: token === undefined ? 'attribute_not_exists(rollNumbersVersion)' : 'rollNumbersVersion = :token',
+          ExpressionAttributeValues: { ':zero': 0, ':inc': 1, ...(token !== undefined && { ':token': token }) },
+        },
+      }, ...changed.map(({ studentId, rollNumber }) => ({
         Update: {
           TableName: table,
           Key: { tenantId: context.tenantId, entityKey: sectionEnrollmentKey(schoolId, sectionId, studentId) },
@@ -740,7 +759,7 @@ export class SectionEnrollmentService {
           ConditionExpression: 'isActive = :true',
           ExpressionAttributeValues: { ':true': true, ':now': now, ...(rollNumber !== null && { ':roll': rollNumber }) },
         },
-      }));
+      }))];
       try {
         await this.audit.commit(client, context, items, [{
           schoolId,
@@ -751,6 +770,9 @@ export class SectionEnrollmentService {
         }]);
       } catch (error) {
         if ((error as { name?: string }).name === 'TransactionCanceledException') {
+          if ((error as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons?.[0]?.Code === 'ConditionalCheckFailed') {
+            throw new ConflictException({ code: 'ROLL_NUMBERS_CHANGED', message: 'The classroom\'s roll numbers changed meanwhile; read the roster again and retry' });
+          }
           throw new ConflictException({ code: 'SECTION_ENROLLMENT_CHANGED', message: 'A student left this classroom meanwhile; read the roster again and retry' });
         }
         throw error;

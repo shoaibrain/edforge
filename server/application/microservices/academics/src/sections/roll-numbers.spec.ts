@@ -33,7 +33,7 @@ describe('SectionEnrollmentService.setRollNumbers refusals', () => {
       getClient: jest.fn().mockResolvedValue({}),
       getTableName: () => 'tbl',
       getItem: jest.fn().mockResolvedValue({ sectionId: SECTION, schoolId: SCHOOL, isActive: true, status: 'active' }),
-      queryGSI: jest.fn().mockResolvedValue({ items: over.members ?? [{ studentId: A, rollNumber: '1' }, { studentId: B }], hasMore: false }),
+      query: jest.fn().mockResolvedValue({ items: over.members ?? [{ studentId: A, rollNumber: '1' }, { studentId: B }], hasMore: false }),
     };
     const checkSectionWrite = over.checkWrite ?? jest.fn().mockResolvedValue(undefined);
     const dataScope: any = { resolveScope: jest.fn().mockResolvedValue({ type: 'school' }), isSectionInScope: () => over.inScope ?? true, checkSectionWrite };
@@ -64,7 +64,8 @@ describe('SectionEnrollmentService.setRollNumbers refusals', () => {
     const res = await svc.setRollNumbers(SECTION, SCHOOL, { items: [{ studentId: A, rollNumber: '1' }, { studentId: B, rollNumber: '2' }] }, ctx);
     expect(checkSectionWrite).toHaveBeenCalledWith(SCHOOL, SECTION, ctx, 'sections.rollNumbers', expect.anything());
     expect(res.updated).toBe(1);
-    expect(audit.commit.mock.calls[0][2]).toHaveLength(1);
+    expect(audit.commit.mock.calls[0][2]).toHaveLength(2);
+    expect(audit.commit.mock.calls[0][2][0].Update).toMatchObject({ ConditionExpression: 'attribute_not_exists(rollNumbersVersion)' });
   });
 
   it('nothing changed writes nothing', async () => {
