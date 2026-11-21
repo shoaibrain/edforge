@@ -107,9 +107,10 @@ describe('strict write bodies and audited course activation (DynamoDB Local, ACA
     const rows = await audits(row.courseId);
     expect(rows.map(a => a.action)).toEqual(['COURSE_DEACTIVATED', 'COURSE_ACTIVATED']);
     expect(rows[0]).toMatchObject({
-      entityType: 'ACADEMIC_AUDIT', schoolId, changedBy: 'operator-1', changedByName: 'operator@example.test',
+      entityType: 'ACADEMIC_AUDIT', schoolId, changedBy: 'operator-1',
       changes: [{ field: 'isActive', oldValue: true, newValue: false }], before: { isActive: true }, after: { isActive: false },
     });
+    expect(rows[0].changedByName).toBeUndefined();
   });
 
   it('a PATCH that does not change the active state writes no audit row', async () => {

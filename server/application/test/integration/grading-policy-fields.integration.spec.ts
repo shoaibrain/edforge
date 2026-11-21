@@ -174,10 +174,12 @@ describe('grading policy scheme fields (DynamoDB Local)', () => {
     const alternative = await http.post(route).send({ ...policy, schoolId: school, policyName: 'Alternative' }).expect(201);
     const activePath = route + '/' + active.body.policyId;
     const alternativePath = route + '/' + alternative.body.policyId;
-    for (const patch of [{ isDefault: false }, { isActive: false }]) {
+    for (const [patch, field] of [[{ isDefault: false }, 'isDefault'], [{ isActive: false }, 'isActive']] as const) {
       const rejected = await http.patch(activePath).query({ schoolId: school }).send(patch).expect(400);
-      expect(rejected.body.code).toBe('POLICY_DEFAULT_REQUIRED');
+      expect(rejected.body).toMatchObject({ code: 'POLICY_DEFAULT_REQUIRED', meta: { fields: [{ field }] } });
     }
+    const inactive = await http.patch(alternativePath).query({ schoolId: school }).send({ isDefault: true, isActive: false }).expect(400);
+    expect(inactive.body).toMatchObject({ code: 'POLICY_DEFAULT_INACTIVE', meta: { fields: [{ field: 'isActive' }] } });
 
     const write = ddb.transactWrite.bind(ddb);
     const simulateStaleEdit = jest.spyOn(ddb, 'transactWrite').mockImplementationOnce(async (client, actions) => {

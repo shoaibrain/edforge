@@ -72,10 +72,48 @@ describe('GradeLevelRulesService (ACAD-2.B08)', () => {
     expect(audit.commit).not.toHaveBeenCalled();
   });
 
+  describe('a change to a saved setting without expectedVersion', () => {
+    const old = process.env.CORE_FLAGS_JSON;
+    afterEach(() => {
+      if (old === undefined) delete process.env.CORE_FLAGS_JSON;
+      else process.env.CORE_FLAGS_JSON = old;
+    });
+
+    it('is a 409 that writes nothing while versionCheck is on', async () => {
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { versionCheck: 'on' } });
+      const { service, audit } = make('PABSON', { version: 4 });
+      await expect(service.setLocalSubjectReplacement(SCHOOL, { replacedBy: null }, context)).rejects.toMatchObject({ status: 409, response: { code: 'VERSION_CONFLICT' } });
+      expect(audit.commit).not.toHaveBeenCalled();
+    });
+
+    it('still lets the first save through while versionCheck is on, guarded by the row being absent', async () => {
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { versionCheck: 'on' } });
+      const { service, audit } = make('PABSON');
+      await service.setLocalSubjectReplacement(SCHOOL, { replacedBy: { academicSubject: 'english' } }, context);
+      expect(audit.commit.mock.calls[0][2][0].Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
+    });
+
+    it('is conditioned on the version just read while versionCheck is off', async () => {
+      process.env.CORE_FLAGS_JSON = '{}';
+      const { service, audit } = make('PABSON', { version: 4 });
+      await service.setLocalSubjectReplacement(SCHOOL, { replacedBy: null }, context);
+      expect(audit.commit.mock.calls[0][2][0].Put.ExpressionAttributeValues).toEqual({ ':version': 4 });
+    });
+  });
+
   it('turns a lost conditional write into a 409', async () => {
     const { service, audit } = make('PABSON');
     audit.commit.mockRejectedValue(Object.assign(new Error('x'), { name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'ConditionalCheckFailed' }] }));
     await expect(service.setLocalSubjectReplacement(SCHOOL, { replacedBy: null }, context)).rejects.toMatchObject({ response: { code: 'VERSION_CONFLICT' } });
+  });
+
+  it('refuses an archived replacing course, which is closed to future use', async () => {
+    const { service, db, audit } = make('PABSON');
+    db.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) =>
+      (key.startsWith('CURRICULUM_SETTINGS#') ? null : { courseId: COURSE, isActive: true, archived: true }));
+    await expect(service.setLocalSubjectReplacement(SCHOOL, { replacedBy: { courseId: COURSE } }, context))
+      .rejects.toMatchObject({ response: { code: 'LOCAL_SUBJECT_COURSE_NOT_FOUND', meta: { courseId: COURSE } } });
+    expect(audit.commit).not.toHaveBeenCalled();
   });
 
   it('refuses a replacing course that is not an active course of the school', async () => {

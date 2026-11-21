@@ -535,6 +535,26 @@ describe('GradesService', () => {
         .toMatchObject({ studentCount: 2, avgGrade: 27.5, avgGpa: 1.5, passRate: 50 });
     });
 
+    it('passes or fails a course on the average of its term records, not on one term', async () => {
+      schoolRead([
+        makeMockGrade({ studentId: 'recovered', numericGrade: 30, assignments: undefined, termId: 'term-1' }),
+        makeMockGrade({ studentId: 'recovered', numericGrade: 80, assignments: undefined, termId: 'term-2' }),
+        makeMockGrade({ studentId: 'struggling', numericGrade: 30, assignments: undefined, termId: 'term-1' }),
+        makeMockGrade({ studentId: 'struggling', numericGrade: 38, assignments: undefined, termId: 'term-2' }),
+      ]);
+
+      const overview = await service.getGradeOverview('two-terms', 'year-001', mockContext);
+
+      expect(overview).toMatchObject({
+        totalStudentsGraded: 2, passRate: 50, atRiskCount: 1,
+        atRiskStudents: [{
+          studentId: 'struggling', numericGrade: 34, letterGrade: 'E',
+          courses: [{ courseId: 'course-001', numericGrade: 34, letterGrade: 'E', isPassing: false }],
+        }],
+      });
+      expect(overview.coursePerformance[0]).toMatchObject({ studentCount: 2, avgGrade: 44.5, passRate: 50 });
+    });
+
     it('recomputes immediately after a policy change and keeps explicit terminal failures', async () => {
       const grades = [
         makeMockGrade({ studentId: 'boundary', numericGrade: 34.995, assignments: undefined }),

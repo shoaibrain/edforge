@@ -26,9 +26,9 @@ import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggr
 import { CacheTTL } from '../common/decorators/cache-ttl.decorator';
 import { CacheHeaderInterceptor } from '../common/interceptors/cache-header.interceptor';
 import {
-  CreateAttendanceDto,
-  BulkAttendanceDto,
-  UpdateAttendanceDto,
+  bulkAttendanceSchema,
+  createAttendanceSchema,
+  updateAttendanceSchema,
   AttendanceResponseDto,
   DailyAttendanceSummaryDto,
   StudentAttendanceSummaryDto,
@@ -46,9 +46,8 @@ import { RequestContext } from '../common/entities';
 import { AttendancePolicyResolverService } from './attendance-policy-resolver.service';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
 import { MonthlyReportService } from './monthly-report.service';
-
-// Type alias for backward compatibility
-type RecordAttendanceDto = CreateAttendanceDto;
+import { BulkAttendanceDtoZ, CreateAttendanceDtoZ, UpdateAttendanceDtoZ } from '../common/dto/zod-dtos';
+import { StrictBody } from '../common/dto/strict-body';
 
 // Type alias for list responses
 interface AttendanceListResponseDto {
@@ -222,8 +221,9 @@ export class AttendanceController {
   @Post()
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'attendance', action: 'create' })
+  @StrictBody(createAttendanceSchema, 'attendance.record')
   async recordAttendance(
-    @Body() recordDto: RecordAttendanceDto,
+    @Body() recordDto: CreateAttendanceDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<AttendanceResponseDto> {
@@ -239,8 +239,9 @@ export class AttendanceController {
   @Post('bulk')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'attendance', action: 'create' })
+  @StrictBody(bulkAttendanceSchema, 'attendance.bulk')
   async recordBulkAttendance(
-    @Body() bulkDto: BulkAttendanceDto,
+    @Body() bulkDto: BulkAttendanceDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<BulkAttendanceResponseDto> {
@@ -495,10 +496,11 @@ export class AttendanceController {
   @Patch(':date/:studentId')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'attendance', action: 'edit' })
+  @StrictBody(updateAttendanceSchema, 'attendance.update')
   async updateAttendance(
     @Param('date') date: string,
     @Param('studentId') studentId: string,
-    @Body() updateDto: UpdateAttendanceDto,
+    @Body() updateDto: UpdateAttendanceDtoZ,
     @Query('schoolId') _schoolId: string, // extracted by PermissionGuard, not used in handler
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
