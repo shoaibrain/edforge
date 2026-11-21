@@ -81,7 +81,7 @@ import { classifyGenericRows, genericImportResult, genericJobCounts, returningMa
 import type { IemisImportJob } from '../common/entities/iemis-import-job.entity';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import {
-  clampLimit, decodeKey, decodeOffset, encodeKey, gsiItemKey, gsiKeyNames,
+  clampLimit, decodeKey, encodeKey, gsiItemKey, gsiKeyNames,
   queryEveryPage, queryMatches, searchTerm as toSearchTerm,
 } from '@app/common-utils';
 import {
@@ -739,13 +739,15 @@ export class StudentsService {
         if (s && (!linkedTerm || rosterMatchesSearch(s, linkedTerm, { phones: false }))) linked.push(s);
       }
       if (filters?.sort) linked.sort(compareStudents(filters.sort, await this.schoolGradeOrder(filters.sort, schoolId, context)));
-      const offset = decodeOffset(lastEvaluatedKey, 'scopeOffset');
+      const q = listFingerprint(schoolId, { scope: 'linked', gradeLevel: filters?.gradeLevel, status: filters?.status, search: filters?.search, sort: filters?.sort });
+      const offset = lastEvaluatedKey ? Number(decodeKey(lastEvaluatedKey, { expected: { q }, keys: ['o', 'q'] })!.o) : 0;
+      if (!Number.isInteger(offset) || offset < 0) throw new BadRequestException('Invalid cursor');
       const items = linked.slice(offset, offset + pageLimit);
       const next = offset + items.length;
       const hasMore = next < linked.length;
       return {
         items: items.map(s => withoutRestrictedPhoneFlags(this.toStudentListItem(s, scope.role), s, context.userId)),
-        lastEvaluatedKey: hasMore ? encodeKey({ scopeOffset: next }) : undefined,
+        lastEvaluatedKey: hasMore ? encodeKey({ o: next, q }) : undefined,
         hasMore,
         ...((filters?.sort || options.withTotal) && { total: linked.length }),
       };

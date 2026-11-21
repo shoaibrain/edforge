@@ -127,6 +127,16 @@ describe('StudentsService.listStudents sort and total', () => {
     expect(res.total).toBe(2);
   });
 
+  it('a linked guardian\'s cursor resumes only its own query (ACAD-REVIEW-58)', async () => {
+    const { svc } = build([], { type: 'student', studentIds: ['s1', 's2', 's4'] });
+    const first = await svc.listStudents('school-1', ctx, 2, undefined, { sort: 'name' });
+    const second = await svc.listStudents('school-1', ctx, 2, first.lastEvaluatedKey, { sort: 'name' });
+    expect([...first.items, ...second.items].map((s: any) => s.studentId)).toEqual(['s2', 's4', 's1']);
+    await expect(svc.listStudents('school-1', ctx, 2, first.lastEvaluatedKey, { sort: 'grade' })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(svc.listStudents('school-1', ctx, 2, first.lastEvaluatedKey, { sort: 'name', search: 'rai' })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(svc.listStudents('school-2', ctx, 2, first.lastEvaluatedKey, { sort: 'name' })).rejects.toBeInstanceOf(BadRequestException);
+  });
+
   it('refuses a cursor from another sort, another filter or the unsorted list', async () => {
     const { svc } = build([ROSTER]);
     const first = await svc.listStudents('school-1', ctx, 2, undefined, { sort: 'name' });
