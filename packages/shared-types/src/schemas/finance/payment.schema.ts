@@ -105,6 +105,19 @@ export const paymentTargetSchema = z.discriminatedUnion('kind', [
 
 export type PaymentTarget = z.infer<typeof paymentTargetSchema>;
 
+export const paymentDiscountSchema = z.object({
+  invoiceId: uuidSchema,
+  /** Whose invoice it is. */
+  studentId: z.string().optional(),
+  lineItemId: z.string(),
+  description: z.string(),
+  amount: z.number(),
+  reduction: z.number(),
+  reason: z.string(),
+});
+
+export type PaymentDiscount = z.infer<typeof paymentDiscountSchema>;
+
 export const paymentResponseSchema = z.object({
   id: uuidSchema,
   /**
@@ -184,6 +197,12 @@ export const paymentResponseSchema = z.object({
    * applied. Response-only; never stored.
    */
   invoiceAmountsDue: z.array(z.object({ invoiceId: uuidSchema, amountDue: z.number().nonnegative() })).optional(),
+  /**
+   * #1484 — fee-line discounts given with this payment. Not money received:
+   * `amount` is the pre-tax discount, `reduction` what it took off the line's
+   * total (tax included). Absent when the payment carried none.
+   */
+  discounts: z.array(paymentDiscountSchema).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 }).superRefine((p, ctx) => {
@@ -406,10 +425,33 @@ export type InitiatePaymentResponse = z.infer<typeof initiatePaymentResponseSche
  * `targetType` may be omitted: an entry with an `invoiceId` is an invoice
  * entry (the pre-existing shape).
  */
+/**
+ * #1484 — a discount on one fee line of an invoice, given while the payment
+ * is taken. Before tax: at most the line's `amount × quantity − discount`;
+ * the line's tax is recomputed on what is left.
+ */
+export const counterDiscountInputSchema = z.object({
+  lineItemId: z.string().min(1).max(100),
+  amount: moneyAmount(),
+});
+
+export type CounterDiscountInput = z.infer<typeof counterDiscountInputSchema>;
+
+const counterDiscountFields = {
+  discounts: z.array(counterDiscountInputSchema).min(1).max(50).optional(),
+  /** Required with `discounts`. */
+  discountReason: z.string().trim().min(3).max(200).optional(),
+};
+
+/**
+ * `amount` may be 0 only when the entry carries `discounts`
+ * (superRefine on `recordManualPaymentSchema`).
+ */
 export const manualPaymentInvoiceApplicationInputSchema = z.object({
   targetType: z.literal('invoice').optional(),
   invoiceId: uuidSchema,
-  amount: moneyAmount(),
+  amount: moneyAmount({ allowZero: true }),
+  ...counterDiscountFields,
 });
 
 /**
@@ -485,9 +527,59 @@ export const recordManualPaymentSchema = z.object({
     .refine(isRealIsoDate, 'paidDate is not a real calendar date')
     .optional(),
   idempotencyKey: z.string().uuid().optional(),
+  /** #1484 — single-invoice shape only; on `applications` they ride each invoice entry. */
+  ...counterDiscountFields,
 }).superRefine((dto, ctx) => {
   const hasSingle = dto.invoiceId !== undefined;
   const hasMulti = dto.applications !== undefined;
+
+  const checkDiscounts = (
+    entry: { discounts?: CounterDiscountInput[]; discountReason?: string },
+    path: (string | number)[],
+  ): boolean => {
+    if (entry.discounts === undefined) {
+      if (entry.discountReason !== undefined) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: [...path, 'discountReason'], message: 'discountReason needs discounts.' });
+      }
+      return false;
+    }
+    if (entry.discountReason === undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [...path, 'discountReason'], message: 'discountReason is required with discounts.' });
+    }
+    const lineIds = entry.discounts.map(d => d.lineItemId);
+    if (new Set(lineIds).size !== lineIds.length) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [...path, 'discounts'], message: 'discounts[] must name each fee line once.' });
+    }
+    return true;
+  };
+
+  let anyDiscount = checkDiscounts(dto, []);
+  if (anyDiscount && hasMulti) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['discounts'],
+      message: "With 'applications', put discounts on the invoice entry they belong to.",
+    });
+  }
+  for (const [i, app] of (dto.applications ?? []).entries()) {
+    if (!('invoiceId' in app)) continue;
+    const discounted = checkDiscounts(app, ['applications', i]);
+    anyDiscount = anyDiscount || discounted;
+    if (app.amount === 0 && !discounted) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['applications', i, 'amount'],
+        message: 'An invoice entry may pay 0 only when it carries discounts.',
+      });
+    }
+  }
+  if (anyDiscount && dto.idempotencyKey === undefined) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['idempotencyKey'],
+      message: 'idempotencyKey is required when the payment carries a discount.',
+    });
+  }
 
   if (hasSingle === hasMulti) {
     ctx.addIssue({
@@ -627,6 +719,8 @@ export type CreateRefundWithModeDto = z.infer<typeof createRefundWithModeSchema>
 export const receiptLineItemSchema = z.object({
   description: z.string(),
   amount: z.number(),
+  /** The line's discount, before tax (#1484). Absent on older servers. */
+  discount: z.number().optional(),
   taxAmount: z.number(),
   total: z.number(),
 });
@@ -673,6 +767,8 @@ export const receiptSchema = z.object({
   /** Status `refunded` / `partially_refunded`: the refunds that did not fail, summed, and the latest one's date. */
   refundedAmount: z.number().optional(),
   refundedAt: z.string().optional(),
+  /** #1484 — fee-line discounts given with this payment. Not money received. */
+  discounts: z.array(paymentDiscountSchema).optional(),
 });
 
 export type Receipt = z.infer<typeof receiptSchema>;
