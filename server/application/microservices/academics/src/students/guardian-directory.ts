@@ -92,11 +92,16 @@ export function gatherGuardians(tenantId: string, students: Student[]): Gathered
   return [...byKey.values()].sort((a, b) => a.lastName.localeCompare(b.lastName) || a.firstName.localeCompare(b.firstName) || a.key.localeCompare(b.key));
 }
 
-/** Every search word appears in the guardian's name, email or phone, or a linked student's name. */
-export function matchesSearch(g: GatheredGuardian, search: string | undefined): boolean {
+/**
+ * Every search word appears in the guardian's name, email or phone, or a
+ * linked student's name. A reader who sees contacts masked searches names
+ * only, so a search cannot confirm a masked phone or email.
+ */
+export function matchesSearch(g: GatheredGuardian, search: string | undefined, fullContact = true): boolean {
   if (!search) return true;
-  if (phoneMatches(g.phone, search)) return true;
-  const haystack = [g.firstName, g.lastName, g.email, g.phone?.replace(/\D/g, ''), ...g.students.flatMap((s) => [s.firstName, s.lastName])]
+  if (fullContact && phoneMatches(g.phone, search)) return true;
+  const contact = fullContact ? [g.email, g.phone?.replace(/\D/g, '')] : [];
+  const haystack = [g.firstName, g.lastName, ...contact, ...g.students.flatMap((s) => [s.firstName, s.lastName])]
     .filter(Boolean).join(' ').toLowerCase();
   return search.toLowerCase().split(/\s+/).filter(Boolean).every((word) => haystack.includes(word));
 }
@@ -145,7 +150,7 @@ export class GuardianDirectoryService {
     const fullContact = seesFullContact(scope.role, context.role);
     const all = gatherGuardians(context.tenantId, current)
       .filter((g) => !query.linkStatus || g.linkStatus === query.linkStatus)
-      .filter((g) => matchesSearch(g, query.search));
+      .filter((g) => matchesSearch(g, query.search, fullContact));
 
     const limit = query.limit ?? DEFAULT_LIMIT;
     const offset = decodeOffset(query.cursor, 'o');
