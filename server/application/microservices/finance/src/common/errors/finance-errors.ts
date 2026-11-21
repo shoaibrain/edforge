@@ -169,6 +169,16 @@ export const FinanceErrors = {
   INVOICE_NOT_ADJUSTABLE: 'INVOICE_NOT_ADJUSTABLE',
   // An adjustment may lower the charge by at most what is still due.
   ADJUSTMENT_EXCEEDS_AMOUNT_DUE: 'ADJUSTMENT_EXCEEDS_AMOUNT_DUE',
+  // #1484 — counter discounts are off (FINANCE_COUNTER_DISCOUNTS_ENABLED).
+  COUNTER_DISCOUNTS_DISABLED: 'COUNTER_DISCOUNTS_DISABLED',
+  // A counter discount names a line the invoice does not have.
+  DISCOUNT_LINE_NOT_FOUND: 'DISCOUNT_LINE_NOT_FOUND',
+  // Only fee-structure lines take a counter discount (not custom or agreement lines).
+  DISCOUNT_LINE_NOT_ELIGIBLE: 'DISCOUNT_LINE_NOT_ELIGIBLE',
+  // Counter discounts on an invoice may take off at most what is still due.
+  DISCOUNT_EXCEEDS_AMOUNT_DUE: 'DISCOUNT_EXCEEDS_AMOUNT_DUE',
+  // Only an issued, partially paid or overdue invoice takes a counter discount.
+  INVOICE_NOT_DISCOUNTABLE: 'INVOICE_NOT_DISCOUNTABLE',
   // FIN-5.7 — a "price reduced" refund needs a payment that went to one invoice.
   REFUND_ADJUSTMENT_SINGLE_INVOICE_ONLY: 'REFUND_ADJUSTMENT_SINGLE_INVOICE_ONLY',
   // A cancel or write-off that must say why (FIN-5.10 part-paid write-off; FIN-5.3 all).

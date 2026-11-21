@@ -32,6 +32,8 @@ export interface LedgerEntryEntity extends BaseEntity {
   effectiveDate?: string;
   /** Place within the transaction that wrote it; its entries share one `createdAt`. */
   seq?: number;
+  /** #1484 — what a `discount` row took off: invoice, lines, reason, who granted it. */
+  metadata?: Record<string, unknown>;
 
   // GSI keys
   gsi2pk: string;
@@ -51,6 +53,7 @@ export function createLedgerEntryEntity(
     balance: number;
     date: string;
     effectiveDate?: string;
+    metadata?: Record<string, unknown>;
   },
   userId: string,
   written: { at?: string; seq?: number } = {},
@@ -74,6 +77,7 @@ export function createLedgerEntryEntity(
     date: data.date,
     ...(data.effectiveDate !== undefined ? { effectiveDate: data.effectiveDate } : {}),
     ...(written.seq !== undefined ? { seq: written.seq } : {}),
+    ...(data.metadata !== undefined ? { metadata: data.metadata } : {}),
 
     gsi2pk: GSIKeyBuilder.studentScope(tenantId, data.studentId),
     gsi2sk: `LEDGER#${data.date}#${entryId}`,

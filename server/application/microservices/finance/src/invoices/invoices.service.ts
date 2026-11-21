@@ -52,6 +52,7 @@ import { assertFeesBillable, assertPeriodForPeriodicFees, sameYear } from '../fe
 import { addMoney, cmpMoney, round2 as roundMoney, subMoney, sumMoney } from '../common/utils/money';
 import { requestHash } from '../common/utils/request-hash';
 import { invoiceAmountCredited, invoiceAmountDue, settledStatus } from '../common/utils/invoice-amounts';
+import { reverseCounterDiscount, type CounterDiscountPlan } from './counter-discount';
 import { needsProRate, planProRate, type ProRateDiscount, type ProRatePlan, type ProRateRefusal } from '../common/services/pro-rate.service';
 import {
   AgreementResolverService,
@@ -4515,11 +4516,13 @@ export class InvoicesService {
     invoice: InvoiceEntity,
     paymentAmount: number,
     context: RequestContext,
+    discount?: CounterDiscountPlan,
   ): {
     item: NonNullable<TransactWriteCommandInput['TransactItems']>[number];
     newStatus: InvoiceEntity['status'];
     newAmountPaid: number;
     newAmountDue: number;
+    newGrandTotal: number;
   } {
     // Read-time guard for callers that want to fail fast with a 400 before
     // building the transaction (e.g. a status drift that's already visible
@@ -4534,36 +4537,75 @@ export class InvoicesService {
     }
 
     const newAmountPaid = addMoney(invoice.amountPaid, paymentAmount);
+    const newGrandTotal = discount ? discount.grandTotal : invoice.grandTotal;
     // FIN-5.4 — a credit lowers the charge for good: recomputing from the
     // payments alone would bill it again (F-01).
-    const newAmountDue = invoiceAmountDue(invoice.grandTotal, newAmountPaid, invoiceAmountCredited(invoice));
-    const newStatus: InvoiceEntity['status'] = newAmountDue <= 0 ? 'paid' : 'partially_paid';
+    const newAmountDue = invoiceAmountDue(newGrandTotal, newAmountPaid, invoiceAmountCredited(invoice));
+    // #1484 — a discount with no money behind it settles the status as a
+    // charge adjustment does: never partially paid by a discount alone.
+    const newStatus: InvoiceEntity['status'] = cmpMoney(paymentAmount, 0) > 0
+      ? (newAmountDue <= 0 ? 'paid' : 'partially_paid')
+      : cmpMoney(newAmountDue, 0) <= 0
+        ? 'paid'
+        : invoice.status === 'overdue' ? 'overdue' : settledStatus(newAmountPaid, newAmountDue);
+    const statusChanged = newStatus !== invoice.status;
+    const writeHistory = !discount || cmpMoney(paymentAmount, 0) > 0 || statusChanged;
     const now = new Date().toISOString();
+
+    const values: Record<string, unknown> = {
+      ':amountPaid': newAmountPaid,
+      ':amountDue': newAmountDue,
+      ':newStatus': newStatus,
+      ':now': now,
+      ':gsi1sk': GSIKeyBuilder.entitySort('INVOICE', `${newStatus}#${invoice.dueDate}`),
+      ':one': 1,
+      ':currentVersion': invoice.version,
+      ':issued': 'issued',
+      ':partially_paid': 'partially_paid',
+      ':overdue': 'overdue',
+    };
+    const names: Record<string, string> = { '#status': 'status', '#v': 'version' };
+    let expression = 'SET amountPaid = :amountPaid, amountDue = :amountDue, #status = :newStatus, updatedAt = :now, gsi1sk = :gsi1sk, #v = #v + :one';
+    if (writeHistory) {
+      expression += ', statusHistory = list_append(if_not_exists(statusHistory, :emptyList), :historyEntry)';
+      values[':emptyList'] = [];
+      values[':historyEntry'] = [
+        {
+          from: invoice.status,
+          to: newStatus,
+          changedAt: now,
+          changedBy: context.userId,
+          ...(discount && cmpMoney(paymentAmount, 0) <= 0 ? { reason: discount.entries[0]?.reason } : {}),
+        },
+      ];
+    }
+    if (discount) {
+      expression += ', #li = :li, #dt = :dt, #tt = :tt, #gt = :gt'
+        + ', #cd = list_append(if_not_exists(#cd, :emptyList), :cd)'
+        + (discount.taxSummary ? ', #ts = :ts' : '');
+      Object.assign(names, { '#li': 'lineItems', '#dt': 'discountTotal', '#tt': 'taxTotal', '#gt': 'grandTotal', '#cd': 'counterDiscounts' });
+      Object.assign(values, {
+        ':li': discount.lineItems,
+        ':dt': discount.discountTotal,
+        ':tt': discount.taxTotal,
+        ':gt': discount.grandTotal,
+        ':cd': discount.entries,
+        ':emptyList': [],
+      });
+      if (discount.taxSummary) {
+        names['#ts'] = 'taxSummary';
+        values[':ts'] = discount.taxSummary;
+      }
+    }
 
     return {
       item: {
         Update: {
           TableName: this.dynamoDBClient.getTableName(),
           Key: { tenantId: invoice.tenantId, entityKey: invoice.entityKey },
-          UpdateExpression:
-            'SET amountPaid = :amountPaid, amountDue = :amountDue, #status = :newStatus, updatedAt = :now, gsi1sk = :gsi1sk, #v = #v + :one, statusHistory = list_append(if_not_exists(statusHistory, :emptyList), :historyEntry)',
-          ExpressionAttributeValues: {
-            ':amountPaid': newAmountPaid,
-            ':amountDue': newAmountDue,
-            ':newStatus': newStatus,
-            ':now': now,
-            ':gsi1sk': GSIKeyBuilder.entitySort('INVOICE', `${newStatus}#${invoice.dueDate}`),
-            ':one': 1,
-            ':currentVersion': invoice.version,
-            ':emptyList': [],
-            ':historyEntry': [
-              { from: invoice.status, to: newStatus, changedAt: now, changedBy: context.userId },
-            ],
-            ':issued': 'issued',
-            ':partially_paid': 'partially_paid',
-            ':overdue': 'overdue',
-          },
-          ExpressionAttributeNames: { '#status': 'status', '#v': 'version' },
+          UpdateExpression: expression,
+          ExpressionAttributeValues: values,
+          ExpressionAttributeNames: names,
           ConditionExpression:
             '#v = :currentVersion AND #status IN (:issued, :partially_paid, :overdue)',
         },
@@ -4571,6 +4613,7 @@ export class InvoicesService {
       newStatus,
       newAmountPaid,
       newAmountDue,
+      newGrandTotal,
     };
   }
 
@@ -4636,12 +4679,13 @@ export class InvoicesService {
   private deriveReversalOutcome(
     invoice: InvoiceEntity,
     newAmountPaid: number,
+    grandTotal = invoice.grandTotal,
   ): { newStatus: string; newAmountDue: number; lifecycleEnded: boolean } {
     if (this.isDeadStatus(invoice.status)) {
       return { newStatus: invoice.status, newAmountDue: invoice.amountDue, lifecycleEnded: true };
     }
 
-    const newAmountDue = invoiceAmountDue(invoice.grandTotal, newAmountPaid, invoiceAmountCredited(invoice));
+    const newAmountDue = invoiceAmountDue(grandTotal, newAmountPaid, invoiceAmountCredited(invoice));
     return { newStatus: settledStatus(newAmountPaid, newAmountDue), newAmountDue, lifecycleEnded: false };
   }
 
@@ -4655,17 +4699,36 @@ export class InvoicesService {
     invoice: InvoiceEntity,
     reversalAmount: number,
     context: RequestContext,
+    opts: { counterDiscountsOf?: string } = {},
   ): {
     item: NonNullable<TransactWriteCommandInput['TransactItems']>[number];
     newStatus: string;
     newAmountPaid: number;
     newAmountDue: number;
+    /** #1484 — what the voided payment's counter discounts put back on the total. */
+    discountRestored: number;
   } {
     const newAmountPaid = Math.max(0, subMoney(invoice.amountPaid, reversalAmount));
-    const { newStatus, newAmountDue, lifecycleEnded } = this.deriveReversalOutcome(
+    // #1484 — a void takes the payment's counter discounts back off a live
+    // invoice. A closed one keeps them: re-raising its total would bill a
+    // charge the school closed (#502 A2).
+    const discountReversal = opts.counterDiscountsOf && !this.isDeadStatus(invoice.status)
+      ? reverseCounterDiscount(invoice, opts.counterDiscountsOf)
+      : null;
+    const derived = this.deriveReversalOutcome(
       invoice,
       newAmountPaid,
+      discountReversal ? discountReversal.grandTotal : invoice.grandTotal,
     );
+    const { newAmountDue, lifecycleEnded } = derived;
+    // A discount-only entry put no money on the invoice: voiding it gives an
+    // overdue invoice its overdue status back.
+    const newStatus = discountReversal
+      && cmpMoney(reversalAmount, 0) <= 0
+      && discountReversal.statusBefore === 'overdue'
+      && cmpMoney(newAmountDue, 0) > 0
+      ? 'overdue'
+      : derived.newStatus;
 
     const now = new Date().toISOString();
 
@@ -4690,22 +4753,41 @@ export class InvoicesService {
       ];
     }
 
+    const names: Record<string, string> = { '#status': 'status', '#v': 'version' };
+    let expression = lifecycleEnded
+      ? 'SET amountPaid = :amountPaid, updatedAt = :now, #v = #v + :one'
+      : 'SET amountPaid = :amountPaid, amountDue = :amountDue, #status = :newStatus, updatedAt = :now, gsi1sk = :gsi1sk, #v = #v + :one, statusHistory = list_append(if_not_exists(statusHistory, :emptyList), :historyEntry)';
+    if (discountReversal) {
+      expression += ', #li = :li, #dt = :dt, #tt = :tt, #gt = :gt, #cd = :cd' + (discountReversal.taxSummary ? ', #ts = :ts' : '');
+      Object.assign(names, { '#li': 'lineItems', '#dt': 'discountTotal', '#tt': 'taxTotal', '#gt': 'grandTotal', '#cd': 'counterDiscounts' });
+      Object.assign(expressionValues, {
+        ':li': discountReversal.lineItems,
+        ':dt': discountReversal.discountTotal,
+        ':tt': discountReversal.taxTotal,
+        ':gt': discountReversal.grandTotal,
+        ':cd': discountReversal.remaining,
+      });
+      if (discountReversal.taxSummary) {
+        names['#ts'] = 'taxSummary';
+        expressionValues[':ts'] = discountReversal.taxSummary;
+      }
+    }
+
     return {
       item: {
         Update: {
           TableName: this.dynamoDBClient.getTableName(),
           Key: { tenantId: invoice.tenantId, entityKey: invoice.entityKey },
-          UpdateExpression: lifecycleEnded
-            ? 'SET amountPaid = :amountPaid, updatedAt = :now, #v = #v + :one'
-            : 'SET amountPaid = :amountPaid, amountDue = :amountDue, #status = :newStatus, updatedAt = :now, gsi1sk = :gsi1sk, #v = #v + :one, statusHistory = list_append(if_not_exists(statusHistory, :emptyList), :historyEntry)',
+          UpdateExpression: expression,
           ExpressionAttributeValues: expressionValues,
-          ExpressionAttributeNames: { '#status': 'status', '#v': 'version' },
+          ExpressionAttributeNames: names,
           ConditionExpression: '#v = :currentVersion AND #status = :expectedStatus',
         },
       },
       newStatus,
       newAmountPaid: Math.round(newAmountPaid * 100) / 100,
       newAmountDue: lifecycleEnded ? newAmountDue : Math.round(Math.max(0, newAmountDue) * 100) / 100,
+      discountRestored: discountReversal?.restored ?? 0,
     };
   }
 
