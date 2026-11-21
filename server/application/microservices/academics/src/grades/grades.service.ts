@@ -185,8 +185,8 @@ export class GradesService {
     // A record that names no classroom is locked by the one its grade belongs to.
     const lockSectionId = dto.sectionId ?? grade?.sectionId;
     if (lockSectionId) await assertSectionOpen(this.dynamoDBClient, context, dto.schoolId, lockSectionId, 'grades.record');
-    if (dto.sectionId && !termChecked) {
-      await assertTermOpen(this.dynamoDBClient, context, dto.schoolId, dto.sectionId, dto.courseId, dto.termId, 'grades.record');
+    if (lockSectionId && !termChecked) {
+      await assertTermOpen(this.dynamoDBClient, context, dto.schoolId, lockSectionId, dto.courseId, dto.termId, 'grades.record');
     }
 
     // Get grading policy for recalculation (use preloaded if provided)
@@ -457,7 +457,7 @@ export class GradesService {
           },
           context,
           policy,
-          true,
+          !!dto.sectionId,
         );
         recorded++;
       } catch (err: any) {
