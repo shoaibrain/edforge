@@ -56,6 +56,7 @@ import { validateTransition } from '../common/utils/enrollment-state-machine';
 import {
   clampLimit, decodeKey, encodeKey, flag, gsiItemKey, gsiKeyNames,
   matchesSearch, queryEveryPage, queryMatches, recordCoreMetric, searchTerm,
+  versionConflictOr, versionGuardIfOn, withGuard,
 } from '@app/common-utils';
 import { accessExpiryItem, transferAccessItems } from '../students/portal-access-lifecycle';
 import { readYearEnrollments, summariseEnrollments } from './enrollment-counts';
@@ -333,17 +334,20 @@ export class EnrollmentService {
 
     const table = this.dynamoDBClient.getTableName();
     const movesSchool = student.primarySchoolId !== schoolId;
+    // CORE-13.B02 (DATA-08) — with `versionCheck` on, the student write needs the version read above.
+    const guard = await versionGuardIfOn('academics', student);
     const items: TransactItem[] = [
       { Put: { TableName: table, Item: enrollment, ConditionExpression: 'attribute_not_exists(entityKey)' } },
       {
         Update: {
           TableName: table,
           Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(studentId) },
-          UpdateExpression: `SET #status = :active, currentGradeLevel = :grade, enrollmentDate = :entryDate, updatedAt = :now, updatedBy = :by${movesSchool ? ', primarySchoolId = :school, gsi1pk = :gsi1pk' : ''} REMOVE withdrawalDate`,
-          ConditionExpression: '#status = :observed',
-          ExpressionAttributeNames: { '#status': 'status' },
+          UpdateExpression: `SET #status = :active, currentGradeLevel = :grade, enrollmentDate = :entryDate, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc${movesSchool ? ', primarySchoolId = :school, gsi1pk = :gsi1pk' : ''} REMOVE withdrawalDate`,
+          ConditionExpression: withGuard('#status = :observed', guard),
+          ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
           ExpressionAttributeValues: {
             ':active': 'active', ':grade': dto.gradeLevel, ':entryDate': entryDate, ':now': now, ':by': context.userId, ':observed': student.status,
+            ':zero': 0, ':inc': 1, ...guard?.values,
             ...(movesSchool && { ':school': schoolId, ':gsi1pk': GSIKeyBuilder.schoolScope(context.tenantId, schoolId) }),
           },
         },
@@ -981,6 +985,10 @@ export class EnrollmentService {
       throw new BadRequestException(err.message);
     }
 
+    const student = await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
+    if (!student) throw new NotFoundException('Student not found');
+    const guard = await versionGuardIfOn('academics', student);
+
     // Combine reason and notes for the entity notes field
     const withdrawalNotes = withdrawDto.notes 
       ? `${withdrawDto.reason}. ${withdrawDto.notes}`
@@ -1027,10 +1035,12 @@ export class EnrollmentService {
           Update: {
             TableName: table,
             Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(studentId) },
-            UpdateExpression: 'SET #status = :status, withdrawalDate = :withdrawalDate, updatedAt = :updatedAt',
-            ConditionExpression: 'attribute_exists(entityKey)',
-            ExpressionAttributeNames: { '#status': 'status' },
-            ExpressionAttributeValues: { ':status': 'withdrawn', ':withdrawalDate': withdrawDto.withdrawalDate, ':updatedAt': now },
+            UpdateExpression: 'SET #status = :status, withdrawalDate = :withdrawalDate, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = if_not_exists(#version, :zero) + :inc',
+            ConditionExpression: withGuard('attribute_exists(entityKey)', guard),
+            ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
+            ExpressionAttributeValues: {
+              ':status': 'withdrawn', ':withdrawalDate': withdrawDto.withdrawalDate, ':updatedAt': now, ':updatedBy': context.userId, ':zero': 0, ':inc': 1, ...guard?.values,
+            },
           },
         },
         ...(tc ? [tc.claim] : []),
@@ -1038,7 +1048,7 @@ export class EnrollmentService {
         status: 'withdrawn', exitWithdrawDate: withdrawDto.withdrawalDate, exitWithdrawTypeDescriptor: exitType, ...tc?.after,
       }, withdrawDto.reason)]);
     } catch (err: unknown) {
-      throw (tc && transferCertificateConflict(err, 2, withdrawDto.transferCertificate?.transferCertificateNumber)) ?? exitConflict(err) ?? err;
+      throw (tc && transferCertificateConflict(err, 2, withdrawDto.transferCertificate?.transferCertificateNumber)) ?? exitConflict(err) ?? versionConflictOr(err, guard, 1);
     }
     const updatedEnrollment: Enrollment = {
       ...enrollment, status: 'withdrawn', exitWithdrawDate: withdrawDto.withdrawalDate, withdrawalDate: withdrawDto.withdrawalDate,
@@ -1125,6 +1135,10 @@ export class EnrollmentService {
       throw new BadRequestException(err.message);
     }
 
+    const student = await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
+    if (!student) throw new NotFoundException('Student not found');
+    const guard = await versionGuardIfOn('academics', student);
+
     // Create new enrollment at destination school (same academic year)
     const newEnrollmentId = uuid();
     const newEnrollment = createEnrollmentEntity(
@@ -1202,14 +1216,18 @@ export class EnrollmentService {
           Update: {
             TableName: table,
             Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(studentId) },
-            UpdateExpression: 'SET primarySchoolId = :schoolId, gsi1pk = :gsi1pk, #status = :status, updatedAt = :updatedAt',
-            ConditionExpression: 'attribute_exists(entityKey)',
-            ExpressionAttributeNames: { '#status': 'status' },
+            UpdateExpression: 'SET primarySchoolId = :schoolId, gsi1pk = :gsi1pk, #status = :status, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = if_not_exists(#version, :zero) + :inc',
+            ConditionExpression: withGuard('attribute_exists(entityKey)', guard),
+            ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
             ExpressionAttributeValues: {
               ':schoolId': transferData.toSchoolId,
               ':gsi1pk': GSIKeyBuilder.schoolScope(context.tenantId, transferData.toSchoolId),
               ':status': 'active',
               ':updatedAt': now,
+              ':updatedBy': context.userId,
+              ':zero': 0,
+              ':inc': 1,
+              ...guard?.values,
             },
           },
         },
@@ -1230,7 +1248,10 @@ export class EnrollmentService {
         if (failed(0)) {
           throw new ConflictException({ code: 'ENROLLMENT_CHANGED', message: 'The enrollment changed while the transfer was being made; reload and try again' });
         }
-        if (failed(2)) throw new NotFoundException('Student not found');
+        if (failed(2)) {
+          if (guard) versionConflictOr(err, guard, 2);
+          throw new NotFoundException('Student not found');
+        }
       }
       throw err;
     }

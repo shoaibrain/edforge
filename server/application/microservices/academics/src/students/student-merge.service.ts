@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import type { StudentMergeDto, StudentMergeResultDto } from '@aibrains/shared-types';
-import { decodeKey, flag, queryEveryPage } from '@app/common-utils';
+import { decodeKey, flag, queryEveryPage, versionGuardIfOn, withGuard } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
@@ -133,6 +133,7 @@ export class StudentMergeService {
       }
     }
     const survivorVersion = survivor!.version ?? 0;
+    const duplicateGuard = await versionGuardIfOn('academics', duplicate);
     items.push({
       Update: {
         TableName: table,
@@ -150,10 +151,13 @@ export class StudentMergeService {
       Update: {
         TableName: table,
         Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(duplicateId) },
-        UpdateExpression: 'SET #status = :inactive, mergedIntoStudentId = :survivor, updatedAt = :now, updatedBy = :by',
-        ConditionExpression: '#status = :observed AND attribute_not_exists(mergedIntoStudentId)',
-        ExpressionAttributeNames: { '#status': 'status' },
-        ExpressionAttributeValues: { ':inactive': 'inactive', ':survivor': survivorId, ':now': now, ':by': context.userId, ':observed': duplicate!.status },
+        UpdateExpression: 'SET #status = :inactive, mergedIntoStudentId = :survivor, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc',
+        ConditionExpression: withGuard('#status = :observed AND attribute_not_exists(mergedIntoStudentId)', duplicateGuard),
+        ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
+        ExpressionAttributeValues: {
+          ':inactive': 'inactive', ':survivor': survivorId, ':now': now, ':by': context.userId, ':observed': duplicate!.status, ':zero': 0, ':inc': 1,
+          ...duplicateGuard?.values,
+        },
       },
     });
 

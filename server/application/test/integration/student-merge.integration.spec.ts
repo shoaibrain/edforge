@@ -39,6 +39,7 @@ describe('merge two student records (DynamoDB Local, ACAD-5.B06)', () => {
   const meta = { createdAt: 'now', updatedAt: 'now', createdBy: 's', updatedBy: 's', version: 1 };
   let merge: StudentMergeService;
   let students: StudentsService;
+  let ddb: DynamoDBClientService;
 
   const get = async (entityKey: string) => (await client.send(new GetCommand({ TableName: table, Key: { tenantId, entityKey } }))).Item;
   const audits = async () => ((await client.send(new QueryCommand({
@@ -83,7 +84,7 @@ describe('merge two student records (DynamoDB Local, ACAD-5.B06)', () => {
     await createCoreTable(raw, table);
     process.env.TABLE_NAME = table;
     for (const level of ['log', 'debug', 'warn'] as const) jest.spyOn(Logger.prototype, level).mockImplementation(() => {});
-    const ddb = new DynamoDBClientService();
+    ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
     const dataScope: any = { resolveScope: async () => ({ type: 'school' }) };
     merge = new StudentMergeService(ddb, dataScope, new AcademicAuditService(ddb));
@@ -120,7 +121,7 @@ describe('merge two student records (DynamoDB Local, ACAD-5.B06)', () => {
     expect(survivor).toMatchObject({ status: 'active', currentGradeLevel: '6', studentNumber: 'SN-257', version: 2 });
     expect(survivor!.withdrawalDate).toBeUndefined();
     expect(survivor!.guardians.map((g: any) => [g.firstName, g.userId ?? null, g.hasPortalAccess])).toEqual([['Kamala', null, false], ['Ramesh', null, false]]);
-    expect(await get(EntityKeyBuilder.student(fresh.studentId))).toMatchObject({ status: 'inactive', mergedIntoStudentId: old.studentId });
+    expect(await get(EntityKeyBuilder.student(fresh.studentId))).toMatchObject({ status: 'inactive', mergedIntoStudentId: old.studentId, version: 2 });
 
     expect(await get(EntityKeyBuilder.enrollment(schoolId, lastYear, old.studentId))).toMatchObject({ status: 'withdrawn' });
     expect(await get(EntityKeyBuilder.enrollment(schoolId, thisYear, old.studentId))).toMatchObject({ status: 'enrolled', studentId: old.studentId, gsi2pk: old.studentId });
@@ -143,6 +144,22 @@ describe('merge two student records (DynamoDB Local, ACAD-5.B06)', () => {
     const candidates = await students.findDuplicateCandidates(schoolId, ctx);
     expect(JSON.stringify(candidates)).not.toContain(fresh.studentId);
     await expect(merge.merge(old.studentId, { schoolId, duplicateStudentId: fresh.studentId }, ctx)).rejects.toMatchObject({ response: { code: 'STUDENT_ALREADY_MERGED' } });
+  });
+
+  it('versionCheck on: a duplicate edited after the read is MERGE_CHANGED and nothing changes (ACAD-REVIEW-43)', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadStudentMerge: 'enforce', versionCheck: 'on' } });
+    const { old, fresh } = await pair();
+    const getItem = ddb.getItem.bind(ddb);
+    const spy = jest.spyOn(ddb, 'getItem').mockImplementation(async (c: any, t: string, key: string, ...rest: any[]) => {
+      const item: any = await (getItem as any)(c, t, key, ...rest);
+      if (key === EntityKeyBuilder.student(fresh.studentId) && item) await write([{ ...item, firstName: 'Edited', version: item.version + 1 }]);
+      return item;
+    });
+    await expect(merge.merge(old.studentId, { schoolId, duplicateStudentId: fresh.studentId }, ctx)).rejects.toMatchObject({ response: { code: 'MERGE_CHANGED' } });
+    spy.mockRestore();
+    expect(await get(EntityKeyBuilder.student(fresh.studentId))).toMatchObject({ firstName: 'Edited', version: 2 });
+    expect((await get(EntityKeyBuilder.student(fresh.studentId)))!.mergedIntoStudentId).toBeUndefined();
+    expect(await get(EntityKeyBuilder.student(old.studentId))).toMatchObject({ version: 1 });
   });
 
   it('both enrolled in the same year is MERGE_CONFLICT and nothing changes', async () => {

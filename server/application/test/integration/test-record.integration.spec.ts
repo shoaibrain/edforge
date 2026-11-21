@@ -85,7 +85,7 @@ describe('test records (DynamoDB Local, ACAD-5.B07)', () => {
     setMode('enforce');
     const res = await students.setTestRecord(testId, { schoolId, isTestRecord: true, reason: 'Acceptance-test record' }, ctx);
     expect(res.isTestRecord).toBe(true);
-    expect(await get(EntityKeyBuilder.student(testId))).toMatchObject({ isTestRecord: true });
+    expect(await get(EntityKeyBuilder.student(testId))).toMatchObject({ isTestRecord: true, version: 2 });
     expect(await get(EntityKeyBuilder.enrollment(schoolId, lastYear, testId))).toMatchObject({ isTestRecord: true });
     expect(await get(EntityKeyBuilder.enrollment(schoolId, thisYear, testId))).toMatchObject({ isTestRecord: true });
     expect((await get(EntityKeyBuilder.enrollment(schoolId, thisYear, realId)))!.isTestRecord).toBeUndefined();
@@ -106,6 +106,7 @@ describe('test records (DynamoDB Local, ACAD-5.B07)', () => {
     setMode('off');
     const res = await students.setTestRecord(testId, { schoolId, isTestRecord: false }, ctx);
     expect(res.isTestRecord).toBeUndefined();
+    expect(await get(EntityKeyBuilder.student(testId))).toMatchObject({ version: 3 });
     expect((await get(EntityKeyBuilder.enrollment(schoolId, thisYear, testId)))!.isTestRecord).toBeUndefined();
     expect(await enrolledThisYear()).toBe(2);
   });
