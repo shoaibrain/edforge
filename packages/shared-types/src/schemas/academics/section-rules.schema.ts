@@ -165,7 +165,7 @@ export const sectionEligibleStudentSchema = z.object({
   enrollmentStatus: z.string(),
   eligible: z.boolean(),
   /** Why not, as the enroll would refuse: the same codes. */
-  reason: z.enum(['STUDENT_NOT_ENROLLED_FOR_YEAR', 'SECTION_COURSE_ALREADY_TAKEN', 'SECTION_STUDENT_CLASH']).optional(),
+  reason: z.enum(['STUDENT_NOT_ACTIVE', 'STUDENT_NOT_ENROLLED_FOR_YEAR', 'SECTION_COURSE_ALREADY_TAKEN', 'SECTION_STUDENT_CLASH']).optional(),
   /** The other classroom, with the shared day and period for a clash. */
   meta: z.object({
     sectionId: z.string(),
