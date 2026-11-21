@@ -8,7 +8,7 @@ import 'reflect-metadata';
 import { randomUUID } from 'crypto';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { BatchWriteCommand, GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { BatchWriteCommand, GetCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { GlobalExceptionFilter } from '@app/exceptions';
 import request = require('supertest');
@@ -27,6 +27,7 @@ import { SectionRulesService } from '../../microservices/academics/src/sections/
 import { SectionLifecycleService } from '../../microservices/academics/src/sections/section-lifecycle.service';
 import { SectionRosterPdfService } from '../../microservices/academics/src/sections/section-roster-pdf.service';
 import { createCourseEntity, createSectionEntity } from '../../microservices/academics/src/common/entities/course.entity';
+import { createSectionEnrollmentEntity } from '../../microservices/academics/src/common/entities/section-enrollment.entity';
 import { EntityKeyBuilder, GSIKeyBuilder } from '../../microservices/academics/src/common/entities/base.entity';
 import { createCoreTable, deleteCoreTable, documentClient, localDynamoDB, uniqueTableName } from './core/tables';
 
@@ -41,6 +42,7 @@ describe('classroom roster writes (DynamoDB Local, ACAD-3)', () => {
   const oldTable = process.env.TABLE_NAME;
   const oldFlags = process.env.CORE_FLAGS_JSON;
   let app: INestApplication;
+  let ddb: DynamoDBClientService;
   const http = () => request(app.getHttpServer());
   const meta = { createdAt: 'now', createdBy: 'op', updatedAt: 'now', updatedBy: 'op', version: 1 };
   const course = (code: string) => createCourseEntity(tenantId, randomUUID(), schoolId, {
@@ -85,7 +87,7 @@ describe('classroom roster writes (DynamoDB Local, ACAD-3)', () => {
     for (let i = 0; i < rows.length; i += 25) {
       await client.send(new BatchWriteCommand({ RequestItems: { [table]: rows.slice(i, i + 25).map(Item => ({ PutRequest: { Item } })) } }));
     }
-    const ddb = new DynamoDBClientService();
+    ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
     const identity = {
       getSchoolConfiguration: async () => ({ schoolDays: [0, 1, 2, 3, 4, 5] }),
@@ -237,6 +239,32 @@ describe('classroom roster writes (DynamoDB Local, ACAD-3)', () => {
       const res = await http().post(`/academics/sections/${sciA.sectionId}/close`).query({ schoolId }).send({ reason: 'other' }).expect(200);
       expect(res.body).toMatchObject({ moved: 0, ended: 0, section: { closeReason: 'merged' } });
       expect((await audits()).filter((a) => a.action === 'SECTION_CLOSED')).toHaveLength(1);
+    });
+
+    it('a student who joins after the roster read is ended too, not left active in the closed classroom (ACAD-REVIEW-24)', async () => {
+      const room = section(maths, 'C', { meetings: [{ dayOfWeek: 4, classPeriodId: p2 }] });
+      await client.send(new PutCommand({ TableName: table, Item: room }));
+      await enroll(room.sectionId, students[2]).expect(201);
+      const late = students[3];
+      const queryGSI = ddb.queryGSI.bind(ddb);
+      let rosterReads = 0;
+      const spy = jest.spyOn(ddb, 'queryGSI').mockImplementation(async (...args: Parameters<typeof queryGSI>) => {
+        const page = await queryGSI(...args);
+        if (args[3] === `SEC_ENROLL#${room.sectionId}#` && ++rosterReads === 1) {
+          await client.send(new PutCommand({ TableName: table, Item: createSectionEnrollmentEntity(tenantId, schoolId, room.sectionId, late, {
+            courseId: maths.courseId, academicYearId: year, studentName: 'Late Joiner', enrolledBy: 'other-operator',
+          }) }));
+          await client.send(new UpdateCommand({
+            TableName: table, Key: { tenantId, entityKey: room.entityKey },
+            UpdateExpression: 'SET currentEnrollment = currentEnrollment + :one', ExpressionAttributeValues: { ':one': 1 },
+          }));
+        }
+        return page;
+      });
+      const res = await http().post(`/academics/sections/${room.sectionId}/close`).query({ schoolId }).send({ reason: 'other' }).expect(200);
+      spy.mockRestore();
+      expect(res.body).toMatchObject({ moved: 0, ended: 2, section: { status: 'closed', currentEnrollment: 0 } });
+      expect(await association(room.sectionId, late)).toMatchObject({ isActive: false, dropReason: 'section_closed' });
     });
 
     it('reopens with an audit row; ended memberships stay ended', async () => {

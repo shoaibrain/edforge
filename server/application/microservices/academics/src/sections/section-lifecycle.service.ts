@@ -124,16 +124,30 @@ export class SectionLifecycleService {
 
     if (!resuming) section = await this.markClosed(client, context, section, endDate, dto);
 
+    // ACAD-REVIEW-24 — the roster is read again once the classroom is closed:
+    // a student who joined after the first read is ended too, or, when the
+    // caller did not ask to end the rest, the close stops here and is resumed.
+    const current = await this.roster(client, context, schoolId, sectionId);
+    const joined = current.filter((e) => !hereIds.has(e.studentId));
+    if (joined.length && !dto.endRemaining) {
+      throw new BadRequestException({
+        code: 'SECTION_CLOSE_STUDENTS_REMAIN',
+        message: `${joined.length} students joined the classroom while it was closing; send the close again to move or end them.`,
+        meta: { count: joined.length },
+      });
+    }
+    const ending = current.filter((e) => !pending.some((p) => p.studentId === e.studentId));
+
     for (const p of pending) {
       await this.enrollment.moveStudent(sectionId, schoolId, p.studentId, { toSectionId: p.toSectionId, reason: dto.note, effectiveDate: endDate }, context, { fromClosingSection: true });
     }
-    for (let i = 0; i < remaining.length; i += END_BATCH) {
-      await this.endBatch(client, context, schoolId, sectionId, remaining.slice(i, i + END_BATCH), endDate);
+    for (let i = 0; i < ending.length; i += END_BATCH) {
+      await this.endBatch(client, context, schoolId, sectionId, ending.slice(i, i + END_BATCH), endDate);
     }
 
     const final = await this.dynamoDBClient.getItem<CourseSection>(client, context.tenantId, EntityKeyBuilder.section(schoolId, sectionId));
-    this.logger.log(`close: sectionId=${sectionId} resumed=${resuming} moved=${pending.length} ended=${remaining.length}`);
-    return { section: sectionEntityToDto(final ?? section), moved: pending.length, ended: remaining.length };
+    this.logger.log(`close: sectionId=${sectionId} resumed=${resuming} moved=${pending.length} ended=${ending.length}`);
+    return { section: sectionEntityToDto(final ?? section), moved: pending.length, ended: ending.length };
   }
 
   /** Listed students no longer here: fine on a resumed close when they are already in the target. */
