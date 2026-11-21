@@ -58,6 +58,7 @@ export function paymentEntityToDto(
     // recordManualPayment / completePayment chose to record a
     // split (invoice + opening_balance).
     ...(entity.applications ? { applications: entity.applications } : {}),
+    ...(entity.discounts ? { discounts: entity.discounts } : {}),
     createdAt: entity.createdAt,
     updatedAt: entity.updatedAt,
   };
