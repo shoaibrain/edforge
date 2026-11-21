@@ -75,7 +75,7 @@ describe('grade mismatch report (DynamoDB Local, ACAD-3.B08)', () => {
     const ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
     const noop = new Proxy({}, { get: () => async () => undefined });
-    const scope = { resolveScope: async () => ({ type: 'school', schoolId }) };
+    const scope = { resolveScope: async () => ({ type: 'school', schoolId }), isSectionInScope: () => true, isStudentInScope: () => true };
     const service = new SectionEnrollmentService(ddb, noop as never, scope as never, noop as never, new AcademicAuditService(ddb));
     const out = await service.gradeMismatchReport(schoolId, year, ctx);
     expect(out).toMatchObject({ sectionsChecked: 2, studentsChecked: 13 + 30 + 1, mismatchCount: 14 });
