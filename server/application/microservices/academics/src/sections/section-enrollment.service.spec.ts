@@ -457,9 +457,15 @@ describe('SectionEnrollmentService', () => {
 
       await expect(
         service.dropStudent('section-001', 'school-001', 'student-001', mockContext),
-      ).rejects.toThrow(NotFoundException);
+      ).rejects.toMatchObject({ status: 404, response: { code: 'SECTION_STUDENT_NOT_ENROLLED' } });
 
       expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
+    });
+
+    it('carries the move\'s coded envelope: out of scope (ACAD-REVIEW-31)', async () => {
+      mockDataScopeService.isSectionInScope.mockReturnValueOnce(false);
+      await expect(service.dropStudent('section-001', 'school-001', 'student-001', mockContext))
+        .rejects.toMatchObject({ status: 403, response: { code: 'SECTION_OUT_OF_SCOPE' } });
     });
 
     it('should throw NotFoundException if enrollment is already inactive', async () => {
@@ -491,7 +497,7 @@ describe('SectionEnrollmentService', () => {
 
       await expect(
         service.dropStudent('section-001', 'school-001', 'student-001', mockContext),
-      ).rejects.toThrow(ConflictException);
+      ).rejects.toMatchObject({ status: 409, response: { code: 'SECTION_ENROLLMENT_CHANGED' } });
     });
   });
 

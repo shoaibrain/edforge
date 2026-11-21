@@ -502,7 +502,7 @@ export class SectionEnrollmentService {
     // Write authorization: Teacher can only drop students from their own sections
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
     if (!this.dataScopeService.isSectionInScope(scope, sectionId)) {
-      throw new ForbiddenException('You do not have access to drop students from this section');
+      throw new ForbiddenException({ code: 'SECTION_OUT_OF_SCOPE', message: 'You do not have access to drop students from this section' });
     }
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -515,9 +515,9 @@ export class SectionEnrollmentService {
     );
 
     if (!enrollment || !enrollment.isActive) {
-      throw new NotFoundException(
-        `Student ${studentId} is not enrolled in section ${sectionId}`,
-      );
+      throw new NotFoundException({
+        code: 'SECTION_STUDENT_NOT_ENROLLED', message: `Student ${studentId} is not enrolled in section ${sectionId}`, meta: { studentId, sectionId },
+      });
     }
 
     await assertSectionOpen(this.dynamoDBClient, context, schoolId, sectionId, 'sections.drop');
@@ -541,9 +541,9 @@ export class SectionEnrollmentService {
         // enrollment changed concurrently between the read and the write —
         // surface a retryable Conflict instead of an unhandled 500.
         if (reasons[0]?.Code === 'ConditionalCheckFailed') {
-          throw new ConflictException(
-            `Student ${studentId}'s enrollment in section ${sectionId} changed concurrently; retry`,
-          );
+          throw new ConflictException({
+            code: 'SECTION_ENROLLMENT_CHANGED', message: `Student ${studentId}'s enrollment in section ${sectionId} changed concurrently; retry`, meta: { studentId, sectionId },
+          });
         }
       }
       throw error;
