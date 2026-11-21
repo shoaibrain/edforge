@@ -91,6 +91,9 @@ describe('clear a saved section-attendance mark (DynamoDB Local, ACAD-4.B05)', (
       target: { type: 'StudentSectionAttendanceEvent', id: row.entityKey },
       before: { sectionId: s.sectionId, studentId: row.studentId, date, status: 'absent', excuseReason: 'sick', notes: 'called in' },
     });
+    const isKey = (k: string) => k === 'tenantId' || k === 'entityKey' || /^gsi\d+(pk|sk)$/.test(k);
+    expect(written[0].before).toMatchObject(Object.fromEntries(Object.entries(row).filter(([k]) => !isKey(k))));
+    expect(Object.keys(written[0].before).filter(isKey)).toEqual([]);
     expect(derive).toHaveBeenCalledWith(tenantId, row.studentId, schoolId, date, 'jwt', 'fixture-teacher');
   });
 
