@@ -304,8 +304,9 @@ export class EnrollmentService {
     ids: { enrollmentId?: string; mutationId?: string } = {},
   ): Promise<{ items: TransactItem[]; event: AcademicAuditEvent; enrollment: Enrollment; student: Student; finish: () => Promise<void> }> {
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
-    if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
-      throw new ForbiddenException('You do not have access to enroll this student');
+    // CORE-2.B01 — a school scope says nothing about the student: only a leaver of this school (now or before) comes back here.
+    if (!(await this.dataScopeService.checkStudentInScope(scope, studentId, context))) {
+      throw new ForbiddenException({ code: 'STUDENT_OTHER_SCHOOL', message: 'This student belongs to another school', meta: { studentId } });
     }
     const student = await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
     if (!student) throw new NotFoundException({ code: 'STUDENT_NOT_FOUND', message: 'Student not found', meta: { studentId } });

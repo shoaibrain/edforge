@@ -64,7 +64,7 @@ describe('one-call admission (DynamoDB Local, ACAD-5.B08)', () => {
       createParentAccount: async () => null,
       createStudentAccount: async () => null,
     };
-    const dataScope: any = { resolveScope: async () => ({ type: 'school' }), isStudentInScope: () => true, invalidateScope: () => undefined };
+    const dataScope: any = { resolveScope: async () => ({ type: 'school' }), isStudentInScope: () => true, checkStudentInScope: async () => true, invalidateScope: () => undefined };
     const events: any = new Proxy({}, { get: () => async () => undefined });
     const ids = { generateStudentUniqueId: async () => `TST-2026-${String(++numbers).padStart(5, '0')}` };
     const enrollments = new EnrollmentService(ddb, identity, dataScope, events, {} as never, new AcademicAuditService(ddb));

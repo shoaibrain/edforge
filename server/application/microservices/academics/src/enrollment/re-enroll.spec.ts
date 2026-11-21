@@ -4,10 +4,11 @@
  * with its audit row, conflicts and the role table.
  */
 import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
-import { createAccessHarness, PERSONAS, roleTable, SCHOOL } from '../../../../test/access-harness';
+import { createAccessHarness, OTHER_SCHOOL, PERSONAS, roleTable, SCHOOL, TENANT, type Persona } from '../../../../test/access-harness';
 import { EnrollmentService } from './enrollment.service';
 import { EnrollmentController } from './enrollment.controller';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { DataScopeService } from '../common/services/data-scope.service';
 
 const YEAR = '6b9c3d5e-7f80-4192-a3b4-d5e6f7a8b9c0';
 const ctx = { tenantId: 't', userId: 'op', email: 'op', jwtToken: 'j', role: 'TenantAdmin' } as any;
@@ -23,7 +24,7 @@ function build(student: any, opts: { existing?: any; inScope?: boolean; transact
     queryGSI: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
   };
   const identity: any = { getAcademicYears: jest.fn().mockResolvedValue([{ yearId: YEAR, status: 'active', startDate: '2026-04-14', endDate: '2027-04-13' }]) };
-  const dataScope: any = { resolveScope: jest.fn().mockResolvedValue({ type: 'school' }), isStudentInScope: () => opts.inScope ?? true };
+  const dataScope: any = { resolveScope: jest.fn().mockResolvedValue({ type: 'school' }), isStudentInScope: () => opts.inScope ?? true, checkStudentInScope: async () => opts.inScope ?? true };
   const events: any = { publishEnrollmentCompleted: jest.fn().mockResolvedValue(undefined) };
   const svc = new EnrollmentService(ddb, identity, dataScope, events, {} as never, new AcademicAuditService(ddb));
   const send = jest.fn().mockResolvedValue(undefined);
@@ -123,5 +124,59 @@ describe('POST …/students/:studentId/re-enroll role table', () => {
     }, async () => undefined);
     expect(allowed).toEqual(Object.entries(create).filter(([, v]) => v === 'allow').map(([p]) => p).sort());
     expect(allowed).toEqual(['Principal', 'TenantAdmin']);
+  });
+});
+
+describe('POST …/students/:studentId/re-enroll school binding (ACAD-REVIEW-44)', () => {
+  const OWN = 'leaver-own';
+  const RETURNING = 'leaver-was-here';
+  const OTHER = 'leaver-other';
+  const rows: Array<Record<string, any>> = [
+    { tenantId: TENANT, entityKey: `STUDENT#${OWN}`, ...leaver({ studentId: OWN }) },
+    { tenantId: TENANT, entityKey: `STUDENT#${RETURNING}`, ...leaver({ studentId: RETURNING, status: 'transferred', primarySchoolId: OTHER_SCHOOL }) },
+    { tenantId: TENANT, entityKey: `STUDENT#${OTHER}`, ...leaver({ studentId: OTHER, primarySchoolId: OTHER_SCHOOL }) },
+    { tenantId: TENANT, entityKey: `ENROLLMENT#${SCHOOL}#old#${RETURNING}`, studentId: RETURNING, schoolId: SCHOOL, status: 'transferred', gsi2pk: RETURNING, gsi2sk: 'ENROLLMENT#old' },
+    { tenantId: TENANT, entityKey: `ENROLLMENT#${OTHER_SCHOOL}#old#${OTHER}`, studentId: OTHER, schoolId: OTHER_SCHOOL, status: 'withdrawn', gsi2pk: OTHER, gsi2sk: 'ENROLLMENT#old' },
+  ];
+  const table = {
+    getClient: async () => ({}),
+    getTableName: () => 'academics',
+    getItem: async (_c: unknown, tenantId: string, entityKey: string) => rows.find((r) => r.tenantId === tenantId && r.entityKey === entityKey) ?? null,
+    queryGSI: async (_c: unknown, _i: string, key: string, sk: string, _op: string, _f: string, values: Record<string, unknown> = {}) => ({
+      items: rows.filter((r) => r.gsi2pk === key && String(r.gsi2sk).startsWith(sk) && (values[':schoolId'] === undefined || r.schoolId === values[':schoolId'])),
+      hasMore: false,
+    }),
+  };
+
+  async function outcomes(studentId: string): Promise<Record<Persona, string | number>> {
+    const h = createAccessHarness({ service: 'academics' });
+    const identity: any = { getAcademicYears: async () => [{ yearId: YEAR, status: 'active', startDate: '2026-04-14', endDate: '2027-04-13' }] };
+    const commit = jest.fn().mockResolvedValue('committed');
+    const svc = new EnrollmentService(table as never, identity, new DataScopeService(h.identityClient, table as never), { publishEnrollmentCompleted: async () => undefined } as never, {} as never, { commit } as never);
+    svc.financeWebhooks = { send: jest.fn() } as never;
+    const controller = new EnrollmentController(svc);
+    const codes = new Map<string, string>();
+    const out = await roleTable(h, {
+      controller: EnrollmentController, handler: EnrollmentController.prototype.reEnrollStudent, params: { schoolId: SCHOOL, yearId: YEAR, studentId }, body,
+    }, async (tenant, req) => {
+      try {
+        await controller.reEnrollStudent(SCHOOL, YEAR, studentId, body as never, tenant as never, req);
+      } catch (err) {
+        codes.set(tenant.userId, (err as { response?: { code?: string } }).response?.code ?? '');
+        throw err;
+      }
+    });
+    return Object.fromEntries(PERSONAS.map((p) => [p, out[p] === 403 && codes.get(`persona-${p.toLowerCase()}`) ? codes.get(`persona-${p.toLowerCase()}`)! : out[p]])) as Record<Persona, string | number>;
+  }
+
+  const refused = (leaders: string | number) => Object.fromEntries(PERSONAS.map((p) => [p, p === 'TenantAdmin' ? 'allow' : p === 'Principal' ? leaders : 403]));
+
+  it('a leaver of this school, or one who was enrolled here before, comes back', async () => {
+    expect(await outcomes(OWN)).toEqual(refused('allow'));
+    expect(await outcomes(RETURNING)).toEqual(refused('allow'));
+  });
+
+  it('a leaver of another school is refused STUDENT_OTHER_SCHOOL; only TenantAdmin may move them', async () => {
+    expect(await outcomes(OTHER)).toEqual(refused('STUDENT_OTHER_SCHOOL'));
   });
 });
