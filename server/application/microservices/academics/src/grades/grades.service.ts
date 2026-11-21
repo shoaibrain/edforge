@@ -36,6 +36,7 @@ import {
   CategoryWeight,
 } from '../common/entities/grade.entity';
 import { Course, CourseSection } from '../common/entities/course.entity';
+import { sectionEnrollmentKey, type SectionEnrollment } from '../common/entities/section-enrollment.entity';
 import { GradingPolicyEntity } from '../common/entities/grading-policy.entity';
 import {
   EntityKeyBuilder,
@@ -181,6 +182,17 @@ export class GradesService {
       context.tenantId,
       entityKey,
     );
+
+    if (context.sectionStaffGrant) {
+      await this.assertGrantedStudents(client, context, dto.schoolId, [dto.studentId]);
+      if (grade?.sectionId && grade.sectionId !== context.sectionStaffGrant) {
+        throw new ForbiddenException({
+          code: 'GRADE_OTHER_SECTION',
+          message: 'This grade belongs to another classroom; staff on a classroom grade only its own',
+          meta: { sectionId: context.sectionStaffGrant, gradeSectionId: grade.sectionId, studentId: dto.studentId },
+        });
+      }
+    }
 
     // A record that names no classroom is locked by the one its grade belongs to.
     const lockSectionId = dto.sectionId ?? grade?.sectionId;
@@ -394,6 +406,28 @@ export class GradesService {
   }
 
   /**
+   * ACAD-4.B01 (ACAD-REVIEW-33) — a write the section-staff grant let through
+   * reaches only students with an active association to that classroom. The
+   * Grade row is keyed by student, course and term, so without this a staff
+   * member on one classroom could mark another classroom's student.
+   */
+  private async assertGrantedStudents(client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, studentIds: string[]): Promise<void> {
+    const sectionId = context.sectionStaffGrant!;
+    const rows = await this.dynamoDBClient.batchGetItems<SectionEnrollment>(
+      client, [...new Set(studentIds)].map((id) => ({ tenantId: context.tenantId, entityKey: sectionEnrollmentKey(schoolId, sectionId, id) })),
+    );
+    const enrolled = new Set(rows.filter((r) => r.isActive !== false).map((r) => r.studentId));
+    const outside = [...new Set(studentIds)].filter((id) => !enrolled.has(id));
+    if (outside.length) {
+      throw new ForbiddenException({
+        code: 'SECTION_STUDENT_NOT_ENROLLED',
+        message: 'Staff on a classroom may grade only the students enrolled in it',
+        meta: { sectionId, studentIds: outside },
+      });
+    }
+  }
+
+  /**
    * Record grades for multiple students on one assignment (bulk)
    */
   async recordBulkGrades(
@@ -416,6 +450,10 @@ export class GradesService {
           `You do not have access to grade student ${studentGrade.studentId}`,
         );
       }
+    }
+    if (context.sectionStaffGrant) {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      await this.assertGrantedStudents(client, context, dto.schoolId, dto.grades.map((g) => g.studentId));
     }
 
     let recorded = 0;

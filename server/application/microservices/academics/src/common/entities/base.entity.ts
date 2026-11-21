@@ -534,6 +534,8 @@ export interface RequestContext {
   schoolId?: string;
   jwtToken: string;
   username?: string; // Cognito username for Cognito-first lookups
+  /** ACAD-4.B01: the classroom whose staff grant, not the caller's role, authorized this write. */
+  sectionStaffGrant?: string;
 }
 
 /**
