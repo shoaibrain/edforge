@@ -849,6 +849,8 @@ export class SectionEnrollmentService {
    * every read covers all pages. The student's current grade is used, or the
    * grade stored when they joined if their record has none; a student with
    * no grade at all is reported too, as the 2.B02 enroll check refuses them.
+   * Only the classrooms and students in the caller's data scope are read:
+   * a teacher sees their own classrooms.
    */
   async gradeMismatchReport(
     schoolId: string,
@@ -856,8 +858,8 @@ export class SectionEnrollmentService {
     context: RequestContext,
   ): Promise<SectionGradeMismatchReportDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    await this.dataScopeService.resolveScope(context.userId, schoolId, context);
-    const sections = await queryEveryPage<CourseSection>(async (startKey, limit) => {
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    const all = await queryEveryPage<CourseSection>(async (startKey, limit) => {
       const page = await this.dynamoDBClient.queryGSI<CourseSection>(
         client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), 'SECTION#', 'begins_with',
         `attribute_exists(courseId) AND isActive = :true${academicYearId ? ' AND academicYearId = :y' : ''}`,
@@ -866,13 +868,15 @@ export class SectionEnrollmentService {
       );
       return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
     });
+    const sections = all.filter((s) => this.dataScopeService.isSectionInScope(scope, s.sectionId));
     const courseIds = [...new Set(sections.map((s) => s.courseId as string))];
     const courses = courseIds.length
       ? await this.dynamoDBClient.batchGetItems<Course>(client, courseIds.map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.course(schoolId, id) })))
       : [];
     const gradesOf = new Map(courses.map((c) => [c.courseId, c.gradeLevels ?? []]));
     const checked = sections.filter((s) => (gradesOf.get(s.courseId as string) ?? []).length > 0);
-    const rosters = await Promise.all(checked.map((s) => this.activeMembers(client, context, schoolId, s.sectionId)));
+    const rosters = (await Promise.all(checked.map((s) => this.activeMembers(client, context, schoolId, s.sectionId))))
+      .map((members) => members.filter((m) => this.dataScopeService.isStudentInScope(scope, m.studentId)));
     const studentIds = [...new Set(rosters.flat().map((m) => m.studentId))];
     const students = studentIds.length
       ? await this.dynamoDBClient.batchGetItems<{ entityKey: string; currentGradeLevel?: string; studentNumber?: string }>(
