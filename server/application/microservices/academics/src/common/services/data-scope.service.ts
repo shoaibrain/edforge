@@ -529,10 +529,21 @@ export class DataScopeService {
   ): Promise<void> {
     const mode = await flag('academics', 'acadSectionWriteScope');
     if (mode !== 'warn' && mode !== 'enforce') return;
-    const resolved = scope ?? await this.resolveScope(context.userId, schoolId, context);
-    if (await this.sectionWritable(resolved, schoolId, sectionId, context)) return;
+    let resolved: DataScope;
+    let writable: boolean;
+    try {
+      resolved = scope ?? await this.resolveScope(context.userId, schoolId, context);
+      writable = await this.sectionWritable(resolved, schoolId, sectionId, context);
+    } catch (error) {
+      // Warn must never refuse a write that succeeded before the check existed.
+      if (mode === 'enforce') throw error;
+      this.logger.warn(`section write scope: check failed route=${route} userId=${context.userId} sectionId=${sectionId} schoolId=${schoolId} mode=${mode} error=${(error as Error)?.name}`);
+      flaggedRefusal(mode, 'AcadSectionWriteScope', { service: 'academics', route, reason: 'check_failed' });
+      return;
+    }
+    if (writable) return;
     this.logger.warn(`section write scope: refused route=${route} role=${resolved.role} userId=${context.userId} sectionId=${sectionId} schoolId=${schoolId} mode=${mode}`);
-    if (flaggedRefusal(mode, 'AcadSectionWriteScope', { service: 'academics', route })) {
+    if (flaggedRefusal(mode, 'AcadSectionWriteScope', { service: 'academics', route, reason: 'out_of_scope' })) {
       throw new ForbiddenException({ code: 'SECTION_OUT_OF_SCOPE', message: 'This classroom is outside your access.' });
     }
   }
