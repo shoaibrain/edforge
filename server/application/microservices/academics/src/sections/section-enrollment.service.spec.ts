@@ -452,6 +452,13 @@ describe('SectionEnrollmentService', () => {
       expect(mockDynamoDBClient.transactWrite).not.toHaveBeenCalled();
     });
 
+    it('after a back-dated move, accepts a drop dated between the move\'s begin date and the day it was written (ACAD-REVIEW-29)', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(makeMockEnrollment({ enrolledAt: '2026-10-20T08:00:00.000Z', beginDate: '2026-10-01' }));
+      await service.dropStudent('section-001', 'school-001', 'student-001', mockContext, { endDate: '2026-10-10' });
+      await expect(service.dropStudent('section-001', 'school-001', 'student-001', mockContext, { endDate: '2026-09-30' }))
+        .rejects.toMatchObject({ response: { code: 'SECTION_END_DATE_INVALID', meta: { enrolledOn: '2026-10-01' } } });
+    });
+
     it('should throw NotFoundException if enrollment does not exist', async () => {
       mockDynamoDBClient.getItem.mockResolvedValue(null);
 
