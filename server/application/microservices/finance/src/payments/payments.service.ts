@@ -78,6 +78,8 @@ import { localIsoDate } from '../common/utils/local-date.util';
 import { addMoney, cmpMoney, subMoney, sumMoney } from '../common/utils/money';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
+import { invoiceAmountCredited, invoiceAmountDue } from '../common/utils/invoice-amounts';
+import { planCounterDiscount, type CounterDiscountPlan } from '../invoices/counter-discount';
 
 /**
  * LILI-BUG #501 — bounds for the `findPendingForInvoice` exhaustion loop.
@@ -100,6 +102,14 @@ function previousBalanceStudentIds(payment: Pick<PaymentEntity, 'applications' |
     .map(a => (a.targetType === 'opening_balance' ? a.studentId ?? payment.studentId : null))
     .filter((id): id is string => !!id);
   return [...new Set(ids)];
+}
+
+/**
+ * #1484 — a receipt that lists a discount on another student's invoice may
+ * only go to a caller who may see that student too.
+ */
+function withDiscountStudents(studentIds: string[], payment: Pick<Payment, 'discounts'>): string[] {
+  return [...new Set([...studentIds, ...(payment.discounts ?? []).flatMap(d => (d.studentId ? [d.studentId] : []))])];
 }
 
 /** The most of a student's GSI2 a payment search reads per range. */
@@ -230,7 +240,16 @@ export function manualPaymentRequestHash(dto: RecordManualPaymentDto): string {
     invoiceId: dto.invoiceId ?? null,
     familyId: (dto as { familyId?: string }).familyId ?? null,
     applications: dto.applications ? normaliseApplications(dto.applications) : null,
+    // #1484 — only when present, so a request without discounts hashes as it did.
+    discounts: dto.discounts ? normaliseDiscounts(dto.discounts) : undefined,
+    discountReason: dto.discountReason,
   });
+}
+
+function normaliseDiscounts(discounts: ReadonlyArray<{ lineItemId: string; amount: number }>) {
+  return discounts
+    .map((d) => ({ lineItemId: d.lineItemId, amount: d.amount }))
+    .sort((x, y) => x.lineItemId.localeCompare(y.lineItemId));
 }
 
 /**
@@ -242,7 +261,13 @@ function normaliseApplications(applications: NonNullable<RecordManualPaymentDto[
     .map((a) =>
       a.targetType === 'opening_balance'
         ? { targetType: 'opening_balance', target: a.studentId, amount: a.amount }
-        : { targetType: 'invoice', target: a.invoiceId, amount: a.amount },
+        : {
+            targetType: 'invoice',
+            target: a.invoiceId,
+            amount: a.amount,
+            discounts: a.discounts ? normaliseDiscounts(a.discounts) : undefined,
+            discountReason: a.discountReason,
+          },
     )
     .sort((x, y) =>
       x.targetType === y.targetType
@@ -304,6 +329,7 @@ export class PaymentsService {
     // FIN-3.3 — after the replay check, so a retry of an accepted payment
     // still replays across the school's midnight.
     await this.assertPaidDateNotInFuture(dto.paidDate, context);
+    await this.assertCounterDiscountsAllowed(schoolId, dto, context);
 
     if (dto.applications) {
       return this.recordMultiTargetManualPayment(schoolId, dto, dto.applications, context);
@@ -341,6 +367,10 @@ export class PaymentsService {
       });
     }
 
+    // #1484 — the discount comes off first; the money then pays what is left.
+    const discountPlan = this.planDiscount(invoice, dto, context, new Date().toISOString());
+    const invoiceDue = this.dueAfterDiscount(invoice, discountPlan);
+
     // 2b. Pilot PD.2.3 — fetch the BillingAccount NOW (before the
     // PAYMENT_EXCEEDS_ALLOCATABLE check) so we can compute the
     // allocatable cap = invoice.amountDue + openingBalanceRemaining.
@@ -373,9 +403,21 @@ export class PaymentsService {
     const openingRemaining = Math.max(0, subMoney(openingTotal, openingSettled));
 
     // FIN-3.11 — allocation in paisa, so a leftover of 1e-14 never refuses a payment.
-    const toInvoice = Math.min(dto.amount, round2(invoice.amountDue));
+    const toInvoice = Math.min(dto.amount, round2(invoiceDue));
     const toOpening = Math.min(subMoney(dto.amount, toInvoice), round2(openingRemaining));
     const leftover = subMoney(subMoney(dto.amount, toInvoice), toOpening);
+
+    // A single-invoice payment always pays its invoice; a discount that
+    // clears it leaves the money nowhere to go but the previous balance.
+    if (discountPlan && cmpMoney(toInvoice, 0) <= 0) {
+      throw new BadRequestException({
+        code: FinanceErrors.INVALID_PAYMENT_APPLICATIONS,
+        message:
+          `The discount clears invoice ${invoice.invoiceNumber}. Send it as 'applications' with this invoice at 0 `
+          + `and the money on the previous balance.`,
+        params: { invoiceId: invoice.invoiceId },
+      });
+    }
 
     if (leftover > 0) {
       // Plan §PD.2.3 case 5: overpayment beyond invoice + opening is
@@ -386,13 +428,13 @@ export class PaymentsService {
         code: FinanceErrors.PAYMENT_EXCEEDS_ALLOCATABLE,
         message:
           `Payment amount (${dto.amount}) exceeds total allocatable `
-          + `(invoice due ${invoice.amountDue} + opening remaining ${openingRemaining}). `
-          + `Reduce the payment to at most ${addMoney(invoice.amountDue, openingRemaining)}.`,
+          + `(invoice due ${invoiceDue} + opening remaining ${openingRemaining}). `
+          + `Reduce the payment to at most ${addMoney(invoiceDue, openingRemaining)}.`,
         params: {
           amount: dto.amount,
-          invoiceDue: invoice.amountDue,
+          invoiceDue,
           openingRemaining,
-          allocatable: addMoney(invoice.amountDue, openingRemaining),
+          allocatable: addMoney(invoiceDue, openingRemaining),
         },
       });
     }
@@ -502,6 +544,7 @@ export class PaymentsService {
     if (dto.notes) {
       paymentEntity.metadata = { ...paymentEntity.metadata, notes: dto.notes };
     }
+    this.bindDiscountsToPayment(paymentEntity, discountPlan ? [discountPlan] : []);
 
     // 6. Sprint C2.B.T4 — atomic write of payment + invoice + ledger(s) + account.
     // Pilot PD.2.3 extends this to support N ledger entries (1 per
@@ -514,6 +557,7 @@ export class PaymentsService {
       invoice,
       toInvoice, // Only the invoice-allocated portion lands on the invoice
       context,
+      ...(discountPlan ? [discountPlan] : []),
     );
 
     // Pilot PD.2.3 — one ledger Put per application, ordered (invoice
@@ -522,16 +566,19 @@ export class PaymentsService {
     // payment row.
     const composite = await this.studentAccountsService.buildCompositeLedgerTransactItems(
       account,
-      applications.map(app => ({
-        entryType: 'payment' as const,
-        referenceId: paymentEntity.paymentId,
-        description:
-          app.targetType === 'invoice'
-            ? `Payment ${paymentEntity.receiptNumber} via ${gatewayDisplayName(dto.gateway)} · invoice ${invoice.invoiceNumber}`
-            : `Payment ${paymentEntity.receiptNumber} via ${gatewayDisplayName(dto.gateway)} · opening balance`,
-        debit: 0,
-        credit: app.amount,
-      })),
+      [
+        ...(discountPlan ? [this.discountLedgerInput(paymentEntity, invoice, discountPlan, context)] : []),
+        ...applications.map(app => ({
+          entryType: 'payment' as const,
+          referenceId: paymentEntity.paymentId,
+          description:
+            app.targetType === 'invoice'
+              ? `Payment ${paymentEntity.receiptNumber} via ${gatewayDisplayName(dto.gateway)} · invoice ${invoice.invoiceNumber}`
+              : `Payment ${paymentEntity.receiptNumber} via ${gatewayDisplayName(dto.gateway)} · opening balance`,
+          debit: 0,
+          credit: app.amount,
+        })),
+      ],
       context,
     );
 
@@ -569,6 +616,19 @@ export class PaymentsService {
         }]
       : [];
 
+    const discountAuditItems = discountPlan
+      ? [this.discountAuditPut(schoolId, paymentEntity, [{ invoice, plan: discountPlan, newAmountDue: applyItem.newAmountDue }], context)]
+      : [];
+    if (discountPlan) {
+      this.assertVoidFits({
+        moneyInvoices: 1,
+        discountOnlyInvoices: 0,
+        discountedInvoices: 1,
+        openingLegs: toOpening > 0 ? 1 : 0,
+        accounts: 1,
+      });
+    }
+
     try {
       await this.dynamoDBClient.transactWrite(client, [
         {
@@ -597,6 +657,7 @@ export class PaymentsService {
             applications: applications.map(a => ({ targetType: a.targetType, amount: a.amount })),
           },
         }, context),
+        ...discountAuditItems,
         ...sentinelItems,
       ]);
     } catch (err: any) {
@@ -608,10 +669,12 @@ export class PaymentsService {
       const errorName = err?.name ?? '';
       if (errorName === 'TransactionCanceledException') {
         const reasons = (err?.CancellationReasons as { Code?: string; Message?: string }[] | undefined) ?? [];
-        const ledgerLabels = applications.map((app, i) =>
-          `ledger_put_${i}_${app.targetType}`,
-        );
+        const ledgerLabels = [
+          ...(discountPlan ? ['ledger_put_discount'] : []),
+          ...applications.map((app, i) => `ledger_put_${i}_${app.targetType}`),
+        ];
         const labels = ['payment_put', 'invoice_apply', ...ledgerLabels, 'account_update', 'audit_put'];
+        if (discountAuditItems.length > 0) labels.push('discount_audit_put');
         if (sentinelItems.length > 0) labels.push('idempotency_sentinel');
 
         const replayed = await this.replayOnSentinelConflict(
@@ -763,6 +826,25 @@ export class PaymentsService {
       }
     }
 
+    // #1484 — each invoice's discounts come off first; its money then pays
+    // what is left. An entry paying 0 only carries a discount.
+    const planAt = new Date().toISOString();
+    const discountPlanById = new Map<string, CounterDiscountPlan>();
+    for (const app of invoiceInputs) {
+      const plan = this.planDiscount(invoiceById.get(app.invoiceId)!, app, context, planAt);
+      if (plan) discountPlanById.set(app.invoiceId, plan);
+    }
+    const dueOf = (invoice: InvoiceEntity) => this.dueAfterDiscount(invoice, discountPlanById.get(invoice.invoiceId));
+    const moneyInputs = invoiceInputs.filter(app => cmpMoney(app.amount, 0) > 0);
+    const zeroWithoutDiscount = invoiceInputs.find(app => cmpMoney(app.amount, 0) <= 0 && !discountPlanById.has(app.invoiceId));
+    if (zeroWithoutDiscount) {
+      throw new BadRequestException({
+        code: FinanceErrors.INVALID_PAYMENT_APPLICATIONS,
+        message: 'An invoice entry may pay 0 only when it carries a discount.',
+        params: { invoiceId: zeroWithoutDiscount.invoiceId },
+      });
+    }
+
     // 3. Currency coherence: every target must share ONE currency, and a
     // caller-declared currency must match it (Sprint C2.T2 rule, widened).
     const currencies = [...new Set(invoiceEntities.map(inv => inv.currency))];
@@ -793,18 +875,19 @@ export class PaymentsService {
     // payment landed): 409, not 400, so the client re-fetches and retries.
     for (const app of invoiceInputs) {
       const invoice = invoiceById.get(app.invoiceId)!;
-      if (app.amount - invoice.amountDue > 0.01) {
+      const due = dueOf(invoice);
+      if (app.amount - due > 0.01) {
         throw new ConflictException({
           code: FinanceErrors.PAYMENT_APPLICATION_EXCEEDS_DUE,
           message:
             `Allocation (${app.amount}) for invoice ${invoice.invoiceNumber} exceeds its `
-            + `current amount due (${invoice.amountDue}). The invoice changed since it was `
+            + `current amount due (${due}). The invoice changed since it was `
             + `loaded — refresh and retry.`,
           params: {
             invoiceId: invoice.invoiceId,
             invoiceNumber: invoice.invoiceNumber,
             allocated: app.amount,
-            amountDue: invoice.amountDue,
+            amountDue: due,
           },
         });
       }
@@ -830,21 +913,25 @@ export class PaymentsService {
     // Canonical invoice plan via the planner (explicit strategy): emits
     // entries in dueDate-asc / invoiceNumber-asc order regardless of caller
     // order.
-    const plan = invoiceInputs.length > 0
+    const moneyIds = new Set(moneyInputs.map(app => app.invoiceId));
+    const plan = moneyInputs.length > 0
       ? planPaymentAllocation(
           toInvoices,
-          invoiceEntities.map(inv => ({
+          invoiceEntities.filter(inv => moneyIds.has(inv.invoiceId)).map(inv => ({
             invoiceId: inv.invoiceId,
             invoiceNumber: inv.invoiceNumber,
             studentAccountId: inv.studentAccountId,
-            amountDue: inv.amountDue,
+            amountDue: dueOf(inv),
             dueDate: inv.dueDate,
           })),
           'explicit',
-          invoiceInputs,
+          moneyInputs.map(app => ({ invoiceId: app.invoiceId, amount: app.amount })),
         )
       : [];
     const orderedInvoices = plan.map(p => invoiceById.get(p.invoiceId)!);
+    const discountOnlyInvoices = invoiceInputs
+      .filter(app => !moneyIds.has(app.invoiceId))
+      .map(app => invoiceById.get(app.invoiceId)!);
 
     // A one-invoice payment is stored as that student's payment, so it can
     // only settle that student's previous balance.
@@ -868,7 +955,11 @@ export class PaymentsService {
     // previous balance (this fixes the per-account grouping order in the
     // transaction and in the cancellation labels).
     const orderedStudentIds = [
-      ...new Set([...orderedInvoices.map(inv => inv.studentId), ...openingInputs.map(o => o.studentId)]),
+      ...new Set([
+        ...orderedInvoices.map(inv => inv.studentId),
+        ...discountOnlyInvoices.map(inv => inv.studentId),
+        ...openingInputs.map(o => o.studentId),
+      ]),
     ];
     const accounts = await Promise.all(
       orderedStudentIds.map(studentId =>
@@ -995,6 +1086,8 @@ export class PaymentsService {
     if (dto.notes) {
       paymentEntity.metadata = { ...paymentEntity.metadata, notes: dto.notes };
     }
+    const discountedInvoices = [...orderedInvoices, ...discountOnlyInvoices].filter(inv => discountPlanById.has(inv.invoiceId));
+    this.bindDiscountsToPayment(paymentEntity, discountedInvoices.map(inv => discountPlanById.get(inv.invoiceId)!));
 
     // 9. One TransactWriteItems (see method header for the composition).
     const tableName = this.dynamoDBClient.getTableName();
@@ -1010,29 +1103,48 @@ export class PaymentsService {
     const labels: string[] = ['payment_put'];
 
     const invoiceAmountsDue: { invoiceId: string; amountDue: number }[] = [];
+    const discountedDue = new Map<string, number>();
     for (const [i, planEntry] of plan.entries()) {
       const invoice = orderedInvoices[i];
-      const apply = this.invoicesService.buildApplyPaymentTransactItem(invoice, planEntry.amount, context);
+      const planned = discountPlanById.get(invoice.invoiceId);
+      const apply = this.invoicesService.buildApplyPaymentTransactItem(
+        invoice, planEntry.amount, context, ...(planned ? [planned] : []),
+      );
       transactItems.push(apply.item);
       invoiceAmountsDue.push({ invoiceId: invoice.invoiceId, amountDue: apply.newAmountDue });
+      discountedDue.set(invoice.invoiceId, apply.newAmountDue);
       labels.push(`invoice_apply_${i}_${invoice.invoiceNumber}`);
+    }
+    for (const [i, invoice] of discountOnlyInvoices.entries()) {
+      const apply = this.invoicesService.buildApplyPaymentTransactItem(
+        invoice, 0, context, discountPlanById.get(invoice.invoiceId),
+      );
+      transactItems.push(apply.item);
+      invoiceAmountsDue.push({ invoiceId: invoice.invoiceId, amountDue: apply.newAmountDue });
+      discountedDue.set(invoice.invoiceId, apply.newAmountDue);
+      labels.push(`invoice_discount_${i}_${invoice.invoiceNumber}`);
     }
 
     const allLedgerEntryIds: string[] = [];
     for (const studentId of orderedStudentIds) {
       const account = accountByStudentId.get(studentId)!;
       const toOpening = openingAmountByStudentId.get(studentId) ?? 0;
-      const ledgerInputs = plan
-        .filter(p => invoiceById.get(p.invoiceId)!.studentId === studentId)
-        .map(p => ({
-          entryType: 'payment' as const,
-          referenceId: paymentEntity.paymentId,
-          description:
-            `Payment ${paymentEntity.receiptNumber} via ${gatewayDisplayName(dto.gateway)} · invoice `
-            + `${invoiceById.get(p.invoiceId)!.invoiceNumber}`,
-          debit: 0,
-          credit: p.amount,
-        }));
+      const ledgerInputs: Parameters<StudentAccountsService['buildCompositeLedgerTransactItems']>[1][number][] = [
+        ...discountedInvoices
+          .filter(inv => inv.studentId === studentId)
+          .map(inv => this.discountLedgerInput(paymentEntity, inv, discountPlanById.get(inv.invoiceId)!, context)),
+        ...plan
+          .filter(p => invoiceById.get(p.invoiceId)!.studentId === studentId)
+          .map(p => ({
+            entryType: 'payment' as const,
+            referenceId: paymentEntity.paymentId,
+            description:
+              `Payment ${paymentEntity.receiptNumber} via ${gatewayDisplayName(dto.gateway)} · invoice `
+              + `${invoiceById.get(p.invoiceId)!.invoiceNumber}`,
+            debit: 0,
+            credit: p.amount,
+          })),
+      ];
       if (toOpening > 0) {
         ledgerInputs.push({
           entryType: 'payment' as const,
@@ -1081,6 +1193,27 @@ export class PaymentsService {
         },
       }, context));
       labels.push(`audit_put_${studentId}`);
+    }
+
+    if (discountedInvoices.length > 0) {
+      transactItems.push(this.discountAuditPut(
+        schoolId,
+        paymentEntity,
+        discountedInvoices.map(inv => ({
+          invoice: inv,
+          plan: discountPlanById.get(inv.invoiceId)!,
+          newAmountDue: discountedDue.get(inv.invoiceId)!,
+        })),
+        context,
+      ));
+      labels.push('discount_audit_put');
+      this.assertVoidFits({
+        moneyInvoices: orderedInvoices.length,
+        discountOnlyInvoices: discountOnlyInvoices.length,
+        discountedInvoices: discountedInvoices.length,
+        openingLegs: openingLegs.length,
+        accounts: orderedStudentIds.length,
+      });
     }
 
     // LILI-BUG #501 — idempotency sentinel, LAST item (see the single-target
@@ -1585,7 +1718,7 @@ export class PaymentsService {
       gsi1pk,
       'PAYMENT',
       'begins_with',
-      'invoiceId = :invoiceId OR contains(applicationInvoiceIds, :invoiceId)',
+      'invoiceId = :invoiceId OR contains(applicationInvoiceIds, :invoiceId) OR contains(discountInvoiceIds, :invoiceId)',
       { ':invoiceId': invoiceId },
     );
 
@@ -1612,9 +1745,13 @@ export class PaymentsService {
       !e.invoiceId && (e.applicationInvoiceIds?.length ?? 0) >= 2;
     // Every row here paid the invoice whose student the controller already
     // checked; only a row naming other students too needs the linked set.
+    // #1484 — a discount on another student's invoice also needs the check.
+    const discountStudents = (e: PaymentEntity) =>
+      [...new Set((e.discounts ?? []).flatMap(d => (d.studentId ? [d.studentId] : [])))];
     const needsCheck = entities.map((e, i) =>
       isMultiTarget(e)
-      || (targets[i] ? new Set(targets[i]!.map(t => t.studentId)).size > 1 : !e.invoiceId));
+      || (targets[i] ? new Set(targets[i]!.map(t => t.studentId)).size > 1 : !e.invoiceId)
+      || discountStudents(e).some(id => !(targets[i] ?? []).some(t => t.studentId === id)));
     const dtos = this.toDtosWithTargets(entities, targets);
     if (!needsCheck.some(Boolean)) return dtos;
 
@@ -1629,9 +1766,13 @@ export class PaymentsService {
       // Unresolved targets (a missing invoice) count as NOT owned.
       const ownsAll = !!rowTargets
         && rowTargets.every(t => linked.has(t.studentId))
-        && previousBalanceStudentIds(entities[i]).every(id => linked.has(id));
+        && previousBalanceStudentIds(entities[i]).every(id => linked.has(id))
+        && discountStudents(entities[i]).every(id => linked.has(id));
       if (ownsAll) return dto;
       delete dto.applications;
+      const ownDiscounts = (dto.discounts ?? []).filter(d => d.studentId !== undefined && linked.has(d.studentId));
+      if (ownDiscounts.length > 0) dto.discounts = ownDiscounts;
+      else delete dto.discounts;
       delete dto.familyId;
       delete dto.studentId;
       delete dto.studentName;
@@ -1781,6 +1922,7 @@ export class PaymentsService {
       lineItems: invoice.lineItems.map(li => ({
         description: li.description,
         amount: li.amount,
+        discount: li.discount,
         taxAmount: li.taxAmount,
         total: li.total,
       })),
@@ -1794,8 +1936,9 @@ export class PaymentsService {
       },
       paidBy: recordedBy,
       ...state,
+      ...(payment.discounts ? { discounts: payment.discounts } : {}),
     };
-    return { receipt, ownershipStudentIds: [invoice.studentId] };
+    return { receipt, ownershipStudentIds: withDiscountStudents([invoice.studentId], payment) };
   }
 
   /**
@@ -1866,8 +2009,9 @@ export class PaymentsService {
       },
       paidBy: recordedBy,
       ...state,
+      ...(payment.discounts ? { discounts: payment.discounts } : {}),
     };
-    return { receipt, ownershipStudentIds: sources.studentIds };
+    return { receipt, ownershipStudentIds: withDiscountStudents(sources.studentIds, payment) };
   }
 
   /** How `loadReceiptSources` reads the rows a receipt is drawn from. */
@@ -2803,6 +2947,8 @@ export class PaymentsService {
         describe: target => `Payment ${existing.receiptNumber} voided: ${reason} · ${target}`,
       },
       context,
+      undefined,
+      { restoreDiscounts: true },
     );
     const orderedStudentIds = reversal.studentIds;
 
@@ -2830,7 +2976,10 @@ export class PaymentsService {
         reason,
         refs: { receiptNumber: existing.receiptNumber ?? undefined },
         before: { status: existing.status },
-        after: { status: 'cancelled' },
+        after: {
+          status: 'cancelled',
+          ...(reversal.discountsRestored.length > 0 ? { discountsRestored: reversal.discountsRestored } : {}),
+        },
       }, context),
     ];
     this.assertTransactItemLimit(transactItems.length, `Voiding payment ${existing.paymentId}`);
@@ -2905,21 +3054,34 @@ export class PaymentsService {
     },
     context: RequestContext,
     chargeAdjustment?: InvoiceAdjustment,
+    opts: { restoreDiscounts?: boolean } = {},
   ): Promise<{
     items: Parameters<DynamoDBClientService['transactWrite']>[1];
     studentIds: string[];
     shares: { studentId: string; amount: number; invoiceIds: string[] }[];
     adjusted?: { invoice: InvoiceEntity; newStatus: string; newAmountDue: number; newAmountCredited: number };
+    discountsRestored: { invoiceId: string; restored: number }[];
   }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-    const targets = invoiceLegs.length > 0
-      ? await this.getTargetInvoiceEntities(schoolId, invoiceLegs.map(a => a.invoiceId), context)
+    // #1484 — a void also takes back the discounts the payment gave, including
+    // on invoices it put no money on. A refund returns money only.
+    const legIds = new Set(invoiceLegs.map(a => a.invoiceId));
+    const discountOnlyIds = opts.restoreDiscounts
+      ? [...new Set((existing.discounts ?? []).map(d => d.invoiceId))].filter(id => !legIds.has(id))
       : [];
+    const fetched = invoiceLegs.length + discountOnlyIds.length > 0
+      ? await this.getTargetInvoiceEntities(schoolId, [...invoiceLegs.map(a => a.invoiceId), ...discountOnlyIds], context)
+      : [];
+    const targets = fetched.filter(t => legIds.has(t.invoiceId));
     if (targets.some(t => t.status === 'written_off')) {
       await assertConcessionApprover(this.identityClient, schoolId, context, 'reversal_on_written_off');
     }
-    const targetById = new Map(targets.map(t => [t.invoiceId, t]));
+    const targetById = new Map(fetched.map(t => [t.invoiceId, t]));
+    // A closed invoice keeps its discount (#502 A2), so it needs no write.
+    const discountOnlyTargets = fetched.filter(t => !legIds.has(t.invoiceId) && t.status !== 'cancelled' && t.status !== 'written_off');
+    const discountsOf = opts.restoreDiscounts ? existing.paymentId : undefined;
+    const restoredById = new Map<string, number>();
 
     const openingByStudentId = new Map<string, number>();
     for (const leg of openingLegs) {
@@ -2927,7 +3089,11 @@ export class PaymentsService {
       openingByStudentId.set(studentId, (openingByStudentId.get(studentId) ?? 0) + leg.amount);
     }
 
-    const studentIds = [...new Set([...targets.map(t => t.studentId), ...openingByStudentId.keys()])];
+    const studentIds = [...new Set([
+      ...targets.map(t => t.studentId),
+      ...discountOnlyTargets.map(t => t.studentId),
+      ...openingByStudentId.keys(),
+    ])];
     const accounts = await Promise.all(
       studentIds.map(studentId =>
         this.dynamoDBClient.getItem<BillingAccountEntity>(
@@ -2943,7 +3109,11 @@ export class PaymentsService {
     for (const leg of invoiceLegs) {
       const invoice = targetById.get(leg.invoiceId)!;
       if (!chargeAdjustment) {
-        items.push(this.invoicesService.buildReversePaymentTransactItem(invoice, leg.amount, context).item);
+        const reverse = this.invoicesService.buildReversePaymentTransactItem(
+          invoice, leg.amount, context, ...(discountsOf ? [{ counterDiscountsOf: discountsOf }] : []),
+        );
+        items.push(reverse.item);
+        if (reverse.discountRestored > 0) restoredById.set(invoice.invoiceId, reverse.discountRestored);
         continue;
       }
       // FIN-5.7 — the charge comes down by what is handed back, so the
@@ -2963,6 +3133,12 @@ export class PaymentsService {
       items.push(credit.item);
       adjusted = { invoice, newStatus: credit.newStatus, newAmountDue: credit.newAmountDue, newAmountCredited: credit.newAmountCredited };
     }
+    for (const invoice of discountOnlyTargets) {
+      const reverse = this.invoicesService.buildReversePaymentTransactItem(invoice, 0, context, { counterDiscountsOf: discountsOf });
+      if (reverse.discountRestored <= 0) continue;
+      items.push(reverse.item);
+      restoredById.set(invoice.invoiceId, reverse.discountRestored);
+    }
 
     for (const [index, studentId] of studentIds.entries()) {
       const account = accounts[index];
@@ -2974,6 +3150,18 @@ export class PaymentsService {
       }
 
       const entries: Parameters<StudentAccountsService['buildCompositeLedgerTransactItems']>[1][number][] = [];
+      for (const [invoiceId, restored] of restoredById) {
+        const invoice = targetById.get(invoiceId)!;
+        if (invoice.studentId !== studentId) continue;
+        entries.push({
+          entryType: 'discount',
+          referenceId: ledger.referenceId,
+          description: `Discount on invoice ${invoice.invoiceNumber} taken back: payment ${existing.receiptNumber} voided`,
+          debit: restored,
+          credit: 0,
+          metadata: { invoiceId, reversesPaymentId: existing.paymentId },
+        });
+      }
       for (const leg of invoiceLegs) {
         const invoice = targetById.get(leg.invoiceId)!;
         if (invoice.studentId !== studentId) continue;
@@ -3016,6 +3204,8 @@ export class PaymentsService {
         });
       }
 
+      // A student whose only invoice here had no discount left to restore.
+      if (entries.length === 0) continue;
       const composite = await this.studentAccountsService.buildCompositeLedgerTransactItems(account, entries, context);
       if (openingReversal > 0) {
         const accountUpdate = composite.items[composite.items.length - 1].Update!;
@@ -3041,7 +3231,13 @@ export class PaymentsService {
       };
     });
 
-    return { items, studentIds, shares, adjusted };
+    return {
+      items,
+      studentIds,
+      shares,
+      adjusted,
+      discountsRestored: [...restoredById].map(([invoiceId, restored]) => ({ invoiceId, restored })),
+    };
   }
 
   /**
@@ -3079,6 +3275,129 @@ export class PaymentsService {
       before: detail.before,
       after: { ...detail.after, shares: shares.map(({ studentId, amount }) => ({ studentId, amount })) },
     }, context);
+  }
+
+  /**
+   * #1484 — a request that discounts fee lines needs the switch on and a
+   * concession approver (TenantAdmin or Principal), checked once.
+   */
+  private async assertCounterDiscountsAllowed(schoolId: string, dto: RecordManualPaymentDto, context: RequestContext): Promise<boolean> {
+    const discounted = dto.discounts !== undefined
+      || (dto.applications ?? []).some(a => 'invoiceId' in a && a.discounts !== undefined);
+    if (!discounted) return false;
+    if (process.env.FINANCE_COUNTER_DISCOUNTS_ENABLED !== 'true') {
+      throw new NotFoundException({
+        code: FinanceErrors.COUNTER_DISCOUNTS_DISABLED,
+        message: 'Discounts while taking a payment are not enabled.',
+      });
+    }
+    if (!dto.idempotencyKey) {
+      throw new BadRequestException({
+        code: FinanceErrors.INVALID_PAYMENT_APPLICATIONS,
+        message: 'idempotencyKey is required when the payment carries a discount.',
+      });
+    }
+    await assertConcessionApprover(this.identityClient, schoolId, context, 'counter_discount');
+    return true;
+  }
+
+  /** #1484 — plans one invoice's counter discounts; the payment id is filled in once the payment exists. */
+  private planDiscount(
+    invoice: InvoiceEntity,
+    entry: { discounts?: { lineItemId: string; amount: number }[]; discountReason?: string },
+    context: RequestContext,
+    at: string,
+  ): CounterDiscountPlan | undefined {
+    if (!entry.discounts) return undefined;
+    if (!entry.discountReason) {
+      throw new BadRequestException({
+        code: FinanceErrors.INVALID_PAYMENT_APPLICATIONS,
+        message: 'discountReason is required with discounts.',
+      });
+    }
+    return planCounterDiscount(invoice, entry.discounts, entry.discountReason, { paymentId: '', userId: context.userId, at });
+  }
+
+  /** What the invoice owes once `plan` is applied, before any money. */
+  private dueAfterDiscount(invoice: InvoiceEntity, plan: CounterDiscountPlan | undefined): number {
+    return plan ? invoiceAmountDue(plan.grandTotal, invoice.amountPaid, invoiceAmountCredited(invoice)) : invoice.amountDue;
+  }
+
+  private bindDiscountsToPayment(payment: PaymentEntity, plans: CounterDiscountPlan[]): void {
+    if (plans.length === 0) return;
+    for (const plan of plans) for (const entry of plan.entries) entry.paymentId = payment.paymentId;
+    payment.discounts = plans.flatMap(plan => plan.paymentDiscounts);
+    const paid = new Set((payment.applications ?? []).flatMap(a => (a.targetType === 'invoice' ? [a.invoiceId] : [])));
+    const discountOnly = plans.map(plan => plan.invoiceId).filter(id => !paid.has(id));
+    if (discountOnly.length > 0) payment.discountInvoiceIds = discountOnly;
+  }
+
+  /** #1484 — the ledger row a counter discount writes: a negative debit, not money received. */
+  private discountLedgerInput(payment: PaymentEntity, invoice: InvoiceEntity, plan: CounterDiscountPlan, context: RequestContext) {
+    const reason = plan.entries[0]?.reason ?? '';
+    return {
+      entryType: 'discount' as const,
+      referenceId: payment.paymentId,
+      description: `Discount on invoice ${invoice.invoiceNumber} with payment ${payment.receiptNumber}: ${reason}`,
+      debit: -plan.reduction,
+      credit: 0,
+      metadata: {
+        invoiceId: invoice.invoiceId,
+        lines: plan.paymentDiscounts.map(d => ({ lineItemId: d.lineItemId, amount: d.amount, reduction: d.reduction })),
+        reason,
+        grantedBy: context.userId,
+      },
+    };
+  }
+
+  /** #1484 — one audit row per payment for every invoice it discounted. */
+  private discountAuditPut(
+    schoolId: string,
+    payment: PaymentEntity,
+    discounted: { invoice: InvoiceEntity; plan: CounterDiscountPlan; newAmountDue: number }[],
+    context: RequestContext,
+  ) {
+    const students = [...new Set(discounted.map(d => d.invoice.studentId))];
+    return buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+      action: 'invoice.discounted_at_payment',
+      subjectType: 'PAYMENT',
+      subjectId: payment.paymentId,
+      schoolId,
+      ...(students.length === 1 ? { studentId: students[0] } : {}),
+      reason: discounted[0]?.plan.entries[0]?.reason,
+      amount: addMoney(...discounted.map(d => d.plan.reduction)),
+      refs: {
+        invoiceIds: discounted.map(d => d.invoice.invoiceId),
+        receiptNumber: payment.receiptNumber ?? undefined,
+      },
+      after: {
+        invoices: discounted.map(d => ({
+          invoiceId: d.invoice.invoiceId,
+          invoiceNumber: d.invoice.invoiceNumber,
+          before: { grandTotal: d.invoice.grandTotal, amountDue: d.invoice.amountDue, status: d.invoice.status },
+          after: { grandTotal: d.plan.grandTotal, amountDue: d.newAmountDue },
+          lines: d.plan.paymentDiscounts.map(l => ({ lineItemId: l.lineItemId, amount: l.amount, reduction: l.reduction })),
+        })),
+      },
+    }, context);
+  }
+
+  /**
+   * #1484 — the most items voiding this payment can need: the payment, each
+   * invoice it paid or discounted, per paid invoice its reversal and a
+   * possible closed-invoice row, per discounted invoice its restore row,
+   * each previous-balance row, each account, and the audit row. Refused at
+   * record time so a payment can never become impossible to void.
+   */
+  private assertVoidFits(counts: { moneyInvoices: number; discountOnlyInvoices: number; discountedInvoices: number; openingLegs: number; accounts: number }): void {
+    const worst = 1
+      + counts.moneyInvoices + counts.discountOnlyInvoices
+      + counts.moneyInvoices * 2
+      + counts.discountedInvoices
+      + counts.openingLegs
+      + counts.accounts
+      + 1;
+    this.assertTransactItemLimit(worst, 'Voiding this payment later');
   }
 
   /** One transaction holds at most 100 items; refuse cleanly rather than half-write. */

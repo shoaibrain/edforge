@@ -263,7 +263,12 @@ export function buildReceiptDocumentData(input: RenderReceiptInput): ReceiptDocu
   // received — per-invoice tax/discount detail stays on each invoice).
   const multiAllocated = allocationRows.reduce((s, b) => s + b.amount, 0);
   const stateNote = input.state ? receiptStateNote(input.state, formatAmount) : undefined;
-  const notes = [stateNote, applicationsNote].filter(Boolean).join('\n') || undefined;
+  // #1484 — fee-line discounts given with this payment; not money received.
+  const discountsNote = payment.discounts && payment.discounts.length > 0
+    ? ['Discounts given with this payment (not money received):',
+      ...payment.discounts.map(d => `${d.description}: -${formatAmount(d.reduction)} (${d.reason})`)].join('\n')
+    : undefined;
+  const notes = [stateNote, applicationsNote, discountsNote].filter(Boolean).join('\n') || undefined;
   const multiStudentNames = [...new Set(allocationRows.map(b => b.studentName))].filter(Boolean).join(', ');
 
   const data: ReceiptDocumentData = {

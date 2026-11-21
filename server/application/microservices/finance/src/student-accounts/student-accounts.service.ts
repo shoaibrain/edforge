@@ -1124,6 +1124,7 @@ export class StudentAccountsService {
       debit: number;
       credit: number;
       effectiveDate?: string;
+      metadata?: Record<string, unknown>;
     }>,
     context: RequestContext,
   ): Promise<{
@@ -1171,6 +1172,7 @@ export class StudentAccountsService {
           balance: runningBalance,
           date,
           effectiveDate: input.effectiveDate,
+          metadata: input.metadata,
         },
         context.userId,
         { at: nowIso, seq },

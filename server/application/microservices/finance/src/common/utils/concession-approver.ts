@@ -18,7 +18,8 @@ export type ConcessionAction =
   | 'credit_note_create'
   | 'reversal_on_written_off'
   | 'opening_balance_reduction'
-  | 'agreement_activate';
+  | 'agreement_activate'
+  | 'counter_discount';
 
 /**
  * AG-D6 (ADR-AG-3) — activating a family agreement, and every financial
