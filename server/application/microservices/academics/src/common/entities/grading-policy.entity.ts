@@ -72,6 +72,11 @@ export interface GradingPolicyEntity extends BaseEntity {
   gsi1sk: string;
 }
 
+/** The row naming a school's selected default policy. */
+export function defaultSelectionKey(schoolId: string): string {
+  return `GRADEPOLICYDEFAULT#${schoolId}`;
+}
+
 /**
  * Create a new GradingPolicyEntity with proper keys
  */

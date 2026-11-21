@@ -23,6 +23,7 @@ import { AcademicsEventsService } from '../common/services/academics-events.serv
 import {
   GradingPolicyEntity,
   createGradingPolicyEntity,
+  defaultSelectionKey,
 } from '../common/entities/grading-policy.entity';
 import {
   EntityKeyBuilder,
@@ -136,10 +137,6 @@ interface DefaultState {
 }
 
 type PolicyWrite = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
-
-function defaultSelectionKey(schoolId: string): string {
-  return `GRADEPOLICYDEFAULT#${schoolId}`;
-}
 
 function defaultConflict(): ConflictException {
   return new ConflictException({
