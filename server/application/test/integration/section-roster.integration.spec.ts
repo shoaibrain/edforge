@@ -289,6 +289,26 @@ describe('classroom roster writes (DynamoDB Local, ACAD-3)', () => {
       const found = await http().get(`/academics/sections/${mathA.sectionId}/eligible-students`).query({ schoolId, search: 'pupil1' }).expect(200);
       expect(found.body.items.map((i: { studentId: string }) => i.studentId)).toEqual([students[1]]);
     });
+
+    it('agrees with the enroll: an inactive student, an ended year and the student\'s current grade (ACAD-REVIEW-23)', async () => {
+      const [inactive, exited, moved] = [randomUUID(), randomUUID(), randomUUID()];
+      const rows = ([[inactive, 'withdrawn', '6', undefined], [exited, 'active', '6', '2020-01-31'], [moved, 'active', '9', undefined]] as const)
+        .flatMap(([id, status, grade, exitWithdrawDate]) => [
+          { tenantId, entityKey: EntityKeyBuilder.student(id), entityType: 'STUDENT', studentId: id, firstName: 'Late', lastName: id.slice(0, 4), status, currentGradeLevel: grade },
+          {
+            tenantId, entityKey: EntityKeyBuilder.enrollment(schoolId, year, id), entityType: 'ENROLLMENT', status: 'enrolled', studentId: id, gradeLevel: '6',
+            ...(exitWithdrawDate && { exitWithdrawDate }), gsi1pk: GSIKeyBuilder.schoolScope(tenantId, schoolId), gsi1sk: `ENROLLMENT#${year}#6`,
+          },
+        ]);
+      await client.send(new BatchWriteCommand({ RequestItems: { [table]: rows.map((Item) => ({ PutRequest: { Item } })) } }));
+      const res = await http().get(`/academics/sections/${mathA.sectionId}/eligible-students`).query({ schoolId }).expect(200);
+      const byId = Object.fromEntries(res.body.items.map((i: { studentId: string }) => [i.studentId, i]));
+      expect(byId[inactive]).toMatchObject({ eligible: false, reason: 'STUDENT_NOT_ACTIVE' });
+      expect(byId[exited]).toMatchObject({ eligible: false, reason: 'STUDENT_NOT_ENROLLED_FOR_YEAR' });
+      expect(byId[moved]).toBeUndefined();
+      await enroll(mathA.sectionId, inactive).expect(400).expect((r) => expect(r.body.code ?? r.body.error?.code).toBe('STUDENT_NOT_ACTIVE'));
+      await enroll(mathA.sectionId, exited).expect(400).expect((r) => expect(r.body.code ?? r.body.error?.code).toBe('STUDENT_NOT_ENROLLED_FOR_YEAR'));
+    });
   });
   describe('class list PDF (ACAD-3.B05)', () => {
     it('serves the classroom\'s class list as application/pdf', async () => {

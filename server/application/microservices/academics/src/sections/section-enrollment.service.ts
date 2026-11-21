@@ -773,10 +773,11 @@ export class SectionEnrollmentService {
   /**
    * ACAD-3.B07 (#1246.8) — the students of the classroom's year in the
    * course's grades who are not in it yet, each with whether they can join
-   * and, if not, the enroll's own refusal code: not enrolled for the year,
-   * already in a classroom of the course, or in a classroom meeting at the
-   * same time (the 3.B01 rule). Every read covers all pages; students
-   * outside the caller's scope are left out.
+   * and, if not, the enroll's own refusal code: not active, not enrolled for
+   * the year (or its enrollment ended), already in a classroom of the course,
+   * or in a classroom meeting at the same time (the 3.B01 rule). A student's
+   * grade is their current grade, as the enroll reads it. Every read covers
+   * all pages; students outside the caller's scope are left out.
    */
   async eligibleStudents(
     sectionId: string,
@@ -814,15 +815,19 @@ export class SectionEnrollmentService {
       for (const m of rosters[i]) placesOf.set(m.studentId, [...(placesOf.get(m.studentId) ?? []), s]);
     });
 
-    const candidates = enrollments.filter((e) =>
-      !hereIds.has(e.studentId)
-      && (courseGrades.length === 0 || (!!e.gradeLevel && isGradeInList(e.gradeLevel, courseGrades)))
-      && this.dataScopeService.isStudentInScope(scope, e.studentId));
-    const students = candidates.length
-      ? await this.dynamoDBClient.batchGetItems<{ entityKey: string; studentNumber?: string; firstName?: string; lastName?: string }>(
-          client, candidates.map((e) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(e.studentId) })))
+    const notHere = enrollments.filter((e) => !hereIds.has(e.studentId) && this.dataScopeService.isStudentInScope(scope, e.studentId));
+    const students = notHere.length
+      ? await this.dynamoDBClient.batchGetItems<{ entityKey: string; studentNumber?: string; firstName?: string; lastName?: string; status?: string; currentGradeLevel?: string }>(
+          client, notHere.map((e) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(e.studentId) })))
       : [];
     const byKey = new Map(students.map((st) => [st.entityKey, st]));
+    // The enroll's own grade check (2.B02) reads the student's current grade.
+    const gradeOf = (e: (typeof notHere)[number]) => byKey.get(EntityKeyBuilder.student(e.studentId))?.currentGradeLevel ?? e.gradeLevel;
+    const candidates = notHere.filter((e) => {
+      const grade = gradeOf(e);
+      return courseGrades.length === 0 || (!!grade && isGradeInList(grade, courseGrades));
+    });
+    const today = new Date().toISOString().slice(0, 10);
 
     const items: SectionEligibleStudentDto[] = candidates.map((e) => {
       const st = byKey.get(EntityKeyBuilder.student(e.studentId));
@@ -830,10 +835,14 @@ export class SectionEnrollmentService {
         studentId: e.studentId,
         studentName: e.studentName ?? ([st?.firstName, st?.lastName].filter(Boolean).join(' ') || undefined),
         studentNumber: st?.studentNumber,
-        currentGradeLevel: e.gradeLevel,
+        currentGradeLevel: gradeOf(e),
         enrollmentStatus: e.status,
       };
-      if (!isEnrolled(e.status) && e.status !== 'pending') return { ...base, eligible: false, reason: 'STUDENT_NOT_ENROLLED_FOR_YEAR' as const };
+      if (st?.status === 'inactive' || st?.status === 'withdrawn') return { ...base, eligible: false, reason: 'STUDENT_NOT_ACTIVE' as const };
+      const exitDate = e.exitWithdrawDate || e.withdrawalDate;
+      if ((!isEnrolled(e.status) && e.status !== 'pending') || (exitDate && exitDate < today)) {
+        return { ...base, eligible: false, reason: 'STUDENT_NOT_ENROLLED_FOR_YEAR' as const };
+      }
       const conflict = rosterConflict(section, placesOf.get(e.studentId) ?? [], schoolDays);
       return conflict ? { ...base, eligible: false, reason: conflict.code, meta: conflict.meta } : { ...base, eligible: true };
     })

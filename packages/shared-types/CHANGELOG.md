@@ -94,6 +94,7 @@ Academics Core Wave 1 (ACADEMICS_CORE_WAVE_1, #1279). One release for every Acad
 
 #### Added (ACAD-3.B07)
 - `sectionEligibleStudentsQuerySchema` and `sectionEligibleStudentsResponseSchema` (`{ sectionId, courseGrades, items: [{ studentId, …, eligible, reason?, meta? }], total }`).
+- `sectionEligibleStudentSchema.reason` also takes `STUDENT_NOT_ACTIVE`, the enroll's code for an inactive or withdrawn student (review finding ACAD-REVIEW-23).
 
 #### Added (ACAD-3.B05)
 - `sectionRosterPdfQuerySchema` (`schoolId, include?, order, students?, printedOn?`) for `GET /academics/sections/:id/roster.pdf`.
