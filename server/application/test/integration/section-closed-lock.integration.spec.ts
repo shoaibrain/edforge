@@ -12,6 +12,7 @@ import { AcademicAuditService } from '../../microservices/academics/src/common/s
 import { SectionAttendanceService } from '../../microservices/academics/src/section-attendance/section-attendance.service';
 import { SectionEnrollmentService } from '../../microservices/academics/src/sections/section-enrollment.service';
 import { createSectionEntity } from '../../microservices/academics/src/common/entities/course.entity';
+import { createSectionEnrollmentEntity, sectionEnrollmentKey } from '../../microservices/academics/src/common/entities/section-enrollment.entity';
 import { EntityKeyBuilder, type RequestContext } from '../../microservices/academics/src/common/entities/base.entity';
 import { createCoreTable, deleteCoreTable, documentClient, localDynamoDB, uniqueTableName } from './core/tables';
 
@@ -105,5 +106,31 @@ describe('closed classroom write lock (DynamoDB Local, ACAD-3.B10)', () => {
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
     const row = await ddb.getItem(client, tenantId, racing.entityKey);
     expect(row).toMatchObject({ currentEnrollment: 0 });
+  });
+
+  it('enforce: a close that lands after the drop\'s open check is refused inside the drop transaction (ACAD-REVIEW-28)', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadSectionClosedLock: 'enforce' } });
+    const room = section();
+    await client.send(new BatchWriteCommand({ RequestItems: { [table]: [{ ...room, currentEnrollment: 1 }, createSectionEnrollmentEntity(tenantId, schoolId, room.sectionId, student, {
+      courseId: room.courseId, academicYearId: year, enrolledBy: 'op',
+    })].map((Item) => ({ PutRequest: { Item: JSON.parse(JSON.stringify(Item)) } })) } }));
+    const enrollment = new SectionEnrollmentService(ddb, noop as never, scope as never, noop as never, new AcademicAuditService(ddb));
+    const read = ddb.getItem.bind(ddb);
+    jest.spyOn(ddb, 'getItem').mockImplementation(async (c, t, key) => {
+      const row = await read(c, t, key);
+      if (key === room.entityKey) {
+        await client.send(new UpdateCommand({
+          TableName: table, Key: { tenantId, entityKey: room.entityKey },
+          UpdateExpression: 'SET #s = :c', ExpressionAttributeNames: { '#s': 'status' }, ExpressionAttributeValues: { ':c': 'closed' },
+        }));
+      }
+      return row as never;
+    });
+    await expect(enrollment.dropStudent(room.sectionId, schoolId, student, ctx))
+      .rejects.toMatchObject({ status: 409, response: { code: 'SECTION_CLOSED', meta: { sectionId: room.sectionId } } });
+    jest.restoreAllMocks();
+    jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
+    expect(await ddb.getItem(client, tenantId, room.entityKey)).toMatchObject({ currentEnrollment: 1 });
+    expect(await ddb.getItem(client, tenantId, sectionEnrollmentKey(schoolId, room.sectionId, student))).toMatchObject({ isActive: true });
   });
 });
