@@ -45,7 +45,7 @@ describe('EnrollmentService.reEnrollStudent', () => {
     expect(items[0].Put).toMatchObject({ ConditionExpression: 'attribute_not_exists(entityKey)' });
     expect(items[0].Put.Item).toMatchObject({ studentId: 's1', entryDate: '2026-05-01', enrollmentType: 'returning', status: 'enrolled' });
     expect(items[1].Update).toMatchObject({
-      ConditionExpression: '#status = :observed',
+      ConditionExpression: '#status = :observed AND attribute_not_exists(mergedIntoStudentId)',
       ExpressionAttributeValues: expect.objectContaining({ ':observed': 'withdrawn', ':active': 'active', ':grade': '6' }),
     });
     expect(items[1].Update.UpdateExpression).toContain('REMOVE withdrawalDate');

@@ -310,6 +310,13 @@ export class EnrollmentService {
     }
     const student = await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
     if (!student) throw new NotFoundException({ code: 'STUDENT_NOT_FOUND', message: 'Student not found', meta: { studentId } });
+    if (student.mergedIntoStudentId) {
+      throw new ConflictException({
+        code: 'STUDENT_ALREADY_MERGED',
+        message: 'This record was merged into another one; re-enroll that record',
+        meta: { studentId, mergedIntoStudentId: student.mergedIntoStudentId },
+      });
+    }
     if (!(RE_ENROLLABLE_STUDENT_STATUSES as readonly string[]).includes(student.status)) {
       throw new ConflictException({
         code: 'STUDENT_NOT_LEFT',
@@ -344,7 +351,7 @@ export class EnrollmentService {
           TableName: table,
           Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(studentId) },
           UpdateExpression: `SET #status = :active, currentGradeLevel = :grade, enrollmentDate = :entryDate, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc${movesSchool ? ', primarySchoolId = :school, gsi1pk = :gsi1pk' : ''} REMOVE withdrawalDate`,
-          ConditionExpression: withGuard('#status = :observed', guard),
+          ConditionExpression: withGuard('#status = :observed AND attribute_not_exists(mergedIntoStudentId)', guard),
           ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
           ExpressionAttributeValues: {
             ':active': 'active', ':grade': dto.gradeLevel, ':entryDate': entryDate, ':now': now, ':by': context.userId, ':observed': student.status,

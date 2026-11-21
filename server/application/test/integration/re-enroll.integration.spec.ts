@@ -2,8 +2,9 @@
  * ACAD-5.B04 (#1258.1): re-enroll over DynamoDB Local. A withdrawn student
  * gets a new association for the next year on the same record, with the
  * earlier year kept, the student back to active and one audit row. A second
- * re-enroll, a same-year re-enroll and a student changed between read and
- * write are refused with nothing written.
+ * re-enroll, a same-year re-enroll, a student changed between read and
+ * write and a merged duplicate (read or written meanwhile) are refused with
+ * nothing written.
  */
 import 'reflect-metadata';
 import { randomUUID } from 'crypto';
@@ -100,5 +101,30 @@ describe('re-enroll a returning student (DynamoDB Local, ACAD-5.B04)', () => {
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
     expect(await get(EntityKeyBuilder.enrollment(schoolId, thisYear, id))).toBeUndefined();
     expect((await audits()).filter((a) => a.target.id === id)).toHaveLength(0);
+  });
+
+  it('a merged duplicate is refused STUDENT_ALREADY_MERGED and stays merged (ACAD-REVIEW-45)', async () => {
+    const id = await student('withdrawn');
+    await client.send(new PutCommand({ TableName: table, Item: { ...(await get(EntityKeyBuilder.student(id))), status: 'inactive', mergedIntoStudentId: 'survivor' } }));
+    await expect(svc.reEnrollStudent(schoolId, thisYear, id, { gradeLevel: '6', entryDate: '2026-05-01', enrollmentType: 'returning' }, ctx))
+      .rejects.toMatchObject({ response: { code: 'STUDENT_ALREADY_MERGED', meta: { mergedIntoStudentId: 'survivor' } } });
+    expect(await get(EntityKeyBuilder.student(id))).toMatchObject({ status: 'inactive', mergedIntoStudentId: 'survivor' });
+    expect(await get(EntityKeyBuilder.enrollment(schoolId, thisYear, id))).toBeUndefined();
+  });
+
+  it('a merge that lands between the read and the write cancels the re-enroll (ACAD-REVIEW-45)', async () => {
+    const id = await student('inactive');
+    const getItem = ddb.getItem.bind(ddb);
+    jest.spyOn(ddb, 'getItem').mockImplementation(async (c: any, t: string, key: string) => {
+      const item = await getItem(c, t, key);
+      if (key === EntityKeyBuilder.student(id)) await client.send(new PutCommand({ TableName: table, Item: { ...item, mergedIntoStudentId: 'survivor' } }));
+      return item;
+    });
+    await expect(svc.reEnrollStudent(schoolId, thisYear, id, { gradeLevel: '6', entryDate: '2026-05-01', enrollmentType: 'returning' }, ctx))
+      .rejects.toMatchObject({ response: { code: 'STUDENT_CHANGED' } });
+    jest.restoreAllMocks();
+    jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
+    expect(await get(EntityKeyBuilder.student(id))).toMatchObject({ status: 'inactive', mergedIntoStudentId: 'survivor' });
+    expect(await get(EntityKeyBuilder.enrollment(schoolId, thisYear, id))).toBeUndefined();
   });
 });
