@@ -4,14 +4,15 @@
  * (TERM_FINALIZED); an archived course takes no new classrooms or offerings
  * (COURSE_ARCHIVED). Each write path is driven under each flag mode; the paged
  * read and the unfinalize lift run over DynamoDB Local in
- * test/integration/term-course-lock.integration.spec.ts.
+ * test/integration/term-course-lock.integration.spec.ts. A mark naming no
+ * classroom is locked by its grade's classroom (ACAD-REVIEW-34).
  */
 import { assertTermOpen, courseWriteBlock } from './section-state';
 import { ClassworkService } from '../classwork/classwork.service';
 import { GradesService } from '../grades/grades.service';
 import { SectionsService } from '../sections/sections.service';
 import { CourseOfferingService } from '../courses/course-offering.service';
-import type { RequestContext } from './entities/base.entity';
+import { EntityKeyBuilder, type RequestContext } from './entities/base.entity';
 
 const TENANT = 'tenant-1';
 const SCHOOL = 'school-1';
@@ -78,6 +79,10 @@ const mark = { studentId: 'student-1', courseId: 'course-1', schoolId: SCHOOL, t
 const GRADE_WRITES: Array<[string, (s: Services, sectionId: string) => Promise<unknown>]> = [
   ['grades.record', (s, id) => s.grades.recordAssignmentGrade({ ...mark, sectionId: id, assignment: { assignmentId: 'a1', assignmentName: 'Quiz', assignmentType: 'quiz', possiblePoints: 10, earnedPoints: 5 } } as never, ctx)],
   ['grades.recordBulk', (s, id) => s.grades.recordBulkGrades({ ...mark, sectionId: id, assignment: { assignmentName: 'Quiz', assignmentType: 'quiz', possiblePoints: 10 }, grades: [{ studentId: 'student-1', earnedPoints: 5 }] } as never, ctx)],
+  ['grades.record naming no classroom (the grade\'s classroom)', (s, id) => {
+    s.table.rows[EntityKeyBuilder.grade('student-1', 'course-1', 'term-1')] = { ...mark, sectionId: id, isFinal: false, assignments: [], version: 1 };
+    return s.grades.recordAssignmentGrade({ ...mark, assignment: { assignmentId: 'a1', assignmentName: 'Quiz', assignmentType: 'quiz', possiblePoints: 10, earnedPoints: 5 } } as never, ctx);
+  }],
 ];
 const CLASSWORK_WRITES: Array<[string, (s: Services, sectionId: string) => Promise<unknown>]> = [
   ['classwork.createTopic', (s, id) => s.classwork.createTopic({ sectionId: id, schoolId: SCHOOL, name: 'Unit' } as never, ctx)],
@@ -155,6 +160,17 @@ describe('write lock part 2 (ACAD-4.B07)', () => {
     const s = services();
     expect(await outcome(write(s, YEAR_SECTION))).not.toBe('TERM_FINALIZED');
     expect(s.table.gradeQueries).toHaveLength(0);
+  });
+
+  it('enforce: a bulk record naming no classroom is refused per student by the grade\'s classroom term', async () => {
+    setFlags({ acadTermCourseLock: 'enforce' });
+    const s = services();
+    s.table.rows[EntityKeyBuilder.grade('student-1', 'course-1', 'term-1')] = { ...mark, sectionId: TERM_SECTION, isFinal: false, assignments: [], version: 1 };
+    const result = await s.grades.recordBulkGrades({
+      ...mark, assignment: { assignmentName: 'Quiz', assignmentType: 'quiz', possiblePoints: 10 }, grades: [{ studentId: 'student-1', earnedPoints: 5 }],
+    } as never, ctx);
+    expect(result).toEqual({ recorded: 0, errors: [{ studentId: 'student-1', error: expect.stringContaining('term is finalized') }] });
+    expect(s.table.writes).toBe(0);
   });
 
   it('bulk record reads the term state once, not once per student', async () => {
