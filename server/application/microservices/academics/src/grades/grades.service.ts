@@ -175,17 +175,19 @@ export class GradesService {
     if (dto.sectionId && !this.dataScopeService.isSectionInScope(scope, dto.sectionId)) {
       throw new ForbiddenException('You do not have access to grade this section');
     }
-    if (dto.sectionId) await assertSectionOpen(this.dynamoDBClient, context, dto.schoolId, dto.sectionId, 'grades.record');
-    if (dto.sectionId && !termChecked) {
-      await assertTermOpen(this.dynamoDBClient, context, dto.schoolId, dto.sectionId, dto.courseId, dto.termId, 'grades.record');
-    }
-
     // Find existing grade document
     let grade = await this.dynamoDBClient.getItem<Grade>(
       client,
       context.tenantId,
       entityKey,
     );
+
+    // A record that names no classroom is locked by the one its grade belongs to.
+    const lockSectionId = dto.sectionId ?? grade?.sectionId;
+    if (lockSectionId) await assertSectionOpen(this.dynamoDBClient, context, dto.schoolId, lockSectionId, 'grades.record');
+    if (dto.sectionId && !termChecked) {
+      await assertTermOpen(this.dynamoDBClient, context, dto.schoolId, dto.sectionId, dto.courseId, dto.termId, 'grades.record');
+    }
 
     // Get grading policy for recalculation (use preloaded if provided)
     const policy = preloadedPolicy !== undefined
@@ -710,6 +712,9 @@ export class GradesService {
 
     if (grade.isFinal) {
       throw new ConflictException('Grade is already finalized');
+    }
+    if (grade.schoolId && grade.sectionId) {
+      await assertSectionOpen(this.dynamoDBClient, context, grade.schoolId, grade.sectionId, 'grades.finalize');
     }
 
     const now = new Date().toISOString();
