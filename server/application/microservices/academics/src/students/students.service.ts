@@ -477,25 +477,26 @@ export class StudentsService {
     });
     const table = this.dynamoDBClient.getTableName();
     const now = new Date().toISOString();
-    const mark = (entityKey: string, condition: string) => {
-      const versioned = condition.includes(':v');
-      const set = `updatedAt = :now${versioned ? ', version = if_not_exists(version, :zero) + :inc' : ''}`;
+    const guard = await versionGuardIfOn('academics', student);
+    const mark = (entityKey: string, versioned: boolean) => {
+      const set = `updatedAt = :now${versioned ? ', #version = if_not_exists(#version, :zero) + :inc' : ''}`;
       return {
         Update: {
           TableName: table,
           Key: { tenantId: context.tenantId, entityKey },
           UpdateExpression: dto.isTestRecord ? `SET isTestRecord = :true, ${set}` : `REMOVE isTestRecord SET ${set}`,
-          ConditionExpression: condition,
+          ConditionExpression: versioned ? withGuard('attribute_exists(entityKey)', guard) : 'attribute_exists(entityKey)',
+          ...(versioned && { ExpressionAttributeNames: { '#version': 'version' } }),
           ExpressionAttributeValues: {
-            ':now': now, ...(dto.isTestRecord && { ':true': true }), ...(versioned && { ':v': student.version ?? 0, ':zero': 0, ':inc': 1 }),
+            ':now': now, ...(dto.isTestRecord && { ':true': true }), ...(versioned && { ':zero': 0, ':inc': 1, ...guard?.values }),
           },
         },
       };
     };
     try {
       await this.academicAudit().commit(client, context, [
-        mark(EntityKeyBuilder.student(studentId), '(attribute_not_exists(version) OR version = :v)'),
-        ...enrollments.map((e) => mark(e.entityKey, 'attribute_exists(entityKey)')),
+        mark(EntityKeyBuilder.student(studentId), true),
+        ...enrollments.map((e) => mark(e.entityKey, false)),
       ], [{
         schoolId: dto.schoolId,
         action: dto.isTestRecord ? 'STUDENT_TEST_RECORD_MARKED' : 'STUDENT_TEST_RECORD_UNMARKED',
@@ -505,6 +506,8 @@ export class StudentsService {
         ...(dto.reason && { reason: dto.reason }),
       }]);
     } catch (error) {
+      const reasons = (error as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons;
+      if (guard && reasons?.[0]?.Code === 'ConditionalCheckFailed') versionConflictOr(error, guard, 0);
       if ((error as { name?: string }).name === 'TransactionCanceledException') {
         throw new ConflictException({ code: 'STUDENT_CHANGED', message: 'The student record changed meanwhile; read it again and retry', meta: { studentId } });
       }

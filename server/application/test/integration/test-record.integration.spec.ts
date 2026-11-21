@@ -8,7 +8,7 @@
  */
 import 'reflect-metadata';
 import { randomUUID } from 'crypto';
-import { BatchWriteCommand, GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { BatchWriteCommand, PutCommand, GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { Logger } from '@nestjs/common';
 import { StudentsService } from '../../microservices/academics/src/students/students.service';
 import { EnrollmentService } from '../../microservices/academics/src/enrollment/enrollment.service';
@@ -109,5 +109,30 @@ describe('test records (DynamoDB Local, ACAD-5.B07)', () => {
     expect(await get(EntityKeyBuilder.student(testId))).toMatchObject({ version: 3 });
     expect((await get(EntityKeyBuilder.enrollment(schoolId, thisYear, testId)))!.isTestRecord).toBeUndefined();
     expect(await enrolledThisYear()).toBe(2);
+  });
+
+  it('versionCheck on: a student edited after the read is VERSION_CONFLICT and nothing is marked (ACAD-REVIEW-49)', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadTestRecords: 'enforce', versionCheck: 'on' } });
+    const getItem = ddb.getItem.bind(ddb);
+    const spy = jest.spyOn(ddb, 'getItem').mockImplementation(async (c: any, t: string, key: string, ...rest: any[]) => {
+      const item: any = await (getItem as any)(c, t, key, ...rest);
+      if (key === EntityKeyBuilder.student(realId) && item) {
+        await client.send(new PutCommand({ TableName: table, Item: { ...item, firstName: 'Edited', version: item.version + 1 } }));
+      }
+      return item;
+    });
+    await expect(students.setTestRecord(realId, { schoolId, isTestRecord: true }, ctx)).rejects.toMatchObject({ response: { code: 'VERSION_CONFLICT' } });
+    spy.mockRestore();
+    expect(await get(EntityKeyBuilder.student(realId))).toMatchObject({ firstName: 'Edited', version: 2 });
+    expect((await get(EntityKeyBuilder.student(realId)))!.isTestRecord).toBeUndefined();
+    expect((await get(EntityKeyBuilder.enrollment(schoolId, thisYear, realId)))!.isTestRecord).toBeUndefined();
+  });
+
+  it('versionCheck on: a mark against the current version commits and bumps it (ACAD-REVIEW-49)', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadTestRecords: 'enforce', versionCheck: 'on' } });
+    const res = await students.setTestRecord(realId, { schoolId, isTestRecord: true }, ctx);
+    expect(res).toMatchObject({ isTestRecord: true });
+    expect(await get(EntityKeyBuilder.student(realId))).toMatchObject({ isTestRecord: true, version: 3 });
+    await students.setTestRecord(realId, { schoolId, isTestRecord: false }, ctx);
   });
 });
