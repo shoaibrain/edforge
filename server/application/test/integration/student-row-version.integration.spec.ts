@@ -81,7 +81,7 @@ describe('student row version on re-enroll, withdraw and transfer (DynamoDB Loca
     ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
     const identity: any = { getAcademicYears: async () => [{ yearId: year, status: 'active', startDate: '2026-04-14', endDate: '2027-04-13' }] };
-    const dataScope: any = { resolveScope: async () => ({ type: 'school' }), isStudentInScope: () => true };
+    const dataScope: any = { resolveScope: async () => ({ type: 'school' }), isStudentInScope: () => true, checkStudentInScope: async () => true };
     const events: any = new Proxy({}, { get: () => async () => undefined });
     svc = new EnrollmentService(ddb, identity, dataScope, events, {} as never, new AcademicAuditService(ddb));
     svc.financeWebhooks = { send: jest.fn() } as never;

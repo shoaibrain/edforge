@@ -77,7 +77,7 @@ describe('returning students on import (DynamoDB Local, ACAD-6.B07)', () => {
       createParentAccount: async () => null,
       createStudentAccount: async () => null,
     };
-    const dataScope: any = { resolveScope: async () => ({ type: 'school' }), isStudentInScope: () => true, invalidateScope: () => undefined };
+    const dataScope: any = { resolveScope: async () => ({ type: 'school' }), isStudentInScope: () => true, checkStudentInScope: async () => true, invalidateScope: () => undefined };
     const events: any = new Proxy({}, { get: () => async () => undefined });
     const ids = { generateStudentUniqueId: async () => `TST-2026-${String(++numbers).padStart(5, '0')}` };
     const audit = new AcademicAuditService(ddb);
