@@ -4,7 +4,7 @@
  * earlier year kept, the student back to active and one audit row. A second
  * re-enroll, a same-year re-enroll, a student changed between read and
  * write and a merged duplicate (read or written meanwhile) are refused with
- * nothing written.
+ * nothing written. Coming back at another school moves portal access there.
  */
 import 'reflect-metadata';
 import { randomUUID } from 'crypto';
@@ -15,6 +15,7 @@ import { DynamoDBClientService } from '../../microservices/academics/src/common/
 import { createStudentEntity } from '../../microservices/academics/src/common/entities/student.entity';
 import { createEnrollmentEntity } from '../../microservices/academics/src/common/entities/enrollment.entity';
 import { EntityKeyBuilder } from '../../microservices/academics/src/common/entities/base.entity';
+import { AccessExpiryHandler, accessExpiryItem } from '../../microservices/academics/src/students/portal-access-lifecycle';
 import { createCoreTable, deleteCoreTable, documentClient, localDynamoDB, uniqueTableName } from './core/tables';
 
 describe('re-enroll a returning student (DynamoDB Local, ACAD-5.B04)', () => {
@@ -126,5 +127,35 @@ describe('re-enroll a returning student (DynamoDB Local, ACAD-5.B04)', () => {
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
     expect(await get(EntityKeyBuilder.student(id))).toMatchObject({ status: 'inactive', mergedIntoStudentId: 'survivor' });
     expect(await get(EntityKeyBuilder.enrollment(schoolId, thisYear, id))).toBeUndefined();
+  });
+
+  it('guardianAccessLifecycle on: back at another school, portal access moves and the old expiry keeps it (ACAD-REVIEW-52)', async () => {
+    const env = process.env.CORE_FLAGS_JSON;
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { guardianAccessLifecycle: 'on' } });
+    try {
+      const oldSchool = randomUUID();
+      const id = await student('withdrawn');
+      const guardian = { guardianId: randomUUID(), firstName: 'Kamala', lastName: 'Adhikari', relationship: 'mother', userId: 'portal-parent', linkStatus: 'linked', hasPortalAccess: true };
+      await put({ ...(await get(EntityKeyBuilder.student(id))), primarySchoolId: oldSchool, guardians: [guardian] });
+      await put({ tenantId, entityKey: EntityKeyBuilder.guardianLink('portal-parent', id), userId: 'portal-parent', studentId: id, schoolId: oldSchool });
+
+      await svc.reEnrollStudent(schoolId, thisYear, id, { gradeLevel: '6', entryDate: '2026-05-01', enrollmentType: 'returning' }, ctx);
+
+      expect(await get(EntityKeyBuilder.student(id))).toMatchObject({ status: 'active', primarySchoolId: schoolId });
+      expect(await get(EntityKeyBuilder.guardianLink('portal-parent', id))).toMatchObject({ schoolId });
+      const changes = ((await client.send(new QueryCommand({
+        TableName: table, KeyConditionExpression: 'tenantId = :t AND begins_with(entityKey, :p)', ExpressionAttributeValues: { ':t': tenantId, ':p': 'OUTBOX#' },
+      }))).Items ?? []).filter((i) => i.payload?.studentId === id);
+      expect(changes.map((i) => i.payload)).toEqual([expect.objectContaining({ userId: 'portal-parent', role: 'Parent', fromSchoolId: oldSchool, toSchoolId: schoolId })]);
+
+      jest.spyOn(ddb, 'getSystemClient').mockReturnValue(client);
+      const expiry = accessExpiryItem(tenantId, { studentId: id, schoolId: oldSchool, reason: 'withdrawn' }, '2026-02-01');
+      expect(await new AccessExpiryHandler(ddb).handle(expiry)).toBe('moved');
+      expect(await get(EntityKeyBuilder.guardianLink('portal-parent', id))).toMatchObject({ schoolId });
+      expect((await get(EntityKeyBuilder.student(id)))!.guardians[0]).toMatchObject({ userId: 'portal-parent' });
+    } finally {
+      if (env === undefined) delete process.env.CORE_FLAGS_JSON;
+      else process.env.CORE_FLAGS_JSON = env;
+    }
   });
 });

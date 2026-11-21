@@ -344,6 +344,10 @@ export class EnrollmentService {
     const movesSchool = student.primarySchoolId !== schoolId;
     // CORE-13.B02 (DATA-08) — with `versionCheck` on, the student write needs the version read above.
     const guard = await versionGuardIfOn('academics', student);
+    // CORE-11.B01 (POL-05) — coming back at another school moves portal access there, as a transfer does.
+    const accessMoves = movesSchool && (await flag('academics', 'guardianAccessLifecycle')) === 'on'
+      ? await this.transferAccessMoves(client, context.tenantId, student, student.primarySchoolId, schoolId)
+      : [];
     const items: TransactItem[] = [
       { Put: { TableName: table, Item: enrollment, ConditionExpression: 'attribute_not_exists(entityKey)' } },
       {
@@ -360,6 +364,7 @@ export class EnrollmentService {
           },
         },
       },
+      ...accessMoves,
     ];
     const event: AcademicAuditEvent = {
       schoolId,
@@ -1189,7 +1194,7 @@ export class EnrollmentService {
     // CORE-11.B01 (POL-05) — with `guardianAccessLifecycle` on, the guardians'
     // and the student's portal access moves school in the same write.
     const accessMoves = (await flag('academics', 'guardianAccessLifecycle')) === 'on'
-      ? await this.transferAccessMoves(client, context.tenantId, studentId, schoolId, transferData.toSchoolId)
+      ? await this.transferAccessMoves(client, context.tenantId, student, schoolId, transferData.toSchoolId)
       : [];
     const exitType = await checkedExitType('enrollment.transfer', transferDto.exitWithdrawTypeDescriptor, 'Transferred');
     const tc = await transferCertificateWrite(table, context.tenantId, schoolId, studentId, transferDto.transferCertificate, now);
@@ -1549,18 +1554,18 @@ export class EnrollmentService {
   }
 
   /**
-   * CORE-11.B01 — a transfer's portal-access writes (guardian link rows move,
-   * one access-change item per portal user), from the student as stored.
+   * CORE-11.B01 — a transfer's (or a re-enroll at another school's)
+   * portal-access writes: guardian link rows move, one access-change item
+   * per portal user, from the student as read.
    */
   private async transferAccessMoves(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
     tenantId: string,
-    studentId: string,
+    student: Student,
     fromSchoolId: string,
     toSchoolId: string,
   ) {
-    const student = await this.dynamoDBClient.getItem<Student>(client, tenantId, EntityKeyBuilder.student(studentId));
-    if (!student) return [];
+    const { studentId } = student;
     // A guardian linked before link rows existed (CORE-5.B03) has none to move;
     // their access still moves through the access-change item.
     const linked = new Set<string>();
