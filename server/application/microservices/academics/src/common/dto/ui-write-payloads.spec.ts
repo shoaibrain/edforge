@@ -6,7 +6,7 @@
  */
 import type { ZodTypeAny } from 'zod';
 import {
-  bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkUnfinalizeParamsSchema, updateAssessmentSchema, bulkSectionAttendanceSchema, createClassworkItemSchema,
+  bulkAttendanceSchema, createAttendanceSchema, updateAttendanceSchema, bulkFinalizeParamsSchema, bulkRecordGradeSchema, bulkUnfinalizeParamsSchema, updateAssessmentSchema, bulkSectionAttendanceSchema, createClassworkItemSchema,
   checkSectionRequestSchema, closeSectionSchema, createClassworkTopicSchema, dropStudentFromSectionSchema, createCourseSchema, createGradingPolicySchema, createSectionSchema, recordAssignmentGradeSchema,
   reorderClassworkItemsSchema, updateClassworkItemSchema, updateClassworkTopicSchema, updateCourseSchema, updateGradingPolicySchema,
   updateSectionAttendanceSchema, updateSectionSchema, studentDuplicateCheckSchema, reEnrollStudentSchema, admissionSchema, studentMergeSchema, createStudentSchema, updateStudentSchema, createEnrollmentSchema, sectionRollNumbersSchema, withdrawStudentSchema, transferStudentSchema, markNoShowSchema, studentTestRecordSchema, linkSharedContactSchema, updateSharedContactSchema, createSiblingDismissalSchema, genericStudentImportSchema, saveImportMappingSchema, createContentStandardSchema, sendStaffMessageSchema, updateMessagingSettingsSchema, sendAbsenceTextSchema, updateAbsenceTemplateSchema, recordMessageConsentSchema, createLearningStandardSchema, learningStandardImportSchema, courseStandardsMigrationSchema, createLearningStandardEquivalenceSchema, addClassworkAttachmentSchema, addStudentDocumentSchema,
@@ -62,6 +62,14 @@ const UI_PAYLOADS: Array<[string, ZodTypeAny, unknown]> = [
     grades: [{ studentId: STUDENT, studentName: 'Asha Rai' }],
   }],
   ['POST grades/finalize/bulk (FinalizeStep.tsx:64)', bulkFinalizeParamsSchema, { sectionId: SECTION, termId: 'term-1', schoolId: SCHOOL }],
+  ['POST attendance (academics.service.ts:974, no page calls it yet)', createAttendanceSchema, {
+    studentId: STUDENT, schoolId: SCHOOL, date: '2026-11-20', status: 'absent', notes: 'Fever', academicYearId: '6b9c3d5e-7f80-4192-a3b4-d5e6f7a8b9c0',
+  }],
+  ['POST attendance/bulk (academics.service.ts:989, no page calls it yet)', bulkAttendanceSchema, {
+    date: '2026-11-20', schoolId: SCHOOL, sectionId: SECTION,
+    records: [{ studentId: STUDENT, studentName: 'Asha Rai', status: 'present' }, { studentId: STAFF, status: 'late', notes: 'Bus' }],
+  }],
+  ['PATCH attendance correction (useAttendance.ts:272, no page calls it yet)', updateAttendanceSchema, { status: 'excused', notes: 'Sick', excuseType: 'medical', expectedVersion: 2 }],
   ['POST section-attendance/bulk (TakeAttendanceStep.tsx:130)', bulkSectionAttendanceSchema, {
     date: '2026-11-20', schoolId: SCHOOL, sectionId: SECTION,
     records: [{ studentId: STUDENT, status: 'absent', notes: 'Fever', excuseReason: 'Sick' }, { studentId: STAFF, status: 'present' }],

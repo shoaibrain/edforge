@@ -86,7 +86,7 @@ export type LocalSubjectReplacement = z.infer<typeof localSubjectReplacementSche
 /** PUT /academics/grade-level-rules/local-subject; `null` clears it. */
 export const setLocalSubjectReplacementSchema = z.object({
   replacedBy: localSubjectReplacementSchema.nullable(),
-  /** The version read with the rules; a stale one is a 409. */
+  /** The version read with the rules; a stale one is a 409, and so is none for a saved setting while `versionCheck` is on. */
   expectedVersion: z.number().int().min(0).optional(),
 });
 export type SetLocalSubjectReplacementDto = z.infer<typeof setLocalSubjectReplacementSchema>;
