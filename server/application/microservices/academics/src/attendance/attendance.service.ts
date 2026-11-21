@@ -51,6 +51,7 @@ import {
   BulkAttendanceDto,
   UpdateAttendanceDto,
   AttendanceResponseDto,
+  ChronicAbsenceResponseDto,
   DailyAttendanceSummaryDto,
   StudentAttendanceSummaryDto,
   BulkAttendanceResponseDto,
@@ -1733,7 +1734,7 @@ export class AttendanceService {
     endDate: string,
     context: RequestContext,
     page: { limit: number; offset: number },
-  ) {
+  ): Promise<ChronicAbsenceResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const [policy, grades] = await Promise.all([
       this.countingPolicy(schoolId, context),
