@@ -4,7 +4,8 @@
  * associations in one transaction with one audit row, shown on the roster
  * and on the student's classrooms, unique among current students (an ended
  * association keeps its roll and does not hold it), cleared with null, and
- * refused for a student not in the classroom or while the flag is off.
+ * refused for a student not in the classroom or while the flag is off. Two
+ * PUTs that each see a free roll cannot both commit it.
  */
 import 'reflect-metadata';
 import { randomUUID } from 'crypto';
@@ -112,5 +113,28 @@ describe('roll numbers (DynamoDB Local, ACAD-5.B09)', () => {
       .rejects.toMatchObject({ response: { code: 'SECTION_ENROLLMENT_CHANGED' } });
     spy.mockRestore();
     expect((await get(b))!.rollNumber).toBe('1');
+  });
+
+  it('a PUT that commits after another read the rolls cancels it: no roll is held twice (ACAD-REVIEW-50)', async () => {
+    setMode('enforce');
+    const ddb = (svc as any).dynamoDBClient as DynamoDBClientService;
+    await svc.setRollNumbers(sectionId, schoolId, { items: [{ studentId: b, rollNumber: null }, { studentId: c, rollNumber: null }] }, ctx);
+    const realQuery = ddb.query.bind(ddb);
+    let raced = false;
+    const spy = jest.spyOn(ddb, 'query').mockImplementation(async (...args: any[]) => {
+      const seen = await (realQuery as any)(...args);
+      if (!raced) {
+        raced = true;
+        await svc.setRollNumbers(sectionId, schoolId, { items: [{ studentId: b, rollNumber: '12' }] }, ctx);
+      }
+      return seen;
+    });
+    await expect(svc.setRollNumbers(sectionId, schoolId, { items: [{ studentId: c, rollNumber: '12' }] }, ctx))
+      .rejects.toMatchObject({ response: { code: 'ROLL_NUMBERS_CHANGED' } });
+    spy.mockRestore();
+    expect((await get(b))!.rollNumber).toBe('12');
+    expect((await get(c))!.rollNumber).toBeUndefined();
+    await expect(svc.setRollNumbers(sectionId, schoolId, { items: [{ studentId: c, rollNumber: '12' }] }, ctx))
+      .rejects.toMatchObject({ response: { code: 'ROLL_NUMBER_TAKEN' } });
   });
 });
