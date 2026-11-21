@@ -109,6 +109,17 @@ describe('AdmissionsService.admit refusals', () => {
     await expect(svc.admit(SCHOOL, YEAR, { reEnrollStudentId: STUDENT, enrollment, family: { familyId: STUDENT } } as any, ctx)).rejects.toMatchObject({ response: { code: 'STUDENT_IN_OTHER_FAMILY' } });
   });
 
+  it('a returning student carries every write of the re-enroll plan, its portal-access moves included (ACAD-REVIEW-52)', async () => {
+    const { svc, enrollments, audit } = build();
+    const access = [{ Update: { Key: { entityKey: 'GUARDIAN_LINK#u#s' } } }, { Put: { Item: { entityType: 'OUTBOX' } } }];
+    enrollments.planReEnroll.mockImplementation(async () => ({
+      items: [{ Put: {} }, { Update: {} }, ...access], event: { schoolId: SCHOOL, action: 'STUDENT_REENROLLED', target: { type: 'Student', id: STUDENT }, after: {} },
+      enrollment: { enrollmentId: 'e-2' }, student: { studentId: STUDENT, studentNumber: 'N-9', firstName: 'Asha', lastName: 'Rai' }, finish: jest.fn(),
+    }));
+    await svc.admit(SCHOOL, YEAR, { reEnrollStudentId: STUDENT, enrollment } as any, ctx);
+    expect(audit.commit.mock.calls[0][2]).toEqual(expect.arrayContaining(access));
+  });
+
   it('maps a cancelled transaction to the part that failed', async () => {
     const err = Object.assign(new Error('x'), { name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'None' }, { Code: 'None' }, { Code: 'ConditionalCheckFailed' }, { Code: 'None' }] });
     const { svc } = build({ family: { familyId: STUDENT, isActive: true, schoolId: SCHOOL }, transact: jest.fn().mockRejectedValue(err) });

@@ -95,7 +95,7 @@ export class AdmissionsService {
         previousSchoolName: dto.enrollment.previousSchoolName, notes: dto.enrollment.notes,
       }, context, now, ids && { enrollmentId: ids.enrollmentId, mutationId: ids.mutationId });
       push('enrollment', plan.items[0]);
-      push('studentUpdate', plan.items[1]);
+      push('studentUpdate', ...plan.items.slice(1));
       ({ student, enrollment, event } = plan);
       after = plan.finish;
     } else {
