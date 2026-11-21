@@ -22,7 +22,7 @@
 
 import { v4 as uuid } from 'uuid';
 import { BaseEntity, EntityKeyBuilder, GSIKeyBuilder } from './base.entity';
-import type { PaymentStatus, PaymentGateway } from '@aibrains/shared-types';
+import type { PaymentStatus, PaymentGateway, PaymentDiscount } from '@aibrains/shared-types';
 
 export interface RefundData {
   id: string;
@@ -155,6 +155,8 @@ export interface PaymentEntity extends BaseEntity {
    *   - `Σ(applications.amount) === payment.amount` (±0.01)
    */
   applications?: PaymentApplication[];
+  /** #1484 — fee-line discounts given with this payment; not money received. */
+  discounts?: PaymentDiscount[];
 
   // GSI keys
   gsi1pk: string;

@@ -31,6 +31,10 @@
  *                         Σ adjustments[].amount === amountCredited: every
  *                         lowering of the charge is itemised, and nothing
  *                         itemised went missing from the figure that nets it
+ *   COUNTER_DISCOUNT_LINES  an invoice discounted while a payment was taken
+ *                         (#1484) has grandTotal === Σ lineItems[].total: the
+ *                         discount moved its line and its header together.
+ *                         Rows never discounted that way are not checked
  *   OPENING_LEGS_VS_COUNTER  openingBalanceSettled === Σ previous-balance legs
  *                         of the account's completed payments
  *   ACCOUNT_SCHOOL_MISMATCH  a student has billing accounts at one school only,
@@ -112,6 +116,7 @@ export const CHECKS = [
   'REVERSAL_WITHOUT_DEBIT',
   'CREDIT_NOT_REFLECTED',
   'ADJUSTMENTS_VS_CREDITED',
+  'COUNTER_DISCOUNT_LINES',
   'OPENING_LEGS_VS_COUNTER',
   'ACCOUNT_SCHOOL_MISMATCH',
   'BILLING_PERIOD_KEY_MISSING',
@@ -183,6 +188,9 @@ export interface InvoiceRow {
   amountCredited?: number;
   /** FIN-5.5 — each lowering, with what caused it. */
   adjustments?: { amount: number; source: string; refId?: string }[];
+  /** #1484 — present once a fee line was discounted while a payment was taken. */
+  counterDiscounts?: unknown[];
+  lineItems?: { total: number }[];
   billingPeriod?: string;
   billingPeriodKey?: string;
   createdAt?: string;
@@ -462,6 +470,22 @@ export function reconcile(
           detail:
             `${inv.invoiceNumber ?? inv.invoiceId}: ${inv.adjustments.length} adjustment(s) total ${round2(itemised)} ` +
             `but amountCredited is ${round2(inv.amountCredited ?? 0)}`,
+        });
+      }
+    }
+
+    if (inv.counterDiscounts && inv.counterDiscounts.length > 0 && inv.lineItems) {
+      const lines = round2(inv.lineItems.reduce((sum, li) => sum + li.total, 0));
+      if (differs(lines, inv.grandTotal)) {
+        violations.push({
+          check: 'COUNTER_DISCOUNT_LINES',
+          tenantId: inv.tenantId,
+          invoiceId: inv.invoiceId,
+          schoolId: inv.schoolId,
+          studentId: inv.studentId,
+          expected: lines,
+          actual: round2(inv.grandTotal),
+          detail: `${inv.invoiceNumber ?? inv.invoiceId}: its lines add up to ${lines} but grandTotal is ${round2(inv.grandTotal)}`,
         });
       }
     }

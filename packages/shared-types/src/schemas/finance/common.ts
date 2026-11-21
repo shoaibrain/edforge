@@ -120,6 +120,8 @@ export const ledgerEntryTypeEnum = z.enum([
   'adjustment',
   'write_off',
   'opening_balance',
+  // #1484 — a fee-line discount given with a payment: a negative debit, not money received.
+  'discount',
 ]);
 export type LedgerEntryType = z.infer<typeof ledgerEntryTypeEnum>;
 
