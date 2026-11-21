@@ -33,6 +33,7 @@ import {
   createIemisImportJobEntity,
   capFindings,
   capDuplicates,
+  capRowOutcomes,
 } from '../common/entities/iemis-import-job.entity';
 
 @Injectable()
@@ -138,6 +139,7 @@ export class IemisImportJobsService {
     const now = new Date().toISOString();
     const { findings, truncated: findingsTruncated } = capFindings(result.findings);
     const { duplicates, truncated: duplicatesTruncated } = capDuplicates(result.duplicates);
+    const rows = result.rowOutcomes && capRowOutcomes(result.rowOutcomes);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     await this.dynamoDBClient.updateItem(
       client,
@@ -145,9 +147,9 @@ export class IemisImportJobsService {
       EntityKeyBuilder.iemisImportJob(jobId),
       'SET #status = :status, studentsCreated = :sc, studentsEnrolled = :se, failed = :f, skipped = :sk, ' +
         'findings = :fnd, findingsTruncated = :ft, duplicates = :dup, duplicatesTruncated = :dt, ' +
-        `completedAt = :now, durationMs = :dur, updatedAt = :now, updatedBy = :by${result.rowOutcomes ? ', rowOutcomes = :rows' : ''} ADD version :one REMOVE gsi15pk, gsi15sk`,
+        `completedAt = :now, durationMs = :dur, updatedAt = :now, updatedBy = :by${rows ? ', rowOutcomes = :rows, rowOutcomesTruncated = :rt' : ''} ADD version :one REMOVE gsi15pk, gsi15sk`,
       {
-        ...(result.rowOutcomes && { ':rows': result.rowOutcomes }),
+        ...(rows && { ':rows': rows.rowOutcomes, ':rt': rows.truncated }),
         ':status': 'succeeded',
         ':sc': result.studentsCreated,
         ':se': result.studentsEnrolled,
@@ -190,6 +192,7 @@ export class IemisImportJobsService {
     const now = new Date().toISOString();
     const { findings, truncated: findingsTruncated } = capFindings(partial.findings);
     const { duplicates, truncated: duplicatesTruncated } = capDuplicates(partial.duplicates);
+    const rows = partial.rowOutcomes && capRowOutcomes(partial.rowOutcomes);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     await this.dynamoDBClient.updateItem(
       client,
@@ -197,9 +200,9 @@ export class IemisImportJobsService {
       EntityKeyBuilder.iemisImportJob(jobId),
       'SET #status = :status, studentsCreated = :sc, studentsEnrolled = :se, failed = :f, skipped = :sk, ' +
         'findings = :fnd, findingsTruncated = :ft, duplicates = :dup, duplicatesTruncated = :dt, ' +
-        `completedAt = :now, durationMs = :dur, #err = :err, updatedAt = :now, updatedBy = :by${partial.rowOutcomes ? ', rowOutcomes = :rows' : ''} ADD version :one REMOVE gsi15pk, gsi15sk`,
+        `completedAt = :now, durationMs = :dur, #err = :err, updatedAt = :now, updatedBy = :by${rows ? ', rowOutcomes = :rows, rowOutcomesTruncated = :rt' : ''} ADD version :one REMOVE gsi15pk, gsi15sk`,
       {
-        ...(partial.rowOutcomes && { ':rows': partial.rowOutcomes }),
+        ...(rows && { ':rows': rows.rowOutcomes, ':rt': rows.truncated }),
         ':status': 'failed',
         ':sc': partial.studentsCreated,
         ':se': partial.studentsEnrolled,

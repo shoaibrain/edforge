@@ -89,19 +89,42 @@ export interface IemisImportJob extends BaseEntity {
   importSource?: 'generic';
   /** ACAD-6.B06 — a generic job's outcome for every row (at most 1000). */
   rowOutcomes?: ImportRowResultDto[];
+  /** Reason messages were shortened or dropped, or rows left out, to keep the job row under DynamoDB's item limit. */
+  rowOutcomesTruncated?: boolean;
 }
 
 const FINDINGS_CAP = 500;
 const DUPLICATES_CAP = 500;
+/** A message can echo a raw cell; the job row keeps at most this much of it. */
+const MESSAGE_CAP = 200;
+/** What the row outcomes may take of the job row (DynamoDB's item limit is 400 KB, with the findings beside them). */
+const ROW_OUTCOMES_BYTES = 150_000;
+
+const clip = (message: string) => (message.length > MESSAGE_CAP ? `${message.slice(0, MESSAGE_CAP - 1)}…` : message);
 
 export function capFindings(findings: IemisImportJobFinding[]): {
   findings: IemisImportJobFinding[];
   truncated: boolean;
 } {
-  if (findings.length <= FINDINGS_CAP) {
-    return { findings, truncated: false };
+  const kept = findings.slice(0, FINDINGS_CAP).map((f) => (f.message.length > MESSAGE_CAP ? { ...f, message: clip(f.message) } : f));
+  return { findings: kept, truncated: findings.length > FINDINGS_CAP };
+}
+
+/**
+ * A generic job's row outcomes as the job row stores them: messages clipped;
+ * over the byte budget, messages dropped (the codes stay); still over, the
+ * last rows left out.
+ */
+export function capRowOutcomes(rows: ImportRowResultDto[]): { rowOutcomes: ImportRowResultDto[]; truncated: boolean } {
+  const bytes = (r: ImportRowResultDto[]) => Buffer.byteLength(JSON.stringify(r));
+  let truncated = rows.some((r) => r.reasons.some((x) => x.message.length > MESSAGE_CAP));
+  let out = rows.map((r) => ({ ...r, reasons: r.reasons.map((x) => ({ ...x, message: clip(x.message) })) }));
+  if (bytes(out) > ROW_OUTCOMES_BYTES) {
+    truncated = true;
+    out = out.map((r) => ({ ...r, reasons: r.reasons.map((x) => ({ ...x, message: '' })) }));
   }
-  return { findings: findings.slice(0, FINDINGS_CAP), truncated: true };
+  while (out.length && bytes(out) > ROW_OUTCOMES_BYTES) out = out.slice(0, Math.floor(out.length * 0.9));
+  return { rowOutcomes: out, truncated };
 }
 
 export function capDuplicates(duplicates: IemisImportJobDuplicate[]): {

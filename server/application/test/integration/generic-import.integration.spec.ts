@@ -124,4 +124,40 @@ describe('generic import (DynamoDB Local, ACAD-6.B06)', () => {
     await expect(jobs.getGeneric(job.jobId, randomUUID(), ctx)).rejects.toMatchObject({ response: { code: 'IMPORT_JOB_NOT_FOUND' } });
     expect((await jobs.list(schoolId, {}, ctx)).items).toEqual([]);
   });
+
+  it('a job whose row outcomes echo long cells still completes, its outcomes capped under the item limit (ACAD-REVIEW-53)', async () => {
+    const job = await students.startGenericImportJob(file('C'), schoolId, ctx);
+    const long = 'x'.repeat(2000);
+    const rowOutcomes = Array.from({ length: 1000 }, (_, i) => ({
+      row: i + 1, outcome: 'fix' as const,
+      reasons: (['gender_unknown', 'last_name_required', 'create_failed'] as const).map((code) => ({ code, field: code, message: `Unknown value: "${long}"` })),
+    }));
+    const findings = rowOutcomes.slice(0, 500).map((r) => ({ row: r.row, field: 'gender', level: 'error' as const, message: r.reasons[0].message }));
+    await jobs.markCompleted(job.jobId, { studentsCreated: 0, studentsEnrolled: 0, failed: 1000, skipped: 0, findings, duplicates: [], durationMs: 1, rowOutcomes }, ctx);
+    const done = await jobs.getGeneric(job.jobId, schoolId, ctx);
+    expect(done).toMatchObject({ status: 'succeeded', failed: 1000, rowOutcomesTruncated: true });
+    expect(done.rowOutcomes!.length).toBeGreaterThan(0);
+    expect(done.rowOutcomes![0].reasons.map((x) => x.code)).toEqual(['gender_unknown', 'last_name_required', 'create_failed']);
+    expect(Math.max(...done.findings.map((f) => f.message.length))).toBeLessThanOrEqual(200);
+    expect(Buffer.byteLength(JSON.stringify(done))).toBeLessThan(400_000);
+  });
+
+  it('a job whose failure write is refused with its row outcomes is still marked failed without them (ACAD-REVIEW-53)', async () => {
+    const rows = file('D');
+    const job = await students.startGenericImportJob(rows, schoolId, ctx);
+    const markFailed = jobs.markFailed.bind(jobs);
+    const completed = jest.spyOn(jobs, 'markCompleted').mockRejectedValueOnce(new Error('Item size has exceeded the maximum allowed size'));
+    const failed = jest.spyOn(jobs, 'markFailed')
+      .mockRejectedValueOnce(new Error('Item size has exceeded the maximum allowed size'))
+      .mockImplementation(markFailed);
+    await students.executeGenericImportAsync(job.jobId, rows, schoolId, ctx);
+    expect(failed).toHaveBeenCalledTimes(2);
+    expect(failed.mock.calls[0][2].rowOutcomes).toHaveLength(5);
+    expect(failed.mock.calls[1][2].rowOutcomes).toBeUndefined();
+    const done = await jobs.getGeneric(job.jobId, schoolId, ctx);
+    expect(done).toMatchObject({ status: 'failed', studentsCreated: 1 });
+    expect(done.rowOutcomes).toBeUndefined();
+    completed.mockRestore();
+    failed.mockRestore();
+  });
 });
