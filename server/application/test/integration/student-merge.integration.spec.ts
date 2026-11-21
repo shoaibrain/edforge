@@ -6,11 +6,13 @@
  * row; the survivor takes the current status; the duplicate is left
  * inactive, pointing to the survivor, and drops out of the duplicate reads.
  * A clash (both enrolled the same year) and the flag being off refuse with
- * nothing written; a dry run reports without writing.
+ * nothing written; a dry run reports without writing. Moved rows are written
+ * from the stored row, not the index copy, and a row edited meanwhile
+ * cancels the merge.
  */
 import 'reflect-metadata';
 import { randomUUID } from 'crypto';
-import { BatchWriteCommand, GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { BatchWriteCommand, GetCommand, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { Logger } from '@nestjs/common';
 import { StudentMergeService } from '../../microservices/academics/src/students/student-merge.service';
 import { StudentsService } from '../../microservices/academics/src/students/students.service';
@@ -183,6 +185,39 @@ describe('merge two student records (DynamoDB Local, ACAD-5.B06)', () => {
     await merge.merge(old.studentId, { schoolId, duplicateStudentId: fresh.studentId }, ctx);
     expect(await get(EntityKeyBuilder.student(old.studentId))).toMatchObject({ version: 2 });
     expect(await get(EntityKeyBuilder.student(fresh.studentId))).toMatchObject({ version: 2, mergedIntoStudentId: old.studentId });
+  });
+
+  const gradesOf = async (studentId: string) => ((await client.send(new QueryCommand({
+    TableName: table, IndexName: 'GSI2', KeyConditionExpression: 'gsi2pk = :pk', ExpressionAttributeValues: { ':pk': studentId },
+  }))).Items ?? []).filter((r) => r.entityType === 'GRADE');
+
+  it('a moved row is written as stored, not as the lagging index copy (ACAD-REVIEW-51)', async () => {
+    setMode('enforce');
+    const { old, fresh } = await pair();
+    const queryGSI = ddb.queryGSI.bind(ddb);
+    const spy = jest.spyOn(ddb, 'queryGSI').mockImplementation(async (...args: any[]) => {
+      const page: any = await (queryGSI as any)(...args);
+      return { ...page, items: page.items.map((r: any) => (r.entityType === 'GRADE' ? { ...r, numericGrade: 10 } : r)) };
+    });
+    await merge.merge(old.studentId, { schoolId, duplicateStudentId: fresh.studentId }, ctx);
+    spy.mockRestore();
+    expect((await gradesOf(old.studentId)).map((g) => g.numericGrade)).toEqual([80]);
+  });
+
+  it('a row edited between the read and the write cancels the merge and keeps the edit (ACAD-REVIEW-51)', async () => {
+    setMode('enforce');
+    const { old, fresh } = await pair();
+    const [grade] = await gradesOf(fresh.studentId);
+    const transact = ddb.transactWrite.bind(ddb);
+    const spy = jest.spyOn(ddb, 'transactWrite').mockImplementation(async (c: any, items: any) => {
+      await client.send(new PutCommand({ TableName: table, Item: { ...(await get(grade.entityKey)), numericGrade: 95, updatedAt: 'later' } }));
+      return transact(c, items);
+    });
+    await expect(merge.merge(old.studentId, { schoolId, duplicateStudentId: fresh.studentId }, ctx)).rejects.toMatchObject({ response: { code: 'MERGE_CHANGED' } });
+    spy.mockRestore();
+    expect(await get(grade.entityKey)).toMatchObject({ numericGrade: 95, studentId: fresh.studentId });
+    expect(await gradesOf(old.studentId)).toEqual([]);
+    expect((await get(EntityKeyBuilder.student(fresh.studentId)))!.mergedIntoStudentId).toBeUndefined();
   });
 
   it('both enrolled in the same year is MERGE_CONFLICT and nothing changes', async () => {
