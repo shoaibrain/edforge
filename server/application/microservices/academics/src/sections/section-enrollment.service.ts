@@ -437,7 +437,7 @@ export class SectionEnrollmentService {
     schoolId: string,
     sectionId: string,
     studentId: string,
-    end: { endDate: string; reason: string; now: string },
+    end: { endDate: string; reason: string; now: string; lock?: boolean },
   ): NonNullable<Parameters<DynamoDBClientService['transactWrite']>[1]> {
     const tableName = this.dynamoDBClient.getTableName();
     return [
@@ -464,8 +464,9 @@ export class SectionEnrollmentService {
           TableName: tableName,
           Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.section(schoolId, sectionId) },
           UpdateExpression: 'SET currentEnrollment = currentEnrollment - :dec, updatedAt = :updatedAt',
-          ConditionExpression: 'currentEnrollment > :zero',
-          ExpressionAttributeValues: { ':dec': 1, ':updatedAt': end.now, ':zero': 0 },
+          ConditionExpression: `currentEnrollment > :zero${end.lock ? ` AND ${SECTION_OPEN.condition}` : ''}`,
+          ...(end.lock && { ExpressionAttributeNames: { ...SECTION_OPEN.names } }),
+          ExpressionAttributeValues: { ':dec': 1, ':updatedAt': end.now, ':zero': 0, ...(end.lock && SECTION_OPEN.values) },
         },
       },
     ];
@@ -524,9 +525,10 @@ export class SectionEnrollmentService {
     const reason = drop.reason ?? 'other';
     const endDate = this.resolveEndDate(enrollment, drop.endDate);
     const now = new Date().toISOString();
+    const lock = await sectionLockEnforced();
 
     try {
-      await this.audit.commit(client, context, this.endAssociationItems(context, schoolId, sectionId, studentId, { endDate, reason, now }), [{
+      await this.audit.commit(client, context, this.endAssociationItems(context, schoolId, sectionId, studentId, { endDate, reason, now, lock }), [{
         schoolId,
         action: 'SECTION_STUDENT_DROPPED',
         target: { type: 'StudentSectionAssociation', id: enrollmentKey },
@@ -545,6 +547,7 @@ export class SectionEnrollmentService {
             code: 'SECTION_ENROLLMENT_CHANGED', message: `Student ${studentId}'s enrollment in section ${sectionId} changed concurrently; retry`, meta: { studentId, sectionId },
           });
         }
+        if (reasons[1]?.Code === 'ConditionalCheckFailed' && lock) await this.throwIfClosed(client, context, schoolId, sectionId);
       }
       throw error;
     }
@@ -621,8 +624,9 @@ export class SectionEnrollmentService {
     };
     const table = this.dynamoDBClient.getTableName();
     const lock = await sectionLockEnforced();
+    const fromLock = lock && !options.fromClosingSection;
     const items = [
-      ...this.endAssociationItems(context, schoolId, sectionId, studentId, { endDate: effectiveDate, reason: 'moved', now }),
+      ...this.endAssociationItems(context, schoolId, sectionId, studentId, { endDate: effectiveDate, reason: 'moved', now, lock: fromLock }),
       {
         Put: {
           TableName: table,
@@ -655,6 +659,7 @@ export class SectionEnrollmentService {
       const cancelled = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
       if (cancelled.name === 'TransactionCanceledException') {
         const failed = (i: number) => cancelled.CancellationReasons?.[i]?.Code === 'ConditionalCheckFailed';
+        if (failed(1) && fromLock) await this.throwIfClosed(client, context, schoolId, sectionId);
         if (failed(0) || failed(1)) {
           throw new ConflictException({ code: 'SECTION_ENROLLMENT_CHANGED', message: `Student ${studentId}'s place in section ${sectionId} changed concurrently; retry` });
         }
