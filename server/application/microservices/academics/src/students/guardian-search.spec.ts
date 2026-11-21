@@ -53,6 +53,15 @@ describe('guardian directory search normalises a formatted phone (CORE-11.B05 re
     expect(matchesSearch(entry, 'kamala')).toBe(true);
     expect(matchesSearch(entry, '+977 981-000-0000')).toBe(false);
   });
+
+  it('a reader who sees contacts masked cannot find a guardian by phone or email, only by name (ACAD-REVIEW-57)', () => {
+    const [entry] = gatherGuardians('t', [student('s1', [g({ email: 'kamala@example.test' })])]);
+    expect(matchesSearch(entry, '+977 980-123-4567', false)).toBe(false);
+    expect(matchesSearch(entry, '9801234567', false)).toBe(false);
+    expect(matchesSearch(entry, 'example.test', false)).toBe(false);
+    expect(matchesSearch(entry, 'kamala', false)).toBe(true);
+    expect(matchesSearch(entry, 'example.test', true)).toBe(true);
+  });
 });
 
 describe('rosterMatchesSearch', () => {
