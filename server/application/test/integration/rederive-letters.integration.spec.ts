@@ -140,4 +140,21 @@ describe('re-derive letters after a policy change (DynamoDB Local, ACAD-4.B06)',
     expect(outcome).toEqual({ mode: 'enforce', checked: 0, changed: 0, skipped: 'policy-not-default' });
     expect(await read(open[1])).toMatchObject({ letterGrade: 'C+' });
   });
+
+  it('a legacy school with two defaults: only the effective one (first by name) re-letters its grades (ACAD-REVIEW-36)', async () => {
+    setMode('enforce');
+    const legacySchool = randomUUID();
+    const [effective, shadowed] = ['Alpha', 'Zeta'].map((policyName) => createGradingPolicyEntity(tenantId, randomUUID(), legacySchool, {
+      policyName, gpaScale: '4.0', letterGrades: NEB_POLICY.letterGrades as never, categoryWeights: [] as never,
+      roundingRule: 'nearest', minimumPassingGrade: 35, isDefault: true, createdBy: 'op',
+    }));
+    const row = grade(legacySchool, false);
+    for (const Item of [effective, shadowed, row]) await client.send(new PutCommand({ TableName: table, Item: JSON.parse(JSON.stringify(Item)) }));
+    const deliver = (id: string) => new GradeLetterRederiver(ddb).handle({ tenantId, entityKey: 'OUTBOX#y', payload: { schoolId: legacySchool, policyId: id } } as never);
+
+    expect(await deliver(shadowed.policyId)).toEqual({ mode: 'enforce', checked: 0, changed: 0, skipped: 'policy-not-default' });
+    expect(await read(row)).toMatchObject({ letterGrade: 'F', version: 1 });
+    expect(await deliver(effective.policyId)).toEqual({ mode: 'enforce', checked: 1, changed: 1 });
+    expect(await read(row)).toMatchObject({ letterGrade: 'C+', version: 2 });
+  });
 });

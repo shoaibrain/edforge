@@ -16,11 +16,11 @@
 import { Logger } from '@nestjs/common';
 import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { letterBandFor, numericBands } from '@aibrains/shared-types';
-import { decodeKey, flag, forEachQueryPage, newOutboxItem, recordCoreMetric, type OutboxItem } from '@app/common-utils';
+import { decodeKey, flag, forEachQueryPage, newOutboxItem, queryEveryPage, recordCoreMetric, type OutboxItem } from '@app/common-utils';
 import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { EntityKeyBuilder, GSIKeyBuilder } from '../common/entities/base.entity';
 import type { Grade } from '../common/entities/grade.entity';
-import type { GradingPolicyEntity } from '../common/entities/grading-policy.entity';
+import { defaultSelectionKey, type GradingPolicyEntity } from '../common/entities/grading-policy.entity';
 import { hasScoredAssignment } from './grading-policy-math';
 
 export const REDERIVE_GRADE_LETTERS = 'REDERIVE_GRADE_LETTERS';
@@ -71,6 +71,24 @@ export class GradeLetterRederiver {
 
   constructor(private readonly ddb: DynamoDBClientService) {}
 
+  /**
+   * The policy the gradebook calculates with, as GradingPolicyService reads it:
+   * the school's selection row, else the first active legacy default by name.
+   * In a legacy school with several defaults, editing one that is not this
+   * must not re-letter its grades (ACAD-REVIEW-36).
+   */
+  private async effectiveDefaultId(client: Parameters<DynamoDBClientService['getItem']>[0], tenantId: string, schoolId: string): Promise<string | undefined> {
+    const selection = await this.ddb.getItem<{ policyId: string }>(client, tenantId, defaultSelectionKey(schoolId), true);
+    if (selection) return selection.policyId;
+    const defaults = await queryEveryPage<GradingPolicyEntity>(async (startKey, limit) => {
+      const page = await this.ddb.query<GradingPolicyEntity>(
+        client, tenantId, `GRADEPOLICY#${schoolId}#`, 'isActive = :true AND isDefault = :true', { ':true': true }, undefined, limit, startKey, true,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+    return defaults.sort((a, b) => (a.gsi1sk < b.gsi1sk ? -1 : a.gsi1sk > b.gsi1sk ? 1 : 0))[0]?.policyId;
+  }
+
   /** Delivers one queued re-derivation; a read or write error throws so the outbox retries it. */
   async handle(item: OutboxItem): Promise<RederiveOutcome | undefined> {
     if (!isPayload(item.payload)) {
@@ -83,7 +101,10 @@ export class GradeLetterRederiver {
     const client = await this.ddb.getClientForJob(item.tenantId);
     const policy = await this.ddb.getItem<GradingPolicyEntity>(client, item.tenantId, EntityKeyBuilder.gradingPolicy(schoolId, policyId), true);
     // A later switch queued its own item; this one no longer describes the school.
-    if (!policy || !policy.isDefault || policy.isActive === false) return { mode, checked: 0, changed: 0, skipped: 'policy-not-default' };
+    if (!policy || !policy.isDefault || policy.isActive === false
+      || (await this.effectiveDefaultId(client, item.tenantId, schoolId)) !== policyId) {
+      return { mode, checked: 0, changed: 0, skipped: 'policy-not-default' };
+    }
 
     let checked = 0;
     let changed = 0;
