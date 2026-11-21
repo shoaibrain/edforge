@@ -199,7 +199,7 @@ describe('counter discount at payment (real local DynamoDB)', () => {
     expect(row.lineItems[1]).toMatchObject({ id: 'lab', discount: 500, taxAmount: 65, total: 565, discountReason: 'Lab not used this month' });
     expect(row.taxSummary).toContainEqual({ taxType: 'vat', taxableAmount: 500, taxRate: 13, taxAmount: 65 });
     expect(row.counterDiscounts).toEqual([expect.objectContaining({ paymentId: p.id, lineItemId: 'lab', discount: 500, tax: -65, total: -565 })]);
-    expect(p.discounts).toEqual([{ invoiceId: inv, lineItemId: 'lab', description: 'Computer Lab', amount: 500, reduction: 565, reason: 'Lab not used this month' }]);
+    expect(p.discounts).toEqual([{ invoiceId: inv, studentId: s.studentId, lineItemId: 'lab', description: 'Computer Lab', amount: 500, reduction: 565, reason: 'Lab not used this month' }]);
     const rows = await ledger(s);
     expect(rows.filter(r => r.entryType === 'discount')).toEqual([expect.objectContaining({ debit: -565, credit: 0, referenceId: p.id })]);
     expect(await accountRow(s)).toMatchObject({ balance: 0, totalPaid: 3565 });
@@ -311,6 +311,36 @@ describe('counter discount at payment (real local DynamoDB)', () => {
     expect(figures(await invoiceRow(first))).toEqual(figures(beforeFirst));
     expect(figures(await invoiceRow(second))).toEqual(figures(beforeSecond));
     expect(await accountRow(s)).toMatchObject({ balance: 8260, totalPaid: 0 });
+    await books(s);
+  });
+
+  it('a void after a later payment on the same invoice takes back only its own money and discount', async () => {
+    const s = await newStudent();
+    const inv = await issuedInvoice(s);
+    const first = await payments.recordManualPayment(SCHOOL, labDiscount(inv, 1000), principal);
+    await payments.recordManualPayment(SCHOOL, { invoiceId: inv, amount: 500, gateway: 'cash', idempotencyKey: randomUUID() } as any, principal);
+    expect(await invoiceRow(inv)).toMatchObject({ grandTotal: 3565, amountPaid: 1500, amountDue: 2065 });
+
+    await payments.voidPayment(SCHOOL, first.id, 'Cheque bounced', principal);
+    expect(await invoiceRow(inv)).toMatchObject({ grandTotal: 4130, discountTotal: 0, amountPaid: 500, amountDue: 3630, status: 'partially_paid' });
+    expect(await accountRow(s)).toMatchObject({ balance: 3630, totalPaid: 500 });
+    await books(s);
+  });
+
+  it('the payment is listed under an invoice it only discounted', async () => {
+    const s = await newStudent();
+    const discounted = await issuedInvoice(s);
+    const paid = await issuedInvoice(s);
+    const p = await payments.recordManualPayment(SCHOOL, {
+      amount: 1000, gateway: 'cash', idempotencyKey: randomUUID(),
+      applications: [
+        { invoiceId: discounted, amount: 0, discounts: [{ lineItemId: 'lab', amount: 200 }], discountReason: 'Lab closed a week' },
+        { invoiceId: paid, amount: 1000 },
+      ],
+    } as any, principal);
+    const listed = await payments.listByInvoice(SCHOOL, discounted, principal);
+    expect(listed.map(x => x.id)).toEqual([p.id]);
+    expect(listed[0].discounts?.[0]).toMatchObject({ invoiceId: discounted, lineItemId: 'lab' });
     await books(s);
   });
 

@@ -322,6 +322,22 @@ describe('renderReceiptToPdfBuffer (Sprint C.1.6)', () => {
     else expect(data.notes).toBeUndefined();
   });
 
+  it('#1484 — lists the discounts given with the payment, in characters the receipt font can print', () => {
+    const data = buildReceiptDocumentData({
+      payment: fixturePayment({
+        discounts: [{ invoiceId, lineItemId: 'l1', description: 'Computer Lab', amount: 500, reduction: 565, reason: 'Lab not used' }],
+      }),
+      invoice: fixtureInvoice(),
+      branding: null,
+      urls: undefined,
+      templateConfig: pabsonReceiptTemplate(),
+      locale: 'en-US',
+    });
+    expect(data.notes).toContain('Discounts given with this payment (not money received):');
+    expect(data.notes).toMatch(/Computer Lab: -\S+ 565\.00 \(Lab not used\)/);
+    expect(data.notes).toMatch(/^[\x20-\x7E\n]+$/);
+  });
+
   it('PD.2.4 — the Applied note names each target in words the receipt font can print', () => {
     const data = buildReceiptDocumentData({
       payment: fixturePayment({

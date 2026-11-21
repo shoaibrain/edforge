@@ -327,7 +327,7 @@ describe('list consumers — null-invoiceId tolerance (FB-4.5)', () => {
     await service.listByInvoice(SCHOOL_ID, INVOICE_A, ctx);
 
     const call = dynamoDBClient.queryGSI.mock.calls[0];
-    expect(call[5]).toBe('invoiceId = :invoiceId OR contains(applicationInvoiceIds, :invoiceId)');
+    expect(call[5]).toBe('invoiceId = :invoiceId OR contains(applicationInvoiceIds, :invoiceId) OR contains(discountInvoiceIds, :invoiceId)');
     expect(call[6]).toEqual({ ':invoiceId': INVOICE_A });
   });
 

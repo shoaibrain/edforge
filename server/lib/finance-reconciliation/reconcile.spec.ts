@@ -515,6 +515,10 @@ describe('reconcile — COUNTER_DISCOUNT_LINES (#1484)', () => {
     ]);
   });
 
+  it('allows for a difference the invoice carried before its first discount', () => {
+    expect(checks(discounted(3700, [{ headerDrift: 100 }]))).not.toContain('COUNTER_DISCOUNT_LINES');
+  });
+
   it('does not check a row never discounted at payment', () => {
     expect(checks(discounted(3700, undefined))).not.toContain('COUNTER_DISCOUNT_LINES');
   });

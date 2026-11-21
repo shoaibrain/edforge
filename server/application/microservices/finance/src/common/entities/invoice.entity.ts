@@ -79,6 +79,13 @@ export interface CounterDiscountEntry {
   reason: string;
   grantedBy: string;
   at: string;
+  /**
+   * `grandTotal − Σ line totals` the invoice already carried, when not 0.
+   * Discounts move both together, so reconcile allows for it.
+   */
+  headerDrift?: number;
+  /** The invoice's status when the discount was given; a void of a discount-only entry restores `overdue`. */
+  statusBefore?: string;
 }
 
 export interface TaxSummaryItem {

@@ -24,6 +24,8 @@ export interface CounterDiscountPlan extends InvoiceFigures {
 export interface CounterDiscountReversal extends InvoiceFigures {
   /** What goes back on the invoice's total, tax included. */
   restored: number;
+  /** The invoice's status before the payment's first discount on it. */
+  statusBefore?: string;
   remaining: CounterDiscountEntry[];
 }
 
@@ -130,6 +132,7 @@ export function planCounterDiscount(
   }
 
   const lineById = new Map(invoice.lineItems.map((line) => [line.id, line]));
+  const headerDrift = subMoney(invoice.grandTotal, sumMoney(invoice.lineItems, (line) => line.total));
   const deltas: CounterDiscountEntry[] = [];
   const paymentDiscounts: PaymentDiscount[] = [];
   for (const d of discounts) {
@@ -172,9 +175,12 @@ export function planCounterDiscount(
       reason,
       grantedBy: meta.userId,
       at: meta.at,
+      ...(cmpMoney(headerDrift, 0) !== 0 ? { headerDrift } : {}),
+      statusBefore: invoice.status,
     });
     paymentDiscounts.push({
       invoiceId: invoice.invoiceId,
+      studentId: invoice.studentId,
       lineItemId: line.id,
       description: line.description,
       amount: d.amount,
@@ -209,15 +215,38 @@ export function reverseCounterDiscount(invoice: InvoiceEntity, paymentId: string
   const mine = all.filter((e) => e.paymentId === paymentId);
   if (mine.length === 0) return null;
   const reasonsByLine = new Map<string, string[]>();
-  for (const e of mine) reasonsByLine.set(e.lineItemId, [...(reasonsByLine.get(e.lineItemId) ?? []), e.reason]);
+  const removedByLine = new Map<string, number>();
+  for (const e of mine) {
+    reasonsByLine.set(e.lineItemId, [...(reasonsByLine.get(e.lineItemId) ?? []), e.reason]);
+    removedByLine.set(e.lineItemId, addMoney(removedByLine.get(e.lineItemId) ?? 0, e.discount));
+  }
+  // Tax is recomputed on the line as it will stand, not taken back by the
+  // stored change: rounding is not linear, so voiding an earlier discount
+  // under a later one would otherwise leave the line a paisa off.
+  const deltas = invoice.lineItems.flatMap((line) => {
+    const removed = removedByLine.get(line.id);
+    if (removed === undefined) return [];
+    const gross = roundMoney(line.amount * line.quantity);
+    const before = subMoney(gross, line.discount);
+    const after = addMoney(before, removed);
+    const taxBefore = lineTax(before, line.taxRate);
+    const taxAfter = lineTax(after, line.taxRate);
+    return [{
+      lineItemId: line.id,
+      discount: -removed,
+      tax: subMoney(taxAfter, taxBefore),
+      total: subMoney(addMoney(after, taxAfter), addMoney(before, taxBefore)),
+    }];
+  });
   const figures = withDeltas(
     invoice,
-    mine.map((e) => ({ lineItemId: e.lineItemId, discount: -e.discount, tax: -e.tax, total: -e.total })),
+    deltas,
     (line) => (reasonsByLine.get(line.id) ?? []).reduce<string | undefined>((r, reason) => removeReason(r, reason), line.discountReason),
   );
   return {
     ...figures,
-    restored: -sumMoney(mine, (e) => e.total),
+    restored: sumMoney(deltas, (d) => d.total),
+    statusBefore: mine[0].statusBefore,
     remaining: all.filter((e) => e.paymentId !== paymentId),
   };
 }

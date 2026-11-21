@@ -34,7 +34,9 @@
  *   COUNTER_DISCOUNT_LINES  an invoice discounted while a payment was taken
  *                         (#1484) has grandTotal === Σ lineItems[].total: the
  *                         discount moved its line and its header together.
- *                         Rows never discounted that way are not checked
+ *                         A difference recorded before the first such
+ *                         discount (`headerDrift`) is allowed for. Rows never
+ *                         discounted that way are not checked
  *   OPENING_LEGS_VS_COUNTER  openingBalanceSettled === Σ previous-balance legs
  *                         of the account's completed payments
  *   ACCOUNT_SCHOOL_MISMATCH  a student has billing accounts at one school only,
@@ -189,7 +191,7 @@ export interface InvoiceRow {
   /** FIN-5.5 — each lowering, with what caused it. */
   adjustments?: { amount: number; source: string; refId?: string }[];
   /** #1484 — present once a fee line was discounted while a payment was taken. */
-  counterDiscounts?: unknown[];
+  counterDiscounts?: { headerDrift?: number }[];
   lineItems?: { total: number }[];
   billingPeriod?: string;
   billingPeriodKey?: string;
@@ -475,7 +477,8 @@ export function reconcile(
     }
 
     if (inv.counterDiscounts && inv.counterDiscounts.length > 0 && inv.lineItems) {
-      const lines = round2(inv.lineItems.reduce((sum, li) => sum + li.total, 0));
+      // A drift the invoice carried before its first discount is not this check's.
+      const lines = round2(inv.lineItems.reduce((sum, li) => sum + li.total, 0) + (inv.counterDiscounts[0].headerDrift ?? 0));
       if (differs(lines, inv.grandTotal)) {
         violations.push({
           check: 'COUNTER_DISCOUNT_LINES',
