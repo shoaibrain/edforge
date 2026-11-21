@@ -103,6 +103,19 @@ describe('EnrollmentService.reEnrollStudent', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it('records a register EMIS id on a leaver without one, write-once; refuses another one (ACAD-REVIEW-54)', async () => {
+    const { svc, transactWrite } = build(leaver());
+    await svc.reEnrollStudent(SCHOOL, YEAR, 's1', body, ctx, { emisStudentId: '1234' });
+    const update = transactWrite.mock.calls[0][1][1].Update;
+    expect(update.UpdateExpression).toContain('emisStudentId = :emis, gsi7pk = :gsi7pk, gsi7sk = :gsi7sk');
+    expect(update.ConditionExpression).toContain('attribute_not_exists(emisStudentId)');
+    await expect(build(leaver({ emisStudentId: '9999' })).svc.reEnrollStudent(SCHOOL, YEAR, 's1', body, ctx, { emisStudentId: '1234' }))
+      .rejects.toMatchObject({ response: { code: 'EMIS_ID_MISMATCH' } });
+    const same = build(leaver({ emisStudentId: '1234' }));
+    await same.svc.reEnrollStudent(SCHOOL, YEAR, 's1', body, ctx, { emisStudentId: '1234' });
+    expect(same.transactWrite.mock.calls[0][1][1].Update.UpdateExpression).not.toContain('emisStudentId');
+  });
+
   it('a lost race on the association is REENROLL_SAME_YEAR', async () => {
     const err = Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'ConditionalCheckFailed' }, { Code: 'None' }, { Code: 'None' }] });
     const { svc } = build(leaver(), { transact: jest.fn().mockRejectedValue(err) });

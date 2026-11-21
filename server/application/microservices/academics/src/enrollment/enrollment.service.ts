@@ -301,7 +301,7 @@ export class EnrollmentService {
     dto: ReEnrollStudentDto,
     context: RequestContext,
     now: string,
-    ids: { enrollmentId?: string; mutationId?: string } = {},
+    ids: { enrollmentId?: string; mutationId?: string; emisStudentId?: string } = {},
   ): Promise<{ items: TransactItem[]; event: AcademicAuditEvent; enrollment: Enrollment; student: Student; finish: () => Promise<void> }> {
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
     // CORE-2.B01 — a school scope says nothing about the student: only a leaver of this school (now or before) comes back here.
@@ -316,6 +316,9 @@ export class EnrollmentService {
         message: 'This record was merged into another one; re-enroll that record',
         meta: { studentId, mergedIntoStudentId: student.mergedIntoStudentId },
       });
+    }
+    if (ids.emisStudentId && student.emisStudentId && student.emisStudentId !== ids.emisStudentId) {
+      throw new ConflictException({ code: 'EMIS_ID_MISMATCH', message: 'The student who left has another EMIS id; check that it is the same child', meta: { studentId } });
     }
     if (!(RE_ENROLLABLE_STUDENT_STATUSES as readonly string[]).includes(student.status)) {
       throw new ConflictException({
@@ -348,19 +351,22 @@ export class EnrollmentService {
     const accessMoves = movesSchool && (await flag('academics', 'guardianAccessLifecycle')) === 'on'
       ? await this.transferAccessMoves(client, context.tenantId, student, student.primarySchoolId, schoolId)
       : [];
+    // ACAD-6.B07 — a register row's EMIS id is recorded on a leaver who has none (write-once).
+    const emis = !student.emisStudentId ? ids.emisStudentId : undefined;
     const items: TransactItem[] = [
       { Put: { TableName: table, Item: enrollment, ConditionExpression: 'attribute_not_exists(entityKey)' } },
       {
         Update: {
           TableName: table,
           Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(studentId) },
-          UpdateExpression: `SET #status = :active, currentGradeLevel = :grade, enrollmentDate = :entryDate, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc${movesSchool ? ', primarySchoolId = :school, gsi1pk = :gsi1pk' : ''} REMOVE withdrawalDate`,
-          ConditionExpression: withGuard('#status = :observed AND attribute_not_exists(mergedIntoStudentId)', guard),
+          UpdateExpression: `SET #status = :active, currentGradeLevel = :grade, enrollmentDate = :entryDate, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc${movesSchool ? ', primarySchoolId = :school, gsi1pk = :gsi1pk' : ''}${emis ? ', emisStudentId = :emis, gsi7pk = :gsi7pk, gsi7sk = :gsi7sk' : ''} REMOVE withdrawalDate`,
+          ConditionExpression: withGuard(`#status = :observed AND attribute_not_exists(mergedIntoStudentId)${emis ? ' AND attribute_not_exists(emisStudentId)' : ''}`, guard),
           ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
           ExpressionAttributeValues: {
             ':active': 'active', ':grade': dto.gradeLevel, ':entryDate': entryDate, ':now': now, ':by': context.userId, ':observed': student.status,
             ':zero': 0, ':inc': 1, ...guard?.values,
             ...(movesSchool && { ':school': schoolId, ':gsi1pk': GSIKeyBuilder.schoolScope(context.tenantId, schoolId) }),
+            ...(emis && { ':emis': emis, ':gsi7pk': GSIKeyBuilder.emisStudent(context.tenantId, emis), ':gsi7sk': `STUDENT#${studentId}` }),
           },
         },
       },
@@ -407,9 +413,10 @@ export class EnrollmentService {
     studentId: string,
     dto: ReEnrollStudentDto,
     context: RequestContext,
+    ids: { emisStudentId?: string } = {},
   ): Promise<EnrollmentResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const plan = await this.planReEnroll(client, schoolId, academicYearId, studentId, dto, context, new Date().toISOString());
+    const plan = await this.planReEnroll(client, schoolId, academicYearId, studentId, dto, context, new Date().toISOString(), ids);
     let outcome: 'committed' | 'already-recorded';
     try {
       outcome = await this.auditService().commit(client, context, plan.items, [plan.event]);
