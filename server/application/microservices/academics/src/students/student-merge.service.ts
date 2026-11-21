@@ -13,6 +13,23 @@ import { mentions, mergeGuardians, rewriteRow } from './student-merge';
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 type Row = Record<string, unknown> & { tenantId: string; entityKey: string; entityType?: string };
 
+/** A moved row's write holds only while the row still carries the updatedAt and version it was read with. */
+function unchangedSince(row: Row): { ConditionExpression: string; ExpressionAttributeNames?: Record<string, string>; ExpressionAttributeValues?: Record<string, unknown> } {
+  const terms = ['attribute_exists(entityKey)'];
+  const names: Record<string, string> = {};
+  const values: Record<string, unknown> = {};
+  for (const [attr, alias] of [['updatedAt', '#movedUpdatedAt'], ['version', '#movedVersion']] as const) {
+    names[alias] = attr;
+    if (row[attr] === undefined) {
+      terms.push(`attribute_not_exists(${alias})`);
+    } else {
+      terms.push(`${alias} = :${alias.slice(1)}`);
+      values[`:${alias.slice(1)}`] = row[attr];
+    }
+  }
+  return { ConditionExpression: terms.join(' AND '), ExpressionAttributeNames: names, ...(Object.keys(values).length && { ExpressionAttributeValues: values }) };
+}
+
 /** DynamoDB's transaction limit, less the two student updates and the audit row. */
 const MAX_MOVED_ROWS = Math.floor((100 - 3) / 2);
 const LEFT = new Set(['withdrawn', 'transferred', 'graduated', 'inactive']);
@@ -122,14 +139,19 @@ export class StudentMergeService {
     const now = new Date().toISOString();
     const table = this.dynamoDBClient.getTableName();
     const items: TransactItem[] = [];
-    for (const { from, to } of moves) {
+    for (const move of moves) {
+      // The index copy may lag: rewrite from the stored row, and only if it is still the one read.
+      const from = await this.dynamoDBClient.getItem<Row>(client, context.tenantId, move.from.entityKey, true);
+      if (!from || !mentions(from, duplicateId)) throw this.changed(survivorId, duplicateId);
+      const to = move.to && rewriteRow(from, duplicateId, survivorId, name);
+      const unchanged = unchangedSince(from);
       if (!to) {
-        items.push({ Delete: { TableName: table, Key: { tenantId: context.tenantId, entityKey: from.entityKey }, ConditionExpression: 'attribute_exists(entityKey)' } });
+        items.push({ Delete: { TableName: table, Key: { tenantId: context.tenantId, entityKey: from.entityKey }, ...unchanged } });
       } else if (to.entityKey === from.entityKey) {
-        items.push({ Put: { TableName: table, Item: to, ConditionExpression: 'attribute_exists(entityKey)' } });
+        items.push({ Put: { TableName: table, Item: to, ...unchanged } });
       } else {
         items.push({ Put: { TableName: table, Item: to, ConditionExpression: 'attribute_not_exists(entityKey)' } });
-        items.push({ Delete: { TableName: table, Key: { tenantId: context.tenantId, entityKey: from.entityKey }, ConditionExpression: 'attribute_exists(entityKey)' } });
+        items.push({ Delete: { TableName: table, Key: { tenantId: context.tenantId, entityKey: from.entityKey }, ...unchanged } });
       }
     }
     const survivorGuard = await versionGuardIfOn('academics', survivor);
@@ -177,13 +199,15 @@ export class StudentMergeService {
       for (const [at, guard] of [[survivorAt, survivorGuard], [survivorAt + 1, duplicateGuard]] as const) {
         if (guard && reasons?.[at]?.Code === 'ConditionalCheckFailed') versionConflictOr(error, guard, at);
       }
-      if ((error as { name?: string }).name === 'TransactionCanceledException') {
-        throw new ConflictException({ code: 'MERGE_CHANGED', message: 'One of the records changed while merging; read them again and retry', meta: { survivorStudentId: survivorId, duplicateStudentId: duplicateId } });
-      }
+      if ((error as { name?: string }).name === 'TransactionCanceledException') throw this.changed(survivorId, duplicateId);
       throw error;
     }
     this.logger.log(`merge: survivor=${survivorId} duplicate=${duplicateId} rows=${moves.length} guardiansAdded=${added}`);
     return result;
+  }
+
+  private changed(survivorId: string, duplicateId: string): ConflictException {
+    return new ConflictException({ code: 'MERGE_CHANGED', message: 'One of the records changed while merging; read them again and retry', meta: { survivorStudentId: survivorId, duplicateStudentId: duplicateId } });
   }
 
   /**
