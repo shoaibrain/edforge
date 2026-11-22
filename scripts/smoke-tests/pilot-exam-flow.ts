@@ -39,7 +39,7 @@
  *
  *   # Optional:
  *   export PILOT_ID=dev-pabson-primary           # informational, no logic dep
- *   export API_BASE_URL=https://w5ulch7iyf...    # override prod API GW
+ *   export API_BASE_URL=<api gateway invoke url>  # required, never committed
  *   export EXAM_TYPE=terminal                    # default; must be in archetype examPattern
  *
  * Env
@@ -50,7 +50,7 @@
  *   ACADEMIC_YEAR_ID       required — active AY UUID for the school
  *   TERM_ID                required — active Term UUID within the AY
  *   PILOT_ID               optional — informational pilot identifier (default 'dev-pabson-primary')
- *   API_BASE_URL           optional — prod API GW base
+ *   API_BASE_URL           required — the API Gateway invoke URL
  *   EXAM_TYPE              optional — examPatternKey value (default 'terminal')
  *
  * Exit codes
@@ -62,6 +62,7 @@
 
 import axios, { AxiosInstance } from 'axios';
 import { randomUUID } from 'crypto';
+import { examCourseFixture } from './lib/exam-fixtures';
 
 // ============================================================================
 // Configuration
@@ -73,11 +74,14 @@ const SCHOOL_ID = process.env.SCHOOL_ID ?? '';
 const ACADEMIC_YEAR_ID = process.env.ACADEMIC_YEAR_ID ?? '';
 const TERM_ID = process.env.TERM_ID ?? '';
 const PILOT_ID = process.env.PILOT_ID ?? 'dev-pabson-primary';
-const BASE_URL =
-  process.env.API_BASE_URL ??
-  'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE_URL = process.env.API_BASE_URL ?? '';
+if (!BASE_URL) {
+  console.error('API_BASE_URL is not set. Export the API Gateway invoke URL of the environment under test (never commit it).');
+  process.exit(2);
+}
 const EXAM_TYPE = process.env.EXAM_TYPE ?? 'terminal';
 
+const SYNTHETIC_RUN_LABEL = randomUUID().slice(0, 6).toUpperCase();
 const SYNTHETIC_EXAM_NAME = `A.3 Smoke - ${PILOT_ID} - ${new Date().toISOString().slice(0, 19)}`;
 
 // ============================================================================
@@ -143,13 +147,9 @@ async function main() {
   // ──────────────────────────────────────────────────────────
   console.log('--- Pre-flight: fetch existing courses + enrollments ---');
 
-  const coursesResp = await client.get(`/academics/courses?schoolId=${SCHOOL_ID}&limit=10`);
-  if (coursesResp.status !== 200 || !Array.isArray(coursesResp.data?.items) || coursesResp.data.items.length < 2) {
-    console.error(`✗ pre-flight: expected ≥2 courses in school ${SCHOOL_ID}; got ${coursesResp.data?.items?.length ?? 0}`);
-    process.exit(2);
-  }
-  const courseIds = coursesResp.data.items.slice(0, 2).map((c: { courseId: string }) => c.courseId);
-  console.log(`  found ${coursesResp.data.items.length} courses; using first 2: ${courseIds.join(', ')}`);
+  const fixture = await examCourseFixture(client, SCHOOL_ID, 2, SYNTHETIC_RUN_LABEL);
+  const courseIds = fixture.courseIds;
+  console.log(`  exam grades ${fixture.gradeLevels.join(', ')}; ${courseIds.length} courses teaching them (${fixture.createdCourseIds.length} created for this run)`);
 
   // Enrollment IDs: V1 service doesn't validate FK against identity (single-write
   // falls back to studentId='unknown' on miss; bulk skips the lookup). For the
@@ -170,6 +170,7 @@ async function main() {
     academicYearId: ACADEMIC_YEAR_ID,
     termId: TERM_ID,
     examType: EXAM_TYPE,
+    gradeLevels: fixture.gradeLevels,
     startDate: '2026-06-01',
     endDate: '2026-06-15',
     description: 'A.3.11 parametric smoke - safe to delete',
@@ -342,6 +343,10 @@ async function main() {
     p11.status === 204 || p11.status === 200,
     { status: p11.status, body: p11.data },
   );
+  for (const courseId of fixture.createdCourseIds) {
+    const d = await client.delete(`/academics/courses/${courseId}?schoolId=${SCHOOL_ID}`);
+    if (d.status !== 204) console.log(`  ✗ cleanup: DELETE the run's course → ${d.status}`);
+  }
 
   // ──────────────────────────────────────────────────────────
   // Summary

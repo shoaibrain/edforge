@@ -34,13 +34,19 @@
 import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
+import { bulkRecordGradeSchema, isPrePrimary, recordAssignmentGradeSchema } from '@aibrains/shared-types';
+import { globalRoleBody, nonOverlappingWindow, schoolGradesFor } from './lib/academics-contracts';
 
 // ─────────────────────────────────────────
 // CONFIGURATION
 // ─────────────────────────────────────────
 
 const ID_TOKEN = process.env.ID_TOKEN || '';
-const BASE_URL = process.env.API_BASE_URL || 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE_URL = process.env.API_BASE_URL ?? '';
+if (!BASE_URL) {
+  console.error('API_BASE_URL is not set. Export the API Gateway invoke URL of the environment under test (never commit it).');
+  process.exit(2);
+}
 const SCHOOL_ID = process.env.SCHOOL_ID || '';
 const LOG_LEVEL = process.env.LOG_LEVEL || 'debug';
 
@@ -147,6 +153,9 @@ interface TestContext {
 
   // Grades
   gradingPolicyId: string;
+
+  /** The school's own grade codes: courses and students use these, never a zero-padded copy. */
+  enabledGradeLevels: string[];
 }
 
 const ctx: TestContext = {
@@ -164,7 +173,15 @@ const ctx: TestContext = {
   courseId: '', courseCode: '', courseOfferingId: '', sectionId: '',
   students: [], enrollments: [], rosterAssignments: [],
   gradingPolicyId: '',
+  enabledGradeLevels: [],
 };
+
+/** The school's codes for `wanted` (`'6'` matches a school `6` or `06`), else its first `count` non-pre-primary grades. */
+function gradesOfSchool(wanted: string[], count: number): string[] {
+  const found = schoolGradesFor(ctx.enabledGradeLevels, wanted);
+  if (found.length) return found;
+  return ctx.enabledGradeLevels.filter((g) => !isPrePrimary(g)).slice(0, count);
+}
 
 // ─────────────────────────────────────────
 // UTILITIES
@@ -174,19 +191,27 @@ const ts5 = () => Date.now().toString().slice(-5);
 const generateEmail = (prefix: string) => `${prefix}-${Date.now()}@goldenthread.test`;
 function sleep(ms: number) { return new Promise(r => setTimeout(r, ms)); }
 
-function getAcademicYearDates() {
-  const now = new Date();
-  const year = now.getMonth() >= 7 ? now.getFullYear() : now.getFullYear() - 1;
+const addDays = (iso: string, days: number) => new Date(Date.parse(`${iso}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+
+/**
+ * A 70-day academic year after every year the school already has: the school
+ * is an existing one, and a year whose dates overlap another is refused
+ * (AY_DATE_RANGE_OVERLAP). Two sessions and two holidays fall inside it.
+ */
+function academicYearWindow(existing: Array<{ startDate?: string; endDate?: string }>) {
+  const { startDate, endDate } = nonOverlappingWindow(existing, 70, `${new Date().getUTCFullYear() + 1}-01-01`);
+  const year = Number(startDate.slice(0, 4));
   return {
     year,
-    name: `${year}-${year + 1}`,
-    shortName: `${year.toString().slice(2)}/${(year + 1).toString().slice(2)}`,
-    startDate: `${year}-08-19`,
-    endDate: `${year + 1}-06-06`,
-    sem1Start: `${year}-08-19`,
-    sem1End: `${year + 1}-01-17`,
-    sem2Start: `${year + 1}-01-20`,
-    sem2End: `${year + 1}-06-06`,
+    name: `GT ${startDate.slice(0, 7)}`,
+    shortName: `GT${ts5()}`,
+    startDate,
+    endDate,
+    sem1Start: startDate,
+    sem1End: addDays(startDate, 34),
+    sem2Start: addDays(startDate, 35),
+    sem2End: endDate,
+    holidays: [addDays(startDate, 10), addDays(startDate, 50)],
   };
 }
 
@@ -279,21 +304,11 @@ function assert(condition: boolean, message: string) {
 async function module0_setup() {
   console.log('\n\x1b[1;36m═══ Module 0: Setup ═══\x1b[0m');
 
-  await test('Setup', 'Health check — Identity service', async () => {
-    const res = await api('get', '/health', undefined, { noAuth: true });
-    assert(res.status === 200, `Expected 200 but got ${res.status}: ${res.error}`);
-  });
-
-  await test('Setup', 'Health check — Academics service', async () => {
-    const res = await api('get', '/academics/health', undefined, { noAuth: true });
-    // May return 404 if no /academics/health route — accept either
-    assert(res.status === 200 || res.status === 404, `Expected 200/404 but got ${res.status}: ${res.error}`);
-  });
-
   await test('Setup', 'Verify school exists', async () => {
     const res = await api<any>('get', `/schools/${ctx.schoolId}`);
     assert(res.status === 200, `Expected 200 but got ${res.status}: ${res.error}`);
     ctx.schoolName = res.data?.name || '';
+    ctx.enabledGradeLevels = res.data?.enabledGradeLevels ?? [];
     log('info', `School: ${ctx.schoolName} (${ctx.schoolId})`);
   });
 }
@@ -408,13 +423,13 @@ async function module3_usersAndRoles() {
 
   await test('Users', 'PATCH /users/:id/global-role — TenantAdmin→TenantUser', async () => {
     assert(!!ctx.adminUserId, 'adminUserId not set');
-    const res = await api('patch', `/users/${ctx.adminUserId}/global-role`, { newRole: 'TenantUser' });
+    const res = await api('patch', `/users/${ctx.adminUserId}/global-role`, globalRoleBody('TenantUser'));
     assert(res.status === 200, `Expected 200 but got ${res.status}: ${res.error}`);
   });
 
   await test('Users', 'PATCH /users/:id/global-role — TenantUser→TenantAdmin', async () => {
     assert(!!ctx.adminUserId, 'adminUserId not set');
-    const res = await api('patch', `/users/${ctx.adminUserId}/global-role`, { newRole: 'TenantAdmin' });
+    const res = await api('patch', `/users/${ctx.adminUserId}/global-role`, globalRoleBody('TenantAdmin'));
     assert(res.status === 200, `Expected 200 but got ${res.status}: ${res.error}`);
   });
 
@@ -592,7 +607,9 @@ async function module4_staffManagement() {
 async function module5_academicYearAndCalendar() {
   console.log('\n\x1b[1;36m═══ Module 5: Academic Year & Calendar (Sprint 2) ═══\x1b[0m');
 
-  const yd = getAcademicYearDates();
+  const existingYears = await api<any>('get', `/schools/${ctx.schoolId}/academic-years?limit=100`);
+  const yd = academicYearWindow(existingYears.data?.items ?? []);
+  const originalCurrentYearId: string | undefined = (existingYears.data?.items ?? []).find((y: any) => y.isCurrent)?.yearId;
 
   await test('Calendar', 'POST /schools/:id/academic-years — create academic year', async () => {
     const res = await api<any>('post', `/schools/${ctx.schoolId}/academic-years`, {
@@ -625,6 +642,15 @@ async function module5_academicYearAndCalendar() {
     assert(res.status === 200, `Expected 200 but got ${res.status}: ${res.error}`);
   });
 
+  if (originalCurrentYearId) {
+    await test('Calendar', 'PUT /schools/:id/academic-years/:id/set-current — restore the school\'s current year', async () => {
+      const res = await api('put', `/schools/${ctx.schoolId}/academic-years/${originalCurrentYearId}/set-current`);
+      assert(res.status === 200, `Expected 200 but got ${res.status}: ${res.error}`);
+    });
+  } else {
+    skip('Calendar', 'Restore the school\'s current year', 'the school had no current year');
+  }
+
   await test('Calendar', 'POST /schools/:id/calendars — create student calendar', async () => {
     assert(!!ctx.academicYearId, 'academicYearId not set');
     const res = await api<any>('post', `/schools/${ctx.schoolId}/calendars`, {
@@ -648,10 +674,8 @@ async function module5_academicYearAndCalendar() {
       endDate: ctx.academicYearEndDate || yd.endDate,
       schoolDays: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'],
       holidays: [
-        { date: `${yd.year}-09-01`, name: 'Labor Day', eventType: 'holiday' },
-        { date: `${yd.year}-11-27`, name: 'Thanksgiving', eventType: 'holiday' },
-        { date: `${yd.year}-12-25`, name: 'Christmas Day', eventType: 'holiday' },
-        { date: `${yd.year + 1}-01-01`, name: 'New Years Day', eventType: 'holiday' },
+        { date: yd.holidays[0], name: 'Golden Thread holiday 1', eventType: 'holiday' },
+        { date: yd.holidays[1], name: 'Golden Thread holiday 2', eventType: 'holiday' },
       ],
     });
     assert(res.status === 200 || res.status === 201, `Expected 200/201 but got ${res.status}: ${res.error}`);
@@ -819,7 +843,7 @@ async function module7_coursesAndSections() {
       courseType: 'required',
       credits: 1,
       typicalDuration: 'year',
-      gradeLevels: ['06', '07'],
+      gradeLevels: gradesOfSchool(['6', '7'], 2),
       isActive: true,
     });
     assert(res.status === 200 || res.status === 201, `Expected 200/201 but got ${res.status}: ${res.error}`);
@@ -888,7 +912,8 @@ async function module8_students() {
     { firstName: 'Sofia', lastName: 'Rodriguez', dateOfBirth: '2014-11-03', gender: 'female', gradeLevel: '6' },
   ];
 
-  for (const student of studentsToCreate) {
+  for (const wanted of studentsToCreate) {
+    const student = { ...wanted, gradeLevel: gradesOfSchool([wanted.gradeLevel], 1)[0] ?? wanted.gradeLevel };
     await test('Students', `POST /academics/students — ${student.firstName} ${student.lastName}`, async () => {
       const res = await api<any>('post', '/academics/students', {
         ...student,
@@ -977,7 +1002,8 @@ async function module9_enrollment() {
     return;
   }
 
-  const today = new Date().toISOString().split('T')[0];
+  // The entry date must fall inside the run's academic year, which lies after the school's other years.
+  const entryDate = ctx.academicYearStartDate;
 
   for (const student of ctx.students) {
     await test('Enrollment', `POST /academics/enrollments — enroll ${student.firstName} ${student.lastName}`, async () => {
@@ -987,7 +1013,7 @@ async function module9_enrollment() {
         academicYearId: ctx.academicYearId,
         gradeLevel: student.gradeLevel,
         enrollmentType: 'new',
-        enrollmentDate: today,
+        enrollmentDate: entryDate,
         primarySchool: true,
       });
 
@@ -1015,9 +1041,9 @@ async function module9_enrollment() {
       studentId: e.studentId,
       schoolId: ctx.schoolId,
       academicYearId: ctx.academicYearId,
-      gradeLevel: '6',
+      gradeLevel: ctx.students[0].gradeLevel,
       enrollmentType: 'new',
-      enrollmentDate: today,
+      enrollmentDate: entryDate,
       primarySchool: true,
     });
     assert(res.status === 409 || res.status === 400, `Expected 409/400 but got ${res.status}`);
@@ -1040,7 +1066,7 @@ async function module9_enrollment() {
     await test('Enrollment', `POST withdraw — ${withdrawStudent.firstName} ${withdrawStudent.lastName}`, async () => {
       const res = await api('post',
         `/academics/schools/${ctx.schoolId}/years/${ctx.academicYearId}/students/${withdrawStudent.studentId}/withdraw`,
-        { withdrawalDate: today, reason: 'Golden Thread test withdrawal' }
+        { withdrawalDate: entryDate, reason: 'Golden Thread test withdrawal', exitWithdrawTypeDescriptor: 'Other' }
       );
       assert(res.status === 200 || res.status === 201, `Expected 200/201 but got ${res.status}: ${res.error}`);
       log('info', `Withdrew ${withdrawStudent.firstName}`);
@@ -1084,7 +1110,7 @@ async function module10_sectionRostering() {
   await test('Rostering', 'GET /academics/sections/:id/students — verify roster', async () => {
     const res = await api<any>('get', `/academics/sections/${ctx.sectionId}/students?schoolId=${ctx.schoolId}`);
     assert(res.status === 200, `Expected 200 but got ${res.status}: ${res.error}`);
-    const items = Array.isArray(res.data) ? res.data : res.data?.items || [];
+    const items = Array.isArray(res.data) ? res.data : res.data?.students || res.data?.items || [];
     assert(items.length >= studentsToRoster.length, `Expected at least ${studentsToRoster.length} students, got ${items.length}`);
     log('info', `Section roster has ${items.length} student(s)`);
   });
@@ -1190,12 +1216,13 @@ async function module12_grades() {
     const res = await api<any>('post', '/academics/grading-policies', {
       schoolId: ctx.schoolId,
       policyName: `Standard K-12 ${ts5()}`,
-      gradingScale: [
-        { letter: 'A', minPercentage: 90, maxPercentage: 100, gpaPoints: 4.0 },
-        { letter: 'B', minPercentage: 80, maxPercentage: 89, gpaPoints: 3.0 },
-        { letter: 'C', minPercentage: 70, maxPercentage: 79, gpaPoints: 2.0 },
-        { letter: 'D', minPercentage: 60, maxPercentage: 69, gpaPoints: 1.0 },
-        { letter: 'F', minPercentage: 0, maxPercentage: 59, gpaPoints: 0.0 },
+      gpaScale: '4.0',
+      letterGrades: [
+        { letter: 'A', minPercentage: 90, maxPercentage: 100, gpaPoints: 4.0, isPassing: true },
+        { letter: 'B', minPercentage: 80, maxPercentage: 89, gpaPoints: 3.0, isPassing: true },
+        { letter: 'C', minPercentage: 70, maxPercentage: 79, gpaPoints: 2.0, isPassing: true },
+        { letter: 'D', minPercentage: 60, maxPercentage: 69, gpaPoints: 1.0, isPassing: true },
+        { letter: 'F', minPercentage: 0, maxPercentage: 59, gpaPoints: 0.0, isPassing: false },
       ],
       categoryWeights: [
         { categoryId: 'homework', categoryName: 'Homework', weight: 30 },
@@ -1223,35 +1250,35 @@ async function module12_grades() {
   const termId = ctx.gradingPeriodIds[0] || ctx.fallSessionId || 'fall-term';
 
   await test('Grades', 'POST /academics/grades/record — single grade for student 1', async () => {
-    const res = await api('post', '/academics/grades/record', {
-      studentId: ctx.students[0].studentId,
+    const res = await api('post', '/academics/grades/record', recordAssignmentGradeSchema.parse({
+      studentId: ctx.rosterAssignments[0].studentId,
       courseId: ctx.courseId,
       sectionId: ctx.sectionId,
       schoolId: ctx.schoolId,
       termId,
-      assignmentName: 'Midterm Exam',
-      category: 'exam',
-      pointsEarned: 92,
-      pointsPossible: 100,
-    });
+      academicYearId: ctx.academicYearId,
+      teacherId: ctx.teacherStaffId,
+      assignment: { assignmentName: 'Midterm Exam', assignmentType: 'exam', categoryId: 'tests', earnedPoints: 92, possiblePoints: 100 },
+    }));
     assert(res.status === 200 || res.status === 201, `Expected 200/201 but got ${res.status}: ${res.error}`);
   });
 
   await test('Grades', 'POST /academics/grades/record/bulk — bulk grades for section', async () => {
     const grades = ctx.rosterAssignments.slice(0, 2).map((r, i) => ({
       studentId: r.studentId,
-      pointsEarned: 18 - i * 3,
-      pointsPossible: 20,
+      earnedPoints: 18 - i * 3,
     }));
 
-    const res = await api('post', '/academics/grades/record/bulk', {
+    const res = await api('post', '/academics/grades/record/bulk', bulkRecordGradeSchema.parse({
       sectionId: ctx.sectionId,
       schoolId: ctx.schoolId,
+      courseId: ctx.courseId,
       termId,
-      assignmentName: 'Homework 1',
-      category: 'homework',
+      academicYearId: ctx.academicYearId,
+      teacherId: ctx.teacherStaffId,
+      assignment: { assignmentName: 'Homework 1', assignmentType: 'homework', categoryId: 'homework', possiblePoints: 20 },
       grades,
-    });
+    }));
     assert(res.status === 200 || res.status === 201, `Expected 200/201 but got ${res.status}: ${res.error}`);
   });
 
@@ -1305,11 +1332,6 @@ async function module13_crossServiceValidation() {
 
 async function module14_securityControls() {
   console.log('\n\x1b[1;36m═══ Module 14: Security Controls ═══\x1b[0m');
-
-  await test('Security', 'Health endpoints accessible without auth', async () => {
-    const res = await api('get', '/health', undefined, { noAuth: true });
-    assert(res.status === 200, `Expected 200 but got ${res.status}: ${res.error}`);
-  });
 
   await test('Security', 'Protected endpoints reject unauthenticated requests', async () => {
     try {

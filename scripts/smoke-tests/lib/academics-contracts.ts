@@ -52,8 +52,10 @@ import {
 // Fixtures
 // ---------------------------------------------------------------------------
 
-/** A 10-digit IEMIS school code (PABSON requires one at school create), unique per seed. */
-export function emisSchoolCodeFor(seed: number = Date.now()): string {
+let emisSequence = 0;
+
+/** A 10-digit IEMIS school code (PABSON requires one at school create, unique per tenant), unique per seed. */
+export function emisSchoolCodeFor(seed: number = Date.now() + emisSequence++): string {
   const digits = String(Math.abs(Math.trunc(seed))).slice(-9).padStart(9, '0');
   return iemisSchoolCodeSchema.parse(`9${digits}`);
 }
@@ -392,3 +394,9 @@ export const bellScheduleBody = (name: string, effectiveDate: string) => createB
 
 /** `PATCH /users/:id/global-role` takes `{ globalRole }` (the field was `newRole` before). */
 export const globalRoleBody = (globalRole: 'TenantAdmin' | 'TenantUser') => changeGlobalRoleSchema.parse({ globalRole });
+
+/** Courses an exam scoped to `examGrades` can hold: at least one grade code in common, spelled as the school spells it (ELS.2). */
+export function coursesForExamGrades<T extends { courseId: string; gradeLevels?: string[]; isActive?: boolean }>(courses: readonly T[], examGrades: readonly string[]): T[] {
+  const grades = new Set(examGrades);
+  return courses.filter((c) => c.isActive !== false && (c.gradeLevels ?? []).some((g) => grades.has(g)));
+}

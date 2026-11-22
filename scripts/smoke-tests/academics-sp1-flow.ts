@@ -20,6 +20,7 @@
 import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
+import { emisSchoolCodeFor } from './lib/academics-contracts';
 
 // ============================================
 // CONFIGURATION - Edit these values
@@ -31,7 +32,11 @@ if (!ID_TOKEN) {
   process.exit(2);
 } // Paste your Cognito JWT here
 
-const BASE_URL = 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE_URL = process.env.API_BASE_URL ?? '';
+if (!BASE_URL) {
+  console.error('API_BASE_URL is not set. Export the API Gateway invoke URL of the environment under test (never commit it).');
+  process.exit(2);
+}
 const LOG_LEVEL = process.env.LOG_LEVEL || 'debug';
 
 // ============================================
@@ -313,6 +318,7 @@ class SP1SmokeTestRunner {
     const res1 = await this.client.post<SchoolResponse>('/schools', {
       schoolCode,
       name: `SP1 Smoke Test School ${Date.now()}`,
+      emisSchoolCode: emisSchoolCodeFor(),
       schoolType: 'high',
       gradeRange: { start: '9', end: '12' },
       timezone: 'America/Chicago',
