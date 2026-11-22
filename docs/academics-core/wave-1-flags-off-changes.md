@@ -13,11 +13,12 @@ The owner is asked to accept each item explicitly in the hand-off.
 
 The change is in `server/lib/result-generation/lambda/shared/term-aggregation.ts` and `result-batch/handler.ts`.
 
-- **Letters.** Each subject letter and the overall letter now come from `letterBandFor`. The percentage is rounded once by the policy's `roundingRule`, at 2 decimals, and the letter is the best numeric band whose floor it reaches. Terminal-fail (NG) bands are never matched by a percentage.
+- **Letters.** Each subject letter and the overall letter now come from `letterBandFor`. The percentage is rounded once, at 2 decimals, and the letter is the best numeric band whose floor it reaches. Terminal-fail (NG) bands are never matched by a percentage.
   - Before, a band matched only when `min <= raw% <= max`. Anything else fell to the lowest band.
-- **Overall `percentage`.** It now uses `roundPercent(…, roundingRule)` instead of always rounding to the nearest value.
-  - Under `nearest` the result is the same, apart from a 1e-6 float-epsilon guard.
-  - Under `up` or `down`, the second decimal follows the policy.
+- **Correction (2026-11-22, after the deploy): the policy's `roundingRule` is not applied on cards.** `result-batch/handler.ts` builds the policy it passes to `aggregateTermResults` without `roundingRule`, so every card rounds `nearest`.
+  - That is what `main` did before the wave, so no card is worse than before, but a school whose policy says round up or round down still gets `nearest`.
+  - The aggregation already supports the rule. Passing `roundingRule: defaultPolicy.roundingRule` is a one-line fix that needs a `tenant-template-stack-basic` deploy.
+  - Until then, the overall `percentage` uses `roundPercent(…, 'nearest')`, which is the same as before apart from a 1e-6 float-epsilon guard.
 - **Default policy.** The batch now reads the `GRADEPOLICYDEFAULT#<school>` selector.
   - It falls back to the old GSI1 `isDefault AND isActive` query when no selector exists.
   - Before, it took whichever flagged row the index returned first.
@@ -26,7 +27,7 @@ The change is in `server/lib/result-generation/lambda/shared/term-aggregation.ts
 
 - Under the old range match, a mark between legacy integer bands got the **lowest** letter. With A 90–100 and B 80–89, a mark of 89.5 got E/F instead of B. A mark above 100 (extra credit) also got the lowest letter.
 - An NG range could be matched by percentage.
-- A school whose policy says round up or round down had that rule ignored on the card.
+- A school whose policy says round up or round down had that rule ignored on the card. That is still true after this deploy (see the correction above).
 - Two rows flagged default (the race the selector fixes) made the policy choice arbitrary.
 
 ### Which issued cards can change, and when (verified)
@@ -44,7 +45,7 @@ The change is in `server/lib/result-generation/lambda/shared/term-aggregation.ts
   - Do not redrive old result-batch DLQ messages without checking for existing cards first.
 - **What can differ between cards from before and after the deploy for the same school:**
   - the letter, for marks between integer bands or above 100;
-  - the second decimal of the overall percentage, under up or down rounding;
+  - not the rounding: every card still rounds `nearest` (see the correction above);
   - the policy used, only if the school had more than one row flagged default.
 - POL-A4 keeps the result card as the official result, so the first post-deploy cards should be spot-checked against the school's policy.
 
@@ -118,11 +119,15 @@ They are additive capability that the tenant UI stubs are waiting for. Under the
 
 ### Risk and rollback
 
-- **Risk: medium for close and reopen.** Ending every membership is a bulk change, but it is audited and reversible by reopening. **Low for the rest.** Each route is guarded (JwtAuthGuard + PermissionGuard, the authz lint passes) and audited.
+- **Risk: medium for close and reopen.** Ending every membership is a bulk change. It is audited, but **reopening does not restore the memberships**, contrary to an earlier version of this note (corrected 2026-11-22).
+  - Reopen only sets the classroom back to open.
+  - The students a close ended stay ended, and must be enrolled again, for example through `students/batch`.
+  - The close's audit rows list who was ended.
+- **Risk: low for the rest.** Each route is guarded (JwtAuthGuard + PermissionGuard, the authz lint passes) and audited.
 - **Rollback:**
   - Redeploy `shared-infra-stack` from the previous tip to remove the routes from API-B.
   - Rows already written stay, with their audit rows.
-  - Sections closed in between can be reopened through the route before the rollback.
+  - Sections closed in between can be reopened through the route before the rollback, but their students must be enrolled again.
 
 ## 5. Additive response fields
 
