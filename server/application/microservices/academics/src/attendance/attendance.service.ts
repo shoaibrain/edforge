@@ -132,7 +132,8 @@ const round1 = (n: number) => Math.round(n * 10) / 10;
 
 /**
  * ACAD-7.B07 (#1247.6) — attendance by each student's own grade and by weekday
- * over the school's own week, on the window's instructional days. Each rate is
+ * over the school's own week (plus any weekday with an instructional make-up
+ * day), on the window's instructional days. Each rate is
  * attended ÷ recorded under the school's counting policy (ACAD-1.B10), never
  * ÷ enrolled; a group with no recorded day has a null rate, not 0.
  */
@@ -163,7 +164,9 @@ export function attendanceBreakdowns(
   }));
 
   const byWeekdayRecords = group((r) => schoolDay.get(r.date) as number);
-  const byWeekday = [...schoolWeek].map((weekday) => ({
+  // An instructional make-up day outside the school week keeps its weekday, so both breakdowns count the same days.
+  const weekdays = [...new Set([...schoolWeek, ...schoolDay.values()])].sort((a, b) => a - b);
+  const byWeekday = weekdays.map((weekday) => ({
     weekday,
     days: [...schoolDay.values()].filter((w) => w === weekday).length,
     ...weigh(byWeekdayRecords.get(weekday) ?? []),

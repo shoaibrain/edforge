@@ -43,8 +43,16 @@ describe('attendanceBreakdowns', () => {
     expect(out.byWeekday.map((w) => [w.weekday, w.days, w.recorded, w.rate])).toEqual([
       [0, 1, 2, 50], [1, 1, 1, 100], [2, 0, 0, null], [3, 1, 0, null], [4, 1, 0, null], [5, 1, 0, null],
     ]);
-    const generic = attendanceBreakdowns([], grades, DAYS, [1, 2, 3, 4, 5], PLATFORM_ATTENDANCE_COUNTING_POLICY);
+    const generic = attendanceBreakdowns([], grades, DAYS.filter((d) => d.weekday !== 0), [1, 2, 3, 4, 5], PLATFORM_ATTENDANCE_COUNTING_POLICY);
     expect(generic.byWeekday.map((w) => w.weekday)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('an instructional make-up day outside the school week is in both breakdowns', () => {
+    const makeUp = DAYS.map((d) => (d.date === '2026-11-21' ? { ...d, isInstructionalDay: true } : d));
+    const out = attendanceBreakdowns([r('a', '2026-11-21', 'present'), r('b', '2026-11-16', 'absent')], grades, makeUp, [0, 1, 2, 3, 4, 5], PLATFORM_ATTENDANCE_COUNTING_POLICY);
+    expect(out.byWeekday.find((w) => w.weekday === 6)).toEqual({ weekday: 6, days: 1, attended: 1, recorded: 1, rate: 100 });
+    const total = (rows: Array<{ recorded: number }>) => rows.reduce((n, x) => n + x.recorded, 0);
+    expect(total(out.byWeekday)).toBe(total(out.byGrade));
   });
 });
 
