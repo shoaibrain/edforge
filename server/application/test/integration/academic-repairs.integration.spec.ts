@@ -78,6 +78,9 @@ describe('academic repairs over DynamoDB Local (ACAD-10.B03)', () => {
     expect((await audits()).filter((a) => a.action === 'SECTION_COUNTER_REPAIRED')).toHaveLength(1);
 
     expect((await svc.sectionCounters({ schoolId, apply: true, confirm: true }, admin)).items).toEqual([]);
+    expect((await svc.sectionCounters({ schoolId, apply: true, confirm: true, sectionIds: ['sec-a', 'sec-b', 'sec-none'] }, admin)).items).toEqual(
+      ['sec-a', 'sec-b', 'sec-none'].map((sectionId) => ({ key: { sectionId }, status: 'skipped', reason: 'not_planned' })),
+    );
     expect((await audits()).filter((a) => a.action === 'SECTION_COUNTER_REPAIRED')).toHaveLength(1);
   });
 
@@ -88,6 +91,9 @@ describe('academic repairs over DynamoDB Local (ACAD-10.B03)', () => {
     expect(await get('EXAM_SCORE#e1#sc-2')).toMatchObject({ studentId: 'unknown' });
     const again = await svc.examScoreStudents({ schoolId, apply: true, confirm: true }, admin);
     expect(again).toMatchObject({ unresolved: 1, items: [] });
+    expect((await svc.examScoreStudents({ schoolId, apply: true, confirm: true, examScoreIds: ['sc-1', 'sc-2'] }, admin)).items).toEqual(
+      ['sc-1', 'sc-2'].map((examScoreId) => ({ key: { examScoreId }, status: 'skipped', reason: 'not_planned' })),
+    );
     expect((await audits()).filter((a) => a.action === 'EXAM_SCORE_STUDENT_REPAIRED')).toHaveLength(1);
   });
 });
