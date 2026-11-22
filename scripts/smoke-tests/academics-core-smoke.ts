@@ -7,7 +7,9 @@
  * probe, the route template, the status, the row count and the time. Every
  * probe is a GET, except the ACAD-10.B03 repair dry run, which writes nothing
  * by contract (no `apply`). A probe whose arguments were not given is skipped,
- * never guessed.
+ * never guessed. A parked feature's probes (S9 messaging, whose flags stay off
+ * while it is parked) are skipped and reported as such unless the run passes
+ * `--include messaging`.
  *
  * The report carries no tenant id, school id, student id, hostname, email or
  * token: ids appear only as `{schoolId}`-style placeholders, and the report is
@@ -20,7 +22,8 @@
  *   export EDFORGE_API_BASE=<api gateway invoke url>      # never committed
  *   export EDFORGE_JWT=<TenantAdmin id token>             # never committed
  *   npm run smoke:academics-core -- --school <schoolId> [--year <academicYearId>] \
- *     [--calendar-month <YYYY-MM>] [--from <YYYY-MM-DD> --to <YYYY-MM-DD>] [--report <path outside the repo>]
+ *     [--calendar-month <YYYY-MM>] [--from <YYYY-MM-DD> --to <YYYY-MM-DD>] [--report <path outside the repo>] \
+ *     [--include messaging]
  * Exit 1 when any probe that ran did not answer 2xx.
  */
 import { writeFileSync } from 'fs';
@@ -36,6 +39,8 @@ export interface Probe {
   query?: Record<string, Arg>;
   body?: Record<string, Arg>;
   needs: Arg[];
+  /** A parked feature's probe: skipped unless the run names that feature with `--include <feature>`. */
+  parked?: 'messaging';
 }
 
 export const PROBES: Probe[] = [
@@ -51,8 +56,8 @@ export const PROBES: Probe[] = [
   { ticket: 'ACAD-7.B06', method: 'GET', path: '/academics/attendance/monthly-report', query: { schoolId: 'school', academicYearId: 'year', calendarMonth: 'calendarMonth' }, needs: ['school', 'year', 'calendarMonth'] },
   { ticket: 'ACAD-8.B01', method: 'GET', path: '/academics/content-standards', query: { schoolId: 'school' }, needs: ['school'] },
   { ticket: 'ACAD-8.B06', method: 'GET', path: '/academics/learning-standards/coverage', query: { schoolId: 'school', academicYearId: 'year' }, needs: ['school', 'year'] },
-  { ticket: 'ACAD-9.B01', method: 'GET', path: '/messages/settings', query: { schoolId: 'school' }, needs: ['school'] },
-  { ticket: 'ACAD-9.B02', method: 'GET', path: '/messages/guardians/absence/template', query: { schoolId: 'school' }, needs: ['school'] },
+  { ticket: 'ACAD-9.B01', method: 'GET', path: '/messages/settings', query: { schoolId: 'school' }, needs: ['school'], parked: 'messaging' },
+  { ticket: 'ACAD-9.B02', method: 'GET', path: '/messages/guardians/absence/template', query: { schoolId: 'school' }, needs: ['school'], parked: 'messaging' },
   { ticket: 'ACAD-10.B01', method: 'GET', path: '/academics/audit', query: { schoolId: 'school' }, needs: ['school'] },
   { ticket: 'ACAD-10.B03', method: 'POST', path: '/academics/repairs/section-counters', body: { schoolId: 'school' }, needs: ['school'] },
 ];
@@ -87,11 +92,18 @@ export function countOf(body: unknown): number | undefined {
   return undefined;
 }
 
-export async function runProbes(fetchImpl: Fetch, base: string, token: string, args: Partial<Record<Arg, string>>, probes = PROBES, now: () => number = Date.now): Promise<ProbeResult[]> {
+export async function runProbes(
+  fetchImpl: Fetch, base: string, token: string, args: Partial<Record<Arg, string>>, probes = PROBES, now: () => number = Date.now,
+  include: ReadonlyArray<string> = [],
+): Promise<ProbeResult[]> {
   const out: ProbeResult[] = [];
   for (const probe of probes) {
     const row: ProbeResult = { ticket: probe.ticket, method: probe.method, path: probe.path, status: 'skipped' };
     out.push(row);
+    if (probe.parked && !include.includes(probe.parked)) {
+      row.note = `skipped (${probe.parked} parked)`;
+      continue;
+    }
     const missing = probe.needs.filter((a) => !args[a]);
     if (missing.length) {
       row.note = `needs --${missing.join(', --')}`;
@@ -128,6 +140,11 @@ const FORBIDDEN: Array<[string, RegExp]> = [
   ['a URL', /https?:\/\//i],
 ];
 
+/** Exit 1 when any probe that ran did not answer 2xx; a skipped probe never fails the run. */
+export function failed(results: ProbeResult[]): boolean {
+  return results.some((r) => r.status === 'error' || (typeof r.status === 'number' && (r.status < 200 || r.status >= 300)));
+}
+
 export function sanitizationIssues(text: string): string[] {
   return FORBIDDEN.filter(([, re]) => re.test(text)).map(([kind]) => kind);
 }
@@ -151,7 +168,7 @@ export function renderReport(results: ProbeResult[], meta: { environment: string
   return text;
 }
 
-export function parseArgs(argv: string[]): Partial<Record<Arg, string>> & { report?: string; environment?: string } {
+export function parseArgs(argv: string[]): Partial<Record<Arg, string>> & { report?: string; environment?: string; include: string[] } {
   const flag = (name: string) => {
     const i = argv.indexOf(`--${name}`);
     return i >= 0 ? argv[i + 1] : undefined;
@@ -159,6 +176,7 @@ export function parseArgs(argv: string[]): Partial<Record<Arg, string>> & { repo
   return {
     school: flag('school'), year: flag('year'), calendarMonth: flag('calendar-month'), from: flag('from'), to: flag('to'),
     report: flag('report'), environment: flag('environment'),
+    include: argv.flatMap((a, i) => (a === '--include' && argv[i + 1] ? [argv[i + 1]] : [])),
   };
 }
 
@@ -167,15 +185,14 @@ async function main(): Promise<void> {
   const token = process.env.EDFORGE_JWT;
   const args = parseArgs(process.argv.slice(2));
   if (!base || !token || !args.school) {
-    console.error('usage: EDFORGE_API_BASE=… EDFORGE_JWT=… npm run smoke:academics-core -- --school <schoolId> [--year …] [--calendar-month …] [--from … --to …] [--report <path>] [--environment non-prod|prod]');
+    console.error('usage: EDFORGE_API_BASE=… EDFORGE_JWT=… npm run smoke:academics-core -- --school <schoolId> [--year …] [--calendar-month …] [--from … --to …] [--report <path>] [--environment non-prod|prod] [--include messaging]');
     process.exit(2);
   }
-  const results = await runProbes(globalThis.fetch as unknown as Fetch, base, token, args);
+  const results = await runProbes(globalThis.fetch as unknown as Fetch, base, token, args, PROBES, Date.now, args.include);
   const report = renderReport(results, { environment: args.environment ?? 'unnamed', date: new Date().toISOString().slice(0, 10), commit: process.env.GIT_COMMIT?.slice(0, 8) });
   if (args.report) writeFileSync(args.report, report);
   process.stdout.write(report);
-  const failed = results.some((r) => r.status === 'error' || (typeof r.status === 'number' && (r.status < 200 || r.status >= 300)));
-  process.exit(failed ? 1 : 0);
+  process.exit(failed(results) ? 1 : 0);
 }
 
 if (require.main === module) void main();
