@@ -25,7 +25,7 @@
 import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
-import { emisSchoolCodeFor, sesSimulatorEmail } from './lib/academics-contracts';
+import { emisSchoolCodeFor, sesSimulatorEmail, staffBody } from './lib/academics-contracts';
 
 // ============================================
 // CONFIGURATION - Edit these values
@@ -908,14 +908,15 @@ class SmokeTestRunner {
 
     // 3.4 Create staff via school endpoint
     if (this.ctx.schoolId) {
-      const res4 = await this.client.post<StaffResponse>(`/schools/${this.ctx.schoolId}/staff`, {
+      const res4 = await this.client.post<StaffResponse>(`/schools/${this.ctx.schoolId}/staff`, staffBody({
+        schoolId: this.ctx.schoolId,
         staffUniqueId: generateStaffUniqueId(),
         firstName: 'Jane',
         lastSurname: 'SchoolStaff',
         role: 'counselor',
         hireDate: today(),
         email: generateEmail('jane'),
-      });
+      }));
       this.assertStatus(res4, [200, 201], '3.4 Create staff via school');
     }
 

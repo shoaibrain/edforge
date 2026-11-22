@@ -136,6 +136,69 @@ describe('identity single holders and calendar regeneration (DynamoDB Local, ACA
     expect(await prefixRows(`SCHOOL#${other}#CALENDAR#`)).toHaveLength(70);
   });
 
+  describe('parallel claims answer 2xx or 409 SINGLE_HOLDER_CONTENDED, never another error (ACAD-QA-2)', () => {
+    const N = 6;
+    const settle = async (calls: Array<() => Promise<unknown>>) => {
+      const results = await Promise.allSettled(calls.map((c) => c()));
+      for (const r of results) {
+        if (r.status === 'rejected') expect(r.reason).toMatchObject({ status: 409, response: { code: 'SINGLE_HOLDER_CONTENDED' } });
+      }
+      expect(results.some((r) => r.status === 'fulfilled')).toBe(true);
+    };
+    const expectOneHolder = async (schoolId: string, prefix: string, flag: 'isDefault' | 'isCurrent', lockKey: string) => {
+      const rows = await prefixRows(prefix);
+      expect(rows.filter((r) => r.entityType === 'SINGLE_HOLDER')).toEqual([]);
+      const holders = rows.filter((r) => r[flag] === true);
+      expect(holders).toHaveLength(1);
+      const locks = (await prefixRows(`SCHOOL#${schoolId}#HOLDER#`)).filter((r) => r.entityKey === lockKey);
+      expect(locks.map((r) => r.holderKey)).toEqual([holders[0].entityKey]);
+      return holders[0];
+    };
+
+    it('bell schedule set-default', async () => {
+      const schoolId = randomUUID();
+      await putAll(Array.from({ length: N }, (_, n) => ({
+        tenantId, entityKey: `SCHOOL#${schoolId}#BELL#${id(n)}`, entityType: 'BELLSCHEDULE', bellScheduleId: id(n), schoolId,
+        bellScheduleName: `S${n}`, classPeriods: [], isDefault: n === 0, isActive: true,
+      })));
+      const svc = new BellScheduleService(ddb);
+      await settle(Array.from({ length: N }, (_, n) => () => svc.setDefaultSchedule(schoolId, id(n), ctx)));
+      await expectOneHolder(schoolId, `SCHOOL#${schoolId}#BELL#`, 'isDefault', `SCHOOL#${schoolId}#HOLDER#BELL_DEFAULT`);
+      const listed = await svc.listBellSchedules(schoolId, ctx);
+      expect(listed.items).toHaveLength(N);
+      expect(listed.items.filter((s) => s.isDefault)).toHaveLength(1);
+    });
+
+    it('academic year set-current', async () => {
+      const schoolId = randomUUID();
+      const years = new AcademicYearsService(ddb, new AuditedWriteService(ddb), undefined as never);
+      await putAll(Array.from({ length: N }, (_, n) => ({
+        tenantId, entityKey: `SCHOOL#${schoolId}#YEAR#${id(n)}`, entityType: 'ACADEMIC_YEAR', yearId: id(n), schoolId, name: `${2020 + n}`,
+        startDate: `${2020 + n}-04-01`, endDate: `${2021 + n}-03-01`, status: 'active', isCurrent: n === 0, version: 1,
+      })));
+      await settle(Array.from({ length: N }, (_, n) => () => years.setCurrentAcademicYear(schoolId, id(n), ctx)));
+      await expectOneHolder(schoolId, `SCHOOL#${schoolId}#YEAR#`, 'isCurrent', `SCHOOL#${schoolId}#HOLDER#CURRENT_YEAR`);
+      const listed = await years.listAcademicYears(schoolId, ctx);
+      expect(listed.items).toHaveLength(N);
+      expect(listed.items.filter((y) => y.isCurrent)).toHaveLength(1);
+    });
+
+    it('calendar default', async () => {
+      const schoolId = randomUUID();
+      const yearId = randomUUID();
+      const calendars = new CalendarService(ddb);
+      await putAll(Array.from({ length: N }, (_, n) => ({
+        tenantId, entityKey: `SCHOOL#${schoolId}#CALENDAR#${id(n)}`, entityType: 'CALENDAR', calendarId: id(n), schoolId,
+        academicYearId: yearId, calendarCode: `C${n}`, calendarTypeDescriptor: 'student', isDefault: n === 0, version: 1,
+      })));
+      await settle(Array.from({ length: N }, (_, n) => () => calendars.updateCalendar(schoolId, id(n), { isDefault: true } as never, ctx)));
+      await expectOneHolder(schoolId, `SCHOOL#${schoolId}#CALENDAR#`, 'isDefault', `SCHOOL#${schoolId}#HOLDER#CALENDAR_DEFAULT#${yearId}`);
+      const listed = await calendars.listCalendars(schoolId, ctx);
+      expect(listed.items).toHaveLength(N);
+      expect(listed.items.filter((c) => c.isDefault)).toHaveLength(1);
+    });
+  });
+
   it('calendar dates: merge keeps a later-page override, and deleting a year covers all of it and spares the next (#1294)', async () => {
     const schoolId = randomUUID();
     const [yearA, yearB] = [randomUUID(), randomUUID()];

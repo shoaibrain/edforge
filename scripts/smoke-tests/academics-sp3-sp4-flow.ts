@@ -51,7 +51,7 @@
 import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
-import { emisSchoolCodeFor } from './lib/academics-contracts';
+import { emisSchoolCodeFor, escBody, gradingPeriodBody, leaBody, seaBody, staffBody } from './lib/academics-contracts';
 
 // ─────────────────────────────────────────
 // CONFIGURATION
@@ -87,7 +87,7 @@ interface TestResult {
 
 interface SchoolResponse { schoolId: string; name: string; [k: string]: unknown }
 interface AcademicYearResponse { yearId: string; schoolId: string; name: string; [k: string]: unknown }
-interface GradingPeriodResponse { periodId: string; yearId: string; name: string; [k: string]: unknown }
+interface GradingPeriodResponse { termId: string; yearId: string; name: string; [k: string]: unknown }
 interface StaffResponse { staffId: string; staffUniqueId: string; email?: string; firstName?: string; lastSurname?: string; [k: string]: unknown }
 interface StudentResponse { studentId: string; firstName: string; lastName: string; fullName?: string; studentNumber?: string; currentGradeLevel?: string; status?: string; [k: string]: unknown }
 interface CourseResponse { courseId: string; courseCode: string; courseName: string; schoolId: string; subjectArea: string; courseType: string; creditType?: string; isActive: boolean; credits: number; [k: string]: unknown }
@@ -101,10 +101,11 @@ interface BulkGradeResult { recorded: number; errors: { studentId: string; error
 interface BulkAttendanceResult { recorded?: number; created?: number; updated?: number; errors: { studentId: string; error: string }[] }
 
 // Sprint 1A — Education Organization types
-interface SeaResponse { seaId: string; name: string; stateAbbreviation?: string; [k: string]: unknown }
-interface LeaResponse { leaId: string; name: string; leaCategory?: string; seaId?: string; [k: string]: unknown }
-interface EscResponse { escId: string; name: string; seaId?: string; [k: string]: unknown }
-interface HierarchyResponse { sea?: SeaResponse; leas?: LeaResponse[]; escs?: EscResponse[]; unassignedSchools?: unknown[]; [k: string]: unknown }
+interface SeaResponse { id: string; nameOfInstitution: string; [k: string]: unknown }
+interface LeaResponse { id: string; nameOfInstitution: string; stateEducationAgencyId?: string; educationServiceCenterId?: string; [k: string]: unknown }
+interface EscResponse { id: string; nameOfInstitution: string; stateEducationAgencyId?: string; [k: string]: unknown }
+interface HierarchyNode { id: string; name: string; children: HierarchyNode[] }
+interface HierarchyResponse { sea: HierarchyNode | null; educationServiceCenters: HierarchyNode[]; unassigned: HierarchyNode[] }
 interface StaffAssignmentResponse { assignmentId: string; staffId: string; schoolId: string; role: string; isPrimary?: boolean; assignmentStatus?: string; [k: string]: unknown }
 interface EmploymentHistoryResponse { historyId: string; staffId: string; previousStatus: string; newStatus: string; effectiveDate: string; [k: string]: unknown }
 interface StaffWithUserResponse { staff: StaffResponse; userId?: string; userCreated: boolean }
@@ -141,6 +142,8 @@ interface TestContext {
 const random4 = () => Math.random().toString(36).slice(2, 6).toUpperCase();
 const ts5 = () => Date.now().toString().slice(-5);
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+/** A positive Ed-Fi numeric EdOrg id (SEA, ESC, LEA). */
+const edfiId = () => 100_000 + Math.floor(Math.random() * 900_000);
 
 function getAcademicYearDates() {
   const now = new Date();
@@ -309,10 +312,10 @@ class EdForgeSimulation {
     // Grading Periods (Semesters)
     const r3 = await this.api.post<GradingPeriodResponse>(
       `/schools/${this.ctx.schoolId}/academic-years/${this.ctx.academicYearId}/grading-periods`,
-      { name: 'Fall Semester', periodType: 'semester', startDate: yd.sem1Start, endDate: yd.sem1End, sequence: 1 },
+      gradingPeriodBody({ name: 'Fall Semester', termType: 'semester', startDate: yd.sem1Start, endDate: yd.sem1End, sequence: 1 }),
     );
     if (r3.status >= 200 && r3.status < 300 && r3.data) {
-      this.ctx.term1Id = r3.data.periodId;
+      this.ctx.term1Id = r3.data.termId;
       this.rec('0.3 Create Fall Semester grading period', 'PASS', r3.duration);
     } else {
       this.rec('0.3 Create Fall Semester grading period', 'SKIP', r3.duration, `Status: ${r3.status} — grading periods may not be implemented yet`);
@@ -320,10 +323,10 @@ class EdForgeSimulation {
 
     const r4 = await this.api.post<GradingPeriodResponse>(
       `/schools/${this.ctx.schoolId}/academic-years/${this.ctx.academicYearId}/grading-periods`,
-      { name: 'Spring Semester', periodType: 'semester', startDate: yd.sem2Start, endDate: yd.sem2End, sequence: 2 },
+      gradingPeriodBody({ name: 'Spring Semester', termType: 'semester', startDate: yd.sem2Start, endDate: yd.sem2End, sequence: 2 }),
     );
     if (r4.status >= 200 && r4.status < 300 && r4.data) {
-      this.ctx.term2Id = r4.data.periodId;
+      this.ctx.term2Id = r4.data.termId;
       this.rec('0.4 Create Spring Semester grading period', 'PASS', r4.duration);
     } else {
       this.rec('0.4 Create Spring Semester grading period', 'SKIP', r4.duration, `Status: ${r4.status}`);
@@ -354,24 +357,25 @@ class EdForgeSimulation {
     console.log('\n\x1b[36m═══ Module 1: Staff Onboarding (5 Teachers) ═══\x1b[0m');
 
     const teachers = [
-      { firstName: 'Margaret', lastSurname: 'Sullivan', dept: 'Mathematics', role: 'Teacher' },
-      { firstName: 'David',    lastSurname: 'Chen',     dept: 'Social Studies', role: 'Teacher' },
-      { firstName: 'Rebecca',  lastSurname: 'Torres',   dept: 'Science', role: 'Teacher' },
-      { firstName: 'James',    lastSurname: 'Okafor',   dept: 'English', role: 'Teacher' },
-      { firstName: 'Linda',    lastSurname: 'Kowalski', dept: 'Arts & CTE', role: 'Teacher' },
+      { firstName: 'Margaret', lastSurname: 'Sullivan', dept: 'Mathematics', role: 'teacher' as const },
+      { firstName: 'David',    lastSurname: 'Chen',     dept: 'Social Studies', role: 'teacher' as const },
+      { firstName: 'Rebecca',  lastSurname: 'Torres',   dept: 'Science', role: 'teacher' as const },
+      { firstName: 'James',    lastSurname: 'Okafor',   dept: 'English', role: 'teacher' as const },
+      { firstName: 'Linda',    lastSurname: 'Kowalski', dept: 'Arts & CTE', role: 'teacher' as const },
     ];
 
     for (let i = 0; i < teachers.length; i++) {
       const t = teachers[i];
       const email = `${slug(t.firstName)}.${slug(t.lastSurname)}-${ts5()}@westfield.edu`;
-      const r = await this.api.post<StaffResponse>('/staff', {
+      const r = await this.api.post<StaffResponse>('/staff', staffBody({
+        schoolId: this.ctx.schoolId,
         staffUniqueId: `STF-${ts5()}-${random4()}`,
         firstName: t.firstName,
         lastSurname: t.lastSurname,
         email,
-        employmentStatus: 'active',
-        schoolAssignments: [{ schoolId: this.ctx.schoolId, isPrimary: true, role: t.role, department: t.dept }],
-      });
+        role: t.role,
+        title: `${t.dept} teacher`,
+      }));
       if (this.ok(`1.${i + 1} Hire ${t.firstName} ${t.lastSurname} (${t.dept})`, r, [200, 201]) && r.data) {
         this.ctx.staff.push({ id: r.data.staffId, firstName: t.firstName, lastSurname: t.lastSurname, department: t.dept, email });
       }
@@ -1429,131 +1433,128 @@ class EdForgeSimulation {
     this.mod = 'EdOrg';
     console.log('\n\x1b[36m═══ Module 11: Education Organization Hierarchy (Sprint 1A) ═══\x1b[0m');
 
+    // The service enforces the Ed-Fi hierarchy: an ESC names its SEA, and an
+    // LEA names its SEA and the ESC that serves it, each by internal id, so
+    // the steps run SEA → ESC → LEA.
+    const seaName = 'State Department of Education';
+
     // 11.1 Create / update SEA (PUT is idempotent)
-    const r1 = await this.api.request<SeaResponse>(
-      'PUT',
-      '/education-organizations/sea',
-      {
-        name: 'State Department of Education',
-        stateAbbreviation: 'TX',
-        operationalStatus: 'Active',
-        websiteUrl: 'https://tea.texas.gov',
-      },
-    );
+    const r1 = await this.api.request<SeaResponse>('PUT', '/education-organizations/sea',
+      seaBody({ stateEducationAgencyId: edfiId(), nameOfInstitution: seaName, webSite: 'https://tea.texas.gov' }));
     if (this.ok('11.1 Create/update SEA (PUT idempotent)', r1, [200, 201]) && r1.data) {
-      this.ctx.seaId = r1.data.seaId;
+      this.ctx.seaId = r1.data.id;
     }
 
     // 11.2 Get SEA
     const r2 = await this.api.get<SeaResponse>('/education-organizations/sea');
     if (this.ok('11.2 Get SEA', r2, 200) && r2.data) {
-      const nameOk = r2.data.name === 'State Department of Education';
+      const nameOk = r2.data.nameOfInstitution === seaName;
       this.rec('11.2a SEA name matches', nameOk ? 'PASS' : 'FAIL', 0,
-        nameOk ? undefined : `Expected 'State Department of Education', got '${r2.data.name}'`);
+        nameOk ? undefined : `Expected '${seaName}', got '${r2.data.nameOfInstitution}'`);
     }
 
     // 11.3 PUT SEA again (idempotency — should update, not duplicate)
-    const r3 = await this.api.request<SeaResponse>(
-      'PUT',
-      '/education-organizations/sea',
-      {
-        name: 'State Department of Education',
-        stateAbbreviation: 'TX',
-        operationalStatus: 'Active',
-        websiteUrl: 'https://tea.texas.gov',
-        ncesIdentificationNumber: 'SEA-0001',
-      },
-    );
-    this.ok('11.3 SEA PUT idempotency (update, not duplicate)', r3, [200, 201]);
-
-    // 11.4 Create LEA #1 (independent school district)
-    const r4 = await this.api.post<LeaResponse>('/education-organizations/leas', {
-      name: 'Allen Independent School District',
-      leaCategory: 'Independent',
-      operationalStatus: 'Active',
-      seaId: this.ctx.seaId,
-      ncesIdentificationNumber: `LEA-${ts5()}`,
-    });
-    if (this.ok('11.4 Create LEA — Allen ISD', r4, [200, 201]) && r4.data) {
-      this.ctx.leaIds.push(r4.data.leaId);
+    const r3 = await this.api.request<SeaResponse>('PUT', '/education-organizations/sea',
+      seaBody({ stateEducationAgencyId: edfiId(), nameOfInstitution: seaName, webSite: 'https://tea.texas.gov' }));
+    if (this.ok('11.3 SEA PUT idempotency (update, not duplicate)', r3, [200, 201]) && r3.data) {
+      this.rec('11.3a Second PUT updates the same SEA', r3.data.id === this.ctx.seaId ? 'PASS' : 'FAIL', 0);
     }
 
-    // 11.5 Create LEA #2 (charter)
-    const r5 = await this.api.post<LeaResponse>('/education-organizations/leas', {
-      name: 'Harmony Science Academy',
-      leaCategory: 'Charter',
-      operationalStatus: 'Active',
-      seaId: this.ctx.seaId,
-    });
-    if (this.ok('11.5 Create LEA — Harmony (Charter)', r5, [200, 201]) && r5.data) {
-      this.ctx.leaIds.push(r5.data.leaId);
+    // 11.4 Create ESC under the SEA
+    if (this.ctx.seaId) {
+      const r4 = await this.api.post<EscResponse>('/education-organizations/escs',
+        escBody({ educationServiceCenterId: edfiId(), nameOfInstitution: 'Region 10 Education Service Center', stateEducationAgencyId: this.ctx.seaId }));
+      if (this.ok('11.4 Create ESC — Region 10', r4, [200, 201]) && r4.data) {
+        this.ctx.escIds.push(r4.data.id);
+      }
+    } else {
+      this.rec('11.4 Create ESC — Region 10', 'SKIP', 0, 'No SEA');
     }
 
-    // 11.6 Get LEA by ID
+    // 11.5 List ESCs
+    const r5 = await this.api.get<ListResponse<EscResponse>>('/education-organizations/escs');
+    if (r5.status === 200 && r5.data) {
+      const count = r5.data.items?.length || 0;
+      this.rec(`11.5 List ESCs (found ${count})`, count >= 1 ? 'PASS' : 'FAIL', r5.duration);
+    } else {
+      this.rec('11.5 List ESCs', 'SKIP', r5.duration, `Status: ${r5.status}`);
+    }
+
+    // 11.6 / 11.7 Create two LEAs under the SEA, served by the ESC
+    const escId = this.ctx.escIds[0];
+    const leas = [
+      { label: '11.6 Create LEA — Allen ISD', nameOfInstitution: 'Allen Independent School District', leaCategoryDescriptor: 'Independent' as const },
+      { label: '11.7 Create LEA — Harmony (Charter)', nameOfInstitution: 'Harmony Science Academy', leaCategoryDescriptor: 'CharterLEA' as const },
+    ];
+    for (const lea of leas) {
+      if (!this.ctx.seaId || !escId) {
+        this.rec(lea.label, 'SKIP', 0, 'No SEA or ESC');
+        continue;
+      }
+      const r = await this.api.post<LeaResponse>('/education-organizations/leas', leaBody({
+        localEducationAgencyId: edfiId(),
+        nameOfInstitution: lea.nameOfInstitution,
+        leaCategoryDescriptor: lea.leaCategoryDescriptor,
+        stateEducationAgencyId: this.ctx.seaId,
+        educationServiceCenterId: escId,
+      }));
+      if (this.ok(lea.label, r, [200, 201]) && r.data) {
+        this.ctx.leaIds.push(r.data.id);
+      }
+    }
+
+    // 11.8 Get LEA by ID: it keeps its SEA and ESC
     if (this.ctx.leaIds.length > 0) {
-      const r6 = await this.api.get<LeaResponse>(`/education-organizations/leas/${this.ctx.leaIds[0]}`);
-      this.ok('11.6 Get LEA by ID', r6, 200);
+      const r8 = await this.api.get<LeaResponse>(`/education-organizations/leas/${this.ctx.leaIds[0]}`);
+      if (this.ok('11.8 Get LEA by ID', r8, 200) && r8.data) {
+        const linked = r8.data.stateEducationAgencyId === this.ctx.seaId && r8.data.educationServiceCenterId === escId;
+        this.rec('11.8a LEA references its SEA and ESC', linked ? 'PASS' : 'FAIL', 0);
+      }
     }
 
-    // 11.7 List LEAs
-    const r7 = await this.api.get<ListResponse<LeaResponse>>('/education-organizations/leas');
-    if (r7.status === 200 && r7.data) {
-      const count = r7.data.items?.length || 0;
-      this.rec(`11.7 List LEAs (found ${count})`, count >= 2 ? 'PASS' : 'FAIL', r7.duration,
+    // 11.9 List LEAs
+    const r9 = await this.api.get<ListResponse<LeaResponse>>('/education-organizations/leas');
+    if (r9.status === 200 && r9.data) {
+      const count = r9.data.items?.length || 0;
+      this.rec(`11.9 List LEAs (found ${count})`, count >= 2 ? 'PASS' : 'FAIL', r9.duration,
         count < 2 ? `Expected ≥2, got ${count}` : undefined);
     } else {
-      this.rec('11.7 List LEAs', 'SKIP', r7.duration, `Status: ${r7.status}`);
+      this.rec('11.9 List LEAs', 'SKIP', r9.duration, `Status: ${r9.status}`);
     }
 
-    // 11.8 Update LEA (PATCH)
+    // 11.10 Update LEA (PATCH)
     if (this.ctx.leaIds.length > 0) {
-      const r8 = await this.api.patch<LeaResponse>(
+      const r10 = await this.api.patch<LeaResponse>(
         `/education-organizations/leas/${this.ctx.leaIds[0]}`,
-        { websiteUrl: 'https://allenisd.org' },
+        { webSite: 'https://allenisd.org' },
       );
-      this.ok('11.8 Update LEA (add website)', r8, 200);
+      this.ok('11.10 Update LEA (add website)', r10, 200);
     }
 
-    // 11.9 Create ESC
-    const r9 = await this.api.post<EscResponse>('/education-organizations/escs', {
-      name: 'Region 10 Education Service Center',
-      operationalStatus: 'Active',
-      seaId: this.ctx.seaId,
-    });
-    if (this.ok('11.9 Create ESC — Region 10', r9, [200, 201]) && r9.data) {
-      this.ctx.escIds.push(r9.data.escId);
-    }
-
-    // 11.10 List ESCs
-    const r10 = await this.api.get<ListResponse<EscResponse>>('/education-organizations/escs');
-    if (r10.status === 200 && r10.data) {
-      const count = r10.data.items?.length || 0;
-      this.rec(`11.10 List ESCs (found ${count})`, count >= 1 ? 'PASS' : 'FAIL', r10.duration);
-    } else {
-      this.rec('11.10 List ESCs', 'SKIP', r10.duration, `Status: ${r10.status}`);
-    }
-
-    // 11.11 Get full hierarchy
+    // 11.11 Get full hierarchy: LEAs under the SEA, ESCs beside them
     const r11 = await this.api.get<HierarchyResponse>('/education-organizations/hierarchy');
     if (r11.status === 200 && r11.data) {
       this.rec('11.11 Get organization hierarchy tree', 'PASS', r11.duration);
-      const hasSea = !!r11.data.sea;
-      const leaCount = r11.data.leas?.length || 0;
-      const escCount = r11.data.escs?.length || 0;
-      console.log(`    \x1b[90m↳ SEA: ${hasSea ? r11.data.sea?.name : 'none'}, LEAs: ${leaCount}, ESCs: ${escCount}\x1b[0m`);
-      // Validate structure
-      this.rec('11.11a Hierarchy contains SEA', hasSea ? 'PASS' : 'FAIL', 0);
-      this.rec(`11.11b Hierarchy contains ≥2 LEAs`, leaCount >= 2 ? 'PASS' : 'FAIL', 0,
-        leaCount < 2 ? `Found ${leaCount}` : undefined);
+      const sea = r11.data.sea;
+      const leaNodes = sea?.children ?? [];
+      const escNodes = r11.data.educationServiceCenters ?? [];
+      console.log(`    \x1b[90m↳ SEA: ${sea ? sea.name : 'none'}, LEAs: ${leaNodes.length}, ESCs: ${escNodes.length}\x1b[0m`);
+      this.rec('11.11a Hierarchy contains SEA', sea?.id === this.ctx.seaId ? 'PASS' : 'FAIL', 0);
+      const leasListed = this.ctx.leaIds.every((id) => leaNodes.some((n) => n.id === id));
+      this.rec('11.11b Hierarchy lists the new LEAs under the SEA', leasListed && this.ctx.leaIds.length >= 2 ? 'PASS' : 'FAIL', 0,
+        leasListed ? undefined : `Found ${leaNodes.length} LEA nodes`);
+      this.rec('11.11c Hierarchy lists the ESC', escId && escNodes.some((n) => n.id === escId) ? 'PASS' : 'FAIL', 0);
     } else {
       this.rec('11.11 Get organization hierarchy', 'SKIP', r11.duration, `Status: ${r11.status}`);
     }
 
     // 11.12 Validation: Create LEA without required name (should reject)
     const rBad = await this.api.post<unknown>('/education-organizations/leas', {
-      leaCategory: 'Independent',
+      localEducationAgencyId: edfiId(),
+      leaCategoryDescriptor: 'Independent',
+      categories: [{ educationOrganizationCategoryDescriptor: 'uri://ed-fi.org/EducationOrganizationCategoryDescriptor#Local Education Agency' }],
     });
-    this.ok('11.12 Reject LEA without name (Zod validation)', rBad, [400, 422]);
+    this.ok('11.12 Reject LEA without nameOfInstitution (Zod validation)', rBad, [400, 422]);
 
     // 11.13 Get non-existent LEA (should 404)
     const rNotFound = await this.api.get<unknown>('/education-organizations/leas/00000000-0000-0000-0000-000000000000');
@@ -1583,7 +1584,7 @@ class EdForgeSimulation {
       `/staff/${teacher.id}/assignments`,
       {
         schoolId: this.ctx.schoolId,
-        role: 'Teacher',
+        role: 'teacher',
         department: teacher.department,
         isPrimary: true,
         beginDate: todayIso(),
@@ -1637,7 +1638,7 @@ class EdForgeSimulation {
         `/staff/${t2.id}/assignments`,
         {
           schoolId: this.ctx.schoolId,
-          role: 'Teacher',
+          role: 'teacher',
           department: t2.department,
           isPrimary: true,
           beginDate: todayIso(),
@@ -1654,7 +1655,7 @@ class EdForgeSimulation {
         `/staff/${teacher.id}/assignments`,
         {
           schoolId: this.ctx.schoolId,
-          role: 'Teacher',
+          role: 'teacher',
           department: teacher.department,
           isPrimary: false,
           beginDate: todayIso(),
