@@ -5,7 +5,8 @@
  *   - Happy path: chunked transactWrite produces the right ops mix
  *     (Update AY1 + Put AY2 provisional for promoted decisions)
  *   - retained → only Update AY1, no AY2 row created
- *   - graduated/withdrawn → AY1 status transitions, no AY2 row
+ *   - graduated/withdrawn/transferred_out → the shared exit transition + audit row, no AY2 row
+ *   - a decision on an association that has ended → per-row failure
  *   - Source-enrollment-not-found → row appears in failures, NOT in chunk
  *   - Chunk failure rolls back chunk only; failures list populated
  */
@@ -14,6 +15,8 @@ import { describe, expect, it, jest } from '@jest/globals';
 import { BadRequestException } from '@nestjs/common';
 import { PromotionCommitService } from './promotion-commit.service';
 import type { Enrollment } from '../common/entities/enrollment.entity';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
+import type { PromotionDecision } from '@aibrains/shared-types';
 
 type AnyArgs = unknown[];
 
@@ -63,15 +66,13 @@ function makeService(opts: { pre: Enrollment[] } = { pre: [] }) {
   const ddb = {
     getClient: jest.fn<(...args: AnyArgs) => Promise<unknown>>().mockResolvedValue({}),
     getTableName: jest.fn<() => string>().mockReturnValue('edforge-academics-test'),
+    // The year's associations from GSI1, then each one by key.
     queryGSI: jest
       .fn<(...args: AnyArgs) => Promise<{ items: Enrollment[]; hasMore: boolean }>>()
-      .mockImplementation(async (...args: AnyArgs) => {
-        // findEnrollmentById uses GSI1 begins_with + filter on enrollmentId
-        const filterValues = args[6] as Record<string, unknown> | undefined;
-        const enrollmentId = filterValues?.[':enrollmentId'];
-        const match = opts.pre.find((e) => e.enrollmentId === enrollmentId);
-        return { items: match ? [match] : [], hasMore: false };
-      }),
+      .mockImplementation(async () => ({ items: opts.pre, hasMore: false })),
+    getItem: jest
+      .fn<(...args: AnyArgs) => Promise<Enrollment | null>>()
+      .mockImplementation(async (...args: AnyArgs) => opts.pre.find((e) => e.entityKey === args[2]) ?? null),
     transactWrite: jest
       .fn<(...args: AnyArgs) => Promise<void>>()
       .mockResolvedValue(undefined),
@@ -82,7 +83,7 @@ function makeService(opts: { pre: Enrollment[] } = { pre: [] }) {
       .mockResolvedValue(undefined),
   };
   return {
-    service: new PromotionCommitService(ddb as never, events as never),
+    service: new PromotionCommitService(ddb as never, events as never, new AcademicAuditService(ddb as never)),
     ddb,
     events,
   };
@@ -175,7 +176,7 @@ describe('commit — terminal decisions', () => {
     expect(ops).toHaveLength(1); // only the Update; no AY2 Put
   });
 
-  it('graduated → Update AY1 with status=graduated', async () => {
+  it('graduated → the shared exit transition on AY1, with its audit row', async () => {
     const ay1 = makeAy1Enrollment();
     const { service, ddb } = makeService({ pre: [ay1] });
 
@@ -188,13 +189,20 @@ describe('commit — terminal decisions', () => {
     );
 
     const ops = ddb.transactWrite.mock.calls[0][1] as Array<{
-      Update: { ExpressionAttributeValues: Record<string, unknown> };
+      Update?: { UpdateExpression: string; ConditionExpression: string; ExpressionAttributeValues: Record<string, unknown> };
+      Put?: { Item: Record<string, unknown> };
     }>;
-    expect(ops).toHaveLength(1);
-    expect(ops[0]!.Update.ExpressionAttributeValues[':newStatus']).toBe('graduated');
+    // The shared exit transition plus its audit row, no AY2 Put.
+    expect(ops).toHaveLength(2);
+    const exit = ops[0]!.Update!;
+    expect(exit.ConditionExpression).toBe('attribute_not_exists(promotionDecision) AND #status = :current AND #version = :expectedVersion');
+    expect(exit.UpdateExpression).toContain('exitWithdrawDate = :exitWithdrawDate');
+    expect(exit.UpdateExpression).toContain('promotionDecision = :decision');
+    expect(exit.ExpressionAttributeValues).toMatchObject({ ':status': 'graduated', ':current': 'enrolled', ':decision': 'graduated', ':exitWithdrawTypeDescriptor': 'Graduated', ':expectedVersion': 1 });
+    expect(ops[1]!.Put!.Item).toMatchObject({ action: 'STUDENT_GRADUATED' });
   });
 
-  it('transferred_out → Update AY1 with status=transferred', async () => {
+  it('transferred_out → the shared exit transition with status=transferred', async () => {
     const ay1 = makeAy1Enrollment();
     const { service, ddb } = makeService({ pre: [ay1] });
 
@@ -208,7 +216,7 @@ describe('commit — terminal decisions', () => {
     const ops = ddb.transactWrite.mock.calls[0][1] as Array<{
       Update: { ExpressionAttributeValues: Record<string, unknown> };
     }>;
-    expect(ops[0]!.Update.ExpressionAttributeValues[':newStatus']).toBe('transferred');
+    expect(ops[0]!.Update.ExpressionAttributeValues).toMatchObject({ ':status': 'transferred', ':exitWithdrawTypeDescriptor': 'Transferred' });
   });
 });
 
@@ -266,5 +274,70 @@ describe('commit — chunk failure', () => {
     expect(result.chunksSucceeded).toBe(0);
     expect(result.failures).toHaveLength(2);
     expect(result.failures!.map((f) => f.enrollmentId).sort()).toEqual(['e1', 'e2']);
+  });
+
+  it('a cancelled chunk refuses only the decisions whose rows changed, and commits the rest', async () => {
+    const pre = ['1', '2', '3'].map((n) => makeAy1Enrollment({ enrollmentId: `e${n}`, studentId: `s${n}`, entityKey: `ENROLLMENT#${SCHOOL}#${FROM_AY}#s${n}` }));
+    const { service, ddb } = makeService({ pre });
+    ddb.transactWrite.mockRejectedValueOnce(Object.assign(new Error('cancelled'), {
+      name: 'TransactionCanceledException',
+      // e1's update, e2's exit, e2's audit row: e2's association changed.
+      CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }, { Code: 'None' }, { Code: 'None' }],
+    }));
+    const result = await service.commit(SCHOOL, FROM_AY, TARGET_AY, {
+      decisions: [{ enrollmentId: 'e1', decision: 'retained' }, { enrollmentId: 'e2', decision: 'graduated' }, { enrollmentId: 'e3', decision: 'retained' }],
+    }, CTX);
+    expect(result.committedCount).toBe(2);
+    expect(result.failures).toEqual([{ enrollmentId: 'e2', reason: expect.stringContaining('changed meanwhile') }]);
+    const retried = ddb.transactWrite.mock.calls[1][1] as Array<{ Update?: { Key: { entityKey: string } } }>;
+    expect(retried.map((o) => o.Update?.Key.entityKey)).toEqual([pre[0]!.entityKey, pre[2]!.entityKey]);
+  });
+
+  it('chunks stay within 100 transaction items, counting each decision\'s AY2 Put', async () => {
+    const pre = Array.from({ length: 60 }, (_, i) => makeAy1Enrollment({ enrollmentId: `e${i}`, studentId: `s${i}`, entityKey: `ENROLLMENT#${SCHOOL}#${FROM_AY}#s${i}` }));
+    const { service, ddb } = makeService({ pre });
+    const result = await service.commit(SCHOOL, FROM_AY, TARGET_AY, {
+      decisions: pre.map((e) => ({ enrollmentId: e.enrollmentId, decision: 'promoted' as const, targetGradeLevel: '8' })),
+    }, CTX);
+    expect(result).toMatchObject({ committedCount: 60, chunksTotal: 2, chunksSucceeded: 2 });
+    expect(ddb.transactWrite.mock.calls.map((c) => (c[1] as unknown[]).length)).toEqual([100, 20]);
+  });
+});
+
+// ============================================
+// A decision on an association that has ended (independent review P1)
+// ============================================
+
+describe('commit — only an association that has not ended takes a decision', () => {
+  it.each<[Enrollment['status'], PromotionDecision]>([
+    ['withdrawn', 'graduated'], ['graduated', 'withdrawn'], ['transferred', 'transferred_out'],
+    ['withdrawn', 'promoted'], ['transferred', 'conditional'], ['graduated', 'retained'],
+    ['pending', 'graduated'],
+  ])('a %s association refuses %s as a per-row failure; the other rows commit', async (status, decision) => {
+    const left = makeAy1Enrollment({ enrollmentId: 'e-left', studentId: 's-left', entityKey: `ENROLLMENT#${SCHOOL}#${FROM_AY}#s-left`, status });
+    const staying = makeAy1Enrollment({ enrollmentId: 'e-stay', studentId: 's-stay', entityKey: `ENROLLMENT#${SCHOOL}#${FROM_AY}#s-stay` });
+    const { service, ddb } = makeService({ pre: [left, staying] });
+    const result = await service.commit(SCHOOL, FROM_AY, TARGET_AY, {
+      decisions: [
+        { enrollmentId: 'e-left', decision, ...(decision === 'promoted' || decision === 'conditional' ? { targetGradeLevel: '8' } : {}) },
+        { enrollmentId: 'e-stay', decision: 'retained' },
+      ],
+    }, CTX);
+    expect(result.committedCount).toBe(1);
+    expect(result.failures).toEqual([{ enrollmentId: 'e-left', reason: expect.stringContaining(`the enrollment is ${status}`) }]);
+    const ops = ddb.transactWrite.mock.calls[0][1] as Array<{ Update?: { Key: { entityKey: string } }; Put?: unknown }>;
+    expect(ops).toHaveLength(1);
+    expect(ops[0]!.Update!.Key.entityKey).toBe(staying.entityKey);
+  });
+
+  it('reads the association by key, consistently, not the GSI copy', async () => {
+    const ay1 = makeAy1Enrollment();
+    const { service, ddb } = makeService({ pre: [ay1] });
+    ddb.queryGSI.mockResolvedValueOnce({ items: [{ ...ay1, status: 'enrolled', version: 0 }], hasMore: false });
+    ddb.getItem.mockResolvedValueOnce({ ...ay1, status: 'withdrawn', version: 2 });
+    const result = await service.commit(SCHOOL, FROM_AY, TARGET_AY, { decisions: [{ enrollmentId: ay1.enrollmentId, decision: 'graduated' }] }, CTX);
+    expect(ddb.getItem).toHaveBeenCalledWith({}, TENANT, ay1.entityKey, true);
+    expect(result.failures).toEqual([{ enrollmentId: ay1.enrollmentId, reason: 'the enrollment is withdrawn; it cannot become graduated' }]);
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
   });
 });

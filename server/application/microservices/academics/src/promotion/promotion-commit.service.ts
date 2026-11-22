@@ -2,9 +2,11 @@
  * PromotionCommitService — Sprint D.2.6
  *
  * Atomically commits operator-reviewed promotion decisions. Chunked at
- * 100 ops per `TransactWriteItems` (DDB hard limit). Per-chunk audit +
- * event; failures surface per-decision so the operator can investigate
- * which rows failed and retry them.
+ * 100 items per `TransactWriteItems` (DDB hard limit), counting each
+ * decision's writes and audit rows. Per-chunk event; failures surface
+ * per-decision so the operator can investigate which rows failed and retry
+ * them. A decision the association's status cannot take (an exit of a
+ * student who has already left, or a promotion of one) is refused up front.
  *
  * **What each decision writes:**
  *
@@ -13,9 +15,9 @@
  * | promoted         | promotionDecision='promoted'| YES — provisional row created with priorEnrollmentId |
  * | conditional      | promotionDecision='conditional' | YES — same as promoted (V1 treats them operationally identical per d2-sprint-plan §8 #7) |
  * | retained         | promotionDecision='retained'| no AY2 row (operator may manually re-enroll in AY1 grade later) |
- * | graduated        | promotionDecision='graduated', status='graduated' | no AY2 row |
- * | withdrawn        | promotionDecision='withdrawn', status='withdrawn' | no AY2 row |
- * | transferred_out  | promotionDecision='transferred_out', status='transferred' | no AY2 row |
+ * | graduated        | the shared exit (ACAD-QA-1): status='graduated', exitWithdrawDate, exitWithdrawTypeDescriptor, endDate, promotionDecision, audit row | no AY2 row |
+ * | withdrawn        | the shared exit: status='withdrawn', as above | no AY2 row |
+ * | transferred_out  | the shared exit: status='transferred', as above | no AY2 row |
  *
  * **Write-once enforcement (D.2.7 AC):** the Update on AY1 enrollments
  * is guarded by `attribute_not_exists(promotionDecision)` so a second
@@ -26,19 +28,22 @@
  * (`createEnrollmentEntity`) auto-populates `gsi10pk`/`gsi10sk` when
  * `priorEnrollmentId` is set. No explicit GSI write needed here.
  *
- * **Atomicity:** Per chunk, all ops succeed together or all roll back.
- * Chunks are independent — chunk N+1 still runs if chunk N succeeded
- * (the operator only retries the failed chunk's enrollmentIds).
+ * **Atomicity:** Per chunk, all ops succeed together or all roll back. A
+ * cancelled chunk is sent again without the decisions whose rows changed
+ * meanwhile, which are reported as failures. Chunks are independent — chunk
+ * N+1 still runs if chunk N failed (the operator retries the failed
+ * enrollmentIds).
  *
  * @see docs/pilot-greenlight/d2-sprint-plan.md §4 D.2.6
  */
 
-import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
-import { flag, recordCoreMetric, versionGuard } from '@app/common-utils';
+import { flag, recordCoreMetric, versionGuard, type AcademicAuditEvent } from '@app/common-utils';
 import { accessExpiryItem } from '../students/portal-access-lifecycle';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 import {
   EntityKeyBuilder,
   RequestContext,
@@ -47,24 +52,56 @@ import {
   Enrollment,
   createEnrollmentEntity,
 } from '../common/entities/enrollment.entity';
+import { getAllowedTransitions, isValidTransition } from '../common/utils/enrollment-state-machine';
+import { readYearEnrollments } from '../enrollment/enrollment-counts';
+import { exitAssociation, exitAuditEvent, type AssociationExit } from '../enrollment/exit-association';
+import { checkedExitType } from '../enrollment/exit-reasons';
 import type {
   PromotionCommitRequestDto,
   PromotionCommitResponseDto,
   PromotionCommitDecisionDto,
   PromotionDecision,
 } from '@aibrains/shared-types';
+import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 
-const CHUNK_SIZE = 100; // DDB TransactWriteItems hard limit
+type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
+
+/** DynamoDB's TransactWriteItems limit: the decisions' writes plus their audit rows. */
+const MAX_TRANSACTION_ITEMS = 100;
 const COHORT_CAP = 500;
+/** Transactions per chunk: the first, plus a retry after each one that refused some rows. */
+const CHUNK_ATTEMPTS = 3;
 
-interface ChunkResult {
-  ok: boolean;
-  reason?: string;
-}
+/** The exits a promotion decision makes: the shared transition, with its descriptor and audit action. */
+const EXITS: Partial<Record<PromotionDecision, { status: AssociationExit['status']; exitType: string; action: string }>> = {
+  graduated: { status: 'graduated', exitType: 'Graduated', action: 'STUDENT_GRADUATED' },
+  withdrawn: { status: 'withdrawn', exitType: 'Other', action: 'STUDENT_WITHDRAWN' },
+  transferred_out: { status: 'transferred', exitType: 'Transferred', action: 'STUDENT_TRANSFERRED_OUT' },
+};
+
+const CHANGED = 'the enrollment changed meanwhile or already has a decision; reload and retry';
 
 interface CommitFailure {
   enrollmentId: string;
   reason: string;
+}
+
+/** One decision's writes; a chunk commits whole decisions, never part of one. */
+interface PlannedDecision {
+  decision: PromotionCommitDecisionDto;
+  items: TransactItem[];
+  events: AcademicAuditEvent[];
+}
+
+/**
+ * Why a decision cannot apply to the association as read, or undefined. An
+ * exit is the state machine's transition; promoted, conditional and retained
+ * need an association that has not ended.
+ */
+export function decisionRefusal(status: Enrollment['status'], decision: PromotionDecision): string | undefined {
+  const exit = EXITS[decision];
+  if (exit) return isValidTransition(status, exit.status) ? undefined : `the enrollment is ${status}; it cannot become ${exit.status}`;
+  return getAllowedTransitions(status).length > 0 ? undefined : `the enrollment is ${status}; a ${decision} decision needs an enrollment that has not ended`;
 }
 
 @Injectable()
@@ -74,6 +111,7 @@ export class PromotionCommitService {
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly eventsService: AcademicsEventsService,
+    private readonly audit: AcademicAuditService,
   ) {}
 
   /**
@@ -104,76 +142,62 @@ export class PromotionCommitService {
     }
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const failures: CommitFailure[] = [];
 
-    // Pre-fetch every source AY1 enrollment so we can populate the new
-    // AY2 provisional row's studentId, sectionId, etc. without a second
-    // GetItem inside the transaction. Misses surface as per-decision
-    // failures.
+    // GSI1 finds each decision's student; the association itself is read by
+    // key, consistently, so its guard holds the state it has now.
+    const studentOf = new Map(
+      (await readYearEnrollments(this.dynamoDBClient, client, context.tenantId, schoolId, fromAyId)).map((e) => [e.enrollmentId, e.studentId]),
+    );
     const prereadByEnrollmentId = new Map<string, Enrollment>();
-    const preReadFailures: CommitFailure[] = [];
     for (const decision of body.decisions) {
-      const existing = await this.findEnrollmentById(
-        client,
-        context.tenantId,
-        schoolId,
-        fromAyId,
-        decision.enrollmentId,
-      );
-      if (existing) {
-        prereadByEnrollmentId.set(decision.enrollmentId, existing);
-      } else {
-        preReadFailures.push({
-          enrollmentId: decision.enrollmentId,
-          reason: 'source AY1 enrollment not found',
-        });
+      const studentId = studentOf.get(decision.enrollmentId);
+      const existing = studentId
+        ? await this.dynamoDBClient.getItem<Enrollment>(client, context.tenantId, EntityKeyBuilder.enrollment(schoolId, fromAyId, studentId), true)
+        : null;
+      if (!existing || existing.enrollmentId !== decision.enrollmentId) {
+        failures.push({ enrollmentId: decision.enrollmentId, reason: 'source AY1 enrollment not found' });
+        continue;
       }
+      const refusal = decisionRefusal(existing.status, decision.decision);
+      if (refusal) {
+        failures.push({ enrollmentId: decision.enrollmentId, reason: refusal });
+        continue;
+      }
+      prereadByEnrollmentId.set(decision.enrollmentId, existing);
     }
 
-    // Chunk + TransactWrite + collect failures.
+    const exitTypes = new Map<PromotionDecision, string>();
+    for (const [decision, exit] of Object.entries(EXITS) as Array<[PromotionDecision, NonNullable<(typeof EXITS)[PromotionDecision]>]>) {
+      exitTypes.set(decision, await checkedExitType('promotion.commit', undefined, exit.exitType, context.tenantId));
+    }
+    const planned = body.decisions
+      .filter((d) => prereadByEnrollmentId.has(d.enrollmentId))
+      .map((d) => this.plan(d, prereadByEnrollmentId.get(d.enrollmentId)!, schoolId, fromAyId, targetAyId, exitTypes, context));
+
+    const chunks: PlannedDecision[][] = [];
+    for (const p of planned) {
+      const last = chunks[chunks.length - 1];
+      const size = (c: PlannedDecision[]) => c.reduce((n, q) => n + q.items.length + q.events.length, 0);
+      if (last && size(last) + p.items.length + p.events.length <= MAX_TRANSACTION_ITEMS) last.push(p);
+      else chunks.push([p]);
+    }
+
     let committedCount = 0;
     let chunksSucceeded = 0;
-    const allFailures: CommitFailure[] = [...preReadFailures];
-
-    const validDecisions = body.decisions.filter(
-      (d) => prereadByEnrollmentId.has(d.enrollmentId),
-    );
-    const chunksTotal = Math.ceil(validDecisions.length / CHUNK_SIZE);
-
-    for (let i = 0; i < validDecisions.length; i += CHUNK_SIZE) {
-      const chunk = validDecisions.slice(i, i + CHUNK_SIZE);
-      const chunkIndex = i / CHUNK_SIZE;
-      const result = await this.writeChunk(
-        client,
-        chunk,
-        prereadByEnrollmentId,
-        schoolId,
-        fromAyId,
-        targetAyId,
-        context,
+    for (const [chunkIndex, chunk] of chunks.entries()) {
+      const { committed, refused } = await this.writeChunk(client, chunk, context);
+      failures.push(...refused);
+      if (committed.length === 0) continue;
+      chunksSucceeded += 1;
+      committedCount += committed.length;
+      await this.scheduleAccessExpiries(client, committed, prereadByEnrollmentId, schoolId, context);
+      this.eventsService.publishEnrollmentPromoted(
+        context.tenantId, schoolId, fromAyId, targetAyId,
+        chunkIndex, committed.length, committed.length,
+      ).catch((err) =>
+        this.logger.error('Failed to publish EnrollmentPromoted event', err as Error),
       );
-
-      if (result.ok) {
-        chunksSucceeded += 1;
-        committedCount += chunk.length;
-        await this.scheduleAccessExpiries(client, chunk, prereadByEnrollmentId, schoolId, context);
-        this.eventsService.publishEnrollmentPromoted(
-          context.tenantId, schoolId, fromAyId, targetAyId,
-          chunkIndex, chunk.length, chunk.length,
-        ).catch((err) =>
-          this.logger.error('Failed to publish EnrollmentPromoted event', err as Error),
-        );
-      } else {
-        // Whole chunk rolled back. Mark every decision in the chunk as
-        // failed so the operator can retry. The TransactionCanceledException
-        // body identifies the cancelling op index; for clean error surface
-        // we just mark every row in the chunk.
-        for (const d of chunk) {
-          allFailures.push({
-            enrollmentId: d.enrollmentId,
-            reason: result.reason ?? 'chunk transaction canceled',
-          });
-        }
-      }
     }
 
     return {
@@ -181,9 +205,9 @@ export class PromotionCommitService {
       targetAyId,
       schoolId,
       committedCount,
-      chunksTotal,
+      chunksTotal: chunks.length,
       chunksSucceeded,
-      failures: allFailures.length > 0 ? allFailures : undefined,
+      failures: failures.length > 0 ? failures : undefined,
     };
   }
 
@@ -217,169 +241,128 @@ export class PromotionCommitService {
   }
 
   /**
-   * Build the TransactWrite ops for a chunk and execute.
+   * The writes of one decision. A terminal decision is the association's
+   * shared exit transition (ACAD-QA-1) with its audit row; the others record
+   * the decision under the same status and version guard, and promoted or
+   * conditional also open the AY2 provisional association.
    */
-  private async writeChunk(
-    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
-    chunk: PromotionCommitDecisionDto[],
-    prereadByEnrollmentId: Map<string, Enrollment>,
+  private plan(
+    decision: PromotionCommitDecisionDto,
+    ay1: Enrollment,
     schoolId: string,
     fromAyId: string,
     targetAyId: string,
+    exitTypes: Map<PromotionDecision, string>,
     context: RequestContext,
-  ): Promise<ChunkResult> {
+  ): PlannedDecision {
     const tableName = this.dynamoDBClient.getTableName();
     const now = new Date().toISOString();
-    const ops: Array<Record<string, unknown>> = [];
+    const today = now.slice(0, 10);
+    const entityKey = EntityKeyBuilder.enrollment(schoolId, fromAyId, ay1.studentId);
 
-    for (const decision of chunk) {
-      const ay1 = prereadByEnrollmentId.get(decision.enrollmentId);
-      if (!ay1) continue; // already in preReadFailures
-
-      // 1. PATCH the AY1 enrollment with the decision + (for terminal
-      //    decisions) a status transition.
-      const targetStatus = this.statusForDecision(decision.decision);
-      // ACAD-QA-1 — the association's one token: the status and version
-      // pre-read, bumped here, so a concurrent exit or edit cancels the chunk.
-      const guard = versionGuard(ay1);
-      const updateExprParts = [
-        'promotionDecision = :decision',
-        'updatedAt = :updatedAt',
-        'updatedBy = :updatedBy',
-        '#version = if_not_exists(#version, :zero) + :inc',
-      ];
-      const updateValues: Record<string, unknown> = {
-        ':decision': decision.decision,
-        ':updatedAt': now,
-        ':updatedBy': context.userId,
-        ':zero': 0,
-        ':inc': 1,
-        ':observed': ay1.status,
-        ...guard.values,
+    const exit = EXITS[decision.decision];
+    if (exit) {
+      const exitType = exitTypes.get(decision.decision)!;
+      return {
+        decision,
+        items: [exitAssociation(tableName, context.tenantId, entityKey, ay1, {
+          status: exit.status, exitDate: today, exitType, promotionDecision: decision.decision, now, by: context.userId,
+        })],
+        events: [exitAuditEvent(schoolId, fromAyId, ay1.studentId, exit.action, ay1, {
+          status: exit.status, exitWithdrawDate: today, exitWithdrawTypeDescriptor: exitType, promotionDecision: decision.decision,
+        }, 'promotion commit')],
       };
-      if (targetStatus) {
-        updateExprParts.push('#status = :newStatus');
-        updateValues[':newStatus'] = targetStatus;
-      }
-      ops.push({
-        Update: {
+    }
+
+    const guard = versionGuard(ay1);
+    const items: TransactItem[] = [{
+      Update: {
+        TableName: tableName,
+        Key: { tenantId: context.tenantId, entityKey },
+        UpdateExpression: 'SET promotionDecision = :decision, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = if_not_exists(#version, :zero) + :inc',
+        // Write-once guard on promotionDecision per D.2.7 AC.
+        ConditionExpression: `attribute_not_exists(promotionDecision) AND #status = :observed AND ${guard.condition}`,
+        ExpressionAttributeValues: {
+          ':decision': decision.decision,
+          ':updatedAt': now,
+          ':updatedBy': context.userId,
+          ':zero': 0,
+          ':inc': 1,
+          ':observed': ay1.status,
+          ...guard.values,
+        },
+        ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
+      },
+    }];
+
+    if ((decision.decision === 'promoted' || decision.decision === 'conditional') && decision.targetGradeLevel) {
+      const provisional = createEnrollmentEntity(
+        context.tenantId,
+        uuid(),
+        ay1.studentId,
+        schoolId,
+        targetAyId,
+        {
+          studentName: ay1.studentName,
+          gradeLevel: decision.targetGradeLevel,
+          status: 'provisional',
+          entryDate: today,
+          enrollmentDate: today,
+          startDate: today,
+          enrollmentType: 'returning',
+          priorEnrollmentId: ay1.enrollmentId,
+          sectionId: undefined, // operator assigns section post-flip
+          createdAt: now,
+          createdBy: context.userId,
+          updatedAt: now,
+          updatedBy: context.userId,
+          version: 1,
+        },
+      );
+      items.push({
+        Put: {
           TableName: tableName,
-          Key: {
-            tenantId: context.tenantId,
-            entityKey: EntityKeyBuilder.enrollment(schoolId, fromAyId, ay1.studentId),
-          },
-          UpdateExpression: `SET ${updateExprParts.join(', ')}`,
-          // Write-once guard on promotionDecision per D.2.7 AC.
-          ConditionExpression: `attribute_not_exists(promotionDecision) AND #status = :observed AND ${guard.condition}`,
-          ExpressionAttributeValues: updateValues,
-          ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
+          Item: provisional as unknown as Record<string, unknown>,
+          ConditionExpression: 'attribute_not_exists(entityKey)',
         },
       });
+    }
+    return { decision, items, events: [] };
+  }
 
-      // 2. For promoted / conditional decisions, also Put the AY2
-      //    provisional enrollment row (factory populates GSI10 sparsely
-      //    via `priorEnrollmentId`).
-      if (decision.decision === 'promoted' || decision.decision === 'conditional') {
-        if (!decision.targetGradeLevel) {
-          // Schema-refine already enforced this; defensive only.
-          continue;
+  /**
+   * Commits a chunk's decisions together. When the transaction is cancelled,
+   * the decisions whose own writes failed their condition are refused and the
+   * rest are sent again, so one row that changed meanwhile does not hold back
+   * the others.
+   */
+  private async writeChunk(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    chunk: PlannedDecision[],
+    context: RequestContext,
+  ): Promise<{ committed: PromotionCommitDecisionDto[]; refused: CommitFailure[] }> {
+    const refused: CommitFailure[] = [];
+    let pending = chunk;
+    for (let attempt = 0; attempt < CHUNK_ATTEMPTS && pending.length > 0; attempt++) {
+      const items = pending.flatMap((p) => p.items);
+      const owners = [...pending.flatMap((p) => p.items.map(() => p)), ...pending.flatMap((p) => p.events.map(() => p))];
+      try {
+        await this.audit.commit(client, context, items, pending.flatMap((p) => p.events));
+        return { committed: pending.map((p) => p.decision), refused };
+      } catch (err: unknown) {
+        const reasons = (err as { name?: string })?.name === 'TransactionCanceledException'
+          ? (err as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons
+          : undefined;
+        if (!reasons) {
+          this.logger.warn(`writeChunk: chunk failed — ${err instanceof Error ? err.message : String(err)}`);
+          return { committed: [], refused: [...refused, ...pending.map((p) => ({ enrollmentId: p.decision.enrollmentId, reason: 'chunk transaction failed; retry' }))] };
         }
-        const newEnrollmentId = uuid();
-        const provisional = createEnrollmentEntity(
-          context.tenantId,
-          newEnrollmentId,
-          ay1.studentId,
-          schoolId,
-          targetAyId,
-          {
-            studentName: ay1.studentName,
-            gradeLevel: decision.targetGradeLevel,
-            status: 'provisional',
-            entryDate: now.split('T')[0]!,
-            enrollmentDate: now.split('T')[0]!,
-            startDate: now.split('T')[0]!,
-            enrollmentType: 'returning',
-            priorEnrollmentId: ay1.enrollmentId,
-            sectionId: undefined, // operator assigns section post-flip
-            createdAt: now,
-            createdBy: context.userId,
-            updatedAt: now,
-            updatedBy: context.userId,
-            version: 1,
-          },
-        );
-        ops.push({
-          Put: {
-            TableName: tableName,
-            Item: provisional as unknown as Record<string, unknown>,
-            ConditionExpression: 'attribute_not_exists(entityKey)',
-          },
-        });
+        const changed = new Set(reasons.flatMap((r, i) => (r.Code === 'ConditionalCheckFailed' && owners[i] ? [owners[i]] : [])));
+        refused.push(...[...changed].map((p) => ({ enrollmentId: p.decision.enrollmentId, reason: CHANGED })));
+        pending = pending.filter((p) => !changed.has(p));
       }
     }
-
-    if (ops.length === 0) {
-      return { ok: true };
-    }
-
-    try {
-      await this.dynamoDBClient.transactWrite(client, ops);
-      return { ok: true };
-    } catch (err: unknown) {
-      const reason = err instanceof Error ? err.message : String(err);
-      this.logger.warn(`writeChunk: chunk canceled — ${reason}`);
-      return { ok: false, reason };
-    }
-  }
-
-  /**
-   * Map decision → target status for AY1 row. Returns undefined for
-   * decisions that don't change AY1 status (promoted/conditional/retained
-   * — AY1 stays whatever it was; new AY2 row takes over).
-   */
-  private statusForDecision(decision: PromotionDecision): string | undefined {
-    switch (decision) {
-      case 'graduated':       return 'graduated';
-      case 'withdrawn':       return 'withdrawn';
-      case 'transferred_out': return 'transferred';
-      // promoted / conditional / retained: AY1 status unchanged
-      default:                return undefined;
-    }
-  }
-
-  /**
-   * Resolves an enrollment by enrollmentId within (schoolId, fromAyId).
-   * Uses GSI1 begins_with for the AY1+gradeLevel range, then filters by
-   * enrollmentId. For V1 cohort sizes this is bounded by COHORT_CAP.
-   *
-   * **No Limit on the query.** DynamoDB applies `Limit` BEFORE
-   * `FilterExpression`, so any `Limit: 1` here would return the FIRST
-   * key-matching item and then filter — yielding empty if that one
-   * item's enrollmentId doesn't match, even though a matching row
-   * exists further in the cohort. The (schoolId, fromAyId) partition
-   * is bounded by V1 enrollment volume (PABSON school ~500 students
-   * max per AY) and fits within DDB's 1 MB page default; no pagination
-   * needed for V1. If V1.5 ever exceeds the page, switch to bulk-fetch
-   * + in-memory map at the commit() entry rather than N queries here.
-   */
-  private async findEnrollmentById(
-    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
-    tenantId: string,
-    schoolId: string,
-    fromAyId: string,
-    enrollmentId: string,
-  ): Promise<Enrollment | null> {
-    const result = await this.dynamoDBClient.queryGSI<Enrollment>(
-      client,
-      'GSI1',
-      `TENANT#${tenantId}#SCHOOL#${schoolId}`,
-      `ENROLLMENT#${fromAyId}#`,
-      'begins_with',
-      'enrollmentId = :enrollmentId',
-      { ':enrollmentId': enrollmentId },
-      undefined,
-      undefined, // no Limit — DDB Limit applies before FilterExpression
-    );
-    return result.items[0] ?? null;
+    refused.push(...pending.map((p) => ({ enrollmentId: p.decision.enrollmentId, reason: 'chunk transaction canceled; retry' })));
+    return { committed: [], refused };
   }
 }
