@@ -9,7 +9,7 @@ import { ContentStandardsService } from './content-standards.service';
 import { LearningStandardsService, type LearningStandardEntity } from './learning-standards.service';
 import { assertStandardsOn, normalise, type TransactItem } from './standards-common';
 
-type CourseReport = CourseStandardsMigrationResponseDto['courses'][number];
+type CourseReport = NonNullable<CourseStandardsMigrationResponseDto['courses']>[number];
 
 /**
  * ACAD-8.B04 (#1255.4) — moves a school's courses from copied
@@ -18,7 +18,8 @@ type CourseReport = CourseStandardsMigrationResponseDto['courses'][number];
  * standards (narrowed by the framework title when several do), becomes that
  * id; the rest stay in `standards[]` and are reported. Each course is one
  * audited write bound to the version read. A dry run is allowed while
- * `acadStandards` is off.
+ * `acadStandards` is off. The answer is counts unless the caller asks for
+ * the per-course detail.
  */
 @Injectable()
 export class CourseStandardsMigrationService {
@@ -31,7 +32,7 @@ export class CourseStandardsMigrationService {
     private readonly learningStandards: LearningStandardsService,
   ) {}
 
-  async migrate(schoolId: string, dryRun: boolean, context: RequestContext): Promise<CourseStandardsMigrationResponseDto> {
+  async migrate(schoolId: string, dryRun: boolean, context: RequestContext, detail = false): Promise<CourseStandardsMigrationResponseDto> {
     if (!dryRun) await assertStandardsOn();
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const courses = (await queryEveryPage<Course>(async (startKey, pageSize) => {
@@ -79,7 +80,16 @@ export class CourseStandardsMigrationService {
       migrated++;
     }
     this.logger.log(`course standards migration: schoolId=${schoolId} dryRun=${dryRun} courses=${courses.length} migrated=${migrated}`);
-    return { dryRun, coursesWithCopiedStandards: courses.length, migrated, courses: reports };
+    const entries = reports.flatMap((r) => r.unmatched);
+    return {
+      dryRun,
+      coursesWithCopiedStandards: courses.length,
+      migrated,
+      matched: reports.reduce((n, r) => n + r.matched.length, 0),
+      notFound: entries.filter((u) => u.reason === 'not_found').length,
+      ambiguous: entries.filter((u) => u.reason === 'ambiguous').length,
+      ...(detail && { courses: reports }),
+    };
   }
 
   private async write(client: Parameters<DynamoDBClientService['getItem']>[0], schoolId: string, course: Course, ids: string[], kept: CourseStandard[], context: RequestContext): Promise<void> {

@@ -68,22 +68,31 @@ describe('CourseStandardsMigrationService matching', () => {
       { standardId: 'legacy-2', standardCode: 'MATH.4.1', standardName: 'n', framework: 'Common Core' },
       { standardId: 'legacy-3', standardCode: 'ENG.1', standardName: 'n', framework: 'NCF' },
     ])]);
-    const res = await svc.migrate(SCHOOL, false, ctx);
-    expect(res.courses[0].matched).toEqual([
+    const res = await svc.migrate(SCHOOL, false, ctx, true);
+    expect(res.courses![0].matched).toEqual([
       { standardCode: 'whatever', learningStandardId: HELD },
       { standardCode: 'math.4.1', learningStandardId: learningStandardId(LOCAL, 'MATH.4.1') },
     ]);
-    expect(res.courses[0].unmatched).toEqual([{ standardCode: 'MATH.4.1', reason: 'ambiguous' }, { standardCode: 'ENG.1', reason: 'not_found' }]);
+    expect(res.courses![0].unmatched).toEqual([{ standardCode: 'MATH.4.1', reason: 'ambiguous' }, { standardCode: 'ENG.1', reason: 'not_found' }]);
     const update = audit.commit.mock.calls[0][2][0].Update;
     expect(update.ExpressionAttributeValues[':v']).toBe(7);
     expect(update.ExpressionAttributeValues[':kept'].map((s: any) => s.standardCode)).toEqual(['MATH.4.1', 'ENG.1']);
-    expect(res).toMatchObject({ coursesWithCopiedStandards: 1, migrated: 1 });
+    expect(res).toMatchObject({ coursesWithCopiedStandards: 1, migrated: 1, matched: 2, notFound: 1, ambiguous: 1 });
+  });
+
+  it('answers with counts only unless detail is asked for (ACAD-REVIEW-93)', async () => {
+    flags({});
+    const { svc } = build([course([{ standardId: HELD, standardCode: 'SCI.4.1', standardName: 'n', framework: 'f' }, { standardId: 'legacy-9', standardCode: 'ART.9', standardName: 'n', framework: 'f' }])]);
+    const dry = await svc.migrate(SCHOOL, true, ctx);
+    expect(dry).toEqual({ dryRun: true, coursesWithCopiedStandards: 1, migrated: 0, matched: 1, notFound: 1, ambiguous: 0 });
+    expect(JSON.stringify(dry)).not.toMatch(/SCI\.4\.1|ART\.9|courseId|courseCode/);
+    expect((await svc.migrate(SCHOOL, true, ctx, true)).courses).toHaveLength(1);
   });
 
   it('a dry run writes nothing and is allowed while off; applying needs acadStandards', async () => {
     flags({});
     const { svc, audit } = build([course([{ standardId: HELD, standardCode: 'SCI.4.1', standardName: 'n', framework: 'f' }])]);
-    expect((await svc.migrate(SCHOOL, true, ctx)).courses[0].matched).toHaveLength(1);
+    expect((await svc.migrate(SCHOOL, true, ctx)).matched).toBe(1);
     expect(await code(svc.migrate(SCHOOL, false, ctx))).toBe('STANDARDS_DISABLED');
     expect(audit.commit).not.toHaveBeenCalled();
   });
@@ -95,11 +104,18 @@ describe('course standards migration request (checklist rule 6)', () => {
     await new CourseStandardsMigrationController(migration as never).migrate({ schoolId: SCHOOL } as never, body as never, { tenantId: 't', userId: 'u' } as never, { headers: {} } as never);
     return migration.migrate.mock.calls[0][1];
   };
+  const runDetail = async (body: Record<string, unknown>) => {
+    const migration = { migrate: jest.fn().mockResolvedValue({}) };
+    await new CourseStandardsMigrationController(migration as never).migrate({ schoolId: SCHOOL } as never, body as never, { tenantId: 't', userId: 'u' } as never, { headers: {} } as never);
+    return migration.migrate.mock.calls[0][3];
+  };
 
-  it('is a dry run by default; only confirm: true applies', async () => {
+  it('is a dry run by default; only confirm: true applies; detail only on detail: true', async () => {
     expect(await run({})).toBe(true);
     expect(await run({ confirm: false })).toBe(true);
     expect(await run({ confirm: true })).toBe(false);
+    expect(await runDetail({})).toBe(false);
+    expect(await runDetail({ detail: true })).toBe(true);
     expect(courseStandardsMigrationSchema.strict().safeParse({ dryRun: false }).success).toBe(false);
   });
 });

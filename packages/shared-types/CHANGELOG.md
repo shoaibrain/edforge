@@ -261,6 +261,9 @@ Academics Core Wave 1 (ACADEMICS_CORE_WAVE_1, #1279). One release for every Acad
 #### Changed (ACAD-5.B09, ACAD-REVIEW-90)
 - `sectionRollNumbersSchema.items` takes at most `SECTION_ROLL_NUMBERS_MAX_ITEMS` (98, new export), so the section token, every roll and the audit row fit one 100-item transaction. 99 rolls are now a 400 instead of a 500.
 
+#### Changed (ACAD-8.B04, ACAD-REVIEW-93)
+- `courseStandardsMigrationResponseSchema` answers with counts (`matched`, `notFound`, `ambiguous`, plus the existing `coursesWithCopiedStandards` and `migrated`); the per-course `courses` report (course ids, codes, standard codes) is now optional and returned only when the request sets the new `courseStandardsMigrationSchema.detail: true`.
+
 ## [0.105.0] — prepared 2026-11-17 (publish is an owner action)
 
 Consumers on `^0.104.0` must bump: a caret on 0.x does not cross minors.

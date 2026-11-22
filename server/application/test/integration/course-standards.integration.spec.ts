@@ -114,9 +114,9 @@ describe('course standards by id (DynamoDB Local, ACAD-8.B04)', () => {
 
   it('the migration moves a stored label to its id, keeps the unmatched one, and audits the course', async () => {
     const dry = await migration.migrate(schoolId, true, ctx);
-    expect(dry).toMatchObject({ coursesWithCopiedStandards: 1, migrated: 0 });
-    const res = await migration.migrate(schoolId, false, ctx);
-    expect(res.courses[0]).toMatchObject({ courseCode: 'SCI-5', matched: [{ standardCode: 'SCI.4.1', learningStandardId: outcomeId }], unmatched: [{ standardCode: 'ART.9', reason: 'not_found' }] });
+    expect(dry).toEqual({ dryRun: true, coursesWithCopiedStandards: 1, migrated: 0, matched: 1, notFound: 1, ambiguous: 0 });
+    const res = await migration.migrate(schoolId, false, ctx, true);
+    expect(res.courses![0]).toMatchObject({ courseCode: 'SCI-5', matched: [{ standardCode: 'SCI.4.1', learningStandardId: outcomeId }], unmatched: [{ standardCode: 'ART.9', reason: 'not_found' }] });
     const got = await http().get(`/academics/courses/${legacy.courseId}`).query({ schoolId }).expect(200);
     expect(got.body.learningStandardIds).toEqual([outcomeId]);
     expect(got.body.standards.map((s: { standardCode: string }) => s.standardCode)).toEqual(['ART.9']);

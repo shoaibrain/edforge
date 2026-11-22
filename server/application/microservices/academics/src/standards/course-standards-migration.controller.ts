@@ -25,7 +25,7 @@ export class CourseStandardsMigrationController {
   @StrictBody(courseStandardsMigrationSchema, 'courses.standards.migrate')
   async migrate(@Query() query: StandardsSchoolQueryDtoZ, @Body() dto: CourseStandardsMigrationDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<CourseStandardsMigrationResponseDto> {
     const dryRun = dto.confirm !== true;
-    this.logger.log(`POST /academics/courses/standards/migrate — schoolId=${query.schoolId} dryRun=${dryRun}`);
-    return this.migration.migrate(query.schoolId, dryRun, contextOf(tenant, req));
+    this.logger.log(`POST /academics/courses/standards/migrate — schoolId=${query.schoolId} dryRun=${dryRun} detail=${dto.detail === true}`);
+    return this.migration.migrate(query.schoolId, dryRun, contextOf(tenant, req), dto.detail === true);
   }
 }
