@@ -251,7 +251,7 @@ Academics Core Wave 1 (ACADEMICS_CORE_WAVE_1, #1279). One release for every Acad
 ### S10
 
 #### Added (Academics Core S10, ACAD-10.B01)
-- `schemas/academics/academic-audit.schema` (new): `academicAuditEventSchema`, `academicAuditChangeSchema`, `academicAuditQuerySchema` (`schoolId`, `entity`, `id`, `action`, `from`, `to`, `limit`, `cursor`) and `academicAuditListResponseSchema`, for `GET /academics/audit`. Review fix: the event carries no `changedByName` (older rows hold the actor's email there; the read leaves it out).
+- `schemas/academics/academic-audit.schema` (new): `academicAuditEventSchema`, `academicAuditChangeSchema`, `academicAuditQuerySchema` (`schoolId`, `entity`, `id`, `action`, `from`, `to`, `limit`, `cursor`) and `academicAuditListResponseSchema`, for `GET /academics/audit`. Review fix: the event carries no `changedByName` (older rows hold the actor's email there; the read leaves it out), and `from`/`to` are compared as full ISO instants, so a bound without milliseconds keeps the rows of its first second.
 
 #### Added (Academics Core S10, ACAD-10.B03)
 - `schemas/academics/academic-repair.schema` (new): `repairSectionCountersSchema`, `repairGradeMismatchSchema`, `repairDuplicatesSchema`, `repairExamScoreStudentsSchema` and `academicRepairResultSchema`, for `POST /academics/repairs/{section-counters,grade-mismatch,duplicates,exam-score-students}`.
