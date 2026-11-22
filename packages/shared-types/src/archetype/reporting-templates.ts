@@ -72,7 +72,9 @@ export function monthlyAttendanceTemplateFor(archetype: string | null | undefine
 }
 
 const csvCell = (v: unknown) => {
-  const s = v === undefined || v === null ? '' : String(v);
+  const raw = v === undefined || v === null ? '' : String(v);
+  // Text a spreadsheet would run as a formula is prefixed with an apostrophe.
+  const s = typeof v === 'string' && /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 

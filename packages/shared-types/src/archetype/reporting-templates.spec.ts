@@ -37,4 +37,15 @@ describe('monthly attendance template by archetype (ACAD-7.B04)', () => {
       '',
     ]);
   });
+
+  it('neutralises text a spreadsheet would run as a formula; numbers are left as they are', () => {
+    const csv = renderMonthlyAttendanceCsv(GENERIC_MONTHLY_ATTENDANCE, {
+      calendarMonth: '2026-11',
+      rows: ['=1+1', '+1', '-2', '@SUM(A1)', 'Asha'].map((studentName) => ({ studentId: 's', studentName, presentDays: -1 })),
+    });
+    expect(csv.split('\r\n').slice(1, -1).map((line) => line.split(',')[2])).toEqual(["'=1+1", "'+1", "'-2", "'@SUM(A1)", 'Asha']);
+    expect(csv.split('\r\n')[1].split(',')[4]).toBe('-1');
+    expect(renderMonthlyAttendanceCsv(GENERIC_MONTHLY_ATTENDANCE, { calendarMonth: '2026-11', rows: [{ studentName: '=HYPERLINK("x")' }] }))
+      .toContain(`"'=HYPERLINK(""x"")"`);
+  });
 });

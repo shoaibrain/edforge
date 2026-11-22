@@ -198,7 +198,7 @@ Academics Core Wave 1 (ACADEMICS_CORE_WAVE_1, #1279). One release for every Acad
 - `schemas/academics/monthly-attendance-report.schema`: per-row `reportingId` and `reportingGradeLevel`; top-level `reportingIdMissingCount` and `reportingGradeUnmappedCount`.
 
 #### Added (ACAD-7.B04)
-- `archetype/reporting-templates` (new): `IEMIS_NPL_MONTHLY_ATTENDANCE`, `GENERIC_MONTHLY_ATTENDANCE`, `MONTHLY_ATTENDANCE_TEMPLATE_BY_ARCHETYPE`, `monthlyAttendanceTemplateFor`, `renderMonthlyAttendanceCsv`.
+- `archetype/reporting-templates` (new): `IEMIS_NPL_MONTHLY_ATTENDANCE`, `GENERIC_MONTHLY_ATTENDANCE`, `MONTHLY_ATTENDANCE_TEMPLATE_BY_ARCHETYPE`, `monthlyAttendanceTemplateFor`, `renderMonthlyAttendanceCsv`. Review fix: `renderMonthlyAttendanceCsv` prefixes a text cell that starts with `=`, `+`, `-`, `@`, tab or CR with an apostrophe, so a spreadsheet does not run it as a formula.
 - `schemas/academics/monthly-attendance-report.schema`: optional `file` on the response; `MONTHLY_REPORT_FORMATS` / `monthlyReportFormatSchema`.
 
 #### Added (ACAD-7.B01, ACAD-7.B07, ACAD-7.B08 — review fix)
