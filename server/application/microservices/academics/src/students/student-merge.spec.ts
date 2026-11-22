@@ -6,7 +6,7 @@
 import { createAccessHarness, PERSONAS, roleTable, SCHOOL } from '../../../../test/access-harness';
 import { StudentsController } from './students.controller';
 import { StudentMergeService } from './student-merge.service';
-import { mergeGuardians, rewriteRow } from './student-merge';
+import { mergeGuardians, rewriteForMerge, rewriteRow } from './student-merge';
 import { StudentWriteSchoolGuard } from './student-write-school.guard';
 
 const A = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -45,6 +45,13 @@ describe('mergeGuardians', () => {
   });
 });
 
+describe('rewriteForMerge', () => {
+  it('moves a document to the survivor but leaves its file at the uploaded storage key', () => {
+    const doc = { tenantId: 't', entityKey: `STUDENT_DOCUMENT#${B}#d`, studentId: B, storageKey: `tenants/t/academics/students/s/${B}/d` };
+    expect(rewriteForMerge(doc, B, A)).toEqual({ ...doc, entityKey: `STUDENT_DOCUMENT#${A}#d`, studentId: A });
+  });
+});
+
 describe('StudentMergeService refusals', () => {
   function build(students: Record<string, any>, over: { scope?: any; rows?: any[]; taken?: boolean } = {}) {
     const ddb: any = {
@@ -55,6 +62,7 @@ describe('StudentMergeService refusals', () => {
         return key.startsWith('STUDENT#') ? students[id] : over.taken ? { entityKey: key } : undefined;
       }),
       queryGSI: jest.fn(async (_c: unknown, _i: string, pk: string) => ({ items: pk === B ? over.rows ?? [] : [], hasMore: false })),
+      query: jest.fn(async () => ({ items: [], hasMore: false })),
     };
     const dataScope: any = { resolveScope: jest.fn().mockResolvedValue(over.scope ?? { type: 'school' }) };
     const audit: any = { commit: jest.fn().mockResolvedValue('committed') };

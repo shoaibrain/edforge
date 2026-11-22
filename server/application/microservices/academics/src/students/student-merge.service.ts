@@ -8,7 +8,8 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
 import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
 import { matchStudent, guardianPhonesOf } from './student-matching';
-import { mentions, mergeGuardians, rewriteRow } from './student-merge';
+import { mentions, mergeGuardians, rewriteForMerge } from './student-merge';
+import { transferCertificateClaimKey } from '../enrollment/transfer-certificate';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 type Row = Record<string, unknown> & { tenantId: string; entityKey: string; entityType?: string };
@@ -42,7 +43,8 @@ const CURRENT = new Set(['active', 'pending', 'suspended']);
  * Moved: every row found under the duplicate's student indexes — its
  * StudentSchoolAssociations, section memberships, grades, school and section
  * attendance, exam scores and family membership — plus the result cards of
- * its associations. Guardians the survivor lacks are added (no portal link;
+ * its associations, its documents (the file stays where it was uploaded) and
+ * the transfer-certificate numbers it holds. Guardians the survivor lacks are added (no portal link;
  * provision again). The duplicate stays as an `inactive` record pointing to
  * the survivor (`mergedIntoStudentId`), so nothing that still names it is
  * left dangling. Refused when the two are not a likely match under the
@@ -109,7 +111,7 @@ export class StudentMergeService {
         else conflicts.FAMILY_MEMBER = (conflicts.FAMILY_MEMBER ?? 0) + 1;
         continue;
       }
-      const to = rewriteRow(row, duplicateId, survivorId, name);
+      const to = rewriteForMerge(row, duplicateId, survivorId, name);
       if (to.entityKey !== row.entityKey && await this.dynamoDBClient.getItem<Row>(client, context.tenantId, to.entityKey)) {
         const type = row.entityType ?? 'UNKNOWN';
         conflicts[type] = (conflicts[type] ?? 0) + 1;
@@ -143,7 +145,7 @@ export class StudentMergeService {
       // The index copy may lag: rewrite from the stored row, and only if it is still the one read.
       const from = await this.dynamoDBClient.getItem<Row>(client, context.tenantId, move.from.entityKey, true);
       if (!from || !mentions(from, duplicateId)) throw this.changed(survivorId, duplicateId);
-      const to = move.to && rewriteRow(from, duplicateId, survivorId, name);
+      const to = move.to && rewriteForMerge(from, duplicateId, survivorId, name);
       const unchanged = unchangedSince(from);
       if (!to) {
         items.push({ Delete: { TableName: table, Key: { tenantId: context.tenantId, entityKey: from.entityKey }, ...unchanged } });
@@ -214,7 +216,9 @@ export class StudentMergeService {
    * Every row of this tenant that names the duplicate, found under its
    * student indexes: the bare id (associations, section memberships, grades,
    * family membership), `student#id` (exam scores) and the attendance key,
-   * then the result cards of each association.
+   * then the result cards of each association. Its documents and the TC
+   * numbers its associations claim carry no student index and are read from
+   * the base table.
    */
   private async rowsOf(client: DynamoDBDocumentClient, tenantId: string, studentId: string): Promise<Row[]> {
     const read = (pk: string) => queryEveryPage<Row>(async (startKey, pageSize) => {
@@ -225,9 +229,18 @@ export class StudentMergeService {
     for (const pk of [studentId, `student#${studentId}`, GSIKeyBuilder.attendanceStudent(tenantId, studentId)]) {
       for (const row of await read(pk)) byKey.set(row.entityKey, row);
     }
-    const enrollmentIds = [...byKey.values()].filter((r) => r.entityType === 'ENROLLMENT').map((r) => r.enrollmentId as string);
-    for (const id of enrollmentIds) {
-      for (const row of await read(`enrollment#${id}`)) byKey.set(row.entityKey, row);
+    const enrollments = [...byKey.values()].filter((r) => r.entityType === 'ENROLLMENT');
+    for (const { enrollmentId } of enrollments) {
+      for (const row of await read(`enrollment#${enrollmentId as string}`)) byKey.set(row.entityKey, row);
+    }
+    for (const row of await queryEveryPage<Row>(async (startKey, pageSize) => {
+      const r = await this.dynamoDBClient.query<Row>(client, tenantId, EntityKeyBuilder.studentDocumentPrefix(studentId), undefined, undefined, undefined, pageSize, startKey, true);
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    })) byKey.set(row.entityKey, row);
+    for (const e of enrollments) {
+      if (typeof e.transferCertificateNumber !== 'string' || typeof e.schoolId !== 'string') continue;
+      const claim = await this.dynamoDBClient.getItem<Row>(client, tenantId, transferCertificateClaimKey(e.schoolId, e.transferCertificateNumber), true);
+      if (claim?.studentId === studentId) byKey.set(claim.entityKey, claim);
     }
     return [...byKey.values()].filter((r) => r.tenantId === tenantId && mentions(r, studentId));
   }

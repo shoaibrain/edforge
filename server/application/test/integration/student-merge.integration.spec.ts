@@ -8,7 +8,8 @@
  * A clash (both enrolled the same year) and the flag being off refuse with
  * nothing written; a dry run reports without writing. Moved rows are written
  * from the stored row, not the index copy, and a row edited meanwhile
- * cancels the merge.
+ * cancels the merge. Its documents and TC-number claims, which carry no
+ * student index, move too.
  */
 import 'reflect-metadata';
 import { randomUUID } from 'crypto';
@@ -25,6 +26,7 @@ import { createSchoolAttendanceEntity } from '../../microservices/academics/src/
 import { createGradeEntity } from '../../microservices/academics/src/common/entities/grade.entity';
 import { createFamilyEntity, createFamilyMemberEntity } from '../../microservices/academics/src/common/entities/family.entity';
 import { EntityKeyBuilder, GSIKeyBuilder } from '../../microservices/academics/src/common/entities/base.entity';
+import { transferCertificateClaimKey } from '../../microservices/academics/src/enrollment/transfer-certificate';
 import { createCoreTable, deleteCoreTable, documentClient, localDynamoDB, uniqueTableName } from './core/tables';
 
 describe('merge two student records (DynamoDB Local, ACAD-5.B06)', () => {
@@ -228,5 +230,31 @@ describe('merge two student records (DynamoDB Local, ACAD-5.B06)', () => {
     expect(await get(EntityKeyBuilder.student(fresh.studentId))).toMatchObject({ status: 'active' });
     expect(await get(EntityKeyBuilder.enrollment(schoolId, thisYear, fresh.studentId))).toMatchObject({ status: 'enrolled' });
     expect((await audits()).filter((a) => a.target.id === old.studentId)).toHaveLength(0);
+  });
+
+  it('the duplicate\'s documents and the TC number it holds move to the survivor (ACAD-REVIEW-91)', async () => {
+    setMode('enforce');
+    const { old, fresh } = await pair();
+    const earlier = randomUUID();
+    const documentId = randomUUID();
+    const storageKey = `tenants/${tenantId}/academics/students/${schoolId}/${fresh.studentId}/${documentId}`;
+    const claimKey = transferCertificateClaimKey(schoolId, 'TC-42');
+    await write([
+      createEnrollmentEntity(tenantId, randomUUID(), fresh.studentId, schoolId, earlier, { gradeLevel: '4', status: 'transferred', entryDate: '2024-04-14', exitWithdrawDate: '2025-03-01', transferCertificateNumber: 'TC-42', transferCertificateIssueDate: '2025-03-01', ...meta } as any),
+      { tenantId, entityKey: claimKey, entityType: 'TRANSFER_CERTIFICATE_NUMBER', schoolId, studentId: fresh.studentId, transferCertificateNumber: 'TC-42', issueDate: '2025-03-01', createdAt: 'now' },
+      { tenantId, entityKey: EntityKeyBuilder.studentDocument(fresh.studentId, documentId), entityType: 'STUDENT_DOCUMENT', documentId, studentId: fresh.studentId, schoolId, documentType: 'birth_certificate', fileName: 'bc.pdf', fileType: 'application/pdf', fileSize: 10, status: 'ready', storageKey, isActive: true, ...meta },
+    ]);
+
+    const dry = await merge.merge(old.studentId, { schoolId, duplicateStudentId: fresh.studentId, dryRun: true }, ctx);
+    expect(dry.moved).toMatchObject({ ENROLLMENT: 2, STUDENT_DOCUMENT: 1, TRANSFER_CERTIFICATE_NUMBER: 1 });
+
+    await merge.merge(old.studentId, { schoolId, duplicateStudentId: fresh.studentId }, ctx);
+    expect(await get(EntityKeyBuilder.studentDocument(fresh.studentId, documentId))).toBeUndefined();
+    expect(await get(EntityKeyBuilder.studentDocument(old.studentId, documentId))).toMatchObject({ studentId: old.studentId, storageKey, status: 'ready' });
+    expect(await get(claimKey)).toMatchObject({ studentId: old.studentId, transferCertificateNumber: 'TC-42' });
+    expect(await get(EntityKeyBuilder.enrollment(schoolId, earlier, old.studentId))).toMatchObject({ transferCertificateNumber: 'TC-42' });
+    await expect(client.send(new PutCommand({
+      TableName: table, Item: { ...(await get(claimKey)), issueDate: '2025-03-02' }, ConditionExpression: 'attribute_not_exists(entityKey) OR studentId = :sid', ExpressionAttributeValues: { ':sid': old.studentId },
+    }))).resolves.toBeDefined();
   });
 });

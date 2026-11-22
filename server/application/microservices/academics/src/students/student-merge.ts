@@ -21,6 +21,13 @@ export function rewriteRow<T extends Record<string, unknown>>(row: T, fromId: st
   return out;
 }
 
+/** As rewriteRow, but an uploaded file stays at the storage key it was uploaded to. */
+export function rewriteForMerge<T extends Record<string, unknown>>(row: T, fromId: string, toId: string, studentName?: string): T {
+  const out = rewriteRow(row, fromId, toId, studentName);
+  if ('storageKey' in row) (out as Record<string, unknown>).storageKey = row.storageKey;
+  return out;
+}
+
 export function mentions(row: unknown, id: string): boolean {
   return JSON.stringify(row).includes(id);
 }
