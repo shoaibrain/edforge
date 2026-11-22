@@ -15,9 +15,11 @@
  *
  * Creating a user creates a Cognito user and sends an invite, so the
  * user-creating steps (4.1, 4.2, 4.3, 4.16) run only with --create-users, and
- * then at SES mailbox simulator addresses, which never bounce, and the run
- * deletes every user it created at the end. Without it they are skipped, the
- * steps that need those users skip too, and the summary reports the count.
+ * then at SES mailbox simulator addresses, which never bounce. At the end,
+ * even after a module throws, the run disables every user it created through
+ * the API's soft delete: the Cognito users stay in the pool, disabled, and their
+ * USER rows stay. Without it they are skipped, the steps that need those users
+ * skip too, and the summary reports the count.
  */
 
 import axios, { AxiosRequestConfig } from 'axios';
@@ -391,7 +393,7 @@ class SmokeTestRunner {
 
   private userCreationSkipped = 0;
 
-  /** With --create-users, the users the run created and has not deleted; removed at the end so no Cognito user is left behind. */
+  /** With --create-users, the users the run created and has not deleted; soft-deleted (disabled, not removed) at the end. */
   private readonly createdUsers = new Set<string>();
 
   private async deleteCreatedUsers(): Promise<void> {
@@ -401,7 +403,7 @@ class SmokeTestRunner {
     let n = 0;
     for (const userId of this.createdUsers) {
       const res = await this.client.delete<void>(`/users/${userId}`);
-      this.assertStatus(res, [200, 204, 404], `99.${++n} Delete created user`);
+      this.assertStatus(res, [200, 204, 404], `99.${++n} Disable created user (soft delete)`);
     }
     this.createdUsers.clear();
   }
@@ -2085,18 +2087,21 @@ class SmokeTestRunner {
     console.log(`API Base URL: ${BASE_URL}`);
     console.log(`Started at: ${new Date().toISOString()}`);
 
-    await this.runSchoolsModule();
-    await this.runAcademicYearsModule();
-    await this.runStaffModule();
-    await this.runUsersModule();
-    await this.runRolesModule();
-    await this.runSessionsModule();
-    await this.runLeaveModule();
-    await this.runCredentialsModule();
-    await this.runSecurityModule();
-    await this.runTenantsModule();
-    await this.runSprint2Module();
-    await this.deleteCreatedUsers();
+    try {
+      await this.runSchoolsModule();
+      await this.runAcademicYearsModule();
+      await this.runStaffModule();
+      await this.runUsersModule();
+      await this.runRolesModule();
+      await this.runSessionsModule();
+      await this.runLeaveModule();
+      await this.runCredentialsModule();
+      await this.runSecurityModule();
+      await this.runTenantsModule();
+      await this.runSprint2Module();
+    } finally {
+      await this.deleteCreatedUsers();
+    }
 
     this.printSummary();
   }

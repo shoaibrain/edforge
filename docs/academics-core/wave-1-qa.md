@@ -115,7 +115,7 @@ npm run smoke:academics-wave1-behaviour -- \
 
 Every school-creating suite sends a fresh 9-digit `emisSchoolCode`, the width identity requires of a PABSON school (`EMIS_CODE_INVALID_WIDTH` otherwise). It starts with 9, is random per run and distinct per school, because identity refuses a code any school of any tenant holds.
 
-`identity-service-flow` creates no user unless `--create-users` is passed: a user is a Cognito user with an invite email. Without it, steps 4.1, 4.2, 4.3 and 4.16 are skipped, the steps that need those users skip too, and the summary prints the count. With it, the addresses are SES mailbox simulator addresses (`success+<label>@simulator.amazonses.com`), which accept the invite and never bounce.
+`identity-service-flow` creates no user unless `--create-users` is passed: a user is a Cognito user with an invite email. Without it, steps 4.1, 4.2, 4.3 and 4.16 are skipped, the steps that need those users skip too, and the summary prints the count. With it, the addresses are SES mailbox simulator addresses (`success+<label>@simulator.amazonses.com`), which accept the invite and never bounce. At the end, even after a module fails, the run disables each user it created through the API's soft delete (`DELETE /users/:id`); the disabled Cognito users and their USER rows stay.
 
 **Pass means:** each suite runs past the contract steps that stopped it before (school create, grading policy, exam create, exam course, scores, 204 bodies). A remaining failure is either a §2c change, which must be named, or a defect.
 
