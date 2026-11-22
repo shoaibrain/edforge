@@ -21,7 +21,6 @@ export const academicAuditEventSchema = z.object({
   /** The Ed-Fi entity changed (`Grade`, `StudentSectionAssociation`, …) and its key. */
   target: z.object({ type: z.string(), id: z.string() }),
   changedBy: z.string(),
-  changedByName: z.string().optional(),
   changes: z.array(academicAuditChangeSchema),
   before: z.record(z.unknown()).optional(),
   after: z.record(z.unknown()).optional(),
