@@ -53,7 +53,12 @@ export class AcademicFileStorageService {
     return getSignedUrl(client, new GetObjectCommand({ Bucket: AcademicFileStorageService.bucket(), Key: key, ResponseContentDisposition: disposition }), { expiresIn: DOWNLOAD_URL_SECONDS });
   }
 
-  /** The uploaded object's type and size, or null when nothing was uploaded. */
+  /**
+   * The uploaded object's type and size, or null when nothing was uploaded.
+   * The academics role has no s3:ListBucket, so S3 answers HeadObject on a
+   * missing key with 403, not 404. Callers pass only keys they built under
+   * the caller's own tenant prefix, so a 403 there means "not uploaded".
+   */
   async head(jwtToken: string, key: string): Promise<StoredObject | null> {
     const client = await this.clientFactory(jwtToken);
     try {
@@ -61,7 +66,8 @@ export class AcademicFileStorageService {
       return { contentType: out.ContentType, contentLength: out.ContentLength };
     } catch (error) {
       const e = error as { name?: string; $metadata?: { httpStatusCode?: number } };
-      if (e.name === 'NotFound' || e.$metadata?.httpStatusCode === 404) return null;
+      const status = e.$metadata?.httpStatusCode;
+      if (e.name === 'NotFound' || e.name === 'Forbidden' || status === 404 || status === 403) return null;
       throw error;
     }
   }
