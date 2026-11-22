@@ -67,6 +67,7 @@ import {
   PLATFORM_ATTENDANCE_COUNTING_POLICY,
   type AttendanceCountingPolicy,
   type SchoolCalendarDay,
+  type AttendanceBreakdownsDto as AttendanceBreakdowns,
 } from '@aibrains/shared-types';
 import {
   attendanceEntityToDto,
@@ -126,13 +127,6 @@ interface StudentNameCacheEntry {
 const CALENDAR_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const OVERVIEW_CACHE_TTL_MS = 60 * 1000; // 60 seconds
 const STUDENT_NAME_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
-
-export interface AttendanceBreakdowns {
-  from: string;
-  to: string;
-  byGrade: Array<{ gradeLevel: string; students: number; attended: number; recorded: number; rate: number | null }>;
-  byWeekday: Array<{ weekday: number; days: number; attended: number; recorded: number; rate: number | null }>;
-}
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
 
