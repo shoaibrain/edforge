@@ -105,6 +105,20 @@ describe('identity single holders and calendar regeneration (DynamoDB Local, ACA
     expect(current).toHaveLength(1);
   });
 
+  it('academic years: a claim right after another leaves one current and bumps both year versions (#1293)', async () => {
+    const schoolId = randomUUID();
+    const years = new AcademicYearsService(ddb, new AuditedWriteService(ddb), undefined as any);
+    const year = (n: number) => ({ tenantId, entityKey: `SCHOOL#${schoolId}#YEAR#${id(n)}`, entityType: 'ACADEMIC_YEAR', yearId: id(n), schoolId,
+      name: `${2020 + n}`, startDate: `${2020 + n}-04-01`, endDate: `${2021 + n}-03-01`, status: 'active', isCurrent: false, version: 1 });
+    await putAll([year(1), year(2)]);
+    await years.setCurrentAcademicYear(schoolId, id(1), ctx);
+    await years.setCurrentAcademicYear(schoolId, id(2), ctx);
+    const rows = (await prefixRows(`SCHOOL#${schoolId}#YEAR#`)).filter((r) => r.entityType === 'ACADEMIC_YEAR');
+    expect(rows.filter((r) => r.isCurrent).map((r) => r.yearId)).toEqual([id(2)]);
+    expect(rows.find((r) => r.yearId === id(1))?.version).toBe(3);
+    expect(rows.find((r) => r.yearId === id(2))?.version).toBe(2);
+  });
+
   it('calendars: concurrent get-or-create of the default makes one, and a later-page default is reused (#1295)', async () => {
     const schoolId = randomUUID();
     const yearId = randomUUID();

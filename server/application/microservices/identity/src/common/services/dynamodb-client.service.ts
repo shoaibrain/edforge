@@ -149,12 +149,14 @@ export class DynamoDBClientService {
   async getItem<T>(
     client: DynamoDBDocumentClient,
     tenantId: string,
-    entityKey: string
+    entityKey: string,
+    consistentRead?: boolean
   ): Promise<T | null> {
     const result = await this.withTenantGuard(
       () => client.send(new GetCommand({
         TableName: this.tableName,
         Key: { tenantId, entityKey },
+        ...(consistentRead && { ConsistentRead: true }),
       })),
       tenantId,
     );

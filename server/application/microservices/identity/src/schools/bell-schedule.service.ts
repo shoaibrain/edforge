@@ -474,8 +474,9 @@ export class BellScheduleService {
       setTarget,
       flagged: () => queryEveryPage<BellSchedule>(
         this.dynamoDBClient, client, context.tenantId, BellScheduleKeyBuilder.bellSchedulesPrefix(schoolId),
-        'entityType = :entityType AND isDefault = :true', { ':entityType': 'BELLSCHEDULE', ':true': true },
+        'entityType = :entityType AND isDefault = :true', { ':entityType': 'BELLSCHEDULE', ':true': true }, 500, true,
       ),
+      holds: (row) => row.entityType === 'BELLSCHEDULE' && row.isDefault === true,
       clear: {
         UpdateExpression: 'SET isDefault = :false, updatedAt = :now',
         ExpressionAttributeValues: { ':false': false, ':now': new Date().toISOString() },

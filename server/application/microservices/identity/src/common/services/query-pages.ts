@@ -10,9 +10,12 @@ function tenantQuery<T>(
   skPrefix: string,
   filterExpression?: string,
   values?: Record<string, unknown>,
+  consistentRead?: boolean,
 ) {
   return async (startKey: DynamoKey | undefined, limit: number) => {
-    const page = await ddb.query<T>(client, tenantId, skPrefix, filterExpression, values, undefined, limit, startKey);
+    const page = consistentRead
+      ? await ddb.query<T>(client, tenantId, skPrefix, filterExpression, values, undefined, limit, startKey, undefined, true)
+      : await ddb.query<T>(client, tenantId, skPrefix, filterExpression, values, undefined, limit, startKey);
     return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
   };
 }
@@ -44,6 +47,7 @@ export async function queryEveryPage<T>(
   filterExpression?: string,
   values?: Record<string, unknown>,
   pageSize = 500,
+  consistentRead = false,
 ): Promise<T[]> {
-  return readPages(tenantQuery<T>(ddb, client, tenantId, skPrefix, filterExpression, values), pageSize);
+  return readPages(tenantQuery<T>(ddb, client, tenantId, skPrefix, filterExpression, values, consistentRead), pageSize);
 }
