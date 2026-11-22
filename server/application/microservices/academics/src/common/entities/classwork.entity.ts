@@ -49,10 +49,18 @@ export type ClassworkAssessmentCategory = 'formative' | 'summative';
  */
 export interface ClassworkAttachment {
   attachmentId: string;
+  /** ACAD-8.B08 — absent on rows written before attachments had kinds. */
+  kind?: 'file' | 'link';
   fileName: string;
   fileType: string;
-  fileUrl: string;
+  /** A link's address; a file has none (it is read by a signed URL). */
+  fileUrl?: string;
   fileSize?: number;
+  /** A file is `pending` until its upload is confirmed. */
+  status?: 'pending' | 'ready';
+  storageKey?: string;
+  addedBy?: string;
+  addedAt?: string;
 }
 
 /**
@@ -90,6 +98,9 @@ export interface ClassworkItem extends BaseEntity {
 
   // Attachments
   attachments?: ClassworkAttachment[];
+
+  /** ACAD-8.B05 — the GradebookEntry's learning standards. */
+  learningStandardIds?: string[];
 
   // GSI Keys
   gsi1pk: string;  // TENANT#{tid}#SCHOOL#{schoolId}
@@ -137,7 +148,9 @@ export function createClassworkItemEntity(
     possiblePoints?: number;
     dueDate?: string;
     status: ClassworkItemStatus;
+    scheduledAt?: string;
     attachments?: ClassworkAttachment[];
+    learningStandardIds?: string[];
     createdBy: string;
   },
 ): ClassworkItem {
@@ -162,7 +175,9 @@ export function createClassworkItemEntity(
     possiblePoints: data.possiblePoints,
     dueDate: data.dueDate,
     status: data.status,
+    ...(data.scheduledAt && { scheduledAt: data.scheduledAt }),
     attachments: data.attachments,
+    ...(data.learningStandardIds?.length && { learningStandardIds: data.learningStandardIds }),
     createdAt: now,
     createdBy: data.createdBy,
     updatedAt: now,

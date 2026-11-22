@@ -185,6 +185,23 @@ describe('evaluatePromotion — stacked reasons', () => {
   });
 });
 
+// ACAD-7.B09 (#1290) — a failed attendance read is not 0%.
+describe('evaluatePromotion — attendance unavailable', () => {
+  it('null attendance → retained for review with attendance_unavailable, never attendance_failure', () => {
+    const out = evaluatePromotion(input({ attendancePct: null }));
+    expect(out.eligible).toBe(false);
+    expect(out.suggestedDecision).toBe('retained');
+    expect(out.retainedReasons).toEqual(['attendance_unavailable']);
+    expect(out.details.attendancePct).toBeNull();
+  });
+
+  it('subject failures still surface beside it', () => {
+    const card = mixedCard([{ courseId: 'c-math', subject: 'mathematics', isPassing: false }]);
+    const out = evaluatePromotion(input({ resultCards: [card], attendancePct: null }));
+    expect(out.retainedReasons).toEqual(['subject_failure', 'attendance_unavailable']);
+  });
+});
+
 // ============================================
 // no_terminal_card
 // ============================================

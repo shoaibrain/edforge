@@ -18,6 +18,8 @@ import { PROVISION_GUARDIAN_PORTAL } from './students/guardian-portal-provisioni
 import { GuardianPortalProvisioner } from './students/guardian-portal-worker';
 import { GUARDIAN_UNLINKED, GuardianUnlinkedPublisher } from './students/guardian-unlinked';
 import { AccessExpiryHandler, GUARDIAN_ACCESS_EXPIRY, PORTAL_ACCESS_CHANGED, PortalAccessChangedPublisher } from './students/portal-access-lifecycle';
+import { GradeLetterRederiver, REDERIVE_GRADE_LETTERS } from './grades/letter-rederive';
+import { PUBLISH_SCHEDULED_CLASSWORK, ScheduledClassworkPublisher } from './classwork/scheduled-publish';
 
 /**
  * Cost-redesign C3.11 — the SQS worker entry for the IEMIS import.
@@ -31,6 +33,9 @@ import { AccessExpiryHandler, GUARDIAN_ACCESS_EXPIRY, PORTAL_ACCESS_CHANGED, Por
  * `JobOutcomeError` so the functions-errors alarm fires (not a batch item
  * failure: the redelivery is dropped above, and the alarm budget has no slot
  * for a job-failure metric).
+ *
+ * ACAD-6.B06 — a `generic_import` message runs the generic import's
+ * background job the same way (executeGenericImportAsync).
  *
  * CORE-3.B06 — a `finance_webhook` message is one queued finance billing call:
  * the worker makes it, and a failed call is a batch item failure, so SQS
@@ -92,7 +97,7 @@ export function createWorkerHandler(deps: WorkerDeps) {
       return deliverFinanceWebhook(record, parsed);
     }
     const msg = parsed as IemisImportJobMessage;
-    if (msg.version !== 1 || msg.jobType !== 'iemis_import' || !msg.jobId || !msg.stagingKey) throw new Error(`malformed job message ${record.messageId}`);
+    if (msg.version !== 1 || (msg.jobType !== 'iemis_import' && msg.jobType !== 'generic_import') || !msg.jobId || !msg.stagingKey) throw new Error(`malformed job message ${record.messageId}`);
     const context: RequestContext = { ...msg.context, tenantId: msg.tenantId } as RequestContext;
     const app = await deps.getApp();
     const jobs = app.get(IemisImportJobsService, { strict: false });
@@ -103,12 +108,17 @@ export function createWorkerHandler(deps: WorkerDeps) {
     const staging = app.get(IemisImportStagingService, { strict: false });
     const rows = await staging.get(msg.stagingKey, context);
     const started = Date.now();
-    await app.get(StudentsService, { strict: false }).executeIemisImportAsync(msg.jobId, rows, msg.schoolId, context, msg.enrollInAcademicYearId);
+    const students = app.get(StudentsService, { strict: false });
+    if (msg.jobType === 'generic_import') {
+      await students.executeGenericImportAsync(msg.jobId, rows as unknown as Array<Record<string, unknown>>, msg.schoolId, context, msg.enrollInAcademicYearId);
+    } else {
+      await students.executeIemisImportAsync(msg.jobId, rows, msg.schoolId, context, msg.enrollInAcademicYearId);
+    }
     await staging.delete(msg.stagingKey, context);
     logger.log({ action: 'worker.ran', jobId: msg.jobId, rows: rows.length, durationMs: Date.now() - started });
     const after = await jobs.get(msg.jobId, context);
     if (after && (after.status === 'queued' || after.status === 'running')) {
-      throw new JobOutcomeError(`job ${msg.jobId} (iemis_import) is still '${after.status}' after the import returned`);
+      throw new JobOutcomeError(`job ${msg.jobId} (${msg.jobType}) is still '${after.status}' after the import returned`);
     }
     return 'ran';
   }
@@ -154,13 +164,15 @@ export async function getApplicationContext(): Promise<INestApplicationContext> 
   return cachedApp;
 }
 
-/** The outbox kinds this worker delivers (CORE-5.B08, 5.B14). */
+/** The outbox kinds this worker delivers (CORE-5.B08, 5.B14, ACAD-4.B06, ACAD-8.B08). */
 export function productionOutboxHandlers(app: INestApplicationContext): Record<string, OutboxHandler> {
   const ddb = app.get(DynamoDBClientService, { strict: false });
   const provisioner = new GuardianPortalProvisioner(ddb);
   const unlinked = new GuardianUnlinkedPublisher(ddb);
   const accessChanged = new PortalAccessChangedPublisher(ddb);
   const accessExpiry = new AccessExpiryHandler(ddb);
+  const letters = new GradeLetterRederiver(ddb);
+  const scheduledClasswork = new ScheduledClassworkPublisher(ddb);
   return {
     [PROVISION_GUARDIAN_PORTAL]: async (item) => {
       await provisioner.handle(item);
@@ -174,6 +186,14 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
     },
     [GUARDIAN_ACCESS_EXPIRY]: async (item) => {
       await accessExpiry.handle(item);
+    },
+    // ACAD-4.B06 — letters follow a changed default grading policy.
+    [REDERIVE_GRADE_LETTERS]: async (item) => {
+      await letters.handle(item);
+    },
+    // ACAD-8.B08 — a scheduled classwork item is published when due.
+    [PUBLISH_SCHEDULED_CLASSWORK]: async (item) => {
+      await scheduledClasswork.handle(item);
     },
   };
 }

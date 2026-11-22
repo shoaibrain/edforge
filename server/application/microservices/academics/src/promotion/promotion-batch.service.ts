@@ -36,6 +36,8 @@ import {
   BadRequestException,
   NotFoundException,
 } from '@nestjs/common';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { decodeKey, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -53,6 +55,7 @@ import {
   type PromotionEvaluationOutput,
 } from './promotion-evaluator.service';
 import { AttendanceService } from '../attendance/attendance.service';
+import { promotionRefusal } from './promotion-refusal';
 import type {
   PromotionEvaluationRequestDto,
   PromotionEvaluationResponseDto,
@@ -132,7 +135,7 @@ export class PromotionBatchService {
     }
 
     // 3. List enrollments in cohort scope.
-    const cohort = await this.fetchCohort(
+    const { cohort, missingEnrollmentIds } = await this.fetchCohort(
       client,
       context.tenantId,
       schoolId,
@@ -147,9 +150,26 @@ export class PromotionBatchService {
       );
     }
 
+    // An ended association takes no decision (the commit refuses it), so it is
+    // listed with the reason instead of being offered one.
+    const endedEnrollments: NonNullable<PromotionEvaluationResponseDto['endedEnrollments']> = [];
+    const open: Enrollment[] = [];
+    for (const enrollment of cohort) {
+      const reason = promotionRefusal(enrollment);
+      if (reason) {
+        endedEnrollments.push({
+          enrollmentId: enrollment.enrollmentId,
+          studentId: enrollment.studentId,
+          ...(enrollment.studentName && { studentName: enrollment.studentName }),
+          status: enrollment.status,
+          reason,
+        });
+      } else open.push(enrollment);
+    }
+
     // 4. Per-enrollment: gather ResultCards + attendance% + evaluate.
     const results: PromotionEvaluationOutput[] = [];
-    for (const enrollment of cohort) {
+    for (const enrollment of open) {
       const resultCards = await this.fetchTerminalResultCards(
         client,
         context.tenantId,
@@ -181,16 +201,15 @@ export class PromotionBatchService {
           enrollment.studentName ?? '',
         )
         .catch((err) => {
-          // Attendance lookup failures are non-fatal: surface 0% which
-          // pushes the evaluator into 'attendance_failure'. Operator
-          // sees the row + can override.
+          // Not measured is not 0%: the evaluator marks the row for review
+          // (attendance_unavailable) instead of asserting an attendance failure.
           this.logger.warn(
-            `evaluate: attendance lookup failed for enrollmentId=${enrollment.enrollmentId} — defaulting to 0%. err=${err instanceof Error ? err.message : String(err)}`,
+            `evaluate: attendance lookup failed for enrollmentId=${enrollment.enrollmentId}; attendance unavailable. err=${err instanceof Error ? err.message : String(err)}`,
           );
           return null;
         });
 
-      const attendancePct = attendanceSummary?.attendanceRate ?? 0;
+      const attendancePct = attendanceSummary ? attendanceSummary.attendanceRate : null;
 
       const output = this.promotionEvaluator.evaluate({
         enrollmentId: enrollment.enrollmentId,
@@ -228,40 +247,34 @@ export class PromotionBatchService {
       schoolId,
       evaluatedCount: results.length,
       results,
+      ...(missingEnrollmentIds.length > 0 && { missingEnrollmentIds }),
+      ...(endedEnrollments.length > 0 && { endedEnrollments }),
     };
   }
 
   /**
-   * GSI1 query for enrollments in (schoolId, fromAyId, gradeLevel). If
-   * `enrollmentIds` is supplied, filters the returned cohort to that
-   * subset post-fetch (acceptable for V1 sizes).
+   * The (schoolId, fromAyId, gradeLevel) cohort from every page of the year's
+   * enrollment rows, matched on the exact grade (a `…#1` key prefix would also
+   * take grades 10–12). Requested `enrollmentIds` are resolved across all pages
+   * and those outside the cohort come back as `missingEnrollmentIds`.
    */
   private async fetchCohort(
-    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    client: DynamoDBDocumentClient,
     tenantId: string,
     schoolId: string,
     fromAyId: string,
     gradeLevel: string,
     enrollmentIds: string[] | undefined,
-  ): Promise<Enrollment[]> {
-    const result = await this.dynamoDBClient.queryGSI<Enrollment>(
-      client,
-      'GSI1',
-      GSIKeyBuilder.schoolScope(tenantId, schoolId),
-      `ENROLLMENT#${fromAyId}#${gradeLevel}`,
-      'begins_with',
-      undefined,
-      undefined,
-      undefined,
-      COHORT_CAP + 1, // +1 so we can detect over-cap
+  ): Promise<{ cohort: Enrollment[]; missingEnrollmentIds: string[] }> {
+    const yearRows = await this.gsiEveryPage<Enrollment>(
+      client, 'GSI1', GSIKeyBuilder.schoolScope(tenantId, schoolId), `ENROLLMENT#${fromAyId}#`,
     );
-
-    let items = result.items;
-    if (enrollmentIds && enrollmentIds.length > 0) {
-      const idSet = new Set(enrollmentIds);
-      items = items.filter((e) => idSet.has(e.enrollmentId));
-    }
-    return items;
+    const grade = yearRows.filter((e) => e.gradeLevel === gradeLevel);
+    if (!enrollmentIds || enrollmentIds.length === 0) return { cohort: grade, missingEnrollmentIds: [] };
+    const idSet = new Set(enrollmentIds);
+    const cohort = grade.filter((e) => idSet.has(e.enrollmentId));
+    const found = new Set(cohort.map((e) => e.enrollmentId));
+    return { cohort, missingEnrollmentIds: [...idSet].filter((id) => !found.has(id)) };
   }
 
   /**
@@ -271,22 +284,31 @@ export class PromotionBatchService {
    * exams per enrollment per AY).
    */
   private async fetchTerminalResultCards(
-    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    client: DynamoDBDocumentClient,
     tenantId: string,
     enrollmentId: string,
   ): Promise<ResultCard[]> {
     // ResultCard GSI2: gsi2pk = enrollment#{enrollmentId}, gsi2sk = result-card#…
-    const result = await this.dynamoDBClient.queryGSI<ResultCard>(
-      client,
-      'GSI2',
-      `enrollment#${enrollmentId}`,
-      'result-card#',
-      'begins_with',
-      'isTerminalExam = :isTerminal',
-      { ':isTerminal': true },
-      undefined,
-      50,
+    const cards = await this.gsiEveryPage<ResultCard>(
+      client, 'GSI2', `enrollment#${enrollmentId}`, 'result-card#',
+      'isTerminalExam = :isTerminal', { ':isTerminal': true },
     );
-    return result.items.filter((card) => card.isActive !== false);
+    return cards.filter((card) => card.isActive !== false);
+  }
+
+  private gsiEveryPage<T>(
+    client: DynamoDBDocumentClient,
+    index: string,
+    pk: string,
+    skPrefix: string,
+    filter?: string,
+    values?: Record<string, unknown>,
+  ): Promise<T[]> {
+    return queryEveryPage<T>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<T>(
+        client, index, pk, skPrefix, 'begins_with', filter, values, undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
   }
 }

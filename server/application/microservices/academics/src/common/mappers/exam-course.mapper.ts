@@ -20,6 +20,7 @@ export function examCourseEntityToDto(entity: ExamCourse): ExamCourseResponseDto
     passingMarks: entity.passingMarks,
     creditHours: entity.creditHours,
     components: entity.components,
+    ...(entity.learningStandardIds?.length && { learningStandardIds: entity.learningStandardIds }),
     version: entity.version,
     createdAt: entity.createdAt,
     updatedAt: entity.updatedAt,

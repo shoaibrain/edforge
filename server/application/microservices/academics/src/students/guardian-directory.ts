@@ -27,18 +27,36 @@ export const normalisePhone = (phone: string | undefined): string | undefined =>
   return digits && digits.length >= 7 ? digits : undefined;
 };
 
+/**
+ * ACAD-5.B02 (ADR-09) — whether a typed phone matches a stored one, both
+ * reduced to digits the same way. The typed number may carry a country code
+ * the stored one lacks ("+977 980-1234567" finds "9801234567"); fewer than 7
+ * typed digits never match, so a name search is not read as a phone.
+ */
+export function phoneMatches(stored: string | undefined, typed: string): boolean {
+  const s = normalisePhone(stored);
+  const t = normalisePhone(typed);
+  return !!s && !!t && (s.includes(t) || t.endsWith(s));
+}
+
+/** Whether the reader sees guardians' contact details in full (office and leadership roles). */
+export function seesFullContact(scopeRole: string | undefined, contextRole: string | undefined): boolean {
+  return FULL_CONTACT_ROLES.has(scopeRole ?? '') || contextRole === 'TenantAdmin';
+}
+
 export function maskPhone(phone: string | undefined): string | undefined {
   const digits = phone?.replace(/\D/g, '');
   return digits ? `${'*'.repeat(Math.max(0, digits.length - 3))}${digits.slice(-3)}` : undefined;
 }
 
 /**
- * The same person across a school's students: by normalised email, else by
- * normalised phone, else the guardian row alone. Hashed, so the key carries
+ * The same person across a school's students: by the shared contact the
+ * school linked (ACAD-6.B02), else by normalised email, else by normalised
+ * phone, else the guardian row alone. Hashed, so the key carries
  * no contact detail.
  */
-export function guardianKey(tenantId: string, g: Pick<Guardian, 'email' | 'phone' | 'guardianId'>, studentId: string): string {
-  const basis = normaliseEmail(g.email) ? `e:${normaliseEmail(g.email)}` : normalisePhone(g.phone) ? `p:${normalisePhone(g.phone)}` : `g:${studentId}:${g.guardianId}`;
+export function guardianKey(tenantId: string, g: Pick<Guardian, 'email' | 'phone' | 'guardianId' | 'contactUniqueId'>, studentId: string): string {
+  const basis = g.contactUniqueId ? `c:${g.contactUniqueId}` : normaliseEmail(g.email) ? `e:${normaliseEmail(g.email)}` : normalisePhone(g.phone) ? `p:${normalisePhone(g.phone)}` : `g:${studentId}:${g.guardianId}`;
   return createHash('sha256').update(`${tenantId}|${basis}`).digest('hex').slice(0, 24);
 }
 
@@ -74,10 +92,16 @@ export function gatherGuardians(tenantId: string, students: Student[]): Gathered
   return [...byKey.values()].sort((a, b) => a.lastName.localeCompare(b.lastName) || a.firstName.localeCompare(b.firstName) || a.key.localeCompare(b.key));
 }
 
-/** Every search word appears in the guardian's name, email or phone, or a linked student's name. */
-export function matchesSearch(g: GatheredGuardian, search: string | undefined): boolean {
+/**
+ * Every search word appears in the guardian's name, email or phone, or a
+ * linked student's name. A reader who sees contacts masked searches names
+ * only, so a search cannot confirm a masked phone or email.
+ */
+export function matchesSearch(g: GatheredGuardian, search: string | undefined, fullContact = true): boolean {
   if (!search) return true;
-  const haystack = [g.firstName, g.lastName, g.email, g.phone?.replace(/\D/g, ''), ...g.students.flatMap((s) => [s.firstName, s.lastName])]
+  if (fullContact && phoneMatches(g.phone, search)) return true;
+  const contact = fullContact ? [g.email, g.phone?.replace(/\D/g, '')] : [];
+  const haystack = [g.firstName, g.lastName, ...contact, ...g.students.flatMap((s) => [s.firstName, s.lastName])]
     .filter(Boolean).join(' ').toLowerCase();
   return search.toLowerCase().split(/\s+/).filter(Boolean).every((word) => haystack.includes(word));
 }
@@ -123,10 +147,10 @@ export class GuardianDirectoryService {
     const inScope = scope.type === 'school' ? roster : roster.filter((s) => scope.studentIds?.includes(s.studentId));
     const current = inScope.filter((s) => !GONE.has(s.status));
 
-    const fullContact = FULL_CONTACT_ROLES.has(scope.role ?? '') || context.role === 'TenantAdmin';
+    const fullContact = seesFullContact(scope.role, context.role);
     const all = gatherGuardians(context.tenantId, current)
       .filter((g) => !query.linkStatus || g.linkStatus === query.linkStatus)
-      .filter((g) => matchesSearch(g, query.search));
+      .filter((g) => matchesSearch(g, query.search, fullContact));
 
     const limit = query.limit ?? DEFAULT_LIMIT;
     const offset = decodeOffset(query.cursor, 'o');
@@ -135,7 +159,8 @@ export class GuardianDirectoryService {
     return { items, hasMore: next !== undefined, total: all.length, ...(next !== undefined && { lastEvaluatedKey: encodeKey({ o: next }) }) };
   }
 
-  private async roster(client: Parameters<DynamoDBClientService['queryGSI']>[0], tenantId: string, schoolId: string): Promise<Student[]> {
+  /** Every student row on the school's roster, every status, every page. */
+  async roster(client: Parameters<DynamoDBClientService['queryGSI']>[0], tenantId: string, schoolId: string): Promise<Student[]> {
     const students: Student[] = [];
     let startKey: Record<string, unknown> | undefined;
     do {

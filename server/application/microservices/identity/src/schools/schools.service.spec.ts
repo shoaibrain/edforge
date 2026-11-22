@@ -14,6 +14,7 @@ import { expectAuditRow, expectNoAuditRow } from '../common/testing/audit-assert
 import { RequestContext, GlobalRole, SchoolStatus, EntityKeyBuilder } from '../common/entities/base.entity';
 import type { CreateSchoolDto, UpdateSchoolDto } from '@aibrains/shared-types';
 import { createSchoolSchema } from '@aibrains/shared-types';
+import * as academicFlags from '@app/common-utils/academic-flags';
 import { SchoolType } from '../common/entities/school.entity';
 
 describe('SchoolsService', () => {
@@ -701,6 +702,83 @@ describe('SchoolsService', () => {
    * rejected; the diff (added/removed) flows through the emitted event;
    * legacy rows have enabledGradeLevels backfilled from gradeRange.
    */
+  describe('reporting band overlap (ACAD-2.B09, acadGradeBandOverlap)', () => {
+    const setMode = (mode?: string) => {
+      process.env.CORE_FLAGS_JSON = JSON.stringify(mode ? { identity: { acadGradeBandOverlap: mode } } : {});
+    };
+    const withGrades = (enabledGradeLevels: string[]) => ({ ...mockSchool, enabledGradeLevels });
+    let metric: jest.SpyInstance;
+    beforeEach(() => {
+      metric = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      mockDynamoDBClient.updateItem.mockImplementation(async () => withGrades(['ECD', 'PG']));
+      mockDynamoDBClient.putItem.mockResolvedValue(undefined);
+    });
+    afterEach(() => {
+      metric.mockRestore();
+      delete process.env.CORE_FLAGS_JSON;
+    });
+
+    it('enforce: refuses newly enabling ECD beside PG, before writing', async () => {
+      setMode('enforce');
+      mockDynamoDBClient.getItem.mockResolvedValue(withGrades(['PG', 'NUR', '1']));
+      await expect(service.updateGradeLevels('school-123', { enabledGradeLevels: ['ECD', 'PG', 'NUR', '1'] }, mockContext))
+        .rejects.toMatchObject({ response: { code: 'GRADE_BAND_OVERLAP', meta: { overlaps: [{ band: 'ECD', labels: ['ECD', 'PG', 'NUR'] }] } } });
+      expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
+    });
+
+    it('enforce: the same change goes through when confirmed, and keeps the labels', async () => {
+      setMode('enforce');
+      mockDynamoDBClient.getItem.mockResolvedValue(withGrades(['PG', 'NUR', '1']));
+      await service.updateGradeLevels('school-123', { enabledGradeLevels: ['ECD', 'PG', 'NUR', '1'], confirmBandOverlap: true }, mockContext);
+      expect(mockDynamoDBClient.updateItem.mock.calls[0][4]).toMatchObject({ ':enabledGradeLevels': ['ECD', 'PG', 'NUR', '1'] });
+      expect(mockDynamoDBClient.updateItem.mock.calls[0][4]).not.toHaveProperty(':confirmBandOverlap');
+    });
+
+    it('enforce: an overlap the school already had does not block other edits', async () => {
+      setMode('enforce');
+      mockDynamoDBClient.getItem.mockResolvedValue(withGrades(['ECD', 'PG', 'NUR', '1']));
+      await expect(service.updateGradeLevels('school-123', { enabledGradeLevels: ['ECD', 'PG', 'NUR', '1', '2'] }, mockContext)).resolves.toBeDefined();
+    });
+
+    it('enforce: the generic school update refuses it too', async () => {
+      setMode('enforce');
+      mockDynamoDBClient.getItem.mockResolvedValue(withGrades(['LKG', 'UKG']));
+      await expect(service.updateSchool('school-123', { enabledGradeLevels: ['PPC', 'LKG', 'UKG'] } as never, mockContext))
+        .rejects.toMatchObject({ response: { code: 'GRADE_BAND_OVERLAP' } });
+    });
+
+    it('warn: counts the overlap and saves', async () => {
+      setMode('warn');
+      mockDynamoDBClient.getItem.mockResolvedValue(withGrades(['PG']));
+      await expect(service.updateGradeLevels('school-123', { enabledGradeLevels: ['ECD', 'PG'] }, mockContext)).resolves.toBeDefined();
+      expect(metric.mock.calls.some(([line]) => String(line).includes('"AcadGradeBandOverlap":1'))).toBe(true);
+    });
+
+    it('off: saves without judging', async () => {
+      setMode();
+      mockDynamoDBClient.getItem.mockResolvedValue(withGrades(['PG']));
+      await expect(service.updateGradeLevels('school-123', { enabledGradeLevels: ['ECD', 'PG'] }, mockContext)).resolves.toBeDefined();
+      expect(metric.mock.calls.some(([line]) => String(line).includes('AcadGradeBandOverlap'))).toBe(false);
+    });
+
+    it('a tenant key in the identity parameter applies to the caller\'s tenant only, on both write paths', async () => {
+      const read = jest.spyOn(academicFlags, 'academicFlag');
+      const other: RequestContext = { ...mockContext, tenantId: 'tenant-456' };
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { [academicFlags.tenantFlagKey('acadGradeBandOverlap', mockContext.tenantId)]: 'on' } });
+      mockDynamoDBClient.getItem.mockResolvedValue(withGrades(['PG', 'NUR', '1']));
+      await expect(service.updateGradeLevels('school-123', { enabledGradeLevels: ['ECD', 'PG', 'NUR', '1'] }, mockContext))
+        .rejects.toMatchObject({ response: { code: 'GRADE_BAND_OVERLAP' } });
+      await expect(service.updateGradeLevels('school-123', { enabledGradeLevels: ['ECD', 'PG', 'NUR', '1'] }, other)).resolves.toBeDefined();
+      mockDynamoDBClient.getItem.mockResolvedValue(withGrades(['LKG', 'UKG']));
+      await expect(service.updateSchool('school-123', { enabledGradeLevels: ['PPC', 'LKG', 'UKG'] } as never, mockContext))
+        .rejects.toMatchObject({ response: { code: 'GRADE_BAND_OVERLAP' } });
+      expect(read.mock.calls).toEqual([
+        ['acadGradeBandOverlap', mockContext.tenantId], ['acadGradeBandOverlap', 'tenant-456'], ['acadGradeBandOverlap', mockContext.tenantId],
+      ]);
+      read.mockRestore();
+    });
+  });
+
   describe('updateGradeLevels — catalog/template/selection model', () => {
     // gradeRange exists on the legacy mockSchool but enabledGradeLevels does
     // not — exercises the "legacy backfill" path on every read.

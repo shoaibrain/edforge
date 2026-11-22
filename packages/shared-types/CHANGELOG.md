@@ -6,6 +6,270 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.106.0] — prepared 2026-11-21 (publish is an owner action)
+
+Academics Core Wave 1 (ACADEMICS_CORE_WAVE_1, #1279). One release for every Academics Core sprint; 0.106.0–0.118.0 were prepared per sprint and never published, so they ship together here. Consumers on `^0.105.x` must bump: a caret on 0.x does not cross minors.
+
+### Wave 1 QA follow-up (ACAD-QA-1, promote then close)
+
+#### Added
+- `promotionEvaluationResponseSchema.endedEnrollments` (optional): cohort associations that have already ended (exited, or graduated by the year-end close), each with `enrollmentId`, `studentId`, optional `studentName`, `status` and `reason`. They are no longer evaluated or offered a decision, because the commit refuses every decision on them; promote, then close the year.
+- `promotionCommitResponseSchema.chunksSucceeded` is documented as the chunks whose every decision committed (no shape change).
+
+### S1 (1.B12 policy maths, 1.B09–1.B11 attendance contracts)
+
+#### Added (Academics Core S1, ACAD-1.B12)
+- `utils/academic-policy`: the one definition of school-policy arithmetic (ADR-03). `roundPercent`, `passMark`, `numericBands`, `letterBandFor` (round once, then the best band whose floor the mark reaches; terminal-fail letters never match a percent), `bandPasses`, `markState` (scored, missing, excused, blank), `isPrePrimary` and `isPrePrimaryCourse`, `attendanceDay` (one student counted once at their best weight), `attendanceRate`, `chronicDayWeight`, `absenceStanding` and `MIN_RECORDED_SCHOOL_DAYS`.
+- `utils/academic-policy.fixtures`: the shared cases (`NEB_POLICY`, `LEGACY_INTEGER_POLICY`, `LETTER_CASES`, `MARK_CASES`, `PRE_PRIMARY_CASES`, `ATTENDANCE_DAY_CASES`, `ABSENCE_CASES`) that the server and the tenant UI both run.
+
+#### Added (Academics Core S1, ACAD-1.B09)
+- `attendanceOverviewResponseSchema.sectionCompletion`: each classroom carries optional `takenBy` and `takenAt` (who took today's register and when), and `unavailable: true` marks a classroom read that failed, so the counts are unknown rather than zero.
+
+#### Added (Academics Core S1, ACAD-1.B10)
+- `chronicAbsenceResponseSchema` and `chronicAbsenceStudentSchema` for `GET /academics/attendance/chronic` (items, total, tooNewCount, chronicThresholdPct, minimumRecordedDays, paging and `partial`).
+- `attendanceAlertsResponseSchema` and `attendanceAlertSchema` for `GET /academics/attendance/alerts`, with `partial: true` when a date could not be read.
+
+#### Added (Academics Core S1, ACAD-1.B11)
+- `attendanceAlertsResponseSchema` gains the paging fields `hasMore` and `lastEvaluatedKey` (the request takes `limit` and `cursor`); `totalAtRiskCount` stays the full count.
+
+### S1 (1.B07 strict bodies)
+
+#### Added (Academics Core S1, ACAD-1.B07)
+- `updateCourseSchema.isActive`: a course PATCH can activate or deactivate the course (#1254.1). The server audits both transitions.
+- `updateAttendanceSchema.expectedVersion`: the school attendance PATCH carries the version it read, so the server can refuse a stale correction with 409 once the body is validated.
+
+### S2
+
+#### Added (Academics Core S2, ACAD-2.B01; adopts PR #1164)
+- `schemas/academics/course-rules.schema`: the course integrity contract shared by create, update and the dry run. Blocking codes `COURSE_CODE_TAKEN` (409), `COURSE_GRADE_NOT_OFFERED`, `COURSE_GRADE_HAS_SECTIONS`, `COURSE_PREREQ_CYCLE` (`meta.cycle`), `COURSE_PREREQ_COREQ_OVERLAP`, `COURSE_CREDIT_TYPE_MISMATCH`, `COURSE_HAS_ACTIVE_SECTIONS` (`meta.sectionCount`) and `SECTION_STUDENT_GRADE_NOT_IN_COURSE`; warnings `COURSE_POSSIBLE_DUPLICATE` and `COURSE_GRADE_OUTSIDE_BAND`; `courseRuleIssueSchema` (a union on `code`, each with its `meta`), `COURSE_ERROR_HTTP_STATUS`.
+- Request and response schemas for `POST /academics/courses/validate`, `GET /academics/courses/code-availability` and `GET /academics/courses/:id/impact`.
+- `validateCourseRequestSchema` names the school at the top level in both modes (`{ mode, schoolId, course }`); a create draft's own `course.schoolId`, when sent, must equal it. The permission guard reads that top-level school, so the school authorised is the school evaluated (ACAD-REVIEW-14).
+- Helpers `allowedCreditTypes`, `defaultCreditType`, `subjectGradeBand`, `gradesOutsideBand`, `isSameGrade`, `isGradeInList`, `gradesNotIn`, `suggestCourseCode` and `COURSE_CODE_SUBJECT_MNEMONIC`.
+
+#### Added (ACAD-2.B03)
+- `courseWriteResponseSchema`: the course create and update response, with an optional `warnings[]` (`COURSE_POSSIBLE_DUPLICATE`, `COURSE_GRADE_OUTSIDE_BAND`) that never blocks the save (#1253.3).
+
+#### Added (ACAD-2.B04)
+- `courseUsageQuerySchema`, `courseUsageItemSchema` and `courseUsageResponseSchema` for `GET /academics/courses/usage`: offerings, active sections, distinct teachers and enrolled students per course for an academic year (#1253.2).
+
+#### Added (ACAD-2.B08)
+- `archetype/curriculum-config`: `ARCHETYPE_CURRICULUM_TABLE`, `getArchetypeCurriculum` and `curriculumBandForGrade` (ADR-10). PABSON carries the CDC NCF 2076 bands (pre-primary, 1–3, 4–8, 9–10, 11–12) with compulsory subjects by academic subject id, the Grades 9–10 optional group and the Grades 11–12 streams; GENERIC has empty defaults (#1256.1).
+- `schemas/academics/grade-level-rules.schema`: `archetypeCurriculumSchema` and its parts, `gradeLevelRulesQuerySchema`, `gradeLevelRulesResponseSchema`, `localSubjectReplacementSchema` and `setLocalSubjectReplacementSchema` for `GET /academics/grade-level-rules` and `PUT /academics/grade-level-rules/local-subject` (#1256.2).
+
+#### Added (ACAD-2.B05)
+- `courseRequirementSchema` (`compulsory | optional | school_added`) and `deriveCourseRequirement`, the tenant UI's rule for courses saved without one (#1254.2). `createCourseSchema` and `updateCourseSchema` accept `requirement`; `courseResponseSchema.requirement` is always present (stored or derived). `courseTypeSchema` is documented as the level characteristic, with `required`, `elective` and `enrichment` kept as legacy requirement values.
+- `ArchetypeCurriculum.requirementLabels` and `gradeLevelRulesResponseSchema.requirementLabels`: how each archetype names the requirements (PABSON Compulsory / Optional / School-added; GENERIC Required / Elective / School-added).
+
+#### Added (ACAD-2.B06)
+- `CurriculumBand.creditHourDefaults` (`curriculumCreditHoursSchema`) and `courseCreditExpectation`, which tells "not credit-bearing" (pre-primary), "defaults" and "no default" apart (#1254.3). PABSON carries a seed for Grades 4–5, 6–8 and 9–10, for the owner to confirm; Grades 1–3, 11–12 and GENERIC have none.
+- Warning codes `COURSE_CREDITS_NOT_EXPECTED` and `COURSE_CREDITS_DIFFER_FROM_DEFAULT`, and the `credits` rule field.
+
+#### Added (ACAD-2.B07)
+- `updateCourseSchema.archived`, `courseResponseSchema.archived` (always present) and `archivedAt`, and `courseFilterSchema.archived` (`true` | `any`): an archived state separate from `isActive`, left out of course lists by default (#1254.4; POL-A6 recommended default).
+
+#### Added (ACAD-2.B09)
+- `reportingBandOverlaps` (and `ReportingBandOverlap`): reporting bands enabled beside the school labels that report as them (ECD with PG/NUR, PPC with LKG/UKG), by the GradeLevelDescriptor aliases (#1256.3).
+- `updateSchoolGradeLevelsSchema.confirmBandOverlap`: accept such an overlap on purpose; not stored.
+
+#### Added (ACAD-2.B10)
+- `unplacedStudentsQuerySchema`, `unplacedStudentsGradeSchema` and `unplacedStudentsResponseSchema` for `GET /academics/grade-level-rules/unplaced-students`: per grade, students enrolled for the year and those in no active section (#1256.4).
+
+### S3
+
+#### Added (Academics Core S3, ACAD-3.B09)
+- `schemas/academics/course-section.schema`: `meetings[]` (`{ dayOfWeek, classPeriodId }`, 0 = Sunday), `staff[]` (`{ staffId, classroomPosition }`, Ed-Fi ClassroomPositionDescriptor), `educationalEnvironment`, `instructionLanguage` (ISO 639-2) on section create and PATCH, `effectiveDate` on PATCH. The response always carries `meetings` and `staff`, plus `staffHistory`, `meetingHistory` and `meetingsBeginDate`. `sectionMeetings()` reads a legacy single period as every school day.
+- `schemas/academics/section-rules.schema`: the classroom rule codes and their `meta` (`sectionRuleIssueSchema`, `SECTION_ERROR_HTTP_STATUS`), request and response schemas for `POST /academics/sections/check`, `GET /academics/sections/identifier-availability`, `GET /academics/sections/availability` and `GET /academics/sections/:id/impact`, and `sameSectionIdentifier`, `nextSectionIdentifier`, `SECTION_TEACHER_LOAD_LIMIT`.
+
+#### Added (ACAD-3.B01)
+- `sectionEnrollIssueSchema`: the enroll refusals `SECTION_COURSE_ALREADY_TAKEN` (`meta { sectionId }`) and `SECTION_STUDENT_CLASH` (`meta { sectionId, dayOfWeek, classPeriodId }`).
+
+#### Added (ACAD-3.B02)
+- `batchEnrollStudentsInSectionSchema` (`{ studentIds[] }`, 1–100) and `sectionBatchEnrollResponseSchema` (`{ results: [{ studentId, status: 'enrolled' | 'refused', code?, message? }] }`).
+
+#### Added (ACAD-3.B04)
+- `sectionDropReasonSchema` (`moved | added_by_mistake | other`) and `dropStudentFromSectionSchema` (`{ reason?, endDate? }`).
+
+#### Added (ACAD-3.B03)
+- `moveStudentBetweenSectionsSchema` (`{ toSectionId, reason?, effectiveDate? }`) and `sectionMoveResponseSchema`.
+
+#### Added (ACAD-3.B06)
+- `sectionStatusSchema` (`open | closed`), `sectionCloseReasonSchema`, `closeSectionSchema` (`{ endDate?, reason, note?, moves?, endRemaining }`), `closeSectionResponseSchema` (`{ section, moved, ended }`) and `reopenSectionSchema`; the section response carries `status`, `closedAt`, `endDate`, `closeReason`, and the filter takes `status`.
+
+#### Added (ACAD-3.B10)
+- `sectionLockIssueSchema`: `SECTION_CLOSED` (`meta { sectionId, endDate? }`), the write-lock refusal of a closed classroom.
+
+#### Added (ACAD-3.B07)
+- `sectionEligibleStudentsQuerySchema` and `sectionEligibleStudentsResponseSchema` (`{ sectionId, courseGrades, items: [{ studentId, …, eligible, reason?, meta? }], total }`).
+- `sectionEligibleStudentSchema.reason` also takes `STUDENT_NOT_ACTIVE`, the enroll's code for an inactive or withdrawn student (review finding ACAD-REVIEW-23).
+
+#### Added (ACAD-3.B05)
+- `sectionRosterPdfQuerySchema` (`schoolId, include?, order, students?, printedOn?`) for `GET /academics/sections/:id/roster.pdf`.
+
+#### Added (ACAD-3.B08)
+- `sectionGradeMismatchQuerySchema` and `sectionGradeMismatchReportSchema` for `GET /academics/sections/grade-mismatches`.
+
+### S4
+
+#### Added (Academics Core S4, ACAD-4.B02)
+- `schemas/academics/section-attendance.schema`: `sectionAttendanceRangeQuerySchema` and `sectionAttendanceRangeResponseSchema` for `GET /academics/section-attendance?sectionId&schoolId&from&to` (records grouped by date, dates with records only, oldest first), and `SECTION_ATTENDANCE_RANGE_MAX_DAYS` (62).
+
+#### Added (ACAD-4.B04)
+- `schemas/academics/grade.schema`: `bulkUnfinalizeParamsSchema` (`{ sectionId, termId, schoolId, reason? }`) and `bulkUnfinalizeResponseSchema` (`{ unfinalized, notFinal, errors[] }`) for `POST /academics/grades/unfinalize/bulk`.
+
+#### Added (ACAD-4.B07)
+- `schemas/academics/section-rules.schema`: `termLockIssueSchema` (`TERM_FINALIZED`, `meta { sectionId, courseId, termId }`), `courseLockIssueSchema` (`COURSE_ARCHIVED`, `meta { courseId }`) and `academicLockIssueSchema`, the union of the three write-lock refusals with `SECTION_CLOSED`.
+
+#### Added (ACAD-4.B03)
+- `schemas/academics/grade.schema`: `assessmentRefSchema` (`{ schoolId, sectionId, courseId, termId }`), `updateAssessmentSchema` (the reference plus `assignmentName?`, `possiblePoints?`, `dueDate?` with `null` clearing it; at least one change) and `assessmentChangeResponseSchema` (`{ assignmentId, changed, errors[] }`) for `PATCH` and `DELETE /academics/grades/assessments/:assignmentId`.
+
+### S5
+
+#### Added (Academics Core S5, ACAD-5.B01)
+- `schemas/academics/student.schema`: `STUDENT_LIST_SORTS`, `studentListSortSchema` and `StudentListSort` for `GET /academics/students?sort=name|grade|enrollmentDate` (the list then carries `total`).
+
+#### Added (ACAD-5.B02)
+- `guardianListItemSchema.hasPhone`: whether a list guardian has a phone on record (non-PII; the number stays off the list).
+
+#### Added (ACAD-5.B05)
+- `schemas/academics/student.schema`: `studentDuplicateCheckSchema` (adds optional `guardianPhones`), `studentDuplicateMatchSchema` and `studentDuplicateCheckResponseSchema` (a match carries `status`, `exitYear` and `reasonCodes`), `duplicateCandidateGroupSchema` and `duplicateCandidatesResponseSchema` for `GET /academics/students/duplicate-candidates`, and `STUDENT_MATCH_REASONS`.
+
+#### Added (ACAD-5.B04)
+- `schemas/enrollment/enrollment.schema`: `reEnrollStudentSchema` (`gradeLevel`, `entryDate`, `enrollmentType: 'returning'`, optional `previousSchoolName` and `notes`) and `RE_ENROLLABLE_STUDENT_STATUSES` for `POST …/students/:studentId/re-enroll`.
+
+#### Added (ACAD-5.B08)
+- `schemas/enrollment/admission.schema`: `admissionSchema` (`requestId?`, `student` or `reEnrollStudentId`, `enrollment`, `family?` as `{ familyId }` or `{ create }`, `confirmNewStudent?`), `admissionEnrollmentSchema`, `admissionFamilySchema` and `admissionResponseSchema` (`{ studentId, studentNumber, enrollmentId, familyId?, outcome }`) for `POST /academics/schools/:schoolId/years/:yearId/admissions`.
+
+#### Added (ACAD-5.B06)
+- `schemas/academics/student.schema`: `studentMergeSchema` and `studentMergeResultSchema` for `POST /academics/students/:id/merge`, and `studentResponseSchema.mergedIntoStudentId`.
+
+#### Added (ACAD-5.B10)
+- `schemas/academics/student.schema`: `residency` (`STUDENT_RESIDENCIES` = `day_scholar | boarder`), `transportRouteId` (free text), `fatherName` and `motherName` on create, update (partial) and the response.
+- `schemas/enrollment/enrollment.schema`: `lastGradePassed` on `createEnrollmentSchema` (a transfer-in only) and the enrollment response.
+
+#### Added (ACAD-5.B09, POL-A1 recommended default: needs sign-off)
+- `schemas/academics/course-section.schema`: `sectionRollNumbersSchema`, `sectionRollNumbersResponseSchema` and `ROLL_NUMBER_MAX_LENGTH` for `PUT /academics/sections/:id/roll-numbers`, and `studentSectionResponseSchema.rollNumber`.
+
+#### Added (ACAD-5.B11)
+- `schemas/enrollment/enrollment.schema`: `transferStudentSchema.exitWithdrawTypeDescriptor` (optional) and `markNoShowSchema` (`exitWithdrawTypeDescriptor?`, `notes?`) for the no-show body.
+
+#### Added (ACAD-5.B12)
+- `schemas/enrollment/enrollment.schema`: `movementsQuerySchema`, `movementSchema`, `movementsResponseSchema` and `MOVEMENTS_MAX_DAYS` (400) for `GET /academics/schools/:schoolId/movements?from&to`.
+
+#### Added (ACAD-5.B07, POL-A6 recommended default: needs sign-off)
+- `schemas/academics/student.schema`: `studentTestRecordSchema` for `PUT /academics/students/:id/test-record`, and `isTestRecord` on the student and enrollment responses.
+
+### S6
+
+#### Added (Academics Core S6, ACAD-6.B01)
+- `schemas/academics/student.schema`: optional `isLegalGuardian`, `isLocalGuardian` and `isEmergencyContact` on `guardianSchema` (and so on the guardian response and list item); relationships `local_guardian` and `elder_sibling`.
+
+#### Added (ACAD-6.B02)
+- `schemas/academics/shared-contact.schema` (new): `linkSharedContactSchema`, `updateSharedContactSchema`, `sharedContactResponseSchema`, `SHARED_CONTACT_MAX_MEMBERS` for `POST /academics/schools/:schoolId/contacts` and `PATCH …/contacts/:contactUniqueId`.
+- `guardianResponseSchema.contactUniqueId` (and so on the list item): the shared contact a guardian row is linked to.
+
+#### Added (ACAD-6.B03)
+- `schemas/academics/family.schema`: `familySearchQuerySchema`, `familySearchItemSchema`, `familySearchPageSchema`, `FAMILY_SEARCH_MATCHES` for `GET /academics/schools/:schoolId/families/search`.
+
+#### Added (ACAD-6.B05)
+- `schemas/academics/family.schema`: `createSiblingDismissalSchema`, `siblingDismissalResponseSchema`, `siblingDismissalListSchema`, `SIBLING_DISMISSAL_MAX_STUDENTS` for `POST`/`GET /academics/schools/:schoolId/sibling-dismissals`.
+
+#### Added (ACAD-6.B06)
+- `schemas/academics/student-import.schema` (new): `genericStudentImportSchema` (`dryRun`, `background`, `enrollInAcademicYearId`), `importRowResultSchema`, `IMPORT_ROW_OUTCOMES`, `IMPORT_ROW_REASON_CODES`, `genericImportResultSchema`, `genericImportJobAckSchema`, `GENERIC_IMPORT_SYNC_MAX_ROWS`, `GENERIC_IMPORT_MAX_ROWS` for `POST /academics/students/import` and `GET /academics/students/import/jobs/:jobId`.
+
+#### Added (ACAD-6.B07)
+- `IMPORT_ROW_REASON_CODES`: `returning_student`, `returning_needs_year`, `ambiguous_match`, `reenroll_failed` (a returning student is an `update` row).
+
+#### Added (ACAD-6.B08)
+- `schemas/academics/student-import.schema`: `IMPORT_MAPPING_FIELDS`, `importMappingSourceSchema`, `saveImportMappingSchema`, `importMappingResponseSchema`, `importMappingListSchema` for `GET /academics/schools/:schoolId/import-mappings` and `PUT …/import-mappings/:source`.
+
+### S7
+
+#### Changed (Academics Core S7, ACAD-7.B09)
+- `schemas/academics/promotion-evaluation.schema`: retention reason `attendance_unavailable`; `details.attendancePct` is nullable (null when the attendance read failed, never 0); the evaluation response may carry `missingEnrollmentIds` (requested ids outside the cohort).
+
+#### Added (ACAD-7.B01)
+- `schemas/academics/school-calendar.schema` (new): `calendarMonthSchema`, `schoolCalendarResponseSchema` (days with `isInstructionalDay`, `reason`, `source`; the school's months), `dayStatusSchema` for the overview's top-level day status, `SCHOOL_CALENDAR_SYSTEMS`, `NON_INSTRUCTIONAL_REASONS`.
+
+#### Added (ACAD-7.B06)
+- `schemas/academics/monthly-attendance-report.schema` (new): `monthlyAttendanceReportResponseSchema` and its row for `GET /academics/attendance/monthly-report?calendarMonth=`.
+
+#### Added (ACAD-7.B08)
+- `schemas/academics/course-section.schema`: optional `keepsDailyRegister` on section create, PATCH (via the partial) and the response (POL-A5 register classrooms).
+
+#### Added (ACAD-7.B02)
+- `schemas/academics/monthly-attendance-report.schema`: per-row `schoolDays` (instructional days from entry to exit); top-level `throughDate`, `schoolDays`, `missingClassroomDays` and `excludedTestRecords`.
+
+#### Added (ACAD-7.B03)
+- `ed-fi/descriptors`: `schoolGradeToCanonical` (moved unchanged from the analytics report-aggregator transforms, so the Flash I/II generators and the academics monthly report share one projection).
+- `schemas/academics/monthly-attendance-report.schema`: per-row `reportingId` and `reportingGradeLevel`; top-level `reportingIdMissingCount` and `reportingGradeUnmappedCount`.
+
+#### Added (ACAD-7.B04)
+- `archetype/reporting-templates` (new): `IEMIS_NPL_MONTHLY_ATTENDANCE`, `GENERIC_MONTHLY_ATTENDANCE`, `MONTHLY_ATTENDANCE_TEMPLATE_BY_ARCHETYPE`, `monthlyAttendanceTemplateFor`, `renderMonthlyAttendanceCsv`. Review fix: `renderMonthlyAttendanceCsv` prefixes a text cell that starts with `=`, `+`, `-`, `@`, tab or CR with an apostrophe, so a spreadsheet does not run it as a formula.
+- `schemas/academics/monthly-attendance-report.schema`: optional `file` on the response; `MONTHLY_REPORT_FORMATS` / `monthlyReportFormatSchema`.
+
+#### Added (ACAD-7.B01, ACAD-7.B07, ACAD-7.B08 — review fix)
+- `schemas/academics/attendance.schema`: `attendanceOverviewResponseSchema` carries the fields the overview already returns: top-level `isInstructionalDay` and `reason` (from `dayStatusSchema`), optional `breakdowns` (`attendanceBreakdownsSchema`, type `AttendanceBreakdownsDto`: `from`, `to`, `byGrade[]`, `byWeekday[]`, null rate when nothing was recorded), and `meetsToday`, `keepsDailyRegister` and `expected` on each `sectionCompletion.sections[]`.
+
+#### Added (ACAD-7.B05)
+- `schemas/academics/monthly-attendance-report.schema`: `monthlyReportDownloadSchema` and `monthlyReportDownloadsResponseSchema` for `GET /academics/attendance/monthly-report/downloads`.
+
+### S8
+
+#### Added (Academics Core S8, ACAD-8.B01)
+- `schemas/academics/learning-standard.schema` (new): `standardsSchoolQuerySchema` (`?schoolId=` on every standards route), `createContentStandardSchema`, `updateContentStandardSchema`, `contentStandardResponseSchema`, `contentStandardListSchema` for `GET|POST /academics/content-standards` and `GET|PATCH /academics/content-standards/:id`.
+
+#### Added (ACAD-8.B02)
+- `schemas/academics/learning-standard.schema`: `LEARNING_STANDARD_CATEGORIES`, `createLearningStandardSchema`, `updateLearningStandardSchema`, `learningStandardsQuerySchema`, `learningStandardResponseSchema`, `learningStandardListSchema` for `GET|POST /academics/learning-standards` and `GET|PATCH /academics/learning-standards/:id`.
+
+#### Added (ACAD-8.B03)
+- `schemas/academics/learning-standard.schema`: `LEARNING_STANDARD_IMPORT_MAX_ROWS`, `learningStandardImportRowSchema`, `learningStandardImportSchema`, `LEARNING_STANDARD_IMPORT_ERROR_CODES`, `learningStandardImportResponseSchema` for `POST /academics/content-standards/:id/import`; `contentStandardResponseSchema.lastImport`.
+
+#### Added (ACAD-8.B04)
+- `schemas/academics/course.schema`: optional `learningStandardIds` (uuid[], up to 100) on course create, PATCH (via the partial) and the response (Ed-Fi CourseLearningStandard).
+- `schemas/academics/learning-standard.schema`: `courseStandardsMigrationSchema`, `courseStandardsMigrationResponseSchema` for `POST /academics/courses/standards/migrate`.
+- Review fix: `courseStandardsMigrationSchema` takes `confirm` (boolean) instead of `dryRun`; the migration is a dry run unless the body says `confirm: true`.
+
+#### Added (ACAD-8.B05)
+- `schemas/academics/classwork.schema`: optional `learningStandardIds` on classwork item create (up to 20), update (nullable) and the response (the GradebookEntry's alignment).
+- `schemas/academics/exam-course.schema`: optional `learningStandardIds` on exam-course create, update (up to 50) and the response.
+
+#### Added (ACAD-8.B06)
+- `schemas/academics/learning-standard.schema`: `standardsCoverageQuerySchema`, `standardsCoverageResponseSchema` for `GET /academics/learning-standards/coverage`.
+
+#### Added (ACAD-8.B07)
+- `schemas/academics/learning-standard.schema`: `LEARNING_STANDARD_EQUIVALENCE_STRENGTHS`, `createLearningStandardEquivalenceSchema`, `learningStandardEquivalenceResponseSchema`, `learningStandardEquivalenceListSchema` for `GET|POST /academics/learning-standards/:id/equivalences` and `DELETE …/equivalences/:targetId`.
+
+#### Added (ACAD-8.B08)
+- `schemas/academics/classwork.schema`: optional `scheduledAt` on classwork item create and update (nullable); `classworkAttachmentSchema` gains `kind` (`file` | `link`) and `fileUrl` becomes optional (a file has none; the list signs a `downloadUrl`); `classworkItemScopeQuerySchema`, `ATTACHMENT_CONTENT_TYPES`, `ATTACHMENT_MAX_BYTES`, `CLASSWORK_MAX_ATTACHMENTS`, `addClassworkAttachmentSchema`, `addClassworkAttachmentResponseSchema`, `classworkAttachmentListSchema` for `GET|POST /academics/classwork/:itemId/attachments`, `POST …/:attachmentId/complete` and `DELETE …/:attachmentId`.
+
+#### Added (ACAD-8.B09)
+- `schemas/enrollment/enrollment.schema`: `transferCertificateSchema` (`transferCertificateNumber`, `issueDate`), optional `transferCertificate` on `withdrawStudentSchema` and `transferStudentSchema`; the enrollment response carries `transferCertificateNumber` and `transferCertificateIssueDate`.
+- `schemas/academics/student-document.schema` (new): `STUDENT_DOCUMENT_TYPES`, `STUDENT_DOCUMENT_CONTENT_TYPES`, `studentDocumentQuerySchema`, `addStudentDocumentSchema`, `studentDocumentResponseSchema`, `addStudentDocumentResponseSchema`, `studentDocumentListSchema` for `GET|POST /academics/students/:studentId/documents`, `POST …/:documentId/complete` and `DELETE …/:documentId`.
+
+### S9 (dormant)
+
+#### Added (Academics Core S9, ACAD-9.B01)
+- `schemas/academics/messaging.schema` (new): `sendStaffMessageSchema`, `staffMessageSendSchema` (the send log with one outcome per recipient and channel), `messageInboxQuerySchema`, `messageInboxSchema`, `updateMessagingSettingsSchema`, `messagingSettingsSchema`, `messagingSchoolQuerySchema`, the channel, status and reason enums, for `POST /messages/staff`, `GET /messages/staff/:sendId`, `GET /messages/inbox` and `GET|PUT /messages/settings`.
+
+#### Added (Academics Core S9, ACAD-9.B02)
+- `schemas/academics/messaging.schema`: `sendAbsenceTextSchema`, `absenceTextSendSchema`, `guardianMessageRecipientSchema`, `updateAbsenceTemplateSchema` / `absenceTemplateSchema` (placeholders `{studentFirstName}`, `{date}`), `recordMessageConsentSchema`, `messageConsentQuerySchema`, `messageConsentSchema`, `messageConsentListSchema`; the outcome reasons gain the guardian rules (`not_absent`, `no_primary_guardian`, `contact_restricted`, `no_phone`, `no_consent`, `consent_withdrawn`, `consent_phone_changed`). For `POST /messages/guardians/absence`, `GET /messages/guardians/absence/:sendId`, `GET|PUT /messages/guardians/absence/template` and `GET|PUT /messages/consents`.
+
+### S10
+
+#### Added (Academics Core S10, ACAD-10.B01)
+- `schemas/academics/academic-audit.schema` (new): `academicAuditEventSchema`, `academicAuditChangeSchema`, `academicAuditQuerySchema` (`schoolId`, `entity`, `id`, `action`, `from`, `to`, `limit`, `cursor`) and `academicAuditListResponseSchema`, for `GET /academics/audit`. Review fix: the event carries no `changedByName` (older rows hold the actor's email there; the read leaves it out), and `from`/`to` are compared as full ISO instants, so a bound without milliseconds keeps the rows of its first second.
+
+#### Added (Academics Core S10, ACAD-10.B03)
+- `schemas/academics/academic-repair.schema` (new): `repairSectionCountersSchema`, `repairGradeMismatchSchema`, `repairDuplicatesSchema`, `repairExamScoreStudentsSchema` and `academicRepairResultSchema`, for `POST /academics/repairs/{section-counters,grade-mismatch,duplicates,exam-score-students}`.
+
+### Final cross-cutting review fixes
+
+#### Changed (ACAD-5.B09, ACAD-REVIEW-90)
+- `sectionRollNumbersSchema.items` takes at most `SECTION_ROLL_NUMBERS_MAX_ITEMS` (98, new export), so the section token, every roll and the audit row fit one 100-item transaction. 99 rolls are now a 400 instead of a 500.
+
+#### Changed (ACAD-8.B04, ACAD-REVIEW-93)
+- `courseStandardsMigrationResponseSchema` answers with counts (`matched`, `notFound`, `ambiguous`, plus the existing `coursesWithCopiedStandards` and `migrated`); the per-course `courses` report (course ids, codes, standard codes) is now optional and returned only when the request sets the new `courseStandardsMigrationSchema.detail: true`.
+
 ## [0.105.0] — prepared 2026-11-17 (publish is an owner action)
 
 Consumers on `^0.104.0` must bump: a caret on 0.x does not cross minors.

@@ -1,0 +1,206 @@
+/**
+ * ACAD-S9 (#1251) — messaging. A send names its recipients through current
+ * associations (StaffSectionAssociation for a classroom's teachers,
+ * StudentParentAssociation for an absent student's guardian) and
+ * keeps one outcome per recipient and channel, including the ones not
+ * delivered and why (POL-A2 recommended default). Recipients carry ids
+ * only: never a name, phone number or email address.
+ */
+import { z } from 'zod';
+import { isoDateSchema } from '../common';
+
+export const MESSAGE_CHANNELS = ['in_app', 'email'] as const;
+export const messageChannelSchema = z.enum(MESSAGE_CHANNELS);
+export type MessageChannel = z.infer<typeof messageChannelSchema>;
+
+/** `delivered`: in the recipient's inbox. `suppressed`: a rule held it back. `not_sent`: no delivery service for the channel yet. */
+export const messageRecipientStatusSchema = z.enum(['delivered', 'suppressed', 'not_sent']);
+export type MessageRecipientStatus = z.infer<typeof messageRecipientStatusSchema>;
+
+export const MESSAGE_OUTCOME_REASONS = [
+  'email_not_enabled', 'channel_unavailable',
+  'not_absent', 'no_primary_guardian', 'contact_restricted', 'no_phone', 'no_consent', 'consent_withdrawn', 'consent_phone_changed',
+] as const;
+export const messageOutcomeReasonSchema = z.enum(MESSAGE_OUTCOME_REASONS);
+export type MessageOutcomeReason = z.infer<typeof messageOutcomeReasonSchema>;
+
+export const messagingSchoolQuerySchema = z.object({ schoolId: z.string().uuid() });
+export type MessagingSchoolQueryDto = z.infer<typeof messagingSchoolQuerySchema>;
+
+export const sendStaffMessageSchema = z.object({
+  schoolId: z.string().uuid(),
+  sectionIds: z.array(z.string().uuid()).min(1).max(50),
+  subject: z.string().trim().min(1).max(200),
+  body: z.string().trim().min(1).max(5000),
+  /** Defaults to in-app only. */
+  channels: z.array(messageChannelSchema).min(1).max(MESSAGE_CHANNELS.length).optional(),
+  /** Retrying with the same id returns the first send instead of sending again. */
+  requestId: z.string().uuid().optional(),
+  /** Work out the recipients and outcomes without sending or recording anything. */
+  dryRun: z.boolean().optional(),
+});
+export type SendStaffMessageDto = z.infer<typeof sendStaffMessageSchema>;
+
+export const staffMessageRecipientSchema = z.object({
+  staffId: z.string(),
+  /** The classrooms on which this person is staff today, with the Ed-Fi classroom position. */
+  sections: z.array(z.object({ sectionId: z.string(), classroomPosition: z.string() })),
+  channel: messageChannelSchema,
+  status: messageRecipientStatusSchema,
+  reason: messageOutcomeReasonSchema.optional(),
+});
+export type StaffMessageRecipientDto = z.infer<typeof staffMessageRecipientSchema>;
+
+export const messageCountsSchema = z.object({
+  delivered: z.number().int(),
+  suppressed: z.number().int(),
+  notSent: z.number().int(),
+});
+export type MessageCountsDto = z.infer<typeof messageCountsSchema>;
+
+export const staffMessageSendSchema = z.object({
+  sendId: z.string(),
+  schoolId: z.string().uuid(),
+  subject: z.string(),
+  body: z.string(),
+  sectionIds: z.array(z.string()),
+  /** Requested classrooms that have no staff today. */
+  sectionsWithoutStaff: z.array(z.string()),
+  channels: z.array(messageChannelSchema),
+  recipients: z.array(staffMessageRecipientSchema),
+  counts: messageCountsSchema,
+  dryRun: z.boolean(),
+  sentAt: isoDateSchema.optional(),
+  sentBy: z.string().optional(),
+});
+export type StaffMessageSendDto = z.infer<typeof staffMessageSendSchema>;
+
+export const messageInboxQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  cursor: z.string().optional(),
+});
+export type MessageInboxQueryDto = z.infer<typeof messageInboxQuerySchema>;
+
+export const messageInboxItemSchema = z.object({
+  sendId: z.string(),
+  schoolId: z.string().uuid(),
+  subject: z.string(),
+  body: z.string(),
+  sectionIds: z.array(z.string()),
+  sentAt: isoDateSchema,
+  sentBy: z.string(),
+});
+export type MessageInboxItemDto = z.infer<typeof messageInboxItemSchema>;
+
+export const messageInboxSchema = z.object({
+  items: z.array(messageInboxItemSchema),
+  lastEvaluatedKey: z.string().optional(),
+});
+export type MessageInboxDto = z.infer<typeof messageInboxSchema>;
+
+export const updateMessagingSettingsSchema = z.object({
+  /** The school's choice to email its staff as well as the in-app message. */
+  staffEmailEnabled: z.boolean(),
+});
+export type UpdateMessagingSettingsDto = z.infer<typeof updateMessagingSettingsSchema>;
+
+export const messagingSettingsSchema = z.object({
+  schoolId: z.string().uuid(),
+  staffEmailEnabled: z.boolean(),
+  updatedAt: isoDateSchema.optional(),
+  updatedBy: z.string().optional(),
+});
+export type MessagingSettingsDto = z.infer<typeof messagingSettingsSchema>;
+
+const dateOnly = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
+
+/** The placeholders an absence template may use; the text is rendered per student at delivery. */
+export const ABSENCE_TEMPLATE_PLACEHOLDERS = ['studentFirstName', 'date'] as const;
+
+export const updateAbsenceTemplateSchema = z.object({
+  /** BCP 47, e.g. ne-NP: the school's language for the text. */
+  language: z.string().trim().regex(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/, 'A BCP 47 language tag'),
+  body: z.string().trim().min(1).max(480),
+}).refine(
+  (v) => [...v.body.matchAll(/\{([^}]*)\}/g)].every((m) => (ABSENCE_TEMPLATE_PLACEHOLDERS as readonly string[]).includes(m[1])),
+  { message: `Placeholders are ${ABSENCE_TEMPLATE_PLACEHOLDERS.map((p) => `{${p}}`).join(' and ')}`, path: ['body'] },
+);
+export type UpdateAbsenceTemplateDto = z.infer<typeof updateAbsenceTemplateSchema>;
+
+/** Saving the template is its approval: only leaders can save it, and the approver is whoever saved this version. */
+export const absenceTemplateSchema = z.object({
+  schoolId: z.string().uuid(),
+  language: z.string(),
+  body: z.string(),
+  templateVersion: z.number().int(),
+  approvedBy: z.string(),
+  approvedAt: isoDateSchema,
+});
+export type AbsenceTemplateDto = z.infer<typeof absenceTemplateSchema>;
+
+export const CONSENT_EVIDENCE_METHODS = ['signed_form', 'in_person', 'phone_call', 'portal'] as const;
+
+export const recordMessageConsentSchema = z.object({
+  schoolId: z.string().uuid(),
+  studentId: z.string().uuid(),
+  guardianId: z.string().min(1),
+  channel: z.literal('sms'),
+  status: z.enum(['granted', 'withdrawn']),
+  evidence: z.object({
+    method: z.enum(CONSENT_EVIDENCE_METHODS),
+    /** Where the evidence is kept, e.g. a form number. */
+    reference: z.string().trim().min(1).max(120).optional(),
+  }),
+});
+export type RecordMessageConsentDto = z.infer<typeof recordMessageConsentSchema>;
+
+export const messageConsentQuerySchema = z.object({ schoolId: z.string().uuid(), studentId: z.string().uuid() });
+export type MessageConsentQueryDto = z.infer<typeof messageConsentQuerySchema>;
+
+export const messageConsentSchema = z.object({
+  studentId: z.string(),
+  guardianId: z.string(),
+  channel: z.literal('sms'),
+  status: z.enum(['granted', 'withdrawn']),
+  /** Whether the guardian's number today is the one the consent was given for. */
+  coversCurrentPhone: z.boolean(),
+  evidence: recordMessageConsentSchema.shape.evidence,
+  recordedAt: isoDateSchema,
+  recordedBy: z.string(),
+});
+export type MessageConsentDto = z.infer<typeof messageConsentSchema>;
+
+export const messageConsentListSchema = z.object({ items: z.array(messageConsentSchema) });
+export type MessageConsentListDto = z.infer<typeof messageConsentListSchema>;
+
+export const sendAbsenceTextSchema = z.object({
+  schoolId: z.string().uuid(),
+  date: dateOnly,
+  studentIds: z.array(z.string().uuid()).min(1).max(200),
+  requestId: z.string().uuid().optional(),
+  dryRun: z.boolean().optional(),
+});
+export type SendAbsenceTextDto = z.infer<typeof sendAbsenceTextSchema>;
+
+export const guardianMessageRecipientSchema = z.object({
+  studentId: z.string(),
+  /** The primary guardian, when the student has one. */
+  guardianId: z.string().optional(),
+  channel: z.literal('sms'),
+  status: messageRecipientStatusSchema,
+  reason: messageOutcomeReasonSchema.optional(),
+});
+export type GuardianMessageRecipientDto = z.infer<typeof guardianMessageRecipientSchema>;
+
+export const absenceTextSendSchema = z.object({
+  sendId: z.string(),
+  schoolId: z.string().uuid(),
+  date: z.string(),
+  template: z.object({ language: z.string(), templateVersion: z.number().int() }),
+  recipients: z.array(guardianMessageRecipientSchema),
+  counts: messageCountsSchema,
+  dryRun: z.boolean(),
+  sentAt: isoDateSchema.optional(),
+  sentBy: z.string().optional(),
+});
+export type AbsenceTextSendDto = z.infer<typeof absenceTextSendSchema>;

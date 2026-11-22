@@ -10,6 +10,15 @@
  * - GSI1SK: COURSE#{departmentId}#{courseName}
  */
 
+import type {
+  EducationalEnvironment,
+  SectionCloseReason,
+  SectionStatus,
+  SectionMeeting,
+  SectionMeetingHistory,
+  SectionStaffAssignment,
+  SectionStaffHistory,
+} from '@aibrains/shared-types';
 import {
   BaseEntity,
   EntityKeyBuilder,
@@ -17,6 +26,7 @@ import {
 } from './base.entity';
 import type {
   AcademicSubjectDescriptor,
+  CourseRequirement,
   CurriculumRef,
 } from '@aibrains/shared-types';
 
@@ -71,6 +81,12 @@ export interface Course extends BaseEntity {
 
   // Course type (Ed-Fi CourseLevelCharacteristicDescriptor aligned)
   courseType: 'required' | 'elective' | 'enrichment' | 'remedial' | 'honors' | 'ap' | 'ib' | 'dual_enrollment' | 'vocational';
+  /** ACAD-2.B05 (#1254.2); rows saved before it derive it on read. */
+  requirement?: CourseRequirement;
+  /** ACAD-2.B07 (#1254.4): closed to future use, history kept; separate from isActive. */
+  archived?: boolean;
+  archivedAt?: string | null;
+  archivedBy?: string | null;
   
   // Prerequisites
   prerequisites?: string[];  // Course IDs
@@ -86,6 +102,8 @@ export interface Course extends BaseEntity {
   
   // Standards alignment
   standards?: CourseStandard[];
+  /** ACAD-8.B04 — CourseLearningStandard: ids of the school's learning standards. */
+  learningStandardIds?: string[];
   
   // Materials
   textbooks?: CourseMaterial[];
@@ -186,12 +204,30 @@ export interface CourseSection extends BaseEntity {
   periodName?: string;
   locationRoomNumber?: string;
 
+  // ACAD-3.B09: weekly meetings (empty → classPeriodId on every school day),
+  // StaffSectionAssociations with positions, and their dated history.
+  meetings?: SectionMeeting[];
+  meetingsBeginDate?: string;
+  meetingHistory?: SectionMeetingHistory[];
+  staff?: SectionStaffAssignment[];
+  staffHistory?: SectionStaffHistory[];
+  educationalEnvironment?: EducationalEnvironment;
+  /** ACAD-7.B08 (POL-A5): this classroom keeps the daily register. */
+  keepsDailyRegister?: boolean;
+  instructionLanguage?: string;
+
   // Enrollment
   maxEnrollment: number;
   currentEnrollment: number;
 
   // Status
   isActive: boolean;
+  /** ACAD-3.B06 lifecycle; absent means open. */
+  status?: SectionStatus;
+  closedAt?: string;
+  closedBy?: string;
+  endDate?: string;
+  closeReason?: SectionCloseReason;
 
   // GSI Keys
   gsi1pk: string;  // TENANT#{tid}#SCHOOL#{schoolId}

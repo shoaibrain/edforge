@@ -31,7 +31,7 @@ describe('check-duplicate (CORE-3.B03)', () => {
   function controller() {
     const service = {
       checkDuplicate: jest.fn().mockResolvedValue({ exists: true, matches: [match] }),
-      checkDuplicateDetailed: jest.fn().mockResolvedValue([{ student: match, confidence: 'high', reason: 'Exact match on name and date of birth' }]),
+      checkDuplicateDetailed: jest.fn().mockResolvedValue([{ student: match, confidence: 'high', reason: 'Exact match on name and date of birth', reasons: ['name_dob_exact'] }]),
     };
     const c = new (StudentsController as never as new (...a: unknown[]) => StudentsController)(service, {}, {}, {}, {}, {}, {}, {});
     return c;
@@ -44,11 +44,14 @@ describe('check-duplicate (CORE-3.B03)', () => {
     expect(res).toEqual({ exists: true, matches: [{ studentId: match.studentId, firstName: 'A*****', lastName: 'M*****' }] });
   });
 
-  it('POST returns ids, masked names, the caller\'s own date of birth and the match reason — no grade, status, medical or guardian data', async () => {
+  it('POST returns ids, masked names, the caller\'s own date of birth, the match reasons and (ACAD-5.B05) the status — no grade, medical or guardian data', async () => {
     const res = await controller().checkDuplicateDetailed({ firstName: 'Aachal', lastName: 'Mandal', dateOfBirth: '2015-01-01', schoolId: SCHOOL }, tenant as never, req as never);
     expect(res).toEqual({
       hasDuplicates: true,
-      matches: [{ studentId: match.studentId, firstName: 'A*****', lastName: 'M*****', dateOfBirth: '2015-01-01', confidence: 'high', matchReasons: ['Exact match on name and date of birth'] }],
+      matches: [{
+        studentId: match.studentId, firstName: 'A*****', lastName: 'M*****', dateOfBirth: '2015-01-01', confidence: 'high',
+        matchReasons: ['Exact match on name and date of birth'], reasonCodes: ['name_dob_exact'], status: 'active',
+      }],
     });
   });
 

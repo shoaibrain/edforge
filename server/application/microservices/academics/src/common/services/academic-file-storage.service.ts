@@ -1,0 +1,74 @@
+import { Injectable } from '@nestjs/common';
+import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { TokenVendingMachine } from '@app/auth';
+
+export const UPLOAD_URL_SECONDS = 300;
+export const DOWNLOAD_URL_SECONDS = 600;
+
+export interface StoredObject { contentType?: string; contentLength?: number }
+
+/**
+ * ACAD-8.B08/B09 — academic files (classwork attachments, student documents)
+ * in the private PDF-assets bucket under `tenants/<tenantId>/academics/…`.
+ * Every URL is signed with the caller's tenant-vended credentials, and the
+ * academics ABAC role may only touch `tenants/${aws:PrincipalTag/tenant}/
+ * academics/*`, so a URL cannot reach another tenant's files whatever key it
+ * names. The browser uploads directly with the presigned PUT (Content-Type
+ * and length signed in) and downloads with a short-lived presigned GET.
+ */
+@Injectable()
+export class AcademicFileStorageService {
+  constructor(private readonly clientFactory: (jwtToken: string) => Promise<S3Client> = AcademicFileStorageService.vendedClient) {}
+
+  static bucket(): string {
+    const b = process.env.PDF_ASSETS_BUCKET;
+    if (!b) throw new Error('PDF_ASSETS_BUCKET is not set');
+    return b;
+  }
+
+  static key(tenantId: string, ...parts: string[]): string {
+    return ['tenants', tenantId, 'academics', ...parts].join('/');
+  }
+
+  static async vendedClient(jwtToken: string): Promise<S3Client> {
+    const creds = JSON.parse(await new TokenVendingMachine(false).assumeRole(jwtToken, 3600));
+    return new S3Client({
+      region: process.env.AWS_REGION || 'ap-south-1',
+      credentials: { accessKeyId: creds.AccessKeyId, secretAccessKey: creds.SecretAccessKey, sessionToken: creds.SessionToken },
+      // A presigned PUT signed with the SDK's default checksum fails for any
+      // non-empty browser upload (see identity's S3PresignerService).
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+    });
+  }
+
+  async uploadUrl(jwtToken: string, key: string, contentType: string, contentLength: number): Promise<string> {
+    const client = await this.clientFactory(jwtToken);
+    return getSignedUrl(client, new PutObjectCommand({ Bucket: AcademicFileStorageService.bucket(), Key: key, ContentType: contentType, ContentLength: contentLength }), { expiresIn: UPLOAD_URL_SECONDS });
+  }
+
+  async downloadUrl(jwtToken: string, key: string, fileName: string): Promise<string> {
+    const client = await this.clientFactory(jwtToken);
+    const disposition = `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`;
+    return getSignedUrl(client, new GetObjectCommand({ Bucket: AcademicFileStorageService.bucket(), Key: key, ResponseContentDisposition: disposition }), { expiresIn: DOWNLOAD_URL_SECONDS });
+  }
+
+  /**
+   * The uploaded object's type and size, or null when nothing was uploaded.
+   * The academics role has no s3:ListBucket, so S3 answers HeadObject on a
+   * missing key with 403, not 404. Callers pass only keys they built under
+   * the caller's own tenant prefix, so a 403 there means "not uploaded".
+   */
+  async head(jwtToken: string, key: string): Promise<StoredObject | null> {
+    const client = await this.clientFactory(jwtToken);
+    try {
+      const out = await client.send(new HeadObjectCommand({ Bucket: AcademicFileStorageService.bucket(), Key: key }));
+      return { contentType: out.ContentType, contentLength: out.ContentLength };
+    } catch (error) {
+      const e = error as { name?: string; $metadata?: { httpStatusCode?: number } };
+      const status = e.$metadata?.httpStatusCode;
+      if (e.name === 'NotFound' || e.name === 'Forbidden' || status === 404 || status === 403) return null;
+      throw error;
+    }
+  }
+}

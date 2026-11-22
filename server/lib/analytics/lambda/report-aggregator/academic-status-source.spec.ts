@@ -52,4 +52,33 @@ describe('deriveReportingEndStatus → computeAcademicStatus (IEMIS academic_sta
       expect(statusFor(undefined, 'End of school year', 'graduated')).toBe('');
     });
   });
+
+  describe('catalog URIs stored under acadExitReasonCatalog match on the code, not the namespace', () => {
+    const uri = (code: string) => `uri://ed-fi.org/ExitWithdrawTypeDescriptor#${code}`;
+    it.each([
+      [undefined, 'TransferredToOtherSchool', 'Passed & Transfer'],
+      [undefined, 'Graduated', 'Passed'],
+      [undefined, 'DroppedOut', 'Dropout'],
+      [undefined, 'Migrated', ''],
+      [undefined, 'Deceased', ''],
+      [undefined, 'ExpelledSuspended', ''],
+      [undefined, 'NotEnrolledContinuing', ''],
+      [undefined, 'Other', ''],
+      ['promoted', 'TransferredToOtherSchool', 'Passed & Transfer'],
+      ['retained', 'TransferredToOtherSchool', 'Repeated & Transfer'],
+      ['promoted', 'Migrated', 'Passed'],
+      ['promoted', 'DroppedOut', 'Dropout'],
+    ])('decision %s + %s URI → "%s"', (decision, code, expected) => {
+      expect(statusFor(decision, uri(code))).toBe(expected);
+    });
+
+    it('reads a URI the same as the alias it was stored from', () => {
+      expect(statusFor(undefined, uri('TransferredToOtherSchool'))).toBe(statusFor(undefined, 'Transferred'));
+      expect(statusFor(undefined, uri('DroppedOut'))).toBe(statusFor(undefined, 'Dropout'));
+    });
+
+    it('never reads an unknown URI in the namespace as Dropout', () => {
+      expect(statusFor(undefined, uri('SomethingElse'))).toBe('');
+    });
+  });
 });

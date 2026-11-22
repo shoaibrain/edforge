@@ -115,7 +115,7 @@ function stubFlashIReads(): void {
   // 2. resolveAcademicYearId (Query on identity GSI2)
   ddbSend.mockResolvedValueOnce({
     Items: [
-      { yearId: { S: 'year-2083' }, name: { S: '2083' } },
+      { yearId: { S: 'year-2083' }, name: { S: '2083' }, entityType: { S: 'ACADEMIC_YEAR' } },
     ],
   });
   // 3. listEnrollments (Query on academics, single page)
@@ -362,6 +362,7 @@ describe('report-aggregator handler', () => {
         {
           yearId: { S: 'year-2083' },
           name: { S: '2083' },
+          entityType: { S: 'ACADEMIC_YEAR' },
           startDate: { S: '2026-04-14' },
           endDate: { S: '2027-04-13' },
         },

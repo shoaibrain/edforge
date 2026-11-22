@@ -26,6 +26,7 @@ import { FinanceReconciliation, parseTenantList } from "../finance-reconciliatio
 import { FinanceErrorRateAlarm } from "./finance-alarms";
 import { CoreIamAlarm } from "./core-iam-alarm";
 import { CoreReconcile } from "../core-reconcile/core-reconcile";
+import { AcademicReconcile, AcademicReconcileAlarm } from "./academic-reconcile";
 import type { AuthClaimCheck } from "../utilities/auth-claim-check";
 import * as lambdaEventSources from "aws-cdk-lib/aws-lambda-event-sources";
 import { withApiBServiceUrls } from "../utilities/service-urls";
@@ -342,6 +343,17 @@ export class TenantTemplateStack extends cdk.Stack {
             jobs.queue.grantConsumeMessages(worker.role);
             worker.fn.addEventSource(new lambdaEventSources.SqsEventSource(jobs.queue, { batchSize: 1, maxConcurrency: 2, reportBatchItemFailures: true }));
             TenantTemplateStack.scheduleOutboxSweep(this, worker.fn, props.tier);
+            // ACAD-10.B02 — nightly read-only academic reconciliation, on its own read-only role.
+            const academicReconcile = new AcademicReconcile(this, "AcademicReconcile", {
+              tier: props.tier,
+              assetPath: this.lambdaAssetPath(info.name),
+              userPool: identityProvider.tenantUserPool,
+              academicsTableArn: storage.table.tableArn,
+              academicsTableName: storage.table.tableName,
+            });
+            if (process.env.CDK_PARAM_ACAD_RECONCILE_ALARM === "true") {
+              new AcademicReconcileAlarm(this, "AcademicReconcileAlarm", { tier: props.tier, fn: academicReconcile.service.fn, operatorTopicArn: process.env.CDK_PARAM_OPERATOR_TOPIC_ARN });
+            }
             // CORE-13.B08 — identity's UserEmailChanged updates the guardian copies.
             jobDeadLetterQueues["academics-events"] = TenantTemplateStack.routeUserEmailChanged(this, props.eventBusName, worker.fn, props.tier).deadLetterQueue;
             TenantTemplateStack.grantIdentityJobsInvoke(this, worker, props.tier);
@@ -843,6 +855,20 @@ export class TenantTemplateStack extends cdk.Stack {
     if (info.name === "academics") {
       info.environment = info.environment || {};
       info.environment.REPORTS_STAGING_BUCKET = `edforge-reports-staging-${this.account}-${this.region}`;
+      // ACAD-8.B08/B09 — classwork attachments and student documents live in
+      // the PDF-assets bucket (private, versioned, CORS for presigned PUT)
+      // under tenants/<tenant>/academics/. Presigned with tenant-vended
+      // credentials, so the tag-scoped resource keeps every URL inside the
+      // caller's tenant. No DeleteObject: removing a file only unlinks it.
+      const pdfAssetsBucketName = `edforge-pdf-assets-${this.account}-${this.region}`;
+      abacRole.addToPolicy(
+        new iam.PolicyStatement({
+          effect: iam.Effect.ALLOW,
+          actions: ["s3:PutObject", "s3:GetObject"],
+          resources: [`arn:aws:s3:::${pdfAssetsBucketName}/tenants/\${aws:PrincipalTag/tenant}/academics/*`],
+        }),
+      );
+      info.environment.PDF_ASSETS_BUCKET = pdfAssetsBucketName;
     }
 
     // Sprint F.1 — Finance bulk-PDF export grant. Extracted to a static

@@ -6,18 +6,27 @@
 
 export * from './student.schema';
 export * from './student-relationships.schema';
+export * from './shared-contact.schema';
+export * from './student-import.schema';
 export * from './classroom.schema';
 export * from './attendance.schema';
 export * from './section-attendance.schema';
 export * from './attendance-policy.schema';
 export * from './daily-attendance.schema';
+export * from './school-calendar.schema';
+export * from './monthly-attendance-report.schema';
 export * from './grade.schema';
 export * from './assignment.schema';
 export * from './course.schema';
+export * from './course-rules.schema';
+export * from './grade-level-rules.schema';
 export * from './course-section.schema';
+export * from './section-rules.schema';
 export * from './course-offering.schema';
 export * from './grading-policy.schema';
 export * from './classwork.schema';
+export * from './learning-standard.schema';
+export * from './student-document.schema';
 
 // Sprint A.3 — Exam Subsystem (term-end exam + per-course + per-score)
 export * from './exam.schema';
@@ -42,3 +51,6 @@ export * from './internal-assessment.schema';
 export * from './external-exam-admit-card.schema';
 export * from './external-exam-result.schema';
 export * from './external-exam-retake.schema';
+export * from './messaging.schema';
+export * from './academic-audit.schema';
+export * from './academic-repair.schema';

@@ -21,6 +21,9 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
+import { StudentDocumentsController } from './student-documents.controller';
+import { StudentDocumentsService } from './student-documents.service';
+import { AcademicFileStorageService } from '../common/services/academic-file-storage.service';
 import { IemisAuditLogger } from '../common/services/iemis-audit-logger.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { HttpClientModule } from '@app/http-client';
@@ -33,6 +36,14 @@ import { GradesModule } from '../grades/grades.module';
 import { StudentWriteSchoolGuard } from './student-write-school.guard';
 import { GuardianDirectoryService } from './guardian-directory';
 import { GuardianDirectoryController } from './guardian-directory.controller';
+import { AdmissionsController } from './admissions.controller';
+import { AdmissionsService } from './admissions.service';
+import { StudentMergeService } from './student-merge.service';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { SharedContactsService } from './shared-contacts';
+import { SharedContactsController } from './shared-contacts.controller';
+import { ImportMappingsService } from './import-mappings';
+import { ImportMappingsController } from './import-mappings.controller';
 
 @Module({
   imports: [
@@ -43,7 +54,7 @@ import { GuardianDirectoryController } from './guardian-directory.controller';
     forwardRef(() => SectionsModule),
     forwardRef(() => GradesModule),
   ],
-  controllers: [StudentsController, StudentTimelineController, GuardianDirectoryController],
+  controllers: [StudentsController, StudentTimelineController, GuardianDirectoryController, AdmissionsController, SharedContactsController, ImportMappingsController, StudentDocumentsController],
   providers: [
     StudentsService,
     StudentIdService,
@@ -56,11 +67,22 @@ import { GuardianDirectoryController } from './guardian-directory.controller';
     AcademicsEventsService,
     IdentityClientService,
     DataScopeService,
+    StudentDocumentsService,
+    { provide: AcademicFileStorageService, useFactory: () => new AcademicFileStorageService() },
     PermissionGuard,
     StudentWriteSchoolGuard,
     IemisAuditLogger,
     // CORE-11.B05 — the guardian directory.
     GuardianDirectoryService,
+    // ACAD-5.B08 — one-call admission.
+    AdmissionsService,
+    AcademicAuditService,
+    // ACAD-5.B06 — merge two records of one child.
+    StudentMergeService,
+    // ACAD-6.B02 — one guardian shared by siblings.
+    SharedContactsService,
+    // ACAD-6.B08 — saved import column mappings.
+    ImportMappingsService,
   ],
   exports: [StudentsService, StudentIdService, IemisImportJobsService, StudentTimelineService, IemisImportStagingService, AcademicsJobsDispatcherService],
 })

@@ -15,6 +15,8 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { SectionStaffAuthorityService } from '../common/services/section-staff-authority.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { HttpClientModule } from '@app/http-client';
 import { AuthModule } from '@app/auth';
@@ -35,7 +37,9 @@ import { SectionsModule } from '../sections/sections.module';
     AcademicsEventsService,
     IdentityClientService,
     PermissionGuard,
+    SectionStaffAuthorityService,
     DataScopeService,
+    AcademicAuditService,
   ],
   exports: [GradingPolicyService, GradesService, GpaCalculatorService],
 })

@@ -29,9 +29,7 @@
  */
 
 import { Injectable, Logger } from '@nestjs/common';
-import type {
-  LetterGradeEntryDto,
-} from '@aibrains/shared-types';
+import { letterBandFor, numericBands, type LetterGradeEntryDto } from '@aibrains/shared-types';
 import { Exam } from '../common/entities/exam.entity';
 import { ExamCourse } from '../common/entities/exam-course.entity';
 import { ExamScore } from '../common/entities/exam-score.entity';
@@ -90,26 +88,16 @@ export interface TermAggregationOutput {
 // Pure helpers (exported for spec coverage)
 // ============================================================================
 
-/**
- * Derive a letterGradeEntry from raw percentage by range lookup.
- * Returns the matching entry, or the NG/terminal-fail entry if defined,
- * or the first entry as last-resort fallback.
- */
+/** The policy letter band for a percentage, as the Result Batch Lambda derives it (ADR-03). */
 export function deriveLetterForPercentage(
   percentage: number,
   letterGrades: LetterGradeEntryDto[],
 ): LetterGradeEntryDto {
-  if (letterGrades.length === 0) {
-    throw new Error('GradingPolicy.letterGrades is empty — no letters defined');
+  const bands = numericBands(letterGrades);
+  if (bands.length === 0) {
+    throw new Error('GradingPolicy numeric bands are empty');
   }
-  const match = letterGrades.find(
-    (l) => percentage >= l.minPercentage && percentage <= l.maxPercentage,
-  );
-  if (match) return match;
-  // No range matched — return the lowest-percentage entry (typically F or NG)
-  return letterGrades.reduce((lo, cur) =>
-    cur.minPercentage < lo.minPercentage ? cur : lo,
-  );
+  return letterBandFor(percentage, { letterGrades: bands }) ?? bands[bands.length - 1];
 }
 
 /**

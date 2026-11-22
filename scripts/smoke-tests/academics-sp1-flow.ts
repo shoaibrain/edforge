@@ -20,6 +20,9 @@
 import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
+import {
+  courseBody, courseUpdateMismatch, emisSchoolCodeFor, enrollmentBody, schoolGrade, schoolGradesFor, staffBody, studentBody,
+} from './lib/academics-contracts';
 
 // ============================================
 // CONFIGURATION - Edit these values
@@ -31,7 +34,11 @@ if (!ID_TOKEN) {
   process.exit(2);
 } // Paste your Cognito JWT here
 
-const BASE_URL = 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE_URL = process.env.API_BASE_URL ?? '';
+if (!BASE_URL) {
+  console.error('API_BASE_URL is not set. Export the API Gateway invoke URL of the environment under test (never commit it).');
+  process.exit(2);
+}
 const LOG_LEVEL = process.env.LOG_LEVEL || 'debug';
 
 // ============================================
@@ -59,7 +66,13 @@ interface TestContext {
   // Prerequisites (created in setup, cleaned up at end)
   schoolId?: string;
   schoolCode?: string;
+  /** The school's own grade codes; students and courses use these. */
+  enabledGradeLevels?: string[];
   academicYearId?: string;
+  /** Inside the academic year: the students' school entry date. */
+  yearStartDate?: string;
+  /** The students' grade, one of the school's own codes. */
+  studentGrade?: string;
   staffId?: string;
   staffId2?: string;
   studentId?: string;
@@ -108,7 +121,6 @@ interface CourseResponse {
   courseName: string;
   schoolId: string;
   isActive: boolean;
-  version: number;
   [key: string]: unknown;
 }
 
@@ -152,7 +164,10 @@ const generateSchoolCode = () => `SP1${Date.now().toString().slice(-5)}`;
 const generateCourseCode = () => `CRS-${random4()}`;
 const generateStaffUniqueId = () => `STF-SP1-${Date.now()}-${random4()}`;
 const generateEmail = (prefix: string) => `${prefix}-${Date.now()}@sp1-smoke.local`;
-const generateStudentNumber = () => `STU-SP1-${Date.now()}-${random4()}`;
+/** At most 20 characters (`studentNumber` in createStudentSchema). */
+const generateStudentNumber = () => `S-${Date.now().toString().slice(-8)}-${random4()}`;
+
+const UPDATED_COURSE_NAME = 'Algebra I (Updated)';
 
 function getAcademicYearDates() {
   const now = new Date();
@@ -313,6 +328,7 @@ class SP1SmokeTestRunner {
     const res1 = await this.client.post<SchoolResponse>('/schools', {
       schoolCode,
       name: `SP1 Smoke Test School ${Date.now()}`,
+      emisSchoolCode: emisSchoolCodeFor(),
       schoolType: 'high',
       gradeRange: { start: '9', end: '12' },
       timezone: 'America/Chicago',
@@ -321,6 +337,7 @@ class SP1SmokeTestRunner {
     if (this.assertStatus(res1, [200, 201], '0.1 Create test school') && res1.data) {
       this.ctx.schoolId = res1.data.schoolId;
       this.ctx.schoolCode = schoolCode;
+      this.ctx.enabledGradeLevels = res1.data.enabledGradeLevels as string[] | undefined;
     }
 
     if (!this.ctx.schoolId) {
@@ -339,62 +356,83 @@ class SP1SmokeTestRunner {
     });
     if (this.assertStatus(res2, [200, 201], '0.2 Create academic year') && res2.data) {
       this.ctx.academicYearId = res2.data.yearId;
+      this.ctx.yearStartDate = yearDates.startDate;
+    }
+
+    if (this.ctx.academicYearId) {
+      const resActivate = await this.client.request<AcademicYearResponse>(
+        'PUT',
+        `/schools/${this.ctx.schoolId}/academic-years/${this.ctx.academicYearId}/status`,
+        { status: 'active' },
+      );
+      if (!this.assertStatus(resActivate, [200, 201], '0.2a Activate academic year (status -> active)')) {
+        console.log('\x1b[31m  Year is not active: enrollment (3.0a/3.0b) will be refused with 400.\x1b[0m');
+      }
     }
 
     // 0.3 Create staff member (teacher)
-    const res3 = await this.client.post<StaffResponse>('/staff', {
+    const res3 = await this.client.post<StaffResponse>('/staff', staffBody({
+      schoolId: this.ctx.schoolId,
       staffUniqueId: generateStaffUniqueId(),
       firstName: 'SP1',
       lastSurname: 'Teacher',
       email: generateEmail('sp1-teacher'),
-      employmentStatus: 'active',
-      schoolAssignments: [{ schoolId: this.ctx.schoolId, isPrimary: true, role: 'Teacher' }],
-    });
+    }));
     if (this.assertStatus(res3, [200, 201], '0.3 Create staff (teacher)') && res3.data) {
       this.ctx.staffId = res3.data.staffId;
     }
 
     // 0.4 Create second staff member
-    const res4 = await this.client.post<StaffResponse>('/staff', {
+    const res4 = await this.client.post<StaffResponse>('/staff', staffBody({
+      schoolId: this.ctx.schoolId,
       staffUniqueId: generateStaffUniqueId(),
       firstName: 'SP1',
       lastSurname: 'Teacher2',
       email: generateEmail('sp1-teacher2'),
-      employmentStatus: 'active',
-      schoolAssignments: [{ schoolId: this.ctx.schoolId, isPrimary: true, role: 'Teacher' }],
-    });
+    }));
     if (this.assertStatus(res4, [200, 201], '0.4 Create staff (teacher 2)') && res4.data) {
       this.ctx.staffId2 = res4.data.staffId;
     }
 
-    // 0.5 Create student 1
-    const res5 = await this.client.post<StudentResponse>('/academics/students', {
-      firstName: 'SP1Student',
-      lastName: 'One',
-      studentNumber: generateStudentNumber(),
-      dateOfBirth: '2008-03-15',
-      gender: 'male',
-      schoolId: this.ctx.schoolId,
-      gradeLevel: '10',
-      enrollmentDate: '2024-08-15',
-    });
-    if (this.assertStatus(res5, [200, 201], '0.5 Create student 1') && res5.data) {
-      this.ctx.studentId = res5.data.studentId;
+    // 0.5 Create student 1, in the school's own code for grade 10
+    if (!this.ctx.enabledGradeLevels?.length) {
+      const school = await this.client.get<SchoolResponse>(`/schools/${this.ctx.schoolId}`);
+      this.ctx.enabledGradeLevels = school.data?.enabledGradeLevels as string[] | undefined;
     }
+    let studentGrade: string | undefined;
+    try {
+      studentGrade = schoolGradesFor(this.ctx.enabledGradeLevels ?? [], ['10'])[0] ?? schoolGrade(this.ctx.enabledGradeLevels);
+    } catch (e) {
+      const error = `No grade for the student: ${(e as Error).message}`;
+      this.record('0.5 Create student 1', 'FAIL', 0, { error });
+      this.record('0.6 Create student 2', 'FAIL', 0, { error });
+    }
+    if (studentGrade) {
+      this.ctx.studentGrade = studentGrade;
+      const res5 = await this.client.post<StudentResponse>('/academics/students', studentBody({
+        schoolId: this.ctx.schoolId,
+        grade: studentGrade,
+        firstName: 'SP1Student',
+        lastName: 'One',
+        dateOfBirth: '2008-03-15',
+        gender: 'male',
+      }, { studentNumber: generateStudentNumber(), enrollmentDate: yearDates.startDate }));
+      if (this.assertStatus(res5, [200, 201], '0.5 Create student 1') && res5.data) {
+        this.ctx.studentId = res5.data.studentId;
+      }
 
-    // 0.6 Create student 2
-    const res6 = await this.client.post<StudentResponse>('/academics/students', {
-      firstName: 'SP1Student',
-      lastName: 'Two',
-      studentNumber: generateStudentNumber(),
-      dateOfBirth: '2008-07-22',
-      gender: 'female',
-      schoolId: this.ctx.schoolId,
-      gradeLevel: '10',
-      enrollmentDate: '2024-08-15',
-    });
-    if (this.assertStatus(res6, [200, 201], '0.6 Create student 2') && res6.data) {
-      this.ctx.studentId2 = res6.data.studentId;
+      // 0.6 Create student 2
+      const res6 = await this.client.post<StudentResponse>('/academics/students', studentBody({
+        schoolId: this.ctx.schoolId,
+        grade: studentGrade,
+        firstName: 'SP1Student',
+        lastName: 'Two',
+        dateOfBirth: '2008-07-22',
+        gender: 'female',
+      }, { studentNumber: generateStudentNumber(), enrollmentDate: yearDates.startDate }));
+      if (this.assertStatus(res6, [200, 201], '0.6 Create student 2') && res6.data) {
+        this.ctx.studentId2 = res6.data.studentId;
+      }
     }
 
     console.log(`\n  Context: schoolId=${this.ctx.schoolId}, yearId=${this.ctx.academicYearId}`);
@@ -415,17 +453,17 @@ class SP1SmokeTestRunner {
 
     // 1.1 Create course
     const courseCode = generateCourseCode();
-    const res1 = await this.client.post<CourseResponse>('/academics/courses', {
+    const res1 = await this.client.post<CourseResponse>('/academics/courses', courseBody({ schoolId: this.ctx.schoolId, runId: 'A1', grade: '9' }, {
       courseCode,
       courseName: 'Algebra I',
       schoolId: this.ctx.schoolId,
       subjectArea: 'mathematics',
-      courseType: 'core',
+      courseType: 'required',
       credits: 1.0,
-      creditType: 'regular',
+      creditType: 'academic',
       gradeLevels: ['9', '10'],
       description: 'Introductory algebra course',
-    });
+    }));
     if (this.assertStatus(res1, [200, 201], '1.1 Create course') && res1.data) {
       this.ctx.courseId = res1.data.courseId;
       this.ctx.courseCode = courseCode;
@@ -433,32 +471,32 @@ class SP1SmokeTestRunner {
 
     // 1.2 Create course - duplicate courseCode
     if (this.ctx.courseCode) {
-      const res2 = await this.client.post<CourseResponse>('/academics/courses', {
+      const res2 = await this.client.post<CourseResponse>('/academics/courses', courseBody({ schoolId: this.ctx.schoolId, runId: 'A1', grade: '9' }, {
         courseCode: this.ctx.courseCode,
         courseName: 'Duplicate Course',
         schoolId: this.ctx.schoolId,
         subjectArea: 'mathematics',
-        courseType: 'core',
+        courseType: 'required',
         credits: 1.0,
-        creditType: 'regular',
+        creditType: 'academic',
         gradeLevels: ['9'],
-      });
+      }));
       this.assertStatus(res2, [400, 409], '1.2 Create course - duplicate code');
     } else {
       this.record('1.2 Create course - duplicate code', 'SKIP', 0, { error: 'No courseCode' });
     }
 
     // 1.3 Create course - invalid schoolId
-    const res3 = await this.client.post<CourseResponse>('/academics/courses', {
+    const res3 = await this.client.post<CourseResponse>('/academics/courses', courseBody({ schoolId: '00000000-0000-0000-0000-000000000000', runId: 'A1', grade: '9' }, {
       courseCode: generateCourseCode(),
       courseName: 'Bad School Course',
       schoolId: '00000000-0000-0000-0000-000000000000',
       subjectArea: 'science',
-      courseType: 'core',
+      courseType: 'required',
       credits: 1.0,
-      creditType: 'regular',
+      creditType: 'academic',
       gradeLevels: ['9'],
-    });
+    }));
     this.assertStatus(res3, [400, 404], '1.3 Create course - invalid schoolId');
 
     // 1.4 Create course - missing required fields
@@ -515,7 +553,7 @@ class SP1SmokeTestRunner {
     if (this.ctx.courseId) {
       const res11 = await this.client.patch<CourseResponse>(
         `/academics/courses/${this.ctx.courseId}?schoolId=${this.ctx.schoolId}`,
-        { courseName: 'Algebra I (Updated)', description: 'Updated description' }
+        { courseName: UPDATED_COURSE_NAME, description: 'Updated description' }
       );
       this.assertStatus(res11, 200, '1.11 Update course');
     } else {
@@ -542,16 +580,16 @@ class SP1SmokeTestRunner {
 
     // 1.14 Create a course to delete
     const deleteCode = generateCourseCode();
-    const res14a = await this.client.post<CourseResponse>('/academics/courses', {
+    const res14a = await this.client.post<CourseResponse>('/academics/courses', courseBody({ schoolId: this.ctx.schoolId, runId: 'A1', grade: '9' }, {
       courseCode: deleteCode,
       courseName: 'Course To Delete',
       schoolId: this.ctx.schoolId,
-      subjectArea: 'elective',
+      subjectArea: 'arts',
       courseType: 'elective',
       credits: 0.5,
-      creditType: 'regular',
+      creditType: 'academic',
       gradeLevels: ['9'],
-    });
+    }));
     if (res14a.status >= 200 && res14a.status < 300 && res14a.data) {
       this.ctx.deletedCourseId = (res14a.data as CourseResponse).courseId;
     }
@@ -586,16 +624,16 @@ class SP1SmokeTestRunner {
 
     // 1.16 Create second course (for sections)
     const courseCode2 = generateCourseCode();
-    const res16 = await this.client.post<CourseResponse>('/academics/courses', {
+    const res16 = await this.client.post<CourseResponse>('/academics/courses', courseBody({ schoolId: this.ctx.schoolId, runId: 'A1', grade: '9' }, {
       courseCode: courseCode2,
       courseName: 'US History',
       schoolId: this.ctx.schoolId,
       subjectArea: 'social_studies',
-      courseType: 'core',
+      courseType: 'required',
       credits: 1.0,
-      creditType: 'regular',
+      creditType: 'academic',
       gradeLevels: ['10', '11'],
-    });
+    }));
     if (this.assertStatus(res16, [200, 201], '1.16 Create second course') && res16.data) {
       this.ctx.courseId2 = res16.data.courseId;
       this.ctx.courseCode2 = courseCode2;
@@ -791,6 +829,43 @@ class SP1SmokeTestRunner {
     }
   }
 
+  /** The roster add refuses a student with no school enrollment for the year (STUDENT_NOT_ENROLLED_FOR_YEAR). */
+  private async enrollStudentsForYear(): Promise<void> {
+    const students: Array<[string, string, string | undefined]> = [
+      ['3.0a', 'student 1', this.ctx.studentId],
+      ['3.0b', 'student 2', this.ctx.studentId2],
+    ];
+    for (const [step, label, studentId] of students) {
+      const name = `${step} Enroll ${label} at the school for the year`;
+      if (!studentId) {
+        this.record(name, 'SKIP', 0, { error: `No ${label}` });
+        continue;
+      }
+      if (!this.ctx.schoolId || !this.ctx.academicYearId || !this.ctx.studentGrade || !this.ctx.yearStartDate) {
+        this.record(name, 'FAIL', 0, { error: 'No academic year or student grade from setup; the roster steps need the enrollment' });
+        continue;
+      }
+      const res = await this.client.post<{ enrollmentId?: string }>('/academics/enrollments', enrollmentBody({
+        studentId,
+        schoolId: this.ctx.schoolId,
+        academicYearId: this.ctx.academicYearId,
+        grade: this.ctx.studentGrade,
+        entryDate: this.ctx.yearStartDate,
+      }, { primarySchool: true }));
+      if (res.status !== 200 && res.status !== 201) {
+        this.record(name, 'FAIL', res.duration, {
+          error: `Expected 200/201, got ${res.status}; the roster steps need this enrollment: ${res.error ?? ''}`,
+          expected: 201,
+          actual: res.status,
+        });
+      } else if (!res.data?.enrollmentId) {
+        this.record(name, 'FAIL', res.duration, { error: 'The enrollment response has no enrollmentId' });
+      } else {
+        this.record(name, 'PASS', res.duration);
+      }
+    }
+  }
+
   // ============================================
   // MODULE 3: SECTION ENROLLMENT (18 tests)
   // ============================================
@@ -802,6 +877,8 @@ class SP1SmokeTestRunner {
       console.log('  \x1b[33m[SKIP] Missing prerequisites - skipping module\x1b[0m');
       return;
     }
+
+    await this.enrollStudentsForYear();
 
     // 3.1 Enroll student in section
     const res1 = await this.client.post<StudentSectionResponse>(
@@ -1045,10 +1122,11 @@ class SP1SmokeTestRunner {
         courseName: 'Extra Fields Course',
         schoolId: this.ctx.schoolId,
         subjectArea: 'science',
-        courseType: 'core',
+        courseType: 'required',
         credits: 1.0,
-        creditType: 'regular',
+        creditType: 'academic',
         gradeLevels: ['9'],
+        typicalDuration: 'year',
         unknownField1: 'should be ignored or rejected',
         unknownField2: 12345,
       });
@@ -1160,22 +1238,16 @@ class SP1SmokeTestRunner {
       this.record('5.1 Section courseId matches', 'SKIP', res1.duration, { error: 'Could not fetch section' });
     }
 
-    // 5.2 Verify course has updated version after PATCH
+    // 5.2 The course read back shows the 1.11 update
     if (this.ctx.courseId) {
       const res2 = await this.client.get<CourseResponse>(
         `/academics/courses/${this.ctx.courseId}?schoolId=${this.ctx.schoolId}`
       );
       if (res2.status === 200 && res2.data) {
-        const course = res2.data as CourseResponse;
-        if (course.version && course.version > 1) {
-          this.record('5.2 Course version incremented after update', 'PASS', res2.duration);
-        } else {
-          this.record('5.2 Course version incremented after update', 'FAIL', res2.duration, {
-            error: `Expected version > 1, got ${course.version}`,
-          });
-        }
+        const mismatch = courseUpdateMismatch(res2.data, UPDATED_COURSE_NAME);
+        this.record('5.2 Course update persisted', mismatch ? 'FAIL' : 'PASS', res2.duration, mismatch ? { error: mismatch } : undefined);
       } else {
-        this.record('5.2 Course version incremented after update', 'SKIP', res2.duration, { error: 'Could not fetch course' });
+        this.record('5.2 Course update persisted', 'FAIL', res2.duration, { error: `GET course: ${res2.status} ${res2.error ?? ''}` });
       }
     }
 

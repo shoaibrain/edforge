@@ -1,0 +1,62 @@
+/**
+ * School calendar (ACAD-7.B01, #1247.3, #1250.1; ADR-04): instructional days
+ * and the school's own months for a range, resolved from the stored academic
+ * year, the school's CalendarDate rows and its school week. BS months for an
+ * archetype whose calendar system is Bikram Sambat, Gregorian otherwise.
+ */
+import { z } from 'zod';
+
+export const SCHOOL_CALENDAR_SYSTEMS = ['bikram_sambat', 'gregorian'] as const;
+export const schoolCalendarSystemSchema = z.enum(SCHOOL_CALENDAR_SYSTEMS);
+export type SchoolCalendarSystem = z.infer<typeof schoolCalendarSystemSchema>;
+
+/** A month in the school's calendar: `2083-07` is Kartik 2083 for a BS school. */
+export const calendarMonthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'calendarMonth must be YYYY-MM');
+
+export const NON_INSTRUCTIONAL_REASONS = ['holiday', 'vacation', 'weekend', 'break', 'non_instructional', 'outside_year'] as const;
+export const nonInstructionalReasonSchema = z.enum(NON_INSTRUCTIONAL_REASONS);
+
+export const schoolCalendarDaySchema = z.object({
+  date: z.string(),
+  /** 0 = Sunday … 6 = Saturday. */
+  weekday: z.number().int().min(0).max(6),
+  /** The same day in the school's calendar (YYYY-MM-DD); equals `date` for a Gregorian school. */
+  calendarDate: z.string(),
+  isInstructionalDay: z.boolean(),
+  reason: nonInstructionalReasonSchema.optional(),
+  /** `calendar`: the school's CalendarDate row decided it; `week`: no row, the school week did. */
+  source: z.enum(['calendar', 'week']),
+});
+export type SchoolCalendarDay = z.infer<typeof schoolCalendarDaySchema>;
+
+export const schoolCalendarMonthSchema = z.object({
+  calendarMonth: calendarMonthSchema,
+  /** First and last Gregorian dates of the month (inclusive). */
+  startDate: z.string(),
+  endDate: z.string(),
+  /** Instructional days of the month within the requested range (and the academic year). */
+  instructionalDays: z.number().int().min(0),
+});
+export type SchoolCalendarMonth = z.infer<typeof schoolCalendarMonthSchema>;
+
+export const schoolCalendarResponseSchema = z.object({
+  schoolId: z.string(),
+  academicYearId: z.string(),
+  calendarSystem: schoolCalendarSystemSchema,
+  /** The school's week, 0 = Sunday … 6 = Saturday. */
+  schoolWeek: z.array(z.number().int().min(0).max(6)),
+  startDate: z.string(),
+  endDate: z.string(),
+  calendarMonth: calendarMonthSchema.optional(),
+  instructionalDays: z.number().int().min(0),
+  months: z.array(schoolCalendarMonthSchema),
+  days: z.array(schoolCalendarDaySchema),
+});
+export type SchoolCalendarResponseDto = z.infer<typeof schoolCalendarResponseSchema>;
+
+/** Top-level day status on the attendance overview (#1247.3). */
+export const dayStatusSchema = z.object({
+  isInstructionalDay: z.boolean(),
+  reason: nonInstructionalReasonSchema.optional(),
+});
+export type DayStatusDto = z.infer<typeof dayStatusSchema>;

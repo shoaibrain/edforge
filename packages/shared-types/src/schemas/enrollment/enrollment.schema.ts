@@ -383,6 +383,8 @@ export const createEnrollmentSchema = z.object({
   previousSchoolName: z.string().max(200).optional(),
   previousSchoolAddress: z.string().max(500).optional(),
   transferReason: z.string().max(500).optional(),
+  /** ACAD-5.B10 (#1260.4) — the last grade passed at the previous school; a transfer-in only. */
+  lastGradePassed: z.string().min(1).max(10).optional(),
   
   // Section
   sectionId: z.string().uuid().optional(),
@@ -459,6 +461,9 @@ export const enrollmentResponseSchema = z.object({
   previousSchoolName: z.string().optional(),
   previousSchoolAddress: z.string().optional(),
   transferReason: z.string().optional(),
+  lastGradePassed: z.string().optional(),
+  /** ACAD-5.B07 — the student is a test record; this association is not counted or reported. */
+  isTestRecord: z.boolean().optional(),
   
   sectionId: z.string().uuid().optional(),
 
@@ -472,6 +477,9 @@ export const enrollmentResponseSchema = z.object({
   repeatGradeIndicator: z.boolean().optional(),
   calendarCode: z.string().optional(),
   exitWithdrawTypeDescriptor: z.string().optional(),
+  /** ACAD-8.B09 — the transfer certificate issued on leaving. */
+  transferCertificateNumber: z.string().optional(),
+  transferCertificateIssueDate: dateSchema.optional(),
 
   notes: z.string().optional(),
 
@@ -542,6 +550,17 @@ export type UpdateEnrollmentDto = z.infer<typeof updateEnrollmentSchema>;
 // Withdraw Student Schema
 // ============================================
 
+/**
+ * ACAD-8.B09 (#1262.2) — the transfer certificate (TC) a school issues to a
+ * leaver: its number (unique at the school) and issue date, recorded on the
+ * ending StudentSchoolAssociation.
+ */
+export const transferCertificateSchema = z.object({
+  transferCertificateNumber: z.string().trim().min(1).max(40),
+  issueDate: dateSchema,
+});
+export type TransferCertificateDto = z.infer<typeof transferCertificateSchema>;
+
 export const withdrawStudentSchema = z.object({
   withdrawalDate: dateSchema,
   reason: z.string().max(500),
@@ -549,9 +568,32 @@ export const withdrawStudentSchema = z.object({
   lastDayAttended: dateSchema.optional(),
   exitCode: z.string().max(20).optional(),
   exitWithdrawTypeDescriptor: z.string().min(1, 'Exit type is required for Ed-Fi compliance').max(100),
+  transferCertificate: transferCertificateSchema.optional(),
 });
 
 export type WithdrawStudentDto = z.infer<typeof withdrawStudentSchema>;
+
+// ============================================
+// Re-enroll a returning student (ACAD-5.B04, ADR-08)
+// ============================================
+
+/**
+ * `POST /academics/schools/:schoolId/years/:yearId/students/:studentId/re-enroll`.
+ * A student who left (withdrawn, transferred, graduated or inactive) gets a
+ * new StudentSchoolAssociation for the year on the same Student record.
+ */
+export const reEnrollStudentSchema = z.object({
+  gradeLevel: z.string().min(1).max(10),
+  entryDate: dateSchema,
+  enrollmentType: z.literal('returning').default('returning'),
+  previousSchoolName: z.string().max(200).optional(),
+  notes: z.string().max(2000).optional(),
+});
+
+export type ReEnrollStudentDto = z.infer<typeof reEnrollStudentSchema>;
+
+/** Student statuses a re-enroll accepts: the student has left. */
+export const RE_ENROLLABLE_STUDENT_STATUSES = ['withdrawn', 'transferred', 'graduated', 'inactive'] as const;
 
 // ============================================
 // Transfer Student Schema  
@@ -561,12 +603,32 @@ export const transferStudentSchema = z.object({
   newSchoolId: z.string().uuid(),
   effectiveDate: dateSchema,
   transferReason: z.string().max(500).optional(),
+  /**
+   * ACAD-5.B11 (#1262.1) — the exit type on the source association, a code,
+   * alias or URI from the ExitWithdrawTypeDescriptor catalog. Defaults to a
+   * transfer; `transferReason` is its note.
+   */
+  exitWithdrawTypeDescriptor: z.string().min(1).max(100).optional(),
   notes: z.string().max(2000).optional(),
   newGradeLevel: z.string().max(10).optional(),
   sendRecords: z.boolean().default(true),
+  transferCertificate: transferCertificateSchema.optional(),
 });
 
 export type TransferStudentDto = z.infer<typeof transferStudentSchema>;
+
+/**
+ * ACAD-5.B11 (#1262.1) — `POST …/students/:studentId/no-show` takes an
+ * optional body: an exit type from the ExitWithdrawTypeDescriptor catalog
+ * (code, alias or URI) and a note. Without one the association records the
+ * existing "No show" marker.
+ */
+export const markNoShowSchema = z.object({
+  exitWithdrawTypeDescriptor: z.string().min(1).max(100).optional(),
+  notes: z.string().max(500).optional(),
+});
+
+export type MarkNoShowDto = z.infer<typeof markNoShowSchema>;
 
 // ============================================
 // Enrollment Summary Schema
@@ -599,3 +661,55 @@ export const closeYearSchema = z.object({
 });
 
 export type CloseYearDto = z.infer<typeof closeYearSchema>;
+
+// ============================================
+// Movements read (ACAD-5.B12, ADR-11)
+// ============================================
+
+/** At most this many days between `from` and `to`, inclusive. */
+export const MOVEMENTS_MAX_DAYS = 400;
+
+/**
+ * `GET /academics/schools/:schoolId/movements?from&to&limit&cursor` — who
+ * joined and who left the school between two school-local dates (inclusive).
+ */
+export const movementsQuerySchema = z.object({
+  from: dateSchema,
+  to: dateSchema,
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+  cursor: z.string().optional(),
+});
+export type MovementsQueryDto = z.infer<typeof movementsQuerySchema>;
+
+/**
+ * One movement. An entry is a StudentSchoolAssociation's `entryDate` with its
+ * enrollment type; an exit is its `exitWithdrawDate` with the status it ended
+ * in (withdrawn or transferred), the exit type as stored, the catalog code it
+ * resolves to (or none) and the note. A year-end graduation is not a
+ * movement; the enrollment summary counts it separately (CORE-12.B01).
+ */
+export const movementSchema = z.object({
+  kind: z.enum(['entry', 'exit']),
+  date: dateSchema,
+  studentId: z.string().uuid(),
+  studentName: z.string().optional(),
+  gradeLevel: z.string(),
+  academicYearId: z.string().uuid(),
+  enrollmentId: z.string(),
+  enrollmentType: enrollmentTypeSchema.optional(),
+  previousSchoolName: z.string().optional(),
+  exitStatus: z.enum(['withdrawn', 'transferred']).optional(),
+  exitWithdrawTypeDescriptor: z.string().optional(),
+  exitCode: z.string().optional(),
+  note: z.string().optional(),
+});
+export type MovementDto = z.infer<typeof movementSchema>;
+
+export const movementsResponseSchema = createPaginatedResponseSchema(movementSchema).extend({
+  schoolId: z.string().uuid(),
+  from: dateSchema,
+  to: dateSchema,
+  /** Entries and exits in the whole range, for the summary line. */
+  counts: z.object({ entries: z.number().int().min(0), exits: z.number().int().min(0) }),
+});
+export type MovementsResponseDto = z.infer<typeof movementsResponseSchema>;

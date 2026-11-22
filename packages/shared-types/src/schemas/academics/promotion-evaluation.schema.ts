@@ -27,13 +27,16 @@ import { promotionDecisionSchema } from './promotion-rule.schema';
  * reasons can stack on one enrollment (e.g., both subject_failure AND
  * attendance_failure). `no_terminal_card` fires when the enrollment has
  * no terminal-exam ResultCard yet — operator's decision is then explicitly
- * "needs review."
+ * "needs review." `attendance_unavailable` is the same "needs review" when the
+ * attendance read failed: `details.attendancePct` is then null, not 0, and no
+ * attendance failure is asserted.
  */
 export const retentionReasonSchema = z.enum([
   'subject_failure',
   'attendance_failure',
   'subjects_required_missing',
   'no_terminal_card',
+  'attendance_unavailable',
 ]);
 export type RetentionReason = z.infer<typeof retentionReasonSchema>;
 
@@ -57,7 +60,7 @@ export const promotionEvaluationResultSchema = z.object({
     overallPassedSubjects: z.number().int().min(0),
     overallFailedSubjects: z.number().int().min(0),
     failedSubjectIds: z.array(z.string()),
-    attendancePct: z.number().min(0).max(100),
+    attendancePct: z.number().min(0).max(100).nullable(),
     passingThresholdPct: z.number().min(0).max(100),
     minAttendancePct: z.number().min(0).max(100),
   }),
@@ -88,6 +91,20 @@ export const promotionEvaluationResponseSchema = z.object({
   schoolId: z.string().uuid(),
   evaluatedCount: z.number().int().min(0),
   results: z.array(promotionEvaluationResultSchema),
+  /** Requested `enrollmentIds` that are not in the (fromAyId, gradeLevel) cohort. */
+  missingEnrollmentIds: z.array(z.string()).optional(),
+  /**
+   * Cohort associations that have already ended (exited, or graduated by the
+   * year-end close). The commit refuses every decision on them, so they are
+   * not evaluated and not counted in `evaluatedCount`; `reason` names the cause.
+   */
+  endedEnrollments: z.array(z.object({
+    enrollmentId: z.string(),
+    studentId: z.string(),
+    studentName: z.string().optional(),
+    status: z.string(),
+    reason: z.string(),
+  })).optional(),
   /**
    * Cursor for fetching the next page when cohort exceeds the defensive
    * 500-row cap. V1 PABSON sections rarely exceed ~40; cursor is for
@@ -173,6 +190,7 @@ export const promotionCommitResponseSchema = z.object({
   schoolId: z.string().uuid(),
   committedCount: z.number().int().min(0),
   chunksTotal: z.number().int().min(0),
+  /** Chunks whose every decision committed; a chunk with any refused decision is not counted (its committed rows are in `committedCount`). */
   chunksSucceeded: z.number().int().min(0),
   failures: z.array(promotionCommitFailureSchema).optional(),
 });

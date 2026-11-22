@@ -12,6 +12,7 @@
  */
 
 import { SectionAttendanceService } from './section-attendance.service';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 
 const STUDENT_ID = '11111111-1111-1111-1111-111111111111';
 
@@ -41,6 +42,7 @@ describe('SectionAttendanceService — bulk reason persistence (Sprint 1)', () =
     const mockDataScope: any = {
       resolveScope: jest.fn().mockResolvedValue({}),
       isStudentInScope: jest.fn().mockReturnValue(true),
+      checkSectionWrite: jest.fn().mockResolvedValue(undefined),
       checkStudentInScope: jest.fn().mockResolvedValue(true),
     };
     const mockDerivation: any = { deriveSchoolAttendance: jest.fn().mockResolvedValue(undefined) };
@@ -51,6 +53,7 @@ describe('SectionAttendanceService — bulk reason persistence (Sprint 1)', () =
       {} as any,
       mockDataScope,
       mockDerivation,
+      new AcademicAuditService(mockDynamoDBClient),
     );
 
     // Neutralize the surrounding I/O so the bulk loop is the unit under test.

@@ -9,6 +9,7 @@
 import { Course } from '../entities/course.entity';
 import {
   CourseResponseDto,
+  deriveCourseRequirement,
 } from '@aibrains/shared-types';
 
 /**
@@ -30,6 +31,7 @@ export function courseEntityToDto(entity: Course): CourseResponseDto {
     creditType: entity.creditType,
     subjectArea: entity.subjectArea,
     courseType: entity.courseType,
+    requirement: entity.requirement ?? deriveCourseRequirement(entity),
     // Sprint A.2.1 — Course extension fields (round-trip on read).
     academicSubject: entity.academicSubject,
     stateSubjectCode: entity.stateSubjectCode,
@@ -39,8 +41,11 @@ export function courseEntityToDto(entity: Course): CourseResponseDto {
     typicalDuration: entity.typicalDuration,
     periodsPerWeek: entity.periodsPerWeek,
     isActive: entity.isActive,
+    archived: entity.archived === true,
+    ...(entity.archived === true && entity.archivedAt && { archivedAt: entity.archivedAt }),
     academicYearId: entity.academicYearId,
     standards: entity.standards,
+    ...(entity.learningStandardIds?.length && { learningStandardIds: entity.learningStandardIds }),
     textbooks: entity.textbooks,
     createdAt: entity.createdAt,
     updatedAt: entity.updatedAt,

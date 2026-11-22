@@ -18,6 +18,7 @@
  */
 
 import { Injectable, Logger } from '@nestjs/common';
+import { decodeKey, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from './dynamodb-client.service';
 import {
   SchoolAttendance,
@@ -136,25 +137,30 @@ export class SchoolAttendancDerivationService {
     const client = await this.dynamoDBClient.getClient(tenantId, jwtToken);
     const now = new Date().toISOString();
 
-    // 1. Query all section attendance records for this student on this date
-    //    Using GSI3: PK=TENANT#{tid}#SCHOOL#{sid}#DATE#{date}, SK begins_with SEC_ATTEND#
-    //    Then filter by studentId
-    const gsi3pk = GSIKeyBuilder.attendanceDate(tenantId, schoolId, date);
-    const sectionRecords = await this.dynamoDBClient.queryGSI<SectionAttendance>(
-      client,
-      'GSI3',
-      gsi3pk,
-      'SEC_ATTEND#',
-      'begins_with',
-      'studentId = :studentId',
-      { ':studentId': studentId },
-      undefined,
-      100,
-    );
+    // 1. Every section attendance record of this student on this date, from
+    //    the student's own GSI2 partition (SEC_ATTEND#{date}#…), all pages.
+    //    A read of the school's date with Limit before the student filter
+    //    missed the student's rows past the first 100 of the school.
+    const records = await queryEveryPage<SectionAttendance>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<SectionAttendance>(
+        client,
+        'GSI2',
+        GSIKeyBuilder.attendanceStudent(tenantId, studentId),
+        `SEC_ATTEND#${date}#`,
+        'begins_with',
+        'schoolId = :schoolId',
+        { ':schoolId': schoolId },
+        undefined,
+        limit,
+        true,
+        startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
 
-    this.logger.debug(`deriveSchoolAttendance: sectionCount=${sectionRecords.items.length}, studentId=${studentId}, date=${date}`);
+    this.logger.debug(`deriveSchoolAttendance: sectionCount=${records.length}, studentId=${studentId}, date=${date}`);
 
-    if (sectionRecords.items.length === 0) {
+    if (records.length === 0) {
       // No section attendance → remove school attendance if it was derived
       await this.removeIfDerived(client, tenantId, studentId, date);
       return null;
@@ -162,7 +168,7 @@ export class SchoolAttendancDerivationService {
 
     // 2. Derive the school-day status per the school's aggregation policy.
     const { policy, counting } = await this.resolvePolicy(schoolId, tenantId, userId, jwtToken);
-    const derivedStatus = this.deriveStatus(sectionRecords.items, policy, counting);
+    const derivedStatus = this.deriveStatus(records, policy, counting);
 
     // 3. Check if school attendance already exists
     const existingKey = EntityKeyBuilder.schoolAttendance(date, studentId);
@@ -266,9 +272,9 @@ export class SchoolAttendancDerivationService {
       schoolId,
       date,
       {
-        academicYearId: sectionRecords.items[0].academicYearId || '',
+        academicYearId: records[0].academicYearId || '',
         status: derivedStatus,
-        studentName: sectionRecords.items[0].studentName,
+        studentName: records[0].studentName,
         derivedFrom: 'section_attendance',
         derivedAt: now,
         recordedBy: userId,

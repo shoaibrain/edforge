@@ -48,6 +48,9 @@ export const guardianRelationshipSchema = z.enum([
   'aunt',
   'uncle',
   'other',
+  /** ACAD-6.B01 (#1261.1) — the adult a boarder's school deals with locally. */
+  'local_guardian',
+  'elder_sibling',
 ]);
 export type GuardianRelationship = z.infer<typeof guardianRelationshipSchema>;
 
@@ -144,6 +147,16 @@ export const guardianSchema = z.object({
    * portal views. Staff still see them.
    */
   contactRestricted: z.boolean().optional(),
+  /**
+   * ACAD-6.B01 (#1261.1) — roles beside `isPrimary`. Ed-Fi
+   * StudentContactAssociation `legalGuardian` and `emergencyContactStatus`;
+   * `isLocalGuardian` marks the adult responsible for a boarder near the
+   * school. When no guardian of the student is marked `isEmergencyContact`,
+   * responses report the primary guardian as the emergency contact.
+   */
+  isLegalGuardian: z.boolean().optional(),
+  isLocalGuardian: z.boolean().optional(),
+  isEmergencyContact: z.boolean().optional(),
 });
 
 export type GuardianDto = z.infer<typeof guardianSchema>;
@@ -163,6 +176,8 @@ export type GuardianLinkStatus = z.infer<typeof guardianLinkStatusSchema>;
 export const guardianResponseSchema = guardianSchema.extend({
   linkStatus: guardianLinkStatusSchema.optional(),
   linkFailureCode: z.string().optional(),
+  /** ACAD-6.B02 — set when this guardian is linked with siblings' guardians as one person (`shared-contact.schema`). */
+  contactUniqueId: z.string().optional(),
 });
 export type GuardianResponseDto = z.infer<typeof guardianResponseSchema>;
 
@@ -229,6 +244,11 @@ export type StudentContactInfoDto = z.infer<typeof studentContactInfoSchema>;
 // ============================================
 // Create Student Schema
 // ============================================
+
+/** ACAD-5.B10 — whether the student lives at the school (boarder) or goes home each day. */
+export const STUDENT_RESIDENCIES = ['day_scholar', 'boarder'] as const;
+export const studentResidencySchema = z.enum(STUDENT_RESIDENCIES);
+export type StudentResidency = z.infer<typeof studentResidencySchema>;
 
 export const createStudentSchema = z.object({
   // Basic Info
@@ -300,6 +320,14 @@ export const createStudentSchema = z.object({
   // Enrollment
   enrollmentDate: dateSchema.optional(),
   previousSchool: z.string().max(200).optional(),
+
+  // ACAD-5.B10 (#1260.2, .3) — what a front desk records and official
+  // returns ask for. `residency` is boarding, not Ed-Fi ResidencyStatus (on
+  // the enrollment); the transport route is free text until routes exist.
+  residency: studentResidencySchema.optional(),
+  transportRouteId: z.string().min(1).max(100).optional(),
+  fatherName: z.string().min(1).max(200).optional(),
+  motherName: z.string().min(1).max(200).optional(),
 
   // Notes
   notes: z.string().max(2000).optional(),
@@ -383,8 +411,18 @@ export const studentResponseSchema = z.object({
   enrollmentDate: dateSchema.optional(),
   previousSchool: z.string().optional(),
 
+  // ACAD-5.B10
+  residency: studentResidencySchema.optional(),
+  transportRouteId: z.string().optional(),
+  fatherName: z.string().optional(),
+  motherName: z.string().optional(),
+
   /** CORE-11.B06 — whether the student has a portal login. No account id is exposed. */
   hasLogin: z.boolean().optional(),
+  /** ACAD-5.B06 — set on a record merged into another; read that record instead. */
+  mergedIntoStudentId: z.string().uuid().optional(),
+  /** ACAD-5.B07 — a test or sample record, left out of counts and official reporting. */
+  isTestRecord: z.boolean().optional(),
 
   // Notes
   notes: z.string().optional(),
@@ -418,6 +456,13 @@ export const guardianListItemSchema = guardianResponseSchema.omit({
   address: true,
   employer: true,
   occupation: true,
+}).extend({
+  /**
+   * ACAD-5.B02 (#1257.6) — whether a phone or alternate phone (at least 7
+   * digits) is on record. Not the number. Left out for a contact-restricted
+   * guardian when a portal reader other than that guardian lists the student.
+   */
+  hasPhone: z.boolean().optional(),
 });
 export type GuardianListItemDto = z.infer<typeof guardianListItemSchema>;
 
@@ -452,6 +497,141 @@ export type StudentListItemLimitedDto = z.infer<typeof studentListItemLimitedSch
 
 export const studentListResponseSchema = createPaginatedResponseSchema(studentListItemSchema);
 export type StudentListResponseDto = z.infer<typeof studentListResponseSchema>;
+
+/**
+ * ACAD-5.B01 — `GET /academics/students?sort=`. The whole filtered roster is
+ * ordered before it is paged: `name` is surname, given name, then id; `grade`
+ * follows the grade order (unknown codes last), then name; `enrollmentDate`
+ * is oldest first (none last), then name. A sorted or `total=true` list
+ * carries `total`, and its cursor is valid only for the same sort and filters.
+ */
+export const STUDENT_LIST_SORTS = ['name', 'grade', 'enrollmentDate'] as const;
+export const studentListSortSchema = z.enum(STUDENT_LIST_SORTS);
+export type StudentListSort = z.infer<typeof studentListSortSchema>;
+
+// ============================================
+// Duplicate check and candidates (ACAD-5.B05, ADR-08)
+// ============================================
+
+export const STUDENT_MATCH_REASONS = ['name_dob_exact', 'name_dob_similar', 'surname_dob', 'name_phone', 'guardian_phone'] as const;
+export const studentMatchReasonSchema = z.enum(STUDENT_MATCH_REASONS);
+export const studentMatchConfidenceSchema = z.enum(['high', 'medium', 'low']);
+
+/**
+ * `POST /academics/students/check-duplicate`. `guardianPhones` are the
+ * incoming child's guardian phones in any format; a matching phone only
+ * corroborates a name match (siblings share phones).
+ */
+export const studentDuplicateCheckSchema = z.object({
+  firstName: z.string().min(1).max(100),
+  lastName: z.string().min(1).max(100),
+  dateOfBirth: dateSchema,
+  schoolId: z.string().uuid(),
+  guardianPhones: z.array(z.string().max(30)).max(10).optional(),
+});
+export type StudentDuplicateCheckDto = z.infer<typeof studentDuplicateCheckSchema>;
+
+/**
+ * One masked match (CORE-3.B03): the record to open, never another
+ * student's details. Students who left are included, with their status and
+ * the calendar year of their last exit from the school.
+ */
+export const studentDuplicateMatchSchema = z.object({
+  studentId: z.string().uuid(),
+  firstName: z.string(),
+  lastName: z.string(),
+  dateOfBirth: dateSchema,
+  confidence: studentMatchConfidenceSchema,
+  matchReasons: z.array(z.string()),
+  reasonCodes: z.array(studentMatchReasonSchema),
+  status: studentStatusSchema,
+  exitYear: z.string().regex(/^\d{4}$/).optional(),
+});
+export type StudentDuplicateMatchDto = z.infer<typeof studentDuplicateMatchSchema>;
+
+export const studentDuplicateCheckResponseSchema = z.object({
+  hasDuplicates: z.boolean(),
+  matches: z.array(studentDuplicateMatchSchema),
+});
+export type StudentDuplicateCheckResponseDto = z.infer<typeof studentDuplicateCheckResponseSchema>;
+
+/** A student in a candidates group: the school's own roster, so names are not masked. */
+export const duplicateCandidateStudentSchema = z.object({
+  studentId: z.string().uuid(),
+  firstName: z.string(),
+  lastName: z.string(),
+  studentNumber: z.string().optional(),
+  dateOfBirth: dateSchema,
+  currentGradeLevel: z.string(),
+  status: studentStatusSchema,
+});
+
+/**
+ * `GET /academics/students/duplicate-candidates?schoolId=` — records that may
+ * be the same child, grouped (a group is every record linked by a high or
+ * medium match), with each matching pair and its reasons. Strongest first.
+ */
+export const duplicateCandidateGroupSchema = z.object({
+  confidence: z.enum(['high', 'medium']),
+  students: z.array(duplicateCandidateStudentSchema).min(2),
+  pairs: z.array(z.object({
+    studentIds: z.tuple([z.string().uuid(), z.string().uuid()]),
+    confidence: z.enum(['high', 'medium']),
+    reasonCodes: z.array(studentMatchReasonSchema),
+  })).min(1),
+});
+export type DuplicateCandidateGroupDto = z.infer<typeof duplicateCandidateGroupSchema>;
+
+export const duplicateCandidatesResponseSchema = createPaginatedResponseSchema(duplicateCandidateGroupSchema);
+export type DuplicateCandidatesResponseDto = z.infer<typeof duplicateCandidatesResponseSchema>;
+
+// ============================================
+// Merge two records of one child (ACAD-5.B06)
+// ============================================
+
+/**
+ * `POST /academics/students/:id/merge` — `:id` survives. The duplicate's
+ * associations, section memberships, grades, attendance, exam scores and
+ * family membership move to the survivor, its guardians are added where
+ * missing, and the duplicate is left `inactive` with `mergedIntoStudentId`.
+ * `dryRun` reports what would move and writes nothing.
+ */
+export const studentMergeSchema = z.object({
+  schoolId: z.string().uuid(),
+  duplicateStudentId: z.string().uuid(),
+  reason: z.string().min(1).max(500).optional(),
+  dryRun: z.boolean().optional(),
+});
+export type StudentMergeDto = z.infer<typeof studentMergeSchema>;
+
+export const studentMergeResultSchema = z.object({
+  survivorStudentId: z.string().uuid(),
+  duplicateStudentId: z.string().uuid(),
+  dryRun: z.boolean(),
+  /** Rows moved (or that would move), by entity type. */
+  moved: z.record(z.string(), z.number().int().min(0)),
+  guardiansAdded: z.number().int().min(0),
+  survivorStatus: studentStatusSchema,
+});
+export type StudentMergeResultDto = z.infer<typeof studentMergeResultSchema>;
+
+// ============================================
+// Test records (ACAD-5.B07, POL-A6 recommended default)
+// ============================================
+
+/**
+ * `PUT /academics/students/:id/test-record` — a school leader marks (or
+ * unmarks) a test or sample record. A marked student and their
+ * StudentSchoolAssociations are left out of the enrolled counts and the
+ * official reporting snapshot. A test record is its own state, separate from
+ * archived courses and from real history (withdrawn, graduated, transferred).
+ */
+export const studentTestRecordSchema = z.object({
+  schoolId: z.string().uuid(),
+  isTestRecord: z.boolean(),
+  reason: z.string().min(1).max(500).optional(),
+});
+export type StudentTestRecordDto = z.infer<typeof studentTestRecordSchema>;
 
 // ============================================
 // Student Search/Filter Schema

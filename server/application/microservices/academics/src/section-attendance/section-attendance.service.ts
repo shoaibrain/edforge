@@ -16,6 +16,8 @@ import {
   ConflictException,
   ForbiddenException,
 } from '@nestjs/common';
+import { SECTION_OPEN, assertSectionOpen, sectionLockEnforced } from '../common/section-state';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
@@ -37,7 +39,12 @@ import {
   UpdateSectionAttendanceDto,
   SectionAttendanceResponseDto,
   BulkSectionAttendanceResponseDto,
+  SectionAttendanceRangeResponseDto,
+  sectionAttendanceRangeQuerySchema,
+  SECTION_ATTENDANCE_RANGE_MAX_DAYS,
 } from '@aibrains/shared-types';
+import { decodeKey, queryEveryPage, type AcademicAuditEvent } from '@app/common-utils';
+import { enumerateDatesUTC } from '../attendance/attendance.service';
 import {
   sectionAttendanceEntityToDto,
   createBulkSectionAttendanceResponse,
@@ -76,6 +83,7 @@ export class SectionAttendanceService {
     private readonly identityClient: IdentityClientService,
     private readonly dataScopeService: DataScopeService,
     private readonly derivationService: SchoolAttendancDerivationService,
+    private readonly audit: AcademicAuditService,
   ) {}
 
   // ============================================================================
@@ -93,6 +101,8 @@ export class SectionAttendanceService {
     if (!this.dataScopeService.isStudentInScope(scope, dto.studentId)) {
       throw new ForbiddenException('You do not have access to record attendance for this student');
     }
+    await this.dataScopeService.checkSectionWrite(dto.schoolId, dto.sectionId, context, 'sectionAttendance.record', scope);
+    await assertSectionOpen(this.dynamoDBClient, context, dto.schoolId, dto.sectionId, 'sectionAttendance.record');
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const now = new Date().toISOString();
@@ -147,7 +157,7 @@ export class SectionAttendanceService {
       },
     );
 
-    await this.dynamoDBClient.putItem(client, entity);
+    await this.audit.put(client, context, entity, undefined, markEvent(dto.schoolId, entity.entityKey, undefined, entity));
 
     this.eventsService.publishSectionAttendanceRecorded(
       context.tenantId, dto.sectionId, dto.studentId,
@@ -188,6 +198,8 @@ export class SectionAttendanceService {
         );
       }
     }
+    await this.dataScopeService.checkSectionWrite(bulkDto.schoolId, bulkDto.sectionId, context, 'sectionAttendance.bulk', writeScope);
+    await assertSectionOpen(this.dynamoDBClient, context, bulkDto.schoolId, bulkDto.sectionId, 'sectionAttendance.bulk');
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const now = new Date().toISOString();
@@ -278,14 +290,16 @@ export class SectionAttendanceService {
             ':zero': 0,
           };
 
-          await this.dynamoDBClient.updateItem(
+          const key = EntityKeyBuilder.sectionAttendance(bulkDto.date, bulkDto.sectionId, record.studentId);
+          await this.audit.update(
             client,
-            context.tenantId,
-            EntityKeyBuilder.sectionAttendance(bulkDto.date, bulkDto.sectionId, record.studentId),
+            context,
+            key,
             updateExpr,
             updateValues,
             undefined,
             { '#status': 'status', '#version': 'version' },
+            markEvent(bulkDto.schoolId, key, existing, { status: record.status, reason: reason || undefined, note: record.notes }),
           );
           results.updated++;
         } else {
@@ -316,7 +330,7 @@ export class SectionAttendanceService {
           );
 
           try {
-            await this.dynamoDBClient.putItem(client, entity, 'attribute_not_exists(entityKey)');
+            await this.audit.put(client, context, entity, 'attribute_not_exists(entityKey)', markEvent(bulkDto.schoolId, entity.entityKey, undefined, entity));
             results.created++;
           } catch (putError: any) {
             if (putError.name === 'ConditionalCheckFailedException') {
@@ -328,10 +342,10 @@ export class SectionAttendanceService {
                 'studentName = :studentName, updatedAt = :updatedAt, updatedBy = :updatedBy, ' +
                 'attendanceEventCategory = :aec, educationalEnvironment = :ee, attendanceEventReason = :aer, ' +
                 '#version = if_not_exists(#version, :zero) + :inc';
-              await this.dynamoDBClient.updateItem(
+              await this.audit.update(
                 client,
-                context.tenantId,
-                EntityKeyBuilder.sectionAttendance(bulkDto.date, bulkDto.sectionId, record.studentId),
+                context,
+                entity.entityKey,
                 fallbackUpdateExpr,
                 {
                   ':status': record.status,
@@ -349,6 +363,7 @@ export class SectionAttendanceService {
                 },
                 undefined,
                 { '#status': 'status', '#version': 'version' },
+                markEvent(bulkDto.schoolId, entity.entityKey, undefined, entity),
               );
               results.updated++;
             } else {
@@ -433,6 +448,53 @@ export class SectionAttendanceService {
     };
   }
 
+  /**
+   * ACAD-4.B02 (#1252.2): the classroom's records from `from` to `to`, grouped
+   * by date. Only dates with records are listed: which days are school days
+   * is the S7 school-calendar service's to say. Every page of every date is read.
+   */
+  async getSectionAttendanceRange(
+    query: { sectionId?: string; schoolId?: string; from?: string; to?: string },
+    context: RequestContext,
+  ): Promise<SectionAttendanceRangeResponseDto> {
+    const parsed = sectionAttendanceRangeQuerySchema.safeParse(query);
+    if (!parsed.success) {
+      throw new BadRequestException({
+        code: 'SECTION_ATTENDANCE_RANGE_INVALID',
+        message: 'sectionId, schoolId, from and to (YYYY-MM-DD) are required.',
+        meta: { fields: [...new Set(parsed.error.issues.map((i) => i.path.join('.')))] },
+      });
+    }
+    const { sectionId, schoolId, from, to } = parsed.data;
+    const dates = enumerateDatesUTC(from, to);
+    if (dates.length === 0 || dates.length > SECTION_ATTENDANCE_RANGE_MAX_DAYS) {
+      throw new BadRequestException({
+        code: 'SECTION_ATTENDANCE_RANGE_INVALID',
+        message: `from must not be after to, and the range covers at most ${SECTION_ATTENDANCE_RANGE_MAX_DAYS} days.`,
+        meta: { from, to, maxDays: SECTION_ATTENDANCE_RANGE_MAX_DAYS },
+      });
+    }
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    const perDate = await Promise.all(dates.map((date) => queryEveryPage<SectionAttendance>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<SectionAttendance>(
+        client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), `SEC_ATTEND#${sectionId}#`,
+        'begins_with', undefined, undefined, undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    })));
+    const grouped = dates
+      .map((date, i) => ({
+        date,
+        items: perDate[i]
+          .filter((item) => this.dataScopeService.isStudentInScope(scope, item.studentId))
+          .map((item) => sectionAttendanceEntityToDto(item)),
+      }))
+      .filter((d) => d.items.length > 0);
+    this.logger.debug(`getSectionAttendanceRange: sectionId=${sectionId} ${from}..${to} dates=${grouped.length}`);
+    return { sectionId, schoolId, from, to, dates: grouped };
+  }
+
   // ============================================================================
   // UPDATE SECTION ATTENDANCE
   // ============================================================================
@@ -462,6 +524,8 @@ export class SectionAttendanceService {
     if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
       throw new ForbiddenException('You do not have access to update this attendance record');
     }
+    await this.dataScopeService.checkSectionWrite(existing.schoolId, sectionId, context, 'sectionAttendance.update', scope);
+    await assertSectionOpen(this.dynamoDBClient, context, existing.schoolId, sectionId, 'sectionAttendance.update');
 
     const now = new Date().toISOString();
 
@@ -533,14 +597,19 @@ export class SectionAttendanceService {
     const conditionExpr = '#version = :expectedVersion';
 
     try {
-      await this.dynamoDBClient.updateItem(
+      await this.audit.update(
         client,
-        context.tenantId,
-        EntityKeyBuilder.sectionAttendance(date, sectionId, studentId),
+        context,
+        existing.entityKey,
         updateExpr,
         values,
         conditionExpr,
         names,
+        markEvent(existing.schoolId, existing.entityKey, existing, {
+          status: updateDto.status ?? existing.status,
+          reason: updateDto.excuseReason ?? existing.reason,
+          note: updateDto.notes ?? existing.note,
+        }),
       );
     } catch (error: any) {
       if (error.name === 'ConditionalCheckFailedException') {
@@ -565,6 +634,86 @@ export class SectionAttendanceService {
     ).catch(err => this.logger.error('Failed to derive school attendance after update', err));
 
     return sectionAttendanceEntityToDto(updated || existing);
+  }
+
+  /**
+   * ACAD-4.B05 (#1252.6): clear one student's saved mark for a date. The
+   * record is deleted with its academic audit row in one transaction (ADR-07);
+   * a record changed since it was read, or a classroom closed meanwhile (under
+   * the 3.B10 lock), refuses the delete inside that transaction.
+   */
+  async clearSectionAttendance(
+    date: string,
+    sectionId: string,
+    studentId: string,
+    schoolId: string,
+    context: RequestContext,
+  ): Promise<void> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const key = EntityKeyBuilder.sectionAttendance(date, sectionId, studentId);
+    const existing = await this.dynamoDBClient.getItem<SectionAttendance>(client, context.tenantId, key);
+    if (!existing || existing.schoolId !== schoolId) {
+      throw new NotFoundException({ code: 'SECTION_ATTENDANCE_NOT_FOUND', message: 'Section attendance record not found' });
+    }
+
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
+      throw new ForbiddenException('You do not have access to update this attendance record');
+    }
+    await this.dataScopeService.checkSectionWrite(schoolId, sectionId, context, 'sectionAttendance.clear', scope);
+    await assertSectionOpen(this.dynamoDBClient, context, schoolId, sectionId, 'sectionAttendance.clear');
+
+    const table = this.dynamoDBClient.getTableName();
+    const lock = await sectionLockEnforced(context.tenantId);
+    const items = [
+      {
+        Delete: {
+          TableName: table,
+          Key: { tenantId: context.tenantId, entityKey: key },
+          ConditionExpression: existing.version === undefined ? 'attribute_exists(entityKey) AND attribute_not_exists(#version)' : '#version = :version',
+          ExpressionAttributeNames: { '#version': 'version' },
+          ...(existing.version !== undefined && { ExpressionAttributeValues: { ':version': existing.version } }),
+        },
+      },
+      ...(lock ? [{
+        ConditionCheck: {
+          TableName: table,
+          Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.section(schoolId, sectionId) },
+          ConditionExpression: SECTION_OPEN.condition,
+          ExpressionAttributeNames: { ...SECTION_OPEN.names },
+          ExpressionAttributeValues: { ...SECTION_OPEN.values },
+        },
+      }] : []),
+    ];
+    try {
+      await this.audit.commit(client, context, items, [{
+        schoolId,
+        action: 'SECTION_ATTENDANCE_CLEARED',
+        target: { type: 'StudentSectionAttendanceEvent', id: key },
+        // The whole deleted record, without its table and index keys, so the audit row can restore it.
+        before: {
+          ...Object.fromEntries(Object.entries(existing).filter(([k]) => k !== 'tenantId' && k !== 'entityKey' && !/^gsi\d+(pk|sk)$/.test(k))),
+          sectionId, studentId, date, status: existing.status,
+          ...(existing.reason && { excuseReason: existing.reason }),
+          ...(existing.note && { notes: existing.note }),
+        },
+      }]);
+    } catch (error) {
+      const cancelled = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
+      const reasons = cancelled?.name === 'TransactionCanceledException' ? cancelled.CancellationReasons ?? [] : [];
+      if (reasons[1]?.Code === 'ConditionalCheckFailed' && lock) {
+        throw new ConflictException({ code: 'SECTION_CLOSED', message: 'This classroom is closed; reopen it to make changes.', meta: { sectionId } });
+      }
+      if (reasons[0]?.Code === 'ConditionalCheckFailed') {
+        throw new ConflictException('Record was modified by another user. Refresh and try again.');
+      }
+      throw error;
+    }
+
+    this.logger.log(`Section attendance cleared: date=${date} sectionId=${sectionId} studentId=${studentId}`);
+    this.derivationService.deriveSchoolAttendance(
+      context.tenantId, studentId, schoolId, date, context.jwtToken, context.userId,
+    ).catch(err => this.logger.error('Failed to derive school attendance after clear', err));
   }
 
   // ============================================================================
@@ -790,4 +939,18 @@ export class SectionAttendanceService {
 
     this.logger.debug(`Attendance-taken recorded: section ${sectionId} on ${date} (${studentsRecorded}/${totalStudents})`);
   }
+}
+
+type Mark = { status?: string; reason?: string; note?: string };
+
+/** ACAD-10.B01 — the audit event of a section attendance mark recorded or corrected (status, reason and note). */
+function markEvent(schoolId: string, entityKey: string, before: Mark | undefined, after: Mark): AcademicAuditEvent {
+  const fields = (m: Mark) => ({ status: m.status ?? null, reason: m.reason ?? null, note: m.note ?? null });
+  return {
+    schoolId,
+    action: before ? 'SECTION_ATTENDANCE_UPDATED' : 'SECTION_ATTENDANCE_RECORDED',
+    target: { type: 'StudentSectionAttendanceEvent', id: entityKey },
+    ...(before && { before: fields(before) }),
+    after: fields(after),
+  };
 }

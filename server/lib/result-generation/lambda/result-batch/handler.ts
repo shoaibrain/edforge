@@ -88,14 +88,39 @@ function log(
 // Idempotent-DDB helpers
 // ============================================================================
 
-async function getItem<T>(tenantId: string, entityKey: string): Promise<T | null> {
+async function getItem<T>(tenantId: string, entityKey: string, consistent = false): Promise<T | null> {
   const result = await ddb.send(
     new GetItemCommand({
       TableName: ACADEMICS_TABLE,
       Key: marshall({ tenantId, entityKey }),
+      ...(consistent && { ConsistentRead: true }),
     }),
   );
   return result.Item ? (unmarshall(result.Item) as T) : null;
+}
+
+type SavedGradingPolicy = AggGradingPolicy & { isDefault: boolean; isActive: boolean };
+
+async function readDefaultPolicy(tenantId: string, schoolId: string): Promise<SavedGradingPolicy | undefined> {
+  const key = `GRADEPOLICYDEFAULT#${schoolId}`;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const selection = await getItem<{ policyId: string }>(tenantId, key, true);
+    if (!selection?.policyId) {
+      const [legacy] = await queryAllPages<SavedGradingPolicy>({
+        indexName: 'GSI1',
+        pkName: 'gsi1pk',
+        pkValue: `TENANT#${tenantId}#SCHOOL#${schoolId}`,
+        skName: 'gsi1sk',
+        skBeginsWith: 'GRADEPOLICY#',
+        filterExpression: 'isDefault = :true AND isActive = :true',
+        filterValues: { ':true': { BOOL: true } },
+      });
+      return legacy;
+    }
+    const policy = await getItem<SavedGradingPolicy>(tenantId, `GRADEPOLICY#${schoolId}#${selection.policyId}`, true);
+    if (policy?.isDefault && policy.isActive) return policy;
+  }
+  throw new Error('Default grading policy changed while generating results');
 }
 
 /**
@@ -527,24 +552,9 @@ export const handler: Handler<EventBridgeExamStatusTransitioned, ResultBatchLamb
       });
     }
 
-    // 5. Default GradingPolicy for school (GSI1 + isDefault filter)
-    const policies = await queryAllPages<{
-      policyId: string;
-      letterGrades: AggGradingPolicy['letterGrades'];
-      schemeType?: AggGradingPolicy['schemeType'];
-      divisions?: AggGradingPolicy['divisions'];
-      isDefault: boolean;
-      isActive: boolean;
-    }>({
-      indexName: 'GSI1',
-      pkName: 'gsi1pk',
-      pkValue: `TENANT#${tenantId}#SCHOOL#${schoolId}`,
-      skName: 'gsi1sk',
-      skBeginsWith: 'GRADEPOLICY#',
-      filterExpression: 'isDefault = :true AND isActive = :true',
-      filterValues: { ':true': { BOOL: true } },
-    });
-    const defaultPolicy = policies[0];
+    // The selector is written atomically with the flags. Older schools still
+    // have their active default indexed by name until their first switch.
+    const defaultPolicy = await readDefaultPolicy(tenantId, schoolId);
     if (!defaultPolicy) {
       log('error', 'result-batch-lambda: no default GradingPolicy for school', logCtx);
       throw new Error(`No default GradingPolicy for school ${schoolId}`);

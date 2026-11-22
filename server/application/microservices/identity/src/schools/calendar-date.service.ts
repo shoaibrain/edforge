@@ -15,6 +15,7 @@ import {
 } from '@nestjs/common';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AuditedWriteService } from '../common/services/audited-write.service';
+import { queryEveryPage } from '../common/services/query-pages';
 import {
   CalendarDate,
   CalendarDateKeyBuilder,
@@ -459,20 +460,19 @@ export class CalendarDateService {
     academicYearId: string,
     context: RequestContext,
   ): Promise<{ systemRowKeys: string[]; preservedDates: Set<string> }> {
+    return partitionRowsBySource(await this.yearDates(schoolId, academicYearId, context));
+  }
+
+  /**
+   * ACAD-7.B09 (#1294) — every CalendarDate row of the school and year, from
+   * all pages of the school's dates (a 400-row read missed later overrides).
+   */
+  private async yearDates(schoolId: string, academicYearId: string, context: RequestContext): Promise<CalendarDate[]> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-
-    const result = await this.dynamoDBClient.query<CalendarDate>(
-      client,
-      context.tenantId,
-      CalendarDateKeyBuilder.calendarDatesPrefix(schoolId),
-      'entityType = :entityType',
-      { ':entityType': 'CALENDARDATE' },
-      undefined,
-      400,
+    return queryEveryPage<CalendarDate>(
+      this.dynamoDBClient, client, context.tenantId, CalendarDateKeyBuilder.calendarDatesPrefix(schoolId),
+      'entityType = :entityType AND academicYearId = :yearId', { ':entityType': 'CALENDARDATE', ':yearId': academicYearId },
     );
-
-    const inYear = result.items.filter(d => d.academicYearId === academicYearId);
-    return partitionRowsBySource(inYear);
   }
 
   async deleteCalendarDatesForYear(
@@ -482,19 +482,7 @@ export class CalendarDateService {
   ): Promise<{ deleted: number }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-    // Query all dates for this school
-    const result = await this.dynamoDBClient.query<CalendarDate>(
-      client,
-      context.tenantId,
-      CalendarDateKeyBuilder.calendarDatesPrefix(schoolId),
-      'entityType = :entityType',
-      { ':entityType': 'CALENDARDATE' },
-      undefined,
-      400
-    );
-
-    // Filter by academic year
-    const toDelete = result.items.filter(d => d.academicYearId === academicYearId);
+    const toDelete = await this.yearDates(schoolId, academicYearId, context);
 
     if (toDelete.length === 0) {
       return { deleted: 0 };

@@ -17,6 +17,7 @@
 import { stringify as csvStringify } from 'csv-stringify/sync';
 import {
   FLASH_II_COLUMNS,
+  schoolGradeToCanonical,
   type FlashIIColumnSpec,
 } from '@aibrains/shared-types';
 import type { ReportRow } from './types';
@@ -25,7 +26,6 @@ import {
   computeExamGpa,
   computeExamTotalMarks,
   scholarshipCategoryToName,
-  schoolGradeToCanonical,
   sumAttendancePresentDays,
 } from './transforms';
 

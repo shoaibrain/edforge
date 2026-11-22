@@ -16,7 +16,8 @@ export const ACADEMICS_JOBS_QUEUE_URL_ENV = 'ACADEMICS_JOBS_QUEUE_URL';
 export interface IemisImportJobMessage {
   version: 1;
   jobId: string;
-  jobType: 'iemis_import';
+  /** ACAD-6.B06 — `generic_import` for `POST /academics/students/import` with `background`. */
+  jobType: 'iemis_import' | 'generic_import';
   tenantId: string;
   schoolId: string;
   stagingKey: string;
@@ -26,8 +27,10 @@ export interface IemisImportJobMessage {
 
 export interface IemisDispatchRequest {
   jobId: string;
+  /** Default `iemis_import`. */
+  jobType?: IemisImportJobMessage['jobType'];
   schoolId: string;
-  rows: IemisRow[];
+  rows: IemisRow[] | Array<Record<string, unknown>>;
   enrollInAcademicYearId?: string;
   run: () => Promise<unknown>;
 }
@@ -49,18 +52,19 @@ export class AcademicsJobsDispatcherService {
     if (this.transport === 'inline') {
       setImmediate(() => {
         req.run().catch((err: unknown) => {
-          this.logger.error(`executeIemisImportAsync uncaught jobId=${req.jobId} — ${err instanceof Error ? err.message : String(err)}`);
+          this.logger.error(`import job uncaught jobId=${req.jobId} — ${err instanceof Error ? err.message : String(err)}`);
         });
       });
       return { transport: 'inline' };
     }
     const queueUrl = this.env[ACADEMICS_JOBS_QUEUE_URL_ENV];
     if (!queueUrl) throw new Error(`${JOBS_TRANSPORT_ENV}=sqs but ${ACADEMICS_JOBS_QUEUE_URL_ENV} is not set`);
-    const stagingKey = await this.staging.put(req.jobId, req.rows, context);
+    const jobType = req.jobType ?? 'iemis_import';
+    const stagingKey = await this.staging.put(req.jobId, req.rows as IemisRow[], context);
     const message: IemisImportJobMessage = {
       version: 1,
       jobId: req.jobId,
-      jobType: 'iemis_import',
+      jobType,
       tenantId: context.tenantId,
       schoolId: req.schoolId,
       stagingKey,
@@ -75,9 +79,9 @@ export class AcademicsJobsDispatcherService {
     const out = await this.sqs.send(new SendMessageCommand({
       QueueUrl: queueUrl,
       MessageBody: JSON.stringify(message),
-      MessageAttributes: { jobType: { DataType: 'String', StringValue: 'iemis_import' }, tenantId: { DataType: 'String', StringValue: context.tenantId } },
+      MessageAttributes: { jobType: { DataType: 'String', StringValue: jobType }, tenantId: { DataType: 'String', StringValue: context.tenantId } },
     }));
-    this.logger.log(`enqueued iemis_import jobId=${req.jobId} schoolId=${req.schoolId} rows=${req.rows.length} messageId=${out.MessageId ?? '?'}`);
+    this.logger.log(`enqueued ${jobType} jobId=${req.jobId} schoolId=${req.schoolId} rows=${req.rows.length} messageId=${out.MessageId ?? '?'}`);
     return { transport: 'sqs', messageId: out.MessageId, stagingKey };
   }
 }

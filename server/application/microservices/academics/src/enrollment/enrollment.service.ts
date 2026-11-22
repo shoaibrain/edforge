@@ -9,6 +9,7 @@ import {
   ConflictException,
   BadRequestException,
   ForbiddenException,
+  Optional,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -23,7 +24,6 @@ import {
 } from '../common/entities/enrollment.entity';
 import { Student } from '../common/entities/student.entity';
 import { studentMatchesSearch } from '../students/student-search';
-import { SectionEnrollment } from '../common/entities/section-enrollment.entity';
 import { 
   EntityKeyBuilder, 
   GSIKeyBuilder,
@@ -35,6 +35,13 @@ import {
   UpdateEnrollmentDto,
   WithdrawStudentDto,
   TransferStudentDto,
+  ReEnrollStudentDto,
+  MarkNoShowDto,
+  MovementDto,
+  MovementsQueryDto,
+  MovementsResponseDto,
+  MOVEMENTS_MAX_DAYS,
+  RE_ENROLLABLE_STUDENT_STATUSES,
   EnrollmentResponseDto,
   EnrollmentSummaryDto,
 } from '@aibrains/shared-types';
@@ -47,10 +54,53 @@ import {
 import { validateTransition } from '../common/utils/enrollment-state-machine';
 import {
   clampLimit, decodeKey, encodeKey, flag, gsiItemKey, gsiKeyNames,
-  matchesSearch, queryMatches, recordCoreMetric, searchTerm,
+  matchesSearch, queryEveryPage, queryMatches, recordCoreMetric, searchTerm,
+  versionConflictOr, versionGuard, versionGuardIfOn, withGuard,
 } from '@app/common-utils';
 import { accessExpiryItem, transferAccessItems } from '../students/portal-access-lifecycle';
 import { readYearEnrollments, summariseEnrollments } from './enrollment-counts';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
+import type { AcademicAuditEvent } from '@app/common-utils';
+import { checkedExitType, exitTypeEntry } from './exit-reasons';
+import { createHash } from 'crypto';
+import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
+import { transferCertificateConflict, transferCertificateWrite } from './transfer-certificate';
+import { YEAR_END_EXIT_TYPE, exitAssociation, exitAuditEvent } from './exit-association';
+import { endStudentSectionAssociations } from '../sections/section-association-end';
+
+type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
+
+/** ACAD-10.B01 — the audit event of a StudentSchoolAssociation begun at the school (enroll and import). */
+function enrolledEvent(enrollment: Enrollment): AcademicAuditEvent {
+  return {
+    schoolId: enrollment.schoolId,
+    action: 'STUDENT_ENROLLED',
+    target: { type: 'StudentSchoolAssociation', id: enrollment.entityKey },
+    after: { status: enrollment.status, gradeLevel: enrollment.gradeLevel, entryDate: enrollment.entryDate, enrollmentType: enrollment.enrollmentType },
+  };
+}
+
+/** The association changed between the read and the exit's write. */
+function exitConflict(error: unknown): ConflictException | undefined {
+  if ((error as { name?: string })?.name !== 'TransactionCanceledException') return undefined;
+  const reasons = (error as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons ?? [];
+  if (reasons[1]?.Code === 'ConditionalCheckFailed' && reasons[0]?.Code !== 'ConditionalCheckFailed') return undefined;
+  return new ConflictException({ code: 'ENROLLMENT_CHANGED', message: 'The enrollment changed meanwhile; reload and try again' });
+}
+
+/**
+ * The re-enroll transaction's conflicts, from the position of its first item:
+ * the new association already exists (a concurrent re-enroll or enrollment),
+ * or the student's status changed since it was read.
+ */
+export function reEnrollConflict(error: unknown, first: number, studentId: string): ConflictException | undefined {
+  const cancelled = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
+  if (cancelled?.name !== 'TransactionCanceledException') return undefined;
+  const failed = (i: number) => cancelled.CancellationReasons?.[first + i]?.Code === 'ConditionalCheckFailed';
+  if (failed(0)) return new ConflictException({ code: 'REENROLL_SAME_YEAR', message: 'The student was enrolled for this year meanwhile', meta: { studentId } });
+  if (failed(1)) return new ConflictException({ code: 'STUDENT_CHANGED', message: 'The student record changed meanwhile; read it again and retry', meta: { studentId } });
+  return undefined;
+}
 
 @Injectable()
 export class EnrollmentService {
@@ -64,6 +114,7 @@ export class EnrollmentService {
     private readonly dataScopeService: DataScopeService,
     private readonly eventsService: AcademicsEventsService,
     httpClient: HttpClientService,
+    @Optional() private readonly audit?: AcademicAuditService,
   ) {
     this.financeWebhooks = new FinanceWebhooks(httpClient);
     this.logger.log({
@@ -126,80 +177,16 @@ export class EnrollmentService {
       );
     }
 
-    // Validate academic year exists and is active
-    const identityCtx = {
-      tenantId: context.tenantId,
-      jwtToken: context.jwtToken,
-    };
-    const years = await this.identityClient.getAcademicYears(createEnrollmentDto.schoolId, identityCtx as any);
-    const year = years.find(y => y.yearId === createEnrollmentDto.academicYearId);
-    if (!year) {
-      throw new BadRequestException(`Academic year ${createEnrollmentDto.academicYearId} not found`);
-    }
-    if (year.status !== 'active') {
-      throw new BadRequestException(`Academic year must be in 'active' status for enrollment`);
-    }
+    const { enrollment, year, entryDate, enrollmentId } = await this.buildEnrollment(createEnrollmentDto, student, client, context, now);
 
-    // Ed-Fi: Use entryDate (canonical) with fallback to enrollmentDate (legacy)
-    const entryDate = createEnrollmentDto.enrollmentDate || now.split('T')[0];
-
-    // Validate entry date falls within academic year range
-    if (entryDate < year.startDate || entryDate > year.endDate) {
-      throw new BadRequestException(
-        `Entry date ${entryDate} is outside the academic year range (${year.startDate} to ${year.endDate})`
-      );
-    }
-
-    // Prevent overlapping primary enrollment at another school
-    if (createEnrollmentDto.primarySchool !== false) {
-      await this.checkOverlappingPrimaryEnrollment(
-        client, context.tenantId, createEnrollmentDto.studentId,
-        createEnrollmentDto.schoolId, createEnrollmentDto.academicYearId,
-      );
-    }
-
-    const enrollmentId = uuid();
-
-    const enrollment = createEnrollmentEntity(
-      context.tenantId,
-      enrollmentId,
-      createEnrollmentDto.studentId,
-      createEnrollmentDto.schoolId,
-      createEnrollmentDto.academicYearId,
-      {
-        gradeLevel: createEnrollmentDto.gradeLevel,
-        studentName: `${student.firstName} ${student.lastName}`,
-        status: 'enrolled',
-        // Ed-Fi canonical fields
-        entryDate,
-        exitWithdrawDate: undefined,
-        // Legacy fields (kept for backward compat)
-        enrollmentDate: entryDate,
-        startDate: entryDate,
-        sectionId: createEnrollmentDto.sectionId,
-        enrollmentType: createEnrollmentDto.enrollmentType || 'new',
-        entrySource: createEnrollmentDto.enrollmentType === 'transfer' ? 'transfer' : 'admission',
-        previousSchoolName: createEnrollmentDto.previousSchoolName,
-        transferReason: createEnrollmentDto.transferReason,
-        notes: createEnrollmentDto.notes,
-        // Ed-Fi StudentSchoolAssociation fields
-        entryGradeLevelDescriptor: createEnrollmentDto.entryGradeLevelDescriptor,
-        entryTypeDescriptor: createEnrollmentDto.entryTypeDescriptor,
-        enrollmentTypeDescriptor: createEnrollmentDto.enrollmentTypeDescriptor,
-        residencyStatusDescriptor: createEnrollmentDto.residencyStatusDescriptor,
-        primarySchool: createEnrollmentDto.primarySchool ?? true,
-        fullTimeEquivalency: createEnrollmentDto.fullTimeEquivalency ?? 1.0,
-        repeatGradeIndicator: createEnrollmentDto.repeatGradeIndicator ?? false,
-        calendarCode: createEnrollmentDto.calendarCode,
-        createdAt: now,
-        createdBy: context.userId,
-        updatedAt: now,
-        updatedBy: context.userId,
-        version: 1,
+    try {
+      await this.auditService().put(client, context, enrollment, 'attribute_not_exists(entityKey)', enrolledEvent(enrollment));
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'ConditionalCheckFailedException') {
+        throw new ConflictException('Student already enrolled in this school for this academic year');
       }
-    );
-
-    await this.dynamoDBClient.putItem(client, enrollment);
+      throw err;
+    }
 
     // Transition student to active status and set enrollment date
     // Build update expression dynamically based on what needs to change
@@ -288,6 +275,248 @@ export class EnrollmentService {
     ).catch(() => {});
 
     return this.toEnrollmentResponse(enrollment);
+  }
+
+  /**
+   * ACAD-5.B04 (#1258.1, ADR-08) — what re-enrolling a returning student
+   * writes: a new StudentSchoolAssociation for the year on the same Student
+   * (never a new record), the student back to active at this school, and the
+   * audit event. Only a student who left may re-enroll; the year must have no
+   * association yet, since the association key is school, year and student.
+   * The caller commits `items` with `event` in one transaction (ADR-07), then
+   * runs `finish` for the events and the finance notice.
+   */
+  async planReEnroll(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    academicYearId: string,
+    studentId: string,
+    dto: ReEnrollStudentDto,
+    context: RequestContext,
+    now: string,
+    ids: { enrollmentId?: string; mutationId?: string; emisStudentId?: string } = {},
+  ): Promise<{ items: TransactItem[]; event: AcademicAuditEvent; enrollment: Enrollment; student: Student; finish: () => Promise<void> }> {
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    // CORE-2.B01 — a school scope says nothing about the student: only a leaver of this school (now or before) comes back here.
+    if (!(await this.dataScopeService.checkStudentInScope(scope, studentId, context))) {
+      throw new ForbiddenException({ code: 'STUDENT_OTHER_SCHOOL', message: 'This student belongs to another school', meta: { studentId } });
+    }
+    const student = await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
+    if (!student) throw new NotFoundException({ code: 'STUDENT_NOT_FOUND', message: 'Student not found', meta: { studentId } });
+    if (student.mergedIntoStudentId) {
+      throw new ConflictException({
+        code: 'STUDENT_ALREADY_MERGED',
+        message: 'This record was merged into another one; re-enroll that record',
+        meta: { studentId, mergedIntoStudentId: student.mergedIntoStudentId },
+      });
+    }
+    if (ids.emisStudentId && student.emisStudentId && student.emisStudentId !== ids.emisStudentId) {
+      throw new ConflictException({ code: 'EMIS_ID_MISMATCH', message: 'The student who left has another EMIS id; check that it is the same child', meta: { studentId } });
+    }
+    if (!(RE_ENROLLABLE_STUDENT_STATUSES as readonly string[]).includes(student.status)) {
+      throw new ConflictException({
+        code: 'STUDENT_NOT_LEFT',
+        message: `Only a student who left can be re-enrolled; this student is ${student.status}. Enroll them with POST /academics/enrollments.`,
+        meta: { studentId, status: student.status },
+      });
+    }
+    const existing = await this.dynamoDBClient.getItem<Enrollment>(
+      client, context.tenantId, EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId),
+    );
+    if (existing) {
+      throw new ConflictException({
+        code: 'REENROLL_SAME_YEAR',
+        message: `The student already has a ${existing.status} enrollment at this school for this academic year; a second one in the same year is not supported`,
+        meta: { studentId, academicYearId, status: existing.status },
+      });
+    }
+
+    const { enrollment, year, entryDate } = await this.buildEnrollment({
+      studentId, schoolId, academicYearId, gradeLevel: dto.gradeLevel, enrollmentType: 'returning', enrollmentDate: dto.entryDate,
+      previousSchoolName: dto.previousSchoolName, notes: dto.notes, primarySchool: true, fullTimeEquivalency: 1, repeatGradeIndicator: false,
+    }, student, client, context, now, ids.enrollmentId);
+
+    const table = this.dynamoDBClient.getTableName();
+    const movesSchool = student.primarySchoolId !== schoolId;
+    // CORE-13.B02 (DATA-08) — with `versionCheck` on, the student write needs the version read above.
+    const guard = await versionGuardIfOn('academics', student);
+    // CORE-11.B01 (POL-05) — coming back at another school moves portal access there, as a transfer does.
+    const accessMoves = movesSchool && (await flag('academics', 'guardianAccessLifecycle')) === 'on'
+      ? await this.transferAccessMoves(client, context.tenantId, student, student.primarySchoolId, schoolId)
+      : [];
+    // ACAD-6.B07 — a register row's EMIS id is recorded on a leaver who has none (write-once).
+    const emis = !student.emisStudentId ? ids.emisStudentId : undefined;
+    const items: TransactItem[] = [
+      { Put: { TableName: table, Item: enrollment, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+      {
+        Update: {
+          TableName: table,
+          Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(studentId) },
+          UpdateExpression: `SET #status = :active, currentGradeLevel = :grade, enrollmentDate = :entryDate, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc${movesSchool ? ', primarySchoolId = :school, gsi1pk = :gsi1pk' : ''}${emis ? ', emisStudentId = :emis, gsi7pk = :gsi7pk, gsi7sk = :gsi7sk' : ''} REMOVE withdrawalDate`,
+          ConditionExpression: withGuard(`#status = :observed AND attribute_not_exists(mergedIntoStudentId)${emis ? ' AND attribute_not_exists(emisStudentId)' : ''}`, guard),
+          ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
+          ExpressionAttributeValues: {
+            ':active': 'active', ':grade': dto.gradeLevel, ':entryDate': entryDate, ':now': now, ':by': context.userId, ':observed': student.status,
+            ':zero': 0, ':inc': 1, ...guard?.values,
+            ...(movesSchool && { ':school': schoolId, ':gsi1pk': GSIKeyBuilder.schoolScope(context.tenantId, schoolId) }),
+            ...(emis && { ':emis': emis, ':gsi7pk': GSIKeyBuilder.emisStudent(context.tenantId, emis), ':gsi7sk': `STUDENT#${studentId}` }),
+          },
+        },
+      },
+      ...accessMoves,
+    ];
+    const event: AcademicAuditEvent = {
+      schoolId,
+      action: 'STUDENT_REENROLLED',
+      target: { type: 'Student', id: studentId },
+      before: { status: student.status, schoolId: student.primarySchoolId, gradeLevel: student.currentGradeLevel },
+      after: { status: 'active', schoolId, gradeLevel: dto.gradeLevel, academicYearId, enrollmentId: enrollment.enrollmentId, entryDate },
+      mutationId: ids.mutationId ?? `re-enroll:${studentId}:${schoolId}:${academicYearId}`,
+    };
+    const finish = () => this.announceEnrollment(enrollment, student, year, context);
+    return { items, event, enrollment, student, finish };
+  }
+
+  /** After a new association committed outside `createEnrollment`: the event and the finance notice. */
+  async announceEnrollment(enrollment: Enrollment, student: Pick<Student, 'firstName' | 'lastName'>, year: AcademicYearResponse, context: RequestContext): Promise<void> {
+    const { enrollmentId, studentId, schoolId, academicYearId, gradeLevel } = enrollment;
+    this.eventsService.publishEnrollmentCompleted(context.tenantId, enrollmentId, studentId, schoolId, academicYearId, gradeLevel)
+      .catch(err => this.logger.error(`Failed to publish EnrollmentCompleted event: ${err.message}`, err.stack));
+    await this.financeWebhooks.send(
+      'enrollment-completed',
+      {
+        tenantId: context.tenantId, studentId, schoolId, academicYearId, gradeLevel, enrollmentId,
+        enrollmentType: enrollment.enrollmentType ?? 'new', entrySource: enrollment.entrySource ?? 'admission', enrollmentDate: enrollment.entryDate,
+        studentName: `${student.firstName} ${student.lastName}`.trim(), termStartDate: year.startDate, termEndDate: year.endDate,
+      },
+      context,
+      { tenantId: context.tenantId, studentId, schoolId, enrollmentId },
+    );
+  }
+
+  private auditService(): AcademicAuditService {
+    if (!this.audit) throw new Error('EnrollmentService: AcademicAuditService is not provided');
+    return this.audit;
+  }
+
+  /** ACAD-5.B04 — `POST …/students/:studentId/re-enroll`: `planReEnroll` committed with its audit row. */
+  async reEnrollStudent(
+    schoolId: string,
+    academicYearId: string,
+    studentId: string,
+    dto: ReEnrollStudentDto,
+    context: RequestContext,
+    ids: { emisStudentId?: string } = {},
+  ): Promise<EnrollmentResponseDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const plan = await this.planReEnroll(client, schoolId, academicYearId, studentId, dto, context, new Date().toISOString(), ids);
+    let outcome: 'committed' | 'already-recorded';
+    try {
+      outcome = await this.auditService().commit(client, context, plan.items, [plan.event]);
+    } catch (error) {
+      throw reEnrollConflict(error, 0, studentId) ?? error;
+    }
+    this.logger.log(`Student re-enrolled: ${studentId} at ${schoolId} for ${academicYearId} (${outcome})`);
+    if (outcome === 'committed') await plan.finish();
+    return this.toEnrollmentResponse(plan.enrollment);
+  }
+
+  /**
+   * The checks every new StudentSchoolAssociation passes, and its row: the
+   * academic year exists and is active, the entry date falls inside it, and
+   * no other school holds the student's primary enrollment for the year.
+   */
+  async buildEnrollment(
+    dto: CreateEnrollmentDto,
+    student: Student,
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+    now: string,
+    enrollmentId: string = uuid(),
+  ): Promise<{ enrollment: Enrollment; year: AcademicYearResponse; entryDate: string; enrollmentId: string }> {
+    if (dto.lastGradePassed && dto.enrollmentType !== 'transfer') {
+      throw new BadRequestException({
+        code: 'LAST_GRADE_PASSED_TRANSFER_ONLY',
+        message: 'lastGradePassed is recorded on a transfer-in enrollment (enrollmentType transfer)',
+        meta: { field: 'lastGradePassed', enrollmentType: dto.enrollmentType },
+      });
+    }
+    // Validate academic year exists and is active
+    const identityCtx = {
+      tenantId: context.tenantId,
+      jwtToken: context.jwtToken,
+    };
+    const years = await this.identityClient.getAcademicYears(dto.schoolId, identityCtx as any);
+    const year = years.find(y => y.yearId === dto.academicYearId);
+    if (!year) {
+      throw new BadRequestException(`Academic year ${dto.academicYearId} not found`);
+    }
+    if (year.status !== 'active') {
+      throw new BadRequestException(`Academic year must be in 'active' status for enrollment`);
+    }
+
+    // Ed-Fi: Use entryDate (canonical) with fallback to enrollmentDate (legacy)
+    const entryDate = dto.enrollmentDate || now.split('T')[0];
+
+    // Validate entry date falls within academic year range
+    if (entryDate < year.startDate || entryDate > year.endDate) {
+      throw new BadRequestException(
+        `Entry date ${entryDate} is outside the academic year range (${year.startDate} to ${year.endDate})`
+      );
+    }
+
+    // Prevent overlapping primary enrollment at another school
+    if (dto.primarySchool !== false) {
+      await this.checkOverlappingPrimaryEnrollment(
+        client, context.tenantId, dto.studentId,
+        dto.schoolId, dto.academicYearId,
+      );
+    }
+
+    
+
+    const enrollment = createEnrollmentEntity(
+      context.tenantId,
+      enrollmentId,
+      dto.studentId,
+      dto.schoolId,
+      dto.academicYearId,
+      {
+        gradeLevel: dto.gradeLevel,
+        studentName: `${student.firstName} ${student.lastName}`,
+        status: 'enrolled',
+        // Ed-Fi canonical fields
+        entryDate,
+        exitWithdrawDate: undefined,
+        // Legacy fields (kept for backward compat)
+        enrollmentDate: entryDate,
+        startDate: entryDate,
+        sectionId: dto.sectionId,
+        enrollmentType: dto.enrollmentType || 'new',
+        entrySource: dto.enrollmentType === 'transfer' ? 'transfer' : 'admission',
+        previousSchoolName: dto.previousSchoolName,
+        lastGradePassed: dto.lastGradePassed,
+        ...(student.isTestRecord && { isTestRecord: true }),
+        transferReason: dto.transferReason,
+        notes: dto.notes,
+        // Ed-Fi StudentSchoolAssociation fields
+        entryGradeLevelDescriptor: dto.entryGradeLevelDescriptor,
+        entryTypeDescriptor: dto.entryTypeDescriptor,
+        enrollmentTypeDescriptor: dto.enrollmentTypeDescriptor,
+        residencyStatusDescriptor: dto.residencyStatusDescriptor,
+        primarySchool: dto.primarySchool ?? true,
+        fullTimeEquivalency: dto.fullTimeEquivalency ?? 1.0,
+        repeatGradeIndicator: dto.repeatGradeIndicator ?? false,
+        calendarCode: dto.calendarCode,
+        createdAt: now,
+        createdBy: context.userId,
+        updatedAt: now,
+        updatedBy: context.userId,
+        version: 1,
+      }
+    );
+
+    return { enrollment, year, entryDate, enrollmentId };
   }
 
   /**
@@ -381,7 +610,14 @@ export class EnrollmentService {
       },
     );
 
-    await this.dynamoDBClient.putItem(sharedClient, enrollment);
+    try {
+      await this.auditService().put(sharedClient, context, enrollment, 'attribute_not_exists(entityKey)', enrolledEvent(enrollment));
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'ConditionalCheckFailedException') {
+        throw new ConflictException(`Enrollment already exists for student ${studentId} in year ${year.yearId}`);
+      }
+      throw err;
+    }
 
     // Transition student to active + set enrollment date. Use sharedClient.
     await this.dynamoDBClient.updateItem(
@@ -678,7 +914,8 @@ export class EnrollmentService {
     const enrollment = await this.dynamoDBClient.getItem<Enrollment>(
       client,
       context.tenantId,
-      EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId)
+      EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId),
+      true,
     );
 
     if (!enrollment) {
@@ -711,21 +948,33 @@ export class EnrollmentService {
       return this.toEnrollmentResponse(enrollment);
     }
 
-    updates.push('updatedAt = :updatedAt', 'updatedBy = :updatedBy', '#version = #version + :inc');
+    // ACAD-QA-1 — the same token as the exits: the version read, bumped by this write.
+    const guard = versionGuard(enrollment);
+    updates.push('updatedAt = :updatedAt', 'updatedBy = :updatedBy', '#version = if_not_exists(#version, :zero) + :inc');
     values[':updatedAt'] = new Date().toISOString();
     values[':updatedBy'] = context.userId;
+    values[':zero'] = 0;
     values[':inc'] = 1;
+    Object.assign(values, guard.values);
     names['#version'] = 'version';
 
-    const updatedEnrollment = await this.dynamoDBClient.updateItem<Enrollment>(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId),
-      `SET ${updates.join(', ')}`,
-      values,
-      undefined,
-      names
-    );
+    let updatedEnrollment: Enrollment;
+    try {
+      updatedEnrollment = await this.dynamoDBClient.updateItem<Enrollment>(
+        client,
+        context.tenantId,
+        EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId),
+        `SET ${updates.join(', ')}`,
+        values,
+        withGuard('attribute_exists(entityKey)', guard),
+        names
+      );
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'ConditionalCheckFailedException') {
+        throw new ConflictException({ code: 'ENROLLMENT_CHANGED', message: 'The enrollment changed meanwhile; reload and try again' });
+      }
+      throw err;
+    }
 
     this.logger.log(`Enrollment updated: ${enrollment.enrollmentId}`);
 
@@ -755,7 +1004,8 @@ export class EnrollmentService {
     const enrollment = await this.dynamoDBClient.getItem<Enrollment>(
       client,
       context.tenantId,
-      EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId)
+      EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId),
+      true,
     );
 
     if (!enrollment) {
@@ -768,6 +1018,10 @@ export class EnrollmentService {
     } catch (err: any) {
       throw new BadRequestException(err.message);
     }
+
+    const student = await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
+    if (!student) throw new NotFoundException('Student not found');
+    const guard = await versionGuardIfOn('academics', student);
 
     // Combine reason and notes for the entity notes field
     const withdrawalNotes = withdrawDto.notes 
@@ -782,50 +1036,45 @@ export class EnrollmentService {
       );
     }
 
-    // Build update expression with Ed-Fi fields
-    const withdrawUpdateExpr = 'SET #status = :status, exitWithdrawDate = :exitWithdrawDate, withdrawalDate = :withdrawalDate, endDate = :endDate, exitWithdrawTypeDescriptor = :exitWithdrawTypeDescriptor, notes = :notes, updatedAt = :updatedAt, updatedBy = :updatedBy';
-    const withdrawValues: Record<string, any> = {
-      ':status': 'withdrawn',
-      ':exitWithdrawDate': withdrawDto.withdrawalDate,
-      ':withdrawalDate': withdrawDto.withdrawalDate,
-      ':endDate': withdrawDto.withdrawalDate,
-      ':exitWithdrawTypeDescriptor': withdrawDto.exitWithdrawTypeDescriptor,
-      ':notes': withdrawalNotes,
-      ':updatedAt': now,
-      ':updatedBy': context.userId,
+    const exitType = await checkedExitType('enrollment.withdraw', withdrawDto.exitWithdrawTypeDescriptor, withdrawDto.exitWithdrawTypeDescriptor, context.tenantId);
+    const table = this.dynamoDBClient.getTableName();
+    const tc = await transferCertificateWrite(table, context.tenantId, schoolId, studentId, withdrawDto.transferCertificate, now);
+    // ACAD-5.B11 (ADR-07) — the association's exit, the student's status and
+    // the audit row commit together; a concurrent change of the association
+    // refuses instead of overwriting it.
+    try {
+      await this.auditService().commit(client, context, [
+        exitAssociation(table, context.tenantId, EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId), enrollment, {
+          status: 'withdrawn', exitDate: withdrawDto.withdrawalDate, exitType, withdrawalDate: withdrawDto.withdrawalDate, notes: withdrawalNotes, tc, now, by: context.userId,
+        }),
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(studentId) },
+            UpdateExpression: 'SET #status = :status, withdrawalDate = :withdrawalDate, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = if_not_exists(#version, :zero) + :inc',
+            ConditionExpression: withGuard('attribute_exists(entityKey)', guard),
+            ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
+            ExpressionAttributeValues: {
+              ':status': 'withdrawn', ':withdrawalDate': withdrawDto.withdrawalDate, ':updatedAt': now, ':updatedBy': context.userId, ':zero': 0, ':inc': 1, ...guard?.values,
+            },
+          },
+        },
+        ...(tc ? [tc.claim] : []),
+      ], [exitAuditEvent(schoolId, academicYearId, studentId, 'STUDENT_WITHDRAWN', enrollment, {
+        status: 'withdrawn', exitWithdrawDate: withdrawDto.withdrawalDate, exitWithdrawTypeDescriptor: exitType, ...tc?.after,
+      }, withdrawDto.reason)]);
+    } catch (err: unknown) {
+      throw (tc && transferCertificateConflict(err, 2, withdrawDto.transferCertificate?.transferCertificateNumber)) ?? exitConflict(err) ?? versionConflictOr(err, guard, 1);
+    }
+    const updatedEnrollment: Enrollment = {
+      ...enrollment, status: 'withdrawn', exitWithdrawDate: withdrawDto.withdrawalDate, withdrawalDate: withdrawDto.withdrawalDate,
+      endDate: withdrawDto.withdrawalDate, exitWithdrawTypeDescriptor: exitType, notes: withdrawalNotes, updatedAt: now, updatedBy: context.userId,
+      ...tc?.after,
     };
-
-    // Update enrollment
-    const updatedEnrollment = await this.dynamoDBClient.updateItem<Enrollment>(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId),
-      withdrawUpdateExpr,
-      withdrawValues,
-      undefined,
-      { '#status': 'status' }
-    );
-
-    // Update student status
-    await this.dynamoDBClient.updateItem(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.student(studentId),
-      'SET #status = :status, withdrawalDate = :withdrawalDate, updatedAt = :updatedAt',
-      {
-        ':status': 'withdrawn',
-        ':withdrawalDate': withdrawDto.withdrawalDate,
-        ':updatedAt': now,
-      },
-      undefined,
-      { '#status': 'status' }
-    );
     await this.scheduleAccessExpiry(client, context.tenantId, studentId, schoolId, 'withdrawn', withdrawDto.withdrawalDate);
 
-    // Cascade deactivation to section enrollments (best-effort)
-    await this.cascadeDeactivateSectionEnrollments(
-      client, context.tenantId, studentId, academicYearId,
-      `Student withdrawn: ${withdrawDto.reason}`, context.userId,
+    await this.endSectionAssociations(
+      client, context, schoolId, studentId, academicYearId, withdrawDto.withdrawalDate, `Student withdrawn: ${withdrawDto.reason}`,
     );
 
     this.logger.log(`Student withdrawn: ${studentId} from ${schoolId}`);
@@ -886,7 +1135,8 @@ export class EnrollmentService {
     const currentEnrollment = await this.dynamoDBClient.getItem<Enrollment>(
       client,
       context.tenantId,
-      EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId)
+      EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId),
+      true,
     );
 
     if (!currentEnrollment) {
@@ -899,6 +1149,10 @@ export class EnrollmentService {
     } catch (err: any) {
       throw new BadRequestException(err.message);
     }
+
+    const student = await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
+    if (!student) throw new NotFoundException('Student not found');
+    const guard = await versionGuardIfOn('academics', student);
 
     // Create new enrollment at destination school (same academic year)
     const newEnrollmentId = uuid();
@@ -924,6 +1178,7 @@ export class EnrollmentService {
         lunchStatus: currentEnrollment.lunchStatus,
         transportation: currentEnrollment.transportation,
         notes: transferData.notes,
+        ...(currentEnrollment.isTestRecord && { isTestRecord: true }),
         createdAt: now,
         createdBy: context.userId,
         updatedAt: now,
@@ -941,69 +1196,69 @@ export class EnrollmentService {
     // CORE-11.B01 (POL-05) — with `guardianAccessLifecycle` on, the guardians'
     // and the student's portal access moves school in the same write.
     const accessMoves = (await flag('academics', 'guardianAccessLifecycle')) === 'on'
-      ? await this.transferAccessMoves(client, context.tenantId, studentId, schoolId, transferData.toSchoolId)
+      ? await this.transferAccessMoves(client, context.tenantId, student, schoolId, transferData.toSchoolId)
       : [];
+    const exitType = await checkedExitType('enrollment.transfer', transferDto.exitWithdrawTypeDescriptor, 'Transferred', context.tenantId);
+    const tc = await transferCertificateWrite(table, context.tenantId, schoolId, studentId, transferDto.transferCertificate, now);
+    const tcIndex = 3 + accessMoves.length;
     try {
-      await this.dynamoDBClient.transactWrite(client, [
-        {
-          Update: {
-            TableName: table,
-            Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId) },
-            UpdateExpression:
-              'SET #status = :status, endDate = :endDate, exitWithdrawDate = :exitWithdrawDate, exitWithdrawTypeDescriptor = :exitWithdrawTypeDescriptor, withdrawalDate = :withdrawalDate, notes = :notes, updatedAt = :updatedAt, updatedBy = :updatedBy',
-            ConditionExpression: '#status = :current',
-            ExpressionAttributeNames: { '#status': 'status' },
-            ExpressionAttributeValues: {
-              ':status': 'transferred',
-              ':current': currentEnrollment.status,
-              ':endDate': transferData.effectiveDate,
-              ':exitWithdrawDate': transferData.effectiveDate,
-              ':exitWithdrawTypeDescriptor': 'Transferred',
-              ':withdrawalDate': transferData.effectiveDate,
-              ':notes': `Transferred to school ${transferData.toSchoolId}. Reason: ${transferData.reason || 'N/A'}`,
-              ':updatedAt': now,
-              ':updatedBy': context.userId,
-            },
-          },
-        },
+      await this.auditService().commit(client, context, [
+        exitAssociation(table, context.tenantId, EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId), currentEnrollment, {
+          status: 'transferred', exitDate: transferData.effectiveDate, exitType, withdrawalDate: transferData.effectiveDate,
+          notes: `Transferred to school ${transferData.toSchoolId}. Reason: ${transferData.reason || 'N/A'}`, tc, now, by: context.userId,
+        }),
         { Put: { TableName: table, Item: newEnrollment, ConditionExpression: 'attribute_not_exists(entityKey)' } },
         {
           // Update student's primary school; the school roster (GSI1) moves with it.
           Update: {
             TableName: table,
             Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(studentId) },
-            UpdateExpression: 'SET primarySchoolId = :schoolId, gsi1pk = :gsi1pk, #status = :status, updatedAt = :updatedAt',
-            ConditionExpression: 'attribute_exists(entityKey)',
-            ExpressionAttributeNames: { '#status': 'status' },
+            UpdateExpression: 'SET primarySchoolId = :schoolId, gsi1pk = :gsi1pk, #status = :status, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = if_not_exists(#version, :zero) + :inc',
+            ConditionExpression: withGuard('attribute_exists(entityKey)', guard),
+            ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
             ExpressionAttributeValues: {
               ':schoolId': transferData.toSchoolId,
               ':gsi1pk': GSIKeyBuilder.schoolScope(context.tenantId, transferData.toSchoolId),
               ':status': 'active',
               ':updatedAt': now,
+              ':updatedBy': context.userId,
+              ':zero': 0,
+              ':inc': 1,
+              ...guard?.values,
             },
           },
         },
         ...accessMoves,
-      ]);
+        ...(tc ? [tc.claim] : []),
+      ], [exitAuditEvent(schoolId, academicYearId, studentId, 'STUDENT_TRANSFERRED_OUT', currentEnrollment, {
+        status: 'transferred', exitWithdrawDate: transferData.effectiveDate, exitWithdrawTypeDescriptor: exitType, toSchoolId: transferData.toSchoolId, ...tc?.after,
+      }, transferData.reason)]);
     } catch (err: unknown) {
+      const taken = tc && transferCertificateConflict(err, tcIndex, transferDto.transferCertificate?.transferCertificateNumber);
+      if (taken) throw taken;
       const cancelled = err as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
       if (cancelled?.name === 'TransactionCanceledException') {
         const failed = (i: number) => cancelled.CancellationReasons?.[i]?.Code === 'ConditionalCheckFailed';
         if (failed(1)) {
           throw new ConflictException({ code: 'TRANSFER_DESTINATION_EXISTS', message: 'The student already has an enrollment at the destination school for this academic year' });
         }
-        if (failed(0)) {
+        // Two transactions in flight on one row: DynamoDB cancels one of them.
+        if (failed(0) || cancelled.CancellationReasons?.[0]?.Code === 'TransactionConflict') {
           throw new ConflictException({ code: 'ENROLLMENT_CHANGED', message: 'The enrollment changed while the transfer was being made; reload and try again' });
         }
-        if (failed(2)) throw new NotFoundException('Student not found');
+        if (cancelled.CancellationReasons?.some((r) => r.Code === 'TransactionConflict')) {
+          throw new ConflictException({ code: 'STUDENT_CHANGED', message: 'The student\'s records changed while the transfer was being made; reload and try again' });
+        }
+        if (failed(2)) {
+          if (guard) versionConflictOr(err, guard, 2);
+          throw new NotFoundException('Student not found');
+        }
       }
       throw err;
     }
 
-    // Cascade deactivation to section enrollments at source school (best-effort)
-    await this.cascadeDeactivateSectionEnrollments(
-      client, context.tenantId, studentId, academicYearId,
-      `Student transferred to another school`, context.userId,
+    await this.endSectionAssociations(
+      client, context, schoolId, studentId, academicYearId, transferData.effectiveDate, 'Student transferred to another school',
     );
 
     this.logger.log(`Student transferred: ${studentId} from ${schoolId} to ${transferData.toSchoolId}`);
@@ -1034,6 +1289,71 @@ export class EnrollmentService {
     ).catch(() => {});
 
     return this.toEnrollmentResponse(newEnrollment);
+  }
+
+  /**
+   * ACAD-5.B12 (#1262.3, ADR-11) — the school's entries and exits between two
+   * school-local dates, inclusive: every StudentSchoolAssociation of the
+   * school (all years, all pages) whose entry date or exit date falls in the
+   * range, within the caller's student scope. Exits are withdrawals and
+   * transfers out (no-shows are withdrawals); a graduation is not a movement.
+   * Ordered by date, then name, then kind; paged by offset with a cursor
+   * bound to the range.
+   */
+  async listMovements(schoolId: string, query: MovementsQueryDto, context: RequestContext): Promise<MovementsResponseDto> {
+    const { from, to } = query;
+    const days = (Date.parse(to) - Date.parse(from)) / 86_400_000;
+    if (!(days >= 0) || days >= MOVEMENTS_MAX_DAYS) {
+      throw new BadRequestException({
+        code: 'MOVEMENTS_RANGE_INVALID',
+        message: `from must not be after to, and the range is at most ${MOVEMENTS_MAX_DAYS} days`,
+        meta: { from, to, maxDays: MOVEMENTS_MAX_DAYS },
+      });
+    }
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    if (scope.type === 'student') {
+      throw new ForbiddenException({ code: 'MOVEMENTS_STAFF_ONLY', message: 'Movements are read by school staff' });
+    }
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const all = await queryEveryPage<Enrollment>(async (startKey, pageSize) => {
+      const page = await this.dynamoDBClient.queryGSI<Enrollment>(
+        client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), 'ENROLLMENT#', 'begins_with',
+        'entityType = :entityType', { ':entityType': 'ENROLLMENT' }, undefined, pageSize, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    }, 1000);
+    const inRange = (d: string | undefined): d is string => !!d && d >= from && d <= to;
+    const movements: MovementDto[] = [];
+    for (const e of this.dataScopeService.filterByStudentScope(scope, all)) {
+      const base = { studentId: e.studentId, studentName: e.studentName, gradeLevel: e.gradeLevel, academicYearId: e.academicYearId, enrollmentId: e.enrollmentId };
+      const entry = e.entryDate ?? e.enrollmentDate;
+      if (inRange(entry)) {
+        movements.push({ kind: 'entry', date: entry, ...base, enrollmentType: e.enrollmentType as MovementDto['enrollmentType'], ...(e.previousSchoolName && { previousSchoolName: e.previousSchoolName }) });
+      }
+      const exit = e.exitWithdrawDate ?? e.withdrawalDate;
+      if ((e.status === 'withdrawn' || e.status === 'transferred') && inRange(exit)) {
+        const code = exitTypeEntry(e.exitWithdrawTypeDescriptor)?.code;
+        movements.push({
+          kind: 'exit', date: exit, ...base, exitStatus: e.status,
+          ...(e.exitWithdrawTypeDescriptor && { exitWithdrawTypeDescriptor: e.exitWithdrawTypeDescriptor }),
+          ...(code && { exitCode: code }),
+          ...((e.transferReason || e.notes) && { note: e.transferReason || e.notes }),
+        });
+      }
+    }
+    movements.sort((a, b) => a.date.localeCompare(b.date) || (a.studentName ?? '').localeCompare(b.studentName ?? '') || a.kind.localeCompare(b.kind) || a.enrollmentId.localeCompare(b.enrollmentId));
+
+    const q = createHash('sha256').update(`${schoolId}|${from}|${to}`).digest('hex').slice(0, 16);
+    const offset = query.cursor ? Number(decodeKey(query.cursor, { expected: { q }, keys: ['o', 'q'] })!.o) : 0;
+    if (!Number.isInteger(offset) || offset < 0) throw new BadRequestException('Invalid cursor');
+    const items = movements.slice(offset, offset + query.limit);
+    const next = offset + items.length;
+    const hasMore = next < movements.length;
+    return {
+      schoolId, from, to, items, hasMore, total: movements.length,
+      counts: { entries: movements.filter((m) => m.kind === 'entry').length, exits: movements.filter((m) => m.kind === 'exit').length },
+      ...(hasMore && { lastEvaluatedKey: encodeKey({ o: next, q }) }),
+    };
   }
 
   /**
@@ -1090,55 +1410,20 @@ export class EnrollmentService {
     }
   }
 
-  /**
-   * Cascade deactivation to section enrollments when a student is withdrawn/transferred.
-   * Best-effort: failures are logged but don't block the primary operation.
-   */
-  private async cascadeDeactivateSectionEnrollments(
-    client: any,
-    tenantId: string,
+  /** `endStudentSectionAssociations` on this service's table and audit writer. */
+  private endSectionAssociations(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    context: RequestContext,
+    schoolId: string,
     studentId: string,
     academicYearId: string,
+    exitDate: string,
     reason: string,
-    userId: string,
   ): Promise<void> {
-    try {
-      const result = await this.dynamoDBClient.queryGSI<SectionEnrollment>(
-        client,
-        'GSI2',
-        studentId,
-        `SEC_ENROLL#${academicYearId}#`,
-        'begins_with',
-        'isActive = :isActive',
-        { ':isActive': true },
-        undefined,
-        100,
-      );
-
-      const now = new Date().toISOString();
-      for (const se of result.items) {
-        await this.dynamoDBClient.updateItem(
-          client,
-          tenantId,
-          se.entityKey,
-          'SET isActive = :isActive, droppedAt = :droppedAt, droppedBy = :droppedBy, dropReason = :dropReason, updatedAt = :updatedAt, updatedBy = :updatedBy',
-          {
-            ':isActive': false,
-            ':droppedAt': now,
-            ':droppedBy': userId,
-            ':dropReason': reason,
-            ':updatedAt': now,
-            ':updatedBy': userId,
-          },
-        );
-      }
-
-      if (result.items.length > 0) {
-        this.logger.log(`Cascaded deactivation to ${result.items.length} section enrollment(s) for student ${studentId}`);
-      }
-    } catch (err) {
-      this.logger.error(`Failed to cascade deactivation for student ${studentId}: ${err}`);
-    }
+    return endStudentSectionAssociations(
+      { dynamoDBClient: this.dynamoDBClient, audit: () => this.auditService(), logger: this.logger },
+      client, context, schoolId, studentId, academicYearId, exitDate, reason,
+    );
   }
 
   // ============================================================
@@ -1154,13 +1439,14 @@ export class EnrollmentService {
     academicYearId: string,
     studentId: string,
     context: RequestContext,
+    body: MarkNoShowDto = {},
   ): Promise<EnrollmentResponseDto> {
     this.logger.debug(`markNoShow: entry, schoolId=${schoolId}, yearId=${academicYearId}, studentId=${studentId}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const sk = EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId);
 
     const enrollment = await this.dynamoDBClient.getItem<Enrollment>(
-      client, context.tenantId, sk,
+      client, context.tenantId, sk, true,
     );
     if (!enrollment) throw new NotFoundException('Enrollment not found');
 
@@ -1172,38 +1458,33 @@ export class EnrollmentService {
 
     const now = new Date().toISOString();
     const today = now.split('T')[0];
+    const exitType = await checkedExitType('enrollment.noShow', body.exitWithdrawTypeDescriptor, 'No show', context.tenantId);
+    const notes = body.notes?.trim() ? `Marked as no-show — student never attended. ${body.notes.trim()}` : 'Marked as no-show — student never attended';
 
-    const updated = await this.dynamoDBClient.updateItem<Enrollment>(
-      client, context.tenantId, sk,
-      'SET #status = :status, exitWithdrawDate = :exitDate, exitWithdrawTypeDescriptor = :exitType, ' +
-      'withdrawalDate = :withdrawalDate, notes = :notes, endDate = :endDate, ' +
-      'updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc',
-      {
-        ':status': 'withdrawn',
-        ':exitDate': today,
-        ':exitType': 'No show',
-        ':withdrawalDate': today,
-        ':notes': 'Marked as no-show — student never attended',
-        ':endDate': today,
-        ':updatedAt': now,
-        ':updatedBy': context.userId,
-        ':inc': 1,
-        ':currentVersion': enrollment.version,
-      },
-      '#version = :currentVersion',
-      { '#status': 'status', '#version': 'version' },
-    );
+    try {
+      await this.auditService().commit(client, context, [
+        exitAssociation(this.dynamoDBClient.getTableName(), context.tenantId, sk, enrollment, {
+          status: 'withdrawn', exitDate: today, exitType, withdrawalDate: today, notes, now, by: context.userId,
+        }),
+      ], [exitAuditEvent(schoolId, academicYearId, studentId, 'STUDENT_NO_SHOW', enrollment, {
+        status: 'withdrawn', exitWithdrawDate: today, exitWithdrawTypeDescriptor: exitType,
+      }, body.notes?.trim() || undefined)]);
+    } catch (err: unknown) {
+      throw exitConflict(err) ?? err;
+    }
+    const updated: Enrollment = {
+      ...enrollment, status: 'withdrawn', exitWithdrawDate: today, exitWithdrawTypeDescriptor: exitType, withdrawalDate: today,
+      notes, endDate: today, updatedAt: now, updatedBy: context.userId, version: (enrollment.version ?? 0) + 1,
+    };
 
-    await this.cascadeDeactivateSectionEnrollments(
-      client, context.tenantId, studentId, academicYearId, 'No-show withdrawal', context.userId,
-    );
+    await this.endSectionAssociations(client, context, schoolId, studentId, academicYearId, today, 'No-show withdrawal');
 
     this.logger.log(`Enrollment marked no-show: student=${studentId}, school=${schoolId}, year=${academicYearId}`);
 
     // Audit trail
     this.appendAuditEntry(
       client, context.tenantId, sk, 'NO_SHOW',
-      { exitWithdrawDate: today, exitWithdrawTypeDescriptor: 'No show' },
+      { exitWithdrawDate: today, exitWithdrawTypeDescriptor: exitType },
       context,
     ).catch(() => {});
 
@@ -1211,18 +1492,18 @@ export class EnrollmentService {
   }
 
   /**
-   * CORE-11.B01 — a transfer's portal-access writes (guardian link rows move,
-   * one access-change item per portal user), from the student as stored.
+   * CORE-11.B01 — a transfer's (or a re-enroll at another school's)
+   * portal-access writes: guardian link rows move, one access-change item
+   * per portal user, from the student as read.
    */
   private async transferAccessMoves(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
     tenantId: string,
-    studentId: string,
+    student: Student,
     fromSchoolId: string,
     toSchoolId: string,
   ) {
-    const student = await this.dynamoDBClient.getItem<Student>(client, tenantId, EntityKeyBuilder.student(studentId));
-    if (!student) return [];
+    const { studentId } = student;
     // A guardian linked before link rows existed (CORE-5.B03) has none to move;
     // their access still moves through the access-change item.
     const linked = new Set<string>();
@@ -1258,7 +1539,10 @@ export class EnrollmentService {
   /**
    * 5.2 Close all open enrollments for a completed academic year.
    * Sets exitWithdrawDate to the provided lastDayOfSchool and
-   * exitWithdrawTypeDescriptor to 'End of school year'.
+   * exitWithdrawTypeDescriptor to 'End of school year'. Unlike a mid-year
+   * exit it leaves the classroom memberships active: the year's rosters
+   * (read on isActive) still carry its results and report cards, and the
+   * classrooms end with the year.
    */
   async closeAcademicYearEnrollments(
     schoolId: string,
@@ -1282,55 +1566,46 @@ export class EnrollmentService {
       );
     }
 
-    const result = await this.dynamoDBClient.queryGSI<Enrollment>(
-      client, 'GSI1',
-      GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-      `ENROLLMENT#${academicYearId}`,
-      'begins_with',
-      'entityType = :entityType',
-      { ':entityType': 'ENROLLMENT' },
-      undefined, 1000,
-    );
+    const listed = await readYearEnrollments(this.dynamoDBClient, client, context.tenantId, schoolId, academicYearId);
 
     const now = new Date().toISOString();
     let closed = 0;
     let alreadyClosed = 0;
     let errors = 0;
+    let undecided = 0;
 
-    for (const enrollment of result.items) {
-      if (enrollment.status !== 'enrolled') {
+    for (const row of listed) {
+      if (row.status !== 'enrolled') {
         alreadyClosed++;
         continue;
       }
 
       try {
-        const sk = EntityKeyBuilder.enrollment(schoolId, academicYearId, enrollment.studentId);
+        const sk = EntityKeyBuilder.enrollment(schoolId, academicYearId, row.studentId);
+        // GSI1 lags the table: guard on the association as it is now.
+        const enrollment = await this.dynamoDBClient.getItem<Enrollment>(client, context.tenantId, sk, true);
+        if (!enrollment || enrollment.status !== 'enrolled') {
+          alreadyClosed++;
+          continue;
+        }
+        // ACAD-QA-1 — the year-end graduation is the same exit transition; an association exited meanwhile counts as an error and a re-run skips it.
+        const { Update } = exitAssociation(this.dynamoDBClient.getTableName(), context.tenantId, sk, enrollment, {
+          status: 'graduated', exitDate: lastDayOfSchool, exitType: YEAR_END_EXIT_TYPE, now, by: context.userId,
+        });
         await this.dynamoDBClient.updateItem(
-          client, context.tenantId, sk,
-          'SET #status = :status, exitWithdrawDate = :exitDate, exitWithdrawTypeDescriptor = :exitType, ' +
-          'endDate = :endDate, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc',
-          {
-            ':status': 'graduated',
-            ':exitDate': lastDayOfSchool,
-            ':exitType': 'End of school year',
-            ':endDate': lastDayOfSchool,
-            ':updatedAt': now,
-            ':updatedBy': context.userId,
-            ':inc': 1,
-          },
-          undefined,
-          { '#status': 'status', '#version': 'version' },
+          client, context.tenantId, sk, Update.UpdateExpression, Update.ExpressionAttributeValues, Update.ConditionExpression, Update.ExpressionAttributeNames,
         );
         closed++;
+        if (!enrollment.promotionDecision) undecided++;
 
         // Audit trail (fire-and-forget per record)
         this.appendAuditEntry(
           client, context.tenantId, sk, 'YEAR_END_CLOSURE',
-          { exitWithdrawDate: lastDayOfSchool, exitWithdrawTypeDescriptor: 'End of school year' },
+          { exitWithdrawDate: lastDayOfSchool, exitWithdrawTypeDescriptor: YEAR_END_EXIT_TYPE },
           context,
         ).catch(() => {});
       } catch (err) {
-        this.logger.error(`Failed to close enrollment for student ${enrollment.studentId}: ${err}`);
+        this.logger.error(`Failed to close enrollment for student ${row.studentId}: ${err}`);
         errors++;
       }
     }
@@ -1338,6 +1613,8 @@ export class EnrollmentService {
     this.logger.log(
       `Year-end closure: school=${schoolId}, year=${academicYearId}, closed=${closed}, already=${alreadyClosed}, errors=${errors}`,
     );
+    // Promote, then close: a closed association takes no promotion decision, so the operator should know how many closed undecided.
+    if (undecided > 0) this.logger.warn(`Year-end closure: ${undecided} of ${closed} closed associations had no promotion decision`);
     return { closed, alreadyClosed, errors };
   }
 

@@ -5,29 +5,34 @@
  * Section attendance is the primary entry point for teachers.
  */
 
+import { bulkSectionAttendanceSchema, createSectionAttendanceSchema, updateSectionAttendanceSchema } from '@aibrains/shared-types';
+import { StrictBody } from '../common/dto/strict-body';
+import { BulkSectionAttendanceDtoZ, CreateSectionAttendanceDtoZ, UpdateSectionAttendanceDtoZ } from '../common/dto/zod-dtos';
 import {
   Controller,
   Get,
   Post,
   Patch,
+  Delete,
+  HttpCode,
   Body,
   Param,
   Query,
   UseGuards,
   Req,
   Logger,
+  BadRequestException,
 } from '@nestjs/common';
 import { Request } from 'express';
 import { SectionAttendanceService } from './section-attendance.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { SectionStaffWrite } from '../common/decorators/section-staff-write.decorator';
 import {
-  CreateSectionAttendanceDto,
-  BulkSectionAttendanceDto,
-  UpdateSectionAttendanceDto,
   SectionAttendanceResponseDto,
   BulkSectionAttendanceResponseDto,
+  SectionAttendanceRangeResponseDto,
 } from '@aibrains/shared-types';
 import { RequestContext } from '../common/entities';
 
@@ -53,8 +58,10 @@ export class SectionAttendanceController {
   @Post()
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'attendance', action: 'create' })
+  @SectionStaffWrite()
+  @StrictBody(createSectionAttendanceSchema, 'sectionAttendance.record')
   async recordSectionAttendance(
-    @Body() dto: CreateSectionAttendanceDto,
+    @Body() dto: CreateSectionAttendanceDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<SectionAttendanceResponseDto> {
@@ -70,8 +77,10 @@ export class SectionAttendanceController {
   @Post('bulk')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'attendance', action: 'create' })
+  @SectionStaffWrite()
+  @StrictBody(bulkSectionAttendanceSchema, 'sectionAttendance.bulk')
   async recordBulkSectionAttendance(
-    @Body() bulkDto: BulkSectionAttendanceDto,
+    @Body() bulkDto: BulkSectionAttendanceDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<BulkSectionAttendanceResponseDto> {
@@ -83,6 +92,7 @@ export class SectionAttendanceController {
   /**
    * Get section attendance for a date
    * GET /academics/section-attendance?sectionId=xxx&schoolId=xxx&date=yyyy-mm-dd
+   * or, grouped by date (ACAD-4.B02), &from=yyyy-mm-dd&to=yyyy-mm-dd
    */
   @Get()
   @UseGuards(PermissionGuard)
@@ -94,9 +104,19 @@ export class SectionAttendanceController {
     @Query('limit') limit: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<SectionAttendanceListResponseDto> {
-    this.logger.log(`GET /academics/section-attendance — sectionId=${sectionId} schoolId=${schoolId} date=${date} limit=${limit || '100'}`);
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ): Promise<SectionAttendanceListResponseDto | SectionAttendanceRangeResponseDto> {
+    this.logger.log(`GET /academics/section-attendance — sectionId=${sectionId} schoolId=${schoolId} date=${date} from=${from} to=${to} limit=${limit || '100'}`);
     const context = this.buildContext(tenant, req);
+    if (from !== undefined || to !== undefined) {
+      if (date !== undefined) {
+        throw new BadRequestException({
+          code: 'SECTION_ATTENDANCE_RANGE_INVALID', message: 'Send either date, or from and to.', meta: { fields: ['date'] },
+        });
+      }
+      return this.sectionAttendanceService.getSectionAttendanceRange({ sectionId, schoolId, from, to }, context);
+    }
     const result = await this.sectionAttendanceService.getSectionAttendanceByDate(
       sectionId, schoolId, date, context,
       limit ? parseInt(limit, 10) : 100,
@@ -142,11 +162,13 @@ export class SectionAttendanceController {
   @Patch(':date/:sectionId/:studentId')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'attendance', action: 'edit' })
+  @SectionStaffWrite()
+  @StrictBody(updateSectionAttendanceSchema, 'sectionAttendance.update')
   async updateSectionAttendance(
     @Param('date') date: string,
     @Param('sectionId') sectionId: string,
     @Param('studentId') studentId: string,
-    @Body() updateDto: UpdateSectionAttendanceDto,
+    @Body() updateDto: UpdateSectionAttendanceDtoZ,
     @Query('schoolId') _schoolId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
@@ -156,6 +178,29 @@ export class SectionAttendanceController {
     return this.sectionAttendanceService.updateSectionAttendance(
       date, sectionId, studentId, updateDto, context,
     );
+  }
+
+  /**
+   * Clear one student's saved mark for a date (ACAD-4.B05), audited.
+   * DELETE /academics/section-attendance/:date/:sectionId/:studentId?schoolId=xxx
+   */
+  @Delete(':date/:sectionId/:studentId')
+  @HttpCode(204)
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'attendance', action: 'edit' })
+  @SectionStaffWrite()
+  async clearSectionAttendance(
+    @Param('date') date: string,
+    @Param('sectionId') sectionId: string,
+    @Param('studentId') studentId: string,
+    @Query('schoolId') schoolId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<void> {
+    this.logger.log(`DELETE /academics/section-attendance/${date}/${sectionId}/${studentId} — schoolId=${schoolId}`);
+    if (!schoolId) throw new BadRequestException({ code: 'SCHOOL_ID_REQUIRED', message: 'schoolId is required' });
+    const context = this.buildContext(tenant, req);
+    await this.sectionAttendanceService.clearSectionAttendance(date, sectionId, studentId, schoolId, context);
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {

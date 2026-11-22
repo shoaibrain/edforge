@@ -27,9 +27,47 @@
  * in `consumerModules` in the SAME PR.
  */
 
+import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { StandardsModule } from '../standards/standards.module';
+import { MessagingModule } from '../messaging/messaging.module';
+import { MessagesController } from '../messaging/messages.controller';
+import { StaffMessagesService } from '../messaging/staff-messages.service';
+import { GuardianMessagesController } from '../messaging/guardian-messages.controller';
+import { AbsenceTextsService } from '../messaging/absence-texts.service';
+import { AcademicAuditModule } from '../audit/academic-audit.module';
+import { AcademicAuditController } from '../audit/academic-audit.controller';
+import { AcademicAuditReaderService } from '../audit/academic-audit-reader.service';
+import { AcademicRepairsModule } from '../repairs/academic-repairs.module';
+import { AcademicRepairsController } from '../repairs/academic-repairs.controller';
+import { AcademicRepairsService } from '../repairs/academic-repairs.service';
+import { SectionEnrollmentService } from '../sections/section-enrollment.service';
+import { StudentsService } from '../students/students.service';
+import { CoursesService } from '../courses/courses.service';
+import { ExamCoursesService } from '../exams/exam-courses.service';
+import { ClassworkService } from '../classwork/classwork.service';
+import { ContentStandardsService } from '../standards/content-standards.service';
+import { ContentStandardsController } from '../standards/content-standards.controller';
+import { LearningStandardsService } from '../standards/learning-standards.service';
+import { LearningStandardsController } from '../standards/learning-standards.controller';
+import { StandardsImportService } from '../standards/standards-import.service';
+import { StandardsImportController } from '../standards/standards-import.controller';
+import { CourseStandardsMigrationService } from '../standards/course-standards-migration.service';
+import { CourseStandardsMigrationController } from '../standards/course-standards-migration.controller';
+import { StandardAlignmentService } from '../standards/standard-alignment.service';
+import { StandardsCoverageService } from '../standards/standards-coverage.service';
+import { StandardEquivalencesService } from '../standards/standard-equivalences.service';
+import { StandardEquivalencesController } from '../standards/standard-equivalences.controller';
+import { ClassworkAttachmentsService } from '../classwork/classwork-attachments.service';
+import { ClassworkAttachmentsController } from '../classwork/classwork-attachments.controller';
+import { AcademicFileStorageService } from '../common/services/academic-file-storage.service';
+import { StudentDocumentsService } from '../students/student-documents.service';
+import { StudentDocumentsController } from '../students/student-documents.controller';
 import { ExamsModule } from '../exams/exams.module';
 import { ResultsModule } from '../results/results.module';
 import { CoursesModule } from '../courses/courses.module';
+import { CourseRulesService } from '../courses/course-rules.service';
+import { GradeLevelRulesService } from '../courses/grade-level-rules.service';
+import { GradeLevelRulesController } from '../courses/grade-level-rules.controller';
 import { GradesModule } from '../grades/grades.module';
 import { EnrollmentModule } from '../enrollment/enrollment.module';
 import { AttendanceModule } from '../attendance/attendance.module';
@@ -43,6 +81,8 @@ import { PromotionModule } from '../promotion/promotion.module';
 import { ExternalExamsModule } from '../external-exams/external-exams.module';
 import { BoardExamsModule } from '../board-exams/board-exams.module';
 import { FamiliesModule } from '../families/families.module';
+import { FamilySearchService } from '../families/family-search';
+import { SiblingDismissalsService } from '../families/sibling-dismissals';
 import { FamilyGroupsFlagGuard } from '../families/family-groups-flag.guard';
 import { FamiliesStaffOnlyGuard } from '../families/families-staff-only.guard';
 import { EnrollmentExportGuard } from '../enrollment/enrollment-export.guard';
@@ -51,13 +91,28 @@ import { EntityKeyBuilder } from '../common/entities/base.entity';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
 import { AttendancePolicyResolverService } from '../attendance/attendance-policy-resolver.service';
+import { SchoolCalendarService } from '../common/services/school-calendar.service';
+import { MonthlyReportService } from '../attendance/monthly-report.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { StudentWriteSchoolGuard } from '../students/student-write-school.guard';
 import { GuardianDirectoryService } from '../students/guardian-directory';
+import { AdmissionsService } from '../students/admissions.service';
+import { AdmissionsController } from '../students/admissions.controller';
+import { SharedContactsService } from '../students/shared-contacts';
+import { SharedContactsController } from '../students/shared-contacts.controller';
+import { ImportMappingsService } from '../students/import-mappings';
+import { ImportMappingsController } from '../students/import-mappings.controller';
+import { StudentMergeService } from '../students/student-merge.service';
+import { EnrollmentService } from '../enrollment/enrollment.service';
 import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
+import { SectionRulesService } from '../sections/section-rules.service';
+import { SectionLifecycleService } from '../sections/section-lifecycle.service';
+import { SectionRosterPdfService } from '../sections/section-roster-pdf.service';
 import { PromotionEvaluatorService } from '../promotion/promotion-evaluator.service';
+import { SectionStaffAuthorityService } from '../common/services/section-staff-authority.service';
+import { SECTION_STAFF_WRITE_KEY } from '../common/decorators/section-staff-write.decorator';
 
 function getModuleProviders(moduleClass: any): any[] {
   return Reflect.getMetadata('providers', moduleClass) ?? [];
@@ -93,7 +148,87 @@ const consumerModules = [
   // consumer-less by the epic's adversarial review, Appendix B #9; audit is
   // structured logs) — excluded from the AcademicsEventsService check below.
   { module: FamiliesModule, name: 'FamiliesModule' },
+  // ACAD-S8 — curriculum standards; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: StandardsModule, name: 'StandardsModule' },
+  // ACAD-S9 — messaging; audited sends, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: MessagingModule, name: 'MessagingModule' },
+  // ACAD-S10 — the academic audit read; read-only
+  // (excluded from the AcademicsEventsService check below).
+  { module: AcademicAuditModule, name: 'AcademicAuditModule' },
+  // ACAD-S10 — owner-approved repairs; audited, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: AcademicRepairsModule, name: 'AcademicRepairsModule' },
 ];
+
+describe('Academic audit writer wiring (ACAD-1.B13)', () => {
+  it.each(consumerModules)('$name provides AcademicAuditService when any of its providers inject it', ({ module }) => {
+    const providers = getModuleProviders(module);
+    const injects = providers.some((p: any) => (Reflect.getMetadata('design:paramtypes', p) ?? []).includes(AcademicAuditService));
+    if (injects) expect(providers).toContain(AcademicAuditService);
+  });
+
+  it('CoursesModule injects it (course activation is audited, ACAD-1.B07)', () => {
+    expect(getModuleProviders(CoursesModule)).toContain(AcademicAuditService);
+  });
+});
+
+describe('Course rules wiring (ACAD-2.B02)', () => {
+  it('CoursesModule provides CourseRulesService and its IdentityClientService dependency', () => {
+    const providers = getModuleProviders(CoursesModule);
+    expect(providers).toContain(CourseRulesService);
+    expect(providers).toContain(IdentityClientService);
+    expect(providers).toContain(DynamoDBClientService);
+  });
+
+  it('CoursesModule serves the grade-level rules with their audit writer (ACAD-2.B08)', () => {
+    expect(Reflect.getMetadata('controllers', CoursesModule)).toContain(GradeLevelRulesController);
+    expect(getModuleProviders(CoursesModule)).toEqual(expect.arrayContaining([GradeLevelRulesService, AcademicAuditService, DynamoDBClientService]));
+  });
+
+  it('CoursesModule provides DataScopeService and its deps for the unplaced-students read (ACAD-2.B10)', () => {
+    expect(getModuleProviders(CoursesModule)).toEqual(expect.arrayContaining([DataScopeService, IdentityClientService, DynamoDBClientService]));
+  });
+
+  it('CoursesModule provides AcademicAggregatesStaffOnlyGuard for the usage read (ACAD-2.B04)', () => {
+    expect(getModuleProviders(CoursesModule)).toContain(AcademicAggregatesStaffOnlyGuard);
+  });
+});
+
+describe('Sections wiring (ACAD-3.B05, 3.B06, 3.B09)', () => {
+  it('SectionsModule provides the classroom rules, close/reopen, the roster PDF, the audit writer and the staff-only guard with their deps', () => {
+    expect(getModuleProviders(SectionsModule)).toEqual(expect.arrayContaining([
+      SectionRulesService, SectionLifecycleService, SectionRosterPdfService, SectionEnrollmentService, AcademicAuditService,
+      AcademicAggregatesStaffOnlyGuard, IdentityClientService, DataScopeService, DynamoDBClientService,
+    ]));
+  });
+
+  it.each([SectionRulesService, SectionLifecycleService, SectionRosterPdfService, SectionEnrollmentService, AcademicAggregatesStaffOnlyGuard])(
+    'every constructor dependency of %p is provided by SectionsModule',
+    (provider) => {
+      const providers = getModuleProviders(SectionsModule);
+      const deps: unknown[] = Reflect.getMetadata('design:paramtypes', provider) ?? [];
+      for (const dep of deps) expect(providers).toContain(dep);
+    },
+  );
+});
+
+describe('Section-staff write authority wiring (ACAD-4.B01)', () => {
+  const grantsStaff = (module: any) => (Reflect.getMetadata('controllers', module) ?? []).some((controller: any) =>
+    Object.getOwnPropertyNames(controller.prototype).some((name) => Reflect.getMetadata(SECTION_STAFF_WRITE_KEY, controller.prototype[name])));
+
+  it('the classwork, grades and section-attendance routes carry @SectionStaffWrite()', () => {
+    expect(consumerModules.filter(({ module }) => grantsStaff(module)).map(({ name }) => name).sort())
+      .toEqual(['ClassworkModule', 'GradesModule', 'SectionAttendanceModule']);
+  });
+
+  it.each(consumerModules)('$name provides SectionStaffAuthorityService and its deps when a route carries @SectionStaffWrite()', ({ module }) => {
+    if (!grantsStaff(module)) return;
+    const providers = getModuleProviders(module);
+    expect(providers).toEqual(expect.arrayContaining([SectionStaffAuthorityService, IdentityClientService, DynamoDBClientService, PermissionGuard]));
+  });
+});
 
 describe('Academics module-wiring contract — DI graph completeness', () => {
   describe('Every module that declares PermissionGuard also declares its IdentityClientService dep', () => {
@@ -135,7 +270,11 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       (m) =>
         m.name !== 'DashboardModule' &&
         m.name !== 'BoardExamsModule' &&
-        m.name !== 'FamiliesModule',
+        m.name !== 'FamiliesModule' &&
+        m.name !== 'StandardsModule' &&
+        m.name !== 'MessagingModule' &&
+        m.name !== 'AcademicAuditModule' &&
+        m.name !== 'AcademicRepairsModule',
     );
 
     it.each(writePathModules)(
@@ -265,6 +404,16 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(providers).toContain(AttendancePolicyResolverService);
       expect(providers).toContain(TenantMetadataReaderService);
     });
+
+    it('AttendanceModule.providers includes the ACAD-7.B01 school calendar and its deps', () => {
+      const providers = getModuleProviders(AttendanceModule);
+      expect(providers).toEqual(expect.arrayContaining([SchoolCalendarService, IdentityClientService, TenantMetadataReaderService]));
+    });
+
+    it('AttendanceModule.providers includes the ACAD-7.B06 monthly report and its deps', () => {
+      const providers = getModuleProviders(AttendanceModule);
+      expect(providers).toEqual(expect.arrayContaining([MonthlyReportService, SchoolCalendarService, DataScopeService, DynamoDBClientService]));
+    });
   });
 
   // ============================================================================
@@ -319,6 +468,18 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(names).toContain('FamiliesController');
       expect(names).toContain('StudentFamilyController');
     });
+
+    it('FamiliesModule provides FamilySearchService and its dependencies (ACAD-6.B03)', () => {
+      const providers = getModuleProviders(FamiliesModule);
+      for (const dep of [FamilySearchService, GuardianDirectoryService, DataScopeService, DynamoDBClientService]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('design:paramtypes', FamilySearchService)).toEqual([DynamoDBClientService, DataScopeService, GuardianDirectoryService]);
+    });
+
+    it('FamiliesModule provides SiblingDismissalsService and registers its controller (ACAD-6.B05)', () => {
+      expect(getModuleProviders(FamiliesModule)).toContain(SiblingDismissalsService);
+      expect((Reflect.getMetadata('controllers', FamiliesModule) ?? []).map((c: { name?: string }) => c?.name)).toContain('SiblingDismissalsController');
+      expect(Reflect.getMetadata('design:paramtypes', SiblingDismissalsService)).toEqual([DynamoDBClientService]);
+    });
   });
 
   describe('AcademicAggregatesStaffOnlyGuard wiring (CORE-2.B09)', () => {
@@ -346,6 +507,141 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(providers).toContain(GuardianDirectoryService);
       expect(providers).toContain(DynamoDBClientService);
       expect(providers).toContain(DataScopeService);
+    });
+  });
+  describe('AdmissionsService wiring (ACAD-5.B08)', () => {
+    it('StudentsModule provides AdmissionsService and its own dependencies, and imports EnrollmentModule for EnrollmentService', () => {
+      const providers = getModuleProviders(StudentsModule);
+      expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(AdmissionsController);
+      for (const dep of [AdmissionsService, AcademicAuditService, DynamoDBClientService, DataScopeService, StudentWriteSchoolGuard]) {
+        expect(providers).toContain(dep);
+      }
+      expect(Reflect.getMetadata('design:paramtypes', AdmissionsService)).toEqual(
+        expect.arrayContaining([AcademicAuditService, EnrollmentService, DataScopeService, DynamoDBClientService]),
+      );
+      expect(getModuleProviders(EnrollmentModule)).toContain(EnrollmentService);
+      expect(Reflect.getMetadata('exports', EnrollmentModule)).toContain(EnrollmentService);
+    });
+  });
+
+  describe('SharedContactsService wiring (ACAD-6.B02)', () => {
+    it('StudentsModule provides SharedContactsService, its controller and its dependencies', () => {
+      const providers = getModuleProviders(StudentsModule);
+      expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(SharedContactsController);
+      for (const dep of [SharedContactsService, AcademicAuditService, DynamoDBClientService, DataScopeService, GuardianDirectoryService]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('design:paramtypes', SharedContactsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, GuardianDirectoryService]);
+    });
+  });
+
+  describe('ImportMappingsService wiring (ACAD-6.B08)', () => {
+    it('StudentsModule provides ImportMappingsService and registers its controller', () => {
+      expect(getModuleProviders(StudentsModule)).toContain(ImportMappingsService);
+      expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(ImportMappingsController);
+      expect(Reflect.getMetadata('design:paramtypes', ImportMappingsService)).toEqual([DynamoDBClientService]);
+    });
+  });
+
+  describe('StudentMergeService wiring (ACAD-5.B06)', () => {
+    it('StudentsModule provides StudentMergeService and its dependencies', () => {
+      const providers = getModuleProviders(StudentsModule);
+      for (const dep of [StudentMergeService, AcademicAuditService, DynamoDBClientService, DataScopeService]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('design:paramtypes', StudentMergeService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService]);
+    });
+  });
+
+  describe('StandardsModule wiring (ACAD-8.B01)', () => {
+    it('provides ContentStandardsService with its audit writer and registers its controller', () => {
+      const providers = getModuleProviders(StandardsModule);
+      for (const dep of [ContentStandardsService, DynamoDBClientService, AcademicAuditService]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('controllers', StandardsModule)).toContain(ContentStandardsController);
+      expect(Reflect.getMetadata('design:paramtypes', ContentStandardsService)).toEqual([DynamoDBClientService, AcademicAuditService]);
+    });
+
+    it('provides LearningStandardsService and registers its controller (ACAD-8.B02)', () => {
+      expect(getModuleProviders(StandardsModule)).toContain(LearningStandardsService);
+      expect(Reflect.getMetadata('controllers', StandardsModule)).toContain(LearningStandardsController);
+      expect(Reflect.getMetadata('design:paramtypes', LearningStandardsService)).toEqual([DynamoDBClientService, AcademicAuditService, ContentStandardsService]);
+    });
+
+    it('provides StandardsImportService and registers its controller (ACAD-8.B03)', () => {
+      expect(getModuleProviders(StandardsModule)).toContain(StandardsImportService);
+      expect(Reflect.getMetadata('controllers', StandardsModule)).toContain(StandardsImportController);
+      expect(Reflect.getMetadata('design:paramtypes', StandardsImportService)).toEqual([DynamoDBClientService, AcademicAuditService, ContentStandardsService, LearningStandardsService]);
+    });
+
+    it('provides the course standards migration, and CoursesModule provides the alignment check its service injects (ACAD-8.B04)', () => {
+      expect(getModuleProviders(StandardsModule)).toEqual(expect.arrayContaining([CourseStandardsMigrationService, StandardAlignmentService]));
+      expect(Reflect.getMetadata('controllers', StandardsModule)).toContain(CourseStandardsMigrationController);
+      expect(Reflect.getMetadata('design:paramtypes', StandardAlignmentService)).toEqual([DynamoDBClientService]);
+      expect(getModuleProviders(CoursesModule)).toContain(StandardAlignmentService);
+      expect(Reflect.getMetadata('design:paramtypes', CoursesService)).toContain(StandardAlignmentService);
+    });
+
+    it('provides StandardsCoverageService and the staff-only guard the coverage route uses (ACAD-8.B06)', () => {
+      expect(getModuleProviders(StandardsModule)).toEqual(expect.arrayContaining([StandardsCoverageService, AcademicAggregatesStaffOnlyGuard, IdentityClientService]));
+      expect(Reflect.getMetadata('design:paramtypes', StandardsCoverageService)).toEqual([DynamoDBClientService, LearningStandardsService]);
+      expect(Reflect.getMetadata('design:paramtypes', LearningStandardsController)).toEqual([LearningStandardsService, StandardsCoverageService]);
+    });
+
+    it('provides StandardEquivalencesService and registers its controller (ACAD-8.B07)', () => {
+      expect(getModuleProviders(StandardsModule)).toContain(StandardEquivalencesService);
+      expect(Reflect.getMetadata('controllers', StandardsModule)).toContain(StandardEquivalencesController);
+      expect(Reflect.getMetadata('design:paramtypes', StandardEquivalencesService)).toEqual([DynamoDBClientService, AcademicAuditService, LearningStandardsService]);
+    });
+
+    it('ClassworkModule provides the attachments service, its storage and its controller (ACAD-8.B08)', () => {
+      const providers = getModuleProviders(ClassworkModule);
+      expect(providers).toContain(ClassworkAttachmentsService);
+      expect(providers).toContainEqual(expect.objectContaining({ provide: AcademicFileStorageService }));
+      expect(Reflect.getMetadata('controllers', ClassworkModule)).toContain(ClassworkAttachmentsController);
+      expect(Reflect.getMetadata('design:paramtypes', ClassworkAttachmentsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicFileStorageService]);
+    });
+
+    it('MessagingModule provides the staff messages service with its scope, audit and identity readers (ACAD-9.B01)', () => {
+      const providers = getModuleProviders(MessagingModule);
+      for (const dep of [StaffMessagesService, DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, AcademicAggregatesStaffOnlyGuard]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(MessagesController);
+      expect(Reflect.getMetadata('design:paramtypes', StaffMessagesService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]);
+    });
+
+    it('MessagingModule provides the absence texts service and registers its controller (ACAD-9.B02)', () => {
+      expect(getModuleProviders(MessagingModule)).toContain(AbsenceTextsService);
+      expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(GuardianMessagesController);
+      expect(Reflect.getMetadata('design:paramtypes', AbsenceTextsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService]);
+    });
+
+    it('AcademicAuditModule provides the audit reader with its scope and registers its controller (ACAD-10.B01)', () => {
+      const providers = getModuleProviders(AcademicAuditModule);
+      for (const dep of [AcademicAuditReaderService, DynamoDBClientService, DataScopeService, IdentityClientService]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('controllers', AcademicAuditModule)).toContain(AcademicAuditController);
+      expect(Reflect.getMetadata('design:paramtypes', AcademicAuditReaderService)).toEqual([DynamoDBClientService, DataScopeService]);
+    });
+
+    it('AcademicRepairsModule provides the repairs service with its writers and readers, importing sections and students (ACAD-10.B03)', () => {
+      const providers = getModuleProviders(AcademicRepairsModule);
+      for (const dep of [AcademicRepairsService, StudentMergeService, DynamoDBClientService, DataScopeService, AcademicAuditService, TenantMetadataReaderService]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('imports', AcademicRepairsModule)).toEqual(expect.arrayContaining([SectionsModule, StudentsModule]));
+      expect(Reflect.getMetadata('exports', SectionsModule)).toContain(SectionEnrollmentService);
+      expect(Reflect.getMetadata('exports', StudentsModule)).toContain(StudentsService);
+      expect(Reflect.getMetadata('controllers', AcademicRepairsModule)).toContain(AcademicRepairsController);
+      expect(Reflect.getMetadata('design:paramtypes', AcademicRepairsService)).toEqual([
+        DynamoDBClientService, DataScopeService, AcademicAuditService, TenantMetadataReaderService, SectionEnrollmentService, StudentsService, StudentMergeService,
+      ]);
+    });
+
+    it('StudentsModule provides the documents service, its storage and its controller (ACAD-8.B09)', () => {
+      const providers = getModuleProviders(StudentsModule);
+      expect(providers).toContain(StudentDocumentsService);
+      expect(providers).toContainEqual(expect.objectContaining({ provide: AcademicFileStorageService }));
+      expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(StudentDocumentsController);
+      expect(Reflect.getMetadata('design:paramtypes', StudentDocumentsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicFileStorageService]);
+    });
+
+    it('ClassworkModule and ExamsModule provide the alignment check their services inject (ACAD-8.B05)', () => {
+      expect(getModuleProviders(ClassworkModule)).toContain(StandardAlignmentService);
+      expect(getModuleProviders(ExamsModule)).toContain(StandardAlignmentService);
+      expect(Reflect.getMetadata('design:paramtypes', ClassworkService)).toContain(StandardAlignmentService);
+      expect(Reflect.getMetadata('design:paramtypes', ExamCoursesService)).toContain(StandardAlignmentService);
     });
   });
 });

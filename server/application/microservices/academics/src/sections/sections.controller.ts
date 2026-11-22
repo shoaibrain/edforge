@@ -5,10 +5,36 @@
  */
 
 import {
+  batchEnrollStudentsInSectionSchema,
+  checkSectionRequestSchema,
+  closeSectionSchema,
+  createSectionSchema,
+  dropStudentFromSectionSchema,
+  enrollStudentInSectionSchema,
+  moveStudentBetweenSectionsSchema,
+  reopenSectionSchema,
+  sectionRollNumbersSchema,
+  updateSectionSchema,
+  type CheckSectionRequestDto,
+  type CheckSectionResponseDto,
+  type CloseSectionResponseDto,
+  type SectionAvailabilityResponseDto,
+  type SectionBatchEnrollResponseDto,
+  type SectionEligibleStudentsResponseDto,
+  type SectionGradeMismatchReportDto,
+  type SectionIdentifierAvailabilityResponseDto,
+  type SectionImpactResponseDto,
+  type SectionMoveResponseDto,
+  type SectionRollNumbersResponseDto,
+} from '@aibrains/shared-types';
+import { ZodValidationPipe } from 'nestjs-zod';
+import { StrictBody } from '../common/dto/strict-body';
+import {
   Controller,
   Get,
   Post,
   Patch,
+  Put,
   Delete,
   Body,
   Param,
@@ -16,16 +42,18 @@ import {
   UseGuards,
   UseInterceptors,
   Req,
+  Res,
   HttpCode,
   HttpStatus,
   Logger,
 } from '@nestjs/common';
-import { Request } from 'express';
+import { Request, Response } from 'express';
 import { SectionsService } from './sections.service';
 import { SectionEnrollmentService } from './section-enrollment.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
 import { CacheTTL } from '../common/decorators/cache-ttl.decorator';
 import { CacheHeaderInterceptor } from '../common/interceptors/cache-header.interceptor';
 import {
@@ -33,7 +61,25 @@ import {
   StudentSectionResponseDto,
   SectionRosterResponseDto,
 } from '@aibrains/shared-types';
-import { CreateSectionDtoZ, UpdateSectionDtoZ, EnrollStudentInSectionDtoZ } from '../common/dto/zod-dtos';
+import {
+  BatchEnrollStudentsInSectionDtoZ,
+  CloseSectionDtoZ,
+  ReopenSectionDtoZ,
+  SectionEligibleStudentsQueryDtoZ,
+  SectionGradeMismatchQueryDtoZ,
+  SectionRosterPdfQueryDtoZ,
+  DropStudentFromSectionDtoZ,
+  MoveStudentBetweenSectionsDtoZ,
+  SectionRollNumbersDtoZ,
+  CreateSectionDtoZ,
+  UpdateSectionDtoZ,
+  EnrollStudentInSectionDtoZ,
+  SectionAvailabilityQueryDtoZ,
+  SectionIdentifierAvailabilityQueryDtoZ,
+} from '../common/dto/zod-dtos';
+import { SectionRulesService } from './section-rules.service';
+import { SectionLifecycleService } from './section-lifecycle.service';
+import { SectionRosterPdfService } from './section-roster-pdf.service';
 import { RequestContext } from '../common/entities';
 
 interface SectionListResponseDto {
@@ -51,6 +97,9 @@ export class SectionsController {
   constructor(
     private readonly sectionsService: SectionsService,
     private readonly enrollmentService: SectionEnrollmentService,
+    private readonly sectionRules: SectionRulesService,
+    private readonly lifecycle: SectionLifecycleService,
+    private readonly rosterPdf: SectionRosterPdfService,
   ) {}
 
   /**
@@ -60,6 +109,7 @@ export class SectionsController {
   @Post()
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'create' })
+  @StrictBody(createSectionSchema, 'sections.create')
   async createSection(
     @Body() dto: CreateSectionDtoZ,
     @TenantCredentials() tenant: TenantContext,
@@ -90,6 +140,7 @@ export class SectionsController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
     @Query('search') search?: string,
+    @Query('status') status?: string,
   ): Promise<SectionListResponseDto> {
     this.logger.log(`GET /academics/sections — schoolId=${schoolId} courseId=${courseId || '[none]'} teacherId=${teacherId || '[none]'} academicYearId=${academicYearId || '[none]'} isActive=${isActive || '[none]'} limit=${limit || '50'} cursor=${cursor ? '[provided]' : '[none]'}`);
     const context = this.buildContext(tenant, req);
@@ -105,6 +156,7 @@ export class SectionsController {
         academicYearId,
         isActive: isActive !== undefined ? isActive === 'true' : undefined,
         search,
+        status: status === 'open' || status === 'closed' ? status : undefined,
       },
     );
 
@@ -115,6 +167,91 @@ export class SectionsController {
       total: result.total,
       ...(result.partial ? { partial: true } : {}),
     };
+  }
+
+  /**
+   * Dry run of create or edit: every classroom rule, nothing written (ACAD-3.B09).
+   * POST /academics/sections/check
+   */
+  @Post('check')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @StrictBody(checkSectionRequestSchema, 'sections.check')
+  async checkSection(
+    // A union body: createZodDto can't make a class of it, so the pipe takes the schema.
+    @Body(new ZodValidationPipe(checkSectionRequestSchema)) body: CheckSectionRequestDto,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<CheckSectionResponseDto> {
+    this.logger.log(`POST /academics/sections/check — mode=${body.mode} bodyKeys=${Object.keys(body.section).join(',')}`);
+    return this.sectionRules.check(body, this.buildContext(tenant, req));
+  }
+
+  /**
+   * Whether an identifier is free for a course this year, and the next free one.
+   * GET /academics/sections/identifier-availability?schoolId&courseId&academicYearId&identifier
+   * Declared before GET :id so the path is not read as a section id.
+   */
+  @Get('identifier-availability')
+  @UseGuards(PermissionGuard, AcademicAggregatesStaffOnlyGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'view' })
+  async getIdentifierAvailability(
+    @Query() query: SectionIdentifierAvailabilityQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<SectionIdentifierAvailabilityResponseDto> {
+    this.logger.log(`GET /academics/sections/identifier-availability — schoolId=${query.schoolId} courseId=${query.courseId}`);
+    return this.sectionRules.identifierAvailability(query, this.buildContext(tenant, req));
+  }
+
+  /**
+   * Busy and free periods across the school week for chosen staff and a room.
+   * GET /academics/sections/availability?schoolId&academicYearId&staffIds&locationId
+   */
+  @Get('availability')
+  @UseGuards(PermissionGuard, AcademicAggregatesStaffOnlyGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'view' })
+  async getAvailability(
+    @Query() query: SectionAvailabilityQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<SectionAvailabilityResponseDto> {
+    this.logger.log(`GET /academics/sections/availability — schoolId=${query.schoolId} staff=${query.staffIds?.length ?? 0} room=${query.locationId ? 'yes' : 'no'}`);
+    return this.sectionRules.availability(query, this.buildContext(tenant, req));
+  }
+
+  /**
+   * Students in classrooms whose course does not include their grade (ACAD-3.B08).
+   * GET /academics/sections/grade-mismatches?schoolId&academicYearId
+   */
+  @Get('grade-mismatches')
+  @UseGuards(PermissionGuard, AcademicAggregatesStaffOnlyGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'view' })
+  async getGradeMismatches(
+    @Query() query: SectionGradeMismatchQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<SectionGradeMismatchReportDto> {
+    this.logger.log(`GET /academics/sections/grade-mismatches — schoolId=${query.schoolId} academicYearId=${query.academicYearId ?? '[all]'}`);
+    return this.enrollmentService.gradeMismatchReport(query.schoolId, query.academicYearId, this.buildContext(tenant, req));
+  }
+
+  /**
+   * Students, attendance days, marks and classwork that belong to a classroom.
+   * GET /academics/sections/:id/impact?schoolId=xxx
+   */
+  @Get(':id/impact')
+  @UseGuards(PermissionGuard, AcademicAggregatesStaffOnlyGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'view' })
+  async getSectionImpact(
+    @Param('id') sectionId: string,
+    @Query('schoolId') schoolId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<SectionImpactResponseDto> {
+    this.logger.log(`GET /academics/sections/${sectionId}/impact — schoolId=${schoolId}`);
+    return this.sectionRules.impact(sectionId, schoolId, this.buildContext(tenant, req));
   }
 
   /**
@@ -142,6 +279,7 @@ export class SectionsController {
   @Patch(':id')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @StrictBody(updateSectionSchema, 'sections.update')
   async updateSection(
     @Param('id') sectionId: string,
     @Query('schoolId') schoolId: string,
@@ -173,6 +311,46 @@ export class SectionsController {
     return this.sectionsService.deleteSection(sectionId, schoolId, context);
   }
 
+  /**
+   * Close a classroom: move listed students, end the rest, mark it closed (ACAD-3.B06).
+   * POST /academics/sections/:id/close?schoolId=xxx
+   */
+  @Post(':id/close')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'delete' })
+  @StrictBody(closeSectionSchema, 'sections.close')
+  async closeSection(
+    @Param('id') sectionId: string,
+    @Query('schoolId') schoolId: string,
+    @Body() dto: CloseSectionDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<CloseSectionResponseDto> {
+    this.logger.log(`POST /academics/sections/${sectionId}/close — schoolId=${schoolId} reason=${dto.reason} moves=${dto.moves?.length ?? 0}`);
+    return this.lifecycle.close(sectionId, schoolId, dto, this.buildContext(tenant, req));
+  }
+
+  /**
+   * Reopen a closed classroom; ended memberships stay ended (ACAD-3.B06).
+   * POST /academics/sections/:id/reopen?schoolId=xxx
+   */
+  @Post(':id/reopen')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'delete' })
+  @StrictBody(reopenSectionSchema, 'sections.reopen')
+  async reopenSection(
+    @Param('id') sectionId: string,
+    @Query('schoolId') schoolId: string,
+    @Body() dto: ReopenSectionDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<SectionResponseDto> {
+    this.logger.log(`POST /academics/sections/${sectionId}/reopen — schoolId=${schoolId}`);
+    return this.lifecycle.reopen(sectionId, schoolId, dto, this.buildContext(tenant, req));
+  }
+
   // ------------------------------------------
   // Section Enrollment Endpoints
   // ------------------------------------------
@@ -184,6 +362,7 @@ export class SectionsController {
   @Post(':id/students')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @StrictBody(enrollStudentInSectionSchema, 'sections.enroll')
   async enrollStudent(
     @Param('id') sectionId: string,
     @Query('schoolId') schoolId: string,
@@ -194,6 +373,70 @@ export class SectionsController {
     this.logger.log(`POST /academics/sections/${sectionId}/students — schoolId=${schoolId} studentId=${dto.studentId}`);
     const context = this.buildContext(tenant, req);
     return this.enrollmentService.enrollStudent(sectionId, schoolId, dto.studentId, context);
+  }
+
+  /**
+   * Enroll many students; each is enrolled or refused with its code (ACAD-3.B02).
+   * POST /academics/sections/:id/students/batch?schoolId=xxx
+   */
+  @Post(':id/students/batch')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @StrictBody(batchEnrollStudentsInSectionSchema, 'sections.enrollBatch')
+  async enrollStudents(
+    @Param('id') sectionId: string,
+    @Query('schoolId') schoolId: string,
+    @Body() dto: BatchEnrollStudentsInSectionDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<SectionBatchEnrollResponseDto> {
+    this.logger.log(`POST /academics/sections/${sectionId}/students/batch — schoolId=${schoolId} count=${dto.studentIds.length}`);
+    return this.enrollmentService.enrollStudents(sectionId, schoolId, dto.studentIds, this.buildContext(tenant, req));
+  }
+
+  /**
+   * Who can join the classroom, each with the reason they can't (ACAD-3.B07).
+   * GET /academics/sections/:id/eligible-students?schoolId=xxx&search=
+   */
+  @Get(':id/eligible-students')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  async getEligibleStudents(
+    @Param('id') sectionId: string,
+    @Query() query: SectionEligibleStudentsQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<SectionEligibleStudentsResponseDto> {
+    this.logger.log(`GET /academics/sections/${sectionId}/eligible-students — schoolId=${query.schoolId} search=${query.search ? '[provided]' : '[none]'}`);
+    return this.enrollmentService.eligibleStudents(sectionId, query.schoolId, query.search, this.buildContext(tenant, req));
+  }
+
+  /**
+   * The class list as a PDF on the school letterhead (ACAD-3.B05).
+   * GET /academics/sections/:id/roster.pdf?schoolId&include=studentId,grade&order=name|studentId|grade&students=<ids>
+   * The client sends `Accept: application/pdf`: API Gateway decodes a Lambda
+   * proxy's base64 body only for a binary media type the request accepts.
+   */
+  @Get(':id/roster.pdf')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'view' })
+  async getRosterPdf(
+    @Param('id') sectionId: string,
+    @Query() query: SectionRosterPdfQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    this.logger.log(`GET /academics/sections/${sectionId}/roster.pdf — schoolId=${query.schoolId} order=${query.order}`);
+    const { buffer, fileName } = await this.rosterPdf.render(sectionId, query, this.buildContext(tenant, req));
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `inline; filename="${encodeURIComponent(fileName)}"`,
+      'Content-Length': String(buffer.length),
+      'Cache-Control': 'private, no-store',
+    });
+    res.send(buffer);
   }
 
   /**
@@ -215,6 +458,46 @@ export class SectionsController {
   }
 
   /**
+   * ACAD-5.B09 — set or clear the classroom's roll numbers in bulk (POL-A1).
+   * PUT /academics/sections/:id/roll-numbers?schoolId=xxx
+   */
+  @Put(':id/roll-numbers')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @StrictBody(sectionRollNumbersSchema, 'sections.rollNumbers')
+  async setRollNumbers(
+    @Param('id') sectionId: string,
+    @Query('schoolId') schoolId: string,
+    @Body() dto: SectionRollNumbersDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<SectionRollNumbersResponseDto> {
+    this.logger.log(`PUT /academics/sections/${sectionId}/roll-numbers — schoolId=${schoolId} items=${dto.items.length}`);
+    return this.enrollmentService.setRollNumbers(sectionId, schoolId, dto, this.buildContext(tenant, req));
+  }
+
+  /**
+   * Move a student to another classroom of the same course, in one transaction (ACAD-3.B03).
+   * POST /academics/sections/:id/students/:studentId/move?schoolId=xxx
+   */
+  @Post(':id/students/:studentId/move')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @StrictBody(moveStudentBetweenSectionsSchema, 'sections.move')
+  async moveStudent(
+    @Param('id') sectionId: string,
+    @Param('studentId') studentId: string,
+    @Query('schoolId') schoolId: string,
+    @Body() dto: MoveStudentBetweenSectionsDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<SectionMoveResponseDto> {
+    this.logger.log(`POST /academics/sections/${sectionId}/students/${studentId}/move — schoolId=${schoolId} toSectionId=${dto.toSectionId}`);
+    return this.enrollmentService.moveStudent(sectionId, schoolId, studentId, dto, this.buildContext(tenant, req));
+  }
+
+  /**
    * Drop a student from a section
    * DELETE /academics/sections/:id/students/:studentId?schoolId=xxx
    */
@@ -222,16 +505,18 @@ export class SectionsController {
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'delete' })
   @HttpCode(HttpStatus.NO_CONTENT)
+  @StrictBody(dropStudentFromSectionSchema, 'sections.drop')
   async dropStudent(
     @Param('id') sectionId: string,
     @Param('studentId') studentId: string,
     @Query('schoolId') schoolId: string,
+    @Body() dto: DropStudentFromSectionDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<void> {
-    this.logger.log(`DELETE /academics/sections/${sectionId}/students/${studentId} — schoolId=${schoolId}`);
+    this.logger.log(`DELETE /academics/sections/${sectionId}/students/${studentId} — schoolId=${schoolId} reason=${dto?.reason ?? '[none]'}`);
     const context = this.buildContext(tenant, req);
-    return this.enrollmentService.dropStudent(sectionId, schoolId, studentId, context);
+    return this.enrollmentService.dropStudent(sectionId, schoolId, studentId, context, { reason: dto?.reason, endDate: dto?.endDate });
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {

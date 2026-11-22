@@ -4,7 +4,7 @@
  * Translates between ClassworkItem/ClassworkTopic entities and response DTOs.
  */
 
-import { ClassworkItem, ClassworkTopic } from '../entities/classwork.entity';
+import { ClassworkAttachment, ClassworkItem, ClassworkTopic } from '../entities/classwork.entity';
 
 export interface ClassworkItemResponseDto {
   itemId: string;
@@ -24,16 +24,32 @@ export interface ClassworkItemResponseDto {
   status: string;
   publishedAt?: string;
   scheduledAt?: string;
-  attachments?: {
-    attachmentId: string;
-    fileName: string;
-    fileType: string;
-    fileUrl: string;
-    fileSize?: number;
-  }[];
+  attachments?: ClassworkAttachmentResponse[];
+  learningStandardIds?: string[];
   createdAt: string;
   updatedAt: string;
   createdBy: string;
+}
+
+export interface ClassworkAttachmentResponse {
+  attachmentId: string;
+  kind?: 'file' | 'link';
+  fileName: string;
+  fileType: string;
+  fileUrl?: string;
+  fileSize?: number;
+}
+
+/** ACAD-8.B08 — the confirmed attachments, without their storage keys. */
+export function readyAttachments(attachments: ClassworkAttachment[] | undefined): ClassworkAttachmentResponse[] {
+  return (attachments ?? []).filter((a) => a.status !== 'pending').map((a) => ({
+    attachmentId: a.attachmentId,
+    ...(a.kind && { kind: a.kind }),
+    fileName: a.fileName,
+    fileType: a.fileType,
+    ...(a.fileUrl && { fileUrl: a.fileUrl }),
+    ...(a.fileSize !== undefined && { fileSize: a.fileSize }),
+  }));
 }
 
 export interface ClassworkTopicResponseDto {
@@ -71,7 +87,8 @@ export function classworkItemEntityToDto(entity: ClassworkItem): ClassworkItemRe
     status: entity.status,
     publishedAt: entity.publishedAt,
     scheduledAt: entity.scheduledAt,
-    attachments: entity.attachments,
+    attachments: entity.attachments && readyAttachments(entity.attachments),
+    ...(entity.learningStandardIds?.length && { learningStandardIds: entity.learningStandardIds }),
     createdAt: entity.createdAt,
     updatedAt: entity.updatedAt,
     createdBy: entity.createdBy,

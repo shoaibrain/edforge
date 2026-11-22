@@ -17,6 +17,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { Request } from 'express';
+import { decodeOffset } from '@app/common-utils';
 import { AttendanceService } from './attendance.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
@@ -25,23 +26,30 @@ import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggr
 import { CacheTTL } from '../common/decorators/cache-ttl.decorator';
 import { CacheHeaderInterceptor } from '../common/interceptors/cache-header.interceptor';
 import {
-  CreateAttendanceDto,
-  BulkAttendanceDto,
-  UpdateAttendanceDto,
+  bulkAttendanceSchema,
+  createAttendanceSchema,
+  updateAttendanceSchema,
   AttendanceResponseDto,
+  AttendanceAlertsResponseDto,
+  ChronicAbsenceResponseDto,
   DailyAttendanceSummaryDto,
   StudentAttendanceSummaryDto,
   BulkAttendanceResponseDto,
   AttendancePolicyResponseDto,
   PresenceLockResponseDto,
   IemisAttendanceExportResponseDto,
+  SchoolCalendarResponseDto,
+  MonthlyAttendanceReportResponseDto,
+  MonthlyReportDownloadsResponseDto,
+  monthlyReportFormatSchema,
   yearMonthSchema,
 } from '@aibrains/shared-types';
 import { RequestContext } from '../common/entities';
 import { AttendancePolicyResolverService } from './attendance-policy-resolver.service';
-
-// Type alias for backward compatibility
-type RecordAttendanceDto = CreateAttendanceDto;
+import { SchoolCalendarService } from '../common/services/school-calendar.service';
+import { MonthlyReportService } from './monthly-report.service';
+import { BulkAttendanceDtoZ, CreateAttendanceDtoZ, UpdateAttendanceDtoZ } from '../common/dto/zod-dtos';
+import { StrictBody } from '../common/dto/strict-body';
 
 // Type alias for list responses
 interface AttendanceListResponseDto {
@@ -58,6 +66,8 @@ export class AttendanceController {
   constructor(
     private readonly attendanceService: AttendanceService,
     private readonly attendancePolicyResolver: AttendancePolicyResolverService,
+    private readonly schoolCalendar: SchoolCalendarService,
+    private readonly monthlyReport: MonthlyReportService,
   ) {}
 
   /**
@@ -81,6 +91,32 @@ export class AttendanceController {
     }
     const context = this.buildContext(tenant, req);
     return this.attendancePolicyResolver.resolveEffectivePolicy(schoolId, context);
+  }
+
+  /**
+   * ACAD-7.B01 (#1247.3, #1250.1) — the school calendar: each day's
+   * instructional status and the school's months (BS for a Bikram Sambat
+   * archetype). One of `calendarMonth` (school calendar, e.g. 2083-07), `from`
+   * and `to`, or neither for the whole academic year (default: the current one).
+   * GET /academics/attendance/school-calendar?schoolId=&academicYearId=&calendarMonth=|from=&to=
+   */
+  @Get('school-calendar')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'attendance', action: 'view' })
+  async getSchoolCalendar(
+    @Query('schoolId') schoolId: string,
+    @Query('academicYearId') academicYearId: string | undefined,
+    @Query('calendarMonth') calendarMonth: string | undefined,
+    @Query('from') from: string | undefined,
+    @Query('to') to: string | undefined,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<SchoolCalendarResponseDto> {
+    if (!schoolId) throw new BadRequestException('schoolId query parameter is required');
+    if (calendarMonth && (from || to)) {
+      throw new BadRequestException({ code: 'INVALID_DATE_RANGE', message: 'Send calendarMonth or from/to, not both.', meta: {} });
+    }
+    return this.schoolCalendar.range(schoolId, { academicYearId: academicYearId || undefined, calendarMonth, from, to }, this.buildContext(tenant, req));
   }
 
   /**
@@ -136,14 +172,60 @@ export class AttendanceController {
   }
 
   /**
+   * ACAD-7.B05 (#1250.5) — who downloaded which month's return and when, for
+   * the month picker ("Downloaded 3 Ashwin"). Same gate as the report.
+   * GET /academics/attendance/monthly-report/downloads?schoolId=&academicYearId=
+   */
+  @Get('monthly-report/downloads')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'attendance', action: 'export' })
+  async getMonthlyReportDownloads(
+    @Query('schoolId') schoolId: string,
+    @Query('academicYearId') academicYearId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<MonthlyReportDownloadsResponseDto> {
+    if (!schoolId) throw new BadRequestException('schoolId query parameter is required');
+    return this.monthlyReport.downloads(schoolId, academicYearId, this.buildContext(tenant, req));
+  }
+
+  /**
+   * ACAD-7.B06 (#1250) — the monthly attendance report by school-calendar
+   * month (`calendarMonth=2083-07` for a BS school), a read under a neutral
+   * route. Same gate as the IEMIS export, whose callers keep working.
+   * `format=auto` adds the return in the archetype's template (ACAD-7.B04).
+   * GET /academics/attendance/monthly-report?schoolId=&academicYearId=&calendarMonth=&format=json|auto
+   */
+  @Get('monthly-report')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'attendance', action: 'export' })
+  async getMonthlyReport(
+    @Query('schoolId') schoolId: string,
+    @Query('academicYearId') academicYearId: string | undefined,
+    @Query('calendarMonth') calendarMonth: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Query('format') format?: string,
+  ): Promise<MonthlyAttendanceReportResponseDto> {
+    if (!schoolId) throw new BadRequestException('schoolId query parameter is required');
+    const parsedFormat = monthlyReportFormatSchema.safeParse(format ?? 'json');
+    if (!parsedFormat.success) {
+      throw new BadRequestException({ code: 'INVALID_REPORT_FORMAT', message: 'format is json or auto; the platform chooses the reporting template.', meta: { format } });
+    }
+    this.logger.log(`GET /academics/attendance/monthly-report — schoolId=${schoolId} calendarMonth=${calendarMonth}`);
+    return this.monthlyReport.report(schoolId, { academicYearId: academicYearId || undefined, calendarMonth, format: parsedFormat.data }, this.buildContext(tenant, req));
+  }
+
+  /**
    * Record single attendance
    * POST /academics/attendance
    */
   @Post()
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'attendance', action: 'create' })
+  @StrictBody(createAttendanceSchema, 'attendance.record')
   async recordAttendance(
-    @Body() recordDto: RecordAttendanceDto,
+    @Body() recordDto: CreateAttendanceDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<AttendanceResponseDto> {
@@ -159,8 +241,9 @@ export class AttendanceController {
   @Post('bulk')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'attendance', action: 'create' })
+  @StrictBody(bulkAttendanceSchema, 'attendance.bulk')
   async recordBulkAttendance(
-    @Body() bulkDto: BulkAttendanceDto,
+    @Body() bulkDto: BulkAttendanceDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<BulkAttendanceResponseDto> {
@@ -324,7 +407,7 @@ export class AttendanceController {
 
   /**
    * Get students below attendance threshold
-   * GET /academics/attendance/alerts?schoolId=xxx&academicYearId=xxx&threshold=90&startDate=&endDate=
+   * GET /academics/attendance/alerts?schoolId=xxx&academicYearId=xxx&threshold=90&startDate=&endDate=&limit=20&cursor=
    * MUST be defined BEFORE :date/:studentId route
    */
   @Get('alerts')
@@ -336,24 +419,57 @@ export class AttendanceController {
     @Query('threshold') threshold: string,
     @Query('startDate') startDate: string,
     @Query('endDate') endDate: string,
+    @Query('limit') limit: string,
+    @Query('cursor') cursor: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
-  ): Promise<any> {
-    this.logger.log(`GET /academics/attendance/alerts — schoolId=${schoolId} academicYearId=${academicYearId} threshold=${threshold || '90'} startDate=${startDate || '[none]'} endDate=${endDate || '[none]'}`);
+  ): Promise<AttendanceAlertsResponseDto> {
+    this.logger.log(`GET /academics/attendance/alerts — schoolId=${schoolId} academicYearId=${academicYearId} threshold=${threshold || '[policy]'} startDate=${startDate || '[none]'} endDate=${endDate || '[none]'} limit=${limit || '20'} cursor=${cursor ? '[provided]' : '[none]'}`);
     const context = this.buildContext(tenant, req);
     return this.attendanceService.getAttendanceAlerts(
       schoolId,
       academicYearId,
-      threshold ? parseFloat(threshold) : 90,
+      threshold ? parseFloat(threshold) : undefined,
       startDate,
       endDate,
       context,
+      { limit: Math.min(Math.max(parseInt(limit || '20', 10) || 20, 1), 200), offset: decodeOffset(cursor, 'offset') },
+    );
+  }
+
+  /**
+   * Students chronically absent this academic year (ACAD-1.B10), paged.
+   * GET /academics/attendance/chronic?schoolId=&academicYearId=&startDate=&endDate=&limit=&cursor=
+   * MUST be defined BEFORE :date/:studentId route
+   */
+  @Get('chronic')
+  @UseGuards(PermissionGuard, AcademicAggregatesStaffOnlyGuard)
+  @RequirePermission({ resource: 'attendance', action: 'view' })
+  async getChronicAbsence(
+    @Query('schoolId') schoolId: string,
+    @Query('academicYearId') academicYearId: string,
+    @Query('startDate') startDate: string,
+    @Query('endDate') endDate: string,
+    @Query('limit') limit: string,
+    @Query('cursor') cursor: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<ChronicAbsenceResponseDto> {
+    this.logger.log(`GET /academics/attendance/chronic — schoolId=${schoolId} academicYearId=${academicYearId} startDate=${startDate || '[none]'} endDate=${endDate || '[none]'} limit=${limit || '50'} cursor=${cursor ? '[provided]' : '[none]'}`);
+    if (!schoolId || !academicYearId || !startDate || !endDate) {
+      throw new BadRequestException('schoolId, academicYearId, startDate and endDate are required');
+    }
+    const pageSize = Math.min(Math.max(parseInt(limit || '50', 10) || 50, 1), 200);
+    const context = this.buildContext(tenant, req);
+    return this.attendanceService.getChronicAbsence(
+      schoolId, academicYearId, startDate, endDate, context, { limit: pageSize, offset: decodeOffset(cursor, 'offset') },
     );
   }
 
   /**
    * Batch per-student attendance trend for the roster sparkline.
    * GET /academics/attendance/student-trends?schoolId=xxx&studentIds=a,b,c&startDate=&endDate=
+   * (or `all=true` for every student in the caller's scope)
    * Distinct from /trend (school-wide daily summaries). MUST be defined BEFORE
    * the :date / :studentId routes so it isn't shadowed.
    */
@@ -365,13 +481,14 @@ export class AttendanceController {
     @Query('studentIds') studentIds: string,
     @Query('startDate') startDate: string,
     @Query('endDate') endDate: string,
+    @Query('all') all: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<any> {
     const ids = (studentIds || '').split(',').map((s) => s.trim()).filter(Boolean);
-    this.logger.log(`GET /academics/attendance/student-trends — schoolId=${schoolId} ids=${ids.length} startDate=${startDate || '[none]'} endDate=${endDate || '[none]'}`);
+    this.logger.log(`GET /academics/attendance/student-trends — schoolId=${schoolId} ids=${ids.length} all=${all === 'true'} startDate=${startDate || '[none]'} endDate=${endDate || '[none]'}`);
     const context = this.buildContext(tenant, req);
-    return this.attendanceService.getStudentTrends(schoolId, ids, startDate, endDate, context);
+    return this.attendanceService.getStudentTrends(schoolId, ids, startDate, endDate, context, { all: all === 'true' });
   }
 
   /**
@@ -381,10 +498,11 @@ export class AttendanceController {
   @Patch(':date/:studentId')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'attendance', action: 'edit' })
+  @StrictBody(updateAttendanceSchema, 'attendance.update')
   async updateAttendance(
     @Param('date') date: string,
     @Param('studentId') studentId: string,
-    @Body() updateDto: UpdateAttendanceDto,
+    @Body() updateDto: UpdateAttendanceDtoZ,
     @Query('schoolId') _schoolId: string, // extracted by PermissionGuard, not used in handler
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request

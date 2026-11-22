@@ -1,0 +1,89 @@
+import { Logger } from '@nestjs/common';
+import { runtimeFlags } from './runtime-flags';
+
+/**
+ * Every Academics Core flag and the service whose SSM parameter carries it.
+ *
+ * The rollout runbook flips each flag off → warn → on, so `on` and `enforce`
+ * both mean the full behaviour for every flag here, whether it is a refusal
+ * (warn counts, enforce refuses) or a feature switch. Core flags keep reading
+ * through `flag()` unchanged.
+ */
+export const ACADEMIC_FLAGS = {
+  acadStrictDtos: 'academics',
+  acadSectionClosedLock: 'academics',
+  acadTermCourseLock: 'academics',
+  acadSectionWriteScope: 'academics',
+  acadSectionStaffWrite: 'academics',
+  acadCourseRules: 'academics',
+  acadCourseArchive: 'academics',
+  acadSectionRules: 'academics',
+  acadEnrollGradeCheck: 'academics',
+  acadEnrollRosterChecks: 'academics',
+  acadExamScoreEnrollment: 'academics',
+  acadStandardIds: 'academics',
+  acadExitReasonCatalog: 'academics',
+  acadImportRepeatedRows: 'academics',
+  acadRederiveLetters: 'academics',
+  acadPrePrimaryUnjudged: 'academics',
+  acadAuditCoverage: 'academics',
+  acadRegisterSections: 'academics',
+  acadClassworkAttachments: 'academics',
+  acadClassworkSchedule: 'academics',
+  acadTransferCertificate: 'academics',
+  acadRollNumbers: 'academics',
+  acadStandards: 'academics',
+  acadSharedContacts: 'academics',
+  acadStudentDocuments: 'academics',
+  acadStudentMerge: 'academics',
+  acadTestRecords: 'academics',
+  acadImportReturningMatch: 'academics',
+  acadStaffMessages: 'academics',
+  acadAbsenceTexts: 'academics',
+  acadGradeBandOverlap: 'identity',
+} as const;
+
+export type AcademicFlag = keyof typeof ACADEMIC_FLAGS;
+export type AcademicFlagMode = 'off' | 'warn' | 'enforce';
+
+const logger = new Logger('AcademicFlags');
+const reported = new Set<string>();
+
+export function normaliseAcademicFlagMode(key: string, raw: string | undefined): AcademicFlagMode {
+  if (raw === 'on' || raw === 'enforce') return 'enforce';
+  if (raw === 'warn') return 'warn';
+  if (raw && raw !== 'off' && !reported.has(`${key}=${raw}`)) {
+    reported.add(`${key}=${raw}`);
+    logger.warn(`academic flag ${key} has the unknown value "${raw}"; it reads as off (use off, warn, on or enforce)`);
+  }
+  return 'off';
+}
+
+/** The SSM key that overrides `key` for one tenant, in the same service parameter. */
+export function tenantFlagKey(key: AcademicFlag, tenantId: string): string {
+  return `${key}@tenant:${tenantId}`;
+}
+
+/**
+ * The flag's mode for the tenant, with `on` read as `enforce`. A tenant key
+ * wins over the global key, so the runbook can switch a flag on for the test
+ * tenant first. Both are read from one snapshot: `flag()` answers `off` for a
+ * missing key, which would hide a global `on`. Pass the tenant from the
+ * verified token or the job item, never the `x-tenant-id` header; `''` reads
+ * the global value only.
+ */
+export async function academicFlag(key: AcademicFlag, tenantId: string): Promise<AcademicFlagMode> {
+  const flags = await runtimeFlags().forService(ACADEMIC_FLAGS[key]);
+  if (tenantId) {
+    const tenantKey = tenantFlagKey(key, tenantId);
+    const tenantValue = flags[tenantKey];
+    if (typeof tenantValue === 'string' && tenantValue) return normaliseAcademicFlagMode(tenantKey, tenantValue);
+  }
+  const value = flags[key];
+  return normaliseAcademicFlagMode(key, typeof value === 'string' ? value : undefined);
+}
+
+/** Whether the flag is at its full behaviour (`on` or `enforce`) for the tenant. */
+export async function academicFlagOn(key: AcademicFlag, tenantId: string): Promise<boolean> {
+  return (await academicFlag(key, tenantId)) === 'enforce';
+}

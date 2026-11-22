@@ -40,14 +40,66 @@ export type ClassworkAssessmentCategory = z.infer<typeof classworkAssessmentCate
 // Classwork Attachment Schema
 // ============================================
 
+/**
+ * ACAD-8.B08 (#1252.5) — a file (stored privately; `GET …/attachments` signs
+ * a short-lived `downloadUrl`) or a link (`fileUrl`).
+ */
 export const classworkAttachmentSchema = z.object({
   attachmentId: z.string().uuid(),
+  kind: z.enum(['file', 'link']).optional(),
   fileName: z.string().min(1).max(255),
   fileType: z.string().max(100),
-  fileUrl: z.string().max(2048),
+  fileUrl: z.string().max(2048).optional(),
   fileSize: z.number().int().positive().optional(),
 });
 export type ClassworkAttachmentDto = z.infer<typeof classworkAttachmentSchema>;
+
+/** Files a classroom can attach: documents, sheets, slides, text and images. */
+export const ATTACHMENT_CONTENT_TYPES = [
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'text/plain',
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+] as const;
+export const ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024;
+export const CLASSWORK_MAX_ATTACHMENTS = 10;
+
+/** `?schoolId=&sectionId=` on the item's attachment routes. */
+export const classworkItemScopeQuerySchema = z.object({ schoolId: z.string().uuid(), sectionId: z.string().uuid() });
+export type ClassworkItemScopeQueryDto = z.infer<typeof classworkItemScopeQuerySchema>;
+
+/** A file (`fileName`, `fileType`, `fileSize`) or an https link (`title`, `url`). */
+export const addClassworkAttachmentSchema = z.object({
+  kind: z.enum(['file', 'link']),
+  fileName: z.string().trim().min(1).max(255).optional(),
+  fileType: z.enum(ATTACHMENT_CONTENT_TYPES).optional(),
+  fileSize: z.number().int().positive().max(ATTACHMENT_MAX_BYTES).optional(),
+  title: z.string().trim().min(1).max(255).optional(),
+  url: z.string().url().max(2048).refine((u) => u.startsWith('https://'), 'Links must be https').optional(),
+}).superRefine((v, ctx) => {
+  const need = v.kind === 'file' ? (['fileName', 'fileType', 'fileSize'] as const) : (['title', 'url'] as const);
+  const not = v.kind === 'file' ? (['title', 'url'] as const) : (['fileName', 'fileType', 'fileSize'] as const);
+  for (const f of need) if (v[f] === undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [f], message: `A ${v.kind} needs ${f}` });
+  for (const f of not) if (v[f] !== undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [f], message: `A ${v.kind} takes no ${f}` });
+});
+export type AddClassworkAttachmentDto = z.infer<typeof addClassworkAttachmentSchema>;
+
+export const addClassworkAttachmentResponseSchema = z.object({
+  attachment: classworkAttachmentSchema,
+  /** A file only: PUT the bytes here (with the same Content-Type) within `uploadExpiresIn` seconds, then complete. */
+  uploadUrl: z.string().optional(),
+  uploadExpiresIn: z.number().int().optional(),
+});
+export type AddClassworkAttachmentResponseDto = z.infer<typeof addClassworkAttachmentResponseSchema>;
+
+export const classworkAttachmentListSchema = z.object({
+  items: z.array(classworkAttachmentSchema.extend({ downloadUrl: z.string().optional() })),
+});
+export type ClassworkAttachmentListDto = z.infer<typeof classworkAttachmentListSchema>;
 
 // ============================================
 // Classwork Item Response Schema
@@ -72,6 +124,8 @@ export const classworkItemResponseSchema = z.object({
   publishedAt: isoDateSchema.optional(),
   scheduledAt: isoDateSchema.optional(),
   attachments: z.array(classworkAttachmentSchema).optional(),
+  /** ACAD-8.B05 — the GradebookEntry's learning standards (ids of the school's catalogue). */
+  learningStandardIds: z.array(z.string().uuid()).optional(),
   createdAt: isoDateSchema,
   updatedAt: isoDateSchema,
   createdBy: z.string(),
@@ -121,6 +175,9 @@ export const createClassworkItemSchema = z.object({
   possiblePoints: z.number().min(0).max(10000).optional(),
   dueDate: dateSchema.optional(),
   status: classworkItemStatusSchema.default('draft'),
+  learningStandardIds: z.array(z.string().uuid()).max(20).optional(),
+  /** ACAD-8.B08 — publish at this time (status `scheduled`). */
+  scheduledAt: isoDateSchema.optional(),
 });
 export type CreateClassworkItemDto = z.infer<typeof createClassworkItemSchema>;
 
@@ -139,6 +196,8 @@ export const updateClassworkItemSchema = z.object({
   dueDate: dateSchema.nullable().optional(),
   status: classworkItemStatusSchema.optional(),
   sortOrder: z.number().int().min(0).optional(),
+  learningStandardIds: z.array(z.string().uuid()).max(20).nullable().optional(),
+  scheduledAt: isoDateSchema.nullable().optional(),
 });
 export type UpdateClassworkItemDto = z.infer<typeof updateClassworkItemSchema>;
 

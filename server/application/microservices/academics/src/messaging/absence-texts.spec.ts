@@ -1,0 +1,198 @@
+/**
+ * ACAD-9.B02 (#1251.2) — texts to the guardians of absent students: the
+ * bodies, the flag gate, the template requirement, every suppression rule in
+ * order, idempotent retries, consents bound to a number, and the role table.
+ * The transaction is proven over DynamoDB Local (absence-texts.integration.spec.ts).
+ */
+import { recordMessageConsentSchema, sendAbsenceTextSchema, updateAbsenceTemplateSchema } from '@aibrains/shared-types';
+import { createAccessHarness, roleTable, SCHOOL } from '../../../../test/access-harness';
+import { unknownFields } from '../common/dto/strict-body';
+import { GuardianMessagesController } from './guardian-messages.controller';
+import { AbsenceTextsService } from './absence-texts.service';
+import { sendIdFor } from './messaging-common';
+
+const DATE = '2026-11-20';
+const REQ = '22222222-0000-4000-8000-000000000002';
+const ctx = { tenantId: 't', userId: 'head-1', jwtToken: 'j', role: 'User' } as any;
+const flags = (mode: string) => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadAbsenceTexts: mode } }); };
+const code = (p: Promise<unknown>) => p.then(() => 'ok', (e) => e.response?.code);
+const sid = (n: number) => `33333333-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const TEMPLATE = { schoolId: SCHOOL, language: 'ne-NP', body: '{studentFirstName} was absent on {date}.', version: 2, approvedBy: 'head-1', approvedAt: '2026-11-01T00:00:00.000Z' };
+
+type Built = ReturnType<typeof build>;
+function build(opts: { students?: any[]; attendance?: any[]; consents?: any[]; template?: any; existing?: any; inScope?: (id: string) => boolean; single?: any } = {}) {
+  const byPrefix = (key: string) => {
+    if (key.startsWith('STUDENT#')) return opts.students ?? [];
+    if (key.startsWith('SCH_ATTEND#')) return opts.attendance ?? [];
+    if (key.startsWith('MESSAGE_CONSENT#')) return opts.consents ?? [];
+    return [];
+  };
+  const ddb: any = {
+    getClient: jest.fn().mockResolvedValue({}),
+    getTableName: () => 'table',
+    batchGetItems: jest.fn(async (_c: unknown, keys: Array<{ entityKey: string }>) => (keys.length ? byPrefix(keys[0].entityKey) : [])),
+    getItem: jest.fn(async (_c: unknown, _t: string, key: string) => {
+      if (key.startsWith('ABSENCE_TEMPLATE#')) return opts.template === undefined ? TEMPLATE : opts.template;
+      if (key.startsWith('MESSAGE_SEND#')) return opts.existing ?? null;
+      if (key.startsWith('STUDENT#')) return (opts.students ?? []).find((s) => key === `STUDENT#${s.studentId}`) ?? null;
+      if (key.startsWith('MESSAGE_CONSENT#')) return opts.single ?? null;
+      return null;
+    }),
+    query: jest.fn().mockResolvedValue({ items: opts.consents ?? [], hasMore: false }),
+  };
+  const dataScope: any = {
+    resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: SCHOOL }),
+    checkStudentInScope: jest.fn(async (_s: unknown, id: string) => (opts.inScope ? opts.inScope(id) : true)),
+  };
+  const audit: any = { commit: jest.fn().mockResolvedValue('committed') };
+  return { svc: new AbsenceTextsService(ddb, dataScope, audit), ddb, audit };
+}
+
+const guardian = (extra: Record<string, unknown> = {}) => ({ guardianId: 'g-1', relationship: 'mother', firstName: 'A', lastName: 'B', phone: '+977 980-1234567', isPrimary: true, hasPortalAccess: false, canPickup: true, ...extra });
+const student = (n: number, guardians: unknown[] = [guardian()]) => ({ studentId: sid(n), firstName: `S${n}`, guardians });
+const absent = (n: number, extra: Record<string, unknown> = {}) => ({ studentId: sid(n), schoolId: SCHOOL, date: DATE, status: 'absent', ...extra });
+
+/** The digest the service stores for a granted consent, taken from a real consent write. */
+async function grantedConsent(n: number, phone = '+977 980-1234567') {
+  flags('on');
+  const b = build({ students: [student(n, [guardian({ phone })])] });
+  await b.svc.recordConsent({ schoolId: SCHOOL, studentId: sid(n), guardianId: 'g-1', channel: 'sms', status: 'granted', evidence: { method: 'signed_form' } }, ctx);
+  return b.audit.commit.mock.calls[0][2][0].Put.Item;
+}
+
+describe('absence text bodies', () => {
+  it('a send names a school, a day and 1–200 students; unknown fields are named', () => {
+    expect(sendAbsenceTextSchema.safeParse({ schoolId: SCHOOL, date: DATE, studentIds: [sid(1)] }).success).toBe(true);
+    expect(sendAbsenceTextSchema.safeParse({ schoolId: SCHOOL, date: '20-11-2026', studentIds: [sid(1)] }).success).toBe(false);
+    expect(sendAbsenceTextSchema.safeParse({ schoolId: SCHOOL, date: DATE, studentIds: [] }).success).toBe(false);
+    expect(unknownFields(sendAbsenceTextSchema, { schoolId: SCHOOL, date: DATE, studentIds: [sid(1)], phone: 'x' })).toEqual(['phone']);
+  });
+
+  it('a template has a language tag and only the known placeholders; a consent needs evidence', () => {
+    expect(updateAbsenceTemplateSchema.safeParse({ language: 'ne-NP', body: '{studentFirstName} absent {date}' }).success).toBe(true);
+    expect(updateAbsenceTemplateSchema.safeParse({ language: 'ne-NP', body: 'Dear {guardianName}' }).success).toBe(false);
+    expect(updateAbsenceTemplateSchema.safeParse({ language: 'Nepali', body: 'x' }).success).toBe(false);
+    expect(recordMessageConsentSchema.safeParse({ schoolId: SCHOOL, studentId: sid(1), guardianId: 'g', channel: 'sms', status: 'granted' }).success).toBe(false);
+    expect(recordMessageConsentSchema.safeParse({ schoolId: SCHOOL, studentId: sid(1), guardianId: 'g', channel: 'email', status: 'granted', evidence: { method: 'portal' } }).success).toBe(false);
+  });
+});
+
+describe('AbsenceTextsService.send', () => {
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+  const body = (ids: number[], extra: Record<string, unknown> = {}) => ({ schoolId: SCHOOL, date: DATE, studentIds: ids.map(sid), ...extra });
+
+  it('is refused while acadAbsenceTexts is off (a dry run answers), and without an approved template', async () => {
+    flags('off');
+    expect(await code(build().svc.send(body([1]), ctx))).toBe('ABSENCE_TEXTS_DISABLED');
+    expect((await build({ students: [student(1)], attendance: [absent(1)] }).svc.send(body([1], { dryRun: true }), ctx)).dryRun).toBe(true);
+    flags('on');
+    expect(await code(build({ template: null }).svc.send(body([1]), ctx))).toBe('ABSENCE_TEMPLATE_REQUIRED');
+  });
+
+  it('gives every student an outcome: the rules hold back all but the consented primary guardian, and that one is not sent (no SMS service)', async () => {
+    const consent1 = await grantedConsent(1);
+    const consentChanged = await grantedConsent(8, '9800000000');
+    flags('on');
+    const students = [
+      student(1),
+      student(2),
+      student(3, [guardian({ isPrimary: false })]),
+      student(4, [guardian({ contactRestricted: true })]),
+      student(5, [guardian({ phone: '12' })]),
+      student(6),
+      student(7),
+      student(8),
+    ];
+    const attendance = [absent(1), absent(2, { status: 'present' }), absent(3), absent(4), absent(5), absent(6), absent(7), absent(8)];
+    const consents = [consent1, { ...consent1, studentId: sid(7), status: 'withdrawn' }, consentChanged];
+    const { svc, audit } = build({ students, attendance, consents });
+    const res = await svc.send(body([1, 2, 3, 4, 5, 6, 7, 8]), ctx);
+    expect(res.recipients.map((r) => [r.studentId.slice(-1), r.status, r.reason])).toEqual([
+      ['1', 'not_sent', 'channel_unavailable'],
+      ['2', 'suppressed', 'not_absent'],
+      ['3', 'suppressed', 'no_primary_guardian'],
+      ['4', 'suppressed', 'contact_restricted'],
+      ['5', 'suppressed', 'no_phone'],
+      ['6', 'suppressed', 'no_consent'],
+      ['7', 'suppressed', 'consent_withdrawn'],
+      ['8', 'suppressed', 'consent_phone_changed'],
+    ]);
+    expect(res).toMatchObject({ counts: { delivered: 0, suppressed: 7, notSent: 1 }, template: { language: 'ne-NP', templateVersion: 2 }, dryRun: false });
+    expect(res.recipients[2].guardianId).toBeUndefined();
+    const [, , items, events] = audit.commit.mock.calls[0];
+    expect(items).toHaveLength(1);
+    expect(items[0].Put.Item).toMatchObject({ entityType: 'MESSAGE_SEND', kind: 'guardian_absence', date: DATE });
+    expect(events[0]).toMatchObject({ action: 'ABSENCE_TEXT_SENT', after: { studentCount: 8, templateVersion: 2 } });
+    expect(JSON.stringify(items[0].Put.Item)).not.toMatch(/1234567|"S1"|mother|firstName/);
+  });
+
+  it('an absence at another school does not count; out-of-scope and unknown students are refused', async () => {
+    flags('on');
+    const res = await build({ students: [student(1)], attendance: [absent(1, { schoolId: 'other' })] }).svc.send(body([1]), ctx);
+    expect(res.recipients[0]).toMatchObject({ status: 'suppressed', reason: 'not_absent' });
+    expect(await code(build({ students: [student(1), student(2)], inScope: (id) => id === sid(1) }).svc.send(body([1, 2]), ctx))).toBe('STUDENT_NOT_IN_SCOPE');
+    expect(await code(build({ students: [student(1)] }).svc.send(body([1, 2]), ctx))).toBe('STUDENT_NOT_FOUND');
+  });
+
+  it('a retry with the same requestId returns the first send', async () => {
+    flags('on');
+    const sendId = sendIdFor('t', SCHOOL, 'guardian_absence', REQ);
+    const earlier = { kind: 'guardian_absence', sendId, schoolId: SCHOOL, date: DATE, template: { language: 'ne-NP', templateVersion: 2 }, recipients: [], counts: { delivered: 0, suppressed: 0, notSent: 0 }, sentAt: 'x', sentBy: 'head-1' };
+    const b: Built = build({ existing: earlier });
+    expect(await b.svc.send(body([1], { requestId: REQ }), ctx)).toMatchObject({ sendId, sentAt: 'x' });
+    expect(b.audit.commit).not.toHaveBeenCalled();
+    expect(await code(build({ existing: { ...earlier, kind: 'staff' } }).svc.get(SCHOOL, sendId, ctx))).toBe('MESSAGE_SEND_NOT_FOUND');
+  });
+});
+
+describe('templates and consents', () => {
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+
+  it('saving the template approves it as the saver, bound to the version read', async () => {
+    flags('off');
+    expect(await code(build().svc.saveTemplate(SCHOOL, { language: 'ne-NP', body: 'x' }, ctx))).toBe('ABSENCE_TEXTS_DISABLED');
+    flags('on');
+    const { svc, audit } = build();
+    expect(await svc.saveTemplate(SCHOOL, { language: 'en', body: '{studentFirstName} absent {date}' }, ctx)).toMatchObject({ templateVersion: 3, approvedBy: 'head-1', language: 'en' });
+    const [, , items, events] = audit.commit.mock.calls[0];
+    expect(items[0].Put).toMatchObject({ ConditionExpression: '#v = :v', ExpressionAttributeValues: { ':v': 2 } });
+    expect(events[0]).toMatchObject({ action: 'ABSENCE_TEMPLATE_APPROVED', before: { language: 'ne-NP' }, after: { language: 'en' } });
+    expect(await code(build({ template: null }).svc.template(SCHOOL, ctx))).toBe('ABSENCE_TEMPLATE_NOT_FOUND');
+  });
+
+  it('a consent is bound to the guardian\'s number by a digest, never the number; a later number no longer counts', async () => {
+    const row = await grantedConsent(1);
+    expect(row).toMatchObject({ entityKey: `MESSAGE_CONSENT#${sid(1)}#g-1#sms`, status: 'granted', evidence: { method: 'signed_form' } });
+    expect(row.phoneDigest).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(row)).not.toContain('1234567');
+    expect((await build({ students: [student(1)], consents: [row] }).svc.consents(SCHOOL, sid(1), ctx)).items[0]).toMatchObject({ coversCurrentPhone: true, status: 'granted' });
+    expect((await build({ students: [student(1, [guardian({ phone: '9811111111' })])], consents: [row] }).svc.consents(SCHOOL, sid(1), ctx)).items[0].coversCurrentPhone).toBe(false);
+  });
+
+  it('consent needs a guardian on the student with a phone; a withdrawal needs none; changes are audited', async () => {
+    flags('on');
+    const rec = (extra: Record<string, unknown> = {}) => ({ schoolId: SCHOOL, studentId: sid(1), guardianId: 'g-1', channel: 'sms' as const, status: 'granted' as const, evidence: { method: 'in_person' as const }, ...extra });
+    expect(await code(build({ students: [student(1)] }).svc.recordConsent(rec({ guardianId: 'g-9' }), ctx))).toBe('GUARDIAN_NOT_FOUND');
+    expect(await code(build({ students: [student(1, [guardian({ phone: undefined })])] }).svc.recordConsent(rec(), ctx))).toBe('GUARDIAN_PHONE_REQUIRED');
+    const { svc, audit } = build({ students: [student(1, [guardian({ phone: undefined })])], single: { status: 'granted', evidence: { method: 'signed_form' }, version: 1, createdAt: 'a', createdBy: 'x' } });
+    expect(await svc.recordConsent(rec({ status: 'withdrawn' }), ctx)).toMatchObject({ status: 'withdrawn', coversCurrentPhone: false });
+    expect(audit.commit.mock.calls[0][3][0]).toMatchObject({ action: 'MESSAGE_CONSENT_RECORDED', before: { status: 'granted' }, after: { status: 'withdrawn', method: 'in_person' } });
+    expect(await code(build({ students: [student(1)], inScope: () => false }).svc.recordConsent(rec(), ctx))).toBe('STUDENT_NOT_IN_SCOPE');
+  });
+});
+
+describe('guardian messages role table', () => {
+  const allowed = (out: Record<string, unknown>) => Object.keys(out).filter((p) => out[p] === 'allow').sort();
+  const run = (handler: (...args: never[]) => unknown, extra: Record<string, unknown> = {}) =>
+    roleTable(createAccessHarness({ service: 'academics' }), { controller: GuardianMessagesController, handler, query: { schoolId: SCHOOL }, ...extra }, async () => undefined);
+
+  it('every route needs students:edit (school leaders): guardian contact and consent', async () => {
+    const leaders = ['Principal', 'TenantAdmin', 'VicePrincipal'];
+    expect(allowed(await run(GuardianMessagesController.prototype.sendAbsence, { query: {}, body: { schoolId: SCHOOL, date: DATE, studentIds: [sid(1)] } }))).toEqual(leaders);
+    expect(allowed(await run(GuardianMessagesController.prototype.getAbsenceSend, { params: { sendId: 'm' } }))).toEqual(leaders);
+    expect(allowed(await run(GuardianMessagesController.prototype.getTemplate))).toEqual(leaders);
+    expect(allowed(await run(GuardianMessagesController.prototype.saveTemplate, { body: { language: 'ne-NP', body: 'x' } }))).toEqual(leaders);
+    expect(allowed(await run(GuardianMessagesController.prototype.consents, { query: { schoolId: SCHOOL, studentId: sid(1) } }))).toEqual(leaders);
+    expect(allowed(await run(GuardianMessagesController.prototype.recordConsent, { query: {}, body: { schoolId: SCHOOL, studentId: sid(1), guardianId: 'g', channel: 'sms', status: 'granted', evidence: { method: 'portal' } } }))).toEqual(leaders);
+  });
+});

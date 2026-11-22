@@ -1,0 +1,91 @@
+import { Body, Controller, Delete, Get, HttpCode, Logger, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Request } from 'express';
+import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
+import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
+import {
+  addStudentDocumentSchema,
+  type AddStudentDocumentResponseDto,
+  type StudentDocumentListDto,
+  type StudentDocumentResponseDto,
+} from '@aibrains/shared-types';
+import { PermissionGuard } from '../common/guards/permission.guard';
+import { StrictBody } from '../common/dto/strict-body';
+import { AddStudentDocumentDtoZ, StudentDocumentQueryDtoZ } from '../common/dto/zod-dtos';
+import type { RequestContext } from '../common/entities';
+import { StudentDocumentsService } from './student-documents.service';
+
+/** ACAD-8.B09 (#1260.5) — a student's photo, birth certificate and transfer certificate. */
+@Controller('academics/students/:studentId/documents')
+@UseGuards(JwtAuthGuard)
+export class StudentDocumentsController {
+  private readonly logger = new Logger(StudentDocumentsController.name);
+
+  constructor(private readonly documents: StudentDocumentsService) {}
+
+  /** GET /academics/students/:studentId/documents?schoolId= */
+  @Get()
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async list(@Param('studentId') studentId: string, @Query() q: StudentDocumentQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<StudentDocumentListDto> {
+    return this.documents.list(q.schoolId, studentId, contextOf(tenant, req));
+  }
+
+  /** POST /academics/students/:studentId/documents?schoolId= */
+  @Post()
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'students', action: 'edit' })
+  @StrictBody(addStudentDocumentSchema, 'students.documents.add')
+  async add(
+    @Param('studentId') studentId: string,
+    @Query() q: StudentDocumentQueryDtoZ,
+    @Body() dto: AddStudentDocumentDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<AddStudentDocumentResponseDto> {
+    this.logger.log(`POST /academics/students/${studentId}/documents — schoolId=${q.schoolId} type=${dto.documentType}`);
+    return this.documents.add(q.schoolId, studentId, dto, contextOf(tenant, req));
+  }
+
+  /** POST /academics/students/:studentId/documents/:documentId/complete?schoolId= */
+  @Post(':documentId/complete')
+  @HttpCode(200)
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'students', action: 'edit' })
+  async complete(
+    @Param('studentId') studentId: string,
+    @Param('documentId') documentId: string,
+    @Query() q: StudentDocumentQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<StudentDocumentResponseDto> {
+    return this.documents.complete(q.schoolId, studentId, documentId, contextOf(tenant, req));
+  }
+
+  /** DELETE /academics/students/:studentId/documents/:documentId?schoolId= */
+  @Delete(':documentId')
+  @HttpCode(204)
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'students', action: 'edit' })
+  async remove(
+    @Param('studentId') studentId: string,
+    @Param('documentId') documentId: string,
+    @Query() q: StudentDocumentQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<void> {
+    this.logger.log(`DELETE /academics/students/${studentId}/documents/${documentId} — schoolId=${q.schoolId}`);
+    await this.documents.remove(q.schoolId, studentId, documentId, contextOf(tenant, req));
+  }
+}
+
+function contextOf(tenant: TenantContext, req: Request): RequestContext {
+  return {
+    userId: tenant.userId,
+    tenantId: tenant.tenantId,
+    email: tenant.email,
+    emailVerified: tenant.emailVerified,
+    role: tenant.globalRole,
+    jwtToken: req.headers.authorization?.replace('Bearer ', '') || '',
+    username: tenant.username,
+  };
+}
