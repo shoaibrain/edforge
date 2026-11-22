@@ -149,7 +149,7 @@ export function sanitizationIssues(text: string): string[] {
   return FORBIDDEN.filter(([, re]) => re.test(text)).map(([kind]) => kind);
 }
 
-export function renderReport(results: ProbeResult[], meta: { environment: string; date: string; commit?: string }): string {
+export function renderReport(results: ProbeResult[], meta: { environment: (typeof ENVIRONMENTS)[number] | 'unnamed'; date: string; commit?: string }): string {
   const ran = results.filter((r) => typeof r.status === 'number' || r.status === 'error');
   const ok = ran.filter((r) => typeof r.status === 'number' && r.status >= 200 && r.status < 300);
   const lines = [
@@ -168,14 +168,18 @@ export function renderReport(results: ProbeResult[], meta: { environment: string
   return text;
 }
 
-export function parseArgs(argv: string[]): Partial<Record<Arg, string>> & { report?: string; environment?: string; include: string[] } {
+/** The report header names the environment only as one of these labels, so a hostname cannot land in it. */
+export const ENVIRONMENTS = ['non-prod', 'prod'] as const;
+
+export function parseArgs(argv: string[]): Partial<Record<Arg, string>> & { report?: string; environment?: (typeof ENVIRONMENTS)[number]; include: string[] } {
   const flag = (name: string) => {
     const i = argv.indexOf(`--${name}`);
     return i >= 0 ? argv[i + 1] : undefined;
   };
   return {
     school: flag('school'), year: flag('year'), calendarMonth: flag('calendar-month'), from: flag('from'), to: flag('to'),
-    report: flag('report'), environment: flag('environment'),
+    report: flag('report'),
+    environment: ENVIRONMENTS.find((e) => e === flag('environment')),
     include: argv.flatMap((a, i) => (a === '--include' && argv[i + 1] ? [argv[i + 1]] : [])),
   };
 }
@@ -184,7 +188,7 @@ async function main(): Promise<void> {
   const base = process.env.EDFORGE_API_BASE;
   const token = process.env.EDFORGE_JWT;
   const args = parseArgs(process.argv.slice(2));
-  if (!base || !token || !args.school) {
+  if (!base || !token || !args.school || (process.argv.includes('--environment') && !args.environment)) {
     console.error('usage: EDFORGE_API_BASE=… EDFORGE_JWT=… npm run smoke:academics-core -- --school <schoolId> [--year …] [--calendar-month …] [--from … --to …] [--report <path>] [--environment non-prod|prod] [--include messaging]');
     process.exit(2);
   }
