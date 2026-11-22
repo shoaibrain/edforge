@@ -15,10 +15,11 @@ import {
   createSectionSchema,
   createStateEducationAgencySchema,
   createStudentSchema,
+  recordAssignmentGradeSchema,
 } from '@aibrains/shared-types';
 import {
-  attendanceReadBackMismatches, bulkAttendanceCounts, classPeriodBody, courseBody, enrollmentBody, escBody, gradingPeriodBody, leaBody, periodSlotsWithin, schoolGrade,
-  schoolGradesFor, seaBody, sectionBody, staffBody, studentBody, withinSchoolHours,
+  attendanceReadBackMismatches, bulkAttendanceCounts, classPeriodBody, courseBody, courseUpdateMismatch, enrollmentBody, escBody, gradingPeriodBody, leaBody,
+  periodSlotsWithin, recordGradeBody, schoolGrade, schoolGradesFor, seaBody, sectionBody, sectionRefusalMismatch, staffBody, studentBody, withinSchoolHours,
 } from './lib/academics-contracts';
 
 const schoolId = '11111111-1111-4111-8111-111111111111';
@@ -89,6 +90,36 @@ describe('A1 suite request bodies', () => {
     const body = enrollmentBody({ studentId, schoolId, academicYearId: yearId, grade: '10', entryDate: '2000-01-01' });
     expect(createEnrollmentSchema.parse(body)).toEqual(body);
     expect(body).toMatchObject({ gradeLevel: '10', enrollmentDate: '2000-01-01', enrollmentType: 'new' });
+  });
+
+  it('roster enrollment: the student at the school for the year, in the school\'s grade, entering on the year\'s first day', () => {
+    const grade = schoolGradesFor(['9', '10', '11', '12'], ['10'])[0];
+    const body = enrollmentBody({ studentId, schoolId, academicYearId: yearId, grade, entryDate: '2026-08-15' }, { primarySchool: true });
+    expect(createEnrollmentSchema.parse(body)).toEqual(body);
+    expect(body).toMatchObject({ studentId, schoolId, academicYearId: yearId, gradeLevel: '10', enrollmentDate: '2026-08-15', primarySchool: true });
+    expect(() => enrollmentBody({ studentId, schoolId, academicYearId: yearId, grade, entryDate: '15/08/2026' })).toThrow();
+    expect(() => enrollmentBody({ studentId: 'not-a-uuid', schoolId, academicYearId: yearId, grade, entryDate: '2026-08-15' })).toThrow();
+  });
+
+  it('course update: seen through the patched name and updatedAt past createdAt (the response has no version)', () => {
+    const course = { courseName: 'Algebra I (Updated)', createdAt: '2026-11-20T10:00:00.000Z', updatedAt: '2026-11-20T10:00:05.000Z' };
+    expect(courseUpdateMismatch(course, 'Algebra I (Updated)')).toBeUndefined();
+    expect(courseUpdateMismatch({ ...course, courseName: 'Algebra I' }, 'Algebra I (Updated)')).toMatch(/courseName/);
+    expect(courseUpdateMismatch({ ...course, updatedAt: course.createdAt }, 'Algebra I (Updated)')).toMatch(/not after createdAt/);
+    expect(courseUpdateMismatch({ courseName: 'Algebra I (Updated)' }, 'Algebra I (Updated)')).toMatch(/missing/);
+  });
+
+  it('record grade: the body meets the record schema; only a 400/404 naming the section counts as the section refusal', () => {
+    const body = recordGradeBody({
+      studentId, schoolId, courseId: seaId, sectionId: escId, termId: 'term-73-AB12', academicYearId: yearId, teacherId: escId,
+      assignmentId: 'ASGN-AB12', assignmentName: 'Invalid Section Assignment', earnedPoints: 80, possiblePoints: 100,
+    });
+    expect(recordAssignmentGradeSchema.parse(body)).toEqual(body);
+    expect(body.assignment).toMatchObject({ assignmentType: 'homework', earnedPoints: 80, possiblePoints: 100 });
+    expect(sectionRefusalMismatch(404, '{"code":"SECTION_NOT_FOUND","message":"Section x not found"}')).toBeUndefined();
+    expect(sectionRefusalMismatch(409, '{"message":"Grade ... is already finalized"}')).toMatch(/got 409/);
+    expect(sectionRefusalMismatch(201, null)).toMatch(/got 201/);
+    expect(sectionRefusalMismatch(400, '{"message":"Bad Request"}')).toMatch(/does not name the section/);
   });
 
   it('class periods: slots inside the school\'s hours, never a hard-coded 08:00', () => {

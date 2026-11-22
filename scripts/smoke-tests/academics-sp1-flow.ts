@@ -20,7 +20,9 @@
 import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
-import { courseBody, emisSchoolCodeFor, schoolGrade, schoolGradesFor, staffBody, studentBody } from './lib/academics-contracts';
+import {
+  courseBody, courseUpdateMismatch, emisSchoolCodeFor, enrollmentBody, schoolGrade, schoolGradesFor, staffBody, studentBody,
+} from './lib/academics-contracts';
 
 // ============================================
 // CONFIGURATION - Edit these values
@@ -67,6 +69,10 @@ interface TestContext {
   /** The school's own grade codes; students and courses use these. */
   enabledGradeLevels?: string[];
   academicYearId?: string;
+  /** Inside the academic year: the students' school entry date. */
+  yearStartDate?: string;
+  /** The students' grade, one of the school's own codes. */
+  studentGrade?: string;
   staffId?: string;
   staffId2?: string;
   studentId?: string;
@@ -115,7 +121,6 @@ interface CourseResponse {
   courseName: string;
   schoolId: string;
   isActive: boolean;
-  version: number;
   [key: string]: unknown;
 }
 
@@ -161,6 +166,8 @@ const generateStaffUniqueId = () => `STF-SP1-${Date.now()}-${random4()}`;
 const generateEmail = (prefix: string) => `${prefix}-${Date.now()}@sp1-smoke.local`;
 /** At most 20 characters (`studentNumber` in createStudentSchema). */
 const generateStudentNumber = () => `S-${Date.now().toString().slice(-8)}-${random4()}`;
+
+const UPDATED_COURSE_NAME = 'Algebra I (Updated)';
 
 function getAcademicYearDates() {
   const now = new Date();
@@ -349,6 +356,18 @@ class SP1SmokeTestRunner {
     });
     if (this.assertStatus(res2, [200, 201], '0.2 Create academic year') && res2.data) {
       this.ctx.academicYearId = res2.data.yearId;
+      this.ctx.yearStartDate = yearDates.startDate;
+    }
+
+    if (this.ctx.academicYearId) {
+      const resActivate = await this.client.request<AcademicYearResponse>(
+        'PUT',
+        `/schools/${this.ctx.schoolId}/academic-years/${this.ctx.academicYearId}/status`,
+        { status: 'active' },
+      );
+      if (!this.assertStatus(resActivate, [200, 201], '0.2a Activate academic year (status -> active)')) {
+        console.log('\x1b[31m  Year is not active: enrollment (3.0a/3.0b) will be refused with 400.\x1b[0m');
+      }
     }
 
     // 0.3 Create staff member (teacher)
@@ -389,6 +408,7 @@ class SP1SmokeTestRunner {
       this.record('0.6 Create student 2', 'FAIL', 0, { error });
     }
     if (studentGrade) {
+      this.ctx.studentGrade = studentGrade;
       const res5 = await this.client.post<StudentResponse>('/academics/students', studentBody({
         schoolId: this.ctx.schoolId,
         grade: studentGrade,
@@ -533,7 +553,7 @@ class SP1SmokeTestRunner {
     if (this.ctx.courseId) {
       const res11 = await this.client.patch<CourseResponse>(
         `/academics/courses/${this.ctx.courseId}?schoolId=${this.ctx.schoolId}`,
-        { courseName: 'Algebra I (Updated)', description: 'Updated description' }
+        { courseName: UPDATED_COURSE_NAME, description: 'Updated description' }
       );
       this.assertStatus(res11, 200, '1.11 Update course');
     } else {
@@ -809,6 +829,43 @@ class SP1SmokeTestRunner {
     }
   }
 
+  /** The roster add refuses a student with no school enrollment for the year (STUDENT_NOT_ENROLLED_FOR_YEAR). */
+  private async enrollStudentsForYear(): Promise<void> {
+    const students: Array<[string, string, string | undefined]> = [
+      ['3.0a', 'student 1', this.ctx.studentId],
+      ['3.0b', 'student 2', this.ctx.studentId2],
+    ];
+    for (const [step, label, studentId] of students) {
+      const name = `${step} Enroll ${label} at the school for the year`;
+      if (!studentId) {
+        this.record(name, 'SKIP', 0, { error: `No ${label}` });
+        continue;
+      }
+      if (!this.ctx.schoolId || !this.ctx.academicYearId || !this.ctx.studentGrade || !this.ctx.yearStartDate) {
+        this.record(name, 'FAIL', 0, { error: 'No academic year or student grade from setup; the roster steps need the enrollment' });
+        continue;
+      }
+      const res = await this.client.post<{ enrollmentId?: string }>('/academics/enrollments', enrollmentBody({
+        studentId,
+        schoolId: this.ctx.schoolId,
+        academicYearId: this.ctx.academicYearId,
+        grade: this.ctx.studentGrade,
+        entryDate: this.ctx.yearStartDate,
+      }, { primarySchool: true }));
+      if (res.status !== 200 && res.status !== 201) {
+        this.record(name, 'FAIL', res.duration, {
+          error: `Expected 200/201, got ${res.status}; the roster steps need this enrollment: ${res.error ?? ''}`,
+          expected: 201,
+          actual: res.status,
+        });
+      } else if (!res.data?.enrollmentId) {
+        this.record(name, 'FAIL', res.duration, { error: 'The enrollment response has no enrollmentId' });
+      } else {
+        this.record(name, 'PASS', res.duration);
+      }
+    }
+  }
+
   // ============================================
   // MODULE 3: SECTION ENROLLMENT (18 tests)
   // ============================================
@@ -820,6 +877,8 @@ class SP1SmokeTestRunner {
       console.log('  \x1b[33m[SKIP] Missing prerequisites - skipping module\x1b[0m');
       return;
     }
+
+    await this.enrollStudentsForYear();
 
     // 3.1 Enroll student in section
     const res1 = await this.client.post<StudentSectionResponse>(
@@ -1179,22 +1238,16 @@ class SP1SmokeTestRunner {
       this.record('5.1 Section courseId matches', 'SKIP', res1.duration, { error: 'Could not fetch section' });
     }
 
-    // 5.2 Verify course has updated version after PATCH
+    // 5.2 The course read back shows the 1.11 update
     if (this.ctx.courseId) {
       const res2 = await this.client.get<CourseResponse>(
         `/academics/courses/${this.ctx.courseId}?schoolId=${this.ctx.schoolId}`
       );
       if (res2.status === 200 && res2.data) {
-        const course = res2.data as CourseResponse;
-        if (course.version && course.version > 1) {
-          this.record('5.2 Course version incremented after update', 'PASS', res2.duration);
-        } else {
-          this.record('5.2 Course version incremented after update', 'FAIL', res2.duration, {
-            error: `Expected version > 1, got ${course.version}`,
-          });
-        }
+        const mismatch = courseUpdateMismatch(res2.data, UPDATED_COURSE_NAME);
+        this.record('5.2 Course update persisted', mismatch ? 'FAIL' : 'PASS', res2.duration, mismatch ? { error: mismatch } : undefined);
       } else {
-        this.record('5.2 Course version incremented after update', 'SKIP', res2.duration, { error: 'Could not fetch course' });
+        this.record('5.2 Course update persisted', 'FAIL', res2.duration, { error: `GET course: ${res2.status} ${res2.error ?? ''}` });
       }
     }
 

@@ -46,6 +46,7 @@ import {
   markNoShowSchema,
   moveStudentBetweenSectionsSchema,
   numericBands,
+  recordAssignmentGradeSchema,
   reEnrollStudentSchema,
   reopenSectionSchema,
   roundPercent,
@@ -259,6 +260,42 @@ export function enrollmentBody(
     enrollmentType: 'new', ...extra,
     studentId: a.studentId, schoolId: a.schoolId, academicYearId: a.academicYearId, gradeLevel: a.grade, enrollmentDate: a.entryDate,
   });
+}
+
+/**
+ * Why a course read after a PATCH does not show the update, or undefined.
+ * The course response carries no `version` (courseResponseSchema), so the
+ * update is seen through the patched name and `updatedAt` past `createdAt`.
+ */
+export function courseUpdateMismatch(course: { courseName?: unknown; createdAt?: unknown; updatedAt?: unknown }, expectedName: string): string | undefined {
+  if (course.courseName !== expectedName) return `courseName is ${JSON.stringify(course.courseName)}, expected ${JSON.stringify(expectedName)}`;
+  const created = typeof course.createdAt === 'string' ? Date.parse(course.createdAt) : NaN;
+  const updated = typeof course.updatedAt === 'string' ? Date.parse(course.updatedAt) : NaN;
+  if (Number.isNaN(created) || Number.isNaN(updated)) return 'createdAt or updatedAt is missing or not a date';
+  if (updated <= created) return `updatedAt ${String(course.updatedAt)} is not after createdAt ${String(course.createdAt)}`;
+  return undefined;
+}
+
+/** `POST /academics/grades/record`: one assignment mark for a student, course and term. */
+export function recordGradeBody(a: {
+  studentId: string; schoolId: string; courseId: string; sectionId?: string; termId: string; academicYearId: string; teacherId: string;
+  assignmentId: string; assignmentName: string; earnedPoints: number; possiblePoints: number;
+}) {
+  return recordAssignmentGradeSchema.parse({
+    studentId: a.studentId, schoolId: a.schoolId, courseId: a.courseId, termId: a.termId, academicYearId: a.academicYearId, teacherId: a.teacherId,
+    ...(a.sectionId && { sectionId: a.sectionId }),
+    assignment: {
+      assignmentId: a.assignmentId, assignmentName: a.assignmentName, assignmentType: 'homework', categoryId: 'homework',
+      earnedPoints: a.earnedPoints, possiblePoints: a.possiblePoints,
+    },
+  });
+}
+
+/** Why a response is not a 400/404 refusal that names the classroom, or undefined. */
+export function sectionRefusalMismatch(status: number, error: string | null | undefined): string | undefined {
+  if (status !== 400 && status !== 404) return `Expected a 400/404 that names the section, got ${status}`;
+  if (!/section/i.test(error ?? '')) return `The ${status} does not name the section: ${error ?? '(no body)'}`;
+  return undefined;
 }
 
 const zodIssues = (issues: readonly { path: PropertyKey[]; message: string }[]) =>
