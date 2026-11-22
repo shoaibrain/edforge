@@ -384,7 +384,7 @@ export class CoursesService {
 
     const warnings = await this.courseRules.assertValid({ mode: 'update', schoolId, draft: dto, existing }, context);
     await this.alignment.checkCopiedCourseStandards(dto.standards, 'courses.update');
-    await this.alignment.check(client, schoolId, dto.learningStandardIds, context, { field: 'learningStandardIds', route: 'courses.update' });
+    await this.alignment.check(client, schoolId, dto.learningStandardIds, context, { field: 'learningStandardIds', route: 'courses.update' }, existing.learningStandardIds);
 
     if (dto.prerequisites?.length) {
       await this.validatePrerequisites(client, context.tenantId, schoolId, dto.prerequisites);

@@ -3,7 +3,8 @@
  * through the real courses controller aligns a course by catalogue ids
  * (unknown ids refused); copied standards[] labels are refused once
  * acadStandardIds enforces; the migration moves stored labels to ids,
- * keeps what it cannot match, and audits each course.
+ * keeps what it cannot match, and audits each course. With the flag
+ * turned off again, resending the stored ids unchanged still saves.
  */
 import 'reflect-metadata';
 import { randomUUID } from 'crypto';
@@ -122,5 +123,18 @@ describe('course standards by id (DynamoDB Local, ACAD-8.B04)', () => {
     const audits = ((await client.send(new QueryCommand({ TableName: table, KeyConditionExpression: 'tenantId = :t AND begins_with(entityKey, :p)', ExpressionAttributeValues: { ':t': tenantId, ':p': 'AUDIT#' } }))).Items ?? []).map((a) => a.action);
     expect(audits).toContain('COURSE_STANDARDS_MIGRATED');
     expect((await migration.migrate(schoolId, false, ctx)).migrated).toBe(0);
+  });
+
+  it('with acadStandards turned off again, a PATCH resending the stored ids saves; a new id is refused (ACAD-REVIEW-92)', async () => {
+    await http().patch(`/academics/courses/${science.courseId}`).query({ schoolId }).send({ learningStandardIds: [outcomeId] }).expect(200);
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadStandards: 'off' } });
+    try {
+      const kept = await http().patch(`/academics/courses/${science.courseId}`).query({ schoolId }).send({ courseName: 'Science 4', learningStandardIds: [outcomeId] }).expect(200);
+      expect(kept.body).toMatchObject({ courseName: 'Science 4', learningStandardIds: [outcomeId] });
+      const added = await http().patch(`/academics/courses/${science.courseId}`).query({ schoolId }).send({ learningStandardIds: [outcomeId, randomUUID()] }).expect(409);
+      expect(added.body.code).toBe('STANDARDS_DISABLED');
+    } finally {
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadStandards: 'on' } });
+    }
   });
 });

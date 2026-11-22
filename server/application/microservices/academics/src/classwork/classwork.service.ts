@@ -383,7 +383,7 @@ export class ClassworkService {
     if (!existing) {
       throw new NotFoundException(`Classwork item ${itemId} not found`);
     }
-    await this.alignment.check(client, schoolId, dto.learningStandardIds, context, { field: 'learningStandardIds', route: 'classwork.updateItem' });
+    await this.alignment.check(client, schoolId, dto.learningStandardIds, context, { field: 'learningStandardIds', route: 'classwork.updateItem' }, existing.learningStandardIds);
     const schedule = await scheduleChange(dto.scheduledAt, dto.status, !!existing.scheduledAt);
 
     const updates: Record<string, any> = {
