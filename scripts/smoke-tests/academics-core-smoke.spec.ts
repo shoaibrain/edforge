@@ -1,4 +1,4 @@
-import { countOf, failed, parseArgs, PROBES, renderReport, runProbes, sanitizationIssues, urlOf } from './academics-core-smoke';
+import { countOf, derivedCalendarMonth, failed, parseArgs, PROBES, renderReport, runProbes, sanitizationIssues, urlOf } from './academics-core-smoke';
 
 const SCHOOL = '0b3c7d9e-1f2a-4b5c-8d6e-7f8091a2b3c4';
 const YEAR = '1c4d8e0f-2a3b-4c5d-9e6f-8091a2b3c4d5';
@@ -86,5 +86,18 @@ describe('academics core smoke (ACAD-10.B04)', () => {
     expect(countOf({ sections: [1] })).toBe(1);
     expect(countOf({ groups: [] })).toBe(0);
     expect(countOf({ total: 3 })).toBeUndefined();
+  });
+
+  it('without --calendar-month, the month holding the date in the school\'s calendar system', async () => {
+    const asked: string[] = [];
+    const answer = (calendarSystem: string, status = 200) => async (url: string) => {
+      asked.push(url);
+      return { status, json: async () => ({ calendarSystem }) };
+    };
+    expect(await derivedCalendarMonth(answer('bikram_sambat'), 'https://api.example.test/', 'tok', { school: SCHOOL, year: YEAR }, '2026-11-22')).toBe('2083-08');
+    expect(asked[0]).toBe(`https://api.example.test/academics/attendance/school-calendar?schoolId=${SCHOOL}&academicYearId=${YEAR}&from=2026-11-22&to=2026-11-22`);
+    expect(await derivedCalendarMonth(answer('gregorian'), 'https://api.example.test', 'tok', { school: SCHOOL, year: YEAR }, '2026-11-22')).toBe('2026-11');
+    expect(await derivedCalendarMonth(answer('bikram_sambat', 403), 'https://api.example.test', 'tok', { school: SCHOOL, year: YEAR }, '2026-11-22')).toBeUndefined();
+    expect(await derivedCalendarMonth(answer('bikram_sambat'), 'https://api.example.test', 'tok', { school: SCHOOL }, '2026-11-22')).toBeUndefined();
   });
 });

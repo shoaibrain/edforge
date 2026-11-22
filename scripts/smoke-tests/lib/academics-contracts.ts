@@ -29,6 +29,7 @@ import {
   createSectionSchema,
   createSiblingDismissalSchema,
   examStatusTransitionSchema,
+  gregorianToBs,
   iemisSchoolCodeSchema,
   isPrePrimary,
   letterBandFor,
@@ -52,12 +53,22 @@ import {
 // Fixtures
 // ---------------------------------------------------------------------------
 
+/** The width identity enforces for a PABSON school's IEMIS code at create (EMIS_CODE_INVALID_WIDTH). */
+export const PABSON_EMIS_SCHOOL_CODE = /^\d{9}$/;
+
+const emisRunBase = Math.floor(Math.random() * 1e8);
 let emisSequence = 0;
 
-/** A 10-digit IEMIS school code (PABSON requires one at school create, unique per tenant), unique per seed. */
-export function emisSchoolCodeFor(seed: number = Date.now() + emisSequence++): string {
-  const digits = String(Math.abs(Math.trunc(seed))).slice(-9).padStart(9, '0');
-  return iemisSchoolCodeSchema.parse(`9${digits}`);
+/**
+ * A 9-digit IEMIS school code for a QA school, unique per call within a run
+ * and random across runs (identity refuses a code another school of any
+ * tenant holds). It starts with 9, which is not one of Nepal's seven
+ * province numbers.
+ */
+export function emisSchoolCodeFor(seed: number = emisRunBase + emisSequence++): string {
+  const code = `9${String(Math.abs(Math.trunc(seed)) % 1e8).padStart(8, '0')}`;
+  if (!PABSON_EMIS_SCHOOL_CODE.test(code)) throw new Error('The QA EMIS school code is not 9 digits');
+  return iemisSchoolCodeSchema.parse(code);
 }
 
 const DAY_MS = 86_400_000;
@@ -66,27 +77,84 @@ const addDays = (iso: string, days: number) => new Date(Date.parse(`${iso}T00:00
 /** The shared-types BS converter covers dates up to about BS 2090; a window past it would break the BS display of the year. */
 export const LATEST_WINDOW_END = '2034-03-01';
 
+const overlapping = (existing: ReadonlyArray<{ startDate?: string; endDate?: string }>, w: { startDate: string; endDate: string }) =>
+  existing.filter((y) => y.startDate && y.endDate && w.startDate <= y.endDate.slice(0, 10) && y.startDate.slice(0, 10) <= w.endDate);
+
 /**
- * A `days`-long window that overlaps none of the school's academic years:
- * the day after the latest year ends (or `notBefore`, if later). Two years
- * whose ranges overlap are refused (AY_DATE_RANGE_OVERLAP).
+ * The earliest `days`-long window on or after `notBefore` that overlaps none
+ * of the school's academic years, gaps between years included, and ends by
+ * `notAfter`. Two years whose ranges overlap are refused
+ * (AY_DATE_RANGE_OVERLAP).
  */
 export function nonOverlappingWindow(
   existing: ReadonlyArray<{ startDate?: string; endDate?: string }>,
   days: number,
   notBefore: string,
+  notAfter: string = LATEST_WINDOW_END,
 ): { startDate: string; endDate: string } {
-  const latest = existing.map((y) => y.endDate).filter((d): d is string => !!d).sort().pop();
-  const after = latest ? addDays(latest.slice(0, 10), 1) : notBefore;
-  const startDate = after > notBefore ? after : notBefore;
-  const endDate = addDays(startDate, days - 1);
-  if (endDate > LATEST_WINDOW_END) throw new Error(`No free academic-year window before ${LATEST_WINDOW_END}`);
-  for (const y of existing) {
-    if (y.startDate && y.endDate && startDate <= y.endDate.slice(0, 10) && y.startDate.slice(0, 10) <= endDate) {
-      throw new Error('The window overlaps an existing academic year');
-    }
+  const starts = [notBefore, ...existing.map((y) => y.endDate).filter((d): d is string => !!d).map((d) => addDays(d.slice(0, 10), 1))]
+    .filter((d) => d >= notBefore)
+    .sort();
+  for (const startDate of starts) {
+    const window = { startDate, endDate: addDays(startDate, days - 1) };
+    if (window.endDate > notAfter) break;
+    if (!overlapping(existing, window).length) return window;
   }
-  return { startDate, endDate };
+  throw new Error(`No free ${days}-day academic-year window between ${notBefore} and ${notAfter}; pass a free range with --year-window <start>..<end>`);
+}
+
+/** A `--year-window <start>..<end>` argument: a real range of at least `minDays` that overlaps none of the school's years. */
+export function explicitYearWindow(
+  arg: string,
+  existing: ReadonlyArray<{ startDate?: string; endDate?: string }>,
+  minDays: number,
+): { startDate: string; endDate: string } {
+  const m = /^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$/.exec(arg.trim());
+  if (!m || Number.isNaN(Date.parse(`${m[1]}T00:00:00Z`)) || Number.isNaN(Date.parse(`${m[2]}T00:00:00Z`)) || m[1] > m[2]) {
+    throw new Error('--year-window must be <start>..<end>, two YYYY-MM-DD dates with the start first');
+  }
+  const window = { startDate: m[1], endDate: m[2] };
+  if (window.endDate > LATEST_WINDOW_END) throw new Error(`--year-window must end by ${LATEST_WINDOW_END}`);
+  if (addDays(window.startDate, minDays - 1) > window.endDate) throw new Error(`--year-window must span at least ${minDays} days`);
+  if (overlapping(existing, window).length) throw new Error('--year-window overlaps an existing academic year of the school');
+  return window;
+}
+
+/**
+ * The A3 identity check's two fresh 7-day years: inside `--year-window` when
+ * given, else in the first free gaps on or after `notBefore`.
+ */
+export function freshYearWindows(
+  existing: ReadonlyArray<{ startDate?: string; endDate?: string }>,
+  notBefore: string,
+  yearWindow?: string,
+): [{ startDate: string; endDate: string }, { startDate: string; endDate: string }] {
+  const span = yearWindow ? explicitYearWindow(yearWindow, existing, 14) : { startDate: notBefore, endDate: LATEST_WINDOW_END };
+  const first = nonOverlappingWindow(existing, 7, span.startDate, span.endDate);
+  return [first, nonOverlappingWindow([...existing, first], 7, span.startDate, span.endDate)];
+}
+
+/**
+ * An address at the SES mailbox simulator, which accepts the mail and never
+ * bounces, so a QA user's Cognito invite cannot hurt the sender's
+ * reputation. The label keeps each address unique.
+ */
+export function sesSimulatorEmail(label: string): string {
+  const tag = label.toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 48);
+  if (!tag) throw new Error('A simulator address needs a label');
+  return `success+${tag}@simulator.amazonses.com`;
+}
+
+/**
+ * The month in the school's own calendar (YYYY-MM) that holds an AD date:
+ * the BS month for a Bikram Sambat school (2026-11-22 is in 2083-08), the AD
+ * month otherwise. The attendance month routes take `calendarMonth` in the
+ * school's calendar; an AD month on a BS school reads the wrong dates.
+ */
+export function calendarMonthOf(date: string, calendarSystem: string): string {
+  if (calendarSystem !== 'bikram_sambat') return date.slice(0, 7);
+  const bs = gregorianToBs(date.slice(0, 10));
+  return `${bs.year}-${String(bs.month).padStart(2, '0')}`;
 }
 
 /**
@@ -131,6 +199,7 @@ export function courseBody(a: { schoolId: string; runId: string; grade: string; 
     courseName: `${qaLabel(a.runId)} course${a.suffix ? ` ${a.suffix}` : ''}`,
     schoolId: a.schoolId,
     gradeLevels: [a.grade],
+    subjectArea: 'mathematics',
     credits: 1,
     courseType: 'required',
     typicalDuration: 'year',

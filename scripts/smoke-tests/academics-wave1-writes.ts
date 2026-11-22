@@ -37,7 +37,7 @@
  *   npm run smoke:academics-wave1-writes -- --school <id> --year <id> --term <id> \
  *     --other-school <id> --confirm-tenant <tenant name> --environment prod \
  *     [--teacher <staffId>] [--grade <school grade code>] [--reenroll-year <id>] \
- *     [--merged-student <id>] [--calendar-month <YYYY-MM>] [--attendance-date <YYYY-MM-DD>] \
+ *     [--merged-student <id>] [--calendar-month <YYYY-MM in the school's calendar>] [--attendance-date <YYYY-MM-DD>] \
  *     [--report <path outside the repo>]
  * Exit 1 when any check fails, 2 on a usage error.
  */
@@ -72,6 +72,7 @@ import {
   expectRoleRefused,
   finish,
   freshClassrooms,
+  schoolCalendarMonth,
   setup,
   targetHas,
   teacherId,
@@ -214,7 +215,7 @@ async function attendance(ctx: Ctx, f: Fixture): Promise<void> {
   if (!student) throw new Error('classroom A has no student');
   const mark = await api.post('/academics/section-attendance', sectionAttendanceBody({ studentId: student, sectionId: f.a, schoolId, date, academicYearId: ctx.yearId }));
   r.status('setup: mark one student absent (POST /academics/section-attendance)', mark, [200, 201]);
-  const month = flagOf(ctx.argv, 'calendar-month');
+  const month = await schoolCalendarMonth(ctx, date);
   const missingOn = async () => {
     const res = await api.get<{ missingClassroomDays: Array<{ date: string; sectionIds: string[] }> }>('/academics/attendance/monthly-report', { schoolId, academicYearId: ctx.yearId, calendarMonth: month });
     return ok(res) ? res.body?.missingClassroomDays?.find((d) => d.date === date)?.sectionIds?.includes(f.a) ?? false : undefined;
@@ -231,7 +232,7 @@ async function attendance(ctx: Ctx, f: Fixture): Promise<void> {
   r.expect('read-back: the classroom has no record for the student that day', ok(rows) && !itemsOf<{ studentId: string }>(rows.body).some((x) => x.studentId === student), statusText(rows));
   await expectAudit(ctx, 'SECTION_ATTENDANCE_CLEARED', targetHas(f.a, student), 1);
   r.status('replay: refused', await api.delete(path, { schoolId }), 404, 'SECTION_ATTENDANCE_NOT_FOUND');
-  if (!month) r.skip('monthly report reflects the cleared mark', 'no --calendar-month');
+  if (!month) r.skip('monthly report reflects the cleared mark', 'no --calendar-month and the school calendar could not be read');
   else {
     const after = await missingOn();
     r.expect('monthly report after: the classroom is listed as missing that day', after === true, `missing ${after}`);
