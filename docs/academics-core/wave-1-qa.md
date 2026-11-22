@@ -34,7 +34,7 @@ A role token that is a TenantAdmin, or that belongs to another tenant, is refuse
 | `--environment non-prod\|prod` | The label in the report header. Any other value is a usage error. |
 | `--teacher <staffId>` | The QA classrooms' teacher of record. By default, the teacher of a classroom the school already has. |
 | `--grade <code>` | A grade code from the school's `enabledGradeLevels`. By default, the first grade that is not pre-primary. |
-| `--calendar-month <YYYY-MM>` | A2 and `smoke:academics-core`: a month **in the school's own calendar**. On a Bikram Sambat school that is a BS month (2026-11-22 falls in `2083-08`), never the AD month: an AD month on a BS school reads the wrong dates, and the missing-day check fails. Leave it out to derive the month from the calendar system the school-calendar route reports (shared-types `gregorianToBs` for BS). `smoke:academics-core` derives it only when `--year` is given. |
+| `--calendar-month <YYYY-MM>` | A2 and `smoke:academics-core`: a month **in the school's own calendar**. On a Bikram Sambat school that is a BS month (2026-11-22 falls in `2083-08`), never the AD month: an AD month on a BS school reads the wrong dates, and the missing-day check fails. Leave it out to derive the month from the calendar system the school-calendar route reports (shared-types `gregorianToBs` for BS). `smoke:academics-core` derives it only when `--year` is given: the month holding today, or for a past or future year the month at its nearest end. |
 | `--year-window <YYYY-MM-DD>..<YYYY-MM-DD>` | A3 identity: a free range of at least 14 days that overlaps none of the school's years, for its two fresh 7-day years. |
 
 ## A2: the write routes live with no flag

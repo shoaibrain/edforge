@@ -15,9 +15,9 @@
  *
  * Creating a user creates a Cognito user and sends an invite, so the
  * user-creating steps (4.1, 4.2, 4.3, 4.16) run only with --create-users, and
- * then at SES mailbox simulator addresses, which never bounce. Without it they
- * are skipped, the steps that need those users skip too, and the summary
- * reports the count.
+ * then at SES mailbox simulator addresses, which never bounce, and the run
+ * deletes every user it created at the end. Without it they are skipped, the
+ * steps that need those users skip too, and the summary reports the count.
  */
 
 import axios, { AxiosRequestConfig } from 'axios';
@@ -390,6 +390,21 @@ class SmokeTestRunner {
   }
 
   private userCreationSkipped = 0;
+
+  /** With --create-users, the users the run created and has not deleted; removed at the end so no Cognito user is left behind. */
+  private readonly createdUsers = new Set<string>();
+
+  private async deleteCreatedUsers(): Promise<void> {
+    if (this.createdUsers.size === 0) return;
+    this.currentModule = 'Cleanup';
+    console.log('\n\x1b[36m=== Cleanup: users this run created ===\x1b[0m');
+    let n = 0;
+    for (const userId of this.createdUsers) {
+      const res = await this.client.delete<void>(`/users/${userId}`);
+      this.assertStatus(res, [200, 204, 404], `99.${++n} Delete created user`);
+    }
+    this.createdUsers.clear();
+  }
 
   private skipUserCreation(name: string): void {
     this.userCreationSkipped++;
@@ -1107,6 +1122,7 @@ class SmokeTestRunner {
       if (this.assertStatus(res1, [200, 201], '4.1 Create user') && res1.data) {
         this.ctx.userId = res1.data.userId;
         this.ctx.userEmail = userEmail;
+        this.createdUsers.add(res1.data.userId);
       }
 
       // 4.2 Create user - duplicate email
@@ -1129,6 +1145,7 @@ class SmokeTestRunner {
       });
       if (this.assertStatus(res3, [200, 201], '4.3 Create user - TenantAdmin') && res3.data) {
         this.ctx.userId2 = res3.data.userId;
+        this.createdUsers.add(res3.data.userId);
       }
     } else {
       for (const name of ['4.1 Create user', '4.2 Create user - duplicate email', '4.3 Create user - TenantAdmin']) this.skipUserCreation(name);
@@ -1224,7 +1241,7 @@ class SmokeTestRunner {
     // 4.14 Delete user (use userId2 to preserve userId for role tests)
     if (this.ctx.userId2) {
       const res14 = await this.client.delete<void>(`/users/${this.ctx.userId2}`);
-      this.assertStatus(res14, [200, 204], '4.14 Delete user');
+      if (this.assertStatus(res14, [200, 204], '4.14 Delete user')) this.createdUsers.delete(this.ctx.userId2);
     } else {
       this.record('4.14 Delete user', 'SKIP', 0, { error: 'No userId2' });
     }
@@ -1248,6 +1265,7 @@ class SmokeTestRunner {
       });
       if (this.assertStatus(res16, [200, 201], '4.16 Create second user') && res16.data) {
         this.ctx.userId2 = res16.data.userId;
+        this.createdUsers.add(res16.data.userId);
       }
     } else {
       this.skipUserCreation('4.16 Create second user');
@@ -2078,6 +2096,7 @@ class SmokeTestRunner {
     await this.runSecurityModule();
     await this.runTenantsModule();
     await this.runSprint2Module();
+    await this.deleteCreatedUsers();
 
     this.printSummary();
   }
