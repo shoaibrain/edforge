@@ -344,7 +344,7 @@ export class TenantTemplateStack extends cdk.Stack {
             worker.fn.addEventSource(new lambdaEventSources.SqsEventSource(jobs.queue, { batchSize: 1, maxConcurrency: 2, reportBatchItemFailures: true }));
             TenantTemplateStack.scheduleOutboxSweep(this, worker.fn, props.tier);
             // ACAD-10.B02 — nightly read-only academic reconciliation, on its own read-only role.
-            new AcademicReconcile(this, "AcademicReconcile", {
+            const academicReconcile = new AcademicReconcile(this, "AcademicReconcile", {
               tier: props.tier,
               assetPath: this.lambdaAssetPath(info.name),
               userPool: identityProvider.tenantUserPool,
@@ -352,7 +352,7 @@ export class TenantTemplateStack extends cdk.Stack {
               academicsTableName: storage.table.tableName,
             });
             if (process.env.CDK_PARAM_ACAD_RECONCILE_ALARM === "true") {
-              new AcademicReconcileAlarm(this, "AcademicReconcileAlarm", { tier: props.tier, operatorTopicArn: process.env.CDK_PARAM_OPERATOR_TOPIC_ARN });
+              new AcademicReconcileAlarm(this, "AcademicReconcileAlarm", { tier: props.tier, fn: academicReconcile.service.fn, operatorTopicArn: process.env.CDK_PARAM_OPERATOR_TOPIC_ARN });
             }
             // CORE-13.B08 — identity's UserEmailChanged updates the guardian copies.
             jobDeadLetterQueues["academics-events"] = TenantTemplateStack.routeUserEmailChanged(this, props.eventBusName, worker.fn, props.tier).deadLetterQueue;

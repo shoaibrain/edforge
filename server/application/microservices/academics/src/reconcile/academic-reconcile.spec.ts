@@ -13,8 +13,8 @@ jest.mock('@aws-sdk/client-cloudwatch', () => ({
   GetMetricDataCommand: class { constructor(public input: unknown) {} },
 }));
 
-import { RECONCILE_CHECKS, reconcileTenant, type TenantRows } from './academic-reconcile';
-import { FINDINGS_METRIC, INCREASED_METRIC, NAMESPACE, runAcademicReconcile } from './reconcile-handler';
+import { loadTenantRows, RECONCILE_CHECKS, reconcileTenant, type TenantRows } from './academic-reconcile';
+import { FAILED_TENANTS_METRIC, FINDINGS_METRIC, INCREASED_METRIC, NAMESPACE, runAcademicReconcile, TIME_RESERVE_MS } from './reconcile-handler';
 
 const S = 'school-1';
 const TODAY = '2026-11-20';
@@ -113,12 +113,13 @@ describe('runAcademicReconcile (ACAD-10.B02)', () => {
   const T2 = '22222222-2222-4222-8222-222222222222';
   const at = new Date('2026-11-20T20:00:00.000Z');
 
-  function deps(previous: Record<number, number> = {}) {
+  function deps(previous: Record<number, number> = {}, tenants: string[] = [T1], failing: string[] = []) {
     const lines: string[] = [];
     const doc = {
       send: jest.fn(async (cmd: any) => {
         const p = cmd.params ?? cmd.input;
-        if (p.Key?.entityKey === 'METADATA') return { Item: p.Key.tenantId === T1 ? { entityType: 'TENANT' } : undefined };
+        if (p.Key?.entityKey === 'METADATA') return { Item: tenants.includes(p.Key.tenantId) ? { entityType: 'TENANT' } : undefined };
+        if (failing.includes(p.ExpressionAttributeValues[':t'])) throw Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' });
         if (p.ExpressionAttributeValues[':p'] === 'SECTION#') return { Items: [section('sec-a', { currentEnrollment: 5 })] };
         return { Items: [] };
       }),
@@ -139,14 +140,59 @@ describe('runAcademicReconcile (ACAD-10.B02)', () => {
     const tables = new Set(doc.send.mock.calls.map(([c]: any) => (c.params ?? c.input).TableName));
     expect([...tables].sort()).toEqual(['a', 'i']);
     const emf = lines.map((l) => JSON.parse(l));
-    expect(emf).toHaveLength(RECONCILE_CHECKS.length + 1);
+    expect(emf).toHaveLength(RECONCILE_CHECKS.length + 2);
     expect(emf[0]._aws.CloudWatchMetrics[0]).toEqual({ Namespace: NAMESPACE, Dimensions: [['Check']], Metrics: [{ Name: FINDINGS_METRIC, Unit: 'Count' }] });
+    expect(emf.at(-2)).toMatchObject({ [FAILED_TENANTS_METRIC]: 0 });
     expect(emf.at(-1)).toMatchObject({ [INCREASED_METRIC]: 1 });
     expect(lines.join()).not.toContain(T1);
+  });
+
+  it('one tenant\'s failure is counted and the others are still reconciled and published', async () => {
+    const logs: string[] = [];
+    const { d, lines } = deps({}, [T1, T2], [T1]);
+    const run = await runAcademicReconcile({ ...d, log: (l: string) => logs.push(l) });
+    expect(run).toMatchObject({ tenants: 2, failedTenants: 1, totals: { SECTION_COUNTER_DRIFT: 1 } });
+    const emf = lines.map((l) => JSON.parse(l));
+    expect(emf.filter((e) => FAILED_TENANTS_METRIC in e).map((e) => e[FAILED_TENANTS_METRIC])).toEqual([1, 1]);
+    expect(emf.filter((e) => e.Check === 'SECTION_COUNTER_DRIFT').map((e) => e[FINDINGS_METRIC])).toEqual([0, 1]);
+    expect(logs.join()).toContain('ProvisionedThroughputExceededException');
+    expect([...lines, ...logs].join()).not.toMatch(new RegExp(`${T1}|${T2}`));
+  });
+
+  it('stops before the time reserve, counts the tenants not reached as failed, and still publishes', async () => {
+    const { d, lines } = deps({}, [T1, T2]);
+    let left = TIME_RESERVE_MS + 2;
+    const run = await runAcademicReconcile({ ...d, remainingMs: () => (left -= 2) });
+    expect(run).toMatchObject({ tenants: 2, failedTenants: 1 });
+    expect(lines.map((l) => JSON.parse(l)).filter((e) => FAILED_TENANTS_METRIC in e).map((e) => e[FAILED_TENANTS_METRIC])).toEqual([0]);
+  });
+
+  it('a run with no tenant still publishes zero counts', async () => {
+    const { d, lines } = deps({}, []);
+    expect((await runAcademicReconcile(d)).tenants).toBe(0);
+    expect(lines.map((l) => JSON.parse(l)).some((e) => e[FAILED_TENANTS_METRIC] === 0)).toBe(true);
   });
 
   it('a first run (no previous datapoint) or an unchanged count raises nothing', async () => {
     expect((await runAcademicReconcile(deps().d)).increased).toEqual([]);
     expect((await runAcademicReconcile(deps({ [RECONCILE_CHECKS.indexOf('SECTION_COUNTER_DRIFT')]: 1 }).d)).increased).toEqual([]);
+  });
+});
+
+describe('loadTenantRows (ACAD-10.B02)', () => {
+  it('reads one prefix at a time and refuses a tenant past the row cap', async () => {
+    let inFlight = 0;
+    let most = 0;
+    const doc = {
+      send: jest.fn(async () => {
+        most = Math.max(most, ++inFlight);
+        await Promise.resolve();
+        inFlight--;
+        return { Items: [{}, {}] };
+      }),
+    };
+    await expect(loadTenantRows(doc as never, 'a', 't', 12)).resolves.toMatchObject({ sections: [{}, {}] });
+    expect(most).toBe(1);
+    await expect(loadTenantRows(doc as never, 'a', 't', 11)).rejects.toMatchObject({ name: 'TenantRowCapError' });
   });
 });

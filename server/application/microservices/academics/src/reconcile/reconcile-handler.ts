@@ -2,6 +2,7 @@ import { CloudWatchClient, GetMetricDataCommand, type MetricDataQuery } from '@a
 import { CognitoIdentityProviderClient, ListGroupsCommand } from '@aws-sdk/client-cognito-identity-provider';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
+import type { Context } from 'aws-lambda';
 import { loadTenantRows, RECONCILE_CHECKS, reconcileTenant, type ReconcileCheck, type ReconcileCounts } from './academic-reconcile';
 
 /**
@@ -12,7 +13,14 @@ import { loadTenantRows, RECONCILE_CHECKS, reconcileTenant, type ReconcileCheck,
  * totals as EMF metrics in `EdForge/Academics`: `AcademicReconcileFindings`
  * per `Check`, and `AcademicReconcileIncreasedChecks`, the number of checks
  * whose total rose since the previous run (read back from CloudWatch), which
- * the opt-in alarm watches. Nothing is written and no identifier is logged.
+ * the opt-in alarm watches, with `AcademicReconcileFailedTenants` and the
+ * function's Errors. Nothing is written and no identifier is logged.
+ *
+ * One tenant's failure (a throttle, more rows than TENANT_ROW_CAP) is counted
+ * and the run goes on; when the time left falls under TIME_RESERVE_MS the
+ * remaining tenants are counted as failed and the run stops. The running
+ * totals are published after every tenant, so a run that dies midway still
+ * leaves what it counted (the alarm reads the Maximum).
  *
  * Tenants are the tenant groups of the BASIC pool (each named by its tenant
  * id, created by the provisioner) that have a tenant METADATA row, as the
@@ -21,6 +29,9 @@ import { loadTenantRows, RECONCILE_CHECKS, reconcileTenant, type ReconcileCheck,
 export const NAMESPACE = 'EdForge/Academics';
 export const FINDINGS_METRIC = 'AcademicReconcileFindings';
 export const INCREASED_METRIC = 'AcademicReconcileIncreasedChecks';
+export const FAILED_TENANTS_METRIC = 'AcademicReconcileFailedTenants';
+/** Time kept back from the function timeout for the previous-night read and the last metrics. */
+export const TIME_RESERVE_MS = 60_000;
 const TENANT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface AcademicReconcileDeps {
@@ -30,10 +41,15 @@ export interface AcademicReconcileDeps {
   env: { TABLE_NAME: string; IDENTITY_TABLE_NAME: string; USER_POOL_ID: string };
   now: () => Date;
   writeLine: (line: string) => void;
+  /** Milliseconds left before the function times out. */
+  remainingMs?: () => number;
+  log?: (line: string) => void;
 }
 
 export interface AcademicReconcileRun {
   tenants: number;
+  /** Tenants that failed, or were not reached before the time reserve. */
+  failedTenants: number;
   totals: ReconcileCounts;
   increased: ReconcileCheck[];
 }
@@ -84,22 +100,39 @@ function emf(metric: string, value: number, dims: Record<string, string>, at: nu
 }
 
 export async function runAcademicReconcile(deps: AcademicReconcileDeps): Promise<AcademicReconcileRun> {
+  const log = deps.log ?? (() => undefined);
   const totals = Object.fromEntries(RECONCILE_CHECKS.map((c) => [c, 0])) as ReconcileCounts;
   const today = deps.now().toISOString().slice(0, 10);
   const tenants = await tenantIds(deps);
-  for (const tenantId of tenants) {
-    const counts = reconcileTenant(await loadTenantRows(deps.doc, deps.env.TABLE_NAME, tenantId), today);
-    for (const code of RECONCILE_CHECKS) totals[code] += counts[code];
+  let failedTenants = 0;
+  const publish = () => {
+    const at = deps.now().getTime();
+    for (const code of RECONCILE_CHECKS) deps.writeLine(emf(FINDINGS_METRIC, totals[code], { Check: code }, at));
+    deps.writeLine(emf(FAILED_TENANTS_METRIC, failedTenants, {}, at));
+  };
+  for (const [i, tenantId] of tenants.entries()) {
+    if (deps.remainingMs && deps.remainingMs() < TIME_RESERVE_MS) {
+      failedTenants += tenants.length - i;
+      log(JSON.stringify({ msg: 'academic reconcile out of time', notReached: tenants.length - i }));
+      break;
+    }
+    try {
+      const counts = reconcileTenant(await loadTenantRows(deps.doc, deps.env.TABLE_NAME, tenantId), today);
+      for (const code of RECONCILE_CHECKS) totals[code] += counts[code];
+    } catch (err) {
+      failedTenants++;
+      log(JSON.stringify({ msg: 'academic reconcile tenant failed', error: (err as { name?: string })?.name ?? 'Error' }));
+    }
+    publish();
   }
+  if (tenants.length === 0) publish();
   const before = await previousTotals(deps);
   const increased = RECONCILE_CHECKS.filter((c) => before[c] !== undefined && totals[c] > before[c]!);
-  const at = deps.now().getTime();
-  for (const code of RECONCILE_CHECKS) deps.writeLine(emf(FINDINGS_METRIC, totals[code], { Check: code }, at));
-  deps.writeLine(emf(INCREASED_METRIC, increased.length, {}, at));
-  return { tenants: tenants.length, totals, increased };
+  deps.writeLine(emf(INCREASED_METRIC, increased.length, {}, deps.now().getTime()));
+  return { tenants: tenants.length, failedTenants, totals, increased };
 }
 
-export const reconcileHandler = async (): Promise<AcademicReconcileRun> => {
+export const reconcileHandler = async (_event?: unknown, context?: Pick<Context, 'getRemainingTimeInMillis'>): Promise<AcademicReconcileRun> => {
   const region = process.env.AWS_REGION;
   const run = await runAcademicReconcile({
     doc: DynamoDBDocumentClient.from(new DynamoDBClient({ region })),
@@ -112,7 +145,9 @@ export const reconcileHandler = async (): Promise<AcademicReconcileRun> => {
     },
     now: () => new Date(),
     writeLine: (line) => process.stdout.write(`${line}\n`),
+    ...(context && { remainingMs: () => context.getRemainingTimeInMillis() }),
+    log: (line) => console.log(line),
   });
-  console.log(JSON.stringify({ msg: 'academic reconcile done', tenants: run.tenants, increased: run.increased }));
+  console.log(JSON.stringify({ msg: 'academic reconcile done', tenants: run.tenants, failedTenants: run.failedTenants, increased: run.increased }));
   return run;
 };

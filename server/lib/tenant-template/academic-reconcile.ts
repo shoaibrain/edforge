@@ -2,6 +2,7 @@ import * as cdk from 'aws-cdk-lib';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import * as cwActions from 'aws-cdk-lib/aws-cloudwatch-actions';
 import * as iam from 'aws-cdk-lib/aws-iam';
+import type * as lambda from 'aws-cdk-lib/aws-lambda';
 import type * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as sns from 'aws-cdk-lib/aws-sns';
 import { Construct } from 'constructs';
@@ -14,6 +15,7 @@ export const ACADEMIC_RECONCILE_TIMEZONE = 'Asia/Kathmandu';
 /** The EMF names the reconcile entry emits (academics reconcile/reconcile-handler.ts); CDK cannot import them. */
 export const ACADEMICS_NAMESPACE = 'EdForge/Academics';
 export const ACADEMIC_RECONCILE_INCREASE_METRIC = 'AcademicReconcileIncreasedChecks';
+export const ACADEMIC_RECONCILE_FAILED_TENANTS_METRIC = 'AcademicReconcileFailedTenants';
 
 export interface AcademicReconcileProps {
   readonly tier: string;
@@ -83,30 +85,45 @@ export class AcademicReconcile extends Construct {
 
 export interface AcademicReconcileAlarmProps {
   readonly tier: string;
+  /** The reconcile function, whose Errors (a crash or a timeout) the alarm also watches. */
+  readonly fn: lambda.IFunction;
   readonly operatorTopicArn?: string;
 }
 
-/** Created only with CDK_PARAM_ACAD_RECONCILE_ALARM=true: one alarm slot, and the account's alarm budget is full. */
+/**
+ * Created only with CDK_PARAM_ACAD_RECONCILE_ALARM=true: one alarm slot, and
+ * the account's alarm budget is full, so one alarm covers every way the night
+ * can go wrong: a check rose, a tenant failed or was not reached, the
+ * function errored or timed out (its Errors), or the run published nothing
+ * (missing data breaches, and a missing increase count reads as 1).
+ */
 export class AcademicReconcileAlarm extends Construct {
   public readonly alarm: cloudwatch.Alarm;
 
   constructor(scope: Construct, id: string, props: AcademicReconcileAlarmProps) {
     super(scope, id);
+    const period = cdk.Duration.days(1);
+    const nightly = (metricName: string) => new cloudwatch.Metric({ namespace: ACADEMICS_NAMESPACE, metricName, statistic: 'Maximum', period });
     this.alarm = new cloudwatch.Alarm(this, 'Alarm', {
       alarmName: `edforge-academic-reconcile-${props.tier.toLowerCase()}`,
       alarmDescription:
         'Academics Core: the nightly academic reconciliation (edforge-academics-<tier>-reconcile) found more drift than the night before ' +
-        'in at least one check. Read AcademicReconcileFindings by Check in EdForge/Academics; repairs are owner-approved (ACAD-10.B03).',
-      metric: new cloudwatch.Metric({
-        namespace: ACADEMICS_NAMESPACE,
-        metricName: ACADEMIC_RECONCILE_INCREASE_METRIC,
-        statistic: 'Maximum',
-        period: cdk.Duration.days(1),
+        'in at least one check, could not reconcile a tenant, failed, or did not run. Read AcademicReconcileFindings by Check, ' +
+        'AcademicReconcileFailedTenants in EdForge/Academics and the function logs; repairs are owner-approved (ACAD-10.B03).',
+      metric: new cloudwatch.MathExpression({
+        expression: 'MAX([FILL(increased, 1), FILL(failed, 0), FILL(errors, 0)])',
+        usingMetrics: {
+          increased: nightly(ACADEMIC_RECONCILE_INCREASE_METRIC),
+          failed: nightly(ACADEMIC_RECONCILE_FAILED_TENANTS_METRIC),
+          errors: props.fn.metricErrors({ statistic: 'Sum', period }),
+        },
+        period,
+        label: 'academic reconcile problems',
       }),
       threshold: 0,
       evaluationPeriods: 1,
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      treatMissingData: cloudwatch.TreatMissingData.BREACHING,
     });
     if (props.operatorTopicArn) {
       this.alarm.addAlarmAction(new cwActions.SnsAction(sns.Topic.fromTopicArn(this, 'OperatorTopic', props.operatorTopicArn)));
