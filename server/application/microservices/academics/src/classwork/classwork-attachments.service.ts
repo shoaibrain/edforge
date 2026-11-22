@@ -1,4 +1,4 @@
-import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { flag } from '@app/common-utils';
@@ -9,18 +9,21 @@ import {
   type ClassworkAttachmentListDto,
 } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
-import { DataScopeService } from '../common/services/data-scope.service';
+import { DataScopeService, type DataScope } from '../common/services/data-scope.service';
 import { AcademicFileStorageService, UPLOAD_URL_SECONDS } from '../common/services/academic-file-storage.service';
 import { assertSectionOpen, assertSectionTermOpen } from '../common/section-state';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { ClassworkAttachment, ClassworkItem } from '../common/entities/classwork.entity';
+import { sectionEnrollmentKey, type SectionEnrollment } from '../common/entities/section-enrollment.entity';
 import { readyAttachments } from '../common/mappers/classwork.mapper';
 
 /**
  * ACAD-8.B08 (#1252.5) — files and links on a classwork item. A file is
  * added `pending` with a presigned PUT; the browser uploads, then `complete`
  * checks the stored object's type and size and makes it visible. A link is
- * visible at once. The list signs a short-lived download URL per file.
+ * visible at once. The list signs a short-lived download URL per file, for
+ * a classroom in the caller's scope; students and parents see published
+ * items only.
  * Writes go through the same section-write authority and locks as the item,
  * are bound to the item's version, and stay off until
  * `acadClassworkAttachments` is on. Removing an attachment takes it off the
@@ -39,7 +42,14 @@ export class ClassworkAttachmentsService {
 
   async list(schoolId: string, sectionId: string, itemId: string, context: RequestContext): Promise<ClassworkAttachmentListDto> {
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
+    const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
+    if (!(await this.readsSection(client, scope, schoolId, sectionId, context))) {
+      throw new ForbiddenException({ code: 'SECTION_OUT_OF_SCOPE', message: 'This classroom is outside your access', meta: { sectionId } });
+    }
     const item = await this.load(client, schoolId, sectionId, itemId, context);
+    if (scope.type === 'student' && item.status !== 'published') {
+      throw new NotFoundException({ code: 'CLASSWORK_ITEM_NOT_FOUND', message: 'No such classwork item in this classroom', meta: { itemId } });
+    }
     const ready = (item.attachments ?? []).filter((a) => a.status !== 'pending');
     const items = await Promise.all(ready.map(async (a) => ({
       ...readyAttachments([a])[0],
@@ -98,6 +108,14 @@ export class ClassworkAttachmentsService {
       throw new NotFoundException({ code: 'ATTACHMENT_NOT_FOUND', message: 'No such attachment on this item', meta: { attachmentId } });
     }
     await this.save(client, item, current.filter((a) => a.attachmentId !== attachmentId), context);
+  }
+
+  /** Staff read through their scope; a student or parent only a classroom one of their students is enrolled in. */
+  private async readsSection(client: DynamoDBDocumentClient, scope: DataScope, schoolId: string, sectionId: string, context: RequestContext): Promise<boolean> {
+    if (scope.type !== 'student') return this.dataScope.isSectionInScope(scope, sectionId);
+    const rows = await Promise.all((scope.studentIds ?? []).map((studentId) =>
+      this.dynamoDb.getItem<SectionEnrollment>(client, context.tenantId, sectionEnrollmentKey(schoolId, sectionId, studentId))));
+    return rows.some((r) => r && r.isActive !== false);
   }
 
   private async writable(schoolId: string, sectionId: string, context: RequestContext, route: string): Promise<DynamoDBDocumentClient> {
