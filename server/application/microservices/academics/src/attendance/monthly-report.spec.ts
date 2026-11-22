@@ -55,7 +55,7 @@ function make(opts: {
     filterByStudentScope: (_s: unknown, rows: Array<{ studentId: string }>) => rows.filter((r) => (opts.inScope ?? (() => true))(r.studentId)),
   };
   const calendar = calendarOf(DAYS);
-  const identity = { getSchool: jest.fn().mockResolvedValue({ emisSchoolCode: '600123' }) };
+  const identity = { getSchool: jest.fn().mockResolvedValue({ emisSchoolCode: '600123' }), getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') };
   return { svc: new MonthlyReportService(ddb as any, scope as any, calendar as any, reader as any, identity as any), calendar, ddb, identity };
 }
 
@@ -73,6 +73,18 @@ describe('MonthlyReportService', () => {
     expect(calendar.range).toHaveBeenCalledWith(SCHOOL, { academicYearId: 'ay', calendarMonth: '2083-07' }, ctx);
     expect(out.rows).toEqual([{ studentId: 's1', studentName: 'A', gradeLevel: 'NUR', presentDays: 1, absentDays: 0, excusedDays: 0, totalSchoolDays: 1, schoolDays: 3, reportingId: '' }]);
     expect(out).toMatchObject({ calendarMonth: '2083-07', calendarSystem: 'bikram_sambat', startDate: '2026-10-17', endDate: '2026-10-21', rowCount: 1, schoolDays: 3, throughDate: '2026-10-21' });
+  });
+
+  it('ACAD-7.B02: "through today" is today in the tenant timezone, not the UTC day', async () => {
+    jest.useFakeTimers({ now: new Date('2026-10-18T20:30:00.000Z'), doNotFake: ['nextTick', 'setImmediate'] }); // 02:15 on 19 October in Kathmandu
+    try {
+      const { svc, identity } = make();
+      expect(await svc.report(SCHOOL, { academicYearId: 'ay', calendarMonth: '2083-07' }, ctx)).toMatchObject({ throughDate: '2026-10-19', schoolDays: 2 });
+      identity.getTenantTimezone.mockResolvedValue(null);
+      expect(await svc.report(SCHOOL, { academicYearId: 'ay', calendarMonth: '2083-07' }, ctx)).toMatchObject({ throughDate: '2026-10-18', schoolDays: 1 });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('ACAD-7.B02: schoolDays are calendar days from entry to exit; members without records get a row; test records are left out', async () => {

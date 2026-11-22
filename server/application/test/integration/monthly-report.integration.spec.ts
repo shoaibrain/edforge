@@ -83,7 +83,7 @@ describe('monthly report by school-calendar month (DynamoDB Local, ACAD-7.B06)',
       listCalendarDates: async () => ({ items: [], hasMore: false }),
     } as any, { getArchetype: async () => 'PABSON' } as any);
     const scope = { resolveScope: async () => ({ type: 'school' }), isSectionInScope: () => true, filterByStudentScope: (_s: unknown, rows: unknown[]) => rows } as any;
-    report = new MonthlyReportService(ddb, scope, calendar, { getArchetype: async () => 'PABSON' } as any, { getSchool: async () => ({ emisSchoolCode: '600123' }) } as any);
+    report = new MonthlyReportService(ddb, scope, calendar, { getArchetype: async () => 'PABSON' } as any, { getSchool: async () => ({ emisSchoolCode: '600123' }), getTenantTimezone: async () => 'Asia/Kathmandu' } as any);
   });
 
   afterAll(async () => {
