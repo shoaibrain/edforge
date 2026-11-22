@@ -155,7 +155,7 @@ describe('grade-mismatch and duplicates repairs applied twice (DynamoDB Local, A
     svc = new AcademicRepairsService(
       ddb, scope as never, audit, { getTenantMetadata: async () => ({ tenantId, tenantTag: 'internal-dev' }) } as never,
       new SectionEnrollmentService(ddb, noop as never, scope as never, noop as never, audit),
-      new (StudentsService as any)(ddb, {}, {}, {}, scope, {}, {}, {}, {}),
+      new (StudentsService as unknown as new (...deps: unknown[]) => StudentsService)(ddb, {}, {}, {}, scope, {}, {}, {}, {}),
       new StudentMergeService(ddb, scope as never, audit),
     );
     const rows = [

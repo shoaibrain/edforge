@@ -17,7 +17,7 @@ const OTHER = '22222222-0000-4000-8000-000000000002';
 const CHILD = 'student-child';
 const pk = GSIKeyBuilder.schoolScope(TENANT, SCHOOL);
 
-type Row = Record<string, any>;
+type Row = Record<string, unknown>;
 const item = (sectionId: string, itemId: string, status: string): Row => ({
   tenantId: TENANT, entityKey: `CLASSWORK#${SCHOOL}#${sectionId}#${itemId}`, entityType: 'CLASSWORK', itemId, sectionId, schoolId: SCHOOL, status, version: 1,
   attachments: [{ attachmentId: 'a1', kind: 'file', fileName: 'Plants.pdf', fileType: 'application/pdf', fileSize: 10, status: 'ready', storageKey: `tenants/${TENANT}/academics/x` }],

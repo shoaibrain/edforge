@@ -56,7 +56,7 @@ function make(opts: {
   };
   const calendar = calendarOf(DAYS);
   const identity = { getSchool: jest.fn().mockResolvedValue({ emisSchoolCode: '600123' }), getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') };
-  return { svc: new MonthlyReportService(ddb as any, scope as any, calendar as any, reader as any, identity as any), calendar, ddb, identity };
+  return { svc: new MonthlyReportService(ddb as any, scope as any, calendar as any, reader as any, identity as any), calendar, ddb, identity, reader };
 }
 
 describe('MonthlyReportService', () => {
@@ -160,7 +160,7 @@ describe('MonthlyReportService', () => {
 
   it('ACAD-7.B04: format=auto with an unreadable archetype is a 503 and logs no download; json degrades to the generic shape', async () => {
     const failing = make({ archetype: 'PABSON' });
-    (failing as any).svc.tenantMetadataReader.getArchetype.mockRejectedValue(new Error('AccessDenied'));
+    failing.reader.getArchetype.mockRejectedValue(new Error('AccessDenied'));
     const err = await failing.svc.report(SCHOOL, { calendarMonth: '2083-07', format: 'auto' }, ctx).catch((e) => e);
     expect([err.getStatus?.(), err.response?.code]).toEqual([503, 'ARCHETYPE_UNAVAILABLE']);
     expect(failing.ddb.putItem).not.toHaveBeenCalled();

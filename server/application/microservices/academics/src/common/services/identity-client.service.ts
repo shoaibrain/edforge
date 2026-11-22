@@ -1104,8 +1104,8 @@ export class IdentityClientService {
     try {
       const response = await this.httpClient.get<{ regional?: { defaultTimezone?: string } }>(`${this.identityServiceUrl}/tenants/my/settings`, {}, context);
       return response.data?.regional?.defaultTimezone || null;
-    } catch (error: any) {
-      this.logger.warn(`getTenantTimezone: identity settings unavailable; dating by UTC (${error?.message ?? error})`);
+    } catch (error) {
+      this.logger.warn(`getTenantTimezone: identity settings unavailable; dating by UTC (${error instanceof Error ? error.message : String(error)})`);
       return null;
     }
   }
