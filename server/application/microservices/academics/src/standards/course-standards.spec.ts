@@ -5,6 +5,7 @@
  * migration over DynamoDB Local are in course-standards.integration.spec.ts.
  */
 import { createAccessHarness, roleTable, SCHOOL } from '../../../../test/access-harness';
+import { courseStandardsMigrationSchema } from '@aibrains/shared-types';
 import { StandardAlignmentService } from './standard-alignment.service';
 import { CourseStandardsMigrationController } from './course-standards-migration.controller';
 import { CourseStandardsMigrationService } from './course-standards-migration.service';
@@ -85,6 +86,21 @@ describe('CourseStandardsMigrationService matching', () => {
     expect((await svc.migrate(SCHOOL, true, ctx)).courses[0].matched).toHaveLength(1);
     expect(await code(svc.migrate(SCHOOL, false, ctx))).toBe('STANDARDS_DISABLED');
     expect(audit.commit).not.toHaveBeenCalled();
+  });
+});
+
+describe('course standards migration request (checklist rule 6)', () => {
+  const run = async (body: Record<string, unknown>) => {
+    const migration = { migrate: jest.fn().mockResolvedValue({}) };
+    await new CourseStandardsMigrationController(migration as never).migrate({ schoolId: SCHOOL } as never, body as never, { tenantId: 't', userId: 'u' } as never, { headers: {} } as never);
+    return migration.migrate.mock.calls[0][1];
+  };
+
+  it('is a dry run by default; only confirm: true applies', async () => {
+    expect(await run({})).toBe(true);
+    expect(await run({ confirm: false })).toBe(true);
+    expect(await run({ confirm: true })).toBe(false);
+    expect(courseStandardsMigrationSchema.strict().safeParse({ dryRun: false }).success).toBe(false);
   });
 });
 
