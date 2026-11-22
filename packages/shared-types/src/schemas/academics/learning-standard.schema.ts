@@ -189,7 +189,8 @@ export type LearningStandardImportResponseDto = z.infer<typeof learningStandardI
  * id, or whose code names exactly one standard (narrowed by framework title
  * when several do), is replaced by the id; the rest stay and are listed.
  */
-export const courseStandardsMigrationSchema = z.object({ dryRun: z.boolean().optional() });
+/** A dry run unless the body says `confirm: true`. */
+export const courseStandardsMigrationSchema = z.object({ confirm: z.boolean().optional() });
 export type CourseStandardsMigrationDto = z.infer<typeof courseStandardsMigrationSchema>;
 
 export const courseStandardsMigrationResponseSchema = z.object({

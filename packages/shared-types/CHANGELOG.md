@@ -221,6 +221,7 @@ Academics Core Wave 1 (ACADEMICS_CORE_WAVE_1, #1279). One release for every Acad
 #### Added (ACAD-8.B04)
 - `schemas/academics/course.schema`: optional `learningStandardIds` (uuid[], up to 100) on course create, PATCH (via the partial) and the response (Ed-Fi CourseLearningStandard).
 - `schemas/academics/learning-standard.schema`: `courseStandardsMigrationSchema`, `courseStandardsMigrationResponseSchema` for `POST /academics/courses/standards/migrate`.
+- Review fix: `courseStandardsMigrationSchema` takes `confirm` (boolean) instead of `dryRun`; the migration is a dry run unless the body says `confirm: true`.
 
 #### Added (ACAD-8.B05)
 - `schemas/academics/classwork.schema`: optional `learningStandardIds` on classwork item create (up to 20), update (nullable) and the response (the GradebookEntry's alignment).
