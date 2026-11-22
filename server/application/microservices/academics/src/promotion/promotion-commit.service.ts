@@ -5,10 +5,9 @@
  * 100 items per `TransactWriteItems` (DDB hard limit), counting each
  * decision's writes and audit rows. Per-chunk event; failures surface
  * per-decision so the operator can investigate which rows failed and retry
- * them. A decision on an association that has ended (an exit of a student
- * who has already left, or a promotion of one) is refused up front. The
- * year-end close is the exception: it completes the year rather than ending
- * the student's stay, so the year's outcome is still decided on it.
+ * them. A decision on an association that has ended, including one the
+ * year-end close graduated, is refused up front: the order is promote, then
+ * close (`promotionRefusal`).
  *
  * **What each decision writes:**
  *
@@ -17,7 +16,7 @@
  * | promoted         | promotionDecision='promoted'| YES — provisional row created with priorEnrollmentId |
  * | conditional      | promotionDecision='conditional' | YES — same as promoted (V1 treats them operationally identical per d2-sprint-plan §8 #7) |
  * | retained         | promotionDecision='retained'| no AY2 row (operator may manually re-enroll in AY1 grade later) |
- * | graduated        | the shared exit (ACAD-QA-1): status='graduated', exitWithdrawDate, exitWithdrawTypeDescriptor, endDate, promotionDecision, audit row; on a year-end-closed row, promotionDecision only | no AY2 row |
+ * | graduated        | the shared exit (ACAD-QA-1): status='graduated', exitWithdrawDate, exitWithdrawTypeDescriptor, endDate, promotionDecision, audit row | no AY2 row |
  * | withdrawn        | the shared exit: status='withdrawn', as above, then its classrooms end | no AY2 row |
  * | transferred_out  | the shared exit: status='transferred', as above, then its classrooms end | no AY2 row |
  *
@@ -34,7 +33,8 @@
  * cancelled chunk is sent again without the decisions whose rows changed
  * meanwhile, which are reported as failures. Chunks are independent — chunk
  * N+1 still runs if chunk N failed (the operator retries the failed
- * enrollmentIds).
+ * enrollmentIds). `chunksSucceeded` counts only the chunks whose every
+ * decision committed.
  *
  * @see docs/pilot-greenlight/d2-sprint-plan.md §4 D.2.6
  */
@@ -54,9 +54,9 @@ import {
   Enrollment,
   createEnrollmentEntity,
 } from '../common/entities/enrollment.entity';
-import { getAllowedTransitions } from '../common/utils/enrollment-state-machine';
 import { readYearEnrollments } from '../enrollment/enrollment-counts';
-import { YEAR_END_EXIT_TYPE, exitAssociation, exitAuditEvent, type AssociationExit } from '../enrollment/exit-association';
+import { exitAssociation, exitAuditEvent, statusGuard, type AssociationExit } from '../enrollment/exit-association';
+import { promotionRefusal } from './promotion-refusal';
 import { endStudentSectionAssociations } from '../sections/section-association-end';
 import { checkedExitType } from '../enrollment/exit-reasons';
 import type {
@@ -83,39 +83,23 @@ const EXITS: Partial<Record<PromotionDecision, { status: AssociationExit['status
 };
 
 const CHANGED = 'the enrollment changed meanwhile or already has a decision; reload and retry';
+const NEXT_YEAR_EXISTS = 'the student already has an enrollment in the target year; retrying will not help';
 
 interface CommitFailure {
   enrollmentId: string;
   reason: string;
 }
 
-/** One decision's writes; a chunk commits whole decisions, never part of one. */
+/** One decision's writes, each with the reason reported when its condition fails; a chunk commits whole decisions, never part of one. */
 interface PlannedDecision {
   decision: PromotionCommitDecisionDto;
   items: TransactItem[];
+  failureReasons: string[];
   events: AcademicAuditEvent[];
 }
 
 /** The decisions that end the student's classroom memberships with the exit (a graduation completes the year, as the close does). */
 const ENDS_CLASSROOMS: ReadonlySet<PromotionDecision> = new Set(['withdrawn', 'transferred_out']);
-
-/** The year-end close's graduation: the year was completed, so its outcome is still recorded on the association. */
-export function closedAtYearEnd(read: Pick<Enrollment, 'status' | 'exitWithdrawTypeDescriptor'>): boolean {
-  return read.status === 'graduated' && read.exitWithdrawTypeDescriptor?.trim() === YEAR_END_EXIT_TYPE;
-}
-
-/**
- * Why a decision cannot apply to the association as read, or undefined. An
- * association is exited at most once, so every decision needs one that has
- * not ended; on a year-end-closed one, promoted, conditional, retained and
- * graduated record the outcome, and withdrawn and transferred_out are refused.
- */
-export function decisionRefusal(read: Pick<Enrollment, 'status' | 'exitWithdrawTypeDescriptor'>, decision: PromotionDecision): string | undefined {
-  const exit = EXITS[decision];
-  if (closedAtYearEnd(read)) return exit && decision !== 'graduated' ? `the enrollment was closed at year end; it cannot become ${exit.status}` : undefined;
-  if (getAllowedTransitions(read.status).length > 0) return undefined;
-  return exit ? `the enrollment is ${read.status}; it cannot become ${exit.status}` : `the enrollment is ${read.status}; a ${decision} decision needs an enrollment that has not ended`;
-}
 
 @Injectable()
 export class PromotionCommitService {
@@ -172,7 +156,7 @@ export class PromotionCommitService {
         failures.push({ enrollmentId: decision.enrollmentId, reason: 'source AY1 enrollment not found' });
         continue;
       }
-      const refusal = decisionRefusal(existing, decision.decision);
+      const refusal = promotionRefusal(existing);
       if (refusal) {
         failures.push({ enrollmentId: decision.enrollmentId, reason: refusal });
         continue;
@@ -202,7 +186,7 @@ export class PromotionCommitService {
       const { committed, refused } = await this.writeChunk(client, chunk, context);
       failures.push(...refused);
       if (committed.length === 0) continue;
-      chunksSucceeded += 1;
+      if (refused.length === 0) chunksSucceeded += 1;
       committedCount += committed.length;
       await this.scheduleAccessExpiries(client, committed, prereadByEnrollmentId, schoolId, context);
       await this.endClassrooms(client, committed, prereadByEnrollmentId, schoolId, fromAyId, context);
@@ -274,10 +258,9 @@ export class PromotionCommitService {
 
   /**
    * The writes of one decision. A terminal decision is the association's
-   * shared exit transition (ACAD-QA-1) with its audit row; the others, and a
-   * graduation on a year-end-closed row, record the decision under the same
-   * status and version guard, and promoted or conditional also open the AY2
-   * provisional association.
+   * shared exit transition (ACAD-QA-1) with its audit row; the others record
+   * the decision under the same status and version guard, and promoted or
+   * conditional also open the AY2 provisional association.
    */
   private plan(
     decision: PromotionCommitDecisionDto,
@@ -293,7 +276,7 @@ export class PromotionCommitService {
     const today = now.slice(0, 10);
     const entityKey = EntityKeyBuilder.enrollment(schoolId, fromAyId, ay1.studentId);
 
-    const exit = closedAtYearEnd(ay1) ? undefined : EXITS[decision.decision];
+    const exit = EXITS[decision.decision];
     if (exit) {
       const exitType = exitTypes.get(decision.decision)!;
       return {
@@ -301,6 +284,7 @@ export class PromotionCommitService {
         items: [exitAssociation(tableName, context.tenantId, entityKey, ay1, {
           status: exit.status, exitDate: today, exitType, promotionDecision: decision.decision, now, by: context.userId,
         })],
+        failureReasons: [CHANGED],
         events: [exitAuditEvent(schoolId, fromAyId, ay1.studentId, exit.action, ay1, {
           status: exit.status, exitWithdrawDate: today, exitWithdrawTypeDescriptor: exitType, promotionDecision: decision.decision,
         }, 'promotion commit')],
@@ -308,25 +292,27 @@ export class PromotionCommitService {
     }
 
     const guard = versionGuard(ay1);
+    const lifecycle = statusGuard(ay1);
     const items: TransactItem[] = [{
       Update: {
         TableName: tableName,
         Key: { tenantId: context.tenantId, entityKey },
         UpdateExpression: 'SET promotionDecision = :decision, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = if_not_exists(#version, :zero) + :inc',
         // Write-once guard on promotionDecision per D.2.7 AC.
-        ConditionExpression: `attribute_not_exists(promotionDecision) AND #status = :observed AND ${guard.condition}`,
+        ConditionExpression: `attribute_not_exists(promotionDecision) AND ${lifecycle.condition} AND ${guard.condition}`,
         ExpressionAttributeValues: {
           ':decision': decision.decision,
           ':updatedAt': now,
           ':updatedBy': context.userId,
           ':zero': 0,
           ':inc': 1,
-          ':observed': ay1.status,
+          ...lifecycle.values,
           ...guard.values,
         },
         ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
       },
     }];
+    const failureReasons = [CHANGED];
 
     if ((decision.decision === 'promoted' || decision.decision === 'conditional') && decision.targetGradeLevel) {
       const provisional = createEnrollmentEntity(
@@ -359,8 +345,9 @@ export class PromotionCommitService {
           ConditionExpression: 'attribute_not_exists(entityKey)',
         },
       });
+      failureReasons.push(NEXT_YEAR_EXISTS);
     }
-    return { decision, items, events: [] };
+    return { decision, items, failureReasons, events: [] };
   }
 
   /**
@@ -378,7 +365,10 @@ export class PromotionCommitService {
     let pending = chunk;
     for (let attempt = 0; attempt < CHUNK_ATTEMPTS && pending.length > 0; attempt++) {
       const items = pending.flatMap((p) => p.items);
-      const owners = [...pending.flatMap((p) => p.items.map(() => p)), ...pending.flatMap((p) => p.events.map(() => p))];
+      const owners = [
+        ...pending.flatMap((p) => p.failureReasons.map((reason) => ({ p, reason }))),
+        ...pending.flatMap((p) => p.events.map(() => ({ p, reason: CHANGED }))),
+      ];
       try {
         await this.audit.commit(client, context, items, pending.flatMap((p) => p.events));
         return { committed: pending.map((p) => p.decision), refused };
@@ -390,8 +380,12 @@ export class PromotionCommitService {
           this.logger.warn(`writeChunk: chunk failed — ${err instanceof Error ? err.message : String(err)}`);
           return { committed: [], refused: [...refused, ...pending.map((p) => ({ enrollmentId: p.decision.enrollmentId, reason: 'chunk transaction failed; retry' }))] };
         }
-        const changed = new Set(reasons.flatMap((r, i) => (r.Code === 'ConditionalCheckFailed' && owners[i] ? [owners[i]] : [])));
-        refused.push(...[...changed].map((p) => ({ enrollmentId: p.decision.enrollmentId, reason: CHANGED })));
+        const changed = new Map<PlannedDecision, string>();
+        reasons.forEach((r, i) => {
+          const owner = owners[i];
+          if (r.Code === 'ConditionalCheckFailed' && owner && !changed.has(owner.p)) changed.set(owner.p, owner.reason);
+        });
+        refused.push(...[...changed].map(([p, reason]) => ({ enrollmentId: p.decision.enrollmentId, reason })));
         pending = pending.filter((p) => !changed.has(p));
       }
     }

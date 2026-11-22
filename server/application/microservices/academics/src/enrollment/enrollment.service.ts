@@ -1572,6 +1572,7 @@ export class EnrollmentService {
     let closed = 0;
     let alreadyClosed = 0;
     let errors = 0;
+    let undecided = 0;
 
     for (const row of listed) {
       if (row.status !== 'enrolled') {
@@ -1595,6 +1596,7 @@ export class EnrollmentService {
           client, context.tenantId, sk, Update.UpdateExpression, Update.ExpressionAttributeValues, Update.ConditionExpression, Update.ExpressionAttributeNames,
         );
         closed++;
+        if (!enrollment.promotionDecision) undecided++;
 
         // Audit trail (fire-and-forget per record)
         this.appendAuditEntry(
@@ -1611,6 +1613,8 @@ export class EnrollmentService {
     this.logger.log(
       `Year-end closure: school=${schoolId}, year=${academicYearId}, closed=${closed}, already=${alreadyClosed}, errors=${errors}`,
     );
+    // Promote, then close: a closed association takes no promotion decision, so the operator should know how many closed undecided.
+    if (undecided > 0) this.logger.warn(`Year-end closure: ${undecided} of ${closed} closed associations had no promotion decision`);
     return { closed, alreadyClosed, errors };
   }
 

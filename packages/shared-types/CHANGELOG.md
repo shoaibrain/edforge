@@ -10,6 +10,12 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 Academics Core Wave 1 (ACADEMICS_CORE_WAVE_1, #1279). One release for every Academics Core sprint; 0.106.0–0.118.0 were prepared per sprint and never published, so they ship together here. Consumers on `^0.105.x` must bump: a caret on 0.x does not cross minors.
 
+### Wave 1 QA follow-up (ACAD-QA-1, promote then close)
+
+#### Added
+- `promotionEvaluationResponseSchema.endedEnrollments` (optional): cohort associations that have already ended (exited, or graduated by the year-end close), each with `enrollmentId`, `studentId`, optional `studentName`, `status` and `reason`. They are no longer evaluated or offered a decision, because the commit refuses every decision on them; promote, then close the year.
+- `promotionCommitResponseSchema.chunksSucceeded` is documented as the chunks whose every decision committed (no shape change).
+
 ### S1 (1.B12 policy maths, 1.B09–1.B11 attendance contracts)
 
 #### Added (Academics Core S1, ACAD-1.B12)

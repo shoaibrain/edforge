@@ -55,6 +55,7 @@ import {
   type PromotionEvaluationOutput,
 } from './promotion-evaluator.service';
 import { AttendanceService } from '../attendance/attendance.service';
+import { promotionRefusal } from './promotion-refusal';
 import type {
   PromotionEvaluationRequestDto,
   PromotionEvaluationResponseDto,
@@ -149,9 +150,26 @@ export class PromotionBatchService {
       );
     }
 
+    // An ended association takes no decision (the commit refuses it), so it is
+    // listed with the reason instead of being offered one.
+    const endedEnrollments: NonNullable<PromotionEvaluationResponseDto['endedEnrollments']> = [];
+    const open: Enrollment[] = [];
+    for (const enrollment of cohort) {
+      const reason = promotionRefusal(enrollment);
+      if (reason) {
+        endedEnrollments.push({
+          enrollmentId: enrollment.enrollmentId,
+          studentId: enrollment.studentId,
+          ...(enrollment.studentName && { studentName: enrollment.studentName }),
+          status: enrollment.status,
+          reason,
+        });
+      } else open.push(enrollment);
+    }
+
     // 4. Per-enrollment: gather ResultCards + attendance% + evaluate.
     const results: PromotionEvaluationOutput[] = [];
-    for (const enrollment of cohort) {
+    for (const enrollment of open) {
       const resultCards = await this.fetchTerminalResultCards(
         client,
         context.tenantId,
@@ -230,6 +248,7 @@ export class PromotionBatchService {
       evaluatedCount: results.length,
       results,
       ...(missingEnrollmentIds.length > 0 && { missingEnrollmentIds }),
+      ...(endedEnrollments.length > 0 && { endedEnrollments }),
     };
   }
 

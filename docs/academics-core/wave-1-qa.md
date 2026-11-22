@@ -131,6 +131,27 @@ Every fix to Wave 1, and every Wave 2 ticket, is checked against these rules bef
 6. **Every write is audited in the same transaction (ADR-07), idempotent on retry, and covered by a DynamoDB Local spec**, including the concurrent case whenever two staff can act on the same row.
 7. **Scale.** No unbounded fan-out per request: reads are paged, transactions stay within 100 items, and counts come from keyed rows or paged reads. School-first labels stay the truth; canonical Ed-Fi descriptors are projected only at reporting.
 
+## Promotion and the year-end close
+
+**The order is promote, then close.** The close graduates every `enrolled` association in the year with the descriptor `End of school year`, and an association that has ended takes no promotion decision. The close does not refuse when some associations have no decision; it logs one line with the count (`Year-end closure: <n> of <closed> closed associations had no promotion decision`).
+
+The preview (`promote-from`) lists ended associations in `endedEnrollments`, each with the commit's reason, and evaluates only the rest. The commit decides each row from its status, read consistently by key:
+
+| Status before | Decision | Result | Operator sees |
+|---|---|---|---|
+| `enrolled`, `active` | `promoted`, `conditional`, `retained` | Allowed. The decision is written under the status and version guard. `promoted` and `conditional` open the next-year `provisional` association. | — |
+| `enrolled`, `active` | `graduated`, `withdrawn`, `transferred_out` | Allowed. The shared exit transition, with its audit row. `withdrawn` and `transferred_out` also end the student's classrooms; `graduated` leaves them, as the close does. | — |
+| `pending`, `suspended`, `provisional` | any | Allowed, as on main. The same writes as above. | — |
+| no status (a row written before statuses were stored) | any | Allowed, as on main. The guard is that the row still has no status. | — |
+| `graduated` by the year-end close | any | Refused per row. Nothing is written. | `the enrollment has already ended (graduated); promote before closing the year` |
+| `graduated` (by promotion), `withdrawn`, `transferred`, `expelled`, `completed` | any | Refused per row. Nothing is written. | `the enrollment has already ended (<status>); a promotion decision needs an enrollment that has not ended` |
+| an allowed row that changed after it was read, or already has a decision | any | Refused per row at the write; the other rows in the chunk commit on the retry. | `the enrollment changed meanwhile or already has a decision; reload and retry` |
+| an allowed row whose student already has a next-year association | `promoted`, `conditional` | Refused per row at the write. The decision is not written. | `the student already has an enrollment in the target year; retrying will not help` |
+
+`completed` is a terminal status that nothing writes to an enrollment today; it is treated as ended. Main accepted a non-exit decision on it.
+
+`chunksSucceeded` counts the chunks whose every decision committed. A chunk with a refused row is not counted; its committed rows are in `committedCount` and its refused rows in `failures`.
+
 ## Dry runs and repairs (deployer step 1)
 
 The standards migration takes `schoolId` as a **query** parameter. Its body takes only `confirm` and `detail`:

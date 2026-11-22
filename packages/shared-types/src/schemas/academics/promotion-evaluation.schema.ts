@@ -94,6 +94,18 @@ export const promotionEvaluationResponseSchema = z.object({
   /** Requested `enrollmentIds` that are not in the (fromAyId, gradeLevel) cohort. */
   missingEnrollmentIds: z.array(z.string()).optional(),
   /**
+   * Cohort associations that have already ended (exited, or graduated by the
+   * year-end close). The commit refuses every decision on them, so they are
+   * not evaluated and not counted in `evaluatedCount`; `reason` names the cause.
+   */
+  endedEnrollments: z.array(z.object({
+    enrollmentId: z.string(),
+    studentId: z.string(),
+    studentName: z.string().optional(),
+    status: z.string(),
+    reason: z.string(),
+  })).optional(),
+  /**
    * Cursor for fetching the next page when cohort exceeds the defensive
    * 500-row cap. V1 PABSON sections rarely exceed ~40; cursor is for
    * future-proofing.
@@ -178,6 +190,7 @@ export const promotionCommitResponseSchema = z.object({
   schoolId: z.string().uuid(),
   committedCount: z.number().int().min(0),
   chunksTotal: z.number().int().min(0),
+  /** Chunks whose every decision committed; a chunk with any refused decision is not counted (its committed rows are in `committedCount`). */
   chunksSucceeded: z.number().int().min(0),
   failures: z.array(promotionCommitFailureSchema).optional(),
 });
