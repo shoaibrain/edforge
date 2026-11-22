@@ -20,7 +20,7 @@
 import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
-import { courseBody, emisSchoolCodeFor, staffBody } from './lib/academics-contracts';
+import { courseBody, emisSchoolCodeFor, schoolGrade, schoolGradesFor, staffBody, studentBody } from './lib/academics-contracts';
 
 // ============================================
 // CONFIGURATION - Edit these values
@@ -64,6 +64,8 @@ interface TestContext {
   // Prerequisites (created in setup, cleaned up at end)
   schoolId?: string;
   schoolCode?: string;
+  /** The school's own grade codes; students and courses use these. */
+  enabledGradeLevels?: string[];
   academicYearId?: string;
   staffId?: string;
   staffId2?: string;
@@ -157,7 +159,8 @@ const generateSchoolCode = () => `SP1${Date.now().toString().slice(-5)}`;
 const generateCourseCode = () => `CRS-${random4()}`;
 const generateStaffUniqueId = () => `STF-SP1-${Date.now()}-${random4()}`;
 const generateEmail = (prefix: string) => `${prefix}-${Date.now()}@sp1-smoke.local`;
-const generateStudentNumber = () => `STU-SP1-${Date.now()}-${random4()}`;
+/** At most 20 characters (`studentNumber` in createStudentSchema). */
+const generateStudentNumber = () => `S-${Date.now().toString().slice(-8)}-${random4()}`;
 
 function getAcademicYearDates() {
   const now = new Date();
@@ -327,6 +330,7 @@ class SP1SmokeTestRunner {
     if (this.assertStatus(res1, [200, 201], '0.1 Create test school') && res1.data) {
       this.ctx.schoolId = res1.data.schoolId;
       this.ctx.schoolCode = schoolCode;
+      this.ctx.enabledGradeLevels = res1.data.enabledGradeLevels as string[] | undefined;
     }
 
     if (!this.ctx.schoolId) {
@@ -371,34 +375,44 @@ class SP1SmokeTestRunner {
       this.ctx.staffId2 = res4.data.staffId;
     }
 
-    // 0.5 Create student 1
-    const res5 = await this.client.post<StudentResponse>('/academics/students', {
-      firstName: 'SP1Student',
-      lastName: 'One',
-      studentNumber: generateStudentNumber(),
-      dateOfBirth: '2008-03-15',
-      gender: 'male',
-      schoolId: this.ctx.schoolId,
-      gradeLevel: '10',
-      enrollmentDate: '2024-08-15',
-    });
-    if (this.assertStatus(res5, [200, 201], '0.5 Create student 1') && res5.data) {
-      this.ctx.studentId = res5.data.studentId;
+    // 0.5 Create student 1, in the school's own code for grade 10
+    if (!this.ctx.enabledGradeLevels?.length) {
+      const school = await this.client.get<SchoolResponse>(`/schools/${this.ctx.schoolId}`);
+      this.ctx.enabledGradeLevels = school.data?.enabledGradeLevels as string[] | undefined;
     }
+    let studentGrade: string | undefined;
+    try {
+      studentGrade = schoolGradesFor(this.ctx.enabledGradeLevels ?? [], ['10'])[0] ?? schoolGrade(this.ctx.enabledGradeLevels);
+    } catch (e) {
+      const error = `No grade for the student: ${(e as Error).message}`;
+      this.record('0.5 Create student 1', 'FAIL', 0, { error });
+      this.record('0.6 Create student 2', 'FAIL', 0, { error });
+    }
+    if (studentGrade) {
+      const res5 = await this.client.post<StudentResponse>('/academics/students', studentBody({
+        schoolId: this.ctx.schoolId,
+        grade: studentGrade,
+        firstName: 'SP1Student',
+        lastName: 'One',
+        dateOfBirth: '2008-03-15',
+        gender: 'male',
+      }, { studentNumber: generateStudentNumber(), enrollmentDate: yearDates.startDate }));
+      if (this.assertStatus(res5, [200, 201], '0.5 Create student 1') && res5.data) {
+        this.ctx.studentId = res5.data.studentId;
+      }
 
-    // 0.6 Create student 2
-    const res6 = await this.client.post<StudentResponse>('/academics/students', {
-      firstName: 'SP1Student',
-      lastName: 'Two',
-      studentNumber: generateStudentNumber(),
-      dateOfBirth: '2008-07-22',
-      gender: 'female',
-      schoolId: this.ctx.schoolId,
-      gradeLevel: '10',
-      enrollmentDate: '2024-08-15',
-    });
-    if (this.assertStatus(res6, [200, 201], '0.6 Create student 2') && res6.data) {
-      this.ctx.studentId2 = res6.data.studentId;
+      // 0.6 Create student 2
+      const res6 = await this.client.post<StudentResponse>('/academics/students', studentBody({
+        schoolId: this.ctx.schoolId,
+        grade: studentGrade,
+        firstName: 'SP1Student',
+        lastName: 'Two',
+        dateOfBirth: '2008-07-22',
+        gender: 'female',
+      }, { studentNumber: generateStudentNumber(), enrollmentDate: yearDates.startDate }));
+      if (this.assertStatus(res6, [200, 201], '0.6 Create student 2') && res6.data) {
+        this.ctx.studentId2 = res6.data.studentId;
+      }
     }
 
     console.log(`\n  Context: schoolId=${this.ctx.schoolId}, yearId=${this.ctx.academicYearId}`);
