@@ -29,6 +29,7 @@
     "pilot-result-card-publish.ts",
     "nepal-school-e2e.ts",
     "identity-service-flow.ts",
-    "parent-portal-smoke.ts"
+    "parent-portal-smoke.ts",
+    "a1-suite-bodies.spec.ts"
   ]
 }

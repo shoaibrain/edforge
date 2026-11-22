@@ -22,12 +22,17 @@ import {
   createBellScheduleSchema,
   createCalendarSchema,
   createCourseSchema,
+  createEducationServiceCenterSchema,
   createExamCourseSchema,
   createExamSchema,
+  createGradingPeriodSchema,
   createGradingPolicySchema,
+  createLocalEducationAgencySchema,
   createSectionAttendanceSchema,
   createSectionSchema,
   createSiblingDismissalSchema,
+  createStaffSchema,
+  createStateEducationAgencySchema,
   examStatusTransitionSchema,
   gregorianToBs,
   iemisSchoolCodeSchema,
@@ -48,6 +53,7 @@ import {
   withdrawStudentSchema,
   type RoundingRule,
 } from '@aibrains/shared-types';
+import type { z } from 'zod';
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -193,7 +199,11 @@ export const qaLabel = (runId: string) => `W1QA-${runId}`;
 // Academics bodies
 // ---------------------------------------------------------------------------
 
-export function courseBody(a: { schoolId: string; runId: string; grade: string; suffix?: string; academicYearId?: string }) {
+/** `overrides` lets the older suites keep their own codes, names and grades while the body still meets the schema. */
+export function courseBody(
+  a: { schoolId: string; runId: string; grade: string; suffix?: string; academicYearId?: string },
+  overrides: Partial<z.input<typeof createCourseSchema>> = {},
+) {
   return createCourseSchema.parse({
     courseCode: `W1Q${a.runId}${a.suffix ?? ''}`.slice(0, 20),
     courseName: `${qaLabel(a.runId)} course${a.suffix ? ` ${a.suffix}` : ''}`,
@@ -204,6 +214,7 @@ export function courseBody(a: { schoolId: string; runId: string; grade: string; 
     courseType: 'required',
     typicalDuration: 'year',
     ...(a.academicYearId && { academicYearId: a.academicYearId }),
+    ...overrides,
   });
 }
 
@@ -460,6 +471,41 @@ export const bellScheduleBody = (name: string, effectiveDate: string) => createB
   isDefault: false,
   classPeriods: [{ classPeriodName: 'Period 1', periodNumber: 1, startTime: '10:00', endTime: '10:45', durationMinutes: 45 }],
 });
+
+/**
+ * `POST /staff` and `POST /schools/:schoolId/staff` both validate the full
+ * create schema, so the school route also needs `primarySchoolId` in the body
+ * (the controller then overrides it with the path).
+ */
+export function staffBody(
+  a: Omit<z.input<typeof createStaffSchema>, 'primarySchoolId' | 'role' | 'hireDate'>
+    & { schoolId: string; role?: z.input<typeof createStaffSchema>['role']; hireDate?: string },
+) {
+  const { schoolId, role = 'teacher', hireDate = new Date().toISOString().slice(0, 10), ...rest } = a;
+  return createStaffSchema.parse({ ...rest, primarySchoolId: schoolId, role, hireDate });
+}
+
+export const gradingPeriodBody = (a: { name: string; termType: z.input<typeof createGradingPeriodSchema>['termType']; sequence: number; startDate: string; endDate: string }) =>
+  createGradingPeriodSchema.parse(a);
+
+const edOrgCategory = (name: string) => [{ educationOrganizationCategoryDescriptor: `uri://ed-fi.org/EducationOrganizationCategoryDescriptor#${name}` }];
+
+/** The tenant's one SEA (`PUT /education-organizations/sea` creates it, then updates it). */
+export const seaBody = (a: { stateEducationAgencyId: number; nameOfInstitution: string; webSite?: string }) =>
+  createStateEducationAgencySchema.parse({ ...a, operationalStatusDescriptor: 'Active', categories: edOrgCategory('State Education Agency') });
+
+/** An ESC under the SEA (`stateEducationAgencyId` is the SEA's internal `id`). */
+export const escBody = (a: { educationServiceCenterId: number; nameOfInstitution: string; stateEducationAgencyId: string }) =>
+  createEducationServiceCenterSchema.parse({ ...a, operationalStatusDescriptor: 'Active', categories: edOrgCategory('Education Service Center') });
+
+/** An LEA under the SEA and served by the ESC (both internal `id`s, which identity checks exist). */
+export const leaBody = (a: {
+  localEducationAgencyId: number;
+  nameOfInstitution: string;
+  leaCategoryDescriptor: z.input<typeof createLocalEducationAgencySchema>['leaCategoryDescriptor'];
+  stateEducationAgencyId: string;
+  educationServiceCenterId: string;
+}) => createLocalEducationAgencySchema.parse({ ...a, operationalStatusDescriptor: 'Active', categories: edOrgCategory('Local Education Agency') });
 
 /** `PATCH /users/:id/global-role` takes `{ globalRole }` (the field was `newRole` before). */
 export const globalRoleBody = (globalRole: 'TenantAdmin' | 'TenantUser') => changeGlobalRoleSchema.parse({ globalRole });
