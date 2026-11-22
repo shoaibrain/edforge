@@ -21,6 +21,9 @@ import { DataScopeService } from '../../microservices/academics/src/common/servi
 import { AttendanceController } from '../../microservices/academics/src/attendance/attendance.controller';
 import { AttendanceService } from '../../microservices/academics/src/attendance/attendance.service';
 import { AttendancePolicyResolverService } from '../../microservices/academics/src/attendance/attendance-policy-resolver.service';
+import { SchoolCalendarService } from '../../microservices/academics/src/common/services/school-calendar.service';
+import { MonthlyReportService } from '../../microservices/academics/src/attendance/monthly-report.service';
+import { AcademicAuditService } from '../../microservices/academics/src/common/services/academic-audit.service';
 import { createCoreTable, deleteCoreTable, documentClient, localDynamoDB, uniqueTableName } from './core/tables';
 
 describe('school attendance write bodies (DynamoDB Local, ACAD-1.B07 review)', () => {
@@ -61,6 +64,9 @@ describe('school attendance write bodies (DynamoDB Local, ACAD-1.B07 review)', (
         { provide: IdentityClientService, useValue: { getCalendarDate: async () => null } },
         { provide: DataScopeService, useValue: { resolveScope: async () => ({}), isStudentInScope: () => true } },
         { provide: AttendancePolicyResolverService, useValue: {} },
+        { provide: SchoolCalendarService, useValue: {} },
+        { provide: MonthlyReportService, useValue: {} },
+        { provide: AcademicAuditService, useFactory: () => new AcademicAuditService(ddb) },
       ],
     }).overrideGuard(JwtAuthGuard).useValue({ canActivate: () => true })
       .overrideGuard(PermissionGuard).useValue({ canActivate: () => true }).compile();
