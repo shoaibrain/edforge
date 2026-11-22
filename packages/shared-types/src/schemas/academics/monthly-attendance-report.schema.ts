@@ -49,7 +49,7 @@ export const monthlyAttendanceReportResponseSchema = z.object({
   schoolDays: z.number().int().min(0),
   /** Instructional days on which some classroom due to register has no record. */
   missingClassroomDays: z.array(z.object({ date: z.string(), sectionIds: z.array(z.string()) })),
-  /** Associations marked as test records, left out of the rows (ACAD-5.B07). */
+  /** Students whose association in the month is marked as a test record, left out of the rows (ACAD-5.B07). */
   excludedTestRecords: z.number().int().min(0),
   /** Rows whose `reportingId` is blank. */
   reportingIdMissingCount: z.number().int().min(0),
