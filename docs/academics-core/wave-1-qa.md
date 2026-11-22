@@ -155,5 +155,6 @@ Phase B uses the per-tenant override described in [wave-1-flags.md](wave-1-flags
 2. **Global `warn`** for at least 1 school day, with the tenant key still `on`. Watch the flag's metric and logs. For a feature switch (no warn column), `warn` is the same as `off` and produces no signal; it is still a harmless step.
 3. **Global `on`.** Honour the holds in wave-1-flags.md (A: `acadExitReasonCatalog` stays at `warn`; B: `acadTestRecords` stays `off`) until their condition is met.
 4. **Remove the tenant key.** With the global value now `on`, this changes nothing for the test tenant.
+   - **Exception: the two held flags.** `acadExitReasonCatalog` (global at most `warn`) and `acadTestRecords` (global `off`) do not reach a global `on` in this wave. Removing their tenant key returns the test tenant to the lower global value. Both are safe to turn off after on (see the flag table), so the removal is safe, but it is a real change for the test tenant.
 
 Never leave a tenant key at `off` or `warn` under a higher global value, and remove every tenant key before any rollback to older code. The evidence for a step names the flag, the step and the result, never the tenant id.

@@ -31,11 +31,15 @@ Any flag in the table can be set for one tenant before it is set for all of them
 The parameter is one JSON map, so every flip reads the whole map, changes it, and writes it back. Write it as compact JSON (`jq -c`): a Standard-tier parameter holds at most 4 KB, and tenant keys are meant to be short-lived. Keep tenant ids out of commits, PRs, issues and deploy evidence.
 
 ```bash
-aws ssm get-parameter --name /edforge/core-flags/academics --query Parameter.Value --output text \
-  | jq -c '. + {"acadRollNumbers@tenant:<test-tenant-id>": "on"}' > /tmp/edforge-deploys/flags-academics.json
-aws ssm put-parameter --name /edforge/core-flags/academics --type String --overwrite \
-  --value "$(cat /tmp/edforge-deploys/flags-academics.json)"
-# For example: {"acadStrictDtos":"off","acadRollNumbers":"off","acadRollNumbers@tenant:<test-tenant-id>":"on"}
+set -euo pipefail
+umask 077
+WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
+aws ssm get-parameter --name /edforge/core-flags/academics --query Parameter.Value --output text > "$WORK/before.json"
+jq -c '. + {"acadRollNumbers@tenant:<test-tenant-id>": "on"}' "$WORK/before.json" > "$WORK/after.json"
+test "$(wc -c < "$WORK/after.json")" -lt 4096
+aws ssm put-parameter --name /edforge/core-flags/academics --type String --overwrite --value "$(cat "$WORK/after.json")"
+aws ssm get-parameter --name /edforge/core-flags/academics --query Parameter.Value --output text | jq -e '."acadRollNumbers@tenant:<test-tenant-id>" == "on"' > /dev/null
+# The map after the write, for example: {"acadStrictDtos":"off","acadRollNumbers":"off","acadRollNumbers@tenant:<test-tenant-id>":"on"}
 ```
 
 - Each function instance caches the map for 60 s, so a write, a change or a removal takes up to 60 s. Wait at least 60 s before checking.
