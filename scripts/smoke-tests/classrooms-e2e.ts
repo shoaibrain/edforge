@@ -17,15 +17,18 @@
  *   export SECTION_ID="<uuid>"
  *   npx ts-node scripts/smoke-tests/classrooms-e2e.ts
  *
- *   Optional:
- *     export API_BASE_URL="http://localhost:3011"   # default
+ *   export API_BASE_URL="<api gateway invoke url>"   # or http://localhost:3011 locally
  */
 
 // ============================================
 // CONFIGURATION
 // ============================================
 
-const API_BASE_URL = process.env.API_BASE_URL || 'http://localhost:3011';
+const API_BASE_URL = process.env.API_BASE_URL ?? '';
+if (!API_BASE_URL) {
+  console.error('API_BASE_URL is not set: the API Gateway invoke URL, or http://localhost:3011 for a local service (never commit it).');
+  process.exit(2);
+}
 const AUTH_TOKEN = process.env.AUTH_TOKEN || 'PASTE_YOUR_JWT_HERE';
 const SCHOOL_ID = process.env.SCHOOL_ID || '';
 const SECTION_ID = process.env.SECTION_ID || '';
@@ -76,12 +79,15 @@ async function api(
     init.body = JSON.stringify(body);
   }
   const res = await fetch(url, init);
-  let data: any;
-  const contentType = res.headers.get('content-type') || '';
-  if (contentType.includes('application/json')) {
-    data = await res.json();
-  } else {
-    data = await res.text();
+  // A 204 (reorder, delete) has no body even when the response names a JSON content type.
+  const text = await res.text();
+  let data: any = text || undefined;
+  if (text && (res.headers.get('content-type') || '').includes('application/json')) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
   }
   return { status: res.status, data };
 }

@@ -69,7 +69,7 @@
  *
  *   # Optional:
  *   export PILOT_ID=dev-pabson-primary
- *   export API_BASE_URL=https://w5ulch7iyf...
+ *   export API_BASE_URL=<api gateway invoke url>  # required, never committed
  *   export POLL_TIMEOUT_MS=60000                 # default 60s
  *   export POLL_INTERVAL_MS=3000                 # default 3s
  *
@@ -81,7 +81,7 @@
  *   ACADEMIC_YEAR_ID       required — active AY UUID for the school
  *   TERM_ID                required — active Term UUID within the AY
  *   PILOT_ID               optional — informational pilot identifier (default 'dev-pabson-primary')
- *   API_BASE_URL           optional — prod API GW base
+ *   API_BASE_URL           required — the API Gateway invoke URL
  *   POLL_TIMEOUT_MS        optional — C7 polling window (default 60000)
  *   POLL_INTERVAL_MS       optional — C7 polling interval (default 3000)
  *
@@ -94,6 +94,7 @@
 
 import axios, { AxiosInstance } from 'axios';
 import { randomUUID } from 'crypto';
+import { examCourseFixture } from './lib/exam-fixtures';
 
 // ============================================================================
 // Configuration
@@ -105,12 +106,15 @@ const SCHOOL_ID = process.env.SCHOOL_ID ?? '';
 const ACADEMIC_YEAR_ID = process.env.ACADEMIC_YEAR_ID ?? '';
 const TERM_ID = process.env.TERM_ID ?? '';
 const PILOT_ID = process.env.PILOT_ID ?? 'dev-pabson-primary';
-const BASE_URL =
-  process.env.API_BASE_URL ??
-  'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE_URL = process.env.API_BASE_URL ?? '';
+if (!BASE_URL) {
+  console.error('API_BASE_URL is not set. Export the API Gateway invoke URL of the environment under test (never commit it).');
+  process.exit(2);
+}
 const POLL_TIMEOUT_MS = parseInt(process.env.POLL_TIMEOUT_MS ?? '60000', 10);
 const POLL_INTERVAL_MS = parseInt(process.env.POLL_INTERVAL_MS ?? '3000', 10);
 
+const SYNTHETIC_RUN_LABEL = randomUUID().slice(0, 6).toUpperCase();
 const SYNTHETIC_EXAM_NAME = `A.4 Smoke - ${PILOT_ID} - ${new Date().toISOString().slice(0, 19)}`;
 
 // ============================================================================
@@ -180,31 +184,13 @@ async function main() {
   // ──────────────────────────────────────────────────────────
   console.log('--- Pre-flight: fetch existing courses + enrollments ---');
 
-  const coursesResp = await client.get(
-    `/academics/courses?schoolId=${SCHOOL_ID}&limit=10`,
-  );
-  if (
-    coursesResp.status !== 200 ||
-    !Array.isArray(coursesResp.data?.items) ||
-    coursesResp.data.items.length < 2
-  ) {
-    console.error(
-      `✗ pre-flight: expected ≥2 courses in school ${SCHOOL_ID}; got ${coursesResp.data?.items?.length ?? 0}`,
-    );
-    process.exit(2);
-  }
-  const courseIds = coursesResp.data.items
-    .slice(0, 2)
-    .map((c: { courseId: string }) => c.courseId);
-  console.log(`  found ${coursesResp.data.items.length} courses; using first 2: ${courseIds.join(', ')}`);
-
   // Real enrollments (Phase 4 §8 #1 decision: NOT synthetic UUIDs).
   // Lambda processes ALL enrollments for the school+AY when generating
   // ResultCards. If we use synthetic UUIDs in ExamScores, the cards
   // generated for REAL enrollments would all be NG (no scores match).
   // Real enrollmentIds let Stage 4 assertions check real totals/grades.
   const enrollmentsResp = await client.get(
-    `/academics/schools/${SCHOOL_ID}/years/${ACADEMIC_YEAR_ID}/enrollments?status=enrolled&limit=10`,
+    `/academics/schools/${SCHOOL_ID}/years/${ACADEMIC_YEAR_ID}/enrollments?status=enrolled&limit=50`,
   );
   if (
     enrollmentsResp.status !== 200 ||
@@ -219,12 +205,28 @@ async function main() {
     );
     process.exit(2);
   }
-  const enrollments = enrollmentsResp.data.items
+  // The exam names one grade (ELS.1) and the result batch writes cards only for
+  // enrollments at the exam's grades (ELS.3): take the grade with the most
+  // enrollments and up to five of its students.
+  type Row = { enrollmentId: string; studentId: string; gradeLevel?: string };
+  const rows: Row[] = enrollmentsResp.data.items.filter((e: Row) => !!e.gradeLevel);
+  const byGrade = new Map<string, Row[]>();
+  for (const e of rows) byGrade.set(e.gradeLevel!, [...(byGrade.get(e.gradeLevel!) ?? []), e]);
+  const [examGrade, gradeRows] = [...byGrade.entries()].sort((a, b) => b[1].length - a[1].length)[0] ?? ['', []];
+  if (gradeRows.length < 2) {
+    console.error('✗ pre-flight: expected ≥2 active enrollments at one grade');
+    process.exit(2);
+  }
+  const enrollments = gradeRows
     .slice(0, 5)
-    .map((e: { enrollmentId: string; studentId: string }) => ({
+    .map((e) => ({
       enrollmentId: e.enrollmentId,
       studentId: e.studentId,
     }));
+  const fixture = await examCourseFixture(client, SCHOOL_ID, 2, SYNTHETIC_RUN_LABEL, [examGrade]);
+  const courseIds = fixture.courseIds;
+  runCourseIds.push(...fixture.createdCourseIds);
+  console.log(`  exam grades ${fixture.gradeLevels.join(', ')}; ${courseIds.length} courses teaching them (${fixture.createdCourseIds.length} created for this run)`);
   console.log(
     `  found ${enrollmentsResp.data.items.length} active enrollments; using first ${enrollments.length}: ${enrollments.map((e: { enrollmentId: string }) => e.enrollmentId).join(', ')}`,
   );
@@ -238,6 +240,7 @@ async function main() {
     academicYearId: ACADEMIC_YEAR_ID,
     termId: TERM_ID,
     examType: 'final', // forces isTerminalExam=true in Lambda (V1 heuristic)
+    gradeLevels: fixture.gradeLevels,
     startDate: '2026-06-01',
     endDate: '2026-06-15',
     description: 'A.4.7 parametric smoke - safe to delete',
@@ -414,7 +417,7 @@ async function main() {
     console.log('');
     console.log('3. Did anything DLQ?');
     console.log('   AWS_PROFILE=prod aws sqs get-queue-attributes \\');
-    console.log('     --queue-url https://sqs.ap-south-1.amazonaws.com/257526644020/edforge-result-batch-dlq-basic \\');
+    console.log('     --queue-url <the edforge-result-batch-dlq-basic queue url> \\');
     console.log('     --attribute-names ApproximateNumberOfMessages --region ap-south-1');
     console.log('');
     console.log('Aborting before C8+ (no cards to verify). Cleanup still attempted.');
@@ -599,11 +602,18 @@ async function main() {
   }
 }
 
+/** Courses this run created because the school had none teaching the exam's grade. */
+const runCourseIds: string[] = [];
+
 async function cleanup(client: AxiosInstance, examId: string | undefined): Promise<void> {
   if (!examId) return;
   console.log('--- Cleanup: soft-delete synthetic Exam ---');
   const r = await client.delete(`/academics/exams/${examId}?schoolId=${SCHOOL_ID}`);
   console.log(`  DELETE /academics/exams/${examId} → ${r.status}`);
+  for (const courseId of runCourseIds) {
+    const d = await client.delete(`/academics/courses/${courseId}?schoolId=${SCHOOL_ID}`);
+    console.log(`  DELETE the run's course → ${d.status}`);
+  }
 }
 
 main().catch((e: unknown) => {

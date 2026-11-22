@@ -45,19 +45,24 @@
  *
  * Usage:
  *   ID_TOKEN=<jwt> npx ts-node scripts/smoke-tests/academics-sp3-sp4-flow.ts
- *   ID_TOKEN=<jwt> API_BASE_URL=https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod npx ts-node scripts/smoke-tests/academics-sp3-sp4-flow.ts
+ *   ID_TOKEN=<jwt> API_BASE_URL=<api gateway invoke url> npx ts-node scripts/smoke-tests/academics-sp3-sp4-flow.ts
  */
 
 import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
+import { emisSchoolCodeFor } from './lib/academics-contracts';
 
 // ─────────────────────────────────────────
 // CONFIGURATION
 // ─────────────────────────────────────────
 
 const ID_TOKEN = process.env.ID_TOKEN || ''; // export ID_TOKEN=<Cognito ID token>; never paste a token into this file;
-const BASE_URL = process.env.API_BASE_URL || 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE_URL = process.env.API_BASE_URL ?? '';
+if (!BASE_URL) {
+  console.error('API_BASE_URL is not set. Export the API Gateway invoke URL of the environment under test (never commit it).');
+  process.exit(2);
+}
 const LOG_LEVEL = process.env.LOG_LEVEL || 'debug';
 const PROPAGATION_WAIT_MS = 3000;
 
@@ -265,6 +270,7 @@ class EdForgeSimulation {
     const r1 = await this.api.post<SchoolResponse>('/schools', {
       schoolCode,
       name: `Westfield High School`,
+      emisSchoolCode: emisSchoolCodeFor(),
       schoolType: 'high',
       gradeRange: { start: '9', end: '12' },
       timezone: 'America/New_York',
@@ -932,12 +938,13 @@ class EdForgeSimulation {
       policyName: 'Westfield Standard Grading Policy',
       schoolId: this.ctx.schoolId,
       description: 'Standard A–F grading scale with weighted categories for all departments.',
-      gradingScale: [
-        { letterGrade: 'A',  minPercentage: 90,  maxPercentage: 100, gpaPoints: 4.0 },
-        { letterGrade: 'B',  minPercentage: 80,  maxPercentage: 89,  gpaPoints: 3.0 },
-        { letterGrade: 'C',  minPercentage: 70,  maxPercentage: 79,  gpaPoints: 2.0 },
-        { letterGrade: 'D',  minPercentage: 60,  maxPercentage: 69,  gpaPoints: 1.0 },
-        { letterGrade: 'F',  minPercentage: 0,   maxPercentage: 59,  gpaPoints: 0.0 },
+      gpaScale: '4.0',
+      letterGrades: [
+        { letter: 'A',  minPercentage: 90,  maxPercentage: 100, gpaPoints: 4.0, isPassing: true },
+        { letter: 'B',  minPercentage: 80,  maxPercentage: 89,  gpaPoints: 3.0, isPassing: true },
+        { letter: 'C',  minPercentage: 70,  maxPercentage: 79,  gpaPoints: 2.0, isPassing: true },
+        { letter: 'D',  minPercentage: 60,  maxPercentage: 69,  gpaPoints: 1.0, isPassing: true },
+        { letter: 'F',  minPercentage: 0,   maxPercentage: 59,  gpaPoints: 0.0, isPassing: false },
       ],
       categoryWeights: [
         { categoryId: 'tests',        categoryName: 'Tests & Exams',   weight: 40 },
@@ -946,7 +953,8 @@ class EdForgeSimulation {
         { categoryId: 'participation', categoryName: 'Participation',  weight: 10 },
         { categoryId: 'projects',     categoryName: 'Projects',        weight: 10 },
       ],
-      roundingRule: 'standard',
+      roundingRule: 'nearest',
+      minimumPassingGrade: 60,
     });
     if (this.ok('7.1 Create grading policy (A–F, weighted categories)', r, [200, 201]) && r.data) {
       this.ctx.gradingPolicyId = r.data.policyId;
@@ -1412,13 +1420,6 @@ class EdForgeSimulation {
       this.rec('10.9 List schools endpoint reachable', 'PASS', r9.duration);
     }
 
-    // 10.10 Health check
-    const r10 = await this.api.get<unknown>('/academics/health');
-    if (r10.status === 200) {
-      this.rec('10.10 Academics health endpoint', 'PASS', r10.duration);
-    } else {
-      this.rec('10.10 Academics health endpoint', 'SKIP', r10.duration, `Status: ${r10.status}`);
-    }
   }
 
   // ═══════════════════════════════════════

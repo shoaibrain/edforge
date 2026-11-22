@@ -10,13 +10,14 @@
  *        aws cognito-idp initiate-auth --auth-flow USER_PASSWORD_AUTH \
  *          --client-id <TenantAppClientId> --auth-parameters USERNAME=<email>,PASSWORD=<pw> \
  *          --query AuthenticationResult.IdToken --output text
- *   2. Run: ID_TOKEN=<token> [API_BASE_URL=<url>] npx ts-node scripts/smoke-tests/identity-service-flow.ts
+ *   2. Run: ID_TOKEN=<token> API_BASE_URL=<api gateway invoke url> npx ts-node scripts/smoke-tests/identity-service-flow.ts
  *   3. Check console for results and logs/ for detailed output
  */
 
 import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
+import { emisSchoolCodeFor } from './lib/academics-contracts';
 
 // ============================================
 // CONFIGURATION - Edit these values
@@ -24,7 +25,11 @@ import * as path from 'path';
 
 const ID_TOKEN = process.env.ID_TOKEN ?? ''; // export ID_TOKEN=<Cognito ID token>; never paste a token into this file
 
-const BASE_URL = process.env.API_BASE_URL ?? 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE_URL = process.env.API_BASE_URL ?? '';
+if (!BASE_URL) {
+  console.error('API_BASE_URL is not set. Export the API Gateway invoke URL of the environment under test (never commit it).');
+  process.exit(2);
+}
 const LOG_LEVEL = process.env.LOG_LEVEL || 'debug'; // 'debug' for full bodies
 if (!ID_TOKEN) {
   console.error('ID_TOKEN is not set. Mint one for the internal-dev tenant admin (see header) and export it.');
@@ -407,6 +412,7 @@ class SmokeTestRunner {
     const res1 = await this.client.post<SchoolResponse>('/schools', {
       schoolCode,
       name: `Smoke Test School ${Date.now()}`,
+      emisSchoolCode: emisSchoolCodeFor(),
       schoolType: 'high',
       gradeRange: { start: '9', end: '12' },
       timezone: 'America/Chicago',
@@ -421,6 +427,7 @@ class SmokeTestRunner {
     const res2 = await this.client.post<SchoolResponse>('/schools', {
       schoolCode: this.ctx.schoolCode,
       name: 'Duplicate School',
+      emisSchoolCode: emisSchoolCodeFor(),
       schoolType: 'middle',
       gradeRange: { start: '6', end: '8' },
     });
@@ -430,6 +437,7 @@ class SmokeTestRunner {
     const res3 = await this.client.post<SchoolResponse>('/schools', {
       schoolCode: generateSchoolCode(),
       name: 'Invalid Type School',
+      emisSchoolCode: emisSchoolCodeFor(),
       schoolType: 'invalid_type',
       gradeRange: { start: '1', end: '5' },
     });
@@ -554,6 +562,7 @@ class SmokeTestRunner {
     const res17 = await this.client.post<SchoolResponse>('/schools', {
       schoolCode: generateSchoolCode(),
       name: `Second Smoke Test School ${Date.now()}`,
+      emisSchoolCode: emisSchoolCodeFor(),
       schoolType: 'elementary',
       gradeRange: { start: 'K', end: '5' },
     });

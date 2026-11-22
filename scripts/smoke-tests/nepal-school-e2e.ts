@@ -17,15 +17,21 @@
  */
 
 import axios from 'axios';
+import { emisSchoolCodeFor } from './lib/academics-contracts';
 
 // ============================================
 // CONFIGURATION
 // ============================================
 
 const ID_TOKEN = 'PASTE_YOUR_JWT_HERE';
-const IDENTITY_URL = 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
-const ACADEMICS_URL = 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
-const FINANCE_URL = 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE_URL = process.env.API_BASE_URL ?? '';
+if (!BASE_URL) {
+  console.error('API_BASE_URL is not set. Export the API Gateway invoke URL of the environment under test (never commit it).');
+  process.exit(2);
+}
+const IDENTITY_URL = BASE_URL;
+const ACADEMICS_URL = BASE_URL;
+const FINANCE_URL = BASE_URL;
 
 // ============================================
 // HELPERS
@@ -69,9 +75,10 @@ async function run() {
   console.log('\n📍 Step 1: Create Nepal School');
   try {
     const res = await api(IDENTITY_URL, 'post', '/schools', {
-      schoolCode: `NEPAL-E2E-${Date.now()}`,
+      schoolCode: `NPL${Date.now().toString().slice(-7)}`,
       name: 'Nepal Pilot Test School',
-      shortName: 'NPTS',
+      emisSchoolCode: emisSchoolCodeFor(),
+      shortName: `NP${Date.now().toString().slice(-6)}`,
       schoolType: 'k12',
       gradeRange: { start: '1', end: '10' },
       phone: '9841234567',
@@ -140,7 +147,7 @@ async function run() {
     });
 
     if (res.status === 200 || res.status === 201) {
-      academicYearId = res.data.academicYearId || res.data.id;
+      academicYearId = res.data.yearId;
       pass(`Academic year created: ${academicYearId}`);
     } else {
       fail('Create academic year', `Status ${res.status}: ${JSON.stringify(res.data)}`);
@@ -152,7 +159,7 @@ async function run() {
   // ── Step 4: Create fee structure (NPR tuition) ──
   console.log('\n💰 Step 4: Create Fee Structure (NPR Tuition)');
   try {
-    const res = await api(FINANCE_URL, 'post', `/schools/${schoolId}/fee-structures`, {
+    const res = await api(FINANCE_URL, 'post', `/finance/schools/${schoolId}/fee-structures`, {
       name: 'Annual Tuition Fee',
       academicYear: '2082-2083',
       academicYearId: academicYearId,
@@ -238,7 +245,7 @@ async function run() {
   console.log('\n🧹 Cleanup');
   try {
     if (feeStructureId) {
-      await api(FINANCE_URL, 'delete', `/schools/${schoolId}/fee-structures/${feeStructureId}`);
+      await api(FINANCE_URL, 'delete', `/finance/schools/${schoolId}/fee-structures/${feeStructureId}`);
     }
     if (schoolId) {
       await api(IDENTITY_URL, 'delete', `/schools/${schoolId}`);

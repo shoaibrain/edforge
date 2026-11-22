@@ -6,6 +6,7 @@ import {
   calendarBody,
   closeBody,
   courseBody,
+  coursesForExamGrades,
   emisSchoolCodeFor,
   examBody,
   examCourseBody,
@@ -48,6 +49,9 @@ import {
   bulkExamScoreSchema,
 } from '@aibrains/shared-types';
 import { dateInYear } from './lib/wave1-run';
+import { examCourseFixture } from './lib/exam-fixtures';
+import * as fs from 'fs';
+import * as path from 'path';
 
 const SCHOOL = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -212,10 +216,6 @@ describe('the QA harness', () => {
 });
 
 describe('every route the QA scripts call is in the API source spec', () => {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const fs = require('fs') as typeof import('fs');
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const path = require('path') as typeof import('path');
   const spec = JSON.parse(fs.readFileSync(path.join(__dirname, '../../server/lib/tenant-api-prod.json'), 'utf8')) as { paths: Record<string, Record<string, unknown>> };
   const shape = (p: string) => p.replace(/\{[^}]+\}/g, '{}');
   const known = new Map(Object.entries(spec.paths).map(([p, ops]) => [shape(p), new Set(Object.keys(ops).map((m) => m.toUpperCase()))]));
@@ -239,5 +239,26 @@ describe('every route the QA scripts call is in the API source spec', () => {
     expect(used.length).toBeGreaterThan(5);
     const missing = used.filter((c) => !(c.method === '*' ? known.has(c.path) : known.get(c.path)?.has(c.method))).map((c) => `${c.method} ${c.path}`);
     expect(missing).toEqual([]);
+  });
+});
+
+describe('pilot exam fixtures (the A1 exam suites)', () => {
+  it('a course whose codes are a zero-padded copy of the school\'s does not fit the exam', () => {
+    const courses = [{ courseId: 'a', gradeLevels: ['06'] }, { courseId: 'b', gradeLevels: ['6', '7'] }, { courseId: 'c', gradeLevels: ['6'], isActive: false }];
+    expect(coursesForExamGrades(courses, ['6']).map((c) => c.courseId)).toEqual(['b']);
+  });
+
+  it('creates courses with the school\'s own codes when none teaches the exam grade', async () => {
+    const posts: Array<{ path: string; body: any }> = [];
+    const client = {
+      get: async (path: string) => (path.startsWith('/schools/')
+        ? { status: 200, data: { enabledGradeLevels: ['LKG', '6', '7'] } }
+        : { status: 200, data: { items: [{ courseId: 'old', gradeLevels: ['06', '07'] }] } }),
+      post: async (path: string, body: any) => { posts.push({ path, body }); return { status: 201, data: { courseId: `new-${posts.length}` } }; },
+    };
+    const fixture = await examCourseFixture(client as never, SCHOOL, 2, 'AB12CD', ['06']);
+    expect(fixture).toEqual({ gradeLevels: ['6'], courseIds: ['new-1', 'new-2'], createdCourseIds: ['new-1', 'new-2'] });
+    expect(posts.every((p) => p.path === '/academics/courses' && JSON.stringify(p.body.gradeLevels) === '["6"]')).toBe(true);
+    expect(createExamSchema.safeParse(examBody({ schoolId: SCHOOL, academicYearId: YEAR, termId: TERM, examType: 'final', gradeLevels: fixture.gradeLevels, name: 'A.4 smoke', date: '2026-06-01' })).success).toBe(true);
   });
 });

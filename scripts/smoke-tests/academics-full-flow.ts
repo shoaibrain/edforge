@@ -23,13 +23,18 @@
 import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
+import { emisSchoolCodeFor } from './lib/academics-contracts';
 
 // ============================================
 // CONFIGURATION
 // ============================================
 
 const ID_TOKEN = process.env.ID_TOKEN || ''; // export ID_TOKEN=<Cognito ID token>; never paste a token into this file
-const BASE_URL = process.env.API_BASE_URL || 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE_URL = process.env.API_BASE_URL ?? '';
+if (!BASE_URL) {
+  console.error('API_BASE_URL is not set. Export the API Gateway invoke URL of the environment under test (never commit it).');
+  process.exit(2);
+}
 const LOG_LEVEL = 'debug';
 
 // ============================================
@@ -149,7 +154,7 @@ interface GradingPolicyResponse {
   policyId: string;
   schoolId: string;
   policyName: string;
-  gradingScale: Array<{
+  letterGrades: Array<{
     letter: string;
     minPercentage: number;
     maxPercentage: number;
@@ -391,6 +396,7 @@ class FullSmokeTestRunner {
     const res1 = await this.client.post<SchoolResponse>('/schools', {
       schoolCode,
       name: `Full Smoke Test School ${Date.now()}`,
+      emisSchoolCode: emisSchoolCodeFor(),
       schoolType: 'high',
       gradeRange: { start: '9', end: '12' },
       timezone: 'America/Chicago',
@@ -856,11 +862,11 @@ class FullSmokeTestRunner {
     }
 
     const standardGradingScale = [
-      { letter: 'A', minPercentage: 90, maxPercentage: 100, gpaPoints: 4.0 },
-      { letter: 'B', minPercentage: 80, maxPercentage: 89, gpaPoints: 3.0 },
-      { letter: 'C', minPercentage: 70, maxPercentage: 79, gpaPoints: 2.0 },
-      { letter: 'D', minPercentage: 60, maxPercentage: 69, gpaPoints: 1.0 },
-      { letter: 'F', minPercentage: 0, maxPercentage: 59, gpaPoints: 0.0 },
+      { letter: 'A', minPercentage: 90, maxPercentage: 100, gpaPoints: 4.0, isPassing: true },
+      { letter: 'B', minPercentage: 80, maxPercentage: 89, gpaPoints: 3.0, isPassing: true },
+      { letter: 'C', minPercentage: 70, maxPercentage: 79, gpaPoints: 2.0, isPassing: true },
+      { letter: 'D', minPercentage: 60, maxPercentage: 69, gpaPoints: 1.0, isPassing: true },
+      { letter: 'F', minPercentage: 0, maxPercentage: 59, gpaPoints: 0.0, isPassing: false },
     ];
 
     const categoryWeights = [
@@ -874,7 +880,8 @@ class FullSmokeTestRunner {
     const res1 = await this.client.post<GradingPolicyResponse>('/academics/grading-policies', {
       schoolId: this.ctx.schoolId,
       policyName: 'Standard Grading Policy',
-      gradingScale: standardGradingScale,
+      gpaScale: '4.0',
+      letterGrades: standardGradingScale,
       categoryWeights,
       roundingRule: 'nearest',
       minimumPassingGrade: 60,
@@ -889,7 +896,8 @@ class FullSmokeTestRunner {
     const res2 = await this.client.post<GradingPolicyResponse>('/academics/grading-policies', {
       schoolId: this.ctx.schoolId,
       policyName: 'Bad Weights Policy',
-      gradingScale: standardGradingScale,
+      gpaScale: '4.0',
+      letterGrades: standardGradingScale,
       categoryWeights: [
         { categoryId: 'hw', categoryName: 'Homework', weight: 30 },
         { categoryId: 'test', categoryName: 'Tests', weight: 50 },
@@ -904,9 +912,10 @@ class FullSmokeTestRunner {
     const res3 = await this.client.post<GradingPolicyResponse>('/academics/grading-policies', {
       schoolId: this.ctx.schoolId,
       policyName: 'Overlapping Scale Policy',
-      gradingScale: [
-        { letter: 'A', minPercentage: 90, maxPercentage: 100, gpaPoints: 4.0 },
-        { letter: 'B', minPercentage: 85, maxPercentage: 95, gpaPoints: 3.0 }, // Overlaps with A
+      gpaScale: '4.0',
+      letterGrades: [
+        { letter: 'A', minPercentage: 90, maxPercentage: 100, gpaPoints: 4.0, isPassing: true },
+        { letter: 'B', minPercentage: 85, maxPercentage: 95, gpaPoints: 3.0, isPassing: true }, // Overlaps with A
       ],
       categoryWeights: [{ categoryId: 'all', categoryName: 'All', weight: 100 }],
       roundingRule: 'nearest',
@@ -918,8 +927,9 @@ class FullSmokeTestRunner {
     const res4 = await this.client.post<GradingPolicyResponse>('/academics/grading-policies', {
       schoolId: this.ctx.schoolId,
       policyName: 'Bad Range Policy',
-      gradingScale: [
-        { letter: 'A', minPercentage: 100, maxPercentage: 90, gpaPoints: 4.0 }, // min > max
+      gpaScale: '4.0',
+      letterGrades: [
+        { letter: 'A', minPercentage: 100, maxPercentage: 90, gpaPoints: 4.0, isPassing: true }, // min > max
       ],
       categoryWeights: [{ categoryId: 'all', categoryName: 'All', weight: 100 }],
       roundingRule: 'nearest',
@@ -968,7 +978,8 @@ class FullSmokeTestRunner {
     const res9 = await this.client.post<GradingPolicyResponse>('/academics/grading-policies', {
       schoolId: this.ctx.schoolId,
       policyName: 'Honors Grading Policy',
-      gradingScale: standardGradingScale,
+      gpaScale: '4.0',
+      letterGrades: standardGradingScale,
       categoryWeights,
       roundingRule: 'up',
       minimumPassingGrade: 70,
