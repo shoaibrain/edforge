@@ -16,6 +16,7 @@ import { AcademicAuditService } from '../../microservices/academics/src/common/s
 import { DynamoDBClientService } from '../../microservices/academics/src/common/services/dynamodb-client.service';
 import { createSectionEnrollmentEntity, sectionEnrollmentKey } from '../../microservices/academics/src/common/entities/section-enrollment.entity';
 import { EntityKeyBuilder } from '../../microservices/academics/src/common/entities/base.entity';
+import { SECTION_ROLL_NUMBERS_MAX_ITEMS, sectionRollNumbersSchema } from '@aibrains/shared-types';
 import { createCoreTable, deleteCoreTable, documentClient, localDynamoDB, uniqueTableName } from './core/tables';
 
 describe('roll numbers (DynamoDB Local, ACAD-5.B09)', () => {
@@ -136,5 +137,27 @@ describe('roll numbers (DynamoDB Local, ACAD-5.B09)', () => {
     expect((await get(c))!.rollNumber).toBeUndefined();
     await expect(svc.setRollNumbers(sectionId, schoolId, { items: [{ studentId: c, rollNumber: '12' }] }, ctx))
       .rejects.toMatchObject({ response: { code: 'ROLL_NUMBER_TAKEN' } });
+  });
+
+  it('the most rolls one request accepts commit in one transaction with their audit row (ACAD-REVIEW-90)', async () => {
+    setMode('enforce');
+    const big = randomUUID();
+    const students = Array.from({ length: SECTION_ROLL_NUMBERS_MAX_ITEMS }, () => randomUUID());
+    const rows: any[] = [
+      { tenantId, entityKey: EntityKeyBuilder.section(schoolId, big), entityType: 'SECTION', sectionId: big, schoolId, isActive: true, status: 'active', currentEnrollment: students.length, maxEnrollment: 120 },
+      ...students.map((studentId) => createSectionEnrollmentEntity(tenantId, schoolId, big, studentId, { courseId: 'c', academicYearId: year, studentName: 'Student', enrolledBy: 's' })),
+    ];
+    for (let i = 0; i < rows.length; i += 25) {
+      await client.send(new BatchWriteCommand({ RequestItems: { [table]: rows.slice(i, i + 25).map((Item) => ({ PutRequest: { Item: JSON.parse(JSON.stringify(Item)) } })) } }));
+    }
+    const ddb = (svc as any).dynamoDBClient as DynamoDBClientService;
+    const transact = jest.spyOn(ddb, 'transactWrite');
+    const res = await svc.setRollNumbers(big, schoolId, { items: students.map((studentId, i) => ({ studentId, rollNumber: String(i + 1) })) }, ctx);
+    expect(res.updated).toBe(SECTION_ROLL_NUMBERS_MAX_ITEMS);
+    expect(transact.mock.calls[0][1]).toHaveLength(100);
+    transact.mockRestore();
+    const last = (await client.send(new GetCommand({ TableName: table, Key: { tenantId, entityKey: sectionEnrollmentKey(schoolId, big, students[97]) } }))).Item;
+    expect(last!.rollNumber).toBe('98');
+    expect(sectionRollNumbersSchema.safeParse({ items: [...res.items, { studentId: randomUUID(), rollNumber: '99' }] }).success).toBe(false);
   });
 });
