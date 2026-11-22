@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { v4 as uuid } from 'uuid';
-import { flag } from '@app/common-utils';
+import { academicFlagOn } from '@app/common-utils';
 import {
   SHARED_CONTACT_MAX_MEMBERS,
   type LinkSharedContactDto,
@@ -121,7 +121,7 @@ export class SharedContactsService {
   }
 
   private async gate(schoolId: string, context: RequestContext): Promise<void> {
-    if (!['on', 'enforce'].includes((await flag('academics', 'acadSharedContacts')) ?? 'off')) {
+    if (!(await academicFlagOn('acadSharedContacts'))) {
       throw new ConflictException({ code: 'SHARED_CONTACTS_DISABLED', message: 'Shared guardians are not turned on for this tenant', meta: { flag: 'acadSharedContacts' } });
     }
     const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);

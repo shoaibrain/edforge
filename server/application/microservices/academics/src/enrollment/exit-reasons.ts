@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { EXIT_WITHDRAW_TYPE_DESCRIPTOR_CATALOG, resolveDescriptorEntry, type EdFiDescriptorEntry } from '@aibrains/shared-types';
-import { flag, flaggedRefusal } from '@app/common-utils';
+import { flaggedRefusal, academicFlag } from '@app/common-utils';
 
 /** A catalog entry from its URI, its code or one of its aliases. */
 export function exitTypeEntry(input: string | undefined): EdFiDescriptorEntry | null {
@@ -19,7 +19,7 @@ export function exitTypeEntry(input: string | undefined): EdFiDescriptorEntry | 
  * data, so it may appear in the error.
  */
 export async function checkedExitType(route: string, given: string | undefined, fallback: string): Promise<string> {
-  const mode = (await flag('academics', 'acadExitReasonCatalog')) ?? 'off';
+  const mode = await academicFlag('acadExitReasonCatalog');
   const value = given?.trim() || fallback;
   if (mode !== 'warn' && mode !== 'enforce') return value;
   const entry = exitTypeEntry(value);

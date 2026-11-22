@@ -47,7 +47,7 @@ import {
   type GradeSectionCount,
   type ValidateCourseResponseDto,
 } from '@aibrains/shared-types';
-import { decodeKey, flag, flaggedRefusal, queryEveryPage } from '@app/common-utils';
+import { decodeKey, flaggedRefusal, queryEveryPage, academicFlag } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService, SchoolResponse } from '../common/services/identity-client.service';
 import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
@@ -155,7 +155,7 @@ export class CourseRulesService {
    * error, otherwise return the warnings for the response.
    */
   async assertValid(input: Omit<EvaluateInput, 'includeWarnings' | 'codeRuleOnly'>, context: RequestContext): Promise<CourseRuleIssue[]> {
-    const mode = await flag('academics', 'acadCourseRules');
+    const mode = await academicFlag('acadCourseRules');
     const flagged = mode === 'warn' || mode === 'enforce';
     const { errors, warnings } = await this.evaluate({ ...input, includeWarnings: true, codeRuleOnly: !flagged }, context);
     const taken = errors.find((issue) => issue.code === 'COURSE_CODE_TAKEN');

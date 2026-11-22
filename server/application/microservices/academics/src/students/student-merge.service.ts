@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import type { StudentMergeDto, StudentMergeResultDto } from '@aibrains/shared-types';
-import { decodeKey, flag, queryEveryPage, versionConflictOr, versionGuardIfOn, withGuard } from '@app/common-utils';
+import { decodeKey, queryEveryPage, versionConflictOr, versionGuardIfOn, withGuard, academicFlagOn } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
@@ -63,7 +63,7 @@ export class StudentMergeService {
 
   async merge(survivorId: string, dto: StudentMergeDto, context: RequestContext): Promise<StudentMergeResultDto> {
     const { schoolId, duplicateStudentId: duplicateId } = dto;
-    const enabled = ['on', 'enforce'].includes((await flag('academics', 'acadStudentMerge')) ?? 'off');
+    const enabled = await academicFlagOn('acadStudentMerge');
     if (!dto.dryRun && !enabled) {
       throw new ConflictException({ code: 'STUDENT_MERGE_DISABLED', message: 'Merging student records is not turned on for this tenant; a dry run is allowed', meta: { flag: 'acadStudentMerge' } });
     }

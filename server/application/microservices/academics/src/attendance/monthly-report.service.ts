@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { randomUUID } from 'crypto';
-import { decodeKey, flag, queryEveryPage } from '@app/common-utils';
+import { decodeKey, queryEveryPage, academicFlagOn } from '@app/common-utils';
 import {
   getArchetypeDefaults,
   monthlyAttendanceTemplateFor,
@@ -191,7 +191,7 @@ export class MonthlyReportService {
       return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
     })).filter((s) => (s.currentEnrollment ?? 0) > 0 && this.dataScopeService.isSectionInScope(scope, s.sectionId));
     if (sections.length === 0) return [];
-    const policy = ['on', 'enforce'].includes((await flag('academics', 'acadRegisterSections')) ?? 'off');
+    const policy = await academicFlagOn('acadRegisterSections');
     const recorded = await this.sectionsRecorded(client, context, schoolId, days.map((d) => d.date));
     const out: Array<{ date: string; sectionIds: string[] }> = [];
     for (const day of days) {

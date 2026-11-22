@@ -29,7 +29,7 @@ import type { CreateStudentLoginDto, DuplicateCandidateGroupDto, StudentTestReco
 import type { Enrollment } from '../common/entities/enrollment.entity';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
-import { flag, flaggedRefusal, GUARDIAN_PROVISION_SCOPE, recordIamFailure, versionConflictOr, versionGuardIfOn, withGuard, type OutboxItem } from '@app/common-utils';
+import { flag, flaggedRefusal, GUARDIAN_PROVISION_SCOPE, recordIamFailure, versionConflictOr, versionGuardIfOn, withGuard, type OutboxItem, academicFlag, academicFlagOn } from '@app/common-utils';
 import { provisionItems } from './guardian-portal-provisioning';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -455,7 +455,7 @@ export class StudentsService {
    * (default off); unmarking is always allowed so the flag can be rolled back.
    */
   async setTestRecord(studentId: string, dto: StudentTestRecordDto, context: RequestContext): Promise<StudentResponseDto> {
-    if (dto.isTestRecord && !['on', 'enforce'].includes((await flag('academics', 'acadTestRecords')) ?? 'off')) {
+    if (dto.isTestRecord && !(await academicFlagOn('acadTestRecords'))) {
       throw new ConflictException({ code: 'TEST_RECORDS_DISABLED', message: 'Marking test records is not turned on for this tenant (POL-A6)', meta: { flag: 'acadTestRecords' } });
     }
     const scope = await this.dataScopeService.resolveScope(context.userId, dto.schoolId, context);
@@ -1858,7 +1858,7 @@ export class StudentsService {
     const year = options.enrollInAcademicYearId ? await this.activeImportYear(schoolId, options.enrollInAcademicYearId, context) : undefined;
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     // ACAD-6.B06 — a row naming the same child as an earlier row is held back only under enforce.
-    const repeatedMode = (await flag('academics', 'acadImportRepeatedRows')) ?? 'off';
+    const repeatedMode = await academicFlag('acadImportRepeatedRows');
     const returning = await this.importReturningMatch();
     const classified = classifyGenericRows(rows, schoolId, await this.schoolRoster(client, context.tenantId, schoolId), {
       holdRepeatedRows: repeatedMode === 'enforce',
@@ -1907,7 +1907,7 @@ export class StudentsService {
 
   /** ACAD-6.B07 (#1263.2) — whether imports re-enroll a returning student's record (`acadImportReturningMatch`, default off). */
   private async importReturningMatch(): Promise<boolean> {
-    return ['on', 'enforce'].includes((await flag('academics', 'acadImportReturningMatch')) ?? 'off');
+    return academicFlagOn('acadImportReturningMatch');
   }
 
   /** The entry date of an import into `year`: today, or the year's start when it has not begun. */

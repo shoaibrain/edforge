@@ -1,6 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import { createHash, randomUUID } from 'crypto';
-import { flag } from '@app/common-utils';
+import { academicFlagOn } from '@app/common-utils';
 import type { MessageCountsDto, MessageRecipientStatus } from '@aibrains/shared-types';
 
 export type MessagingFlag = 'acadStaffMessages' | 'acadAbsenceTexts';
@@ -9,7 +9,7 @@ export type MessagingFlag = 'acadStaffMessages' | 'acadAbsenceTexts';
 export const MAX_TRANSACT_ITEMS = 100;
 
 export async function messagingOn(key: MessagingFlag): Promise<boolean> {
-  return ['on', 'enforce'].includes((await flag('academics', key)) ?? 'off');
+  return academicFlagOn(key);
 }
 
 export async function requireMessaging(key: MessagingFlag, code: string, what: string): Promise<void> {

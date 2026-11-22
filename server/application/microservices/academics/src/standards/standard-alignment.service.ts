@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { flag, flaggedRefusal } from '@app/common-utils';
+import { flaggedRefusal, academicFlag } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import type { RequestContext } from '../common/entities';
 import { resolveLearningStandards } from './learning-standards.service';
@@ -36,7 +36,7 @@ export class StandardAlignmentService {
   /** Copied `course.standards[]` labels, staged by `acadStandardIds`: warn logs, enforce refuses. */
   async checkCopiedCourseStandards(standards: unknown[] | undefined, route: string): Promise<void> {
     if (!standards?.length) return;
-    const mode = (await flag('academics', 'acadStandardIds')) ?? 'off';
+    const mode = await academicFlag('acadStandardIds');
     if (mode !== 'warn' && mode !== 'enforce') return;
     this.logger.warn(`copied course standards route=${route} mode=${mode} count=${standards.length}`);
     if (flaggedRefusal(mode, 'AcadCourseStandardsCopied', { service: 'academics', route })) {

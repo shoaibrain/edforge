@@ -11,7 +11,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
-import { flag, flaggedRefusal } from '@app/common-utils';
+import { flaggedRefusal, academicFlag } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import { AuditedWriteService } from '../common/services/audited-write.service';
@@ -69,7 +69,7 @@ async function checkBandOverlap(
   confirmed: boolean,
   log: (message: string) => void,
 ): Promise<void> {
-  const mode = await flag('identity', 'acadGradeBandOverlap');
+  const mode = await academicFlag('acadGradeBandOverlap');
   if ((mode !== 'warn' && mode !== 'enforce') || confirmed) return;
   const had = new Set(reportingBandOverlaps(previous).flatMap((o) => o.labels.map((l) => `${o.band}:${l}`)));
   const overlaps = reportingBandOverlaps(next);

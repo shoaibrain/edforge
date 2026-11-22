@@ -1,7 +1,7 @@
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { decodeKey, flag, queryEveryPage } from '@app/common-utils';
+import { decodeKey, queryEveryPage, academicFlagOn } from '@app/common-utils';
 import type {
   AddStudentDocumentDto,
   AddStudentDocumentResponseDto,
@@ -133,7 +133,7 @@ export class StudentDocumentsService {
   }
 
   private async writable(schoolId: string, studentId: string, context: RequestContext): Promise<DynamoDBDocumentClient> {
-    if (!['on', 'enforce'].includes((await flag('academics', 'acadStudentDocuments')) ?? 'off')) {
+    if (!(await academicFlagOn('acadStudentDocuments'))) {
       throw new ConflictException({ code: 'STUDENT_DOCUMENTS_DISABLED', message: 'Student documents are not turned on for this tenant', meta: { flag: 'acadStudentDocuments' } });
     }
     await this.inScope(schoolId, studentId, context);

@@ -1,7 +1,7 @@
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { flag } from '@app/common-utils';
+import { academicFlagOn } from '@app/common-utils';
 import {
   CLASSWORK_MAX_ATTACHMENTS,
   type AddClassworkAttachmentDto,
@@ -119,7 +119,7 @@ export class ClassworkAttachmentsService {
   }
 
   private async writable(schoolId: string, sectionId: string, context: RequestContext, route: string): Promise<DynamoDBDocumentClient> {
-    if (!['on', 'enforce'].includes((await flag('academics', 'acadClassworkAttachments')) ?? 'off')) {
+    if (!(await academicFlagOn('acadClassworkAttachments'))) {
       throw new ConflictException({ code: 'CLASSWORK_ATTACHMENTS_DISABLED', message: 'Classwork attachments are not turned on for this tenant', meta: { flag: 'acadClassworkAttachments' } });
     }
     await this.dataScope.checkSectionWrite(schoolId, sectionId, context, route);

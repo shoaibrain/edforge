@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
-import { academicAuditRow, auditAlreadyRecorded, auditPut, flag, type AcademicAuditEvent } from '@app/common-utils';
+import { academicAuditRow, auditAlreadyRecorded, auditPut, type AcademicAuditEvent, academicFlagOn } from '@app/common-utils';
 import { DynamoDBClientService } from './dynamodb-client.service';
 import { GSIKeyBuilder, type RequestContext } from '../entities/base.entity';
 
@@ -15,7 +15,7 @@ type Row = Parameters<DynamoDBClientService['putItem']>[1];
  * becomes a two-item transaction, so it is staged.
  */
 export async function auditCoverageOn(): Promise<boolean> {
-  return ['on', 'enforce'].includes((await flag('academics', 'acadAuditCoverage')) ?? 'off');
+  return academicFlagOn('acadAuditCoverage');
 }
 
 /** The error a plain conditional write throws, so callers keep one catch for both paths. */

@@ -1,6 +1,6 @@
 # Academics Core owner decisions
 
-**Status (2026-11-20).** The owner adopted the recommended default for POL-A1, A3, A4, A5 (with the rule below for schools that designate none) and A6, and parked POL-A2 with messaging. Each section records its decision. A flag that depends on a decision is still turned on only after deploy, through off, warn and enforce. The register is on #1279.
+**Status (2026-11-20).** The owner adopted the recommended default for POL-A1, A3, A4, A5 (with the rule below for schools that designate none) and A6, and parked POL-A2 with messaging. Each section records its decision. A flag that depends on a decision is still turned on only after deploy, through off, warn and on. Every `acad*` flag reads `on` and `enforce` as the same full behaviour (`academicFlag` in `libs/common-utils`); `warn` only counts. The register is on #1279.
 
 ## POL-A1 · Where do section and roll number belong?
 

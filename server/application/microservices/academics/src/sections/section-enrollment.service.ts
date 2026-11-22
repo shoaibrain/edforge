@@ -17,7 +17,7 @@ import {
   ForbiddenException,
   HttpException,
 } from '@nestjs/common';
-import { decodeKey, flag, flaggedRefusal, matchesSearch, queryEveryPage, searchTerm } from '@app/common-utils';
+import { decodeKey, flaggedRefusal, matchesSearch, queryEveryPage, searchTerm, academicFlag, academicFlagOn } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { DataScopeService } from '../common/services/data-scope.service';
@@ -103,7 +103,7 @@ export class SectionEnrollmentService {
     studentId: string,
     leavingSectionId?: string,
   ): Promise<void> {
-    const mode = await flag('academics', 'acadEnrollRosterChecks');
+    const mode = await academicFlag('acadEnrollRosterChecks');
     if (mode !== 'warn' && mode !== 'enforce') return;
     const others = (await this.studentSectionsInYear(client, context, schoolId, studentId, section.academicYearId))
       .filter((s) => s.sectionId !== leavingSectionId);
@@ -133,7 +133,7 @@ export class SectionEnrollmentService {
     studentId: string,
     student: { firstName?: string; lastName?: string; currentGradeLevel?: string },
   ): Promise<void> {
-    const mode = await flag('academics', 'acadEnrollGradeCheck');
+    const mode = await academicFlag('acadEnrollGradeCheck');
     if ((mode !== 'warn' && mode !== 'enforce') || !section.courseId) return;
     const course = await this.dynamoDBClient.getItem<Course>(
       client,
@@ -691,7 +691,7 @@ export class SectionEnrollmentService {
     dto: SectionRollNumbersDto,
     context: RequestContext,
   ): Promise<SectionRollNumbersResponseDto> {
-    if (!['on', 'enforce'].includes((await flag('academics', 'acadRollNumbers')) ?? 'off')) {
+    if (!(await academicFlagOn('acadRollNumbers'))) {
       throw new ConflictException({ code: 'ROLL_NUMBERS_DISABLED', message: 'Roll numbers are not turned on for this tenant (POL-A1)', meta: { flag: 'acadRollNumbers' } });
     }
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
