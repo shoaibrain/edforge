@@ -30,10 +30,19 @@ export interface ClaimSingleHolderOptions {
 const MAX_ATTEMPTS = 4;
 const MAX_CLEARED = 97;
 
-function isConditionCancel(err: unknown): boolean {
+const CONTENTION_CODES = new Set(['ConditionalCheckFailed', 'TransactionConflict']);
+
+/**
+ * ACAD-QA-2 — a claim lost to another claim: a condition failed, or DynamoDB
+ * cancelled the transaction because another one held an item. Any other
+ * cancellation reason means the claim cannot succeed on retry, so it is not
+ * contention.
+ */
+function isContention(err: unknown): boolean {
   const e = err as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
-  return e?.name === 'TransactionCanceledException'
-    && (e.CancellationReasons ?? []).some((r) => r?.Code === 'ConditionalCheckFailed');
+  if (e?.name !== 'TransactionCanceledException') return false;
+  const codes = (e.CancellationReasons ?? []).map((r) => r?.Code ?? 'None').filter((c) => c !== 'None');
+  return codes.length > 0 && codes.every((c) => CONTENTION_CODES.has(c));
 }
 
 /**
@@ -41,7 +50,8 @@ function isConditionCancel(err: unknown): boolean {
  * (default bell schedule, current academic year, default calendar) in one
  * transaction: the lock row's version moves, the target is set and every
  * other flagged row is cleared. Two concurrent claims read the same lock
- * version, so the second one's transaction fails and re-reads; a retry of a
+ * version, so the second one's transaction fails (or is cancelled with a
+ * TransactionConflict while the first is in flight) and re-reads; a retry of a
  * claim that already landed converges on the same state. The lock and the
  * flagged rows are read consistently: a claim that reads the lock after the
  * previous one committed must also see that claim's holder, or both stay set.
@@ -101,7 +111,7 @@ export async function claimSingleHolder(
       await ddb.transactWrite(client, items);
       return 'claimed';
     } catch (err) {
-      if (!isConditionCancel(err)) throw err;
+      if (!isContention(err)) throw err;
     }
   }
   throw new ConflictException({

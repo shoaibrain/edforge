@@ -55,7 +55,7 @@ function fail(name: string, error: string) {
   console.log(`  ❌ ${name}: ${error}`);
 }
 
-async function api(baseUrl: string, method: 'get' | 'post' | 'patch' | 'delete', path: string, data?: any) {
+async function api(baseUrl: string, method: 'get' | 'post' | 'put' | 'patch' | 'delete', path: string, data?: any) {
   const url = `${baseUrl}${path}`;
   const res = await axios({ method, url, headers, data, validateStatus: () => true });
   return { status: res.status, data: res.data };
@@ -94,7 +94,6 @@ async function run() {
         province: 'Bagmati Province',
         country: 'NPL',
       },
-      academicCalendarType: 'annual',
       calendarSystem: 'bikram_sambat',
     });
 
@@ -106,8 +105,6 @@ async function run() {
       if (res.data.calendarSystem === 'bikram_sambat') pass('calendarSystem = bikram_sambat');
       else fail('calendarSystem check', `Expected bikram_sambat, got ${res.data.calendarSystem}`);
 
-      if (res.data.academicCalendarType === 'annual') pass('academicCalendarType = annual');
-      else fail('academicCalendarType check', `Expected annual, got ${res.data.academicCalendarType}`);
     } else {
       fail('Create Nepal school', `Status ${res.status}: ${JSON.stringify(res.data)}`);
       return;
@@ -146,17 +143,34 @@ async function run() {
       name: '2082-2083',
       startDate: '2025-04-14', // Baishakh 1, 2082
       endDate: '2026-04-13',   // Chaitra end, 2082
-      status: 'active',
+      // The calendar type is the year's (AcademicYear.calendarType, S0.2); the
+      // school no longer carries or returns academicCalendarType.
+      calendarType: 'annual',
     });
 
     if (res.status === 200 || res.status === 201) {
       academicYearId = res.data.yearId;
       pass(`Academic year created: ${academicYearId}`);
+      if (res.data.calendarType === 'annual') pass('academic year calendarType = annual');
+      else fail('calendarType check', `Expected annual, got ${res.data.calendarType}`);
     } else {
       fail('Create academic year', `Status ${res.status}: ${JSON.stringify(res.data)}`);
     }
   } catch (err: any) {
     fail('Create academic year', err.message);
+  }
+
+  // A year is created in 'planning'; the create body takes no status, so the
+  // year is activated through its status route. The field locks below apply
+  // only while the school has an active year.
+  if (academicYearId) {
+    try {
+      const res = await api(IDENTITY_URL, 'put', `/schools/${schoolId}/academic-years/${academicYearId}/status`, { status: 'active' });
+      if (res.status === 200 && res.data.status === 'active') pass('Academic year activated');
+      else fail('Activate academic year', `Status ${res.status}: ${JSON.stringify(res.data)}`);
+    } catch (err: any) {
+      fail('Activate academic year', err.message);
+    }
   }
 
   // ── Step 4: Create fee structure (NPR tuition) ──

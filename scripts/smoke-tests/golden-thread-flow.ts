@@ -293,6 +293,14 @@ function skip(module: string, name: string, reason: string) {
   console.log(`  \x1b[33m○\x1b[0m ${name} \x1b[90m— ${reason}\x1b[0m`);
 }
 
+/**
+ * The class period a create refused with 409: identity refuses a period whose
+ * time range overlaps an existing one, and lists periods wrapped as `{ items }`.
+ */
+function overlappingPeriod<T extends { startTime: string; endTime: string }>(periods: T[], startTime: string, endTime: string): T | undefined {
+  return periods.find((p) => startTime < p.endTime && p.startTime < endTime);
+}
+
 function assert(condition: boolean, message: string) {
   if (!condition) throw new Error(message);
 }
@@ -760,9 +768,10 @@ async function module5_academicYearAndCalendar() {
     if (res.status === 409) {
       // Period with same time range exists — look it up
       const listRes = await api<any>('get', `/schools/${ctx.schoolId}/class-periods`);
-      const periods = listRes.data?.classPeriods || listRes.data?.periods || listRes.data || [];
-      const p1 = periods.find((p: any) => p.startTime === '08:00' || /period.?1/i.test(p.classPeriodName));
-      ctx.period1Id = p1?.classPeriodId || p1?.periodId || p1?.id || '';
+      const periods: Array<{ periodId: string; startTime: string; endTime: string }> = listRes.data?.items ?? [];
+      const p1 = overlappingPeriod(periods, '08:00', '08:50');
+      assert(!!p1, 'The 409 named an overlapping period, but none overlapping 08:00–08:50 is listed');
+      ctx.period1Id = p1?.periodId ?? '';
       log('info', `Period 1 already exists: ${ctx.period1Id}`);
       return;
     }
@@ -782,9 +791,10 @@ async function module5_academicYearAndCalendar() {
     });
     if (res.status === 409) {
       const listRes = await api<any>('get', `/schools/${ctx.schoolId}/class-periods`);
-      const periods = listRes.data?.classPeriods || listRes.data?.periods || listRes.data || [];
-      const p2 = periods.find((p: any) => p.startTime === '08:55' || /period.?2/i.test(p.classPeriodName));
-      ctx.period2Id = p2?.classPeriodId || p2?.periodId || p2?.id || '';
+      const periods: Array<{ periodId: string; startTime: string; endTime: string }> = listRes.data?.items ?? [];
+      const p2 = overlappingPeriod(periods, '08:55', '09:45');
+      assert(!!p2, 'The 409 named an overlapping period, but none overlapping 08:55–09:45 is listed');
+      ctx.period2Id = p2?.periodId ?? '';
       log('info', `Period 2 already exists: ${ctx.period2Id}`);
       return;
     }
