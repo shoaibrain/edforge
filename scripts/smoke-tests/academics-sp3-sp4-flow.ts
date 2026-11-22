@@ -51,7 +51,9 @@
 import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
-import { emisSchoolCodeFor, escBody, gradingPeriodBody, leaBody, seaBody, staffBody } from './lib/academics-contracts';
+import {
+  bulkAttendanceWritten, emisSchoolCodeFor, enrollmentBody, escBody, gradingPeriodBody, leaBody, seaBody, staffBody, studentBody,
+} from './lib/academics-contracts';
 
 // ─────────────────────────────────────────
 // CONFIGURATION
@@ -98,7 +100,6 @@ interface GradingPolicyResponse { policyId: string; policyName: string; schoolId
 interface AttendanceResponse { studentId: string; date: string; status: string; [k: string]: unknown }
 interface ListResponse<T> { items: T[]; hasMore?: boolean; lastEvaluatedKey?: string; total?: number }
 interface BulkGradeResult { recorded: number; errors: { studentId: string; error: string }[] }
-interface BulkAttendanceResult { recorded?: number; created?: number; updated?: number; errors: { studentId: string; error: string }[] }
 
 // Sprint 1A — Education Organization types
 interface SeaResponse { id: string; nameOfInstitution: string; [k: string]: unknown }
@@ -579,26 +580,40 @@ class EdForgeSimulation {
       this.ok('3.AK2 Enrollment rejected for non-existent academic year', rFakeYear, [400, 404]);
     }
 
-    // AK2-6: Enrollment date range validation (date outside academic year)
-    if (this.ctx.students.length > 1) {
-      const rOutOfRange = await this.api.post<unknown>('/academics/enrollments', {
-        studentId: this.ctx.students[1].id,
-        schoolId: this.ctx.schoolId,
-        academicYearId: this.ctx.academicYearId,
-        gradeLevel: '10',
-        enrollmentDate: '2000-01-01',  // Way outside any academic year range
-        enrollmentType: 'new',
-      });
-      this.ok('3.AK3 Enrollment rejected for date outside academic year range', rOutOfRange, 400);
+    // AK2-6: an entry date outside the academic year is refused on its own, for a
+    // student with no enrollment (one already enrolled would meet the duplicate
+    // check first). Neither probe student joins ctx.students, so the schedules,
+    // grades and attendance below act on active students only.
+    const probe = async (firstName: string, lastName: string) => {
+      const r = await this.api.post<StudentResponse>('/academics/students', studentBody({
+        schoolId: this.ctx.schoolId, grade: '10', firstName, lastName, dateOfBirth: '2009-05-20', gender: 'female',
+      }, { enrollmentDate: yd.startDate }));
+      return r.status >= 200 && r.status < 300 ? r.data?.studentId : undefined;
+    };
+    const unenrolledId = await probe('Noor', 'Haddad');
+    if (unenrolledId) {
+      const rOutOfRange = await this.api.post<unknown>('/academics/enrollments', enrollmentBody({
+        studentId: unenrolledId, schoolId: this.ctx.schoolId, academicYearId: this.ctx.academicYearId,
+        grade: '10', entryDate: '2000-01-01',
+      }));
+      const dateRefusal = rOutOfRange.status === 400 && /outside the academic year range/.test(rOutOfRange.error ?? '');
+      this.rec('3.AK3 Enrollment rejected for date outside academic year range (student with no enrollment)', dateRefusal ? 'PASS' : 'FAIL',
+        rOutOfRange.duration, dateRefusal ? undefined : `Expected 400 "outside the academic year range", got ${rOutOfRange.status} ${rOutOfRange.error?.slice(0, 200)}`);
+    } else {
+      this.rec('3.AK3 Enrollment rejected for date outside academic year range', 'FAIL', 0, 'Could not register the student with no enrollment');
     }
 
-    // AK2-2 + AK2-7: Withdrawal with exitWithdrawTypeDescriptor
-    if (this.ctx.enrollments.length >= 2) {
-      // Withdraw the last enrolled student with Ed-Fi exit descriptor
-      const lastEnrollment = this.ctx.enrollments[this.ctx.enrollments.length - 1];
-      const lastStudent = this.ctx.students.find(s => s.id === lastEnrollment.studentId);
+    // AK2-2 + AK2-7: withdrawal with exitWithdrawTypeDescriptor, on a student
+    // enrolled for this probe alone.
+    const leaverId = await probe('Leo', 'Fischer');
+    const rLeaver = leaverId
+      ? await this.api.post<EnrollmentResponse>('/academics/enrollments', enrollmentBody({
+        studentId: leaverId, schoolId: this.ctx.schoolId, academicYearId: this.ctx.academicYearId, grade: '10', entryDate: yd.startDate,
+      }))
+      : undefined;
+    if (leaverId && rLeaver && rLeaver.status >= 200 && rLeaver.status < 300) {
       const rWithdraw = await this.api.post<EnrollmentResponse>(
-        `/academics/schools/${this.ctx.schoolId}/years/${this.ctx.academicYearId}/students/${lastEnrollment.studentId}/withdraw`,
+        `/academics/schools/${this.ctx.schoolId}/years/${this.ctx.academicYearId}/students/${leaverId}/withdraw`,
         {
           reason: 'family relocation',
           withdrawalDate: todayIso(),
@@ -607,8 +622,7 @@ class EdForgeSimulation {
         },
       );
       if (rWithdraw.status >= 200 && rWithdraw.status < 300 && rWithdraw.data) {
-        this.rec(`3.AK4 Withdraw ${lastStudent?.firstName || 'student'} with exitWithdrawTypeDescriptor`, 'PASS', rWithdraw.duration);
-        // Verify the exitWithdrawTypeDescriptor is in the response
+        this.rec('3.AK4 Withdraw Leo with exitWithdrawTypeDescriptor', 'PASS', rWithdraw.duration);
         const hasDescriptor = !!(rWithdraw.data as Record<string, unknown>).exitWithdrawTypeDescriptor;
         this.rec('3.AK4a exitWithdrawTypeDescriptor persisted in response', hasDescriptor ? 'PASS' : 'FAIL', 0,
           hasDescriptor ? undefined : 'exitWithdrawTypeDescriptor missing from withdrawal response');
@@ -616,6 +630,9 @@ class EdForgeSimulation {
         this.rec(`3.AK4 Withdraw with exitWithdrawTypeDescriptor`, 'FAIL', rWithdraw.duration,
           `Status: ${rWithdraw.status} — ${rWithdraw.error?.slice(0, 200)}`);
       }
+    } else {
+      this.rec('3.AK4 Withdraw with exitWithdrawTypeDescriptor', 'FAIL', rLeaver?.duration ?? 0,
+        `Could not enrol the student to withdraw: ${rLeaver?.status} ${rLeaver?.error?.slice(0, 200)}`);
     }
 
     // AK1-2: Short phone number accepted (phone validation relaxed)
@@ -1229,7 +1246,7 @@ class EdForgeSimulation {
              statuses[i % statuses.length] === 'late' ? 'Arrived 8:15am' :
              statuses[i % statuses.length] === 'excused' ? 'Doctor appointment' : undefined,
     }));
-    const r2 = await this.api.post<BulkAttendanceResult>('/academics/attendance/bulk', {
+    const r2 = await this.api.post<unknown>('/academics/attendance/bulk', {
       schoolId: this.ctx.schoolId,
       date: yesterday,
       academicYearId: this.ctx.academicYearId,
@@ -1237,8 +1254,10 @@ class EdForgeSimulation {
       records: bulkRecords,
     });
     if (r2.status >= 200 && r2.status < 300 && r2.data) {
-      const ct = r2.data.recorded ?? r2.data.created ?? 0;
-      this.rec(`9.2 Bulk attendance for yesterday (${ct} recorded)`, ct > 0 ? 'PASS' : 'FAIL', r2.duration);
+      const { written, errors } = bulkAttendanceWritten(r2.data);
+      const allWritten = written === bulkRecords.length && errors === 0;
+      this.rec(`9.2 Bulk attendance for yesterday (${written}/${bulkRecords.length} recorded)`, allWritten ? 'PASS' : 'FAIL', r2.duration,
+        allWritten ? undefined : `${errors} errors: ${JSON.stringify(r2.data).slice(0, 200)}`);
     } else {
       this.rec('9.2 Bulk attendance for yesterday', 'SKIP', r2.duration, `Status: ${r2.status}`);
     }
@@ -1249,7 +1268,7 @@ class EdForgeSimulation {
       studentId: st.id,
       status: todayStatuses[i % todayStatuses.length],
     }));
-    const r3 = await this.api.post<BulkAttendanceResult>('/academics/attendance/bulk', {
+    const r3 = await this.api.post<unknown>('/academics/attendance/bulk', {
       schoolId: this.ctx.schoolId,
       date: today,
       academicYearId: this.ctx.academicYearId,
@@ -1363,7 +1382,7 @@ class EdForgeSimulation {
             this.rec('10.3b Course name propagated to section', 'PASS', r2.duration);
           } else {
             this.rec('10.3b Course name propagated to section', 'FAIL', r2.duration,
-              `Expected "${newName}", got "${r2.data.courseName}" — SP4-7 propagation may not be deployed`);
+              `Expected "${newName}", got "${r2.data.courseName}": the rename propagates in a detached promise the Lambda can freeze (#1528)`);
           }
         }
       }
@@ -1579,22 +1598,19 @@ class EdForgeSimulation {
 
     const teacher = this.ctx.staff[0]; // Margaret Sullivan
 
-    // 12.1 Create primary assignment
-    const r1 = await this.api.post<StaffAssignmentResponse>(
-      `/staff/${teacher.id}/assignments`,
-      {
-        schoolId: this.ctx.schoolId,
-        role: 'teacher',
-        department: teacher.department,
-        isPrimary: true,
-        beginDate: todayIso(),
-        positionTitle: 'Mathematics Teacher',
-        fullTimeEquivalency: 1.0,
-      },
-    );
-    if (this.ok('12.1 Create primary staff assignment (Margaret → Westfield)', r1, [200, 201]) && r1.data) {
-      this.ctx.staffAssignmentIds.push({ staffId: teacher.id, assignmentId: r1.data.assignmentId });
-    }
+    // Hiring at a school (POST /staff with primarySchoolId) already writes the
+    // primary assignment there, so 12.1 and 12.5 read it instead of creating a
+    // second one (a second active assignment at the school is refused, 12.6).
+    const hiredAssignment = async (staffId: string, name: string) => {
+      const r = await this.api.get<ListResponse<StaffAssignmentResponse>>(`/staff/${staffId}/assignments`);
+      const found = r.data?.items?.find((a) => a.schoolId === this.ctx.schoolId && a.assignmentStatus === 'active' && a.isPrimary === true);
+      this.rec(name, found ? 'PASS' : 'FAIL', r.duration,
+        found ? undefined : `Status ${r.status}: no active primary assignment at the school in ${JSON.stringify(r.data?.items ?? r.error).slice(0, 200)}`);
+      if (found) this.ctx.staffAssignmentIds.push({ staffId, assignmentId: found.assignmentId });
+    };
+
+    // 12.1 The hire created the primary assignment
+    await hiredAssignment(teacher.id, '12.1 Hire created the primary staff assignment (Margaret → Westfield)');
 
     // 12.2 List assignments for staff
     const r2 = await this.api.get<ListResponse<StaffAssignmentResponse>>(
@@ -1631,22 +1647,9 @@ class EdForgeSimulation {
       this.ok('12.4 Update assignment (department + title)', r4, 200);
     }
 
-    // 12.5 Create assignment for second teacher
+    // 12.5 The second teacher's hire created theirs
     if (this.ctx.staff.length >= 2) {
-      const t2 = this.ctx.staff[1]; // David Chen
-      const r5 = await this.api.post<StaffAssignmentResponse>(
-        `/staff/${t2.id}/assignments`,
-        {
-          schoolId: this.ctx.schoolId,
-          role: 'teacher',
-          department: t2.department,
-          isPrimary: true,
-          beginDate: todayIso(),
-        },
-      );
-      if (this.ok('12.5 Create assignment (David Chen → Westfield)', r5, [200, 201]) && r5.data) {
-        this.ctx.staffAssignmentIds.push({ staffId: t2.id, assignmentId: r5.data.assignmentId });
-      }
+      await hiredAssignment(this.ctx.staff[1].id, '12.5 Hire created the staff assignment (David Chen → Westfield)');
     }
 
     // 12.6 Duplicate active assignment blocked
