@@ -376,11 +376,13 @@ export type SectionBatchEnrollResponseDto = z.infer<typeof sectionBatchEnrollRes
  * printed roll stays readable on the ended row.
  */
 export const ROLL_NUMBER_MAX_LENGTH = 10;
+/** One transaction of 100 items: the section's roll token, one update per roll, one audit row. */
+export const SECTION_ROLL_NUMBERS_MAX_ITEMS = 98;
 export const sectionRollNumbersSchema = z.object({
   items: z.array(z.object({
     studentId: z.string().uuid(),
     rollNumber: z.string().trim().min(1).max(ROLL_NUMBER_MAX_LENGTH).nullable(),
-  })).min(1).max(99),
+  })).min(1).max(SECTION_ROLL_NUMBERS_MAX_ITEMS),
 });
 export type SectionRollNumbersDto = z.infer<typeof sectionRollNumbersSchema>;
 
