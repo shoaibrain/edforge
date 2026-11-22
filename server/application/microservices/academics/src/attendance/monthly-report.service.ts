@@ -129,7 +129,9 @@ export class MonthlyReportService {
     const scoped = this.dataScopeService.filterByStudentScope(scope, [...byStudent.values()]);
     const [reportingIds, archetype] = await Promise.all([
       this.reportingIds(client, context.tenantId, scoped.map((r) => r.studentId)),
-      resolveArchetypeOrDegrade(this.tenantMetadataReader, context.tenantId, this.logger, 'monthly report uses the generic layout without a reporting grade'),
+      query.format === 'auto'
+        ? this.fileArchetype(context.tenantId)
+        : resolveArchetypeOrDegrade(this.tenantMetadataReader, context.tenantId, this.logger, 'monthly report uses the generic layout without a reporting grade'),
     ]);
     const projectsGrades = reportsToBody(archetype);
     const rows = scoped.map((r) => {
@@ -255,6 +257,16 @@ export class MonthlyReportService {
     const latestByMonth: Record<string, MonthlyReportDownloadDto> = {};
     for (const d of items) if (!latestByMonth[d.calendarMonth]) latestByMonth[d.calendarMonth] = d;
     return { schoolId, academicYearId, items, latestByMonth };
+  }
+
+  /** The file's layout follows the archetype, so an unreadable archetype is a 503, never the generic layout logged as the month's download. */
+  private async fileArchetype(tenantId: string): Promise<string | undefined> {
+    try {
+      return await this.tenantMetadataReader.getArchetype(tenantId);
+    } catch (e: unknown) {
+      this.logger.error(`monthly report file: archetype read failed; err=${e instanceof Error ? e.message : String(e)}`);
+      throw new ServiceUnavailableException({ code: 'ARCHETYPE_UNAVAILABLE', message: 'The tenant\'s reporting layout could not be read. Retry.', meta: {} });
+    }
   }
 
   private async logDownload(client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, academicYearId: string, calendarMonth: string, templateId: string) {
