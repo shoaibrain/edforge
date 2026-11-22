@@ -20,6 +20,7 @@
     "reporting": { "target": "lambda", "fn": "identityFn" },
     "audit": { "target": "lambda", "fn": "identityFn" },
     "academics": { "target": "lambda", "fn": "academicsFn" },
-    "finance": { "target": "lambda", "fn": "financeFn" }
+    "finance": { "target": "lambda", "fn": "financeFn" },
+    "messages": { "target": "lambda", "fn": "academicsFn" }
   }
 }

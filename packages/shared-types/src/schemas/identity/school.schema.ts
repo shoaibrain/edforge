@@ -156,6 +156,8 @@ function validateEnabledGradeLevels(
 export const updateSchoolGradeLevelsSchema = z.object({
   enabledGradeLevels: z.array(z.string().min(1).max(8)),
   gradeLevelLabels: gradeLevelLabelsSchema.optional(),
+  /** ACAD-2.B09: accept enabling a reporting band beside labels that report as it. Not stored. */
+  confirmBandOverlap: z.boolean().optional(),
 }).refine(
   (data) => validateEnabledGradeLevels(data.enabledGradeLevels, data.gradeLevelLabels) === null,
   (data) => ({

@@ -16,6 +16,7 @@ import {
   ForbiddenException,
   Inject,
   forwardRef,
+  Optional,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { maskEmail } from '@app/logger';
@@ -23,15 +24,16 @@ import { guardianLinkTransaction } from './guardian-link-transaction';
 import { guardianUnlinkedItem } from './guardian-unlinked';
 import { createGuardianLink } from '../common/entities/guardian-link.entity';
 import { guardianLinkFields } from '../common/mappers/student.mapper';
-import type { CreateStudentLoginDto, GuardianLinkResultDto, HistoricalStudentDto, StudentLoginResultDto } from '@aibrains/shared-types';
+import { GENERIC_IMPORT_MAX_ROWS, GENERIC_IMPORT_SYNC_MAX_ROWS, type GenericImportResultDto } from '@aibrains/shared-types';
+import type { CreateStudentLoginDto, DuplicateCandidateGroupDto, StudentTestRecordDto, GuardianLinkResultDto, HistoricalStudentDto, StudentListSort, StudentLoginResultDto } from '@aibrains/shared-types';
 import type { Enrollment } from '../common/entities/enrollment.entity';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
-import { flag, GUARDIAN_PROVISION_SCOPE, recordIamFailure, versionConflictOr, versionGuardIfOn, withGuard, type OutboxItem } from '@app/common-utils';
+import { flag, flaggedRefusal, GUARDIAN_PROVISION_SCOPE, recordIamFailure, versionConflictOr, versionGuardIfOn, withGuard, type OutboxItem, academicFlag, academicFlagOn } from '@app/common-utils';
 import { provisionItems } from './guardian-portal-provisioning';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
-import { IdentityClientService, RequestScopedSchoolCache } from '../common/services/identity-client.service';
+import { IdentityClientService, RequestScopedSchoolCache, type AcademicYearResponse } from '../common/services/identity-client.service';
 import {
   Student,
   createStudentEntity,
@@ -50,6 +52,7 @@ import {
   UpdateStudentDto,
   StudentResponseDto,
   StudentListItemDto,
+  StudentListItemLimitedDto,
   StudentProfileResponseDto,
   StudentDescriptorPatchDto,
   IemisAuditEventPayload,
@@ -69,11 +72,17 @@ import { AttendanceService } from '../attendance/attendance.service';
 import { StudentIdService } from './student-id.service';
 import { IemisImportJobsService } from './iemis-import-jobs.service';
 import { DataScopeService } from '../common/services/data-scope.service';
-import { normalizeGender } from '../common/utils/import-normalize';
-import { studentMatchesSearch } from './student-search';
+import { rosterMatchesSearch } from './student-search';
+import { seesFullContact } from './guardian-directory';
+import { compareStudents, listFingerprint } from './student-list-order';
+import { byConfidence, matchStudent, type MatchConfidence, type MatchReasonCode, type StudentMatch } from './student-matching';
+import { duplicateGroups } from './duplicate-candidates';
+import { classifyGenericRows, genericImportResult, genericJobCounts, returningMatch } from './generic-import';
+import type { IemisImportJob } from '../common/entities/iemis-import-job.entity';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 import {
-  clampLimit, decodeKey, decodeOffset, encodeKey, gsiItemKey, gsiKeyNames,
-  queryMatches, searchTerm as toSearchTerm,
+  clampLimit, decodeKey, encodeKey, gsiItemKey, gsiKeyNames,
+  queryEveryPage, queryMatches, searchTerm as toSearchTerm,
 } from '@app/common-utils';
 import {
   transformIemisRow,
@@ -85,6 +94,25 @@ import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 
 // Type alias for backward compatibility with controller
 export type StudentProfileDto = StudentProfileResponseDto;
+
+/**
+ * CORE-11.B07 (POL-12) for the portal list: a contact-restricted guardian's
+ * phone is not the reader's to know, so neither is whether one exists.
+ */
+function withoutRestrictedPhoneFlags<T extends StudentListItemDto | StudentListItemLimitedDto>(item: T, student: Student, readerUserId: string): T {
+  if (!item.guardians?.length) return item;
+  const guardians = item.guardians.map((g, i) => {
+    const stored = student.guardians?.[i];
+    if (!stored?.contactRestricted || stored.userId === readerUserId) return g;
+    const hidden = { ...g };
+    delete hidden.hasPhone;
+    return hidden;
+  });
+  return { ...item, guardians };
+}
+
+/** Statuses of a student who has left the school. */
+const LEFT_STATUSES = new Set(['withdrawn', 'transferred', 'graduated', 'inactive']);
 
 /** Loop guard for `countStudentsByGrade`: 100 pages of 1,000 rows. */
 const GRADE_COUNT_MAX_PAGES = 100;
@@ -136,6 +164,7 @@ export class StudentsService {
     private readonly attendanceService: AttendanceService,
     private readonly iemisAuditLogger: IemisAuditLogger,
     private readonly iemisImportJobsService: IemisImportJobsService,
+    @Optional() private readonly auditService?: AcademicAuditService,
   ) {}
 
   private outboxInstance?: AcademicsOutbox;
@@ -220,6 +249,32 @@ export class StudentsService {
     schoolCache?: RequestScopedSchoolCache,
   ): Promise<StudentResponseDto> {
     this.logger.debug(`createStudent: entry, schoolId=${createStudentDto.schoolId}`);
+    const { client, student, guardians, queued } = await this.planStudent(createStudentDto, context, schoolCache);
+
+    if (queued?.length) {
+      await this.dynamoDBClient.transactWrite(client, [
+        { Put: { TableName: this.dynamoDBClient.getTableName(), Item: student } },
+        ...queued.map((item) => this.outbox.transactPut(item)),
+      ]);
+    } else {
+      await this.dynamoDBClient.putItem(client, student);
+    }
+    await this.afterStudentCreated(student, guardians, queued, createStudentDto, context);
+    return this.toStudentResponse(student);
+  }
+
+  /**
+   * The new student row and its guardians' queued portal provisioning
+   * (CORE-5.B07), checked against the school, the student number and the
+   * IEMIS id, not yet written. `createStudent` and the ACAD-5.B08 admission
+   * write them, each in its own transaction, then call `afterStudentCreated`.
+   */
+  async planStudent(
+    createStudentDto: CreateStudentDto,
+    context: RequestContext,
+    schoolCache?: RequestScopedSchoolCache,
+    ids: { studentId?: string } = {},
+  ): Promise<{ client: DynamoDBDocumentClient; student: Student; guardians: Guardian[]; queued: OutboxItem[] | undefined }> {
 
     // BASIC CRITICAL: fetch the school from identity service. Two jobs in one call:
     //   1. Existence check (getSchool throws NotFoundException on 404 — fail-closed
@@ -274,7 +329,7 @@ export class StudentsService {
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const now = new Date().toISOString();
-    const studentId = uuid();
+    const studentId = ids.studentId ?? uuid();
     const studentNumber = createStudentDto.studentNumber || await this.studentIdService.generateStudentUniqueId(
       context.tenantId,
       createStudentDto.schoolId,
@@ -352,6 +407,10 @@ export class StudentsService {
         homeLanguage: entityData.homeLanguage,
         countryOfBirth: entityData.countryOfBirth,
         previousSchool: entityData.previousSchool,
+        residency: entityData.residency,
+        transportRouteId: entityData.transportRouteId,
+        fatherName: entityData.fatherName,
+        motherName: entityData.motherName,
         notes: entityData.notes,
         // Sprint D0a.4 — Ed-Fi descriptor fields (pass-through from the
         // CreateStudentDto built by the IEMIS transformer in D0a.2). The
@@ -384,15 +443,100 @@ export class StudentsService {
     );
 
     const queued = await this.guardianProvisioning(studentId, createStudentDto.schoolId, guardians, context);
-    if (queued?.length) {
-      await this.dynamoDBClient.transactWrite(client, [
-        { Put: { TableName: this.dynamoDBClient.getTableName(), Item: student } },
-        ...queued.map((item) => this.outbox.transactPut(item)),
-      ]);
-      await Promise.all(queued.map((item) => this.outbox.dispatch(item)));
-    } else {
-      await this.dynamoDBClient.putItem(client, student);
+    return { client, student, guardians, queued };
+  }
+
+  /**
+   * ACAD-5.B07 (#1258.5, POL-A6 recommended default) — a school leader marks
+   * or unmarks a test record. The marker is written on the student and on
+   * every StudentSchoolAssociation of theirs, with the audit row, in one
+   * transaction, so the enrolled counts and the reporting snapshot, which read
+   * associations, leave them out. Marking is staged behind `acadTestRecords`
+   * (default off); unmarking is always allowed so the flag can be rolled back.
+   */
+  async setTestRecord(studentId: string, dto: StudentTestRecordDto, context: RequestContext): Promise<StudentResponseDto> {
+    if (dto.isTestRecord && !(await academicFlagOn('acadTestRecords', context.tenantId))) {
+      throw new ConflictException({ code: 'TEST_RECORDS_DISABLED', message: 'Marking test records is not turned on for this tenant (POL-A6)', meta: { flag: 'acadTestRecords' } });
     }
+    const scope = await this.dataScopeService.resolveScope(context.userId, dto.schoolId, context);
+    if (scope.type !== 'school') {
+      throw new ForbiddenException({ code: 'TEST_RECORD_SCHOOL_ONLY', message: 'Test records are marked by school leaders', meta: { schoolId: dto.schoolId } });
+    }
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const student = await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
+    if (!student || student.primarySchoolId !== dto.schoolId) {
+      throw new NotFoundException({ code: 'STUDENT_NOT_FOUND', message: 'Student not found at this school', meta: { studentId } });
+    }
+    if (!!student.isTestRecord === dto.isTestRecord) return this.toStudentResponse(student);
+
+    const enrollments = await queryEveryPage<Enrollment>(async (startKey, pageSize) => {
+      const r = await this.dynamoDBClient.queryGSI<Enrollment>(
+        client, 'GSI2', studentId, 'ENROLLMENT#', 'begins_with', 'tenantId = :tenantId', { ':tenantId': context.tenantId }, undefined, pageSize, true, startKey,
+      );
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    });
+    const table = this.dynamoDBClient.getTableName();
+    const now = new Date().toISOString();
+    const guard = await versionGuardIfOn('academics', student);
+    const mark = (entityKey: string, versioned: boolean) => {
+      const set = `updatedAt = :now${versioned ? ', #version = if_not_exists(#version, :zero) + :inc' : ''}`;
+      return {
+        Update: {
+          TableName: table,
+          Key: { tenantId: context.tenantId, entityKey },
+          UpdateExpression: dto.isTestRecord ? `SET isTestRecord = :true, ${set}` : `REMOVE isTestRecord SET ${set}`,
+          ConditionExpression: versioned ? withGuard('attribute_exists(entityKey)', guard) : 'attribute_exists(entityKey)',
+          ...(versioned && { ExpressionAttributeNames: { '#version': 'version' } }),
+          ExpressionAttributeValues: {
+            ':now': now, ...(dto.isTestRecord && { ':true': true }), ...(versioned && { ':zero': 0, ':inc': 1, ...guard?.values }),
+          },
+        },
+      };
+    };
+    try {
+      await this.academicAudit().commit(client, context, [
+        mark(EntityKeyBuilder.student(studentId), true),
+        ...enrollments.map((e) => mark(e.entityKey, false)),
+      ], [{
+        schoolId: dto.schoolId,
+        action: dto.isTestRecord ? 'STUDENT_TEST_RECORD_MARKED' : 'STUDENT_TEST_RECORD_UNMARKED',
+        target: { type: 'Student', id: studentId },
+        before: { isTestRecord: !!student.isTestRecord },
+        after: { isTestRecord: dto.isTestRecord, associations: enrollments.length },
+        ...(dto.reason && { reason: dto.reason }),
+      }]);
+    } catch (error) {
+      const reasons = (error as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons;
+      if (guard && reasons?.[0]?.Code === 'ConditionalCheckFailed') versionConflictOr(error, guard, 0);
+      if ((error as { name?: string }).name === 'TransactionCanceledException') {
+        throw new ConflictException({ code: 'STUDENT_CHANGED', message: 'The student record changed meanwhile; read it again and retry', meta: { studentId } });
+      }
+      throw error;
+    }
+    this.logger.log(`test record: studentId=${studentId} isTestRecord=${dto.isTestRecord} associations=${enrollments.length}`);
+    return this.toStudentResponse({ ...student, isTestRecord: dto.isTestRecord || undefined, updatedAt: now });
+  }
+
+  private academicAudit(): AcademicAuditService {
+    if (!this.auditService) throw new Error('StudentsService: AcademicAuditService is not provided');
+    return this.auditService;
+  }
+
+  /** A queued provisioning item as a TransactWrite Put, for a caller's own transaction (ACAD-5.B08). */
+  outboxPut(item: OutboxItem) {
+    return this.outbox.transactPut(item);
+  }
+
+  /** After the student row committed: dispatch queued provisioning, publish the event, provision portal access. */
+  async afterStudentCreated(
+    student: Student,
+    guardians: Guardian[],
+    queued: OutboxItem[] | undefined,
+    createStudentDto: CreateStudentDto,
+    context: RequestContext,
+  ): Promise<void> {
+    const studentId = student.studentId;
+    if (queued?.length) await Promise.all(queued.map((item) => this.outbox.dispatch(item)));
 
     this.logger.debug(`createStudent: student persisted, studentId=${studentId}, schoolId=${createStudentDto.schoolId}`);
     this.logger.log(`Student created: ${student.firstName} ${student.lastName} (${studentId})`);
@@ -405,7 +549,7 @@ export class StudentsService {
       createStudentDto.firstName,
       createStudentDto.lastName,
       createStudentDto.currentGradeLevel,
-      'pending',
+      student.status,
     ).catch(err => this.logger.error('Failed to publish StudentCreated event', err));
 
     // Provision portal accounts for guardians with hasPortalAccess, and the
@@ -420,8 +564,6 @@ export class StudentsService {
       studentLoginEmail,
       context,
     ).catch((err: any) => this.logger.error('Failed to provision portal accounts', err));
-
-    return this.toStudentResponse(student);
   }
 
   /**
@@ -552,8 +694,9 @@ export class StudentsService {
       gradeLevel?: string;
       status?: string;
       search?: string;
+      sort?: StudentListSort;
     },
-    options: { linkedOnly?: boolean } = {},
+    options: { linkedOnly?: boolean; withTotal?: boolean } = {},
   ): Promise<PaginatedResult<StudentListItemDto>> {
     this.logger.debug(
       `listStudents: entry, schoolId=${schoolId}, limit=${limit}, hasSearch=${!!filters?.search}, scopeFilters=${JSON.stringify({ gradeLevel: filters?.gradeLevel, status: filters?.status })}`,
@@ -593,22 +736,25 @@ export class StudentsService {
         const s = await this.dynamoDBClient.getItem<Student>(
           client, context.tenantId, EntityKeyBuilder.student(sid),
         );
-        if (s && (!linkedTerm || studentMatchesSearch(s, linkedTerm))) linked.push(s);
+        if (s && (!linkedTerm || rosterMatchesSearch(s, linkedTerm, { phones: false }))) linked.push(s);
       }
-      const offset = decodeOffset(lastEvaluatedKey, 'scopeOffset');
+      if (filters?.sort) linked.sort(compareStudents(filters.sort, await this.schoolGradeOrder(filters.sort, schoolId, context)));
+      const q = listFingerprint(schoolId, { scope: 'linked', gradeLevel: filters?.gradeLevel, status: filters?.status, search: filters?.search, sort: filters?.sort });
+      const offset = lastEvaluatedKey ? Number(decodeKey(lastEvaluatedKey, { expected: { q }, keys: ['o', 'q'] })!.o) : 0;
+      if (!Number.isInteger(offset) || offset < 0) throw new BadRequestException('Invalid cursor');
       const items = linked.slice(offset, offset + pageLimit);
       const next = offset + items.length;
       const hasMore = next < linked.length;
       return {
-        items: items.map(s => this.toStudentListItem(s, scope.role)),
-        lastEvaluatedKey: hasMore ? encodeKey({ scopeOffset: next }) : undefined,
+        items: items.map(s => withoutRestrictedPhoneFlags(this.toStudentListItem(s, scope.role), s, context.userId)),
+        lastEvaluatedKey: hasMore ? encodeKey({ o: next, q }) : undefined,
         hasMore,
+        ...((filters?.sort || options.withTotal) && { total: linked.length }),
       };
     }
 
     // Query by school using GSI1
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
-    const exclusiveStartKey = decodeKey(lastEvaluatedKey, { expected: { tenantId: context.tenantId, gsi1pk }, keys: gsiKeyNames('GSI1') });
     
     // Build filter expression
     let filterExpression = 'entityType = :entityType';
@@ -627,6 +773,19 @@ export class StudentsService {
     }
 
     const searchTerm = toSearchTerm(filters?.search);
+    const phones = seesFullContact(scope.role, context.role);
+
+    if (filters?.sort || options.withTotal) {
+      return this.listWholeRoster(client, context, schoolId, gsi1pk, filterExpression, expressionValues, {
+        cursor: lastEvaluatedKey,
+        limit: pageLimit,
+        filters: filters ?? {},
+        match: (s) => (!scopeIds || scopeIds.has(s.studentId)) && (!searchTerm || rosterMatchesSearch(s, searchTerm, { phones })),
+        role: scope.role,
+      });
+    }
+
+    const exclusiveStartKey = decodeKey(lastEvaluatedKey, { expected: { tenantId: context.tenantId, gsi1pk }, keys: gsiKeyNames('GSI1') });
 
     // A grade or status filter applies after Limit, so it reads through the
     // filling path below too.
@@ -673,7 +832,7 @@ export class StudentsService {
       keyOf: (s) => gsiItemKey('GSI1', s),
       match: (s) =>
         (!scopeIds || scopeIds.has(s.studentId)) &&
-        (!searchTerm || studentMatchesSearch(s, searchTerm)),
+        (!searchTerm || rosterMatchesSearch(s, searchTerm, { phones })),
       limit: pageLimit,
       startKey: exclusiveStartKey,
           });
@@ -687,6 +846,76 @@ export class StudentsService {
       lastEvaluatedKey: encodeKey(page.lastEvaluatedKey),
       hasMore: page.hasMore,
       partial: page.partial,
+    };
+  }
+
+  /**
+   * The school's own grade codes in its order, for `sort=grade`. Without
+   * them (identity unavailable, or a school that lists none) the sort falls
+   * back to the platform grade order.
+   */
+  private async schoolGradeOrder(sort: StudentListSort, schoolId: string, context: RequestContext): Promise<string[]> {
+    if (sort !== 'grade') return [];
+    try {
+      const school = await this.identityClient.getSchool(schoolId, {
+        tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role, userName: context.username,
+      });
+      return school.enabledGradeLevels ?? [];
+    } catch (err) {
+      this.logger.warn(`schoolGradeOrder: school grades unavailable, platform grade order used: ${(err as Error).message}`);
+      return [];
+    }
+  }
+
+  /**
+   * ACAD-5.B01 — the filtered, scoped roster read to the end, ordered when a
+   * sort is asked for (index order otherwise), then paged by offset. The
+   * cursor names the query it belongs to, so it cannot resume another one.
+   */
+  private async listWholeRoster(
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+    schoolId: string,
+    gsi1pk: string,
+    filterExpression: string,
+    expressionValues: Record<string, unknown>,
+    opts: {
+      cursor?: string;
+      limit: number;
+      filters: { gradeLevel?: string; status?: string; search?: string; sort?: StudentListSort };
+      match: (s: Student) => boolean;
+      role: string | undefined;
+    },
+  ): Promise<PaginatedResult<StudentListItemDto>> {
+    const { gradeLevel, status, search, sort } = opts.filters;
+    const q = listFingerprint(schoolId, { gradeLevel, status, search, sort });
+    const offset = opts.cursor ? Number(decodeKey(opts.cursor, { expected: { q }, keys: ['o', 'q'] })!.o) : 0;
+    if (!Number.isInteger(offset) || offset < 0) throw new BadRequestException('Invalid cursor');
+
+    const matched: Student[] = [];
+    let startKey: Record<string, unknown> | undefined;
+    let pages = 0;
+    do {
+      if (++pages > GRADE_COUNT_MAX_PAGES) {
+        throw new ServiceUnavailableException(`listStudents: school ${schoolId} still unfinished after ${GRADE_COUNT_MAX_PAGES} pages`);
+      }
+      const result = await this.dynamoDBClient.queryGSI<Student>(
+        client, 'GSI1', gsi1pk, 'STUDENT#', 'begins_with', filterExpression, expressionValues,
+        status ? { '#status': 'status' } : undefined, 1000, true, startKey,
+      );
+      matched.push(...result.items.filter(opts.match));
+      startKey = decodeKey(result.lastEvaluatedKey);
+    } while (startKey);
+    if (sort) matched.sort(compareStudents(sort, await this.schoolGradeOrder(sort, schoolId, context)));
+
+    const items = matched.slice(offset, offset + opts.limit);
+    const next = offset + items.length;
+    const hasMore = next < matched.length;
+    return {
+      items: items.map(s => this.toStudentListItem(s, opts.role)),
+      lastEvaluatedKey: hasMore ? encodeKey({ o: next, q }) : undefined,
+      hasMore,
+      total: matched.length,
     };
   }
 
@@ -864,6 +1093,7 @@ export class StudentsService {
               isPrimary: g.isPrimary ?? i === 0,
               hasPortalAccess: stored?.hasPortalAccess ?? false,
               ...(stored?.userId ? { userId: stored.userId } : {}),
+              ...(stored?.contactUniqueId ? { contactUniqueId: stored.contactUniqueId } : {}),
             };
             if (portalIntent) merged.portalIntent = true;
             else delete merged.portalIntent;
@@ -1431,115 +1661,88 @@ export class StudentsService {
   }
 
   /**
-   * Detailed duplicate check with confidence levels.
-   * - high: exact match on firstName + lastName + dateOfBirth
-   * - medium: fuzzy name match with same dateOfBirth
-   * - low: partial match (same last name + dateOfBirth)
+   * ACAD-5.B05 (ADR-08) — records at the school that may be the same child,
+   * by the shared matching rule (`student-matching.ts`): every status,
+   * students who left included, across every page of the roster. A guardian
+   * phone corroborates a name match and never matches alone. Leavers carry
+   * the calendar year of their last exit from the school.
    */
   async checkDuplicateDetailed(
     firstName: string,
     lastName: string,
     dateOfBirth: string,
     schoolId: string,
-    context: RequestContext
-  ): Promise<Array<{ student: StudentResponseDto; confidence: 'high' | 'medium' | 'low'; reason: string }>> {
+    context: RequestContext,
+    options: { guardianPhones?: string[]; withExitYear?: boolean } = {},
+  ): Promise<Array<{ student: StudentResponseDto; confidence: MatchConfidence; reason: string; reasons: MatchReasonCode[]; exitYear?: string }>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-
-    const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
-
-    const result = await this.dynamoDBClient.queryGSI<Student>(
-      client,
-      'GSI1',
-      gsi1pk,
-      'STUDENT#',
-      'begins_with',
-      'entityType = :entityType',
-      { ':entityType': 'STUDENT' },
-      undefined,
-      1000,
-    );
-
-    const firstNameLower = firstName.toLowerCase().trim();
-    const lastNameLower = lastName.toLowerCase().trim();
-    const duplicates: Array<{ student: StudentResponseDto; confidence: 'high' | 'medium' | 'low'; reason: string }> = [];
-
-    for (const s of result.items) {
-      const sFirstLower = s.firstName.toLowerCase().trim();
-      const sLastLower = s.lastName.toLowerCase().trim();
-
-      if (sFirstLower === firstNameLower && sLastLower === lastNameLower && s.dateOfBirth === dateOfBirth) {
-        // Exact match - high confidence
-        duplicates.push({
-          student: this.toStudentResponse(s),
-          confidence: 'high',
-          reason: 'Exact match on name and date of birth',
-        });
-      } else if (s.dateOfBirth === dateOfBirth && sLastLower === lastNameLower) {
-        // Same DOB + last name, different first name - could be sibling or typo
-        const nameSimilarity = this.calculateSimilarity(firstNameLower, sFirstLower);
-        if (nameSimilarity >= 0.7) {
-          duplicates.push({
-            student: this.toStudentResponse(s),
-            confidence: 'medium',
-            reason: `Similar first name (${Math.round(nameSimilarity * 100)}% match) with same last name and date of birth`,
-          });
-        } else {
-          duplicates.push({
-            student: this.toStudentResponse(s),
-            confidence: 'low',
-            reason: 'Same last name and date of birth',
-          });
-        }
-      } else if (s.dateOfBirth === dateOfBirth) {
-        // Same DOB only - check both names fuzzy
-        const firstSim = this.calculateSimilarity(firstNameLower, sFirstLower);
-        const lastSim = this.calculateSimilarity(lastNameLower, sLastLower);
-        if (firstSim >= 0.8 && lastSim >= 0.8) {
-          duplicates.push({
-            student: this.toStudentResponse(s),
-            confidence: 'medium',
-            reason: `Similar name (${Math.round(firstSim * 100)}%/${Math.round(lastSim * 100)}% match) with same date of birth`,
-          });
-        }
-      }
+    const roster = await this.schoolRoster(client, context.tenantId, schoolId);
+    const input = { firstName, lastName, dateOfBirth, guardianPhones: options.guardianPhones };
+    const matches = roster
+      .filter((s) => !s.mergedIntoStudentId)
+      .map((s) => ({ s, m: matchStudent(input, s) }))
+      .filter((x): x is { s: Student; m: StudentMatch } => !!x.m)
+      .sort((a, b) => byConfidence(a.m, b.m));
+    const out = [];
+    for (const { s, m } of matches) {
+      out.push({
+        student: this.toStudentResponse(s),
+        confidence: m.confidence,
+        reason: m.reason,
+        reasons: m.reasons,
+        ...(options.withExitYear && LEFT_STATUSES.has(s.status) && { exitYear: await this.exitYear(client, context.tenantId, s.studentId, schoolId) }),
+      });
     }
-
-    // Sort by confidence: high first, then medium, then low
-    const order = { high: 0, medium: 1, low: 2 };
-    duplicates.sort((a, b) => order[a.confidence] - order[b.confidence]);
-
-    return duplicates;
+    return out;
   }
 
   /**
-   * Calculate Levenshtein-based similarity between two strings.
-   * Returns value between 0 (completely different) and 1 (identical).
+   * ACAD-5.B05 (#1258.3) — every group of records at the school that may be
+   * the same child: records linked by a high or medium match under the same
+   * rule as the duplicate check, strongest group first, paged by offset with
+   * the total. School-wide readers only.
    */
-  private calculateSimilarity(a: string, b: string): number {
-    if (a === b) return 1;
-    if (a.length === 0 || b.length === 0) return 0;
+  async findDuplicateCandidates(
+    schoolId: string,
+    context: RequestContext,
+    limit = 50,
+    cursor?: string,
+  ): Promise<PaginatedResult<DuplicateCandidateGroupDto>> {
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    if (scope.type !== 'school') {
+      throw new ForbiddenException({ code: 'DUPLICATE_CANDIDATES_SCHOOL_ONLY', message: 'Duplicate candidates are read school-wide', meta: { schoolId } });
+    }
+    const q = listFingerprint(schoolId, { read: 'duplicate-candidates' });
+    const offset = cursor ? Number(decodeKey(cursor, { expected: { q }, keys: ['o', 'q'] })!.o) : 0;
+    if (!Number.isInteger(offset) || offset < 0) throw new BadRequestException('Invalid cursor');
 
-    const maxLen = Math.max(a.length, b.length);
-    const distance = this.levenshteinDistance(a, b);
-    return 1 - distance / maxLen;
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const groups = duplicateGroups((await this.schoolRoster(client, context.tenantId, schoolId)).filter((s) => !s.mergedIntoStudentId));
+    const items = groups.slice(offset, offset + clampLimit(limit));
+    const next = offset + items.length;
+    const hasMore = next < groups.length;
+    return { items, hasMore, total: groups.length, ...(hasMore && { lastEvaluatedKey: encodeKey({ o: next, q }) }) };
   }
 
-  private levenshteinDistance(a: string, b: string): number {
-    const matrix: number[][] = [];
-    for (let i = 0; i <= b.length; i++) matrix[i] = [i];
-    for (let j = 0; j <= a.length; j++) matrix[0][j] = j;
+  /** Every student row on the school's roster (GSI1), every status, every page. */
+  private async schoolRoster(client: DynamoDBDocumentClient, tenantId: string, schoolId: string): Promise<Student[]> {
+    const gsi1pk = GSIKeyBuilder.schoolScope(tenantId, schoolId);
+    return queryEveryPage<Student>(async (startKey, pageSize) => {
+      const r = await this.dynamoDBClient.queryGSI<Student>(
+        client, 'GSI1', gsi1pk, 'STUDENT#', 'begins_with', 'entityType = :entityType', { ':entityType': 'STUDENT' },
+        undefined, pageSize, true, startKey,
+      );
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    }, 1000);
+  }
 
-    for (let i = 1; i <= b.length; i++) {
-      for (let j = 1; j <= a.length; j++) {
-        const cost = b[i - 1] === a[j - 1] ? 0 : 1;
-        matrix[i][j] = Math.min(
-          matrix[i - 1][j] + 1,
-          matrix[i][j - 1] + 1,
-          matrix[i - 1][j - 1] + cost,
-        );
-      }
-    }
-    return matrix[b.length][a.length];
+  /** The calendar year of the student's latest exit from the school, from their enrollments there. */
+  private async exitYear(client: DynamoDBDocumentClient, tenantId: string, studentId: string, schoolId: string): Promise<string | undefined> {
+    const exits = (await this.enrollmentsAtSchool(client, tenantId, studentId, schoolId))
+      .map((e) => e.exitWithdrawDate ?? e.withdrawalDate ?? e.endDate)
+      .filter((d): d is string => !!d)
+      .sort();
+    return exits.length ? exits[exits.length - 1].slice(0, 4) : undefined;
   }
 
   // ============================================================================
@@ -1547,170 +1750,243 @@ export class StudentsService {
   // ============================================================================
 
   /**
-   * Bulk import students from parsed CSV rows.
-   * Each row is validated against CreateStudentDto schema.
-   * Runs de-duplication check per student, flags potential matches.
-   *
-   * Response: { imported, skipped, errors, duplicates }
+   * Bulk import students from parsed CSV rows (`POST /academics/students/import`).
+   * ACAD-6.B06 (#1263.1): every row is classified once by
+   * `classifyGenericRows` (ADR-08), so the dry run reports exactly what the
+   * import then does. Up to 200 rows synchronously; a dry run reads up to
+   * 1000 and writes nothing.
    */
   async importStudents(
     rows: Array<Record<string, unknown>>,
     schoolId: string,
     context: RequestContext,
-  ): Promise<{
-    imported: number;
-    skipped: number;
-    errors: Array<{ row: number; field: string; message: string }>;
-    duplicates: Array<{ row: number; matches: Array<{ studentId: string; name: string; confidence: string }> }>;
-  }> {
-    this.logger.debug(`importStudents: entry, schoolId=${schoolId}, rowCount=${rows?.length || 0}`);
+    options: { dryRun?: boolean; enrollInAcademicYearId?: string } = {},
+  ): Promise<GenericImportResultDto> {
+    this.logger.debug(`importStudents: entry, schoolId=${schoolId}, rowCount=${rows?.length || 0} dryRun=${!!options.dryRun}`);
+    this.checkGenericImportSize(rows, options.dryRun ? GENERIC_IMPORT_MAX_ROWS : GENERIC_IMPORT_SYNC_MAX_ROWS);
+    await this.validateSchoolExists(schoolId, context);
+    const result = await this.runGenericImport(rows, schoolId, context, options);
+    this.logger.log(`CSV Import${options.dryRun ? ' (dry run)' : ''}: ${result.imported} imported, ${result.skipped} skipped, ${result.errors.length} errors, ${result.duplicates.length} duplicate flags`);
+    return result;
+  }
+
+  private checkGenericImportSize(rows: unknown[] | undefined, max: number): void {
     if (!rows || rows.length === 0) {
       throw new BadRequestException('No student data provided');
     }
-    if (rows.length > 200) {
-      throw new BadRequestException('Maximum 200 students per import');
+    if (rows.length > max) {
+      throw new BadRequestException(`Maximum ${max} students per import`);
     }
+  }
 
+  /**
+   * ACAD-6.B06 — queue a background generic import of up to 1000 rows. The
+   * school and the enrollment year are checked before the job is written, so
+   * the caller gets a 400 rather than a failed job.
+   */
+  async startGenericImportJob(
+    rows: Array<Record<string, unknown>>,
+    schoolId: string,
+    context: RequestContext,
+    enrollInAcademicYearId?: string,
+  ): Promise<IemisImportJob> {
+    this.checkGenericImportSize(rows, GENERIC_IMPORT_MAX_ROWS);
     await this.validateSchoolExists(schoolId, context);
+    if (enrollInAcademicYearId) await this.activeImportYear(schoolId, enrollInAcademicYearId, context);
+    return this.iemisImportJobsService.create(schoolId, rows.length, context, enrollInAcademicYearId, 'generic');
+  }
 
-    const errors: Array<{ row: number; field: string; message: string }> = [];
-    const duplicates: Array<{ row: number; matches: Array<{ studentId: string; name: string; confidence: string }> }> = [];
-    let imported = 0;
-    let skipped = 0;
-
-    // ── Phase 1: Validate all rows and build DTOs ──
-    const validatedRows: Array<{ rowNum: number; dto: CreateStudentDto }> = [];
-
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
-      const rowNum = i + 1; // 1-based for user display
-
-      // Validate required fields
-      const firstName = String(row.firstName || '').trim();
-      const lastName = String(row.lastName || '').trim();
-      const dateOfBirth = String(row.birthDate || row.dateOfBirth || '').trim();
-      // Accept M/F/Male/Female/male/female/MALE/FEMALE etc. via the shared
-      // normalizer — Saraswati's IEMIS export uses "Male"/"Female" title-case
-      // and older legacy exports use "M"/"F", so strict lowercase was a
-      // 100%-fail condition before P0.5.
-      const gender = normalizeGender(row.gender);
-      const gradeLevel = String(row.gradeLevel || row.currentGradeLevel || '').trim();
-
-      if (!firstName) {
-        errors.push({ row: rowNum, field: 'firstName', message: 'First name is required' });
-        continue;
-      }
-      if (!lastName) {
-        errors.push({ row: rowNum, field: 'lastName', message: 'Last name is required' });
-        continue;
-      }
-      if (!dateOfBirth || !/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth)) {
-        errors.push({ row: rowNum, field: 'birthDate', message: 'Birth date is required (YYYY-MM-DD format)' });
-        continue;
-      }
-      if (!gender) {
-        errors.push({
-          row: rowNum,
-          field: 'gender',
-          message: `Unknown gender value: "${row.gender}". Accepted: M, F, Male, Female, Other, or prefer_not_to_say (case-insensitive).`,
-        });
-        continue;
-      }
-      if (!gradeLevel) {
-        errors.push({ row: rowNum, field: 'gradeLevel', message: 'Grade level is required' });
-        continue;
-      }
-
-      // De-duplication check
+  /** ACAD-6.B06 — the background generic import: the same run as the synchronous one, recorded on the job row. */
+  async executeGenericImportAsync(
+    jobId: string,
+    rows: Array<Record<string, unknown>>,
+    schoolId: string,
+    context: RequestContext,
+    enrollInAcademicYearId?: string,
+  ): Promise<void> {
+    const startMs = Date.now();
+    const jobCtx = { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken };
+    let result: GenericImportResultDto | undefined;
+    try {
       try {
-        const dupResults = await this.checkDuplicateDetailed(firstName, lastName, dateOfBirth, schoolId, context);
-        const highConfidence = dupResults.filter(d => d.confidence === 'high');
-
-        if (highConfidence.length > 0) {
-          duplicates.push({
-            row: rowNum,
-            matches: highConfidence.map(d => ({
-              studentId: d.student.studentId,
-              name: d.student.fullName,
-              confidence: d.confidence,
-            })),
-          });
-          skipped++;
-          continue;
+        await this.iemisImportJobsService.markRunning(jobId, jobCtx);
+      } catch (err) {
+        // Another delivery claimed the job: it is that run's to finish, not this one's to fail.
+        if ((err as { name?: string })?.name === 'ConditionalCheckFailedException') {
+          this.logger.warn(`executeGenericImportAsync: jobId=${jobId} already claimed; this delivery is dropped`);
+          return;
         }
-
-        // Flag medium-confidence duplicates but still import
-        const mediumConfidence = dupResults.filter(d => d.confidence === 'medium');
-        if (mediumConfidence.length > 0) {
-          duplicates.push({
-            row: rowNum,
-            matches: mediumConfidence.map(d => ({
-              studentId: d.student.studentId,
-              name: d.student.fullName,
-              confidence: d.confidence,
-            })),
-          });
-        }
-      } catch {
-        // If dedup check fails, proceed with import
-        this.logger.debug(`De-dup check failed for row ${rowNum}, proceeding`);
+        throw err;
       }
-
-      // Build student DTO
-      const guardianName = String(row.guardianName || '').trim();
-      const guardianPhone = String(row.guardianPhone || '').trim();
-      const guardianEmail = String(row.guardianEmail || '').trim();
-
-      validatedRows.push({
-        rowNum,
-        dto: {
-          firstName,
-          lastName,
-          dateOfBirth,
-          gender: gender as 'male' | 'female' | 'other' | 'prefer_not_to_say',
-          schoolId,
-          currentGradeLevel: gradeLevel,
-          guardians: guardianName ? [{
-            firstName: guardianName.split(' ')[0] || guardianName,
-            lastName: guardianName.split(' ').slice(1).join(' ') || lastName,
-            relationship: 'guardian' as const,
-            phone: guardianPhone || undefined,
-            email: guardianEmail || undefined,
-            isPrimary: true,
-            hasPortalAccess: false,
-            canPickup: true,
-          }] : undefined,
-        },
+      result = await this.runGenericImport(rows, schoolId, context, { enrollInAcademicYearId });
+      await this.iemisImportJobsService.markCompleted(jobId, { ...genericJobCounts(result), durationMs: Date.now() - startMs }, jobCtx);
+    } catch (err) {
+      const errMessage = (err as Error)?.message ?? 'Unknown error';
+      const partial = result ? genericJobCounts(result) : { studentsCreated: 0, studentsEnrolled: 0, failed: 0, skipped: 0, findings: [], duplicates: [] };
+      const fail = (outcome: typeof partial) => this.iemisImportJobsService.markFailed(jobId, errMessage, { ...outcome, durationMs: Date.now() - startMs }, jobCtx);
+      // Whatever the row outcomes do to the write, the job must not stay `running`.
+      await fail(partial).catch(() => fail({ ...partial, rowOutcomes: undefined })).catch((markErr) => {
+        this.logger.error(`markFailed itself failed for jobId=${jobId} — original error: ${errMessage} — markFailed error: ${(markErr as Error).message}`);
       });
     }
+  }
 
-    // ── Phase 2: Write validated students in batches of 10 ──
-    const BATCH_SIZE = 10;
-    for (let batchStart = 0; batchStart < validatedRows.length; batchStart += BATCH_SIZE) {
-      const batch = validatedRows.slice(batchStart, batchStart + BATCH_SIZE);
+  /** The academic year an import enrolls into: it must exist at the school and be active. */
+  private async activeImportYear(schoolId: string, yearId: string, context: RequestContext): Promise<AcademicYearResponse> {
+    const years = await this.identityClient.getAcademicYears(schoolId, { tenantId: context.tenantId, jwtToken: context.jwtToken } as never);
+    const found = years.find((y) => y.yearId === yearId);
+    if (!found) throw new BadRequestException(`enrollInAcademicYearId ${yearId} not found for school ${schoolId}`);
+    if (found.status !== 'active') {
+      throw new BadRequestException(`Academic year must be in 'active' status for enrollment-on-import (got '${found.status}')`);
+    }
+    return found;
+  }
 
-      const results = await Promise.allSettled(
-        batch.map(async ({ rowNum, dto }) => {
-          await this.createStudent(dto, context);
-          return rowNum;
-        })
-      );
-
-      for (let j = 0; j < results.length; j++) {
-        const result = results[j];
-        if (result.status === 'fulfilled') {
-          imported++;
-        } else {
-          const { rowNum } = batch[j];
-          const message = result.reason?.message || 'Failed to create student';
-          errors.push({ row: rowNum, field: 'general', message });
+  /**
+   * Classify every row against the whole roster (one full read), then, unless
+   * a dry run, create the `new` rows in batches of 10 and, with a year,
+   * enroll each created student. A row whose create fails becomes `fix`
+   * with the reason; an enrollment failure is kept as a reason on the
+   * created row.
+   */
+  private async runGenericImport(
+    rows: Array<Record<string, unknown>>,
+    schoolId: string,
+    context: RequestContext,
+    options: { dryRun?: boolean; enrollInAcademicYearId?: string },
+  ): Promise<GenericImportResultDto> {
+    const year = options.enrollInAcademicYearId ? await this.activeImportYear(schoolId, options.enrollInAcademicYearId, context) : undefined;
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    // ACAD-6.B06 — a row naming the same child as an earlier row is held back only under enforce.
+    const repeatedMode = await academicFlag('acadImportRepeatedRows', context.tenantId);
+    const returning = await this.importReturningMatch(context.tenantId);
+    const classified = classifyGenericRows(rows, schoolId, await this.schoolRoster(client, context.tenantId, schoolId), {
+      holdRepeatedRows: repeatedMode === 'enforce',
+      ...(returning && { returning: { yearChosen: !!year } }),
+    });
+    if (classified.some((r) => r.reasons.some((x) => x.code === 'repeated_in_file'))) {
+      flaggedRefusal(repeatedMode, 'AcadImportRepeatedRows', { Route: options.dryRun ? 'students.import.dryRun' : 'students.import' });
+    }
+    let enrolled = 0;
+    if (!options.dryRun) {
+      const schoolCache = new RequestScopedSchoolCache(this.identityClient);
+      const toCreate = classified.filter((r) => r.outcome === 'new');
+      const BATCH_SIZE = 10;
+      for (let i = 0; i < toCreate.length; i += BATCH_SIZE) {
+        const batch = toCreate.slice(i, i + BATCH_SIZE);
+        const results = await Promise.allSettled(batch.map((r) => this.createStudent(r.dto!, context, schoolCache)));
+        for (const [j, res] of results.entries()) {
+          const r = batch[j];
+          if (res.status === 'rejected') {
+            r.outcome = 'fix';
+            r.reasons.push({ code: 'create_failed', field: 'general', message: (res.reason as Error)?.message || 'Failed to create student' });
+            continue;
+          }
+          r.studentId = res.value.studentId;
+          if (!year) continue;
+          try {
+            await this.enrollmentService.createEnrollmentForImport({
+              studentId: res.value.studentId,
+              studentName: `${res.value.firstName} ${res.value.lastName}`.trim(),
+              schoolId,
+              gradeLevel: res.value.currentGradeLevel,
+              year,
+              sharedClient: client,
+              context,
+            });
+            enrolled++;
+          } catch (enrollErr) {
+            r.reasons.push({ code: 'enrollment_failed', field: 'enrollment', message: `Student created but enrollment failed: ${(enrollErr as Error).message}` });
+          }
         }
       }
+      if (year) enrolled += await this.reEnrollImportRows(classified.filter((r) => r.outcome === 'update'), schoolId, year, context);
     }
+    return genericImportResult(classified, !!options.dryRun, enrolled);
+  }
 
-    this.logger.log(`CSV Import: ${imported} imported, ${skipped} skipped, ${errors.length} errors, ${duplicates.length} duplicate flags`);
+  /** ACAD-6.B07 (#1263.2) — whether imports re-enroll a returning student's record (`acadImportReturningMatch`, default off). */
+  private async importReturningMatch(tenantId: string): Promise<boolean> {
+    return academicFlagOn('acadImportReturningMatch', tenantId);
+  }
 
-    return { imported, skipped, errors, duplicates };
+  /** The entry date of an import into `year`: today, or the year's start when it has not begun. */
+  private importEntryDate(year: AcademicYearResponse): string {
+    const today = new Date().toISOString().slice(0, 10);
+    return today < year.startDate ? year.startDate : today;
+  }
+
+  /**
+   * ACAD-6.B07 — re-enroll each returning row's existing record by the
+   * ACAD-5.B04 path (a new association on the same Student, audited in its
+   * own transaction). A refused or failed re-enroll turns the row into a fix
+   * with the reason. Returns how many were re-enrolled.
+   */
+  private async reEnrollImportRows(rows: Array<{ outcome: string; studentId?: string; reEnrollGrade?: string; emisStudentId?: string; reasons: Array<{ code: string; field?: string; message: string }> }>, schoolId: string, year: AcademicYearResponse, context: RequestContext): Promise<number> {
+    let done = 0;
+    for (const r of rows) {
+      try {
+        await this.enrollmentService.reEnrollStudent(
+          schoolId, year.yearId, r.studentId!, { gradeLevel: r.reEnrollGrade!, entryDate: this.importEntryDate(year), enrollmentType: 'returning' }, context,
+          r.emisStudentId ? { emisStudentId: r.emisStudentId } : {},
+        );
+        done++;
+      } catch (err) {
+        r.outcome = 'fix';
+        const code = (err as { response?: { code?: string } }).response?.code;
+        r.reasons.push({ code: 'reenroll_failed', field: 'reEnroll', message: `${code ? `${code}: ` : ''}${(err as Error).message}` });
+      }
+    }
+    return done;
+  }
+
+  /**
+   * ACAD-6.B07 (#1263.2, ADR-08) — with `acadImportReturningMatch` on, the
+   * register rows that are students who left: a verified EMIS id match whose
+   * record left (today skipped as a duplicate), or a row without one whose
+   * only high-confidence match (name and birthday, the guardian phone
+   * corroborating) is a leaver. Those come out of `duplicates`/`toImport` as
+   * `returning`; a row matching several records, one a leaver, is held with a
+   * warning for an explicit choice. Off: nothing changes.
+   */
+  private async iemisReturningRows(
+    toImport: IemisTransformResult[],
+    duplicates: Array<{ row: number; emisStudentId: string; existingStudentId: string }>,
+    byRow: Map<number, IemisTransformResult>,
+    schoolId: string,
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+  ): Promise<{ toImport: IemisTransformResult[]; duplicates: typeof duplicates; returning: Array<{ row: number; emisStudentId?: string; existingStudentId: string; t: IemisTransformResult }>; findings: IemisFinding[] }> {
+    if (!(await this.importReturningMatch(context.tenantId))) return { toImport, duplicates, returning: [], findings: [] };
+    const roster = (await this.schoolRoster(client, context.tenantId, schoolId)).filter((s) => !s.mergedIntoStudentId);
+    const returning: Array<{ row: number; emisStudentId?: string; existingStudentId: string; t: IemisTransformResult }> = [];
+    const findings: IemisFinding[] = [];
+    const keptDuplicates: typeof duplicates = [];
+    for (const d of duplicates) {
+      const existing = roster.find((s) => s.studentId === d.existingStudentId)
+        ?? await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(d.existingStudentId));
+      if (existing && returningMatch([{ student: existing }]) && byRow.get(d.row)) returning.push({ ...d, t: byRow.get(d.row)! });
+      else keptDuplicates.push(d);
+    }
+    const keptImport: IemisTransformResult[] = [];
+    for (const t of toImport) {
+      const dto = t.dto!;
+      const phones = (dto.guardians ?? []).flatMap((g) => [g.phone, g.alternatePhone]).filter((p): p is string => !!p);
+      const high = roster
+        .map((student) => ({ student, match: matchStudent({ firstName: dto.firstName, lastName: dto.lastName, dateOfBirth: dto.dateOfBirth, guardianPhones: phones }, student) }))
+        .filter((m) => m.match?.confidence === 'high');
+      const back = returningMatch(high);
+      if (back === 'ambiguous') {
+        findings.push({ row: t.row, field: 'match', level: 'warn', message: 'The row matches more than one record, one of them a student who left; not imported: re-enroll or admit them one by one' });
+      } else if (back && t.emisStudentId && high[0].student.emisStudentId && high[0].student.emisStudentId !== t.emisStudentId) {
+        findings.push({ row: t.row, field: 'match', level: 'warn', message: 'The row matches a student who left by name and birthday, but their EMIS id is another one; not imported: check whether it is the same child' });
+      } else if (back) {
+        returning.push({ row: t.row, ...(t.emisStudentId && { emisStudentId: t.emisStudentId }), existingStudentId: back.studentId, t });
+      } else {
+        keptImport.push(t);
+      }
+    }
+    return { toImport: keptImport, duplicates: keptDuplicates, returning, findings };
   }
 
   /**
@@ -1750,6 +2026,8 @@ export class StudentsService {
     skipped: number;
     findings: IemisFinding[];
     duplicates: Array<{ row: number; emisStudentId: string; existingStudentId: string }>;
+    /** ACAD-6.B07 — students who left, re-enrolled by the background job when it has a year. */
+    returning: Array<{ row: number; emisStudentId?: string; existingStudentId: string }>;
   }> {
     const startMs = Date.now();
     this.logger.log(
@@ -1845,15 +2123,22 @@ export class StudentsService {
       }
     }
 
+    const back = await this.iemisReturningRows(toImport, duplicates, new Map(validTransforms.map((t) => [t.row, t])), schoolId, sharedClient, context);
+    toImport.splice(0, toImport.length, ...back.toImport);
+    duplicates.splice(0, duplicates.length, ...back.duplicates);
+    findings.push(...back.findings);
+    const returning = back.returning.map((r) => ({ row: r.row, ...(r.emisStudentId && { emisStudentId: r.emisStudentId }), existingStudentId: r.existingStudentId }));
+    const held = back.findings.length + returning.length;
+
     // Dry-run short-circuit — no DDB writes.
     if (options.dryRun) {
       const durationMs = Date.now() - startMs;
       this.logger.log(
         `importStudentsIemis(dryRun): transformed=${rows.length} valid=${validTransforms.length} ` +
-          `would-import=${toImport.length} would-skip=${duplicates.length} failed=${failed} ` +
+          `would-import=${toImport.length} would-skip=${duplicates.length} returning=${returning.length} failed=${failed} ` +
           `findings=${findings.length} durationMs=${durationMs}`,
       );
-      return { succeeded: 0, failed, skipped: duplicates.length, findings, duplicates };
+      return { succeeded: 0, failed, skipped: duplicates.length + held, findings, duplicates, returning };
     }
 
     // ── Phase 3: persist in batches of 10 ──
@@ -1892,9 +2177,10 @@ export class StudentsService {
     return {
       succeeded,
       failed: failed + runtimeFailed,
-      skipped: duplicates.length,
+      skipped: duplicates.length + held,
       findings,
       duplicates,
+      returning,
     };
   }
 
@@ -1923,6 +2209,7 @@ export class StudentsService {
     let studentsCreated = 0;
     let studentsEnrolled = 0;
     let failed = 0;
+    let heldRows = 0;
 
     const jobCtx = {
       tenantId: context.tenantId,
@@ -2020,6 +2307,28 @@ export class StudentsService {
         }
       }
 
+      // ── ACAD-6.B07: students who left are re-enrolled on their record, not created again ──
+      const back = await this.iemisReturningRows(toImport, duplicates, new Map(validTransforms.map((t) => [t.row, t])), schoolId, sharedClient, context);
+      toImport.splice(0, toImport.length, ...back.toImport);
+      duplicates.splice(0, duplicates.length, ...back.duplicates);
+      findings.push(...back.findings);
+      heldRows = back.findings.length;
+      for (const r of back.returning) {
+        if (!preValidatedYear) {
+          heldRows++;
+          findings.push({ row: r.row, field: 'reEnroll', level: 'warn', message: 'A student who left: choose the academic year to re-enroll them into' });
+          continue;
+        }
+        const attempt = { outcome: 'update', studentId: r.existingStudentId, reEnrollGrade: r.t.dto!.currentGradeLevel, emisStudentId: r.emisStudentId, reasons: [] as Array<{ code: string; field?: string; message: string }> };
+        if (await this.reEnrollImportRows([attempt], schoolId, preValidatedYear, context)) {
+          studentsEnrolled++;
+          findings.push({ row: r.row, field: 'reEnroll', level: 'warn', message: 'A student who left: the existing record was re-enrolled' });
+        } else {
+          failed++;
+          findings.push({ row: r.row, field: 'reEnroll', level: 'error', message: attempt.reasons[0]?.message ?? 'The returning student was not re-enrolled' });
+        }
+      }
+
       // ── Phase 3: persist Student rows + (optional) Enrollment in batches ──
       const BATCH_SIZE = 10;
       for (let i = 0; i < toImport.length; i += BATCH_SIZE) {
@@ -2077,7 +2386,7 @@ export class StudentsService {
           studentsCreated,
           studentsEnrolled,
           failed,
-          skipped: duplicates.length,
+          skipped: duplicates.length + heldRows,
           findings,
           duplicates,
           durationMs,
@@ -2095,7 +2404,7 @@ export class StudentsService {
             studentsCreated,
             studentsEnrolled,
             failed,
-            skipped: duplicates.length,
+            skipped: duplicates.length + heldRows,
             findings,
             duplicates,
             durationMs,

@@ -25,6 +25,7 @@ import { AcademicsEventsService } from '../common/services/academics-events.serv
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { StandardAlignmentService } from '../standards/standard-alignment.service';
 
 @Module({
   imports: [AuthModule, HttpClientModule],
@@ -38,6 +39,7 @@ import { PermissionGuard } from '../common/guards/permission.guard';
     IdentityClientService,
     TenantMetadataReaderService,
     PermissionGuard,
+    StandardAlignmentService,
   ],
   exports: [ExamsService, ExamCoursesService, ExamScoresService],
 })

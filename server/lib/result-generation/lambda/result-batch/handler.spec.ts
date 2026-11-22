@@ -26,6 +26,7 @@ import {
 import { marshall } from '@aws-sdk/util-dynamodb';
 
 import { handler } from './handler';
+import { deriveLetterForPercentage, resolveNotGradedLetter } from '../shared/term-aggregation';
 import type { EventBridgeExamStatusTransitioned } from '../shared/types';
 
 const ddbMock = mockClient(DynamoDBClient);
@@ -169,6 +170,12 @@ function setupHappyPath(
   ddbMock.on(TransactWriteItemsCommand).resolves({});
 }
 
+it('uses the numeric band for zero and reserves NG for an explicit terminal result', () => {
+  const terminalFirst = [...PABSON_LETTERS].reverse();
+  expect(deriveLetterForPercentage(0, terminalFirst).letter).toBe('E');
+  expect(resolveNotGradedLetter(terminalFirst).letter).toBe('NG');
+});
+
 describe('result-batch-lambda', () => {
   beforeEach(() => {
     ddbMock.reset();
@@ -184,6 +191,21 @@ describe('result-batch-lambda', () => {
     expect(result.chunksWritten).toBe(1);
     expect(result.enrollmentsAggregated).toBe(2);
     expect(ddbMock.commandCalls(TransactWriteItemsCommand)).toHaveLength(1);
+  });
+
+  it('reads the selected default directly instead of waiting for the policy index', async () => {
+    setupHappyPath('final');
+    ddbMock.on(GetItemCommand, { Key: marshall({ tenantId: TENANT, entityKey: `GRADEPOLICYDEFAULT#${SCHOOL}` }) })
+      .resolves({ Item: marshall({ policyId: 'selected' }) });
+    ddbMock.on(GetItemCommand, {
+      Key: marshall({ tenantId: TENANT, entityKey: `GRADEPOLICY#${SCHOOL}#selected` }),
+      ConsistentRead: true,
+    }).resolves({ Item: marshall({
+      policyId: 'selected', isActive: true, isDefault: true, letterGrades: PABSON_LETTERS,
+    }) });
+
+    expect(await handler(buildEvent(), {} as any, () => {})).toMatchObject({ cardsCreated: 2 });
+    expect(ddbMock.commandCalls(QueryCommand)).toHaveLength(3);
   });
 
   // Convention-lock: Enrollment GSI1 keys are UPPERCASE (pre-S3.2 legacy),

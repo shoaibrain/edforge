@@ -15,6 +15,7 @@ import { GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
 import { Course, CourseSection } from '../common/entities/course.entity';
 import { CreateSectionDto, UpdateSectionDto } from '@aibrains/shared-types';
 import { DataScopeService } from '../common/services/data-scope.service';
+import { SectionRulesService } from './section-rules.service';
 
 // ============================================
 // Mocks
@@ -48,6 +49,7 @@ const mockIdentityClient = {
   getCurrentAcademicYear: jest.fn(),
   getAcademicYears: jest.fn(),
   getStaff: jest.fn().mockResolvedValue({ firstName: 'John', lastSurname: 'Smith' }),
+  getSchoolConfiguration: jest.fn().mockResolvedValue({ schoolDays: [0, 1, 2, 3, 4, 5] }),
 };
 
 const mockDataScopeService = {
@@ -145,6 +147,7 @@ describe('SectionsService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         SectionsService,
+        SectionRulesService,
         { provide: DynamoDBClientService, useValue: mockDynamoDBClient },
         { provide: AcademicsEventsService, useValue: mockEventsService },
         { provide: IdentityClientService, useValue: mockIdentityClient },
@@ -447,7 +450,7 @@ describe('SectionsService', () => {
       const existing = makeMockSection();
       mockDynamoDBClient.getItem.mockResolvedValue(existing);
       mockDynamoDBClient.queryGSI.mockResolvedValue({
-        items: [makeMockSection({ sectionNumber: '002' })],
+        items: [makeMockSection({ sectionId: 'section-002', sectionNumber: '002' })],
         hasMore: false,
       });
 
@@ -541,4 +544,84 @@ describe('SectionsService', () => {
     });
   });
 
+  // ------------------------------------------
+  // ACAD-3.B09: meetings, staff positions, effective date
+  // ------------------------------------------
+  describe('classroom form fields (ACAD-3.B09)', () => {
+    const P1 = '7c0d4e6f-8091-4a2b-b3c4-e6f7a8b9c0d1';
+    beforeEach(() => {
+      mockIdentityClient.validateSchoolExists.mockResolvedValue(true);
+      mockIdentityClient.validateStaffExists.mockResolvedValue(true);
+      mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [], hasMore: false });
+    });
+
+    it('stores meetings, staff with positions, environment and language, and derives the co-teachers', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourse());
+      const result = await service.createSection({
+        ...mockCreateDto,
+        meetings: [{ dayOfWeek: 0, classPeriodId: P1 }],
+        staff: [{ staffId: 'teacher-001', classroomPosition: 'TeacherOfRecord' }, { staffId: 'teacher-002', classroomPosition: 'SupportTeacher' }],
+        educationalEnvironment: 'Laboratory',
+        instructionLanguage: 'nep',
+      }, mockContext);
+      const stored = mockDynamoDBClient.putItem.mock.calls[0][1];
+      expect(stored).toMatchObject({
+        coTeacherIds: ['teacher-002'], meetings: [{ dayOfWeek: 0, classPeriodId: P1 }], educationalEnvironment: 'Laboratory', instructionLanguage: 'nep',
+      });
+      expect(result.staff).toEqual(stored.staff);
+      expect(mockIdentityClient.validateStaffExists).toHaveBeenCalledWith('teacher-002', expect.anything());
+    });
+
+    it('refuses a staff list whose teacher of record is not primaryTeacherId, before writing', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourse());
+      await expect(service.createSection({
+        ...mockCreateDto, staff: [{ staffId: 'teacher-009', classroomPosition: 'TeacherOfRecord' }],
+      }, mockContext)).rejects.toMatchObject({ response: { code: 'SECTION_STAFF_CONFLICT' } });
+      expect(mockDynamoDBClient.putItem).not.toHaveBeenCalled();
+    });
+
+    it('a legacy classroom reads its teachers as staff with positions and no meetings', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(makeMockSection({ coTeacherIds: ['teacher-002'] }));
+      const dto = await service.getSection('section-001', 'school-001', mockContext);
+      expect(dto.staff).toEqual([
+        { staffId: 'teacher-001', classroomPosition: 'TeacherOfRecord' },
+        { staffId: 'teacher-002', classroomPosition: 'AssistantTeacher' },
+      ]);
+      expect(dto.meetings).toEqual([]);
+    });
+
+    it('a teacher change from an effective date ends the old assignment the day before and keeps the id fields in step', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(makeMockSection());
+      mockDynamoDBClient.updateItem.mockResolvedValue(makeMockSection({ version: 2 }));
+      await service.updateSection('section-001', 'school-001', {
+        staff: [{ staffId: 'teacher-003', classroomPosition: 'TeacherOfRecord' }], effectiveDate: '2026-11-01',
+      }, mockContext);
+      const [, , , expr, values, condition] = mockDynamoDBClient.updateItem.mock.calls[0];
+      expect(expr).toContain('staff = :staff');
+      expect(values).toMatchObject({
+        ':primaryTeacherId': 'teacher-003',
+        ':coTeacherIds': [],
+        ':staff': [{ staffId: 'teacher-003', classroomPosition: 'TeacherOfRecord', beginDate: '2026-11-01' }],
+        ':staffHistory': [{ staffId: 'teacher-001', classroomPosition: 'TeacherOfRecord', endDate: '2026-10-31' }],
+      });
+      expect(condition).toBe('version = :currentVersion');
+    });
+
+    it("today's full-body PATCH with the same teachers and period writes no staff or timetable change", async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(makeMockSection({ classPeriodId: P1 }));
+      mockDynamoDBClient.updateItem.mockResolvedValue(makeMockSection({ version: 2 }));
+      await service.updateSection('section-001', 'school-001', {
+        sectionNumber: '001', sectionName: '', primaryTeacherId: 'teacher-001', coTeacherIds: [], classPeriodId: P1, maxEnrollment: 30,
+      }, mockContext);
+      const expr = mockDynamoDBClient.updateItem.mock.calls[0][3];
+      expect(expr).not.toContain('staff');
+      expect(expr).not.toContain('meetings');
+    });
+
+    it('refuses an effective date in the future', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(makeMockSection());
+      await expect(service.updateSection('section-001', 'school-001', { primaryTeacherId: 'teacher-003', effectiveDate: '2999-01-01' }, mockContext))
+        .rejects.toMatchObject({ response: { code: 'SECTION_EFFECTIVE_DATE_IN_FUTURE' } });
+    });
+  });
 });

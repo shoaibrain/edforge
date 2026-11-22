@@ -16,6 +16,7 @@ import {
   Res,
   Header,
   Logger,
+  BadRequestException,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { EnrollmentService } from './enrollment.service';
@@ -25,13 +26,16 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { EnrollmentExportGuard } from './enrollment-export.guard';
 import { CacheTTL } from '../common/decorators/cache-ttl.decorator';
 import { CacheHeaderInterceptor } from '../common/interceptors/cache-header.interceptor';
-import { EnrollmentResponseDto, EnrollmentSummaryDto } from '@aibrains/shared-types';
+import { EnrollmentResponseDto, EnrollmentSummaryDto, markNoShowSchema, reEnrollStudentSchema, type MarkNoShowDto, type MovementsResponseDto } from '@aibrains/shared-types';
+import { StrictBody } from '../common/dto/strict-body';
 import {
   CreateEnrollmentDtoZ,
   UpdateEnrollmentDtoZ,
   WithdrawStudentDtoZ,
   TransferStudentDtoZ,
   CloseYearDtoZ,
+  ReEnrollStudentDtoZ,
+  MovementsQueryDtoZ,
 } from '../common/dto/zod-dtos';
 import { RequestContext } from '../common/entities';
 
@@ -103,6 +107,23 @@ export class EnrollmentController {
       hasMore: result.hasMore,
       ...(result.partial ? { partial: true } : {}),
     };
+  }
+
+  /**
+   * ACAD-5.B12 — entries and exits between two dates.
+   * GET /academics/schools/:schoolId/movements?from&to&limit&cursor
+   */
+  @Get('schools/:schoolId/movements')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'enrollment', action: 'view' })
+  async listMovements(
+    @Param('schoolId') schoolId: string,
+    @Query() query: MovementsQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<MovementsResponseDto> {
+    this.logger.log(`GET /academics/schools/${schoolId}/movements — from=${query.from} to=${query.to}`);
+    return this.enrollmentService.listMovements(schoolId, query, this.buildContext(tenant, req));
   }
 
   /**
@@ -207,6 +228,27 @@ export class EnrollmentController {
   }
 
   /**
+   * ACAD-5.B04 — re-enroll a student who left, on the same record.
+   * POST /academics/schools/:schoolId/years/:yearId/students/:studentId/re-enroll
+   */
+  @Post('schools/:schoolId/years/:yearId/students/:studentId/re-enroll')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'enrollment', action: 'create' })
+  @StrictBody(reEnrollStudentSchema, 'enrollment.reEnroll')
+  async reEnrollStudent(
+    @Param('schoolId') schoolId: string,
+    @Param('yearId') yearId: string,
+    @Param('studentId') studentId: string,
+    @Body() dto: ReEnrollStudentDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<EnrollmentResponseDto> {
+    this.logger.log(`POST /academics/schools/${schoolId}/years/${yearId}/students/${studentId}/re-enroll`);
+    const context = this.buildContext(tenant, req);
+    return this.enrollmentService.reEnrollStudent(schoolId, yearId, studentId, dto, context);
+  }
+
+  /**
    * Transfer student
    * POST /academics/schools/:schoolId/years/:yearId/students/:studentId/transfer
    */
@@ -239,12 +281,18 @@ export class EnrollmentController {
     @Param('schoolId') schoolId: string,
     @Param('yearId') yearId: string,
     @Param('studentId') studentId: string,
+    @Body() body: MarkNoShowDto | undefined,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<EnrollmentResponseDto> {
-    this.logger.log(`POST /academics/schools/${schoolId}/years/${yearId}/students/${studentId}/no-show`);
+    this.logger.log(`POST /academics/schools/${schoolId}/years/${yearId}/students/${studentId}/no-show — reason=${body?.exitWithdrawTypeDescriptor ? '[provided]' : '[default]'}`);
+    // The route took no body before ACAD-5.B11; an absent body stays valid.
+    const parsed = markNoShowSchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException({ code: 'VALIDATION_ERROR', message: 'Invalid no-show body', meta: { fields: parsed.error.issues.map((i) => i.path.join('.')) } });
+    }
     const context = this.buildContext(tenant, req);
-    return this.enrollmentService.markNoShow(schoolId, yearId, studentId, context);
+    return this.enrollmentService.markNoShow(schoolId, yearId, studentId, context, parsed.data);
   }
 
   /**

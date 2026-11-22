@@ -9,10 +9,12 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { SectionStaffAuthorityService } from '../common/services/section-staff-authority.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { SchoolAttendancDerivationService } from '../common/services/school-attendance-derivation.service';
 import { AttendancePolicyResolverService } from '../attendance/attendance-policy-resolver.service';
 import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { AuthModule } from '@app/auth';
 import { HttpClientModule } from '@app/http-client';
 
@@ -25,10 +27,12 @@ import { HttpClientModule } from '@app/http-client';
     AcademicsEventsService,
     IdentityClientService,
     PermissionGuard,
+    SectionStaffAuthorityService,
     DataScopeService,
     SchoolAttendancDerivationService,
     AttendancePolicyResolverService,
     TenantMetadataReaderService,
+    AcademicAuditService,
   ],
   exports: [SectionAttendanceService],
 })

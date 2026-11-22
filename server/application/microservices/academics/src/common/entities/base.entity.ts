@@ -53,10 +53,32 @@ export type EntityType =
   | 'CLASSROOM'
   | 'STANDARD'
   | 'COURSE_OFFERING'
+  // ACAD-2.B08 — a school's settings over its archetype curriculum
+  | 'CURRICULUM_SETTINGS'
   | 'CLASSWORK'
   | 'CLASSWORK_TOPIC'
   | 'IEMIS_AUDIT_EVENT'
   | 'IEMIS_IMPORT_JOB'
+  // ACAD-6.B05 — "not a family" for a sibling suggestion
+  | 'SIBLING_DISMISSAL'
+  // ACAD-6.B08 — a saved import column mapping
+  | 'IMPORT_MAPPING'
+  // ACAD-8.B01 — a school's curriculum framework (Ed-Fi ContentStandard)
+  | 'CONTENT_STANDARD'
+  // ACAD-8.B02 — a learning standard in a content standard
+  | 'LEARNING_STANDARD'
+  // ACAD-8.B07 — one side of a crosswalk between two frameworks' standards
+  | 'LEARNING_STANDARD_EQUIVALENCE'
+  // ACAD-8.B09 — a student's stored document; a claimed transfer certificate number
+  | 'STUDENT_DOCUMENT'
+  | 'TRANSFER_CERTIFICATE_NUMBER'
+  // ACAD-9.B01 — a message send and its log; a staff inbox row; a school's messaging choices
+  | 'MESSAGE_SEND'
+  | 'MESSAGE_INBOX'
+  | 'MESSAGING_SETTINGS'
+  // ACAD-9.B02 — a school's approved absence text; a guardian's recorded consent per channel
+  | 'ABSENCE_TEMPLATE'
+  | 'MESSAGE_CONSENT'
   // Sprint A.3 — Exam Subsystem
   | 'EXAM'
   | 'EXAM_COURSE'
@@ -356,6 +378,88 @@ export const EntityKeyBuilder = {
     warnIfMissing('familyMember', { familyId, studentId });
     return `FAMILY_MEMBER#${familyId}#${studentId}`;
   },
+
+  /** ACAD-6.B05 — a dismissed sibling suggestion; `pairKey` is the sorted student ids joined by commas. */
+  siblingDismissal: (schoolId: string, pairKey: string): string => {
+    warnIfMissing('siblingDismissal', { schoolId, pairKey });
+    return `SIBLING_DISMISSAL#${schoolId}#${pairKey}`;
+  },
+
+  /** ACAD-6.B08 — a school's saved column mapping for one import source. */
+  importMapping: (schoolId: string, source: string): string => {
+    warnIfMissing('importMapping', { schoolId, source });
+    return `IMPORT_MAPPING#${schoolId}#${source}`;
+  },
+
+  /** ACAD-8.B01 — a school's ContentStandard. */
+  contentStandard: (schoolId: string, contentStandardId: string): string => {
+    warnIfMissing('contentStandard', { schoolId, contentStandardId });
+    return `CONTENT_STANDARD#${schoolId}#${contentStandardId}`;
+  },
+  contentStandardPrefix: (schoolId: string): string => {
+    warnIfMissing('contentStandardPrefix', { schoolId });
+    return `CONTENT_STANDARD#${schoolId}#`;
+  },
+
+  /** ACAD-8.B02 — a school's LearningStandard (the id carries its framework). */
+  learningStandard: (schoolId: string, learningStandardId: string): string => {
+    warnIfMissing('learningStandard', { schoolId, learningStandardId });
+    return `LEARNING_STANDARD#${schoolId}#${learningStandardId}`;
+  },
+  learningStandardPrefix: (schoolId: string): string => {
+    warnIfMissing('learningStandardPrefix', { schoolId });
+    return `LEARNING_STANDARD#${schoolId}#`;
+  },
+
+  /** ACAD-8.B07 — one side of a LearningStandardEquivalenceAssociation (each pair has two). */
+  learningStandardEquivalence: (schoolId: string, sourceId: string, targetId: string): string => {
+    warnIfMissing('learningStandardEquivalence', { schoolId, sourceId, targetId });
+    return `LS_EQUIVALENCE#${schoolId}#${sourceId}#${targetId}`;
+  },
+  learningStandardEquivalencePrefix: (schoolId: string, sourceId: string): string => {
+    warnIfMissing('learningStandardEquivalencePrefix', { schoolId, sourceId });
+    return `LS_EQUIVALENCE#${schoolId}#${sourceId}#`;
+  },
+
+  /** ACAD-8.B09 — a student's document. */
+  studentDocument: (studentId: string, documentId: string): string => {
+    warnIfMissing('studentDocument', { studentId, documentId });
+    return `STUDENT_DOCUMENT#${studentId}#${documentId}`;
+  },
+  studentDocumentPrefix: (studentId: string): string => {
+    warnIfMissing('studentDocumentPrefix', { studentId });
+    return `STUDENT_DOCUMENT#${studentId}#`;
+  },
+
+  messageSend: (schoolId: string, sendId: string): string => {
+    warnIfMissing('messageSend', { schoolId, sendId });
+    return `MESSAGE_SEND#${schoolId}#${sendId}`;
+  },
+  /** Newest first: the sort key carries the time counted down from a fixed ceiling. */
+  messageInbox: (schoolId: string, staffId: string, sentAt: string, sendId: string): string => {
+    warnIfMissing('messageInbox', { schoolId, staffId, sentAt, sendId });
+    return `MESSAGE_INBOX#${schoolId}#${staffId}#${String(9_999_999_999_999 - Date.parse(sentAt)).padStart(13, '0')}#${sendId}`;
+  },
+  messageInboxPrefix: (schoolId: string, staffId: string): string => {
+    warnIfMissing('messageInboxPrefix', { schoolId, staffId });
+    return `MESSAGE_INBOX#${schoolId}#${staffId}#`;
+  },
+  messagingSettings: (schoolId: string): string => {
+    warnIfMissing('messagingSettings', { schoolId });
+    return `MESSAGING_SETTINGS#${schoolId}`;
+  },
+  absenceTemplate: (schoolId: string): string => {
+    warnIfMissing('absenceTemplate', { schoolId });
+    return `ABSENCE_TEMPLATE#${schoolId}`;
+  },
+  messageConsent: (studentId: string, guardianId: string, channel: string): string => {
+    warnIfMissing('messageConsent', { studentId, guardianId, channel });
+    return `MESSAGE_CONSENT#${studentId}#${guardianId}#${channel}`;
+  },
+  messageConsentPrefix: (studentId: string): string => {
+    warnIfMissing('messageConsentPrefix', { studentId });
+    return `MESSAGE_CONSENT#${studentId}#`;
+  },
 };
 
 /**
@@ -430,6 +534,8 @@ export interface RequestContext {
   schoolId?: string;
   jwtToken: string;
   username?: string; // Cognito username for Cognito-first lookups
+  /** ACAD-4.B01: the classroom whose staff grant, not the caller's role, authorized this write. */
+  sectionStaffGrant?: string;
 }
 
 /**

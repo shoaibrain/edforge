@@ -35,6 +35,8 @@ export interface TenantMetadata {
   tier?: string;
   status?: string;
   name?: string;
+  /** `production` | `internal-dev` | `internal-dev-rehearsal` (the seeder's tags); ACAD-10.B03 repairs gate on it. */
+  tenantTag?: string;
 }
 
 export class TenantMetadataNotFoundError extends Error {
@@ -95,6 +97,7 @@ export class TenantMetadataReaderService {
       tier: it.tier?.S,
       status: it.status?.S,
       name: it.name?.S,
+      tenantTag: it.tenantTag?.S,
     };
   }
 

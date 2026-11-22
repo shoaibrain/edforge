@@ -11,21 +11,30 @@
  * 7. Verify locked fields during active academic year
  * 8. Verify audit log
  *
- * Usage:
- *   1. Paste your Cognito JWT in ID_TOKEN below
- *   2. Run: npx ts-node scripts/smoke-tests/nepal-school-e2e.ts
+ * Usage (it creates a school, then deletes it):
+ *   ID_TOKEN=<TenantAdmin id token> API_BASE_URL=<api gateway invoke url> \
+ *     npx ts-node scripts/smoke-tests/nepal-school-e2e.ts
  */
 
 import axios from 'axios';
+import { emisSchoolCodeFor } from './lib/academics-contracts';
 
 // ============================================
 // CONFIGURATION
 // ============================================
 
-const ID_TOKEN = 'PASTE_YOUR_JWT_HERE';
-const IDENTITY_URL = 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
-const ACADEMICS_URL = 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
-const FINANCE_URL = 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const ID_TOKEN = process.env.ID_TOKEN ?? ''; // export ID_TOKEN=<TenantAdmin id token>; never paste a token into this file
+if (!ID_TOKEN) {
+  console.error('ID_TOKEN is not set: export a TenantAdmin id token of the test tenant.');
+  process.exit(2);
+}
+const BASE_URL = process.env.API_BASE_URL ?? '';
+if (!BASE_URL) {
+  console.error('API_BASE_URL is not set. Export the API Gateway invoke URL of the environment under test (never commit it).');
+  process.exit(2);
+}
+const IDENTITY_URL = BASE_URL;
+const FINANCE_URL = BASE_URL;
 
 // ============================================
 // HELPERS
@@ -46,7 +55,7 @@ function fail(name: string, error: string) {
   console.log(`  ❌ ${name}: ${error}`);
 }
 
-async function api(baseUrl: string, method: 'get' | 'post' | 'patch' | 'delete', path: string, data?: any) {
+async function api(baseUrl: string, method: 'get' | 'post' | 'put' | 'patch' | 'delete', path: string, data?: any) {
   const url = `${baseUrl}${path}`;
   const res = await axios({ method, url, headers, data, validateStatus: () => true });
   return { status: res.status, data: res.data };
@@ -69,9 +78,10 @@ async function run() {
   console.log('\n📍 Step 1: Create Nepal School');
   try {
     const res = await api(IDENTITY_URL, 'post', '/schools', {
-      schoolCode: `NEPAL-E2E-${Date.now()}`,
+      schoolCode: `NPL${Date.now().toString().slice(-7)}`,
       name: 'Nepal Pilot Test School',
-      shortName: 'NPTS',
+      emisSchoolCode: emisSchoolCodeFor(),
+      shortName: `NP${Date.now().toString().slice(-6)}`,
       schoolType: 'k12',
       gradeRange: { start: '1', end: '10' },
       phone: '9841234567',
@@ -84,7 +94,6 @@ async function run() {
         province: 'Bagmati Province',
         country: 'NPL',
       },
-      academicCalendarType: 'annual',
       calendarSystem: 'bikram_sambat',
     });
 
@@ -96,8 +105,6 @@ async function run() {
       if (res.data.calendarSystem === 'bikram_sambat') pass('calendarSystem = bikram_sambat');
       else fail('calendarSystem check', `Expected bikram_sambat, got ${res.data.calendarSystem}`);
 
-      if (res.data.academicCalendarType === 'annual') pass('academicCalendarType = annual');
-      else fail('academicCalendarType check', `Expected annual, got ${res.data.academicCalendarType}`);
     } else {
       fail('Create Nepal school', `Status ${res.status}: ${JSON.stringify(res.data)}`);
       return;
@@ -136,12 +143,16 @@ async function run() {
       name: '2082-2083',
       startDate: '2025-04-14', // Baishakh 1, 2082
       endDate: '2026-04-13',   // Chaitra end, 2082
-      status: 'active',
+      // The calendar type is the year's (AcademicYear.calendarType, S0.2); the
+      // school no longer carries or returns academicCalendarType.
+      calendarType: 'annual',
     });
 
     if (res.status === 200 || res.status === 201) {
-      academicYearId = res.data.academicYearId || res.data.id;
+      academicYearId = res.data.yearId;
       pass(`Academic year created: ${academicYearId}`);
+      if (res.data.calendarType === 'annual') pass('academic year calendarType = annual');
+      else fail('calendarType check', `Expected annual, got ${res.data.calendarType}`);
     } else {
       fail('Create academic year', `Status ${res.status}: ${JSON.stringify(res.data)}`);
     }
@@ -149,10 +160,23 @@ async function run() {
     fail('Create academic year', err.message);
   }
 
+  // A year is created in 'planning'; the create body takes no status, so the
+  // year is activated through its status route. The field locks below apply
+  // only while the school has an active year.
+  if (academicYearId) {
+    try {
+      const res = await api(IDENTITY_URL, 'put', `/schools/${schoolId}/academic-years/${academicYearId}/status`, { status: 'active' });
+      if (res.status === 200 && res.data.status === 'active') pass('Academic year activated');
+      else fail('Activate academic year', `Status ${res.status}: ${JSON.stringify(res.data)}`);
+    } catch (err: any) {
+      fail('Activate academic year', err.message);
+    }
+  }
+
   // ── Step 4: Create fee structure (NPR tuition) ──
   console.log('\n💰 Step 4: Create Fee Structure (NPR Tuition)');
   try {
-    const res = await api(FINANCE_URL, 'post', `/schools/${schoolId}/fee-structures`, {
+    const res = await api(FINANCE_URL, 'post', `/finance/schools/${schoolId}/fee-structures`, {
       name: 'Annual Tuition Fee',
       academicYear: '2082-2083',
       academicYearId: academicYearId,
@@ -238,7 +262,7 @@ async function run() {
   console.log('\n🧹 Cleanup');
   try {
     if (feeStructureId) {
-      await api(FINANCE_URL, 'delete', `/schools/${schoolId}/fee-structures/${feeStructureId}`);
+      await api(FINANCE_URL, 'delete', `/finance/schools/${schoolId}/fee-structures/${feeStructureId}`);
     }
     if (schoolId) {
       await api(IDENTITY_URL, 'delete', `/schools/${schoolId}`);

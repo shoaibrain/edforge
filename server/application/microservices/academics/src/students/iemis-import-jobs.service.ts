@@ -22,6 +22,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
+import type { ImportRowResultDto } from '@aibrains/shared-types';
+import { decodeKey, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { EntityKeyBuilder, GSIKeyBuilder } from '../common/entities/base.entity';
 import {
@@ -31,6 +33,7 @@ import {
   createIemisImportJobEntity,
   capFindings,
   capDuplicates,
+  capRowOutcomes,
 } from '../common/entities/iemis-import-job.entity';
 
 @Injectable()
@@ -47,6 +50,7 @@ export class IemisImportJobsService {
     totalRows: number,
     context: { tenantId: string; userId: string; jwtToken: string },
     enrollInAcademicYearId?: string,
+    importSource?: 'generic',
   ): Promise<IemisImportJob> {
     const jobId = uuid();
     const job = createIemisImportJobEntity(
@@ -56,6 +60,7 @@ export class IemisImportJobsService {
       totalRows,
       { userId: context.userId },
       enrollInAcademicYearId,
+      importSource,
     );
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     await this.dynamoDBClient.putItem(client, job);
@@ -78,6 +83,15 @@ export class IemisImportJobsService {
     );
     if (!job) {
       throw new NotFoundException(`IEMIS import job ${jobId} not found`);
+    }
+    return job;
+  }
+
+  /** ACAD-6.B06 — a generic import job of the school; 404 for another school's job or a register job. */
+  async getGeneric(jobId: string, schoolId: string, context: { tenantId: string; jwtToken: string }): Promise<IemisImportJob> {
+    const job = await this.get(jobId, context);
+    if (job.importSource !== 'generic' || job.schoolId !== schoolId) {
+      throw new NotFoundException({ code: 'IMPORT_JOB_NOT_FOUND', message: `Import job ${jobId} not found`, meta: { jobId } });
     }
     return job;
   }
@@ -118,12 +132,14 @@ export class IemisImportJobsService {
       findings: IemisImportJobFinding[];
       duplicates: IemisImportJobDuplicate[];
       durationMs: number;
+      rowOutcomes?: ImportRowResultDto[];
     },
     context: { tenantId: string; userId: string; jwtToken: string },
   ): Promise<void> {
     const now = new Date().toISOString();
     const { findings, truncated: findingsTruncated } = capFindings(result.findings);
     const { duplicates, truncated: duplicatesTruncated } = capDuplicates(result.duplicates);
+    const rows = result.rowOutcomes && capRowOutcomes(result.rowOutcomes);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     await this.dynamoDBClient.updateItem(
       client,
@@ -131,8 +147,9 @@ export class IemisImportJobsService {
       EntityKeyBuilder.iemisImportJob(jobId),
       'SET #status = :status, studentsCreated = :sc, studentsEnrolled = :se, failed = :f, skipped = :sk, ' +
         'findings = :fnd, findingsTruncated = :ft, duplicates = :dup, duplicatesTruncated = :dt, ' +
-        'completedAt = :now, durationMs = :dur, updatedAt = :now, updatedBy = :by ADD version :one REMOVE gsi15pk, gsi15sk',
+        `completedAt = :now, durationMs = :dur, updatedAt = :now, updatedBy = :by${rows ? ', rowOutcomes = :rows, rowOutcomesTruncated = :rt' : ''} ADD version :one REMOVE gsi15pk, gsi15sk`,
       {
+        ...(rows && { ':rows': rows.rowOutcomes, ':rt': rows.truncated }),
         ':status': 'succeeded',
         ':sc': result.studentsCreated,
         ':se': result.studentsEnrolled,
@@ -168,12 +185,14 @@ export class IemisImportJobsService {
       findings: IemisImportJobFinding[];
       duplicates: IemisImportJobDuplicate[];
       durationMs: number;
+      rowOutcomes?: ImportRowResultDto[];
     },
     context: { tenantId: string; userId: string; jwtToken: string },
   ): Promise<void> {
     const now = new Date().toISOString();
     const { findings, truncated: findingsTruncated } = capFindings(partial.findings);
     const { duplicates, truncated: duplicatesTruncated } = capDuplicates(partial.duplicates);
+    const rows = partial.rowOutcomes && capRowOutcomes(partial.rowOutcomes);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     await this.dynamoDBClient.updateItem(
       client,
@@ -181,8 +200,9 @@ export class IemisImportJobsService {
       EntityKeyBuilder.iemisImportJob(jobId),
       'SET #status = :status, studentsCreated = :sc, studentsEnrolled = :se, failed = :f, skipped = :sk, ' +
         'findings = :fnd, findingsTruncated = :ft, duplicates = :dup, duplicatesTruncated = :dt, ' +
-        'completedAt = :now, durationMs = :dur, #err = :err, updatedAt = :now, updatedBy = :by ADD version :one REMOVE gsi15pk, gsi15sk',
+        `completedAt = :now, durationMs = :dur, #err = :err, updatedAt = :now, updatedBy = :by${rows ? ', rowOutcomes = :rows, rowOutcomesTruncated = :rt' : ''} ADD version :one REMOVE gsi15pk, gsi15sk`,
       {
+        ...(rows && { ':rows': rows.rowOutcomes, ':rt': rows.truncated }),
         ':status': 'failed',
         ':sc': partial.studentsCreated,
         ':se': partial.studentsEnrolled,
@@ -225,38 +245,40 @@ export class IemisImportJobsService {
     schoolId: string,
     opts: { since?: string; limit?: number; cursor?: string },
     context: { tenantId: string; jwtToken: string },
+    source: 'iemis' | 'generic' = 'iemis',
   ): Promise<{ items: IemisImportJob[]; nextCursor?: string }> {
     const limit = Math.min(opts.limit ?? DEFAULT_LIMIT, MAX_LIMIT);
     const offset = opts.cursor ? decodeCursor(opts.cursor) : 0;
 
-    const filterParts = ['schoolId = :schoolId'];
-    const attrValues: Record<string, any> = { ':schoolId': schoolId };
+    // ACAD-6.B06 — generic import jobs share the row type; each list holds one source.
+    const filterParts = ['schoolId = :schoolId', source === 'generic' ? 'importSource = :generic' : 'attribute_not_exists(importSource)'];
+    const attrValues: Record<string, any> = { ':schoolId': schoolId, ...(source === 'generic' && { ':generic': 'generic' }) };
     if (opts.since) {
       filterParts.push('createdAt >= :since');
       attrValues[':since'] = opts.since;
     }
 
+    // ACAD-6.B09 — every page: a generic job row carries every row's outcome,
+    // so a 1 MB page can hold few jobs.
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const result = await this.dynamoDBClient.query<IemisImportJob>(
-      client,
-      context.tenantId,
-      'IEMIS_JOB#',
-      filterParts.join(' AND '),
-      attrValues,
-      undefined,
-      undefined,
-    );
+    const jobs = await queryEveryPage<IemisImportJob>(async (startKey, pageSize) => {
+      const r = await this.dynamoDBClient.query<IemisImportJob>(
+        client, context.tenantId, 'IEMIS_JOB#', filterParts.join(' AND '), attrValues, undefined, pageSize, startKey,
+      );
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    });
 
-    const sorted = [...result.items].sort((a, b) =>
+    const sorted = [...jobs].sort((a, b) =>
       b.createdAt.localeCompare(a.createdAt),
     );
-    const page = sorted.slice(offset, offset + limit);
+    // A generic job's row outcomes are read with the job itself (GET …/import/jobs/:jobId).
+    const page = sorted.slice(offset, offset + limit).map((j) => (j.rowOutcomes ? { ...j, rowOutcomes: undefined } : j));
     const nextOffset = offset + page.length;
     const nextCursor =
       nextOffset < sorted.length ? encodeCursor(nextOffset) : undefined;
 
     this.logger.log(
-      `IemisImportJobs.list schoolId=${schoolId} since=${opts.since ?? 'none'} ` +
+      `IemisImportJobs.list source=${source} schoolId=${schoolId} since=${opts.since ?? 'none'} ` +
         `totalMatching=${sorted.length} offset=${offset} returned=${page.length} ` +
         `nextCursor=${nextCursor ?? 'none'}`,
     );

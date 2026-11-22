@@ -10,12 +10,15 @@
 
 import { createZodDto } from 'nestjs-zod';
 import { z } from 'zod';
+import * as sharedTypes from '@aibrains/shared-types';
 import {
   // Student schemas
   createStudentSchema,
   updateStudentSchema,
   studentFilterSchema,
   studentDescriptorPatchSchema,
+  studentMergeSchema,
+  studentTestRecordSchema,
   createStudentLoginSchema,
   guardianDirectoryQuerySchema,
   
@@ -50,6 +53,11 @@ import {
   // Course schemas
   createCourseSchema,
   updateCourseSchema,
+  courseCodeAvailabilityQuerySchema,
+  courseUsageQuerySchema,
+  gradeLevelRulesQuerySchema,
+  setLocalSubjectReplacementSchema,
+  unplacedStudentsQuerySchema,
   courseFilterSchema,
 
   // Section schemas
@@ -87,6 +95,42 @@ import {
   updateEnrollmentSchema,
   updateEnrollmentStatusSchema,
   withdrawStudentSchema,
+  reEnrollStudentSchema,
+  linkSharedContactSchema,
+  familySearchQuerySchema,
+  createSiblingDismissalSchema,
+  genericStudentImportSchema,
+  saveImportMappingSchema,
+  standardsSchoolQuerySchema,
+  messagingSchoolQuerySchema,
+  sendStaffMessageSchema,
+  messageInboxQuerySchema,
+  academicAuditQuerySchema,
+  repairSectionCountersSchema,
+  repairGradeMismatchSchema,
+  repairDuplicatesSchema,
+  repairExamScoreStudentsSchema,
+  updateMessagingSettingsSchema,
+  sendAbsenceTextSchema,
+  updateAbsenceTemplateSchema,
+  recordMessageConsentSchema,
+  messageConsentQuerySchema,
+  createContentStandardSchema,
+  updateContentStandardSchema,
+  createLearningStandardSchema,
+  updateLearningStandardSchema,
+  learningStandardsQuerySchema,
+  learningStandardImportSchema,
+  courseStandardsMigrationSchema,
+  standardsCoverageQuerySchema,
+  createLearningStandardEquivalenceSchema,
+  classworkItemScopeQuerySchema,
+  addClassworkAttachmentSchema,
+  studentDocumentQuerySchema,
+  addStudentDocumentSchema,
+  updateSharedContactSchema,
+  movementsQuerySchema,
+  admissionSchema,
   transferStudentSchema,
   transferEnrollmentSchema,
   enrollmentFilterSchema,
@@ -235,6 +279,8 @@ export class CreateStudentDtoZ extends createZodDto(createStudentSchema) {}
 export class UpdateStudentDtoZ extends createZodDto(updateStudentSchema) {}
 export class StudentFilterDtoZ extends createZodDto(studentFilterSchema) {}
 export class StudentDescriptorPatchDtoZ extends createZodDto(studentDescriptorPatchSchema) {}
+export class StudentMergeDtoZ extends createZodDto(studentMergeSchema) {}
+export class StudentTestRecordDtoZ extends createZodDto(studentTestRecordSchema) {}
 export class CreateStudentLoginDtoZ extends createZodDto(createStudentLoginSchema) {}
 export class GuardianDirectoryQueryDtoZ extends createZodDto(guardianDirectoryQuerySchema) {}
 
@@ -286,6 +332,42 @@ export class CreateEnrollmentDtoZ extends createZodDto(createEnrollmentSchema) {
 export class UpdateEnrollmentDtoZ extends createZodDto(updateEnrollmentSchema) {}
 export class UpdateEnrollmentStatusDtoZ extends createZodDto(updateEnrollmentStatusSchema) {}
 export class WithdrawStudentDtoZ extends createZodDto(withdrawStudentSchema) {}
+export class ReEnrollStudentDtoZ extends createZodDto(reEnrollStudentSchema) {}
+export class SaveImportMappingDtoZ extends createZodDto(saveImportMappingSchema) {}
+export class StandardsSchoolQueryDtoZ extends createZodDto(standardsSchoolQuerySchema) {}
+export class MessagingSchoolQueryDtoZ extends createZodDto(messagingSchoolQuerySchema) {}
+export class SendStaffMessageDtoZ extends createZodDto(sendStaffMessageSchema) {}
+export class MessageInboxQueryDtoZ extends createZodDto(messageInboxQuerySchema) {}
+export class AcademicAuditQueryDtoZ extends createZodDto(academicAuditQuerySchema) {}
+export class RepairSectionCountersDtoZ extends createZodDto(repairSectionCountersSchema) {}
+export class RepairGradeMismatchDtoZ extends createZodDto(repairGradeMismatchSchema) {}
+export class RepairDuplicatesDtoZ extends createZodDto(repairDuplicatesSchema) {}
+export class RepairExamScoreStudentsDtoZ extends createZodDto(repairExamScoreStudentsSchema) {}
+export class UpdateMessagingSettingsDtoZ extends createZodDto(updateMessagingSettingsSchema) {}
+export class SendAbsenceTextDtoZ extends createZodDto(sendAbsenceTextSchema) {}
+export class UpdateAbsenceTemplateDtoZ extends createZodDto(updateAbsenceTemplateSchema) {}
+export class RecordMessageConsentDtoZ extends createZodDto(recordMessageConsentSchema) {}
+export class MessageConsentQueryDtoZ extends createZodDto(messageConsentQuerySchema) {}
+export class CreateContentStandardDtoZ extends createZodDto(createContentStandardSchema) {}
+export class UpdateContentStandardDtoZ extends createZodDto(updateContentStandardSchema) {}
+export class CreateLearningStandardDtoZ extends createZodDto(createLearningStandardSchema) {}
+export class UpdateLearningStandardDtoZ extends createZodDto(updateLearningStandardSchema) {}
+export class LearningStandardsQueryDtoZ extends createZodDto(learningStandardsQuerySchema) {}
+export class LearningStandardImportDtoZ extends createZodDto(learningStandardImportSchema) {}
+export class CourseStandardsMigrationDtoZ extends createZodDto(courseStandardsMigrationSchema) {}
+export class StandardsCoverageQueryDtoZ extends createZodDto(standardsCoverageQuerySchema) {}
+export class CreateLearningStandardEquivalenceDtoZ extends createZodDto(createLearningStandardEquivalenceSchema) {}
+export class ClassworkItemScopeQueryDtoZ extends createZodDto(classworkItemScopeQuerySchema) {}
+export class AddClassworkAttachmentDtoZ extends createZodDto(addClassworkAttachmentSchema) {}
+export class StudentDocumentQueryDtoZ extends createZodDto(studentDocumentQuerySchema) {}
+export class AddStudentDocumentDtoZ extends createZodDto(addStudentDocumentSchema) {}
+export class GenericStudentImportDtoZ extends createZodDto(genericStudentImportSchema) {}
+export class CreateSiblingDismissalDtoZ extends createZodDto(createSiblingDismissalSchema) {}
+export class FamilySearchQueryDtoZ extends createZodDto(familySearchQuerySchema) {}
+export class LinkSharedContactDtoZ extends createZodDto(linkSharedContactSchema) {}
+export class UpdateSharedContactDtoZ extends createZodDto(updateSharedContactSchema) {}
+export class MovementsQueryDtoZ extends createZodDto(movementsQuerySchema) {}
+export class AdmissionDtoZ extends createZodDto(admissionSchema) {}
 export class TransferStudentDtoZ extends createZodDto(transferStudentSchema) {}
 export class TransferEnrollmentDtoZ extends createZodDto(transferEnrollmentSchema) {}
 export class EnrollmentFilterDtoZ extends createZodDto(enrollmentFilterSchema) {}
@@ -313,6 +395,11 @@ export class UpdateParentDtoZ extends createZodDto(updateParentSchema) {}
 export class CreateCourseDtoZ extends createZodDto(createCourseSchema) {}
 export class UpdateCourseDtoZ extends createZodDto(updateCourseSchema) {}
 export class CourseFilterDtoZ extends createZodDto(courseFilterSchema) {}
+export class CourseCodeAvailabilityQueryDtoZ extends createZodDto(courseCodeAvailabilityQuerySchema) {}
+export class CourseUsageQueryDtoZ extends createZodDto(courseUsageQuerySchema) {}
+export class GradeLevelRulesQueryDtoZ extends createZodDto(gradeLevelRulesQuerySchema) {}
+export class SetLocalSubjectReplacementDtoZ extends createZodDto(setLocalSubjectReplacementSchema) {}
+export class UnplacedStudentsQueryDtoZ extends createZodDto(unplacedStudentsQuerySchema) {}
 
 // ============================================
 // Section DTOs
@@ -322,6 +409,17 @@ export class CreateSectionDtoZ extends createZodDto(createSectionSchema) {}
 export class UpdateSectionDtoZ extends createZodDto(updateSectionSchema) {}
 export class SectionFilterDtoZ extends createZodDto(sectionFilterSchema) {}
 export class EnrollStudentInSectionDtoZ extends createZodDto(enrollStudentInSectionSchema) {}
+export class SectionEligibleStudentsQueryDtoZ extends createZodDto(sharedTypes.sectionEligibleStudentsQuerySchema) {}
+export class SectionRosterPdfQueryDtoZ extends createZodDto(sharedTypes.sectionRosterPdfQuerySchema) {}
+export class SectionGradeMismatchQueryDtoZ extends createZodDto(sharedTypes.sectionGradeMismatchQuerySchema) {}
+export class CloseSectionDtoZ extends createZodDto(sharedTypes.closeSectionSchema) {}
+export class ReopenSectionDtoZ extends createZodDto(sharedTypes.reopenSectionSchema) {}
+export class MoveStudentBetweenSectionsDtoZ extends createZodDto(sharedTypes.moveStudentBetweenSectionsSchema) {}
+export class SectionRollNumbersDtoZ extends createZodDto(sharedTypes.sectionRollNumbersSchema) {}
+export class DropStudentFromSectionDtoZ extends createZodDto(sharedTypes.dropStudentFromSectionSchema) {}
+export class BatchEnrollStudentsInSectionDtoZ extends createZodDto(sharedTypes.batchEnrollStudentsInSectionSchema) {}
+export class SectionIdentifierAvailabilityQueryDtoZ extends createZodDto(sharedTypes.sectionIdentifierAvailabilityQuerySchema) {}
+export class SectionAvailabilityQueryDtoZ extends createZodDto(sharedTypes.sectionAvailabilityQuerySchema) {}
 
 // ============================================
 // CourseOffering DTOs
@@ -387,3 +485,23 @@ export class PromotionCommitRequestDtoZ extends createZodDto(promotionCommitRequ
 export class CreateFamilyDtoZ extends createZodDto(createFamilySchema) {}
 export class UpdateFamilyDtoZ extends createZodDto(updateFamilySchema) {}
 export class AddFamilyMemberDtoZ extends createZodDto(addFamilyMemberSchema) {}
+
+// ============================================
+// Academic write bodies validated from ACAD-1.B07 on (#1246.7)
+// ============================================
+
+export class CreateGradingPolicyDtoZ extends createZodDto(sharedTypes.createGradingPolicySchema) {}
+export class UpdateGradingPolicyDtoZ extends createZodDto(sharedTypes.updateGradingPolicySchema) {}
+export class RecordAssignmentGradeDtoZ extends createZodDto(sharedTypes.recordAssignmentGradeSchema) {}
+export class BulkRecordGradeDtoZ extends createZodDto(sharedTypes.bulkRecordGradeSchema) {}
+export class BulkFinalizeGradesDtoZ extends createZodDto(sharedTypes.bulkFinalizeParamsSchema) {}
+export class BulkUnfinalizeGradesDtoZ extends createZodDto(sharedTypes.bulkUnfinalizeParamsSchema) {}
+export class UpdateAssessmentDtoZ extends createZodDto(sharedTypes.updateAssessmentSchema) {}
+export class CreateSectionAttendanceDtoZ extends createZodDto(sharedTypes.createSectionAttendanceSchema) {}
+export class BulkSectionAttendanceDtoZ extends createZodDto(sharedTypes.bulkSectionAttendanceSchema) {}
+export class UpdateSectionAttendanceDtoZ extends createZodDto(sharedTypes.updateSectionAttendanceSchema) {}
+export class CreateClassworkItemDtoZ extends createZodDto(sharedTypes.createClassworkItemSchema) {}
+export class UpdateClassworkItemDtoZ extends createZodDto(sharedTypes.updateClassworkItemSchema) {}
+export class ReorderClassworkItemsDtoZ extends createZodDto(sharedTypes.reorderClassworkItemsSchema) {}
+export class CreateClassworkTopicDtoZ extends createZodDto(sharedTypes.createClassworkTopicSchema) {}
+export class UpdateClassworkTopicDtoZ extends createZodDto(sharedTypes.updateClassworkTopicSchema) {}

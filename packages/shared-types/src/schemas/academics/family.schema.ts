@@ -17,6 +17,7 @@
 import { z } from 'zod';
 import { uuidSchema, emailSchema, isoDateSchema } from '../common';
 import { studentStatusSchema } from './student.schema';
+import { guardianDirectoryItemSchema } from './student-relationships.schema';
 
 // ============================================
 // Primary contact
@@ -150,3 +151,74 @@ export const studentFamilyViewSchema = z.object({
 });
 
 export type StudentFamilyViewDto = z.infer<typeof studentFamilyViewSchema>;
+
+// ============================================================================
+// ACAD-6.B03 (#1261.3) — family search
+// ============================================================================
+
+/** GET /academics/schools/:schoolId/families/search?q=&limit=&cursor= */
+export const familySearchQuerySchema = z.object({
+  /** A guardian phone (digits only, any format), a guardian or child name, a student number or a family name. */
+  q: z.string().trim().min(2).max(100),
+  limit: z.coerce.number().int().min(1).max(50).optional(),
+  cursor: z.string().optional(),
+});
+export type FamilySearchQueryDto = z.infer<typeof familySearchQuerySchema>;
+
+export const FAMILY_SEARCH_MATCHES = ['guardian_phone', 'guardian_name', 'child_name', 'student_number', 'family_name'] as const;
+export type FamilySearchMatch = (typeof FAMILY_SEARCH_MATCHES)[number];
+
+/**
+ * One household: a family group with every child in it, or a matched child
+ * who is in no family (`family: null`). Guardians are gathered across the
+ * children as the guardian directory gathers them, contact masked by role.
+ */
+export const familySearchItemSchema = z.object({
+  family: familyResponseSchema.nullable(),
+  children: z.array(z.object({
+    studentId: z.string(),
+    firstName: z.string(),
+    lastName: z.string(),
+    studentNumber: z.string().optional(),
+    gradeLevel: z.string().optional(),
+    status: z.string(),
+  })),
+  guardians: z.array(guardianDirectoryItemSchema),
+  matchedOn: z.array(z.enum(FAMILY_SEARCH_MATCHES)),
+});
+export type FamilySearchItemDto = z.infer<typeof familySearchItemSchema>;
+
+export const familySearchPageSchema = z.object({
+  items: z.array(familySearchItemSchema),
+  lastEvaluatedKey: z.string().optional(),
+  hasMore: z.boolean(),
+  total: z.number().int().min(0),
+});
+export type FamilySearchPageDto = z.infer<typeof familySearchPageSchema>;
+
+// ============================================================================
+// ACAD-6.B05 (#1261.5) — dismissed sibling suggestions
+// ============================================================================
+
+export const SIBLING_DISMISSAL_MAX_STUDENTS = 10;
+
+/** POST /academics/schools/:schoolId/sibling-dismissals — "not a family" for these students. */
+export const createSiblingDismissalSchema = z.object({
+  studentIds: z.array(uuidSchema).min(2).max(SIBLING_DISMISSAL_MAX_STUDENTS),
+});
+export type CreateSiblingDismissalDto = z.infer<typeof createSiblingDismissalSchema>;
+
+export const siblingDismissalResponseSchema = z.object({
+  /** The sorted student ids joined by commas: the suggestion key the Families tab uses. */
+  key: z.string(),
+  studentIds: z.array(z.string()),
+  dismissedBy: z.string(),
+  dismissedAt: z.string(),
+});
+export type SiblingDismissalResponseDto = z.infer<typeof siblingDismissalResponseSchema>;
+
+export const siblingDismissalListSchema = z.object({
+  items: z.array(siblingDismissalResponseSchema),
+  total: z.number().int().min(0),
+});
+export type SiblingDismissalListDto = z.infer<typeof siblingDismissalListSchema>;

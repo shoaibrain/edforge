@@ -112,6 +112,8 @@ export const createExamCourseSchema = z.object({
   // P1.5b — optional Theory/Practical (or custom) split. Omit for single-component
   // subjects. When present, Σ fullMarks must equal maxMarks (refined below).
   components: z.array(examComponentSchema).min(1).optional(),
+  /** ACAD-8.B05 — the paper's learning standards (ids of the school's catalogue). */
+  learningStandardIds: z.array(z.string().uuid()).max(50).optional(),
 }).refine(
   (e) => e.passingMarks <= e.maxMarks,
   {
@@ -144,6 +146,7 @@ export const updateExamCourseSchema = z.object({
   passingMarks: z.number().int().min(0).max(1000).optional(),
   creditHours: z.number().min(0).max(10).optional(),
   components: z.array(examComponentSchema).min(1).optional(),
+  learningStandardIds: z.array(z.string().uuid()).max(50).optional(),
 }).refine(
   componentsSumToMax,
   { message: 'component fullMarks must sum to maxMarks', path: ['components'] },
@@ -179,6 +182,7 @@ export const examCourseResponseSchema = z.object({
 
   // P1.5b — Theory/Practical split (absent for single-component subjects).
   components: z.array(examComponentSchema).min(1).optional(),
+  learningStandardIds: z.array(z.string().uuid()).optional(),
 
   version: z.number().int().min(1),
   createdAt: isoDateSchema,

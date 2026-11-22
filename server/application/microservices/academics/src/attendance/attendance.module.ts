@@ -5,6 +5,7 @@
 import { Module } from '@nestjs/common';
 import { AttendanceController } from './attendance.controller';
 import { AttendanceService } from './attendance.service';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -13,13 +14,15 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AttendancePolicyResolverService } from './attendance-policy-resolver.service';
+import { SchoolCalendarService } from '../common/services/school-calendar.service';
+import { MonthlyReportService } from './monthly-report.service';
 import { AuthModule } from '@app/auth';
 import { HttpClientModule } from '@app/http-client';
 
 @Module({
   imports: [AuthModule, HttpClientModule],
   controllers: [AttendanceController],
-  providers: [AttendanceService, DynamoDBClientService, AcademicsEventsService, IdentityClientService, TenantMetadataReaderService, AttendancePolicyResolverService, PermissionGuard, DataScopeService, AcademicAggregatesStaffOnlyGuard],
+  providers: [AttendanceService, DynamoDBClientService, AcademicAuditService, AcademicsEventsService, IdentityClientService, TenantMetadataReaderService, AttendancePolicyResolverService, SchoolCalendarService, MonthlyReportService, PermissionGuard, DataScopeService, AcademicAggregatesStaffOnlyGuard],
   exports: [AttendanceService],
 })
 export class AttendanceModule {}

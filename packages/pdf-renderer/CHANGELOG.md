@@ -5,6 +5,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 
 ## [Unreleased]
 
+## [0.13.0] — prepared 2026-11-20 (publish is an owner action)
+
+Publish **after** `@aibrains/shared-types@0.111.0`; the dependency is `^0.111.0`. Consumers on `^0.12.0` must bump.
+
+### Added (Academics Core S3, ACAD-3.B05)
+- `<ClassListPdf>` and `renderClassListPdf(props)` with `ClassListTemplateConfig` (`columns.studentId`, `columns.grade`) and `ClassListDocumentData`: a classroom's numbered class list on the BrandedHeader/BrandedFooter chrome, the printed date in B.S. with A.D. beneath in dual mode, column headings repeated on every page.
+- `classList` i18n namespace (en, ne).
+
 ## [0.12.11] — prepared 2026-11-17 (publish is an owner action)
 
 Publish **after** `@aibrains/shared-types@0.105.0`; the dependency moves to `^0.105.0`. No code change

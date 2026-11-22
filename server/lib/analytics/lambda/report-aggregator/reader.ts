@@ -77,27 +77,37 @@ export async function resolveAcademicYearId(
   schoolId: string,
   academicYearBs: string,
 ): Promise<{ yearId: string; name: string; startDate?: string; endDate?: string }> {
-  // Query all AcademicYear rows for the school via GSI2.
-  const result = await ddb.send(
-    new QueryCommand({
-      TableName: identityTable,
-      IndexName: 'GSI2',
-      KeyConditionExpression: 'gsi2pk = :pk AND begins_with(gsi2sk, :prefix)',
-      ExpressionAttributeValues: {
-        ':pk': { S: `TENANT#${tenantId}#SCHOOL#${schoolId}` },
-        ':prefix': { S: 'YEAR#' },
-      },
-    }),
-  );
-  const rows = (result.Items ?? []).map((i) => unmarshall(i));
-  // Match by name containing the BS year string (Saraswati names are e.g. "2083"
-  // or "2083-2084"). For tenants whose `name` field is Gregorian we fall back
-  // to startDateBS / endDateBS substring match.
-  const match = rows.find(
-    (r) =>
-      (typeof r.name === 'string' && r.name.includes(academicYearBs)) ||
-      (typeof r.startDateBS === 'string' && r.startDateBS.startsWith(academicYearBs)),
-  );
+  // Every page of the school's GSI2 YEAR# rows. Terms (grading periods) share
+  // the prefix, so only ACADEMIC_YEAR rows are candidates (#1297).
+  const rows: Record<string, unknown>[] = [];
+  let exclusiveStartKey: Record<string, AttributeValue> | undefined;
+  do {
+    const page = await ddb.send(
+      new QueryCommand({
+        TableName: identityTable,
+        IndexName: 'GSI2',
+        KeyConditionExpression: 'gsi2pk = :pk AND begins_with(gsi2sk, :prefix)',
+        ExpressionAttributeValues: {
+          ':pk': { S: `TENANT#${tenantId}#SCHOOL#${schoolId}` },
+          ':prefix': { S: 'YEAR#' },
+        },
+        ExclusiveStartKey: exclusiveStartKey,
+      }),
+    );
+    for (const i of page.Items ?? []) {
+      const r = unmarshall(i);
+      if (r.entityType === 'ACADEMIC_YEAR') rows.push(r);
+    }
+    exclusiveStartKey = page.LastEvaluatedKey;
+  } while (exclusiveStartKey);
+  // Strongest evidence first: the stored BS start date, then a name that is or
+  // starts with the BS year ("2083", "2083-2084"), then a name containing it
+  // (a "2082-2083" name also contains 2083, so it only wins when nothing else does).
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
+  const match =
+    rows.find((r) => str(r.startDateBS).startsWith(academicYearBs)) ??
+    rows.find((r) => str(r.name).startsWith(academicYearBs)) ??
+    rows.find((r) => str(r.name).includes(academicYearBs));
   if (!match) {
     throw new Error(
       `ACADEMIC_YEAR_NOT_FOUND tenant=${tenantId} school=${schoolId} bs=${academicYearBs}`,
@@ -139,6 +149,8 @@ export async function listEnrollmentsForSchoolYear(
     );
     for (const i of page.Items ?? []) {
       const raw = unmarshall(i);
+      // ACAD-5.B07 (POL-A6) — a test record never reaches an official return.
+      if (raw.isTestRecord === true) continue;
       items.push({
         enrollmentId: raw.enrollmentId as string,
         gradeLevel: (raw.gradeLevel as string) ?? '',

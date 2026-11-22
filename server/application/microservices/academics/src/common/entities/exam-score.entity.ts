@@ -83,7 +83,7 @@ function examScoreSchoolGsi1sk(examId: string, examCourseId: string, enrollmentI
   return `exam-score#${examId}#${examCourseId}#${enrollmentId}`;
 }
 
-function examScoreStudentGsi2pk(studentId: string): string {
+export function examScoreStudentGsi2pk(studentId: string): string {
   return `student#${studentId}`;
 }
 

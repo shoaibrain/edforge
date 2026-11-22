@@ -10,13 +10,22 @@
  *        aws cognito-idp initiate-auth --auth-flow USER_PASSWORD_AUTH \
  *          --client-id <TenantAppClientId> --auth-parameters USERNAME=<email>,PASSWORD=<pw> \
  *          --query AuthenticationResult.IdToken --output text
- *   2. Run: ID_TOKEN=<token> [API_BASE_URL=<url>] npx ts-node scripts/smoke-tests/identity-service-flow.ts
+ *   2. Run: ID_TOKEN=<token> API_BASE_URL=<api gateway invoke url> npx ts-node scripts/smoke-tests/identity-service-flow.ts [--create-users]
  *   3. Check console for results and logs/ for detailed output
+ *
+ * Creating a user creates a Cognito user and sends an invite, so the
+ * user-creating steps (4.1, 4.2, 4.3, 4.16) run only with --create-users, and
+ * then at SES mailbox simulator addresses, which never bounce. At the end,
+ * even after a module throws, the run disables every user it created through
+ * the API's soft delete: the Cognito users stay in the pool, disabled, and their
+ * USER rows stay. Without it they are skipped, the steps that need those users
+ * skip too, and the summary reports the count.
  */
 
 import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
+import { emisSchoolCodeFor, sesSimulatorEmail, staffBody } from './lib/academics-contracts';
 
 // ============================================
 // CONFIGURATION - Edit these values
@@ -24,8 +33,13 @@ import * as path from 'path';
 
 const ID_TOKEN = process.env.ID_TOKEN ?? ''; // export ID_TOKEN=<Cognito ID token>; never paste a token into this file
 
-const BASE_URL = process.env.API_BASE_URL ?? 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE_URL = process.env.API_BASE_URL ?? '';
+if (!BASE_URL) {
+  console.error('API_BASE_URL is not set. Export the API Gateway invoke URL of the environment under test (never commit it).');
+  process.exit(2);
+}
 const LOG_LEVEL = process.env.LOG_LEVEL || 'debug'; // 'debug' for full bodies
+const CREATE_USERS = process.argv.includes('--create-users');
 if (!ID_TOKEN) {
   console.error('ID_TOKEN is not set. Mint one for the internal-dev tenant admin (see header) and export it.');
   process.exit(2);
@@ -212,6 +226,7 @@ const generateSchoolCode = () => `TST${Date.now().toString().slice(-5)}`;
 const generateDeptCode = () => `DPT${Date.now().toString().slice(-4)}`;
 const generateStaffUniqueId = () => `STF-${Date.now()}-${random4()}`;
 const generateEmail = (prefix: string) => `${prefix}-${Date.now()}@smoketest.local`;
+const generateUserEmail = (prefix: string) => sesSimulatorEmail(`${prefix}-${Date.now()}-${random4()}`);
 const formatDate = (date: Date) => date.toISOString().split('T')[0];
 const today = () => formatDate(new Date());
 const futureDate = (days: number) => {
@@ -376,6 +391,28 @@ class SmokeTestRunner {
     this.client = client;
   }
 
+  private userCreationSkipped = 0;
+
+  /** With --create-users, the users the run created and has not deleted; soft-deleted (disabled, not removed) at the end. */
+  private readonly createdUsers = new Set<string>();
+
+  private async deleteCreatedUsers(): Promise<void> {
+    if (this.createdUsers.size === 0) return;
+    this.currentModule = 'Cleanup';
+    console.log('\n\x1b[36m=== Cleanup: users this run created ===\x1b[0m');
+    let n = 0;
+    for (const userId of this.createdUsers) {
+      const res = await this.client.delete<void>(`/users/${userId}`);
+      this.assertStatus(res, [200, 204, 404], `99.${++n} Disable created user (soft delete)`);
+    }
+    this.createdUsers.clear();
+  }
+
+  private skipUserCreation(name: string): void {
+    this.userCreationSkipped++;
+    this.record(name, 'SKIP', 0, { error: 'creates a Cognito user; pass --create-users' });
+  }
+
   private record(name: string, status: 'PASS' | 'FAIL' | 'SKIP', duration: number, opts?: { error?: string; expected?: number; actual?: number }): void {
     const result: TestResult = { name, module: this.currentModule, status, duration, ...opts };
     this.results.push(result);
@@ -407,6 +444,7 @@ class SmokeTestRunner {
     const res1 = await this.client.post<SchoolResponse>('/schools', {
       schoolCode,
       name: `Smoke Test School ${Date.now()}`,
+      emisSchoolCode: emisSchoolCodeFor(),
       schoolType: 'high',
       gradeRange: { start: '9', end: '12' },
       timezone: 'America/Chicago',
@@ -421,6 +459,7 @@ class SmokeTestRunner {
     const res2 = await this.client.post<SchoolResponse>('/schools', {
       schoolCode: this.ctx.schoolCode,
       name: 'Duplicate School',
+      emisSchoolCode: emisSchoolCodeFor(),
       schoolType: 'middle',
       gradeRange: { start: '6', end: '8' },
     });
@@ -430,6 +469,7 @@ class SmokeTestRunner {
     const res3 = await this.client.post<SchoolResponse>('/schools', {
       schoolCode: generateSchoolCode(),
       name: 'Invalid Type School',
+      emisSchoolCode: emisSchoolCodeFor(),
       schoolType: 'invalid_type',
       gradeRange: { start: '1', end: '5' },
     });
@@ -554,6 +594,7 @@ class SmokeTestRunner {
     const res17 = await this.client.post<SchoolResponse>('/schools', {
       schoolCode: generateSchoolCode(),
       name: `Second Smoke Test School ${Date.now()}`,
+      emisSchoolCode: emisSchoolCodeFor(),
       schoolType: 'elementary',
       gradeRange: { start: 'K', end: '5' },
     });
@@ -867,14 +908,15 @@ class SmokeTestRunner {
 
     // 3.4 Create staff via school endpoint
     if (this.ctx.schoolId) {
-      const res4 = await this.client.post<StaffResponse>(`/schools/${this.ctx.schoolId}/staff`, {
+      const res4 = await this.client.post<StaffResponse>(`/schools/${this.ctx.schoolId}/staff`, staffBody({
+        schoolId: this.ctx.schoolId,
         staffUniqueId: generateStaffUniqueId(),
         firstName: 'Jane',
         lastSurname: 'SchoolStaff',
         role: 'counselor',
         hireDate: today(),
         email: generateEmail('jane'),
-      });
+      }));
       this.assertStatus(res4, [200, 201], '3.4 Create staff via school');
     }
 
@@ -1069,41 +1111,47 @@ class SmokeTestRunner {
     this.currentModule = 'Users';
     console.log('\n\x1b[36m=== Module 4: Users (20 tests) ===\x1b[0m');
 
-    const userEmail = generateEmail('user');
+    if (CREATE_USERS) {
+      const userEmail = generateUserEmail('user');
 
-    // 4.1 Create user
-    const res1 = await this.client.post<UserResponse>('/users', {
-      email: userEmail,
-      firstName: 'Test',
-      lastName: 'User',
-      globalRole: 'TenantUser',
-      temporaryPassword: 'TempPass123!',
-    });
-    if (this.assertStatus(res1, [200, 201], '4.1 Create user') && res1.data) {
-      this.ctx.userId = res1.data.userId;
-      this.ctx.userEmail = userEmail;
-    }
+      // 4.1 Create user
+      const res1 = await this.client.post<UserResponse>('/users', {
+        email: userEmail,
+        firstName: 'Test',
+        lastName: 'User',
+        globalRole: 'TenantUser',
+        temporaryPassword: 'TempPass123!',
+      });
+      if (this.assertStatus(res1, [200, 201], '4.1 Create user') && res1.data) {
+        this.ctx.userId = res1.data.userId;
+        this.ctx.userEmail = userEmail;
+        this.createdUsers.add(res1.data.userId);
+      }
 
-    // 4.2 Create user - duplicate email
-    const res2 = await this.client.post<UserResponse>('/users', {
-      email: this.ctx.userEmail,
-      firstName: 'Duplicate',
-      lastName: 'User',
-      globalRole: 'TenantUser',
-      temporaryPassword: 'TempPass123!',
-    });
-    this.assertStatus(res2, [400, 409], '4.2 Create user - duplicate email');
+      // 4.2 Create user - duplicate email
+      const res2 = await this.client.post<UserResponse>('/users', {
+        email: this.ctx.userEmail,
+        firstName: 'Duplicate',
+        lastName: 'User',
+        globalRole: 'TenantUser',
+        temporaryPassword: 'TempPass123!',
+      });
+      this.assertStatus(res2, [400, 409], '4.2 Create user - duplicate email');
 
-    // 4.3 Create user - TenantAdmin
-    const res3 = await this.client.post<UserResponse>('/users', {
-      email: generateEmail('admin'),
-      firstName: 'Admin',
-      lastName: 'User',
-      globalRole: 'TenantAdmin',
-      temporaryPassword: 'TempPass123!',
-    });
-    if (this.assertStatus(res3, [200, 201], '4.3 Create user - TenantAdmin') && res3.data) {
-      this.ctx.userId2 = res3.data.userId;
+      // 4.3 Create user - TenantAdmin
+      const res3 = await this.client.post<UserResponse>('/users', {
+        email: generateUserEmail('admin'),
+        firstName: 'Admin',
+        lastName: 'User',
+        globalRole: 'TenantAdmin',
+        temporaryPassword: 'TempPass123!',
+      });
+      if (this.assertStatus(res3, [200, 201], '4.3 Create user - TenantAdmin') && res3.data) {
+        this.ctx.userId2 = res3.data.userId;
+        this.createdUsers.add(res3.data.userId);
+      }
+    } else {
+      for (const name of ['4.1 Create user', '4.2 Create user - duplicate email', '4.3 Create user - TenantAdmin']) this.skipUserCreation(name);
     }
 
     // 4.4 List users
@@ -1196,7 +1244,7 @@ class SmokeTestRunner {
     // 4.14 Delete user (use userId2 to preserve userId for role tests)
     if (this.ctx.userId2) {
       const res14 = await this.client.delete<void>(`/users/${this.ctx.userId2}`);
-      this.assertStatus(res14, [200, 204], '4.14 Delete user');
+      if (this.assertStatus(res14, [200, 204], '4.14 Delete user')) this.createdUsers.delete(this.ctx.userId2);
     } else {
       this.record('4.14 Delete user', 'SKIP', 0, { error: 'No userId2' });
     }
@@ -1210,15 +1258,20 @@ class SmokeTestRunner {
     }
 
     // 4.16 Create second user (for other tests)
-    const res16 = await this.client.post<UserResponse>('/users', {
-      email: generateEmail('user2'),
-      firstName: 'Second',
-      lastName: 'User',
-      globalRole: 'TenantUser',
-      temporaryPassword: 'TempPass123!',
-    });
-    if (this.assertStatus(res16, [200, 201], '4.16 Create second user') && res16.data) {
-      this.ctx.userId2 = res16.data.userId;
+    if (CREATE_USERS) {
+      const res16 = await this.client.post<UserResponse>('/users', {
+        email: generateUserEmail('user2'),
+        firstName: 'Second',
+        lastName: 'User',
+        globalRole: 'TenantUser',
+        temporaryPassword: 'TempPass123!',
+      });
+      if (this.assertStatus(res16, [200, 201], '4.16 Create second user') && res16.data) {
+        this.ctx.userId2 = res16.data.userId;
+        this.createdUsers.add(res16.data.userId);
+      }
+    } else {
+      this.skipUserCreation('4.16 Create second user');
     }
 
     // 4.17 Verify preferences persisted
@@ -2035,17 +2088,21 @@ class SmokeTestRunner {
     console.log(`API Base URL: ${BASE_URL}`);
     console.log(`Started at: ${new Date().toISOString()}`);
 
-    await this.runSchoolsModule();
-    await this.runAcademicYearsModule();
-    await this.runStaffModule();
-    await this.runUsersModule();
-    await this.runRolesModule();
-    await this.runSessionsModule();
-    await this.runLeaveModule();
-    await this.runCredentialsModule();
-    await this.runSecurityModule();
-    await this.runTenantsModule();
-    await this.runSprint2Module();
+    try {
+      await this.runSchoolsModule();
+      await this.runAcademicYearsModule();
+      await this.runStaffModule();
+      await this.runUsersModule();
+      await this.runRolesModule();
+      await this.runSessionsModule();
+      await this.runLeaveModule();
+      await this.runCredentialsModule();
+      await this.runSecurityModule();
+      await this.runTenantsModule();
+      await this.runSprint2Module();
+    } finally {
+      await this.deleteCreatedUsers();
+    }
 
     this.printSummary();
   }
@@ -2062,6 +2119,9 @@ class SmokeTestRunner {
     const skipped = this.results.filter(r => r.status === 'SKIP').length;
     const total = this.results.length;
     const passRate = total > 0 ? ((passed / (total - skipped)) * 100).toFixed(1) : '0';
+    if (this.userCreationSkipped) {
+      console.log(`  User-creating steps skipped: ${this.userCreationSkipped} (no --create-users); the steps that need those users skip too.`);
+    }
 
     // Summary by module
     const modules = Array.from(new Set(this.results.map(r => r.module)));

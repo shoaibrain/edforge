@@ -105,6 +105,7 @@ export interface StaffListResponse {
 export interface AcademicSessionResponse {
   academicSessionId: string;
   schoolId: string;
+  academicYearId?: string;
   sessionName: string;
   beginDate: string;
   endDate: string;
@@ -119,6 +120,19 @@ export interface ClassPeriodResponse {
   classPeriodName: string;
   startTime: string;
   endTime: string;
+}
+
+/** Identity's `GET /schools/:schoolId/branding` (the fields printed documents use). */
+export interface SchoolBrandingFetchResponse {
+  branding: {
+    formalName?: string;
+    addressLines?: string[];
+    phone?: string;
+    email?: string;
+    tagline?: string;
+    colorPalette?: { primary: string; accent: string };
+  } | null;
+  urls?: { logo?: string };
 }
 
 /**
@@ -566,6 +580,21 @@ export class IdentityClientService {
     }
   }
 
+  /** One academic year of the school, or null when it does not exist. */
+  async getAcademicYear(schoolId: string, yearId: string, context: RequestContext): Promise<AcademicYearResponse | null> {
+    try {
+      const response = await this.httpClient.get<AcademicYearResponse>(
+        `${this.identityServiceUrl}/schools/${schoolId}/academic-years/${yearId}`,
+        {},
+        context,
+      );
+      return response.data;
+    } catch (error) {
+      if ((error as { response?: { status?: number } }).response?.status === 404) return null;
+      this.handleError(error, 'getAcademicYear', `${schoolId}/${yearId}`);
+    }
+  }
+
   /**
    * Get all academic years for a school
    */
@@ -1008,6 +1037,36 @@ export class IdentityClientService {
   }
 
   /**
+   * A school's branding and short-lived asset URLs, for printed documents
+   * (ACAD-3.B05). Same identity route finance's invoices and receipts use.
+   */
+  async getBranding(schoolId: string, context: RequestContext): Promise<SchoolBrandingFetchResponse> {
+    const response = await this.httpClient.get<SchoolBrandingFetchResponse>(
+      `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/branding`,
+      {},
+      context,
+    );
+    return response.data;
+  }
+
+  /** A school's class periods in order (ACAD-3.B09 availability). */
+  async listClassPeriods(schoolId: string, context: RequestContext): Promise<ClassPeriodResponse[]> {
+    try {
+      const response = await this.httpClient.get<{ items: ClassPeriodResponse[] }>(
+        `${this.identityServiceUrl}/schools/${schoolId}/class-periods`,
+        {},
+        context,
+      );
+      return response.data.items ?? [];
+    } catch (error) {
+      if ((error as { response?: { status?: number } }).response?.status === 404) {
+        return [];
+      }
+      this.handleError(error, 'listClassPeriods', schoolId);
+    }
+  }
+
+  /**
    * Get location by ID
    */
   async getLocation(
@@ -1037,6 +1096,20 @@ export class IdentityClientService {
   /**
    * Get school configuration (hours, days, period duration)
    */
+  /**
+   * The tenant's workspace timezone (`regional.defaultTimezone`), or null when
+   * it is unavailable; callers then date by UTC. Never throws.
+   */
+  async getTenantTimezone(context: RequestContext): Promise<string | null> {
+    try {
+      const response = await this.httpClient.get<{ regional?: { defaultTimezone?: string } }>(`${this.identityServiceUrl}/tenants/my/settings`, {}, context);
+      return response.data?.regional?.defaultTimezone || null;
+    } catch (error) {
+      this.logger.warn(`getTenantTimezone: identity settings unavailable; dating by UTC (${error instanceof Error ? error.message : String(error)})`);
+      return null;
+    }
+  }
+
   async getSchoolConfiguration(
     schoolId: string,
     context: RequestContext,
@@ -1081,6 +1154,30 @@ export class IdentityClientService {
         return null;
       }
       this.handleError(error, 'getCalendarDate', `${schoolId}/${date}`);
+    }
+  }
+
+  /**
+   * ACAD-7.B01 — the school's CalendarDate rows of one academic year between
+   * two dates (inclusive). Identity returns the AY-scoped set filtered in full;
+   * `hasMore` means the window held more rows than `limit`, so the caller
+   * must not treat the answer as complete.
+   */
+  async listCalendarDates(
+    schoolId: string,
+    query: { academicYearId: string; startDate: string; endDate: string; limit: number },
+    context: RequestContext,
+  ): Promise<{ items: CalendarDateResponse[]; hasMore: boolean }> {
+    try {
+      const qs = new URLSearchParams({ ...query, limit: String(query.limit) }).toString();
+      const response = await this.httpClient.get<{ items: CalendarDateResponse[]; hasMore?: boolean }>(
+        `${this.identityServiceUrl}/schools/${schoolId}/calendar-dates?${qs}`,
+        {},
+        context,
+      );
+      return { items: response.data.items ?? [], hasMore: !!response.data.hasMore };
+    } catch (error) {
+      this.handleError(error, 'listCalendarDates', schoolId);
     }
   }
 

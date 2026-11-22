@@ -28,6 +28,7 @@ const ROUTES = [
   ['GET /academics/attendance/overview', AttendanceController, AttendanceController.prototype.getAttendanceOverview],
   ['GET /academics/attendance/trend', AttendanceController, AttendanceController.prototype.getAttendanceTrend],
   ['GET /academics/attendance/alerts', AttendanceController, AttendanceController.prototype.getAttendanceAlerts],
+  ['GET /academics/attendance/chronic', AttendanceController, AttendanceController.prototype.getChronicAbsence],
 ] as const;
 
 const STAFF = new Set<Persona>(['TenantAdmin', 'Principal', 'VicePrincipal', 'Teacher', 'Accountant', 'Staff', 'Counselor', 'Nurse']);

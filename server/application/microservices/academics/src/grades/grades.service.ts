@@ -16,11 +16,16 @@ import {
   ConflictException,
   ForbiddenException,
 } from '@nestjs/common';
+import { assertSectionOpen, assertTermOpen } from '../common/section-state';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { decodeKey, encodeKey, forEachQueryPage, gsiItemKey, gsiKeyNames, queryEveryPage, queryMatches, type DynamoKey, type AcademicAuditEvent, academicFlagOn } from '@app/common-utils';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { GradingPolicyService } from './grading-policy.service';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
+import type { AssessmentChangeResponseDto, AssessmentRefDto, UpdateAssessmentDto } from '@aibrains/shared-types';
 import {
   Grade,
   AssignmentGrade,
@@ -30,15 +35,22 @@ import {
   GradingScaleEntry,
   CategoryWeight,
 } from '../common/entities/grade.entity';
-import { CourseSection } from '../common/entities/course.entity';
+import { Course, CourseSection } from '../common/entities/course.entity';
+import { sectionEnrollmentKey, type SectionEnrollment } from '../common/entities/section-enrollment.entity';
 import { GradingPolicyEntity } from '../common/entities/grading-policy.entity';
 import {
   EntityKeyBuilder,
   GSIKeyBuilder,
+  PaginatedResult,
   RequestContext,
   GradeLetter,
 } from '../common/entities/base.entity';
 import { GradeResponseDto, gradeEntityToDto } from '../common/mappers/grade.mapper';
+import { summarizeGradeOverview, type GradeOverviewResponse } from './grade-overview';
+import { isPrePrimaryCourse, letterBandFor, numericBands, roundPercent } from '@aibrains/shared-types';
+import { hasScoredAssignment } from './grading-policy-math';
+
+export type { GradeOverviewResponse } from './grade-overview';
 
 export interface RecordAssignmentGradeDto {
   studentId: string;
@@ -94,78 +106,24 @@ export interface BulkRecordGradeDto {
   }[];
 }
 
-export interface GradeOverviewResponse {
-  totalStudentsGraded: number;
-  averageGpa: number;
-  averageGrade: number;
-  passRate: number;
-  atRiskCount: number;
-  gradeDistribution: { range: string; count: number }[];
-  coursePerformance: {
-    courseId: string;
-    courseName: string;
-    sectionCount: number;
-    studentCount: number;
-    avgGrade: number;
-    avgGpa: number;
-    passRate: number;
-  }[];
-  atRiskStudents: {
-    studentId: string;
-    studentName: string;
-    courseId: string;
-    courseName: string;
-    numericGrade: number;
-    letterGrade: string | null;
-  }[];
-  totalSections: number;
-  sectionsWithGrades: number;
-  assessmentBreakdown: {
-    formative: { count: number; avgScore: number };
-    summative: { count: number; avgScore: number };
-    unclassified: { count: number; avgScore: number };
-  };
-  gradingProgress: {
-    totalAssignmentEntries: number;
-    gradedEntries: number;
-    ungradedStubs: number;
-    completionRate: number;
-  };
-  categoryPerformance: {
-    categoryId: string;
-    categoryName: string;
-    assignmentCount: number;
-    avgScore: number;
-  }[];
-}
-
 // ============================================================================
-// Grade Overview Cache (120s TTL, keyed by tenantId:userId:schoolId:academicYearId)
+// Grade Overview Cache (120s TTL, keyed by tenant, user, school, year and term)
 // ============================================================================
 
 const GRADE_OVERVIEW_CACHE_TTL_MS = 120 * 1000;
 
 interface GradeOverviewCacheEntry {
+  schoolId: string;
   data: GradeOverviewResponse;
   cachedAt: number;
+  policyKey: string;
 }
 
 const gradeOverviewCache = new Map<string, GradeOverviewCacheEntry>();
 
-function gradeOverviewCacheKey(
-  tenantId: string,
-  userId: string,
-  schoolId: string,
-  academicYearId: string,
-): string {
-  return `${tenantId}:${userId}:${schoolId}:${academicYearId}`;
-}
-
 function bustGradeOverviewCache(schoolId: string): void {
-  for (const key of gradeOverviewCache.keys()) {
-    if (key.includes(`:${schoolId}:`)) {
-      gradeOverviewCache.delete(key);
-    }
+  for (const [key, entry] of gradeOverviewCache) {
+    if (entry.schoolId === schoolId) gradeOverviewCache.delete(key);
   }
 }
 
@@ -178,6 +136,7 @@ export class GradesService {
     private readonly eventsService: AcademicsEventsService,
     private readonly gradingPolicyService: GradingPolicyService,
     private readonly dataScopeService: DataScopeService,
+    private readonly audit: AcademicAuditService,
   ) {}
 
   /**
@@ -190,6 +149,7 @@ export class GradesService {
     dto: RecordAssignmentGradeDto,
     context: RequestContext,
     preloadedPolicy?: GradingPolicyEntity | null,
+    termChecked = false,
   ): Promise<GradeResponseDto> {
     this.logger.debug(
       `recordAssignmentGrade: entry, studentId=${dto.studentId}, courseId=${dto.courseId}, termId=${dto.termId}, schoolId=${dto.schoolId}, sectionId=${dto.sectionId}, assignmentId=${dto.assignment.assignmentId}`,
@@ -216,13 +176,30 @@ export class GradesService {
     if (dto.sectionId && !this.dataScopeService.isSectionInScope(scope, dto.sectionId)) {
       throw new ForbiddenException('You do not have access to grade this section');
     }
-
     // Find existing grade document
     let grade = await this.dynamoDBClient.getItem<Grade>(
       client,
       context.tenantId,
       entityKey,
     );
+
+    if (context.sectionStaffGrant) {
+      await this.assertGrantedStudents(client, context, dto.schoolId, [dto.studentId]);
+      if (grade?.sectionId && grade.sectionId !== context.sectionStaffGrant) {
+        throw new ForbiddenException({
+          code: 'GRADE_OTHER_SECTION',
+          message: 'This grade belongs to another classroom; staff on a classroom grade only its own',
+          meta: { sectionId: context.sectionStaffGrant, gradeSectionId: grade.sectionId, studentId: dto.studentId },
+        });
+      }
+    }
+
+    // A record that names no classroom is locked by the one its grade belongs to.
+    const lockSectionId = dto.sectionId ?? grade?.sectionId;
+    if (lockSectionId) await assertSectionOpen(this.dynamoDBClient, context, dto.schoolId, lockSectionId, 'grades.record');
+    if (lockSectionId && !termChecked) {
+      await assertTermOpen(this.dynamoDBClient, context, dto.schoolId, lockSectionId, dto.courseId, dto.termId, 'grades.record');
+    }
 
     // Get grading policy for recalculation (use preloaded if provided)
     const policy = preloadedPolicy !== undefined
@@ -345,13 +322,15 @@ export class GradesService {
         exprValues[':expectedVersion'] = grade.version ?? 0;
 
         try {
-          await this.dynamoDBClient.updateItem(
+          await this.audit.update(
             client,
-            context.tenantId,
+            context,
             entityKey,
             updateExpr,
             exprValues,
             'version = :expectedVersion',
+            undefined,
+            gradeRecordedEvent(dto.schoolId, entityKey, assignmentId, grade, assignmentGrade, calculated),
           );
           break; // Success — exit retry loop
         } catch (err: any) {
@@ -406,7 +385,7 @@ export class GradesService {
         },
       );
 
-      await this.dynamoDBClient.putItem(client, grade);
+      await this.audit.put(client, context, grade, undefined, gradeRecordedEvent(dto.schoolId, entityKey, assignmentId, undefined, assignmentGrade, calculated));
     }
 
     this.logger.debug(
@@ -427,6 +406,28 @@ export class GradesService {
   }
 
   /**
+   * ACAD-4.B01 (ACAD-REVIEW-33) — a write the section-staff grant let through
+   * reaches only students with an active association to that classroom. The
+   * Grade row is keyed by student, course and term, so without this a staff
+   * member on one classroom could mark another classroom's student.
+   */
+  private async assertGrantedStudents(client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, studentIds: string[]): Promise<void> {
+    const sectionId = context.sectionStaffGrant!;
+    const rows = await this.dynamoDBClient.batchGetItems<SectionEnrollment>(
+      client, [...new Set(studentIds)].map((id) => ({ tenantId: context.tenantId, entityKey: sectionEnrollmentKey(schoolId, sectionId, id) })),
+    );
+    const enrolled = new Set(rows.filter((r) => r.isActive !== false).map((r) => r.studentId));
+    const outside = [...new Set(studentIds)].filter((id) => !enrolled.has(id));
+    if (outside.length) {
+      throw new ForbiddenException({
+        code: 'SECTION_STUDENT_NOT_ENROLLED',
+        message: 'Staff on a classroom may grade only the students enrolled in it',
+        meta: { sectionId, studentIds: outside },
+      });
+    }
+  }
+
+  /**
    * Record grades for multiple students on one assignment (bulk)
    */
   async recordBulkGrades(
@@ -441,12 +442,18 @@ export class GradesService {
     if (dto.sectionId && !this.dataScopeService.isSectionInScope(scope, dto.sectionId)) {
       throw new ForbiddenException('You do not have access to grade this section');
     }
+    if (dto.sectionId) await assertSectionOpen(this.dynamoDBClient, context, dto.schoolId, dto.sectionId, 'grades.recordBulk');
+    if (dto.sectionId) await assertTermOpen(this.dynamoDBClient, context, dto.schoolId, dto.sectionId, dto.courseId, dto.termId, 'grades.recordBulk');
     for (const studentGrade of dto.grades) {
       if (!this.dataScopeService.isStudentInScope(scope, studentGrade.studentId)) {
         throw new ForbiddenException(
           `You do not have access to grade student ${studentGrade.studentId}`,
         );
       }
+    }
+    if (context.sectionStaffGrant) {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      await this.assertGrantedStudents(client, context, dto.schoolId, dto.grades.map((g) => g.studentId));
     }
 
     let recorded = 0;
@@ -488,6 +495,7 @@ export class GradesService {
           },
           context,
           policy,
+          !!dto.sectionId,
         );
         recorded++;
       } catch (err: any) {
@@ -566,36 +574,58 @@ export class GradesService {
     context: RequestContext,
     termId?: string,
   ): Promise<GradeResponseDto[]> {
-    this.logger.debug(
-      `getSectionGrades: entry, sectionId=${sectionId}, schoolId=${schoolId}, termId=${termId}`,
-    );
-    // Row-level security: verify section is in user's data scope
+    const result = await this.listSectionGrades(sectionId, schoolId, context, termId);
+    return result.items;
+  }
+
+  async listSectionGrades(
+    sectionId: string,
+    schoolId: string,
+    context: RequestContext,
+    termId?: string,
+    pagination?: { limit: number; cursor?: string },
+  ): Promise<PaginatedResult<GradeResponseDto>> {
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
     if (!this.dataScopeService.isSectionInScope(scope, sectionId)) {
-      return []; // Teacher not assigned to this section — return empty
+      return { items: [], hasMore: false };
     }
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const partition = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+    const read = async (startKey: DynamoKey | undefined, limit: number) => {
+      const result = await this.dynamoDBClient.queryGSI<Grade>(
+        client, 'GSI1', partition, 'GRADE#', 'begins_with',
+        termId ? 'sectionId = :section AND termId = :term' : 'sectionId = :section',
+        termId ? { ':section': sectionId, ':term': termId } : { ':section': sectionId },
+        undefined, limit, true, startKey,
+      );
+      return { items: result.items, lastEvaluatedKey: decodeKey(result.lastEvaluatedKey) };
+    };
 
-    // Query GSI1 for grades in this school, filtered by sectionId
-    const result = await this.dynamoDBClient.queryGSI<Grade>(
-      client,
-      'GSI1',
-      GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-      'GRADE#',
-      'begins_with',
-      'sectionId = :sectionId',
-      { ':sectionId': sectionId },
-      undefined,
-      500,
-    );
-
-    // Filter by termId in memory if provided (GSI1SK contains courseId#termId)
-    const filtered = termId
-      ? result.items.filter(g => g.termId === termId)
-      : result.items;
-
-    const dtos = filtered.map(gradeEntityToDto);
+    let grades: Grade[];
+    let metadata: Omit<PaginatedResult<GradeResponseDto>, 'items'> = { hasMore: false };
+    if (pagination) {
+      const filters = { sectionId, termId: termId ?? '' };
+      const key = decodeKey(pagination.cursor, {
+        keys: [...gsiKeyNames('GSI1'), 'sectionId', 'termId'],
+        expected: { tenantId: context.tenantId, gsi1pk: partition, ...filters },
+      });
+      const page = await queryMatches<Grade>({
+        read,
+        keyOf: grade => gsiItemKey('GSI1', grade),
+        startKey: key && gsiItemKey('GSI1', key),
+        limit: pagination.limit,
+      });
+      grades = page.items;
+      metadata = {
+        hasMore: page.hasMore,
+        partial: page.partial,
+        lastEvaluatedKey: encodeKey(page.lastEvaluatedKey && { ...page.lastEvaluatedKey, ...filters }),
+      };
+    } else {
+      grades = await queryEveryPage(read);
+    }
+    const dtos = grades.map(gradeEntityToDto);
 
     // Backfill null letterGrade/gpaPoints from numericGrade for stale data
     // (matches the same logic in getStudentGrades)
@@ -615,7 +645,7 @@ export class GradesService {
       `getSectionGrades: resultCount=${dtos.length}, sectionId=${sectionId}, schoolId=${schoolId}`,
     );
 
-    return dtos;
+    return { items: dtos, ...metadata };
   }
 
   /**
@@ -721,12 +751,15 @@ export class GradesService {
     if (grade.isFinal) {
       throw new ConflictException('Grade is already finalized');
     }
+    if (grade.schoolId && grade.sectionId) {
+      await assertSectionOpen(this.dynamoDBClient, context, grade.schoolId, grade.sectionId, 'grades.finalize');
+    }
 
     const now = new Date().toISOString();
 
-    const updated = await this.dynamoDBClient.updateItem<Grade>(
+    const updated = await this.audit.update<Grade>(
       client,
-      context.tenantId,
+      context,
       entityKey,
       'SET isFinal = :isFinal, publishedAt = :publishedAt, updatedAt = :updatedAt, updatedBy = :updatedBy, version = version + :inc',
       {
@@ -735,6 +768,15 @@ export class GradesService {
         ':updatedAt': now,
         ':updatedBy': context.userId,
         ':inc': 1,
+      },
+      undefined,
+      undefined,
+      {
+        schoolId: grade.schoolId,
+        action: 'GRADE_FINALIZED',
+        target: { type: 'Grade', id: entityKey },
+        before: { isFinal: false },
+        after: { isFinal: true, publishedAt: now, numericGrade: grade.numericGrade ?? null, letterGrade: grade.letterGrade ?? null },
       },
     );
 
@@ -771,6 +813,7 @@ export class GradesService {
     if (!this.dataScopeService.isSectionInScope(scope, sectionId)) {
       throw new ForbiddenException('You do not have access to finalize grades for this section');
     }
+    await assertSectionOpen(this.dynamoDBClient, context, schoolId, sectionId, 'grades.finalizeBulk');
 
     const grades = await this.getSectionGrades(sectionId, schoolId, context, termId);
 
@@ -813,289 +856,267 @@ export class GradesService {
     return { finalized, alreadyFinalized, errors };
   }
 
+  /**
+   * ACAD-4.B04 (#1252.4): reopen a classroom's finalized grades for a term.
+   * Reads every grade of the classroom in the term (all pages, as finalize
+   * does) and clears `isFinal` on each finalized one, with its academic audit
+   * row in the same transaction (ADR-07). A grade changed since it was read
+   * is reported in `errors` and left as it is. Lifts the 4.B07 term lock.
+   */
+  async bulkUnfinalizeGrades(
+    sectionId: string,
+    termId: string,
+    schoolId: string,
+    context: RequestContext,
+    reason?: string,
+  ): Promise<{ unfinalized: number; notFinal: number; errors: Array<{ studentId: string; courseId: string; error: string }> }> {
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    if (!this.dataScopeService.isSectionInScope(scope, sectionId)) {
+      throw new ForbiddenException('You do not have access to reopen grades for this section');
+    }
+    await assertSectionOpen(this.dynamoDBClient, context, schoolId, sectionId, 'grades.unfinalizeBulk');
+
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const grades = await this.sectionTermGrades(client, context.tenantId, schoolId, sectionId, termId);
+    const table = this.dynamoDBClient.getTableName();
+    let unfinalized = 0;
+    let notFinal = 0;
+    const errors: Array<{ studentId: string; courseId: string; error: string }> = [];
+
+    for (const grade of grades) {
+      if (!grade.isFinal) {
+        notFinal++;
+        continue;
+      }
+      const entityKey = EntityKeyBuilder.grade(grade.studentId, grade.courseId, grade.termId);
+      const now = new Date().toISOString();
+      try {
+        await this.audit.commit(client, context, [{
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey },
+            UpdateExpression: 'SET isFinal = :false, updatedAt = :now, updatedBy = :by, version = if_not_exists(version, :zero) + :one REMOVE publishedAt',
+            ConditionExpression: grade.version === undefined ? 'isFinal = :true AND attribute_not_exists(version)' : 'isFinal = :true AND version = :version',
+            ExpressionAttributeValues: {
+              ':false': false, ':true': true, ':now': now, ':by': context.userId, ':zero': 0, ':one': 1,
+              ...(grade.version !== undefined && { ':version': grade.version }),
+            },
+          },
+        }], [{
+          schoolId,
+          action: 'GRADE_UNFINALIZED',
+          target: { type: 'Grade', id: entityKey },
+          before: { isFinal: true, ...(grade.publishedAt && { publishedAt: grade.publishedAt }) },
+          after: { isFinal: false },
+          ...(reason && { reason }),
+        }]);
+        unfinalized++;
+      } catch (err) {
+        const cancelled = err as { name?: string; message?: string };
+        errors.push({
+          studentId: grade.studentId,
+          courseId: grade.courseId,
+          error: cancelled.name === 'TransactionCanceledException' ? 'The grade changed since it was read; retry.' : cancelled.message ?? 'Unfinalize failed',
+        });
+      }
+    }
+
+    this.logger.log(`Bulk unfinalize: ${unfinalized} reopened, ${notFinal} not final, ${errors.length} errors for section ${sectionId} term ${termId}`);
+    bustGradeOverviewCache(schoolId);
+    return { unfinalized, notFinal, errors };
+  }
+
+  /**
+   * ACAD-4.B03 (#1252.3): rename an assessment, or change its points or due
+   * date, on every grade in the classroom term that holds it; each grade is
+   * recalculated and written with its audit row in one transaction (ADR-07).
+   */
+  updateAssessment(assignmentId: string, dto: UpdateAssessmentDto, context: RequestContext): Promise<AssessmentChangeResponseDto> {
+    return this.changeAssessment(assignmentId, dto, context, 'grades.updateAssessment', (entry) => {
+      if (dto.possiblePoints !== undefined && !entry.isExtraCredit && entry.earnedPoints !== undefined && entry.earnedPoints > dto.possiblePoints) {
+        return { refused: 'below' as const };
+      }
+      const possiblePoints = dto.possiblePoints ?? entry.possiblePoints;
+      const next: AssignmentGrade = {
+        ...entry,
+        possiblePoints,
+        percentage: entry.earnedPoints !== undefined ? Math.round((entry.earnedPoints / possiblePoints) * 10000) / 100 : undefined,
+      };
+      if (dto.assignmentName !== undefined) next.assignmentName = dto.assignmentName;
+      if (dto.dueDate === null) delete next.dueDate;
+      else if (dto.dueDate !== undefined) next.dueDate = dto.dueDate;
+      return { entry: next };
+    });
+  }
+
+  /** ACAD-4.B03 (#1252.3): delete an assessment and its marks from every grade in the classroom term. */
+  deleteAssessment(assignmentId: string, ref: AssessmentRefDto, context: RequestContext): Promise<AssessmentChangeResponseDto> {
+    return this.changeAssessment(assignmentId, ref, context, 'grades.deleteAssessment', () => ({ entry: null }));
+  }
+
+  private async changeAssessment(
+    assignmentId: string,
+    ref: AssessmentRefDto,
+    context: RequestContext,
+    route: 'grades.updateAssessment' | 'grades.deleteAssessment',
+    change: (entry: AssignmentGrade) => { entry: AssignmentGrade | null } | { refused: 'below' },
+  ): Promise<AssessmentChangeResponseDto> {
+    const { schoolId, sectionId, courseId, termId } = ref;
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    if (!this.dataScopeService.isSectionInScope(scope, sectionId)) {
+      throw new ForbiddenException('You do not have access to grade this section');
+    }
+    await assertSectionOpen(this.dynamoDBClient, context, schoolId, sectionId, route);
+    await assertTermOpen(this.dynamoDBClient, context, schoolId, sectionId, courseId, termId, route);
+
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const holding = (await this.sectionTermGrades(client, context.tenantId, schoolId, sectionId, termId))
+      .filter((g) => g.courseId === courseId && g.assignments?.some((a) => a.assignmentId === assignmentId));
+    if (holding.length === 0) {
+      throw new NotFoundException({ code: 'ASSESSMENT_NOT_FOUND', message: 'No grade in this classroom term holds the assessment.', meta: { assignmentId } });
+    }
+    const final = holding.filter((g) => g.isFinal).map((g) => g.studentId);
+    if (final.length) {
+      throw new ConflictException({ code: 'GRADE_FINALIZED', message: 'Some grades holding the assessment are finalized; reopen the term first.', meta: { assignmentId, studentIds: final } });
+    }
+    const plans = holding.map((grade) => {
+      const index = grade.assignments.findIndex((a) => a.assignmentId === assignmentId);
+      return { grade, index, result: change(grade.assignments[index]) };
+    });
+    const below = plans.filter((p) => 'refused' in p.result).map((p) => p.grade.studentId);
+    if (below.length) {
+      throw new BadRequestException({ code: 'ASSESSMENT_POINTS_BELOW_MARK', message: 'Some saved marks are higher than the new points.', meta: { assignmentId, studentIds: below } });
+    }
+
+    const policy = await this.gradingPolicyService.getDefaultPolicyEntity(schoolId, context);
+    const table = this.dynamoDBClient.getTableName();
+    const action = route === 'grades.deleteAssessment' ? 'ASSESSMENT_DELETED' : 'ASSESSMENT_UPDATED';
+    let changed = 0;
+    const errors: AssessmentChangeResponseDto['errors'] = [];
+    for (const { grade, index, result } of plans) {
+      const next = (result as { entry: AssignmentGrade | null }).entry;
+      const before = grade.assignments[index];
+      const assignments = next ? grade.assignments.map((a, i) => (i === index ? next : a)) : grade.assignments.filter((_, i) => i !== index);
+      const calculated = this.calculateGrade(assignments, policy);
+      const now = new Date().toISOString();
+      const entityKey = EntityKeyBuilder.grade(grade.studentId, grade.courseId, grade.termId);
+      try {
+        await this.audit.commit(client, context, [{
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey },
+            UpdateExpression: 'SET assignments = :assignments, categoryGrades = :categoryGrades, numericGrade = :numericGrade, '
+              + 'letterGrade = :letterGrade, gpaPoints = :gpaPoints, isPassing = :isPassing, lastCalculatedAt = :now, '
+              + 'updatedAt = :now, updatedBy = :by, version = if_not_exists(version, :zero) + :one',
+            ConditionExpression: `(attribute_not_exists(isFinal) OR isFinal = :false) AND ${grade.version === undefined ? 'attribute_not_exists(version)' : 'version = :version'}`,
+            ExpressionAttributeValues: {
+              ':assignments': assignments, ':categoryGrades': calculated.categoryGrades, ':numericGrade': calculated.numericGrade,
+              ':letterGrade': calculated.letterGrade ?? null, ':gpaPoints': calculated.gpaPoints ?? null, ':isPassing': calculated.isPassing,
+              ':now': now, ':by': context.userId, ':zero': 0, ':one': 1, ':false': false,
+              ...(grade.version !== undefined && { ':version': grade.version }),
+            },
+          },
+        }], [{
+          schoolId,
+          action,
+          target: { type: 'GradebookEntry', id: `${entityKey}#${assignmentId}` },
+          before: {
+            assignmentName: before.assignmentName, possiblePoints: before.possiblePoints, dueDate: before.dueDate ?? null,
+            ...(!next && { earnedPoints: before.earnedPoints ?? null }), numericGrade: grade.numericGrade,
+          },
+          after: next
+            ? { assignmentName: next.assignmentName, possiblePoints: next.possiblePoints, dueDate: next.dueDate ?? null, numericGrade: calculated.numericGrade }
+            : { numericGrade: calculated.numericGrade },
+        }]);
+        changed++;
+      } catch (err) {
+        const failed = err as { name?: string; message?: string };
+        errors.push({
+          studentId: grade.studentId,
+          error: failed.name === 'TransactionCanceledException' ? 'The grade changed since it was read; retry.' : failed.message ?? 'Change failed',
+        });
+      }
+    }
+    this.logger.log(`${action}: assignmentId=${assignmentId} sectionId=${sectionId} termId=${termId} changed=${changed} errors=${errors.length}`);
+    bustGradeOverviewCache(schoolId);
+    return { assignmentId, changed, errors };
+  }
+
+  /** Every stored grade of a classroom in a term, all pages. */
+  private sectionTermGrades(client: DynamoDBDocumentClient, tenantId: string, schoolId: string, sectionId: string, termId: string): Promise<Grade[]> {
+    return queryEveryPage<Grade>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<Grade>(
+        client, 'GSI1', GSIKeyBuilder.schoolScope(tenantId, schoolId), 'GRADE#', 'begins_with',
+        'sectionId = :section AND termId = :term', { ':section': sectionId, ':term': termId },
+        undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+  }
+
   // ============================================
   // Grade Overview (School-wide Aggregation)
   // ============================================
 
-  /**
-   * Get aggregated grade overview for a school.
-   * Replaces the N+1 client-side aggregation with a single backend query.
-   */
+  /** Aggregate all eligible grades for the school year or one grading period. */
   async getGradeOverview(
     schoolId: string,
     academicYearId: string,
     context: RequestContext,
+    termId?: string,
   ): Promise<GradeOverviewResponse> {
-    this.logger.debug(
-      `getGradeOverview: entry, schoolId=${schoolId}, academicYearId=${academicYearId}`,
-    );
-    // Check cache
-    const cacheKey = gradeOverviewCacheKey(context.tenantId, context.userId, schoolId, academicYearId);
+    const policy = await this.gradingPolicyService.getEffectiveGradeScale(schoolId, context);
+    // POL-A3 recommended default (pre-primary not judged), off until the owner signs it.
+    const judgePrePrimary = !(await academicFlagOn('acadPrePrimaryUnjudged', context.tenantId));
+    const policyKey = JSON.stringify([policy.minimumPassingGrade, policy.roundingRule, policy.letterGrades, judgePrePrimary]);
+    const cacheKey = JSON.stringify([context.tenantId, context.userId, schoolId, academicYearId, termId]);
     const cached = gradeOverviewCache.get(cacheKey);
-    if (cached && Date.now() - cached.cachedAt < GRADE_OVERVIEW_CACHE_TTL_MS) {
-      this.logger.debug(`Grade overview cache HIT for ${cacheKey}`);
+    if (cached?.policyKey === policyKey && Date.now() - cached.cachedAt < GRADE_OVERVIEW_CACHE_TTL_MS) {
       return cached.data;
     }
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-
-    // Query all grades for this school via GSI1
-    const result = await this.dynamoDBClient.queryGSI<Grade>(
-      client,
-      'GSI1',
-      GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-      'GRADE#',
-      'begins_with',
-      undefined,
-      undefined,
-      undefined,
-      2000,
-    );
-
-    // Query sections for this school to build courseId → courseName lookup
-    const sectionResult = await this.dynamoDBClient.queryGSI<CourseSection>(
-      client,
-      'GSI1',
-      GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-      'SECTION#',
-      'begins_with',
-      undefined,
-      undefined,
-      undefined,
-      500,
-    );
-    const courseNameLookup = new Map<string, string>();
-    for (const section of sectionResult.items) {
-      if (section.courseName && !courseNameLookup.has(section.courseId)) {
-        courseNameLookup.set(section.courseId, section.courseName);
-      }
-    }
-
-    // Row-level security: filter by user's data scope
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
-    const scopedGrades = this.dataScopeService.filterByStudentScope(scope, result.items);
+    const partition = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+    const yearFilter = 'academicYearId = :yearId';
+    const values = termId ? { ':yearId': academicYearId, ':termId': termId } : { ':yearId': academicYearId };
 
-    // Filter by academicYearId in memory
-    const allGrades = scopedGrades.filter(g => g.academicYearId === academicYearId);
-
-    if (allGrades.length === 0) {
+    const grades = await queryEveryPage<Grade>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<Grade>(
+        client, 'GSI1', partition, 'GRADE#', 'begins_with',
+        termId ? yearFilter + ' AND termId = :termId' : yearFilter,
+        values, undefined, limit, true, startKey,
+      );
       return {
-        totalStudentsGraded: 0,
-        averageGpa: 0,
-        averageGrade: 0,
-        passRate: 0,
-        atRiskCount: 0,
-        gradeDistribution: [
-          { range: 'A (90-100)', count: 0 },
-          { range: 'B (80-89)', count: 0 },
-          { range: 'C (70-79)', count: 0 },
-          { range: 'D (60-69)', count: 0 },
-          { range: 'F (0-59)', count: 0 },
-        ],
-        coursePerformance: [],
-        atRiskStudents: [],
-        totalSections: 0,
-        sectionsWithGrades: 0,
-        assessmentBreakdown: {
-          formative: { count: 0, avgScore: 0 },
-          summative: { count: 0, avgScore: 0 },
-          unclassified: { count: 0, avgScore: 0 },
-        },
-        gradingProgress: {
-          totalAssignmentEntries: 0,
-          gradedEntries: 0,
-          ungradedStubs: 0,
-          completionRate: 0,
-        },
-        categoryPerformance: [],
+        items: this.dataScopeService.filterByStudentScope(scope, page.items),
+        lastEvaluatedKey: decodeKey(page.lastEvaluatedKey),
       };
+    });
+
+    // A section without a term spans the academic year, including this term.
+    const sections = await queryEveryPage<CourseSection>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<CourseSection>(
+        client, 'GSI1', partition, 'SECTION#', 'begins_with',
+        termId ? yearFilter + ' AND (termId = :termId OR attribute_not_exists(termId))' : yearFilter,
+        values, undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+
+    const unjudged = new Set<string>();
+    if (!judgePrePrimary) {
+      await forEachQueryPage<Course>(async (startKey, limit) => {
+        const page = await this.dynamoDBClient.queryGSI<Course>(
+          client, 'GSI1', partition, 'COURSE#', 'begins_with', undefined, undefined, undefined, limit, true, startKey,
+        );
+        return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+      }, courses => {
+        for (const course of courses) if (isPrePrimaryCourse(course.gradeLevels)) unjudged.add(course.courseId);
+      });
     }
 
-    // Aggregate
-    const distribution = [
-      { range: 'A (90-100)', count: 0 },
-      { range: 'B (80-89)', count: 0 },
-      { range: 'C (70-79)', count: 0 },
-      { range: 'D (60-69)', count: 0 },
-      { range: 'F (0-59)', count: 0 },
-    ];
-    let totalGrade = 0;
-    let totalGpa = 0;
-    let gpaCount = 0;
-    let passCount = 0;
-    const atRiskStudents: GradeOverviewResponse['atRiskStudents'] = [];
-    const courseMap = new Map<string, {
-      courseId: string;
-      courseName: string;
-      sectionIds: Set<string>;
-      grades: number[];
-      gpas: number[];
-      passCount: number;
-    }>();
-    const sectionIds = new Set<string>();
-
-    for (const grade of allGrades) {
-      const pct = grade.numericGrade ?? 0;
-      totalGrade += pct;
-      if (grade.gpaPoints != null) {
-        totalGpa += grade.gpaPoints;
-        gpaCount++;
-      }
-      if (pct >= 60) passCount++;
-      if (grade.sectionId) sectionIds.add(grade.sectionId);
-
-      // Distribution
-      if (pct >= 90) distribution[0].count++;
-      else if (pct >= 80) distribution[1].count++;
-      else if (pct >= 70) distribution[2].count++;
-      else if (pct >= 60) distribution[3].count++;
-      else distribution[4].count++;
-
-      // At-risk (below 60%)
-      if (pct < 60) {
-        atRiskStudents.push({
-          studentId: grade.studentId,
-          studentName: grade.studentName || grade.studentId.slice(0, 8),
-          courseId: grade.courseId,
-          courseName: grade.courseName || courseNameLookup.get(grade.courseId) || grade.courseId,
-          numericGrade: pct,
-          letterGrade: grade.letterGrade ?? null,
-        });
-      }
-
-      // Course aggregation
-      const gpa = grade.gpaPoints ?? 0;
-      const existing = courseMap.get(grade.courseId);
-      if (existing) {
-        existing.grades.push(pct);
-        existing.gpas.push(gpa);
-        if (pct >= 60) existing.passCount++;
-        if (grade.sectionId) existing.sectionIds.add(grade.sectionId);
-      } else {
-        courseMap.set(grade.courseId, {
-          courseId: grade.courseId,
-          courseName: grade.courseName || courseNameLookup.get(grade.courseId) || grade.courseId,
-          sectionIds: new Set(grade.sectionId ? [grade.sectionId] : []),
-          grades: [pct],
-          gpas: [gpa],
-          passCount: pct >= 60 ? 1 : 0,
-        });
-      }
-    }
-
-    const coursePerformance = Array.from(courseMap.values())
-      .map(c => ({
-        courseId: c.courseId,
-        courseName: c.courseName,
-        sectionCount: c.sectionIds.size,
-        studentCount: c.grades.length,
-        avgGrade: c.grades.reduce((a, b) => a + b, 0) / c.grades.length,
-        avgGpa: c.gpas.reduce((a, b) => a + b, 0) / c.gpas.length,
-        passRate: (c.passCount / c.grades.length) * 100,
-      }))
-      .sort((a, b) => b.avgGrade - a.avgGrade);
-
-    // Assessment type breakdown (formative/summative/unclassified)
-    const assessmentAccum = {
-      formative: { count: 0, totalScore: 0 },
-      summative: { count: 0, totalScore: 0 },
-      unclassified: { count: 0, totalScore: 0 },
-    };
-    for (const grade of allGrades) {
-      for (const a of grade.assignments || []) {
-        if (a.earnedPoints === undefined || a.isExcused) continue;
-        const pct = a.possiblePoints > 0 ? (a.earnedPoints / a.possiblePoints) * 100 : 0;
-        const bucket = a.assessmentCategory || 'unclassified';
-        assessmentAccum[bucket].count++;
-        assessmentAccum[bucket].totalScore += pct;
-      }
-    }
-    const assessmentBreakdown = {
-      formative: {
-        count: assessmentAccum.formative.count,
-        avgScore: assessmentAccum.formative.count > 0
-          ? Math.round((assessmentAccum.formative.totalScore / assessmentAccum.formative.count) * 100) / 100
-          : 0,
-      },
-      summative: {
-        count: assessmentAccum.summative.count,
-        avgScore: assessmentAccum.summative.count > 0
-          ? Math.round((assessmentAccum.summative.totalScore / assessmentAccum.summative.count) * 100) / 100
-          : 0,
-      },
-      unclassified: {
-        count: assessmentAccum.unclassified.count,
-        avgScore: assessmentAccum.unclassified.count > 0
-          ? Math.round((assessmentAccum.unclassified.totalScore / assessmentAccum.unclassified.count) * 100) / 100
-          : 0,
-      },
-    };
-
-    // Grading progress — count scored vs stub assignment entries
-    let totalAssignmentEntries = 0;
-    let gradedEntries = 0;
-    let ungradedStubs = 0;
-    const categoryAccum = new Map<string, { categoryId: string; categoryName: string; count: number; totalPct: number }>();
-
-    for (const grade of allGrades) {
-      for (const a of grade.assignments || []) {
-        if (a.isExcused) continue;
-        totalAssignmentEntries++;
-        if (a.earnedPoints !== undefined) {
-          gradedEntries++;
-          // Category performance accumulation
-          const catId = a.categoryId || 'uncategorized';
-          const catName = a.assignmentType || catId;
-          const pct = a.possiblePoints > 0 ? (a.earnedPoints / a.possiblePoints) * 100 : 0;
-          const existing = categoryAccum.get(catId);
-          if (existing) {
-            existing.count++;
-            existing.totalPct += pct;
-          } else {
-            categoryAccum.set(catId, { categoryId: catId, categoryName: catName, count: 1, totalPct: pct });
-          }
-        } else {
-          ungradedStubs++;
-        }
-      }
-    }
-
-    const gradingProgress = {
-      totalAssignmentEntries,
-      gradedEntries,
-      ungradedStubs,
-      completionRate: totalAssignmentEntries > 0
-        ? Math.round((gradedEntries / totalAssignmentEntries) * 10000) / 100
-        : 0,
-    };
-
-    const categoryPerformance = Array.from(categoryAccum.values())
-      .map(c => ({
-        categoryId: c.categoryId,
-        categoryName: c.categoryName,
-        assignmentCount: c.count,
-        avgScore: Math.round((c.totalPct / c.count) * 100) / 100,
-      }))
-      .sort((a, b) => b.avgScore - a.avgScore);
-
-    const overview: GradeOverviewResponse = {
-      totalStudentsGraded: allGrades.length,
-      averageGpa: gpaCount > 0 ? totalGpa / gpaCount : 0,
-      averageGrade: totalGrade / allGrades.length,
-      passRate: (passCount / allGrades.length) * 100,
-      atRiskCount: atRiskStudents.length,
-      gradeDistribution: distribution,
-      coursePerformance,
-      atRiskStudents: atRiskStudents.sort((a, b) => a.numericGrade - b.numericGrade),
-      totalSections: sectionResult.items.filter(s => s.academicYearId === academicYearId).length,
-      sectionsWithGrades: sectionIds.size,
-      assessmentBreakdown,
-      gradingProgress,
-      categoryPerformance,
-    };
-
-    // Store in cache
-    gradeOverviewCache.set(cacheKey, { data: overview, cachedAt: Date.now() });
+    const overview = summarizeGradeOverview(grades, sections, policy, unjudged);
+    gradeOverviewCache.set(cacheKey, { schoolId, data: overview, cachedAt: Date.now(), policyKey });
 
     this.logger.debug(
       `getGradeOverview: completed, schoolId=${schoolId}, totalStudentsGraded=${overview.totalStudentsGraded}, courseCount=${overview.coursePerformance.length}, atRiskCount=${overview.atRiskCount}`,
@@ -1141,7 +1162,7 @@ export class GradesService {
     }
 
     // If no assignments have actual scores (all stubs), return without calculating
-    const hasScored = gradable.some(a => a.earnedPoints !== undefined || a.isMissing);
+    const hasScored = gradable.some(hasScoredAssignment);
     if (!hasScored) {
       return {
         numericGrade: 0,
@@ -1189,7 +1210,7 @@ export class GradesService {
     }
 
     const numericGrade = totalPossible > 0
-      ? this.applyRounding((totalEarned / totalPossible) * 100, policy?.roundingRule)
+      ? roundPercent((totalEarned / totalPossible) * 100, policy?.roundingRule)
       : 0;
 
     const letterGrade = policy ? this.lookupLetterGrade(numericGrade, policy.letterGrades) : undefined;
@@ -1285,7 +1306,7 @@ export class GradesService {
       }
 
       const percentage = possible > 0
-        ? this.applyRounding((earned / possible) * 100, policy.roundingRule)
+        ? roundPercent((earned / possible) * 100, policy.roundingRule)
         : 0;
 
       categoryGrades.push({
@@ -1322,7 +1343,7 @@ export class GradesService {
         }
       }
       if (ucPossible > 0) {
-        const ucPct = this.applyRounding((ucEarned / ucPossible) * 100, policy.roundingRule);
+        const ucPct = roundPercent((ucEarned / ucPossible) * 100, policy.roundingRule);
         const remainingWeight = 100 - totalWeight;
         if (remainingWeight > 0) {
           weightedSum += ucPct * (remainingWeight / 100);
@@ -1333,7 +1354,7 @@ export class GradesService {
 
     // Normalize if not all categories have assignments
     const numericGrade = totalWeight > 0
-      ? this.applyRounding((weightedSum / (totalWeight / 100)), policy.roundingRule)
+      ? roundPercent((weightedSum / (totalWeight / 100)), policy.roundingRule)
       : 0;
 
     const letterGrade = this.lookupLetterGrade(numericGrade, policy.letterGrades);
@@ -1371,43 +1392,16 @@ export class GradesService {
   }
 
   private lookupLetterGrade(numericGrade: number, scale: GradingScaleEntry[]): GradeLetter | undefined {
-    if (!scale?.length) return undefined;
-    // Sort descending by minPercentage so we match highest bracket first
-    const sorted = [...scale].sort((a, b) => b.minPercentage - a.minPercentage);
-
-    // Handle grades above the highest scale entry (extra credit > 100%)
-    if (numericGrade > sorted[0].maxPercentage) {
-      return sorted[0].letter;
-    }
-
-    // Use >= minPercentage only (descending order guarantees first match is correct).
-    // This avoids gaps when scale uses integer boundaries (e.g., B: 80-89, A: 90-100
-    // would miss 89.5 with the old >= min && <= max check).
-    for (const entry of sorted) {
-      if (numericGrade >= entry.minPercentage) {
-        return entry.letter;
-      }
-    }
-    // If below all ranges, return lowest grade
-    return sorted[sorted.length - 1]?.letter;
+    return this.lookupNumericBand(numericGrade, scale)?.letter;
   }
 
   private lookupGpaPoints(numericGrade: number, scale: GradingScaleEntry[]): number | undefined {
-    if (!scale?.length) return undefined;
-    const sorted = [...scale].sort((a, b) => b.minPercentage - a.minPercentage);
+    return this.lookupNumericBand(numericGrade, scale)?.gpaPoints;
+  }
 
-    // Handle grades above the highest scale entry (extra credit > 100%)
-    if (numericGrade > sorted[0].maxPercentage) {
-      return sorted[0].gpaPoints;
-    }
-
-    // Use >= minPercentage only (matches lookupLetterGrade logic)
-    for (const entry of sorted) {
-      if (numericGrade >= entry.minPercentage) {
-        return entry.gpaPoints;
-      }
-    }
-    return sorted[sorted.length - 1]?.gpaPoints;
+  private lookupNumericBand(numericGrade: number, scale: GradingScaleEntry[]): GradingScaleEntry | undefined {
+    // Below every floor (a negative adjustment) still earns the lowest band.
+    return letterBandFor(numericGrade, { letterGrades: scale ?? [] }) ?? numericBands(scale).at(-1);
   }
 
   /**
@@ -1440,17 +1434,26 @@ export class GradesService {
 
     return undefined;
   }
+}
 
-  private applyRounding(value: number, rule?: 'up' | 'down' | 'nearest'): number {
-    const factor = 100; // Round to 2 decimal places
-    switch (rule) {
-      case 'up':
-        return Math.ceil(value * factor) / factor;
-      case 'down':
-        return Math.floor(value * factor) / factor;
-      case 'nearest':
-      default:
-        return Math.round(value * factor) / factor;
-    }
-  }
+/** ACAD-10.B01 — the audit event of one recorded mark: the assignment's entry and the grade it recalculates. */
+function gradeRecordedEvent(
+  schoolId: string,
+  entityKey: string,
+  assignmentId: string,
+  previous: Pick<Grade, 'assignments' | 'numericGrade' | 'letterGrade'> | undefined,
+  entry: AssignmentGrade,
+  calculated: { numericGrade?: number; letterGrade?: string },
+): AcademicAuditEvent {
+  const mark = (a?: AssignmentGrade) => a
+    ? { earnedPoints: a.earnedPoints ?? null, possiblePoints: a.possiblePoints, isMissing: !!a.isMissing, isExcused: !!a.isExcused }
+    : null;
+  const field = `assignment.${assignmentId}`;
+  return {
+    schoolId,
+    action: 'GRADE_RECORDED',
+    target: { type: 'Grade', id: entityKey },
+    before: { [field]: mark(previous?.assignments?.find((a) => a.assignmentId === assignmentId)), numericGrade: previous?.numericGrade ?? null, letterGrade: previous?.letterGrade ?? null },
+    after: { [field]: mark(entry), numericGrade: calculated.numericGrade ?? null, letterGrade: calculated.letterGrade ?? null },
+  };
 }

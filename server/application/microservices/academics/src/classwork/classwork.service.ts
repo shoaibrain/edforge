@@ -14,6 +14,11 @@ import { v4 as uuidv4 } from 'uuid';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
+import { DataScopeService } from '../common/services/data-scope.service';
+import { StandardAlignmentService } from '../standards/standard-alignment.service';
+import { AcademicsOutbox } from '../common/services/academics-outbox';
+import { scheduleChange, scheduledPublishItem } from './scheduled-publish';
+import { assertSectionOpen, assertSectionTermOpen } from '../common/section-state';
 import { RequestContext, GSIKeyBuilder } from '../common/entities/base.entity';
 import {
   ClassworkItem,
@@ -49,6 +54,8 @@ export interface CreateClassworkItemDto {
   possiblePoints?: number;
   dueDate?: string;
   status?: ClassworkItemStatus;
+  learningStandardIds?: string[];
+  scheduledAt?: string;
 }
 
 export interface UpdateClassworkItemDto {
@@ -62,6 +69,8 @@ export interface UpdateClassworkItemDto {
   dueDate?: string | null;
   status?: ClassworkItemStatus;
   sortOrder?: number;
+  learningStandardIds?: string[] | null;
+  scheduledAt?: string | null;
 }
 
 export interface CreateClassworkTopicDto {
@@ -89,6 +98,8 @@ export class ClassworkService {
   constructor(
     private readonly dynamoDb: DynamoDBClientService,
     private readonly eventsService: AcademicsEventsService,
+    private readonly dataScope: DataScopeService,
+    private readonly alignment: StandardAlignmentService,
   ) {}
 
   // ============================================================================
@@ -149,6 +160,9 @@ export class ClassworkService {
     context: RequestContext,
   ): Promise<ClassworkTopicResponseDto> {
     this.logger.debug(`createTopic: entry, sectionId=${dto.sectionId}, schoolId=${dto.schoolId}`);
+    await this.dataScope.checkSectionWrite(dto.schoolId, dto.sectionId, context, 'classwork.createTopic');
+    await assertSectionOpen(this.dynamoDb, context, dto.schoolId, dto.sectionId, 'classwork.createTopic');
+    await assertSectionTermOpen(this.dynamoDb, context, dto.schoolId, dto.sectionId, 'classwork.createTopic');
     const client = await this.getClient(context);
     const topicId = uuidv4();
 
@@ -186,6 +200,9 @@ export class ClassworkService {
     context: RequestContext,
   ): Promise<ClassworkTopicResponseDto> {
     this.logger.debug(`updateTopic: entry, topicId=${topicId}, schoolId=${schoolId}, sectionId=${sectionId}`);
+    await this.dataScope.checkSectionWrite(schoolId, sectionId, context, 'classwork.updateTopic');
+    await assertSectionOpen(this.dynamoDb, context, schoolId, sectionId, 'classwork.updateTopic');
+    await assertSectionTermOpen(this.dynamoDb, context, schoolId, sectionId, 'classwork.updateTopic');
     const client = await this.getClient(context);
     const entityKey = `CLASSWORK_TOPIC#${schoolId}#${sectionId}#${topicId}`;
 
@@ -231,6 +248,9 @@ export class ClassworkService {
     context: RequestContext,
   ): Promise<void> {
     this.logger.debug(`deleteTopic: entry, topicId=${topicId}, schoolId=${schoolId}, sectionId=${sectionId}`);
+    await this.dataScope.checkSectionWrite(schoolId, sectionId, context, 'classwork.deleteTopic');
+    await assertSectionOpen(this.dynamoDb, context, schoolId, sectionId, 'classwork.deleteTopic');
+    await assertSectionTermOpen(this.dynamoDb, context, schoolId, sectionId, 'classwork.deleteTopic');
     const client = await this.getClient(context);
     const entityKey = `CLASSWORK_TOPIC#${schoolId}#${sectionId}#${topicId}`;
 
@@ -281,7 +301,12 @@ export class ClassworkService {
     context: RequestContext,
   ): Promise<ClassworkItemResponseDto> {
     this.logger.debug(`createItem: entry, sectionId=${dto.sectionId}, schoolId=${dto.schoolId}, type=${dto.type}`);
+    await this.dataScope.checkSectionWrite(dto.schoolId, dto.sectionId, context, 'classwork.createItem');
+    await assertSectionOpen(this.dynamoDb, context, dto.schoolId, dto.sectionId, 'classwork.createItem');
+    await assertSectionTermOpen(this.dynamoDb, context, dto.schoolId, dto.sectionId, 'classwork.createItem');
     const client = await this.getClient(context);
+    await this.alignment.check(client, dto.schoolId, dto.learningStandardIds, context, { field: 'learningStandardIds', route: 'classwork.createItem' });
+    const schedule = await scheduleChange(dto.scheduledAt, dto.status, false, context.tenantId);
     const itemId = uuidv4();
 
     // Resolve topic name if topicId provided
@@ -315,12 +340,22 @@ export class ClassworkService {
         assessmentCategory: dto.assessmentCategory,
         possiblePoints: dto.possiblePoints,
         dueDate: dto.dueDate,
-        status: dto.status || 'draft',
+        status: schedule?.status ?? (dto.status || 'draft'),
+        ...(schedule?.scheduledAt && { scheduledAt: schedule.scheduledAt }),
+        ...(dto.learningStandardIds?.length && { learningStandardIds: [...new Set(dto.learningStandardIds)] }),
         createdBy: context.userId,
       },
     );
 
-    await this.dynamoDb.putItem(client, entity);
+    if (schedule?.scheduledAt) {
+      const outbox = new AcademicsOutbox(this.dynamoDb);
+      await this.dynamoDb.transactWrite(client, [
+        { Put: { TableName: this.dynamoDb.getTableName(), Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        outbox.transactPut(scheduledPublishItem(context.tenantId, { schoolId: dto.schoolId, sectionId: dto.sectionId, itemId, scheduledAt: schedule.scheduledAt })),
+      ]);
+    } else {
+      await this.dynamoDb.putItem(client, entity);
+    }
     this.logger.debug(`createItem: created itemId=${itemId}, sortOrder=${maxSortOrder + 1}`);
 
     this.eventsService.publishClassworkItemCreated(
@@ -338,6 +373,9 @@ export class ClassworkService {
     context: RequestContext,
   ): Promise<ClassworkItemResponseDto> {
     this.logger.debug(`updateItem: entry, itemId=${itemId}, schoolId=${schoolId}, sectionId=${sectionId}`);
+    await this.dataScope.checkSectionWrite(schoolId, sectionId, context, 'classwork.updateItem');
+    await assertSectionOpen(this.dynamoDb, context, schoolId, sectionId, 'classwork.updateItem');
+    await assertSectionTermOpen(this.dynamoDb, context, schoolId, sectionId, 'classwork.updateItem');
     const client = await this.getClient(context);
     const entityKey = `CLASSWORK#${schoolId}#${sectionId}#${itemId}`;
 
@@ -345,6 +383,8 @@ export class ClassworkService {
     if (!existing) {
       throw new NotFoundException(`Classwork item ${itemId} not found`);
     }
+    await this.alignment.check(client, schoolId, dto.learningStandardIds, context, { field: 'learningStandardIds', route: 'classwork.updateItem' }, existing.learningStandardIds);
+    const schedule = await scheduleChange(dto.scheduledAt, dto.status, !!existing.scheduledAt, context.tenantId);
 
     const updates: Record<string, any> = {
       updatedAt: new Date().toISOString(),
@@ -377,19 +417,46 @@ export class ClassworkService {
       }
     }
     if (dto.sortOrder !== undefined) updates.sortOrder = dto.sortOrder;
+    if (dto.learningStandardIds !== undefined) updates.learningStandardIds = [...new Set(dto.learningStandardIds ?? [])];
+    if (schedule) {
+      updates.status = schedule.status;
+      if (schedule.scheduledAt) updates.scheduledAt = schedule.scheduledAt;
+    }
+    const unschedule = !!existing.scheduledAt && (schedule?.scheduledAt === null || (!schedule && !!dto.status && dto.status !== 'scheduled'));
 
-    const { updateExpression, expressionAttributeValues, expressionAttributeNames, conditionExpression } =
-      this.buildUpdateExpression(updates, existing.version ?? 0);
+    const built = this.buildUpdateExpression(updates, existing.version ?? 0);
+    const updateExpression = unschedule ? `${built.updateExpression} REMOVE #scheduledAt` : built.updateExpression;
+    const expressionAttributeNames = unschedule ? { ...built.expressionAttributeNames, '#scheduledAt': 'scheduledAt' } : built.expressionAttributeNames;
+    const { expressionAttributeValues, conditionExpression } = built;
 
-    const updated = await this.dynamoDb.updateItem<ClassworkItem>(
-      client,
-      context.tenantId,
-      entityKey,
-      updateExpression,
-      expressionAttributeValues,
-      conditionExpression,
-      expressionAttributeNames,
-    );
+    let updated: ClassworkItem;
+    if (schedule?.scheduledAt) {
+      const outbox = new AcademicsOutbox(this.dynamoDb);
+      await this.dynamoDb.transactWrite(client, [
+        {
+          Update: {
+            TableName: this.dynamoDb.getTableName(),
+            Key: { tenantId: context.tenantId, entityKey },
+            UpdateExpression: updateExpression,
+            ConditionExpression: conditionExpression,
+            ExpressionAttributeNames: expressionAttributeNames,
+            ExpressionAttributeValues: expressionAttributeValues,
+          },
+        },
+        outbox.transactPut(scheduledPublishItem(context.tenantId, { schoolId, sectionId, itemId, scheduledAt: schedule.scheduledAt })),
+      ]);
+      updated = (await this.dynamoDb.getItem<ClassworkItem>(client, context.tenantId, entityKey, true))!;
+    } else {
+      updated = await this.dynamoDb.updateItem<ClassworkItem>(
+        client,
+        context.tenantId,
+        entityKey,
+        updateExpression,
+        expressionAttributeValues,
+        conditionExpression,
+        expressionAttributeNames,
+      );
+    }
 
     this.logger.debug(`updateItem: updated itemId=${itemId}`);
 
@@ -408,6 +475,9 @@ export class ClassworkService {
     context: RequestContext,
   ): Promise<void> {
     this.logger.debug(`deleteItem: entry, itemId=${itemId}, schoolId=${schoolId}, sectionId=${sectionId}`);
+    await this.dataScope.checkSectionWrite(schoolId, sectionId, context, 'classwork.deleteItem');
+    await assertSectionOpen(this.dynamoDb, context, schoolId, sectionId, 'classwork.deleteItem');
+    await assertSectionTermOpen(this.dynamoDb, context, schoolId, sectionId, 'classwork.deleteItem');
     const client = await this.getClient(context);
     const entityKey = `CLASSWORK#${schoolId}#${sectionId}#${itemId}`;
 
@@ -466,6 +536,9 @@ export class ClassworkService {
     context: RequestContext,
   ): Promise<void> {
     this.logger.debug(`reorderItems: entry, schoolId=${schoolId}, sectionId=${sectionId}, itemCount=${reorderItems.length}`);
+    await this.dataScope.checkSectionWrite(schoolId, sectionId, context, 'classwork.reorderItems');
+    await assertSectionOpen(this.dynamoDb, context, schoolId, sectionId, 'classwork.reorderItems');
+    await assertSectionTermOpen(this.dynamoDb, context, schoolId, sectionId, 'classwork.reorderItems');
     const client = await this.getClient(context);
     const now = new Date().toISOString();
 

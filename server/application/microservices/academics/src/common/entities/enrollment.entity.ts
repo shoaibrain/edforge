@@ -56,6 +56,10 @@ export interface Enrollment extends BaseEntity {
   // Previous school info (for transfers)
   previousSchoolId?: string;
   previousSchoolName?: string;
+  /** ACAD-5.B10 (#1260.4) — last grade passed at the previous school, on a transfer-in. */
+  lastGradePassed?: string;
+  /** ACAD-5.B07 — copied from the student, so count and report readers can skip the row. */
+  isTestRecord?: boolean;
   transferReason?: string;
   
   // Additional info
@@ -83,6 +87,9 @@ export interface Enrollment extends BaseEntity {
   repeatGradeIndicator?: boolean;
   calendarCode?: string;
   exitWithdrawTypeDescriptor?: string;
+  /** ACAD-8.B09 — the transfer certificate issued on leaving. */
+  transferCertificateNumber?: string;
+  transferCertificateIssueDate?: string;
 
   // Documents
   documentsReceived?: string[];

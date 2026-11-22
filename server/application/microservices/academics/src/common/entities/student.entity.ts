@@ -21,6 +21,7 @@ import {
   Gender,
   StudentStatus,
 } from './base.entity';
+import type { GuardianRelationship } from '@aibrains/shared-types';
 
 /**
  * Student entity stored in DynamoDB
@@ -89,7 +90,16 @@ export interface Student extends BaseEntity {
   status: StudentStatus;
   enrollmentDate?: string;
   withdrawalDate?: string;
+  /** ACAD-5.B06 — this record was merged into that student; read it instead. */
+  mergedIntoStudentId?: string;
+  /** ACAD-5.B07 (POL-A6) — a test or sample record, left out of counts and official reporting. */
+  isTestRecord?: boolean;
   previousSchool?: string;
+  /** ACAD-5.B10 (#1260.2, .3) — boarding, the transport route (free text) and the parents' names official returns ask for. */
+  residency?: 'day_scholar' | 'boarder';
+  transportRouteId?: string;
+  fatherName?: string;
+  motherName?: string;
 
   // Special programs
   specialPrograms?: string[];
@@ -185,7 +195,7 @@ export interface Address {
  */
 export interface Guardian {
   guardianId: string;
-  relationship: 'mother' | 'father' | 'guardian' | 'grandparent' | 'other';
+  relationship: GuardianRelationship;
   firstName: string;
   lastName: string;
   email?: string;
@@ -210,6 +220,12 @@ export interface Guardian {
   address?: Address;
   /** CORE-11.B07 (POL-12) — a custody or no-contact restriction; see `studentResponseForPortal`. */
   contactRestricted?: boolean;
+  /** ACAD-6.B01 (#1261.1) — guardian roles beside `isPrimary`. */
+  isLegalGuardian?: boolean;
+  isLocalGuardian?: boolean;
+  isEmergencyContact?: boolean;
+  /** ACAD-6.B02 — the shared person (Ed-Fi Contact) this row is linked to; set only by the contacts routes. */
+  contactUniqueId?: string;
 }
 
 /**

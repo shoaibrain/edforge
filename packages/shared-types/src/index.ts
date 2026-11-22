@@ -189,6 +189,13 @@ export {
   ARCHETYPE_DEFAULTS_TABLE,
   getArchetypeDefaults,
 } from './archetype/archetype-defaults';
+export {
+  ARCHETYPE_CURRICULUM_TABLE,
+  getArchetypeCurriculum,
+  curriculumBandForGrade,
+  courseCreditExpectation,
+} from './archetype/curriculum-config';
+export type { CourseCreditExpectation } from './archetype/curriculum-config';
 
 // ============================================
 // Governance-body profile aggregator (Sprint GB0)
@@ -204,6 +211,15 @@ export { getGovernanceProfile } from './archetype/governance-profile';
 // GB1.2a — canonical archetype operating week (source for the profile slot above
 // and the identity service's archetype school-config helper).
 export { ARCHETYPE_SCHOOL_DAYS, schoolDayNumbersToNames } from './archetype/school-config-defaults';
+// ACAD-7.B04 — the monthly attendance return by archetype (the UI sends format=auto).
+export {
+  IEMIS_NPL_MONTHLY_ATTENDANCE,
+  GENERIC_MONTHLY_ATTENDANCE,
+  MONTHLY_ATTENDANCE_TEMPLATE_BY_ARCHETYPE,
+  monthlyAttendanceTemplateFor,
+  renderMonthlyAttendanceCsv,
+} from './archetype/reporting-templates';
+export type { MonthlyAttendanceTemplate, MonthlyAttendanceField } from './archetype/reporting-templates';
 // Attendance Domain epic (Sprint 2, §2.3) — archetype-keyed attendance mode +
 // counting-policy defaults, resolved by the academics attendance policy resolver.
 export {
@@ -352,3 +368,5 @@ export type {
   PaginationQuery,
   ErrorResponse,
 } from './schemas/common';
+export * from './utils/academic-policy';
+export * from './utils/academic-policy.fixtures';

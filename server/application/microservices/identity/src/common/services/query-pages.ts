@@ -1,8 +1,24 @@
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type { DynamoDBClientService } from './dynamodb-client.service';
 
-const decode = (key: string | undefined): Record<string, unknown> | undefined =>
-  key ? JSON.parse(Buffer.from(key, 'base64').toString()) : undefined;
+import { decodeKey, forEachQueryPage as visitPages, queryEveryPage as readPages, type DynamoKey } from '@app/common-utils';
+
+function tenantQuery<T>(
+  ddb: Pick<DynamoDBClientService, 'query'>,
+  client: DynamoDBDocumentClient,
+  tenantId: string,
+  skPrefix: string,
+  filterExpression?: string,
+  values?: Record<string, unknown>,
+  consistentRead?: boolean,
+) {
+  return async (startKey: DynamoKey | undefined, limit: number) => {
+    const page = consistentRead
+      ? await ddb.query<T>(client, tenantId, skPrefix, filterExpression, values, undefined, limit, startKey, undefined, true)
+      : await ddb.query<T>(client, tenantId, skPrefix, filterExpression, values, undefined, limit, startKey);
+    return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+  };
+}
 
 /**
  * CORE-13.B01 (DATA-05) — page through a tenant-partition query. DynamoDB
@@ -19,12 +35,7 @@ export async function forEachQueryPage<T>(
   visit: (items: T[]) => boolean | void | Promise<boolean | void>,
   pageSize = 500,
 ): Promise<void> {
-  let startKey: Record<string, unknown> | undefined;
-  do {
-    const page = await ddb.query<T>(client, tenantId, skPrefix, filterExpression, values, undefined, pageSize, startKey);
-    if ((await visit(page.items)) === false) return;
-    startKey = decode(page.lastEvaluatedKey);
-  } while (startKey);
+  await visitPages(tenantQuery<T>(ddb, client, tenantId, skPrefix, filterExpression, values), visit, pageSize);
 }
 
 /** Every row a tenant-partition query matches, across all pages. */
@@ -36,8 +47,7 @@ export async function queryEveryPage<T>(
   filterExpression?: string,
   values?: Record<string, unknown>,
   pageSize = 500,
+  consistentRead = false,
 ): Promise<T[]> {
-  const all: T[] = [];
-  await forEachQueryPage<T>(ddb, client, tenantId, skPrefix, filterExpression, values, (items) => { all.push(...items); }, pageSize);
-  return all;
+  return readPages(tenantQuery<T>(ddb, client, tenantId, skPrefix, filterExpression, values, consistentRead), pageSize);
 }

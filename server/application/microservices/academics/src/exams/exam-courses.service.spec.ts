@@ -51,7 +51,7 @@ function makeService(exam: Partial<Exam>, course: Partial<Course> | null) {
   const eventsService = {
     publishExamCourseAdded: jest.fn(async () => undefined),
   } as any;
-  return new ExamCoursesService(dynamoDBClient, eventsService);
+  return new ExamCoursesService(dynamoDBClient, eventsService, { check: async () => undefined } as never);
 }
 
 describe('ExamCoursesService.addExamCourse — ELS.2 grade-level overlap', () => {

@@ -48,6 +48,8 @@ export interface ExamCourse extends BaseEntity {
 
   // P1.5b — optional Theory/Practical split; Σ component.fullMarks === maxMarks.
   components?: ExamComponentDto[];
+  /** ACAD-8.B05 — the paper's learning standards. */
+  learningStandardIds?: string[];
 
   // GSI Keys (lowercase per S3.2)
   gsi1pk: string;  // 'tenant#{tid}#school#{schoolId}'
@@ -56,7 +58,7 @@ export interface ExamCourse extends BaseEntity {
   gsi2sk: string;  // 'course#{courseCode|courseId}'
 }
 
-function examCourseSchoolGsi1pk(tenantId: string, schoolId: string): string {
+export function examCourseSchoolGsi1pk(tenantId: string, schoolId: string): string {
   return `tenant#${tenantId}#school#${schoolId}`;
 }
 

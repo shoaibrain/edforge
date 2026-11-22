@@ -584,6 +584,13 @@ export const gradeOverviewResponseSchema = z.object({
     courseName: z.string(),
     numericGrade: z.number(),
     letterGrade: z.string().nullable(),
+    courses: z.array(z.object({
+      courseId: z.string(),
+      courseName: z.string(),
+      numericGrade: z.number(),
+      letterGrade: z.string().nullable(),
+      isPassing: z.boolean(),
+    })).optional(),
   })),
   totalSections: z.number(),
   sectionsWithGrades: z.number(),
@@ -628,6 +635,56 @@ export const bulkFinalizeResponseSchema = z.object({
   })),
 });
 export type BulkFinalizeResponseDto = z.infer<typeof bulkFinalizeResponseSchema>;
+
+/** ACAD-4.B04 (#1252.4): reopen a classroom's finalized term grades. */
+export const bulkUnfinalizeParamsSchema = bulkFinalizeParamsSchema.extend({
+  reason: z.string().trim().min(1).max(500).optional(),
+});
+export type BulkUnfinalizeParamsDto = z.infer<typeof bulkUnfinalizeParamsSchema>;
+
+export const bulkUnfinalizeResponseSchema = z.object({
+  unfinalized: z.number(),
+  notFinal: z.number(),
+  errors: z.array(z.object({
+    studentId: z.string(),
+    courseId: z.string(),
+    error: z.string(),
+  })),
+});
+export type BulkUnfinalizeResponseDto = z.infer<typeof bulkUnfinalizeResponseSchema>;
+
+// ============================================
+// Assessment (GradebookEntry) edit and delete — ACAD-4.B03 (#1252.3)
+// ============================================
+
+/** The classroom term an assessment column belongs to. */
+export const assessmentRefSchema = z.object({
+  schoolId: z.string(),
+  sectionId: z.string(),
+  courseId: z.string(),
+  termId: z.string(),
+});
+export type AssessmentRefDto = z.infer<typeof assessmentRefSchema>;
+
+/** Rename an assessment, or change its points or due date, on every student's grade in the classroom term. */
+export const updateAssessmentSchema = assessmentRefSchema.extend({
+  assignmentName: z.string().trim().min(1).max(200).optional(),
+  possiblePoints: z.number().positive().max(10000).optional(),
+  /** `null` clears the due date. */
+  dueDate: dateSchema.nullable().optional(),
+}).refine(
+  (b) => b.assignmentName !== undefined || b.possiblePoints !== undefined || b.dueDate !== undefined,
+  { message: 'Send assignmentName, possiblePoints or dueDate' },
+);
+export type UpdateAssessmentDto = z.infer<typeof updateAssessmentSchema>;
+
+export const assessmentChangeResponseSchema = z.object({
+  assignmentId: z.string(),
+  /** Grades changed: renamed or repointed, or the assessment removed. */
+  changed: z.number(),
+  errors: z.array(z.object({ studentId: z.string(), error: z.string() })),
+});
+export type AssessmentChangeResponseDto = z.infer<typeof assessmentChangeResponseSchema>;
 
 // ============================================
 // Section Gradebook Response Schema

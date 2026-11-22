@@ -19,6 +19,7 @@ import {
 import { newOutboxItem } from '@app/common-utils';
 import { EnrollmentService } from '../enrollment/enrollment.service';
 import { PromotionCommitService } from '../promotion/promotion-commit.service';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 
 const T = 'tenant-a';
 const S = 'student-1';
@@ -170,7 +171,7 @@ describe('enrollment writes behind guardianAccessLifecycle (CORE-11.B01)', () =>
     const dataScope = { resolveScope: jest.fn().mockResolvedValue({ type: 'school' }), isStudentInScope: jest.fn().mockReturnValue(true) };
     const events = new Proxy({}, { get: (_t, p) => (p === 'then' ? undefined : jest.fn().mockResolvedValue(undefined)) });
     const http = { post: jest.fn().mockResolvedValue({}) };
-    return { svc: new EnrollmentService(ddb as never, {} as never, dataScope as never, events as never, http as never), ddb };
+    return { svc: new EnrollmentService(ddb as never, {} as never, dataScope as never, events as never, http as never, new AcademicAuditService(ddb as never)), ddb };
   }
   const transfer = { newSchoolId: 'school-new', effectiveDate: '2026-11-01', reason: 'moved' } as never;
   const ctx = { tenantId: T, userId: 'admin', jwtToken: 'j', role: 'TenantAdmin' } as never;
@@ -180,15 +181,17 @@ describe('enrollment writes behind guardianAccessLifecycle (CORE-11.B01)', () =>
     const { svc, ddb } = enrollmentService();
     await svc.transferStudent('school-old', 'ay', S, transfer, ctx);
     const items = ddb.transactWrite.mock.calls[0][1];
-    expect(items).toHaveLength(3 + 1 + 3);
+    // + the ACAD-5.B11 audit row, last.
+    expect(items).toHaveLength(3 + 1 + 3 + 1);
     expect(items[3].Update.Key.entityKey).toBe(`GUARDIAN_LINK#mother#${S}`);
-    expect(items.slice(4).map((i: { Put: { Item: { kind: string } } }) => i.Put.Item.kind)).toEqual([PORTAL_ACCESS_CHANGED, PORTAL_ACCESS_CHANGED, PORTAL_ACCESS_CHANGED]);
+    expect(items.slice(4, 7).map((i: { Put: { Item: { kind: string } } }) => i.Put.Item.kind)).toEqual([PORTAL_ACCESS_CHANGED, PORTAL_ACCESS_CHANGED, PORTAL_ACCESS_CHANGED]);
+    expect(items[7].Put.Item.entityType).toBe('ACADEMIC_AUDIT');
   });
 
-  it('flag off: the transfer writes only its three items', async () => {
+  it('flag off: the transfer writes only its three items and its audit row (ACAD-5.B11)', async () => {
     const { svc, ddb } = enrollmentService();
     await svc.transferStudent('school-old', 'ay', S, transfer, ctx);
-    expect(ddb.transactWrite.mock.calls[0][1]).toHaveLength(3);
+    expect(ddb.transactWrite.mock.calls[0][1]).toHaveLength(3 + 1);
   });
 
   it('flag on: a withdrawal schedules the access expiry; off, it does not', async () => {
@@ -213,12 +216,13 @@ describe('promotion commit behind guardianAccessLifecycle (CORE-11.B01)', () => 
     const ddb = {
       getClient: jest.fn().mockResolvedValue({}),
       getTableName: () => 'table',
-      queryGSI: jest.fn(async (...args: unknown[]) => ({ items: pre.filter((e) => e.enrollmentId === (args[6] as Record<string, unknown>)?.[':enrollmentId']), hasMore: false })),
+      queryGSI: jest.fn(async () => ({ items: pre, hasMore: false })),
+      getItem: jest.fn(async (...args: unknown[]) => pre.find((e) => String(args[2]).endsWith(`#${e.studentId}`)) ?? null),
       transactWrite: jest.fn().mockResolvedValue(undefined),
       putItem: jest.fn().mockResolvedValue(undefined),
     };
     const events = { publishEnrollmentPromoted: jest.fn().mockResolvedValue(undefined) };
-    return { svc: new PromotionCommitService(ddb as never, events as never), ddb };
+    return { svc: new PromotionCommitService(ddb as never, events as never, new AcademicAuditService(ddb as never)), ddb };
   }
   const decisions = { decisions: [{ enrollmentId: 'e-grad', decision: 'graduated' }, { enrollmentId: 'e-kept', decision: 'retained' }] } as never;
   const ctx = { tenantId: T, userId: 'admin', jwtToken: 'j', role: 'TenantAdmin' } as never;

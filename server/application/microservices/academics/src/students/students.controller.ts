@@ -7,6 +7,7 @@ import {
   Get,
   Post,
   Patch,
+  Put,
   Delete,
   Body,
   Param,
@@ -39,11 +40,25 @@ import {
   StudentAttendanceSummaryDto,
   StudentSectionResponseDto,
   studentStatusSchema,
+  studentListSortSchema,
   GuardianLinkResultDto,
   StudentLoginResultDto,
   HistoricalStudentDto,
+  studentDuplicateCheckSchema,
+  StudentDuplicateCheckDto,
+  StudentDuplicateCheckResponseDto,
+  DuplicateCandidatesResponseDto,
+  studentMergeSchema,
+  StudentMergeResultDto,
+  studentTestRecordSchema,
+  genericStudentImportSchema,
+  GenericImportResultDto,
+  GenericImportJobAckDto,
 } from '@aibrains/shared-types';
-import { CreateStudentDtoZ, UpdateStudentDtoZ, StudentDescriptorPatchDtoZ, CreateStudentLoginDtoZ } from '../common/dto/zod-dtos';
+import { CreateStudentDtoZ, UpdateStudentDtoZ, StudentDescriptorPatchDtoZ, CreateStudentLoginDtoZ, StudentMergeDtoZ, StudentTestRecordDtoZ, GenericStudentImportDtoZ } from '../common/dto/zod-dtos';
+import { StudentMergeService } from './student-merge.service';
+import { StrictBody } from '../common/dto/strict-body';
+import { MATCH_REASON_TEXT } from './student-matching';
 import { RequestContext } from '../common/entities';
 import { GradeResponseDto } from '../common/mappers/grade.mapper';
 
@@ -52,6 +67,8 @@ interface StudentListResponseDto {
   items: StudentListItemDto[];
   lastEvaluatedKey?: string;
   hasMore: boolean;
+  total?: number;
+  partial?: boolean;
 }
 
 interface EnrollmentListResponseDto {
@@ -84,6 +101,7 @@ export class StudentsController {
     private readonly gradesService: GradesService,
     private readonly gpaCalculatorService: GpaCalculatorService,
     private readonly jobsDispatcher: AcademicsJobsDispatcherService,
+    private readonly studentMerge: StudentMergeService,
   ) {}
 
   /**
@@ -118,10 +136,20 @@ export class StudentsController {
     @Query('status') status: string,
     @Query('search') search: string,
     @Query('linked') linked: string,
+    @Query('sort') sort: string,
+    @Query('total') total: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<StudentListResponseDto> {
-    this.logger.log(`GET /academics/students — schoolId=${schoolId} gradeLevel=${gradeLevel || 'all'} status=${status || 'all'} search=${search ? '[provided]' : '[none]'} limit=${limit || '50'} cursor=${cursor ? '[provided]' : '[none]'}`);
+    this.logger.log(`GET /academics/students — schoolId=${schoolId} gradeLevel=${gradeLevel || 'all'} status=${status || 'all'} search=${search ? '[provided]' : '[none]'} sort=${sort || 'none'} limit=${limit || '50'} cursor=${cursor ? '[provided]' : '[none]'}`);
+    const sorted = sort === undefined ? undefined : studentListSortSchema.safeParse(sort);
+    if (sorted && !sorted.success) {
+      throw new BadRequestException({
+        code: 'STUDENT_LIST_SORT_INVALID',
+        message: `sort must be one of: ${studentListSortSchema.options.join(', ')}`,
+        meta: { sort },
+      });
+    }
     const context = this.buildContext(tenant, req);
     context.schoolId = schoolId;
 
@@ -130,14 +158,15 @@ export class StudentsController {
       context,
       limit ? parseInt(limit, 10) : 50,
       cursor,
-      { gradeLevel, status, search },
-      { linkedOnly: linked === 'true' },
+      { gradeLevel, status, search, sort: sorted?.data },
+      { linkedOnly: linked === 'true', withTotal: total === 'true' },
     );
 
     return {
       items: result.items,
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
+      ...(result.total !== undefined ? { total: result.total } : {}),
       ...(result.partial ? { partial: true } : {}),
     };
   }
@@ -195,64 +224,167 @@ export class StudentsController {
   @Post('check-duplicate')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'students', action: 'create' })
+  @StrictBody(studentDuplicateCheckSchema, 'students.checkDuplicate')
   async checkDuplicateDetailed(
-    @Body() body: { firstName: string; lastName: string; dateOfBirth: string; schoolId: string },
+    @Body() body: StudentDuplicateCheckDto,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
-  ): Promise<{
-
-    hasDuplicates: boolean;
-    matches: Array<{
-      studentId: string;
-      firstName: string;
-      lastName: string;
-      dateOfBirth: string;
-      confidence: string;
-      matchReasons: string[];
-    }>;
-  }> {
-    this.logger.log(`POST /academics/students/check-duplicate — firstName=[provided] lastName=[provided] dateOfBirth=[provided] schoolId=${body.schoolId}`);
+  ): Promise<StudentDuplicateCheckResponseDto> {
+    // Only the new field is validated: the rest of the body is checked as it
+    // always was, with unknown fields staged by acadStrictDtos.
+    const phones = studentDuplicateCheckSchema.shape.guardianPhones.safeParse(body.guardianPhones);
+    if (!phones.success) {
+      throw new BadRequestException({ code: 'VALIDATION_ERROR', message: 'guardianPhones must be at most 10 phone strings', meta: { field: 'guardianPhones' } });
+    }
+    this.logger.log(`POST /academics/students/check-duplicate — firstName=[provided] lastName=[provided] dateOfBirth=[provided] guardianPhones=${body.guardianPhones?.length ?? 0} schoolId=${body.schoolId}`);
     const context = this.buildContext(tenant, req);
     const results = await this.studentsService.checkDuplicateDetailed(
-      body.firstName, body.lastName, body.dateOfBirth, body.schoolId, context
+      body.firstName, body.lastName, body.dateOfBirth, body.schoolId, context, { guardianPhones: phones.data, withExitYear: true },
     );
     return {
       hasDuplicates: results.some(r => r.confidence === 'high' || r.confidence === 'medium'),
       // Masked (CORE-3.B03, XM-03): the caller learns that a likely duplicate
-      // exists and which record to open, not another student's details.
-      // dateOfBirth echoes the caller's own input (every match shares it).
+      // exists, which record to open and whether that child has left (#1258.2),
+      // not another student's details. dateOfBirth echoes the caller's own
+      // input, or the record's on a name-and-phone match.
       matches: results.map(r => ({
         studentId: r.student.studentId,
         firstName: maskName(r.student.firstName),
         lastName: maskName(r.student.lastName),
-        dateOfBirth: r.student.dateOfBirth,
+        dateOfBirth: r.reasons.includes('name_phone') ? body.dateOfBirth : r.student.dateOfBirth,
         confidence: r.confidence,
-        matchReasons: [r.reason],
+        matchReasons: r.reasons.map((code) => MATCH_REASON_TEXT[code]),
+        reasonCodes: r.reasons,
+        status: r.student.status,
+        ...(r.exitYear && { exitYear: r.exitYear }),
       })),
     };
   }
 
   /**
+   * ACAD-5.B05 (#1258.3) — groups of records at the school that may be the same child.
+   * GET /academics/students/duplicate-candidates?schoolId=&limit=&cursor=
+   * MUST be defined BEFORE :id routes to avoid route conflict
+   */
+  @Get('duplicate-candidates')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'students', action: 'create' })
+  async listDuplicateCandidates(
+    @Query('schoolId') schoolId: string,
+    @Query('limit') limit: string,
+    @Query('cursor') cursor: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<DuplicateCandidatesResponseDto> {
+    if (!schoolId) throw new BadRequestException('schoolId is required');
+    this.logger.log(`GET /academics/students/duplicate-candidates — schoolId=${schoolId}`);
+    const context = this.buildContext(tenant, req);
+    context.schoolId = schoolId;
+    return this.studentsService.findDuplicateCandidates(schoolId, context, limit ? parseInt(limit, 10) : 50, cursor);
+  }
+
+  /**
    * Bulk import students from CSV data
    * POST /academics/students/import
+   *
+   * ACAD-6.B06 (#1263.1): `dryRun` classifies every row (up to 1000) and
+   * writes nothing; `background` queues a job (up to 1000 rows, optionally
+   * enrolling into `enrollInAcademicYearId`) and answers 202 with its id;
+   * otherwise up to 200 rows are imported synchronously, as before. All three
+   * classify rows the same way and return each row's outcome.
    */
   @Post('import')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'students', action: 'create' })
+  @StrictBody(genericStudentImportSchema, 'students.import')
   async importStudents(
-    @Body() body: { students: Record<string, unknown>[]; schoolId: string },
+    @Body() body: GenericStudentImportDtoZ,
     @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request
-  ): Promise<{
-
-    imported: number;
-    skipped: number;
-    errors: Array<{ row: number; field: string; message: string }>;
-    duplicates: Array<{ row: number; matches: Array<{ studentId: string; name: string; confidence: string }> }>;
-  }> {
-    this.logger.log(`POST /academics/students/import — schoolId=${body.schoolId} studentCount=${body.students?.length || 0}`);
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<GenericImportResultDto | GenericImportJobAckDto> {
+    this.logger.log(
+      `POST /academics/students/import — schoolId=${body.schoolId} studentCount=${body.students?.length || 0} ` +
+        `dryRun=${!!body.dryRun} background=${!!body.background} enrollInAcademicYearId=${body.enrollInAcademicYearId ?? 'none'}`,
+    );
     const context = this.buildContext(tenant, req);
-    return this.studentsService.importStudents(body.students, body.schoolId, context);
+    if (body.dryRun) {
+      return this.studentsService.importStudents(body.students, body.schoolId, context, { dryRun: true, enrollInAcademicYearId: body.enrollInAcademicYearId });
+    }
+    if (!body.background) {
+      if (body.enrollInAcademicYearId) {
+        throw new BadRequestException({ code: 'IMPORT_ENROLL_NEEDS_BACKGROUND', message: 'Enrolling on import runs as a background job; send background: true' });
+      }
+      return this.studentsService.importStudents(body.students, body.schoolId, context);
+    }
+    const job = await this.studentsService.startGenericImportJob(body.students, body.schoolId, context, body.enrollInAcademicYearId);
+    await this.jobsDispatcher.dispatch(
+      {
+        jobId: job.jobId,
+        jobType: 'generic_import',
+        schoolId: body.schoolId,
+        rows: body.students,
+        enrollInAcademicYearId: body.enrollInAcademicYearId,
+        run: () => this.studentsService.executeGenericImportAsync(job.jobId, body.students, body.schoolId, context, body.enrollInAcademicYearId),
+      },
+      context,
+    );
+    res.status(HttpStatus.ACCEPTED);
+    return {
+      jobId: job.jobId,
+      status: 'queued',
+      totalRows: job.totalRows,
+      schoolId: job.schoolId,
+      ...(job.enrollInAcademicYearId && { enrollInAcademicYearId: job.enrollInAcademicYearId }),
+    };
+  }
+
+  /**
+   * ACAD-6.B09 (#1263.4) — the school's generic import jobs, newest first:
+   * GET /academics/students/import/jobs?schoolId=&since=&limit=&cursor=
+   * The register's list (`import/iemis/jobs`) in the same shape; row outcomes
+   * are read per job.
+   */
+  @Get('import/jobs')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async listGenericImportJobs(
+    @Query('schoolId') schoolId: string,
+    @Query('since') since: string | undefined,
+    @Query('limit') limitStr: string | undefined,
+    @Query('cursor') cursor: string | undefined,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<{ items: IemisImportJob[]; nextCursor?: string }> {
+    this.logger.log(`GET /academics/students/import/jobs — schoolId=${schoolId} since=${since ?? 'none'} limit=${limitStr ?? 'default'} cursor=${cursor ? 'set' : 'none'}`);
+    if (!schoolId) throw new BadRequestException('schoolId query parameter is required');
+    let limit: number | undefined;
+    if (limitStr !== undefined) {
+      const parsed = parseInt(limitStr, 10);
+      if (Number.isNaN(parsed) || parsed < 1) throw new BadRequestException('limit must be a positive integer');
+      limit = parsed;
+    }
+    const context = this.buildContext(tenant, req);
+    return this.iemisImportJobsService.list(schoolId, { since, limit, cursor }, { tenantId: context.tenantId, jwtToken: context.jwtToken }, 'generic');
+  }
+
+  /**
+   * ACAD-6.B06 — a generic import job: GET /academics/students/import/jobs/:jobId?schoolId=
+   * The frontend polls it until `status` is `succeeded` or `failed`; `rowOutcomes` then holds every row's outcome.
+   */
+  @Get('import/jobs/:jobId')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async getGenericImportJob(
+    @Param('jobId') jobId: string,
+    @Query('schoolId') schoolId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<IemisImportJob> {
+    this.logger.log(`GET /academics/students/import/jobs/${jobId}`);
+    if (!schoolId) throw new BadRequestException('schoolId query parameter is required');
+    const context = this.buildContext(tenant, req);
+    return this.iemisImportJobsService.getGeneric(jobId, schoolId, { tenantId: context.tenantId, jwtToken: context.jwtToken });
   }
 
   /**
@@ -299,6 +431,8 @@ export class StudentsController {
         skipped: number;
         findings: Array<{ row: number; field: string; level: 'warn' | 'error'; message: string }>;
         duplicates: Array<{ row: number; emisStudentId: string; existingStudentId: string }>;
+        /** ACAD-6.B07 — students who left; the background job re-enrolls them when given a year. */
+        returning: Array<{ row: number; emisStudentId?: string; existingStudentId: string }>;
       }
     | {
         // dryRun=false async ack
@@ -702,6 +836,46 @@ export class StudentsController {
     this.logger.log(`PATCH /academics/students/${studentId} — schoolId=${_schoolId} body keys=${Object.keys(updateStudentDto).join(',')}`);
     const context = this.buildContext(tenant, req);
     return this.studentsService.updateStudent(studentId, updateStudentDto, context);
+  }
+
+  /**
+   * ACAD-5.B07 (#1258.5) — a school leader marks or unmarks a test record (POL-A6).
+   * PUT /academics/students/:id/test-record { schoolId, isTestRecord, reason? }
+   */
+  @Put(':id/test-record')
+  @UseGuards(PermissionGuard, StudentWriteSchoolGuard)
+  @RequirePermission({ resource: 'students', action: 'delete' })
+  @StrictBody(studentTestRecordSchema, 'students.testRecord')
+  async setTestRecord(
+    @Param('id') studentId: string,
+    @Body() dto: StudentTestRecordDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<StudentResponseDto> {
+    this.logger.log(`PUT /academics/students/${studentId}/test-record — isTestRecord=${dto.isTestRecord}`);
+    const context = this.buildContext(tenant, req);
+    context.schoolId = dto.schoolId;
+    return this.studentsService.setTestRecord(studentId, dto, context);
+  }
+
+  /**
+   * ACAD-5.B06 (#1258.4) — merge a duplicate record into this one, audited.
+   * POST /academics/students/:id/merge { schoolId, duplicateStudentId, reason?, dryRun? }
+   */
+  @Post(':id/merge')
+  @UseGuards(PermissionGuard, StudentWriteSchoolGuard)
+  @RequirePermission({ resource: 'students', action: 'delete' })
+  @StrictBody(studentMergeSchema, 'students.merge')
+  async mergeStudents(
+    @Param('id') studentId: string,
+    @Body() dto: StudentMergeDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<StudentMergeResultDto> {
+    this.logger.log(`POST /academics/students/${studentId}/merge — duplicate=${dto.duplicateStudentId} dryRun=${!!dto.dryRun}`);
+    const context = this.buildContext(tenant, req);
+    context.schoolId = dto.schoolId;
+    return this.studentMerge.merge(studentId, dto, context);
   }
 
   /**

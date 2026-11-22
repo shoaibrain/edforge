@@ -66,8 +66,8 @@ export interface PromotionEvaluationInput {
   studentName?: string;
   /** Terminal-AY ResultCards for this enrollment. Typically 1; engine handles N. */
   resultCards: EvaluatorResultCard[];
-  /** 0..100 — current AY attendance % computed by the caller. */
-  attendancePct: number;
+  /** 0..100 — current AY attendance % computed by the caller; null when it could not be read. */
+  attendancePct: number | null;
   /** Active PromotionRule resolved by the caller for this enrollment. */
   rule: EvaluatorRule;
   /**
@@ -93,7 +93,7 @@ export interface PromotionEvaluationOutput {
     overallPassedSubjects: number;
     overallFailedSubjects: number;
     failedSubjectIds: string[];
-    attendancePct: number;
+    attendancePct: number | null;
     passingThresholdPct: number;
     minAttendancePct: number;
   };
@@ -191,8 +191,10 @@ export function evaluatePromotion(
     }
   }
 
-  // Attendance check.
-  if (attendancePct < rule.minAttendancePct) {
+  // Attendance check. Unmeasured attendance is a review, not a failure.
+  if (attendancePct === null) {
+    retainedReasons.push('attendance_unavailable');
+  } else if (attendancePct < rule.minAttendancePct) {
     retainedReasons.push('attendance_failure');
   }
 

@@ -19,7 +19,7 @@
  * Sync anchor: `aggregateTermResults` in academics src ~line 165.
  */
 
-import type { LetterGradeEntryDto } from '@aibrains/shared-types';
+import { letterBandFor, numericBands, roundPercent, type LetterGradeEntryDto, type RoundingRule } from '@aibrains/shared-types';
 
 // ============================================================================
 // Local types (decoupled from NestJS / academics service)
@@ -91,6 +91,7 @@ export interface AggEnrollment {
 export interface AggGradingPolicy {
   policyId: string;
   letterGrades: LetterGradeEntryDto[];
+  roundingRule?: RoundingRule;
   /** P1.5a — 'division' aggregates by percentage band; default 'letter_gpa'. */
   schemeType?: 'letter_gpa' | 'division';
   divisions?: { label: string; minPercentage: number }[];
@@ -156,20 +157,21 @@ export interface TermAggregationOutput {
 // Pure helpers
 // ============================================================================
 
+/**
+ * The school policy's band for a percentage (ACAD-1.B12): rounded once by the
+ * policy's rule, then the best band whose floor it reaches. Below every floor
+ * still earns the lowest band.
+ */
 export function deriveLetterForPercentage(
   percentage: number,
   letterGrades: LetterGradeEntryDto[],
+  roundingRule?: RoundingRule,
 ): LetterGradeEntryDto {
-  if (letterGrades.length === 0) {
-    throw new Error('GradingPolicy.letterGrades is empty — no letters defined');
+  const bands = numericBands(letterGrades);
+  if (bands.length === 0) {
+    throw new Error('GradingPolicy numeric bands are empty');
   }
-  const match = letterGrades.find(
-    (l) => percentage >= l.minPercentage && percentage <= l.maxPercentage,
-  );
-  if (match) return match;
-  return letterGrades.reduce((lo, cur) =>
-    cur.minPercentage < lo.minPercentage ? cur : lo,
-  );
+  return letterBandFor(percentage, { letterGrades: bands, roundingRule }) ?? bands[bands.length - 1];
 }
 
 export function resolveNotGradedLetter(
@@ -242,6 +244,7 @@ function buildCourseScore(
   score: AggExamScore | undefined,
   letterGrades: LetterGradeEntryDto[],
   ngEntry: LetterGradeEntryDto,
+  roundingRule?: RoundingRule,
 ): AggregatedCourseScore {
   const subjectIdentity = {
     courseId: ec.courseId,
@@ -284,7 +287,7 @@ function buildCourseScore(
     : score.rawScore >= (ec.passingMarks ?? 0);
 
   const percentage = ec.maxMarks > 0 ? (score.rawScore / ec.maxMarks) * 100 : 0;
-  const letter = deriveLetterForPercentage(percentage, letterGrades);
+  const letter = deriveLetterForPercentage(percentage, letterGrades, roundingRule);
 
   return {
     ...subjectIdentity,
@@ -363,7 +366,7 @@ export function aggregateTermResults(input: TermAggregationInput): TermAggregati
 
     for (const ec of examCourses) {
       const score = enrollmentScores?.get(ec.examCourseId);
-      const cs = buildCourseScore(ec, score, gradingPolicy.letterGrades, ngEntry);
+      const cs = buildCourseScore(ec, score, gradingPolicy.letterGrades, ngEntry, gradingPolicy.roundingRule);
       courseScores.push(cs);
       totalMaxMarks += ec.maxMarks;
       if (!cs.notGraded) totalScore += cs.rawScore;
@@ -374,6 +377,7 @@ export function aggregateTermResults(input: TermAggregationInput): TermAggregati
     const overallLetter = deriveLetterForPercentage(
       overallPercentage,
       gradingPolicy.letterGrades,
+      gradingPolicy.roundingRule,
     );
 
     // P1.5a/b — division scheme: pass requires every subject to pass (each
@@ -401,7 +405,7 @@ export function aggregateTermResults(input: TermAggregationInput): TermAggregati
       totalMaxMarks,
       termGpa,
       overallGrade: overallLetter.letter,
-      percentage: Math.round(overallPercentage * 100) / 100,
+      percentage: roundPercent(overallPercentage, gradingPolicy.roundingRule),
       division,
       result,
       isTerminalExam,

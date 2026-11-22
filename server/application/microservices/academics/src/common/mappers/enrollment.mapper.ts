@@ -54,6 +54,8 @@ export function enrollmentEntityToDto(
     expectedGraduationDate: undefined,
     actualGraduationDate: undefined,
     previousSchoolName: entity.previousSchoolName,
+    lastGradePassed: entity.lastGradePassed,
+    ...(entity.isTestRecord && { isTestRecord: true }),
     previousSchoolAddress: undefined,
     transferReason: entity.transferReason,
     sectionId: entity.sectionId,
@@ -67,6 +69,7 @@ export function enrollmentEntityToDto(
     repeatGradeIndicator: entity.repeatGradeIndicator,
     calendarCode: entity.calendarCode,
     exitWithdrawTypeDescriptor: entity.exitWithdrawTypeDescriptor,
+    ...(entity.transferCertificateNumber && { transferCertificateNumber: entity.transferCertificateNumber, transferCertificateIssueDate: entity.transferCertificateIssueDate }),
     notes: entity.notes,
     // Sprint D.2.7 — cross-year handoff fields. Absent on AY1 originals
     // + on legacy rows; present on AY2 provisional + post-commit AY1.
@@ -97,6 +100,7 @@ export function createEnrollmentDtoToEntity(
     startDate: dto.enrollmentDate,
     enrollmentType: dto.enrollmentType as any,
     previousSchoolName: dto.previousSchoolName,
+    lastGradePassed: dto.lastGradePassed,
     transferReason: dto.transferReason,
     sectionId: dto.sectionId,
     notes: dto.notes,

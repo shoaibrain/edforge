@@ -45,6 +45,7 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
+import { decodeKey, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import {
@@ -303,19 +304,26 @@ export class PromotionRulesService {
       ? `promotion-rule#${gradeLevel}#`
       : `promotion-rule#`;
 
-    const result = await this.dynamoDBClient.queryGSI<PromotionRuleEntity>(
-      client,
-      'GSI1',
-      promotionRuleSchoolGsi1pk(context.tenantId, schoolId),
-      skPrefix,
-      'begins_with',
-      activeOnly ? 'isActive = :isActive' : undefined,
-      activeOnly ? { ':isActive': true } : undefined,
-      undefined,
-      100,
-    );
+    // Every page: an empty filtered first page is not "no rule", and seeding
+    // on it would hide an active rule further on.
+    const items = await queryEveryPage<PromotionRuleEntity>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<PromotionRuleEntity>(
+        client,
+        'GSI1',
+        promotionRuleSchoolGsi1pk(context.tenantId, schoolId),
+        skPrefix,
+        'begins_with',
+        activeOnly ? 'isActive = :isActive' : undefined,
+        activeOnly ? { ':isActive': true } : undefined,
+        undefined,
+        limit,
+        true,
+        startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
 
-    if (result.items.length === 0 && gradeLevel && activeOnly) {
+    if (items.length === 0 && gradeLevel && activeOnly) {
       // D.2.3 lazy-seed kicks in here. The seed itself may also race with
       // concurrent first-GETs; the put inside ensureDefaultRule uses a
       // condition expression so the loser of the race just re-reads.
@@ -326,7 +334,7 @@ export class PromotionRulesService {
       return [promotionRuleEntityToDto(seeded)];
     }
 
-    return result.items.map(promotionRuleEntityToDto);
+    return items.map(promotionRuleEntityToDto);
   }
 
   /**
@@ -698,17 +706,22 @@ export class PromotionRulesService {
     gradeLevel: string,
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
   ): Promise<PromotionRuleEntity | null> {
-    const result = await this.dynamoDBClient.queryGSI<PromotionRuleEntity>(
-      client,
-      'GSI1',
-      promotionRuleSchoolGsi1pk(tenantId, schoolId),
-      `promotion-rule#${gradeLevel}#`,
-      'begins_with',
-      'isActive = :isActive',
-      { ':isActive': true },
-      undefined,
-      5,
-    );
-    return result.items[0] ?? null;
+    const items = await queryEveryPage<PromotionRuleEntity>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<PromotionRuleEntity>(
+        client,
+        'GSI1',
+        promotionRuleSchoolGsi1pk(tenantId, schoolId),
+        `promotion-rule#${gradeLevel}#`,
+        'begins_with',
+        'isActive = :isActive',
+        { ':isActive': true },
+        undefined,
+        limit,
+        true,
+        startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+    return items[0] ?? null;
   }
 }

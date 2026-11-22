@@ -23,6 +23,8 @@ import { AcademicsEventsService } from '../common/services/academics-events.serv
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AssignmentGrade } from '../common/entities/grade.entity';
 import { GradingPolicyEntity } from '../common/entities/grading-policy.entity';
+import { LEGACY_INTEGER_POLICY, LETTER_CASES, NEB_POLICY } from '@aibrains/shared-types';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 
 // ============================================
 // Mocks (minimal — we only call calculateGrade directly)
@@ -155,6 +157,7 @@ describe('Grade Calculation Engine', () => {
         { provide: AcademicsEventsService, useValue: mockEventsService },
         { provide: GradingPolicyService, useValue: mockGradingPolicyService },
         { provide: DataScopeService, useValue: mockDataScopeService },
+        { provide: AcademicAuditService, useValue: {} },
       ],
     }).compile();
 
@@ -389,6 +392,24 @@ describe('Grade Calculation Engine', () => {
   // 2.6c: Letter Grade, GPA, Rounding, Edge Cases
   // ==========================================
   describe('Letter Grade Lookup', () => {
+    it('uses the regular letter and GPA points for zero even when the terminal letter is first', () => {
+      const policy: GradingPolicyEntity = {
+        ...decimalPolicy,
+        categoryWeights: [],
+        letterGrades: [
+          { letter: 'NG', minPercentage: 0, maxPercentage: 0, gpaPoints: 0, isPassing: false, isTerminalFail: true },
+          ...decimalPolicy.letterGrades.map(band => band.letter === 'F' ? { ...band, gpaPoints: 0.8 } : band),
+        ],
+      };
+
+      const scoredZero = makeAssignment({
+        assignmentId: 'zero', assignmentName: 'Scored zero', earnedPoints: 0, possiblePoints: 100,
+      });
+      expect(service.calculateGrade([scoredZero], policy)).toMatchObject({
+        numericGrade: 0, letterGrade: 'F', gpaPoints: 0.8, isPassing: false,
+      });
+    });
+
     it('should return A for 95%', () => {
       const assignments = [
         makeAssignment({ assignmentId: 'a1', assignmentName: 'HW1', categoryId: 'hw', possiblePoints: 100, earnedPoints: 95 }),
@@ -513,6 +534,35 @@ describe('Grade Calculation Engine', () => {
 
       // 89.3333 → floor to 89.33
       expect(result.numericGrade).toBe(89.33);
+    });
+  });
+
+  describe('Shared policy fixtures (ACAD-1.B12)', () => {
+    const scales = { NEB: NEB_POLICY, LEGACY: LEGACY_INTEGER_POLICY };
+    const scored = LETTER_CASES.filter(c => c.letter !== null);
+
+    it.each(scored)('$policy $percent ($rounding) earns $letter', ({ policy, percent, rounding, letter }) => {
+      const scale = scales[policy];
+      const entity = {
+        ...decimalPolicy,
+        categoryWeights: [],
+        letterGrades: scale.letterGrades,
+        minimumPassingGrade: scale.minimumPassingGrade,
+        roundingRule: rounding ?? scale.roundingRule ?? 'nearest',
+      } as GradingPolicyEntity;
+      const assignments = [
+        makeAssignment({ assignmentId: 'a1', assignmentName: 'Term', possiblePoints: 100, earnedPoints: percent }),
+      ];
+
+      expect(service.calculateGrade(assignments, entity).letterGrade).toBe(letter);
+    });
+
+    it('rounds 34.995 up to the pass mark despite float noise (69.99 of 200)', () => {
+      const assignments = [
+        makeAssignment({ assignmentId: 'a1', assignmentName: 'Term', possiblePoints: 200, earnedPoints: 69.99 }),
+      ];
+      const neb = { ...decimalPolicy, categoryWeights: [], letterGrades: NEB_POLICY.letterGrades, minimumPassingGrade: 35 } as GradingPolicyEntity;
+      expect(service.calculateGrade(assignments, neb)).toMatchObject({ numericGrade: 35, letterGrade: 'D+', isPassing: true });
     });
   });
 

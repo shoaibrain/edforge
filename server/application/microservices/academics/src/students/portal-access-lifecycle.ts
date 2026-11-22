@@ -169,11 +169,12 @@ export class PortalAccessChangedPublisher {
   }
 }
 
-export type ExpiryOutcome = 'ended' | 'still-enrolled' | 'gone' | 'malformed';
+export type ExpiryOutcome = 'ended' | 'still-enrolled' | 'moved' | 'gone' | 'malformed';
 
 /**
  * Runs when an expiry item falls due. If the student still has no current
- * enrollment at the school (they did not come back), in one write: the
+ * enrollment at the school (they did not come back, there or at another
+ * school), in one write: the
  * guardians' links to this student end (`userId` cleared, link rows
  * deleted) and an access-change item per portal user ends their grant at
  * the school. Otherwise nothing changes.
@@ -192,6 +193,11 @@ export class AccessExpiryHandler {
     const client = this.ddb.getSystemClient();
     const student = await this.ddb.getItem<Student>(client, item.tenantId, EntityKeyBuilder.student(studentId), true);
     if (!student) return 'gone';
+    // Back at another school (a re-enroll there): their access moved with them and the old grants already ended.
+    if (student.primarySchoolId !== schoolId && STILL_ENROLLED.has(student.status)) {
+      this.logger.log({ action: 'access_expiry.kept', reason: 'moved school' });
+      return 'moved';
+    }
     if (await this.stillEnrolled(item.tenantId, studentId, schoolId)) {
       this.logger.log({ action: 'access_expiry.kept', reason: 'still enrolled' });
       return 'still-enrolled';

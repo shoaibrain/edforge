@@ -12,7 +12,10 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
+import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { queryEveryPage } from '../common/services/query-pages';
+import { claimSingleHolder } from '../common/services/single-holder';
 import {
   Calendar,
   CalendarKeyBuilder,
@@ -39,11 +42,6 @@ export class CalendarService {
     const calendarId = uuid();
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-    // If setting as default, clear other defaults for same school+year
-    if (createDto.isDefault) {
-      await this.clearDefaultCalendar(schoolId, createDto.academicYearId, context);
-    }
-
     const calendar = createCalendarEntity(
       context.tenantId,
       schoolId,
@@ -62,7 +60,11 @@ export class CalendarService {
       }
     );
 
-    await this.dynamoDBClient.putItem(client, calendar);
+    if (calendar.isDefault) {
+      await this.claimDefault(client, schoolId, calendar.academicYearId, calendar.entityKey, context, this.putItem(calendar), false);
+    } else {
+      await this.dynamoDBClient.putItem(client, calendar);
+    }
 
     this.logger.log(`Calendar created: ${calendar.calendarCode} (${calendarId}) for school ${schoolId}`);
 
@@ -124,22 +126,29 @@ export class CalendarService {
     academicYearId: string,
     context: RequestContext
   ): Promise<CalendarResponseDto> {
-    const calendars = await this.listCalendars(schoolId, context);
-    const defaultCalendar = calendars.items.find(
-      c => c.isDefault && c.academicYearId === academicYearId
-    );
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const existing = await this.yearDefaults(client, schoolId, academicYearId, context);
+    if (existing.length > 0) return this.toCalendarResponse(existing[0]);
 
-    if (defaultCalendar) {
-      return defaultCalendar;
-    }
-
-    // Auto-create default "Student" calendar
-    return this.createCalendar(schoolId, {
+    // Auto-create the default "Student" calendar. A concurrent get-or-create
+    // that lands first makes this one 'held'; it then returns the winner's.
+    const now = new Date().toISOString();
+    const calendar = createCalendarEntity(context.tenantId, schoolId, uuid(), {
       academicYearId,
       calendarCode: `STUDENT-${new Date().getFullYear()}`,
       calendarTypeDescriptor: 'student',
       isDefault: true,
-    }, context);
+      createdAt: now,
+      createdBy: context.userId,
+      updatedAt: now,
+      updatedBy: context.userId,
+      version: 1,
+    });
+    const claim = await this.claimDefault(client, schoolId, academicYearId, calendar.entityKey, context, this.putItem(calendar), true);
+    if (claim === 'claimed') return this.toCalendarResponse(calendar);
+    const winner = (await this.yearDefaults(client, schoolId, academicYearId, context, true))[0];
+    if (!winner) throw new ConflictException('The default calendar changed while it was being created; retry.');
+    return this.toCalendarResponse(winner);
   }
 
   /**
@@ -177,13 +186,23 @@ export class CalendarService {
       updates.push('gradeLevels = :gradeLevels');
       values[':gradeLevels'] = updateDto.gradeLevels;
     }
-    if (updateDto.isDefault !== undefined) {
+    if (updateDto.isDefault === true && !calendar.isDefault) {
+      await this.claimDefault(client, schoolId, calendar.academicYearId, calendar.entityKey, context, {
+        Update: {
+          TableName: this.dynamoDBClient.getTableName(),
+          Key: { tenantId: context.tenantId, entityKey: calendar.entityKey },
+          UpdateExpression: 'SET isDefault = :true',
+          ExpressionAttributeValues: { ':true': true },
+          ConditionExpression: 'attribute_exists(entityKey)',
+        },
+      }, false);
+    } else if (updateDto.isDefault === false) {
       updates.push('isDefault = :isDefault');
-      values[':isDefault'] = updateDto.isDefault;
+      values[':isDefault'] = false;
     }
 
     if (updates.length === 0) {
-      return this.toCalendarResponse(calendar);
+      return this.toCalendarResponse(updateDto.isDefault === true ? { ...calendar, isDefault: true } : calendar);
     }
 
     updates.push('updatedAt = :updatedAt', 'updatedBy = :updatedBy');
@@ -203,28 +222,40 @@ export class CalendarService {
     return this.toCalendarResponse(updatedCalendar);
   }
 
-  /**
-   * Clear default flag from all calendars for a school+year
-   */
-  private async clearDefaultCalendar(
+  /** The school+year's default calendars, every page of the school's calendars. */
+  private async yearDefaults(
+    client: DynamoDBDocumentClient, schoolId: string, academicYearId: string, context: RequestContext, consistentRead = false,
+  ): Promise<Calendar[]> {
+    const rows = await queryEveryPage<Calendar>(
+      this.dynamoDBClient, client, context.tenantId, CalendarKeyBuilder.calendarsPrefix(schoolId),
+      'entityType = :entityType AND isDefault = :true', { ':entityType': 'CALENDAR', ':true': true }, 500, consistentRead,
+    );
+    return rows.filter((c) => c.academicYearId === academicYearId);
+  }
+
+  /** ACAD-7.B09 (#1295) — one default calendar per school and year (see claimSingleHolder). */
+  private claimDefault(
+    client: DynamoDBDocumentClient,
     schoolId: string,
     academicYearId: string,
-    context: RequestContext
-  ): Promise<void> {
-    const calendars = await this.listCalendars(schoolId, context);
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    targetKey: string,
+    context: RequestContext,
+    setTarget: NonNullable<TransactWriteCommandInput['TransactItems']>[number],
+    onlyIfNone: boolean,
+  ): Promise<'claimed' | 'held'> {
+    return claimSingleHolder(this.dynamoDBClient, client, context.tenantId, {
+      lockKey: `SCHOOL#${schoolId}#HOLDER#CALENDAR_DEFAULT#${academicYearId}`,
+      targetKey,
+      setTarget,
+      onlyIfNone,
+      flagged: () => this.yearDefaults(client, schoolId, academicYearId, context, true),
+      holds: (row) => row.entityType === 'CALENDAR' && row.isDefault === true && row.academicYearId === academicYearId,
+      clear: { UpdateExpression: 'SET isDefault = :false', ExpressionAttributeValues: { ':false': false } },
+    });
+  }
 
-    for (const cal of calendars.items) {
-      if (cal.isDefault && cal.academicYearId === academicYearId) {
-        await this.dynamoDBClient.updateItem(
-          client,
-          context.tenantId,
-          CalendarKeyBuilder.calendar(schoolId, cal.calendarId),
-          'SET isDefault = :isDefault',
-          { ':isDefault': false }
-        );
-      }
-    }
+  private putItem(calendar: Calendar): NonNullable<TransactWriteCommandInput['TransactItems']>[number] {
+    return { Put: { TableName: this.dynamoDBClient.getTableName(), Item: calendar, ConditionExpression: 'attribute_not_exists(entityKey)' } };
   }
 
   // ============================================

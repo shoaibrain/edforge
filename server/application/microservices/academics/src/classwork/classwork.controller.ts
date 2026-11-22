@@ -6,6 +6,13 @@
  */
 
 import {
+  createClassworkItemSchema, createClassworkTopicSchema, reorderClassworkItemsSchema, updateClassworkItemSchema, updateClassworkTopicSchema,
+} from '@aibrains/shared-types';
+import { StrictBody } from '../common/dto/strict-body';
+import {
+  CreateClassworkItemDtoZ, CreateClassworkTopicDtoZ, ReorderClassworkItemsDtoZ, UpdateClassworkItemDtoZ, UpdateClassworkTopicDtoZ,
+} from '../common/dto/zod-dtos';
+import {
   Controller,
   Get,
   Post,
@@ -24,6 +31,7 @@ import { ClassworkService } from './classwork.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { SectionStaffWrite } from '../common/decorators/section-staff-write.decorator';
 import { RequestContext } from '../common/entities';
 import { ClassworkItemResponseDto, ClassworkTopicResponseDto, SectionClassworkResponseDto } from '../common/mappers/classwork.mapper';
 
@@ -80,21 +88,10 @@ export class ClassworkController {
   @Post()
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'create' })
+  @SectionStaffWrite()
+  @StrictBody(createClassworkItemSchema, 'classwork.createItem')
   async createItem(
-    @Body() dto: {
-      sectionId: string;
-      schoolId: string;
-      type: string;
-      title: string;
-      description?: string;
-      topicId?: string;
-      categoryId?: string;
-      categoryName?: string;
-      assessmentCategory?: string;
-      possiblePoints?: number;
-      dueDate?: string;
-      status?: string;
-    },
+    @Body() dto: CreateClassworkItemDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<ClassworkItemResponseDto> {
@@ -149,12 +146,10 @@ export class ClassworkController {
   @Patch('reorder')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @SectionStaffWrite()
+  @StrictBody(reorderClassworkItemsSchema, 'classwork.reorder')
   async reorderItems(
-    @Body() dto: {
-      schoolId: string;
-      sectionId: string;
-      items: Array<{ id: string; type: 'item' | 'topic'; sortOrder: number; topicId?: string | null }>;
-    },
+    @Body() dto: ReorderClassworkItemsDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<void> {
@@ -183,11 +178,13 @@ export class ClassworkController {
   @Patch(':itemId')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @SectionStaffWrite()
+  @StrictBody(updateClassworkItemSchema, 'classwork.updateItem')
   async updateItem(
     @Param('itemId') itemId: string,
     @Query('schoolId') schoolId: string,
     @Query('sectionId') sectionId: string,
-    @Body() dto: any,
+    @Body() dto: UpdateClassworkItemDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<ClassworkItemResponseDto> {
@@ -200,11 +197,6 @@ export class ClassworkController {
     }
     if (!UUID_REGEX.test(sectionId)) {
       throw new BadRequestException('sectionId must be a valid UUID');
-    }
-    if (dto.type !== undefined && !VALID_CLASSWORK_TYPES.includes(dto.type)) {
-      throw new BadRequestException(
-        `type must be one of: ${VALID_CLASSWORK_TYPES.join(', ')}`,
-      );
     }
     if (dto.title !== undefined && dto.title.length > MAX_TITLE_LENGTH) {
       throw new BadRequestException(
@@ -238,6 +230,7 @@ export class ClassworkController {
   @Delete(':itemId')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @SectionStaffWrite()
   async deleteItem(
     @Param('itemId') itemId: string,
     @Query('schoolId') schoolId: string,
@@ -270,8 +263,10 @@ export class ClassworkController {
   @Post('topics')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'create' })
+  @SectionStaffWrite()
+  @StrictBody(createClassworkTopicSchema, 'classwork.createTopic')
   async createTopic(
-    @Body() dto: { sectionId: string; schoolId: string; name: string },
+    @Body() dto: CreateClassworkTopicDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<ClassworkTopicResponseDto> {
@@ -301,11 +296,13 @@ export class ClassworkController {
   @Patch('topics/:topicId')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @SectionStaffWrite()
+  @StrictBody(updateClassworkTopicSchema, 'classwork.updateTopic')
   async updateTopic(
     @Param('topicId') topicId: string,
     @Query('schoolId') schoolId: string,
     @Query('sectionId') sectionId: string,
-    @Body() dto: { name?: string; sortOrder?: number },
+    @Body() dto: UpdateClassworkTopicDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<ClassworkTopicResponseDto> {
@@ -335,6 +332,7 @@ export class ClassworkController {
   @Delete('topics/:topicId')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @SectionStaffWrite()
   async deleteTopic(
     @Param('topicId') topicId: string,
     @Query('schoolId') schoolId: string,
