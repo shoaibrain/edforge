@@ -201,6 +201,9 @@ Academics Core Wave 1 (ACADEMICS_CORE_WAVE_1, #1279). One release for every Acad
 - `archetype/reporting-templates` (new): `IEMIS_NPL_MONTHLY_ATTENDANCE`, `GENERIC_MONTHLY_ATTENDANCE`, `MONTHLY_ATTENDANCE_TEMPLATE_BY_ARCHETYPE`, `monthlyAttendanceTemplateFor`, `renderMonthlyAttendanceCsv`.
 - `schemas/academics/monthly-attendance-report.schema`: optional `file` on the response; `MONTHLY_REPORT_FORMATS` / `monthlyReportFormatSchema`.
 
+#### Added (ACAD-7.B01, ACAD-7.B07, ACAD-7.B08 — review fix)
+- `schemas/academics/attendance.schema`: `attendanceOverviewResponseSchema` carries the fields the overview already returns: top-level `isInstructionalDay` and `reason` (from `dayStatusSchema`), optional `breakdowns` (`attendanceBreakdownsSchema`, type `AttendanceBreakdownsDto`: `from`, `to`, `byGrade[]`, `byWeekday[]`, null rate when nothing was recorded), and `meetsToday`, `keepsDailyRegister` and `expected` on each `sectionCompletion.sections[]`.
+
 #### Added (ACAD-7.B05)
 - `schemas/academics/monthly-attendance-report.schema`: `monthlyReportDownloadSchema` and `monthlyReportDownloadsResponseSchema` for `GET /academics/attendance/monthly-report/downloads`.
 

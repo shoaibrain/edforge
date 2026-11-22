@@ -5,6 +5,7 @@
  */
 
 import { z } from 'zod';
+import { dayStatusSchema } from './school-calendar.schema';
 import { 
   isoDateSchema,
   dateSchema,
@@ -340,7 +341,29 @@ export type DailyAttendanceReportDto = z.infer<typeof dailyAttendanceReportSchem
 // Attendance Overview Response Schema (Task 1.9)
 // ============================================
 
-export const attendanceOverviewResponseSchema = z.object({
+/** ACAD-7.B07 — attendance by each student's own grade and by weekday; a group with nothing recorded has a null rate. */
+export const attendanceBreakdownsSchema = z.object({
+  from: z.string(),
+  to: z.string(),
+  byGrade: z.array(z.object({
+    gradeLevel: z.string(),
+    students: z.number().int().min(0),
+    attended: z.number().min(0),
+    recorded: z.number().int().min(0),
+    rate: z.number().min(0).max(100).nullable(),
+  })),
+  byWeekday: z.array(z.object({
+    weekday: z.number().int().min(0).max(6),
+    days: z.number().int().min(0),
+    attended: z.number().min(0),
+    recorded: z.number().int().min(0),
+    rate: z.number().min(0).max(100).nullable(),
+  })),
+});
+
+export type AttendanceBreakdownsDto = z.infer<typeof attendanceBreakdownsSchema>;
+
+export const attendanceOverviewResponseSchema = dayStatusSchema.partial().extend({
   todaySummary: dailyAttendanceSummarySchema.extend({
     totalRecorded: z.number().int().min(0),
     remote: z.number().int().min(0).optional(),
@@ -357,6 +380,9 @@ export const attendanceOverviewResponseSchema = z.object({
       isComplete: z.boolean(),
       takenBy: z.string().optional(),
       takenAt: z.string().optional(),
+      meetsToday: z.boolean().optional(),
+      keepsDailyRegister: z.boolean().optional(),
+      expected: z.boolean().optional(),
     })),
     unavailable: z.literal(true).optional(),
   }),
@@ -387,6 +413,7 @@ export const attendanceOverviewResponseSchema = z.object({
     avgRate: z.number().min(0).max(100),
     avgAbsent: z.number().min(0),
   })),
+  breakdowns: attendanceBreakdownsSchema.optional(),
 });
 
 export type AttendanceOverviewResponseDto = z.infer<typeof attendanceOverviewResponseSchema>;

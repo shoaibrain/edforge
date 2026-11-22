@@ -4,7 +4,7 @@
  * on instructional days only. DynamoDB Local:
  * test/integration/attendance-breakdowns.integration.spec.ts.
  */
-import { PLATFORM_ATTENDANCE_COUNTING_POLICY } from '@aibrains/shared-types';
+import { PLATFORM_ATTENDANCE_COUNTING_POLICY, attendanceOverviewResponseSchema } from '@aibrains/shared-types';
 import { AttendanceService, attendanceBreakdowns } from './attendance.service';
 import type { AttendanceStatus } from '../common/entities/base.entity';
 
@@ -45,6 +45,30 @@ describe('attendanceBreakdowns', () => {
     ]);
     const generic = attendanceBreakdowns([], grades, DAYS, [1, 2, 3, 4, 5], PLATFORM_ATTENDANCE_COUNTING_POLICY);
     expect(generic.byWeekday.map((w) => w.weekday)).toEqual([1, 2, 3, 4, 5]);
+  });
+});
+
+describe('overview contract (shared-types)', () => {
+  it('keeps the day status, the breakdowns and the register fields of each classroom', () => {
+    const summary = { date: '2026-11-18', schoolId: '00000000-0000-4000-8000-000000000001', totalStudents: 2, present: 1, absent: 1, late: 0, excused: 0, halfDay: 0, attendanceRate: 50 };
+    const overview = {
+      isInstructionalDay: false,
+      reason: 'holiday',
+      todaySummary: { ...summary, totalRecorded: 2 },
+      sectionCompletion: {
+        totalSections: 1, sectionsWithAttendance: 1,
+        sections: [{ sectionId: 's', sectionNumber: '1', courseName: 'Science', studentCount: 2, recordedCount: 2, isComplete: true,
+          meetsToday: false, keepsDailyRegister: true, expected: true }],
+      },
+      trend: [summary],
+      periodAverages: { last7Days: 50, last30Days: 50, academicYear: 50 },
+      atRiskStudents: [],
+      totalAtRiskCount: 0,
+      absenceBreakdown: { unexcused: 1, excused: 0, late: 0, halfDay: 0, remote: 0 },
+      dayOfWeekPattern: {},
+      breakdowns: attendanceBreakdowns([r('a', '2026-11-16', 'present')], new Map([['a', '1'], ['d', '10']]), DAYS, [0, 1, 2, 3, 4, 5], PLATFORM_ATTENDANCE_COUNTING_POLICY),
+    };
+    expect(attendanceOverviewResponseSchema.parse(overview)).toEqual(overview);
   });
 });
 
