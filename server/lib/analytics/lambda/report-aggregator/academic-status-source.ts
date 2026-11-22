@@ -1,3 +1,5 @@
+import { EXIT_WITHDRAW_TYPE_DESCRIPTOR_CATALOG } from '@aibrains/shared-types';
+
 /**
  * Derive the token fed to computeAcademicStatus for Flash II `academic_status`.
  *
@@ -16,11 +18,31 @@
  * exitWithdrawType for the explicit-withdraw path (e.g. exitType 'Promoted'),
  * and to '' for a bare 'End of school year' with no recorded outcome.
  */
+const CATALOG_EXIT_TOKENS: Readonly<Record<string, string>> = {
+  Graduated: 'promoted',
+  TransferredToOtherSchool: 'transfer',
+  DroppedOut: 'dropout',
+};
+
+/**
+ * Under `acadExitReasonCatalog` the service stores the catalog URI
+ * (`uri://ed-fi.org/ExitWithdrawTypeDescriptor#TransferredToOtherSchool`), and
+ * the namespace itself contains "withdraw". A URI is matched on its catalog
+ * code; a code with no IEMIS outcome (Migrated, Deceased, …) yields ''.
+ */
+function exitToken(exitWithdrawType: string | undefined): string | undefined {
+  const value = exitWithdrawType?.trim();
+  if (!value?.startsWith('uri://')) return exitWithdrawType;
+  const entry = EXIT_WITHDRAW_TYPE_DESCRIPTOR_CATALOG.entries.find((e) => e.uri === value);
+  return entry ? CATALOG_EXIT_TOKENS[entry.code] ?? '' : '';
+}
+
 export function deriveReportingEndStatus(
   promotionDecision: string | undefined,
-  exitWithdrawType: string | undefined,
+  rawExitWithdrawType: string | undefined,
   status: string | undefined,
 ): string {
+  const exitWithdrawType = exitToken(rawExitWithdrawType);
   const exit = (exitWithdrawType ?? '').toLowerCase();
   const decision = (promotionDecision ?? '').toLowerCase();
   const transferred = exit.includes('transfer') || decision === 'transferred_out';
