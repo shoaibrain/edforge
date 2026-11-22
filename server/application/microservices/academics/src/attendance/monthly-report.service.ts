@@ -20,6 +20,7 @@ import { TenantMetadataReaderService } from '../common/services/tenant-metadata-
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { resolveArchetypeOrDegrade } from '../common/services/resolve-archetype';
 import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
+import { localIsoDate } from '../common/utils/local-date';
 import type { Student } from '../common/entities/student.entity';
 import type { Enrollment } from '../common/entities/enrollment.entity';
 import type { SchoolAttendance } from '../common/entities/school-attendance.entity';
@@ -73,8 +74,11 @@ export class MonthlyReportService {
     context: RequestContext,
   ): Promise<MonthlyAttendanceReportResponseDto> {
     if (!query.calendarMonth) throw new BadRequestException({ code: 'INVALID_CALENDAR_MONTH', message: 'calendarMonth is required (YYYY-MM in the school calendar).', meta: {} });
-    const calendar = await this.schoolCalendar.range(schoolId, { academicYearId: query.academicYearId, calendarMonth: query.calendarMonth }, context);
-    const today = new Date().toISOString().slice(0, 10);
+    const [calendar, timeZone] = await Promise.all([
+      this.schoolCalendar.range(schoolId, { academicYearId: query.academicYearId, calendarMonth: query.calendarMonth }, context),
+      this.identityClient.getTenantTimezone({ userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId } as RequestContext),
+    ]);
+    const today = localIsoDate(timeZone);
     const throughDate = calendar.endDate < today ? calendar.endDate : today;
     const elapsed = calendar.days.filter((d) => d.date <= throughDate);
     const instructional = elapsed.filter((d) => d.isInstructionalDay);

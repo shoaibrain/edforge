@@ -1096,6 +1096,20 @@ export class IdentityClientService {
   /**
    * Get school configuration (hours, days, period duration)
    */
+  /**
+   * The tenant's workspace timezone (`regional.defaultTimezone`), or null when
+   * it is unavailable; callers then date by UTC. Never throws.
+   */
+  async getTenantTimezone(context: RequestContext): Promise<string | null> {
+    try {
+      const response = await this.httpClient.get<{ regional?: { defaultTimezone?: string } }>(`${this.identityServiceUrl}/tenants/my/settings`, {}, context);
+      return response.data?.regional?.defaultTimezone || null;
+    } catch (error: any) {
+      this.logger.warn(`getTenantTimezone: identity settings unavailable; dating by UTC (${error?.message ?? error})`);
+      return null;
+    }
+  }
+
   async getSchoolConfiguration(
     schoolId: string,
     context: RequestContext,
