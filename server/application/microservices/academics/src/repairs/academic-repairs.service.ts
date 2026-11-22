@@ -116,6 +116,7 @@ export class AcademicRepairsService {
         Object.assign(item, { status: 'skipped', reason: refusal(error) });
       }
     }
+    if (apply) this.notPlanned(items, dto.sectionIds, (id) => ({ sectionId: id }), 'sectionId');
     return this.finish('section-counters', dto.schoolId, apply, items);
   }
 
@@ -233,6 +234,7 @@ export class AcademicRepairsService {
         Object.assign(item, { status: 'skipped', reason: refusal(error) });
       }
     }
+    if (apply) this.notPlanned(items, dto.examScoreIds, (id) => ({ examScoreId: id }), 'examScoreId');
     return this.finish('exam-score-students', dto.schoolId, apply, items, unresolved);
   }
 
@@ -254,6 +256,12 @@ export class AcademicRepairsService {
       throw new ConflictException({ code: 'REPAIR_TENANT_NOT_INTERNAL', message: 'Repairs apply only on internal-dev tenants; a dry run is allowed', meta: { tenantTag: tag ?? null } });
     }
     return true;
+  }
+
+  /** A chosen id the plan does not name is reported, as grade-mismatch and duplicates do, never dropped silently. */
+  private notPlanned(items: Item[], chosen: string[] | undefined, key: (id: string) => Item['key'], field: string): void {
+    const planned = new Set(items.map((i) => (i.key as Record<string, unknown>)[field]));
+    for (const id of new Set(chosen ?? [])) if (!planned.has(id)) items.push({ key: key(id), status: 'skipped', reason: 'not_planned' });
   }
 
   private finish(repair: Kind, schoolId: string, apply: boolean, items: Item[], unresolved = 0): AcademicRepairResultDto {
