@@ -75,6 +75,12 @@ describe('academics core smoke (ACAD-10.B04)', () => {
     expect(failed(included)).toBe(true);
   });
 
+  it('the environment label is non-prod or prod only, so a hostname cannot reach the report', () => {
+    expect(parseArgs(['--environment', 'prod']).environment).toBe('prod');
+    expect(parseArgs(['--environment', 'non-prod']).environment).toBe('non-prod');
+    expect(parseArgs(['--environment', 'api.school.example']).environment).toBeUndefined();
+  });
+
   it('counts list answers in their usual shapes', () => {
     expect(countOf([1, 2])).toBe(2);
     expect(countOf({ sections: [1] })).toBe(1);
