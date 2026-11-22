@@ -17,7 +17,7 @@ import {
   createStudentSchema,
 } from '@aibrains/shared-types';
 import {
-  bulkAttendanceWritten, classPeriodBody, courseBody, enrollmentBody, escBody, gradingPeriodBody, leaBody, periodSlotsWithin, schoolGrade,
+  attendanceReadBackMismatches, bulkAttendanceCounts, classPeriodBody, courseBody, enrollmentBody, escBody, gradingPeriodBody, leaBody, periodSlotsWithin, schoolGrade,
   schoolGradesFor, seaBody, sectionBody, staffBody, studentBody, withinSchoolHours,
 } from './lib/academics-contracts';
 
@@ -111,11 +111,19 @@ describe('A1 suite request bodies', () => {
     expect(sectionBody({ courseId: seaId, schoolId, academicYearId: yearId, teacherId: escId, sectionNumber: 'S1', classPeriodId: '' })).not.toHaveProperty('classPeriodId');
   });
 
-  it('bulk attendance: what was written is recordsCreated + recordsUpdated', () => {
+  it('bulk attendance: created, updated and errors are reported apart; a drifted response throws with the Zod issues', () => {
     const res = { success: true, date: '2026-11-20', schoolId, totalProcessed: 8, recordsCreated: 6, recordsUpdated: 2, errors: [] };
     expect(bulkAttendanceResponseSchema.parse(res)).toMatchObject(res);
-    expect(bulkAttendanceWritten(res)).toEqual({ written: 8, errors: 0 });
-    expect(bulkAttendanceWritten({ ...res, recordsCreated: 0, recordsUpdated: 7, errors: [{ studentId, error: 'x' }] })).toEqual({ written: 7, errors: 1 });
-    expect(() => bulkAttendanceWritten({ recorded: 8, errors: [] })).toThrow();
+    expect(bulkAttendanceCounts(res)).toEqual({ created: 6, updated: 2, errors: 0 });
+    expect(bulkAttendanceCounts({ ...res, recordsCreated: 0, recordsUpdated: 7, errors: [{ studentId, error: 'x' }] })).toEqual({ created: 0, updated: 7, errors: 1 });
+    expect(() => bulkAttendanceCounts({ recorded: 8, errors: [] })).toThrow(/does not match the contract: .*recordsCreated/);
+  });
+
+  it('bulk attendance read-back: missing, wrong-status and unsent rows are reported', () => {
+    const sent = [{ studentId: 'a', status: 'present' }, { studentId: 'b', status: 'late' }];
+    expect(attendanceReadBackMismatches(sent, { items: [{ studentId: 'a', status: 'present' }, { studentId: 'b', status: 'late' }], hasMore: false })).toEqual([]);
+    expect(attendanceReadBackMismatches(sent, { items: [{ studentId: 'b', status: 'absent' }, { studentId: 'c', status: 'present' }] }))
+      .toEqual(['a: missing', 'b: absent, expected late', 'c: not sent']);
+    expect(attendanceReadBackMismatches(sent, { rows: [] })).toEqual(['The response has no items array']);
   });
 });

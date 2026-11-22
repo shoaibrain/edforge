@@ -765,10 +765,13 @@ async function module5_academicYearAndCalendar() {
     assert(res.status === 200, `Expected 200 but got ${res.status}: ${res.error}`);
     const { startTime, endTime } = res.data ?? {};
     ctx.schoolHours = startTime && endTime ? { startTime, endTime } : { startTime: '08:00', endTime: '16:00' };
-    log('info', `School hours: ${ctx.schoolHours.startTime}-${ctx.schoolHours.endTime}`);
+    log('info', startTime && endTime
+      ? `School hours: ${startTime}-${endTime}`
+      : 'The configuration has no school hours: falling back to 08:00-16:00 (the service skips the hours check)');
   });
 
   const createPeriod = async (index: 0 | 1): Promise<string> => {
+    if (!ctx.schoolHours) log('info', 'School hours were not read: falling back to 08:00-16:00');
     const hours = ctx.schoolHours ?? { startTime: '08:00', endTime: '16:00' };
     const slot = periodSlotsWithin(hours, 2)[index];
     const res = await api<any>('post', `/schools/${ctx.schoolId}/class-periods`, classPeriodBody({ name: `Period ${index + 1} (${ts5()})`, sortOrder: index, slot }));

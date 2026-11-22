@@ -52,7 +52,7 @@ import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
-  bulkAttendanceWritten, emisSchoolCodeFor, enrollmentBody, escBody, gradingPeriodBody, leaBody, seaBody, staffBody, studentBody,
+  attendanceReadBackMismatches, bulkAttendanceCounts, emisSchoolCodeFor, enrollmentBody, escBody, gradingPeriodBody, leaBody, seaBody, staffBody, studentBody,
 } from './lib/academics-contracts';
 
 // ─────────────────────────────────────────
@@ -1254,10 +1254,24 @@ class EdForgeSimulation {
       records: bulkRecords,
     });
     if (r2.status >= 200 && r2.status < 300 && r2.data) {
-      const { written, errors } = bulkAttendanceWritten(r2.data);
-      const allWritten = written === bulkRecords.length && errors === 0;
-      this.rec(`9.2 Bulk attendance for yesterday (${written}/${bulkRecords.length} recorded)`, allWritten ? 'PASS' : 'FAIL', r2.duration,
-        allWritten ? undefined : `${errors} errors: ${JSON.stringify(r2.data).slice(0, 200)}`);
+      let counts: ReturnType<typeof bulkAttendanceCounts> | undefined;
+      try {
+        counts = bulkAttendanceCounts(r2.data);
+      } catch (e) {
+        this.rec('9.2 Bulk attendance for yesterday', 'FAIL', r2.duration, (e as Error).message);
+      }
+      if (counts) {
+        const n = bulkRecords.length;
+        const allCreated = counts.created === n && counts.updated === 0 && counts.errors === 0;
+        let detail = allCreated ? undefined
+          : `fresh date: expected ${n} created, 0 updated, 0 errors; got ${counts.created} created, ${counts.updated} updated, ${counts.errors} errors: ${JSON.stringify(r2.data).slice(0, 200)}`;
+        if (allCreated) {
+          const back = await this.api.get<unknown>(`/academics/attendance?schoolId=${this.ctx.schoolId}&date=${yesterday}&limit=${n + 10}`);
+          const mismatches = back.status === 200 ? attendanceReadBackMismatches(bulkRecords, back.data) : [`read-back status ${back.status}`];
+          if (mismatches.length) detail = `read-back: ${mismatches.join('; ').slice(0, 300)}`;
+        }
+        this.rec(`9.2 Bulk attendance for yesterday (${counts.created}/${n} created, read back)`, detail ? 'FAIL' : 'PASS', r2.duration, detail);
+      }
     } else {
       this.rec('9.2 Bulk attendance for yesterday', 'SKIP', r2.duration, `Status: ${r2.status}`);
     }
