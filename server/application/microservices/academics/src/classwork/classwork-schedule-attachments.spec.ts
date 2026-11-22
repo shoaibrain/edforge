@@ -99,7 +99,8 @@ describe('ClassworkAttachmentsService', () => {
       downloadUrl: jest.fn().mockResolvedValue('https://upload.example.test/get'),
       head: jest.fn().mockResolvedValue({ contentType: 'application/pdf', contentLength: 2048 }),
     };
-    return { svc: new ClassworkAttachmentsService(db, { checkSectionWrite: jest.fn() } as never, storage), db, storage };
+    const dataScope = { checkSectionWrite: jest.fn(), resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: SCHOOL }), isSectionInScope: () => true };
+    return { svc: new ClassworkAttachmentsService(db, dataScope as never, storage), db, storage };
   }
 
   it('the body is a file or an https link, nothing mixed', () => {

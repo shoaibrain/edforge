@@ -84,7 +84,7 @@ describe('classwork schedule and attachments (DynamoDB Local, ACAD-8.B08)', () =
       downloadUrl: jest.fn().mockResolvedValue('https://upload.example.test/get'),
       head: jest.fn().mockResolvedValue({ contentType: 'application/pdf', contentLength: 4096 }),
     };
-    const svc = new ClassworkAttachmentsService(ddb, { checkSectionWrite: async () => undefined } as never, storage as never);
+    const svc = new ClassworkAttachmentsService(ddb, { checkSectionWrite: async () => undefined, resolveScope: async () => ({ type: 'school', schoolId }), isSectionInScope: () => true } as never, storage as never);
     const item = await classwork.createItem({ sectionId, schoolId, type: 'assignment', title: 'Plants' }, ctx);
     const added = await svc.add(schoolId, sectionId, item.itemId, { kind: 'file', fileName: 'Plants.pdf', fileType: 'application/pdf', fileSize: 4096 }, ctx);
     expect((await svc.list(schoolId, sectionId, item.itemId, ctx)).items).toEqual([]);
