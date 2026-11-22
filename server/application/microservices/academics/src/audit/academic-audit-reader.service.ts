@@ -105,8 +105,8 @@ export function toEvent(row: AcademicAuditRow): AcademicAuditEventDto {
     changedAt: row.changedAt,
     action: row.action,
     target: row.target,
+    // Rows written before the writer stopped storing a name hold the actor's email there; the read never returns it.
     changedBy: row.changedBy,
-    ...(row.changedByName && { changedByName: row.changedByName }),
     changes: row.changes ?? [],
     ...(row.before && { before: row.before }),
     ...(row.after && { after: row.after }),

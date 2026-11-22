@@ -46,6 +46,13 @@ describe('GET /academics/audit (ACAD-10.B01)', () => {
     expect(out).toMatchObject({ hasMore: false, partial: false });
   });
 
+  it('never returns the stored actor name, which older rows filled with the actor\'s email', async () => {
+    const { reader } = build([{ Items: [{ ...row(1), changedByName: 'teacher@example.test' }] }]);
+    const out = await reader.list({ schoolId: SCHOOL }, ctx);
+    expect(out.items[0]).not.toHaveProperty('changedByName');
+    expect(JSON.stringify(out)).not.toContain('@');
+  });
+
   it('filters by entity, id and action, and narrows the key to a time range', async () => {
     const { reader, send } = build();
     await reader.list({ schoolId: SCHOOL, entity: 'Grade', id: 'GRADE#s1', action: 'GRADE_FINALIZED', from: '2026-11-01T00:00:00.000Z', to: '2026-11-30T00:00:00.000Z' }, ctx);
