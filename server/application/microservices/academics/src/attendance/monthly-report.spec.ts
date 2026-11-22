@@ -158,6 +158,17 @@ describe('MonthlyReportService', () => {
     expect((await generic.svc.report(SCHOOL, { calendarMonth: '2026-10' }, ctx)).file).toBeUndefined();
   });
 
+  it('ACAD-7.B04: format=auto with an unreadable archetype is a 503 and logs no download; json degrades to the generic shape', async () => {
+    const failing = make({ archetype: 'PABSON' });
+    (failing as any).svc.tenantMetadataReader.getArchetype.mockRejectedValue(new Error('AccessDenied'));
+    const err = await failing.svc.report(SCHOOL, { calendarMonth: '2083-07', format: 'auto' }, ctx).catch((e) => e);
+    expect([err.getStatus?.(), err.response?.code]).toEqual([503, 'ARCHETYPE_UNAVAILABLE']);
+    expect(failing.ddb.putItem).not.toHaveBeenCalled();
+    const json = await failing.svc.report(SCHOOL, { calendarMonth: '2083-07' }, ctx);
+    expect(json.file).toBeUndefined();
+    expect(json.rows.every((r) => r.reportingGradeLevel === undefined)).toBe(true);
+  });
+
   it('ACAD-7.B05: a format=auto download is logged once; a json read is not; a failed log fails the download', async () => {
     const { svc, ddb } = make({ archetype: 'PABSON' });
     await svc.report(SCHOOL, { calendarMonth: '2083-07' }, { ...ctx, username: 'principal-1' });
