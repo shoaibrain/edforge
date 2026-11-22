@@ -215,7 +215,7 @@ export class SectionRulesService {
     route: string,
   ): Promise<void> {
     if (newInputIssues.length) throw sectionRuleException(newInputIssues[0]);
-    const mode = await academicFlag('acadSectionRules');
+    const mode = await academicFlag('acadSectionRules', context.tenantId);
     const flagged = mode === 'warn' || mode === 'enforce';
     if (draft.courseId && draft.academicYearId && draft.sectionNumber !== undefined) {
       const courseSections = await this.yearSections(client, context, schoolId, draft.academicYearId, draft.courseId);

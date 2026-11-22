@@ -76,7 +76,7 @@ export class ContentStandardsService {
   }
 
   async create(schoolId: string, dto: CreateContentStandardDto, context: RequestContext): Promise<ContentStandardResponseDto> {
-    await assertStandardsOn();
+    await assertStandardsOn(context.tenantId);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const contentStandardId = standardId(schoolId, dto.title, dto.version);
     const now = new Date().toISOString();
@@ -114,7 +114,7 @@ export class ContentStandardsService {
   }
 
   async update(schoolId: string, contentStandardId: string, dto: UpdateContentStandardDto, context: RequestContext): Promise<ContentStandardResponseDto> {
-    await assertStandardsOn();
+    await assertStandardsOn(context.tenantId);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const current = await this.load(client, schoolId, contentStandardId, context, true);
     const next = { ...current } as Record<string, unknown>;

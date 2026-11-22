@@ -82,7 +82,7 @@ export class StaffMessagesService {
 
   async send(dto: SendStaffMessageDto, context: RequestContext, now = new Date()): Promise<StaffMessageSendDto> {
     const dryRun = dto.dryRun === true;
-    if (!dryRun) await requireMessaging('acadStaffMessages', 'STAFF_MESSAGES_DISABLED', 'Messaging classroom staff');
+    if (!dryRun) await requireMessaging('acadStaffMessages', context.tenantId, 'STAFF_MESSAGES_DISABLED', 'Messaging classroom staff');
     const { schoolId } = dto;
     const sectionIds = [...new Set(dto.sectionIds)];
     const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
@@ -209,7 +209,7 @@ export class StaffMessagesService {
   }
 
   async updateSettings(schoolId: string, dto: UpdateMessagingSettingsDto, context: RequestContext): Promise<MessagingSettingsDto> {
-    await requireMessaging('acadStaffMessages', 'STAFF_MESSAGES_DISABLED', 'Messaging classroom staff');
+    await requireMessaging('acadStaffMessages', context.tenantId, 'STAFF_MESSAGES_DISABLED', 'Messaging classroom staff');
     await this.dataScope.resolveScope(context.userId, schoolId, context);
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const existing = await this.settingsRow(client, schoolId, context);

@@ -14,6 +14,7 @@ import { expectAuditRow, expectNoAuditRow } from '../common/testing/audit-assert
 import { RequestContext, GlobalRole, SchoolStatus, EntityKeyBuilder } from '../common/entities/base.entity';
 import type { CreateSchoolDto, UpdateSchoolDto } from '@aibrains/shared-types';
 import { createSchoolSchema } from '@aibrains/shared-types';
+import * as academicFlags from '@app/common-utils/academic-flags';
 import { SchoolType } from '../common/entities/school.entity';
 
 describe('SchoolsService', () => {
@@ -758,6 +759,23 @@ describe('SchoolsService', () => {
       mockDynamoDBClient.getItem.mockResolvedValue(withGrades(['PG']));
       await expect(service.updateGradeLevels('school-123', { enabledGradeLevels: ['ECD', 'PG'] }, mockContext)).resolves.toBeDefined();
       expect(metric.mock.calls.some(([line]) => String(line).includes('AcadGradeBandOverlap'))).toBe(false);
+    });
+
+    it('a tenant key in the identity parameter applies to the caller\'s tenant only, on both write paths', async () => {
+      const read = jest.spyOn(academicFlags, 'academicFlag');
+      const other: RequestContext = { ...mockContext, tenantId: 'tenant-456' };
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { [academicFlags.tenantFlagKey('acadGradeBandOverlap', mockContext.tenantId)]: 'on' } });
+      mockDynamoDBClient.getItem.mockResolvedValue(withGrades(['PG', 'NUR', '1']));
+      await expect(service.updateGradeLevels('school-123', { enabledGradeLevels: ['ECD', 'PG', 'NUR', '1'] }, mockContext))
+        .rejects.toMatchObject({ response: { code: 'GRADE_BAND_OVERLAP' } });
+      await expect(service.updateGradeLevels('school-123', { enabledGradeLevels: ['ECD', 'PG', 'NUR', '1'] }, other)).resolves.toBeDefined();
+      mockDynamoDBClient.getItem.mockResolvedValue(withGrades(['LKG', 'UKG']));
+      await expect(service.updateSchool('school-123', { enabledGradeLevels: ['PPC', 'LKG', 'UKG'] } as never, mockContext))
+        .rejects.toMatchObject({ response: { code: 'GRADE_BAND_OVERLAP' } });
+      expect(read.mock.calls).toEqual([
+        ['acadGradeBandOverlap', mockContext.tenantId], ['acadGradeBandOverlap', 'tenant-456'], ['acadGradeBandOverlap', mockContext.tenantId],
+      ]);
+      read.mockRestore();
     });
   });
 

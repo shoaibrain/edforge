@@ -103,7 +103,7 @@ export class SectionEnrollmentService {
     studentId: string,
     leavingSectionId?: string,
   ): Promise<void> {
-    const mode = await academicFlag('acadEnrollRosterChecks');
+    const mode = await academicFlag('acadEnrollRosterChecks', context.tenantId);
     if (mode !== 'warn' && mode !== 'enforce') return;
     const others = (await this.studentSectionsInYear(client, context, schoolId, studentId, section.academicYearId))
       .filter((s) => s.sectionId !== leavingSectionId);
@@ -133,7 +133,7 @@ export class SectionEnrollmentService {
     studentId: string,
     student: { firstName?: string; lastName?: string; currentGradeLevel?: string },
   ): Promise<void> {
-    const mode = await academicFlag('acadEnrollGradeCheck');
+    const mode = await academicFlag('acadEnrollGradeCheck', context.tenantId);
     if ((mode !== 'warn' && mode !== 'enforce') || !section.courseId) return;
     const course = await this.dynamoDBClient.getItem<Course>(
       client,
@@ -295,7 +295,7 @@ export class SectionEnrollmentService {
 
     // Atomic transaction: insert enrollment + increment counter + capacity guard
     // (+ the classroom still open, under the ACAD-3.B10 lock).
-    const lock = await sectionLockEnforced();
+    const lock = await sectionLockEnforced(context.tenantId);
     try {
       await this.audit.transact(client, context, [
         {
@@ -526,7 +526,7 @@ export class SectionEnrollmentService {
     const reason = drop.reason ?? 'other';
     const endDate = this.resolveEndDate(enrollment, drop.endDate);
     const now = new Date().toISOString();
-    const lock = await sectionLockEnforced();
+    const lock = await sectionLockEnforced(context.tenantId);
 
     try {
       await this.audit.commit(client, context, this.endAssociationItems(context, schoolId, sectionId, studentId, { endDate, reason, now, lock }), [{
@@ -624,7 +624,7 @@ export class SectionEnrollmentService {
       beginDate: effectiveDate,
     };
     const table = this.dynamoDBClient.getTableName();
-    const lock = await sectionLockEnforced();
+    const lock = await sectionLockEnforced(context.tenantId);
     const fromLock = lock && !options.fromClosingSection;
     const items = [
       ...this.endAssociationItems(context, schoolId, sectionId, studentId, { endDate: effectiveDate, reason: 'moved', now, lock: fromLock }),
@@ -691,7 +691,7 @@ export class SectionEnrollmentService {
     dto: SectionRollNumbersDto,
     context: RequestContext,
   ): Promise<SectionRollNumbersResponseDto> {
-    if (!(await academicFlagOn('acadRollNumbers'))) {
+    if (!(await academicFlagOn('acadRollNumbers', context.tenantId))) {
       throw new ConflictException({ code: 'ROLL_NUMBERS_DISABLED', message: 'Roll numbers are not turned on for this tenant (POL-A1)', meta: { flag: 'acadRollNumbers' } });
     }
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);

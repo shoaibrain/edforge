@@ -119,7 +119,7 @@ export class ClassworkAttachmentsService {
   }
 
   private async writable(schoolId: string, sectionId: string, context: RequestContext, route: string): Promise<DynamoDBDocumentClient> {
-    if (!(await academicFlagOn('acadClassworkAttachments'))) {
+    if (!(await academicFlagOn('acadClassworkAttachments', context.tenantId))) {
       throw new ConflictException({ code: 'CLASSWORK_ATTACHMENTS_DISABLED', message: 'Classwork attachments are not turned on for this tenant', meta: { flag: 'acadClassworkAttachments' } });
     }
     await this.dataScope.checkSectionWrite(schoolId, sectionId, context, route);

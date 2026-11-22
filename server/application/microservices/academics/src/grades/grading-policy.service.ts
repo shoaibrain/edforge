@@ -168,7 +168,7 @@ export class GradingPolicyService {
 
   /** ACAD-4.B06: the re-derivation item for a write that changes the school's default bands, when the flag is on. */
   private async rederiveItem(tenantId: string, schoolId: string, policyId: string, changesBands: boolean) {
-    return changesBands && (await rederiveLettersQueued()) ? rederiveLettersItem(tenantId, { schoolId, policyId }) : undefined;
+    return changesBands && (await rederiveLettersQueued(tenantId)) ? rederiveLettersItem(tenantId, { schoolId, policyId }) : undefined;
   }
 
   /**

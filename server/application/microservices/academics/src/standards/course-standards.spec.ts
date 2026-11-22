@@ -37,12 +37,12 @@ describe('StandardAlignmentService', () => {
   it('copied course standards[] pass while off, are refused once acadStandardIds enforces', async () => {
     const copied = [{ standardId: 'x', standardCode: 'SCI.4.1', standardName: 'Plants', framework: 'NCF' }];
     flags({});
-    expect(await code(svc.checkCopiedCourseStandards(copied, 'courses.create'))).toBe('ok');
+    expect(await code(svc.checkCopiedCourseStandards(copied, 'courses.create', ctx.tenantId))).toBe('ok');
     flags({ acadStandardIds: 'warn' });
-    expect(await code(svc.checkCopiedCourseStandards(copied, 'courses.create'))).toBe('ok');
+    expect(await code(svc.checkCopiedCourseStandards(copied, 'courses.create', ctx.tenantId))).toBe('ok');
     flags({ acadStandardIds: 'enforce' });
-    expect(await code(svc.checkCopiedCourseStandards(copied, 'courses.create'))).toBe('COURSE_STANDARDS_COPIED');
-    expect(await code(svc.checkCopiedCourseStandards([], 'courses.create'))).toBe('ok');
+    expect(await code(svc.checkCopiedCourseStandards(copied, 'courses.create', ctx.tenantId))).toBe('COURSE_STANDARDS_COPIED');
+    expect(await code(svc.checkCopiedCourseStandards([], 'courses.create', ctx.tenantId))).toBe('ok');
   });
 });
 

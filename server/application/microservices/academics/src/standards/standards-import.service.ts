@@ -48,7 +48,7 @@ export class StandardsImportService {
 
   async import(schoolId: string, contentStandardId: string, dto: LearningStandardImportDto, context: RequestContext): Promise<LearningStandardImportResponseDto> {
     const dryRun = dto.dryRun === true;
-    if (!dryRun) await assertStandardsOn();
+    if (!dryRun) await assertStandardsOn(context.tenantId);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const framework = await this.contentStandards.load(client, schoolId, contentStandardId, context, true);
     const { rows, errors } = dto.format === 'csv' ? parseCsv(dto.csv ?? '') : { rows: dto.standards ?? [], errors: [] as ImportError[] };

@@ -14,8 +14,8 @@ type Row = Parameters<DynamoDBClientService['putItem']>[1];
  * the same transaction; off, they write as before. A plain put or update
  * becomes a two-item transaction, so it is staged.
  */
-export async function auditCoverageOn(): Promise<boolean> {
-  return academicFlagOn('acadAuditCoverage');
+export async function auditCoverageOn(tenantId: string): Promise<boolean> {
+  return academicFlagOn('acadAuditCoverage', tenantId);
 }
 
 /** The error a plain conditional write throws, so callers keep one catch for both paths. */
@@ -74,13 +74,13 @@ export class AcademicAuditService {
    * else `items` alone, as the caller wrote them before.
    */
   async transact(client: DynamoDBDocumentClient, context: RequestContext, items: TransactItem[], events: AcademicAuditEvent[]): Promise<void> {
-    if (await auditCoverageOn()) await this.commit(client, context, items, events);
+    if (await auditCoverageOn(context.tenantId)) await this.commit(client, context, items, events);
     else await this.dynamoDBClient.transactWrite(client, items);
   }
 
   /** ACAD-10.B01 — `putItem`, audited when `acadAuditCoverage` is on. A failed condition throws ConditionalCheckFailedException either way. */
   async put(client: DynamoDBDocumentClient, context: RequestContext, item: Row, condition: string | undefined, event: AcademicAuditEvent): Promise<void> {
-    if (!(await auditCoverageOn())) return condition === undefined ? this.dynamoDBClient.putItem(client, item) : this.dynamoDBClient.putItem(client, item, condition);
+    if (!(await auditCoverageOn(context.tenantId))) return condition === undefined ? this.dynamoDBClient.putItem(client, item) : this.dynamoDBClient.putItem(client, item, condition);
     await this.single(client, context, { Put: { TableName: this.dynamoDBClient.getTableName(), Item: item, ...(condition && { ConditionExpression: condition }) } }, event);
   }
 
@@ -98,7 +98,7 @@ export class AcademicAuditService {
     names: Record<string, string> | undefined,
     event: AcademicAuditEvent,
   ): Promise<T> {
-    if (!(await auditCoverageOn())) {
+    if (!(await auditCoverageOn(context.tenantId))) {
       if (names) return this.dynamoDBClient.updateItem<T>(client, context.tenantId, entityKey, updateExpression, values, condition, names);
       if (condition !== undefined) return this.dynamoDBClient.updateItem<T>(client, context.tenantId, entityKey, updateExpression, values, condition);
       return this.dynamoDBClient.updateItem<T>(client, context.tenantId, entityKey, updateExpression, values);

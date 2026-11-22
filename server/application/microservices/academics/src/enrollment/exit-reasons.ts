@@ -18,8 +18,8 @@ export function exitTypeEntry(input: string | undefined): EdFiDescriptorEntry | 
  * and stores the canonical URI. The value is a catalog code, never personal
  * data, so it may appear in the error.
  */
-export async function checkedExitType(route: string, given: string | undefined, fallback: string): Promise<string> {
-  const mode = await academicFlag('acadExitReasonCatalog');
+export async function checkedExitType(route: string, given: string | undefined, fallback: string, tenantId: string): Promise<string> {
+  const mode = await academicFlag('acadExitReasonCatalog', tenantId);
   const value = given?.trim() || fallback;
   if (mode !== 'warn' && mode !== 'enforce') return value;
   const entry = exitTypeEntry(value);

@@ -627,7 +627,7 @@ export class ExamScoresService {
     const found = new Map(rows.filter((e) => wanted.has(e.enrollmentId)).map((e) => [e.enrollmentId, e]));
     const missing = [...wanted].filter((id) => !found.has(id));
     if (missing.length === 0) return found;
-    const mode = await academicFlag('acadExamScoreEnrollment');
+    const mode = await academicFlag('acadExamScoreEnrollment', context.tenantId);
     this.logger.warn(`exam score: ${missing.length} enrollment(s) not in school ${schoolId} year ${academicYearId} mode=${mode}`);
     if (flaggedRefusal(mode, 'AcadExamScoreEnrollmentMissing', { service: 'academics' })) {
       throw new NotFoundException({
