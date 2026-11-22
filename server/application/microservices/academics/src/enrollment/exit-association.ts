@@ -18,6 +18,9 @@ export function exitAuditEvent(
   };
 }
 
+/** The descriptor the year-end close stores: the year was completed, the student did not leave. */
+export const YEAR_END_EXIT_TYPE = 'End of school year';
+
 /** What one exit of a StudentSchoolAssociation stores; the paths differ only in these values. */
 export interface AssociationExit {
   status: 'withdrawn' | 'transferred' | 'graduated';

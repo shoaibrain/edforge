@@ -5,8 +5,10 @@
  * 100 items per `TransactWriteItems` (DDB hard limit), counting each
  * decision's writes and audit rows. Per-chunk event; failures surface
  * per-decision so the operator can investigate which rows failed and retry
- * them. A decision the association's status cannot take (an exit of a
- * student who has already left, or a promotion of one) is refused up front.
+ * them. A decision on an association that has ended (an exit of a student
+ * who has already left, or a promotion of one) is refused up front. The
+ * year-end close is the exception: it completes the year rather than ending
+ * the student's stay, so the year's outcome is still decided on it.
  *
  * **What each decision writes:**
  *
@@ -15,9 +17,9 @@
  * | promoted         | promotionDecision='promoted'| YES — provisional row created with priorEnrollmentId |
  * | conditional      | promotionDecision='conditional' | YES — same as promoted (V1 treats them operationally identical per d2-sprint-plan §8 #7) |
  * | retained         | promotionDecision='retained'| no AY2 row (operator may manually re-enroll in AY1 grade later) |
- * | graduated        | the shared exit (ACAD-QA-1): status='graduated', exitWithdrawDate, exitWithdrawTypeDescriptor, endDate, promotionDecision, audit row | no AY2 row |
- * | withdrawn        | the shared exit: status='withdrawn', as above | no AY2 row |
- * | transferred_out  | the shared exit: status='transferred', as above | no AY2 row |
+ * | graduated        | the shared exit (ACAD-QA-1): status='graduated', exitWithdrawDate, exitWithdrawTypeDescriptor, endDate, promotionDecision, audit row; on a year-end-closed row, promotionDecision only | no AY2 row |
+ * | withdrawn        | the shared exit: status='withdrawn', as above, then its classrooms end | no AY2 row |
+ * | transferred_out  | the shared exit: status='transferred', as above, then its classrooms end | no AY2 row |
  *
  * **Write-once enforcement (D.2.7 AC):** the Update on AY1 enrollments
  * is guarded by `attribute_not_exists(promotionDecision)` so a second
@@ -52,9 +54,10 @@ import {
   Enrollment,
   createEnrollmentEntity,
 } from '../common/entities/enrollment.entity';
-import { getAllowedTransitions, isValidTransition } from '../common/utils/enrollment-state-machine';
+import { getAllowedTransitions } from '../common/utils/enrollment-state-machine';
 import { readYearEnrollments } from '../enrollment/enrollment-counts';
-import { exitAssociation, exitAuditEvent, type AssociationExit } from '../enrollment/exit-association';
+import { YEAR_END_EXIT_TYPE, exitAssociation, exitAuditEvent, type AssociationExit } from '../enrollment/exit-association';
+import { endStudentSectionAssociations } from '../sections/section-association-end';
 import { checkedExitType } from '../enrollment/exit-reasons';
 import type {
   PromotionCommitRequestDto,
@@ -93,15 +96,25 @@ interface PlannedDecision {
   events: AcademicAuditEvent[];
 }
 
+/** The decisions that end the student's classroom memberships with the exit (a graduation completes the year, as the close does). */
+const ENDS_CLASSROOMS: ReadonlySet<PromotionDecision> = new Set(['withdrawn', 'transferred_out']);
+
+/** The year-end close's graduation: the year was completed, so its outcome is still recorded on the association. */
+export function closedAtYearEnd(read: Pick<Enrollment, 'status' | 'exitWithdrawTypeDescriptor'>): boolean {
+  return read.status === 'graduated' && read.exitWithdrawTypeDescriptor?.trim() === YEAR_END_EXIT_TYPE;
+}
+
 /**
  * Why a decision cannot apply to the association as read, or undefined. An
- * exit is the state machine's transition; promoted, conditional and retained
- * need an association that has not ended.
+ * association is exited at most once, so every decision needs one that has
+ * not ended; on a year-end-closed one, promoted, conditional, retained and
+ * graduated record the outcome, and withdrawn and transferred_out are refused.
  */
-export function decisionRefusal(status: Enrollment['status'], decision: PromotionDecision): string | undefined {
+export function decisionRefusal(read: Pick<Enrollment, 'status' | 'exitWithdrawTypeDescriptor'>, decision: PromotionDecision): string | undefined {
   const exit = EXITS[decision];
-  if (exit) return isValidTransition(status, exit.status) ? undefined : `the enrollment is ${status}; it cannot become ${exit.status}`;
-  return getAllowedTransitions(status).length > 0 ? undefined : `the enrollment is ${status}; a ${decision} decision needs an enrollment that has not ended`;
+  if (closedAtYearEnd(read)) return exit && decision !== 'graduated' ? `the enrollment was closed at year end; it cannot become ${exit.status}` : undefined;
+  if (getAllowedTransitions(read.status).length > 0) return undefined;
+  return exit ? `the enrollment is ${read.status}; it cannot become ${exit.status}` : `the enrollment is ${read.status}; a ${decision} decision needs an enrollment that has not ended`;
 }
 
 @Injectable()
@@ -159,7 +172,7 @@ export class PromotionCommitService {
         failures.push({ enrollmentId: decision.enrollmentId, reason: 'source AY1 enrollment not found' });
         continue;
       }
-      const refusal = decisionRefusal(existing.status, decision.decision);
+      const refusal = decisionRefusal(existing, decision.decision);
       if (refusal) {
         failures.push({ enrollmentId: decision.enrollmentId, reason: refusal });
         continue;
@@ -192,6 +205,7 @@ export class PromotionCommitService {
       chunksSucceeded += 1;
       committedCount += committed.length;
       await this.scheduleAccessExpiries(client, committed, prereadByEnrollmentId, schoolId, context);
+      await this.endClassrooms(client, committed, prereadByEnrollmentId, schoolId, fromAyId, context);
       this.eventsService.publishEnrollmentPromoted(
         context.tenantId, schoolId, fromAyId, targetAyId,
         chunkIndex, committed.length, committed.length,
@@ -240,11 +254,30 @@ export class PromotionCommitService {
     }
   }
 
+  /** A committed withdrawal or transfer out ends the student's classrooms at the school for the year, as the other exits do. */
+  private async endClassrooms(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    committed: PromotionCommitDecisionDto[],
+    preread: Map<string, Enrollment>,
+    schoolId: string,
+    fromAyId: string,
+    context: RequestContext,
+  ): Promise<void> {
+    const today = new Date().toISOString().slice(0, 10);
+    const deps = { dynamoDBClient: this.dynamoDBClient, audit: () => this.audit, logger: this.logger };
+    for (const d of committed) {
+      const studentId = preread.get(d.enrollmentId)?.studentId;
+      if (!studentId || !ENDS_CLASSROOMS.has(d.decision)) continue;
+      await endStudentSectionAssociations(deps, client, context, schoolId, studentId, fromAyId, today, `Promotion commit: ${d.decision}`);
+    }
+  }
+
   /**
    * The writes of one decision. A terminal decision is the association's
-   * shared exit transition (ACAD-QA-1) with its audit row; the others record
-   * the decision under the same status and version guard, and promoted or
-   * conditional also open the AY2 provisional association.
+   * shared exit transition (ACAD-QA-1) with its audit row; the others, and a
+   * graduation on a year-end-closed row, record the decision under the same
+   * status and version guard, and promoted or conditional also open the AY2
+   * provisional association.
    */
   private plan(
     decision: PromotionCommitDecisionDto,
@@ -260,7 +293,7 @@ export class PromotionCommitService {
     const today = now.slice(0, 10);
     const entityKey = EntityKeyBuilder.enrollment(schoolId, fromAyId, ay1.studentId);
 
-    const exit = EXITS[decision.decision];
+    const exit = closedAtYearEnd(ay1) ? undefined : EXITS[decision.decision];
     if (exit) {
       const exitType = exitTypes.get(decision.decision)!;
       return {
