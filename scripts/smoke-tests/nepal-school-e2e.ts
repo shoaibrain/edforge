@@ -11,9 +11,9 @@
  * 7. Verify locked fields during active academic year
  * 8. Verify audit log
  *
- * Usage:
- *   1. Paste your Cognito JWT in ID_TOKEN below
- *   2. Run: npx ts-node scripts/smoke-tests/nepal-school-e2e.ts
+ * Usage (it creates a school, then deletes it):
+ *   ID_TOKEN=<TenantAdmin id token> API_BASE_URL=<api gateway invoke url> \
+ *     npx ts-node scripts/smoke-tests/nepal-school-e2e.ts
  */
 
 import axios from 'axios';
@@ -23,14 +23,17 @@ import { emisSchoolCodeFor } from './lib/academics-contracts';
 // CONFIGURATION
 // ============================================
 
-const ID_TOKEN = 'PASTE_YOUR_JWT_HERE';
+const ID_TOKEN = process.env.ID_TOKEN ?? ''; // export ID_TOKEN=<TenantAdmin id token>; never paste a token into this file
+if (!ID_TOKEN) {
+  console.error('ID_TOKEN is not set: export a TenantAdmin id token of the test tenant.');
+  process.exit(2);
+}
 const BASE_URL = process.env.API_BASE_URL ?? '';
 if (!BASE_URL) {
   console.error('API_BASE_URL is not set. Export the API Gateway invoke URL of the environment under test (never commit it).');
   process.exit(2);
 }
 const IDENTITY_URL = BASE_URL;
-const ACADEMICS_URL = BASE_URL;
 const FINANCE_URL = BASE_URL;
 
 // ============================================

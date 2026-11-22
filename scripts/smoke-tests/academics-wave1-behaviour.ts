@@ -156,17 +156,17 @@ async function results(ctx: Ctx, teacher: string): Promise<void> {
       const policy = await api.post<{ policyId: string }>('/academics/grading-policies',
         gradingPolicyBody({ schoolId, policyName: `${qaLabel(ctx.runId)} ${rule}`, roundingRule: rule, isDefault: true }));
       r.status(`POST /academics/grading-policies (${rule}, made default)`, policy, [200, 201]);
-      if (!policy.body) continue;
+      if (!ok(policy) || !policy.body) continue;
       created.push(policy.body.policyId);
       const exam = await api.post<{ examId: string }>('/academics/exams', examBody({
         schoolId, academicYearId: yearId, termId, examType, gradeLevels: [grade], name: `${qaLabel(ctx.runId)} ${rule}`, date: ctx.entryDate,
       }));
       r.status(`POST /academics/exams with gradeLevels (${rule})`, exam, [200, 201]);
-      if (!exam.body) continue;
+      if (!ok(exam) || !exam.body) continue;
       const examId = exam.body.examId;
       const ec = await api.post<{ examCourseId: string }>(`/academics/exams/${examId}/courses`, examCourseBody({ schoolId, courseId: rooms.courseId }));
       r.status('POST /academics/exams/{id}/courses (course grades from enabledGradeLevels)', ec, [200, 201]);
-      if (!ec.body) continue;
+      if (!ok(ec) || !ec.body) continue;
       for (const target of ['scheduled', 'in_progress'] as const) {
         r.status(`PATCH /academics/exams/{id}/status → ${target}`, await api.patch(`/academics/exams/${examId}/status`, examTransitionBody(target), { schoolId }), 200);
       }
@@ -284,7 +284,7 @@ async function identity(ctx: Ctx): Promise<void> {
   for (const [i, w] of [w1, w2].entries()) {
     const y = await api.post<{ yearId: string }>(`/schools/${schoolId}/academic-years`, academicYearBody(`W1QA${ctx.runId}-${i + 1}`, w));
     r.status(`POST /schools/{s}/academic-years (fresh far-future year ${i + 1})`, y, [200, 201]);
-    if (y.body) made.push(y.body.yearId);
+    if (ok(y) && y.body) made.push(y.body.yearId);
   }
   if (made.length !== 2 || original.length !== 1) return;
   try {
@@ -299,7 +299,7 @@ async function identity(ctx: Ctx): Promise<void> {
     for (const i of [1, 2]) {
       const c = await api.post<{ calendarId: string }>(`/schools/${schoolId}/calendars`, calendarBody(made[0], `W1QA-${ctx.runId}-${i}`));
       r.status(`POST /schools/{s}/calendars (fresh calendar ${i} of the fresh year)`, c, [200, 201]);
-      if (c.body) cals.push(c.body.calendarId);
+      if (ok(c) && c.body) cals.push(c.body.calendarId);
     }
     if (cals.length === 2) {
       const calClaims = await Promise.all([...cals, ...cals].map((id) => api.patch(`/schools/${schoolId}/calendars/${id}`, calendarDefaultPatch())));
@@ -321,7 +321,7 @@ async function identity(ctx: Ctx): Promise<void> {
   for (const i of [1, 2]) {
     const b = await api.post<{ bellScheduleId: string }>(`/schools/${schoolId}/bell-schedules`, bellScheduleBody(`${qaLabel(ctx.runId)} bells ${i}`, ctx.entryDate));
     r.status(`POST /schools/{s}/bell-schedules (fresh schedule ${i})`, b, [200, 201]);
-    if (b.body) bells.push(b.body.bellScheduleId);
+    if (ok(b) && b.body) bells.push(b.body.bellScheduleId);
   }
   if (bells.length !== 2) return;
   try {

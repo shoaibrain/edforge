@@ -152,7 +152,7 @@ export async function auditCount(ctx: Ctx, action: string, match: (target: { typ
       '/academics/audit', { schoolId: ctx.schoolId, action, from: ctx.since, limit: 100, cursor },
     );
     if (!ok(res) || !res.body) return undefined;
-    n += res.body.items.filter((i) => match(i.target)).length;
+    n += (res.body.items ?? []).filter((i) => i.target && match(i.target)).length;
     if (!(res.body.hasMore || res.body.partial) || !res.body.lastEvaluatedKey) break;
     cursor = res.body.lastEvaluatedKey;
   }
@@ -192,6 +192,8 @@ export async function area(ctx: Ctx, name: string, run: () => Promise<void>): Pr
   try {
     await run();
   } catch (err) {
+    // The message stays on stderr: it may name an id, and the report must not.
+    console.error(`${name}: ${(err as Error)?.message ?? String(err)}`);
     ctx.r.record('the area ran to the end', 'fail', (err as Error)?.name ?? 'error');
   }
 }
@@ -249,7 +251,7 @@ export async function expectOverviewMatches(ctx: Ctx, label: string, a: { sectio
     const res = await ctx.api.get<{ coursePerformance: Array<CoursePerformance & { courseId: string }> }>(
       '/academics/grades/overview', { schoolId: ctx.schoolId, academicYearId: ctx.yearId, termId: a.termId },
     );
-    return ok(res) ? res.body?.coursePerformance.find((c) => c.courseId === a.courseId) : undefined;
+    return ok(res) ? res.body?.coursePerformance?.find((c) => c.courseId === a.courseId) : undefined;
   }, (row) => samePerformance(local, row), waitMs, 10_000);
   ctx.r.expect(`${label}: GET /academics/grades/overview matches a local recomputation`, met,
     `students ${local.studentCount}, local avg ${local.avgGrade.toFixed(2)} pass ${local.passRate.toFixed(1)}; overview ${value ? `avg ${value.avgGrade.toFixed(2)} pass ${value.passRate.toFixed(1)}` : 'no row'}`);
