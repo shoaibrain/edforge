@@ -6,7 +6,9 @@
  *     (Update AY1 + Put AY2 provisional for promoted decisions)
  *   - retained → only Update AY1, no AY2 row created
  *   - graduated/withdrawn/transferred_out → the shared exit transition + audit row, no AY2 row
- *   - a decision on an association that has ended → per-row failure
+ *   - a decision on an association that has ended → per-row failure, except
+ *     the outcome of a year-end-closed one; a non-terminal one exits as before
+ *   - a withdrawn or transferred_out decision ends the student's classrooms
  *   - Source-enrollment-not-found → row appears in failures, NOT in chunk
  *   - Chunk failure rolls back chunk only; failures list populated
  */
@@ -62,14 +64,14 @@ function makeAy1Enrollment(overrides: Partial<Enrollment> = {}): Enrollment {
   };
 }
 
-function makeService(opts: { pre: Enrollment[] } = { pre: [] }) {
+function makeService(opts: { pre: Enrollment[]; sections?: unknown[] } = { pre: [] }) {
   const ddb = {
     getClient: jest.fn<(...args: AnyArgs) => Promise<unknown>>().mockResolvedValue({}),
     getTableName: jest.fn<() => string>().mockReturnValue('edforge-academics-test'),
-    // The year's associations from GSI1, then each one by key.
+    // The year's associations from GSI1, then each one by key; GSI2 holds the exit cascade's classroom memberships.
     queryGSI: jest
-      .fn<(...args: AnyArgs) => Promise<{ items: Enrollment[]; hasMore: boolean }>>()
-      .mockImplementation(async () => ({ items: opts.pre, hasMore: false })),
+      .fn<(...args: AnyArgs) => Promise<{ items: unknown[]; hasMore: boolean }>>()
+      .mockImplementation(async (...args: AnyArgs) => ({ items: args[1] === 'GSI2' ? opts.sections ?? [] : opts.pre, hasMore: false })),
     getItem: jest
       .fn<(...args: AnyArgs) => Promise<Enrollment | null>>()
       .mockImplementation(async (...args: AnyArgs) => opts.pre.find((e) => e.entityKey === args[2]) ?? null),
@@ -312,7 +314,7 @@ describe('commit — only an association that has not ended takes a decision', (
   it.each<[Enrollment['status'], PromotionDecision]>([
     ['withdrawn', 'graduated'], ['graduated', 'withdrawn'], ['transferred', 'transferred_out'],
     ['withdrawn', 'promoted'], ['transferred', 'conditional'], ['graduated', 'retained'],
-    ['pending', 'graduated'],
+    ['expelled', 'graduated'],
   ])('a %s association refuses %s as a per-row failure; the other rows commit', async (status, decision) => {
     const left = makeAy1Enrollment({ enrollmentId: 'e-left', studentId: 's-left', entityKey: `ENROLLMENT#${SCHOOL}#${FROM_AY}#s-left`, status });
     const staying = makeAy1Enrollment({ enrollmentId: 'e-stay', studentId: 's-stay', entityKey: `ENROLLMENT#${SCHOOL}#${FROM_AY}#s-stay` });
@@ -338,6 +340,100 @@ describe('commit — only an association that has not ended takes a decision', (
     const result = await service.commit(SCHOOL, FROM_AY, TARGET_AY, { decisions: [{ enrollmentId: ay1.enrollmentId, decision: 'graduated' }] }, CTX);
     expect(ddb.getItem).toHaveBeenCalledWith({}, TENANT, ay1.entityKey, true);
     expect(result.failures).toEqual([{ enrollmentId: ay1.enrollmentId, reason: 'the enrollment is withdrawn; it cannot become graduated' }]);
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+  });
+});
+
+// ============================================
+// Re-review: a non-terminal association exits as on main; close, then promote
+// ============================================
+
+type Op = {
+  Update?: { Key: { entityKey: string }; UpdateExpression: string; ConditionExpression: string; ExpressionAttributeValues: Record<string, unknown> };
+  Put?: { Item: Record<string, unknown> };
+};
+
+describe('commit — a non-terminal association takes an exit decision as before', () => {
+  it.each<[Enrollment['status'], PromotionDecision]>([
+    ['suspended', 'graduated'], ['pending', 'graduated'], ['provisional', 'graduated'],
+    ['suspended', 'transferred_out'], ['pending', 'transferred_out'], ['provisional', 'transferred_out'],
+  ])('a %s association takes %s through the shared exit transition', async (status, decision) => {
+    const ay1 = makeAy1Enrollment({ status });
+    const { service, ddb } = makeService({ pre: [ay1] });
+    const result = await service.commit(SCHOOL, FROM_AY, TARGET_AY, { decisions: [{ enrollmentId: ay1.enrollmentId, decision }] }, CTX);
+    expect(result).toMatchObject({ committedCount: 1, failures: undefined });
+    const ops = ddb.transactWrite.mock.calls[0][1] as Op[];
+    expect(ops[0]!.Update!.ExpressionAttributeValues).toMatchObject({ ':current': status, ':decision': decision });
+    expect(ops[0]!.Update!.UpdateExpression).toContain('exitWithdrawDate = :exitWithdrawDate');
+  });
+});
+
+describe('commit — after the year-end close', () => {
+  const closed = () => makeAy1Enrollment({ status: 'graduated', exitWithdrawDate: '2026-03-31', exitWithdrawTypeDescriptor: 'End of school year', version: 2 });
+
+  it.each<[PromotionDecision, boolean]>([['promoted', true], ['conditional', true], ['retained', false], ['graduated', false]])(
+    '%s records the outcome under the status and version guard, with no second exit (AY2 row: %s)',
+    async (decision, opensAy2) => {
+      const ay1 = closed();
+      const { service, ddb } = makeService({ pre: [ay1] });
+      const result = await service.commit(SCHOOL, FROM_AY, TARGET_AY, {
+        decisions: [{ enrollmentId: ay1.enrollmentId, decision, ...(opensAy2 ? { targetGradeLevel: '8' } : {}) }],
+      }, CTX);
+      expect(result).toMatchObject({ committedCount: 1, failures: undefined });
+      const ops = ddb.transactWrite.mock.calls[0][1] as Op[];
+      const update = ops[0]!.Update!;
+      expect(update.ConditionExpression).toBe('attribute_not_exists(promotionDecision) AND #status = :observed AND #version = :expectedVersion');
+      expect(update.ExpressionAttributeValues).toMatchObject({ ':decision': decision, ':observed': 'graduated', ':expectedVersion': 2 });
+      expect(update.UpdateExpression).not.toContain('exitWithdraw');
+      expect(ops.slice(1).map((o) => o.Put!.Item.entityType)).toEqual(opensAy2 ? ['ENROLLMENT'] : []);
+      if (opensAy2) expect(ops[1]!.Put!.Item).toMatchObject({ status: 'provisional', priorEnrollmentId: ay1.enrollmentId, academicYearId: TARGET_AY });
+    },
+  );
+
+  it.each<PromotionDecision>(['withdrawn', 'transferred_out'])('%s is refused as a per-row failure', async (decision) => {
+    const ay1 = closed();
+    const { service, ddb } = makeService({ pre: [ay1] });
+    const result = await service.commit(SCHOOL, FROM_AY, TARGET_AY, { decisions: [{ enrollmentId: ay1.enrollmentId, decision }] }, CTX);
+    expect(result).toMatchObject({ committedCount: 0, failures: [{ enrollmentId: ay1.enrollmentId, reason: expect.stringContaining('closed at year end') }] });
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('a graduation that was not the close stays terminal', async () => {
+    const ay1 = makeAy1Enrollment({ status: 'graduated', exitWithdrawTypeDescriptor: 'Graduated', version: 2 });
+    const { service } = makeService({ pre: [ay1] });
+    const result = await service.commit(SCHOOL, FROM_AY, TARGET_AY, { decisions: [{ enrollmentId: ay1.enrollmentId, decision: 'retained' }] }, CTX);
+    expect(result.failures).toEqual([{ enrollmentId: ay1.enrollmentId, reason: expect.stringContaining('the enrollment is graduated') }]);
+  });
+});
+
+describe('commit — a withdrawal or transfer out ends the student\'s classrooms', () => {
+  const membership = (studentId: string) => ({
+    entityKey: `SEC_ENROLL#${SCHOOL}#sec-1#${studentId}`, schoolId: SCHOOL, sectionId: 'sec-1', studentId, isActive: true, enrolledAt: '2025-05-01T00:00:00Z',
+  });
+
+  it.each<PromotionDecision>(['withdrawn', 'transferred_out'])('%s ends each active membership at the school with its audit row', async (decision) => {
+    const ay1 = makeAy1Enrollment();
+    const { service, ddb } = makeService({ pre: [ay1], sections: [membership(ay1.studentId)] });
+    await service.commit(SCHOOL, FROM_AY, TARGET_AY, { decisions: [{ enrollmentId: ay1.enrollmentId, decision }] }, CTX);
+    expect(ddb.queryGSI).toHaveBeenCalledWith({}, 'GSI2', ay1.studentId, `SEC_ENROLL#${FROM_AY}#`, 'begins_with', expect.any(String), expect.objectContaining({ ':schoolId': SCHOOL }), undefined, expect.any(Number), true, undefined);
+    expect(ddb.transactWrite).toHaveBeenCalledTimes(2);
+    const ops = ddb.transactWrite.mock.calls[1][1] as Op[];
+    expect(ops[0]!.Update).toMatchObject({ Key: { entityKey: membership(ay1.studentId).entityKey }, ExpressionAttributeValues: { ':isActive': false, ':dropReason': `Promotion commit: ${decision}` } });
+    expect(ops[2]!.Put!.Item).toMatchObject({ action: 'SECTION_STUDENT_DROPPED' });
+  });
+
+  it.each<PromotionDecision>(['graduated', 'promoted', 'retained'])('%s leaves the classrooms, as the year-end close does', async (decision) => {
+    const ay1 = makeAy1Enrollment();
+    const { service, ddb } = makeService({ pre: [ay1], sections: [membership(ay1.studentId)] });
+    await service.commit(SCHOOL, FROM_AY, TARGET_AY, { decisions: [{ enrollmentId: ay1.enrollmentId, decision, ...(decision === 'promoted' ? { targetGradeLevel: '8' } : {}) }] }, CTX);
+    expect(ddb.queryGSI.mock.calls.some((c) => c[1] === 'GSI2')).toBe(false);
+    expect(ddb.transactWrite).toHaveBeenCalledTimes(1);
+  });
+
+  it('a refused withdrawal ends no classroom', async () => {
+    const ay1 = makeAy1Enrollment({ status: 'transferred' });
+    const { service, ddb } = makeService({ pre: [ay1], sections: [membership(ay1.studentId)] });
+    await service.commit(SCHOOL, FROM_AY, TARGET_AY, { decisions: [{ enrollmentId: ay1.enrollmentId, decision: 'withdrawn' }] }, CTX);
     expect(ddb.transactWrite).not.toHaveBeenCalled();
   });
 });

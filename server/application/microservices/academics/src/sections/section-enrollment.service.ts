@@ -353,7 +353,8 @@ export class SectionEnrollmentService {
             message: `Student ${studentId} is already enrolled in section ${sectionId}`,
           });
         }
-        if (reasons[2]?.Code === 'ConditionalCheckFailed') {
+        // A TransactionConflict here is an exit of the same enrollment in flight.
+        if (reasons[2]?.Code === 'ConditionalCheckFailed' || reasons[2]?.Code === 'TransactionConflict') {
           throw new ConflictException({
             code: 'ENROLLMENT_CHANGED',
             message: `Student ${studentId}'s school enrollment changed meanwhile and cannot be rostered into a section; reload and try again`,

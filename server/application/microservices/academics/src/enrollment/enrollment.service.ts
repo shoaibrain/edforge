@@ -24,7 +24,6 @@ import {
 } from '../common/entities/enrollment.entity';
 import { Student } from '../common/entities/student.entity';
 import { studentMatchesSearch } from '../students/student-search';
-import { SectionEnrollment } from '../common/entities/section-enrollment.entity';
 import { 
   EntityKeyBuilder, 
   GSIKeyBuilder,
@@ -66,8 +65,8 @@ import { checkedExitType, exitTypeEntry } from './exit-reasons';
 import { createHash } from 'crypto';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { transferCertificateConflict, transferCertificateWrite } from './transfer-certificate';
-import { exitAssociation, exitAuditEvent } from './exit-association';
-import { endSectionAssociationItems } from '../sections/section-association-end';
+import { YEAR_END_EXIT_TYPE, exitAssociation, exitAuditEvent } from './exit-association';
+import { endStudentSectionAssociations } from '../sections/section-association-end';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -1411,15 +1410,8 @@ export class EnrollmentService {
     }
   }
 
-  /**
-   * A school exit ends the student's classroom memberships at that school for
-   * the year the way a drop does (ACAD-3.B04): each still-active
-   * StudentSectionAssociation gets its last day and the section's counter
-   * drops, with its audit row, in one transaction per membership. One ended
-   * meanwhile keeps its own end, so a re-run changes nothing. It runs after
-   * the exit has committed, so a failure is logged and counted, not thrown.
-   */
-  private async endSectionAssociations(
+  /** `endStudentSectionAssociations` on this service's table and audit writer. */
+  private endSectionAssociations(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
     context: RequestContext,
     schoolId: string,
@@ -1428,60 +1420,10 @@ export class EnrollmentService {
     exitDate: string,
     reason: string,
   ): Promise<void> {
-    let memberships: SectionEnrollment[];
-    try {
-      // gsi2pk is the bare student id, shared across tenants (CORE-1.B07).
-      memberships = await queryEveryPage<SectionEnrollment>(async (startKey, limit) => {
-        const page = await this.dynamoDBClient.queryGSI<SectionEnrollment>(
-          client, 'GSI2', studentId, `SEC_ENROLL#${academicYearId}#`, 'begins_with',
-          'isActive = :isActive AND tenantId = :tenantId AND schoolId = :schoolId',
-          { ':isActive': true, ':tenantId': context.tenantId, ':schoolId': schoolId },
-          undefined, limit, true, startKey,
-        );
-        return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
-      });
-    } catch (err) {
-      this.logger.error({ action: 'exit_cascade.read_failed', error: err instanceof Error ? err.message : String(err) });
-      recordCoreMetric('AcadExitCascadeFailed', { Service: 'academics', step: 'read' });
-      return;
-    }
-
-    const table = this.dynamoDBClient.getTableName();
-    const now = new Date().toISOString();
-    const codes = (err: unknown) => ((err as { name?: string })?.name === 'TransactionCanceledException'
-      ? (err as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons ?? [] : []).map((r) => r.Code);
-    let ended = 0;
-    for (const m of memberships) {
-      const began = (m.beginDate ?? m.enrolledAt)?.slice(0, 10);
-      const endDate = began && began > exitDate ? began : exitDate;
-      const [association, counter] = endSectionAssociationItems(table, context, m.schoolId, m.sectionId, studentId, { endDate, reason, now });
-      const event: AcademicAuditEvent = {
-        schoolId: m.schoolId,
-        action: 'SECTION_STUDENT_DROPPED',
-        target: { type: 'StudentSectionAssociation', id: m.entityKey },
-        before: { isActive: true },
-        after: { isActive: false, endDate, dropReason: reason },
-        reason,
-      };
-      try {
-        await this.auditService().commit(client, context, [association, counter], [event]);
-        ended++;
-      } catch (err) {
-        const failed = codes(err);
-        if (failed[0] === 'ConditionalCheckFailed') continue;
-        try {
-          // A counter already at zero has drifted (SECTION_COUNTER_DRIFT repairs it); the membership still ends.
-          if (failed[1] !== 'ConditionalCheckFailed') throw err;
-          await this.auditService().commit(client, context, [association], [event]);
-          ended++;
-        } catch (again) {
-          if (codes(again)[0] === 'ConditionalCheckFailed') continue;
-          this.logger.error({ action: 'exit_cascade.end_failed', error: again instanceof Error ? again.message : String(again) });
-          recordCoreMetric('AcadExitCascadeFailed', { Service: 'academics', step: 'end' });
-        }
-      }
-    }
-    if (ended > 0) this.logger.log(`Ended ${ended} section association(s) for student ${studentId}`);
+    return endStudentSectionAssociations(
+      { dynamoDBClient: this.dynamoDBClient, audit: () => this.auditService(), logger: this.logger },
+      client, context, schoolId, studentId, academicYearId, exitDate, reason,
+    );
   }
 
   // ============================================================
@@ -1597,7 +1539,10 @@ export class EnrollmentService {
   /**
    * 5.2 Close all open enrollments for a completed academic year.
    * Sets exitWithdrawDate to the provided lastDayOfSchool and
-   * exitWithdrawTypeDescriptor to 'End of school year'.
+   * exitWithdrawTypeDescriptor to 'End of school year'. Unlike a mid-year
+   * exit it leaves the classroom memberships active: the year's rosters
+   * (read on isActive) still carry its results and report cards, and the
+   * classrooms end with the year.
    */
   async closeAcademicYearEnrollments(
     schoolId: string,
@@ -1644,7 +1589,7 @@ export class EnrollmentService {
         }
         // ACAD-QA-1 — the year-end graduation is the same exit transition; an association exited meanwhile counts as an error and a re-run skips it.
         const { Update } = exitAssociation(this.dynamoDBClient.getTableName(), context.tenantId, sk, enrollment, {
-          status: 'graduated', exitDate: lastDayOfSchool, exitType: 'End of school year', now, by: context.userId,
+          status: 'graduated', exitDate: lastDayOfSchool, exitType: YEAR_END_EXIT_TYPE, now, by: context.userId,
         });
         await this.dynamoDBClient.updateItem(
           client, context.tenantId, sk, Update.UpdateExpression, Update.ExpressionAttributeValues, Update.ConditionExpression, Update.ExpressionAttributeNames,
@@ -1654,7 +1599,7 @@ export class EnrollmentService {
         // Audit trail (fire-and-forget per record)
         this.appendAuditEntry(
           client, context.tenantId, sk, 'YEAR_END_CLOSURE',
-          { exitWithdrawDate: lastDayOfSchool, exitWithdrawTypeDescriptor: 'End of school year' },
+          { exitWithdrawDate: lastDayOfSchool, exitWithdrawTypeDescriptor: YEAR_END_EXIT_TYPE },
           context,
         ).catch(() => {});
       } catch (err) {

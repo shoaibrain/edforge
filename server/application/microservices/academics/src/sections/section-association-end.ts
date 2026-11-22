@@ -1,6 +1,9 @@
+import type { Logger } from '@nestjs/common';
+import { decodeKey, queryEveryPage, recordCoreMetric, type AcademicAuditEvent } from '@app/common-utils';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
-import { sectionEnrollmentKey } from '../common/entities/section-enrollment.entity';
+import { sectionEnrollmentKey, type SectionEnrollment } from '../common/entities/section-enrollment.entity';
 import { SECTION_OPEN } from '../common/section-state';
+import type { AcademicAuditService } from '../common/services/academic-audit.service';
 import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 
 export type TransactItem = NonNullable<Parameters<DynamoDBClientService['transactWrite']>[1]>[number];
@@ -50,4 +53,81 @@ export function endSectionAssociationItems(
       },
     },
   ];
+}
+
+/**
+ * A school exit ends the student's classroom memberships at that school for
+ * the year the way a drop does (ACAD-3.B04): each still-active
+ * StudentSectionAssociation gets its last day and the section's counter
+ * drops, with its audit row, in one transaction per membership. One ended
+ * meanwhile keeps its own end, so a re-run changes nothing. It runs after
+ * the exit has committed, so a failure is logged and counted, not thrown.
+ * Withdraw, transfer, no-show and promotion's withdrawn and transferred_out
+ * all end classrooms through it.
+ */
+export async function endStudentSectionAssociations(
+  deps: { dynamoDBClient: DynamoDBClientService; audit: () => Pick<AcademicAuditService, 'commit'>; logger: Pick<Logger, 'log' | 'error'> },
+  client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+  context: RequestContext,
+  schoolId: string,
+  studentId: string,
+  academicYearId: string,
+  exitDate: string,
+  reason: string,
+): Promise<void> {
+  const { dynamoDBClient, logger } = deps;
+  let memberships: SectionEnrollment[];
+  try {
+    // gsi2pk is the bare student id, shared across tenants (CORE-1.B07).
+    memberships = await queryEveryPage<SectionEnrollment>(async (startKey, limit) => {
+      const page = await dynamoDBClient.queryGSI<SectionEnrollment>(
+        client, 'GSI2', studentId, `SEC_ENROLL#${academicYearId}#`, 'begins_with',
+        'isActive = :isActive AND tenantId = :tenantId AND schoolId = :schoolId',
+        { ':isActive': true, ':tenantId': context.tenantId, ':schoolId': schoolId },
+        undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+  } catch (err) {
+    logger.error({ action: 'exit_cascade.read_failed', error: err instanceof Error ? err.message : String(err) });
+    recordCoreMetric('AcadExitCascadeFailed', { Service: 'academics', step: 'read' });
+    return;
+  }
+
+  const table = dynamoDBClient.getTableName();
+  const now = new Date().toISOString();
+  const codes = (err: unknown) => ((err as { name?: string })?.name === 'TransactionCanceledException'
+    ? (err as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons ?? [] : []).map((r) => r.Code);
+  let ended = 0;
+  for (const m of memberships) {
+    const began = (m.beginDate ?? m.enrolledAt)?.slice(0, 10);
+    const endDate = began && began > exitDate ? began : exitDate;
+    const [association, counter] = endSectionAssociationItems(table, context, m.schoolId, m.sectionId, studentId, { endDate, reason, now });
+    const event: AcademicAuditEvent = {
+      schoolId: m.schoolId,
+      action: 'SECTION_STUDENT_DROPPED',
+      target: { type: 'StudentSectionAssociation', id: m.entityKey },
+      before: { isActive: true },
+      after: { isActive: false, endDate, dropReason: reason },
+      reason,
+    };
+    try {
+      await deps.audit().commit(client, context, [association, counter], [event]);
+      ended++;
+    } catch (err) {
+      const failed = codes(err);
+      if (failed[0] === 'ConditionalCheckFailed') continue;
+      try {
+        // A counter already at zero has drifted (SECTION_COUNTER_DRIFT repairs it); the membership still ends.
+        if (failed[1] !== 'ConditionalCheckFailed') throw err;
+        await deps.audit().commit(client, context, [association], [event]);
+        ended++;
+      } catch (again) {
+        if (codes(again)[0] === 'ConditionalCheckFailed') continue;
+        logger.error({ action: 'exit_cascade.end_failed', error: again instanceof Error ? again.message : String(again) });
+        recordCoreMetric('AcadExitCascadeFailed', { Service: 'academics', step: 'end' });
+      }
+    }
+  }
+  if (ended > 0) logger.log(`Ended ${ended} section association(s) for student ${studentId}`);
 }

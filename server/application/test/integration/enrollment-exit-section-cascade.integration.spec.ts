@@ -6,13 +6,17 @@
  * section's counter drops and an audit row is written; a second run changes
  * nothing; a membership at another school is left alone. A classroom add
  * that commits after the exit is refused by its check on the school
- * enrollment, so the student never stays active in a classroom.
+ * enrollment, so the student never stays active in a classroom. A promotion
+ * commit's withdrawn and transferred_out end classrooms the same way; its
+ * graduated and the year-end close leave them, since the year's rosters still
+ * carry its results.
  */
 import 'reflect-metadata';
 import { randomUUID } from 'crypto';
 import { GetCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { Logger } from '@nestjs/common';
 import { EnrollmentService } from '../../microservices/academics/src/enrollment/enrollment.service';
+import { PromotionCommitService } from '../../microservices/academics/src/promotion/promotion-commit.service';
 import { SectionEnrollmentService } from '../../microservices/academics/src/sections/section-enrollment.service';
 import { SectionRulesService } from '../../microservices/academics/src/sections/section-rules.service';
 import { AcademicAuditService } from '../../microservices/academics/src/common/services/academic-audit.service';
@@ -37,6 +41,7 @@ describe('an exit ends the student\'s classroom memberships (DynamoDB Local)', (
   let ddb: DynamoDBClientService;
   let enrollments: EnrollmentService;
   let roster: SectionEnrollmentService;
+  let promotion: PromotionCommitService;
 
   const put = (Item: unknown) => client.send(new PutCommand({ TableName: table, Item: JSON.parse(JSON.stringify(Item)) }));
   const get = async (entityKey: string) => (await client.send(new GetCommand({ TableName: table, Key: { tenantId, entityKey }, ConsistentRead: true }))).Item;
@@ -83,6 +88,7 @@ describe('an exit ends the student\'s classroom memberships (DynamoDB Local)', (
     enrollments = new EnrollmentService(ddb, identity, dataScope, events, {} as never, audit);
     enrollments.financeWebhooks = { send: jest.fn() } as never;
     roster = new SectionEnrollmentService(ddb, events, dataScope, new SectionRulesService(ddb, identity, dataScope), audit);
+    promotion = new PromotionCommitService(ddb, events, audit);
   });
 
   afterAll(async () => {
@@ -154,5 +160,36 @@ describe('an exit ends the student\'s classroom memberships (DynamoDB Local)', (
     expect(await get(EntityKeyBuilder.enrollment(schoolId, year, studentId))).toMatchObject({ status: 'withdrawn' });
     expect(await membership(schoolId, a, studentId)).toBeUndefined();
     expect(await counter(schoolId, a)).toBe(0);
+  });
+
+  it('a promotion commit\'s withdrawn and transferred_out end the classrooms at the school; graduated and the year-end close leave them', async () => {
+    // The last pupil takes no decision; the year-end close graduates it.
+    const decisions = ['withdrawn', 'transferred_out', 'graduated', 'close'] as const;
+    const pupils: Array<{ studentId: string; sectionId: string; decision: (typeof decisions)[number] }> = [];
+    for (const [i, decision] of decisions.entries()) {
+      const sectionId = await classroom(schoolId, `P${i}`);
+      const studentId = await pupil();
+      await roster.enrollStudent(sectionId, schoolId, studentId, ctx);
+      pupils.push({ studentId, sectionId, decision });
+    }
+    const enrollmentIdOf = async (studentId: string) => (await get(EntityKeyBuilder.enrollment(schoolId, year, studentId)))!.enrollmentId as string;
+    const result = await promotion.commit(schoolId, year, randomUUID(), {
+      decisions: await Promise.all(pupils.slice(0, 3).map(async (p) => ({ enrollmentId: await enrollmentIdOf(p.studentId), decision: p.decision as 'withdrawn' | 'transferred_out' | 'graduated' }))),
+    }, ctx);
+    expect(result).toMatchObject({ committedCount: 3 });
+    const today = new Date().toISOString().slice(0, 10);
+    for (const p of pupils.slice(0, 2)) {
+      expect(await membership(schoolId, p.sectionId, p.studentId)).toMatchObject({ isActive: false, endDate: today, dropReason: `Promotion commit: ${p.decision}` });
+      expect(await counter(schoolId, p.sectionId)).toBe(0);
+      expect((await audits('SECTION_STUDENT_DROPPED')).filter((r) => r.target.id.includes(p.studentId))).toHaveLength(1);
+    }
+    expect(await membership(schoolId, pupils[2]!.sectionId, pupils[2]!.studentId)).toMatchObject({ isActive: true });
+    expect(await counter(schoolId, pupils[2]!.sectionId)).toBe(1);
+
+    const closed = await enrollments.closeAcademicYearEnrollments(schoolId, year, '2027-03-31', ctx);
+    expect(closed.errors).toBe(0);
+    expect(await get(EntityKeyBuilder.enrollment(schoolId, year, pupils[3]!.studentId))).toMatchObject({ status: 'graduated', exitWithdrawTypeDescriptor: 'End of school year' });
+    expect(await membership(schoolId, pupils[3]!.sectionId, pupils[3]!.studentId)).toMatchObject({ isActive: true });
+    expect(await counter(schoolId, pupils[3]!.sectionId)).toBe(1);
   });
 });

@@ -9,6 +9,12 @@
  * one student for one school year create one association. The year-end
  * close, the promotion commit and the enrollment edit hold the same token
  * against an exit, and two exits sent at once with no gate still give one.
+ * A promotion after the close records the year's outcome without a second
+ * exit, and a multi-row chunk whose middle row a withdraw changed commits the
+ * other rows on its retry. DynamoDB Local runs transactions one at a time, so
+ * a race here resolves through a failed condition; the TransactionConflict
+ * mappings (withdraw, no-show, transfer, promotion retry, roster add) are
+ * covered by the unit specs only.
  */
 import 'reflect-metadata';
 import { randomUUID } from 'crypto';
@@ -57,9 +63,13 @@ describe('concurrent exits of one association (DynamoDB Local, ACAD-QA-1)', () =
     TableName: table, KeyConditionExpression: 'tenantId = :t AND begins_with(entityKey, :p)', ExpressionAttributeValues: { ':t': tenantId, ':p': 'AUDIT#ACAD#' },
   }))).Items ?? []).filter((a) => a.target.id === key && EXIT_ACTIONS.includes(a.action));
 
-  /** Holds each exit's transaction until all have arrived, then commits them one at a time in `order` (by audit action). */
+  /**
+   * Holds each exit's transaction until all have arrived, then commits them one
+   * at a time in `order` (by audit action). A later one (a retry) is not held.
+   */
   const holdInOrder = (order: string[]) => {
     const waiting = new Map<string, Array<() => void>>();
+    const total = order.length;
     let arrived = 0;
     const next = () => {
       const action = order.shift();
@@ -67,8 +77,9 @@ describe('concurrent exits of one association (DynamoDB Local, ACAD-QA-1)', () =
     };
     gate = {
       arrive: (action) => new Promise<void>((release) => {
+        if (arrived >= total) return release();
         waiting.set(action, [...(waiting.get(action) ?? []), release]);
-        if (++arrived === order.length) next();
+        if (++arrived === total) next();
       }),
       done: next,
     };
@@ -308,6 +319,74 @@ describe('concurrent exits of one association (DynamoDB Local, ACAD-QA-1)', () =
       expect(row).toMatchObject({ version: 4, status: first === 'noShow' ? 'withdrawn' : 'enrolled', gradeLevel: first === 'edit' ? '6' : '5' });
       expect(await exitAudits(student.key)).toHaveLength(first === 'noShow' ? 1 : 0);
     });
+  });
+
+  describe('a promotion commit after the year-end close (re-review finding 1)', () => {
+    const commit = (decisions: Array<{ enrollmentId: string; decision: string; targetGradeLevel?: string }>) =>
+      promotion.commit(schoolId, year, otherYear, { decisions } as never, ctx);
+
+    it('close then promoted, retained, conditional and graduated: each records its outcome with no second exit; promoted and conditional open the next year', async () => {
+      const students = [await enrolled(), await enrolled(), await enrolled(), await enrolled()];
+      await close();
+      const decisions = [
+        { enrollmentId: students[0]!.enrollmentId, decision: 'promoted', targetGradeLevel: '6' },
+        { enrollmentId: students[1]!.enrollmentId, decision: 'retained' },
+        { enrollmentId: students[2]!.enrollmentId, decision: 'conditional', targetGradeLevel: '6' },
+        { enrollmentId: students[3]!.enrollmentId, decision: 'graduated' },
+      ];
+      const result = await commit(decisions);
+      expect(result).toMatchObject({ committedCount: 4, chunksTotal: 1, chunksSucceeded: 1 });
+      expect(result.failures).toBeUndefined();
+      for (const [i, student] of students.entries()) {
+        const row = await get(student.key);
+        expect(row).toMatchObject({ status: 'graduated', exitWithdrawDate: '2027-03-31', exitWithdrawTypeDescriptor: 'End of school year', promotionDecision: decisions[i]!.decision, version: 5 });
+        expect(await exitAudits(student.key)).toEqual([]);
+        const next = await get(EntityKeyBuilder.enrollment(schoolId, otherYear, student.id));
+        if (decisions[i]!.targetGradeLevel) expect(next).toMatchObject({ status: 'provisional', gradeLevel: '6', priorEnrollmentId: student.enrollmentId });
+        else expect(next).toBeUndefined();
+      }
+    });
+
+    it.each(['withdrawn', 'transferred_out'])('close then %s: refused as a per-row failure; the closed row is unchanged', async (decision) => {
+      const student = await enrolled();
+      await close();
+      // The close's legacy auditTrail append is fire-and-forget; it is not part of the association's state.
+      const state = async () => ({ ...(await get(student.key)), auditTrail: undefined });
+      const before = await state();
+      const result = await commit([{ enrollmentId: student.enrollmentId, decision }]);
+      expect(result).toMatchObject({ committedCount: 0, failures: [{ enrollmentId: student.enrollmentId, reason: expect.stringContaining('closed at year end') }] });
+      expect(await state()).toEqual(before);
+      expect(await exitAudits(student.key)).toEqual([]);
+    });
+  });
+
+  it('a three-decision chunk whose middle row a withdraw changes: the other two commit on the retry and the middle is reported (re-review finding 2)', async () => {
+    const [first, middle, last] = [await enrolled(), await enrolled(), await enrolled()];
+    holdInOrder([ORDER.withdraw, ORDER.promotion]);
+    const [w, p] = await Promise.allSettled([
+      run('withdraw', middle.id),
+      promotion.commit(schoolId, year, otherYear, { decisions: [
+        { enrollmentId: first.enrollmentId, decision: 'promoted', targetGradeLevel: '6' },
+        { enrollmentId: middle.enrollmentId, decision: 'promoted', targetGradeLevel: '6' },
+        { enrollmentId: last.enrollmentId, decision: 'graduated' },
+      ] }, ctx),
+    ]);
+    gate = undefined;
+    expect(w.status).toBe('fulfilled');
+    expect(p).toMatchObject({ status: 'fulfilled', value: { committedCount: 2, chunksSucceeded: 1, failures: [{ enrollmentId: middle.enrollmentId, reason: expect.stringContaining('changed meanwhile') }] } });
+
+    expect(await get(first.key)).toMatchObject({ status: 'enrolled', promotionDecision: 'promoted', version: 4 });
+    expect(await get(EntityKeyBuilder.enrollment(schoolId, otherYear, first.id))).toMatchObject({ status: 'provisional', priorEnrollmentId: first.enrollmentId });
+    expect(await exitAudits(first.key)).toEqual([]);
+
+    const changed = await get(middle.key);
+    expect(changed).toMatchObject({ status: 'withdrawn', version: 4 });
+    expect(changed).not.toHaveProperty('promotionDecision');
+    expect(await get(EntityKeyBuilder.enrollment(schoolId, otherYear, middle.id))).toBeUndefined();
+    expect((await exitAudits(middle.key)).map((r) => r.action)).toEqual(['STUDENT_WITHDRAWN']);
+
+    expect(await get(last.key)).toMatchObject({ status: 'graduated', promotionDecision: 'graduated', exitWithdrawTypeDescriptor: 'Graduated', version: 4 });
+    expect((await exitAudits(last.key)).map((r) => r.action)).toEqual(['STUDENT_GRADUATED']);
   });
 
   it.each([['withdraw', 'noShow'], ['withdraw', 'transfer'], ['noShow', 'transfer']] as const)(
