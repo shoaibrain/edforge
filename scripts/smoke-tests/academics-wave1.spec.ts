@@ -4,6 +4,7 @@ import {
   bulkGradesBody,
   bulkScoresBody,
   calendarBody,
+  calendarMonthOf,
   closeBody,
   courseBody,
   coursesForExamGrades,
@@ -11,6 +12,8 @@ import {
   examBody,
   examCourseBody,
   expectedCard,
+  explicitYearWindow,
+  freshYearWindows,
   globalRoleBody,
   gradingPolicyBody,
   importMappingBody,
@@ -18,12 +21,14 @@ import {
   judgeCard,
   localSubjectBody,
   nonOverlappingWindow,
+  PABSON_EMIS_SCHOOL_CODE,
   QA_LETTER_GRADES,
   recomputeCoursePerformance,
   samePerformance,
   schoolGrade,
   schoolGradesFor,
   sectionBody,
+  sesSimulatorEmail,
   admissionBody,
   transferBody,
   updateAssessmentBody,
@@ -65,6 +70,7 @@ const jwt = (claims: Record<string, unknown>) => `eyJhbGciOiJub25lIn0.${Buffer.f
 describe('Wave 1 QA body builders meet the shared-types contracts', () => {
   it('builds every body through its Zod schema', () => {
     expect(createCourseSchema.safeParse(courseBody({ schoolId: SCHOOL, runId: 'AB12CD', grade: '6' })).success).toBe(true);
+    expect(createCourseSchema.parse(courseBody({ schoolId: SCHOOL, runId: 'AB12CD', grade: '6' })).subjectArea).toBe('mathematics');
     expect(createSectionSchema.safeParse(sectionBody({ courseId: ID, schoolId: SCHOOL, academicYearId: YEAR, teacherId: ID2, sectionNumber: 'QAB12CDA' })).success).toBe(true);
     expect(admissionSchema.safeParse(admissionBody({ schoolId: SCHOOL, grade: '6', entryDate: '2026-11-22', runId: 'AB12CD', index: 3, requestId: ID })).success).toBe(true);
     expect(createGradingPolicySchema.safeParse(gradingPolicyBody({ schoolId: SCHOOL, policyName: 'QA', roundingRule: 'up', isDefault: true })).success).toBe(true);
@@ -93,15 +99,45 @@ describe('Wave 1 QA body builders meet the shared-types contracts', () => {
 });
 
 describe('fixtures', () => {
-  it('an EMIS school code is 10 digits', () => {
-    expect(emisSchoolCodeFor(1732262400123)).toMatch(/^9\d{9}$/);
+  it('an EMIS school code is the 9 digits identity requires of a PABSON school, distinct per call', () => {
+    expect(emisSchoolCodeFor(1732262400123)).toBe('962400123');
+    expect(emisSchoolCodeFor(7)).toBe('900000007');
+    const codes = [emisSchoolCodeFor(), emisSchoolCodeFor(), emisSchoolCodeFor()];
+    for (const code of codes) expect(code).toMatch(PABSON_EMIS_SCHOOL_CODE);
+    expect(new Set(codes).size).toBe(3);
   });
 
-  it('a year window starts after the latest year and overlaps none', () => {
+  it('a year window is the earliest free one, gaps between years included', () => {
     const existing = [{ startDate: '2025-04-14', endDate: '2026-04-13' }, { startDate: '2031-01-01', endDate: '2031-01-07' }];
-    expect(nonOverlappingWindow(existing, 7, '2030-01-01')).toEqual({ startDate: '2031-01-08', endDate: '2031-01-14' });
+    expect(nonOverlappingWindow(existing, 7, '2030-01-01')).toEqual({ startDate: '2030-01-01', endDate: '2030-01-07' });
     expect(nonOverlappingWindow([], 7, '2030-01-01')).toEqual({ startDate: '2030-01-01', endDate: '2030-01-07' });
-    expect(() => nonOverlappingWindow([{ startDate: '2033-01-01', endDate: '2034-02-28' }], 7, '2030-01-01')).toThrow(/No free/);
+    const packed = [{ startDate: '2030-01-01', endDate: '2030-06-30' }, { startDate: '2030-07-20', endDate: '2034-02-20' }];
+    expect(nonOverlappingWindow(packed, 7, '2030-01-01')).toEqual({ startDate: '2030-07-01', endDate: '2030-07-07' });
+    expect(nonOverlappingWindow([...packed, { startDate: '2030-07-01', endDate: '2030-07-07' }], 7, '2030-01-01')).toEqual({ startDate: '2030-07-08', endDate: '2030-07-14' });
+    expect(() => nonOverlappingWindow([{ startDate: '2030-01-01', endDate: '2034-02-28' }], 7, '2030-01-01')).toThrow(/No free 7-day .*--year-window/);
+  });
+
+  it('--year-window is a free range of two YYYY-MM-DD dates, and both fresh years fall inside it', () => {
+    const existing = [{ startDate: '2030-01-01', endDate: '2034-02-28' }];
+    expect(() => freshYearWindows(existing, '2031-01-01')).toThrow(/--year-window/);
+    expect(freshYearWindows(existing, '2031-01-01', '2029-03-01..2029-03-31')).toEqual([
+      { startDate: '2029-03-01', endDate: '2029-03-07' }, { startDate: '2029-03-08', endDate: '2029-03-14' },
+    ]);
+    expect(() => explicitYearWindow('2029-03-01', existing, 14)).toThrow(/<start>\.\.<end>/);
+    expect(() => explicitYearWindow('2029-03-31..2029-03-01', existing, 14)).toThrow(/start first/);
+    expect(() => explicitYearWindow('2029-03-01..2029-03-10', existing, 14)).toThrow(/at least 14 days/);
+    expect(() => explicitYearWindow('2029-12-01..2030-01-31', existing, 14)).toThrow(/overlaps/);
+    expect(() => explicitYearWindow('2034-03-01..2034-04-30', [], 14)).toThrow(/must end by/);
+  });
+
+  it('a calendar month is the school\'s own: BS for a Bikram Sambat school, AD otherwise', () => {
+    expect(calendarMonthOf('2026-11-22', 'bikram_sambat')).toBe('2083-08');
+    expect(calendarMonthOf('2026-11-22', 'gregorian')).toBe('2026-11');
+  });
+
+  it('a QA user address is a unique SES mailbox simulator address', () => {
+    expect(sesSimulatorEmail('user-1732262400123-AB12')).toBe('success+user-1732262400123-ab12@simulator.amazonses.com');
+    expect(() => sesSimulatorEmail('')).toThrow();
   });
 
   it('grade codes are the school\'s own spelling', () => {

@@ -24,9 +24,14 @@
  *   npm run smoke:academics-core -- --school <schoolId> [--year <academicYearId>] \
  *     [--calendar-month <YYYY-MM>] [--from <YYYY-MM-DD> --to <YYYY-MM-DD>] [--report <path outside the repo>] \
  *     [--include messaging]
+ * `--calendar-month` is a month of the school's own calendar (a BS month such
+ * as 2083-08 on a Bikram Sambat school). Without it, and with `--year`, the
+ * month holding today is derived from the calendar system the school-calendar
+ * route reports.
  * Exit 1 when any probe that ran did not answer 2xx.
  */
 import { writeFileSync } from 'fs';
+import { calendarMonthOf } from './lib/academics-contracts';
 
 export type Arg = 'school' | 'year' | 'calendarMonth' | 'from' | 'to';
 
@@ -140,6 +145,26 @@ const FORBIDDEN: Array<[string, RegExp]> = [
   ['a URL', /https?:\/\//i],
 ];
 
+/**
+ * The school-calendar month holding `date` in `--year`, from the calendar
+ * system and bounds the school-calendar route reports; a date outside the
+ * year falls back to its nearest end, so a past or future `--year` still gets
+ * one of its own months. Undefined if it cannot be read.
+ */
+export async function derivedCalendarMonth(fetchImpl: Fetch, base: string, token: string, args: { school?: string; year?: string }, date: string): Promise<string | undefined> {
+  if (!args.school || !args.year) return undefined;
+  const qs = new URLSearchParams({ schoolId: args.school, academicYearId: args.year });
+  try {
+    const res = await fetchImpl(`${base.replace(/\/$/, '')}/academics/attendance/school-calendar?${qs}`, { method: 'GET', headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } });
+    const body = (await res.json().catch(() => undefined)) as { calendarSystem?: string; startDate?: string; endDate?: string } | undefined;
+    if (res.status !== 200 || !body?.calendarSystem || !body.startDate || !body.endDate) return undefined;
+    const day = date < body.startDate ? body.startDate : date > body.endDate ? body.endDate : date;
+    return calendarMonthOf(day, body.calendarSystem);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Exit 1 when any probe that ran did not answer 2xx; a skipped probe never fails the run. */
 export function failed(results: ProbeResult[]): boolean {
   return results.some((r) => r.status === 'error' || (typeof r.status === 'number' && (r.status < 200 || r.status >= 300)));
@@ -192,7 +217,9 @@ async function main(): Promise<void> {
     console.error('usage: EDFORGE_API_BASE=… EDFORGE_JWT=… npm run smoke:academics-core -- --school <schoolId> [--year …] [--calendar-month …] [--from … --to …] [--report <path>] [--environment non-prod|prod] [--include messaging]');
     process.exit(2);
   }
-  const results = await runProbes(globalThis.fetch as unknown as Fetch, base, token, args, PROBES, Date.now, args.include);
+  const fetchImpl = globalThis.fetch as unknown as Fetch;
+  args.calendarMonth ??= await derivedCalendarMonth(fetchImpl, base, token, args, new Date().toISOString().slice(0, 10));
+  const results = await runProbes(fetchImpl, base, token, args, PROBES, Date.now, args.include);
   const report = renderReport(results, { environment: args.environment ?? 'unnamed', date: new Date().toISOString().slice(0, 10), commit: process.env.GIT_COMMIT?.slice(0, 8) });
   if (args.report) writeFileSync(args.report, report);
   process.stdout.write(report);

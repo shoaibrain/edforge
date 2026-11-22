@@ -28,6 +28,7 @@ import {
 } from './qa-harness';
 import {
   admissionBody,
+  calendarMonthOf,
   courseBody,
   recomputeCoursePerformance,
   sectionBody,
@@ -196,6 +197,18 @@ export async function area(ctx: Ctx, name: string, run: () => Promise<void>): Pr
     console.error(`${name}: ${(err as Error)?.message ?? String(err)}`);
     ctx.r.record('the area ran to the end', 'fail', (err as Error)?.name ?? 'error');
   }
+}
+
+/**
+ * `--calendar-month` (which must be in the school's calendar), else the
+ * school-calendar month holding `date`, from the calendar system the school
+ * calendar route reports. Undefined when neither is available.
+ */
+export async function schoolCalendarMonth(ctx: Ctx, date: string): Promise<string | undefined> {
+  const given = flagOf(ctx.argv, 'calendar-month');
+  if (given) return given;
+  const res = await ctx.api.get<{ calendarSystem?: string }>('/academics/attendance/school-calendar', { schoolId: ctx.schoolId, academicYearId: ctx.yearId, from: date, to: date });
+  return ok(res) && res.body?.calendarSystem ? calendarMonthOf(date, res.body.calendarSystem) : undefined;
 }
 
 /** `--teacher`, else the teacher of record of a classroom the school already has. */

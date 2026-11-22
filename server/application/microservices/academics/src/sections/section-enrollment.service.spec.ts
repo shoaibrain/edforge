@@ -380,6 +380,17 @@ describe('SectionEnrollmentService', () => {
       ).rejects.toThrow(ConflictException);
     });
 
+    it.each(['ConditionalCheckFailed', 'TransactionConflict'])('maps %s at the school-enrollment check to 409 ENROLLMENT_CHANGED', async (code) => {
+      const txErr: any = new Error('transaction cancelled');
+      txErr.name = 'TransactionCanceledException';
+      txErr.CancellationReasons = [{ Code: 'None' }, { Code: 'None' }, { Code: code }];
+      mockDynamoDBClient.transactWrite.mockRejectedValueOnce(txErr);
+
+      await expect(
+        service.enrollStudent('section-001', 'school-001', 'student-001', mockContext),
+      ).rejects.toMatchObject({ status: 409, response: { code: 'ENROLLMENT_CHANGED' } });
+    });
+
     it('allows re-enrollment via the Put condition (attribute_not_exists OR isActive=false)', async () => {
       const result = await service.enrollStudent('section-001', 'school-001', 'student-001', mockContext);
 
