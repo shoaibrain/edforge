@@ -8,6 +8,7 @@ import { checkedExitType, exitTypeEntry } from './exit-reasons';
 
 const MIGRATED = 'uri://ed-fi.org/ExitWithdrawTypeDescriptor#Migrated';
 const TRANSFERRED = 'uri://ed-fi.org/ExitWithdrawTypeDescriptor#TransferredToOtherSchool';
+const TENANT = 'tenant-a';
 
 describe('exitTypeEntry', () => {
   it.each([[MIGRATED, 'Migrated'], ['Migrated', 'Migrated'], ['left country', 'Migrated'], ['Transferred', 'TransferredToOtherSchool'], ['  dropout ', 'DroppedOut']])(
@@ -32,28 +33,28 @@ describe('checkedExitType', () => {
 
   it('off: stores what was given, or the default, as today, with no check', async () => {
     setMode('off');
-    expect(await checkedExitType('r', 'Something odd', 'Transferred')).toBe('Something odd');
-    expect(await checkedExitType('r', undefined, 'Transferred')).toBe('Transferred');
+    expect(await checkedExitType('r', 'Something odd', 'Transferred', TENANT)).toBe('Something odd');
+    expect(await checkedExitType('r', undefined, 'Transferred', TENANT)).toBe('Transferred');
     expect(metric()).toHaveLength(0);
   });
 
   it('warn: stores what was given and counts a value outside the catalog', async () => {
     setMode('warn');
-    expect(await checkedExitType('enrollment.withdraw', 'Something odd', 'x')).toBe('Something odd');
-    expect(await checkedExitType('enrollment.withdraw', 'Migrated', 'x')).toBe('Migrated');
+    expect(await checkedExitType('enrollment.withdraw', 'Something odd', 'x', TENANT)).toBe('Something odd');
+    expect(await checkedExitType('enrollment.withdraw', 'Migrated', 'x', TENANT)).toBe('Migrated');
     expect(metric()).toHaveLength(1);
   });
 
   it('enforce: refuses a value outside the catalog and stores the canonical URI', async () => {
     setMode('enforce');
-    await expect(checkedExitType('enrollment.withdraw', 'Something odd', 'x')).rejects.toMatchObject({ response: { code: 'EXIT_REASON_UNKNOWN', meta: { field: 'exitWithdrawTypeDescriptor' } } });
-    expect(await checkedExitType('enrollment.withdraw', 'Migrated', 'x')).toBe(MIGRATED);
-    expect(await checkedExitType('enrollment.transfer', undefined, 'Transferred')).toBe(TRANSFERRED);
+    await expect(checkedExitType('enrollment.withdraw', 'Something odd', 'x', TENANT)).rejects.toMatchObject({ response: { code: 'EXIT_REASON_UNKNOWN', meta: { field: 'exitWithdrawTypeDescriptor' } } });
+    expect(await checkedExitType('enrollment.withdraw', 'Migrated', 'x', TENANT)).toBe(MIGRATED);
+    expect(await checkedExitType('enrollment.transfer', undefined, 'Transferred', TENANT)).toBe(TRANSFERRED);
   });
 
   it('enforce: the no-show default marker, not in the catalog, is kept rather than refused', async () => {
     setMode('enforce');
-    expect(await checkedExitType('enrollment.noShow', undefined, 'No show')).toBe('No show');
+    expect(await checkedExitType('enrollment.noShow', undefined, 'No show', TENANT)).toBe('No show');
   });
 });
 

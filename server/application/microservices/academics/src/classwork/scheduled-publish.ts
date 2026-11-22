@@ -30,9 +30,10 @@ export async function scheduleChange(
   scheduledAt: string | null | undefined,
   status: ClassworkItemStatus | undefined,
   hadSchedule: boolean,
+  tenantId: string,
   now: Date = new Date(),
 ): Promise<ScheduleChange | undefined> {
-  const on = await academicFlagOn('acadClassworkSchedule');
+  const on = await academicFlagOn('acadClassworkSchedule', tenantId);
   if (scheduledAt === undefined) {
     if (on && status === 'scheduled' && !hadSchedule) {
       throw new BadRequestException({ code: 'CLASSWORK_SCHEDULE_REQUIRED', message: 'A scheduled item needs scheduledAt', meta: { field: 'scheduledAt' } });

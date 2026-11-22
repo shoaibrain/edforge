@@ -74,8 +74,8 @@ export class CoursesService {
   ) {}
 
   /** Credit-type defaulting is ACAD-2.B02 rule 5 behaviour, so it ships with that rule's flag. */
-  private async courseRulesOn(): Promise<boolean> {
-    const mode = await academicFlag('acadCourseRules');
+  private async courseRulesOn(tenantId: string): Promise<boolean> {
+    const mode = await academicFlag('acadCourseRules', tenantId);
     return mode === 'warn' || mode === 'enforce';
   }
 
@@ -94,7 +94,7 @@ export class CoursesService {
 
     const school = await this.courseRules.fetchSchoolOrThrow(dto.schoolId, context);
     const warnings = await this.courseRules.assertValid({ mode: 'create', schoolId: dto.schoolId, draft: dto, school }, context);
-    await this.alignment.checkCopiedCourseStandards(dto.standards, 'courses.create');
+    await this.alignment.checkCopiedCourseStandards(dto.standards, 'courses.create', context.tenantId);
     await this.alignment.check(client, dto.schoolId, dto.learningStandardIds, context, { field: 'learningStandardIds', route: 'courses.create' });
 
     // Validate prerequisites exist if provided
@@ -152,7 +152,7 @@ export class CoursesService {
         objectives: dto.objectives,
         gradeLevels: dto.gradeLevels,
         credits: dto.credits,
-        creditType: dto.creditType ?? ((await this.courseRulesOn()) ? defaultCreditType(dto.courseType) : undefined),
+        creditType: dto.creditType ?? ((await this.courseRulesOn(context.tenantId)) ? defaultCreditType(dto.courseType) : undefined),
         subjectArea: resolvedSubjectArea,
         courseType: dto.courseType,
         requirement: dto.requirement ?? deriveCourseRequirement(dto),
@@ -383,7 +383,7 @@ export class CoursesService {
     }
 
     const warnings = await this.courseRules.assertValid({ mode: 'update', schoolId, draft: dto, existing }, context);
-    await this.alignment.checkCopiedCourseStandards(dto.standards, 'courses.update');
+    await this.alignment.checkCopiedCourseStandards(dto.standards, 'courses.update', context.tenantId);
     await this.alignment.check(client, schoolId, dto.learningStandardIds, context, { field: 'learningStandardIds', route: 'courses.update' }, existing.learningStandardIds);
 
     if (dto.prerequisites?.length) {
@@ -396,7 +396,7 @@ export class CoursesService {
     const patch: UpdateCourseDto =
       dto.courseType && dto.creditType === undefined && existing.creditType &&
       !allowedCreditTypes(dto.courseType).includes(existing.creditType) &&
-      (await this.courseRulesOn())
+      (await this.courseRulesOn(context.tenantId))
         ? { ...dto, creditType: defaultCreditType(dto.courseType) }
         : dto;
 
@@ -488,7 +488,7 @@ export class CoursesService {
 
     const archiving = dto.archived !== undefined && dto.archived !== (existing.archived === true);
     if (archiving) {
-      await this.assertArchiveEnabled(courseId);
+      await this.assertArchiveEnabled(courseId, context.tenantId);
       if (dto.archived) await this.assertNoActiveSections(context, schoolId, courseId);
       updateParts.push('archived = :archived', 'archivedAt = :archivedAt', 'archivedBy = :archivedBy');
       expressionValues[':archived'] = dto.archived;
@@ -611,8 +611,8 @@ export class CoursesService {
    * separate state from inactive and test records. Until the decision is
    * signed and `acadCourseArchive` is on, no course can change it.
    */
-  private async assertArchiveEnabled(courseId: string): Promise<void> {
-    if (await academicFlagOn('acadCourseArchive')) return;
+  private async assertArchiveEnabled(courseId: string, tenantId: string): Promise<void> {
+    if (await academicFlagOn('acadCourseArchive', tenantId)) return;
     this.logger.warn(`updateCourse: archive change refused, acadCourseArchive off, courseId=${courseId}`);
     throw new BadRequestException({
       code: 'COURSE_ARCHIVE_NOT_ENABLED',

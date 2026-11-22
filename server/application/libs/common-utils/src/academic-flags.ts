@@ -1,5 +1,5 @@
 import { Logger } from '@nestjs/common';
-import { flag } from './runtime-flags';
+import { runtimeFlags } from './runtime-flags';
 
 /**
  * Every Academics Core flag and the service whose SSM parameter carries it.
@@ -59,12 +59,31 @@ export function normaliseAcademicFlagMode(key: string, raw: string | undefined):
   return 'off';
 }
 
-/** The flag's mode, with `on` read as `enforce`. */
-export async function academicFlag(key: AcademicFlag): Promise<AcademicFlagMode> {
-  return normaliseAcademicFlagMode(key, await flag(ACADEMIC_FLAGS[key], key));
+/** The SSM key that overrides `key` for one tenant, in the same service parameter. */
+export function tenantFlagKey(key: AcademicFlag, tenantId: string): string {
+  return `${key}@tenant:${tenantId}`;
 }
 
-/** Whether the flag is at its full behaviour (`on` or `enforce`). */
-export async function academicFlagOn(key: AcademicFlag): Promise<boolean> {
-  return (await academicFlag(key)) === 'enforce';
+/**
+ * The flag's mode for the tenant, with `on` read as `enforce`. A tenant key
+ * wins over the global key, so the runbook can switch a flag on for the test
+ * tenant first. Both are read from one snapshot: `flag()` answers `off` for a
+ * missing key, which would hide a global `on`. Pass the tenant from the
+ * verified token or the job item, never the `x-tenant-id` header; `''` reads
+ * the global value only.
+ */
+export async function academicFlag(key: AcademicFlag, tenantId: string): Promise<AcademicFlagMode> {
+  const flags = await runtimeFlags().forService(ACADEMIC_FLAGS[key]);
+  if (tenantId) {
+    const tenantKey = tenantFlagKey(key, tenantId);
+    const tenantValue = flags[tenantKey];
+    if (typeof tenantValue === 'string' && tenantValue) return normaliseAcademicFlagMode(tenantKey, tenantValue);
+  }
+  const value = flags[key];
+  return normaliseAcademicFlagMode(key, typeof value === 'string' ? value : undefined);
+}
+
+/** Whether the flag is at its full behaviour (`on` or `enforce`) for the tenant. */
+export async function academicFlagOn(key: AcademicFlag, tenantId: string): Promise<boolean> {
+  return (await academicFlag(key, tenantId)) === 'enforce';
 }

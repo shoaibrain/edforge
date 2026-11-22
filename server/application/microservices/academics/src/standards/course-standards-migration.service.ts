@@ -33,7 +33,7 @@ export class CourseStandardsMigrationService {
   ) {}
 
   async migrate(schoolId: string, dryRun: boolean, context: RequestContext, detail = false): Promise<CourseStandardsMigrationResponseDto> {
-    if (!dryRun) await assertStandardsOn();
+    if (!dryRun) await assertStandardsOn(context.tenantId);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const courses = (await queryEveryPage<Course>(async (startKey, pageSize) => {
       const r = await this.dynamoDBClient.query<Course>(client, context.tenantId, `COURSE#${schoolId}#`, undefined, undefined, undefined, pageSize, startKey);

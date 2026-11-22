@@ -664,7 +664,7 @@ export class SectionAttendanceService {
     await assertSectionOpen(this.dynamoDBClient, context, schoolId, sectionId, 'sectionAttendance.clear');
 
     const table = this.dynamoDBClient.getTableName();
-    const lock = await sectionLockEnforced();
+    const lock = await sectionLockEnforced(context.tenantId);
     const items = [
       {
         Delete: {

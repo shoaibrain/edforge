@@ -33,7 +33,7 @@ export async function transferCertificateWrite(
   now: string,
 ): Promise<TransferCertificateWrite | undefined> {
   if (!tc) return undefined;
-  if (!(await academicFlagOn('acadTransferCertificate'))) {
+  if (!(await academicFlagOn('acadTransferCertificate', tenantId))) {
     throw new ConflictException({ code: 'TRANSFER_CERTIFICATE_DISABLED', message: 'Transfer certificates are not turned on for this tenant', meta: { flag: 'acadTransferCertificate' } });
   }
   return {

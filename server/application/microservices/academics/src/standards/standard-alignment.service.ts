@@ -44,7 +44,7 @@ export class StandardAlignmentService {
   ): Promise<void> {
     if (!ids?.length) return;
     if (stored?.length && sameIds(ids, stored)) return;
-    await assertStandardsOn();
+    await assertStandardsOn(context.tenantId);
     const { missing } = await resolveLearningStandards(this.dynamoDBClient, client, schoolId, ids, context);
     if (!missing.length) return;
     this.logger.warn(`unknown learning standards route=${at.route} field=${at.field} count=${missing.length}`);
@@ -52,9 +52,9 @@ export class StandardAlignmentService {
   }
 
   /** Copied `course.standards[]` labels, staged by `acadStandardIds`: warn logs, enforce refuses. */
-  async checkCopiedCourseStandards(standards: unknown[] | undefined, route: string): Promise<void> {
+  async checkCopiedCourseStandards(standards: unknown[] | undefined, route: string, tenantId: string): Promise<void> {
     if (!standards?.length) return;
-    const mode = await academicFlag('acadStandardIds');
+    const mode = await academicFlag('acadStandardIds', tenantId);
     if (mode !== 'warn' && mode !== 'enforce') return;
     this.logger.warn(`copied course standards route=${route} mode=${mode} count=${standards.length}`);
     if (flaggedRefusal(mode, 'AcadCourseStandardsCopied', { service: 'academics', route })) {

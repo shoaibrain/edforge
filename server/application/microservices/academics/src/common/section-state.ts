@@ -36,8 +36,8 @@ export const SECTION_OPEN = {
   values: { ':sectionClosed': 'closed' },
 } as const;
 
-export async function sectionLockEnforced(): Promise<boolean> {
-  return (await academicFlag('acadSectionClosedLock')) === 'enforce';
+export async function sectionLockEnforced(tenantId: string): Promise<boolean> {
+  return (await academicFlag('acadSectionClosedLock', tenantId)) === 'enforce';
 }
 
 export function sectionClosedException(issue: SectionLockIssue): ConflictException {
@@ -56,7 +56,7 @@ export async function assertSectionOpen(
   route: string,
   section?: CourseSection | null,
 ): Promise<void> {
-  const mode = await academicFlag('acadSectionClosedLock');
+  const mode = await academicFlag('acadSectionClosedLock', context.tenantId);
   if (mode !== 'warn' && mode !== 'enforce') return;
   let row = section;
   if (row === undefined) {
@@ -87,8 +87,8 @@ export function courseWriteBlock(course: Pick<Course, 'courseId' | 'archived'>):
   return { code: 'COURSE_ARCHIVED', message: 'This course is archived; it takes no new classrooms or offerings.', meta: { courseId: course.courseId } };
 }
 
-async function lockMode(): Promise<string | undefined> {
-  const mode = await academicFlag('acadTermCourseLock');
+async function lockMode(tenantId: string): Promise<string | undefined> {
+  const mode = await academicFlag('acadTermCourseLock', tenantId);
   return mode === 'warn' || mode === 'enforce' ? mode : undefined;
 }
 
@@ -98,8 +98,8 @@ function refuse(mode: string, route: string, issue: CourseLockIssue | TermLockIs
 }
 
 /** Refuses a new classroom or offering of an archived course (under enforce). */
-export async function assertCourseOpen(course: Pick<Course, 'courseId' | 'archived'>, route: string): Promise<void> {
-  const mode = await lockMode();
+export async function assertCourseOpen(course: Pick<Course, 'courseId' | 'archived'>, route: string, tenantId: string): Promise<void> {
+  const mode = await lockMode(tenantId);
   const block = mode ? courseWriteBlock(course) : undefined;
   if (mode && block) refuse(mode, route, block);
 }
@@ -139,7 +139,7 @@ export async function assertTermOpen(
   termId: string,
   route: string,
 ): Promise<void> {
-  const mode = await lockMode();
+  const mode = await lockMode(context.tenantId);
   if (!mode || !(await termFinalized(db, context, schoolId, sectionId, courseId, termId))) return;
   refuse(mode, route, {
     code: 'TERM_FINALIZED',
@@ -160,7 +160,7 @@ export async function assertSectionTermOpen(
   sectionId: string,
   route: string,
 ): Promise<void> {
-  if (!(await lockMode())) return;
+  if (!(await lockMode(context.tenantId))) return;
   const client = await db.getClient(context.tenantId, context.jwtToken);
   const section = await db.getItem<CourseSection>(client, context.tenantId, EntityKeyBuilder.section(schoolId, sectionId));
   if (!section?.termId || !section.courseId) return;

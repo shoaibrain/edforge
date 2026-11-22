@@ -68,8 +68,9 @@ async function checkBandOverlap(
   next: readonly string[],
   confirmed: boolean,
   log: (message: string) => void,
+  tenantId: string,
 ): Promise<void> {
-  const mode = await academicFlag('acadGradeBandOverlap');
+  const mode = await academicFlag('acadGradeBandOverlap', tenantId);
   if ((mode !== 'warn' && mode !== 'enforce') || confirmed) return;
   const had = new Set(reportingBandOverlaps(previous).flatMap((o) => o.labels.map((l) => `${o.band}:${l}`)));
   const overlaps = reportingBandOverlaps(next);
@@ -832,6 +833,7 @@ export class SchoolsService {
         updateDto.enabledGradeLevels,
         false,
         (m) => this.logger.warn(`updateSchool: ${m} schoolId=${schoolId}`),
+        context.tenantId,
       );
     }
 
@@ -970,6 +972,7 @@ export class SchoolsService {
       updateDto.enabledGradeLevels,
       updateDto.confirmBandOverlap === true,
       (m) => this.logger.warn(`updateGradeLevels: ${m} schoolId=${schoolId}`),
+      context.tenantId,
     );
 
     const previousSet = new Set(previousEnabled);

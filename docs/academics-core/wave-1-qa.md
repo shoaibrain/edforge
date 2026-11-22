@@ -1,4 +1,4 @@
-# ACADEMICS_CORE_WAVE_1: production QA runbook (Phase A, flags off)
+# ACADEMICS_CORE_WAVE_1: production QA runbook (Phase A flags off, Phase B test tenant first)
 
 How to run the QA scripts of the #1523 QA plan on the **internal test tenant**, with every `acad*` flag off. Run them on the non-production environment first, then on production after the human gate.
 
@@ -136,10 +136,25 @@ An apply adds `"apply": true, "confirm": true`, plus the chosen items where the 
 
 ## What the scripts cannot cover
 
-- **Anything that needs a flag on.** The flags are global, so `on` cannot be tried on the test tenant alone (QA plan Phase B).
+- **Anything that needs a flag on.** That is Phase B, below: a per-tenant key switches the flag on for the test tenant alone.
 - **A merged student**, unless one is given: a merge needs `acadStudentMerge`.
 - **The card letter for more than 100%:** a score above `maxMarks` cannot be entered.
 - **The STUDENT version bump on an exit:** no response carries it.
 - **A deterministic 409** on concurrent exits: the second call often arrives after the first has committed, and then gives 400.
 - **Pilot data:** the scripts write, so they never run on the pilot. A7 (read-only) uses `smoke:academics-core`.
 - **The role matrix beyond a 403** (A5), because it needs the persona tokens.
+
+## Phase B: one sprint's flags on, test tenant first
+
+Phase B uses the per-tenant override described in [wave-1-flags.md](wave-1-flags.md#per-tenant-override): key format, the 60 s cache, compact JSON, and the no-opt-out, rollback and removal rules. It starts only after the code that honours tenant keys is deployed. Take one sprint at a time, in the order of the flag table, and for each flag of the sprint:
+
+1. **Tenant `on` on the test tenant.** Add `<flag>@tenant:<test-tenant-id>: on` to the flag's parameter (`identity` for `acadGradeBandOverlap`), and wait 60 s.
+   - On the first key ever written, confirm the code is live and the id is right: see "Writing a key". After that, confirm one visible behaviour of the sprint's flag on the test tenant.
+   - Run the sprint's e2e and QA scripts on the test tenant, with the same rules as Phase A (test tenant only, nothing identifying committed).
+   - If a check fails, remove the tenant key and stop. Check the "Off after on safe?" column first; for a flag marked **No**, undo the QA data that depends on it while the key is still on (for `acadCourseArchive`, unarchive the QA courses).
+2. **Global `warn`** for at least 1 school day, with the tenant key still `on`. Watch the flag's metric and logs. For a feature switch (no warn column), `warn` is the same as `off` and produces no signal; it is still a harmless step.
+3. **Global `on`.** Honour the holds in wave-1-flags.md (A: `acadExitReasonCatalog` stays at `warn`; B: `acadTestRecords` stays `off`) until their condition is met.
+4. **Remove the tenant key.** With the global value now `on`, this changes nothing for the test tenant.
+   - **Exception: the two held flags.** `acadExitReasonCatalog` (global at most `warn`) and `acadTestRecords` (global `off`) do not reach a global `on` in this wave. Removing their tenant key returns the test tenant to the lower global value. Both are safe to turn off after on (see the flag table), so the removal is safe, but it is a real change for the test tenant.
+
+Never leave a tenant key at `off` or `warn` under a higher global value, and remove every tenant key before any rollback to older code. The evidence for a step names the flag, the step and the result, never the tenant id.

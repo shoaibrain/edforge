@@ -11,7 +11,46 @@ Taken from the cross-cutting review's flag-safety table and corrected for the fi
   - The runbook step "warn → on" is therefore correct for every flag.
 - Any other value reads as `off`, and the service logs one warning per key and value. For example, `ON` or `true` read as `off`.
 - Platform Core flags are not affected. `flag()` and `flaggedRefusal` are unchanged.
+- A flag can be switched on for one tenant first: see [Per-tenant override](#per-tenant-override).
 - For a feature switch (the flags with "—" in the warn column), `warn` behaves exactly like `off`. Flipping to warn is harmless, but it produces no signal.
+
+## Per-tenant override
+
+Any flag in the table can be set for one tenant before it is set for all of them, so `on` can be tried on the internal test tenant first. Platform Core flags have no override.
+
+### Key format and precedence
+
+- The override is an extra key in the **same** SSM parameter as the flag: `<flag>@tenant:<tenantId>`. For `acadGradeBandOverlap` it goes in `/edforge/core-flags/identity`; for every other flag, in `/edforge/core-flags/academics`. A tenant key in the wrong parameter has no effect.
+- The tenant key wins over the global key. Without a tenant key (or with an empty one), the tenant reads the global key, and without that, `off`, as today.
+- Tenant values read like global values: `on` and `enforce` give the full behaviour, `warn` counts, and anything else reads `off` with one log line naming the tenant-qualified key. An unknown tenant value does **not** fall back to the global value.
+- The tenant is the one in the caller's verified token, or the job's own tenant for queued work. The `x-tenant-id` header never selects an override.
+- The id must match exactly (case and spaces included). A typo is silently ignored and the tenant reads the global value, so always confirm one visible behaviour after writing a key (see below).
+
+### Writing a key
+
+The parameter is one JSON map, so every flip reads the whole map, changes it, and writes it back. Write it as compact JSON (`jq -c`): a Standard-tier parameter holds at most 4 KB, and tenant keys are meant to be short-lived. Keep tenant ids out of commits, PRs, issues and deploy evidence.
+
+```bash
+set -euo pipefail
+umask 077
+WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
+aws ssm get-parameter --name /edforge/core-flags/academics --query Parameter.Value --output text > "$WORK/before.json"
+jq -c '. + {"acadRollNumbers@tenant:<test-tenant-id>": "on"}' "$WORK/before.json" > "$WORK/after.json"
+test "$(wc -c < "$WORK/after.json")" -lt 4096
+aws ssm put-parameter --name /edforge/core-flags/academics --type String --overwrite --value "$(cat "$WORK/after.json")"
+aws ssm get-parameter --name /edforge/core-flags/academics --query Parameter.Value --output text | jq -e '."acadRollNumbers@tenant:<test-tenant-id>" == "on"' > /dev/null
+# The map after the write, for example: {"acadStrictDtos":"off","acadRollNumbers":"off","acadRollNumbers@tenant:<test-tenant-id>":"on"}
+```
+
+- Each function instance caches the map for 60 s, so a write, a change or a removal takes up to 60 s. Wait at least 60 s before checking.
+- **Write no tenant key until the deployed code is shown to honour them.** The first key is a feature switch on the test tenant, for example `acadRollNumbers`: once `PUT /academics/sections/{id}/roll-numbers` stops returning 409 `ROLL_NUMBERS_DISABLED` for the test tenant, the code is live and the id is right. If it still returns 409 after 60 s, remove the key and stop.
+
+### Rules
+
+- **No opt-outs.** A tenant key is only ever used to switch a flag on early for the test tenant. Never set a global `on` (or `warn`) with a tenant `off`: code older than this override ignores tenant keys, so a rollback would silently switch the flag on for that tenant.
+- **Rollback.** Before redeploying code older than this override (for example the Wave 1 release `250e8d86`), remove every tenant key. Removing one is an off-after-on change for that tenant, so check the next rule first.
+- **Removing a key** returns the tenant to the global value. When the global value is lower than the tenant's, this is an off-after-on change and follows the "Off after on safe?" column. For example, removing a tenant `on` for `acadCourseArchive` while the global value is `off` is **not** safe: the test tenant's archived courses stay archived and cannot be unarchived. The normal order is to promote the global value first, so that removing the key changes nothing.
+- The holds below (A and B) govern the global value. A tenant key for the test tenant is allowed; its effect on the test tenant's own analytics output is expected.
 
 ## The table
 

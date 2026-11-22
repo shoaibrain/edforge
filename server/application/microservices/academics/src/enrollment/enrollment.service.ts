@@ -1022,7 +1022,7 @@ export class EnrollmentService {
       );
     }
 
-    const exitType = await checkedExitType('enrollment.withdraw', withdrawDto.exitWithdrawTypeDescriptor, withdrawDto.exitWithdrawTypeDescriptor);
+    const exitType = await checkedExitType('enrollment.withdraw', withdrawDto.exitWithdrawTypeDescriptor, withdrawDto.exitWithdrawTypeDescriptor, context.tenantId);
     const table = this.dynamoDBClient.getTableName();
     const tc = await transferCertificateWrite(table, context.tenantId, schoolId, studentId, withdrawDto.transferCertificate, now);
     // ACAD-5.B11 (ADR-07) — the association's exit, the student's status and
@@ -1203,7 +1203,7 @@ export class EnrollmentService {
     const accessMoves = (await flag('academics', 'guardianAccessLifecycle')) === 'on'
       ? await this.transferAccessMoves(client, context.tenantId, student, schoolId, transferData.toSchoolId)
       : [];
-    const exitType = await checkedExitType('enrollment.transfer', transferDto.exitWithdrawTypeDescriptor, 'Transferred');
+    const exitType = await checkedExitType('enrollment.transfer', transferDto.exitWithdrawTypeDescriptor, 'Transferred', context.tenantId);
     const tc = await transferCertificateWrite(table, context.tenantId, schoolId, studentId, transferDto.transferCertificate, now);
     const tcIndex = 3 + accessMoves.length;
     try {
@@ -1514,7 +1514,7 @@ export class EnrollmentService {
 
     const now = new Date().toISOString();
     const today = now.split('T')[0];
-    const exitType = await checkedExitType('enrollment.noShow', body.exitWithdrawTypeDescriptor, 'No show');
+    const exitType = await checkedExitType('enrollment.noShow', body.exitWithdrawTypeDescriptor, 'No show', context.tenantId);
     const notes = body.notes?.trim() ? `Marked as no-show — student never attended. ${body.notes.trim()}` : 'Marked as no-show — student never attended';
 
     try {
