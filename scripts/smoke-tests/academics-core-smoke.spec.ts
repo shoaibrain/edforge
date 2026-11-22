@@ -88,16 +88,22 @@ describe('academics core smoke (ACAD-10.B04)', () => {
     expect(countOf({ total: 3 })).toBeUndefined();
   });
 
-  it('without --calendar-month, the month holding the date in the school\'s calendar system', async () => {
+  it('without --calendar-month, the month holding the date in the school\'s calendar system, inside --year', async () => {
     const asked: string[] = [];
-    const answer = (calendarSystem: string, status = 200) => async (url: string) => {
+    const answer = (calendarSystem: string, status = 200, bounds = { startDate: '2026-04-14', endDate: '2027-04-13' }) => async (url: string) => {
       asked.push(url);
-      return { status, json: async () => ({ calendarSystem }) };
+      return { status, json: async () => ({ calendarSystem, ...bounds }) };
     };
     expect(await derivedCalendarMonth(answer('bikram_sambat'), 'https://api.example.test/', 'tok', { school: SCHOOL, year: YEAR }, '2026-11-22')).toBe('2083-08');
-    expect(asked[0]).toBe(`https://api.example.test/academics/attendance/school-calendar?schoolId=${SCHOOL}&academicYearId=${YEAR}&from=2026-11-22&to=2026-11-22`);
+    expect(asked[0]).toBe(`https://api.example.test/academics/attendance/school-calendar?schoolId=${SCHOOL}&academicYearId=${YEAR}`);
     expect(await derivedCalendarMonth(answer('gregorian'), 'https://api.example.test', 'tok', { school: SCHOOL, year: YEAR }, '2026-11-22')).toBe('2026-11');
     expect(await derivedCalendarMonth(answer('bikram_sambat', 403), 'https://api.example.test', 'tok', { school: SCHOOL, year: YEAR }, '2026-11-22')).toBeUndefined();
     expect(await derivedCalendarMonth(answer('bikram_sambat'), 'https://api.example.test', 'tok', { school: SCHOOL }, '2026-11-22')).toBeUndefined();
+  });
+
+  it('a past or future --year derives one of its own months, not today\'s', async () => {
+    const year = (startDate: string, endDate: string) => async () => ({ status: 200, json: async () => ({ calendarSystem: 'gregorian', startDate, endDate }) });
+    expect(await derivedCalendarMonth(year('2025-04-14', '2026-04-13'), 'https://api.example.test', 'tok', { school: SCHOOL, year: YEAR }, '2026-11-22')).toBe('2026-04');
+    expect(await derivedCalendarMonth(year('2027-04-14', '2028-04-12'), 'https://api.example.test', 'tok', { school: SCHOOL, year: YEAR }, '2026-11-22')).toBe('2027-04');
   });
 });

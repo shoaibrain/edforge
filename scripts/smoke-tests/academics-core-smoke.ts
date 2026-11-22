@@ -145,14 +145,21 @@ const FORBIDDEN: Array<[string, RegExp]> = [
   ['a URL', /https?:\/\//i],
 ];
 
-/** The school-calendar month holding `date`, from the calendar system the school-calendar route reports; undefined if it cannot be read. */
+/**
+ * The school-calendar month holding `date` in `--year`, from the calendar
+ * system and bounds the school-calendar route reports; a date outside the
+ * year falls back to its nearest end, so a past or future `--year` still gets
+ * one of its own months. Undefined if it cannot be read.
+ */
 export async function derivedCalendarMonth(fetchImpl: Fetch, base: string, token: string, args: { school?: string; year?: string }, date: string): Promise<string | undefined> {
   if (!args.school || !args.year) return undefined;
-  const qs = new URLSearchParams({ schoolId: args.school, academicYearId: args.year, from: date, to: date });
+  const qs = new URLSearchParams({ schoolId: args.school, academicYearId: args.year });
   try {
     const res = await fetchImpl(`${base.replace(/\/$/, '')}/academics/attendance/school-calendar?${qs}`, { method: 'GET', headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } });
-    const body = (await res.json().catch(() => undefined)) as { calendarSystem?: string } | undefined;
-    return res.status === 200 && body?.calendarSystem ? calendarMonthOf(date, body.calendarSystem) : undefined;
+    const body = (await res.json().catch(() => undefined)) as { calendarSystem?: string; startDate?: string; endDate?: string } | undefined;
+    if (res.status !== 200 || !body?.calendarSystem || !body.startDate || !body.endDate) return undefined;
+    const day = date < body.startDate ? body.startDate : date > body.endDate ? body.endDate : date;
+    return calendarMonthOf(day, body.calendarSystem);
   } catch {
     return undefined;
   }
