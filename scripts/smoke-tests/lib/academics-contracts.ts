@@ -16,13 +16,16 @@ import {
   bulkFinalizeParamsSchema,
   bulkRecordGradeSchema,
   bulkUnfinalizeParamsSchema,
+  bulkAttendanceResponseSchema,
   changeGlobalRoleSchema,
   closeSectionSchema,
   createAcademicYearSchema,
   createBellScheduleSchema,
   createCalendarSchema,
+  createClassPeriodSchema,
   createCourseSchema,
   createEducationServiceCenterSchema,
+  createEnrollmentSchema,
   createExamCourseSchema,
   createExamSchema,
   createGradingPeriodSchema,
@@ -33,7 +36,9 @@ import {
   createSiblingDismissalSchema,
   createStaffSchema,
   createStateEducationAgencySchema,
+  createStudentSchema,
   examStatusTransitionSchema,
+  generateDefaultPeriods,
   gregorianToBs,
   iemisSchoolCodeSchema,
   isPrePrimary,
@@ -50,6 +55,7 @@ import {
   updateAssessmentSchema,
   updateCalendarSchema,
   updateGradingPolicySchema,
+  validateScheduleSlot,
   withdrawStudentSchema,
   type RoundingRule,
 } from '@aibrains/shared-types';
@@ -218,7 +224,10 @@ export function courseBody(
   });
 }
 
-export function sectionBody(a: { courseId: string; schoolId: string; academicYearId: string; teacherId: string; sectionNumber: string; maxEnrollment?: number }) {
+export function sectionBody(a: {
+  courseId: string; schoolId: string; academicYearId: string; teacherId: string; sectionNumber: string; maxEnrollment?: number;
+  courseOfferingId?: string; classPeriodId?: string; locationId?: string;
+}) {
   return createSectionSchema.parse({
     courseId: a.courseId,
     schoolId: a.schoolId,
@@ -226,7 +235,36 @@ export function sectionBody(a: { courseId: string; schoolId: string; academicYea
     sectionNumber: a.sectionNumber,
     primaryTeacherId: a.teacherId,
     maxEnrollment: a.maxEnrollment ?? 40,
+    ...(a.courseOfferingId && { courseOfferingId: a.courseOfferingId }),
+    ...(a.classPeriodId && { classPeriodId: a.classPeriodId }),
+    ...(a.locationId && { locationId: a.locationId }),
   });
+}
+
+/** `POST /academics/students`: the grade is `currentGradeLevel`, one of the school's own codes (pass it through `schoolGrade`). */
+export function studentBody(
+  a: { schoolId: string; grade: string; firstName: string; lastName: string; dateOfBirth: string; gender: z.input<typeof createStudentSchema>['gender'] },
+  extra: Omit<Partial<z.input<typeof createStudentSchema>>, 'schoolId' | 'currentGradeLevel'> = {},
+) {
+  const { schoolId, grade, ...rest } = a;
+  return createStudentSchema.parse({ ...rest, ...extra, schoolId, currentGradeLevel: grade });
+}
+
+/** `POST /academics/enrollments`: a StudentSchoolAssociation whose `enrollmentDate` is its entry date. */
+export function enrollmentBody(
+  a: { studentId: string; schoolId: string; academicYearId: string; grade: string; entryDate: string },
+  extra: Omit<Partial<z.input<typeof createEnrollmentSchema>>, 'studentId' | 'schoolId' | 'academicYearId' | 'gradeLevel' | 'enrollmentDate'> = {},
+) {
+  return createEnrollmentSchema.parse({
+    enrollmentType: 'new', ...extra,
+    studentId: a.studentId, schoolId: a.schoolId, academicYearId: a.academicYearId, gradeLevel: a.grade, enrollmentDate: a.entryDate,
+  });
+}
+
+/** What `POST /academics/attendance/bulk` wrote: rows created plus rows updated (the response has no `recorded`). */
+export function bulkAttendanceWritten(data: unknown): { written: number; errors: number } {
+  const res = bulkAttendanceResponseSchema.parse(data);
+  return { written: res.recordsCreated + res.recordsUpdated, errors: res.errors.length };
 }
 
 export function admissionBody(a: { schoolId: string; grade: string; entryDate: string; runId: string; index: number; requestId: string }) {
@@ -470,6 +508,35 @@ export const bellScheduleBody = (name: string, effectiveDate: string) => createB
   effectiveDate,
   isDefault: false,
   classPeriods: [{ classPeriodName: 'Period 1', periodNumber: 1, startTime: '10:00', endTime: '10:45', durationMinutes: 45 }],
+});
+
+export interface SchoolHours { startTime: string; endTime: string }
+
+/**
+ * `count` class-period slots inside the school's hours (`GET
+ * /schools/:id/configuration`), which a section's class period must fall in
+ * (academics checks it with `validateScheduleSlot`).
+ */
+export function periodSlotsWithin(hours: SchoolHours, count: number, minutes = 45): SchoolHours[] {
+  const slots = generateDefaultPeriods(hours.startTime, hours.endTime, minutes, 5)
+    .filter((p) => p.type === 'class')
+    .slice(0, count)
+    .map(({ startTime, endTime }) => ({ startTime, endTime }));
+  if (slots.length < count) throw new Error(`The school's hours ${hours.startTime}-${hours.endTime} hold fewer than ${count} periods of ${minutes} minutes`);
+  return slots;
+}
+
+export function withinSchoolHours(slot: SchoolHours, hours: SchoolHours): boolean {
+  return validateScheduleSlot({ ...slot, dayOfWeek: 1, schoolConfig: { ...hours, schoolDays: [1], periodDuration: 45 } }) === null;
+}
+
+export const classPeriodBody = (a: { name: string; sortOrder: number; slot: SchoolHours }) => createClassPeriodSchema.parse({
+  classPeriodName: a.name.slice(0, 60),
+  startTime: a.slot.startTime,
+  endTime: a.slot.endTime,
+  sortOrder: a.sortOrder,
+  periodType: 'instructional',
+  isAcademic: true,
 });
 
 /**
