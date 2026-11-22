@@ -20,7 +20,7 @@
 import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
-import { emisSchoolCodeFor } from './lib/academics-contracts';
+import { courseBody, emisSchoolCodeFor, staffBody } from './lib/academics-contracts';
 
 // ============================================
 // CONFIGURATION - Edit these values
@@ -348,27 +348,25 @@ class SP1SmokeTestRunner {
     }
 
     // 0.3 Create staff member (teacher)
-    const res3 = await this.client.post<StaffResponse>('/staff', {
+    const res3 = await this.client.post<StaffResponse>('/staff', staffBody({
+      schoolId: this.ctx.schoolId,
       staffUniqueId: generateStaffUniqueId(),
       firstName: 'SP1',
       lastSurname: 'Teacher',
       email: generateEmail('sp1-teacher'),
-      employmentStatus: 'active',
-      schoolAssignments: [{ schoolId: this.ctx.schoolId, isPrimary: true, role: 'Teacher' }],
-    });
+    }));
     if (this.assertStatus(res3, [200, 201], '0.3 Create staff (teacher)') && res3.data) {
       this.ctx.staffId = res3.data.staffId;
     }
 
     // 0.4 Create second staff member
-    const res4 = await this.client.post<StaffResponse>('/staff', {
+    const res4 = await this.client.post<StaffResponse>('/staff', staffBody({
+      schoolId: this.ctx.schoolId,
       staffUniqueId: generateStaffUniqueId(),
       firstName: 'SP1',
       lastSurname: 'Teacher2',
       email: generateEmail('sp1-teacher2'),
-      employmentStatus: 'active',
-      schoolAssignments: [{ schoolId: this.ctx.schoolId, isPrimary: true, role: 'Teacher' }],
-    });
+    }));
     if (this.assertStatus(res4, [200, 201], '0.4 Create staff (teacher 2)') && res4.data) {
       this.ctx.staffId2 = res4.data.staffId;
     }
@@ -421,17 +419,17 @@ class SP1SmokeTestRunner {
 
     // 1.1 Create course
     const courseCode = generateCourseCode();
-    const res1 = await this.client.post<CourseResponse>('/academics/courses', {
+    const res1 = await this.client.post<CourseResponse>('/academics/courses', courseBody({ schoolId: this.ctx.schoolId, runId: 'A1', grade: '9' }, {
       courseCode,
       courseName: 'Algebra I',
       schoolId: this.ctx.schoolId,
       subjectArea: 'mathematics',
-      courseType: 'core',
+      courseType: 'required',
       credits: 1.0,
-      creditType: 'regular',
+      creditType: 'academic',
       gradeLevels: ['9', '10'],
       description: 'Introductory algebra course',
-    });
+    }));
     if (this.assertStatus(res1, [200, 201], '1.1 Create course') && res1.data) {
       this.ctx.courseId = res1.data.courseId;
       this.ctx.courseCode = courseCode;
@@ -439,32 +437,32 @@ class SP1SmokeTestRunner {
 
     // 1.2 Create course - duplicate courseCode
     if (this.ctx.courseCode) {
-      const res2 = await this.client.post<CourseResponse>('/academics/courses', {
+      const res2 = await this.client.post<CourseResponse>('/academics/courses', courseBody({ schoolId: this.ctx.schoolId, runId: 'A1', grade: '9' }, {
         courseCode: this.ctx.courseCode,
         courseName: 'Duplicate Course',
         schoolId: this.ctx.schoolId,
         subjectArea: 'mathematics',
-        courseType: 'core',
+        courseType: 'required',
         credits: 1.0,
-        creditType: 'regular',
+        creditType: 'academic',
         gradeLevels: ['9'],
-      });
+      }));
       this.assertStatus(res2, [400, 409], '1.2 Create course - duplicate code');
     } else {
       this.record('1.2 Create course - duplicate code', 'SKIP', 0, { error: 'No courseCode' });
     }
 
     // 1.3 Create course - invalid schoolId
-    const res3 = await this.client.post<CourseResponse>('/academics/courses', {
+    const res3 = await this.client.post<CourseResponse>('/academics/courses', courseBody({ schoolId: '00000000-0000-0000-0000-000000000000', runId: 'A1', grade: '9' }, {
       courseCode: generateCourseCode(),
       courseName: 'Bad School Course',
       schoolId: '00000000-0000-0000-0000-000000000000',
       subjectArea: 'science',
-      courseType: 'core',
+      courseType: 'required',
       credits: 1.0,
-      creditType: 'regular',
+      creditType: 'academic',
       gradeLevels: ['9'],
-    });
+    }));
     this.assertStatus(res3, [400, 404], '1.3 Create course - invalid schoolId');
 
     // 1.4 Create course - missing required fields
@@ -548,16 +546,16 @@ class SP1SmokeTestRunner {
 
     // 1.14 Create a course to delete
     const deleteCode = generateCourseCode();
-    const res14a = await this.client.post<CourseResponse>('/academics/courses', {
+    const res14a = await this.client.post<CourseResponse>('/academics/courses', courseBody({ schoolId: this.ctx.schoolId, runId: 'A1', grade: '9' }, {
       courseCode: deleteCode,
       courseName: 'Course To Delete',
       schoolId: this.ctx.schoolId,
-      subjectArea: 'elective',
+      subjectArea: 'arts',
       courseType: 'elective',
       credits: 0.5,
-      creditType: 'regular',
+      creditType: 'academic',
       gradeLevels: ['9'],
-    });
+    }));
     if (res14a.status >= 200 && res14a.status < 300 && res14a.data) {
       this.ctx.deletedCourseId = (res14a.data as CourseResponse).courseId;
     }
@@ -592,16 +590,16 @@ class SP1SmokeTestRunner {
 
     // 1.16 Create second course (for sections)
     const courseCode2 = generateCourseCode();
-    const res16 = await this.client.post<CourseResponse>('/academics/courses', {
+    const res16 = await this.client.post<CourseResponse>('/academics/courses', courseBody({ schoolId: this.ctx.schoolId, runId: 'A1', grade: '9' }, {
       courseCode: courseCode2,
       courseName: 'US History',
       schoolId: this.ctx.schoolId,
       subjectArea: 'social_studies',
-      courseType: 'core',
+      courseType: 'required',
       credits: 1.0,
-      creditType: 'regular',
+      creditType: 'academic',
       gradeLevels: ['10', '11'],
-    });
+    }));
     if (this.assertStatus(res16, [200, 201], '1.16 Create second course') && res16.data) {
       this.ctx.courseId2 = res16.data.courseId;
       this.ctx.courseCode2 = courseCode2;
@@ -1051,10 +1049,11 @@ class SP1SmokeTestRunner {
         courseName: 'Extra Fields Course',
         schoolId: this.ctx.schoolId,
         subjectArea: 'science',
-        courseType: 'core',
+        courseType: 'required',
         credits: 1.0,
-        creditType: 'regular',
+        creditType: 'academic',
         gradeLevels: ['9'],
+        typicalDuration: 'year',
         unknownField1: 'should be ignored or rejected',
         unknownField2: 12345,
       });
