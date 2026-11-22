@@ -231,15 +231,27 @@ describe('academic flags: every read passes the verified tenant', () => {
     throw new Error('unbalanced call');
   }
 
+  const NOT_A_FUNCTION = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'await', 'function', 'constructor']);
+  /** The name of the function or method whose body holds `at`. */
+  function enclosing(text: string, at: number): string | undefined {
+    const lines = text.slice(0, at).split('\n');
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const m = lines[i].match(/^\s*(?:export\s+)?(?:(?:private|public|protected|static|readonly)\s+)*(?:async\s+)?(?:function\s+)?([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\(/)
+        ?? lines[i].match(/^\s*(?:export\s+)?(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]*)?=>/);
+      if (m && !NOT_A_FUNCTION.has(m[1])) return m[1];
+    }
+    return undefined;
+  }
+
   function calls(name: string) {
-    const found: Array<{ at: string; args: string[] }> = [];
+    const found: Array<{ at: string; args: string[]; within?: string }> = [];
     for (const { path, text } of files) {
       if (name === 'check' && !path.endsWith('strict-body.ts')) continue;
       for (const m of text.matchAll(new RegExp(`(?<![\\w$])${name}\\(`, 'g'))) {
         const before = text.slice(Math.max(0, m.index! - 16), m.index);
         if (/(?:function|async)\s+$/.test(before)) continue;
         const line = text.slice(0, m.index).split('\n').length;
-        found.push({ at: `${path.slice(MICROSERVICES.length + 1)}:${line}`, args: args(text, m.index! + m[0].length - 1) });
+        found.push({ at: `${path.slice(MICROSERVICES.length + 1)}:${line}`, args: args(text, m.index! + m[0].length - 1), within: enclosing(text, m.index!) });
       }
     }
     return found;
@@ -253,6 +265,14 @@ describe('academic flags: every read passes the verified tenant', () => {
     const found = calls(name);
     expect(found.length).toBeGreaterThan(0);
     expect(found.filter((c) => !VERIFIED.test(c.args[index] ?? '')).map((c) => `${c.at}: ${c.args.join(', ')}`)).toEqual([]);
+  });
+
+  it('a bare tenantId is only forwarded from a helper whose own callers are checked above', () => {
+    const forwarded = Object.entries(TENANT_ARG).flatMap(([name, index]) => calls(name)
+      .filter((c) => c.args[index] === 'tenantId')
+      .filter((c) => !c.within || !(c.within in TENANT_ARG))
+      .map((c) => `${c.at}: ${name}(…) inside ${c.within ?? 'an unknown function'}`));
+    expect(forwarded).toEqual([]);
   });
 
   it('no service reads a tenant id from the request header or the log context next to a flag read', () => {
