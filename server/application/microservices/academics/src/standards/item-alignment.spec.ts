@@ -6,6 +6,7 @@
 import { createClassworkItemSchema, createExamCourseSchema, updateClassworkItemSchema } from '@aibrains/shared-types';
 import { ClassworkService } from '../classwork/classwork.service';
 import { ExamCoursesService } from '../exams/exam-courses.service';
+import { StandardAlignmentService } from './standard-alignment.service';
 
 const SCHOOL = 'aaaaaaaa-0000-4000-8000-000000000001';
 const SECTION = 'aaaaaaaa-0000-4000-8000-000000000002';
@@ -19,6 +20,31 @@ describe('alignment fields', () => {
     expect(updateClassworkItemSchema.safeParse({ learningStandardIds: null }).success).toBe(true);
     expect(createClassworkItemSchema.safeParse({ sectionId: SECTION, schoolId: SCHOOL, type: 'quiz', title: 'x', learningStandardIds: ['SCI.4.1'] }).success).toBe(false);
     expect(createExamCourseSchema.safeParse({ schoolId: SCHOOL, courseId: SECTION, maxMarks: 100, learningStandardIds: [LS] }).success).toBe(true);
+  });
+});
+
+describe('StandardAlignmentService.check with acadStandards off after on (ACAD-REVIEW-92)', () => {
+  const OTHER = 'aaaaaaaa-0000-4000-8000-000000000004';
+  const at = { field: 'learningStandardIds', route: 'courses.update' };
+  const svc = new StandardAlignmentService({} as never);
+  beforeEach(() => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadStandards: 'off' } }); });
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+
+  it('lets the stored ids through unchanged, in any order', async () => {
+    await expect(svc.check({} as never, SCHOOL, [LS], ctx, at, [LS])).resolves.toBeUndefined();
+    await expect(svc.check({} as never, SCHOOL, [OTHER, LS, LS], ctx, at, [LS, OTHER])).resolves.toBeUndefined();
+  });
+
+  it('refuses a new or changed alignment, and any ids on a new item', async () => {
+    for (const stored of [undefined, null, [], [LS]]) {
+      await expect(svc.check({} as never, SCHOOL, [LS, OTHER], ctx, at, stored)).rejects.toMatchObject({ response: { code: 'STANDARDS_DISABLED' } });
+    }
+    await expect(svc.check({} as never, SCHOOL, [OTHER], ctx, at, [LS])).rejects.toMatchObject({ response: { code: 'STANDARDS_DISABLED' } });
+  });
+
+  it('clearing an alignment is allowed', async () => {
+    await expect(svc.check({} as never, SCHOOL, [], ctx, at, [LS])).resolves.toBeUndefined();
+    await expect(svc.check({} as never, SCHOOL, null, ctx, at, [LS])).resolves.toBeUndefined();
   });
 });
 
@@ -75,7 +101,7 @@ describe('ExamCoursesService alignment', () => {
     const check = jest.fn().mockResolvedValue(undefined);
     const svc = new ExamCoursesService(db, { publishExamCourseUpdated: jest.fn().mockResolvedValue(undefined) } as never, { check } as never);
     const res = await svc.updateExamCourse('e', 'ec', { learningStandardIds: [LS] }, ctx);
-    expect(check).toHaveBeenCalledWith({}, SCHOOL, [LS], ctx, { field: 'learningStandardIds', route: 'exam-courses.update' });
+    expect(check).toHaveBeenCalledWith({}, SCHOOL, [LS], ctx, { field: 'learningStandardIds', route: 'exam-courses.update' }, undefined);
     expect(db.updateItem.mock.calls[0][3]).toContain('learningStandardIds = :learningStandardIds');
     expect(res.learningStandardIds).toEqual([LS]);
   });

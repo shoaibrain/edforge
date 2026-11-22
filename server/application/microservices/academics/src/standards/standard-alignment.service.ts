@@ -6,6 +6,12 @@ import type { RequestContext } from '../common/entities';
 import { resolveLearningStandards } from './learning-standards.service';
 import { assertStandardsOn } from './standards-common';
 
+function sameIds(a: string[], b: string[]): boolean {
+  const left = new Set(a);
+  const right = new Set(b);
+  return left.size === right.size && [...left].every((id) => right.has(id));
+}
+
 export interface AlignmentField {
   /** The request field, for the error and the log. */
   field: string;
@@ -23,9 +29,21 @@ export class StandardAlignmentService {
 
   constructor(private readonly dynamoDBClient: DynamoDBClientService) {}
 
-  /** A new alignment field: it needs `acadStandards` on and the school's own ids. */
-  async check(client: DynamoDBDocumentClient, schoolId: string, ids: string[] | null | undefined, context: RequestContext, at: AlignmentField): Promise<void> {
+  /**
+   * A new alignment field: it needs `acadStandards` on and the school's own ids.
+   * Resending the stored ids unchanged is not a new alignment, so a form that
+   * resends the whole object still saves after the flag is turned off again.
+   */
+  async check(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    ids: string[] | null | undefined,
+    context: RequestContext,
+    at: AlignmentField,
+    stored?: string[] | null,
+  ): Promise<void> {
     if (!ids?.length) return;
+    if (stored?.length && sameIds(ids, stored)) return;
     await assertStandardsOn();
     const { missing } = await resolveLearningStandards(this.dynamoDBClient, client, schoolId, ids, context);
     if (!missing.length) return;

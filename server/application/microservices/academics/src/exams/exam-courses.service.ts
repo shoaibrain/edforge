@@ -288,7 +288,7 @@ export class ExamCoursesService {
       ':currentVersion': existing.version,
     };
 
-    await this.alignment.check(client, existing.schoolId, dto.learningStandardIds, context, { field: 'learningStandardIds', route: 'exam-courses.update' });
+    await this.alignment.check(client, existing.schoolId, dto.learningStandardIds, context, { field: 'learningStandardIds', route: 'exam-courses.update' }, existing.learningStandardIds);
     if (dto.learningStandardIds !== undefined) {
       updateParts.push('learningStandardIds = :learningStandardIds');
       expressionValues[':learningStandardIds'] = [...new Set(dto.learningStandardIds)];
