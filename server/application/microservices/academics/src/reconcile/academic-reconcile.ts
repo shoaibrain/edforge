@@ -69,7 +69,19 @@ const PREFIXES: Record<keyof TenantRows, { prefix: string; entityType: string }>
   enrollments: { prefix: 'ENROLLMENT#', entityType: 'ENROLLMENT' },
 };
 
-async function queryPrefix<T>(doc: Pick<DynamoDBDocumentClient, 'send'>, table: string, tenantId: string, prefix: string, entityType: string): Promise<T[]> {
+/** The most rows one tenant may hold in memory across the checks' prefixes; a larger tenant fails alone. */
+export const TENANT_ROW_CAP = 400_000;
+
+export class TenantRowCapError extends Error {
+  constructor(cap: number) {
+    super(`tenant holds more than ${cap} reconcile rows`);
+    this.name = 'TenantRowCapError';
+  }
+}
+
+async function queryPrefix<T>(
+  doc: Pick<DynamoDBDocumentClient, 'send'>, table: string, tenantId: string, prefix: string, entityType: string, budget: { left: number; cap: number },
+): Promise<T[]> {
   const out: T[] = [];
   let startKey: Record<string, unknown> | undefined;
   do {
@@ -80,17 +92,27 @@ async function queryPrefix<T>(doc: Pick<DynamoDBDocumentClient, 'send'>, table: 
       ExpressionAttributeValues: { ':t': tenantId, ':p': prefix, ':type': entityType },
       ExclusiveStartKey: startKey,
     }));
-    out.push(...((page.Items ?? []) as T[]));
+    const items = (page.Items ?? []) as T[];
+    budget.left -= items.length;
+    if (budget.left < 0) throw new TenantRowCapError(budget.cap);
+    out.push(...items);
     startKey = page.LastEvaluatedKey;
   } while (startKey);
   return out;
 }
 
-/** Every row the checks read, by key prefix and every page. */
-export async function loadTenantRows(doc: Pick<DynamoDBDocumentClient, 'send'>, table: string, tenantId: string): Promise<TenantRows> {
-  const entries = await Promise.all((Object.keys(PREFIXES) as Array<keyof TenantRows>).map(async (k) =>
-    [k, await queryPrefix(doc, table, tenantId, PREFIXES[k].prefix, PREFIXES[k].entityType)] as const));
-  return Object.fromEntries(entries) as unknown as TenantRows;
+/**
+ * Every row the checks read, by key prefix and every page, one prefix at a
+ * time and at most `cap` rows in all, so one large tenant cannot exhaust the
+ * function's memory.
+ */
+export async function loadTenantRows(doc: Pick<DynamoDBDocumentClient, 'send'>, table: string, tenantId: string, cap = TENANT_ROW_CAP): Promise<TenantRows> {
+  const budget = { left: cap, cap };
+  const rows: Partial<TenantRows> = {};
+  for (const k of Object.keys(PREFIXES) as Array<keyof TenantRows>) {
+    rows[k] = await queryPrefix(doc, table, tenantId, PREFIXES[k].prefix, PREFIXES[k].entityType, budget) as never;
+  }
+  return rows as TenantRows;
 }
 
 export function reconcileTenant(rows: TenantRows, today: string): ReconcileCounts {

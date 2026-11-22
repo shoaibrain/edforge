@@ -5,6 +5,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
+  ACADEMIC_RECONCILE_FAILED_TENANTS_METRIC,
   ACADEMIC_RECONCILE_INCREASE_METRIC,
   ACADEMIC_RECONCILE_SCHEDULE,
   ACADEMIC_RECONCILE_TIMEZONE,
@@ -57,17 +58,21 @@ describe('AcademicReconcile (ACAD-10.B02)', () => {
     expect(allActions.filter((a: string) => /^(dynamodb:(Put|Update|Delete|BatchWrite|Transact)|sts:)/.test(a))).toEqual([]);
   });
 
-  it('the opt-in alarm fires on any increase of the nightly count', () => {
-    const stack = new cdk.Stack(new cdk.App(), 'A');
-    new AcademicReconcileAlarm(stack, 'Alarm', { tier: 'BASIC' });
-    Template.fromStack(stack).hasResourceProperties('AWS::CloudWatch::Alarm', {
-      AlarmName: 'edforge-academic-reconcile-basic',
-      Namespace: ACADEMICS_NAMESPACE,
-      MetricName: ACADEMIC_RECONCILE_INCREASE_METRIC,
-      Threshold: 0,
-      ComparisonOperator: 'GreaterThanThreshold',
-      TreatMissingData: 'notBreaching',
-    });
+  it('the opt-in alarm fires on an increase, a failed tenant, a function error, or a night with no run', () => {
+    const asset = fs.mkdtempSync(path.join(os.tmpdir(), 'acad-reconcile-alarm-'));
+    fs.writeFileSync(path.join(asset, 'index.js'), 'exports.reconcileHandler = async () => ({});');
+    const stack = new cdk.Stack(new cdk.App(), 'A', { env: { account: '111111111111', region: 'ap-south-1' } });
+    const r = new AcademicReconcile(stack, 'R', { tier: 'BASIC', assetPath: asset, userPool: new cognito.UserPool(stack, 'Pool'), academicsTableArn: TABLE_ARN, academicsTableName: 'edforge-academics-basic' });
+    new AcademicReconcileAlarm(stack, 'Alarm', { tier: 'BASIC', fn: r.service.fn });
+    const alarms = Object.values(Template.fromStack(stack).findResources('AWS::CloudWatch::Alarm')) as any[];
+    expect(alarms).toHaveLength(1);
+    const props = alarms[0].Properties;
+    expect(props).toMatchObject({ AlarmName: 'edforge-academic-reconcile-basic', Threshold: 0, ComparisonOperator: 'GreaterThanThreshold', TreatMissingData: 'breaching' });
+    const byId = Object.fromEntries(props.Metrics.map((m: any) => [m.Id, m]));
+    expect(props.Metrics.find((m: any) => m.Expression).Expression).toBe('MAX([FILL(increased, 1), FILL(failed, 0), FILL(errors, 0)])');
+    expect(byId.increased.MetricStat.Metric).toMatchObject({ Namespace: ACADEMICS_NAMESPACE, MetricName: ACADEMIC_RECONCILE_INCREASE_METRIC });
+    expect(byId.failed.MetricStat.Metric).toMatchObject({ Namespace: ACADEMICS_NAMESPACE, MetricName: ACADEMIC_RECONCILE_FAILED_TENANTS_METRIC });
+    expect(byId.errors.MetricStat.Metric).toMatchObject({ Namespace: 'AWS/Lambda', MetricName: 'Errors' });
   });
 
   it('the tenant stack creates it once, and the alarm only behind CDK_PARAM_ACAD_RECONCILE_ALARM', () => {
@@ -80,5 +85,6 @@ describe('AcademicReconcile (ACAD-10.B02)', () => {
     const handler = fs.readFileSync(path.join(__dirname, '../../application/microservices/academics/src/reconcile/reconcile-handler.ts'), 'utf8');
     expect(handler).toContain(`NAMESPACE = '${ACADEMICS_NAMESPACE}'`);
     expect(handler).toContain(`INCREASED_METRIC = '${ACADEMIC_RECONCILE_INCREASE_METRIC}'`);
+    expect(handler).toContain(`FAILED_TENANTS_METRIC = '${ACADEMIC_RECONCILE_FAILED_TENANTS_METRIC}'`);
   });
 });
