@@ -104,13 +104,13 @@ async function roster(ctx: Ctx, f: Fixture): Promise<void> {
   await expectOtherSchoolRefused(ctx, 'POST /academics/sections/{id}/students/batch', (other) => api.post(path, batchEnrollBody(ids.slice(0, 1)), { schoolId: other }));
 
   const batch = await api.post<{ results: Array<{ status: string; code?: string }> }>(path, batchEnrollBody(ids), { schoolId });
-  const enrolled = batch.body?.results.filter((x) => x.status === 'enrolled').length ?? 0;
+  const enrolled = batch.body?.results?.filter((x) => x.status === 'enrolled').length ?? 0;
   r.expect(`POST /academics/sections/{id}/students/batch enrolls ${BATCH}`, batch.status === 200 && enrolled === ids.length, `${statusText(batch)}, enrolled ${enrolled}`);
   const here = await rosterIds(ctx, f.a);
   r.expect('read-back: GET /academics/sections/{id}/students', here?.length === ids.length, `rows ${here?.length ?? 'unreadable'}`);
   r.skip('audit row SECTION_STUDENT_ENROLLED', 'written only with acadAuditCoverage on (flags off)');
   const replay = await api.post<{ results: Array<{ status: string; code?: string }> }>(path, batchEnrollBody(ids), { schoolId });
-  const already = replay.body?.results.filter((x) => x.code === 'SECTION_STUDENT_ALREADY_ENROLLED').length ?? 0;
+  const already = replay.body?.results?.filter((x) => x.code === 'SECTION_STUDENT_ALREADY_ENROLLED').length ?? 0;
   r.expect('replay: every student refused SECTION_STUDENT_ALREADY_ENROLLED', replay.status === 200 && already === ids.length, `${statusText(replay)}, refused ${already}`);
   r.expect('replay: the roster is unchanged', (await rosterIds(ctx, f.a))?.length === ids.length);
 
@@ -149,13 +149,17 @@ async function grades(ctx: Ctx, f: Fixture): Promise<void> {
   }
   const termId = ctx.termId;
   const members = (await rosterIds(ctx, f.a))?.slice(0, 5) ?? [];
+  if (members.length < 5) {
+    r.record('classroom A has 5 students to mark', 'fail', `students ${members.length}`);
+    return;
+  }
   const ref = assessmentRef({ schoolId, sectionId: f.a, courseId: f.courseId, termId });
   const x = `w1qa-${ctx.runId.toLowerCase()}-x`;
   const y = `w1qa-${ctx.runId.toLowerCase()}-y`;
   const common = { schoolId, sectionId: f.a, courseId: f.courseId, termId, academicYearId: ctx.yearId, teacherId: f.teacher };
   const recX = await api.post('/academics/grades/record/bulk', bulkGradesBody({ ...common, assignmentId: x, assignmentName: `${qaLabel(ctx.runId)} X`, possiblePoints: 100, marks: members.map((studentId, i) => ({ studentId, earnedPoints: [95, 85, 75, 65, 30][i] })) }));
   const recY = await api.post('/academics/grades/record/bulk', bulkGradesBody({ ...common, assignmentId: y, assignmentName: `${qaLabel(ctx.runId)} Y`, possiblePoints: 50, marks: members.map((studentId, i) => ({ studentId, earnedPoints: [45, 40, 35, 30, 10][i] })) }));
-  r.expect('setup: two assessments marked for 5 students (POST /academics/grades/record/bulk)', ok(recX) && ok(recY) && members.length === 5, `${statusText(recX)}, ${statusText(recY)}, students ${members.length}`);
+  if (!r.expect('setup: two assessments marked for 5 students (POST /academics/grades/record/bulk)', ok(recX) && ok(recY) && members.length === 5, `${statusText(recX)}, ${statusText(recY)}, students ${members.length}`)) return;
   await expectOverviewMatches(ctx, 'before the edits', { sectionId: f.a, courseId: f.courseId, termId });
 
   const patchPath = `/academics/grades/assessments/${x}`;
@@ -213,7 +217,7 @@ async function attendance(ctx: Ctx, f: Fixture): Promise<void> {
   const month = flagOf(ctx.argv, 'calendar-month');
   const missingOn = async () => {
     const res = await api.get<{ missingClassroomDays: Array<{ date: string; sectionIds: string[] }> }>('/academics/attendance/monthly-report', { schoolId, academicYearId: ctx.yearId, calendarMonth: month });
-    return ok(res) ? res.body?.missingClassroomDays.find((d) => d.date === date)?.sectionIds.includes(f.a) ?? false : undefined;
+    return ok(res) ? res.body?.missingClassroomDays?.find((d) => d.date === date)?.sectionIds?.includes(f.a) ?? false : undefined;
   };
   const before = month ? await missingOn() : undefined;
   if (month) r.expect('monthly report before: the classroom has a record that day', before === false, `missing ${before}`);
@@ -237,12 +241,16 @@ async function attendance(ctx: Ctx, f: Fixture): Promise<void> {
 async function lifecycle(ctx: Ctx, f: Fixture): Promise<void> {
   const { api, r, schoolId } = ctx;
   const members = (await rosterIds(ctx, f.a)) ?? [];
+  if (members.length < 2) {
+    r.record('classroom A has students to end', 'fail', `students ${members.length}`);
+    return;
+  }
   const close = `/academics/sections/${f.a}/close`;
   const reopen = `/academics/sections/${f.a}/reopen`;
   await expectRoleRefused(ctx, 'POST /academics/sections/{id}/close', (role) => role.post(close, closeBody(ctx.runId), { schoolId }));
   await expectOtherSchoolRefused(ctx, 'POST /academics/sections/{id}/close', (other) => api.post(close, closeBody(ctx.runId), { schoolId: other }));
   const closed = await api.post<{ ended: number; moved: number; section: { status: string } }>(close, closeBody(ctx.runId), { schoolId });
-  r.expect(`POST /academics/sections/{id}/close ends every membership (${members.length})`, closed.status === 200 && closed.body?.ended === members.length && closed.body.section.status === 'closed',
+  r.expect(`POST /academics/sections/{id}/close ends every membership (${members.length})`, closed.status === 200 && closed.body?.ended === members.length && closed.body.section?.status === 'closed',
     `${statusText(closed)}, ended ${closed.body?.ended}, moved ${closed.body?.moved}`);
   const sec = await api.get<{ status: string; currentEnrollment: number }>(`/academics/sections/${f.a}`, { schoolId });
   r.expect('read-back: closed, counter 0, roster empty', sec.body?.status === 'closed' && sec.body.currentEnrollment === 0 && (await rosterIds(ctx, f.a))?.length === 0,
@@ -253,7 +261,7 @@ async function lifecycle(ctx: Ctx, f: Fixture): Promise<void> {
   r.expect('replay: idempotent (200, nothing more ended)', again.status === 200 && again.body?.ended === 0 && again.body?.moved === 0, `${statusText(again)}, ended ${again.body?.ended}`);
 
   const one = await api.post<{ results: Array<{ status: string }> }>(`/academics/sections/${f.a}/students/batch`, batchEnrollBody(members.slice(0, 1)), { schoolId });
-  r.expect('flags off: an enroll into the closed classroom is still written (acadSectionClosedLock off)', one.status === 200 && one.body?.results[0]?.status === 'enrolled', statusText(one));
+  r.expect('flags off: an enroll into the closed classroom is still written (acadSectionClosedLock off)', one.status === 200 && one.body?.results?.[0]?.status === 'enrolled', statusText(one));
 
   await expectRoleRefused(ctx, 'POST /academics/sections/{id}/reopen', (role) => role.post(reopen, reopenBody(ctx.runId), { schoolId }));
   await expectOtherSchoolRefused(ctx, 'POST /academics/sections/{id}/reopen', (other) => api.post(reopen, reopenBody(ctx.runId), { schoolId: other }));
@@ -264,7 +272,7 @@ async function lifecycle(ctx: Ctx, f: Fixture): Promise<void> {
   await expectAudit(ctx, 'SECTION_REOPENED', targetHas(f.a), 1);
   r.status('replay: refused', await api.post(reopen, reopenBody(ctx.runId), { schoolId }), 409, 'SECTION_NOT_CLOSED');
   const back = await api.post<{ results: Array<{ status: string }> }>(`/academics/sections/${f.a}/students/batch`, batchEnrollBody(members.slice(1)), { schoolId });
-  const backN = back.body?.results.filter((x) => x.status === 'enrolled').length ?? 0;
+  const backN = back.body?.results?.filter((x) => x.status === 'enrolled').length ?? 0;
   r.expect('the memberships come back when the students are enrolled again', ok(back) && (await rosterIds(ctx, f.a))?.length === members.length, `enrolled ${backN}`);
 }
 
@@ -276,7 +284,7 @@ async function admissions(ctx: Ctx, f: Fixture): Promise<void> {
   await expectOtherSchoolRefused(ctx, 'POST /academics/schools/{s}/years/{y}/admissions', (other) => api.post(`/academics/schools/${other}/years/${yearId}/admissions`, { ...body, requestId: randomUUID() }), [400, 403, 404]);
   const adm = await api.post<{ studentId: string; enrollmentId: string; outcome: string }>(path, body);
   r.expect('POST /academics/schools/{s}/years/{y}/admissions admits', (adm.status === 200 || adm.status === 201) && adm.body?.outcome === 'admitted', statusText(adm));
-  if (!adm.body) return;
+  if (!ok(adm) || !adm.body) return;
   f.leaver = { studentId: adm.body.studentId, enrollmentId: adm.body.enrollmentId };
   const leaver = adm.body.studentId;
   const enr = await api.get<{ status: string }>(`/academics/schools/${schoolId}/years/${yearId}/students/${leaver}/enrollment`);
@@ -339,7 +347,7 @@ async function curriculum(ctx: Ctx, f: Fixture): Promise<void> {
   const read = () => api.get<Rules>('/academics/grade-level-rules', { schoolId });
   const prior = await read();
   r.status('GET /academics/grade-level-rules', prior, 200);
-  if (!prior.body) return;
+  if (!ok(prior) || !prior.body) return;
   const { replacedBy, version } = prior.body.localSubjectReplacement;
   const path = '/academics/grade-level-rules/local-subject';
   await expectRoleRefused(ctx, 'PUT /academics/grade-level-rules/local-subject', (role) => role.put(path, localSubjectBody({ courseId: f.courseId }, version), { schoolId }));
@@ -354,7 +362,7 @@ async function curriculum(ctx: Ctx, f: Fixture): Promise<void> {
     await expectAudit(ctx, 'CURRICULUM_LOCAL_SUBJECT_REPLACED', () => true, 1);
     r.status('replay with the version read before: refused', await api.put(path, localSubjectBody({ courseId: f.courseId }, version), { schoolId }), 409, 'VERSION_CONFLICT');
   } finally {
-    const current = (await read()).body?.localSubjectReplacement.version ?? version + 1;
+    const current = (await read()).body?.localSubjectReplacement?.version ?? version + 1;
     r.status('restore the school\'s setting', await api.put(path, localSubjectBody(replacedBy, current), { schoolId }), 200);
   }
 }
@@ -363,10 +371,8 @@ async function families(ctx: Ctx, f: Fixture): Promise<void> {
   const { api, r, schoolId } = ctx;
   const pair = f.students.slice(-2).map((s) => s.studentId);
   const path = `/academics/schools/${schoolId}/sibling-dismissals`;
-  await expectRoleRefused(ctx, 'POST /academics/schools/{s}/sibling-dismissals', (role) => role.post(path, siblingDismissalBody(pair)));
-  await expectOtherSchoolRefused(ctx, 'POST /academics/schools/{s}/sibling-dismissals', (other) => api.post(`/academics/schools/${other}/sibling-dismissals`, siblingDismissalBody(pair)), [403, 404]);
   const post = await api.post<{ key: string }>(path, siblingDismissalBody(pair));
-  if (post.status === 404 && !post.code) {
+  if (post.status === 404 && post.code !== 'STUDENT_NOT_FOUND') {
     r.skip('POST /academics/schools/{s}/sibling-dismissals', 'FamilyGroups is off for this tenant (404)');
     return;
   }
@@ -377,6 +383,8 @@ async function families(ctx: Ctx, f: Fixture): Promise<void> {
   r.skip('audit row', 'sibling dismissals write no audit row');
   const again = await api.post<{ key: string }>(path, siblingDismissalBody([...pair].reverse()));
   r.expect('replay: idempotent (the same dismissal)', ok(again) && again.body?.key === key, statusText(again));
+  await expectRoleRefused(ctx, 'POST /academics/schools/{s}/sibling-dismissals', (role) => role.post(path, siblingDismissalBody(pair)));
+  await expectOtherSchoolRefused(ctx, 'POST /academics/schools/{s}/sibling-dismissals', (other) => api.post(`/academics/schools/${other}/sibling-dismissals`, siblingDismissalBody(pair)), [403, 404]);
 }
 
 async function cleanup(ctx: Ctx, f: Fixture): Promise<void> {

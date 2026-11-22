@@ -1,6 +1,6 @@
 # ACADEMICS_CORE_WAVE_1: flag table (after the final cross-cutting review fixes)
 
-Taken from the cross-cutting review's flag-safety table and corrected for the fixes on `acad/wave-1`.
+Taken from the cross-cutting review's flag-safety table and corrected for the fixes on `acad/wave-1`. The flags-off QA scripts and how to run them are in [wave-1-qa.md](wave-1-qa.md).
 
 ## How to read the values
 
@@ -87,5 +87,6 @@ The "warn" and "on" columns describe what each mode does.
 
 ### E. 8.B04 standards migration (deployer step 1)
 
+- The call is `POST /academics/courses/standards/migrate?schoolId=<school>`. `schoolId` is a **query** parameter; the body takes only `confirm` and `detail`. The 10.B03 repairs, by contrast, take `schoolId` in the body. Both forms are in [wave-1-qa.md](wave-1-qa.md).
 - A dry run answers with counts only: `coursesWithCopiedStandards`, `migrated`, `matched`, `notFound` and `ambiguous` (ACAD-REVIEW-93).
 - Course ids and codes appear only when the body sets `detail: true`. Do not set `detail: true` for evidence.
