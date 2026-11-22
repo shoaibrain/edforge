@@ -1,4 +1,4 @@
-import { countOf, PROBES, renderReport, runProbes, sanitizationIssues, urlOf } from './academics-core-smoke';
+import { countOf, failed, parseArgs, PROBES, renderReport, runProbes, sanitizationIssues, urlOf } from './academics-core-smoke';
 
 const SCHOOL = '0b3c7d9e-1f2a-4b5c-8d6e-7f8091a2b3c4';
 const YEAR = '1c4d8e0f-2a3b-4c5d-9e6f-8091a2b3c4d5';
@@ -53,6 +53,26 @@ describe('academics core smoke (ACAD-10.B04)', () => {
       .toThrow(/not sanitized: it contains a UUID/);
     expect(sanitizationIssues('mail ops@example.com, arn:aws:iam::x, 123456789012, eyJhbGciOiJIUzI1NiJ9, x.amazonaws.com, https://h'))
       .toEqual(['an ARN', 'an account id', 'an email', 'a JWT', 'an AWS host', 'a URL']);
+  });
+
+  it('while messaging is parked its probes are skipped, never sent, and the run passes; --include messaging probes them', async () => {
+    const calls: string[] = [];
+    const fetchImpl = async (url: string) => {
+      calls.push(url);
+      return { status: url.includes('/messages/') ? 404 : 200, json: async () => ({}) };
+    };
+    const args = { school: SCHOOL, year: YEAR, calendarMonth: '2083-07', from: '2026-01-01', to: '2026-02-01' };
+    const parked = await runProbes(fetchImpl, 'https://api.example.test', 'tok', args);
+    expect(parked.filter((r) => r.ticket.startsWith('ACAD-9.')).map((r) => [r.status, r.note])).toEqual([
+      ['skipped', 'skipped (messaging parked)'], ['skipped', 'skipped (messaging parked)'],
+    ]);
+    expect(calls.some((u) => u.includes('/messages/'))).toBe(false);
+    expect(failed(parked)).toBe(false);
+    expect(renderReport(parked, { environment: 'prod', date: '2026-11-20' })).toContain('| ACAD-9.B02 | GET /messages/guardians/absence/template | skipped |');
+
+    const included = await runProbes(fetchImpl, 'https://api.example.test', 'tok', args, PROBES, Date.now, parseArgs(['--include', 'messaging']).include);
+    expect(included.find((r) => r.ticket === 'ACAD-9.B02')?.status).toBe(404);
+    expect(failed(included)).toBe(true);
   });
 
   it('counts list answers in their usual shapes', () => {
