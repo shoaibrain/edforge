@@ -359,6 +359,17 @@ class SP1SmokeTestRunner {
       this.ctx.yearStartDate = yearDates.startDate;
     }
 
+    if (this.ctx.academicYearId) {
+      const resActivate = await this.client.request<AcademicYearResponse>(
+        'PUT',
+        `/schools/${this.ctx.schoolId}/academic-years/${this.ctx.academicYearId}/status`,
+        { status: 'active' },
+      );
+      if (!this.assertStatus(resActivate, [200, 201], '0.2a Activate academic year (status -> active)')) {
+        console.log('\x1b[31m  Year is not active: enrollment (3.0a/3.0b) will be refused with 400.\x1b[0m');
+      }
+    }
+
     // 0.3 Create staff member (teacher)
     const res3 = await this.client.post<StaffResponse>('/staff', staffBody({
       schoolId: this.ctx.schoolId,

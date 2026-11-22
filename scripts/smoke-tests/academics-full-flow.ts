@@ -439,6 +439,17 @@ class FullSmokeTestRunner {
       this.ctx.termId = 'term-Q1';
     }
 
+    if (this.ctx.academicYearId) {
+      const resActivate = await this.client.request<AcademicYearResponse>(
+        'PUT',
+        `/schools/${this.ctx.schoolId}/academic-years/${this.ctx.academicYearId}/status`,
+        { status: 'active' },
+      );
+      if (!this.assertStatus(resActivate, [200, 201], '0.2a Activate academic year (status -> active)')) {
+        console.log('\x1b[31m  Year is not active: enrollment (3.0a/3.0b) will be refused with 400.\x1b[0m');
+      }
+    }
+
     // 0.3 Create staff member (teacher)
     const res3 = await this.client.post<StaffResponse>('/staff', staffBody({
       schoolId: this.ctx.schoolId,
@@ -1414,7 +1425,10 @@ class FullSmokeTestRunner {
         earnedPoints: 80,
         possiblePoints: 100,
       }));
-      const mismatch = sectionRefusalMismatch(res3.status, res3.error);
+      const refusal = sectionRefusalMismatch(res3.status, res3.error);
+      const mismatch = refusal && res3.status >= 200 && res3.status < 300
+        ? `${refusal}: the grade route accepts a section that does not exist (#1532)`
+        : refusal;
       this.record('7.3 Record grade - invalid sectionId', mismatch ? 'FAIL' : 'PASS', res3.duration, mismatch ? { error: mismatch, actual: res3.status } : undefined);
     } else {
       this.record('7.3 Record grade - invalid sectionId', 'SKIP', 0, { error: 'Missing context' });

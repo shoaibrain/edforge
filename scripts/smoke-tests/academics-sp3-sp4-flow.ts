@@ -1691,7 +1691,7 @@ class EdForgeSimulation {
         this.rec('12.7 End assignment (David Chen)', 'PASS', r7.duration);
       } else {
         this.rec('12.7 End assignment (David Chen)', 'FAIL', r7.duration,
-          `Expected 200/204, got ${r7.status}: identity transactWrite runs the Delete on the Lambda role, not the tenant client (#1527). ${r7.error ?? ''}`.trim());
+          `Expected 200/204, got ${r7.status}${r7.status === 500 ? ': identity transactWrite runs the Delete on the Lambda role, not the tenant client (#1527)' : ''}. ${r7.error ?? ''}`.trim());
       }
     }
 
