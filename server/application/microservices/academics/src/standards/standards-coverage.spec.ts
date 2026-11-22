@@ -41,6 +41,7 @@ describe('StandardsCoverageService', () => {
     [`CLASSWORK#${SCHOOL}#s1#`]: [
       { entityType: 'CLASSWORK', status: 'published', learningStandardIds: [G4A] },
       { entityType: 'CLASSWORK', status: 'draft', learningStandardIds: [G4B] },
+      { entityType: 'CLASSWORK', status: 'scheduled', scheduledAt: '2099-01-01T00:00:00.000Z', learningStandardIds: [G4B] },
       { entityType: 'CLASSWORK', status: 'published', learningStandardIds: [BAND] },
     ],
     [`CLASSWORK#${SCHOOL}#s-old#`]: [{ entityType: 'CLASSWORK', status: 'published', learningStandardIds: [G5A] }],
@@ -52,7 +53,7 @@ describe('StandardsCoverageService', () => {
     ['EXAM_COURSE#e-gone#']: [{ courseId: 'c-sci', learningStandardIds: [G4B] }],
   };
 
-  it('per course and grade: outcomes under the aligned band for the grade, assessed by published items and live exam papers of the year', async () => {
+  it('per course and grade: outcomes under the aligned band for the grade, assessed by published items (not drafts or scheduled ones) and live exam papers of the year', async () => {
     const res = await build(rows).coverage({ schoolId: SCHOOL, academicYearId: YEAR }, ctx);
     expect(res.courses.map((r) => [r.courseCode, r.gradeLevel, r.aligned, r.assessed])).toEqual([['SCI', '4', 2, 1], ['SCI', '5', 1, 1]]);
     expect(res.courses[0]).toMatchObject({ alignedOutcomeIds: [G4A, G4B].sort(), assessedOutcomeIds: [G4A], evidence: { classworkItems: 2, examPapers: 1 } });

@@ -66,7 +66,7 @@ export class StandardsCoverageService {
     for (const section of sections) {
       const items = await this.all<ClassworkItem>(client, context, `CLASSWORK#${schoolId}#${section.sectionId}#`);
       for (const item of items) {
-        if (item.entityType !== 'CLASSWORK' || item.status === 'draft' || !item.learningStandardIds?.length) continue;
+        if (item.entityType !== 'CLASSWORK' || item.status !== 'published' || !item.learningStandardIds?.length) continue;
         const e = evidenceOf(section.courseId!);
         e.classworkItems++;
         item.learningStandardIds.forEach((id) => e.ids.add(id));
