@@ -140,8 +140,9 @@ describe('commit — promoted decision', () => {
     expect(ops).toHaveLength(2);
     // Op 1: Update AY1
     const updateOp = (ops[0] as { Update: { UpdateExpression: string; ConditionExpression: string; ExpressionAttributeValues: Record<string, unknown> } }).Update;
-    expect(updateOp.ConditionExpression).toBe('attribute_not_exists(promotionDecision)');
-    expect(updateOp.ExpressionAttributeValues[':decision']).toBe('promoted');
+    expect(updateOp.ConditionExpression).toBe('attribute_not_exists(promotionDecision) AND #status = :observed AND #version = :expectedVersion');
+    expect(updateOp.UpdateExpression).toContain('#version = if_not_exists(#version, :zero) + :inc');
+    expect(updateOp.ExpressionAttributeValues).toMatchObject({ ':decision': 'promoted', ':observed': 'enrolled', ':expectedVersion': 1 });
     // Op 2: Put AY2 provisional
     const putOp = (ops[1] as { Put: { Item: Enrollment; ConditionExpression: string } }).Put;
     expect(putOp.ConditionExpression).toBe('attribute_not_exists(entityKey)');

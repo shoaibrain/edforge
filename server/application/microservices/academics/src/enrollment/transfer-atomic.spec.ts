@@ -44,7 +44,7 @@ describe('transfer is one conditional write (CORE-11.B02)', () => {
     const [source, destination, student] = ddb.transactWrite.mock.calls[0][1];
     expect(source.Update).toMatchObject({
       Key: { tenantId: TENANT, entityKey: EntityKeyBuilder.enrollment(FROM, YEAR, STUDENT) },
-      ConditionExpression: '#status = :current',
+      ConditionExpression: '#status = :current AND attribute_not_exists(#version)',
       ExpressionAttributeValues: expect.objectContaining({ ':status': 'transferred', ':current': 'enrolled' }),
     });
     expect(destination.Put).toMatchObject({ ConditionExpression: 'attribute_not_exists(entityKey)', Item: expect.objectContaining({ schoolId: TO, entityType: 'ENROLLMENT' }) });
@@ -68,6 +68,13 @@ describe('transfer is one conditional write (CORE-11.B02)', () => {
   it('a source enrollment changed meanwhile is 409 ENROLLMENT_CHANGED', async () => {
     const { service, ddb } = harness();
     ddb.transactWrite.mockRejectedValueOnce(cancelled(['ConditionalCheckFailed', 'None', 'None']));
+    const err = await service.transferStudent(FROM, YEAR, STUDENT, transfer, ctx).catch((e) => e);
+    expect(err.getResponse()).toMatchObject({ code: 'ENROLLMENT_CHANGED' });
+  });
+
+  it('a transaction cancelled because another one held the row is 409 ENROLLMENT_CHANGED', async () => {
+    const { service, ddb } = harness();
+    ddb.transactWrite.mockRejectedValueOnce(cancelled(['TransactionConflict', 'None', 'None']));
     const err = await service.transferStudent(FROM, YEAR, STUDENT, transfer, ctx).catch((e) => e);
     expect(err.getResponse()).toMatchObject({ code: 'ENROLLMENT_CHANGED' });
   });

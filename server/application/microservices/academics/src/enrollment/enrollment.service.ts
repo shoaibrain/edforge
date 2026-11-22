@@ -56,7 +56,7 @@ import { validateTransition } from '../common/utils/enrollment-state-machine';
 import {
   clampLimit, decodeKey, encodeKey, flag, gsiItemKey, gsiKeyNames,
   matchesSearch, queryEveryPage, queryMatches, recordCoreMetric, searchTerm,
-  versionConflictOr, versionGuardIfOn, withGuard,
+  versionConflictOr, versionGuard, versionGuardIfOn, withGuard,
 } from '@app/common-utils';
 import { accessExpiryItem, transferAccessItems } from '../students/portal-access-lifecycle';
 import { readYearEnrollments, summariseEnrollments } from './enrollment-counts';
@@ -65,7 +65,7 @@ import type { AcademicAuditEvent } from '@app/common-utils';
 import { checkedExitType, exitTypeEntry } from './exit-reasons';
 import { createHash } from 'crypto';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
-import { transferCertificateConflict, transferCertificateWrite } from './transfer-certificate';
+import { transferCertificateConflict, transferCertificateWrite, type TransferCertificateWrite } from './transfer-certificate';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -105,6 +105,55 @@ function exitConflict(error: unknown): ConflictException | undefined {
   const reasons = (error as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons ?? [];
   if (reasons[1]?.Code === 'ConditionalCheckFailed' && reasons[0]?.Code !== 'ConditionalCheckFailed') return undefined;
   return new ConflictException({ code: 'ENROLLMENT_CHANGED', message: 'The enrollment changed meanwhile; reload and try again' });
+}
+
+/** What one exit of a StudentSchoolAssociation stores; the paths differ only in these values. */
+interface AssociationExit {
+  status: 'withdrawn' | 'transferred' | 'graduated';
+  exitDate: string;
+  exitType: string;
+  withdrawalDate?: string;
+  notes?: string;
+  tc?: TransferCertificateWrite;
+  now: string;
+  by: string;
+}
+
+/**
+ * ACAD-QA-1 — the one exit transition of a StudentSchoolAssociation, the
+ * update every exit path commits. An association is exited at most once, so
+ * the row must still be in the status and at the version it was read with
+ * (`attribute_not_exists` for a row written before it carried one), and the
+ * write bumps the version: of two exits racing on one row, the second fails.
+ */
+function exitAssociation(table: string, tenantId: string, entityKey: string, read: Pick<Enrollment, 'status' | 'version'>, exit: AssociationExit) {
+  const guard = versionGuard(read);
+  return {
+    Update: {
+      TableName: table,
+      Key: { tenantId, entityKey },
+      UpdateExpression: 'SET #status = :status, exitWithdrawDate = :exitWithdrawDate, exitWithdrawTypeDescriptor = :exitWithdrawTypeDescriptor, endDate = :endDate'
+        + `${exit.withdrawalDate !== undefined ? ', withdrawalDate = :withdrawalDate' : ''}${exit.notes !== undefined ? ', notes = :notes' : ''}`
+        + `, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = if_not_exists(#version, :zero) + :inc${exit.tc?.set ?? ''}`,
+      ConditionExpression: `#status = :current AND ${guard.condition}`,
+      ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
+      ExpressionAttributeValues: {
+        ':status': exit.status,
+        ':current': read.status,
+        ':exitWithdrawDate': exit.exitDate,
+        ':exitWithdrawTypeDescriptor': exit.exitType,
+        ':endDate': exit.exitDate,
+        ...(exit.withdrawalDate !== undefined && { ':withdrawalDate': exit.withdrawalDate }),
+        ...(exit.notes !== undefined && { ':notes': exit.notes }),
+        ':updatedAt': exit.now,
+        ':updatedBy': exit.by,
+        ':zero': 0,
+        ':inc': 1,
+        ...guard.values,
+        ...exit.tc?.values,
+      },
+    },
+  };
 }
 
 export function reEnrollConflict(error: unknown, first: number, studentId: string): ConflictException | undefined {
@@ -193,7 +242,14 @@ export class EnrollmentService {
 
     const { enrollment, year, entryDate, enrollmentId } = await this.buildEnrollment(createEnrollmentDto, student, client, context, now);
 
-    await this.auditService().put(client, context, enrollment, undefined, enrolledEvent(enrollment));
+    try {
+      await this.auditService().put(client, context, enrollment, 'attribute_not_exists(entityKey)', enrolledEvent(enrollment));
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'ConditionalCheckFailedException') {
+        throw new ConflictException('Student already enrolled in this school for this academic year');
+      }
+      throw err;
+    }
 
     // Transition student to active status and set enrollment date
     // Build update expression dynamically based on what needs to change
@@ -617,7 +673,14 @@ export class EnrollmentService {
       },
     );
 
-    await this.auditService().put(sharedClient, context, enrollment, undefined, enrolledEvent(enrollment));
+    try {
+      await this.auditService().put(sharedClient, context, enrollment, 'attribute_not_exists(entityKey)', enrolledEvent(enrollment));
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'ConditionalCheckFailedException') {
+        throw new ConflictException(`Enrollment already exists for student ${studentId} in year ${year.yearId}`);
+      }
+      throw err;
+    }
 
     // Transition student to active + set enrollment date. Use sharedClient.
     await this.dynamoDBClient.updateItem(
@@ -914,7 +977,8 @@ export class EnrollmentService {
     const enrollment = await this.dynamoDBClient.getItem<Enrollment>(
       client,
       context.tenantId,
-      EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId)
+      EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId),
+      true,
     );
 
     if (!enrollment) {
@@ -947,21 +1011,33 @@ export class EnrollmentService {
       return this.toEnrollmentResponse(enrollment);
     }
 
-    updates.push('updatedAt = :updatedAt', 'updatedBy = :updatedBy', '#version = #version + :inc');
+    // ACAD-QA-1 — the same token as the exits: the version read, bumped by this write.
+    const guard = versionGuard(enrollment);
+    updates.push('updatedAt = :updatedAt', 'updatedBy = :updatedBy', '#version = if_not_exists(#version, :zero) + :inc');
     values[':updatedAt'] = new Date().toISOString();
     values[':updatedBy'] = context.userId;
+    values[':zero'] = 0;
     values[':inc'] = 1;
+    Object.assign(values, guard.values);
     names['#version'] = 'version';
 
-    const updatedEnrollment = await this.dynamoDBClient.updateItem<Enrollment>(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId),
-      `SET ${updates.join(', ')}`,
-      values,
-      undefined,
-      names
-    );
+    let updatedEnrollment: Enrollment;
+    try {
+      updatedEnrollment = await this.dynamoDBClient.updateItem<Enrollment>(
+        client,
+        context.tenantId,
+        EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId),
+        `SET ${updates.join(', ')}`,
+        values,
+        withGuard('attribute_exists(entityKey)', guard),
+        names
+      );
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'ConditionalCheckFailedException') {
+        throw new ConflictException({ code: 'ENROLLMENT_CHANGED', message: 'The enrollment changed meanwhile; reload and try again' });
+      }
+      throw err;
+    }
 
     this.logger.log(`Enrollment updated: ${enrollment.enrollmentId}`);
 
@@ -991,7 +1067,8 @@ export class EnrollmentService {
     const enrollment = await this.dynamoDBClient.getItem<Enrollment>(
       client,
       context.tenantId,
-      EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId)
+      EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId),
+      true,
     );
 
     if (!enrollment) {
@@ -1030,27 +1107,9 @@ export class EnrollmentService {
     // refuses instead of overwriting it.
     try {
       await this.auditService().commit(client, context, [
-        {
-          Update: {
-            TableName: table,
-            Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId) },
-            UpdateExpression: `SET #status = :status, exitWithdrawDate = :exitWithdrawDate, withdrawalDate = :withdrawalDate, endDate = :endDate, exitWithdrawTypeDescriptor = :exitWithdrawTypeDescriptor, notes = :notes, updatedAt = :updatedAt, updatedBy = :updatedBy${tc?.set ?? ''}`,
-            ConditionExpression: '#status = :current',
-            ExpressionAttributeNames: { '#status': 'status' },
-            ExpressionAttributeValues: {
-              ':status': 'withdrawn',
-              ':current': enrollment.status,
-              ':exitWithdrawDate': withdrawDto.withdrawalDate,
-              ':withdrawalDate': withdrawDto.withdrawalDate,
-              ':endDate': withdrawDto.withdrawalDate,
-              ':exitWithdrawTypeDescriptor': exitType,
-              ':notes': withdrawalNotes,
-              ':updatedAt': now,
-              ':updatedBy': context.userId,
-              ...tc?.values,
-            },
-          },
-        },
+        exitAssociation(table, context.tenantId, EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId), enrollment, {
+          status: 'withdrawn', exitDate: withdrawDto.withdrawalDate, exitType, withdrawalDate: withdrawDto.withdrawalDate, notes: withdrawalNotes, tc, now, by: context.userId,
+        }),
         {
           Update: {
             TableName: table,
@@ -1141,7 +1200,8 @@ export class EnrollmentService {
     const currentEnrollment = await this.dynamoDBClient.getItem<Enrollment>(
       client,
       context.tenantId,
-      EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId)
+      EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId),
+      true,
     );
 
     if (!currentEnrollment) {
@@ -1208,28 +1268,10 @@ export class EnrollmentService {
     const tcIndex = 3 + accessMoves.length;
     try {
       await this.auditService().commit(client, context, [
-        {
-          Update: {
-            TableName: table,
-            Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId) },
-            UpdateExpression:
-              `SET #status = :status, endDate = :endDate, exitWithdrawDate = :exitWithdrawDate, exitWithdrawTypeDescriptor = :exitWithdrawTypeDescriptor, withdrawalDate = :withdrawalDate, notes = :notes, updatedAt = :updatedAt, updatedBy = :updatedBy${tc?.set ?? ''}`,
-            ConditionExpression: '#status = :current',
-            ExpressionAttributeNames: { '#status': 'status' },
-            ExpressionAttributeValues: {
-              ':status': 'transferred',
-              ':current': currentEnrollment.status,
-              ':endDate': transferData.effectiveDate,
-              ':exitWithdrawDate': transferData.effectiveDate,
-              ':exitWithdrawTypeDescriptor': exitType,
-              ':withdrawalDate': transferData.effectiveDate,
-              ':notes': `Transferred to school ${transferData.toSchoolId}. Reason: ${transferData.reason || 'N/A'}`,
-              ':updatedAt': now,
-              ':updatedBy': context.userId,
-              ...tc?.values,
-            },
-          },
-        },
+        exitAssociation(table, context.tenantId, EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId), currentEnrollment, {
+          status: 'transferred', exitDate: transferData.effectiveDate, exitType, withdrawalDate: transferData.effectiveDate,
+          notes: `Transferred to school ${transferData.toSchoolId}. Reason: ${transferData.reason || 'N/A'}`, tc, now, by: context.userId,
+        }),
         { Put: { TableName: table, Item: newEnrollment, ConditionExpression: 'attribute_not_exists(entityKey)' } },
         {
           // Update student's primary school; the school roster (GSI1) moves with it.
@@ -1265,7 +1307,8 @@ export class EnrollmentService {
         if (failed(1)) {
           throw new ConflictException({ code: 'TRANSFER_DESTINATION_EXISTS', message: 'The student already has an enrollment at the destination school for this academic year' });
         }
-        if (failed(0)) {
+        // Two transactions in flight on one row: DynamoDB cancels one of them.
+        if (failed(0) || cancelled.CancellationReasons?.some((r) => r.Code === 'TransactionConflict')) {
           throw new ConflictException({ code: 'ENROLLMENT_CHANGED', message: 'The enrollment changed while the transfer was being made; reload and try again' });
         }
         if (failed(2)) {
@@ -1458,20 +1501,27 @@ export class EnrollmentService {
 
       const now = new Date().toISOString();
       for (const se of result.items) {
-        await this.dynamoDBClient.updateItem(
-          client,
-          tenantId,
-          se.entityKey,
-          'SET isActive = :isActive, droppedAt = :droppedAt, droppedBy = :droppedBy, dropReason = :dropReason, updatedAt = :updatedAt, updatedBy = :updatedBy',
-          {
-            ':isActive': false,
-            ':droppedAt': now,
-            ':droppedBy': userId,
-            ':dropReason': reason,
-            ':updatedAt': now,
-            ':updatedBy': userId,
-          },
-        );
+        try {
+          // ACAD-QA-1 — a StudentSectionAssociation ends once: one a drop or move ended meanwhile keeps its own end.
+          await this.dynamoDBClient.updateItem(
+            client,
+            tenantId,
+            se.entityKey,
+            'SET isActive = :isActive, droppedAt = :droppedAt, droppedBy = :droppedBy, dropReason = :dropReason, updatedAt = :updatedAt, updatedBy = :updatedBy',
+            {
+              ':isActive': false,
+              ':droppedAt': now,
+              ':droppedBy': userId,
+              ':dropReason': reason,
+              ':updatedAt': now,
+              ':updatedBy': userId,
+              ':true': true,
+            },
+            'isActive = :true',
+          );
+        } catch (err: unknown) {
+          if ((err as { name?: string })?.name !== 'ConditionalCheckFailedException') throw err;
+        }
       }
 
       if (result.items.length > 0) {
@@ -1502,7 +1552,7 @@ export class EnrollmentService {
     const sk = EntityKeyBuilder.enrollment(schoolId, academicYearId, studentId);
 
     const enrollment = await this.dynamoDBClient.getItem<Enrollment>(
-      client, context.tenantId, sk,
+      client, context.tenantId, sk, true,
     );
     if (!enrollment) throw new NotFoundException('Enrollment not found');
 
@@ -1518,22 +1568,11 @@ export class EnrollmentService {
     const notes = body.notes?.trim() ? `Marked as no-show — student never attended. ${body.notes.trim()}` : 'Marked as no-show — student never attended';
 
     try {
-      await this.auditService().commit(client, context, [{
-        Update: {
-          TableName: this.dynamoDBClient.getTableName(),
-          Key: { tenantId: context.tenantId, entityKey: sk },
-          UpdateExpression:
-            'SET #status = :status, exitWithdrawDate = :exitDate, exitWithdrawTypeDescriptor = :exitType, ' +
-            'withdrawalDate = :withdrawalDate, notes = :notes, endDate = :endDate, ' +
-            'updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc',
-          ConditionExpression: '#version = :currentVersion',
-          ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
-          ExpressionAttributeValues: {
-            ':status': 'withdrawn', ':exitDate': today, ':exitType': exitType, ':withdrawalDate': today, ':notes': notes,
-            ':endDate': today, ':updatedAt': now, ':updatedBy': context.userId, ':inc': 1, ':currentVersion': enrollment.version,
-          },
-        },
-      }], [exitAuditEvent(schoolId, academicYearId, studentId, 'STUDENT_NO_SHOW', enrollment, {
+      await this.auditService().commit(client, context, [
+        exitAssociation(this.dynamoDBClient.getTableName(), context.tenantId, sk, enrollment, {
+          status: 'withdrawn', exitDate: today, exitType, withdrawalDate: today, notes, now, by: context.userId,
+        }),
+      ], [exitAuditEvent(schoolId, academicYearId, studentId, 'STUDENT_NO_SHOW', enrollment, {
         status: 'withdrawn', exitWithdrawDate: today, exitWithdrawTypeDescriptor: exitType,
       }, body.notes?.trim() || undefined)]);
     } catch (err: unknown) {
@@ -1655,21 +1694,12 @@ export class EnrollmentService {
 
       try {
         const sk = EntityKeyBuilder.enrollment(schoolId, academicYearId, enrollment.studentId);
+        // ACAD-QA-1 — the year-end graduation is the same exit transition; an association exited meanwhile counts as an error and a re-run skips it.
+        const { Update } = exitAssociation(this.dynamoDBClient.getTableName(), context.tenantId, sk, enrollment, {
+          status: 'graduated', exitDate: lastDayOfSchool, exitType: 'End of school year', now, by: context.userId,
+        });
         await this.dynamoDBClient.updateItem(
-          client, context.tenantId, sk,
-          'SET #status = :status, exitWithdrawDate = :exitDate, exitWithdrawTypeDescriptor = :exitType, ' +
-          'endDate = :endDate, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc',
-          {
-            ':status': 'graduated',
-            ':exitDate': lastDayOfSchool,
-            ':exitType': 'End of school year',
-            ':endDate': lastDayOfSchool,
-            ':updatedAt': now,
-            ':updatedBy': context.userId,
-            ':inc': 1,
-          },
-          undefined,
-          { '#status': 'status', '#version': 'version' },
+          client, context.tenantId, sk, Update.UpdateExpression, Update.ExpressionAttributeValues, Update.ConditionExpression, Update.ExpressionAttributeNames,
         );
         closed++;
 

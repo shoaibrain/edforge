@@ -35,7 +35,7 @@
 
 import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
-import { flag, recordCoreMetric } from '@app/common-utils';
+import { flag, recordCoreMetric, versionGuard } from '@app/common-utils';
 import { accessExpiryItem } from '../students/portal-access-lifecycle';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -239,17 +239,23 @@ export class PromotionCommitService {
       // 1. PATCH the AY1 enrollment with the decision + (for terminal
       //    decisions) a status transition.
       const targetStatus = this.statusForDecision(decision.decision);
+      // ACAD-QA-1 — the association's one token: the status and version
+      // pre-read, bumped here, so a concurrent exit or edit cancels the chunk.
+      const guard = versionGuard(ay1);
       const updateExprParts = [
         'promotionDecision = :decision',
         'updatedAt = :updatedAt',
         'updatedBy = :updatedBy',
-        'version = version + :inc',
+        '#version = if_not_exists(#version, :zero) + :inc',
       ];
       const updateValues: Record<string, unknown> = {
         ':decision': decision.decision,
         ':updatedAt': now,
         ':updatedBy': context.userId,
+        ':zero': 0,
         ':inc': 1,
+        ':observed': ay1.status,
+        ...guard.values,
       };
       if (targetStatus) {
         updateExprParts.push('#status = :newStatus');
@@ -264,9 +270,9 @@ export class PromotionCommitService {
           },
           UpdateExpression: `SET ${updateExprParts.join(', ')}`,
           // Write-once guard on promotionDecision per D.2.7 AC.
-          ConditionExpression: 'attribute_not_exists(promotionDecision)',
+          ConditionExpression: `attribute_not_exists(promotionDecision) AND #status = :observed AND ${guard.condition}`,
           ExpressionAttributeValues: updateValues,
-          ExpressionAttributeNames: targetStatus ? { '#status': 'status' } : undefined,
+          ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
         },
       });
 
