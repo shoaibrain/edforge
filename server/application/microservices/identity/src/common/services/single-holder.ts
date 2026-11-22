@@ -13,8 +13,10 @@ interface HolderRow {
 export interface ClaimSingleHolderOptions {
   /** The lock row that serialises claims for this flag (e.g. the school's default bell schedule). */
   lockKey: string;
-  /** Every row that carries the flag now, read across all pages. */
+  /** Every row that carries the flag now, read across all pages with strongly consistent reads. */
   flagged: () => Promise<Array<{ entityKey: string }>>;
+  /** Whether a row read by key carries the flag (checks the holder the lock row recorded). */
+  holds: (row: Record<string, unknown>) => boolean;
   /** The row that becomes the holder. */
   targetKey: string;
   /** The write (Put or Update) that sets the flag on the target. */
@@ -40,7 +42,9 @@ function isConditionCancel(err: unknown): boolean {
  * transaction: the lock row's version moves, the target is set and every
  * other flagged row is cleared. Two concurrent claims read the same lock
  * version, so the second one's transaction fails and re-reads; a retry of a
- * claim that already landed converges on the same state.
+ * claim that already landed converges on the same state. The lock and the
+ * flagged rows are read consistently: a claim that reads the lock after the
+ * previous one committed must also see that claim's holder, or both stay set.
  */
 export async function claimSingleHolder(
   ddb: Pick<DynamoDBClientService, 'getItem' | 'transactWrite' | 'getTableName'>,
@@ -50,8 +54,13 @@ export async function claimSingleHolder(
 ): Promise<'claimed' | 'held'> {
   const TableName = ddb.getTableName();
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    const lock = await ddb.getItem<HolderRow>(client, tenantId, opts.lockKey);
+    const lock = await ddb.getItem<HolderRow>(client, tenantId, opts.lockKey, true);
     const others = (await opts.flagged()).filter((r) => r.entityKey !== opts.targetKey);
+    const recorded = lock?.holderKey;
+    if (recorded && recorded !== opts.targetKey && !others.some((r) => r.entityKey === recorded)) {
+      const row = await ddb.getItem<Record<string, unknown>>(client, tenantId, recorded, true);
+      if (row && opts.holds(row)) others.push({ entityKey: recorded });
+    }
     if (opts.onlyIfNone && others.length > 0) return 'held';
     if (others.length > MAX_CLEARED) {
       throw new ConflictException({

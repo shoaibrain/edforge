@@ -146,7 +146,7 @@ export class CalendarService {
     });
     const claim = await this.claimDefault(client, schoolId, academicYearId, calendar.entityKey, context, this.putItem(calendar), true);
     if (claim === 'claimed') return this.toCalendarResponse(calendar);
-    const winner = (await this.yearDefaults(client, schoolId, academicYearId, context))[0];
+    const winner = (await this.yearDefaults(client, schoolId, academicYearId, context, true))[0];
     if (!winner) throw new ConflictException('The default calendar changed while it was being created; retry.');
     return this.toCalendarResponse(winner);
   }
@@ -223,10 +223,12 @@ export class CalendarService {
   }
 
   /** The school+year's default calendars, every page of the school's calendars. */
-  private async yearDefaults(client: DynamoDBDocumentClient, schoolId: string, academicYearId: string, context: RequestContext): Promise<Calendar[]> {
+  private async yearDefaults(
+    client: DynamoDBDocumentClient, schoolId: string, academicYearId: string, context: RequestContext, consistentRead = false,
+  ): Promise<Calendar[]> {
     const rows = await queryEveryPage<Calendar>(
       this.dynamoDBClient, client, context.tenantId, CalendarKeyBuilder.calendarsPrefix(schoolId),
-      'entityType = :entityType AND isDefault = :true', { ':entityType': 'CALENDAR', ':true': true },
+      'entityType = :entityType AND isDefault = :true', { ':entityType': 'CALENDAR', ':true': true }, 500, consistentRead,
     );
     return rows.filter((c) => c.academicYearId === academicYearId);
   }
@@ -246,7 +248,8 @@ export class CalendarService {
       targetKey,
       setTarget,
       onlyIfNone,
-      flagged: () => this.yearDefaults(client, schoolId, academicYearId, context),
+      flagged: () => this.yearDefaults(client, schoolId, academicYearId, context, true),
+      holds: (row) => row.entityType === 'CALENDAR' && row.isDefault === true && row.academicYearId === academicYearId,
       clear: { UpdateExpression: 'SET isDefault = :false', ExpressionAttributeValues: { ':false': false } },
     });
   }

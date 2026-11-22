@@ -612,10 +612,10 @@ export class AcademicYearsService {
   }
 
   /** Every academic-year row of the school (terms and holidays share the prefix), all pages. */
-  private yearRows(client: DynamoDBDocumentClient, schoolId: string, context: RequestContext): Promise<AcademicYear[]> {
+  private yearRows(client: DynamoDBDocumentClient, schoolId: string, context: RequestContext, consistentRead = false): Promise<AcademicYear[]> {
     return queryEveryPage<AcademicYear>(
       this.dynamoDBClient, client, context.tenantId, `SCHOOL#${schoolId}#YEAR#`,
-      'entityType = :entityType', { ':entityType': 'ACADEMIC_YEAR' },
+      'entityType = :entityType', { ':entityType': 'ACADEMIC_YEAR' }, 500, consistentRead,
     );
   }
 
@@ -636,8 +636,13 @@ export class AcademicYearsService {
       targetKey,
       setTarget,
       onlyIfNone,
-      flagged: async () => (await this.yearRows(client, schoolId, context)).filter((y) => y.isCurrent === true),
-      clear: { UpdateExpression: 'SET isCurrent = :false', ExpressionAttributeValues: { ':false': false } },
+      flagged: async () => (await this.yearRows(client, schoolId, context, true)).filter((y) => y.isCurrent === true),
+      holds: (row) => row.entityType === 'ACADEMIC_YEAR' && row.isCurrent === true,
+      clear: {
+        UpdateExpression: 'SET isCurrent = :false, #version = if_not_exists(#version, :zero) + :one',
+        ExpressionAttributeValues: { ':false': false, ':zero': 0, ':one': 1 },
+        ExpressionAttributeNames: { '#version': 'version' },
+      },
     });
   }
 
@@ -646,8 +651,9 @@ export class AcademicYearsService {
       Update: {
         TableName: this.dynamoDBClient.getTableName(),
         Key: { tenantId: context.tenantId, entityKey },
-        UpdateExpression: 'SET isCurrent = :true, updatedAt = :now, updatedBy = :by',
-        ExpressionAttributeValues: { ':true': true, ':now': new Date().toISOString(), ':by': context.userId },
+        UpdateExpression: 'SET isCurrent = :true, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :one',
+        ExpressionAttributeValues: { ':true': true, ':now': new Date().toISOString(), ':by': context.userId, ':zero': 0, ':one': 1 },
+        ExpressionAttributeNames: { '#version': 'version' },
         ConditionExpression: 'attribute_exists(entityKey)',
       },
     };
