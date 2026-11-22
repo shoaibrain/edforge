@@ -57,11 +57,12 @@ export class StrictBodyInterceptor implements NestInterceptor {
   constructor(private readonly schema: ZodTypeAny, private readonly route: string) {}
 
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
-    return from(this.check(context.switchToHttp().getRequest()?.body)).pipe(switchMap(() => next.handle()));
+    const req = context.switchToHttp().getRequest();
+    return from(this.check(req?.body, req?.user?.tenantId)).pipe(switchMap(() => next.handle()));
   }
 
-  private async check(body: unknown): Promise<void> {
-    const mode = await academicFlag('acadStrictDtos');
+  private async check(body: unknown, tenantId: string): Promise<void> {
+    const mode = await academicFlag('acadStrictDtos', tenantId);
     if (mode !== 'warn' && mode !== 'enforce') return;
     const fields = unknownFields(this.schema, body);
     if (fields.length === 0) return;

@@ -20,8 +20,8 @@ export function normalise(value: string): string {
 }
 
 /** ACAD-S8 phase 2: standards writes stay off until `acadStandards` is on. */
-export async function assertStandardsOn(): Promise<void> {
-  if (!(await academicFlagOn('acadStandards'))) {
+export async function assertStandardsOn(tenantId: string): Promise<void> {
+  if (!(await academicFlagOn('acadStandards', tenantId))) {
     throw new ConflictException({ code: 'STANDARDS_DISABLED', message: 'Curriculum standards are not turned on for this tenant', meta: { flag: 'acadStandards' } });
   }
 }

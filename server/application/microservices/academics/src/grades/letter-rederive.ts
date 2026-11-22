@@ -34,8 +34,8 @@ export function rederiveLettersItem(tenantId: string, payload: RederiveLettersPa
   return newOutboxItem<RederiveLettersPayload>(tenantId, REDERIVE_GRADE_LETTERS, payload, now);
 }
 
-export async function rederiveLettersQueued(): Promise<boolean> {
-  const mode = await academicFlag('acadRederiveLetters');
+export async function rederiveLettersQueued(tenantId: string): Promise<boolean> {
+  const mode = await academicFlag('acadRederiveLetters', tenantId);
   return mode === 'warn' || mode === 'enforce';
 }
 
@@ -100,7 +100,7 @@ export class GradeLetterRederiver {
       this.logger.error({ action: 'rederive_letters.malformed', outboxKey: item.entityKey });
       return undefined;
     }
-    const mode = await academicFlag('acadRederiveLetters');
+    const mode = await academicFlag('acadRederiveLetters', item.tenantId);
     if (mode !== 'warn' && mode !== 'enforce') return { mode, checked: 0, changed: 0 };
     const { schoolId, policyId } = item.payload;
     const client = await this.ddb.getClientForJob(item.tenantId);

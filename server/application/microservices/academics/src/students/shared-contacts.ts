@@ -121,7 +121,7 @@ export class SharedContactsService {
   }
 
   private async gate(schoolId: string, context: RequestContext): Promise<void> {
-    if (!(await academicFlagOn('acadSharedContacts'))) {
+    if (!(await academicFlagOn('acadSharedContacts', context.tenantId))) {
       throw new ConflictException({ code: 'SHARED_CONTACTS_DISABLED', message: 'Shared guardians are not turned on for this tenant', meta: { flag: 'acadSharedContacts' } });
     }
     const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);

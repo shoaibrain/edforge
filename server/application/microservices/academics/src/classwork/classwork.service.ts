@@ -306,7 +306,7 @@ export class ClassworkService {
     await assertSectionTermOpen(this.dynamoDb, context, dto.schoolId, dto.sectionId, 'classwork.createItem');
     const client = await this.getClient(context);
     await this.alignment.check(client, dto.schoolId, dto.learningStandardIds, context, { field: 'learningStandardIds', route: 'classwork.createItem' });
-    const schedule = await scheduleChange(dto.scheduledAt, dto.status, false);
+    const schedule = await scheduleChange(dto.scheduledAt, dto.status, false, context.tenantId);
     const itemId = uuidv4();
 
     // Resolve topic name if topicId provided
@@ -384,7 +384,7 @@ export class ClassworkService {
       throw new NotFoundException(`Classwork item ${itemId} not found`);
     }
     await this.alignment.check(client, schoolId, dto.learningStandardIds, context, { field: 'learningStandardIds', route: 'classwork.updateItem' }, existing.learningStandardIds);
-    const schedule = await scheduleChange(dto.scheduledAt, dto.status, !!existing.scheduledAt);
+    const schedule = await scheduleChange(dto.scheduledAt, dto.status, !!existing.scheduledAt, context.tenantId);
 
     const updates: Record<string, any> = {
       updatedAt: new Date().toISOString(),

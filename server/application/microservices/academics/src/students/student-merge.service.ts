@@ -65,7 +65,7 @@ export class StudentMergeService {
 
   async merge(survivorId: string, dto: StudentMergeDto, context: RequestContext): Promise<StudentMergeResultDto> {
     const { schoolId, duplicateStudentId: duplicateId } = dto;
-    const enabled = await academicFlagOn('acadStudentMerge');
+    const enabled = await academicFlagOn('acadStudentMerge', context.tenantId);
     if (!dto.dryRun && !enabled) {
       throw new ConflictException({ code: 'STUDENT_MERGE_DISABLED', message: 'Merging student records is not turned on for this tenant; a dry run is allowed', meta: { flag: 'acadStudentMerge' } });
     }

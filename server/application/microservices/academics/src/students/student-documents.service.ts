@@ -133,7 +133,7 @@ export class StudentDocumentsService {
   }
 
   private async writable(schoolId: string, studentId: string, context: RequestContext): Promise<DynamoDBDocumentClient> {
-    if (!(await academicFlagOn('acadStudentDocuments'))) {
+    if (!(await academicFlagOn('acadStudentDocuments', context.tenantId))) {
       throw new ConflictException({ code: 'STUDENT_DOCUMENTS_DISABLED', message: 'Student documents are not turned on for this tenant', meta: { flag: 'acadStudentDocuments' } });
     }
     await this.inScope(schoolId, studentId, context);
