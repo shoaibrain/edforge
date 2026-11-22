@@ -53,6 +53,7 @@ import { SECTION_OPEN, assertSectionOpen, sectionClosedException, sectionLockEnf
 import { needsSchoolDays, rosterConflict } from './roster-checks';
 import { membersOutsideCourse } from './grade-mismatch';
 import { isEnrolled, readYearEnrollments } from '../enrollment/enrollment-counts';
+import { endSectionAssociationItems, type SectionAssociationEnd, type TransactItem } from './section-association-end';
 
 @Injectable()
 export class SectionEnrollmentService {
@@ -326,6 +327,16 @@ export class SectionEnrollmentService {
             },
           },
         },
+        {
+          // The school enrollment read above is still active: an exit that commits first refuses the add.
+          ConditionCheck: {
+            TableName: tableName,
+            Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.enrollment(schoolId, section.academicYearId, studentId) },
+            ConditionExpression: 'attribute_exists(entityKey) AND (attribute_not_exists(#status) OR #status IN (:enrolled, :active, :pending))',
+            ExpressionAttributeNames: { '#status': 'status' },
+            ExpressionAttributeValues: { ':enrolled': 'enrolled', ':active': 'active', ':pending': 'pending' },
+          },
+        },
       ], [{
         schoolId,
         action: 'SECTION_STUDENT_ENROLLED',
@@ -340,6 +351,12 @@ export class SectionEnrollmentService {
           throw new ConflictException({
             code: 'SECTION_STUDENT_ALREADY_ENROLLED',
             message: `Student ${studentId} is already enrolled in section ${sectionId}`,
+          });
+        }
+        if (reasons[2]?.Code === 'ConditionalCheckFailed') {
+          throw new ConflictException({
+            code: 'ENROLLMENT_CHANGED',
+            message: `Student ${studentId}'s school enrollment changed meanwhile and cannot be rostered into a section; reload and try again`,
           });
         }
         if (reasons[1]?.Code === 'ConditionalCheckFailed') {
@@ -428,48 +445,15 @@ export class SectionEnrollmentService {
     return { results };
   }
 
-  /**
-   * The two writes that end a StudentSectionAssociation (ACAD-3.B04, ADR-11):
-   * the association, with its reason and last day, and the section's counter.
-   */
+  /** `endSectionAssociationItems` on this service's table. */
   endAssociationItems(
     context: RequestContext,
     schoolId: string,
     sectionId: string,
     studentId: string,
-    end: { endDate: string; reason: string; now: string; lock?: boolean },
-  ): NonNullable<Parameters<DynamoDBClientService['transactWrite']>[1]> {
-    const tableName = this.dynamoDBClient.getTableName();
-    return [
-      {
-        Update: {
-          TableName: tableName,
-          Key: { tenantId: context.tenantId, entityKey: sectionEnrollmentKey(schoolId, sectionId, studentId) },
-          UpdateExpression: 'SET isActive = :isActive, droppedAt = :droppedAt, droppedBy = :droppedBy, dropReason = :dropReason, endDate = :endDate, updatedAt = :updatedAt, updatedBy = :updatedBy',
-          ConditionExpression: 'isActive = :true',
-          ExpressionAttributeValues: {
-            ':isActive': false,
-            ':droppedAt': end.now,
-            ':droppedBy': context.userId,
-            ':dropReason': end.reason,
-            ':endDate': end.endDate,
-            ':updatedAt': end.now,
-            ':updatedBy': context.userId,
-            ':true': true,
-          },
-        },
-      },
-      {
-        Update: {
-          TableName: tableName,
-          Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.section(schoolId, sectionId) },
-          UpdateExpression: 'SET currentEnrollment = currentEnrollment - :dec, updatedAt = :updatedAt',
-          ConditionExpression: `currentEnrollment > :zero${end.lock ? ` AND ${SECTION_OPEN.condition}` : ''}`,
-          ...(end.lock && { ExpressionAttributeNames: { ...SECTION_OPEN.names } }),
-          ExpressionAttributeValues: { ':dec': 1, ':updatedAt': end.now, ':zero': 0, ...(end.lock && SECTION_OPEN.values) },
-        },
-      },
-    ];
+    end: SectionAssociationEnd,
+  ): TransactItem[] {
+    return endSectionAssociationItems(this.dynamoDBClient.getTableName(), context, schoolId, sectionId, studentId, end);
   }
 
   /** A section association's last day: today by default, never before it began nor more than a day ahead. */

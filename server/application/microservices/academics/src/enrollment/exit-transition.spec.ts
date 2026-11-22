@@ -2,8 +2,8 @@
  * ACAD-QA-1 — every writer of a StudentSchoolAssociation row uses one token:
  * the exits (withdraw, transfer, no-show, year-end graduation) condition on
  * the status and the version read and bump the version; an edit conditions
- * on the version; a new association on the key. A section association a
- * cascade finds already ended keeps its end.
+ * on the version; a new association on the key. An exit's cascade ends the
+ * student's section associations at the school as a drop does.
  */
 import { ConflictException } from '@nestjs/common';
 import { EnrollmentService } from './enrollment.service';
@@ -100,15 +100,70 @@ describe('the other writers of the association use the same token (ACAD-QA-1)', 
     expect(err.getResponse()).toMatchObject({ code: 'ENROLLMENT_CHANGED' });
   });
 
-  it('the cascade ends only a section association still active, and goes on past one already ended', async () => {
+  const memberships = [
+    { entityKey: 'SEC_ENROLL#school-1#sec-a#student-1', schoolId: SCHOOL, sectionId: 'sec-a', enrolledAt: '2026-04-20T00:00:00Z' },
+    { entityKey: 'SEC_ENROLL#school-1#sec-b#student-1', schoolId: SCHOOL, sectionId: 'sec-b', enrolledAt: '2026-09-05T00:00:00Z', beginDate: '2026-09-05' },
+  ];
+  const cancelled = (...codes: string[]) => Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException', CancellationReasons: codes.map((Code) => ({ Code })) });
+  const sectionEnds = (ddb: ReturnType<typeof harness>['ddb']) => ddb.transactWrite.mock.calls.map((c: any[]) => c[1]).filter((items: any[]) => items[0].Update?.Key.entityKey.startsWith('SEC_ENROLL#'));
+
+  it('the cascade ends each still-active section association at the school as a drop does: endDate, counter, audit row', async () => {
     const { service, ddb } = harness();
-    ddb.queryGSI.mockResolvedValueOnce({ items: [{ entityKey: 'SEC_ENROLL#a' }, { entityKey: 'SEC_ENROLL#b' }] });
-    ddb.updateItem.mockImplementation(async (_c: unknown, _t: string, key: string, expression: string) => {
-      if (key === 'SEC_ENROLL#a') throw conditionFailed();
-      return expression;
+    ddb.queryGSI.mockResolvedValueOnce({ items: memberships });
+    await service.withdrawStudent(SCHOOL, YEAR, STUDENT, { withdrawalDate: '2026-09-01', reason: 'Moved' } as any, ctx);
+    const [, index, , , , filter, values] = ddb.queryGSI.mock.calls[0];
+    expect(index).toBe('GSI2');
+    expect(filter).toBe('isActive = :isActive AND tenantId = :tenantId AND schoolId = :schoolId');
+    expect(values).toEqual({ ':isActive': true, ':tenantId': TENANT, ':schoolId': SCHOOL });
+    const ends = sectionEnds(ddb);
+    expect(ends).toHaveLength(2);
+    for (const [i, items] of ends.entries()) {
+      expect(items[0].Update).toMatchObject({ ConditionExpression: 'isActive = :true', ExpressionAttributeValues: { ':isActive': false, ':endDate': i === 0 ? '2026-09-01' : '2026-09-05' } });
+      expect(items[1].Update).toMatchObject({ Key: { entityKey: EntityKeyBuilder.section(SCHOOL, i === 0 ? 'sec-a' : 'sec-b') }, ConditionExpression: 'currentEnrollment > :zero' });
+      expect(items[2].Put.Item).toMatchObject({ action: 'SECTION_STUDENT_DROPPED' });
+    }
+  });
+
+  it('the cascade goes on past an association already ended, and ends one whose counter has drifted to zero without the decrement', async () => {
+    const { service, ddb } = harness();
+    ddb.queryGSI.mockResolvedValueOnce({ items: memberships });
+    const exit = ddb.transactWrite.getMockImplementation();
+    ddb.transactWrite.mockImplementation(async (_c: unknown, items: any[]) => {
+      const key = items[0].Update?.Key.entityKey;
+      if (key === memberships[0].entityKey) throw cancelled('ConditionalCheckFailed', 'None', 'None');
+      if (key === memberships[1].entityKey && items.length === 3) throw cancelled('None', 'ConditionalCheckFailed', 'None');
+      return exit?.(_c, items);
     });
     await service.markNoShow(SCHOOL, YEAR, STUDENT, ctx);
-    const ends = ddb.updateItem.mock.calls.filter((c: unknown[]) => String(c[2]).startsWith('SEC_ENROLL#'));
-    expect(ends.map((c: unknown[]) => [c[2], c[5]])).toEqual([['SEC_ENROLL#a', 'isActive = :true'], ['SEC_ENROLL#b', 'isActive = :true']]);
+    expect(sectionEnds(ddb).map((items: any[]) => [items[0].Update.Key.entityKey, items.length])).toEqual([
+      [memberships[0].entityKey, 3], [memberships[1].entityKey, 3], [memberships[1].entityKey, 2],
+    ]);
+  });
+
+  it.each([
+    ['withdraw', (s: EnrollmentService) => s.withdrawStudent(SCHOOL, YEAR, STUDENT, { withdrawalDate: '2026-09-01', reason: 'Moved' } as any, ctx)],
+    ['no-show', (s: EnrollmentService) => s.markNoShow(SCHOOL, YEAR, STUDENT, ctx)],
+  ])('%s: a transaction conflict on the association is 409 ENROLLMENT_CHANGED', async (_name, exit) => {
+    const { service, ddb } = harness();
+    ddb.transactWrite.mockRejectedValueOnce(cancelled('TransactionConflict', 'None', 'None'));
+    const err = await exit(service).catch((e) => e);
+    expect(err).toBeInstanceOf(ConflictException);
+    expect(err.getResponse()).toMatchObject({ code: 'ENROLLMENT_CHANGED' });
+  });
+
+  it('transfer: a transaction conflict on another row is 409 STUDENT_CHANGED, not ENROLLMENT_CHANGED', async () => {
+    const { service, ddb } = harness();
+    ddb.transactWrite.mockRejectedValueOnce(cancelled('None', 'None', 'TransactionConflict', 'None'));
+    const err = await service.transferStudent(SCHOOL, YEAR, STUDENT, { newSchoolId: 'school-2', effectiveDate: '2026-09-01', reason: 'Moved' } as any, ctx).catch((e) => e);
+    expect(err).toBeInstanceOf(ConflictException);
+    expect(err.getResponse()).toMatchObject({ code: 'STUDENT_CHANGED' });
+  });
+
+  it('the year-end close guards on the association read by key, not on the GSI copy', async () => {
+    const { service, ddb, row } = harness();
+    ddb.queryGSI.mockResolvedValueOnce({ items: [{ ...row, version: 6 }] });
+    await service.closeAcademicYearEnrollments(SCHOOL, YEAR, '2027-03-31', ctx);
+    expect(ddb.getItem).toHaveBeenCalledWith(expect.anything(), TENANT, KEY, true);
+    expect(ddb.updateItem.mock.calls[0][4]).toMatchObject({ ':expectedVersion': 7 });
   });
 });
