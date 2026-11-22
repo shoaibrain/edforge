@@ -47,8 +47,9 @@ export class AcademicAuditReaderService {
     const values: Record<string, unknown> = { ':pk': gsi1pk, ':type': 'ACADEMIC_AUDIT' };
     const names: Record<string, string> = {};
     if (ranged) {
-      values[':lo'] = `${PREFIX}${query.from ?? ''}`;
-      values[':hi'] = `${PREFIX}${query.to ?? '9999'}~`;
+      // Sort keys hold full ISO instants with milliseconds; `…:00Z` sorts after `…:00.500Z`, so a bound is normalised first.
+      values[':lo'] = `${PREFIX}${query.from ? new Date(query.from).toISOString() : ''}`;
+      values[':hi'] = `${PREFIX}${query.to ? new Date(query.to).toISOString() : '9999'}~`;
     } else {
       values[':prefix'] = PREFIX;
     }

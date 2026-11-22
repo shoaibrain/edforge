@@ -65,6 +65,17 @@ describe('GET /academics/audit (ACAD-10.B01)', () => {
     expect(input.FilterExpression).toBe('entityType = :type AND #target.#type = :entity AND #target.#id = :id AND #action = :action');
   });
 
+  it('a bound given without milliseconds still includes rows in its first and last second', async () => {
+    const { reader, send } = build();
+    await reader.list({ schoolId: SCHOOL, from: '2026-11-21T00:00:00Z', to: '2026-11-21T23:59:59Z' }, ctx);
+    const { ':lo': lo, ':hi': hi } = send.mock.calls[0][0].params.ExpressionAttributeValues;
+    expect([lo, hi]).toEqual(['AUDIT#ACAD#2026-11-21T00:00:00.000Z', 'AUDIT#ACAD#2026-11-21T23:59:59.000Z~']);
+    for (const changedAt of ['2026-11-21T00:00:00.000Z', '2026-11-21T00:00:00.500Z', '2026-11-21T23:59:59.000Z']) {
+      const sk = `AUDIT#ACAD#${changedAt}#a1`;
+      expect(sk >= lo && sk <= hi).toBe(true);
+    }
+  });
+
   it('pages with a cursor at the last row returned, and refuses a cursor for another school', async () => {
     const { reader, send } = build([{ Items: [row(3), row(2), row(1)] }]);
     const out = await reader.list({ schoolId: SCHOOL, limit: 2 }, ctx);
