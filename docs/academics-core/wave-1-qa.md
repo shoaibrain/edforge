@@ -34,6 +34,8 @@ A role token that is a TenantAdmin, or that belongs to another tenant, is refuse
 | `--environment non-prod\|prod` | The label in the report header. Any other value is a usage error. |
 | `--teacher <staffId>` | The QA classrooms' teacher of record. By default, the teacher of a classroom the school already has. |
 | `--grade <code>` | A grade code from the school's `enabledGradeLevels`. By default, the first grade that is not pre-primary. |
+| `--calendar-month <YYYY-MM>` | A2 and `smoke:academics-core`: a month **in the school's own calendar**. On a Bikram Sambat school that is a BS month (2026-11-22 falls in `2083-08`), never the AD month: an AD month on a BS school reads the wrong dates, and the missing-day check fails. Leave it out to derive the month from the calendar system the school-calendar route reports (shared-types `gregorianToBs` for BS). `smoke:academics-core` derives it only when `--year` is given: the month holding today, or for a past or future year the month at its nearest end. |
+| `--year-window <YYYY-MM-DD>..<YYYY-MM-DD>` | A3 identity: a free range of at least 14 days that overlaps none of the school's years, for its two fresh 7-day years. |
 
 ## A2: the write routes live with no flag
 
@@ -42,7 +44,7 @@ npm run smoke:academics-wave1-writes -- \
   --school <school> --year <year> --term <term> --other-school <other school> \
   --confirm-tenant <tenant name> --environment prod \
   [--reenroll-year <another active year of the school>] [--merged-student <id>] \
-  [--calendar-month <YYYY-MM in the school calendar>] [--attendance-date <YYYY-MM-DD>] \
+  [--calendar-month <YYYY-MM in the school calendar; derived when absent>] [--attendance-date <YYYY-MM-DD>] \
   --report /tmp/edforge-deploys/wave1-writes.md
 ```
 
@@ -52,7 +54,7 @@ The run creates 1 course, 2 classrooms (A and B) and 31 students. It then checks
 |---|---|---|
 | roster | `POST sections/{id}/students/batch`, `POST …/students/{id}/move`, `GET …/eligible-students` | 30 enrolled. The replay refuses all 30 with `SECTION_STUDENT_ALREADY_ENROLLED`. Of two concurrent moves, one gives 200 and the other 404 or 409. Rosters are 29 and 1, and so are the counters. There is 1 `SECTION_STUDENT_MOVED` row. A's eligible list holds the moved student and none of the 29; B's list holds the 29. |
 | grades | `PATCH` and `DELETE grades/assessments/{id}`, `POST grades/unfinalize/bulk` | PATCH changes 5 grades, with 5 `ASSESSMENT_UPDATED` rows, and its replay is idempotent. On a finalized grade, PATCH gives 409 `GRADE_FINALIZED`. Unfinalize reopens 5, with 5 `GRADE_UNFINALIZED` rows, and its replay reopens 0. DELETE changes 5, with 5 `ASSESSMENT_DELETED` rows, and its replay gives 404 `ASSESSMENT_NOT_FOUND`. Each time, the `grades/overview` row for the QA course equals a local recomputation (the overview cache is up to 2 minutes old, so the run waits up to 150 s). |
-| attendance | `DELETE section-attendance/{date}/{section}/{student}` | 204, and the record is gone. There is 1 `SECTION_ATTENDANCE_CLEARED` row. The replay gives 404 `SECTION_ATTENDANCE_NOT_FOUND`. With `--calendar-month`, the monthly report lists classroom A in `missingClassroomDays` for that date only after the clear. |
+| attendance | `DELETE section-attendance/{date}/{section}/{student}` | 204, and the record is gone. There is 1 `SECTION_ATTENDANCE_CLEARED` row. The replay gives 404 `SECTION_ATTENDANCE_NOT_FOUND`. With the school-calendar month (given or derived), the monthly report lists classroom A in `missingClassroomDays` for that date only after the clear. |
 | lifecycle | `POST sections/{id}/close`, `/reopen` | Close ends all 29 memberships: 1 `SECTION_CLOSED` row and 29 `SECTION_STUDENT_DROPPED` rows. Its replay is 200, with nothing more ended. With flags off, an enroll into the closed classroom is still written. Reopen gives `status: open`, with 1 `SECTION_REOPENED` row, and its replay gives 409 `SECTION_NOT_CLOSED`. **The memberships the close ended stay ended** (ACAD-3.B06): the run enrolls the students again to bring them back. |
 | admissions | `POST schools/{s}/years/{y}/admissions`, `POST …/students/{id}/re-enroll` | Admitted, with 1 `STUDENT_ADMITTED` row. The replay with the same `requestId` returns the same student. Re-enrolling into the year the student left gives 409 `REENROLL_SAME_YEAR`. With `--reenroll-year`: re-enrolled, with 1 `STUDENT_REENROLLED` row, and the replay gives 409. A student who has not left gives 409 `STUDENT_NOT_LEFT`. A merged student gives 409 `STUDENT_ALREADY_MERGED`. |
 | mappings | `PUT schools/{s}/import-mappings/{source}` | 200, the mapping is listed with 4 columns, and the replay is 200. Another school's list does not show it. `GET students/import/jobs` gives 200. |
@@ -78,19 +80,20 @@ npm run smoke:academics-wave1-behaviour -- \
   --confirm-tenant <tenant name> --environment prod --allow-default-policy-switch \
   [--only results,exits,identity,overview] [--exam-grade <code>] [--allow-shared-grade] \
   [--snapshot-card <cardId> --snapshot-enrollment <enrollmentId>] [--wait-ms 300000] \
+  [--year-window <YYYY-MM-DD>..<YYYY-MM-DD>] \
   --report /tmp/edforge-deploys/wave1-behaviour.md
 ```
 
 | Area | What it does | Expected |
 |---|---|---|
 | results | Two QA policies are made the school default in turn: A 90–100, B 80–89, C 40–79, E 0–39, one `nearest` and one `up`. For each, it creates a fresh exam scoped to a grade with no other students, a fresh course, and the scores 89.5, 79.99 and 89.991. Then it closes the exam and waits for the cards. | 101 is refused with 400 `SCORE_EXCEEDS_MAX`. Under `nearest`: B 89.5, C 79.99, B 89.99. Under `up`: B 89.5, C 79.99, **A 90**. The oracle is shared-types `letterBandFor` and `roundPercent`. A card issued before the run is byte-identical afterwards. The school default policy is restored, and the QA policies are deactivated. |
-| exits | Withdraw, transfer (to `--other-school`) and no-show. | Each gives 2xx: the year enrollment has ended, and exactly 1 exit audit row exists. A withdraw also moves the STUDENT row, and a transfer opens the destination enrollment. Of two concurrent exits of one student, exactly one succeeds. The other gives 409 `ENROLLMENT_CHANGED` / `STUDENT_CHANGED`, or 400 once the first has committed. There is still exactly one exit row. A missing student gives 404. |
+| exits | Withdraw, transfer (to `--other-school`) and no-show. | Each gives 2xx: the year enrollment has ended, and exactly 1 exit audit row exists. A withdraw also moves the STUDENT row, and a transfer opens the destination enrollment. Of two concurrent exits of one student, any pair of withdraw, transfer and no-show, exactly one succeeds (ACAD-QA-1). The other gives 409 `ENROLLMENT_CHANGED` / `STUDENT_CHANGED`, or 400 once the first has committed. There is still exactly one exit row. A missing student gives 404. |
 | identity | Two fresh years, two fresh calendars of one of those years, and two fresh bell schedules. It sends parallel claims for each. | Each claim gives 2xx or 409 `SINGLE_HOLDER_CONTENDED`, and exactly one holder remains. No lock row is listed. The school's current year and default bell schedule are restored. |
 | overview | A fresh classroom with 6 students and 2 assessments. | The `grades/overview` row for the classroom's course equals the local recomputation. |
 
 **Notes on A3:**
 - If every enabled grade has students, the results area fails. In that case, pass `--exam-grade` together with `--allow-shared-grade`, and accept that those students get cards for the QA exam.
-- The far-future years are created in a window after the school's latest year. They have no delete route.
+- The far-future years go in the first free 7-day gaps from five years ahead up to 2034-03-01, gaps between existing years included. When none is free, the area fails with a message naming `--year-window`: pass a free range of at least 14 days. The years have no delete route.
 - The current year switches to a QA year for a few seconds before it is restored.
 
 **Expected finding:** the code on the branch suggests that `roundingRule=up` is not applied to the card. `result-batch/handler.ts` builds the policy for `aggregateTermResults` without `roundingRule`, so the card follows `nearest`. If that is so, the 89.991 card under `up` fails with the note "follows nearest: the policy rounding rule was not applied", and that one check is a defect against `wave-1-flags-off-changes.md` item 1.
@@ -99,7 +102,7 @@ npm run smoke:academics-wave1-behaviour -- \
 
 | Suite | Run | Writes |
 |---|---|---|
-| `academics-full-flow` | `ID_TOKEN=… API_BASE_URL=… npx ts-node scripts/smoke-tests/academics-full-flow.ts` | a new school (with `emisSchoolCode`) |
+| `academics-full-flow` | `ID_TOKEN=… API_BASE_URL=… npx ts-node scripts/smoke-tests/academics-full-flow.ts` | a new school (with a 9-digit `emisSchoolCode`) |
 | `academics-sp1-flow` | `ID_TOKEN=… API_BASE_URL=… npm run smoke:academics-sp1` | a new school |
 | `academics-sp3-sp4-flow` | `ID_TOKEN=… API_BASE_URL=… npx ts-node scripts/smoke-tests/academics-sp3-sp4-flow.ts` | a new school |
 | `golden-thread-flow` | `ID_TOKEN=… SCHOOL_ID=<school> API_BASE_URL=… npx ts-node scripts/smoke-tests/golden-thread-flow.ts` | a 70-day year after the school's other years (the current year is restored), and courses and students with the school's grade codes |
@@ -107,10 +110,47 @@ npm run smoke:academics-wave1-behaviour -- \
 | `pilot-exam-flow` | `PROD_ADMIN_TOKEN=… TENANT_ID=… SCHOOL_ID=… ACADEMIC_YEAR_ID=… TERM_ID=… API_BASE_URL=… npx ts-node --compiler-options '{"module":"commonjs"}' scripts/smoke-tests/pilot-exam-flow.ts` | 1 exam with `gradeLevels`. If no course teaches that grade in the school's spelling, it creates 2 fixture courses and deletes them. |
 | `pilot-result-card-publish` | same variables, `scripts/smoke-tests/pilot-result-card-publish.ts` | 1 exam at the grade with the most enrollments, and its result cards |
 | `nepal-school-e2e` | `ID_TOKEN=… API_BASE_URL=… npx ts-node scripts/smoke-tests/nepal-school-e2e.ts` | a new school (deleted) |
-| `identity-service-flow` | `ID_TOKEN=… API_BASE_URL=… npm run smoke:identity` | new schools and users |
+| `identity-service-flow` | `ID_TOKEN=… API_BASE_URL=… npm run smoke:identity [-- --create-users]` | new schools; users only with `--create-users` |
 | `parent-portal-smoke` | `ID_TOKEN=<Parent id token> API_BASE_URL=… npx ts-node scripts/smoke-tests/parent-portal-smoke.ts` | nothing |
 
+Every school-creating suite sends a fresh 9-digit `emisSchoolCode`, the width identity requires of a PABSON school (`EMIS_CODE_INVALID_WIDTH` otherwise). It starts with 9, is random per run and distinct per school, because identity refuses a code any school of any tenant holds.
+
+`identity-service-flow` creates no user unless `--create-users` is passed: a user is a Cognito user with an invite email. Without it, steps 4.1, 4.2, 4.3 and 4.16 are skipped, the steps that need those users skip too, and the summary prints the count. With it, the addresses are SES mailbox simulator addresses (`success+<label>@simulator.amazonses.com`), which accept the invite and never bounce. At the end, even after a module fails, the run disables each user it created through the API's soft delete (`DELETE /users/:id`); the disabled Cognito users and their USER rows stay.
+
 **Pass means:** each suite runs past the contract steps that stopped it before (school create, grading policy, exam create, exam course, scores, 204 bodies). A remaining failure is either a §2c change, which must be named, or a defect.
+
+## Fix guardrails (Ed-Fi data model)
+
+Every fix to Wave 1, and every Wave 2 ticket, is checked against these rules before it is written. Its PR states which rules apply.
+
+1. **An association is the record of a relationship, and it has one lifecycle.** StudentSchoolAssociation (the enrollment row) and StudentSectionAssociation hold entry and exit as attributes of the association: `entryDate`, `exitWithdrawDate`, `exitWithdrawTypeDescriptor`. An association is entered once and exited at most once. Every change to its state is one conditional transition on that row, active to exited, with the observed state and version in the condition, never several code paths with different guards.
+2. **History is appended, never overwritten.** A transfer exits one association and creates a new one at the target school. A re-entry creates a new association and does not rewrite the old one, so the same-year re-entry gap is a data-model decision, not a patch. Corrections are audited, explicit transitions.
+3. **One guard per row, everywhere.** Every writer of a row uses the same optimistic token: the `version` it read, plus the lifecycle state where a transition depends on it. Every write bumps `version`. Student, staff, user and role rows follow this through `versionGuardIfOn`; association rows follow it too.
+4. **Exit types are descriptors, not code branches.** Withdraw, transfer, no-show, graduation and dropout differ only by `exitWithdrawTypeDescriptor`, from the catalog, and by their side effects (the new association, the TC claim, portal access). The transition itself is shared.
+5. **Uniqueness and identity are enforced by keys, not reads.** Use claim rows or key design (EMIS id, TC number, roll number, single holder), never check-then-write.
+6. **Every write is audited in the same transaction (ADR-07), idempotent on retry, and covered by a DynamoDB Local spec**, including the concurrent case whenever two staff can act on the same row.
+7. **Scale.** No unbounded fan-out per request: reads are paged, transactions stay within 100 items, and counts come from keyed rows or paged reads. School-first labels stay the truth; canonical Ed-Fi descriptors are projected only at reporting.
+
+## Promotion and the year-end close
+
+**The order is promote, then close.** The close graduates every `enrolled` association in the year with the descriptor `End of school year`, and an association that has ended takes no promotion decision. The close does not refuse when some associations have no decision; it logs one line with the count (`Year-end closure: <n> of <closed> closed associations had no promotion decision`).
+
+The preview (`promote-from`) lists ended associations in `endedEnrollments`, each with the commit's reason, and evaluates only the rest. The commit decides each row from its status, read consistently by key:
+
+| Status before | Decision | Result | Operator sees |
+|---|---|---|---|
+| `enrolled`, `active` | `promoted`, `conditional`, `retained` | Allowed. The decision is written under the status and version guard. `promoted` and `conditional` open the next-year `provisional` association. | — |
+| `enrolled`, `active` | `graduated`, `withdrawn`, `transferred_out` | Allowed. The shared exit transition, with its audit row. `withdrawn` and `transferred_out` also end the student's classrooms; `graduated` leaves them, as the close does. | — |
+| `pending`, `suspended`, `provisional` | any | Allowed, as on main. The same writes as above. | — |
+| no status (a row written before statuses were stored) | any | Allowed, as on main. The guard is that the row still has no status. | — |
+| `graduated` by the year-end close | any | Refused per row. Nothing is written. | `the enrollment has already ended (graduated); promote before closing the year` |
+| `graduated` (by promotion), `withdrawn`, `transferred`, `expelled`, `completed` | any | Refused per row. Nothing is written. | `the enrollment has already ended (<status>); a promotion decision needs an enrollment that has not ended` |
+| an allowed row that changed after it was read, or already has a decision | any | Refused per row at the write; the other rows in the chunk commit on the retry. | `the enrollment changed meanwhile or already has a decision; reload and retry` |
+| an allowed row whose student already has a next-year association | `promoted`, `conditional` | Refused per row at the write. The decision is not written. | `the student already has an enrollment in the target year; retrying will not help` |
+
+`completed` is a terminal status that nothing writes to an enrollment today; it is treated as ended. Main accepted a non-exit decision on it.
+
+`chunksSucceeded` counts the chunks whose every decision committed. A chunk with a refused row is not counted; its committed rows are in `committedCount` and its refused rows in `failures`.
 
 ## Dry runs and repairs (deployer step 1)
 

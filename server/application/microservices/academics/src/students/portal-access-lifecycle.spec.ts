@@ -216,12 +216,13 @@ describe('promotion commit behind guardianAccessLifecycle (CORE-11.B01)', () => 
     const ddb = {
       getClient: jest.fn().mockResolvedValue({}),
       getTableName: () => 'table',
-      queryGSI: jest.fn(async (...args: unknown[]) => ({ items: pre.filter((e) => e.enrollmentId === (args[6] as Record<string, unknown>)?.[':enrollmentId']), hasMore: false })),
+      queryGSI: jest.fn(async () => ({ items: pre, hasMore: false })),
+      getItem: jest.fn(async (...args: unknown[]) => pre.find((e) => String(args[2]).endsWith(`#${e.studentId}`)) ?? null),
       transactWrite: jest.fn().mockResolvedValue(undefined),
       putItem: jest.fn().mockResolvedValue(undefined),
     };
     const events = { publishEnrollmentPromoted: jest.fn().mockResolvedValue(undefined) };
-    return { svc: new PromotionCommitService(ddb as never, events as never), ddb };
+    return { svc: new PromotionCommitService(ddb as never, events as never, new AcademicAuditService(ddb as never)), ddb };
   }
   const decisions = { decisions: [{ enrollmentId: 'e-grad', decision: 'graduated' }, { enrollmentId: 'e-kept', decision: 'retained' }] } as never;
   const ctx = { tenantId: T, userId: 'admin', jwtToken: 'j', role: 'TenantAdmin' } as never;
