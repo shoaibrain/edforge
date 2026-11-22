@@ -24,7 +24,7 @@ import {
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { decodeKey, flag } from '@app/common-utils';
+import { decodeKey, academicFlag, academicFlagOn } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { StandardAlignmentService } from '../standards/standard-alignment.service';
@@ -75,7 +75,7 @@ export class CoursesService {
 
   /** Credit-type defaulting is ACAD-2.B02 rule 5 behaviour, so it ships with that rule's flag. */
   private async courseRulesOn(): Promise<boolean> {
-    const mode = await flag('academics', 'acadCourseRules');
+    const mode = await academicFlag('acadCourseRules');
     return mode === 'warn' || mode === 'enforce';
   }
 
@@ -612,7 +612,7 @@ export class CoursesService {
    * signed and `acadCourseArchive` is on, no course can change it.
    */
   private async assertArchiveEnabled(courseId: string): Promise<void> {
-    if ((await flag('academics', 'acadCourseArchive')) === 'on') return;
+    if (await academicFlagOn('acadCourseArchive')) return;
     this.logger.warn(`updateCourse: archive change refused, acadCourseArchive off, courseId=${courseId}`);
     throw new BadRequestException({
       code: 'COURSE_ARCHIVE_NOT_ENABLED',

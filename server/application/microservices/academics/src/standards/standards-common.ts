@@ -2,7 +2,7 @@ import { ConflictException } from '@nestjs/common';
 import type { Request } from 'express';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { v5 as uuidv5 } from 'uuid';
-import { flag } from '@app/common-utils';
+import { academicFlagOn } from '@app/common-utils';
 import type { TenantContext } from '@app/auth';
 import type { RequestContext } from '../common/entities';
 
@@ -21,7 +21,7 @@ export function normalise(value: string): string {
 
 /** ACAD-S8 phase 2: standards writes stay off until `acadStandards` is on. */
 export async function assertStandardsOn(): Promise<void> {
-  if (!['on', 'enforce'].includes((await flag('academics', 'acadStandards')) ?? 'off')) {
+  if (!(await academicFlagOn('acadStandards'))) {
     throw new ConflictException({ code: 'STANDARDS_DISABLED', message: 'Curriculum standards are not turned on for this tenant', meta: { flag: 'acadStandards' } });
   }
 }

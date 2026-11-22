@@ -23,7 +23,7 @@ import {
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { decodeKey, encodeKey, flag, queryEveryPage, type AcademicAuditEvent } from '@app/common-utils';
+import { decodeKey, encodeKey, queryEveryPage, type AcademicAuditEvent, academicFlagOn } from '@app/common-utils';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService, type DataScope } from '../common/services/data-scope.service';
@@ -2055,7 +2055,7 @@ export class AttendanceService {
   private async applyRegisterPolicy(completion: SectionCompletion, day: { isInstructionalDay?: boolean }): Promise<void> {
     if (completion.unavailable) return;
     if (day.isInstructionalDay === false) for (const s of completion.sections) if (s.meetsToday !== undefined) s.meetsToday = false;
-    if (!['on', 'enforce'].includes((await flag('academics', 'acadRegisterSections')) ?? 'off')) return;
+    if (!(await academicFlagOn('acadRegisterSections'))) return;
     const due = registerDue(completion.sections);
     completion.sections.forEach((s, i) => { s.expected = due[i]; });
     completion.totalSections = due.filter(Boolean).length;

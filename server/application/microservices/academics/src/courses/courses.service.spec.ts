@@ -655,6 +655,15 @@ describe('CoursesService', () => {
         expect(result).toMatchObject({ archived: true, isActive: true, archivedAt: '2026-11-20T00:00:00.000Z' });
       });
 
+      it('archives under enforce as well as on', async () => {
+        process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadCourseRules: 'enforce', acadCourseArchive: 'enforce' } });
+        mockDynamoDBClient.getItem
+          .mockResolvedValueOnce(makeMockCourseEntity())
+          .mockResolvedValueOnce(makeMockCourseEntity({ archived: true, version: 2 }));
+        await expect(service.updateCourse('course-001', 'school-001', { archived: true }, mockContext)).resolves.toMatchObject({ archived: true });
+        expect(mockAudit.commit).toHaveBeenCalledTimes(1);
+      });
+
       it('refuses archiving while active sections exist', async () => {
         archiveOn();
         mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourseEntity());

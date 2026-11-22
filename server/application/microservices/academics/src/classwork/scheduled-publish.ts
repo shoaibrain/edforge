@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Logger } from '@nestjs/common';
 import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
-import { flag, newOutboxItem, type OutboxItem } from '@app/common-utils';
+import { newOutboxItem, type OutboxItem, academicFlagOn } from '@app/common-utils';
 import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
 import type { ClassworkItemStatus } from '../common/entities/classwork.entity';
@@ -32,7 +32,7 @@ export async function scheduleChange(
   hadSchedule: boolean,
   now: Date = new Date(),
 ): Promise<ScheduleChange | undefined> {
-  const on = ['on', 'enforce'].includes((await flag('academics', 'acadClassworkSchedule')) ?? 'off');
+  const on = await academicFlagOn('acadClassworkSchedule');
   if (scheduledAt === undefined) {
     if (on && status === 'scheduled' && !hadSchedule) {
       throw new BadRequestException({ code: 'CLASSWORK_SCHEDULE_REQUIRED', message: 'A scheduled item needs scheduledAt', meta: { field: 'scheduledAt' } });

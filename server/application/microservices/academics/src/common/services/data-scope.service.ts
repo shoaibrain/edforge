@@ -23,7 +23,7 @@
 
 import { BadRequestException, Injectable, Logger, ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { decodeKey, flag, flaggedRefusal, queryEveryPage, recordCoreMetric } from '@app/common-utils';
+import { decodeKey, flaggedRefusal, queryEveryPage, recordCoreMetric, academicFlag } from '@app/common-utils';
 import { IdentityClientService } from './identity-client.service';
 import { DynamoDBClientService } from './dynamodb-client.service';
 import { RequestContext, GSIKeyBuilder, EntityKeyBuilder } from '../entities';
@@ -527,7 +527,7 @@ export class DataScopeService {
     route: string,
     scope?: DataScope,
   ): Promise<void> {
-    const mode = await flag('academics', 'acadSectionWriteScope');
+    const mode = await academicFlag('acadSectionWriteScope');
     if (mode !== 'warn' && mode !== 'enforce') return;
     let resolved: DataScope;
     let writable: boolean;

@@ -16,7 +16,7 @@
 import { Logger } from '@nestjs/common';
 import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { letterBandFor, numericBands } from '@aibrains/shared-types';
-import { decodeKey, flag, forEachQueryPage, newOutboxItem, queryEveryPage, recordCoreMetric, type OutboxItem } from '@app/common-utils';
+import { decodeKey, forEachQueryPage, newOutboxItem, queryEveryPage, recordCoreMetric, type OutboxItem, academicFlag } from '@app/common-utils';
 import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { EntityKeyBuilder, GSIKeyBuilder } from '../common/entities/base.entity';
 import type { Grade } from '../common/entities/grade.entity';
@@ -35,7 +35,7 @@ export function rederiveLettersItem(tenantId: string, payload: RederiveLettersPa
 }
 
 export async function rederiveLettersQueued(): Promise<boolean> {
-  const mode = await flag('academics', 'acadRederiveLetters');
+  const mode = await academicFlag('acadRederiveLetters');
   return mode === 'warn' || mode === 'enforce';
 }
 
@@ -100,7 +100,7 @@ export class GradeLetterRederiver {
       this.logger.error({ action: 'rederive_letters.malformed', outboxKey: item.entityKey });
       return undefined;
     }
-    const mode = (await flag('academics', 'acadRederiveLetters')) ?? 'off';
+    const mode = await academicFlag('acadRederiveLetters');
     if (mode !== 'warn' && mode !== 'enforce') return { mode, checked: 0, changed: 0 };
     const { schoolId, policyId } = item.payload;
     const client = await this.ddb.getClientForJob(item.tenantId);

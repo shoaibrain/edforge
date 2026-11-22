@@ -23,7 +23,7 @@ import {
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { decodeKey, flag, flaggedRefusal, queryEveryPage } from '@app/common-utils';
+import { decodeKey, flaggedRefusal, queryEveryPage, academicFlag } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import {
@@ -627,7 +627,7 @@ export class ExamScoresService {
     const found = new Map(rows.filter((e) => wanted.has(e.enrollmentId)).map((e) => [e.enrollmentId, e]));
     const missing = [...wanted].filter((id) => !found.has(id));
     if (missing.length === 0) return found;
-    const mode = (await flag('academics', 'acadExamScoreEnrollment')) ?? 'off';
+    const mode = await academicFlag('acadExamScoreEnrollment');
     this.logger.warn(`exam score: ${missing.length} enrollment(s) not in school ${schoolId} year ${academicYearId} mode=${mode}`);
     if (flaggedRefusal(mode, 'AcadExamScoreEnrollmentMissing', { service: 'academics' })) {
       throw new NotFoundException({

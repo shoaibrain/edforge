@@ -1,6 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
-import { flag } from '@app/common-utils';
+import { academicFlagOn } from '@app/common-utils';
 import type { TransferCertificateDto } from '@aibrains/shared-types';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
@@ -33,7 +33,7 @@ export async function transferCertificateWrite(
   now: string,
 ): Promise<TransferCertificateWrite | undefined> {
   if (!tc) return undefined;
-  if (!['on', 'enforce'].includes((await flag('academics', 'acadTransferCertificate')) ?? 'off')) {
+  if (!(await academicFlagOn('acadTransferCertificate'))) {
     throw new ConflictException({ code: 'TRANSFER_CERTIFICATE_DISABLED', message: 'Transfer certificates are not turned on for this tenant', meta: { flag: 'acadTransferCertificate' } });
   }
   return {

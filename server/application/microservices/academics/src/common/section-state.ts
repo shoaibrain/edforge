@@ -12,7 +12,7 @@
  */
 import { ConflictException, Logger } from '@nestjs/common';
 import type { CourseLockIssue, SectionLockIssue, TermLockIssue } from '@aibrains/shared-types';
-import { decodeKey, flag, flaggedRefusal, forEachQueryPage } from '@app/common-utils';
+import { decodeKey, flaggedRefusal, forEachQueryPage, academicFlag } from '@app/common-utils';
 import type { DynamoDBClientService } from './services/dynamodb-client.service';
 import type { Course, CourseSection } from './entities/course.entity';
 import type { Grade } from './entities/grade.entity';
@@ -37,7 +37,7 @@ export const SECTION_OPEN = {
 } as const;
 
 export async function sectionLockEnforced(): Promise<boolean> {
-  return (await flag('academics', 'acadSectionClosedLock')) === 'enforce';
+  return (await academicFlag('acadSectionClosedLock')) === 'enforce';
 }
 
 export function sectionClosedException(issue: SectionLockIssue): ConflictException {
@@ -56,7 +56,7 @@ export async function assertSectionOpen(
   route: string,
   section?: CourseSection | null,
 ): Promise<void> {
-  const mode = await flag('academics', 'acadSectionClosedLock');
+  const mode = await academicFlag('acadSectionClosedLock');
   if (mode !== 'warn' && mode !== 'enforce') return;
   let row = section;
   if (row === undefined) {
@@ -88,7 +88,7 @@ export function courseWriteBlock(course: Pick<Course, 'courseId' | 'archived'>):
 }
 
 async function lockMode(): Promise<string | undefined> {
-  const mode = await flag('academics', 'acadTermCourseLock');
+  const mode = await academicFlag('acadTermCourseLock');
   return mode === 'warn' || mode === 'enforce' ? mode : undefined;
 }
 

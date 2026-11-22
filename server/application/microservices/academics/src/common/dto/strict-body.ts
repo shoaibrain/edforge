@@ -1,7 +1,7 @@
 import { BadRequestException, CallHandler, ExecutionContext, Logger, NestInterceptor, UseInterceptors } from '@nestjs/common';
 import { from, switchMap, type Observable } from 'rxjs';
 import { z, type ZodTypeAny } from 'zod';
-import { flag, flaggedRefusal } from '@app/common-utils';
+import { flaggedRefusal, academicFlag } from '@app/common-utils';
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === 'object' && !Array.isArray(v);
@@ -61,7 +61,7 @@ export class StrictBodyInterceptor implements NestInterceptor {
   }
 
   private async check(body: unknown): Promise<void> {
-    const mode = await flag('academics', 'acadStrictDtos');
+    const mode = await academicFlag('acadStrictDtos');
     if (mode !== 'warn' && mode !== 'enforce') return;
     const fields = unknownFields(this.schema, body);
     if (fields.length === 0) return;

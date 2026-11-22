@@ -9,6 +9,7 @@ export * from './query-matches';
 export * from './query-pages';
 export * from './runtime-flags';
 export * from './flag-enforcement';
+export * from './academic-flags';
 export * from './iam-metrics';
 export * from './outbox';
 export * from './job-context';

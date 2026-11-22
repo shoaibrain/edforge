@@ -33,7 +33,7 @@ import {
   type SectionRuleIssue,
   type SectionStaff,
 } from '@aibrains/shared-types';
-import { decodeKey, flag, flaggedRefusal, queryEveryPage } from '@app/common-utils';
+import { decodeKey, flaggedRefusal, queryEveryPage, academicFlag } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
@@ -215,7 +215,7 @@ export class SectionRulesService {
     route: string,
   ): Promise<void> {
     if (newInputIssues.length) throw sectionRuleException(newInputIssues[0]);
-    const mode = await flag('academics', 'acadSectionRules');
+    const mode = await academicFlag('acadSectionRules');
     const flagged = mode === 'warn' || mode === 'enforce';
     if (draft.courseId && draft.academicYearId && draft.sectionNumber !== undefined) {
       const courseSections = await this.yearSections(client, context, schoolId, draft.academicYearId, draft.courseId);

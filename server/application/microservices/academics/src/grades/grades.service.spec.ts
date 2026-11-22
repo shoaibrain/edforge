@@ -591,7 +591,7 @@ describe('GradesService', () => {
       expect(mockDynamoDBClient.queryGSI.mock.calls[3][10]).toEqual(startKey);
     });
 
-    it('shows pre-primary marks without judging them when acadPrePrimaryUnjudged is on (POL-A3 default)', async () => {
+    it.each(['on', 'enforce'])('shows pre-primary marks without judging them when acadPrePrimaryUnjudged is %s (POL-A3 default)', async (mode) => {
       const grades = [
         makeMockGrade({ studentId: 'kg-learner', numericGrade: 10, assignments: undefined, courseId: 'course-kg' }),
         makeMockGrade({ studentId: 'grade-one', numericGrade: 50, assignments: undefined }),
@@ -600,7 +600,7 @@ describe('GradesService', () => {
       const judged = await service.getGradeOverview('pre-primary', 'year-001', mockContext);
       expect(judged).toMatchObject({ passRate: 50, atRiskCount: 1 });
 
-      process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadPrePrimaryUnjudged: 'on' } });
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadPrePrimaryUnjudged: mode } });
       try {
         schoolRead(grades);
         mockDynamoDBClient.queryGSI.mockResolvedValueOnce({

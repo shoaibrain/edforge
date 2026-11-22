@@ -18,7 +18,7 @@ import {
 } from '@nestjs/common';
 import { assertSectionOpen, assertTermOpen } from '../common/section-state';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { decodeKey, encodeKey, flag, forEachQueryPage, gsiItemKey, gsiKeyNames, queryEveryPage, queryMatches, type DynamoKey, type AcademicAuditEvent } from '@app/common-utils';
+import { decodeKey, encodeKey, forEachQueryPage, gsiItemKey, gsiKeyNames, queryEveryPage, queryMatches, type DynamoKey, type AcademicAuditEvent, academicFlagOn } from '@app/common-utils';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -1067,7 +1067,7 @@ export class GradesService {
   ): Promise<GradeOverviewResponse> {
     const policy = await this.gradingPolicyService.getEffectiveGradeScale(schoolId, context);
     // POL-A3 recommended default (pre-primary not judged), off until the owner signs it.
-    const judgePrePrimary = (await flag('academics', 'acadPrePrimaryUnjudged')) !== 'on';
+    const judgePrePrimary = !(await academicFlagOn('acadPrePrimaryUnjudged'));
     const policyKey = JSON.stringify([policy.minimumPassingGrade, policy.roundingRule, policy.letterGrades, judgePrePrimary]);
     const cacheKey = JSON.stringify([context.tenantId, context.userId, schoolId, academicYearId, termId]);
     const cached = gradeOverviewCache.get(cacheKey);
