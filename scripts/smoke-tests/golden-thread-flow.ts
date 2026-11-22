@@ -35,7 +35,9 @@ import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
 import { bulkRecordGradeSchema, isPrePrimary, recordAssignmentGradeSchema } from '@aibrains/shared-types';
-import { globalRoleBody, nonOverlappingWindow, schoolGradesFor } from './lib/academics-contracts';
+import {
+  classPeriodBody, globalRoleBody, nonOverlappingWindow, periodSlotsWithin, schoolGradesFor, sectionBody, withinSchoolHours, type SchoolHours,
+} from './lib/academics-contracts';
 
 // ─────────────────────────────────────────
 // CONFIGURATION
@@ -122,6 +124,8 @@ interface TestContext {
   // Schedule
   period1Id: string;
   period2Id: string;
+  /** The school's hours (its configuration); a section's class period must fall inside them. */
+  schoolHours?: SchoolHours;
   location1Id: string;
 
   // Courses & Sections
@@ -756,50 +760,42 @@ async function module5_academicYearAndCalendar() {
     assert(res.status === 200, `Expected 200 but got ${res.status}: ${res.error}`);
   });
 
-  await test('Calendar', 'POST /schools/:id/class-periods — create Period 1', async () => {
-    const res = await api<any>('post', `/schools/${ctx.schoolId}/class-periods`, {
-      classPeriodName: `Period 1 (${ts5()})`,
-      startTime: '08:00',
-      endTime: '08:50',
-      sortOrder: 0,
-      periodType: 'instructional',
-      isAcademic: true,
-    });
-    if (res.status === 409) {
-      // Period with same time range exists — look it up
-      const listRes = await api<any>('get', `/schools/${ctx.schoolId}/class-periods`);
-      const periods: Array<{ periodId: string; startTime: string; endTime: string }> = listRes.data?.items ?? [];
-      const p1 = overlappingPeriod(periods, '08:00', '08:50');
-      assert(!!p1, 'The 409 named an overlapping period, but none overlapping 08:00–08:50 is listed');
-      ctx.period1Id = p1?.periodId ?? '';
-      log('info', `Period 1 already exists: ${ctx.period1Id}`);
-      return;
-    }
-    assert(res.status === 200 || res.status === 201, `Expected 200/201 but got ${res.status}: ${res.error}`);
-    ctx.period1Id = res.data?.periodId || res.data?.id || '';
-    log('info', `Created period 1: ${ctx.period1Id}`);
+  await test('Calendar', 'GET /schools/:id/configuration — school hours', async () => {
+    const res = await api<any>('get', `/schools/${ctx.schoolId}/configuration`);
+    assert(res.status === 200, `Expected 200 but got ${res.status}: ${res.error}`);
+    const { startTime, endTime } = res.data ?? {};
+    ctx.schoolHours = startTime && endTime ? { startTime, endTime } : { startTime: '08:00', endTime: '16:00' };
+    log('info', startTime && endTime
+      ? `School hours: ${startTime}-${endTime}`
+      : 'The configuration has no school hours: falling back to 08:00-16:00 (the service skips the hours check)');
   });
 
-  await test('Calendar', 'POST /schools/:id/class-periods — create Period 2', async () => {
-    const res = await api<any>('post', `/schools/${ctx.schoolId}/class-periods`, {
-      classPeriodName: `Period 2 (${ts5()})`,
-      startTime: '08:55',
-      endTime: '09:45',
-      sortOrder: 1,
-      periodType: 'instructional',
-      isAcademic: true,
-    });
+  const createPeriod = async (index: 0 | 1): Promise<string> => {
+    if (!ctx.schoolHours) log('info', 'School hours were not read: falling back to 08:00-16:00');
+    const hours = ctx.schoolHours ?? { startTime: '08:00', endTime: '16:00' };
+    const slot = periodSlotsWithin(hours, 2)[index];
+    const res = await api<any>('post', `/schools/${ctx.schoolId}/class-periods`, classPeriodBody({ name: `Period ${index + 1} (${ts5()})`, sortOrder: index, slot }));
     if (res.status === 409) {
+      // A period overlapping this slot exists: reuse it if it lies inside the school's hours, else any period that does.
       const listRes = await api<any>('get', `/schools/${ctx.schoolId}/class-periods`);
       const periods: Array<{ periodId: string; startTime: string; endTime: string }> = listRes.data?.items ?? [];
-      const p2 = overlappingPeriod(periods, '08:55', '09:45');
-      assert(!!p2, 'The 409 named an overlapping period, but none overlapping 08:55–09:45 is listed');
-      ctx.period2Id = p2?.periodId ?? '';
-      log('info', `Period 2 already exists: ${ctx.period2Id}`);
-      return;
+      const inside = periods.filter((p) => withinSchoolHours(p, hours));
+      const reused = inside.find((p) => overlappingPeriod([p], slot.startTime, slot.endTime)) ?? inside[index] ?? inside[0];
+      assert(!!reused, `The 409 named an overlapping period, but no listed period lies inside ${hours.startTime}-${hours.endTime}`);
+      log('info', `Period ${index + 1} already exists: ${reused.periodId} (${reused.startTime}-${reused.endTime})`);
+      return reused.periodId;
     }
     assert(res.status === 200 || res.status === 201, `Expected 200/201 but got ${res.status}: ${res.error}`);
-    ctx.period2Id = res.data?.periodId || res.data?.id || '';
+    return res.data?.periodId || res.data?.id || '';
+  };
+
+  await test('Calendar', 'POST /schools/:id/class-periods — create Period 1 inside school hours', async () => {
+    ctx.period1Id = await createPeriod(0);
+    log('info', `Period 1: ${ctx.period1Id}`);
+  });
+
+  await test('Calendar', 'POST /schools/:id/class-periods — create Period 2 inside school hours', async () => {
+    ctx.period2Id = await createPeriod(1);
   });
 
   await test('Calendar', 'GET /schools/:id/class-periods — list periods', async () => {
@@ -887,17 +883,18 @@ async function module7_coursesAndSections() {
 
   await test('Courses', 'POST /academics/sections — create section with schedule refs', async () => {
     assert(!!ctx.courseId, 'courseId not set');
-    const res = await api<any>('post', '/academics/sections', {
+    assert(!!ctx.teacherStaffId, 'teacherStaffId not set');
+    const res = await api<any>('post', '/academics/sections', sectionBody({
       courseId: ctx.courseId,
       schoolId: ctx.schoolId,
-      sectionNumber: `S${ts5()}`,
-      primaryTeacherId: ctx.teacherStaffId || undefined,
-      maxEnrollment: 30,
       academicYearId: ctx.academicYearId,
-      courseOfferingId: ctx.courseOfferingId || undefined,
-      classPeriodId: ctx.period1Id || undefined,
-      locationId: ctx.location1Id || undefined,
-    });
+      teacherId: ctx.teacherStaffId,
+      sectionNumber: `S${ts5()}`,
+      maxEnrollment: 30,
+      courseOfferingId: ctx.courseOfferingId,
+      classPeriodId: ctx.period1Id,
+      locationId: ctx.location1Id,
+    }));
     assert(res.status === 200 || res.status === 201, `Expected 200/201 but got ${res.status}: ${res.error}`);
     ctx.sectionId = res.data?.sectionId || res.data?.id || '';
     log('info', `Created section: ${ctx.sectionId}`);
