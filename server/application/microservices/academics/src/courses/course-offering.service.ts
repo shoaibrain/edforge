@@ -66,7 +66,7 @@ export class CourseOfferingService {
     if (!course) {
       throw new NotFoundException(`Course ${dto.courseId} not found`);
     }
-    await assertCourseOpen(course, 'courseOfferings.create');
+    await assertCourseOpen(course, 'courseOfferings.create', context.tenantId);
 
     // Validate academic session exists via Identity service
     const identityContext = { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId };

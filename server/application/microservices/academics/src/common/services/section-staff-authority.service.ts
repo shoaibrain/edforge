@@ -40,7 +40,7 @@ export class SectionStaffAuthorityService {
 
   /** Whether a write the permission check refused is granted by the caller's place on the classroom. */
   async grants(context: RequestContext, request: SectionStaffWriteRequest, today = new Date().toISOString().slice(0, 10)): Promise<boolean> {
-    const mode = await academicFlag('acadSectionStaffWrite');
+    const mode = await academicFlag('acadSectionStaffWrite', context.tenantId);
     if (mode !== 'warn' && mode !== 'enforce') return false;
     if (!request.sectionId || !(await this.onStaff(context, request, today))) return false;
     this.logger.warn(

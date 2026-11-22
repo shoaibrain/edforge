@@ -105,7 +105,7 @@ export class SectionsService {
     if (!course.isActive) {
       throw new BadRequestException(`Course ${dto.courseId} is inactive and cannot have new sections`);
     }
-    await assertCourseOpen(course, 'sections.create');
+    await assertCourseOpen(course, 'sections.create', context.tenantId);
 
     // Parallel Identity validation — Group 1: school, academic year, primary teacher
     const identityCtx = { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId };

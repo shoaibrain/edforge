@@ -346,7 +346,7 @@ export class EcsDynamoDB extends Construct {
         // Main table access with ABAC tenant isolation
         new cdk.aws_iam.PolicyStatement({
           actions: ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:BatchGetItem', 'dynamodb:BatchWriteItem',
-            'dynamodb:UpdateItem', 'dynamodb:DeleteItem', 'dynamodb:Query'],
+            'dynamodb:UpdateItem', 'dynamodb:DeleteItem', 'dynamodb:Query', 'dynamodb:ConditionCheckItem'],
           resources: [this.table.tableArn],
           effect: cdk.aws_iam.Effect.ALLOW,
           conditions: {

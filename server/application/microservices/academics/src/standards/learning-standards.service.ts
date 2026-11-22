@@ -120,7 +120,7 @@ export class LearningStandardsService {
   }
 
   async create(schoolId: string, dto: CreateLearningStandardDto, context: RequestContext): Promise<LearningStandardResponseDto> {
-    await assertStandardsOn();
+    await assertStandardsOn(context.tenantId);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     await this.contentStandards.load(client, schoolId, dto.contentStandardId, context);
     const id = learningStandardId(dto.contentStandardId, dto.learningStandardItemCode);
@@ -161,7 +161,7 @@ export class LearningStandardsService {
   }
 
   async update(schoolId: string, id: string, dto: UpdateLearningStandardDto, context: RequestContext): Promise<LearningStandardResponseDto> {
-    await assertStandardsOn();
+    await assertStandardsOn(context.tenantId);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const current = await this.load(client, schoolId, id, context, true);
     if (dto.parentLearningStandardId) await this.checkParent(client, schoolId, id, current.contentStandardId, dto.parentLearningStandardId, context);

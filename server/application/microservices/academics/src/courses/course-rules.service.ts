@@ -155,7 +155,7 @@ export class CourseRulesService {
    * error, otherwise return the warnings for the response.
    */
   async assertValid(input: Omit<EvaluateInput, 'includeWarnings' | 'codeRuleOnly'>, context: RequestContext): Promise<CourseRuleIssue[]> {
-    const mode = await academicFlag('acadCourseRules');
+    const mode = await academicFlag('acadCourseRules', context.tenantId);
     const flagged = mode === 'warn' || mode === 'enforce';
     const { errors, warnings } = await this.evaluate({ ...input, includeWarnings: true, codeRuleOnly: !flagged }, context);
     const taken = errors.find((issue) => issue.code === 'COURSE_CODE_TAKEN');

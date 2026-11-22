@@ -22,20 +22,20 @@ afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
 describe('scheduleChange', () => {
   it('while acadClassworkSchedule is off: scheduledAt is refused, status scheduled behaves as today', async () => {
     flags({});
-    expect(await code(scheduleChange(LATER, undefined, false, NOW))).toBe('CLASSWORK_SCHEDULE_DISABLED');
-    expect(await scheduleChange(undefined, 'scheduled', false, NOW)).toBeUndefined();
+    expect(await code(scheduleChange(LATER, undefined, false, ctx.tenantId, NOW))).toBe('CLASSWORK_SCHEDULE_DISABLED');
+    expect(await scheduleChange(undefined, 'scheduled', false, ctx.tenantId, NOW)).toBeUndefined();
   });
 
   it('on: a future time schedules; past, a conflicting status and a missing time are refused; null unschedules', async () => {
     flags({ acadClassworkSchedule: 'on' });
-    expect(await scheduleChange(LATER, undefined, false, NOW)).toEqual({ status: 'scheduled', scheduledAt: LATER });
-    expect(await scheduleChange('2026-11-21T08:45:00+05:45', 'scheduled', false, NOW)).toEqual({ status: 'scheduled', scheduledAt: '2026-11-21T03:00:00.000Z' });
-    expect(await code(scheduleChange('2026-11-19T00:00:00.000Z', undefined, false, NOW))).toBe('CLASSWORK_SCHEDULE_PAST');
-    expect(await code(scheduleChange(LATER, 'published', false, NOW))).toBe('CLASSWORK_SCHEDULE_STATUS');
-    expect(await code(scheduleChange(undefined, 'scheduled', false, NOW))).toBe('CLASSWORK_SCHEDULE_REQUIRED');
-    expect(await scheduleChange(undefined, 'scheduled', true, NOW)).toBeUndefined();
-    expect(await scheduleChange(null, undefined, true, NOW)).toEqual({ status: 'draft', scheduledAt: null });
-    expect(await scheduleChange(null, 'published', true, NOW)).toEqual({ status: 'published', scheduledAt: null });
+    expect(await scheduleChange(LATER, undefined, false, ctx.tenantId, NOW)).toEqual({ status: 'scheduled', scheduledAt: LATER });
+    expect(await scheduleChange('2026-11-21T08:45:00+05:45', 'scheduled', false, ctx.tenantId, NOW)).toEqual({ status: 'scheduled', scheduledAt: '2026-11-21T03:00:00.000Z' });
+    expect(await code(scheduleChange('2026-11-19T00:00:00.000Z', undefined, false, ctx.tenantId, NOW))).toBe('CLASSWORK_SCHEDULE_PAST');
+    expect(await code(scheduleChange(LATER, 'published', false, ctx.tenantId, NOW))).toBe('CLASSWORK_SCHEDULE_STATUS');
+    expect(await code(scheduleChange(undefined, 'scheduled', false, ctx.tenantId, NOW))).toBe('CLASSWORK_SCHEDULE_REQUIRED');
+    expect(await scheduleChange(undefined, 'scheduled', true, ctx.tenantId, NOW)).toBeUndefined();
+    expect(await scheduleChange(null, undefined, true, ctx.tenantId, NOW)).toEqual({ status: 'draft', scheduledAt: null });
+    expect(await scheduleChange(null, 'published', true, ctx.tenantId, NOW)).toEqual({ status: 'published', scheduledAt: null });
   });
 });
 

@@ -527,7 +527,7 @@ export class DataScopeService {
     route: string,
     scope?: DataScope,
   ): Promise<void> {
-    const mode = await academicFlag('acadSectionWriteScope');
+    const mode = await academicFlag('acadSectionWriteScope', context.tenantId);
     if (mode !== 'warn' && mode !== 'enforce') return;
     let resolved: DataScope;
     let writable: boolean;

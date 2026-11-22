@@ -8,12 +8,12 @@ export type MessagingFlag = 'acadStaffMessages' | 'acadAbsenceTexts';
 /** One send row, its audit row, and the rest of a transaction's 100 items. */
 export const MAX_TRANSACT_ITEMS = 100;
 
-export async function messagingOn(key: MessagingFlag): Promise<boolean> {
-  return academicFlagOn(key);
+export async function messagingOn(key: MessagingFlag, tenantId: string): Promise<boolean> {
+  return academicFlagOn(key, tenantId);
 }
 
-export async function requireMessaging(key: MessagingFlag, code: string, what: string): Promise<void> {
-  if (!(await messagingOn(key))) {
+export async function requireMessaging(key: MessagingFlag, tenantId: string, code: string, what: string): Promise<void> {
+  if (!(await messagingOn(key, tenantId))) {
     throw new ConflictException({ code, message: `${what} is not turned on for this tenant`, meta: { flag: key } });
   }
 }

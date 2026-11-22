@@ -87,7 +87,7 @@ export class AbsenceTextsService {
 
   async send(dto: SendAbsenceTextDto, context: RequestContext, now = new Date()): Promise<AbsenceTextSendDto> {
     const dryRun = dto.dryRun === true;
-    if (!dryRun) await requireMessaging('acadAbsenceTexts', 'ABSENCE_TEXTS_DISABLED', 'Texting guardians of absent students');
+    if (!dryRun) await requireMessaging('acadAbsenceTexts', context.tenantId, 'ABSENCE_TEXTS_DISABLED', 'Texting guardians of absent students');
     const { schoolId, date } = dto;
     const studentIds = [...new Set(dto.studentIds)];
     await this.inScope(schoolId, studentIds, context);
@@ -177,7 +177,7 @@ export class AbsenceTextsService {
   }
 
   async saveTemplate(schoolId: string, dto: UpdateAbsenceTemplateDto, context: RequestContext): Promise<AbsenceTemplateDto> {
-    await requireMessaging('acadAbsenceTexts', 'ABSENCE_TEXTS_DISABLED', 'Texting guardians of absent students');
+    await requireMessaging('acadAbsenceTexts', context.tenantId, 'ABSENCE_TEXTS_DISABLED', 'Texting guardians of absent students');
     await this.dataScope.resolveScope(context.userId, schoolId, context);
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const existing = await this.templateRow(client, schoolId, context);
@@ -211,7 +211,7 @@ export class AbsenceTextsService {
   }
 
   async recordConsent(dto: RecordMessageConsentDto, context: RequestContext): Promise<MessageConsentDto> {
-    await requireMessaging('acadAbsenceTexts', 'ABSENCE_TEXTS_DISABLED', 'Texting guardians of absent students');
+    await requireMessaging('acadAbsenceTexts', context.tenantId, 'ABSENCE_TEXTS_DISABLED', 'Texting guardians of absent students');
     const student = await this.studentInScope(dto.schoolId, dto.studentId, context);
     const guardian = student.guardians?.find((g) => g.guardianId === dto.guardianId);
     if (!guardian) throw new NotFoundException({ code: 'GUARDIAN_NOT_FOUND', message: 'No such guardian on this student', meta: { guardianId: dto.guardianId } });

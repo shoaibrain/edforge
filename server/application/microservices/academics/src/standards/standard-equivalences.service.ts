@@ -65,7 +65,7 @@ export class StandardEquivalencesService {
   }
 
   async create(schoolId: string, id: string, body: CreateLearningStandardEquivalenceDto, context: RequestContext): Promise<LearningStandardEquivalenceResponseDto> {
-    await assertStandardsOn();
+    await assertStandardsOn(context.tenantId);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const [source, target] = await this.pair(client, schoolId, id, body.targetLearningStandardId, context);
     if (source.contentStandardId === target.contentStandardId) {
@@ -99,7 +99,7 @@ export class StandardEquivalencesService {
   }
 
   async remove(schoolId: string, id: string, targetId: string, context: RequestContext): Promise<void> {
-    await assertStandardsOn();
+    await assertStandardsOn(context.tenantId);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const table = this.dynamoDBClient.getTableName();
     const keys = [EntityKeyBuilder.learningStandardEquivalence(schoolId, id, targetId), EntityKeyBuilder.learningStandardEquivalence(schoolId, targetId, id)];

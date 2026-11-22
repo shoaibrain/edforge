@@ -1067,7 +1067,7 @@ export class GradesService {
   ): Promise<GradeOverviewResponse> {
     const policy = await this.gradingPolicyService.getEffectiveGradeScale(schoolId, context);
     // POL-A3 recommended default (pre-primary not judged), off until the owner signs it.
-    const judgePrePrimary = !(await academicFlagOn('acadPrePrimaryUnjudged'));
+    const judgePrePrimary = !(await academicFlagOn('acadPrePrimaryUnjudged', context.tenantId));
     const policyKey = JSON.stringify([policy.minimumPassingGrade, policy.roundingRule, policy.letterGrades, judgePrePrimary]);
     const cacheKey = JSON.stringify([context.tenantId, context.userId, schoolId, academicYearId, termId]);
     const cached = gradeOverviewCache.get(cacheKey);

@@ -191,7 +191,7 @@ export class MonthlyReportService {
       return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
     })).filter((s) => (s.currentEnrollment ?? 0) > 0 && this.dataScopeService.isSectionInScope(scope, s.sectionId));
     if (sections.length === 0) return [];
-    const policy = await academicFlagOn('acadRegisterSections');
+    const policy = await academicFlagOn('acadRegisterSections', context.tenantId);
     const recorded = await this.sectionsRecorded(client, context, schoolId, days.map((d) => d.date));
     const out: Array<{ date: string; sectionIds: string[] }> = [];
     for (const day of days) {

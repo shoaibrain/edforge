@@ -1986,7 +1986,7 @@ export class AttendanceService {
 
     // Destructure parallel results
     const { trend, todaySummary, periodAverages } = trendTrack;
-    await this.applyRegisterPolicy(sectionCompletion, dayStatus);
+    await this.applyRegisterPolicy(sectionCompletion, dayStatus, context.tenantId);
     const atRiskStudents = alertsResult.alerts;
     const totalAtRiskCount = alertsResult.totalAtRiskCount;
 
@@ -2052,10 +2052,10 @@ export class AttendanceService {
    * only the classrooms due to register count towards the day's totals, so a
    * subject classroom is not reported missing.
    */
-  private async applyRegisterPolicy(completion: SectionCompletion, day: { isInstructionalDay?: boolean }): Promise<void> {
+  private async applyRegisterPolicy(completion: SectionCompletion, day: { isInstructionalDay?: boolean }, tenantId: string): Promise<void> {
     if (completion.unavailable) return;
     if (day.isInstructionalDay === false) for (const s of completion.sections) if (s.meetsToday !== undefined) s.meetsToday = false;
-    if (!(await academicFlagOn('acadRegisterSections'))) return;
+    if (!(await academicFlagOn('acadRegisterSections', tenantId))) return;
     const due = registerDue(completion.sections);
     completion.sections.forEach((s, i) => { s.expected = due[i]; });
     completion.totalSections = due.filter(Boolean).length;
