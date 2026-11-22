@@ -261,10 +261,38 @@ export function enrollmentBody(
   });
 }
 
-/** What `POST /academics/attendance/bulk` wrote: rows created plus rows updated (the response has no `recorded`). */
-export function bulkAttendanceWritten(data: unknown): { written: number; errors: number } {
-  const res = bulkAttendanceResponseSchema.parse(data);
-  return { written: res.recordsCreated + res.recordsUpdated, errors: res.errors.length };
+const zodIssues = (issues: readonly { path: PropertyKey[]; message: string }[]) =>
+  issues.map((i) => `${i.path.map(String).join('.') || '(root)'}: ${i.message}`).join('; ');
+
+/**
+ * The counts `POST /academics/attendance/bulk` reports (the response has no
+ * `recorded`). `recordsUpdated` also counts unchanged rows it did not write,
+ * so a first write on a fresh date must show every row as created. Throws
+ * with the Zod issues when the response no longer matches the contract.
+ */
+export function bulkAttendanceCounts(data: unknown): { created: number; updated: number; errors: number } {
+  const res = bulkAttendanceResponseSchema.safeParse(data);
+  if (!res.success) throw new Error(`The bulk attendance response does not match the contract: ${zodIssues(res.error.issues)}`);
+  return { created: res.data.recordsCreated, updated: res.data.recordsUpdated, errors: res.data.errors.length };
+}
+
+/** What `GET /academics/attendance?schoolId=&date=` returned that differs from the rows sent: missing, wrong status, or extra. */
+export function attendanceReadBackMismatches(sent: readonly { studentId: string; status: string }[], data: unknown): string[] {
+  const items = (data as { items?: unknown } | null)?.items;
+  if (!Array.isArray(items)) return ['The response has no items array'];
+  const got = new Map<string, string>();
+  for (const it of items as { studentId?: unknown; status?: unknown }[]) {
+    if (typeof it?.studentId === 'string') got.set(it.studentId, String(it.status));
+  }
+  const out: string[] = [];
+  for (const s of sent) {
+    const status = got.get(s.studentId);
+    if (status === undefined) out.push(`${s.studentId}: missing`);
+    else if (status !== s.status) out.push(`${s.studentId}: ${status}, expected ${s.status}`);
+    got.delete(s.studentId);
+  }
+  for (const id of got.keys()) out.push(`${id}: not sent`);
+  return out;
 }
 
 export function admissionBody(a: { schoolId: string; grade: string; entryDate: string; runId: string; index: number; requestId: string }) {
