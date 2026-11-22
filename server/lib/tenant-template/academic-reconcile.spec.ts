@@ -42,13 +42,13 @@ describe('AcademicReconcile (ACAD-10.B02)', () => {
     });
   });
 
-  it('its role is read-only: query and get on academics, get on identity, list the pool groups, read metrics', () => {
+  it('its role is read-only: query on academics, get on identity, list the pool groups, read metrics', () => {
     const policies = Object.values(template.findResources('AWS::IAM::Policy'))
       .filter((p: any) => p.Properties.PolicyDocument.Statement.some((s: any) => s.Sid === 'ReadAcademicsTable'));
     expect(policies).toHaveLength(1);
     const statements = (policies[0] as any).Properties.PolicyDocument.Statement;
     expect(statements.flatMap((s: any) => [].concat(s.Action)).sort()).toEqual([
-      'cloudwatch:GetMetricData', 'cognito-idp:ListGroups', 'dynamodb:GetItem', 'dynamodb:GetItem', 'dynamodb:Query',
+      'cloudwatch:GetMetricData', 'cognito-idp:ListGroups', 'dynamodb:GetItem', 'dynamodb:Query',
     ]);
     expect(statements.find((s: any) => s.Sid === 'ReadAcademicsTable').Resource).toBe(TABLE_ARN);
     expect(JSON.stringify(statements.find((s: any) => s.Sid === 'ReadTenantMetadata').Resource)).toMatch(/table\/edforge-identity-basic/);
