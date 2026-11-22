@@ -190,19 +190,27 @@ export type LearningStandardImportResponseDto = z.infer<typeof learningStandardI
  * when several do), is replaced by the id; the rest stay and are listed.
  */
 /** A dry run unless the body says `confirm: true`. */
-export const courseStandardsMigrationSchema = z.object({ confirm: z.boolean().optional() });
+/**
+ * `confirm: true` applies (otherwise a dry run). The response is counts only;
+ * `detail: true` adds the per-course report with course ids and codes, so a
+ * dry-run transcript carries no row identifiers unless asked for.
+ */
+export const courseStandardsMigrationSchema = z.object({ confirm: z.boolean().optional(), detail: z.boolean().optional() });
 export type CourseStandardsMigrationDto = z.infer<typeof courseStandardsMigrationSchema>;
 
 export const courseStandardsMigrationResponseSchema = z.object({
   dryRun: z.boolean(),
   coursesWithCopiedStandards: z.number().int().min(0),
   migrated: z.number().int().min(0),
+  matched: z.number().int().min(0),
+  notFound: z.number().int().min(0),
+  ambiguous: z.number().int().min(0),
   courses: z.array(z.object({
     courseId: z.string().uuid(),
     courseCode: z.string(),
     matched: z.array(z.object({ standardCode: z.string(), learningStandardId: z.string().uuid() })),
     unmatched: z.array(z.object({ standardCode: z.string(), reason: z.enum(['not_found', 'ambiguous']) })),
-  })),
+  })).optional(),
 });
 export type CourseStandardsMigrationResponseDto = z.infer<typeof courseStandardsMigrationResponseSchema>;
 
