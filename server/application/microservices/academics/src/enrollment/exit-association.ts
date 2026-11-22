@@ -21,6 +21,13 @@ export function exitAuditEvent(
 /** The descriptor the year-end close stores: the year was completed, the student did not leave. */
 export const YEAR_END_EXIT_TYPE = 'End of school year';
 
+/** The lifecycle half of an association's guard: the status it was read in, or none on a row written before statuses were stored. */
+export function statusGuard(read: Pick<Enrollment, 'status'>): { condition: string; values: Record<string, unknown> } {
+  return read.status
+    ? { condition: '#status = :current', values: { ':current': read.status } }
+    : { condition: 'attribute_not_exists(#status)', values: {} };
+}
+
 /** What one exit of a StudentSchoolAssociation stores; the paths differ only in these values. */
 export interface AssociationExit {
   status: 'withdrawn' | 'transferred' | 'graduated';
@@ -44,6 +51,7 @@ export interface AssociationExit {
  */
 export function exitAssociation(table: string, tenantId: string, entityKey: string, read: Pick<Enrollment, 'status' | 'version'>, exit: AssociationExit) {
   const guard = versionGuard(read);
+  const lifecycle = statusGuard(read);
   const decided = exit.promotionDecision !== undefined;
   return {
     Update: {
@@ -53,11 +61,11 @@ export function exitAssociation(table: string, tenantId: string, entityKey: stri
         + `${exit.withdrawalDate !== undefined ? ', withdrawalDate = :withdrawalDate' : ''}${exit.notes !== undefined ? ', notes = :notes' : ''}`
         + `${decided ? ', promotionDecision = :decision' : ''}`
         + `, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = if_not_exists(#version, :zero) + :inc${exit.tc?.set ?? ''}`,
-      ConditionExpression: `${decided ? 'attribute_not_exists(promotionDecision) AND ' : ''}#status = :current AND ${guard.condition}`,
+      ConditionExpression: `${decided ? 'attribute_not_exists(promotionDecision) AND ' : ''}${lifecycle.condition} AND ${guard.condition}`,
       ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
       ExpressionAttributeValues: {
         ':status': exit.status,
-        ':current': read.status,
+        ...lifecycle.values,
         ':exitWithdrawDate': exit.exitDate,
         ':exitWithdrawTypeDescriptor': exit.exitType,
         ':endDate': exit.exitDate,

@@ -5,7 +5,7 @@
  * on the version; a new association on the key. An exit's cascade ends the
  * student's section associations at the school as a drop does.
  */
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, Logger } from '@nestjs/common';
 import { EnrollmentService } from './enrollment.service';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
@@ -82,6 +82,18 @@ describe('one exit transition for every exit path (ACAD-QA-1)', () => {
     expect(expression).toContain(BUMP);
     expect(expression).not.toContain('withdrawalDate');
     expect(values).toMatchObject({ ':status': 'graduated', ':exitWithdrawTypeDescriptor': 'End of school year', ':endDate': '2027-03-31', ':expectedVersion': 7 });
+  });
+});
+
+describe('the year-end close counts the associations it closes without a promotion decision (promote, then close)', () => {
+  it.each([[undefined, 1], ['promoted', 0]] as const)('decision %s: %i logged as undecided, and the close still runs', async (promotionDecision, undecided) => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    const { service, ddb, row } = harness({ version: 7, ...(promotionDecision && { promotionDecision }) });
+    ddb.queryGSI.mockResolvedValueOnce({ items: [row] });
+    await expect(service.closeAcademicYearEnrollments(SCHOOL, YEAR, '2027-03-31', ctx)).resolves.toEqual({ closed: 1, alreadyClosed: 0, errors: 0 });
+    const lines = warn.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('no promotion decision'));
+    expect(lines).toEqual(undecided ? ['Year-end closure: 1 of 1 closed associations had no promotion decision'] : []);
+    warn.mockRestore();
   });
 });
 
