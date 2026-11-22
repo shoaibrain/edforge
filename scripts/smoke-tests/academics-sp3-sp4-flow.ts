@@ -1687,7 +1687,12 @@ class EdForgeSimulation {
       const r7 = await this.api.del<void>(
         `/staff/${a.staffId}/assignments/${a.assignmentId}`,
       );
-      this.ok('12.7 End assignment (David Chen)', r7, [200, 204]);
+      if ([200, 204].includes(r7.status)) {
+        this.rec('12.7 End assignment (David Chen)', 'PASS', r7.duration);
+      } else {
+        this.rec('12.7 End assignment (David Chen)', 'FAIL', r7.duration,
+          `Expected 200/204, got ${r7.status}: identity transactWrite runs the Delete on the Lambda role, not the tenant client (#1527). ${r7.error ?? ''}`.trim());
+      }
     }
 
     // 12.8 Verify ended assignment status
