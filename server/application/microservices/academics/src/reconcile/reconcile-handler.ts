@@ -7,7 +7,7 @@ import { loadTenantRows, RECONCILE_CHECKS, reconcileTenant, type ReconcileCheck,
 
 /**
  * ACAD-10.B02 (#1267) — the nightly entry (`index.reconcileHandler`), on its
- * own read-only role: query and get on the academics table, get on the
+ * own read-only role: query on the academics table, get on the
  * identity table's tenant METADATA rows, list the tenant pool's groups, read
  * metrics. It runs `reconcileTenant` for every tenant and publishes the
  * totals as EMF metrics in `EdForge/Academics`: `AcademicReconcileFindings`

@@ -29,7 +29,7 @@ export interface AcademicReconcileProps {
 /**
  * ACAD-10.B02 (#1267) — the nightly, read-only academic reconciliation over
  * every tenant, publishing per-check counts. Read-only by construction: its
- * role can query and get the academics table, get the identity table's tenant
+ * role can query the academics table, get the identity table's tenant
  * METADATA rows, list the tenant pool's groups, and read metrics; nothing
  * else (no ABAC role, no write action).
  */
@@ -55,7 +55,7 @@ export class AcademicReconcile extends Construct {
     const role = this.service.role;
     role.addToPolicy(new iam.PolicyStatement({
       sid: 'ReadAcademicsTable',
-      actions: ['dynamodb:Query', 'dynamodb:GetItem'],
+      actions: ['dynamodb:Query'],
       resources: [props.academicsTableArn],
     }));
     role.addToPolicy(new iam.PolicyStatement({
