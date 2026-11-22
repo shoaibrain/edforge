@@ -21,7 +21,9 @@
  *             a concurrent second exit of the same student is refused (409
  *             ENROLLMENT_CHANGED / STUDENT_CHANGED, or 400 once the first
  *             committed) and exactly one exit row is written; a missing student is 404.
- *   identity  Parallel "make current" (two fresh far-future years), "make default"
+ *   identity  Parallel "make current" (two fresh far-future years, inside
+ *             --year-window <start>..<end> when given, else in the first free
+ *             gaps from five years ahead to 2034-03-01), "make default"
  *             (two fresh bell schedules) and default-calendar claims (two fresh
  *             calendars of a fresh year) end with exactly one holder, and the
  *             lists show no lock row. The school's current year and default bell
@@ -35,6 +37,7 @@
  *     --allow-default-policy-switch [--only results,exits,identity,overview] \
  *     [--teacher <staffId>] [--grade <code>] [--exam-grade <code>] [--allow-shared-grade] \
  *     [--snapshot-card <cardId> --snapshot-enrollment <enrollmentId>] [--wait-ms 300000] \
+ *     [--year-window <YYYY-MM-DD>..<YYYY-MM-DD>] \
  *     [--report <path outside the repo>]
  * Exit 1 when any check fails, 2 on a usage error.
  */
@@ -56,8 +59,8 @@ import {
   gradingPolicyPatch,
   isolatedGrade,
   judgeCard,
+  freshYearWindows,
   noShowBody,
-  nonOverlappingWindow,
   QA_LETTER_GRADES,
   QA_OVER_MAX_SCORE,
   QA_RAW_SCORES,
@@ -277,9 +280,7 @@ async function identity(ctx: Ctx): Promise<void> {
   const years = await listYears();
   const original = years.filter((y) => y.isCurrent);
   r.expect('the school has exactly one current year before the run', original.length === 1, `current ${original.length}`);
-  const notBefore = `${new Date().getUTCFullYear() + 5}-01-01`;
-  const w1 = nonOverlappingWindow(years, 7, notBefore);
-  const w2 = nonOverlappingWindow([...years, w1], 7, notBefore);
+  const [w1, w2] = freshYearWindows(years, `${new Date().getUTCFullYear() + 5}-01-01`, flagOf(ctx.argv, 'year-window'));
   const made: string[] = [];
   for (const [i, w] of [w1, w2].entries()) {
     const y = await api.post<{ yearId: string }>(`/schools/${schoolId}/academic-years`, academicYearBody(`W1QA${ctx.runId}-${i + 1}`, w));
