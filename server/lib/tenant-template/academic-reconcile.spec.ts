@@ -64,15 +64,16 @@ describe('AcademicReconcile (ACAD-10.B02)', () => {
     const stack = new cdk.Stack(new cdk.App(), 'A', { env: { account: '111111111111', region: 'ap-south-1' } });
     const r = new AcademicReconcile(stack, 'R', { tier: 'BASIC', assetPath: asset, userPool: new cognito.UserPool(stack, 'Pool'), academicsTableArn: TABLE_ARN, academicsTableName: 'edforge-academics-basic' });
     new AcademicReconcileAlarm(stack, 'Alarm', { tier: 'BASIC', fn: r.service.fn });
-    const alarms = Object.values(Template.fromStack(stack).findResources('AWS::CloudWatch::Alarm')) as any[];
+    type AlarmMetric = { Id: string; Expression?: string; MetricStat?: { Metric: Record<string, unknown> } };
+    const alarms = Object.values(Template.fromStack(stack).findResources('AWS::CloudWatch::Alarm')) as Array<{ Properties: { Metrics: AlarmMetric[] } & Record<string, unknown> }>;
     expect(alarms).toHaveLength(1);
     const props = alarms[0].Properties;
     expect(props).toMatchObject({ AlarmName: 'edforge-academic-reconcile-basic', Threshold: 0, ComparisonOperator: 'GreaterThanThreshold', TreatMissingData: 'breaching' });
-    const byId = Object.fromEntries(props.Metrics.map((m: any) => [m.Id, m]));
-    expect(props.Metrics.find((m: any) => m.Expression).Expression).toBe('MAX([FILL(increased, 1), FILL(failed, 0), FILL(errors, 0)])');
-    expect(byId.increased.MetricStat.Metric).toMatchObject({ Namespace: ACADEMICS_NAMESPACE, MetricName: ACADEMIC_RECONCILE_INCREASE_METRIC });
-    expect(byId.failed.MetricStat.Metric).toMatchObject({ Namespace: ACADEMICS_NAMESPACE, MetricName: ACADEMIC_RECONCILE_FAILED_TENANTS_METRIC });
-    expect(byId.errors.MetricStat.Metric).toMatchObject({ Namespace: 'AWS/Lambda', MetricName: 'Errors' });
+    const byId = Object.fromEntries(props.Metrics.map((m) => [m.Id, m]));
+    expect(props.Metrics.find((m) => m.Expression)?.Expression).toBe('MAX([FILL(increased, 1), FILL(failed, 0), FILL(errors, 0)])');
+    expect(byId.increased.MetricStat?.Metric).toMatchObject({ Namespace: ACADEMICS_NAMESPACE, MetricName: ACADEMIC_RECONCILE_INCREASE_METRIC });
+    expect(byId.failed.MetricStat?.Metric).toMatchObject({ Namespace: ACADEMICS_NAMESPACE, MetricName: ACADEMIC_RECONCILE_FAILED_TENANTS_METRIC });
+    expect(byId.errors.MetricStat?.Metric).toMatchObject({ Namespace: 'AWS/Lambda', MetricName: 'Errors' });
   });
 
   it('the tenant stack creates it once, and the alarm only behind CDK_PARAM_ACAD_RECONCILE_ALARM', () => {
