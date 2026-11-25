@@ -182,6 +182,9 @@ describe('write lock part 2 (ACAD-4.B07)', () => {
     setFlags({ acadTermCourseLock: 'enforce' });
     const s = services();
     s.table.finalized.clear();
+    for (const studentId of ['a', 'b', 'c']) {
+      s.table.rows[sectionEnrollmentKey(SCHOOL, TERM_SECTION, studentId)] = { sectionId: TERM_SECTION, studentId, isActive: true };
+    }
     await s.grades.recordBulkGrades({
       ...mark, sectionId: TERM_SECTION, assignment: { assignmentName: 'Quiz', assignmentType: 'quiz', possiblePoints: 10 },
       grades: [{ studentId: 'a', earnedPoints: 1 }, { studentId: 'b', earnedPoints: 2 }, { studentId: 'c', earnedPoints: 3 }],
