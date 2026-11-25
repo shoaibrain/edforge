@@ -464,17 +464,20 @@ export class RolesService {
       }
     }
 
-    if (updateRoleDto.expiresAt !== undefined) {
+    const removes: string[] = [];
+    if (updateRoleDto.expiresAt === null) {
+      if (existingRole.expiresAt) removes.push('expiresAt');
+    } else if (updateRoleDto.expiresAt !== undefined) {
       updates.push('expiresAt = :expiresAt');
       values[':expiresAt'] = updateRoleDto.expiresAt;
     }
 
-    if (updates.length > 0 || !sameGrants(existingRole.grants, g.grants)) {
+    if (updates.length > 0 || removes.length > 0 || !sameGrants(existingRole.grants, g.grants)) {
       updates.push('grants = :grants');
       values[':grants'] = g.grants;
     }
 
-    if (updates.length === 0) {
+    if (updates.length === 0 && removes.length === 0) {
       return this.toRoleAssignmentResponse(existingRole);
     }
 
@@ -490,7 +493,7 @@ export class RolesService {
       client,
       context.tenantId,
       EntityKeyBuilder.roleAssignment(userId, schoolId),
-      `SET ${updates.join(', ')}`,
+      `SET ${updates.join(', ')}${removes.length ? ` REMOVE ${removes.join(', ')}` : ''}`,
       { ...values, ...guard?.values },
       withGuard(undefined, guard),
       names
