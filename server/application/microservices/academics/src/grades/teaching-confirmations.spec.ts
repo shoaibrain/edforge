@@ -33,6 +33,10 @@ class GradeTable {
     return row;
   }
   async queryGSI() { return { items: [] }; }
+  seat(sectionId: string, studentIds: string[], courseId = 'course-001') {
+    this.rows.set(`SECTION#${SCHOOL}#${sectionId}`, { schoolId: SCHOOL, courseId } as never);
+    for (const id of studentIds) this.rows.set(`SEC_ENROLL#${SCHOOL}#${sectionId}#${id}`, { entityKey: id } as never);
+  }
   grade(studentId: string): Grade {
     return [...this.rows.values()].find(g => g.studentId === studentId)!;
   }
@@ -92,6 +96,7 @@ describe('teaching confirmations (ACAD-4.B08)', () => {
 
     it('bulk record stores the caller\'s assignmentId on every student\'s grade', async () => {
       const table = new GradeTable();
+      table.seat('section-001', ['a', 'b', 'c']);
       const result = await service(table, unweighted).recordBulkGrades({
         ...base,
         sectionId: 'section-001',
@@ -106,6 +111,7 @@ describe('teaching confirmations (ACAD-4.B08)', () => {
 
     it('bulk record without an id gives every student the same new id', async () => {
       const table = new GradeTable();
+      table.seat('section-001', ['a', 'b']);
       await service(table, unweighted).recordBulkGrades({
         ...base, sectionId: 'section-001', courseName: 'Maths', assignment: assessment(undefined),
         grades: [{ studentId: 'a', earnedPoints: 7 }, { studentId: 'b', earnedPoints: 3 }],
