@@ -159,7 +159,8 @@ export class SecurityService {
       lastLoginAt: user.lastLoginAt,
       lastLoginIp: user.lastLoginIp,
       lastLoginDevice: undefined,
-      passwordLastChangedAt: undefined, // Would come from Cognito
+      // #1546: the first sign-in replaces the temporary password; a later change needs a Cognito trigger.
+      passwordLastChangedAt: user.activatedAt,
       accountLocked: user.status === 'locked',
       lockExpiresAt: user.lockedUntil,
       failedLoginAttempts: user.failedLoginAttempts || 0,
