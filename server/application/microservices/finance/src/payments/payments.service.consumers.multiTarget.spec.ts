@@ -342,9 +342,9 @@ describe('list consumers — null-invoiceId tolerance (FB-4.5)', () => {
     for await (const row of service.streamPaymentsCsvRows(SCHOOL_ID, ctx)) {
       csvRows.push(row);
     }
-    expect(csvRows.join('')).toContain('"Sunita Rai, Bikash Rai","2 invoices"');
+    expect(csvRows.join('')).toContain('"Sunita Rai, Bikash Rai",2 invoices,');
     expect(dynamoDBClient.batchGetItems).toHaveBeenCalledTimes(1);
-    expect(csvRows.join('')).toContain('"INV-2083-0041"');
+    expect(csvRows.join('')).toContain(',INV-2083-0041,');
   });
 });
 
@@ -795,9 +795,9 @@ describe('a payment that settled a previous balance and has no invoice of its ow
     const csv: string[] = [];
     for await (const row of service.streamPaymentsCsvRows(SCHOOL_ID, ctx)) csv.push(row);
 
-    expect(csv.join('')).toContain('"Previous balance"');
+    expect(csv.join('')).toContain(',Previous balance,');
     // The family row's invoices are missing here: the cell falls back to what the row records.
-    expect(csv.join('')).toContain('"2 invoices + Previous balance"');
+    expect(csv.join('')).toContain(',2 invoices + Previous balance,');
     expect(csv.join('')).not.toContain('0 invoices');
   });
 });
