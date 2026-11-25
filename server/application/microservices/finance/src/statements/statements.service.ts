@@ -1,3 +1,4 @@
+import { localIsoDate } from '@app/common-utils';
 import { BadRequestException, Injectable, Logger, UnprocessableEntityException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -12,7 +13,6 @@ import type { LedgerEntryEntity } from '../common/entities/ledger-entry.entity';
 import { FALLBACK_DEFAULTS } from '@aibrains/shared-types';
 import type { AccountStatement, StatementLine } from '@aibrains/shared-types';
 import { FinanceErrors } from '../common/errors/finance-errors';
-import { localIsoDate } from '../common/utils/local-date.util';
 import { inWriteOrder } from '../common/utils/ledger-order.util';
 import { statementBreakdown } from './statement-breakdown';
 

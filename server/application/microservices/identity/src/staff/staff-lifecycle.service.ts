@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import type { StaffLifecycleEffect, StaffLifecyclePlanDto, UpdateEmploymentStatusDto } from '@aibrains/shared-types';
-import type { OutboxItem } from '@app/common-utils';
+import { localIsoDate, type OutboxItem } from '@app/common-utils';
 import { v4 as uuid } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { StaffKeyBuilder, type EmploymentStatus, type Staff } from '../common/entities/staff.entity';
@@ -19,6 +19,7 @@ import { staffLifecycleOutboxHandlers } from './staff-lifecycle-outbox';
 import { scheduledTransitionItem, scheduledTransitionPut } from './staff-lifecycle-schedule';
 import { createEmploymentHistoryEntity } from '../common/entities/staff-employment-history.entity';
 import { peopleAuditRow } from '../common/services/people-audit.service';
+import type { WorkspaceSettings } from '../common/entities/workspace-settings.entity';
 
 /**
  * CORE-6.B01 (LC-04, LC-06; POL-02) — the staff employment transition table.
@@ -210,9 +211,10 @@ export class StaffLifecycleService {
     opts: { scheduledRun?: boolean } = {},
   ): Promise<LifecycleExecution> {
     const subject = await this.load(staffId, context);
-    const plan = await this.planFor(subject, dto, now);
+    const timeZone = await this.timeZone(context);
+    const plan = await this.planFor(subject, dto, now, timeZone);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    if (plan.scheduled) return this.schedule(client, subject, dto, plan, context, now);
+    if (plan.scheduled) return this.schedule(client, subject, dto, plan, context, now, timeZone);
     // CORE-6.B04 — the account effects ride the status write.
     const accountItem = subject.account ? accountEffectsItem(context.tenantId, plan, subject.account.userId, context.userId) : undefined;
     if (accountItem && subject.account?.userId === context.userId) {
@@ -241,7 +243,7 @@ export class StaffLifecycleService {
     if (!ENDED_EMPLOYMENT.has(status)) {
       throw new ConflictException({ code: 'STAFF_EMPLOYMENT_NOT_ENDED', message: 'Only a staff member whose employment has ended is repaired' });
     }
-    const today = now.toISOString().slice(0, 10);
+    const today = localIsoDate(await this.timeZone(context), now);
     const result = planTransition({
       staffId,
       from: 'active',
@@ -296,8 +298,9 @@ export class StaffLifecycleService {
     plan: StaffLifecyclePlanDto,
     context: RequestContext,
     now: Date,
+    timeZone: string | undefined,
   ): Promise<LifecycleExecution> {
-    const item = scheduledTransitionItem(context.tenantId, subject.staff.staffId, dto, context.userId, now);
+    const item = scheduledTransitionItem(context.tenantId, subject.staff.staffId, dto, context.userId, now, timeZone);
     const table = this.dynamoDBClient.getTableName();
     const audit = peopleAuditRow(context, {
       action: 'STAFF_EMPLOYMENT_SCHEDULED',
@@ -340,7 +343,7 @@ export class StaffLifecycleService {
           use: 'PATCH /staff/:staffId/employment-status',
         });
       }
-      await this.execute(staffId, { employmentStatus: 'terminated', effectiveDate: now.toISOString().slice(0, 10), reason: 'archived' } as UpdateEmploymentStatusDto, context, now);
+      await this.execute(staffId, { employmentStatus: 'terminated', effectiveDate: localIsoDate(await this.timeZone(context), now), reason: 'archived' } as UpdateEmploymentStatusDto, context, now);
       subject = await this.load(staffId, context);
     }
 
@@ -501,16 +504,17 @@ export class StaffLifecycleService {
 
   async plan(staffId: string, dto: UpdateEmploymentStatusDto, context: RequestContext, now: Date = new Date()): Promise<StaffLifecyclePlanDto> {
     const subject = await this.load(staffId, context);
-    return this.planFor(subject, dto, now);
+    return this.planFor(subject, dto, now, await this.timeZone(context));
   }
 
-  async planFor(subject: LifecycleSubject, dto: UpdateEmploymentStatusDto, now: Date = new Date()): Promise<StaffLifecyclePlanDto> {
+  /** `today` is the tenant's calendar day (#1545): a change dated the school's today applies now. */
+  async planFor(subject: LifecycleSubject, dto: UpdateEmploymentStatusDto, now: Date = new Date(), timeZone?: string): Promise<StaffLifecyclePlanDto> {
     const result = planTransition({
       staffId: subject.staff.staffId,
       from: subject.staff.employmentStatus,
       to: dto.employmentStatus,
       effectiveDate: dto.effectiveDate,
-      today: now.toISOString().slice(0, 10),
+      today: localIsoDate(timeZone, now),
       assignments: subject.assignments,
       account: subject.account && { globalRole: subject.account.globalRole, grants: subject.account.grants },
       option: POL02_OPTION,
@@ -523,6 +527,13 @@ export class StaffLifecycleService {
       });
     }
     return result.plan;
+  }
+
+  /** The tenant's timezone from the workspace regional settings; absent means UTC. */
+  private async timeZone(context: RequestContext): Promise<string | undefined> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const settings = await this.dynamoDBClient.getItem<WorkspaceSettings>(client, context.tenantId, EntityKeyBuilder.workspaceSettings());
+    return settings?.regional?.defaultTimezone;
   }
 
   async load(staffId: string, context: RequestContext): Promise<LifecycleSubject> {
