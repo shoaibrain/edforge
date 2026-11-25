@@ -333,8 +333,14 @@ describe('GradesService', () => {
   // recordBulkGrades
   // ------------------------------------------
   describe('recordBulkGrades', () => {
+    // #1532 — a named classroom must exist, teach the course, and seat the student.
+    const classroomRows = (key: string) =>
+      key.startsWith('SECTION#') ? { schoolId: 'school-001', courseId: 'course-001' }
+        : key.startsWith('SEC_ENROLL#') ? { entityKey: key }
+          : null;
+
     beforeEach(() => {
-      mockDynamoDBClient.getItem.mockResolvedValue(null);
+      mockDynamoDBClient.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) => classroomRows(key));
       mockDynamoDBClient.putItem.mockResolvedValue(undefined);
       mockGradingPolicyService.getDefaultPolicyEntity.mockResolvedValue(mockPolicy);
     });
@@ -369,9 +375,8 @@ describe('GradesService', () => {
 
     it('should report errors for individual failures without stopping', async () => {
       // First student succeeds, second throws (already finalized)
-      mockDynamoDBClient.getItem
-        .mockResolvedValueOnce(null) // student-001 no existing grade
-        .mockResolvedValueOnce(makeMockGrade({ isFinal: true, studentId: 'student-002' })); // student-002 finalized
+      mockDynamoDBClient.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) =>
+        key.startsWith('GRADE#student-002#') ? makeMockGrade({ isFinal: true, studentId: 'student-002' }) : classroomRows(key));
 
       const result = await service.recordBulkGrades(
         {

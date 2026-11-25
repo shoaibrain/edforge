@@ -194,11 +194,19 @@ export class GradesService {
       }
     }
 
-    // A record that names no classroom is locked by the one its grade belongs to.
-    const lockSectionId = dto.sectionId ?? grade?.sectionId;
-    if (lockSectionId) await assertSectionOpen(this.dynamoDBClient, context, dto.schoolId, lockSectionId, 'grades.record');
-    if (lockSectionId && !termChecked) {
-      await assertTermOpen(this.dynamoDBClient, context, dto.schoolId, lockSectionId, dto.courseId, dto.termId, 'grades.record');
+    const namedSection = dto.sectionId
+      ? await this.assertGradeSection(client, context, dto.schoolId, dto.sectionId, dto.courseId, dto.studentId)
+      : undefined;
+
+    // A record that names no classroom is locked by the one its grade belongs
+    // to; naming another classroom never moves a mark past its own lock.
+    const lockSections = [...new Set([dto.sectionId, grade?.sectionId].filter((id): id is string => !!id))];
+    for (const sectionId of lockSections) {
+      await assertSectionOpen(this.dynamoDBClient, context, dto.schoolId, sectionId, 'grades.record',
+        sectionId === dto.sectionId ? namedSection : undefined);
+      if (!termChecked) {
+        await assertTermOpen(this.dynamoDBClient, context, dto.schoolId, sectionId, dto.courseId, dto.termId, 'grades.record');
+      }
     }
 
     // Get grading policy for recalculation (use preloaded if provided)
@@ -411,6 +419,50 @@ export class GradesService {
    * Grade row is keyed by student, course and term, so without this a staff
    * member on one classroom could mark another classroom's student.
    */
+  /**
+   * #1532 — a grade names a classroom only if that classroom exists at the
+   * school, teaches the grade's course, and has (or had) the student on its
+   * roster. Unflagged: these are integrity checks, not policy. A student who
+   * has since dropped the classroom still passes, so past marks stay editable.
+   */
+  private async assertGradeSection(
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+    schoolId: string,
+    sectionId: string,
+    courseId: string,
+    studentId: string,
+  ): Promise<CourseSection> {
+    const section = await this.dynamoDBClient.getItem<CourseSection>(
+      client, context.tenantId, EntityKeyBuilder.section(schoolId, sectionId), true,
+    );
+    if (!section || section.schoolId !== schoolId) {
+      throw new NotFoundException({
+        code: 'SECTION_NOT_FOUND',
+        message: 'This classroom does not exist at this school',
+        meta: { sectionId },
+      });
+    }
+    if (section.courseId !== courseId) {
+      throw new BadRequestException({
+        code: 'SECTION_COURSE_MISMATCH',
+        message: 'This classroom teaches another course; record the grade under its own course',
+        meta: { sectionId, courseId, sectionCourseId: section.courseId ?? null },
+      });
+    }
+    const membership = await this.dynamoDBClient.getItem<SectionEnrollment>(
+      client, context.tenantId, sectionEnrollmentKey(schoolId, sectionId, studentId), true,
+    );
+    if (!membership) {
+      throw new BadRequestException({
+        code: 'SECTION_STUDENT_NOT_ENROLLED',
+        message: 'This student is not on the classroom roster',
+        meta: { sectionId, studentIds: [studentId] },
+      });
+    }
+    return section;
+  }
+
   private async assertGrantedStudents(client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, studentIds: string[]): Promise<void> {
     const sectionId = context.sectionStaffGrant!;
     const rows = await this.dynamoDBClient.batchGetItems<SectionEnrollment>(
