@@ -80,7 +80,7 @@ describe('finalized term lock (DynamoDB Local, ACAD-4.B07)', () => {
     grades: [{ studentId: lateStudent, earnedPoints: 4 }],
   } as never, ctx);
 
-  it('finds the classroom\'s finalized grade past the first page, and not another term or classroom', async () => {
+  it('reads every page for the classroom\'s finalized grade, and not another term or classroom', async () => {
     const realQuery = ddb.queryGSI.bind(ddb);
     let pages = 0;
     jest.spyOn(ddb, 'queryGSI').mockImplementation(async (...args: Parameters<typeof realQuery>) => {
@@ -89,8 +89,11 @@ describe('finalized term lock (DynamoDB Local, ACAD-4.B07)', () => {
       return realQuery(...args);
     });
     expect(await termFinalized(ddb, ctx, schoolId, sectionId, courseId, 'term-1')).toBe(true);
-    expect(pages).toBeGreaterThan(1);
+    // Rows sharing a sort key come back in no set order, so paging is measured
+    // on a read that must walk every page: a classroom with no final grade.
+    pages = 0;
     expect(await termFinalized(ddb, ctx, schoolId, randomUUID(), courseId, 'term-1')).toBe(false);
+    expect(pages).toBeGreaterThan(1);
     expect(await termFinalized(ddb, ctx, schoolId, sectionId, courseId, 'term-2')).toBe(false);
     jest.mocked(ddb.queryGSI).mockRestore();
   });
