@@ -23,7 +23,7 @@ import { StudentAccountsService } from '../../microservices/finance/src/student-
 import { DynamoDBClientService } from '../../microservices/finance/src/common/services/dynamodb-client.service';
 import { createInvoiceEntity, type InvoiceEntity } from '../../microservices/finance/src/common/entities/invoice.entity';
 import { createBillingAccountEntity } from '../../microservices/finance/src/common/entities/billing-account.entity';
-import { localIsoDate } from '../../microservices/finance/src/common/utils/local-date.util';
+import { localIsoDate } from '@app/common-utils';
 import * as receiptRenderer from '../../microservices/finance/src/payments/receipt-pdf.renderer';
 import type { StudentDirectoryEntry } from '../../microservices/finance/src/common/services/identity-client.service';
 import { clearAccountNamesCache } from '../../microservices/finance/src/common/search/finance-search';

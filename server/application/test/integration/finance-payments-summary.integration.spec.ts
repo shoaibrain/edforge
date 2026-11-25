@@ -14,7 +14,7 @@ import { InvoicesService } from '../../microservices/finance/src/invoices/invoic
 import { StudentAccountsService } from '../../microservices/finance/src/student-accounts/student-accounts.service';
 import { DynamoDBClientService } from '../../microservices/finance/src/common/services/dynamodb-client.service';
 import { createInvoiceEntity } from '../../microservices/finance/src/common/entities/invoice.entity';
-import { localIsoDate } from '../../microservices/finance/src/common/utils/local-date.util';
+import { localIsoDate } from '@app/common-utils';
 import { assertBooks, type BooksLocation } from './finance-books';
 import { STUB_TIME_ZONE, financeEventsStub, financeIdentityStub } from './finance-stubs';
 
