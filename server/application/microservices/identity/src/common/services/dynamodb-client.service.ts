@@ -512,48 +512,21 @@ export class DynamoDBClientService {
   }
 
   /**
-   * Transact write items (atomic operations).
+   * Transact write items (atomic operations) on the caller's client.
    *
-   * Uses a task-role-scoped DocumentClient (not the per-tenant ABAC client)
-   * because the tenant IAM policy lacks `dynamodb:TransactWriteItems`.
-   * The task role retains broader DDB access, and we rely on the
-   * application-level `tenantId` partition key + each item's
-   * `ConditionExpression` to maintain isolation.
-   *
-   * **Command type (Sprint C4 hotfix #3):** uses `TransactWriteCommand`
-   * from `@aws-sdk/lib-dynamodb` (the high-level DocumentClient command),
-   * NOT `TransactWriteItemsCommand` from `@aws-sdk/client-dynamodb` (the
-   * low-level one). The low-level command expects pre-marshalled
-   * `AttributeValue` payloads (`{ S: '…' }`, `{ N: '…' }`, etc.); the
-   * DocumentClient's auto-marshall + `removeUndefinedValues` middleware
-   * does NOT run on it, so passing plain JS objects with optional fields
-   * (CalendarDate has ~10) produces "Unexpected value type in payload"
-   * — observed in prod 2026-05-17 during the Sprint C4 deploy smoke.
-   * The high-level `TransactWriteCommand` works the same way for the
-   * caller (plain JS object input) but DOES run through the
-   * marshaller. Sibling services (academics/finance) already use this
-   * command — identity was the outlier.
-   *
-   * Not wrapped by `withTenantGuard`: this uses the broad task-role client,
-   * not the per-tenant ABAC client, so a DDB `AccessDeniedException` here is
-   * not the cross-tenant signal the remap targets.
+   * #1527 — this runs on the per-tenant ABAC client like every other write.
+   * DynamoDB authorises a transaction per item action (PutItem, UpdateItem,
+   * DeleteItem, ConditionCheckItem), and the tenant policy grants all four
+   * under the `LeadingKeys` condition, so an item outside the caller's tenant
+   * partition is refused (remapped to 403 by `withTenantGuard`). Uses the
+   * high-level `TransactWriteCommand` so plain JS items are marshalled
+   * (Sprint C4 hotfix #3).
    */
   async transactWrite(
     client: DynamoDBDocumentClient,
     transactItems: TransactWriteCommandInput['TransactItems']
   ): Promise<void> {
-    const rawClient = DynamoDBDocumentClient.from(
-      new DynamoDBClient({ region: process.env.AWS_REGION || 'us-east-1' }),
-      {
-        marshallOptions: {
-          removeUndefinedValues: true,
-          convertEmptyValues: false,
-        },
-      }
-    );
-
-    await rawClient.send(new TransactWriteCommand({
-      TransactItems: transactItems,
-    }));
+    if (!transactItems || transactItems.length === 0) return;
+    await this.withTenantGuard(() => client.send(new TransactWriteCommand({ TransactItems: transactItems })));
   }
 }
