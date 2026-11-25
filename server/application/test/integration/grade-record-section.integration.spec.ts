@@ -54,6 +54,11 @@ describe('grade record names a real classroom (DynamoDB Local, #1532)', () => {
     schoolId, studentId, courseId, termId: 'term-1', academicYearId: year, teacherId: 't', ...(sectionId && { sectionId }),
     assignment: { assignmentId: randomUUID(), assignmentName: 'Quiz', assignmentType: 'quiz', categoryId: 'hw', possiblePoints: 10, earnedPoints: 7 },
   } as never, ctx);
+  const bulk = (studentIds: string[], sectionId: string, courseId = course) => grades.recordBulkGrades({
+    schoolId, sectionId, courseId, courseName: 'Maths', termId: 'term-1', academicYearId: year, teacherId: 't',
+    assignment: { assignmentName: 'Test', assignmentType: 'quiz', categoryId: 'hw', possiblePoints: 10 },
+    grades: studentIds.map((studentId) => ({ studentId, earnedPoints: 6 })),
+  } as never, ctx);
   const gradeRow = async (studentId: string, courseId = course) => (await client.send(new GetCommand({
     TableName: table, Key: { tenantId, entityKey: EntityKeyBuilder.grade(studentId, courseId, 'term-1') }, ConsistentRead: true,
   }))).Item;
@@ -109,6 +114,19 @@ describe('grade record names a real classroom (DynamoDB Local, #1532)', () => {
     await record(dropped, open.sectionId);
     expect(await gradeRow(seated)).toMatchObject({ sectionId: open.sectionId });
     expect(await gradeRow(dropped)).toMatchObject({ sectionId: open.sectionId });
+  });
+
+  it('bulk: a missing classroom, another course or anyone off the roster refuses the whole batch, and nothing is written', async () => {
+    const fresh = randomUUID();
+    await client.send(new BatchWriteCommand({ RequestItems: { [table]: [seat(open.sectionId, fresh)].map(Item => ({ PutRequest: { Item } })) } }));
+    await expect(bulk([fresh], randomUUID())).rejects.toMatchObject({ status: 404, response: { code: 'SECTION_NOT_FOUND' } });
+    await expect(bulk([fresh], otherCourseSection.sectionId)).rejects.toMatchObject({ status: 400, response: { code: 'SECTION_COURSE_MISMATCH' } });
+    await expect(bulk([fresh, outsider], open.sectionId)).rejects.toMatchObject({
+      status: 400, response: { code: 'SECTION_STUDENT_NOT_ENROLLED', meta: { studentIds: [outsider] } },
+    });
+    expect(await gradeRow(fresh)).toBeUndefined();
+    expect(await bulk([fresh, dropped], open.sectionId)).toMatchObject({ recorded: 2, errors: [] });
+    expect(await gradeRow(fresh)).toMatchObject({ sectionId: open.sectionId });
   });
 
   it('enforce: naming an open classroom does not get past the lock of the closed classroom the grade belongs to', async () => {

@@ -195,7 +195,7 @@ export class GradesService {
     }
 
     const namedSection = dto.sectionId
-      ? await this.assertGradeSection(client, context, dto.schoolId, dto.sectionId, dto.courseId, dto.studentId)
+      ? await this.assertGradeSection(client, context, dto.schoolId, dto.sectionId, dto.courseId, [dto.studentId])
       : undefined;
 
     // A record that names no classroom is locked by the one its grade belongs
@@ -424,6 +424,7 @@ export class GradesService {
    * school, teaches the grade's course, and has (or had) the student on its
    * roster. Unflagged: these are integrity checks, not policy. A student who
    * has since dropped the classroom still passes, so past marks stay editable.
+   * Bulk marks check every student before any is written.
    */
   private async assertGradeSection(
     client: DynamoDBDocumentClient,
@@ -431,7 +432,7 @@ export class GradesService {
     schoolId: string,
     sectionId: string,
     courseId: string,
-    studentId: string,
+    studentIds: string[],
   ): Promise<CourseSection> {
     const section = await this.dynamoDBClient.getItem<CourseSection>(
       client, context.tenantId, EntityKeyBuilder.section(schoolId, sectionId), true,
@@ -450,14 +451,16 @@ export class GradesService {
         meta: { sectionId, courseId, sectionCourseId: section.courseId ?? null },
       });
     }
-    const membership = await this.dynamoDBClient.getItem<SectionEnrollment>(
-      client, context.tenantId, sectionEnrollmentKey(schoolId, sectionId, studentId), true,
-    );
-    if (!membership) {
+    const ids = [...new Set(studentIds)];
+    const memberships = await Promise.all(ids.map((id) => this.dynamoDBClient.getItem<SectionEnrollment>(
+      client, context.tenantId, sectionEnrollmentKey(schoolId, sectionId, id), true,
+    )));
+    const missing = ids.filter((_, i) => !memberships[i]);
+    if (missing.length) {
       throw new BadRequestException({
         code: 'SECTION_STUDENT_NOT_ENROLLED',
-        message: 'This student is not on the classroom roster',
-        meta: { sectionId, studentIds: [studentId] },
+        message: missing.length === 1 ? 'This student is not on the classroom roster' : 'These students are not on the classroom roster',
+        meta: { sectionId, studentIds: missing },
       });
     }
     return section;
@@ -506,6 +509,10 @@ export class GradesService {
     if (context.sectionStaffGrant) {
       const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
       await this.assertGrantedStudents(client, context, dto.schoolId, dto.grades.map((g) => g.studentId));
+    }
+    if (dto.sectionId) {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      await this.assertGradeSection(client, context, dto.schoolId, dto.sectionId, dto.courseId, dto.grades.map((g) => g.studentId));
     }
 
     let recorded = 0;
