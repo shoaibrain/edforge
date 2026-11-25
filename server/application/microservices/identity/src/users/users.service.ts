@@ -855,7 +855,7 @@ export class UsersService {
     }
 
     if (updatePreferencesDto.language) {
-      updates.push('language = :language');
+      updates.push('#language = :language');
       values[':language'] = updatePreferencesDto.language;
     }
 
@@ -953,6 +953,9 @@ export class UsersService {
     const names: Record<string, string> = { '#version': 'version' };
     if (updatePreferencesDto.timezone) {
       names['#timezone'] = 'timezone';
+    }
+    if (updatePreferencesDto.language) {
+      names['#language'] = 'language';
     }
 
     const updatedPrefs = await this.dynamoDBClient.updateItem<UserPreferences>(

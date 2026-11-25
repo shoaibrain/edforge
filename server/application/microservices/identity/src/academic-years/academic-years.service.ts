@@ -360,7 +360,7 @@ export class AcademicYearsService {
     const values: Record<string, any> = {};
 
     if (updateDto.name) {
-      updates.push('name = :name');
+      updates.push('#name = :name');
       values[':name'] = updateDto.name;
     }
     if (updateDto.shortName !== undefined) {
@@ -396,7 +396,7 @@ export class AcademicYearsService {
       `SET ${updates.join(', ')}`,
       values,
       undefined,
-      { '#version': 'version' }
+      { '#version': 'version', ...(updateDto.name ? { '#name': 'name' } : {}) }
     );
 
     this.logger.log(`Academic year updated: ${yearId}`);
@@ -887,7 +887,7 @@ export class AcademicYearsService {
     const values: Record<string, any> = {};
 
     if (updateDto.name) {
-      updates.push('name = :name');
+      updates.push('#name = :name');
       values[':name'] = updateDto.name;
     }
     if (updateDto.shortName !== undefined) {
@@ -991,7 +991,9 @@ export class AcademicYearsService {
       context.tenantId,
       EntityKeyBuilder.term(schoolId, yearId, termId),
       `SET ${updates.join(', ')}`,
-      values
+      values,
+      undefined,
+      updateDto.name ? { '#name': 'name' } : undefined
     );
 
     this.logger.log(`Grading period updated: ${termId}`);
