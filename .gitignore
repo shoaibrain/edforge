@@ -65,6 +65,8 @@ cdk.out
 !/docs/perf/
 # Academics Core epic (tracker #1279): backend agent handoff, ADRs, owner decisions.
 !/docs/academics-core/
+# Frontend handoff: backend APIs, flags and error codes available to the frontend (2026-11 freeze).
+!/docs/frontend-handoff/
 # Wave 1 alignment close-out: program plan and verified disposition ledger.
 !/docs/wave-1-closeout/
 *service-info.json
