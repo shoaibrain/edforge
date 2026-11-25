@@ -41,6 +41,18 @@ const ENVELOPE_KEYS = new Set([
   'timestamp',
 ]);
 
+/** HTTP status names (`BAD_REQUEST`, `NOT_FOUND`, …): an `errorCode` like these carries no domain meaning. */
+const GENERIC_ERROR_CODES = new Set([...Object.keys(HttpStatus).filter((k) => Number.isNaN(Number(k))), 'UNKNOWN_ERROR']);
+
+/**
+ * #1548 — some services throw `{ errorCode: 'EMIS_CODE_REQUIRED', … }` with no
+ * `code`; clients branch on `code`, so an UPPER_SNAKE domain `errorCode` fills it.
+ */
+function domainCodeFromErrorCode(errorCode: unknown): string | undefined {
+  if (typeof errorCode !== 'string' || !/^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/.test(errorCode)) return undefined;
+  return GENERIC_ERROR_CODES.has(errorCode) ? undefined : errorCode;
+}
+
 @Catch()
 export class GlobalExceptionFilter implements ExceptionFilter {
   private readonly logger = new Logger(GlobalExceptionFilter.name);
@@ -79,7 +91,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         const responseObj = exceptionResponse as Record<string, any>;
         message = responseObj.message || exception.message;
         errorCode = responseObj.errorCode || errorCode;
-        code = typeof responseObj.code === 'string' ? responseObj.code : undefined;
+        code = typeof responseObj.code === 'string' ? responseObj.code : domainCodeFromErrorCode(responseObj.errorCode);
         details = responseObj.details;
         // Services throw `new ConflictException({ code, message, ...payload })`
         // (finance AGREEMENT_ACTIVE carries agreementId/existingInvoiceId,

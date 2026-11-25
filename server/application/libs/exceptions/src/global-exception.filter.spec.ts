@@ -1,5 +1,6 @@
 import {
   ArgumentsHost,
+  BadRequestException,
   ConflictException,
   Logger,
   NotFoundException,
@@ -143,6 +144,33 @@ describe('GlobalExceptionFilter', () => {
       const { body } = runFilter(new ConflictException({ code: 42, message: 'm' }));
       expect(body).not.toHaveProperty('code');
       expect(body.errorCode).toBe('CONFLICT');
+    });
+  });
+
+  describe('errorCode-only domain codes reach `code` (#1548)', () => {
+    it('carries an UPPER_SNAKE errorCode in code, on the full wire shape', () => {
+      const { status, body } = runFilter(new BadRequestException({ errorCode: 'EMIS_CODE_REQUIRED', message: 'EMIS code is required' }));
+      expect(status).toBe(400);
+      expect(body).toMatchObject({ statusCode: 400, errorCode: 'EMIS_CODE_REQUIRED', code: 'EMIS_CODE_REQUIRED', message: 'EMIS code is required' });
+    });
+
+    it('carries EXAM_DATES_OUT_OF_TERM_RANGE with its payload', () => {
+      const { body } = runFilter(new BadRequestException({ errorCode: 'EXAM_DATES_OUT_OF_TERM_RANGE', message: 'm', termStart: '2026-04-15' }));
+      expect(body).toMatchObject({ errorCode: 'EXAM_DATES_OUT_OF_TERM_RANGE', code: 'EXAM_DATES_OUT_OF_TERM_RANGE', termStart: '2026-04-15' });
+    });
+
+    it('an explicit code wins over errorCode', () => {
+      const { body } = runFilter(new ConflictException({ code: 'AGREEMENT_ACTIVE', errorCode: 'OTHER_CODE', message: 'm' }));
+      expect(body.code).toBe('AGREEMENT_ACTIVE');
+    });
+
+    it.each(['BAD_REQUEST', 'NOT_FOUND', 'CONFLICT', 'UNKNOWN_ERROR', 'lower_snake', 'SINGLEWORD', 42])('does not promote %p', (errorCode) => {
+      const { body } = runFilter(new BadRequestException({ errorCode, message: 'm' }));
+      expect(body).not.toHaveProperty('code');
+    });
+
+    it('a string-constructed exception still has no code', () => {
+      expect(runFilter(new NotFoundException('gone')).body).not.toHaveProperty('code');
     });
   });
 
