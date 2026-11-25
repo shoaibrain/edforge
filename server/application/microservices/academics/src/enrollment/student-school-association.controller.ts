@@ -168,7 +168,7 @@ export class StudentSchoolAssociationController {
         schoolId,
         context as any,
       );
-      return years.find((y: any) => y.id === yearId || y.academicYearId === yearId) ?? null;
+      return years.find((y: any) => y.yearId === yearId) ?? null;
     } catch (err) {
       this.logger.warn(
         `fetchAcademicYear: identity lookup failed for schoolId=${schoolId} yearId=${yearId} — proceeding without schoolYear reference`,
