@@ -20,7 +20,7 @@ staff:edit | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 staff:delete | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 staff:manage | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 grades:view | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✓ | ✓
-grades:create | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
+grades:create | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 grades:edit | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 grades:delete | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 grades:export | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗

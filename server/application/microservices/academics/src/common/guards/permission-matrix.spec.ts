@@ -39,7 +39,7 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
   ],
   VicePrincipal: [
     'students:view', 'students:edit',
-    'grades:view', 'grades:edit',
+    'grades:view', 'grades:create', 'grades:edit',
     'attendance:*',
     'courses:view',
     'scheduling:view', 'scheduling:edit',
@@ -47,7 +47,7 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
   ],
   Teacher: [
     'students:view',
-    'grades:view', 'grades:edit',
+    'grades:view', 'grades:create', 'grades:edit',
     'attendance:view', 'attendance:create', 'attendance:edit',
     'courses:view',
     'scheduling:view',

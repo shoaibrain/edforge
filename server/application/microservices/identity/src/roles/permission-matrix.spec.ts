@@ -199,6 +199,9 @@ describe('RolesService — permission matrix', () => {
 
     it('Teacher write scope is limited to grades + attendance', async () => {
       expect(await permits('Teacher', 'grades', 'edit')).toBe(true);
+      expect(await permits('Teacher', 'grades', 'create')).toBe(true);
+      expect(await permits('Teacher', 'grades', 'delete')).toBe(false);
+      expect(await permits('VicePrincipal', 'grades', 'create')).toBe(true);
       expect(await permits('Teacher', 'attendance', 'create')).toBe(true);
       expect(await permits('Teacher', 'students', 'edit')).toBe(false);
       expect(await permits('Teacher', 'courses', 'edit')).toBe(false);
