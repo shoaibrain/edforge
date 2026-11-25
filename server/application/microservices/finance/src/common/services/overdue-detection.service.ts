@@ -29,8 +29,8 @@ import { DynamoDBClientService } from './dynamodb-client.service';
 import { FinanceEventsService } from './finance-events.service';
 import { InvoiceEntity } from '../entities/invoice.entity';
 import { EntityKeyBuilder, GSIKeyBuilder } from '../entities/base.entity';
-import { isValidTimeZone, localIsoDate } from '../utils/local-date.util';
-import { isLambdaRuntime } from '@app/common-utils';
+import { isValidTimeZone } from '../utils/local-date.util';
+import { isLambdaRuntime, localIsoDate } from '@app/common-utils';
 
 /** Check interval: every 60 minutes */
 const DETECTION_INTERVAL_MS = 60 * 60 * 1000;

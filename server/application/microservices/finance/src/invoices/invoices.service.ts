@@ -40,8 +40,7 @@ import {
 } from '../common/entities/invoice.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor, encodeCursor } from '../common/entities/base.entity';
 import { invoiceEntityToDto, todayIsoDate } from '../common/mappers/invoice.mapper';
-import { localIsoDate } from '../common/utils/local-date.util';
-import { clampLimit, encodeKey, gsiItemKey, matchesSearch, searchTerm } from '@app/common-utils';
+import { clampLimit, encodeKey, gsiItemKey, matchesSearch, searchTerm, localIsoDate } from '@app/common-utils';
 import {
   decodeWalk, matchStudents, numberSearch, resumeAt, searchableStudents, SEARCH_STUDENTS_PER_REQUEST, walkSubjects,
 } from '../common/search/finance-search';
