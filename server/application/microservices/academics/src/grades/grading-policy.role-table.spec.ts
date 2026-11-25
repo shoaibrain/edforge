@@ -3,7 +3,7 @@ import { GradingPolicyController } from './grading-policy.controller';
 
 describe('grading policy write permissions', () => {
   it.each([
-    [GradingPolicyController.prototype.createGradingPolicy, 403],
+    [GradingPolicyController.prototype.createGradingPolicy, 'allow'],
     [GradingPolicyController.prototype.updateGradingPolicy, 'allow'],
   ] as const)('preserves the existing school permission for the policy handler', async (handler, teacherOrVicePrincipal) => {
     const route = { controller: GradingPolicyController, handler, query: { schoolId: SCHOOL } };

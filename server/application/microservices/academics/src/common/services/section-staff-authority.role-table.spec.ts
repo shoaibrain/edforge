@@ -192,9 +192,18 @@ const refusedAllBut = (allowed: Persona[]): Record<Persona, 'allow' | number> =>
 const OFF: Record<RouteName, Persona[]> = {
   'classwork create (scheduling:create)': ['TenantAdmin', 'Principal'],
   'classwork edit (scheduling:edit)': ['TenantAdmin', 'Principal', 'VicePrincipal'],
-  'bulk marks (grades:create)': ['TenantAdmin', 'Principal'],
-  'record a mark (grades:create)': ['TenantAdmin', 'Principal'],
+  'bulk marks (grades:create)': ['TenantAdmin', 'Principal', 'VicePrincipal', 'Teacher'],
+  'record a mark (grades:create)': ['TenantAdmin', 'Principal', 'VicePrincipal', 'Teacher'],
   'bulk section attendance (attendance:create)': ['TenantAdmin', 'Principal', 'VicePrincipal', 'Teacher'],
+};
+/**
+ * On a classroom they do not teach. A Teacher holds `grades:create` by role
+ * (#1476), but the teacher data scope keeps their marks inside their own
+ * classrooms.
+ */
+const ELSEWHERE: Partial<Record<RouteName, Persona[]>> = {
+  'bulk marks (grades:create)': ['TenantAdmin', 'Principal', 'VicePrincipal'],
+  'record a mark (grades:create)': ['TenantAdmin', 'Principal', 'VicePrincipal'],
 };
 /** Staff on the classroom today: the teacher of record, an assistant (VicePrincipal) and a support teacher (Staff role). */
 const ON_STAFF: Persona[] = ['Teacher', 'VicePrincipal', 'Staff'];
@@ -215,7 +224,7 @@ describe('section-staff write authority (ACAD-4.B01)', () => {
     });
 
     it('enforce: a classroom the caller does not staff grants nothing', async () => {
-      expect(await table({ acadSectionStaffWrite: 'enforce' }, route, OTHER)).toEqual(refusedAllBut(OFF[route]));
+      expect(await table({ acadSectionStaffWrite: 'enforce' }, route, OTHER)).toEqual(refusedAllBut(ELSEWHERE[route] ?? OFF[route]));
     });
   });
 
@@ -248,7 +257,7 @@ describe('section-staff write authority (ACAD-4.B01)', () => {
   });
 
   it('enforce: marks for another course than the classroom\'s are refused', async () => {
-    const result = await one({ acadSectionStaffWrite: 'enforce' }, 'Teacher', 'bulk marks (grades:create)', OWN,
+    const result = await one({ acadSectionStaffWrite: 'enforce' }, 'Staff', 'bulk marks (grades:create)', OWN,
       bulkMarks(OWN, '33333333-0000-4000-8000-000000000009'));
     expect(result).toEqual({ allowed: false, status: 403 });
   });
@@ -266,10 +275,10 @@ describe('section-staff write authority (ACAD-4.B01)', () => {
       ],
     } as const);
 
-    it.each(['bulk', 'one'] as const)('%s: an assistant (VicePrincipal) on OWN marking a student enrolled only in OTHER is refused, nothing written', async (kind) => {
+    it.each(['bulk', 'one'] as const)('%s: a support teacher (Staff) on OWN marking a student enrolled only in OTHER is refused, nothing written', async (kind) => {
       const r = build(flags);
       const [spec, invoke] = marks(r, NEIGHBOUR)[kind];
-      expect(await r.h.call(await r.h.persona('VicePrincipal'), spec as never, invoke as never))
+      expect(await r.h.call(await r.h.persona('Staff'), spec as never, invoke as never))
         .toEqual({ allowed: false, status: 403, code: 'SECTION_STUDENT_NOT_ENROLLED' });
       expect(r.table.writes).toBe(0);
     });
@@ -287,7 +296,7 @@ describe('section-staff write authority (ACAD-4.B01)', () => {
       const r = build(flags);
       r.table.rows.push({ tenantId: TENANT, entityKey: EntityKeyBuilder.grade(STUDENT, COURSE, 'term-1'), studentId: STUDENT, courseId: COURSE, termId: 'term-1', schoolId: SCHOOL, sectionId: OTHER, assignments: [], version: 1 });
       const [spec, invoke] = marks(r, STUDENT).one;
-      expect(await r.h.call(await r.h.persona('VicePrincipal'), spec as never, invoke as never))
+      expect(await r.h.call(await r.h.persona('Staff'), spec as never, invoke as never))
         .toEqual({ allowed: false, status: 403, code: 'GRADE_OTHER_SECTION' });
       expect(r.table.writes).toBe(0);
     });
