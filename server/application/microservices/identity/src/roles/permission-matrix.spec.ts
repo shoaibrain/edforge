@@ -213,6 +213,14 @@ describe('RolesService — permission matrix', () => {
       }
     });
 
+    it('every school role reads the calendar; Accountant and Nurse still lack scheduling:view (#1541)', async () => {
+      for (const role of SCHOOL_ROLES) {
+        expect([role, await permits(role, 'calendar', 'view')]).toEqual([role, true]);
+      }
+      expect(await permits('Accountant', 'scheduling', 'view')).toBe(false);
+      expect(await permits('Nurse', 'scheduling', 'view')).toBe(false);
+    });
+
     it('Nurse is confined to health-records (full) + student view', async () => {
       expect(await permits('Nurse', 'health-records', 'manage')).toBe(true);
       expect(await permits('Nurse', 'students', 'view')).toBe(true);

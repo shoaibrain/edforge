@@ -45,6 +45,7 @@ scheduling:create | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 scheduling:edit | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 scheduling:delete | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 scheduling:manage | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
+calendar:view | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓
 reports:view | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 reports:export | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 reports:finance | ✓ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗

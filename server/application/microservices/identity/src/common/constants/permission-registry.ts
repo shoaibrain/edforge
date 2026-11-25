@@ -76,6 +76,15 @@ export const PERMISSION_REGISTRY: PermissionDefinition[] = [
     category: 'scheduling',
   },
   {
+    // Read-only school calendar: academic years, the current year, grading
+    // periods and holidays. Every school role holds it; `scheduling:view`
+    // also opens sections, rosters and classwork, so it is not a substitute.
+    resource: 'calendar',
+    actions: ['view'],
+    description: 'School calendar: academic years, grading periods and holidays',
+    category: 'scheduling',
+  },
+  {
     resource: 'reports',
     actions: ['view', 'export', 'finance'],
     description: 'Report generation and viewing',

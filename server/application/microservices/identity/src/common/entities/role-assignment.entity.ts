@@ -229,6 +229,7 @@ export function createRoleAssignment(
  */
 export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
   Principal: [
+    'calendar:view',
     'students:*',
     'teachers:*',
     'staff:*',
@@ -249,6 +250,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'gradelevels:*',       // Phase 1 — Principal configures which grade levels the school uses
   ],
   VicePrincipal: [
+    'calendar:view',
     'students:view,edit',
     'teachers:view,edit',
     'staff:view',
@@ -278,6 +280,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'gradelevels:view,edit',  // Phase 1 — VP can adjust but not delete/manage
   ],
   Teacher: [
+    'calendar:view',
     'students:view',
     'grades:view,edit',
     'attendance:view,create,edit',
@@ -286,6 +289,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'gradelevels:view',  // Phase 1 — Teacher reads grade levels for course filters
   ],
   Accountant: [
+    'calendar:view',
     'students:view',
     'billing:*',
     'payroll:view',
@@ -293,6 +297,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'reports:finance',
   ],
   Staff: [
+    'calendar:view',
     'students:view',
     'attendance:view',
     'scheduling:view',
@@ -300,15 +305,18 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'gradelevels:view',  // Phase 1 — Staff reads grade levels for filters
   ],
   Counselor: [
+    'calendar:view',
     'students:view',
     'special-programs:*',
     'scheduling:view',
   ],
   Nurse: [
+    'calendar:view',
     'students:view',
     'health-records:*',
   ],
   Student: [
+    'calendar:view',
     'student-portal:grades',
     'student-portal:attendance',
     'student-portal:schedule',
@@ -322,6 +330,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'billing:view',
   ],
   Parent: [
+    'calendar:view',
     'parent-portal:grades',
     'parent-portal:attendance',
     'parent-portal:schedule',

@@ -70,7 +70,7 @@ export class AcademicYearsController {
    * GET /schools/:schoolId/academic-years
    */
   @Get()
-  @RequirePermission({ resource: 'scheduling', action: 'view', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId' })
   async listAcademicYears(
     @Param('schoolId') schoolId: string,
     @Query('limit') limit: string,
@@ -95,7 +95,7 @@ export class AcademicYearsController {
    * GET /schools/:schoolId/academic-years/current
    */
   @Get('current')
-  @RequirePermission({ resource: 'scheduling', action: 'view', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId' })
   async getCurrentAcademicYear(
     @Param('schoolId') schoolId: string,
     @TenantCredentials() tenant: TenantContext,
@@ -144,7 +144,7 @@ export class AcademicYearsController {
    * GET /schools/:schoolId/academic-years/:yearId
    */
   @Get(':yearId')
-  @RequirePermission({ resource: 'scheduling', action: 'view', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId' })
   async getAcademicYear(
     @Param('schoolId') schoolId: string,
     @Param('yearId') yearId: string,
@@ -198,7 +198,7 @@ export class AcademicYearsController {
    * GET /schools/:schoolId/academic-years/:yearId/grading-periods
    */
   @Get(':yearId/grading-periods')
-  @RequirePermission({ resource: 'scheduling', action: 'view', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId' })
   async listGradingPeriods(
     @Param('schoolId') schoolId: string,
     @Param('yearId') yearId: string,
@@ -258,7 +258,7 @@ export class AcademicYearsController {
    * GET /schools/:schoolId/academic-years/:yearId/holidays
    */
   @Get(':yearId/holidays')
-  @RequirePermission({ resource: 'scheduling', action: 'view', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId' })
   async listHolidays(
     @Param('schoolId') schoolId: string,
     @Param('yearId') yearId: string,
