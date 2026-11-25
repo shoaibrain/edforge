@@ -276,8 +276,11 @@ describe('section-staff write authority (ACAD-4.B01)', () => {
 
     it('a Principal (grades:create by role) is not bound by the grant rule', async () => {
       const r = build(flags);
-      const [spec, invoke] = marks(r, NEIGHBOUR).one;
-      expect(await r.h.call(await r.h.persona('Principal'), spec as never, invoke as never)).toEqual({ allowed: true });
+      expect(await r.h.call(
+        await r.h.persona('Principal'),
+        { controller: GradesController, handler: GradesController.prototype.recordGrade, body: oneMark(OTHER, NEIGHBOUR) } as never,
+        ((t: any, req: any) => r.grades.recordGrade(oneMark(OTHER, NEIGHBOUR) as never, t, req)) as never,
+      )).toEqual({ allowed: true });
     });
 
     it('an existing grade of another classroom is not re-marked through the grant', async () => {
