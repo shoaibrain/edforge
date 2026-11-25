@@ -471,8 +471,14 @@ export class UsersService {
     }
 
     if (updateUserDto.status) {
+      // #1544: enabling an account that never signed in restores the
+      // invitation, not `active`, or Resend is refused and the invite lapses.
+      const status = updateUserDto.status === 'active' && !user.lastLoginAt
+        && (await this.cognitoState(user)).userStatus !== 'CONFIRMED'
+        ? 'pending'
+        : updateUserDto.status;
       updates.push('#status = :status');
-      values[':status'] = updateUserDto.status;
+      values[':status'] = status;
       names['#status'] = 'status';
 
       // Sync with Cognito
