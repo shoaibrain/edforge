@@ -17,7 +17,7 @@ import { PaymentsService } from '../../microservices/finance/src/payments/paymen
 import { StudentAccountsService } from '../../microservices/finance/src/student-accounts/student-accounts.service';
 import { SequenceService } from '../../microservices/finance/src/common/services/sequence.service';
 import { StatementsService } from '../../microservices/finance/src/statements/statements.service';
-import { localIsoDate } from '../../microservices/finance/src/common/utils/local-date.util';
+import { localIsoDate } from '@app/common-utils';
 import { loadRows } from '../../../../scripts/operations/finance-balance-reconciliation';
 import {
   Rehearsal,

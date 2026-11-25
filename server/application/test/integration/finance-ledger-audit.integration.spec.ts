@@ -19,7 +19,7 @@ import { LedgerAuditService } from '../../microservices/finance/src/audit/ledger
 import { DynamoDBClientService } from '../../microservices/finance/src/common/services/dynamodb-client.service';
 import { createInvoiceEntity } from '../../microservices/finance/src/common/entities/invoice.entity';
 import { createPaymentEntity } from '../../microservices/finance/src/common/entities/payment.entity';
-import { localIsoDate } from '../../microservices/finance/src/common/utils/local-date.util';
+import { localIsoDate } from '@app/common-utils';
 import { assertBooks } from './finance-books';
 import { financeEventsStub, financeIdentityStub } from './finance-stubs';
 
