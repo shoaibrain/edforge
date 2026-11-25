@@ -621,6 +621,9 @@ export class StudentsController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<EnrollmentListResponseDto> {
+    if (!schoolId) {
+      throw new BadRequestException('schoolId is required');
+    }
     this.logger.log(`GET /academics/students/${studentId}/enrollments — schoolId=${schoolId}`);
     const context = this.buildContext(tenant, req);
     const enrollments = await this.enrollmentService.getStudentEnrollmentHistory(studentId, context, schoolId);

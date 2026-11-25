@@ -159,6 +159,9 @@ export class EnrollmentController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<EnrollmentResponseDto[]> {
+    if (!schoolId) {
+      throw new BadRequestException('schoolId is required');
+    }
     this.logger.log(`GET /academics/students/${studentId}/enrollment — schoolId=${schoolId || '[none]'}`);
     const context = this.buildContext(tenant, req);
     return this.enrollmentService.getStudentEnrollmentHistory(studentId, context, schoolId);

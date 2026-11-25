@@ -888,8 +888,13 @@ export class EnrollmentService {
       false  // Sort descending
     );
 
-    this.logger.debug(`getStudentEnrollmentHistory: returning ${result.items.length} enrollment records`);
-    return result.items.map(e => this.toEnrollmentResponse(e));
+    // #767: a school-scoped caller sees only the named school's enrollments;
+    // a TenantAdmin keeps the student's whole history.
+    const items = schoolId && context.role !== 'TenantAdmin'
+      ? result.items.filter(e => e.schoolId === schoolId)
+      : result.items;
+    this.logger.debug(`getStudentEnrollmentHistory: returning ${items.length} of ${result.items.length} enrollment records`);
+    return items.map(e => this.toEnrollmentResponse(e));
   }
 
   /**
