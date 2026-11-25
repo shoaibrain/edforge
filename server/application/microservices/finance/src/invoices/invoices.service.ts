@@ -1,3 +1,4 @@
+import { csvCell } from '@aibrains/shared-types';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import {
   InternalServerErrorException,
@@ -6516,7 +6517,6 @@ export class InvoicesService {
     schoolId: string,
     context: RequestContext,
   ): AsyncGenerator<string> {
-    const escapeCsv = (s: string) => `"${(s || '').replace(/"/g, '""')}"`;
 
     // CSV header
     yield 'Invoice #,Student,Grand Total,Credits/Adjustments,Amount Paid,Amount Due,Status,Due Date,Issued Date,Academic Year\n';
@@ -6545,7 +6545,7 @@ export class InvoicesService {
 
       for (const entity of result.items) {
         if (totalRows >= MAX_ROWS) break;
-        yield `${escapeCsv(entity.invoiceNumber)},${escapeCsv(entity.studentName)},${entity.grandTotal},${entity.amountCredited ?? 0},${entity.amountPaid},${entity.amountDue},${escapeCsv(entity.status)},${escapeCsv(entity.dueDate)},${escapeCsv(entity.issuedDate)},${escapeCsv(entity.academicYear || '')}\n`;
+        yield `${csvCell(entity.invoiceNumber)},${csvCell(entity.studentName)},${entity.grandTotal},${entity.amountCredited ?? 0},${entity.amountPaid},${entity.amountDue},${csvCell(entity.status)},${csvCell(entity.dueDate)},${csvCell(entity.issuedDate)},${csvCell(entity.academicYear || '')}\n`;
         totalRows++;
       }
 

@@ -1,3 +1,4 @@
+import { csvCell } from '@aibrains/shared-types';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
@@ -3872,7 +3873,6 @@ export class PaymentsService {
     let lastKey: Record<string, any> | undefined;
     let totalRows = 0;
     const MAX_ROWS = 10000;
-    const escapeCsv = (s: string) => `"${(s || '').replace(/"/g, '""')}"`;
 
     do {
       const result = await this.dynamoDBClient.queryGSI<PaymentEntity>(
@@ -3895,7 +3895,7 @@ export class PaymentsService {
         const t = targets[i];
         const studentCell = t ? targetSummary(t).studentName ?? '' : '';
         const invoiceCell = t ? csvTargetCell(t) : csvUnresolvedCell(entity);
-        yield `${escapeCsv(entity.receiptNumber || entity.paymentId.slice(0, 8))},${escapeCsv(studentCell)},${escapeCsv(invoiceCell)},${entity.amount},${escapeCsv(entity.gateway)},${escapeCsv(entity.status)},${escapeCsv(entity.paidAt || '')},${escapeCsv(entity.createdAt)}\n`;
+        yield `${csvCell(entity.receiptNumber || entity.paymentId.slice(0, 8))},${csvCell(studentCell)},${csvCell(invoiceCell)},${entity.amount},${csvCell(entity.gateway)},${csvCell(entity.status)},${csvCell(entity.paidAt || '')},${csvCell(entity.createdAt)}\n`;
         totalRows++;
       }
 
