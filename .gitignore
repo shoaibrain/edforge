@@ -65,6 +65,8 @@ cdk.out
 !/docs/perf/
 # Academics Core epic (tracker #1279): backend agent handoff, ADRs, owner decisions.
 !/docs/academics-core/
+# Wave 1 alignment close-out: program plan and verified disposition ledger.
+!/docs/wave-1-closeout/
 *service-info.json
 cdk.context.json
 # ../server/lib/service-info.json
