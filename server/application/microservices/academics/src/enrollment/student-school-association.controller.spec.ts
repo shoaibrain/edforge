@@ -47,3 +47,27 @@ describe('StudentSchoolAssociationController context', () => {
     expect(enrollmentService.getStudentEnrollmentHistory).toHaveBeenCalledWith('s1', expect.objectContaining({ role: 'TenantUser' }), 'school-1');
   });
 });
+
+describe('StudentSchoolAssociationController schoolYear (#1542)', () => {
+  const years = [{ yearId: 'y1', name: '2082-2083', startDate: '2025-04-14' }, { yearId: 'y2', name: '2083-2084' }];
+
+  function withYears() {
+    const enrollment = { studentId: 's1', schoolId: 'school-1', academicYearId: 'y1', status: 'enrolled' };
+    const enrollmentService = {
+      getEnrollment: jest.fn().mockResolvedValue(enrollment),
+      getStudentEnrollmentHistory: jest.fn().mockResolvedValue([enrollment, { ...enrollment, academicYearId: 'y2' }]),
+    };
+    const identityClient = { getAcademicYears: jest.fn().mockResolvedValue(years) };
+    return new StudentSchoolAssociationController(enrollmentService as any, identityClient as any);
+  }
+
+  it('the single read resolves the year identity returns by yearId', async () => {
+    const ssa = await withYears().findByComposite('school-1', 'y1', 's1', tenant('TenantUser'), req);
+    expect(ssa.schoolYear).toEqual({ schoolYear: 2082, schoolYearDescription: '2082-2083' });
+  });
+
+  it('the list resolves each enrollment\'s year by yearId', async () => {
+    const { items } = await withYears().listByStudent('s1', 'school-1', tenant('TenantUser'), req);
+    expect(items.map((i) => i.schoolYear?.schoolYearDescription)).toEqual(['2082-2083', '2083-2084']);
+  });
+});
