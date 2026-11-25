@@ -195,18 +195,19 @@ export class AcademicYearsController {
 
   /**
    * List grading periods
-   * GET /schools/:schoolId/academic-years/:yearId/grading-periods
+   * GET /schools/:schoolId/academic-years/:yearId/grading-periods[?includeInactive=true]
    */
   @Get(':yearId/grading-periods')
   @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId' })
   async listGradingPeriods(
     @Param('schoolId') schoolId: string,
     @Param('yearId') yearId: string,
+    @Query('includeInactive') includeInactive: string | undefined,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<GradingPeriodListResponseDto> {
     const context = this.buildContext(tenant, req);
-    const result = await this.academicYearsService.listGradingPeriods(schoolId, yearId, context);
+    const result = await this.academicYearsService.listGradingPeriods(schoolId, yearId, context, includeInactive === 'true');
     return {
       items: result.items,
       lastEvaluatedKey: result.lastEvaluatedKey,
