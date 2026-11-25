@@ -97,7 +97,8 @@ export const updateRoleSchema = z.object({
   departmentId: z.string().optional(),
   permissionOverrides: z.array(permissionOverrideSchema).optional(),
   isActive: z.boolean().optional(),
-  expiresAt: isoDateSchema.optional(),
+  /** `null` clears the end date; omitted leaves it unchanged. */
+  expiresAt: isoDateSchema.nullable().optional(),
 });
 
 export type UpdateRoleDto = z.infer<typeof updateRoleSchema>;

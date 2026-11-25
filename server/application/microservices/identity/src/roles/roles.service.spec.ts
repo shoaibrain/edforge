@@ -1,3 +1,4 @@
+import { updateRoleSchema } from '@aibrains/shared-types';
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { RolesService } from './roles.service';
@@ -210,6 +211,43 @@ describe('RolesService', () => {
       await expect(service.updateRole('user-1', 'school-1', {
         role: 'VicePrincipal',
       }, adminContext)).rejects.toThrow(NotFoundException);
+    });
+    describe('access end date (#1543)', () => {
+      const withEnd = { ...mockActiveRole, expiresAt: '2027-03-31T00:00:00.000Z' };
+      const expression = () => mockDynamoDBClient.updateItem.mock.calls[0][3] as string;
+      beforeEach(() => mockDynamoDBClient.updateItem.mockReset());
+
+      it('the update schema accepts null, a date, or nothing', () => {
+        expect(updateRoleSchema.parse({ expiresAt: null })).toEqual({ expiresAt: null });
+        expect(updateRoleSchema.parse({ expiresAt: '2027-06-30T00:00:00.000Z' }).expiresAt).toBe('2027-06-30T00:00:00.000Z');
+        expect(updateRoleSchema.parse({})).toEqual({});
+      });
+
+      it('sets a new end date', async () => {
+        mockDynamoDBClient.getItem.mockResolvedValue(mockActiveRole);
+        mockDynamoDBClient.updateItem.mockResolvedValue({ ...mockActiveRole, expiresAt: '2027-06-30T00:00:00.000Z' });
+        await service.updateRole('user-1', 'school-1', { expiresAt: '2027-06-30T00:00:00.000Z' }, adminContext);
+        expect(expression()).toContain('expiresAt = :expiresAt');
+        expect(expression()).not.toContain('REMOVE');
+        expect(mockDynamoDBClient.updateItem.mock.calls[0][4]).toMatchObject({ ':expiresAt': '2027-06-30T00:00:00.000Z' });
+      });
+
+      it('null clears the end date with REMOVE', async () => {
+        mockDynamoDBClient.getItem.mockResolvedValue(withEnd);
+        mockDynamoDBClient.updateItem.mockResolvedValue(mockActiveRole);
+        const result = await service.updateRole('user-1', 'school-1', { expiresAt: null }, adminContext);
+        expect(expression()).toMatch(/ REMOVE expiresAt$/);
+        expect(expression()).not.toContain('expiresAt = ');
+        expect(mockDynamoDBClient.updateItem.mock.calls[0][4]).not.toHaveProperty(':expiresAt');
+        expect(result.expiresAt).toBeUndefined();
+      });
+
+      it('omitted leaves the end date unchanged', async () => {
+        mockDynamoDBClient.getItem.mockResolvedValue(withEnd);
+        mockDynamoDBClient.updateItem.mockResolvedValue({ ...withEnd, isActive: false });
+        await service.updateRole('user-1', 'school-1', { isActive: false }, adminContext);
+        expect(expression()).not.toContain('expiresAt');
+      });
     });
   });
 
