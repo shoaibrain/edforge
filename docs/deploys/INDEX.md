@@ -29,6 +29,665 @@ operator-specific deployment evidence. The entries below preserve durable public
 status without raw log links, account IDs, ARNs, tenant UUIDs, operator emails,
 JWT claims, or environment-specific hostnames.
 
+### 2026-11-22 — Academics Core Wave 1: four deploys from `acad/wave-1`, every `acad*` flag off — Green
+
+- **Scope:** Academics Core S0–S10 (tracker #1279) as one wave PR, #1523, deployed in four
+  steps from branch `acad/wave-1` and merged only after QA. S9 (messaging) is parked with its
+  flags off. Each step had the owner's go.
+- **Deploys:**
+  1. **The wave**, `250e8d86`: `tenant-template-stack-basic --exclusively` (11:31 UTC, 77 s),
+     then `shared-infra-stack` (11:34 UTC, 47 s), so no new route went live before its code.
+  2. **The ABAC `ConditionCheckItem` grant**, `da44e792` (the deployed tree plus the grant):
+     `tenant-template-stack-basic --exclusively`, 17:00–17:02 UTC, 41 s. The review of #1525
+     found the ABAC table statement had no `dynamodb:ConditionCheckItem`, so any transaction
+     carrying a `ConditionCheck` item fails with `AccessDenied` (a 500). The policy simulator
+     confirmed `implicitDeny` on the identity, academics and finance ABAC roles, and three paths
+     already live carried the same gap. The grant shipped alone, before the code that needs it.
+  3. **#1524 + #1525** (per-tenant `acad*` flag override; ACAD-QA-1, concurrent student exits),
+     `f952bc3e` (tree identical to the gated `3de2d23e`): `tenant-template-stack-basic
+     --exclusively`, 17:20–17:22 UTC, 36 s.
+  4. **#1526** (ACAD-QA-2, single-holder conflicts), `e7422eb2` (tree identical to the gated
+     `1b3cea94`): `tenant-template-stack-basic --exclusively`, 18:16–18:18 UTC, 30 s.
+- **Diff shape:**
+  1. Tenant stack: a new read-only reconcile function and role (`Query` on the academics
+     table, `GetItem` on the identity table, `ListGroups`, `GetMetricData`) with a nightly
+     schedule; code for the 8 service functions and the result-batch function; a PDF-assets
+     bucket variable on academics and its worker; the academics ABAC role gains S3 read/write
+     under the tenant's own prefix only; **zero DynamoDB lines**. Shared-infra: the API
+     definition (+80 operations), a new deployment and the stage. `controlplane-stack` had no
+     differences; `analytics-stack` was not deployed.
+  2. The three ABAC policies gain `ConditionCheckItem` in the same statement, under the same
+     `LeadingKeys` condition. Bundles byte-identical to the previous deploy; no function, table
+     or route change.
+  3. Code of 10 functions only. No IAM, table, route or environment change.
+  4. Identity API and identity jobs code only; academics and finance bundles byte-identical.
+- **Validation (internal test tenant, every flag off):**
+  - After 1: `smoke:academics-core` 14/14 (2 messaging skips); finance billing flow 8/8, edge
+    cases 26/26, comprehensive 50 passed / 0 failed / 10 skipped (the known approver skips,
+    #826); finance reconcile showed the same 4 pre-existing findings; 0 function errors; new
+    routes reach the authorizer (401). Read-only repair and standards-migration dry runs,
+    counts only, nothing applied: section counters 0, grade mismatches 43, duplicates 22,
+    exam-score rows 95 (30 unresolved), standards migration 0.
+  - After 2: the simulator gives `allowed` within the tenant and `implicitDeny` across
+    tenants, on all three roles. Tenant isolation unchanged.
+  - After 3: gates 538 suites / 8,385 tests, DynamoDB Local 105/105. A2 writes 92 passed /
+    0 failed / 17 skipped. A3 exits fixed: one winner and one exit audit row per concurrent
+    pair. The per-tenant override round trip on a missing section went 409 → 404 with the test
+    tenant's key on → 409 after removal, leaving the flag map with 0 tenant keys. A3 found
+    ACAD-QA-2: parallel set-default of a bell schedule returned one 500 (an unmapped
+    `TransactionConflict`); the data stayed correct.
+  - After 4: ACAD-QA-2 fixed (4 × 2xx each for bell schedule, current year and default
+    calendar, one holder each); A3 91 / 1 / 1, the one failure being the accepted Wave 2
+    rounding gap.
+  - Scripts-only #1529 and #1531 followed with no deploy. The final A1/A2/A3 re-run at
+    `8d8731ed` found no service failure outside the known list (#1527, #1528, #1532, the
+    rounding gap).
+- **Result:** Green. #1523 merged to `main` as `9a16e0f7` at 23:31 UTC. The #1279 comment of
+  the same time records that `main` matches production: against the deployed `e7422eb2`, the
+  only difference under the server and shared-types source is one new DynamoDB Local spec.
+- **Not run:** the core persona smoke (persona passwords gone; re-seed needed),
+  `parent-portal-smoke` (no Parent token), the pilot tenant dry runs (no pilot token). The
+  first nightly reconcile result: not recorded.
+- **Follow-ups:** a backend freeze followed the merge. Queue: #1527 (ending a staff
+  assignment returns 500), #1533, #1528, #1530, and #1532, which must be fixed before the S3/S4
+  lock flags go `on`. Soak, then `off → warn → on` per sprint. The owner publishes shared-types
+  0.106.0 and pdf-renderer 0.13.0. The `analytics-stack` deploy (#1297) is still owed. The
+  test tenant's repairs are not applied.
+
+### 2026-11-21 — Finance counter discount while taking a payment (#1520) — Green
+
+- **Scope:** #1484 (B11). A Principal or TenantAdmin can discount fee lines while recording
+  a payment; anyone else gets 403 `APPROVER_REQUIRED`. New ledger type `discount`; receipts and
+  the receipt PDF list the discount. An independent review found no P0 or P1; its P2/P3 fixes
+  are in `6cb9317f`. Deployed from the PR branch before merge, with the owner's go, switched on
+  in the same deploy.
+- **Stack:** `tenant-template-stack-basic` via `scripts/deploy.sh`, 21:55 UTC.
+- **Commit:** `6cb9317f` (PR head), merged as `e8ee5bd4` at 22:04 UTC on the same tree.
+- **Diff shape:** code for 8 functions, `FINANCE_COUNTER_DISCOUNTS_ENABLED=true` on the three
+  finance functions, the commit stamp; **zero DynamoDB lines**; no route change.
+- **Gates:** unit 3,725/3,725, integration 236/236, `server/lib` 822/822, scripts 495/495,
+  lint 0 errors; routes, OpenAPI, authz, deploy-evidence and CDK typecheck pass.
+- **Validation (internal test tenant):** the new `finance-counter-discount` smoke 11/11: the
+  invoice total falls by `reduction`; the money applies after the discount; the receipt lists
+  it; the same key replays, and the same key with another discount gives 409
+  `IDEMPOTENCY_KEY_REUSED`; a void restores the total, the amount due and the line; a refund
+  returns money only. Regression 8/8, 26/26, 50 / 0 / 10 skipped (#826). Finance reconcile
+  found no `COUNTER_DISCOUNT_LINES` row; its 4 findings predate the change. No startup errors.
+- **Result:** Green; `main` equals production after the merge.
+- **Follow-ups:** shared-types 0.105.1 (published 2026-11-21, per the deployer reply on
+  #1279). Frontend #585 integration. Accountant counter discounts remain a product decision;
+  a discount report is deferred to #1479.
+
+### 2026-11-21 — Recovery from the 2026-10-06 AWS account suspension (operational, no code deploy) — Green, with a known data gap
+
+- **Scope:** two silent effects of a brief account suspension on 2026-10-06, diagnosed in
+  #1498 and #1497 (both filed 2026-11-21). No CloudFormation stack was deployed. Both repairs
+  ran under temporary, narrowly scoped IAM grants.
+- **Async jobs (#1498):** AWS had disabled every SQS event-source mapping (finance jobs,
+  academics jobs, event dead-letter). The templates still said `Enabled`, so this was drift
+  and no alarm fired; bulk generates over 25 students and bulk PDF exports stayed `queued`.
+  - The 8 orphaned `queued` jobs (5 on the internal test tenant, 3 invoice-PDF exports on the
+    pilot tenant) were marked `failed` with a "resubmit" message, each write conditional on
+    `status = queued`.
+  - The three mappings were re-enabled under a mapping-scoped grant and all read `Enabled`.
+    The one leftover finance message pointed at an already-failed job; the worker dropped it
+    and no invoices were created.
+  - **Verified:** a 41-student bulk generate on the internal test tenant returned 202
+    `queued`, ran from the queue and `succeeded` 41/41 in about 1.5 s; the first job poll
+    read `succeeded`; the finance jobs queue returned to 0.
+- **Analytics (#1497):** with the AWS-managed DynamoDB key inaccessible, DynamoDB archived the
+  three analytics tables on 2026-10-13. The aggregator had dead-lettered every event since
+  (about 1,500 a day) and the analytics errors alarm had fired for about a month (#543). The
+  identity, academics, finance and control-plane tables were not affected.
+  - Each table was deleted and restored under the same name from its 2026-10-13 archival
+    backup, then TTL, point-in-time recovery and deletion settings were re-applied to match
+    `analytics-stack.ts`. All three are `ACTIVE`, item counts match the backups (4, 3,282 and
+    1,782) and the GSI is active.
+  - Aggregator dead-letter sends fell from 47 per 5 minutes to 0 from 18:55 UTC.
+  - **Replay:** 19,059 unique dead-lettered events (2026-11-07 onward, from exports kept
+    outside the repo) were replayed by invoking the aggregator directly, 8 at a time, not
+    through the event bus, which would re-fire every subscriber. 19,059/19,059 invoked, 0
+    function errors, about 11 minutes, 0 back to the dead-letter queue; a 200-event sample was
+    all present in landing.
+- **Not recoverable:** events from 2026-10-06 to about 2026-11-06 expired from the 14-day
+  dead-letter queue before the export.
+- **Found:** the rollup emits `TenantDormant` with a non-UUID `eventId`; the aggregator
+  rejects it, so the analytics errors alarm keeps firing.
+- **Follow-ups (#1522, sections A and B):** a sweep that fails jobs `queued` over 60 minutes;
+  oldest-message-age alarms on the job queues; a nightly check of event-source mappings and
+  table status; an explicit `enabled: true` in CDK; the "after an account suspension"
+  runbook; the `TenantDormant` id fix; the old messages on the academics (2) and finance (1)
+  job dead-letter queues; whether the lost window can be rebuilt from the service tables.
+  `cdk diff analytics-stack` (no table change expected): not recorded. Removal of the
+  temporary grants: not recorded. Operators resubmit any job showing the suspension message.
+  Both issues closed on 2026-11-25 as superseded by #1522.
+
+### 2026-11-16 — Fee structure updates count only changed values (#909) — Deploy not recorded
+
+- **Scope:** fee structure update, get and version history in the finance service. Only
+  changed values count; a price change keeps every other changed field in the new version;
+  409 `FEE_STRUCTURE_NOT_CURRENT` instead of a 500; reactivation guards; no edit can make an
+  active fee a copy of another (409 `FEE_STRUCTURE_DUPLICATE`); the version-chain read pages
+  through every result; deleted fees are hidden. Groundwork for the frontend sending fee edits
+  as `PATCH` instead of the unrouted `PUT` (FE #598, merged 2026-11-21).
+- **Stack:** `tenant-template-stack-basic`, finance function asset only, per the PR. No
+  route, IAM, API-B or shared-types change.
+- **Commit:** merged as `3a714926` on 2026-11-16. Deployed commit, time, diff shape and
+  validation: not recorded. Every Platform Core sprint tip contains `3a714926`, so the code
+  was live with the Platform Core S0 tenant-stack deploy at the latest.
+- **Gates (pre-merge, from the PR):** 24 update cases, finance jest 181 suites / 3,336 tests,
+  `nest build finance`, lint 0 errors, country-branch clean. The integration test was not run
+  locally.
+- **Result:** not recorded.
+- **Follow-ups:** the PR's checks on the test tenant (a whole-form rename keeps the id; amount
+  plus frequency creates a version carrying both; reactivating a replaced version returns 409;
+  an edit into a copy of another fee returns 409): not recorded as run.
+
+### 2026-11-15 to 2026-11-16 — Family financial agreements (FIN-AG, #898–#908) — Green where recorded
+
+- **Scope:** the agreements spike #893.
+  - #898 Wave 1: agreement date rules, the agreements report, an integration suite.
+  - #901 Wave 2: agreement billing correctness, TenantAdmin activation, a tax guard;
+    `overrideReason` required on every override.
+  - #902 Wave 3: the student agreement summary (new route
+    `GET /finance/students/:studentId/agreements/summary`), list counts, detail with students,
+    invoices and audit.
+  - #903 loose ends: preview reason, legacy lock, paid/outstanding, chain filter, edit audit.
+  - #906: agreement detail carries per-student figures, invoice dues and actor names
+    (optional fields only).
+  - #907: agreement list rows carry student names and figures.
+  - #908: the summary route's access-matrix row and API-B integration counts (gates only; no
+    runtime change).
+  - Frontend halves: FE #501–#504 (2026-11-15) and FE #506 (2026-11-16).
+- **Stacks:** `tenant-template-stack-basic` for all; #902's route also needs
+  `shared-infra-stack`, handler first.
+- **Deploys:**
+  - #898, #901, #902, #903 (merged 2026-11-15, 17:49–20:40 UTC): not recorded. The release
+    bump #904 (20:50 UTC) states that production already bundled this source. The
+    `shared-infra-stack` deploy for the summary route: not recorded; the route is in the
+    Platform Core S4 tip, so it was live with that sprint's `shared-infra-stack` deploy at the
+    latest.
+  - #906 (merged 2026-11-16, 17:24 UTC): no record on the PR. The description of FE #506
+    (opened the same day) calls it deployed to production. Commit, time, diff shape and
+    validation: not recorded.
+  - #907: deployed from `75c2553a`, which contains every PR above, before its merge at
+    19:04 UTC on 2026-11-16 (merged as `246c35a8`).
+- **Diff shape (#907):** finance functions only.
+- **Validation (#907, internal test tenant):** billing flow 8/8, edge cases 26/26,
+  comprehensive 50 / 0 / 10 skipped (#826). The agreement list answered 200 in under 1 s;
+  every row carries student names; figures appear only on agreements with priced invoices.
+  Gates: jest 5,881/5,881, finance integration 225/225, lint 0 errors, routes, OpenAPI and
+  CDK typecheck clean. `lint:authz` and one API-B spec were already failing on `main` and were
+  fixed by #908.
+- **Result:** Green for #907. The earlier deploys' results: not recorded.
+- **Packages:** shared-types 0.97.0 and pdf-renderer 0.12.3 (#904) carry these types; both
+  were published on 2026-11-15 (FE #505 consumes the published 0.97.0; the #1279 deployer
+  reply lists pdf-renderer 0.12.3).
+- **Follow-ups:** the agreements runbook PR #895, the FIN-AG.4 pilot tenant repair, and #905.
+
+### 2026-11-14 to 2026-11-15 — Finance readiness Sprint 11: search, payment targets, receipts, statement PDF (#882, #890, #892, #899) — Green (Phase 3 deploy not recorded)
+
+- **Scope (epic #877):**
+  - Phase 0 (#882): student search and scoped lists resume after the last row returned;
+    staff and users search; the receipt PDF `labelLanguages` guard.
+  - Phase 1 (#890): server-resolved payment targets. Each payment carries `targets` and
+    `studentName`, and previous-balance payments name their student.
+  - Phase 2 (#892): server-side search and full pages on payments, invoices, student
+    accounts, staff and users; receipts for voided and refunded payments.
+  - Phase 3 (#899): a paginated statement PDF and a 422 `STATEMENT_TOO_LONG` cap over 1,000
+    lines, the fix for the Sprint 8 statement timeout.
+- **Stack:** `tenant-template-stack-basic` only, each with `scripts/deploy.sh … --exclusively`.
+  No `shared-infra-stack` change.
+- **Deploys:**
+  - Phase 0: `5104dc26`, 23:55 UTC on 2026-11-14, after FE #487 went live at 23:51.
+  - Phase 1: `9672c6e2`, 02:05 UTC on 2026-11-15; FE #492 was already live.
+  - Phase 2: `df2d4382`, 12:33 UTC on 2026-11-15; the live frontend is compatible.
+  - Phase 3: not recorded. Merged as `b59bfe5d` at 17:49 UTC; #904 (20:50 UTC) states that
+    production already bundled it.
+- **Diff shape (Phases 0–2):** code for the identity API, academics API and worker, and the
+  finance API, scheduled and worker functions (Phase 2 also the reconciliation function), plus
+  the source-version stamp. No IAM, schedule, alarm, table, environment, GSI or route change.
+- **Validation (internal test tenant, GET only):**
+  - Phase 0: a student search paged to the end returns 40 of 40 matches (38 of 40 before), no
+    duplicates; a malformed cursor 400; staff search narrows (11 → 3); the users list returns
+    full pages; a users search by a capitalised first name now finds the user; the receipt PDF
+    200. Integration 191 passed (two environment-dependent suites also fail on `main`). 0
+    Lambda errors.
+  - Phase 1: `targets` and `studentName` on 312/312 payments; previous-balance payments name
+    their student 10/10 (0/10 before); the CSV export fills the student on those rows. Jest
+    332 suites / 5,836; regression 50 / 0 / 10, 26/26, 8/8.
+  - Phase 2: a late-alphabet surname is found on page 1; `status=refunded` returns 8/8 in one
+    page; invoice search returns full pages; a tampered cursor 400; voided and refunded
+    receipts render as JSON and PDF. `finance-search` integration 17/17. Regression unchanged;
+    0 Lambda errors.
+  - Phase 3: not recorded. Pre-merge, per the PR: statement specs 248, finance unit 3,270,
+    pdf-renderer 262/262, lint 0 errors.
+- **Result:** Green for Phases 0–2. Phase 3: not recorded.
+- **Follow-ups:** the owner-run backfills, grade snapshot and receipt-number keys (until the
+  latter runs, `RCP…` search misses older payments): not recorded as run. Devanagari name
+  search is unverified (no such names on the test tenant). The package bumps #891 and #896
+  (shared-types 0.95.0 and 0.96.0, pdf-renderer 0.12.1 and 0.12.2) changed no runtime code;
+  their publish is not recorded.
+
+### 2026-11-14 — Finance readiness Sprint 9: operations (#871, #872, #873) — Green
+
+- **Scope:** Wave A (#871), FIN-9.2, 9.5, 9.6, 9.8. Wave B (#872), FIN-9.3, 9.4, 9.10: a
+  reconciliation function and finance error metrics, every new flag unset. Wave C (#873),
+  FIN-9.1, 9.7, 9.9, 9.11: remediation and disposition scripts, the ledger-audit builder,
+  docs. No Sprint 7 or Sprint 10 commits in any tree.
+- **Stack:** `tenant-template-stack-basic` only, each with `--exclusively`. `shared-infra-stack`
+  had no differences.
+- **Deploys:** Wave A `b6dfdec0`, 16:30 UTC; Wave B `732b2bfe`, 17:37 UTC; Wave C `ce36677e`,
+  18:55 UTC. Each tree contained the previous production head, and
+  `FINANCE_CHARGE_ADJUSTMENTS_ENABLED` stayed `true`.
+- **Diff shape:**
+  - Wave A: a one-for-one schedule rename. `billing-reconciliation` and its invoke role were
+    removed and `unbilled-accounts-check` added with the same permission on a new role; finance
+    function code.
+  - Wave B: a new reconciliation function (1,024 MB, 600 s) and a role with only
+    `dynamodb:Query` on the finance table plus basic execution; finance function code; the
+    existing finance errors alarm's metric math gains the new function. No schedule, new
+    alarm, table, environment or export change.
+  - Wave C: code for the finance functions and the reconciliation function only.
+- **Validation (internal test tenant):** after each wave, regression 50 / 0 / 10 skipped
+  (#826), 26/26, 8/8, 0 Lambda errors on every function, and the finance errors alarm OK.
+  Wave A: the renamed schedule is enabled; its first run at 16:45 UTC scanned 1,005 accounts
+  and found 613 unbilled, in 4.5 s. Wave B: `FinanceDomainError` appears per code and as a
+  total; `FinanceServerError` none; no reconciliation schedule exists. Wave C: 34 audit rows
+  written by the new builder read back through the audit route. Gates up to 327 suites /
+  5,747, integration 145, `server/lib` 687.
+- **Result:** Green.
+- **Not run:** a manual reconciliation run. The deploy user cannot invoke the function, and
+  IAM was not widened for it.
+- **Follow-ups (owner-run):** FIN-9.1 remediation (dry run, review, `--apply`); the FIN-9.7
+  dispositions; the first manual reconciliation run on the internal test tenant; then the
+  tenant list, and only then the schedule flag; one free alarm slot each for the
+  reconciliation and error-rate alarms. Status of these runs: not recorded.
+
+### 2026-11-14 — Finance readiness Sprint 8: statements, dashboard, payments summary (#851, #852, #876, #885) — Green after a fix-forward
+
+- **Scope:** Wave A (#851): statement breakdown fields, wording and dates, `postedDate` on
+  issued invoices, dashboard flags. Wave B (#852): the payments summary route
+  `GET /finance/schools/{schoolId}/payments/summary`. #876: the fix for that route's invalid
+  dates. #885: the shared-types 0.94.0 and pdf-renderer 0.12.0 version bump.
+- **Stacks:** Wave A `tenant-template-stack-basic`. Wave B `tenant-template-stack-basic
+  --exclusively`, then `shared-infra-stack`, so the handler was live before the route. #876
+  `tenant-template-stack-basic --exclusively`. #885 none.
+- **Deploys:** Wave A `e4a04322`, 15:00 UTC, with shared-types and pdf-renderer rebuilt first.
+  Wave B `01c9b505`, tenant 15:28 and shared-infra 15:29 UTC. #876 `a5231497`, 15:56 UTC, a
+  fast-forward of the Wave B branch, which then merged to `main` as `4e618742`.
+- **Diff shape:** Wave A six function code assets, no environment, IAM, route or table change.
+  Wave B the three finance function assets; shared-infra the API body, a new deployment and
+  the stage; no IAM. #876 the three finance function assets only.
+- **Validation (internal test tenant):**
+  - Wave A: the statement breakdown identity holds exactly on 4 accounts (587, 15, 14 and 4
+    lines); a pre-FIN-6.2 opening reduction shows as `creditAdjustments`, not a payment;
+    `statementDate` is the school's day; a 15-line statement PDF 200. Regression 50 / 0 / 10,
+    26/26, 8/8.
+  - Wave B, **defect:** every authorised call returned 500 (`RangeError: Invalid time value`),
+    because the 2 known `PAID_AT_INVALID` rows broke the school-day computation. Nothing called
+    the route yet (FE #478 unmerged), so the fix went forward with no rollback.
+  - #876: no range 200, a range 200, `from > to` 400 `PAYMENTS_SUMMARY_INVALID_PERIOD`. Every
+    bucket matches a recomputation from the payments list exactly (263 payments, the same
+    `netCollected`). The invalid row falls back to `createdAt` or is skipped with a warning.
+    0 Lambda errors.
+- **Finding (Wave A, medium):** a 587-line statement PDF on the synthetic smoke student timed
+  out at 29 s (504, the one finance Lambda error). Not confirmed as a regression. Sprint 11
+  Phase 3 (#899) paginates and caps it.
+- **Result:** Green after #876.
+- **Package publish (#885):** no runtime change and no deploy; the functions bundle the
+  workspace packages. The npm publish of 0.94.0 and 0.12.0: not recorded. Later releases were
+  published (pdf-renderer 0.12.3 on 2026-11-15, per the #1279 deployer reply).
+- **Follow-ups:** FE #478 unblocked. The negative-closing "Credit" rendering was not run (no
+  negative-balance account in the sample).
+
+### 2026-11-14 — Finance readiness Sprint 6: opening balances (#828, #830) — Green (backfill not applied)
+
+- **Scope:** Wave A (#828), FIN-6.1–6.4 and 6.7. Revising an account's previous dues needs a
+  confirmation and a note once the account has history; it cannot go below what is settled;
+  a downward revision posts as a negative debit, not a credit. Wave B (#830), FIN-6.5: an
+  `effectiveDate` backfill script and an `OPENING_EFFECTIVE_DATE_MISSING` reconciliation check.
+- **Stacks:** Wave A `tenant-template-stack-basic`, after FE #468 and #469 were live. Wave B
+  none.
+- **Commit:** Wave A `1a45542a`, reported at 02:25 UTC (deploy time not recorded). Wave B's
+  tree `c454981c` was not deployed: its `cdk diff` showed commit stamps only.
+- **Diff shape:** Wave A six function code assets (identity and academics only through
+  bundled shared-types); no environment or IAM change; `shared-infra-stack` no differences.
+- **Validation (internal test tenant):** without confirmation 409
+  `OPENING_BALANCE_HAS_HISTORY`; without a note 400 `OPENING_BALANCE_NOTE_REQUIRED`; below the
+  settled amount 409 `OPENING_BALANCE_BELOW_SETTLED`; a downward revision leaves `totalPaid`
+  unchanged; a later void works; the account was restored. Reconciliation added only
+  `OPENING_REVISION_AS_CREDIT=3`, all test revisions made the same day with the old code; this
+  deploy's own revision is not flagged. Regression 50 / 0 / 10, 26/26, 8/8; 0 Lambda errors.
+  Gates 321 suites / 5,479.
+- **Wave B dry run (read-only):** ledger entries needing `effectiveDate`: 45 on the pilot
+  tenant, 0 on the third tenant, 20 on the internal test tenant, matching the new check exactly.
+- **Result:** Green for Wave A.
+- **Follow-ups:** the backfill `--apply` was skipped by the owner's decision (the deploy user
+  has no `dynamodb:UpdateItem`) and is tracked in #840. Not run: a first previous balance on a
+  fresh account, and the non-approver 403 (#826). The 3 `OPENING_REVISION_AS_CREDIT` rows are
+  test artefacts.
+
+### 2026-11-13 — Finance readiness Sprint 5: corrections (#816, #817, #825, #827) — Green
+
+- **Scope:** Wave A (#816): write-off of part-paid invoices, a key required to apply a credit
+  note, charge adjustments behind `FINANCE_CHARGE_ADJUSTMENTS_ENABLED` (off), the credits line
+  on invoice PDFs. Wave B (#817): the charge adjustment route
+  `POST …/invoices/{id}/adjustments`. Switch-on (#825): the flag to `true`, which is global, so
+  every tenant including the pilot (the owner was told). Wave C (#827): a reason is required to
+  cancel or write off.
+- **Deploys:**
+  - Wave A `942e9f9e`, `tenant-template-stack-basic`, 23:00 UTC.
+  - Wave B `f032d52a`: `shared-infra-stack` at 23:15 UTC, deployed first as a dependency,
+    then `tenant-template-stack-basic` at 23:17 UTC. The route was live about 2 minutes before
+    its handler; nothing called it, so this was harmless, and later route waves deployed the
+    handler first.
+  - Switch-on `99064a36`, `tenant-template-stack-basic`, 23:29 UTC.
+  - Wave C `f8f0e7a6`, `tenant-template-stack-basic`, 23:42 UTC, after FE #461 was live.
+- **Diff shape:** Wave A six function assets plus the new flag (`false`) on the three finance
+  functions. Wave B the three finance assets; shared-infra the API body, a deployment and the
+  stage. Switch-on only the flag `false → true`, no code. Wave C the three finance assets, no
+  environment change. No IAM or table change in any of them.
+- **Validation (internal test tenant, TenantAdmin):**
+  - Wave A: a part-paid invoice written off; apply without a key 400; with the flag off, apply
+    and adjustment return 404 `CHARGE_ADJUSTMENTS_DISABLED` and the invoice is unchanged. A
+    stale pdf-renderer build would have shipped PDFs without the credits line; rebuilding it is
+    now a standing gate.
+  - Switch-on: an adjustment of 120 on 500 leaves 380 due; the replay is unchanged; the same
+    key with another amount 409; more than the amount due 400 `ADJUSTMENT_EXCEEDS_AMOUNT_DUE`;
+    a credit-note apply and its replay apply once; over the note's balance 400
+    `CREDIT_NOTE_BALANCE_EXCEEDED`; audit rows carry reasons. Reconciliation
+    `creditNotesApplied=1`, no new class.
+  - Wave C: cancel or write-off without a reason 400 `STATUS_CHANGE_REASON_REQUIRED`, with one
+    200; `invoice.status_change_without_reason` 0 since the deploy.
+  - Regression at the end: 50 / 0 / 10 skipped, 26/26, 8/8 (with the harness fixes #829 and
+    #832). 0 Lambda errors and 0 finance 5xx after each step. Gates 321 suites / 5,459 at
+    Wave C.
+- **Result:** Green.
+- **Follow-ups:** the role checks (Accountant or VicePrincipal → 403 `APPROVER_REQUIRED`,
+  Principal 2xx) were not run, because no non-admin test users exist (#826). The frontend
+  flag stayed unset until FE #467.
+
+### 2026-11-13 — Finance readiness Sprint 4: audit trail (#804, #805) — Green
+
+- **Scope:** Wave A (#804), FIN-4.1–4.7, 4.10, 4.11: an audit row in the same transaction as
+  each money action (issue, payment, void, refund, cancel, opening-balance revision) and on
+  discount-rule and fee-structure edits; `PATCH` of discount rules and fee structures, which
+  had been failing, now works. Wave B (#805), FIN-4.8: `GET /finance/schools/{schoolId}/audit`.
+- **Deploys:** Wave A `tenant-template-stack-basic` from `83eb28f1`, 21:35 UTC. Wave B
+  `shared-infra-stack` from `010d2d46`, 21:59 UTC.
+- **Diff shape:** Wave A six function assets and the finance log-group retention 30 → 2,557
+  days; no IAM, table, environment or route change. Wave B the API body, a new deployment and
+  the stage; no IAM.
+- **Validation (internal test tenant):** one of each action wrote exactly one audit row, with
+  actor, role, school role and correlation id, indexed on the school GSI, and no duplicates;
+  setting the same opening amount writes nothing. The audit route: no token 401; the school
+  feed pages with its cursor; an entity history returns the payment's recorded and refunded
+  rows; a bad cursor 400 `INVALID_CURSOR`. Regression 51/51, 26/26, 8/8; 0 Lambda errors;
+  `AuthorizerIssuerMismatch` 0. Gates: jest 5,323, integration 107.
+- **Result:** Green.
+- **Not run:** voids and refunds whose shares span several students (integration specs cover
+  them); the Parent, Staff and Teacher 403 on the audit route (no non-admin test users).
+
+### 2026-11-13 — Finance readiness Sprint 3: payment integrity (#786, #787, #791) — Green
+
+- **Scope:** Wave A (#786, deploy CP4, which also carried Sprint 2): FIN-3.4, 3.5 (contract),
+  3.6 and 3.9–3.12, including idempotency keyed on a hash of the body and path, so a reused
+  key with another payload gets 409 `IDEMPOTENCY_KEY_REUSED`. Wave B (#787, CP6): no future payment
+  dates, two-decimal amounts, the school's local day for the opening-balance date and the
+  overdue job, the FIN-3.18 reconciliation checks. Wave C (#791, CP7): FIN-3.8, the refund
+  `idempotencyKey` is required.
+- **Stack:** `tenant-template-stack-basic` only, each time.
+- **Deploys:** CP4 `98336a87`, 19:12 UTC. CP6 `62c8e7e6`, 19:51 UTC, after the frontend's CP5
+  (FE #455) and CP2 (FE #449) were live. CP7 `7c679b7d`, 20:17 UTC; the owner waived the planned
+  7-day wait on `refund.no_idempotency_key` (0 since CP4; the frontend has sent the key since
+  CP5).
+- **Diff shape:** six function code assets plus stamps each time; identity and academics only
+  through bundled shared-types schemas; no IAM, environment, route or DynamoDB change.
+- **Pre-checks (CP4; read-only, owner-approved, counts only):** `INVOICE_NOT_POSTED` 0 on the
+  pilot and internal test tenants; `BILLING_PERIOD_KEY_MISSING` 18 on the pilot and 1,147 on
+  the internal test tenant; unmarked enrollments on the pilot 607 (606 likely imports and 1
+  joiner; the owner was told these bill in full with a `JOIN_DATE_UNVERIFIED` notice). After
+  CP4, backfill dry runs with nothing applied: invoice-number claims needed 20 on the pilot and
+  1,704 on the internal test tenant, with 0 duplicates; `billingPeriodKey` 18 and 1,147.
+- **Validation (internal test tenant):** CP4: a replay with the same key and body returns the
+  same invoice; the same key with another body 409; no key 400; 6 concurrent creates for one
+  period give 1 invoice and 5 × 409 `DUPLICATE_PERIOD`; refund retries post once (100.30
+  refunded as 50.10 + 50.20, then a further 0.01 refused). CP6: a future date 400
+  `PAYMENT_DATE_IN_FUTURE`; 10.005 refused; the opening-balance date at the school's today 200
+  and its tomorrow 400 `OPENING_BALANCE_ASOF_FUTURE` (the school's day was ahead of UTC at the
+  time); FIN-3.18 found `PAID_AT_INVALID` 2 (known) and `SUB_PAISA_STORED` 0. CP7: a refund
+  without a key 400; with one, the replay and the remaining refund behave. Regression 51/51,
+  26/26, 8/8 each time (harness fix #792 from CP4); 0 Lambda errors and 0 5xx.
+- **Result:** Green. CP7 completed the deploys of Sprints H and 0–3.
+- **Follow-ups:** the overdue job's new school-day boundary had not been exercised in
+  production when recorded (the first run on CP6 code marked 0 of 0); the result of the
+  deciding run at the school's midnight on 2026-11-14: not recorded. The FIN-2.19 and FIN-2.6
+  `--apply` runs are owner-gated. A browser tab opened before CP5 gets a 400 on its first
+  refund until reloaded.
+
+### 2026-11-13 — Finance readiness Sprint 2: billing correctness (#758, #765) — Green (shipped in CP4)
+
+- **Scope:** Wave A (#758): pro-rating on every generation path, rule discounts combined with
+  manual ones, a normalised billing-period key, soft-deleted fee structures, refusal of
+  inactive, superseded, deleted or other-year fees, header totals as exact sums of rounded
+  lines, issue always posts its ledger debit, invoice-number uniqueness claims. Wave B (#765):
+  a manual discount cannot exceed its line (`DISCOUNT_EXCEEDS_LINE`), no negative line or
+  total (`INVOICE_TOTAL_NEGATIVE`), monthly and quarterly fees need a billing period
+  (`BILLING_PERIOD_REQUIRED`), single-invoice create needs an `Idempotency-Key`, an invoice
+  holding payments cannot be cancelled (`INVOICE_HAS_PAYMENTS`), concurrent creates for one
+  period bill once, a re-enrollment bills only unbilled fees, the FIN-2.6 and FIN-2.19
+  backfill scripts and the unmarked-enrollments report.
+- **Deploy:** neither PR had a deploy of its own. Deploys were paused while they were
+  reviewed, and FIN-2.13 had to ship with Sprint 3's FIN-3.9. Their code went out in CP4
+  (#786, `98336a87`, 19:12 UTC), the same deploy as Sprint 3 Wave A, and both merged to `main`
+  with it at 19:37 UTC. The frontend preconditions (FIN-2.0, 2.7, 2.12, 2.23) were live.
+- **Stack, diff shape and validation:** those of CP4 in the Sprint 3 entry: six function
+  assets; no IAM, environment, route or DynamoDB change; the new claim rows live in the same
+  table.
+- **Result:** Green.
+- **Follow-ups:** the FIN-2.19 and FIN-2.6 backfills ran as dry runs only; the pilot's
+  unmarked enrollments await the owner's disposition; the BS 2082/2083 month lengths (#785)
+  need checking before pro-rating relies on BS month boundaries. Pro-rating by join date was
+  not probed in production (no clean mid-year joiner on the internal test tenant).
+
+### 2026-11-13 — Finance readiness Sprint 1: access control and school isolation (#710, #711) — Green
+
+- **Scope:** Wave A (#710): `FinanceStaffGuard` on finance writes and school-wide reads;
+  ownership checks on family reads; the audit export gated; another school's student refused
+  on generate, preview, billable fees, bulk, the enrollment webhook and credit notes; the
+  finance access matrix in authz coverage; a tenant-claim check shipped dormant
+  (`AUTH_CLAIM_CHECK` unset); the `ACCOUNT_SCHOOL_MISMATCH` reconciliation check. Wave B
+  (#711): academics answers for a student only within its school (FIN-1.15); Parent
+  `billing:create` removed (FIN-1.9); the Sprint 1 follow-ups, including a role change
+  rewriting `roles[]` and an academics outage returning a retryable 503.
+- **Deploy (CP3):** one deploy for both waves; Wave A's head lacked two later fixes and was
+  not deployed on its own. `tenant-template-stack-basic` from `8d956558` (#711's head with
+  `main`, which held Sprint H, merged in), 18:55 UTC, after the Sprint 1 frontend (FE #441).
+- **Diff shape:** six function code assets plus stamps; no IAM, environment, route or
+  DynamoDB change; `shared-infra-stack` no differences. `analytics-stack` was not deployed (its
+  asset moved only through bundled shared-types).
+- **Pre-checks (owner-approved; read-only, counts only):** users holding Parent plus another
+  role at one school: 0 on every tenant, the condition for deploying. Stale `roles[]` 0. Parent
+  `billing:create` overrides 0. Roster backfill dry run: 0 of 607 off-roster on the pilot
+  tenant, 3 of 487 on the internal test tenant (not applied).
+- **Validation (internal test tenant):** an academics student read at its own school 200 and
+  at another 404; finance billable fees for another school's student 404
+  `STUDENT_NOT_IN_SCHOOL`; identity and finance reads 200; regression 47/47, 26/26, 8/8. 0
+  Lambda errors and 0 5xx 18:55–19:00 UTC; the owner cut the 30-minute watch short. Gates 298
+  suites / 5,060, integration 65.
+- **Result:** Green.
+- **Not run:** a Parent without `billing:create`, Teacher-plus-Parent views and an Accountant
+  demoted to Teacher getting 403 (no test users for those roles); the cross-school preview
+  probe (malformed request body; isolation shown through billable fees).
+- **Follow-ups:** the FIN-1.7 tenant-group backfill and setting `AUTH_CLAIM_CHECK` remain not
+  run. The 3 off-roster rows await the owner's approval.
+
+### 2026-11-13 — Identity hotfix (epic EH, Sprint H): users cannot change their own tenant or role (#714) — Green
+
+- **Scope:** #714 and its stack (#712, #713, #721, #728, #731, #732, #743, #745, #748, #768).
+  The app client writes standard attributes only; read-only identity-claims forensics; the API
+  authorizer pins the expected issuer and audience (`issuerCheck: warn`) and analytics reads
+  verified claims from it; email changes need verification, and staff and student scope comes
+  from the user id; self sign-up disabled; staff lookup by email needs staff-read; the
+  student-school association routes use the caller's own role and school.
+- **Deploy (CP1), in runbook order:** `shared-infra-stack` 17:50 UTC (authorizer, new layer, a
+  read of the trusted-issuer parameter path); `tenant-template-stack-basic` 17:53 UTC (writes
+  that parameter); a wait until the authorizer stopped logging an empty trusted set (17:59);
+  `analytics-stack` 18:02 UTC.
+- **Commit:** `e594932b`, which contained production `5f504ec5` and `main` `73a027cb`; merged
+  as `c14218fe` at 18:45 UTC.
+- **Diff shape:** the user pool and app client updated **in place** (same client id): admin-only
+  user creation, email verified before an update takes effect, `WriteAttributes` limited to
+  email, `ReadAttributes` adds `email_verified`. New identity, academics and finance code;
+  `SCOPE_EMAIL_FALLBACK=on` on academics; a new SSM parameter naming the tenant stack's
+  identity provider. Each stack's `cdk diff` matched the expected list.
+- **Pre-checks and forensics:** CloudTrail over 90 days held 0 `UpdateUserAttributes` and 0
+  `SignUp`. Forensic runs before and after (47 users, 3 tenants): 0 client attribute writes;
+  1 role mismatch on the internal test tenant, where the pool claim is lower than the stored
+  role (not an escalation). App-client drift `IN_SYNC`.
+- **Validation (internal test tenant):** self sign-up refused; sign-in through the new
+  authorizer with a fresh token; identity, academics and finance reads 200; regression 47/47,
+  26/26, 8/8. Watch 18:02–18:39 UTC: 0 Lambda errors across the services,
+  `AuthorizerIssuerMismatch` 0, `AuthorizerTrustedSetMissing` 0. Gates 285 suites / 4,406,
+  authorizer Python 29, `server/lib` 587.
+- **Result:** Green.
+- **Pre-existing, not caused by this deploy:** analytics reads returned 500 because the
+  analytics tables were archived (#543; restored 2026-11-21 under #1497); the authorizer's API
+  key lookup is denied by its own policy on many requests, which still succeed.
+- **Not run:** a test user's own custom-attribute write, the email-change confirmation, admin
+  user creation, Teacher-scoped reads.
+- **Follow-ups:** the switch to `CDK_PARAM_AUTHORIZER_ISSUER_CHECK=enforce` after a clean
+  business day, and `SCOPE_EMAIL_FALLBACK=off` once the fallback metric reads 0: not recorded.
+  Rollback order is `analytics-stack`, then `shared-infra-stack`; never deploy the tenant stack
+  from a tree without FIN-H.3 while the new authorizer is live.
+
+### 2026-11-12 — Finance readiness Sprint 0: safety net and observability (#692) — Green
+
+- **Scope:** the first sprint of tracker #555: the finance audit, plan and characterization
+  spec (#681), paisa money arithmetic (not wired in), a write-order spec, shared integration
+  stubs, a books assertion helper and a books property test, two CI jobs (written, not yet run:
+  the Actions quota was exhausted), a read-only impact-report script, and one runtime change,
+  FIN-0.10: a `FinanceDomainError` EMF metric per refusal code.
+- **Stack:** `tenant-template-stack-basic` from `5f504ec5`, 21:10 UTC; merged as `73a027cb`.
+- **Diff shape:** the three finance functions (one bundle) plus stamps; no IAM, DynamoDB,
+  route or environment change. `shared-infra-stack` and `controlplane-stack` no changes.
+- **Validation (internal test tenant):** invoice and payment lists 200; an overpayment refused
+  with 400 `PAYMENT_EXCEEDS_ALLOCATABLE`, nothing written, and exactly one EMF line and one
+  `FinanceDomainError` datapoint for that code; 2xx requests emit none; the error body keys
+  are unchanged; regression 47/47, 26/26, 8/8; 0 Lambda errors 21:09–21:22 UTC. Gates: finance
+  140 suites / 1,929, integration 61, scripts 152.
+- **Result:** Green. There is no separate non-production environment any more, so smoke ran
+  on the internal test tenant in production, and only there.
+- **Notes:** `GET /finance/health` is not in the API spec and answers 403 through the gateway;
+  it was never reachable, so this is not a regression. The country-branch lint crashed on
+  macOS bash 3.2 and was checked by hand.
+- **Follow-ups:** the impact report on the pilot tenant: not run. Any alarm on
+  `FinanceDomainError` must allow for the expected refusal codes the smoke suites emit. Mark
+  the CI jobs required once Actions runs.
+
+### 2026-11-12 — Finance fixes ahead of the readiness plan: PDFs, fee resolution, ledger order, billing rules, credential caching (#530–#551) — Green after one rollback
+
+- **Deploys** (all `tenant-template-stack-basic` via `scripts/deploy.sh`, from the PR branch
+  before merge unless stated; smoke on the internal test tenant only):
+  - **#534** (with #530's smoke-script repairs), `f6c1c3d0`, reported 03:28 UTC, 37 s: the
+    invoice PDF total-due block in both languages. PDF checks P1–P4 pass by eye; suites 47/47,
+    26/26, 8/8, PDF endpoints 2/2.
+  - **Release `370374b9`** (#533 one ledger table for statement, receipt and invoice; #539
+    mixed-script fonts, renderer 0.11.1; #538 ledger and receipt wording), 05:14 UTC. Every PDF
+    check passes; 0 Lambda errors to about 07:00 UTC. The comprehensive suite fell to 42/47 on
+    a pre-existing defect: the invoice list ignored `status` alongside `studentId`.
+  - **#541**, `7f1636e1` (the release plus the fix, cherry-picked), 13:29 UTC, finance only:
+    the comprehensive suite is back to 47/47 and per-status counts match per student.
+  - **#547** (#542 statement lines in write order, #544 ledger endpoint order, #546 ledger
+    entries dated by the school's local day, #545 a parent's invoice list kept to the URL's
+    school), `67798f85`, 14:30 UTC. A 114-line statement has dates and same-day lines in order
+    and 0 running-balance breaks; the ledger endpoint matches it.
+  - **#540** (with #537, bulk results name who was billed and skipped): the server decides what
+    each student is billed. `shared-infra-stack` 15:25 UTC (API-B gained four paths, additions
+    only), then the tenant stack 15:28 UTC, from `04fb0275`. The new routes answer 401
+    unauthenticated; billable fees and the invoice preview work (the preview writes nothing;
+    duplicate blockers name the existing invoice); `detail=bogus` 400.
+  - **#548** (bill active students, recognise fee copies and versions, annual fees once a
+    year), `6319e0c5`: `shared-infra-stack` 17:10 UTC (only `/academics/students/grade-counts`
+    added), tenant 17:12 UTC. Grade counts and bulk preview agree (113 active); an already
+    billed annual fee is refused with 409. Findings: bulk preview `detail=lines` intermittently
+    marked every student `unavailable` on a 113-student batch (DNS exhaustion from a fresh
+    AssumeRole on every DynamoDB call); the summary still counted those students as eligible;
+    the 409 carried no `code`; repeated `gradeLevels` parameters returned 500.
+  - **#549**, `3be2c357`, 17:30 UTC: the 409 now carries `DUPLICATE_PERIOD`, but the
+    intermittent failure remained. **Rolled back** at the owner's request at 17:39 UTC to
+    `main` `fec26450` (a mirror-image diff).
+  - **#549 + #550 + #551 together**, `main` `799d31d9`, 18:14 UTC: vended credentials and
+    clients cached per token (#551), repeated list parameters accepted (#550). Four
+    back-to-back 113-student previews: 0 unavailable, about 2.8 s each (6–13 s before); 0
+    `EBUSY`, `ExpiredToken` or timeout lines; malformed parameters 400; identity and academics
+    reads 200; regression 47/47, 26/26 twice, 8/8.
+- **Diff shape:** every tenant-stack diff was function code plus stamps, with no IAM,
+  DynamoDB, index or environment change; the two `shared-infra-stack` deploys added routes
+  only.
+- **Validation:** per deploy above; wherever it was run, reconciliation on the internal test
+  tenant stayed at its 9 pre-existing rows; no new function errors were reported after any
+  deploy. Gates per PR: finance jest
+  up to 1,885 (the known `pdf-logo-optimizer` flake aside), lint 0 errors, routes, authz,
+  OpenAPI and CDK typecheck.
+- **Result:** Green at `799d31d9`, which is `main`.
+- **Not verified:** the parent invoice list's school scoping (#545; no parent login), the
+  00:00–05:45 local-day boundary (unit tests only), bulk generate and the async job result
+  chunks, the browser flows.
+- **Follow-ups:** the preview summary counting unavailable students as eligible (an owner
+  contract decision); the one-time-fee duplicate on generate returns a plain 400 with no code;
+  the finance, identity and academics S3 paths still assume a role per call; the analytics
+  errors alarm (pre-existing, #543); a 6-row receipt runs to 2 pages.
+
+### 2026-11-10 to 2026-11-11 — Finance billing and collection work before the readiness plan (#525–#532) — Green
+
+- **Deploys** (these sprint names predate the readiness plan's numbering; each deployed from
+  its PR branch with `scripts/deploy.sh`, validated on the internal test tenant, then merged so
+  `main` matched production):
+  - **#525**, `3c61139e` (2026-11-10, reported 22:33 UTC): an invoice line must be revenue.
+    Arrears are refused as a line, and custom lines need a `feeType` (`custom` refused). An
+    earlier attempt was rolled back because the bulk wizard then live did not send `feeType`;
+    that attempt is not recorded. Production before #525 ran `579bf4fe` (`main` with #523 and
+    #524); that deploy is not recorded.
+  - **#526**, `01267fc8` (2026-11-10, reported 23:41 UTC): credit-note apply disabled (400
+    `CREDIT_NOTE_APPLY_DISABLED`), balance reconciliation, a demo seed. Finance functions only.
+  - **#527**, `42e56934` (2026-11-11, 03:36 UTC): domain errors carried on `code`, the
+    credit-note account id, student search across first and last name, reconciliation fixes.
+    Academics and finance functions; identity proven untouched.
+  - **#528**, `2f47236e` (2026-11-11, reported 14:53 UTC): payments safe to reverse and print.
+    **Held first:** the pre-deploy baseline found a live 500 when paying an invoice plus the
+    previous balance (arithmetic in a DynamoDB `ConditionExpression`); it was fixed on the PR
+    before the deploy.
+  - **#529**, `d5e97099` (2026-11-11, reported 15:59 UTC): pay a previous balance directly,
+    with or without invoices.
+  - **#532**, `af6e735e`, then the delta `8d28eeb6` (2026-11-11, reported 21:15 and 21:39
+    UTC): money-safety holes closed (status transitions, the gateway guard, refund-request
+    completion records a real refund, voided idempotency keys); the invoice states the balance
+    brought forward.
+- **Stacks:** `tenant-template-stack-basic` only; `shared-infra-stack` and
+  `controlplane-stack` had no differences each time.
+- **Diff shape:** function code (six functions; three for the finance-only #526) plus the
+  commit stamp and output; zero DynamoDB, IAM, API Gateway, Cognito, SQS and Lambda-permission
+  lines asserted; post-deploy re-diff 0 on all three stacks; from #527 on, the deployed
+  artifacts were checked byte-identical to the validated bundles.
+- **Validation:** every per-PR check list passed: #525 A1–A9 and the wizard end to end; #526
+  the apply refusal with create, list, get and cancel unaffected; #527 smoke 19/19 and a 35/35
+  read sweep; #528 V1–V11, the previously failing path recording both legs and voiding cleanly
+  (V8 not run as worded); #529 W1–W20 and integration 10/10; #532 S1–S15 and D1–D9.
+  Reconciliation on the internal test tenant: 18 pre-existing violations at #526 (a cohort of
+  cancelled invoices), 9 after #527's check refinements, unchanged through every later deploy;
+  the pilot tenant's run found 0. Rollback drills (PR → `main` → PR) passed on #529 and #532.
+- **Result:** Green; each PR merged after its validation.
+- **Lessons recorded:** a manual `cdk diff` of the tenant stack hashes whatever bundles are on
+  disk (only `deploy.sh` builds them), so a stale tree reads like a clean diff; rebuild
+  shared-types and pdf-renderer for the target revision before a rollback deploy; PDF bytes
+  differ on every render, so compare them normalised.
+- **Follow-ups:** the seed script's `--apply` path is unexercised (no clean student);
+  `parent-portal-smoke` and `rbac-smoke-test` not run (no role tokens); the total-due block
+  printed in the primary language only (fixed by #534); one refund could close two requests
+  on one payment (moved to the readiness plan).
+
 ### 2026-11-18 to 2026-11-20 — Platform Core epic S0–S13 (identity, people, access) — Green
 
 - **Scope:** the 14 Platform Core sprints (tracker #926), deployed sprint by sprint, each
