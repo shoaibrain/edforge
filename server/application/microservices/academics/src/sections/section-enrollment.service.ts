@@ -941,6 +941,10 @@ export class SectionEnrollmentService {
     context: RequestContext,
   ): Promise<SectionRosterResponseDto> {
     this.logger.debug(`getSectionRoster: entry, sectionId=${sectionId}, schoolId=${schoolId}`);
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    if (!this.dataScopeService.isSectionInScope(scope, sectionId)) {
+      throw new ForbiddenException({ code: 'SECTION_OUT_OF_SCOPE', message: 'You do not have access to this classroom' });
+    }
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     // Get section details

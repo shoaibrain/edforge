@@ -44,7 +44,7 @@ describe('classwork and exam alignment (DynamoDB Local, ACAD-8.B05)', () => {
     const ncf = await frameworks.create(schoolId, { title: 'NCF', version: '2076' }, ctx);
     outcome = (await standards.create(schoolId, { contentStandardId: ncf.contentStandardId, learningStandardItemCode: 'SCI.4.1', description: 'Plants' }, ctx)).learningStandardId;
     const alignment = new StandardAlignmentService(ddb);
-    classwork = new ClassworkService(ddb, noop as never, { checkSectionWrite: async () => undefined } as never, alignment);
+    classwork = new ClassworkService(ddb, noop as never, { checkSectionWrite: async () => undefined, resolveScope: async () => ({ type: 'school', schoolId }), isSectionInScope: () => true } as never, alignment);
     examCourses = new ExamCoursesService(ddb, noop as never, alignment);
     const now = new Date().toISOString();
     await client.send(new PutCommand({ TableName: table, Item: { tenantId, entityKey: EntityKeyBuilder.exam(schoolId, examId), entityType: 'EXAM', examId, schoolId, status: 'draft', version: 1 } }));

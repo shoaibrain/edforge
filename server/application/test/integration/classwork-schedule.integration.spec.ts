@@ -43,7 +43,7 @@ describe('classwork schedule and attachments (DynamoDB Local, ACAD-8.B08)', () =
     ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
     jest.spyOn(ddb, 'getSystemClient').mockReturnValue(client);
-    classwork = new ClassworkService(ddb, noop as never, { checkSectionWrite: async () => undefined } as never, { check: async () => undefined } as never);
+    classwork = new ClassworkService(ddb, noop as never, { checkSectionWrite: async () => undefined, resolveScope: async () => ({ type: 'school', schoolId }), isSectionInScope: () => true } as never, { check: async () => undefined } as never);
   });
 
   afterAll(async () => {
