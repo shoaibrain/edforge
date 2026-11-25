@@ -32,6 +32,7 @@ describe('DynamoDBClientService — cross-tenant AccessDenied → 403 (R1.1/AUD.
     ['deleteItem', (c) => svc.deleteItem(c, 'tenant-b', 'USER#1')],
     ['batchGetItems', (c) => svc.batchGetItems(c, [{ tenantId: 'tenant-b', entityKey: 'USER#1' }])],
     ['batchWriteItems', (c) => svc.batchWriteItems(c, [{ PutRequest: { Item: { tenantId: 'tenant-b', entityKey: 'USER#1' } } }])],
+    ['transactWrite', (c) => svc.transactWrite(c, [{ Delete: { TableName: 't', Key: { tenantId: 'tenant-b', entityKey: 'USER#1' } } }])],
   ];
 
   describe.each(ops)('%s', (_name, invoke) => {
@@ -64,5 +65,30 @@ describe('DynamoDBClientService — cross-tenant AccessDenied → 403 (R1.1/AUD.
       errorCode: 'CROSS_TENANT_FORBIDDEN',
       details: { requestedTenantId: 'tenant-b' },
     });
+  });
+});
+
+describe('DynamoDBClientService.transactWrite — #1527 runs on the caller\'s tenant client', () => {
+  const svc = new DynamoDBClientService();
+
+  it('sends the transaction on the client it is given, not a function-role client', async () => {
+    const client = clientThatResolves({});
+    const items = [{ Delete: { TableName: 't', Key: { tenantId: 'tenant-a', entityKey: 'STAFF#1#PRIMARY' } } }];
+    await svc.transactWrite(client, items as any);
+    expect(client.send).toHaveBeenCalledTimes(1);
+    const cmd = client.send.mock.calls[0][0];
+    expect(cmd.input ?? cmd.params).toEqual({ TransactItems: items });
+  });
+
+  it('sends nothing for an empty transaction', async () => {
+    const client = clientThatResolves({});
+    await svc.transactWrite(client, []);
+    expect(client.send).not.toHaveBeenCalled();
+  });
+
+  it('passes a cancelled transaction through unchanged', async () => {
+    const cancelled = Object.assign(new Error('Transaction cancelled'), { name: 'TransactionCanceledException' });
+    await expect(svc.transactWrite(clientThatThrows(cancelled), [{ Put: { TableName: 't', Item: { tenantId: 'a', entityKey: 'X' } } }] as any))
+      .rejects.toBe(cancelled);
   });
 });
