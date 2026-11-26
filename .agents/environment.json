@@ -1,0 +1,3 @@
+{
+  "install": "if [ ! -d node_modules ] || ! cmp -s package-lock.json node_modules/.env-setup-lock.json; then npm ci --ignore-scripts --no-audit --no-fund && cp package-lock.json node_modules/.env-setup-lock.json; fi; if [ ! -f packages/shared-types/dist/index.js ]; then npm run build:shared-types; fi; if [ ! -f packages/pdf-renderer/dist/index.js ]; then npm --workspace=packages/pdf-renderer run build; fi; if ! python3 -m pytest --version >/dev/null 2>&1; then python3 -m pip install --user --quiet -r server/lib/shared-infra/layers-tests/requirements.txt; fi"
+}
