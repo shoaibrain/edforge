@@ -6,9 +6,8 @@ application-plane/
 .vscode/
 .kiro/
 .env
-.env.prod
-.env.local
-.env.*.local
+.env.*
+!.env.example
 .cursor/
 *.log
 # Pilot-tenant data with real PII — never commit
