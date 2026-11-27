@@ -148,6 +148,8 @@ export interface SchoolFeatures {
   specialPrograms: boolean;
   parentPortal: boolean;
   studentPortal: boolean;
+  /** Staff attendance (hajiri) in People; absent on rows made before it existed, which reads as off. */
+  staffAttendance?: boolean;
 }
 
 /**

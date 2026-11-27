@@ -55,6 +55,7 @@ export type EntityType =
   | 'CREDENTIAL'
   | 'LEAVE'
   | 'LEAVE_BALANCE'
+  | 'STAFF_ATTENDANCE'
   // Calendar Management
   | 'BELLSCHEDULE'
   | 'CALENDARDATE'

@@ -51,6 +51,7 @@ import { StaffAccessService } from '../staff/staff-access.service';
 import { UsersModule } from '../users/users.module';
 import { CredentialsModule } from '../credentials/credentials.module';
 import { LeaveModule } from '../leave/leave.module';
+import { StaffAttendanceModule } from '../staff-attendance/staff-attendance.module';
 import { StaffTrainingsModule } from '../staff-trainings/staff-trainings.module';
 import { AuditedWriteService } from '../common/services/audited-write.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -231,6 +232,7 @@ describe('Module wiring contract — DI graph completeness', () => {
       { module: StaffModule, name: 'StaffModule' },
       { module: CredentialsModule, name: 'CredentialsModule' },
       { module: LeaveModule, name: 'LeaveModule' },
+      { module: StaffAttendanceModule, name: 'StaffAttendanceModule' },
       { module: StaffTrainingsModule, name: 'StaffTrainingsModule' },
     ];
 
