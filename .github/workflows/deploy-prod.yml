@@ -58,28 +58,7 @@ jobs:
           aws-region: ${{ vars.AWS_PROD_REGION }}
 
       - name: Load CDK parameters from SSM /edforge/prod/cdk/* (masked, zero echo)
-        run: |
-          set -euo pipefail
-          aws ssm get-parameters-by-path \
-            --path /edforge/prod/cdk \
-            --recursive \
-            --with-decryption \
-            --output json > /tmp/ssm-cdk.json
-          python3 - <<'PY'
-          import json, os, pathlib
-          data = json.loads(pathlib.Path('/tmp/ssm-cdk.json').read_text())
-          env_file = pathlib.Path(os.environ['GITHUB_ENV'])
-          keys = []
-          with env_file.open('a') as f:
-              for p in data.get('Parameters', []):
-                  key = p['Name'].removeprefix('/edforge/prod/cdk/')
-                  val = p['Value']
-                  print(f"::add-mask::{val}")
-                  f.write(f"{key}<<EOF_SSM_VAL\n{val}\nEOF_SSM_VAL\n")
-                  keys.append(key)
-          print(f"Loaded {len(keys)} masked CDK parameter(s) from SSM: {', '.join(sorted(keys))}")
-          PY
-          rm -f /tmp/ssm-cdk.json
+        run: python3 scripts/operations/load-prod-cdk-ssm.py
 
       - name: Setup Node 22
         uses: actions/setup-node@v4
@@ -136,25 +115,7 @@ jobs:
           aws-region: ${{ vars.AWS_PROD_REGION }}
 
       - name: Load CDK parameters from SSM /edforge/prod/cdk/* (masked, zero echo)
-        run: |
-          set -euo pipefail
-          aws ssm get-parameters-by-path \
-            --path /edforge/prod/cdk \
-            --recursive \
-            --with-decryption \
-            --output json > /tmp/ssm-cdk.json
-          python3 - <<'PY'
-          import json, os, pathlib
-          data = json.loads(pathlib.Path('/tmp/ssm-cdk.json').read_text())
-          env_file = pathlib.Path(os.environ['GITHUB_ENV'])
-          for p in data.get('Parameters', []):
-              key = p['Name'].removeprefix('/edforge/prod/cdk/')
-              val = p['Value']
-              print(f"::add-mask::{val}")
-              with env_file.open('a') as f:
-                  f.write(f"{key}<<EOF_SSM_VAL\n{val}\nEOF_SSM_VAL\n")
-          PY
-          rm -f /tmp/ssm-cdk.json
+        run: python3 scripts/operations/load-prod-cdk-ssm.py
 
       - name: Setup Node 22
         uses: actions/setup-node@v4
