@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { randomUUID } from 'crypto';
-import { decodeKey, queryEveryPage, academicFlagOn } from '@app/common-utils';
+import { decodeKey, queryEveryPage, academicFlagOn, localIsoDate } from '@app/common-utils';
 import {
   getArchetypeDefaults,
   monthlyAttendanceTemplateFor,
@@ -20,7 +20,6 @@ import { TenantMetadataReaderService } from '../common/services/tenant-metadata-
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { resolveArchetypeOrDegrade } from '../common/services/resolve-archetype';
 import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
-import { localIsoDate } from '../common/utils/local-date';
 import type { Student } from '../common/entities/student.entity';
 import type { Enrollment } from '../common/entities/enrollment.entity';
 import type { SchoolAttendance } from '../common/entities/school-attendance.entity';

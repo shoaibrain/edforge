@@ -1,3 +1,4 @@
+import { csvCell } from '@aibrains/shared-types';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import {
   InternalServerErrorException,
@@ -40,8 +41,7 @@ import {
 } from '../common/entities/invoice.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor, encodeCursor } from '../common/entities/base.entity';
 import { invoiceEntityToDto, todayIsoDate } from '../common/mappers/invoice.mapper';
-import { localIsoDate } from '../common/utils/local-date.util';
-import { clampLimit, encodeKey, gsiItemKey, matchesSearch, searchTerm } from '@app/common-utils';
+import { clampLimit, encodeKey, gsiItemKey, matchesSearch, searchTerm, localIsoDate } from '@app/common-utils';
 import {
   decodeWalk, matchStudents, numberSearch, resumeAt, searchableStudents, SEARCH_STUDENTS_PER_REQUEST, walkSubjects,
 } from '../common/search/finance-search';
@@ -6517,7 +6517,6 @@ export class InvoicesService {
     schoolId: string,
     context: RequestContext,
   ): AsyncGenerator<string> {
-    const escapeCsv = (s: string) => `"${(s || '').replace(/"/g, '""')}"`;
 
     // CSV header
     yield 'Invoice #,Student,Grand Total,Credits/Adjustments,Amount Paid,Amount Due,Status,Due Date,Issued Date,Academic Year\n';
@@ -6546,7 +6545,7 @@ export class InvoicesService {
 
       for (const entity of result.items) {
         if (totalRows >= MAX_ROWS) break;
-        yield `${escapeCsv(entity.invoiceNumber)},${escapeCsv(entity.studentName)},${entity.grandTotal},${entity.amountCredited ?? 0},${entity.amountPaid},${entity.amountDue},${escapeCsv(entity.status)},${escapeCsv(entity.dueDate)},${escapeCsv(entity.issuedDate)},${escapeCsv(entity.academicYear || '')}\n`;
+        yield `${csvCell(entity.invoiceNumber)},${csvCell(entity.studentName)},${entity.grandTotal},${entity.amountCredited ?? 0},${entity.amountPaid},${entity.amountDue},${csvCell(entity.status)},${csvCell(entity.dueDate)},${csvCell(entity.issuedDate)},${csvCell(entity.academicYear || '')}\n`;
         totalRows++;
       }
 

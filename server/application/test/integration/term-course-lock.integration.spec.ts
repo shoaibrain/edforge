@@ -13,6 +13,8 @@ import { AcademicAuditService } from '../../microservices/academics/src/common/s
 import { GradesService } from '../../microservices/academics/src/grades/grades.service';
 import { termFinalized } from '../../microservices/academics/src/common/section-state';
 import { createGradeEntity } from '../../microservices/academics/src/common/entities/grade.entity';
+import { createSectionEntity } from '../../microservices/academics/src/common/entities/course.entity';
+import { createSectionEnrollmentEntity } from '../../microservices/academics/src/common/entities/section-enrollment.entity';
 import type { RequestContext } from '../../microservices/academics/src/common/entities/base.entity';
 import { createCoreTable, deleteCoreTable, documentClient, localDynamoDB, uniqueTableName } from './core/tables';
 
@@ -30,6 +32,7 @@ describe('finalized term lock (DynamoDB Local, ACAD-4.B07)', () => {
   const noop = new Proxy({}, { get: () => async () => undefined });
   const scope = { resolveScope: async () => ({ type: 'school', schoolId }), isSectionInScope: () => true, isStudentInScope: () => true };
   const finalStudent = randomUUID();
+  const lateStudent = randomUUID();
   let ddb: DynamoDBClientService;
 
   const grade = (section: string, isFinal: boolean, termId = 'term-1', studentId = randomUUID()) => createGradeEntity(
@@ -46,6 +49,12 @@ describe('finalized term lock (DynamoDB Local, ACAD-4.B07)', () => {
       ...Array.from({ length: 40 }, () => grade(randomUUID(), true)),
       ...Array.from({ length: 40 }, () => grade(sectionId, true, 'term-10')),
       grade(sectionId, true, 'term-1', finalStudent),
+      // #1532 — a mark names a real classroom of its course, with the student on the roster.
+      createSectionEntity(tenantId, sectionId, schoolId, {
+        courseId, academicYearId: 'year-1', sectionNumber: 'A', primaryTeacherId: 't', maxEnrollment: 30, currentEnrollment: 1,
+        isActive: true, createdAt: 'now', createdBy: 'op', updatedAt: 'now', updatedBy: 'op', version: 1,
+      } as never),
+      createSectionEnrollmentEntity(tenantId, schoolId, sectionId, lateStudent, { courseId, academicYearId: 'year-1', enrolledBy: 'op' }),
     ];
     for (let i = 0; i < rows.length; i += 25) {
       await client.send(new BatchWriteCommand({ RequestItems: { [table]: rows.slice(i, i + 25).map((Item) => ({ PutRequest: { Item: JSON.parse(JSON.stringify(Item)) } })) } }));
@@ -68,10 +77,10 @@ describe('finalized term lock (DynamoDB Local, ACAD-4.B07)', () => {
   const record = () => grades().recordBulkGrades({
     schoolId, sectionId, courseId, courseName: 'Maths', termId: 'term-1', academicYearId: 'year-1', teacherId: 't',
     assignment: { assignmentName: 'Late quiz', assignmentType: 'quiz', possiblePoints: 10 },
-    grades: [{ studentId: randomUUID(), earnedPoints: 4 }],
+    grades: [{ studentId: lateStudent, earnedPoints: 4 }],
   } as never, ctx);
 
-  it('finds the classroom\'s finalized grade past the first page, and not another term or classroom', async () => {
+  it('reads every page for the classroom\'s finalized grade, and not another term or classroom', async () => {
     const realQuery = ddb.queryGSI.bind(ddb);
     let pages = 0;
     jest.spyOn(ddb, 'queryGSI').mockImplementation(async (...args: Parameters<typeof realQuery>) => {
@@ -80,8 +89,11 @@ describe('finalized term lock (DynamoDB Local, ACAD-4.B07)', () => {
       return realQuery(...args);
     });
     expect(await termFinalized(ddb, ctx, schoolId, sectionId, courseId, 'term-1')).toBe(true);
-    expect(pages).toBeGreaterThan(1);
+    // Rows sharing a sort key come back in no set order, so paging is measured
+    // on a read that must walk every page: a classroom with no final grade.
+    pages = 0;
     expect(await termFinalized(ddb, ctx, schoolId, randomUUID(), courseId, 'term-1')).toBe(false);
+    expect(pages).toBeGreaterThan(1);
     expect(await termFinalized(ddb, ctx, schoolId, sectionId, courseId, 'term-2')).toBe(false);
     jest.mocked(ddb.queryGSI).mockRestore();
   });

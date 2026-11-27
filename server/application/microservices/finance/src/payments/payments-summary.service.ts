@@ -1,3 +1,4 @@
+import { localIsoDate } from '@app/common-utils';
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import type { PaymentsSummary } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -5,7 +6,6 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
 import type { PaymentEntity } from '../common/entities/payment.entity';
 import { FinanceErrors } from '../common/errors/finance-errors';
-import { localIsoDate } from '../common/utils/local-date.util';
 import { fromPaisa, toPaisa } from '../common/utils/money';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;

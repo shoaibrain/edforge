@@ -12,6 +12,7 @@
  * confirmation of the body's monthly layout.
  */
 import type { ActiveArchetype } from '../schemas/identity/tenant.schema';
+import { csvCell } from '../utils/csv';
 
 export type MonthlyAttendanceField =
   | 'schoolReportingCode'
@@ -70,13 +71,6 @@ export const MONTHLY_ATTENDANCE_TEMPLATE_BY_ARCHETYPE: Record<ActiveArchetype, M
 export function monthlyAttendanceTemplateFor(archetype: string | null | undefined): MonthlyAttendanceTemplate {
   return MONTHLY_ATTENDANCE_TEMPLATE_BY_ARCHETYPE[archetype as ActiveArchetype] ?? GENERIC_MONTHLY_ATTENDANCE;
 }
-
-const csvCell = (v: unknown) => {
-  const raw = v === undefined || v === null ? '' : String(v);
-  // Text a spreadsheet would run as a formula is prefixed with an apostrophe.
-  const s = typeof v === 'string' && /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
-  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-};
 
 /** The template's CSV: a header line, then one line per row (RFC 4180 quoting). */
 export function renderMonthlyAttendanceCsv(

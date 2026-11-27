@@ -794,3 +794,26 @@ describe('SecurityService — getLoginHistory returns rows verbatim (no read-tim
     expect(res.entries.map(e => e.browser)).toEqual(['Chrome', 'Safari', undefined]);
   });
 });
+
+describe('SecurityService — getSecurityOverview password date (#1546)', () => {
+  const context: RequestContext = {
+    userId: 'user-1', username: 'u1', tenantId: 'tenant-1', email: 'u1@example.com', globalRole: 'TenantUser' as GlobalRole, jwtToken: 'jwt',
+  };
+  const overview = async (user: Record<string, unknown>) => {
+    const ddb = {
+      getClient: jest.fn().mockResolvedValue({ send: jest.fn() }),
+      getItem: jest.fn().mockResolvedValue({ userId: 'user-1', email: 'u1@example.com', status: 'active', ...user }),
+      query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
+    };
+    return new SecurityService(ddb as unknown as DynamoDBClientService).getSecurityOverview('user-1', context);
+  };
+
+  it('reports the first sign-in, when the temporary password was replaced, as the password date', async () => {
+    await expect(overview({ activatedAt: '2026-10-02T04:10:00.000Z', lastLoginAt: '2026-11-20T03:00:00.000Z' }))
+      .resolves.toMatchObject({ passwordLastChangedAt: '2026-10-02T04:10:00.000Z' });
+  });
+
+  it('has no password date before the first sign-in', async () => {
+    expect((await overview({ status: 'pending' })).passwordLastChangedAt).toBeUndefined();
+  });
+});

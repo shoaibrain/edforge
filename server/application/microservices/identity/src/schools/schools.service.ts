@@ -1908,7 +1908,7 @@ export class SchoolsService {
     const values: Record<string, any> = {};
 
     if (updateDto.name) {
-      updates.push('name = :name');
+      updates.push('#name = :name');
       values[':name'] = updateDto.name;
     }
     if (updateDto.description !== undefined) {
@@ -1937,7 +1937,9 @@ export class SchoolsService {
       context.tenantId,
       `SCHOOL#${schoolId}#DEPT#${departmentId}`,
       `SET ${updates.join(', ')}`,
-      values
+      values,
+      undefined,
+      updateDto.name ? { '#name': 'name' } : undefined
     );
 
     this.logger.log(`Department updated: ${departmentId}`);

@@ -199,6 +199,9 @@ describe('RolesService — permission matrix', () => {
 
     it('Teacher write scope is limited to grades + attendance', async () => {
       expect(await permits('Teacher', 'grades', 'edit')).toBe(true);
+      expect(await permits('Teacher', 'grades', 'create')).toBe(true);
+      expect(await permits('Teacher', 'grades', 'delete')).toBe(false);
+      expect(await permits('VicePrincipal', 'grades', 'create')).toBe(true);
       expect(await permits('Teacher', 'attendance', 'create')).toBe(true);
       expect(await permits('Teacher', 'students', 'edit')).toBe(false);
       expect(await permits('Teacher', 'courses', 'edit')).toBe(false);
@@ -211,6 +214,14 @@ describe('RolesService — permission matrix', () => {
       for (const role of ['Teacher', 'Accountant', 'Staff', 'Counselor', 'Nurse', 'Parent', 'Student'] as const) {
         expect(await permits(role, 'enrollment', 'export')).toBe(false);
       }
+    });
+
+    it('every school role reads the calendar; Accountant and Nurse still lack scheduling:view (#1541)', async () => {
+      for (const role of SCHOOL_ROLES) {
+        expect([role, await permits(role, 'calendar', 'view')]).toEqual([role, true]);
+      }
+      expect(await permits('Accountant', 'scheduling', 'view')).toBe(false);
+      expect(await permits('Nurse', 'scheduling', 'view')).toBe(false);
     });
 
     it('Nurse is confined to health-records (full) + student view', async () => {
