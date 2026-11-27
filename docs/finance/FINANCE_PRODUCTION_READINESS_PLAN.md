@@ -1013,6 +1013,14 @@ approved request completes that request.
 ### FIN-7.6 · FE · Execute a refund from an approved request
 - **Depends on:** FIN-7.5. **Tests:** vitest + Playwright mocked.
 
+### FIN-7.7 · BE · Authorizer GetApiKey grant names the API key (added 2026-11-14)
+- **Finding:** every authorizer cold start logs `AccessDenied` on GetApiKey and returns an empty
+  `usageIdentifierKey`. **Depends on:** none.
+- **Files:** `server/lib/shared-infra/api-gateway.ts`.
+- **Change:** grant `apigateway:GET` on the three tier keys' `arn:aws:apigateway:<region>::/apikeys/<id>`,
+  not `execute-api`. No user-visible change: no API-B method requires an API key.
+- **Tests:** CDK assertion. **Deploy:** `shared-infra-stack`, inline policy only.
+
 ---
 
 # Sprint 8 — Statements and screens tell one story (E9, part of E8)

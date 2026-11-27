@@ -95,6 +95,21 @@ describe('ApiGateway construct — shared tenant authorizer only (C6.3)', () => 
     expect(fn.Timeout).toBe(10);
   });
 
+  it('lets the authorizer read only the three tier API keys (GetApiKey)', () => {
+    const statements = Object.values(template.findResources('AWS::IAM::Role'))
+      .flatMap((r) => Object.values(r.Properties.Policies ?? []))
+      .flatMap((p: any) => p.PolicyDocument.Statement);
+    const apigw = statements.filter((s: any) => JSON.stringify(s.Action).includes('apigateway:'));
+    expect(apigw).toHaveLength(1);
+    expect(apigw[0].Action).toBe('apigateway:GET');
+    expect(apigw[0].Resource).toEqual([
+      'arn:aws:apigateway:ap-south-1::/apikeys/basic-key-id',
+      'arn:aws:apigateway:ap-south-1::/apikeys/advanced-key-id',
+      'arn:aws:apigateway:ap-south-1::/apikeys/premium-key-id',
+    ]);
+    expect(JSON.stringify(statements)).not.toContain('execute-api');
+  });
+
   it('lets the authorizer read only the trusted IdP path from SSM', () => {
     const statements = Object.values(template.findResources('AWS::IAM::Role'))
       .flatMap((r) => Object.values(r.Properties.Policies ?? []))
