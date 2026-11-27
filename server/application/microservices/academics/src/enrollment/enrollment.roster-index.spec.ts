@@ -41,7 +41,8 @@ function harness() {
     checkStudentInScope: jest.fn().mockResolvedValue(true),
   };
   const events = new Proxy({}, { get: (_t, p) => (p === 'then' ? undefined : jest.fn().mockResolvedValue(undefined)) });
-  const service = new EnrollmentService(ddb as any, {} as any, dataScope as any, events as any, {} as any, new AcademicAuditService(ddb as any));
+  const identity = { getAcademicYears: jest.fn().mockResolvedValue([{ yearId: YEAR, status: 'active', startDate: '2026-01-01', endDate: '2026-12-31' }]) };
+  const service = new EnrollmentService(ddb as any, identity as any, dataScope as any, events as any, {} as any, new AcademicAuditService(ddb as any));
   return { service, ddb };
 }
 

@@ -32,7 +32,7 @@ function harness(enrollment: Record<string, unknown> = { version: 7 }) {
   };
   const dataScope = { resolveScope: jest.fn().mockResolvedValue({ type: 'school' }), isStudentInScope: jest.fn().mockReturnValue(true) };
   const events = new Proxy({}, { get: (_t, p) => (p === 'then' ? undefined : jest.fn().mockResolvedValue(undefined)) });
-  const identity = { getAcademicYears: jest.fn().mockResolvedValue([{ yearId: YEAR, status: 'active' }]) };
+  const identity = { getAcademicYears: jest.fn().mockResolvedValue([{ yearId: YEAR, status: 'active', startDate: '2026-04-14', endDate: '2027-04-13' }]) };
   const service = new EnrollmentService(ddb as any, identity as any, dataScope as any, events as any, {} as any, new AcademicAuditService(ddb as any));
   service.financeWebhooks = { send: jest.fn() } as never;
   return { service, ddb, row };
@@ -177,5 +177,26 @@ describe('the other writers of the association use the same token (ACAD-QA-1)', 
     await service.closeAcademicYearEnrollments(SCHOOL, YEAR, '2027-03-31', ctx);
     expect(ddb.getItem).toHaveBeenCalledWith(expect.anything(), TENANT, KEY, true);
     expect(ddb.updateItem.mock.calls[0][4]).toMatchObject({ ':expectedVersion': 7 });
+  });
+});
+
+describe('the year-end close dry run (W1C-2.5, #1554)', () => {
+  it('lists every association it would graduate, counts them, and writes nothing', async () => {
+    const { service, ddb, row } = harness({ version: 7, studentName: 'Asha Rai', promotionDecision: 'graduated' });
+    const closedAlready = { ...row, enrollmentId: 'e-2', studentId: 'student-2', status: 'withdrawn' };
+    ddb.queryGSI.mockResolvedValueOnce({ items: [row, closedAlready] });
+    await expect(service.closeAcademicYearEnrollments(SCHOOL, YEAR, '2027-03-31', ctx, { dryRun: true })).resolves.toEqual({
+      closed: 1, alreadyClosed: 1, errors: 0, undecided: 0, dryRun: true,
+      outcomes: [{ enrollmentId: 'e-1', studentId: STUDENT, studentName: 'Asha Rai', gradeLevel: '5', status: 'graduated', promotionDecision: 'graduated' }],
+    });
+    expect(ddb.updateItem).not.toHaveBeenCalled();
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+    expect(ddb.putItem).not.toHaveBeenCalled();
+  });
+
+  it('counts the associations it would close with no promotion decision', async () => {
+    const { service, ddb, row } = harness({ version: 7 });
+    ddb.queryGSI.mockResolvedValueOnce({ items: [row] });
+    await expect(service.closeAcademicYearEnrollments(SCHOOL, YEAR, '2027-03-31', ctx, { dryRun: true })).resolves.toMatchObject({ closed: 1, undecided: 1 });
   });
 });

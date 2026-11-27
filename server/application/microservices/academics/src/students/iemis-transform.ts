@@ -38,6 +38,7 @@ import {
   isValidGradeForArchetype,
   normalizeName,
 } from '../common/utils/import-normalize';
+import { withPrimaryGuardian } from './primary-guardian';
 
 // ============================================================================
 // TYPES
@@ -222,7 +223,7 @@ export function transformIemisRow(
       firstName: gFirstNorm,
       lastName: gLastNorm,
       phone: phone ?? undefined,
-      isPrimary: guardians.length === 0,
+      isPrimary: false,
       hasPortalAccess: false,
       canPickup: true,
     });
@@ -311,7 +312,7 @@ export function transformIemisRow(
     schoolId: opts.schoolId,
     currentGradeLevel,
     emisStudentId: emisStudentId!,
-    guardians: guardians.length > 0 ? guardians : undefined,
+    guardians: guardians.length > 0 ? withPrimaryGuardian(guardians) : undefined,
     contactInfo: permanentAddress || temporaryAddress ? {
       address: permanentAddress
         ? parseNepaliAddress(permanentAddress, 'permanent')

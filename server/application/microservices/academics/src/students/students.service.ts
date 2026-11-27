@@ -91,6 +91,7 @@ import {
   IemisTransformResult,
 } from './iemis-transform';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { withPrimaryGuardian } from './primary-guardian';
 
 // Type alias for backward compatibility with controller
 export type StudentProfileDto = StudentProfileResponseDto;
@@ -368,13 +369,12 @@ export class StudentsService {
     // Prepare guardians with IDs (from DTO guardians)
     // CORE-5.B07 (GP-02) — the client's hasPortalAccess is a request, stored as
     // portalIntent; hasPortalAccess turns true only when the account is linked.
-    const guardians: Guardian[] = (entityData.guardians || []).map((g, index) => ({
+    const guardians: Guardian[] = withPrimaryGuardian((entityData.guardians || []).map((g) => ({
       ...g,
       guardianId: g.guardianId || uuid(),
-      isPrimary: g.isPrimary ?? index === 0,
       hasPortalAccess: false,
       ...(g.hasPortalAccess === true && { portalIntent: true }),
-    }));
+    })));
 
     const student = createStudentEntity(
       context.tenantId,
@@ -1082,7 +1082,8 @@ export class StudentsService {
             if (g.userId && !keptIds.has(g.guardianId) && !keptUserIds.has(g.userId)) unlinkedUserIds.add(g.userId);
           }
           updates.push('guardians = :guardians');
-          values[':guardians'] = value.map((g: any, i: number) => {
+          const newIds = new Set<string>();
+          const mergedGuardians = withPrimaryGuardian(value.map((g: any) => {
             const stored = g.guardianId ? storedGuardians.get(g.guardianId) : undefined;
             // CORE-5.B07 — a guardian added with portal access requested stores
             // the request; a stored guardian keeps its own.
@@ -1090,16 +1091,17 @@ export class StudentsService {
             const merged: Guardian = {
               ...g,
               guardianId: g.guardianId || uuid(),
-              isPrimary: g.isPrimary ?? i === 0,
               hasPortalAccess: stored?.hasPortalAccess ?? false,
               ...(stored?.userId ? { userId: stored.userId } : {}),
               ...(stored?.contactUniqueId ? { contactUniqueId: stored.contactUniqueId } : {}),
             };
             if (portalIntent) merged.portalIntent = true;
             else delete merged.portalIntent;
-            if (!stored) addedGuardians.push(merged);
+            if (!stored) newIds.add(merged.guardianId);
             return merged;
-          });
+          }));
+          values[':guardians'] = mergedGuardians;
+          addedGuardians.push(...mergedGuardians.filter((g) => newIds.has(g.guardianId)));
         } else {
           updates.push(`${key} = :${key}`);
           values[`:${key}`] = value;

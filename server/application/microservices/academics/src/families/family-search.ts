@@ -1,7 +1,9 @@
 import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { decodeKey, encodeKey, normalizeSearch, queryEveryPage } from '@app/common-utils';
-import type { FamilySearchItemDto, FamilySearchMatch, FamilySearchPageDto, FamilySearchQueryDto } from '@aibrains/shared-types';
+import type {
+  FamilyChildDto, FamilyListItemDto, FamilyResponseDto, FamilySearchItemDto, FamilySearchMatch, FamilySearchPageDto, FamilySearchQueryDto,
+} from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
@@ -71,7 +73,7 @@ export class FamilySearchService {
       this.families(client, context.tenantId, schoolId),
       this.members(client, context.tenantId),
     ]);
-    const students = roster.filter((s) => !s.mergedIntoStudentId && (scope.type === 'school' || scope.studentIds?.includes(s.studentId)));
+    const students = inScope(roster, scope);
     const byStudent = new Map(students.map((s) => [s.studentId, s]));
     const familyById = new Map(families.map((f) => [f.familyId, f]));
     const childrenOf = new Map<string, Student[]>();
@@ -106,20 +108,43 @@ export class FamilySearchService {
     const limit = query.limit ?? DEFAULT_LIMIT;
     const page = sorted.slice(offset, offset + limit).map((h): FamilySearchItemDto => ({
       family: h.family ? familyEntityToDto(h.family) : null,
-      children: [...h.children].sort((a, b) => a.firstName.localeCompare(b.firstName)).map((s) => ({
-        studentId: s.studentId,
-        firstName: s.firstName,
-        lastName: s.lastName,
-        ...(s.studentNumber && { studentNumber: s.studentNumber }),
-        ...(s.currentGradeLevel && { gradeLevel: s.currentGradeLevel }),
-        status: s.status,
-      })),
+      children: toChildren(h.children),
       guardians: gatherGuardians(context.tenantId, h.children).map((g) => toDirectoryItem(g, fullContact)),
       matchedOn: [...h.matchedOn].sort(),
     }));
     const next = offset + page.length;
     const hasMore = next < sorted.length;
     return { items: page, hasMore, total: sorted.length, ...(hasMore && { lastEvaluatedKey: encodeKey({ o: next, q: fingerprint }) }) };
+  }
+
+  /**
+   * W1C-2.7 (#1556) — the families list with `?include=members`: each family
+   * on the page with its children and guardians, built as a search household
+   * is, so the list needs no members read per family.
+   */
+  async withMembers(schoolId: string, families: FamilyResponseDto[], context: RequestContext): Promise<FamilyListItemDto[]> {
+    if (families.length === 0) return [];
+    const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const [roster, members] = await Promise.all([
+      this.directory.roster(client, context.tenantId, schoolId),
+      this.members(client, context.tenantId),
+    ]);
+    const byStudent = new Map(inScope(roster, scope).map((s) => [s.studentId, s]));
+    const childrenOf = new Map<string, Map<string, Student>>(families.map((f) => [f.familyId, new Map()]));
+    for (const m of members) {
+      const s = byStudent.get(m.studentId);
+      if (s) childrenOf.get(m.familyId)?.set(s.studentId, s);
+    }
+    const fullContact = seesFullContact(scope.role, context.role);
+    return families.map((f) => {
+      const children = [...childrenOf.get(f.familyId)!.values()];
+      return {
+        ...f,
+        children: toChildren(children),
+        guardians: gatherGuardians(context.tenantId, children).map((g) => toDirectoryItem(g, fullContact)),
+      };
+    });
   }
 
   private families(client: DynamoDBDocumentClient, tenantId: string, schoolId: string): Promise<FamilyEntity[]> {
@@ -138,6 +163,21 @@ export class FamilySearchService {
       return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
     }, 1000);
   }
+}
+
+function inScope(roster: Student[], scope: { type: string; studentIds?: string[] }): Student[] {
+  return roster.filter((s) => !s.mergedIntoStudentId && (scope.type === 'school' || scope.studentIds?.includes(s.studentId)));
+}
+
+function toChildren(students: Student[]): FamilyChildDto[] {
+  return [...students].sort((a, b) => a.firstName.localeCompare(b.firstName)).map((s) => ({
+    studentId: s.studentId,
+    firstName: s.firstName,
+    lastName: s.lastName,
+    ...(s.studentNumber && { studentNumber: s.studentNumber }),
+    ...(s.currentGradeLevel && { gradeLevel: s.currentGradeLevel }),
+    status: s.status,
+  }));
 }
 
 function label(h: { family: FamilyEntity | null; children: Student[] }): string {

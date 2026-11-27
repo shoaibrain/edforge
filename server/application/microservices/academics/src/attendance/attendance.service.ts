@@ -1003,23 +1003,18 @@ export class AttendanceService {
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-    // Task 3.3: Use range query when dates are provided (most common path)
+    // W1C-2.5 (#1554) — the student's own rows (GSI2), every page, then the
+    // range. A tenant-wide range filtered by student read one 365-row page of
+    // every student's rows and found almost none of this student's.
     if (startDate && endDate) {
-      const skStart = `SCH_ATTEND#${startDate}`;
-      const skEnd = `SCH_ATTEND#${endDate}\uffff`; // \uffff sorts after any studentId suffix
-
-      const result = await this.dynamoDBClient.queryRange<SchoolAttendance>(
-        client,
-        context.tenantId,
-        skStart,
-        skEnd,
-        'studentId = :studentId',
-        { ':studentId': studentId },
-        undefined,
-        365,
-      );
-
-      return result.items.map(a => this.toAttendanceResponse(a));
+      const rows = await queryEveryPage<SchoolAttendance>(async (startKey, pageSize) => {
+        const page = await this.dynamoDBClient.queryGSI<SchoolAttendance>(
+          client, 'GSI2', GSIKeyBuilder.attendanceStudent(context.tenantId, studentId), 'SCH_ATTEND#', 'begins_with',
+          undefined, undefined, undefined, pageSize, true, startKey,
+        );
+        return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+      });
+      return rows.filter(a => a.date >= startDate && a.date <= endDate).map(a => this.toAttendanceResponse(a));
     }
 
     // Fallback: no date range — query all attendance records for this student
@@ -1407,7 +1402,7 @@ export class AttendanceService {
         return {
           studentId, studentName, schoolId, academicYearId,
           totalDays: 0, present: 0, absent: 0, late: 0, excused: 0, halfDay: 0,
-          attendanceRate: 0, dateRange: { start: startDate ?? '', end: endDate ?? '' },
+          attendanceRate: null, dateRange: { start: startDate ?? '', end: endDate ?? '' },
         };
       }
     }
@@ -1418,6 +1413,7 @@ export class AttendanceService {
       endDate,
       context
     );
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     let present = 0;
     let absent = 0;
@@ -1452,19 +1448,18 @@ export class AttendanceService {
       }
     }
 
-    // Rate from the DIRECT exclusive day counts (preserves the original
-    // present+late+halfDay+remote attending semantics); overlays never feed it.
-    const attending = present + lateDates.size + halfDayDates.size + remoteDates.size;
-    const attendanceRate = attendanceRecords.length > 0
-      ? Math.round((attending / attendanceRecords.length) * 100 * 100) / 100
-      : 0;
+    let attending = present + lateDates.size + halfDayDates.size + remoteDates.size;
+    let totalDays = attendanceRecords.length;
 
     // S6 dashboard-truth: union the student's SECTION attendance (post-collapse the
     // daily aggregate is present|excused|absent) so late/half_day reflect the days
     // the student was late/half-day in any section. Bounded + student-scoped (GSI2);
     // degrades to direct-only on failure (never 500s the profile).
+    // W1C-2.5 (#1554) — a day with classroom marks and no school-day row counts
+    // as a school day, collapsed as the daily_presence derivation does: present
+    // when the student attended any classroom, else excused when every miss was
+    // excused, else absent.
     try {
-      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
       const secRows = await drainStudentSectionAttendance(this.dynamoDBClient, client, context.tenantId, studentId, this.logger);
       const inRange = secRows.filter(r =>
         (!startDate || r.date >= startDate) && (!endDate || r.date <= endDate));
@@ -1472,16 +1467,34 @@ export class AttendanceService {
       for (const d of sets.late) lateDates.add(d);
       for (const d of sets.halfDay) halfDayDates.add(d);
       for (const d of sets.remote) remoteDates.add(d);
+      const markedDays = new Set(attendanceRecords.map(r => r.date));
+      const classroomOnly = new Map<string, string[]>();
+      for (const r of inRange) {
+        if (!markedDays.has(r.date)) classroomOnly.set(r.date, [...(classroomOnly.get(r.date) ?? []), r.status]);
+      }
+      for (const statuses of classroomOnly.values()) {
+        totalDays++;
+        if (statuses.some(st => st !== 'absent' && st !== 'excused')) {
+          present++;
+          attending++;
+        } else if (statuses.includes('excused') && !statuses.includes('absent')) excused++;
+        else absent++;
+      }
     } catch (err) {
       this.logger.warn(`getStudentAttendanceSummary: section overlay read failed for student=${studentId}; using direct-only: ${(err as Error).message}`);
     }
+
+    // Overlays never feed the rate; a range with no marked day has no rate.
+    const attendanceRate = totalDays > 0
+      ? Math.round((attending / totalDays) * 100 * 100) / 100
+      : null;
 
     return {
       studentId,
       studentName,
       schoolId,
       academicYearId,
-      totalDays: attendanceRecords.length,
+      totalDays,
       present,
       absent,
       late: lateDates.size,
