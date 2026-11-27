@@ -64,6 +64,17 @@ STACK="$1"
 PROFILE="$2"
 shift 2
 
+DIFF_ONLY="false"
+PREBUILT_BUNDLES="false"
+CDK_EXTRA_ARGS=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --diff-only) DIFF_ONLY="true"; shift ;;
+    --prebuilt-bundles) PREBUILT_BUNDLES="true"; shift ;;
+    *) CDK_EXTRA_ARGS+=("$1"); shift ;;
+  esac
+done
+
 # Walk up from pwd until we hit a .git (dir OR file — git worktrees use a
 # regular file pointing to .git/worktrees/<name>) → that's the worktree root.
 REPO_ROOT="$(pwd)"
@@ -81,9 +92,11 @@ mkdir -p "$LOG_DIR"
 
 TS="$(date +%Y%m%d-%H%M%S)"
 GIT_SHA="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo nogit)"
-LOG_FILE="$LOG_DIR/deploy-${PROFILE}-${STACK}-${TS}-${GIT_SHA}.log"
+ACTION_LABEL="deploy"
+[[ "$DIFF_ONLY" == "true" ]] && ACTION_LABEL="diff"
+LOG_FILE="$LOG_DIR/${ACTION_LABEL}-${PROFILE}-${STACK}-${TS}-${GIT_SHA}.log"
 
-echo "==> EdForge CDK deploy" | tee "$LOG_FILE"
+echo "==> EdForge CDK ${ACTION_LABEL}" | tee "$LOG_FILE"
 echo "    stack:   $STACK" | tee -a "$LOG_FILE"
 echo "    profile: $PROFILE" | tee -a "$LOG_FILE"
 echo "    repo:    $REPO_ROOT" | tee -a "$LOG_FILE"
@@ -94,35 +107,29 @@ echo "" | tee -a "$LOG_FILE"
 
 cd "$REPO_ROOT/server"
 
-# R41.A.hotfix — export CDK_DEFAULT_REGION + CDK_DEFAULT_ACCOUNT so synth-
-# time constructs that need a literal region/account (notably the
-# authorizer URI in shared-infra-stack's Swagger spec — see
-# `lib/shared-infra/api-gateway.ts`) get resolved values instead of CDK
-# tokens. `app.region` / `app.account` in `bin/ecs-saas-ref-template.ts`
-# only return literals when these env vars are set. Resolved BEFORE the
-# service-info render below (which needs the same values); the non-empty
-# check makes the classic empty-$VAR sed pitfall (image URIs like
-# `.dkr.ecr..amazonaws.com/identity` → ECS can't pull → stack sits in
-# UPDATE_IN_PROGRESS for 3h before timing out) structurally impossible.
+# Resolve AWS account/region from either:
+#   (a) Cloud OIDC / env credentials (EDFORGE_AWS_AUTH=oidc or AWS_SESSION_TOKEN
+#       when the named local profile is absent — DR-037 Zero-Laptop DevOps), or
+#   (b) Local named AWS CLI profile (break-glass / operator fallback).
+USE_OIDC="false"
 PROFILE_REGION="$(aws configure get region --profile "$PROFILE" 2>/dev/null || true)"
-PROFILE_ACCOUNT="$(aws sts get-caller-identity --profile "$PROFILE" --query Account --output text 2>/dev/null || true)"
+if [[ "${EDFORGE_AWS_AUTH:-}" == "oidc" ]] || { [[ -z "$PROFILE_REGION" ]] && [[ -n "${AWS_SESSION_TOKEN:-}" || -n "${AWS_WEB_IDENTITY_TOKEN_FILE:-}" ]]; }; then
+  USE_OIDC="true"
+  PROFILE_REGION="${AWS_REGION:-${AWS_DEFAULT_REGION:-}}"
+  PROFILE_ACCOUNT="$(aws sts get-caller-identity --query Account --output text 2>/dev/null || true)"
+else
+  PROFILE_ACCOUNT="$(aws sts get-caller-identity --profile "$PROFILE" --query Account --output text 2>/dev/null || true)"
+fi
 if [[ -z "$PROFILE_REGION" || -z "$PROFILE_ACCOUNT" ]]; then
-  echo "FATAL: could not resolve region/account for profile '$PROFILE'." | tee -a "$LOG_FILE" >&2
-  echo "       Make sure AWS_PROFILE is configured + has valid credentials." | tee -a "$LOG_FILE" >&2
+  echo "FATAL: could not resolve region/account for profile '$PROFILE' (oidc=${USE_OIDC})." | tee -a "$LOG_FILE" >&2
+  echo "       In CI, configure AWS OIDC + AWS_REGION; locally, configure AWS_PROFILE." | tee -a "$LOG_FILE" >&2
   exit 2
 fi
+echo "    auth:    $([[ "$USE_OIDC" == "true" ]] && echo 'oidc-env' || echo "profile:${PROFILE}")" | tee -a "$LOG_FILE"
 echo "    region:  $PROFILE_REGION" | tee -a "$LOG_FILE"
-echo "    account: $PROFILE_ACCOUNT" | tee -a "$LOG_FILE"
+echo "    account: <redacted-in-stdout>" | tee -a "$LOG_FILE"
 
 # Regenerate lib/service-info.json from service-info.txt (issue #431).
-# The artifact is gitignored and used to persist across deploys, so a
-# service-info.txt change (task size, env vars, IAM policy) silently did NOT
-# reach the next deploy from a checkout holding a stale artifact. Rebuilding
-# here makes the artifact a pure function of (service-info.txt, region,
-# account) on every run. Remaining placeholders (<NAMESPACE>, <EVENT_BUS_NAME>,
-# <INTERNAL_API_KEY>, <TIER>, <USER_POOL_ID>) are substituted at synth time
-# inside tenant-template-stack.ts — same artifact shape scripts/install.sh
-# produces.
 SVC_INFO_SRC="$REPO_ROOT/server/service-info.txt"
 SVC_INFO="$REPO_ROOT/server/lib/service-info.json"
 if [[ ! -f "$SVC_INFO_SRC" ]]; then
@@ -138,9 +145,6 @@ mv "$SVC_INFO.tmp" "$SVC_INFO"
 echo "    svcinfo: regenerated from service-info.txt" | tee -a "$LOG_FILE"
 echo "" | tee -a "$LOG_FILE"
 
-# Defense-in-depth on the freshly rendered artifact: catch a malformed
-# service-info.txt (mangled placeholder, broken JSON) here with a clear
-# message instead of an opaque synth failure inside tenant-template-stack.
 if grep -qE '<REGION>|<ACCOUNT_ID>|\.dkr\.ecr\.\.amazonaws\.com' "$SVC_INFO"; then
   echo "FATAL: freshly rendered $SVC_INFO still has <REGION>/<ACCOUNT_ID> or an empty ECR host." | tee -a "$LOG_FILE" >&2
   echo "       service-info.txt is malformed — fix the source template." | tee -a "$LOG_FILE" >&2
@@ -153,31 +157,46 @@ if ! node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "
 fi
 
 # Lambda bundles (cost-redesign C1.7)
-# ------------------------------------
-# Every synth reads server/application/dist-lambda/<svc>/index.js (and the
-# sharp layer). Build them here, from THIS worktree's source, and record their
-# hashes in the deploy log so a rollback knows exactly which bundle shipped.
-# scripts/ci/check-lambda-bundle.sh refuses a bundle that lost its decorator
-# metadata or inlined a native module.
+# --prebuilt-bundles skips rebuild and verifies the exact prebuilt artifact
+# produced during the diff stage (immutable diff -> deploy handoff).
 if lambda_bundles_required "$STACK"; then
-  echo "==> Lambda bundles" | tee -a "$LOG_FILE"
-  for svc in identity academics finance; do
-    bash "$REPO_ROOT/scripts/build-lambda.sh" "$svc" 2>&1 | grep -E "^==>|error TS|FATAL" | tee -a "$LOG_FILE"
-    bash "$REPO_ROOT/scripts/ci/check-lambda-bundle.sh" "$svc" 2>&1 | grep -vE "DeprecationWarning|trace-deprecation" | tee -a "$LOG_FILE"
-  done
-  bash "$REPO_ROOT/scripts/build-sharp-layer.sh" 2>&1 | grep -E "^==>|FAIL|FATAL" | tee -a "$LOG_FILE"
+  echo "==> Lambda bundles (prebuilt=${PREBUILT_BUNDLES})" | tee -a "$LOG_FILE"
+  if [[ "$PREBUILT_BUNDLES" == "true" ]]; then
+    for svc in identity academics finance; do
+      if [[ ! -f "$REPO_ROOT/server/application/dist-lambda/$svc/index.js" ]]; then
+        echo "FATAL: --prebuilt-bundles requested but dist-lambda/$svc/index.js is missing." | tee -a "$LOG_FILE" >&2
+        exit 2
+      fi
+      bash "$REPO_ROOT/scripts/ci/check-lambda-bundle.sh" "$svc" 2>&1 | grep -vE "DeprecationWarning|trace-deprecation" | tee -a "$LOG_FILE"
+    done
+  else
+    for svc in identity academics finance; do
+      bash "$REPO_ROOT/scripts/build-lambda.sh" "$svc" 2>&1 | grep -E "^==>|error TS|FATAL" | tee -a "$LOG_FILE"
+      bash "$REPO_ROOT/scripts/ci/check-lambda-bundle.sh" "$svc" 2>&1 | grep -vE "DeprecationWarning|trace-deprecation" | tee -a "$LOG_FILE"
+    done
+    bash "$REPO_ROOT/scripts/build-sharp-layer.sh" 2>&1 | grep -E "^==>|FAIL|FATAL" | tee -a "$LOG_FILE"
+  fi
   for svc in identity academics finance; do
     echo "    bundle:  $svc $(shasum -a 256 "$REPO_ROOT/server/application/dist-lambda/$svc/index.js" | cut -c1-16)" | tee -a "$LOG_FILE"
   done
   echo "" | tee -a "$LOG_FILE"
 fi
 
-CDK_NAG_ENABLED="${CDK_NAG_ENABLED:-false}" \
-CDK_PARAM_COMMIT_ID="${CDK_PARAM_COMMIT_ID:-$GIT_SHA}" \
-CDK_DEFAULT_REGION="$PROFILE_REGION" \
-CDK_DEFAULT_ACCOUNT="$PROFILE_ACCOUNT" \
-AWS_PROFILE="$PROFILE" \
-  npx cdk deploy "$STACK" --require-approval never "$@" 2>&1 | tee -a "$LOG_FILE"
+CDK_ENV=(
+  "CDK_NAG_ENABLED=${CDK_NAG_ENABLED:-false}"
+  "CDK_PARAM_COMMIT_ID=${CDK_PARAM_COMMIT_ID:-$GIT_SHA}"
+  "CDK_DEFAULT_REGION=$PROFILE_REGION"
+  "CDK_DEFAULT_ACCOUNT=$PROFILE_ACCOUNT"
+)
+if [[ "$USE_OIDC" != "true" ]]; then
+  CDK_ENV+=("AWS_PROFILE=$PROFILE")
+fi
+
+if [[ "$DIFF_ONLY" == "true" ]]; then
+  env "${CDK_ENV[@]}" npx cdk diff "$STACK" "${CDK_EXTRA_ARGS[@]}" 2>&1 | tee -a "$LOG_FILE"
+else
+  env "${CDK_ENV[@]}" npx cdk deploy "$STACK" --require-approval never "${CDK_EXTRA_ARGS[@]}" 2>&1 | tee -a "$LOG_FILE"
+fi
 
 EXIT_CODE=${PIPESTATUS[0]}
 

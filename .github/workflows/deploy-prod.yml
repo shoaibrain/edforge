@@ -1,0 +1,225 @@
+name: Deploy Production (1-Click OIDC)
+
+# Zero-Laptop Production Deploy Pipeline (DR-008, DR-009, DR-013, DR-021, DR-030, DR-037).
+# - Manual workflow_dispatch ONLY (never auto-deploys on push).
+# - Actor guard enforces explicit CEO trigger (`shoaibrain`) on `main`.
+# - Job 1 (`plan-and-diff`) uses read-only OIDC role, builds immutable Lambda
+#   bundles, runs `scripts/deploy.sh <stack> prod --diff-only`, and publishes
+#   the diff to Job Summary.
+# - Job 2 (`deploy-prod`) runs ONLY when mode == `diff-and-deploy` inside
+#   GitHub Environment `production-deploy` (protected `main` only), assumes
+#   `edforge-github-oidc-prod-deploy` (cryptographically locked in AWS IAM to
+#   `environment:production-deploy`), and deploys the EXACT bundles from Job 1.
+# - Job 3 (`post-deploy-verify`) runs `aws-monitor-check.sh` automatically.
+
+on:
+  workflow_dispatch:
+    inputs:
+      stack:
+        description: 'CDK stack to diff / deploy (infra before app per DR-008)'
+        required: true
+        type: choice
+        options:
+          - shared-infra-stack
+          - tenant-template-stack-basic
+          - analytics-stack
+          - controlplane-stack
+          - core-appplane-stack
+      mode:
+        description: 'Run cdk diff only (read-only) or diff + deploy to production'
+        required: true
+        default: 'diff-only'
+        type: choice
+        options:
+          - diff-only
+          - diff-and-deploy
+
+concurrency:
+  group: deploy-prod-${{ inputs.stack }}
+  cancel-in-progress: false
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  plan-and-diff:
+    name: 1 · build & cdk diff (${{ inputs.stack }})
+    runs-on: ubuntu-24.04
+    if: github.ref == 'refs/heads/main' && github.actor == 'shoaibrain'
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+
+      - name: Configure AWS OIDC (read-only diff role)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PROD_READONLY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_PROD_REGION }}
+
+      - name: Load CDK parameters from SSM /edforge/prod/cdk/* (masked, zero echo)
+        run: |
+          set -euo pipefail
+          aws ssm get-parameters-by-path \
+            --path /edforge/prod/cdk \
+            --recursive \
+            --with-decryption \
+            --output json > /tmp/ssm-cdk.json
+          python3 - <<'PY'
+          import json, os, pathlib
+          data = json.loads(pathlib.Path('/tmp/ssm-cdk.json').read_text())
+          env_file = pathlib.Path(os.environ['GITHUB_ENV'])
+          keys = []
+          with env_file.open('a') as f:
+              for p in data.get('Parameters', []):
+                  key = p['Name'].removeprefix('/edforge/prod/cdk/')
+                  val = p['Value']
+                  print(f"::add-mask::{val}")
+                  f.write(f"{key}<<EOF_SSM_VAL\n{val}\nEOF_SSM_VAL\n")
+                  keys.append(key)
+          print(f"Loaded {len(keys)} masked CDK parameter(s) from SSM: {', '.join(sorted(keys))}")
+          PY
+          rm -f /tmp/ssm-cdk.json
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies & build shared packages
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build:shared-types
+          npm --workspace=packages/pdf-renderer run build
+
+      - name: Build Lambda bundles & run cdk diff (zero writes)
+        env:
+          EDFORGE_AWS_AUTH: oidc
+          EDFORGE_DEPLOY_LOG_DIR: /tmp/edforge-deploys
+        run: |
+          set -euo pipefail
+          ./scripts/deploy.sh "${{ inputs.stack }}" prod --diff-only
+          {
+            echo "## CDK Diff — \`${{ inputs.stack }}\` (\`${GITHUB_SHA::7}\`)"
+            echo ""
+            echo "Mode: \`${{ inputs.mode }}\`"
+            echo ""
+            echo '```text'
+            tail -n 160 /tmp/edforge-deploys/diff-prod-*.log | sed -E 's/[0-9]{12}/<ACCOUNT_ID>/g'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload immutable Lambda bundle artifact for Job 2
+        if: inputs.mode == 'diff-and-deploy'
+        uses: actions/upload-artifact@v4
+        with:
+          name: edforge-lambda-bundles-${{ github.run_id }}
+          path: |
+            server/application/dist-lambda/
+          retention-days: 1
+
+  deploy-prod:
+    name: 2 · deploy prod (${{ inputs.stack }})
+    runs-on: ubuntu-24.04
+    needs: plan-and-diff
+    if: inputs.mode == 'diff-and-deploy' && github.ref == 'refs/heads/main' && github.actor == 'shoaibrain'
+    environment: production-deploy
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+
+      - name: Configure AWS OIDC (environment-locked deploy role)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PROD_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_PROD_REGION }}
+
+      - name: Load CDK parameters from SSM /edforge/prod/cdk/* (masked, zero echo)
+        run: |
+          set -euo pipefail
+          aws ssm get-parameters-by-path \
+            --path /edforge/prod/cdk \
+            --recursive \
+            --with-decryption \
+            --output json > /tmp/ssm-cdk.json
+          python3 - <<'PY'
+          import json, os, pathlib
+          data = json.loads(pathlib.Path('/tmp/ssm-cdk.json').read_text())
+          env_file = pathlib.Path(os.environ['GITHUB_ENV'])
+          for p in data.get('Parameters', []):
+              key = p['Name'].removeprefix('/edforge/prod/cdk/')
+              val = p['Value']
+              print(f"::add-mask::{val}")
+              with env_file.open('a') as f:
+                  f.write(f"{key}<<EOF_SSM_VAL\n{val}\nEOF_SSM_VAL\n")
+          PY
+          rm -f /tmp/ssm-cdk.json
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies & build shared packages
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build:shared-types
+          npm --workspace=packages/pdf-renderer run build
+
+      - name: Download exact Lambda bundles diffed in Job 1
+        uses: actions/download-artifact@v4
+        with:
+          name: edforge-lambda-bundles-${{ github.run_id }}
+          path: server/application/dist-lambda/
+
+      - name: Deploy via scripts/deploy.sh (DR-008)
+        env:
+          EDFORGE_AWS_AUTH: oidc
+          EDFORGE_DEPLOY_LOG_DIR: /tmp/edforge-deploys
+        run: |
+          ./scripts/deploy.sh "${{ inputs.stack }}" prod --prebuilt-bundles
+
+      - name: Upload private deploy log (7-day retention, never committed per DR-021)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deploy-log-${{ inputs.stack }}-${{ github.run_id }}
+          path: /tmp/edforge-deploys/
+          retention-days: 7
+
+  post-deploy-verify:
+    name: 3 · post-deploy read-only monitor check
+    runs-on: ubuntu-24.04
+    needs: deploy-prod
+    if: success()
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+
+      - name: Configure AWS OIDC (read-only monitor role)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PROD_READONLY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_PROD_REGION }}
+
+      - name: Verify SQS triggers, alarms, DLQs, and MTD cost (DR-030)
+        run: |
+          set -euo pipefail
+          OUT="$(bash scripts/operations/aws-monitor-check.sh)"
+          echo "$OUT"
+          {
+            echo "## Post-Deploy Prod Health Check (\`${{ inputs.stack }}\`)"
+            echo '```text'
+            echo "$OUT"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if echo "$OUT" | grep -q 'state=Disabled'; then
+            echo "::error::One or more Lambda SQS EventSourceMappings are Disabled!"
+            exit 1
+          fi
+          if echo "$OUT" | grep -q 'state=ALARM'; then
+            echo "::error::One or more CloudWatch alarms are in ALARM state!"
+            exit 1
+          fi
