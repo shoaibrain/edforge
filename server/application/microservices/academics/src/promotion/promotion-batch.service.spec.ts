@@ -60,3 +60,36 @@ describe('promotion preview — ended associations are listed, not offered a dec
     expect(result.evaluatedCount).toBe(1);
   });
 });
+
+describe('promotion preview — the top grade graduates; unmeasured attendance is a review (W1C-2.5, #1554)', () => {
+  const withSchool = (grades: string[] | Error) => {
+    const built = makeService([row(1)]);
+    (built.service as any).identityClient.getSchool = grades instanceof Error
+      ? jest.fn<(...args: AnyArgs) => Promise<unknown>>().mockRejectedValue(grades)
+      : jest.fn<(...args: AnyArgs) => Promise<unknown>>().mockResolvedValue({ enabledGradeLevels: grades });
+    return built;
+  };
+
+  it('an eligible student in the school\'s last enabled grade is suggested graduated', async () => {
+    const { service } = withSchool(['NUR', 'LKG', '1', '7']);
+    const result = await service.evaluate(SCHOOL, FROM_AY, TARGET_AY, '7', {}, CTX);
+    expect(result.isFinalGrade).toBe(true);
+    expect(result.results[0]).toMatchObject({ eligible: true, suggestedDecision: 'graduated' });
+  });
+
+  it('a grade below the top is promoted; unknown school grades never suggest graduation', async () => {
+    const below = await withSchool(['7', '8']).service.evaluate(SCHOOL, FROM_AY, TARGET_AY, '7', {}, CTX);
+    expect(below).toMatchObject({ isFinalGrade: false, results: [expect.objectContaining({ suggestedDecision: 'promoted' })] });
+    const unknown = await withSchool(new Error('identity down')).service.evaluate(SCHOOL, FROM_AY, TARGET_AY, '7', {}, CTX);
+    expect(unknown).toMatchObject({ isFinalGrade: false, results: [expect.objectContaining({ suggestedDecision: 'promoted' })] });
+    expect((await withSchool([]).service.evaluate(SCHOOL, FROM_AY, TARGET_AY, '7', {}, CTX)).isFinalGrade).toBe(false);
+  });
+
+  it('a null attendance rate (no marked day) holds the row for review, not for an attendance failure', async () => {
+    const { service, attendance } = withSchool(['7', '8']);
+    attendance.getStudentAttendanceSummary.mockResolvedValue({ attendanceRate: null });
+    const result = await service.evaluate(SCHOOL, FROM_AY, TARGET_AY, '7', {}, CTX);
+    expect(result.results[0].retainedReasons).toEqual(['attendance_unavailable']);
+    expect(result.results[0].details.attendancePct).toBeNull();
+  });
+});

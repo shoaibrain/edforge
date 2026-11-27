@@ -49,6 +49,7 @@ import {
   familyMemberEntityToDto,
 } from '../common/mappers/family.mapper';
 import type {
+  FamilyListResponseDto,
   FamilyResponseDto,
   FamilyMemberDto,
   StudentFamilyViewDto,
@@ -62,12 +63,6 @@ export interface ListFamiliesParams {
   namePrefix?: string;
   limit?: number;
   cursor?: string;
-}
-
-export interface FamilyListResponseDto {
-  items: FamilyResponseDto[];
-  lastEvaluatedKey?: string;
-  hasMore: boolean;
 }
 
 function isConditionalCheckFailed(err: unknown): boolean {

@@ -103,6 +103,26 @@ export function reEnrollConflict(error: unknown, first: number, studentId: strin
   return undefined;
 }
 
+/** W1C-2.5 (#1554) — one association the year-end close would graduate (a dry run). */
+export interface CloseYearOutcome {
+  enrollmentId: string;
+  studentId: string;
+  studentName?: string;
+  gradeLevel?: string;
+  status: 'graduated';
+  promotionDecision?: string;
+}
+
+/** A dry run counts what it would close in `closed` and lists it in `outcomes`. */
+export interface CloseYearResult {
+  closed: number;
+  alreadyClosed: number;
+  errors: number;
+  undecided?: number;
+  dryRun?: true;
+  outcomes?: CloseYearOutcome[];
+}
+
 @Injectable()
 export class EnrollmentService {
   private readonly logger = new Logger(EnrollmentService.name);
@@ -434,6 +454,7 @@ export class EnrollmentService {
     context: RequestContext,
     now: string,
     enrollmentId: string = uuid(),
+    opts: { leavingSchoolId?: string } = {},
   ): Promise<{ enrollment: Enrollment; year: AcademicYearResponse; entryDate: string; enrollmentId: string }> {
     if (dto.lastGradePassed && dto.enrollmentType !== 'transfer') {
       throw new BadRequestException({
@@ -470,7 +491,7 @@ export class EnrollmentService {
     if (dto.primarySchool !== false) {
       await this.checkOverlappingPrimaryEnrollment(
         client, context.tenantId, dto.studentId,
-        dto.schoolId, dto.academicYearId,
+        dto.schoolId, dto.academicYearId, opts.leavingSchoolId,
       );
     }
 
@@ -1160,38 +1181,45 @@ export class EnrollmentService {
     if (!student) throw new NotFoundException('Student not found');
     const guard = await versionGuardIfOn('academics', student);
 
-    // Create new enrollment at destination school (same academic year)
-    const newEnrollmentId = uuid();
-    const newEnrollment = createEnrollmentEntity(
-      context.tenantId,
-      newEnrollmentId,
+    // #1530 — the destination association records the target school's own
+    // session for the transfer date, through the same checks as create.
+    const targetYears = await this.identityClient.getAcademicYears(transferData.toSchoolId, { tenantId: context.tenantId, jwtToken: context.jwtToken } as any);
+    const targetYear = targetYears.find((y) => transferData.effectiveDate >= y.startDate && transferData.effectiveDate <= y.endDate);
+    if (!targetYear) {
+      throw new BadRequestException({
+        code: 'TRANSFER_DATE_OUTSIDE_TARGET_YEARS',
+        message: `The transfer date ${transferData.effectiveDate} falls in none of the destination school's academic years`,
+        meta: { toSchoolId: transferData.toSchoolId, effectiveDate: transferData.effectiveDate },
+      });
+    }
+    if (targetYear.status !== 'active') {
+      throw new BadRequestException({
+        code: 'TRANSFER_TARGET_YEAR_NOT_ACTIVE',
+        message: `The destination school's academic year for ${transferData.effectiveDate} is not active`,
+        meta: { toSchoolId: transferData.toSchoolId, academicYearId: targetYear.yearId, status: targetYear.status },
+      });
+    }
+    const targetYearId = targetYear.yearId;
+    const built = await this.buildEnrollment({
       studentId,
-      transferData.toSchoolId,
-      academicYearId,  // Stay in same academic year
-      {
-        gradeLevel: transferData.newGradeLevel || currentEnrollment.gradeLevel,
-        studentName: currentEnrollment.studentName,
-        status: 'enrolled',
-        entryDate: transferData.effectiveDate,
-        enrollmentDate: now.split('T')[0],
-        startDate: transferData.effectiveDate,
-        enrollmentType: 'transfer',
-        entrySource: 'transfer',
-        previousSchoolId: schoolId,
-        transferReason: transferData.reason,
-        specialEducation: currentEnrollment.specialEducation,
-        eslStatus: currentEnrollment.eslStatus,
-        lunchStatus: currentEnrollment.lunchStatus,
-        transportation: currentEnrollment.transportation,
-        notes: transferData.notes,
-        ...(currentEnrollment.isTestRecord && { isTestRecord: true }),
-        createdAt: now,
-        createdBy: context.userId,
-        updatedAt: now,
-        updatedBy: context.userId,
-        version: 1,
-      }
-    );
+      schoolId: transferData.toSchoolId,
+      academicYearId: targetYearId,
+      gradeLevel: transferData.newGradeLevel || currentEnrollment.gradeLevel,
+      enrollmentDate: transferData.effectiveDate,
+      enrollmentType: 'transfer',
+      transferReason: transferData.reason,
+      notes: transferData.notes,
+    } as CreateEnrollmentDto, student, client, context, now, uuid(), { leavingSchoolId: schoolId });
+    const newEnrollment: Enrollment = {
+      ...built.enrollment,
+      studentName: currentEnrollment.studentName,
+      previousSchoolId: schoolId,
+      specialEducation: currentEnrollment.specialEducation,
+      eslStatus: currentEnrollment.eslStatus,
+      lunchStatus: currentEnrollment.lunchStatus,
+      transportation: currentEnrollment.transportation,
+      ...(currentEnrollment.isTestRecord && { isTestRecord: true }),
+    };
 
     // CORE-11.B02 (LC-13) — close the source enrollment, open the destination
     // one and move the student's school together, or not at all. The source
@@ -1288,7 +1316,7 @@ export class EnrollmentService {
 
     // Audit trail: new enrollment at destination
     this.appendAuditEntry(
-      client, context.tenantId, EntityKeyBuilder.enrollment(transferData.toSchoolId, academicYearId, studentId),
+      client, context.tenantId, EntityKeyBuilder.enrollment(transferData.toSchoolId, targetYearId, studentId),
       'TRANSFERRED_IN',
       { fromSchoolId: schoolId, effectiveDate: transferData.effectiveDate },
       context,
@@ -1388,6 +1416,7 @@ export class EnrollmentService {
     studentId: string,
     schoolId: string,
     academicYearId: string,
+    leavingSchoolId?: string,
   ): Promise<void> {
     // Query student's enrollments via GSI2
     const result = await this.dynamoDBClient.queryGSI<Enrollment>(
@@ -1405,6 +1434,7 @@ export class EnrollmentService {
     const overlapping = result.items.find(
       e =>
         e.schoolId !== schoolId &&
+        e.schoolId !== leavingSchoolId &&
         (e.status === 'enrolled' || e.status === 'active') &&
         e.primarySchool === true,
     );
@@ -1555,7 +1585,8 @@ export class EnrollmentService {
     academicYearId: string,
     lastDayOfSchool: string,
     context: RequestContext,
-  ): Promise<{ closed: number; alreadyClosed: number; errors: number }> {
+    opts: { dryRun?: boolean } = {},
+  ): Promise<CloseYearResult> {
     this.logger.debug(`closeAcademicYearEnrollments: entry, schoolId=${schoolId}, yearId=${academicYearId}, lastDayOfSchool=${lastDayOfSchool}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
@@ -1579,6 +1610,7 @@ export class EnrollmentService {
     let alreadyClosed = 0;
     let errors = 0;
     let undecided = 0;
+    const outcomes: CloseYearOutcome[] = [];
 
     for (const row of listed) {
       if (row.status !== 'enrolled') {
@@ -1592,6 +1624,20 @@ export class EnrollmentService {
         const enrollment = await this.dynamoDBClient.getItem<Enrollment>(client, context.tenantId, sk, true);
         if (!enrollment || enrollment.status !== 'enrolled') {
           alreadyClosed++;
+          continue;
+        }
+        // W1C-2.5 (#1554) — a dry run lists the association it would graduate and writes nothing.
+        if (opts.dryRun) {
+          closed++;
+          if (!enrollment.promotionDecision) undecided++;
+          outcomes.push({
+            enrollmentId: enrollment.enrollmentId,
+            studentId: enrollment.studentId,
+            ...(enrollment.studentName && { studentName: enrollment.studentName }),
+            ...(enrollment.gradeLevel && { gradeLevel: enrollment.gradeLevel }),
+            status: 'graduated',
+            ...(enrollment.promotionDecision && { promotionDecision: enrollment.promotionDecision }),
+          });
           continue;
         }
         // ACAD-QA-1 — the year-end graduation is the same exit transition; an association exited meanwhile counts as an error and a re-run skips it.
@@ -1616,6 +1662,7 @@ export class EnrollmentService {
       }
     }
 
+    if (opts.dryRun) return { closed, alreadyClosed, errors, undecided, dryRun: true, outcomes };
     this.logger.log(
       `Year-end closure: school=${schoolId}, year=${academicYearId}, closed=${closed}, already=${alreadyClosed}, errors=${errors}`,
     );

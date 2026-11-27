@@ -134,6 +134,10 @@ export class PromotionBatchService {
       );
     }
 
+    // W1C-2.5 (#1554) — the school's top grade is the last of its enabled
+    // grades (school-first order); its eligible students graduate.
+    const isFinalGrade = await this.isTopGrade(schoolId, gradeLevel, context);
+
     // 3. List enrollments in cohort scope.
     const { cohort, missingEnrollmentIds } = await this.fetchCohort(
       client,
@@ -209,7 +213,7 @@ export class PromotionBatchService {
           return null;
         });
 
-      const attendancePct = attendanceSummary ? attendanceSummary.attendanceRate : null;
+      const attendancePct = attendanceSummary?.attendanceRate ?? null;
 
       const output = this.promotionEvaluator.evaluate({
         enrollmentId: enrollment.enrollmentId,
@@ -218,10 +222,7 @@ export class PromotionBatchService {
         resultCards: evaluatorCards,
         attendancePct,
         rule: evaluatorRule,
-        // V1: isFinalGrade computation deferred (would read archetype
-        // boardExams to find max grade). Operator can manually edit to
-        // 'graduated' on the commit body if needed.
-        isFinalGrade: false,
+        isFinalGrade,
       });
 
       results.push(output);
@@ -247,9 +248,22 @@ export class PromotionBatchService {
       schoolId,
       evaluatedCount: results.length,
       results,
+      isFinalGrade,
       ...(missingEnrollmentIds.length > 0 && { missingEnrollmentIds }),
       ...(endedEnrollments.length > 0 && { endedEnrollments }),
     };
+  }
+
+  /** Without the school's enabled grades the top grade is unknown, and nobody is suggested to graduate. */
+  private async isTopGrade(schoolId: string, gradeLevel: string, context: RequestContext): Promise<boolean> {
+    try {
+      const school = await this.identityClient.getSchool(schoolId, context);
+      const grades = school.enabledGradeLevels ?? [];
+      return grades.length > 0 && grades[grades.length - 1] === gradeLevel;
+    } catch (err) {
+      this.logger.warn(`evaluate: school grades unavailable for schoolId=${schoolId}; no graduation suggested. err=${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
   }
 
   /**

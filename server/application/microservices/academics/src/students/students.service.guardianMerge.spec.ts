@@ -232,14 +232,9 @@ describe('updateStudent — guardian merge (#503)', () => {
       expect(written[0].userId).toBe(LINKED_USER_ID);
     });
 
-    // #503 leaves the service's `isPrimary ?? i === 0` fallback exactly as it
-    // found it. That fallback is DEAD on BOTH write paths: createStudentDtoToEntity
-    // (:211) and updateStudentDtoToEntity (:567) run FIRST, and student.mapper.ts:315
-    // coerces `isPrimary` to `false` whenever the client omits it — so the service
-    // never sees `undefined` and the `??` never fires. No guardian created or edited
-    // through the API is ever marked primary. Pinned here as CURRENT behaviour, not
-    // desired: when the fallback is repaired this expectation flips to `true`.
-    it('documents the dead isPrimary fallback: the first guardian is NOT made primary', async () => {
+    // #514 — the schema and mapper default an omitted flag to false; the
+    // service still makes the first guardian primary when nobody is.
+    it('makes the first guardian primary when no guardian is marked primary', async () => {
       const { svc, dynamoDBClient } = build({ guardians: [] });
 
       await svc.updateStudent(
@@ -253,12 +248,38 @@ describe('updateStudent — guardian merge (#503)', () => {
               canPickup: true,
               hasPortalAccess: false,
             },
+            {
+              relationship: 'mother' as const,
+              firstName: 'Second',
+              lastName: 'One',
+              isPrimary: false,
+              canPickup: true,
+              hasPortalAccess: false,
+            },
           ],
         },
         ctx,
       );
 
-      expect(writtenGuardians(dynamoDBClient)![0].isPrimary).toBe(false);
+      const written = writtenGuardians(dynamoDBClient)!;
+      expect(written.map((g) => g.isPrimary)).toEqual([true, false]);
+    });
+
+    it('keeps an explicit primary and does not add a second one', async () => {
+      const { svc, dynamoDBClient } = build({ guardians: [] });
+
+      await svc.updateStudent(
+        STUDENT_ID,
+        {
+          guardians: [
+            { relationship: 'father' as const, firstName: 'A', lastName: 'B', isPrimary: false, canPickup: true, hasPortalAccess: false },
+            { relationship: 'mother' as const, firstName: 'C', lastName: 'D', isPrimary: true, canPickup: true, hasPortalAccess: false },
+          ],
+        },
+        ctx,
+      );
+
+      expect(writtenGuardians(dynamoDBClient)!.map((g) => g.isPrimary)).toEqual([false, true]);
     });
 
     it('leaves guardians alone for a patch that does not carry them', async () => {

@@ -78,3 +78,42 @@ describe('FamilySearchService.search', () => {
     await expect(build([], [], [], { type: 'student' }).search(SCHOOL, { q: 'Asha' }, ctx)).rejects.toMatchObject({ response: { code: 'FAMILY_SEARCH_STAFF_ONLY' } });
   });
 });
+
+describe('FamilySearchService.withMembers — the families list with include=members (W1C-2.7, #1556)', () => {
+  const ctx = { tenantId: 't', userId: 'u', jwtToken: 'j', role: 'User' } as any;
+  const dto = (familyId: string) => ({ id: familyId, familyId, schoolId: SCHOOL, name: `${familyId} family`, isActive: true, createdAt: 'x', updatedAt: 'x' }) as any;
+  function build(roster: any[], members: any[], scope: any = { type: 'school', role: 'Principal' }) {
+    const ddb: any = { getClient: jest.fn().mockResolvedValue({}), query: jest.fn().mockResolvedValue({ items: members, hasMore: false }) };
+    const directory: any = { roster: jest.fn().mockResolvedValue(roster) };
+    return { svc: new FamilySearchService(ddb, { resolveScope: jest.fn().mockResolvedValue(scope) } as any, directory), ddb, directory };
+  }
+  const roster = [
+    s('a'), s('b', { firstName: 'Bina', guardians: [g({ guardianId: 'g2', firstName: 'Ram' })] }),
+    s('c', { firstName: 'Chandra', guardians: [] }), s('m', { mergedIntoStudentId: 'a' }),
+  ];
+  const members = [{ familyId: 'f1', studentId: 'b' }, { familyId: 'f1', studentId: 'a' }, { familyId: 'f1', studentId: 'm' }, { familyId: 'f2', studentId: 'c' }, { familyId: 'elsewhere', studentId: 'a' }];
+
+  it('gives each family its children (sorted, with grade and status) and its guardians, the search household shape', async () => {
+    const { svc } = build(roster, members);
+    const items = await svc.withMembers(SCHOOL, [dto('f1'), dto('f2'), dto('f3')], ctx);
+    expect(items.map((i) => [i.familyId, i.children!.map((c) => c.studentId)])).toEqual([['f1', ['a', 'b']], ['f2', ['c']], ['f3', []]]);
+    expect(items[0].children![0]).toEqual({ studentId: 'a', firstName: 'Asha', lastName: 'Rai', studentNumber: 'SEBS-0042', gradeLevel: '3', status: 'active' });
+    expect(items[0].guardians!.map((x) => x.firstName).sort()).toEqual(['Ram', 'Sita']);
+    expect(items[1].guardians).toEqual([]);
+    expect(items[0]).toMatchObject({ name: 'f1 family', isActive: true });
+  });
+
+  it('masks guardian contact for roles without full contact and keeps to a class scope', async () => {
+    const { svc } = build(roster, members, { type: 'class', role: 'Teacher', studentIds: ['b'] });
+    const [f1] = await svc.withMembers(SCHOOL, [dto('f1')], ctx);
+    expect(f1.children!.map((c) => c.studentId)).toEqual(['b']);
+    expect(f1.guardians![0]).toMatchObject({ contactMasked: true });
+  });
+
+  it('an empty page reads nothing', async () => {
+    const { svc, ddb, directory } = build(roster, members);
+    expect(await svc.withMembers(SCHOOL, [], ctx)).toEqual([]);
+    expect(ddb.query).not.toHaveBeenCalled();
+    expect(directory.roster).not.toHaveBeenCalled();
+  });
+});

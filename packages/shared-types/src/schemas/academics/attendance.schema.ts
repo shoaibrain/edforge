@@ -305,7 +305,8 @@ export const studentAttendanceSummarySchema = z.object({
   late: z.number().int().min(0),
   excused: z.number().int().min(0),
   halfDay: z.number().int().min(0),
-  attendanceRate: z.number().min(0).max(100),
+  /** W1C-2.5 (#1554) — null when no school day in the range has a mark: not measured, not 0%. */
+  attendanceRate: z.number().min(0).max(100).nullable(),
   dateRange: z.object({
     start: dateSchema,
     end: dateSchema,

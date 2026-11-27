@@ -371,7 +371,9 @@ export class AdmissionDtoZ extends createZodDto(admissionSchema) {}
 export class TransferStudentDtoZ extends createZodDto(transferStudentSchema) {}
 export class TransferEnrollmentDtoZ extends createZodDto(transferEnrollmentSchema) {}
 export class EnrollmentFilterDtoZ extends createZodDto(enrollmentFilterSchema) {}
-export class CloseYearDtoZ extends createZodDto(closeYearSchema) {}
+/** W1C-2.5 (#1554) — `dryRun` lists the year-end outcomes and writes nothing. */
+export const closeYearBodySchema = closeYearSchema.extend({ dryRun: z.boolean().optional() });
+export class CloseYearDtoZ extends createZodDto(closeYearBodySchema) {}
 
 // ============================================
 // Staff DTOs

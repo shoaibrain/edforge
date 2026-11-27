@@ -166,3 +166,33 @@ describe('permissions — mirror the students controller (FB-1.6)', () => {
     expect(guardNames).toContain('PermissionGuard');
   });
 });
+
+describe('GET families ?include=members (W1C-2.7, #1556)', () => {
+  const tenant = { userId: 'u', tenantId: 't', globalRole: 'TenantAdmin' } as any;
+  const req = { headers: { authorization: 'Bearer j' } } as any;
+  const page = { items: [{ familyId: 'f1' }], hasMore: false } as any;
+  function build() {
+    const families = { listFamilies: jest.fn(async () => page) };
+    const search = { withMembers: jest.fn(async (_s: string, items: any[]) => items.map((i) => ({ ...i, children: [], guardians: [] }))) };
+    return { controller: new FamiliesController(families as any, search as any), families, search };
+  }
+
+  it('without include the page is returned as listed, with no members read', async () => {
+    const { controller, search } = build();
+    await expect(controller.listFamilies('s1', undefined, undefined, undefined, undefined, tenant, req)).resolves.toBe(page);
+    expect(search.withMembers).not.toHaveBeenCalled();
+  });
+
+  it('include=members embeds children and guardians in every item, keeping the paging fields', async () => {
+    const { controller, search } = build();
+    const res = await controller.listFamilies('s1', undefined, undefined, undefined, 'members', tenant, req);
+    expect(res).toEqual({ items: [{ familyId: 'f1', children: [], guardians: [] }], hasMore: false });
+    expect(search.withMembers).toHaveBeenCalledWith('s1', page.items, expect.objectContaining({ tenantId: 't' }));
+  });
+
+  it('any other include is 400 FAMILY_LIST_INCLUDE_INVALID', async () => {
+    const { controller } = build();
+    const err = await controller.listFamilies('s1', undefined, undefined, undefined, 'guardians', tenant, req).catch((e) => e);
+    expect(err.getResponse()).toMatchObject({ code: 'FAMILY_LIST_INCLUDE_INVALID' });
+  });
+});
