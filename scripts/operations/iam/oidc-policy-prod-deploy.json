@@ -1,0 +1,59 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AllowAssumeCdkBootstrapRolesOnly",
+      "Effect": "Allow",
+      "Action": "sts:AssumeRole",
+      "Resource": [
+        "arn:aws:iam::<ACCOUNT_ID>:role/cdk-*-deploy-role-*",
+        "arn:aws:iam::<ACCOUNT_ID>:role/cdk-*-file-publishing-role-*",
+        "arn:aws:iam::<ACCOUNT_ID>:role/cdk-*-image-publishing-role-*",
+        "arn:aws:iam::<ACCOUNT_ID>:role/cdk-*-lookup-role-*"
+      ]
+    },
+    {
+      "Sid": "AllowReadProdCdkParametersForDeploy",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:GetParameters",
+        "ssm:GetParametersByPath"
+      ],
+      "Resource": [
+        "arn:aws:ssm:*:<ACCOUNT_ID>:parameter/cdk-bootstrap/*",
+        "arn:aws:ssm:*:<ACCOUNT_ID>:parameter/edforge/prod/cdk/*"
+      ]
+    },
+    {
+      "Sid": "AllowCloudFormationDescribeDuringDeploy",
+      "Effect": "Allow",
+      "Action": [
+        "cloudformation:DescribeStacks",
+        "cloudformation:DescribeStackEvents",
+        "cloudformation:DescribeStackResources",
+        "cloudformation:GetTemplate"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ExplicitDenyDirectCustomerDataAccess",
+      "Effect": "Deny",
+      "Action": [
+        "dynamodb:GetItem",
+        "dynamodb:BatchGetItem",
+        "dynamodb:Query",
+        "dynamodb:Scan",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "cognito-idp:Admin*",
+        "cognito-idp:ListUsers",
+        "ssm:PutParameter",
+        "ssm:DeleteParameter",
+        "ssm:DeleteParameters"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
