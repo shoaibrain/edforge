@@ -6,6 +6,7 @@
 
 import {
   Controller,
+  ForbiddenException,
   Get,
   Post,
   Patch,
@@ -26,6 +27,10 @@ import { GlobalRoleGuard } from '../common/guards/global-role.guard';
 import { StaffReadGuard } from '../common/guards/staff-read.guard';
 import { StaffRecordScopeGuard } from '../common/guards/staff-record-scope.guard';
 import { RequestContext } from '../common/entities/base.entity';
+import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
+import { createZodDto } from 'nestjs-zod';
+import { z } from 'zod';
+import { leaveStatusSchema } from '@aibrains/shared-types';
 import type {
   CreateLeaveRequestDto,
   LeaveRequestResponseDto,
@@ -159,5 +164,53 @@ export class LeaveController {
       jwtToken: req.headers.authorization?.replace('Bearer ', '') || '',
       username: tenant.username,
     };
+  }
+}
+
+const isoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use YYYY-MM-DD');
+const MAX_RANGE_DAYS = 400;
+
+export const schoolLeaveQuerySchema = z
+  .object({ from: isoDay, to: isoDay, status: leaveStatusSchema.optional() })
+  .refine((q) => q.from <= q.to, { message: 'from must be on or before to', path: ['to'] })
+  .refine((q) => (Date.parse(q.to) - Date.parse(q.from)) / 86_400_000 <= MAX_RANGE_DAYS, {
+    message: `the range can span at most ${MAX_RANGE_DAYS} days`,
+    path: ['to'],
+  });
+export class SchoolLeaveQueryDtoZ extends createZodDto(schoolLeaveQuerySchema) {}
+
+/**
+ * A school's leave in one call (People › Leave, Away today). TenantAdmin, or
+ * a Principal / VicePrincipal of that school: leave is HR detail, so a teacher
+ * reads only their own through /staff/:staffId/leave.
+ */
+@Controller('schools/:schoolId/leave')
+@UseGuards(JwtAuthGuard, StaffReadGuard)
+export class SchoolLeaveController {
+  constructor(
+    private readonly leaveService: LeaveService,
+    private readonly scope: StaffReadScopeService,
+  ) {}
+
+  @Get()
+  async listSchoolLeave(
+    @Param('schoolId') schoolId: string,
+    @Query() query: SchoolLeaveQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<{ items: LeaveRequestResponseDto[]; truncated: boolean }> {
+    const context: RequestContext = {
+      userId: tenant.userId,
+      tenantId: tenant.tenantId,
+      email: tenant.email,
+      globalRole: tenant.globalRole,
+      jwtToken: req.headers.authorization?.replace('Bearer ', '') || '',
+      username: tenant.username,
+    };
+    if (context.globalRole !== 'TenantAdmin' && !(await this.scope.leadSchools(context)).has(schoolId)) {
+      throw new ForbiddenException('Only an admin or the school\'s principal or vice principal can read its leave');
+    }
+    const q = schoolLeaveQuerySchema.parse(query);
+    return this.leaveService.listSchoolLeave(schoolId, { from: q.from as string, to: q.to as string, status: q.status }, context);
   }
 }

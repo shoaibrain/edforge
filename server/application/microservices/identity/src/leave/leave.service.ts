@@ -38,6 +38,8 @@ import type {
   RejectLeaveDto,
 } from '@aibrains/shared-types';
 
+const SCHOOL_LEAVE_MAX_PAGES = 10;
+
 @Injectable()
 export class LeaveService {
   private readonly logger = new Logger(LeaveService.name);
@@ -184,6 +186,53 @@ export class LeaveService {
     );
 
     return { ...result, items: result.items.map(l => this.toLeaveResponse(l)) };
+  }
+
+  // ============================================
+  // List a school's leave overlapping a date range
+  // ============================================
+
+  /**
+   * Every leave row whose staff member's primary school is `schoolId` and
+   * whose dates overlap `from`..`to`, oldest start first. One GSI1 partition
+   * (SCHOOL#id, LEAVE#startDate) holds them, so a month is one or two pages,
+   * not a call per person. `truncated` says the page cap was hit.
+   */
+  async listSchoolLeave(
+    schoolId: string,
+    range: { from: string; to: string; status?: LeaveStatus },
+    context: RequestContext,
+  ): Promise<{ items: LeaveRequestResponseDto[]; truncated: boolean }> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const values: Record<string, string> = { ':entityType': 'LEAVE', ':from': range.from, ':to': range.to };
+    let filter = 'entityType = :entityType AND startDate <= :to AND endDate >= :from';
+    if (range.status) {
+      filter += ' AND #status = :status';
+      values[':status'] = range.status;
+    }
+    const items: Leave[] = [];
+    let cursor: Record<string, any> | undefined;
+    let pages = 0;
+    do {
+      const page = await this.dynamoDBClient.queryGSI<Leave>(
+        client,
+        'GSI1',
+        LeaveKeyBuilder.schoolLookup(schoolId),
+        'LEAVE#',
+        'begins_with',
+        filter,
+        values,
+        range.status ? { '#status': 'status' } : undefined,
+        500,
+        cursor,
+      );
+      items.push(...page.items.filter((l) => l.tenantId === context.tenantId));
+      cursor = page.lastEvaluatedKey ? JSON.parse(Buffer.from(page.lastEvaluatedKey, 'base64').toString('utf8')) : undefined;
+      pages += 1;
+    } while (cursor && pages < SCHOOL_LEAVE_MAX_PAGES);
+
+    items.sort((a, b) => a.startDate.localeCompare(b.startDate) || a.staffName.localeCompare(b.staffName));
+    return { items: items.map((l) => this.toLeaveResponse(l)), truncated: !!cursor };
   }
 
   // ============================================
