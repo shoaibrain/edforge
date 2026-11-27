@@ -1,27 +1,14 @@
-name: Ops Monitor & Dry-Runs (Read-Only OIDC)
+name: Daily Prod Health (Read-Only OIDC)
 
-# Automated Production Health Monitoring + 1-Click Counts-Only Finance Dry-Runs
-# (DR-007, DR-021, DR-027, DR-037).
-# - Runs daily at 02:15 UTC (08:00 NPT) via read-only OIDC (zero PII, zero writes).
+# Automated Production Health Monitoring (DR-007, DR-021, DR-027, DR-037).
+# - Runs daily at 02:15 UTC (08:00 NPT) or on-demand via read-only OIDC (zero PII, zero writes).
 # - Fails loudly (triggers GitHub alert) if any SQS worker is Disabled (#1522)
 #   or any CloudWatch alarm is in ALARM state.
-# - Manual `finance-dryrun` task runs counts-only dry-runs of #893 and #507
-#   inside `environment: production-ops` (zero `--apply`, zero `--show-ids`,
-#   stdout CSV discarded so zero PII ever touches logs).
 
 on:
   schedule:
     - cron: '15 2 * * *'
   workflow_dispatch:
-    inputs:
-      task:
-        description: 'Read-only ops task to execute'
-        required: true
-        default: 'health-check'
-        type: choice
-        options:
-          - health-check
-          - finance-dryrun
 
 permissions:
   id-token: write
@@ -31,7 +18,6 @@ jobs:
   daily-health-check:
     name: prod health · SQS triggers · alarms · MTD cost
     runs-on: ubuntu-24.04
-    if: github.event_name == 'schedule' || inputs.task == 'health-check'
     steps:
       - name: Checkout main
         uses: actions/checkout@v4
@@ -69,61 +55,3 @@ jobs:
             echo "::error::CloudWatch alarm in ALARM state!"
             exit 1
           fi
-
-  finance-dryrun:
-    name: pilot finance counts-only dry-run (read-only, zero PII)
-    runs-on: ubuntu-24.04
-    if: github.event_name == 'workflow_dispatch' && inputs.task == 'finance-dryrun' && github.ref == 'refs/heads/main' && github.actor == 'shoaibrain'
-    environment: production-ops
-    steps:
-      - name: Checkout main
-        uses: actions/checkout@v4
-
-      - name: Configure AWS OIDC (finance-audit Query-only role)
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ vars.AWS_PROD_FINANCE_AUDIT_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_PROD_REGION }}
-
-      - name: Setup Node 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-
-      - name: Install dependencies & build shared-types
-        run: |
-          npm ci --ignore-scripts --no-audit --no-fund
-          npm run build:shared-types
-
-      - name: Run read-only counts-only dry-runs (#893 agreements + #507 cancelled invoices)
-        run: |
-          set -euo pipefail
-          TENANT_ID="$(aws ssm get-parameter --name /edforge/prod/ops/PILOT_TENANT_ID --with-decryption --query Parameter.Value --output text)"
-          SCHOOL_ID="$(aws ssm get-parameter --name /edforge/prod/ops/PILOT_SCHOOL_ID --with-decryption --query Parameter.Value --output text)"
-          echo "::add-mask::${TENANT_ID}"
-          echo "::add-mask::${SCHOOL_ID}"
-
-          echo "==> 1. Agreements report (counts only, NO --show-ids, zero writes)"
-          AG_OUT="$(npx ts-node --compiler-options '{"module":"commonjs"}' scripts/operations/finance-agreements-report.ts \
-            --table edforge-finance-basic --region "${{ vars.AWS_PROD_REGION }}" \
-            --tenant "$TENANT_ID" --school "$SCHOOL_ID")"
-          echo "$AG_OUT"
-
-          echo "==> 2. Cancelled invoices dry-run (#507 — NO --apply, CSV discarded for DR-021 hygiene)"
-          REM_SUMMARY="$(npx ts-node --compiler-options '{"module":"commonjs"}' scripts/operations/finance-remediate-cancelled-invoices.ts \
-            --table edforge-finance-basic --region "${{ vars.AWS_PROD_REGION }}" \
-            --tenant "$TENANT_ID" 2>&1 >/dev/null || true)"
-          echo "$REM_SUMMARY"
-
-          {
-            echo "## Pilot Finance Read-Only Dry-Run (Sanitized Counts Only)"
-            echo "### Agreements Report (#893)"
-            echo '```text'
-            echo "$AG_OUT"
-            echo '```'
-            echo "### Cancelled Invoices Dry-Run (#507, zero writes)"
-            echo '```text'
-            echo "$REM_SUMMARY"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
