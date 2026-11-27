@@ -196,8 +196,10 @@ jobs:
 
       - name: Finance unit & ops specs
         if: needs.detect-changes.outputs.finance == 'true'
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
         run: |
-          (cd server/application && npx jest microservices/finance --ci)
+          (cd server/application && npx jest microservices/finance --ci --maxWorkers=2)
           (cd server && npx jest lib/finance-reconciliation --ci)
           npm run test:scripts -- scripts/operations/finance-
 
