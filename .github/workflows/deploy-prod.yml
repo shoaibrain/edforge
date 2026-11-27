@@ -16,10 +16,12 @@ on:
   workflow_dispatch:
     inputs:
       stack:
-        description: 'CDK stack to diff / deploy (infra before app per DR-008)'
+        description: 'CDK stack to diff / deploy (all-basic-ordered runs shared-infra -> tenant-basic per DR-008)'
         required: true
+        default: 'all-basic-ordered'
         type: choice
         options:
+          - all-basic-ordered
           - shared-infra-stack
           - tenant-template-stack-basic
           - analytics-stack
@@ -35,7 +37,7 @@ on:
           - diff-and-deploy
 
 concurrency:
-  group: deploy-prod-${{ inputs.stack }}
+  group: deploy-prod-${{ inputs.stack == 'all-basic-ordered' && 'basic' || inputs.stack }}
   cancel-in-progress: false
 
 permissions:
@@ -83,15 +85,23 @@ jobs:
           EDFORGE_DEPLOY_LOG_DIR: /tmp/edforge-deploys
         run: |
           set -euo pipefail
-          ./scripts/deploy.sh "${{ inputs.stack }}" prod --diff-only
+          if [[ "${{ inputs.stack }}" == "all-basic-ordered" ]]; then
+            ./scripts/deploy.sh shared-infra-stack prod --diff-only
+            ./scripts/deploy.sh tenant-template-stack-basic prod --diff-only --prebuilt-bundles
+          else
+            ./scripts/deploy.sh "${{ inputs.stack }}" prod --diff-only
+          fi
           {
             echo "## CDK Diff — \`${{ inputs.stack }}\` (\`${GITHUB_SHA::7}\`)"
             echo ""
             echo "Mode: \`${{ inputs.mode }}\`"
             echo ""
-            echo '```text'
-            tail -n 160 /tmp/edforge-deploys/diff-prod-*.log | sed -E 's/[0-9]{12}/<ACCOUNT_ID>/g'
-            echo '```'
+            for log in /tmp/edforge-deploys/diff-prod-*.log; do
+              echo "### \`$(basename "$log")\`"
+              echo '```text'
+              tail -n 120 "$log" | sed -E 's/[0-9]{12}/<ACCOUNT_ID>/g'
+              echo '```'
+            done
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload immutable Lambda bundle artifact for Job 2
@@ -150,7 +160,13 @@ jobs:
           EDFORGE_AWS_AUTH: oidc
           EDFORGE_DEPLOY_LOG_DIR: /tmp/edforge-deploys
         run: |
-          ./scripts/deploy.sh "${{ inputs.stack }}" prod --prebuilt-bundles
+          set -euo pipefail
+          if [[ "${{ inputs.stack }}" == "all-basic-ordered" ]]; then
+            ./scripts/deploy.sh shared-infra-stack prod --prebuilt-bundles
+            ./scripts/deploy.sh tenant-template-stack-basic prod --prebuilt-bundles
+          else
+            ./scripts/deploy.sh "${{ inputs.stack }}" prod --prebuilt-bundles
+          fi
 
       - name: Upload private deploy log (7-day retention, never committed per DR-021)
         if: always()
@@ -161,10 +177,13 @@ jobs:
           retention-days: 7
 
   post-deploy-verify:
-    name: 3 · post-deploy read-only monitor check
+    name: 3 · post-deploy monitor & GitHub Release
     runs-on: ubuntu-24.04
     needs: deploy-prod
     if: success()
+    permissions:
+      id-token: write
+      contents: write
     steps:
       - name: Checkout main
         uses: actions/checkout@v4
@@ -176,6 +195,7 @@ jobs:
           aws-region: ${{ vars.AWS_PROD_REGION }}
 
       - name: Verify SQS triggers, alarms, DLQs, and MTD cost (DR-030)
+        id: monitor
         run: |
           set -euo pipefail
           OUT="$(bash scripts/operations/aws-monitor-check.sh)"
@@ -194,3 +214,28 @@ jobs:
             echo "::error::One or more CloudWatch alarms are in ALARM state!"
             exit 1
           fi
+          MAPPINGS="$(echo "$OUT" | grep -oE 'total mappings: [0-9]+' | head -n1 || echo 'mappings checked')"
+          ALARMS="$(echo "$OUT" | grep -oE 'total metric alarms: [0-9]+/[0-9]+' | head -n1 || echo 'alarms checked')"
+          echo "health_line=${MAPPINGS} (all Enabled) · ${ALARMS} (all OK)" >> "$GITHUB_OUTPUT"
+
+      - name: Publish sanitized GitHub Release (visible on repo sidebar)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="prod-$(date -u +%Y.%m.%d)-${GITHUB_SHA::7}-r${GITHUB_RUN_NUMBER}"
+          NOTES="$(cat <<EOF
+          **Production Deploy Verified (Zero-Laptop OIDC · DR-037)**
+
+          - **Stack(s):** \`${{ inputs.stack }}\`
+          - **Commit:** \`${GITHUB_SHA::7}\`
+          - **Workflow Run:** https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          - **Post-Deploy Health:** ${{ steps.monitor.outputs.health_line }}
+          - **Boundary:** non-CDK SSM & DynamoDB Scan denied (zero PII)
+          EOF
+          )"
+          gh release create "$TAG" \
+            --target "${GITHUB_SHA}" \
+            --title "Prod Deploy ${TAG} (${{ inputs.stack }})" \
+            --notes "$NOTES" \
+            --generate-notes

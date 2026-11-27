@@ -29,6 +29,17 @@ operator-specific deployment evidence. The entries below preserve durable public
 status without raw log links, account IDs, ARNs, tenant UUIDs, operator emails,
 JWT claims, or environment-specific hostnames.
 
+### 2026-11-27 — First Zero-Laptop OIDC Production Deploys (`589acfa`): `#833`, `#853`, `#1559` — Green
+
+- **Scope:** First production deploys executed end-to-end via GitHub Actions OIDC (`production-deploy` environment, zero static AWS keys, zero laptop deploy commands). Ships `#833` (`FIN-7.7` authorizer `GetApiKey` IAM policy fix), `#853` (`FIN-7.1` refund self-approval guard), and `#1559` (`W1C-1` hardening and invite repair). Held `#905` out of this deploy pending `FIN-AG.4` completion.
+- **Deploys (in order):**
+  1. `shared-infra-stack`, `589acfa` — 1 IAM role policy modified in-place (`ApiGateway/AuthorizerFunctionRole` scoped to the 3 tier API key resources), zero creations/deletions/replacements.
+  2. `tenant-template-stack-basic`, `589acfa` — in-place code bundle updates across the 10 service Lambda functions (`e7422eb2 -> 589acfa`), zero DynamoDB/SQS/IAM/Cognito/alarm changes.
+- **Validation (automated post-deploy read-only monitor check):**
+  - Lambda SQS EventSourceMappings: `3/3 Enabled` (`academics-basic-worker`, `event-dlq-processor-prod`, `finance-basic-worker`).
+  - CloudWatch metric alarms: `9/10 OK` (0 firing).
+  - Operational SQS queues & DLQs: `0` visible / `0` in-flight.
+
 ### 2026-11-22 — Academics Core Wave 1: four deploys from `acad/wave-1`, every `acad*` flag off — Green
 
 - **Scope:** Academics Core S0–S10 (tracker #1279) as one wave PR, #1523, deployed in four
