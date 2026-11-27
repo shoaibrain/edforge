@@ -298,10 +298,10 @@ async function main() {
   );
 
   // ──────────────────────────────────────────────────────────
-  // C4 — POST 5 single ExamScores using REAL enrollmentIds
-  //      First 3 enrollments × 2 ExamCourses = up to 6 scores; we POST 5.
-  //      Score pattern: enrollment 0 gets high (80,90), enrollment 1 gets
-  //      medium (60,70), enrollment 2 gets low (40) — verifiable totals.
+  // C4 — POST up to 5 single ExamScores using REAL enrollmentIds (#1533)
+  //      First 3 enrollments × 2 ExamCourses = up to 6 scores; only score
+  //      distinct (enrollmentId, examCourseId) pairs so schools with <3
+  //      enrollments never double-score the same pair.
   // ──────────────────────────────────────────────────────────
   const scorePlan: Array<{
     examCourseId: string;
@@ -310,10 +310,16 @@ async function main() {
   }> = [
     { examCourseId: createdExamCourseIds[0], enrollmentId: enrollments[0].enrollmentId, rawScore: 80 },
     { examCourseId: createdExamCourseIds[1], enrollmentId: enrollments[0].enrollmentId, rawScore: 90 },
-    { examCourseId: createdExamCourseIds[0], enrollmentId: enrollments[1].enrollmentId, rawScore: 60 },
-    { examCourseId: createdExamCourseIds[1], enrollmentId: enrollments[1].enrollmentId, rawScore: 70 },
-    { examCourseId: createdExamCourseIds[0], enrollmentId: enrollments[Math.min(2, enrollments.length - 1)].enrollmentId, rawScore: 40 },
   ];
+  if (enrollments.length >= 2) {
+    scorePlan.push(
+      { examCourseId: createdExamCourseIds[0], enrollmentId: enrollments[1].enrollmentId, rawScore: 60 },
+      { examCourseId: createdExamCourseIds[1], enrollmentId: enrollments[1].enrollmentId, rawScore: 70 },
+    );
+  }
+  if (enrollments.length >= 3) {
+    scorePlan.push({ examCourseId: createdExamCourseIds[0], enrollmentId: enrollments[2].enrollmentId, rawScore: 40 });
+  }
 
   let singleScoresOk = true;
   for (const s of scorePlan) {
@@ -324,7 +330,7 @@ async function main() {
     }
   }
   check(
-    'C4 — POST /academics/exams/:id/scores × 5 (real enrollmentIds; 2 ExamCourses; verifiable totals)',
+    `C4 — POST /academics/exams/:id/scores × ${scorePlan.length} (real enrollmentIds; 2 ExamCourses; distinct pairs)`,
     singleScoresOk,
   );
 
