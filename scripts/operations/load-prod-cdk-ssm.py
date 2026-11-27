@@ -42,6 +42,20 @@ def discover_cdk_keys(repo_root: pathlib.Path) -> list[str]:
     return sorted(keys)
 
 
+TRIVIAL_NON_SECRET_LITERALS = {
+    "true",
+    "false",
+    "prod",
+    "basic",
+    "INACTIVE",
+    "EdForge",
+    "sqs",
+    "warn",
+    "enforce",
+    "off",
+}
+
+
 def load_from_ssm(prefix: str, keys: list[str], env_file: pathlib.Path) -> list[str]:
     prefix = prefix.rstrip("/")
     names = [f"{prefix}/{k}" for k in keys]
@@ -69,11 +83,12 @@ def load_from_ssm(prefix: str, keys: list[str], env_file: pathlib.Path) -> list[
             for param in data.get("Parameters", []):
                 key = param["Name"].removeprefix(f"{prefix}/")
                 val = param["Value"]
-                # Mask full value and every non-empty line in case of multiline values
-                if val:
+                # Mask sensitive values (emails, URLs, domains, IDs) while avoiding
+                # masking trivial booleans/stage names that scramble CDK diff logs.
+                if val and val not in TRIVIAL_NON_SECRET_LITERALS:
                     print(f"::add-mask::{val}", flush=True)
                     for line in val.splitlines():
-                        if line:
+                        if line and line not in TRIVIAL_NON_SECRET_LITERALS:
                             print(f"::add-mask::{line}", flush=True)
                 fh.write(f"{key}<<EOF_SSM_VAL\n{val}\nEOF_SSM_VAL\n")
                 loaded.append(key)
