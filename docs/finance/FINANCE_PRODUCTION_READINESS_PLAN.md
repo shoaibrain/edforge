@@ -1207,6 +1207,353 @@ verification report.
 
 ---
 
+# Sprint AG — Family Financial Agreements (E12, supplemental)
+
+**Why:** spike #893 (child of #555), which extends FIN-2.24 (#615, closed; unit-level) and follow-up #753.
+Evidence:
+- [current state](FINANCE_AGREEMENTS_CURRENT_STATE.md), [audit](FINANCE_AGREEMENTS_AUDIT.md),
+  [billing rules](FINANCE_AGREEMENTS_BILLING_RULES.md), [test matrix](FINANCE_AGREEMENTS_TEST_MATRIX.md),
+  [UX review](FINANCE_AGREEMENTS_UX_REVIEW.md);
+- ADRs AG-1 … AG-4 in `decisions/agreement-*.md` (Proposed).
+
+**Epic E12, Agreements:** an active agreement prices every covered invoice exactly once per term. Every
+agreement-priced invoice proves the approved terms that priced it. The agreement is discoverable from the
+student account without changing the balance before an invoice is issued. Findings AG-01 … AG-17.
+
+**Placement:**
+- A supplemental sprint after Sprint 11. No existing ticket is renumbered or reopened.
+- **AG.0–AG.9, AG.10–AG.11 and AG.18 gate go-live** (see "Gate impact").
+- AG.12–AG.17 can follow go-live.
+- FIN-2.24 stays closed. #753 is absorbed by FIN-AG.5 and closes with it.
+
+**Demo:** local first, then internal-dev after the human gate. A covered student is billed tuition by the
+agreement once and transport monthly by the fee structure. The account card shows "billed 12,000 / not yet
+billed 0". The invoice proves "Terms v1, hash verified". A BS-typed date is refused.
+
+### FIN-AG.0 · FE · Interim restriction until AG.5–AG.8 are deployed
+- **Finding:** AG-03, AG-04. **Decision:** owner approves the restriction. **Depends on:** none.
+- **Files:** `apps/finance/src/components/billing/AgreementActiveDialog.tsx`, `OneStudent.tsx`; cashier guide.
+- **Change:**
+  - hide "Override & generate" when the 409 carries `existingInvoiceId`;
+  - the guide tells staff to bill covered and uncovered fees on separate invoices after the first agreement
+    invoice of the term.
+- **Contract / deploy:** FE only.
+- **Acceptance:** Given an already-priced term, When the 409 dialog opens, Then only "View existing invoice"
+  and "Keep agreement" are offered.
+- **Tests:** vitest + Playwright mocked. **Rollback:** revert the FE.
+
+### FIN-AG.1 · BE · Refuse implausible agreement dates
+- **Finding:** AG-01. **Decision:** AG-D8. **Depends on:** FIN-AG.2 deployed (frontend first).
+- **Files:**
+  - `packages/shared-types/src/schemas/finance/billing-agreement.schema.ts`: `termDatesInvariant`;
+  - `agreements.service.ts`: `assertAgreementInvariants`, applied on create, update, activate and version;
+  - `common/errors/finance-errors.ts`.
+- **Change:** 400 `AGREEMENT_DATE_OUT_OF_RANGE` when:
+  - a date cannot be converted to BS (`gregorianToBs` throws, i.e. outside 1943-04-14..2034-04-13);
+  - or a date is outside the school's today ±2 years;
+  - or the term is longer than 400 days.
+
+  Activation re-checks **stored** rows, so mis-dated drafts cannot activate. Already-active rows are not
+  touched (they are reported by FIN-AG.3). The error counts in the EMF metric (FIN-0.10).
+- **Contract / deploy:**
+  - shared-types minor bump + backend pins in the same PR;
+  - the frontend pin follows (FIN-8.11 pattern);
+  - deploy `tenant-template-stack-basic`.
+- **Acceptance:**
+  - 2083-07-23..2083-12-30 → 400 and nothing written;
+  - 2026-09-01..2027-06-30 → 201;
+  - an existing mis-dated draft → activate 400.
+- **Tests:** schema unit; service unit; matrix T26 (I). **Rollback:** revert + redeploy.
+
+### FIN-AG.2 · FE · Agreement dates in the school's calendar
+- **Finding:** AG-01. **Depends on:** none.
+- **Files:** `components/billing/agreements/Step2Terms.tsx`, `Step3Review.tsx`; uses `@edforge/date-utils`
+  `BSDateInput`.
+- **Change:**
+  - BS input when `calendarSystem = bikram_sambat`, AD echoed beside it, AD ISO sent;
+  - shows the term length;
+  - blocks the AG-D8 window client-side.
+- **Acceptance:** Given a PABSON tenant, When the operator picks Kartik 23 2083, Then the payload carries
+  2026-11-08 (the AD equivalent) and the review shows both calendars.
+- **Tests:** vitest; Playwright mocked under `ne-NP`. **Rollback:** revert the FE.
+
+### FIN-AG.3 · BE · Agreements data report (read-only)
+- **Finding:** AG-01, AG-04, AG-05. **Depends on:** none.
+- **Files:** `scripts/operations/finance-agreements-report.ts` (tag-gated, dry by design); a reconciliation
+  check registered with the existing `reconcile()` module.
+- **Change:** per school, list:
+  - `AGREEMENT_DATE_OUT_OF_RANGE` rows;
+  - active agreements that have never priced an invoice;
+  - live catalog lines for a covered fee type issued to a covered student within the term
+    (`CATALOG_LINE_UNDER_AGREEMENT`);
+  - activation locks without a live active agreement.
+
+  Output is sanitised counts plus ids for the operator only.
+- **Acceptance:** on DynamoDB Local fixtures S4, S5 and S6, each is reported once.
+- **Tests:** I (T34). **Rollback:** none needed (read-only).
+
+### FIN-AG.4 · Ops · Pilot agreement remediation (owner-approved, no agent writes)
+- **Finding:** AG-01. **Decision:** ADR-AG-3 rule 4; owner approval recorded on the PR.
+  **Depends on:** AG.1–AG.3 deployed; FIN-AG.3 run on the pilot with owner approval.
+- **Files:** `docs/operations/finance-agreements-remediation.md` (runbook).
+- **Change:** for each mis-dated agreement:
+  1. take a read-only snapshot;
+  2. cancel it (frees its locks), with reason "dates entered in BS";
+  3. recreate it with the AD dates converted from the BS ones, and have a second person activate it;
+  4. list covered students' live catalog invoices for covered fees in the term;
+  5. the school decides per invoice: cancel if unpaid, or charge adjustment (Concessions approver);
+  6. run `reconcile()` before and after.
+
+  **Nothing is migrated in place.**
+- **Acceptance:** the report shows 0 out-of-range active agreements and 0 `CATALOG_LINE_UNDER_AGREEMENT`, or
+  each remaining one is signed off. Reconciliation is 0.
+- **Rollback:** the recreated agreement is cancelled; the original cancelled rows remain as evidence.
+
+### FIN-AG.5 · BE · Already-priced covered fees are dropped, not refused (#753)
+- **Finding:** AG-02. **Decision:** ADR-AG-1 rules 2–3, AG-D2. **Depends on:** FIN-AG.18 (tests first).
+- **Files:**
+  - `invoices.service.ts`: `planAgreementPricing`, `findExistingAgreementInvoice`, `persistInvoice`,
+    `generateForBulkWorker`;
+  - `billing-agreement.entity.ts`: term-lock key;
+  - `bulk-generate-result.ts`.
+- **Change:**
+  - work out the priced (chain, feeType) set from live agreement invoices;
+  - drop already-priced covered structures, with notice `ALREADY_PRICED_BY_AGREEMENT`;
+  - price only unpriced `per_student` lines;
+  - the term lock becomes per fee type (`ALL` for `fixed_total`), with the legacy key still checked;
+  - refuse only when nothing is left to bill.
+- **Contract / deploy:** additive notice code (shared-types). Deploy `tenant-template-stack-basic`.
+- **Acceptance:** T05, T06, T07 pass; the FIN-2.24 `it.failing` flips to `it`.
+- **Tests:** unit + I with `assertBooks`. **Rollback:** revert; legacy lock rows stay valid.
+
+### FIN-AG.6 · BE+FE · Override cannot double-bill
+- **Finding:** AG-03. **Decision:** AG-D4, ADR-AG-1 rule 5. **Depends on:** FIN-AG.0.
+- **Files:**
+  - `invoices.service.ts` (`planAgreementPricing` override branch, `:1949`, `:1979`);
+  - `invoices.controller.ts`;
+  - FE `AgreementActiveDialog.tsx`.
+- **Change:**
+  - an override when the chain already priced that fee type this term → 409 `AGREEMENT_ALREADY_PRICED`;
+  - overrides run the period and annual guards;
+  - the dialog states the consequence.
+- **Acceptance:** T10 refused with nothing written; T11 bills the catalog price with a durable bypass row.
+- **Tests:** unit, I, C, vitest. **Rollback:** revert.
+
+### FIN-AG.7 · BE · Drafts in the activation conflict check; issuing a covered standard draft is refused
+- **Finding:** AG-04. **Decision:** ADR-AG-1 rule 6. **Depends on:** none.
+- **Files:** `agreements.service.ts` (`OPEN_INVOICE_STATUSES`, `findConflictingOpenInvoices`);
+  `invoices.service.ts` `issue()` / `issueDraft()`.
+- **Change:**
+  - activation lists draft conflicts (flag `isDraft`);
+  - issuing a catalog-priced draft whose covered fee types fall under an active agreement on its issue date →
+    409 `AGREEMENT_COVERS_DRAFT` (bypass: `overrideAgreement` under AG.6 rules);
+  - bulk issue reports these drafts as skipped.
+- **Acceptance:** T12.
+- **Tests:** unit + I. **Rollback:** revert.
+
+### FIN-AG.8 · BE · Duplicate guards see agreement-priced fees
+- **Finding:** AG-05. **Decision:** AG-D3. **Depends on:** FIN-AG.5.
+- **Files:** `invoices.service.ts` `billedFeeIds`, `findBilledInYear`, `findDuplicateInvoice`, period claims.
+- **Change:**
+  - a live agreement line counts as billing its `suppressedFeeStructureIds` for its academic year and
+    period;
+  - after a cancel, re-billing at catalog → 409 `FEE_PRICED_BY_AGREEMENT`, naming the invoice.
+- **Acceptance:** T13.
+- **Tests:** unit + I. **Rollback:** revert.
+
+### FIN-AG.9 · BE · Terms version, terms hash and approval on invoices
+- **Finding:** AG-07, AG-08, AG-14, AG-15. **Decision:** AG-D5, AG-D6, ADR-AG-2. **Depends on:** FIN-AG.12.
+- **Files:**
+  - `billing-agreement.entity.ts`: `termsVersion`, `approvedAt`;
+  - `agreements.service.ts`: versioning sets `approvedBy`, `approvedAt` and `termsVersion + 1`; maker-checker
+    per AG-D6; family re-validated at activation; `getVersionHistory` paginates;
+  - invoice entity / schema: `agreementTermsVersion`, `agreementTermsHash`, `agreementApprovedBy`,
+    `agreementApprovedAt`;
+  - `getProvenance`: pinned title + `verified | mismatch | missing_referent`.
+- **Contract / deploy:**
+  - new fields optional with read defaults (`termsVersion` derived from chain order; hash computed at read);
+  - shared-types bump + backend pins; the frontend pin is a separate PR;
+  - deploy `tenant-template-stack-basic`.
+- **Acceptance:** T16, T17, T31.
+- **Tests:** unit + I. **Rollback:** revert; the new fields are ignored by older readers.
+
+### FIN-AG.10 · BE · Student agreement summary
+- **Finding:** AG-06. **Decision:** AG-D7. **Depends on:** FIN-AG.5.
+- **Files:**
+  - `agreements.controller.ts`: `GET /finance/students/{studentId}/agreements/summary?schoolId=`;
+  - `agreements.service.ts`;
+  - `tenant-api-prod.json`, `route-map.json`, `npm run openapi:generate`.
+- **Change:** a read-side summary per applicable or this-year agreement:
+  - id, title, status, covered types;
+  - this student's allocation or lines;
+  - billed, paid and outstanding (from the chain's live invoices);
+  - not yet billed.
+
+  Permission per AG-D7 (redacted at `billing:view`). No posting and no stored state.
+- **Contract / deploy:** handler (`tenant-template-stack-basic`) before route (`shared-infra-stack`). Expect
+  401/403, never "Missing Authentication Token".
+- **Acceptance:** T30, plus balance unchanged before issue.
+- **Tests:** unit, C (authz-coverage row), I. **Rollback:** revert both stacks in reverse order.
+
+### FIN-AG.11 · FE · Agreement card on the Student Account
+- **Finding:** AG-06. **Depends on:** FIN-AG.10 deployed.
+- **Files:**
+  - `routes/billing/accounts/$studentId.tsx` → `components/billing/student-account/AccountAside.tsx`
+    (+ new `AccountAgreementCard.tsx`);
+  - `packages/finance-services` (service, hook, URL guard test).
+- **Change:** UX review §3.2.
+- **Acceptance:** T30 UI; no change to account figures.
+- **Tests:** vitest + Playwright mocked; render-path smoke `dev:finance`. **Rollback:** revert the FE.
+
+### FIN-AG.12 · BE · Durable audit rows for the agreement lifecycle
+- **Finding:** AG-09. **Depends on:** none.
+- **Files:** `agreements.service.ts` (inject `FinanceAuditService`; audit put in each transaction);
+  `module-wiring.spec.ts`.
+- **Change:**
+  - `finance.agreement.created | updated | activated | versioned | cancelled` rows, with actor and
+    before/after terms for financial changes;
+  - included in the audit query (FIN-4.7).
+- **Tests:** unit + I. **Rollback:** revert.
+
+### FIN-AG.13 · FE · Out-of-range dates are never shown as BS 2000/01/01
+- **Finding:** AG-10. **Depends on:** none.
+- **Files:** `packages/date-utils/src/converter.ts` (`adToBS` returns `null` out of range; callers handle
+  it); `apps/finance/src/utils/format-date.ts`.
+- **Change:** AD date + "outside the supported calendar range" marker. Applies to every finance date.
+- **Acceptance:** T27.
+- **Tests:** vitest table. **Rollback:** revert.
+
+### FIN-AG.14 · FE · Defined "Students covered" and version rows in the list
+- **Finding:** AG-11. **Depends on:** none (uses the dashboard `agreementCoverage`).
+- **Change:**
+  - KPI "Students on active agreements" from the server;
+  - superseded rows behind "Show history".
+- **Acceptance:** T28. **Tests:** vitest. **Rollback:** revert.
+
+### FIN-AG.15 · BE · Agreement detail: resolved students and related invoices
+- **Finding:** AG-12. **Depends on:** FIN-AG.10.
+- **Change:**
+  - `GET …/agreements/:id` adds `students[]` (name, number, grade, `atSchool`), resolved through the student
+    directory at read time, with unresolved ids marked as unresolved;
+  - `GET …/invoices?agreementChainId=` filter;
+  - list `search` also matches payer and title.
+- **Tests:** unit + C. **Rollback:** revert.
+
+### FIN-AG.16 · FE · Agreement detail redesign
+- **Finding:** AG-12. **Depends on:** FIN-AG.15 (and FIN-AG.9 for terms and approver).
+- **Change:** UX review §3.1, including an amend action that creates a version.
+- **Tests:** vitest + Playwright mocked (T29). **Rollback:** revert.
+
+### FIN-AG.17 · BE · Applicability date is the school's day
+- **Finding:** AG-13. **Decision:** AG-D1 (whether the billing period should drive applicability).
+  **Depends on:** none.
+- **Change:**
+  - D = `issuedDate`, or the school-local today (FIN-3.16 util), on `generate` and the bulk worker;
+  - the preview explains when an agreement starts after D.
+- **Tests:** unit with fake timers; T18. **Rollback:** revert.
+
+### FIN-AG.18 · BE · Agreements billing integration suite
+- **Finding:** all; the brief's "a mocked unit test alone is insufficient". **Depends on:** none (lands first;
+  failing rows as `it.failing`).
+- **Files:** `server/application/test/integration/finance-agreements-billing.integration.spec.ts`.
+- **Change:** matrix T01–T34 on DynamoDB Local, with `assertBooks()` after every money step. Run by the
+  finance-tests CI job (FIN-0.5).
+- **Rollback:** none (test only).
+
+## Sprint AG execution plan (owner decisions 2026-11-15)
+
+### Decisions recorded
+| ID | Decision | Status |
+|---|---|---|
+| AG-D6 | Activating an agreement, and every financial re-version, is **TenantAdmin only**. New `ConcessionAction` `agreement_activate`, enforced server-side. The rule is documented in ADR-AG-3 as deliberately strict and **open to revisiting** (the policy review's Principal-or-TenantAdmin option is the recorded alternative). Draft create/edit stays at `billing:manage`; cancel needs `billing:manage` plus a reason | Owner decision |
+| AG-D9 | Read-only pilot checks are authorised, and done (Deployer Part B, 2026-11-15) | Closed |
+| AG-D11 | No external accountant for now; best engineering judgement. V1 **refuses activating an agreement that covers a fee type whose school fee structure carries a non-zero tax rate**. Education fees are treated as untaxed (VAT Schedule 1, secondary sources). So the 0% outcome stands only where it is already true, and nothing is silently stripped of tax. Agreement lines keep 0% | Owner decision (best judgement) |
+| AG-D3, D4, D5 | Adopted as the policy review recommends: no catalog re-billing while an agreement invoice covers the fee and period; no override once the term is priced, and every override carries a typed reason; a `termsVersion` and terms hash are pinned on invoices | Engineering decision |
+| AG-D2, D7, D8 | Adopted as the policy review modifies them: every agreement line carries its fee type, and a multi-fee fixed total needs an operator split; the summary is visible to finance staff with `billing:view`, full terms at `billing:manage`; hard date rules (BS-convertible, from < to, ≤ 400 days, not already ended), with ±2 years a warning only | Engineering decision |
+| AG-D1, D10 | **Pending the pilot questionnaire** (Appendix A of the policy review). Interim: bill once per agreement window, and one active agreement per student. Neither interim choice can double-bill | Pending school |
+
+### Waves
+Each wave runs: **local gates → Deployer full gate → internal-dev deploy and smoke → owner go → prod (same stack, same tree) → post-deploy checks.**
+
+**Wave 1: stop new damage and make the data visible**
+- AG.18 integration-suite skeleton. Lands first; known-bad rows are `it.failing`.
+- AG.1: the backend refuses implausible dates (the D8 rules).
+- AG.2: BS date input in the wizard.
+- AG.13: no silent BS 2000/01/01 anywhere.
+- AG.0: the interim override restriction.
+- AG.3: the read-only data report and reconcile check.
+
+**Wave 1b: pilot data correction (FIN-AG.4, owner-run, after Wave 1 is live)**
+1. AG.3 report on the pilot, read-only, as a snapshot.
+2. For each of the six active mis-dated agreements: cancel with reason "dates entered in BS". Recreate with AD dates converted by `bsToGregorian` from the stored BS values. The recreated agreement is activated by the **TenantAdmin**.
+3. The one agreement already billed at catalog (one invoice, three covered lines): the school decides whether to cancel and re-bill if unpaid, or to apply a charge adjustment. The runbook records the decision.
+4. AG.3 report and `reconcile()` again. Target: 0 out-of-range active agreements, and every `CATALOG_LINE_UNDER_AGREEMENT` signed off.
+
+Until step 2 is done, the school should not generate invoices for the covered students.
+
+**Wave 2: billing correctness**
+- AG.5: drop already-priced fees instead of refusing; closes #753.
+- AG.6: override cannot double-bill, and needs a reason.
+- AG.7: drafts are in the conflict check.
+- AG.8: duplicate guards see agreement-priced fees.
+- AG.9: `termsVersion`, terms hash and approver recorded on invoices.
+- TenantAdmin-only activation (D6).
+- Taxed-fee-type refusal (D11).
+- AG.17: applicability uses the school's day.
+- AG.18 must be fully green, with no `it.failing`.
+
+**Wave 3: visibility and UX**
+- AG.10: student agreement summary endpoint.
+- AG.11: agreement card on the Student Account, with "billed / not yet billed" and no effect on the balance.
+- AG.14: defined counts (active-only "Students covered").
+- AG.15 / AG.16: detail page with resolved names, links and related invoices.
+- AG.12: durable lifecycle audit rows.
+
+**After the school's answers:** AG-D1 instalments and AG-D10 multiple agreements, only if needed.
+
+### Verification per wave
+| Layer | What runs |
+|---|---|
+| Unit | Resolver, planner, date rules, approver guard and tax guard, with table tests |
+| Integration (DynamoDB Local) | `finance-agreements-billing.integration.spec.ts`: matrix T01–T34. `assertBooks()` after every money step. Every generation path (single, preview, bulk preview, bulk worker, enrollment) gives the same result |
+| API / contract | `lint:routes`, `openapi:check` for any new route. Shared-types schemas for the summary, `termsVersion` and the date errors. 400/409 codes are asserted |
+| Security | Parent, Student and Staff cannot read terms. A non-TenantAdmin activation gets 403. Cross-school student references get 400. Cursor and id tampering get 400 |
+| Frontend | Vitest + MSW for the wizard BS input, the 409 dialog, the account card and the detail page. A Playwright spec covers create → activate → preview → issue → account card, mocked |
+| Internal-dev smoke (Deployer) | Scripted rerun of Part A: a BS-typed date is refused; with correct dates the preview is agreement-priced; issue one invoice; the account card shows "billed"; the AG.3 report is clean; `reconcile()` = 0. Cleanup cancels the test agreement |
+| Pilot | Read-only only: the AG.3 report before and after Wave 1b. Signed-in UI check that each repaired agreement shows correct AD and BS dates and that the account card appears (Wave 3) |
+| Gate | The FIN-10.5 checklist risk row "AG-01–AG-06" closes when Waves 1–3 are verified and AG.4 is signed off |
+
+## Gate impact (FIN-10.5)
+
+Agreements are on (`BILLING_AGREEMENTS_ENABLED = "true"`) and in pilot use, so the go-live checklist gains a
+§1 risk row: **"AG-01–AG-06 agreement pricing and visibility"**.
+
+**Before production approval, one of these must hold:**
+1. **AG.0–AG.9, AG.10–AG.11 and AG.18 are deployed and verified**, AG.4 is signed off for the pilot, and
+   the FIN-AG.3 report is clean; **or**
+2. **feature restriction:** with owner sign-off, agreements are declared unsupported for go-live. The pilot's
+   agreements are cancelled with the school and covered students are billed by the fee structure with manual
+   concessions. Nothing new is activated.
+
+   Turning `BILLING_AGREEMENTS_ENABLED` off alone is **not** sufficient. It stops agreement pricing but
+   leaves agreement-priced invoices and the school's expectation in place.
+
+Also:
+- The checklist's §4.2 (`it.failing`) counts the agreement `it.failing` cases until FIN-AG.5–AG.8 land.
+- Can follow go-live: AG.12–AG.17.
+
+**Cross-module dependencies:**
+- Platform Core: payer/guardian identity (ADR-AG-4; nothing scheduled).
+- Academics: the student directory for name resolution (already used by #892 search).
+
+**Owner decisions needed:** AG-D1 … AG-D10 ([billing rules §7](FINANCE_AGREEMENTS_BILLING_RULES.md#7-open-policy-decisions-owner)).
+
+**Pending policy review:** AG-D1 … AG-D11 are reviewed in
+[FINANCE_AGREEMENTS_POLICY_DECISION_REVIEW.md](FINANCE_AGREEMENTS_POLICY_DECISION_REVIEW.md) (proposed, not
+approved). The tickets above are unchanged until the owner decides.
+
+---
+
 # Later (roadmap, not scheduled)
 
 | Item | Note |
