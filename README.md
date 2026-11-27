@@ -1,7 +1,14 @@
 # EdForge
 
+[![PR Gates](https://github.com/shoaibrain/edforge/actions/workflows/pr-gates.yml/badge.svg?branch=main)](https://github.com/shoaibrain/edforge/actions/workflows/pr-gates.yml)
+[![Secret Scan](https://github.com/shoaibrain/edforge/actions/workflows/secret-scan.yml/badge.svg?branch=main)](https://github.com/shoaibrain/edforge/actions/workflows/secret-scan.yml)
+[![Daily Prod Health](https://github.com/shoaibrain/edforge/actions/workflows/ops-monitor.yml/badge.svg?branch=main)](https://github.com/shoaibrain/edforge/actions/workflows/ops-monitor.yml)
+[![Prod Deploy](https://github.com/shoaibrain/edforge/actions/workflows/deploy-prod.yml/badge.svg)](https://github.com/shoaibrain/edforge/actions/workflows/deploy-prod.yml)
+
 > A multi-tenant Education Management Information System (EMIS) for K–12 schools.
 > Cloud-native, [Ed-Fi v6](https://www.ed-fi.org/) aligned, open source.
+>
+> **Operations:** [Deployments](https://github.com/shoaibrain/edforge/deployments/production-deploy) · [Releases](https://github.com/shoaibrain/edforge/releases) · [Sanitized Deploy History](docs/deploys/INDEX.md)
 
 EdForge is the operating system for a school: enrolment, attendance, academics,
 exams, results, finance, and the regional reporting that ties a school back to
