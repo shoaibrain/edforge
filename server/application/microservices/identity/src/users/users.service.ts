@@ -471,8 +471,14 @@ export class UsersService {
     }
 
     if (updateUserDto.status) {
+      // #1544: enabling an account that never signed in restores the
+      // invitation, not `active`, or Resend is refused and the invite lapses.
+      const status = updateUserDto.status === 'active' && !user.lastLoginAt
+        && (await this.cognitoState(user)).userStatus !== 'CONFIRMED'
+        ? 'pending'
+        : updateUserDto.status;
       updates.push('#status = :status');
-      values[':status'] = updateUserDto.status;
+      values[':status'] = status;
       names['#status'] = 'status';
 
       // Sync with Cognito
@@ -855,7 +861,7 @@ export class UsersService {
     }
 
     if (updatePreferencesDto.language) {
-      updates.push('language = :language');
+      updates.push('#language = :language');
       values[':language'] = updatePreferencesDto.language;
     }
 
@@ -953,6 +959,9 @@ export class UsersService {
     const names: Record<string, string> = { '#version': 'version' };
     if (updatePreferencesDto.timezone) {
       names['#timezone'] = 'timezone';
+    }
+    if (updatePreferencesDto.language) {
+      names['#language'] = 'language';
     }
 
     const updatedPrefs = await this.dynamoDBClient.updateItem<UserPreferences>(

@@ -9,12 +9,13 @@
  * Grade entity's AssignmentGrade array (bridge pattern).
  */
 
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { v4 as uuidv4 } from 'uuid';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
-import { DataScopeService } from '../common/services/data-scope.service';
+import { DataScope, DataScopeService } from '../common/services/data-scope.service';
+import { SectionEnrollment, sectionEnrollmentKey } from '../common/entities/section-enrollment.entity';
 import { StandardAlignmentService } from '../standards/standard-alignment.service';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { scheduleChange, scheduledPublishItem } from './scheduled-publish';
@@ -505,6 +506,10 @@ export class ClassworkService {
   ): Promise<SectionClassworkResponseDto> {
     this.logger.debug(`getSectionClasswork: entry, sectionId=${sectionId}, schoolId=${schoolId}`);
     const client = await this.getClient(context);
+    const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
+    if (!(await this.sectionReadable(client, context.tenantId, scope, schoolId, sectionId))) {
+      throw new ForbiddenException({ code: 'SECTION_OUT_OF_SCOPE', message: 'You do not have access to this classroom' });
+    }
 
     const [items, topics] = await Promise.all([
       this.queryItems(client, context.tenantId, schoolId, sectionId),
@@ -523,6 +528,20 @@ export class ClassworkService {
       .sort((a, b) => a.sortOrder - b.sortOrder);
 
     return { sectionId, topics: sortedTopics, items: sortedItems };
+  }
+
+  /** A parent or student reads a classroom one of their students is actively enrolled in. */
+  private async sectionReadable(
+    client: DynamoDBDocumentClient,
+    tenantId: string,
+    scope: DataScope,
+    schoolId: string,
+    sectionId: string,
+  ): Promise<boolean> {
+    if (scope.type !== 'student') return this.dataScope.isSectionInScope(scope, sectionId);
+    const enrollments = await Promise.all((scope.studentIds ?? []).map((studentId) =>
+      this.dynamoDb.getItem<SectionEnrollment>(client, tenantId, sectionEnrollmentKey(schoolId, sectionId, studentId))));
+    return enrollments.some((e) => e?.isActive === true);
   }
 
   // ============================================================================

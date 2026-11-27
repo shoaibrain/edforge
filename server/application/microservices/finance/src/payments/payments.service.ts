@@ -1,3 +1,4 @@
+import { csvCell } from '@aibrains/shared-types';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
@@ -45,7 +46,7 @@ import { InvoiceEntity } from '../common/entities/invoice.entity';
 import { BillingAccountEntity } from '../common/entities/billing-account.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import { paymentEntityToDto } from '../common/mappers/payment.mapper';
-import { clampLimit, QUERY_PAGE_SIZE, searchTerm } from '@app/common-utils';
+import { clampLimit, QUERY_PAGE_SIZE, searchTerm, localIsoDate } from '@app/common-utils';
 import { queryGSIMatches } from '../common/services/query-gsi-matches';
 import {
   compareWalkKeys, decodeWalk, matchStudents, numberSearch, resumeAt, searchableStudents, SEARCH_STUDENTS_PER_REQUEST,
@@ -74,7 +75,6 @@ import { resolvePaymentTargets, targetSummary, type PaymentTargetLoaders } from 
 import { addOpeningSettlement } from './opening-settlement';
 import { gatewayDisplayName } from './gateway-display';
 import { requestHash } from '../common/utils/request-hash';
-import { localIsoDate } from '../common/utils/local-date.util';
 import { addMoney, cmpMoney, subMoney, sumMoney } from '../common/utils/money';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
@@ -3873,7 +3873,6 @@ export class PaymentsService {
     let lastKey: Record<string, any> | undefined;
     let totalRows = 0;
     const MAX_ROWS = 10000;
-    const escapeCsv = (s: string) => `"${(s || '').replace(/"/g, '""')}"`;
 
     do {
       const result = await this.dynamoDBClient.queryGSI<PaymentEntity>(
@@ -3896,7 +3895,7 @@ export class PaymentsService {
         const t = targets[i];
         const studentCell = t ? targetSummary(t).studentName ?? '' : '';
         const invoiceCell = t ? csvTargetCell(t) : csvUnresolvedCell(entity);
-        yield `${escapeCsv(entity.receiptNumber || entity.paymentId.slice(0, 8))},${escapeCsv(studentCell)},${escapeCsv(invoiceCell)},${entity.amount},${escapeCsv(entity.gateway)},${escapeCsv(entity.status)},${escapeCsv(entity.paidAt || '')},${escapeCsv(entity.createdAt)}\n`;
+        yield `${csvCell(entity.receiptNumber || entity.paymentId.slice(0, 8))},${csvCell(studentCell)},${csvCell(invoiceCell)},${entity.amount},${csvCell(entity.gateway)},${csvCell(entity.status)},${csvCell(entity.paidAt || '')},${csvCell(entity.createdAt)}\n`;
         totalRows++;
       }
 

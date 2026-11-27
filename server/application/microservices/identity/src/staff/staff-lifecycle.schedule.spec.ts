@@ -89,3 +89,41 @@ describe('future-dated staff transitions (CORE-6.B06)', () => {
     });
   });
 });
+
+describe('staff "today" is the school\'s day (#1545)', () => {
+  beforeEach(() => { for (const l of ['log', 'warn', 'error'] as const) jest.spyOn(Logger.prototype, l).mockImplementation(() => {}); });
+  afterEach(() => jest.restoreAllMocks());
+
+  /** 00:30 on 1 December in Kathmandu (UTC+05:45); the UTC day is still 30 November. */
+  const KATHMANDU_0030 = new Date('2026-11-30T18:45:00Z');
+  const inKathmandu = () => {
+    const s = setup();
+    s.table.rows.set(`${T}|SETTINGS#WORKSPACE`, { tenantId: T, entityKey: 'SETTINGS#WORKSPACE', regional: { defaultTimezone: 'Asia/Kathmandu' } });
+    return s;
+  };
+
+  it('a change dated the school\'s today, at 00:30 Kathmandu, applies now instead of being scheduled', async () => {
+    const { svc, staff, scheduled } = inKathmandu();
+    await expect(svc.execute(STAFF, dto('terminated', '2026-12-01'), admin, KATHMANDU_0030)).resolves.toMatchObject({ outcome: 'applied', plan: { scheduled: false } });
+    expect(staff()).toMatchObject({ employmentStatus: 'terminated', terminationDate: '2026-12-01' });
+    expect(scheduled()).toBeUndefined();
+  });
+
+  it('the dry-run plan agrees', async () => {
+    const { svc } = inKathmandu();
+    await expect(svc.plan(STAFF, dto('terminated', '2026-12-01'), admin, KATHMANDU_0030)).resolves.toMatchObject({ scheduled: false });
+  });
+
+  it('a change dated tomorrow is due at the start of that day in Kathmandu, and runs then', async () => {
+    const { svc, handlers, staff, scheduled, table } = inKathmandu();
+    await expect(svc.execute(STAFF, dto('terminated', '2026-12-02'), admin, KATHMANDU_0030)).resolves.toMatchObject({ outcome: 'scheduled' });
+    expect(scheduled()).toMatchObject({ nextAttemptAt: '2026-12-01T18:15:00.000Z', gsi15sk: '2026-12-01T18:15:00.000Z' });
+    await new IdentityOutbox(table as never).deliver(scheduled()! as never, handlers(() => new Date('2026-12-01T18:20:00Z')));
+    expect(staff()).toMatchObject({ employmentStatus: 'terminated', terminationDate: '2026-12-02' });
+  });
+
+  it('with no tenant timezone, today stays the UTC day', async () => {
+    const { svc } = setup();
+    await expect(svc.execute(STAFF, dto('terminated', '2026-12-01'), admin, KATHMANDU_0030)).resolves.toMatchObject({ outcome: 'scheduled' });
+  });
+});

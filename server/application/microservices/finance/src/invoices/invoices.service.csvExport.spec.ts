@@ -42,3 +42,15 @@ describe('InvoicesService.streamInvoicesCsvRows — credits', () => {
     for (const [total, credit, paid, due] of [money(credited), money(plain)]) expect(total - credit - paid).toBe(due);
   });
 });
+
+describe('InvoicesService.streamInvoicesCsvRows — formula guard (#1549)', () => {
+  it('a student name a spreadsheet would run is written as text', async () => {
+    const [, line] = await rows([invoice({ studentName: '=HYPERLINK("http://x.test","click")' })]);
+    expect(line).toContain(`,"'=HYPERLINK(""http://x.test"",""click"")",`);
+  });
+
+  it('amounts stay numbers, including a negative one', async () => {
+    const [, line] = await rows([invoice({ amountDue: -250 })]);
+    expect(line.split(',')[5]).toBe('-250');
+  });
+});

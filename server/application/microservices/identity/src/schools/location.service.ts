@@ -146,6 +146,7 @@ export class LocationService {
 
     const updates: string[] = [];
     const values: Record<string, any> = {};
+    const names: Record<string, string> = {};
 
     if (updateDto.roomNumber) {
       updates.push('roomNumber = :roomNumber');
@@ -160,8 +161,9 @@ export class LocationService {
       values[':floorNumber'] = updateDto.floorNumber;
     }
     if (updateDto.capacity !== undefined) {
-      updates.push('capacity = :capacity');
+      updates.push('#capacity = :capacity');
       values[':capacity'] = updateDto.capacity;
+      names['#capacity'] = 'capacity';
     }
     if (updateDto.locationType) {
       updates.push('locationType = :locationType');
@@ -171,7 +173,6 @@ export class LocationService {
       updates.push('isActive = :isActive');
       values[':isActive'] = updateDto.isActive;
     }
-    const names: Record<string, string> = {};
 
     if (updateDto.description !== undefined) {
       updates.push('#desc = :description');

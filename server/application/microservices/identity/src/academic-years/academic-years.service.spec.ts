@@ -106,6 +106,26 @@ describe('AcademicYearsService', () => {
     jest.clearAllMocks();
   });
 
+  describe('listGradingPeriods — removed periods are hidden (#1547)', () => {
+    const term = (termId: string, sequence: number, isActive?: boolean) => ({
+      tenantId: 'tenant-1', entityType: 'TERM', schoolId: 'school-1', yearId: 'y1', termId, name: termId, sequence,
+      startDate: '2026-04-15', endDate: '2026-07-15', ...(isActive !== undefined && { isActive }),
+    });
+    beforeEach(() => mockDynamoDBClient.query.mockResolvedValue({
+      items: [term('second', 2, false), term('first', 1, true), term('third', 3)], hasMore: false,
+    }));
+
+    it('omits a period stored with isActive false, and keeps one with no flag', async () => {
+      const { items } = await service.listGradingPeriods('school-1', 'y1', mockContext);
+      expect(items.map((p) => p.termId)).toEqual(['first', 'third']);
+    });
+
+    it('includeInactive returns every period, in sequence', async () => {
+      const { items } = await service.listGradingPeriods('school-1', 'y1', mockContext, true);
+      expect(items.map((p) => p.termId)).toEqual(['first', 'second', 'third']);
+    });
+  });
+
   // ===========================================================
   // calendarType inherits the school config (PABSON/NPL → annual), not US 'semester'
   // ===========================================================

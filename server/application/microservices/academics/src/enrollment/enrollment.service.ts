@@ -44,6 +44,7 @@ import {
   RE_ENROLLABLE_STUDENT_STATUSES,
   EnrollmentResponseDto,
   EnrollmentSummaryDto,
+  csvCell,
 } from '@aibrains/shared-types';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type { AcademicYearResponse } from '../common/services/identity-client.service';
@@ -888,8 +889,13 @@ export class EnrollmentService {
       false  // Sort descending
     );
 
-    this.logger.debug(`getStudentEnrollmentHistory: returning ${result.items.length} enrollment records`);
-    return result.items.map(e => this.toEnrollmentResponse(e));
+    // #767: a school-scoped caller sees only the named school's enrollments;
+    // a TenantAdmin keeps the student's whole history.
+    const items = schoolId && context.role !== 'TenantAdmin'
+      ? result.items.filter(e => e.schoolId === schoolId)
+      : result.items;
+    this.logger.debug(`getStudentEnrollmentHistory: returning ${items.length} of ${result.items.length} enrollment records`);
+    return items.map(e => this.toEnrollmentResponse(e));
   }
 
   /**
@@ -1678,16 +1684,8 @@ export class EnrollmentService {
       'primarySchool', 'fullTimeEquivalency', 'repeatGradeIndicator', 'notes',
     ];
 
-    const escapeCSV = (val: unknown): string => {
-      if (val == null) return '';
-      const str = String(val);
-      return str.includes(',') || str.includes('"') || str.includes('\n')
-        ? `"${str.replace(/"/g, '""')}"`
-        : str;
-    };
-
     const rows = result.items.map((e) =>
-      headers.map((h) => escapeCSV((e as any)[h])).join(',')
+      headers.map((h) => csvCell((e as any)[h])).join(',')
     );
 
     return [headers.join(','), ...rows].join('\n');

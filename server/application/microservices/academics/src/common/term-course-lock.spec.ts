@@ -13,6 +13,7 @@ import { GradesService } from '../grades/grades.service';
 import { SectionsService } from '../sections/sections.service';
 import { CourseOfferingService } from '../courses/course-offering.service';
 import { EntityKeyBuilder, type RequestContext } from './entities/base.entity';
+import { sectionEnrollmentKey } from './entities/section-enrollment.entity';
 
 const TENANT = 'tenant-1';
 const SCHOOL = 'school-1';
@@ -34,6 +35,10 @@ class Table {
     [`SECTION#${SCHOOL}#${CLOSED_SECTION}`]: section(CLOSED_SECTION, { termId: 'term-1', status: 'closed', endDate: '2026-11-10' }),
     [`COURSE#${SCHOOL}#archived`]: { courseId: 'archived', schoolId: SCHOOL, courseName: 'Old', courseCode: 'OLD', isActive: true, archived: true },
     [`COURSE#${SCHOOL}#live`]: { courseId: 'live', schoolId: SCHOOL, courseName: 'New', courseCode: 'NEW', isActive: true },
+    ...Object.fromEntries([TERM_SECTION, YEAR_SECTION, CLOSED_SECTION].map((sectionId) => [
+      sectionEnrollmentKey(SCHOOL, sectionId, 'student-1'),
+      { tenantId: TENANT, sectionId, schoolId: SCHOOL, studentId: 'student-1', isActive: true },
+    ])),
   };
   gradeQueries: Array<{ sk: string; values: Record<string, unknown> }> = [];
   async getClient() { return {}; }
@@ -177,6 +182,9 @@ describe('write lock part 2 (ACAD-4.B07)', () => {
     setFlags({ acadTermCourseLock: 'enforce' });
     const s = services();
     s.table.finalized.clear();
+    for (const studentId of ['a', 'b', 'c']) {
+      s.table.rows[sectionEnrollmentKey(SCHOOL, TERM_SECTION, studentId)] = { sectionId: TERM_SECTION, studentId, isActive: true };
+    }
     await s.grades.recordBulkGrades({
       ...mark, sectionId: TERM_SECTION, assignment: { assignmentName: 'Quiz', assignmentType: 'quiz', possiblePoints: 10 },
       grades: [{ studentId: 'a', earnedPoints: 1 }, { studentId: 'b', earnedPoints: 2 }, { studentId: 'c', earnedPoints: 3 }],

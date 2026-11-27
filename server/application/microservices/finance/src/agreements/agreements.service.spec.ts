@@ -13,8 +13,8 @@
  *   - lazy-expiry presentation (display-only status flip, no write)
  */
 
+import { localIsoDate } from '@app/common-utils';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { localIsoDate } from '../common/utils/local-date.util';
 import {
   AGREEMENT_TRANSITIONS,
   AgreementsService,
