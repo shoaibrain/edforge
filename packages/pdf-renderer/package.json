@@ -44,7 +44,7 @@
     "clean": "rimraf dist fonts",
     "typecheck": "tsc --noEmit",
     "test": "jest --config jest.config.cjs",
-    "prepare": "tsc && node scripts/copy-fonts.js",
+    "prepare": "node -e \"const fs=require('fs'),cp=require('child_process'); if(fs.existsSync('../shared-types/dist/index.js')) cp.execSync('npm run build',{stdio:'inherit'})\"",
     "prepublishOnly": "npm run clean && npm run build"
   },
   "dependencies": {

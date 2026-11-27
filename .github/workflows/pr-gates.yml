@@ -68,7 +68,7 @@ jobs:
           ABAC="$(match '^(server/application/(microservices|libs)/|packages/shared-types/|package(-lock)?\.json)')"
           FINANCE="$(match '^(server/application/microservices/finance/|server/lib/finance-reconciliation/|packages/shared-types/|scripts/operations/finance-|package(-lock)?\.json)')"
           PDF="$(match '^(packages/(pdf-renderer|shared-types)/|package(-lock)?\.json)')"
-          ESLINT="$(match '^(server/|packages/|eslint\.config\.mjs|package(-lock)?\.json)')"
+          ESLINT="$(match '^(server/|packages/|eslint\.config\.mjs|package(-lock)?\.json|\.github/workflows/pr-gates\.yml)')"
           AUTH_PY="$(match '^(server/lib/shared-infra/layers)')"
           ENV_SC="$(match '^(scripts/(env|operations/aws-monitor-check))')"
 
