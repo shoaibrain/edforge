@@ -1,5 +1,6 @@
 import { ForbiddenException } from '@nestjs/common';
-import { SchoolLeaveController, schoolLeaveQuerySchema } from './leave.controller';
+import { ZodValidationPipe } from 'nestjs-zod';
+import { SchoolLeaveController, SchoolLeaveQueryDtoZ, schoolLeaveQuerySchema } from './leave.controller';
 
 const tenant = { userId: 'u', tenantId: 't', email: 'e', globalRole: 'User', username: 'e' } as any;
 const req = { headers: { authorization: 'Bearer jwt' } } as any;
@@ -42,5 +43,12 @@ describe('schoolLeaveQuerySchema', () => {
     [{ ...range, status: 'maybe' }],
   ])('rejects %j', (q) => {
     expect(schoolLeaveQuerySchema.safeParse(q).success).toBe(false);
+  });
+
+  it('is enforced on the query by the global pipe, so the controller takes it as parsed', () => {
+    const pipe = new ZodValidationPipe();
+    const meta = { type: 'query' as const, metatype: SchoolLeaveQueryDtoZ };
+    expect(pipe.transform(range, meta)).toEqual(range);
+    expect(() => pipe.transform({ from: '2026-12-15', to: '2026-11-16' }, meta)).toThrow();
   });
 });

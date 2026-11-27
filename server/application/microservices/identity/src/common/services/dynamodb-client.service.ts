@@ -338,12 +338,13 @@ export class DynamoDBClientService {
     indexName: string,
     pkValue: string,
     skValue?: string,
-    skOperator: 'eq' | 'begins_with' = 'eq',
+    skOperator: 'eq' | 'begins_with' | 'lte' = 'eq',
     filterExpression?: string,
     expressionAttributeValues?: Record<string, any>,
     expressionAttributeNames?: Record<string, string>,
     limit?: number,
-    exclusiveStartKey?: Record<string, any>
+    exclusiveStartKey?: Record<string, any>,
+    options?: { scanIndexForward?: boolean },
   ): Promise<PaginatedResult<T>> {
     const lowerIndex = indexName.toLowerCase();
     const pkName = `${lowerIndex}pk`;
@@ -355,6 +356,8 @@ export class DynamoDBClientService {
     if (skValue) {
       if (skOperator === 'begins_with') {
         keyConditionExpression += ` AND begins_with(${skName}, :skValue)`;
+      } else if (skOperator === 'lte') {
+        keyConditionExpression += ` AND ${skName} <= :skValue`;
       } else {
         keyConditionExpression += ` AND ${skName} = :skValue`;
       }
@@ -375,6 +378,7 @@ export class DynamoDBClientService {
         ExpressionAttributeNames: expressionAttributeNames,
         Limit: limit,
         ExclusiveStartKey: exclusiveStartKey,
+        ScanIndexForward: options?.scanIndexForward,
       })),
       undefined,
       exclusiveStartKey,

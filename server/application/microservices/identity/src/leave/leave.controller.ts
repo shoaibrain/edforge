@@ -210,7 +210,6 @@ export class SchoolLeaveController {
     if (context.globalRole !== 'TenantAdmin' && !(await this.scope.leadSchools(context)).has(schoolId)) {
       throw new ForbiddenException('Only an admin or the school\'s principal or vice principal can read its leave');
     }
-    const q = schoolLeaveQuerySchema.parse(query);
-    return this.leaveService.listSchoolLeave(schoolId, { from: q.from as string, to: q.to as string, status: q.status }, context);
+    return this.leaveService.listSchoolLeave(schoolId, { from: query.from as string, to: query.to as string, status: query.status }, context);
   }
 }

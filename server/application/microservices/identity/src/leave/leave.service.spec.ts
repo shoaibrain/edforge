@@ -149,8 +149,9 @@ describe('LeaveService.listSchoolLeave', () => {
     );
     const r = await build(queryGSI).listSchoolLeave('sch', { from: '2026-11-16', to: '2026-12-15' }, ctx);
 
-    const [, index, pk, sk, op, filter, values, names] = queryGSI.mock.calls[0];
-    expect([index, pk, sk, op]).toEqual(['GSI1', 'SCHOOL#sch', 'LEAVE#', 'begins_with']);
+    const [, index, pk, sk, op, filter, values, names, , , options] = queryGSI.mock.calls[0];
+    expect([index, pk, sk, op]).toEqual(['GSI1', 'SCHOOL#sch', 'LEAVE#2026-12-15~', 'lte']);
+    expect(options).toEqual({ scanIndexForward: false });
     expect(filter).toBe('entityType = :entityType AND startDate <= :to AND endDate >= :from');
     expect(values).toEqual({ ':entityType': 'LEAVE', ':from': '2026-11-16', ':to': '2026-12-15' });
     expect(names).toBeUndefined();
@@ -170,6 +171,21 @@ describe('LeaveService.listSchoolLeave', () => {
     expect(queryGSI.mock.calls[0][7]).toEqual({ '#status': 'status' });
     expect(queryGSI.mock.calls[1][9]).toEqual({ gsi1pk: 'SCHOOL#sch', gsi1sk: 'LEAVE#x' });
     expect(r.items).toHaveLength(2);
+  });
+
+  it('reads newest first, so the current range survives more than ten pages of older rows', async () => {
+    const queryGSI = jest
+      .fn()
+      .mockResolvedValueOnce(page([
+        { leaveId: 'late', staffName: 'Bikash', startDate: '2026-12-09', endDate: '2026-12-10' },
+        { leaveId: 'early', staffName: 'Anita', startDate: '2026-11-16', endDate: '2026-11-18' },
+      ], { k: 'p1' }))
+      .mockResolvedValue(page([], { k: 'older' }));
+    const r = await build(queryGSI).listSchoolLeave('sch', { from: '2026-11-16', to: '2026-12-15' }, ctx);
+
+    expect(queryGSI).toHaveBeenCalledTimes(10);
+    expect(r.truncated).toBe(true);
+    expect(r.items.map((l) => l.leaveId)).toEqual(['early', 'late']);
   });
 
   it('drops rows of another tenant and reports a truncated read at the page cap', async () => {

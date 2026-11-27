@@ -196,7 +196,9 @@ export class LeaveService {
    * Every leave row whose staff member's primary school is `schoolId` and
    * whose dates overlap `from`..`to`, oldest start first. One GSI1 partition
    * (SCHOOL#id, LEAVE#startDate) holds them, so a month is one or two pages,
-   * not a call per person. `truncated` says the page cap was hit.
+   * not a call per person. The partition is read newest start first from
+   * `to`, so when the page cap hits (`truncated`) it is the oldest rows that
+   * are missing, not the requested range.
    */
   async listSchoolLeave(
     schoolId: string,
@@ -218,13 +220,14 @@ export class LeaveService {
         client,
         'GSI1',
         LeaveKeyBuilder.schoolLookup(schoolId),
-        'LEAVE#',
-        'begins_with',
+        `${LeaveKeyBuilder.dateSort(range.to)}~`,
+        'lte',
         filter,
         values,
         range.status ? { '#status': 'status' } : undefined,
         500,
         cursor,
+        { scanIndexForward: false },
       );
       items.push(...page.items.filter((l) => l.tenantId === context.tenantId));
       cursor = page.lastEvaluatedKey ? JSON.parse(Buffer.from(page.lastEvaluatedKey, 'base64').toString('utf8')) : undefined;
