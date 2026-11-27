@@ -11,38 +11,57 @@ set -euo pipefail
 #   3. Lambda SQS EventSourceMappings (catches disabled triggers like #1522!).
 #   4. CloudWatch Alarms state & budget count (cap = 10 per alarm-budget.ts).
 #   5. SQS queue approximate message & DLQ counts.
-#   6. Month-to-date AWS Cost Explorer spend summary (DR-007).
+#   6. Month-to-date AWS Cost Explorer spend summary (DR-007; portable macOS + Linux).
+#   7. Optional (--dlq-logs): Redacted CloudWatch Logs Insights summary for
+#      /aws/lambda/edforge-analytics-aggregator (24h & 14d; msg + detailType only, zero PII).
 #
 # Usage:
-#   bash scripts/operations/aws-monitor-check.sh [--profile <monitor-profile>] [--region <region>]
+#   bash scripts/operations/aws-monitor-check.sh [--profile <monitor-profile>] [--region <region>] [--dlq-logs]
 #   bash scripts/operations/aws-monitor-check.sh --self-test
 
 AWS_PROFILE_ARG=""
 AWS_REGION_ARG=""
+RUN_DLQ_LOGS="false"
 RUN_SELF_TEST="false"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --profile) AWS_PROFILE_ARG="${2:-}"; shift 2 ;;
     --region) AWS_REGION_ARG="${2:-}"; shift 2 ;;
+    --dlq-logs) RUN_DLQ_LOGS="true"; shift ;;
     --self-test) RUN_SELF_TEST="true"; shift ;;
     -h|--help)
-      echo "Usage: aws-monitor-check.sh [--profile <monitor-profile>] [--region <region>] [--self-test]"
+      echo "Usage: aws-monitor-check.sh [--profile <monitor-profile>] [--region <region>] [--dlq-logs] [--self-test]"
       exit 0
       ;;
     *) echo "Unknown arg: $1" >&2; exit 2 ;;
   esac
 done
 
+compute_mtd_window() {
+  python3 -c '
+from datetime import datetime, timedelta, timezone
+now = datetime.now(timezone.utc)
+start = now.replace(day=1).strftime("%Y-%m-%d")
+end = (now + timedelta(days=1)).strftime("%Y-%m-%d")
+print(start, end)
+'
+}
+
 if [[ "$RUN_SELF_TEST" == "true" ]]; then
   command -v aws >/dev/null 2>&1 || { echo "FAIL: aws CLI missing" >&2; exit 1; }
   command -v jq >/dev/null 2>&1 || { echo "FAIL: jq missing" >&2; exit 1; }
+  command -v python3 >/dev/null 2>&1 || { echo "FAIL: python3 missing" >&2; exit 1; }
+  # Verify portable date helper works identically on macOS BSD and GNU Linux
+  read -r TEST_START TEST_END < <(compute_mtd_window)
+  [[ "$TEST_START" =~ ^[0-9]{4}-[0-9]{2}-01$ ]] || { echo "FAIL: invalid START_DATE: $TEST_START" >&2; exit 1; }
+  [[ "$TEST_END" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "FAIL: invalid END_DATE: $TEST_END" >&2; exit 1; }
   # Verify script contains zero write/data-read AWS calls except explicit negative boundary tests
-  if grep -E 'dynamodb (put-item|update-item|delete-item|query|get-item)|cloudformation (create|update|delete)-stack|lambda (invoke|update-)' "$0" >/dev/null; then
+  if grep -E 'dynamodb (put-item|update-item|delete-item|query|get-item)|cloudformation (create|update|delete)-stack|lambda (invoke|update-)|sqs (send-message|delete-message|purge-queue)' "$0" >/dev/null; then
     echo "FAIL: forbidden write/PII AWS call found in monitor script" >&2
     exit 1
   fi
-  echo "aws-monitor-check self-test OK (aws + jq present, read-only invariant verified)."
+  echo "aws-monitor-check self-test OK (aws + jq + python3 present, portable date window ${TEST_START}..${TEST_END}, read-only invariant verified)."
   exit 0
 fi
 
@@ -99,8 +118,7 @@ for qurl in $("${AWS_BASE[@]}" sqs list-queues --query 'QueueUrls[]' --output te
 done
 
 echo "==> 6. Cost Explorer MTD (USD, DR-007)"
-START_DATE="$(date -u +%Y-%m-01)"
-END_DATE="$(date -u -d '+1 day' +%Y-%m-%d)"
+read -r START_DATE END_DATE < <(compute_mtd_window)
 if "${AWS_BASE[@]}" ce get-cost-and-usage --region us-east-1 \
   --time-period "Start=${START_DATE},End=${END_DATE}" \
   --granularity MONTHLY --metrics UnblendedCost --output json 2>/dev/null \
@@ -108,4 +126,51 @@ if "${AWS_BASE[@]}" ce get-cost-and-usage --region us-east-1 \
   true
 else
   echo "    (Cost Explorer unavailable or permission not enabled yet)"
+fi
+
+run_cw_insights_summary() {
+  local label="$1"
+  local hours="$2"
+  local log_group="/aws/lambda/edforge-analytics-aggregator"
+  local now_epoch start_epoch qid status res
+  now_epoch="$(python3 -c 'import time; print(int(time.time()))')"
+  start_epoch="$(( now_epoch - hours * 3600 ))"
+
+  # Strictly aggregates msg + detailType + level only (zero tenantId/userId/eventId).
+  local query='fields level, msg, detailType | filter level in ["warn", "error"] or msg like /DLQ|ResourceNotFound|AccessDenied|Error/i | stats count() as hits by level, msg, detailType | sort hits desc | limit 15'
+
+  qid="$("${AWS_BASE[@]}" logs start-query \
+    --log-group-name "$log_group" \
+    --start-time "$start_epoch" \
+    --end-time "$now_epoch" \
+    --query-string "$query" \
+    --query queryId --output text 2>/dev/null || true)"
+  if [[ -z "$qid" || "$qid" == "None" ]]; then
+    echo "    [${label}] log group ${log_group} unavailable or empty"
+    return 0
+  fi
+
+  for _ in $(seq 1 15); do
+    res="$("${AWS_BASE[@]}" logs get-query-results --query-id "$qid" --output json)"
+    status="$(echo "$res" | jq -r '.status')"
+    [[ "$status" == "Complete" || "$status" == "Failed" || "$status" == "Cancelled" ]] && break
+    sleep 1
+  done
+
+  echo "    [${label}] status=${status}:"
+  echo "$res" | jq -r '
+    (.results // []) as $r
+    | if ($r | length) == 0 then
+        "      (no warn/error/DLQ log entries in window)"
+      else
+        $r[] | (map({(.field): .value}) | add)
+        | "      hits=\(.hits // "0") level=\(.level // "-") detailType=\(.detailType // "-") msg=\(.msg // "-")"
+      end
+  '
+}
+
+if [[ "$RUN_DLQ_LOGS" == "true" ]]; then
+  echo "==> 7. Analytics Aggregator DLQ Root-Cause Logs (redacted, zero PII)"
+  run_cw_insights_summary "last 24h" 24
+  run_cw_insights_summary "last 14d" 336
 fi
