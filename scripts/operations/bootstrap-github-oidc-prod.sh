@@ -10,22 +10,16 @@ set -euo pipefail
 #
 # What this does (100% idempotent, $0/mo AWS Standard tier, zero values echoed):
 #   1. Ensures GitHub Actions OIDC Provider (token.actions.githubusercontent.com) exists.
-#   2. Creates/updates 3 locked least-privilege OIDC IAM roles:
+#   2. Creates/updates 2 locked least-privilege OIDC IAM roles:
 #        - edforge-github-oidc-prod-readonly  (main branch only; monitoring + cdk diff)
 #        - edforge-github-oidc-prod-deploy    (environment:production-deploy only; CDK deploy)
-#        - edforge-github-oidc-finance-audit  (environment:production-ops only; counts-only DDB Query)
 #   3. Seeds /edforge/prod/cdk/* in AWS SSM Parameter Store (Standard, $0/mo) from --env-file.
 #   4. Sets GitHub Repo Variables on shoaibrain/edforge via `gh variable set` automatically.
-#
-# Optional: pass `--pilot-tenant <uuid> --pilot-school <uuid>` to also seed
-# /edforge/prod/ops/PILOT_TENANT_ID and PILOT_SCHOOL_ID for 1-click finance dry-runs.
 
 PROFILE=""
 ENV_FILE=""
 REGION_ARG=""
 REPO="shoaibrain/edforge"
-PILOT_TENANT=""
-PILOT_SCHOOL=""
 RUN_SELF_TEST="false"
 
 usage() {
@@ -37,8 +31,6 @@ Options:
   --env-file <path>        Local gitignored server/.env.prod file to seed into /edforge/prod/cdk/*
   --region <region>        AWS region override (defaults to profile region)
   --repo <owner/repo>      Target GitHub repo (default: shoaibrain/edforge)
-  --pilot-tenant <uuid>    Optional: seed /edforge/prod/ops/PILOT_TENANT_ID (SecureString)
-  --pilot-school <uuid>    Optional: seed /edforge/prod/ops/PILOT_SCHOOL_ID (SecureString)
   --self-test              Offline validation of all IAM templates and env parser
   -h, --help               Show help
 EOF
@@ -58,8 +50,6 @@ while [[ $# -gt 0 ]]; do
     --env-file) ENV_FILE="${2:-}"; shift 2 ;;
     --region) REGION_ARG="${2:-}"; shift 2 ;;
     --repo) REPO="${2:-}"; shift 2 ;;
-    --pilot-tenant) PILOT_TENANT="${2:-}"; shift 2 ;;
-    --pilot-school) PILOT_SCHOOL="${2:-}"; shift 2 ;;
     --self-test) RUN_SELF_TEST="true"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) fail "Unknown argument: $1" ;;
@@ -71,19 +61,14 @@ if [[ "$RUN_SELF_TEST" == "true" ]]; then
     oidc-trust-prod-readonly.json \
     oidc-policy-prod-readonly.json \
     oidc-trust-prod-deploy.json \
-    oidc-policy-prod-deploy.json \
-    oidc-trust-finance-audit.json \
-    oidc-policy-finance-audit.json; do
+    oidc-policy-prod-deploy.json; do
     [[ -f "${IAM_DIR}/${f}" ]] || fail "Missing IAM template: ${IAM_DIR}/${f}"
     sed 's/<ACCOUNT_ID>/111122223333/g' "${IAM_DIR}/${f}" | jq empty
   done
   # Verify deploy trust locks strictly to environment:production-deploy
   grep -q 'repo:shoaibrain/edforge:environment:production-deploy' "${IAM_DIR}/oidc-trust-prod-deploy.json" \
     || fail "Deploy trust policy not locked to environment:production-deploy"
-  # Verify finance audit denies Scan and all writes
-  grep -q '"dynamodb:Scan"' "${IAM_DIR}/oidc-policy-finance-audit.json" \
-    || fail "Finance audit policy missing explicit Scan deny"
-  echo "bootstrap-github-oidc-prod self-test OK (6/6 IAM templates valid, environment locks & denies verified)."
+  echo "bootstrap-github-oidc-prod self-test OK (4/4 IAM templates valid, environment locks verified)."
   exit 0
 fi
 
@@ -146,10 +131,9 @@ upsert_role() {
   echo "    ATTACHED policy ${policy_name} -> ${role_name}"
 }
 
-echo "==> 2. Creating/updating 3 locked OIDC IAM roles"
+echo "==> 2. Creating/updating 2 locked OIDC IAM roles"
 upsert_role "edforge-github-oidc-prod-readonly" "oidc-trust-prod-readonly.json" "EdForgeGitHubProdReadOnly" "oidc-policy-prod-readonly.json"
 upsert_role "edforge-github-oidc-prod-deploy"   "oidc-trust-prod-deploy.json"   "EdForgeGitHubProdDeploy"   "oidc-policy-prod-deploy.json"
-upsert_role "edforge-github-oidc-finance-audit" "oidc-trust-finance-audit.json" "EdForgeGitHubFinanceAudit" "oidc-policy-finance-audit.json"
 
 echo "==> 3. Seeding /edforge/prod/cdk/* in AWS SSM Parameter Store (Standard tier = \$0/mo, values redacted)"
 SEEDED=0
@@ -177,23 +161,11 @@ while IFS= read -r raw_line || [[ -n "$raw_line" ]]; do
 done < "$ENV_FILE"
 echo "    Total CDK params seeded: ${SEEDED}"
 
-if [[ -n "$PILOT_TENANT" ]]; then
-  aws ssm put-parameter --profile "$PROFILE" --region "$REGION" \
-    --name "/edforge/prod/ops/PILOT_TENANT_ID" --type SecureString --value "$PILOT_TENANT" --overwrite >/dev/null
-  echo "    seeded key: /edforge/prod/ops/PILOT_TENANT_ID"
-fi
-if [[ -n "$PILOT_SCHOOL" ]]; then
-  aws ssm put-parameter --profile "$PROFILE" --region "$REGION" \
-    --name "/edforge/prod/ops/PILOT_SCHOOL_ID" --type SecureString --value "$PILOT_SCHOOL" --overwrite >/dev/null
-  echo "    seeded key: /edforge/prod/ops/PILOT_SCHOOL_ID"
-fi
-
 echo "==> 4. Setting GitHub Repository Variables on ${REPO} via gh CLI"
 gh variable set AWS_PROD_REGION -R "$REPO" --body "$REGION"
 gh variable set AWS_PROD_READONLY_ROLE_ARN -R "$REPO" --body "arn:aws:iam::${ACCOUNT_ID}:role/edforge-github-oidc-prod-readonly"
 gh variable set AWS_PROD_DEPLOY_ROLE_ARN -R "$REPO" --body "arn:aws:iam::${ACCOUNT_ID}:role/edforge-github-oidc-prod-deploy"
-gh variable set AWS_PROD_FINANCE_AUDIT_ROLE_ARN -R "$REPO" --body "arn:aws:iam::${ACCOUNT_ID}:role/edforge-github-oidc-finance-audit"
 
 echo ""
 echo "DONE! Zero-Laptop Cloud Deploys & Daily Monitoring are now live on ${REPO}."
-echo "Next: open GitHub Actions -> 'Deploy Production (1-Click OIDC)' or 'Ops Monitor & Dry-Runs'."
+echo "Next: open GitHub Actions -> 'Deploy Production (1-Click OIDC)' or 'Daily Prod Health (Read-Only OIDC)'."
