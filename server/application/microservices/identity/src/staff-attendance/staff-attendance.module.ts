@@ -3,10 +3,12 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { StaffReadGuard } from '../common/guards/staff-read.guard';
 import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
 import { StaffRecordScopeGuard } from '../common/guards/staff-record-scope.guard';
+import { StaffModule } from '../staff/staff.module';
 import { StaffAttendanceController } from './staff-attendance.controller';
 import { StaffAttendanceService } from './staff-attendance.service';
 
 @Module({
+  imports: [StaffModule],
   controllers: [StaffAttendanceController],
   providers: [StaffAttendanceService, DynamoDBClientService, StaffReadGuard, StaffReadScopeService, StaffRecordScopeGuard],
 })

@@ -49,7 +49,7 @@ export class StaffAttendanceController {
   ): Promise<StaffAttendanceDayDto> {
     const context = buildContext(tenant, req);
     await this.attendance.assertCanManage(schoolId, context);
-    return this.attendance.markDay(schoolId, date, markStaffAttendanceSchema.parse(body) as MarkStaffAttendanceDto, context);
+    return this.attendance.markDay(schoolId, date, body as MarkStaffAttendanceDto, context);
   }
 }
 

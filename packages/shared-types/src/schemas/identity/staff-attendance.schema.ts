@@ -28,6 +28,8 @@ export type StaffAttendanceEntryDto = z.infer<typeof staffAttendanceEntrySchema>
 /** PUT /schools/:schoolId/staff-attendance/:date — replaces the day's entries. */
 export const markStaffAttendanceSchema = z.object({
   entries: z.array(staffAttendanceEntrySchema).min(1).max(500),
+  /** The `version` the client last read; a newer row on the server is a 409. */
+  expectedVersion: z.number().int().optional(),
 });
 export type MarkStaffAttendanceDto = z.infer<typeof markStaffAttendanceSchema>;
 
