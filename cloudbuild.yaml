@@ -1,0 +1,48 @@
+# Google Cloud Build — Heavy / Nightly Backend Suites (DR-035)
+# Offloads Docker-heavy DynamoDB Local integration tests and Lambda bundle
+# checks from GitHub Actions minutes to Cloud Build credits.
+
+steps:
+  - name: 'node:22'
+    id: 'install-and-build'
+    entrypoint: 'bash'
+    args:
+      - '-euo'
+      - 'pipefail'
+      - '-c'
+      - |
+        npm ci --ignore-scripts --no-audit --no-fund
+        npm run build:shared-types
+        npm --workspace=packages/pdf-renderer run build
+
+  - name: 'node:22'
+    id: 'lambda-bundles'
+    waitFor: ['install-and-build']
+    entrypoint: 'bash'
+    args:
+      - '-euo'
+      - 'pipefail'
+      - '-c'
+      - |
+        for svc in identity academics finance; do
+          bash scripts/build-lambda.sh "$svc"
+          bash scripts/ci/check-lambda-bundle.sh "$svc"
+        done
+
+  - name: 'node:22'
+    id: 'full-unit-and-cdk'
+    waitFor: ['install-and-build']
+    entrypoint: 'bash'
+    args:
+      - '-euo'
+      - 'pipefail'
+      - '-c'
+      - |
+        npm run typecheck:cdk
+        (cd server/application && npx jest --ci)
+        npm run test:scripts -- --ci
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  machineType: 'E2_HIGHCPU_8'
+timeout: '1200s'

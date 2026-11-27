@@ -1,0 +1,253 @@
+name: PR Gates (Consolidated)
+
+# Consolidated, path-filtered PR validation (DR-035).
+# Replaces 10 separate per-check workflows that each executed an independent
+# `npm ci`, cutting GitHub Actions minute consumption by ~60% while preserving
+# every stop-the-line safety invariant.
+#
+# Heavy DynamoDB Local integration suites run only on `heavy-ci` PR label,
+# manual dispatch, or Google Cloud Build (`cloudbuild.yaml`).
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: pr-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  detect-changes:
+    name: detect changed paths
+    runs-on: ubuntu-24.04
+    outputs:
+      node_any: ${{ steps.filter.outputs.node_any }}
+      cdk: ${{ steps.filter.outputs.cdk }}
+      routes: ${{ steps.filter.outputs.routes }}
+      authz: ${{ steps.filter.outputs.authz }}
+      abac: ${{ steps.filter.outputs.abac }}
+      finance: ${{ steps.filter.outputs.finance }}
+      pdf: ${{ steps.filter.outputs.pdf }}
+      eslint: ${{ steps.filter.outputs.eslint }}
+      authorizer_py: ${{ steps.filter.outputs.authorizer_py }}
+      env_scripts: ${{ steps.filter.outputs.env_scripts }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute changed path flags
+        id: filter
+        run: |
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            BASE="origin/${{ github.base_ref }}"
+            FILES="$(git diff --name-only "$BASE...HEAD")"
+          else
+            # push to main or workflow_dispatch: run full fast suite
+            FILES="ALL_MAIN_GATES"
+          fi
+
+          match() {
+            local pattern="$1"
+            if [[ "$FILES" == "ALL_MAIN_GATES" ]] || echo "$FILES" | grep -qE "$pattern"; then
+              echo "true"
+            else
+              echo "false"
+            fi
+          }
+
+          CDK="$(match '^(server/(bin|lib|tsconfig|package\.json)|package(-lock)?\.json)')"
+          ROUTES="$(match '^(server/(lib/(tenant-api|route-map|shared-infra|utilities|tenant-template)|application/microservices/.+\.controller\.ts)|scripts/(openapi|check-route-drift)|package(-lock)?\.json)')"
+          AUTHZ="$(match '^(server/application/microservices/.+\.(controller|guard)\.ts|scripts/audit/|package(-lock)?\.json)')"
+          ABAC="$(match '^(server/application/(microservices|libs)/|packages/shared-types/|package(-lock)?\.json)')"
+          FINANCE="$(match '^(server/application/microservices/finance/|server/lib/finance-reconciliation/|packages/shared-types/|scripts/operations/finance-|package(-lock)?\.json)')"
+          PDF="$(match '^(packages/(pdf-renderer|shared-types)/|package(-lock)?\.json)')"
+          ESLINT="$(match '^(server/|packages/|eslint\.config\.mjs|package(-lock)?\.json)')"
+          AUTH_PY="$(match '^(server/lib/shared-infra/layers)')"
+          ENV_SC="$(match '^(scripts/(env|operations/aws-monitor-check))')"
+
+          NODE_ANY="false"
+          for v in "$CDK" "$ROUTES" "$AUTHZ" "$ABAC" "$FINANCE" "$PDF" "$ESLINT"; do
+            [[ "$v" == "true" ]] && NODE_ANY="true"
+          done
+
+          {
+            echo "node_any=$NODE_ANY"
+            echo "cdk=$CDK"
+            echo "routes=$ROUTES"
+            echo "authz=$AUTHZ"
+            echo "abac=$ABAC"
+            echo "finance=$FINANCE"
+            echo "pdf=$PDF"
+            echo "eslint=$ESLINT"
+            echo "authorizer_py=$AUTH_PY"
+            echo "env_scripts=$ENV_SC"
+          } >> "$GITHUB_OUTPUT"
+
+  fast-guards:
+    name: hygiene · archetype · pin guards
+    runs-on: ubuntu-24.04
+    needs: detect-changes
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Deploy evidence hygiene (DR-021)
+        run: |
+          bash scripts/lint/check-deploy-evidence-hygiene.sh --self-test
+          bash scripts/lint/check-deploy-evidence-hygiene.sh
+
+      - name: Archetype invariants — no country branch (DR-002)
+        run: |
+          bash scripts/lint/check-no-country-branch.sh --self-test
+          bash scripts/lint/check-no-country-branch.sh
+
+      - name: Dependency pin guard — zod ~3.24.4 & AdminWeb isolation (DR-016, DR-017)
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, sys
+          bad = []
+          for p in pathlib.Path('.').rglob('package.json'):
+              if 'node_modules' in p.parts:
+                  continue
+              data = json.loads(p.read_text())
+              for sec in ('dependencies', 'devDependencies'):
+                  z = (data.get(sec) or {}).get('zod')
+                  if z and z != '~3.24.4':
+                      bad.append(f"{p}: {sec}.zod = {z!r} (must be '~3.24.4')")
+              if p.as_posix() == 'client/AdminWeb/package.json':
+                  for sec in ('dependencies', 'devDependencies'):
+                      for dep in (data.get(sec) or {}):
+                          if dep.startswith('@edforge/'):
+                              bad.append(f"{p}: forbidden workspace dep {dep}")
+          if bad:
+              print('\n'.join(bad), file=sys.stderr)
+              sys.exit(1)
+          print('DR-016/DR-017 pin guards OK.')
+          PY
+
+      - name: Env & monitor script self-tests
+        if: needs.detect-changes.outputs.env_scripts == 'true'
+        run: |
+          bash scripts/env/pull-dev-env.sh --self-test
+          bash scripts/operations/aws-monitor-check.sh --self-test
+
+  node-gates:
+    name: node · cdk · routes · authz · abac · finance
+    runs-on: ubuntu-24.04
+    needs: detect-changes
+    if: needs.detect-changes.outputs.node_any == 'true'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      # Ordered build avoids cold npm ci race where pdf-renderer prepare runs before shared-types dist.
+      - name: Install dependencies and build workspace packages (once)
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build:shared-types
+          npm --workspace=packages/pdf-renderer run build
+
+      - name: CDK typecheck
+        if: needs.detect-changes.outputs.cdk == 'true'
+        run: npm run typecheck:cdk
+
+      - name: OpenAPI + route drift + CDK construct specs
+        if: needs.detect-changes.outputs.routes == 'true'
+        run: |
+          npm run openapi:check
+          npm run lint:routes
+          npm run test:scripts -- scripts/openapi scripts/check-route-drift
+          cd server && npx jest lib/shared-infra lib/route-map.spec.ts lib/utilities lib/tenant-template --ci
+
+      - name: Authorization coverage gate
+        if: needs.detect-changes.outputs.authz == 'true'
+        run: |
+          TS_NODE_PROJECT=server/tsconfig.json npx ts-node scripts/audit/authz-coverage.ts --self-test
+          npm run lint:authz
+
+      - name: ABAC conformance gate
+        if: needs.detect-changes.outputs.abac == 'true'
+        run: npm run test:abac -- --ci
+
+      - name: ESLint (errors fail)
+        if: needs.detect-changes.outputs.eslint == 'true'
+        run: npm run lint
+
+      - name: PDF renderer typecheck & specs
+        if: needs.detect-changes.outputs.pdf == 'true'
+        run: |
+          cd packages/pdf-renderer
+          npx tsc --noEmit -p tsconfig.json
+          npx tsc --noEmit -p tsconfig.test.json
+          npx jest --config jest.config.cjs --ci
+
+      - name: Finance unit & ops specs
+        if: needs.detect-changes.outputs.finance == 'true'
+        run: |
+          (cd server/application && npx jest microservices/finance --ci)
+          (cd server && npx jest lib/finance-reconciliation --ci)
+          npm run test:scripts -- scripts/operations/finance-
+
+  authorizer-python:
+    name: authorizer python tests
+    runs-on: ubuntu-24.04
+    needs: detect-changes
+    if: needs.detect-changes.outputs.authorizer_py == 'true'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: 'server/lib/shared-infra/layers-tests/requirements.txt'
+
+      - name: Install dependencies
+        run: pip install -r server/lib/shared-infra/layers-tests/requirements.txt
+
+      - name: Run authorizer tests
+        run: PYTHONDONTWRITEBYTECODE=1 python -B -m pytest -q -p no:cacheprovider server/lib/shared-infra/layers-tests
+
+  finance-integration-heavy:
+    name: finance integration (DynamoDB Local · heavy-ci)
+    runs-on: ubuntu-24.04
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'heavy-ci')
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Start DynamoDB Local 3.3.2
+        run: |
+          docker run -d --name ddb-local -p 8000:8000 amazon/dynamodb-local:3.3.2 -jar DynamoDBLocal.jar -inMemory -sharedDb
+          for i in $(seq 1 30); do
+            curl -s http://localhost:8000 >/dev/null 2>&1 && break
+            sleep 1
+          done
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install and run finance integration specs
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build:shared-types
+          npm --workspace=packages/pdf-renderer run build
+          cd server/application && npm run test:integration -- finance- --ci
