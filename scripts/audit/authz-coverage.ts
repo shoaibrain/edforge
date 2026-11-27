@@ -593,7 +593,7 @@ function selfTest(): number {
   const missing = checkFinanceMatrix(financeRoutes, parseFinanceMatrix('staff GET /finance/schools/:schoolId/things').entries);
   const wrongTier = checkFinanceMatrix(
     financeRoutes,
-    parseFinanceMatrix('family GET /finance/schools/:schoolId/things\nstaff POST /finance/schools/:schoolId/things/scratch').entries,
+    parseFinanceMatrix('permission GET /finance/schools/:schoolId/things\nstaff POST /finance/schools/:schoolId/things/scratch').entries,
   );
   const stale = checkFinanceMatrix(
     financeRoutes,

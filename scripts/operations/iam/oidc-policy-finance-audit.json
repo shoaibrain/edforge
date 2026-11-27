@@ -1,0 +1,46 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AllowReadOnlyFinanceTableQueryOnly",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:Query",
+        "dynamodb:DescribeTable"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:*:<ACCOUNT_ID>:table/edforge-finance-basic",
+        "arn:aws:dynamodb:*:<ACCOUNT_ID>:table/edforge-finance-basic/index/*"
+      ]
+    },
+    {
+      "Sid": "AllowReadProdOpsIdentifiersFromSsm",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:GetParameters",
+        "ssm:GetParametersByPath"
+      ],
+      "Resource": "arn:aws:ssm:*:<ACCOUNT_ID>:parameter/edforge/prod/ops/*"
+    },
+    {
+      "Sid": "ExplicitDenyAllWritesScansAndOtherTables",
+      "Effect": "Deny",
+      "Action": [
+        "dynamodb:Scan",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:BatchWriteItem",
+        "dynamodb:TransactWriteItems",
+        "ssm:PutParameter",
+        "ssm:DeleteParameter",
+        "ssm:DeleteParameters",
+        "cognito-idp:*",
+        "cloudformation:*",
+        "lambda:*"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
