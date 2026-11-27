@@ -67,6 +67,7 @@
       ],
       "Resource": [
         "arn:aws:ssm:*:<ACCOUNT_ID>:parameter/cdk-bootstrap/*",
+        "arn:aws:ssm:*:<ACCOUNT_ID>:parameter/edforge/prod/cdk",
         "arn:aws:ssm:*:<ACCOUNT_ID>:parameter/edforge/prod/cdk/*"
       ]
     },
