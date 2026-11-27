@@ -1243,3 +1243,86 @@ describe('bulkPreview detail rows name the student', () => {
     expect(h.identityClient.getStudentDirectoryBySchool).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('Wave 2C — #553 structured DUPLICATE_ONE_TIME, #554 unpriceableCount, #1553 enrollment guard', () => {
+  it('#553: single generate throws 400 carrying the same DUPLICATE_ONE_TIME blocker as preview', async () => {
+    const h = harness({
+      invoices: { [S2]: [invoice(S2, { invoiceId: 'inv-adm', invoiceNumber: 'INV-ADM-1', billingPeriod: 'First Term', fees: ['fs-admission'] })] },
+    });
+    const dto = {
+      studentId: S2,
+      feeStructureIds: ['fs-admission'],
+      billingPeriod: 'Second Term',
+      academicYear: '2083',
+      dueDate: '2026-12-01',
+    };
+    const preview = await h.service.previewInvoice(SCHOOL_ID, dto, ctx);
+    expect(preview.blockers).toHaveLength(1);
+    expect(preview.blockers[0]).toMatchObject({
+      code: 'DUPLICATE_ONE_TIME',
+      invoiceId: 'inv-adm',
+      invoiceNumber: 'INV-ADM-1',
+      feeStructureIds: ['fs-admission'],
+    });
+
+    let caught: any;
+    try {
+      await h.service.generate(SCHOOL_ID, dto, ctx);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeDefined();
+    expect(caught.getStatus()).toBe(400);
+    expect(caught.getResponse()).toEqual(preview.blockers[0]);
+  });
+
+  it('#1553: generate with enrollmentId still enforces the one-time fee duplicate guard', async () => {
+    const h = harness({
+      invoices: { [S2]: [invoice(S2, { invoiceId: 'inv-bulk-adm', invoiceNumber: 'INV-BULK-1', billingPeriod: 'First Term', fees: ['fs-admission'] })] },
+    });
+    await expect(
+      h.service.generate(
+        SCHOOL_ID,
+        {
+          studentId: S2,
+          feeStructureIds: ['fs-admission'],
+          billingPeriod: 'Enrollment',
+          academicYear: '2083',
+          dueDate: '2026-12-01',
+          enrollmentId: 'enr-new-1',
+        },
+        ctx,
+      ),
+    ).rejects.toMatchObject({ status: 400, response: expect.objectContaining({ code: 'DUPLICATE_ONE_TIME' }) });
+  });
+
+  it('#554: bulkPreview detail=lines excludes unavailable students from eligibleCount and reports unpriceableCount', async () => {
+    const h = harness();
+    // Force S2 resolution to fail so its detail=lines row becomes `unavailable`
+    const origQuery = h.dynamoDBClient.queryGSI.getMockImplementation();
+    h.dynamoDBClient.queryGSI.mockImplementation(async (client: any, idx: any, pk: any, ...rest: any[]) => {
+      if (typeof pk === 'string' && pk.includes(S2)) {
+        throw new Error('simulated read failure');
+      }
+      return origQuery ? origQuery(client, idx, pk, ...rest) : { items: [], hasMore: false };
+    });
+
+    const res = await h.service.bulkPreview(
+      SCHOOL_ID,
+      {
+        selectionMode: 'students',
+        studentIds: [S1, S2],
+        feeStructureIds: ['fs-tuition'],
+        billingPeriod: 'First Term',
+        academicYear: '2083',
+        detail: 'lines',
+      },
+      ctx,
+    );
+    const rows = Object.fromEntries((res.students as any[]).map(r => [r.studentId, r]));
+    expect(rows[S1].status).toBe('billable');
+    expect(rows[S2].status).toBe('unavailable');
+    expect(res.unpriceableCount).toBe(1);
+    expect(res.eligibleCount).toBe(1);
+  });
+});

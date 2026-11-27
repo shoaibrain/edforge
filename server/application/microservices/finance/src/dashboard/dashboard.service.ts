@@ -10,14 +10,25 @@
  * with single-instance deployment.
  */
 
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { localIsoDate } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { IdentityClientService } from '../common/services/identity-client.service';
 import { InvoiceEntity } from '../common/entities/invoice.entity';
 import { PaymentEntity } from '../common/entities/payment.entity';
 import { BillingAgreementEntity } from '../common/entities/billing-agreement.entity';
 import { GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
 import { todayIsoDate } from '../common/mappers/invoice.mapper';
 import { subMoney } from '../common/utils/money';
+
+/** W1C-2.3 (#1552 Phase 1) — today's collected cash in the school's timezone. */
+export interface CashTodaySummary {
+  date: string; // YYYY-MM-DD in tenant timezone
+  total: number;
+  paymentCount: number;
+  byMethod: Record<string, number>;
+  lastPaymentAt: string | null;
+}
 
 export interface DashboardFilters {
   from?: string;   // ISO date YYYY-MM-DD
@@ -123,6 +134,8 @@ export interface DashboardSummary {
     activeAgreements: number;
     invoicedViaAgreement: { count: number; amount: number };
   };
+  /** W1C-2.3 (#1552 Phase 1) — today's collections in tenant timezone (NOW-state). */
+  cashToday: CashTodaySummary;
   paymentsByGateway: Record<string, number>;
   byGradeLevel: GradeLevelBreakdown[];
   byFeeType: FeeTypeBreakdown[];
@@ -165,7 +178,10 @@ export class DashboardService {
   private readonly logger = new Logger(DashboardService.name);
   private readonly cache = new Map<string, CacheEntry>();
 
-  constructor(private readonly dynamoDBClient: DynamoDBClientService) {}
+  constructor(
+    private readonly dynamoDBClient: DynamoDBClientService,
+    @Optional() private readonly identityClient?: IdentityClientService,
+  ) {}
 
   async getSummary(
     schoolId: string,
@@ -445,6 +461,32 @@ export class DashboardService {
     // Round monetary values in breakdowns
     const roundMoney = (n: number) => Math.round(n * 100) / 100;
 
+    // W1C-2.3 (#1552 Phase 1) — today's collections in the tenant's timezone
+    // (NOW-state, independent of from/to range filters). Includes completed and
+    // partially_refunded payments net of refundedAmount.
+    const tz = (await this.identityClient?.getTenantTimezone(context).catch(() => null)) || 'UTC';
+    const todayLocal = localIsoDate(tz);
+    const cashTodayByMethod: Record<string, number> = {};
+    let cashTodayTotal = 0;
+    let cashTodayCount = 0;
+    let cashTodayLastAt: string | null = null;
+    for (const pay of allPayments) {
+      if (pay.status !== 'completed' && pay.status !== 'partially_refunded') continue;
+      const ts = pay.paidAt || pay.createdAt;
+      if (!ts) continue;
+      const payDay = ts.length === 10 ? ts : localIsoDate(tz, new Date(ts));
+      if (payDay !== todayLocal) continue;
+      const refunded = (pay.refunds ?? [])
+        .filter(r => r.status === 'completed')
+        .reduce((sum, r) => sum + r.amount, 0);
+      const net = Math.max(0, subMoney(pay.amount, refunded));
+      const method = pay.gateway || 'unknown';
+      cashTodayTotal += net;
+      cashTodayCount += 1;
+      cashTodayByMethod[method] = roundMoney((cashTodayByMethod[method] || 0) + net);
+      if (!cashTodayLastAt || ts > cashTodayLastAt) cashTodayLastAt = ts;
+    }
+
     const summary: DashboardSummary = {
       totalInvoiced: roundMoney(totalInvoiced),
       totalCollected: roundMoney(totalCollected),
@@ -467,6 +509,13 @@ export class DashboardService {
           count: agreementInvoiceCount,
           amount: roundMoney(agreementInvoiceAmount),
         },
+      },
+      cashToday: {
+        date: todayLocal,
+        total: roundMoney(cashTodayTotal),
+        paymentCount: cashTodayCount,
+        byMethod: cashTodayByMethod,
+        lastPaymentAt: cashTodayLastAt,
       },
       paymentsByGateway,
       byGradeLevel: [...gradeMap.values()]
