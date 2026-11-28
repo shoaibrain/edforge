@@ -29,6 +29,7 @@ phases:
       - bash scripts/deploy/codebuild-run.sh emulation
       - npm ci --ignore-scripts --no-audit --no-fund
       - npm run build:shared-types
+      - npm --workspace=packages/tenant-settings-resolver run build
       - npm --workspace=packages/pdf-renderer run build
 
   build:
