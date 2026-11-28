@@ -44,6 +44,7 @@ export * from './staff-access.schema';
 export * from './credential.schema';
 export * from './staff-training.schema';
 export * from './leave.schema';
+export * from './staff-attendance.schema';
 
 // Calendar Management (Ed-Fi aligned)
 export * from './bell-schedule.schema';

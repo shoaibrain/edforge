@@ -22,6 +22,7 @@ import { StaffModule } from './staff/staff.module';
 import { CredentialsModule } from './credentials/credentials.module';
 import { StaffTrainingsModule } from './staff-trainings/staff-trainings.module';
 import { LeaveModule } from './leave/leave.module';
+import { StaffAttendanceModule } from './staff-attendance/staff-attendance.module';
 import { AdminModule } from './admin/admin.module';
 import { CalendarModule } from './schools/calendar.module';
 import { MasterScheduleModule } from './schools/master-schedule.module';
@@ -63,6 +64,7 @@ import { SessionRevokedGuard } from './common/guards/session-revoked.guard';
     CredentialsModule,     // Staff credential/certification management (NEW)
     StaffTrainingsModule,  // Staff professional development / training (Sprint B)
     LeaveModule,           // Staff leave request management (NEW)
+    StaffAttendanceModule, // Staff attendance (hajiri), behind features.staffAttendance
     AdminModule,        // Admin operations (cleanup, maintenance)
     CalendarModule,         // Ed-Fi Calendar Domain: Calendar, CalendarDate, AcademicSession
     MasterScheduleModule,   // Ed-Fi Master Schedule: ClassPeriod, Location
