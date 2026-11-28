@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import {
-  checkNestToSpec, checkNoResidue, checkSpecToFunction, checkSpecToNest, ownershipIndex,
+  checkNestToSpec, checkNoResidue, checkSpecToFunction, checkSpecToNest, methodOwnershipIndex, ownershipIndex,
   parseAnalyticsRouterSource, parseControllerSource, resourceNodeCount, type ControllerRoute,
 } from './check-route-drift';
 
@@ -35,6 +35,14 @@ describe('check (1) Nest → spec surface', () => {
     const routes = [r('identity', 'GET', '/schools/{schoolId}'), r('finance', 'GET', '/finance/x'), r('identity', 'GET', '/auth/health')];
     const missing = checkNestToSpec(routes, new Set(['/schools/{id}']), new Set(['/auth/health']));
     expect(missing.map((m) => m.path)).toEqual(['/finance/x']);
+  });
+
+  it('flags a controller HTTP method missing from a path that exists in the spec (#1558)', () => {
+    const routes = [r('identity', 'PUT', '/schools/{schoolId}/terms/{termId}'), r('identity', 'DELETE', '/schools/{schoolId}/terms/{termId}')];
+    const surface = { paths: { '/schools/{id}/terms/{tid}': { put: {}, options: optionsOp() } } };
+    const missing = checkNestToSpec(routes, surface, new Set());
+    expect(missing).toHaveLength(1);
+    expect(missing[0].routes.map((x) => x.method)).toEqual(['DELETE']);
   });
 });
 
@@ -71,6 +79,18 @@ describe('check (4) spec → Nest', () => {
     const ownership = ownershipIndex([r('identity', 'GET', '/schools/{id}')]);
     const surface = { paths: { '/': { options: optionsOp() }, '/schools/{schoolId}': { get: {} }, '/ghost': { get: {} } } };
     expect(checkSpecToNest(surface, ownership)).toEqual(['/ghost: in the spec but no controller or analytics route declares it']);
+  });
+
+  it('flags a spec HTTP method with no controller handler on an otherwise-handled path (#1558)', () => {
+    const ownership = methodOwnershipIndex([r('identity', 'PUT', '/schools/{schoolId}/grading-periods/{termId}')]);
+    const surface = {
+      paths: {
+        '/schools/{schoolId}/grading-periods/{termId}': { put: {}, delete: {}, options: optionsOp() },
+      },
+    };
+    expect(checkSpecToNest(surface, ownership, new Set())).toEqual([
+      'DELETE /schools/{schoolId}/grading-periods/{termId}: in the spec but no controller or analytics route declares it',
+    ]);
   });
 });
 

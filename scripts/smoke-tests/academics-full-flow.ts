@@ -1537,17 +1537,27 @@ class FullSmokeTestRunner {
       this.record('8.3 Policy schoolId matches', 'SKIP', 0, { error: 'No policyId' });
     }
 
-    // 8.4 Verify grade has correct student/course/term
-    const res4 = await this.client.get<ListResponse<GradeResponse>>(
+    // 8.4 Verify grade has correct student/course/term (#1533: route returns a single GradeResponse object)
+    const res4 = await this.client.get<GradeResponse | ListResponse<GradeResponse>>(
       `/academics/grades?studentId=${this.ctx.studentId}&courseId=${this.ctx.courseId}&termId=${this.ctx.termId}&schoolId=${this.ctx.schoolId}`
     );
     if (res4.status === 200 && res4.data) {
-      const grades = res4.data.items || (Array.isArray(res4.data) ? res4.data : []);
-      if (grades.length > 0 && grades[0].studentId === this.ctx.studentId) {
+      const payload = res4.data as GradeResponse & Partial<ListResponse<GradeResponse>>;
+      const grade: GradeResponse | undefined = Array.isArray(payload)
+        ? payload[0]
+        : Array.isArray(payload.items)
+          ? payload.items[0]
+          : payload;
+      const matches =
+        grade &&
+        grade.studentId === this.ctx.studentId &&
+        grade.courseId === this.ctx.courseId &&
+        grade.termId === this.ctx.termId;
+      if (matches) {
         this.record('8.4 Grade student/course/term matches', 'PASS', res4.duration);
       } else {
         this.record('8.4 Grade student/course/term matches', 'FAIL', res4.duration, {
-          error: `No matching grades found`,
+          error: `Grade mismatch: got studentId=${grade?.studentId}, courseId=${grade?.courseId}, termId=${grade?.termId}`,
         });
       }
     } else {
