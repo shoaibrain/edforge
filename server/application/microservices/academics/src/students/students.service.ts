@@ -1434,7 +1434,7 @@ export class StudentsService {
     }));
     
     // Get attendance summary for current enrollment
-    let attendanceSummary: { totalDays: number; present: number; absent: number; late: number; excused: number; attendanceRate: number } | undefined;
+    let attendanceSummary: { totalDays: number; present: number; absent: number; late: number; excused: number; attendanceRate: number | null } | undefined;
     if (currentEnrollmentDto) {
       try {
         // Calculate date range for current year (use enrollment date to now)

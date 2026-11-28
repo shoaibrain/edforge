@@ -170,7 +170,7 @@ describe('permissions — mirror the students controller (FB-1.6)', () => {
 describe('GET families ?include=members (W1C-2.7, #1556)', () => {
   const tenant = { userId: 'u', tenantId: 't', globalRole: 'TenantAdmin' } as any;
   const req = { headers: { authorization: 'Bearer j' } } as any;
-  const page = { items: [{ familyId: 'f1' }], hasMore: false } as any;
+  const page = { items: [{ id: 'f1' }], hasMore: false } as any;
   function build() {
     const families = { listFamilies: jest.fn(async () => page) };
     const search = { withMembers: jest.fn(async (_s: string, items: any[]) => items.map((i) => ({ ...i, children: [], guardians: [] }))) };
@@ -186,7 +186,7 @@ describe('GET families ?include=members (W1C-2.7, #1556)', () => {
   it('include=members embeds children and guardians in every item, keeping the paging fields', async () => {
     const { controller, search } = build();
     const res = await controller.listFamilies('s1', undefined, undefined, undefined, 'members', tenant, req);
-    expect(res).toEqual({ items: [{ familyId: 'f1', children: [], guardians: [] }], hasMore: false });
+    expect(res).toEqual({ items: [{ id: 'f1', children: [], guardians: [] }], hasMore: false });
     expect(search.withMembers).toHaveBeenCalledWith('s1', page.items, expect.objectContaining({ tenantId: 't' }));
   });
 

@@ -92,7 +92,7 @@ export const promotionEvaluationResponseSchema = z.object({
   evaluatedCount: z.number().int().min(0),
   results: z.array(promotionEvaluationResultSchema),
   /**
-   * W1C-2.5 (#1554) — the grade is the school's top grade (the last of its
+   * W1C-2.5 (#1554) — the grade is the school's top grade (the highest of its
    * enabled grades), so an eligible student is suggested `graduated`.
    */
   isFinalGrade: z.boolean().optional(),

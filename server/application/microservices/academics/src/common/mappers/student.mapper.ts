@@ -170,7 +170,7 @@ export function studentEntityToProfileDto(
     absent: number;
     late: number;
     excused: number;
-    attendanceRate: number;
+    attendanceRate: number | null;
   },
   classrooms?: Array<{
     classroomId: string;

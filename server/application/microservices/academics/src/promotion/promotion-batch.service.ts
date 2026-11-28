@@ -37,6 +37,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { getGradeIndex } from '@aibrains/shared-types';
 import { decodeKey, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -134,8 +135,8 @@ export class PromotionBatchService {
       );
     }
 
-    // W1C-2.5 (#1554) — the school's top grade is the last of its enabled
-    // grades (school-first order); its eligible students graduate.
+    // W1C-2.5 (#1554) — the school's top grade is the highest of its enabled
+    // grades in catalog order; its eligible students graduate.
     const isFinalGrade = await this.isTopGrade(schoolId, gradeLevel, context);
 
     // 3. List enrollments in cohort scope.
@@ -258,8 +259,10 @@ export class PromotionBatchService {
   private async isTopGrade(schoolId: string, gradeLevel: string, context: RequestContext): Promise<boolean> {
     try {
       const school = await this.identityClient.getSchool(schoolId, context);
-      const grades = school.enabledGradeLevels ?? [];
-      return grades.length > 0 && grades[grades.length - 1] === gradeLevel;
+      // The stored list is not kept in catalog order, so rank each code.
+      const top = (school.enabledGradeLevels ?? []).reduce<string | undefined>(
+        (best, code) => (best === undefined || getGradeIndex(code) > getGradeIndex(best) ? code : best), undefined);
+      return top !== undefined && getGradeIndex(top) >= 0 && top.trim().toUpperCase() === gradeLevel.trim().toUpperCase();
     } catch (err) {
       this.logger.warn(`evaluate: school grades unavailable for schoolId=${schoolId}; no graduation suggested. err=${err instanceof Error ? err.message : String(err)}`);
       return false;

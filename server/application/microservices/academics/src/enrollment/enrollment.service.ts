@@ -1184,7 +1184,8 @@ export class EnrollmentService {
     // #1530 — the destination association records the target school's own
     // session for the transfer date, through the same checks as create.
     const targetYears = await this.identityClient.getAcademicYears(transferData.toSchoolId, { tenantId: context.tenantId, jwtToken: context.jwtToken } as any);
-    const targetYear = targetYears.find((y) => transferData.effectiveDate >= y.startDate && transferData.effectiveDate <= y.endDate);
+    const matches = targetYears.filter((y) => transferData.effectiveDate >= y.startDate && transferData.effectiveDate <= y.endDate);
+    const targetYear = matches.find((y) => y.status === 'active') ?? matches[0];
     if (!targetYear) {
       throw new BadRequestException({
         code: 'TRANSFER_DATE_OUTSIDE_TARGET_YEARS',
