@@ -11,10 +11,21 @@ export interface DeployRunnerStackProps extends cdk.StackProps {
   readonly githubOwner: string;
   readonly githubRepo: string;
   readonly connectionArn: string;
+  /**
+   * CodeBuild validates at CreateProject that the service role can use the
+   * GitHub connection, so a role created in the same deploy fails on IAM
+   * propagation. Deploy once with this false (role, policies, log group),
+   * then again with it true (the project).
+   */
+  readonly projectEnabled: boolean;
+  /** Existing IAM users allowed to start and watch runner builds. */
+  readonly operatorUserNames?: string[];
 }
 
 export class DeployRunnerStack extends cdk.Stack {
-  public readonly project: codebuild.Project;
+  public readonly role: iam.Role;
+  public readonly operatorPolicy: iam.ManagedPolicy;
+  public readonly project?: codebuild.Project;
 
   constructor(scope: Construct, id: string, props: DeployRunnerStackProps) {
     super(scope, id, props);
@@ -31,9 +42,19 @@ export class DeployRunnerStack extends cdk.Stack {
       resourceName: DEPLOY_RUNNER_PROJECT_NAME,
     });
 
-    const role = new iam.Role(this, 'DeployRunnerRole', {
-      assumedBy: new iam.ServicePrincipal('codebuild.amazonaws.com'),
-      description: 'EdForge CodeBuild deploy runner: CDK bootstrap roles + profile-scoped CDK parameters only',
+    // Deleted if the stack's creation rolls back, kept on a later stack delete.
+    const logGroup = new logs.LogGroup(this, 'DeployRunnerLogs', {
+      logGroupName: `/aws/codebuild/${DEPLOY_RUNNER_PROJECT_NAME}`,
+      retention: logs.RetentionDays.ONE_MONTH,
+      removalPolicy: cdk.RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE,
+    });
+
+    this.role = new iam.Role(this, 'DeployRunnerRole', {
+      roleName: `${DEPLOY_RUNNER_PROJECT_NAME}-${props.profile}`,
+      assumedBy: new iam.ServicePrincipal('codebuild.amazonaws.com', {
+        conditions: { StringEquals: { 'aws:SourceAccount': account } },
+      }),
+      description: 'EdForge production deploy identity for the CodeBuild runner (CDK bootstrap roles only)',
       maxSessionDuration: cdk.Duration.hours(2),
       inlinePolicies: {
         DeployRunner: new iam.PolicyDocument({
@@ -69,12 +90,19 @@ export class DeployRunnerStack extends cdk.Stack {
               resources: [projectArn],
             }),
             new iam.PolicyStatement({
+              sid: 'WriteOwnBuildLogs',
+              actions: ['logs:CreateLogStream', 'logs:PutLogEvents'],
+              resources: [logGroup.logGroupArn, `${logGroup.logGroupArn}:*`],
+            }),
+            new iam.PolicyStatement({
               sid: 'UseGitHubConnection',
               actions: [
-                'codeconnections:UseConnection',
+                'codeconnections:GetConnection',
                 'codeconnections:GetConnectionToken',
-                'codestar-connections:UseConnection',
+                'codeconnections:UseConnection',
+                'codestar-connections:GetConnection',
                 'codestar-connections:GetConnectionToken',
+                'codestar-connections:UseConnection',
               ],
               resources: [props.connectionArn],
             }),
@@ -102,16 +130,37 @@ export class DeployRunnerStack extends cdk.Stack {
       },
     });
 
-    const logGroup = new logs.LogGroup(this, 'DeployRunnerLogs', {
-      logGroupName: `/aws/codebuild/${DEPLOY_RUNNER_PROJECT_NAME}`,
-      retention: logs.RetentionDays.ONE_MONTH,
-      removalPolicy: cdk.RemovalPolicy.RETAIN,
+    this.operatorPolicy = new iam.ManagedPolicy(this, 'DeployRunnerOperatorPolicy', {
+      managedPolicyName: `${DEPLOY_RUNNER_PROJECT_NAME}-operator-${props.profile}`,
+      description: 'Start, watch and stop edforge-deploy-runner builds (scripts/deploy-cloud.sh)',
+      users: (props.operatorUserNames ?? []).map((name, i) =>
+        iam.User.fromUserName(this, `Operator${i}`, name),
+      ),
+      statements: [
+        new iam.PolicyStatement({
+          sid: 'RunDeployRunnerBuilds',
+          actions: ['codebuild:StartBuild', 'codebuild:BatchGetBuilds', 'codebuild:StopBuild'],
+          resources: [projectArn],
+        }),
+        new iam.PolicyStatement({
+          sid: 'ReadDeployRunnerLogs',
+          actions: ['logs:DescribeLogStreams', 'logs:FilterLogEvents', 'logs:GetLogEvents', 'logs:StartLiveTail'],
+          resources: [logGroup.logGroupArn, `${logGroup.logGroupArn}:*`],
+        }),
+      ],
     });
+
+    new cdk.CfnOutput(this, 'DeployRunnerRoleName', { value: this.role.roleName });
+
+    if (!props.projectEnabled) {
+      return;
+    }
 
     this.project = new codebuild.Project(this, 'DeployRunner', {
       projectName: DEPLOY_RUNNER_PROJECT_NAME,
       description: 'Manual-start EdForge CDK diff/deploy via scripts/deploy.sh (no webhook)',
-      role,
+      // All grants live in the role's inline policy, created in the earlier deploy.
+      role: this.role.withoutPolicyUpdates(),
       source: codebuild.Source.gitHub({
         owner: props.githubOwner,
         repo: props.githubRepo,

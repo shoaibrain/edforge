@@ -38,11 +38,28 @@ const [githubOwner, githubRepo] = (
   app.node.tryGetContext('githubRepo') ?? process.env.CDK_PARAM_DEPLOY_RUNNER_GITHUB_REPO ?? 'shoaibrain/edforge'
 ).split('/');
 
+// Off by default so a fresh account always creates the role first; see
+// DeployRunnerStackProps.projectEnabled.
+const projectFlag = String(
+  app.node.tryGetContext('runnerProject') ?? process.env.CDK_PARAM_DEPLOY_RUNNER_PROJECT ?? 'false',
+).toLowerCase();
+if (projectFlag !== 'true' && projectFlag !== 'false') {
+  throw new Error('deploy-runner: runnerProject / CDK_PARAM_DEPLOY_RUNNER_PROJECT must be true or false');
+}
+const operatorUserNames = String(
+  app.node.tryGetContext('operatorUsers') ?? process.env.CDK_PARAM_DEPLOY_RUNNER_OPERATOR_USERS ?? '',
+)
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
 new DeployRunnerStack(app, 'edforge-deploy-runner', {
   profile,
   githubOwner,
   githubRepo,
   connectionArn,
+  projectEnabled: projectFlag === 'true',
+  operatorUserNames,
   env: {
     account: process.env.CDK_DEFAULT_ACCOUNT,
     region: process.env.CDK_DEFAULT_REGION,
