@@ -3,6 +3,7 @@
 # CodeBuild deploy runner entry point, called by buildspec-deploy.yml.
 #
 #   scripts/deploy/codebuild-run.sh preflight   # validate inputs + diff-first gate
+#   scripts/deploy/codebuild-run.sh emulation   # register arm64 emulation for Docker bundling
 #   scripts/deploy/codebuild-run.sh run         # cdk diff every stack, then deploy if MODE=deploy
 #   scripts/deploy/codebuild-run.sh summary     # sanitized summary for CloudWatch
 #   scripts/deploy/codebuild-run.sh normalize-stacks <STACKS>   # print the ordered stack list
@@ -113,6 +114,21 @@ print("\t".join([
   [[ "$sha" == "$resolved" ]] || fail "diff build commit ${sha:0:12} != this build's commit ${resolved:0:12}"
   [[ "$(stacks_csv "$diff_stacks")" == "$(stacks_csv "${STACKS:?}")" ]] || fail "diff build stacks '$diff_stacks' != '${STACKS}'"
   echo "    diff-first gate: OK (diff build succeeded for commit ${sha:0:12})"
+}
+
+# The CDK app synthesizes whole, and the SBT CognitoAuth construct bundles a
+# Python Lambda for linux/arm64 in Docker. The runner is x86_64, so arm64
+# containers need qemu registered with binfmt_misc (what docker/setup-qemu-action
+# does in deploy-prod.yml). Pinned by digest.
+BINFMT_IMAGE="tonistiigi/binfmt:qemu-v9.2.2-52@sha256:1b804311fe87047a4c96d38b4b3ef6f62fca8cd125265917a9e3dc3c996c39e6"
+
+cmd_emulation() {
+  echo "==> Registering arm64 emulation for Docker bundling"
+  docker run --privileged --rm "$BINFMT_IMAGE" --install arm64 >/dev/null
+  [[ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]] || fail "arm64 emulation did not register"
+  docker run --rm --platform linux/arm64 public.ecr.aws/docker/library/busybox:stable uname -m | grep -qx aarch64 \
+    || fail "arm64 container did not run under emulation"
+  echo "    arm64 emulation: OK"
 }
 
 cmd_preflight() {
@@ -230,8 +246,9 @@ cmd_summary() {
 
 case "${1:-}" in
   preflight) cmd_preflight ;;
+  emulation) cmd_emulation ;;
   run) cmd_run ;;
   summary) cmd_summary ;;
   normalize-stacks) normalize_stacks "${2:-}" ;;
-  *) echo "Usage: $0 preflight|run|summary|normalize-stacks <STACKS>" >&2; exit 2 ;;
+  *) echo "Usage: $0 preflight|emulation|run|summary|normalize-stacks <STACKS>" >&2; exit 2 ;;
 esac
