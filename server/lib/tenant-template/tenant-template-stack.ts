@@ -31,6 +31,7 @@ import type { AuthClaimCheck } from "../utilities/auth-claim-check";
 import * as lambdaEventSources from "aws-cdk-lib/aws-lambda-event-sources";
 import { withApiBServiceUrls } from "../utilities/service-urls";
 import { API_B_URL_EXPORT, serviceFunctionName } from "../utilities/function-names";
+import { TENANT_API_LAMBDA_NAME } from "../shared-infra/api-gateway-lambda";
 import { ContainerInfo } from "../interfaces/container-info";
 
 /** Must match DEFAULT_FLAG_PARAM_PREFIX in libs/common-utils/src/runtime-flags.ts. */
@@ -98,6 +99,7 @@ export class TenantTemplateStack extends cdk.Stack {
     super(scope, id, props);
     const waveNumber = props.waveNumber || "1";
     addTemplateTag(this, "TenantTemplateStack");
+    TenantTemplateStack.checkOperatorTopicArn(this, process.env.CDK_PARAM_OPERATOR_TOPIC_ARN);
 
     const identityProvider = new IdentityProvider(this, "IdentityProvider", {
       tenantId: props.tenantId,
@@ -204,6 +206,8 @@ export class TenantTemplateStack extends cdk.Stack {
           description: "sharp (linux-x64) for the finance logo optimiser",
         });
         const jobDeadLetterQueues: Record<string, sqs.IQueue> = {};
+        // D6 — every service function's Errors feed one alarm (C0.4 alarm budget).
+        const serviceErrorFunctions: Record<string, lambda.IFunction> = {};
         containerInfo.forEach((info) => {
           const abacRole = this.abacRoles.get(info.name);
           const storage = this.storages.get(info.name);
@@ -233,6 +237,7 @@ export class TenantTemplateStack extends cdk.Stack {
           // C2.5 — API-B reaches the function through a stage variable, which
           // grants nothing by itself. shared-infra (API-B) deploys first.
           grantApiBInvoke(svc.fn);
+          serviceErrorFunctions[info.name] = svc.fn;
           if (info.name === "identity") {
             // Sprint 1 S1.12 moved off the container (C6.1): a dropped IEMIS
             // audit row is compliance-critical, so the filter follows the
@@ -299,6 +304,7 @@ export class TenantTemplateStack extends cdk.Stack {
             const unlinked = TenantTemplateStack.routeGuardianUnlinked(this, props.eventBusName, identityJobs.fn, props.tier);
             // CORE-6.B04 — identity's outbox (staff account effects) is swept on the same function.
             TenantTemplateStack.scheduleOutboxSweep(this, identityJobs.fn, props.tier, "identity");
+            serviceErrorFunctions.identityjobs = identityJobs.fn;
             jobDeadLetterQueues["identity-events"] = unlinked.deadLetterQueue;
           }
 
@@ -341,6 +347,7 @@ export class TenantTemplateStack extends cdk.Stack {
               additionalPolicyId: `${info.name}WorkerAdditionalPolicy`,
             });
             jobs.queue.grantConsumeMessages(worker.role);
+            serviceErrorFunctions.academicsworker = worker.fn;
             worker.fn.addEventSource(new lambdaEventSources.SqsEventSource(jobs.queue, { batchSize: 1, maxConcurrency: 2, reportBatchItemFailures: true }));
             TenantTemplateStack.scheduleOutboxSweep(this, worker.fn, props.tier);
             // ACAD-10.B02 — nightly read-only academic reconciliation, on its own read-only role.
@@ -452,11 +459,7 @@ export class TenantTemplateStack extends cdk.Stack {
             jobs.queue.grantSendMessages(svc.role);
             svc.fn.addEnvironment("FINANCE_JOBS_QUEUE_URL", jobs.queue.queueUrl);
 
-            new FunctionsErrorsAlarm(this, "FinanceFunctionsErrorsAlarm", {
-              alarmName: `edforge-finance-functions-errors-${props.tier.toLowerCase()}`,
-              description: "A finance function (HTTP, scheduled, worker or reconciliation) errored in the last 5 minutes. Check /aws/lambda/edforge-finance-*; a scheduled job that fails leaves its window un-run; a worker error leaves the job for the janitor.",
-              functions: { api: svc.fn, scheduled: scheduled.fn, worker: worker.fn, reconciliation: reconciliation.fn },
-            });
+            Object.assign(serviceErrorFunctions, { financescheduled: scheduled.fn, financeworker: worker.fn, financereconciliation: reconciliation.fn });
             // FIN-9.10 — the alarm budget is full: the error-rate alarm exists
             // only once the owner opts in.
             if (process.env.CDK_PARAM_FINANCE_ERROR_RATE_ALARM === "true") {
@@ -477,6 +480,23 @@ export class TenantTemplateStack extends cdk.Stack {
         if (Object.keys(jobDeadLetterQueues).length > 0) {
           new JobsDlqAlarm(this, "JobsDlqAlarm", { tier: props.tier, deadLetterQueues: jobDeadLetterQueues });
         }
+        // D6 — one alarm over the identity, academics and finance functions'
+        // Errors plus API-B's 5XXError: a handled 500 is a normal Lambda
+        // response, so only the API metric sees it.
+        new FunctionsErrorsAlarm(this, "ServiceFunctionsErrorsAlarm", {
+          alarmName: `edforge-service-functions-errors-${props.tier.toLowerCase()}`,
+          description: "A service function (identity, academics or finance: HTTP, jobs, worker, scheduled or reconciliation) errored, or API-B answered a 5xx, in the last 5 minutes. Check /aws/lambda/edforge-<service>-* and the API-B access log.",
+          functions: serviceErrorFunctions,
+          metrics: {
+            api5xx: new cloudwatch.Metric({
+              namespace: "AWS/ApiGateway",
+              metricName: "5XXError",
+              dimensionsMap: { ApiName: TENANT_API_LAMBDA_NAME },
+              statistic: "Sum",
+              period: cdk.Duration.minutes(5),
+            }),
+          },
+        });
       }
 
     }
@@ -894,6 +914,24 @@ export class TenantTemplateStack extends cdk.Stack {
    * Cost-redesign C1.6 — the AdditionalPolicy JSON from service-info with the
    * tenant pool id substituted. Shared by the ECS task role and the Lambda role.
    */
+  /**
+   * D6 — the tenant-stack alarms notify the operator topic only when
+   * CDK_PARAM_OPERATOR_TOPIC_ARN is set: unset is a synth warning (they deploy
+   * with no action), and a value that is not an SNS topic ARN fails the synth.
+   */
+  static checkOperatorTopicArn(scope: Construct, arn: string | undefined): void {
+    if (!arn) {
+      cdk.Annotations.of(scope).addWarningV2(
+        "edforge:operator-topic-arn-unset",
+        "CDK_PARAM_OPERATOR_TOPIC_ARN is not set: the service, jobs-DLQ and IEMIS-audit alarms deploy with no SNS action. Set it to the edforge-alerts-operator topic ARN.",
+      );
+      return;
+    }
+    if (!/^arn:aws[a-z-]*:sns:[a-z0-9-]+:\d{12}:[A-Za-z0-9_-]{1,256}$/.test(arn)) {
+      throw new Error(`CDK_PARAM_OPERATOR_TOPIC_ARN is not an SNS topic ARN: ${arn}`);
+    }
+  }
+
   static renderAdditionalPolicy(info: ContainerInfo, identityProvider: IdentityProvider): string | undefined {
     if (!info.policy) return undefined;
     return JSON.stringify(info.policy).replace(

@@ -8,6 +8,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { UsagePlans } from './usage-plans';
 
+/** API-B's name; the tenant stack's service alarm reads its 5XXError by this ApiName dimension. */
+export const TENANT_API_LAMBDA_NAME = 'TenantAPILambda';
+
 export interface ApiGatewayLambdaProps {
   stageName: string;
   /** Still needed: finance stays on the VPC link until Sprint 5. */
@@ -81,7 +84,7 @@ export class ApiGatewayLambda extends Construct {
     const accessLogs = new logs.LogGroup(this, 'AccessLogs', { retention: logs.RetentionDays.ONE_WEEK });
 
     this.restApi = new apigateway.SpecRestApi(this, 'TenantApiLambda', {
-      restApiName: 'TenantAPILambda',
+      restApiName: TENANT_API_LAMBDA_NAME,
       description: 'EdForge tenant API on Lambda (strangler API-B; generated from tenant-api-prod.json + route-map.json)',
       apiDefinition: apigateway.ApiDefinition.fromAsset(this.substitutedSpecPath),
       // The account-level CloudWatch role already exists (API-A creates it);
