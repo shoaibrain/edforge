@@ -4,16 +4,20 @@
 #
 #   scripts/deploy/codebuild-run.sh preflight   # validate inputs + diff-first gate
 #   scripts/deploy/codebuild-run.sh emulation   # register arm64 emulation for Docker bundling
+#   scripts/deploy/codebuild-run.sh packages    # build the workspace packages the deploy imports
 #   scripts/deploy/codebuild-run.sh run         # cdk diff every stack, then deploy if MODE=deploy
 #   scripts/deploy/codebuild-run.sh summary     # sanitized summary for CloudWatch
 #   scripts/deploy/codebuild-run.sh normalize-stacks <STACKS>   # print the ordered stack list
 #
 # Inputs (build env): PROFILE, STACKS, MODE (diff|deploy), GIT_REF, DIFF_BUILD_ID,
-# plus RUNNER_PROFILE / RUNNER_PROJECT_NAME baked into the project by
-# server/lib/deploy-runner/deploy-runner-stack.ts.
+# ALLOW_IAM_CHANGES, ALLOW_DDB_CHANGES, plus RUNNER_PROFILE / RUNNER_PROJECT_NAME
+# baked into the project by server/lib/deploy-runner/deploy-runner-stack.ts.
 #
 # Every deploy goes through ./scripts/deploy.sh. A deploy build always re-runs
 # cdk diff first and only deploys the exact Lambda bundles it just diffed.
+# Every diff passes scripts/deploy/diff-gates.py: no DynamoDB table destroy or
+# replacement ever, other DynamoDB or IAM changes only when the matching ALLOW_*
+# flag is true, and no change to an export another stack imports.
 
 set -euo pipefail
 
@@ -23,13 +27,19 @@ LOG_DIR="$STATE_DIR/logs"
 REDACT_VALUES="$STATE_DIR/redact-values"
 RESULTS="$STATE_DIR/results"
 
+# controlplane-stack is left out on purpose: its deploy rebuilds AdminWeb, and a
+# bad bundle white-screens it. It needs the jsdom bundle check before it is added.
 ALLOWED_STACKS=(
   shared-infra-stack
   tenant-template-stack-basic
   analytics-stack
-  controlplane-stack
   core-appplane-stack
 )
+
+# The CDK app hard-requires these (server/bin/ecs-saas-ref-template.ts).
+REQUIRED_KEYS="CDK_PARAM_SYSTEM_ADMIN_EMAIL,CDK_PARAM_CORS_ALLOWED_ORIGINS"
+# Turns the deferred silo-tier SBT script jobs back on; never from the runner.
+FORBIDDEN_KEYS="CDK_PARAM_SBT_SCRIPT_JOBS"
 
 fail() {
   echo "FATAL: $*" >&2
@@ -68,6 +78,11 @@ stacks_csv() {
   normalize_stacks "$1" | paste -sd, -
 }
 
+# "true" or "false"; anything that is not "true" counts as false.
+flag_value() {
+  [[ "$(echo "${1:-}" | tr '[:upper:]' '[:lower:]')" == "true" ]] && echo true || echo false
+}
+
 check_common_inputs() {
   [[ -n "${RUNNER_PROFILE:-}" ]] || fail "RUNNER_PROFILE is not set on the project"
   [[ -n "${PROFILE:-}" ]] || fail "PROFILE is required"
@@ -102,17 +117,21 @@ print("\t".join([
     env.get("MODE", ""),
     env.get("PROFILE", ""),
     env.get("STACKS", ""),
+    env.get("ALLOW_IAM_CHANGES", "") or "-",
+    env.get("ALLOW_DDB_CHANGES", "") or "-",
 ]))
 ')" || fail "could not read diff build $DIFF_BUILD_ID"
 
-  local project status sha mode profile diff_stacks
-  IFS=$'\t' read -r project status sha mode profile diff_stacks <<< "$fields"
+  local project status sha mode profile diff_stacks diff_iam diff_ddb
+  IFS=$'\t' read -r project status sha mode profile diff_stacks diff_iam diff_ddb <<< "$fields"
   [[ "$project" == "${RUNNER_PROJECT_NAME:-edforge-deploy-runner}" ]] || fail "diff build belongs to another project"
   [[ "$status" == "SUCCEEDED" ]] || fail "diff build status is '$status', not SUCCEEDED"
   [[ "$mode" == "diff" ]] || fail "DIFF_BUILD_ID ran MODE='$mode', not diff"
   [[ "$profile" == "$PROFILE" ]] || fail "diff build profile '$profile' != '$PROFILE'"
   [[ "$sha" == "$resolved" ]] || fail "diff build commit ${sha:0:12} != this build's commit ${resolved:0:12}"
   [[ "$(stacks_csv "$diff_stacks")" == "$(stacks_csv "${STACKS:?}")" ]] || fail "diff build stacks '$diff_stacks' != '${STACKS}'"
+  [[ "$(flag_value "$diff_iam")" == "$(flag_value "${ALLOW_IAM_CHANGES:-}")" ]] || fail "ALLOW_IAM_CHANGES differs from the diff build"
+  [[ "$(flag_value "$diff_ddb")" == "$(flag_value "${ALLOW_DDB_CHANGES:-}")" ]] || fail "ALLOW_DDB_CHANGES differs from the diff build"
   echo "    diff-first gate: OK (diff build succeeded for commit ${sha:0:12})"
 }
 
@@ -130,6 +149,34 @@ cmd_emulation() {
   docker run --rm --platform linux/arm64 public.ecr.aws/docker/library/busybox:stable uname -m | grep -qx aarch64 \
     || fail "arm64 container did not run under emulation"
   echo "    arm64 emulation: OK"
+}
+
+# Builds the workspace packages the deploy imports. `npm ci --ignore-scripts`
+# skips their `prepare` builds, and a missing dist/ fails bundling (or worse,
+# bundles stale types). Then refuses if any workspace package imported by the
+# CDK app or the services still has no built entry point.
+cmd_packages() {
+  echo "==> Building workspace packages"
+  (cd "$REPO_ROOT" && npm run build:shared-types >/dev/null)
+  (cd "$REPO_ROOT" && npm --workspace=packages/tenant-settings-resolver run build >/dev/null)
+  (cd "$REPO_ROOT" && npm --workspace=packages/pdf-renderer run build >/dev/null)
+  local name dir main missing=0
+  while IFS= read -r name; do
+    dir="$(grep -lE "\"name\": *\"${name}\"" "$REPO_ROOT"/packages/*/package.json 2>/dev/null | head -n 1)"
+    [[ -n "$dir" ]] || continue
+    dir="$(dirname "$dir")"
+    main="$(node -p "require('$dir/package.json').main || 'index.js'")"
+    if [[ -f "$dir/$main" ]]; then
+      echo "    package: $name built"
+    else
+      echo "    GATE FAIL (packages): $name is imported but $main is missing"
+      missing=1
+    fi
+  done < <(grep -rhoE "from '@(aibrains|edforge)/[a-z0-9-]+" \
+    "$REPO_ROOT/server/bin" "$REPO_ROOT/server/lib" \
+    "$REPO_ROOT/server/application/microservices" "$REPO_ROOT/server/application/libs" 2>/dev/null \
+    | sed "s/^from '//" | sort -u)
+  [[ "$missing" -eq 0 ]] || fail "imported workspace packages are not built"
 }
 
 cmd_preflight() {
@@ -150,14 +197,59 @@ cmd_preflight() {
 
 load_cdk_params() {
   local env_file="$STATE_DIR/cdk.env"
+  [[ -z "${CDK_PARAM_SBT_SCRIPT_JOBS:-}" ]] || fail "CDK_PARAM_SBT_SCRIPT_JOBS must not be set on a runner build"
   python3 "$REPO_ROOT/scripts/operations/load-prod-cdk-ssm.py" \
     --format shell \
     --prefix "/edforge/$PROFILE/cdk" \
     --out "$env_file" \
-    --values-out "$REDACT_VALUES"
+    --values-out "$REDACT_VALUES" \
+    --manifest-name _MANIFEST \
+    --require "$REQUIRED_KEYS" \
+    --forbid "$FORBIDDEN_KEYS" \
+    || fail "operator config in SSM failed the env gate"
   # shellcheck disable=SC1090
   source "$env_file"
   rm -f "$env_file"
+}
+
+latest_diff_log() {
+  find "$LOG_DIR" -maxdepth 1 -name "diff-${PROFILE}-${1}-*.log" 2>/dev/null | sort | tail -n 1
+}
+
+# gate_diff <stack>: table/IAM and export gates on the stack's newest diff.
+gate_diff() {
+  local stack="$1" log template rc=0
+  log="$(latest_diff_log "$stack")"
+  template="$REPO_ROOT/server/cdk.out/${stack}.template.json"
+  [[ -n "$log" ]] || fail "no diff log for $stack"
+  [[ -f "$template" ]] || fail "no synthesized template for $stack"
+  echo "==> gates: $stack"
+  python3 "$REPO_ROOT/scripts/deploy/diff-gates.py" changes "$log" 2>&1 \
+    | perl "$REPO_ROOT/scripts/deploy/redact-stream.pl" "$REDACT_VALUES"
+  [[ "${PIPESTATUS[0]}" -eq 0 ]] || rc=1
+  python3 "$REPO_ROOT/scripts/deploy/diff-gates.py" exports "$stack" "$template" "$log" 2>&1 \
+    | perl "$REPO_ROOT/scripts/deploy/redact-stream.pl" "$REDACT_VALUES"
+  [[ "${PIPESTATUS[0]}" -eq 0 ]] || rc=1
+  echo "gate $stack $rc" >> "$RESULTS"
+  return "$rc"
+}
+
+# health <label> <enforce:true|false>: read-only prod health check
+# (scripts/operations/aws-monitor-check.sh). Enforcing fails on a non-zero
+# exit, a Disabled event source mapping or an alarm in ALARM.
+health() {
+  local label="$1" enforce="$2" out rc=0
+  echo ""
+  echo "==> health: $label"
+  out="$(bash "$REPO_ROOT/scripts/operations/aws-monitor-check.sh" 2>&1)" || rc=$?
+  printf '%s\n' "$out" | perl "$REPO_ROOT/scripts/deploy/redact-stream.pl" "$REDACT_VALUES"
+  if [[ "$rc" -ne 0 ]] || grep -qE 'state=(Disabled|ALARM)' <<< "$out"; then
+    echo "health $label 1" >> "$RESULTS"
+    [[ "$enforce" == "true" ]] && return 1
+    echo "    (informational in MODE=diff)"
+    return 0
+  fi
+  echo "health $label 0" >> "$RESULTS"
 }
 
 # run_step <label> <stack> <deploy.sh args...>; appends "<label> <stack> <exit>" to RESULTS.
@@ -186,29 +278,40 @@ cmd_run() {
   export EDFORGE_DEPLOY_LOG_DIR="$LOG_DIR"
   export CDK_NAG_ENABLED="${CDK_NAG_ENABLED:-false}"
 
+  export ALLOW_IAM_CHANGES ALLOW_DDB_CHANGES
+  ALLOW_IAM_CHANGES="$(flag_value "${ALLOW_IAM_CHANGES:-}")"
+  ALLOW_DDB_CHANGES="$(flag_value "${ALLOW_DDB_CHANGES:-}")"
+  echo "    allow:   iam=$ALLOW_IAM_CHANGES ddb=$ALLOW_DDB_CHANGES"
+
+  local gates_failed=0
   for i in "${!stacks[@]}"; do
     if [[ "$i" -eq 0 ]]; then
       run_step diff "${stacks[$i]}" --diff-only || fail "cdk diff failed for ${stacks[$i]}"
     else
       run_step diff "${stacks[$i]}" --diff-only --prebuilt-bundles || fail "cdk diff failed for ${stacks[$i]}"
     fi
+    gate_diff "${stacks[$i]}" || gates_failed=1
   done
+  [[ "$gates_failed" -eq 0 ]] || fail "a diff gate failed; nothing was deployed"
 
   if [[ "$MODE" != "deploy" ]]; then
+    health current-prod false
     echo ""
     echo "==> MODE=diff: no deploy. Review the diff, then start MODE=deploy with DIFF_BUILD_ID=${CODEBUILD_BUILD_ID:-<this build>}"
     return 0
   fi
 
+  health before-deploy true || fail "prod is unhealthy before the deploy; nothing was deployed"
   for stack in "${stacks[@]}"; do
-    run_step deploy "$stack" --prebuilt-bundles || fail "deploy failed for $stack; later stacks were not deployed"
+    run_step deploy "$stack" --prebuilt-bundles --exclusively || fail "deploy failed for $stack; later stacks were not deployed"
+    health "after-$stack" true || fail "prod is unhealthy after $stack; later stacks were not deployed"
   done
 }
 
 # Counts [+]/[-]/[~] resource lines in the newest raw diff log of a stack.
 diff_counts() {
   local stack="$1" log
-  log="$(find "$LOG_DIR" -maxdepth 1 -name "diff-${PROFILE}-${stack}-*.log" 2>/dev/null | sort | tail -n 1)"
+  log="$(latest_diff_log "$stack")"
   [[ -n "$log" ]] || { echo "n/a"; return; }
   local add mod del
   add="$(grep -cE '^\[\+\] AWS::' "$log" || true)"
@@ -227,11 +330,12 @@ cmd_summary() {
   if [[ -s "$RESULTS" ]]; then
     local label stack rc
     while read -r label stack rc; do
-      if [[ "$label" == "diff" ]]; then
-        echo "    diff     $stack exit=$rc resources=$(diff_counts "$stack")"
-      else
-        echo "    deploy   $stack exit=$rc"
-      fi
+      case "$label" in
+        diff) echo "    diff     $stack exit=$rc resources=$(diff_counts "$stack")" ;;
+        gate) echo "    gates    $stack $([[ "$rc" -eq 0 ]] && echo pass || echo FAIL)" ;;
+        health) echo "    health   $stack $([[ "$rc" -eq 0 ]] && echo ok || echo UNHEALTHY)" ;;
+        *) echo "    deploy   $stack exit=$rc" ;;
+      esac
     done < "$RESULTS"
   else
     echo "    (no steps ran)"
@@ -248,8 +352,9 @@ cmd_summary() {
 case "${1:-}" in
   preflight) cmd_preflight ;;
   emulation) cmd_emulation ;;
+  packages) cmd_packages ;;
   run) cmd_run ;;
   summary) cmd_summary ;;
   normalize-stacks) normalize_stacks "${2:-}" ;;
-  *) echo "Usage: $0 preflight|emulation|run|summary|normalize-stacks <STACKS>" >&2; exit 2 ;;
+  *) echo "Usage: $0 preflight|emulation|packages|run|summary|normalize-stacks <STACKS>" >&2; exit 2 ;;
 esac

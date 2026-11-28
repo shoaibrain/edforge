@@ -74,6 +74,17 @@ describe('DeployRunnerStack', () => {
     expect(deny?.Action).toEqual(expect.arrayContaining(['dynamodb:Scan', 'cognito-idp:Admin*', 'ssm:PutParameter']));
   });
 
+  it('grants the gates only read actions', () => {
+    const statements = roleStatements(template);
+    const health = statements.find((s) => s.Sid === 'ReadOnlyHealthCheck');
+    const exportsRead = statements.find((s) => s.Sid === 'ExportImportersForPreflight');
+    expect(exportsRead?.Action).toEqual(['cloudformation:ListImports', 'cloudformation:ListExports']);
+    const actions = [...(health?.Action as string[]), ...(exportsRead?.Action as string[])];
+    for (const action of actions) {
+      expect(action).toMatch(/:(List|Describe|Get)[A-Za-z]*$/);
+    }
+  });
+
   it('only assumes CDK bootstrap roles and attaches no managed admin policy', () => {
     const statements = roleStatements(template);
     const assume = statements.filter((s) => JSON.stringify(s.Action).includes('sts:AssumeRole'));

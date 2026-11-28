@@ -85,6 +85,23 @@ export class DeployRunnerStack extends cdk.Stack {
               resources: ['*'],
             }),
             new iam.PolicyStatement({
+              sid: 'ExportImportersForPreflight',
+              actions: ['cloudformation:ListImports', 'cloudformation:ListExports'],
+              resources: ['*'],
+            }),
+            new iam.PolicyStatement({
+              // scripts/operations/aws-monitor-check.sh after each stack.
+              sid: 'ReadOnlyHealthCheck',
+              actions: [
+                'lambda:ListEventSourceMappings',
+                'cloudwatch:DescribeAlarms',
+                'sqs:ListQueues',
+                'sqs:GetQueueAttributes',
+                'dynamodb:ListTables',
+              ],
+              resources: ['*'],
+            }),
+            new iam.PolicyStatement({
               sid: 'ReadOwnBuildsForDiffFirstGate',
               actions: ['codebuild:BatchGetBuilds'],
               resources: [projectArn],
