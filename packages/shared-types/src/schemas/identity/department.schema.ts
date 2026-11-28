@@ -92,6 +92,8 @@ export const schoolFeaturesSchema = z.object({
   specialPrograms: z.boolean().default(true).optional(),
   parentPortal: z.boolean().default(true).optional(),
   studentPortal: z.boolean().default(true).optional(),
+  /** Staff attendance (hajiri) in People. Off until a school admin turns it on. */
+  staffAttendance: z.boolean().default(false).optional(),
 });
 
 export type SchoolFeaturesDto = z.infer<typeof schoolFeaturesSchema>;

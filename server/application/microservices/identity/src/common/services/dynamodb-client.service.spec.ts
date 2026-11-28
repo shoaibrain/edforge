@@ -92,3 +92,25 @@ describe('DynamoDBClientService.transactWrite — #1527 runs on the caller\'s te
       .rejects.toBe(cancelled);
   });
 });
+
+describe('DynamoDBClientService.queryGSI key conditions', () => {
+  const svc = new DynamoDBClientService();
+  const sent = (client: any) => { const cmd = client.send.mock.calls[0][0]; return cmd.input ?? cmd.params; };
+
+  it('keeps the existing begins_with call shape and leaves the scan direction to DynamoDB', async () => {
+    const client = clientThatResolves({ Items: [] });
+    await svc.queryGSI(client, 'GSI1', 'SCHOOL#s', 'LEAVE#', 'begins_with');
+    expect(sent(client)).toMatchObject({ IndexName: 'GSI1', KeyConditionExpression: 'gsi1pk = :pkValue AND begins_with(gsi1sk, :skValue)' });
+    expect(sent(client).ScanIndexForward).toBeUndefined();
+  });
+
+  it('reads sort keys up to a bound, newest first', async () => {
+    const client = clientThatResolves({ Items: [] });
+    await svc.queryGSI(client, 'GSI1', 'SCHOOL#s', 'LEAVE#2026-11-30~', 'lte', undefined, undefined, undefined, 500, undefined, { scanIndexForward: false });
+    expect(sent(client)).toMatchObject({
+      KeyConditionExpression: 'gsi1pk = :pkValue AND gsi1sk <= :skValue',
+      ExpressionAttributeValues: { ':pkValue': 'SCHOOL#s', ':skValue': 'LEAVE#2026-11-30~' },
+      ScanIndexForward: false,
+    });
+  });
+});
