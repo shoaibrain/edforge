@@ -21,7 +21,7 @@ import { StaffEmploymentHistoryService } from './staff-employment-history.servic
 import { StaffAssignmentService } from './staff-assignment.service';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
-  clampLimit, decodeKey, DynamoKey, encodeKey, versionConflictOr, versionGuardIfOn, withGuard,
+  clampLimit, decodeKey, DynamoKey, encodeKey, normaliseEmail, versionConflictOr, versionGuardIfOn, withGuard,
   QUERY_PAGE_SIZE, queryMatches, TABLE_KEY_NAMES, tableItemKey, normalizeSearch, searchTerm,
 } from '@app/common-utils';
 import {
@@ -36,6 +36,7 @@ import { emailInUse } from '../common/errors/email-in-use';
 import type { StaffAssignment } from '../common/entities/staff-assignment.entity';
 import {
   EntityKeyBuilder,
+  GSIKeyBuilder,
   RequestContext,
   PaginatedResult,
 } from '../common/entities/base.entity';
@@ -508,12 +509,40 @@ export class StaffService {
     if (!staff) {
       throw new NotFoundException('Staff member not found');
     }
-    assertNoLockedStaffFields(staff, updateDto);
+    const editable = new Set<string>();
+    if (!staff.userId) editable.add('email');
+    const hireDateChanged = updateDto.hireDate !== undefined && updateDto.hireDate !== staff.hireDate;
+    if (hireDateChanged && (await this.hireDateCorrectable(client, staff, context))) editable.add('hireDate');
+    assertNoLockedStaffFields(staff, updateDto, editable);
 
     // Build update expression
     const updates: string[] = [];
     const values: Record<string, any> = {};
     const names: Record<string, string> = {};
+    const conditions: string[] = [];
+
+    // #1575 (RR-3) — an email with no login behind it is only a contact address,
+    // so it is corrected here; the write re-checks that no login was linked since the read.
+    const newEmail = normaliseEmail(updateDto.email);
+    if (!staff.userId && newEmail && newEmail !== normaliseEmail(staff.email)) {
+      await this.assertEmailFree(newEmail, staffId, context);
+      updates.push('email = :email', 'gsi2pk = :gsi2pk');
+      values[':email'] = newEmail;
+      values[':gsi2pk'] = StaffKeyBuilder.emailLookup(newEmail);
+      conditions.push('attribute_not_exists(userId)');
+    }
+
+    if (editable.has('hireDate')) {
+      updates.push('hireDate = :hireDate');
+      values[':hireDate'] = updateDto.hireDate;
+      conditions.push('attribute_not_exists(terminationDate)');
+      if (staff.employmentStatus) {
+        conditions.push('employmentStatus = :readEmploymentStatus');
+        values[':readEmploymentStatus'] = staff.employmentStatus;
+      } else {
+        conditions.push('attribute_not_exists(employmentStatus)');
+      }
+    }
 
     const simpleFields = [
       'firstName', 'lastSurname', 'middleName', 'generationCodeSuffix',
@@ -578,9 +607,17 @@ export class StaffService {
       StaffKeyBuilder.staff(staffId),
       `SET ${updates.join(', ')}`,
       { ...values, ...guard?.values },
-      withGuard(undefined, guard),
+      withGuard(conditions.length ? conditions.join(' AND ') : undefined, guard),
       names
-    ).catch((err: unknown) => versionConflictOr(err, guard));
+    ).catch((err: unknown) => {
+      if (!guard && conditions.length && (err as { name?: string }).name === 'ConditionalCheckFailedException') {
+        throw new ConflictException({
+          code: 'STAFF_CHANGED',
+          message: 'This staff member gained a login or an employment change after it was read; reload and try again',
+        });
+      }
+      return versionConflictOr(err, guard);
+    });
 
     this.logger.log(`Staff updated: ${staffId}`);
 
@@ -730,6 +767,35 @@ export class StaffService {
     }
   }
 
+  /** One email per person in the tenant: no other staff record and no account may hold it. */
+  private async assertEmailFree(email: string, staffId: string, context: RequestContext): Promise<void> {
+    const holder = await this.getStaffByEmail(email, context);
+    if (holder && holder.staffId !== staffId) throw emailInUse();
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const users = await this.dynamoDBClient.queryGSI<{ userId: string }>(
+      client,
+      'GSI1',
+      GSIKeyBuilder.emailLookup(email),
+      `TENANT#${context.tenantId}`,
+      'eq',
+    );
+    if (users.items.length > 0) throw emailInUse();
+  }
+
+  /** A hire date is a correction only while no employment-status change has been recorded. */
+  private async hireDateCorrectable(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    staff: Staff,
+    context: RequestContext,
+  ): Promise<boolean> {
+    if (staff.terminationDate) return false;
+    const entry = await this.dynamoDBClient.firstMatch(client, context.tenantId, EntityKeyBuilder.staffEmploymentHistory(staff.staffId, ''), {
+      filterExpression: 'entityType = :entityType',
+      expressionAttributeValues: { ':entityType': 'STAFF_EMPLOYMENT_HISTORY' },
+    });
+    return !entry;
+  }
+
   private async checkEmailNotExists(email: string, context: RequestContext): Promise<void> {
     const existing = await this.getStaffByEmail(email, context);
     if (existing) {
@@ -788,7 +854,7 @@ export const LOCKED_STAFF_FIELDS: Readonly<Record<string, string>> = {
   terminationReason: EMPLOYMENT_STATUS_ROUTE,
   status: EMPLOYMENT_STATUS_ROUTE,
   role: 'POST /staff/:staffId/assignments (a role belongs to a school assignment)',
-  hireDate: `set when the staff member is created; a rehire is ${EMPLOYMENT_STATUS_ROUTE}`,
+  hireDate: `corrected here until the first employment-status change; after that, a rehire is ${EMPLOYMENT_STATUS_ROUTE}`,
   email: 'the sign-in identity of the linked login; it is not changed from the staff record',
   userId: 'POST /staff/with-user links a login when the staff member is created',
 };
@@ -796,13 +862,13 @@ export const LOCKED_STAFF_FIELDS: Readonly<Record<string, string>> = {
 /**
  * 400 STAFF_FIELD_NOT_EDITABLE for any locked field the request changes. A
  * locked field sent with its current value (an edit form sending the whole
- * record back) is ignored.
+ * record back) is ignored, and so is one in `editable` (unlocked for this staff member).
  */
-export function assertNoLockedStaffFields(staff: Staff, dto: object): void {
+export function assertNoLockedStaffFields(staff: Staff, dto: object, editable: ReadonlySet<string> = new Set()): void {
   const sent = dto as Record<string, unknown>;
   const current = staff as unknown as Record<string, unknown>;
   const changed = Object.entries(LOCKED_STAFF_FIELDS)
-    .filter(([field]) => sent[field] !== undefined && sent[field] !== current[field])
+    .filter(([field]) => !editable.has(field) && sent[field] !== undefined && sent[field] !== current[field])
     .map(([field, use]) => ({ field, use }));
   if (changed.length) {
     throw new BadRequestException({

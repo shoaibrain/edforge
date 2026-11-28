@@ -36,6 +36,8 @@ export const classPeriodTypeSchema = z.enum([
 ]);
 export type ClassPeriodType = z.infer<typeof classPeriodTypeSchema>;
 
+const periodSetSchema = z.string().trim().min(1).max(40);
+
 // ============================================
 // Create Class Period Schema
 // ============================================
@@ -51,8 +53,11 @@ export const createClassPeriodSchema = z.object({
   endTime: timeSchema,
 
   // Ordering and classification
-  sortOrder: z.number().int().min(0).max(20).default(0),
+  sortOrder: z.number().int().min(0).max(60).default(0),
   periodType: classPeriodTypeSchema.default('instructional'),
+
+  // Bell set within the school (e.g. "Lower", "Upper", "Fri"); times overlap only within one set
+  periodSet: periodSetSchema.optional(),
 
   // Whether this period counts as academic/instructional time
   isAcademic: z.boolean().default(true),
@@ -78,8 +83,9 @@ export const updateClassPeriodSchema = z.object({
   classPeriodName: z.string().min(1).max(60).optional(),
   startTime: timeSchema.optional(),
   endTime: timeSchema.optional(),
-  sortOrder: z.number().int().min(0).max(20).optional(),
+  sortOrder: z.number().int().min(0).max(60).optional(),
   periodType: classPeriodTypeSchema.optional(),
+  periodSet: periodSetSchema.nullable().optional(),
   isAcademic: z.boolean().optional(),
   description: z.string().max(255).optional(),
 });
@@ -107,6 +113,7 @@ export const classPeriodResponseSchema = z.object({
   // Classification
   sortOrder: z.number().int(),
   periodType: classPeriodTypeSchema,
+  periodSet: z.string().optional(),
   isAcademic: z.boolean(),
 
   // Description

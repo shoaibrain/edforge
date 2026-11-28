@@ -49,6 +49,8 @@ export interface ClassPeriodEntity extends BaseEntity {
   // Classification
   sortOrder: number;
   periodType: ClassPeriodType;
+  /** Bell set within the school (e.g. "Lower", "Upper", "Fri"); absent is the school's one shared set. */
+  periodSet?: string;
   isAcademic: boolean;
 
   // Description

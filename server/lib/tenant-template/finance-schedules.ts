@@ -75,8 +75,13 @@ export class FinanceSchedules extends Construct {
 export interface FunctionsErrorsAlarmProps {
   readonly alarmName: string;
   readonly functions: Record<string, lambda.IFunction>;
+  /** Further terms summed into the same alarm, e.g. the API's 5XXError. */
+  readonly metrics?: Record<string, cloudwatch.IMetric>;
   readonly description: string;
 }
+
+/** CloudWatch's limit on the metrics one metric-math alarm may read. */
+export const ALARM_METRIC_LIMIT = 10;
 
 /**
  * One metric-math alarm over several functions' Errors (C0.4 style:
@@ -91,9 +96,16 @@ export class FunctionsErrorsAlarm extends Construct {
     super(scope, id);
     const usingMetrics: Record<string, cloudwatch.IMetric> = {};
     const terms: string[] = [];
-    for (const [key, fn] of Object.entries(props.functions)) {
+    const sources: Array<[string, cloudwatch.IMetric]> = [
+      ...Object.entries(props.functions).map(([key, fn]): [string, cloudwatch.IMetric] => [key, fn.metricErrors({ period: cdk.Duration.minutes(5), statistic: 'Sum' })]),
+      ...Object.entries(props.metrics ?? {}),
+    ];
+    if (sources.length > ALARM_METRIC_LIMIT) {
+      throw new Error(`${props.alarmName}: ${sources.length} metrics, more than the ${ALARM_METRIC_LIMIT} one alarm can read`);
+    }
+    for (const [key, metric] of sources) {
       const m = key.replace(/[^a-z0-9]/gi, '').toLowerCase();
-      usingMetrics[m] = fn.metricErrors({ period: cdk.Duration.minutes(5), statistic: 'Sum' });
+      usingMetrics[m] = metric;
       terms.push(`FILL(${m}, 0)`);
     }
     this.alarm = new cloudwatch.Alarm(this, 'Alarm', {

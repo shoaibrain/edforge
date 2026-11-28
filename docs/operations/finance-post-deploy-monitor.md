@@ -13,7 +13,7 @@ summary goes into `docs/deploys/INDEX.md`, checked with `npm run lint:deploy-evi
 
 | When | What |
 |---|---|
-| T+0 (deploy done) | The internal-dev smoke for the sprint passes. `edforge-finance-functions-errors-<tier>` is OK. |
+| T+0 (deploy done) | The internal-dev smoke for the sprint passes. `edforge-service-functions-errors-<tier>` is OK. |
 | T+0 to T+60 min | Watch the signals below every 15 minutes. Use a quiet hour, so a cashier's refusals are not lost in noise. |
 | Next :00 and :30 | The hourly timers have run once: `FinanceScheduledJobNotRun` is 0 for `overdue-detection` and `unbilled-accounts-check`. |
 | Next 02:15 NPT | Only when the reconciliation schedule is on: the daily run reported, `FinanceReconciliationTruncated` = 0, violations as expected. |
@@ -48,7 +48,7 @@ page after). Before acting on a violation, re-run the reconciliation for the
 tenant (`finance-balance-reconciliation.ts --tenant <id>`, or invoke the
 function again). A violation that is gone on the re-run was a read during a
 write; one that stays is real. A crashed run (an error, not a violation) fires
-`edforge-finance-functions-errors-<tier>`, which covers the reconciliation
+`edforge-service-functions-errors-<tier>`, which covers the reconciliation
 function too.
 
 Lambda's own metrics for `edforge-finance-<tier>-api`, `-scheduled`, `-worker` and
@@ -60,7 +60,7 @@ so it is **not** a Lambda error. That is why `FinanceServerError` exists.
 
 | Alarm | State today | Fires on |
 |---|---|---|
-| `edforge-finance-functions-errors-<tier>` | live | Any finance function invocation error (api, scheduled, worker, reconciliation) |
+| `edforge-service-functions-errors-<tier>` | live | Any identity, academics or finance function invocation error (finance: api, scheduled, worker, reconciliation), or an API-B 5xx |
 | `edforge-jobs-dlq-<tier>` | live | A bulk job reached a jobs DLQ |
 | `edforge-finance-error-rate-<tier>` (FIN-9.10) | **not created**: needs `CDK_PARAM_FINANCE_ERROR_RATE_ALARM=true` (1 slot) | Any 5xx, or more than 25 domain refusals, in 5 minutes |
 | `edforge-finance-reconciliation-<tier>` (FIN-9.4) | **not created**: needs `CDK_PARAM_FINANCE_RECONCILIATION_ALARM=true` (1 slot) | Daily violations + truncated runs > 0 |

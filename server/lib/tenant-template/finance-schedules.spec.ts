@@ -58,9 +58,9 @@ describe('FunctionsErrorsAlarm covers the reconciliation function (FIN-9.3 revie
     }));
   });
 
-  it('the tenant stack passes the reconciliation function to that alarm', () => {
+  it('the tenant stack passes the reconciliation function to the service errors alarm', () => {
     const src = require('fs').readFileSync(require('path').join(__dirname, 'tenant-template-stack.ts'), 'utf8') as string;
-    expect(src).toContain('functions: { api: svc.fn, scheduled: scheduled.fn, worker: worker.fn, reconciliation: reconciliation.fn }');
+    expect(src).toContain('Object.assign(serviceErrorFunctions, { financescheduled: scheduled.fn, financeworker: worker.fn, financereconciliation: reconciliation.fn })');
   });
 });
 
