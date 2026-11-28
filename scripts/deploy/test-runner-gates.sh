@@ -154,6 +154,25 @@ echo "tenant-template-stack-basic" > "$FX/imports-E-Api"
 run_case "export of a replaced resource with an importer fails" nonzero "references a resource the diff replaces"
 
 reset_fixtures
+run_case "diff steps carry --exclusively" 0 "gate exports: OK"
+if grep -q "^shared-infra-stack --diff-only --exclusively" "$FX/deploy-calls" \
+  && grep -q "^tenant-template-stack-basic --diff-only --prebuilt-bundles --exclusively" "$FX/deploy-calls"; then
+  echo "  PASS: diff steps carry --exclusively"; PASS=$((PASS + 1))
+else
+  echo "  FAIL: diff steps carry --exclusively"; FAIL=$((FAIL + 1))
+fi
+
+reset_fixtures
+printf 'Resources\n[~] Custom::AWS CreateTenantMapping/Resource CreateTenantMappingA61F466B may be replaced\n' > "$FX/tenant-template-stack-basic.diff"
+run_case "allowlisted custom resource re-stamp passes and is noted" 0 "note: custom resource change"
+reset_fixtures
+printf 'Resources\n[~] Custom::AWS Seed/Resource SeedABC123 may be replaced\n' > "$FX/tenant-template-stack-basic.diff"
+run_case "custom resource replacement not on the allowlist fails" nonzero "not allowlisted" ALLOW_IAM_CHANGES=true ALLOW_DDB_CHANGES=true
+reset_fixtures
+printf 'Resources\n[-] Custom::AWS CreateTenantMapping/Resource CreateTenantMappingA61F466B destroy\n' > "$FX/tenant-template-stack-basic.diff"
+run_case "custom resource destroy fails even when allowlisted" nonzero "runs its delete handler"
+
+reset_fixtures
 printf 'Resources\n[~] AWS::Cognito::UserPoolClient Client Client1 replace\n' > "$FX/shared-infra-stack.diff"
 run_case "user pool client replacement fails even with both flags" nonzero "stateful resource would be destroyed or replaced" \
   ALLOW_IAM_CHANGES=true ALLOW_DDB_CHANGES=true

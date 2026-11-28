@@ -39,3 +39,12 @@ phases:
   post_build:
     commands:
       - bash scripts/deploy/codebuild-run.sh summary
+
+# Kept 30 days in the runner's artifact bucket for byte-level comparisons.
+artifacts:
+  files:
+    - SHA256SUMS
+    - server/application/dist-lambda/identity/**/*
+    - server/application/dist-lambda/academics/**/*
+    - server/application/dist-lambda/finance/**/*
+    - server/application/dist-lambda/layers/sharp/**/*

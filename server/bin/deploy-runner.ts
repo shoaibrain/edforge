@@ -53,6 +53,19 @@ const operatorUserNames = String(
   .map((s) => s.trim())
   .filter(Boolean);
 
+const webhookFlag = String(
+  app.node.tryGetContext('runnerWebhook') ?? process.env.CDK_PARAM_DEPLOY_RUNNER_WEBHOOK ?? 'false',
+).toLowerCase();
+if (webhookFlag !== 'true' && webhookFlag !== 'false') {
+  throw new Error('deploy-runner: runnerWebhook / CDK_PARAM_DEPLOY_RUNNER_WEBHOOK must be true or false');
+}
+const controlIssue = Number(
+  app.node.tryGetContext('controlIssue') ?? process.env.CDK_PARAM_DEPLOY_RUNNER_CONTROL_ISSUE ?? '1576',
+);
+if (!Number.isInteger(controlIssue) || controlIssue <= 0) {
+  throw new Error('deploy-runner: controlIssue / CDK_PARAM_DEPLOY_RUNNER_CONTROL_ISSUE must be an issue number');
+}
+
 new DeployRunnerStack(app, 'edforge-deploy-runner', {
   profile,
   githubOwner,
@@ -60,6 +73,13 @@ new DeployRunnerStack(app, 'edforge-deploy-runner', {
   connectionArn,
   projectEnabled: projectFlag === 'true',
   operatorUserNames,
+  webhook: {
+    enabled: webhookFlag === 'true',
+    allowedLogin: String(
+      app.node.tryGetContext('webhookLogin') ?? process.env.CDK_PARAM_DEPLOY_RUNNER_WEBHOOK_LOGIN ?? githubOwner,
+    ),
+    controlIssue,
+  },
   env: {
     account: process.env.CDK_DEFAULT_ACCOUNT,
     region: process.env.CDK_DEFAULT_REGION,

@@ -4,7 +4,9 @@ import { DeployRunnerStack } from './deploy-runner-stack';
 
 const CONNECTION = 'example-connection-arn';
 
-function synth(opts: { profile?: string; projectEnabled?: boolean; operators?: string[] } = {}): Template {
+function synth(
+  opts: { profile?: string; projectEnabled?: boolean; operators?: string[]; webhook?: boolean } = {},
+): Template {
   const app = new cdk.App();
   const stack = new DeployRunnerStack(app, 'edforge-deploy-runner', {
     profile: opts.profile ?? 'prod',
@@ -13,6 +15,7 @@ function synth(opts: { profile?: string; projectEnabled?: boolean; operators?: s
     connectionArn: CONNECTION,
     projectEnabled: opts.projectEnabled ?? true,
     operatorUserNames: opts.operators,
+    webhook: { enabled: opts.webhook ?? false, allowedLogin: 'example', controlIssue: 42 },
   });
   return Template.fromStack(stack);
 }
@@ -144,7 +147,121 @@ describe('DeployRunnerStack', () => {
     });
   });
 
+  it('keeps build artifacts in a private, TLS-only bucket that expires them after 30 days', () => {
+    template.hasResourceProperties('AWS::S3::Bucket', {
+      PublicAccessBlockConfiguration: {
+        BlockPublicAcls: true,
+        BlockPublicPolicy: true,
+        IgnorePublicAcls: true,
+        RestrictPublicBuckets: true,
+      },
+      BucketEncryption: Match.objectLike({
+        ServerSideEncryptionConfiguration: [Match.objectLike({ ServerSideEncryptionByDefault: { SSEAlgorithm: 'AES256' } })],
+      }),
+      LifecycleConfiguration: { Rules: Match.arrayWith([Match.objectLike({ ExpirationInDays: 30, Status: 'Enabled' })]) },
+    });
+    template.hasResourceProperties('AWS::S3::BucketPolicy', {
+      PolicyDocument: Match.objectLike({
+        Statement: Match.arrayWith([
+          Match.objectLike({ Effect: 'Deny', Condition: { Bool: { 'aws:SecureTransport': 'false' } } }),
+        ]),
+      }),
+    });
+    template.hasResourceProperties('AWS::CodeBuild::Project', {
+      Artifacts: Match.objectLike({ Type: 'S3', Packaging: 'ZIP', NamespaceType: 'BUILD_ID' }),
+    });
+    const statements = roleStatements(template);
+    const put = statements.find((s) => s.Sid === 'WriteOwnBuildArtifacts');
+    expect(put?.Action).toBe('s3:PutObject');
+    expect(JSON.stringify(put?.Resource)).toContain('RunnerArtifacts');
+  });
+
+  it('adds no webhook resources while the flag is off', () => {
+    template.resourceCountIs('AWS::Lambda::Function', 0);
+    template.resourceCountIs('AWS::Lambda::Url', 0);
+  });
+
+  it('refuses the webhook without the project', () => {
+    expect(() => synth({ projectEnabled: false, webhook: true })).toThrow(/needs the project/);
+  });
+
   it('rejects a malformed profile', () => {
     expect(() => synth({ profile: 'Prod; rm -rf' })).toThrow(/invalid profile/);
+  });
+});
+
+describe('DeployRunnerStack webhook bridge', () => {
+  const template = synth({ webhook: true });
+  const bridgeRole = () => {
+    const roles = template.findResources('AWS::IAM::Role', {
+      Properties: { RoleName: 'edforge-deploy-runner-webhook-prod' },
+    });
+    const [role] = Object.values(roles);
+    return role.Properties.Policies[0].PolicyDocument.Statement as Array<Record<string, unknown>>;
+  };
+
+  it('is one small arm64 function with capped concurrency behind a public URL', () => {
+    template.resourceCountIs('AWS::Lambda::Function', 1);
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      FunctionName: 'edforge-deploy-runner-webhook-prod',
+      Runtime: 'nodejs22.x',
+      Architectures: ['arm64'],
+      MemorySize: 128,
+      Timeout: 10,
+      ReservedConcurrentExecutions: 2,
+      Environment: {
+        Variables: Match.objectLike({
+          PROJECT_NAME: 'edforge-deploy-runner',
+          RUNNER_PROFILE: 'prod',
+          REPOSITORY: 'example/repo',
+          ALLOWED_LOGIN: 'example',
+          CONTROL_ISSUE: '42',
+          SECRET_PARAM: '/edforge/prod/runner/webhook-secret',
+          TOKEN_PARAM: '/edforge/prod/runner/github-token',
+        }),
+      },
+    });
+    template.hasResourceProperties('AWS::Lambda::Url', { AuthType: 'NONE' });
+  });
+
+  it('keeps no secret in the template', () => {
+    const fns = template.findResources('AWS::Lambda::Function');
+    const vars = Object.values(fns)[0].Properties.Environment.Variables as Record<string, string>;
+    expect(Object.keys(vars).some((k) => /SECRET$|TOKEN$|PASSWORD/.test(k))).toBe(false);
+  });
+
+  it('can only start and read builds of the runner and read its two parameters', () => {
+    const statements = bridgeRole();
+    const allows = statements.filter((s) => s.Effect === 'Allow');
+    expect(allows.map((s) => s.Sid)).toEqual(['StartAndReadRunnerBuilds', 'ReadWebhookSecrets', 'WriteOwnLogs']);
+    const build = allows.find((s) => s.Sid === 'StartAndReadRunnerBuilds');
+    expect(build?.Action).toEqual(['codebuild:StartBuild', 'codebuild:BatchGetBuilds', 'codebuild:ListBuildsForProject']);
+    expect(JSON.stringify(build?.Resource)).toContain('project/edforge-deploy-runner');
+    const ssm = allows.find((s) => s.Sid === 'ReadWebhookSecrets');
+    expect(ssm?.Action).toBe('ssm:GetParameter');
+    const ssmResources = JSON.stringify(ssm?.Resource);
+    expect(ssmResources).toContain('parameter/edforge/prod/runner/webhook-secret');
+    expect(ssmResources).toContain('parameter/edforge/prod/runner/github-token');
+    expect(ssmResources).not.toContain('*');
+    const deny = statements.find((s) => s.Effect === 'Deny');
+    expect(deny?.Action).toEqual(expect.arrayContaining(['dynamodb:*', 'cognito-idp:*', 'codebuild:UpdateProject']));
+  });
+
+  it('is trusted only by Lambda in its own account', () => {
+    template.hasResourceProperties('AWS::IAM::Role', {
+      RoleName: 'edforge-deploy-runner-webhook-prod',
+      AssumeRolePolicyDocument: Match.objectLike({
+        Statement: [
+          Match.objectLike({
+            Principal: { Service: 'lambda.amazonaws.com' },
+            Condition: { StringEquals: { 'aws:SourceAccount': { Ref: 'AWS::AccountId' } } },
+          }),
+        ],
+      }),
+    });
+  });
+
+  it('adds no separate IAM policy resources', () => {
+    template.resourceCountIs('AWS::IAM::Policy', 0);
   });
 });

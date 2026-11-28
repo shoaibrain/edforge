@@ -1,0 +1,129 @@
+import * as path from 'path';
+import * as cdk from 'aws-cdk-lib';
+import * as iam from 'aws-cdk-lib/aws-iam';
+import * as lambda from 'aws-cdk-lib/aws-lambda';
+import * as lambdaNodejs from 'aws-cdk-lib/aws-lambda-nodejs';
+import * as logs from 'aws-cdk-lib/aws-logs';
+import { Construct } from 'constructs';
+
+export interface DeployWebhookBridgeProps {
+  readonly profile: string;
+  readonly projectName: string;
+  readonly projectArn: string;
+  /** owner/name of the only repository whose comments are accepted. */
+  readonly repository: string;
+  /** The only GitHub login whose comments can start builds. */
+  readonly allowedLogin: string;
+  /** The only issue whose comments can start builds. */
+  readonly controlIssue: number;
+}
+
+/**
+ * GitHub issue-comment webhook → this function's URL → edforge-deploy-runner.
+ * The URL has no AWS auth because GitHub cannot sign requests for AWS; every
+ * request must instead carry a valid X-Hub-Signature-256 made with the secret
+ * in SSM, from the allowed login on the control issue (see lambda/webhook).
+ */
+export class DeployWebhookBridge extends Construct {
+  public readonly fn: lambdaNodejs.NodejsFunction;
+  public readonly url: lambda.FunctionUrl;
+
+  constructor(scope: Construct, id: string, props: DeployWebhookBridgeProps) {
+    super(scope, id);
+
+    const stack = cdk.Stack.of(this);
+    const secretParam = `/edforge/${props.profile}/runner/webhook-secret`;
+    const tokenParam = `/edforge/${props.profile}/runner/github-token`;
+    const paramArn = (name: string) =>
+      stack.formatArn({ service: 'ssm', resource: 'parameter', resourceName: name.replace(/^\//, '') });
+
+    const functionName = `edforge-deploy-runner-webhook-${props.profile}`;
+    const logGroup = new logs.LogGroup(this, 'Logs', {
+      logGroupName: `/aws/lambda/${functionName}`,
+      retention: logs.RetentionDays.ONE_MONTH,
+      removalPolicy: cdk.RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE,
+    });
+
+    const role = new iam.Role(this, 'Role', {
+      roleName: `edforge-deploy-runner-webhook-${props.profile}`,
+      assumedBy: new iam.ServicePrincipal('lambda.amazonaws.com', {
+        conditions: { StringEquals: { 'aws:SourceAccount': stack.account } },
+      }),
+      description: 'Starts and reads edforge-deploy-runner builds for verified GitHub comments',
+      inlinePolicies: {
+        WebhookBridge: new iam.PolicyDocument({
+          statements: [
+            new iam.PolicyStatement({
+              sid: 'StartAndReadRunnerBuilds',
+              actions: ['codebuild:StartBuild', 'codebuild:BatchGetBuilds', 'codebuild:ListBuildsForProject'],
+              resources: [props.projectArn],
+            }),
+            new iam.PolicyStatement({
+              sid: 'ReadWebhookSecrets',
+              actions: ['ssm:GetParameter'],
+              resources: [paramArn(secretParam), paramArn(tokenParam)],
+            }),
+            new iam.PolicyStatement({
+              sid: 'WriteOwnLogs',
+              actions: ['logs:CreateLogStream', 'logs:PutLogEvents'],
+              resources: [logGroup.logGroupArn, `${logGroup.logGroupArn}:*`],
+            }),
+            new iam.PolicyStatement({
+              sid: 'ExplicitDenyDirectCustomerDataAccess',
+              effect: iam.Effect.DENY,
+              actions: [
+                'dynamodb:*',
+                'cognito-idp:*',
+                'ssm:PutParameter',
+                'ssm:DeleteParameter',
+                'ssm:DeleteParameters',
+                'codebuild:UpdateProject',
+                'codebuild:DeleteProject',
+              ],
+              resources: ['*'],
+            }),
+          ],
+        }),
+      },
+    });
+
+    this.fn = new lambdaNodejs.NodejsFunction(this, 'Function', {
+      functionName,
+      entry: path.join(__dirname, 'lambda', 'webhook', 'index.ts'),
+      handler: 'handler',
+      runtime: lambda.Runtime.NODEJS_22_X,
+      architecture: lambda.Architecture.ARM_64,
+      memorySize: 128,
+      timeout: cdk.Duration.seconds(10),
+      // Caps what a flood of requests to the public URL can cost.
+      reservedConcurrentExecutions: 2,
+      role: role.withoutPolicyUpdates(),
+      logGroup,
+      description: 'GitHub comment webhook for edforge-deploy-runner (HMAC-verified, single sender)',
+      environment: {
+        PROJECT_NAME: props.projectName,
+        RUNNER_PROFILE: props.profile,
+        REPOSITORY: props.repository,
+        ALLOWED_LOGIN: props.allowedLogin,
+        CONTROL_ISSUE: String(props.controlIssue),
+        SECRET_PARAM: secretParam,
+        TOKEN_PARAM: tokenParam,
+        MAX_COMMENT_AGE_SECONDS: '300',
+      },
+      bundling: {
+        minify: true,
+        sourceMap: false,
+        target: 'node22',
+        // Provided by the Node 22 Lambda runtime.
+        externalModules: ['@aws-sdk/*'],
+      },
+    });
+
+    this.url = this.fn.addFunctionUrl({ authType: lambda.FunctionUrlAuthType.NONE });
+
+    new cdk.CfnOutput(scope, 'DeployWebhookUrl', {
+      value: this.url.url,
+      description: 'Payload URL for the GitHub "Issue comments" webhook',
+    });
+  }
+}
