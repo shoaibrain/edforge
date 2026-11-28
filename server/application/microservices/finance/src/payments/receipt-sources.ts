@@ -110,7 +110,7 @@ export function receiptIsAllocation(payment: Pick<PaymentForReceipt, 'invoiceId'
   return !payment.invoiceId || (payment.applications ?? []).some(a => a.targetType === 'opening_balance');
 }
 
-/** The receipt's line description for a previous-balance row, in the receipt's primary language. */
+/** The receipt's line description for a previous-dues row, in the receipt's primary language (#1499). */
 export function previousBalanceLabel(locale: string): string {
-  return locale.toLowerCase().startsWith('ne') ? 'अघिल्लो बाँकी' : 'Previous balance';
+  return locale.toLowerCase().startsWith('ne') ? 'अघिल्लो बक्यौता' : 'Previous dues';
 }

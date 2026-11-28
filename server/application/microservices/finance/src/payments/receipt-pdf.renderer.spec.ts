@@ -353,7 +353,7 @@ describe('renderReceiptToPdfBuffer (Sprint C.1.6)', () => {
       templateConfig: pabsonReceiptTemplate(),
       locale: 'en-US',
     });
-    expect(data.notes).toMatch(/^Applied: .+ to invoice \S+; .+ to previous balance \(carry-forward\)\.$/);
+    expect(data.notes).toMatch(/^Applied: .+ to invoice \S+; .+ to previous dues\.$/);
     expect(data.notes).not.toContain('→');
   });
 

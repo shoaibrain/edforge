@@ -354,7 +354,7 @@ describe('PaymentsService.recordManualPayment — PD.2.3 opening-balance allocat
     expect(inputs[0].description).toMatch(/invoice INV-2026-0001/);
     expect(inputs[0].credit).toBe(2000);
     // Opening LAST
-    expect(inputs[1].description).toMatch(/opening balance/);
+    expect(inputs[1].description).toMatch(/previous dues/);
     expect(inputs[1].credit).toBe(1000);
   });
 

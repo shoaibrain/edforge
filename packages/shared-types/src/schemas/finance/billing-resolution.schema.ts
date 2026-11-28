@@ -167,6 +167,12 @@ export const bulkPreviewStudentDetailSchema = z.object({
 });
 export type BulkPreviewStudentDetail = z.infer<typeof bulkPreviewStudentDetailSchema>;
 
+/**
+ * #554 — Under `detail=lines`, `bulkPreview` excludes `unavailable` rows from
+ * `eligibleCount` (in addition to `duplicate`, `agreement_blocked`, and
+ * `no_applicable_fees`; `zero_total` remains eligible) and reports their count
+ * in top-level `unpriceableCount`.
+ */
 export const bulkPreviewTotalsSchema = z.object({
   /** Invoices the run would create: students with status billable. */
   invoices: z.number(),

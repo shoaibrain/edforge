@@ -7,7 +7,11 @@
 
 import { Injectable, Logger } from '@nestjs/common';
 import { FeeStructuresService } from '../fee-structures/fee-structures.service';
-import { InvoicesService } from '../invoices/invoices.service';
+import {
+  InvoicesService,
+  findBilledAnnualFees,
+  findBilledOneTimeFees,
+} from '../invoices/invoices.service';
 import { StudentAccountsService } from '../student-accounts/student-accounts.service';
 import { ProRateService, type ProRateDiscount } from '../common/services/pro-rate.service';
 import { FinanceEventsService } from '../common/services/finance-events.service';
@@ -86,11 +90,13 @@ export class EnrollmentBillingService {
       params.schoolId, params.studentId, studentName, context,
     );
 
-    // 3. Idempotency check via enrollmentId (if provided by academics service)
+    // 3. Idempotency check via enrollmentId (if provided by academics service).
+    // Always fetch the student's existing invoices once so step 5 can also
+    // guard one-time and annual fees already billed via bulk/manual invoices (#1553).
+    const existingInvoices = await this.invoicesService.listForStudents(
+      params.schoolId, [params.studentId], context, { limit: 100 },
+    );
     if (params.enrollmentId) {
-      const existingInvoices = await this.invoicesService.listForStudents(
-        params.schoolId, [params.studentId], context, { limit: 100 },
-      );
       const existingInvoice = existingInvoices.items.find(
         (inv: any) => inv.enrollmentId === params.enrollmentId,
       );
@@ -137,11 +143,11 @@ export class EnrollmentBillingService {
       return { accountId: account.accountId, feeCount: 0 };
     }
 
-    // 5. Fallback duplicate detection (for when enrollmentId is not available)
+    // 5. Guard against duplicate fees across every billing path (#1553):
+    // - Without enrollmentId: filter any fee structure already present on an existing invoice.
+    // - With enrollmentId: filter one-time and annual fees already billed on any active
+    //   invoice for this student & academic year (e.g. a prior bulk invoice).
     if (!params.enrollmentId) {
-      const existingInvoices = await this.invoicesService.listForStudents(
-        params.schoolId, [params.studentId], context, { limit: 100 },
-      );
       const existingFeeIds = new Set(
         existingInvoices.items.flatMap(inv =>
           (inv.lineItems || []).map((li: any) => li.feeStructureId).filter(Boolean),
@@ -155,7 +161,33 @@ export class EnrollmentBillingService {
       return this.generateAndPublish(params, account, newFees, academicYear, context);
     }
 
-    return this.generateAndPublish(params, account, fees, academicYear, context);
+    const families = typeof this.feeStructuresService.getFeeFamilies === 'function'
+      ? await this.feeStructuresService.getFeeFamilies(params.schoolId, fees, context)
+      : undefined;
+    const oneTimeIds = fees.filter((f: any) => f.frequency === 'one_time').map((f: any) => f.feeStructureId);
+    const annualIds = fees.filter((f: any) => f.frequency === 'annual').map((f: any) => f.feeStructureId);
+    const alreadyOneTime = oneTimeIds.length > 0
+      ? findBilledOneTimeFees(existingInvoices.items as any, oneTimeIds, academicYear, families, params.academicYearId)
+      : new Map();
+    const alreadyAnnual = annualIds.length > 0
+      ? findBilledAnnualFees(existingInvoices.items as any, annualIds, academicYear, families, params.academicYearId)
+      : new Map();
+    const filteredFees = fees.filter(
+      (f: any) => !alreadyOneTime.has(f.feeStructureId) && !alreadyAnnual.has(f.feeStructureId),
+    );
+    if (filteredFees.length < fees.length) {
+      this.logger.log({
+        action: 'enrollment_billing.already_billed_fees_skipped',
+        studentId: params.studentId,
+        enrollmentId: params.enrollmentId,
+        skipped: fees.length - filteredFees.length,
+      });
+    }
+    if (filteredFees.length === 0) {
+      return { accountId: account.accountId, feeCount: 0 };
+    }
+
+    return this.generateAndPublish(params, account, filteredFees, academicYear, context);
   }
 
   /**
