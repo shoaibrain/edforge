@@ -2,7 +2,7 @@
  * AcademicSubjectDescriptor spec — Sprint A.2.1
  *
  * Coverage:
- *   - Enum value list matches master plan §0.3 (15 values, exact set + order
+ *   - Enum value list matches master plan §0.3 + pilot additions (20 values, exact set + order
  *     irrelevant for set comparison)
  *   - Schema accepts every canonical value
  *   - Schema rejects unknown values (4xx-grade input)
@@ -32,11 +32,16 @@ describe('AcademicSubjectDescriptor (A.2.1)', () => {
     'physics',
     'chemistry',
     'biology',
+    'general_knowledge',
+    'moral_education',
+    'computer_science',
+    'early_literacy',
+    'our_surroundings',
   ];
 
-  it('exports exactly the 15 values from master plan §0.3', () => {
+  it('exports exactly the 20 values (master plan §0.3 + school-added and pre-primary subjects)', () => {
     expect(new Set(ACADEMIC_SUBJECT_DESCRIPTORS)).toEqual(new Set(EXPECTED_VALUES));
-    expect(ACADEMIC_SUBJECT_DESCRIPTORS).toHaveLength(15);
+    expect(ACADEMIC_SUBJECT_DESCRIPTORS).toHaveLength(20);
   });
 
   it.each(EXPECTED_VALUES)('accepts canonical value %s', (value) => {

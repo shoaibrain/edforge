@@ -73,6 +73,7 @@ export const courseRequirementSchema = z.enum(['compulsory', 'optional', 'school
 export type CourseRequirement = z.infer<typeof courseRequirementSchema>;
 
 const OPTIONAL_SUBJECTS = new Set(['optional_mathematics', 'optional_computer_science', 'optional_economics', 'accounting']);
+const SCHOOL_ADDED_SUBJECTS = new Set(['general_knowledge', 'moral_education', 'computer_science']);
 
 function wholeGrade(code: string): number | null {
   const trimmed = code.trim();
@@ -84,7 +85,8 @@ function wholeGrade(code: string): number | null {
 /**
  * The requirement of a course that does not store one, as the tenant UI
  * derives it: an optional subject taught only below Grade 9 is school-added,
- * other optional subjects are optional, elective and enrichment course types
+ * other optional subjects are optional, school-added subjects (General
+ * Knowledge, Moral Education, Computer Science) are school-added, elective and enrichment course types
  * are optional, and everything else is compulsory.
  */
 export function deriveCourseRequirement(course: {
@@ -96,6 +98,7 @@ export function deriveCourseRequirement(course: {
     const grades = (course.gradeLevels ?? []).map(wholeGrade).filter((n): n is number => n !== null);
     return grades.length > 0 && grades.every((n) => n < 9) ? 'school_added' : 'optional';
   }
+  if (SCHOOL_ADDED_SUBJECTS.has(course.academicSubject ?? '')) return 'school_added';
   if (course.courseType === 'elective' || course.courseType === 'enrichment') return 'optional';
   return 'compulsory';
 }

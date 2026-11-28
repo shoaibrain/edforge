@@ -63,7 +63,7 @@ const PABSON_CURRICULUM: ArchetypeCurriculum = {
       creditBearing: true,
       compulsory: [
         MATHEMATICS, NEPALI, ENGLISH,
-        subject('our_surroundings', 'Our Surroundings', 'social_studies', 'environment_population_health'),
+        subject('our_surroundings', 'Our Surroundings', 'our_surroundings', 'social_studies', 'environment_population_health'),
         LOCAL,
       ],
       optionalGroups: [],

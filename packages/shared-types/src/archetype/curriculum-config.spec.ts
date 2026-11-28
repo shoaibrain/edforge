@@ -43,10 +43,10 @@ describe('archetype curriculum config (ACAD-2.B08)', () => {
     expect(bands.filter((b) => !b.creditBearing).map((b) => b.key)).toEqual(['pre_primary']);
   });
 
-  it('Grades 1–3 Our Surroundings is met by social studies or EPH courses', () => {
+  it('Grades 1–3 Our Surroundings is met by our-surroundings, social studies or EPH courses', () => {
     const band = getArchetypeCurriculum('PABSON')!.bands.find((b) => b.key === 'grades_1_3')!;
     expect(band.compulsory.find((s) => s.key === 'our_surroundings')!.academicSubjects)
-      .toEqual(['social_studies', 'environment_population_health']);
+      .toEqual(['our_surroundings', 'social_studies', 'environment_population_health']);
   });
 
   it('only Grades 9–10 have optional groups and only Grades 11–12 have streams', () => {
