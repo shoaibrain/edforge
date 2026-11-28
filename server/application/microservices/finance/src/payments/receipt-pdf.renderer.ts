@@ -190,7 +190,7 @@ function buildApplicationsNote(
       const invoiceNumber = multiTargetNumbersById?.get(app.invoiceId) ?? invoice?.invoiceNumber;
       return `${formatAmount(app.amount)} to invoice ${invoiceNumber}`;
     }
-    return `${formatAmount(app.amount)} to previous balance (carry-forward)`;
+    return `${formatAmount(app.amount)} to previous dues`;
   });
   return `Applied: ${lines.join('; ')}.`;
 }

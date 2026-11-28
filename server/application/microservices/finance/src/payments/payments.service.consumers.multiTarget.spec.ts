@@ -265,7 +265,7 @@ describe('getReceipt — a payment with no invoice at all (previous balance only
 
     expect(dynamoDBClient.batchGetItems).not.toHaveBeenCalled();
     expect(receipt).toMatchObject({
-      invoiceNumber: 'Previous balance',
+      invoiceNumber: 'Previous dues',
       studentName: 'Chandra Rai',
       studentId: STUDENT,
       schoolName: 'Saraswati School',
@@ -273,7 +273,7 @@ describe('getReceipt — a payment with no invoice at all (previous balance only
       grandTotal: 1000,
     });
     expect(receipt.lineItems).toEqual([
-      { description: 'Previous balance — Chandra Rai', amount: 1000, taxAmount: 0, total: 1000 },
+      { description: 'Previous dues — Chandra Rai', amount: 1000, taxAmount: 0, total: 1000 },
     ]);
     // A parent must own this student to see the receipt.
     expect(ownershipStudentIds).toEqual([STUDENT]);
@@ -718,7 +718,7 @@ describe('a payment that settled a previous balance and has no invoice of its ow
     expect(ownershipStudentIds).toEqual([STUDENT]);
   });
 
-  it('detail of siblings\' previous balances needs ownership of both students', async () => {
+  it('detail of siblings\' previous dues needs ownership of both students', async () => {
     const p = { ...previousBalanceOnly(), studentId: null, studentAccountId: null, applications: [
       { targetType: 'opening_balance' as const, amount: 400, studentId: STUDENT },
       { targetType: 'opening_balance' as const, amount: 600, studentId: SIBLING },
@@ -795,9 +795,9 @@ describe('a payment that settled a previous balance and has no invoice of its ow
     const csv: string[] = [];
     for await (const row of service.streamPaymentsCsvRows(SCHOOL_ID, ctx)) csv.push(row);
 
-    expect(csv.join('')).toContain(',Previous balance,');
+    expect(csv.join('')).toContain(',Previous dues,');
     // The family row's invoices are missing here: the cell falls back to what the row records.
-    expect(csv.join('')).toContain(',2 invoices + Previous balance,');
+    expect(csv.join('')).toContain(',2 invoices + Previous dues,');
     expect(csv.join('')).not.toContain('0 invoices');
   });
 });

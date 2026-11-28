@@ -569,4 +569,44 @@ describe('EnrollmentBillingService', () => {
       expect(mockInvoicesService.update).not.toHaveBeenCalled();
     });
   });
+
+  describe('#1553 duplicate one-time/annual guard on enrollment webhook', () => {
+    it('skips a one-time admission fee already billed by a prior bulk invoice even when enrollmentId is new', async () => {
+      mockIdentityClient.getStudentInfo.mockResolvedValue({ firstName: 'A', lastName: 'B', schoolId: 'school-001' });
+      mockIdentityClient.getAcademicYears.mockResolvedValue([{ yearId: 'yr-2083', name: '2083' }]);
+      mockStudentAccountsService.getOrCreate.mockResolvedValue({ accountId: 'acc-1', studentId: 'student-001' });
+      mockInvoicesService.listForStudents.mockResolvedValue({
+        items: [
+          {
+            id: 'inv-bulk-1',
+            invoiceId: 'inv-bulk-1',
+            invoiceNumber: 'INV-BULK-1',
+            status: 'issued',
+            academicYear: '2083',
+            lineItems: [{ feeStructureId: 'fs-admission', name: 'Admission Fee', amount: 5000 }],
+          },
+        ],
+        hasMore: false,
+      });
+      mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([
+        { feeStructureId: 'fs-admission', name: 'Admission Fee', frequency: 'one_time', academicYear: '2083', amount: 5000 },
+      ]);
+
+      const res = await service.handleEnrollment(
+        {
+          tenantId: 'tenant-001',
+          schoolId: 'school-001',
+          studentId: 'student-001',
+          gradeLevel: '1',
+          enrollmentDate: '2026-04-15',
+          academicYearId: 'yr-2083',
+          enrollmentId: 'enr-new-99',
+        },
+        mockContext,
+      );
+
+      expect(res).toEqual({ accountId: 'acc-1', feeCount: 0 });
+      expect(mockInvoicesService.generate).not.toHaveBeenCalled();
+    });
+  });
 });

@@ -142,7 +142,7 @@ describe('receiptInvoiceLabel', () => {
   it('is the one invoice, "N invoices", or the previous-balance label in the receipt language', () => {
     expect(receiptInvoiceLabel([row('inv-a')], 'en')).toBe('INV-A');
     expect(receiptInvoiceLabel([row('inv-a'), row('inv-b')], 'en')).toBe('2 invoices');
-    expect(receiptInvoiceLabel([], 'en')).toBe('Previous balance');
+    expect(receiptInvoiceLabel([], 'en')).toBe('Previous dues');
     expect(receiptInvoiceLabel([], 'ne-NP')).toBe(previousBalanceLabel('ne-NP'));
   });
 });
@@ -174,9 +174,9 @@ describe('buildReceiptDocumentData', () => {
       previousBalanceBreakdown: [{ studentName: 'Chandra Rai', amount: 1000 }],
     });
 
-    expect(data.invoiceNumber).toBe('Previous balance');
+    expect(data.invoiceNumber).toBe('Previous dues');
     expect(data.lineItems).toEqual([
-      { description: 'Previous balance — Chandra Rai', amount: 1000, taxAmount: 0, total: 1000 },
+      { description: 'Previous dues — Chandra Rai', amount: 1000, taxAmount: 0, total: 1000 },
     ]);
     expect(data).toMatchObject({ studentName: 'Chandra Rai', subtotal: 1000, grandTotal: 1000, paidAmount: 1000, taxTotal: 0 });
     expect(data.notes).toBeUndefined();
@@ -230,7 +230,7 @@ describe('buildReceiptDocumentData', () => {
 
     expect(data.invoiceNumber).toBe('INV-A');
     expect(data.invoiceNumber).toBe(receiptInvoiceLabel([{ invoiceId: 'inv-a', invoiceNumber: 'INV-A', studentName: 'Asha Thakur', amount: 2000 }], 'en'));
-    expect(data.lineItems.map(l => l.description)).toEqual(['Invoice INV-A — Asha Thakur', 'Previous balance — Asha Thakur']);
+    expect(data.lineItems.map(l => l.description)).toEqual(['Invoice INV-A — Asha Thakur', 'Previous dues — Asha Thakur']);
   });
 
   it('still refuses a breakdown that omits an invoice the payment was applied to', () => {
@@ -270,7 +270,7 @@ describe('buildReceiptDocumentData', () => {
 
     expect(data.invoiceNumber).toBe('INV-A');
     expect(data.lineItems.map(l => l.description)).toEqual(['Tuition']);
-    expect(data.notes).toMatch(/previous balance/);
+    expect(data.notes).toMatch(/previous dues/);
   });
 
   it('refuses to draw a receipt from neither an invoice nor a breakdown', () => {

@@ -190,7 +190,7 @@ function csvTargetCell(targets: PaymentTarget[]): string {
   const previousBalances = new Set(targets.flatMap(t => (t.kind === 'previous_balance' ? [t.studentId] : []))).size;
   return [
     ...(invoiceNumbers.length === 1 ? invoiceNumbers : invoiceNumbers.length > 1 ? [`${invoiceNumbers.length} invoices`] : []),
-    ...(previousBalances === 1 ? [previousBalanceLabel('en')] : previousBalances > 1 ? [`${previousBalances} previous balances`] : []),
+    ...(previousBalances === 1 ? [previousBalanceLabel('en')] : previousBalances > 1 ? [`previous dues of ${previousBalances} students`] : []),
   ].join(' + ');
 }
 
@@ -414,7 +414,7 @@ export class PaymentsService {
         code: FinanceErrors.INVALID_PAYMENT_APPLICATIONS,
         message:
           `The discount clears invoice ${invoice.invoiceNumber}. Send it as 'applications' with this invoice at 0 `
-          + `and the money on the previous balance.`,
+          + `and the money on the previous dues.`,
         params: { invoiceId: invoice.invoiceId },
       });
     }
@@ -574,7 +574,7 @@ export class PaymentsService {
           description:
             app.targetType === 'invoice'
               ? `Payment ${paymentEntity.receiptNumber} via ${gatewayDisplayName(dto.gateway)} · invoice ${invoice.invoiceNumber}`
-              : `Payment ${paymentEntity.receiptNumber} via ${gatewayDisplayName(dto.gateway)} · opening balance`,
+              : `Payment ${paymentEntity.receiptNumber} via ${gatewayDisplayName(dto.gateway)} · previous dues`,
           debit: 0,
           credit: app.amount,
         })),
@@ -798,7 +798,7 @@ export class PaymentsService {
     if (openingInputs.length > 0 && !dto.idempotencyKey) {
       throw new BadRequestException({
         code: FinanceErrors.INVALID_PAYMENT_APPLICATIONS,
-        message: 'idempotencyKey is required when a payment settles a previous balance',
+        message: 'idempotencyKey is required when a payment settles previous dues',
       });
     }
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -942,7 +942,7 @@ export class PaymentsService {
         throw new BadRequestException({
           code: FinanceErrors.INVALID_PAYMENT_APPLICATIONS,
           message:
-            `A payment for one invoice can settle only that student's previous balance. `
+            `A payment for one invoice can settle only that student's previous dues. `
             + `Invoice ${soleInvoice.invoiceNumber} belongs to another student than the `
             + `previous-balance entry; record them as separate payments, or include a second invoice.`,
           params: { invoiceId: soleInvoice.invoiceId, studentId: other.studentId },
@@ -1149,7 +1149,7 @@ export class PaymentsService {
         ledgerInputs.push({
           entryType: 'payment' as const,
           referenceId: paymentEntity.paymentId,
-          description: `Payment ${paymentEntity.receiptNumber} via ${gatewayDisplayName(dto.gateway)} · opening balance`,
+          description: `Payment ${paymentEntity.receiptNumber} via ${gatewayDisplayName(dto.gateway)} · previous dues`,
           debit: 0,
           credit: toOpening,
         });
@@ -2931,7 +2931,7 @@ export class PaymentsService {
       if (!leg.studentId) {
         throw new ConflictException({
           code: FinanceErrors.ACCOUNT_NOT_FOUND,
-          message: `Payment ${existing.paymentId} settled a previous balance but does not record whose.`,
+          message: `Payment ${existing.paymentId} settled previous dues but does not record whose.`,
         });
       }
     }
@@ -3198,7 +3198,7 @@ export class PaymentsService {
         entries.push({
           entryType: ledger.entryType,
           referenceId: ledger.referenceId,
-          description: ledger.describe('opening balance'),
+          description: ledger.describe('previous dues'),
           debit: 0,
           credit: -openingReversal,
         });
@@ -3459,7 +3459,7 @@ export class PaymentsService {
       throw new BadRequestException({
         code: FinanceErrors.PAYMENT_REFUND_PREVIOUS_BALANCE_UNSUPPORTED,
         message:
-          'This payment settled a previous balance and has no invoice of its own, so it cannot be '
+          'This payment settled previous dues and has no invoice of its own, so it cannot be '
           + 'refunded. Void it instead, and record a new payment for any amount that should stand.',
       });
     }
@@ -3613,7 +3613,7 @@ export class PaymentsService {
         throw new BadRequestException({
           code: FinanceErrors.PAYMENT_REFUND_PREVIOUS_BALANCE_UNSUPPORTED,
           message:
-            `Payment ${existing.paymentId} settled a previous balance but does not record whose, `
+            `Payment ${existing.paymentId} settled previous dues but does not record whose, `
             + 'so it cannot be refunded.',
         });
       }

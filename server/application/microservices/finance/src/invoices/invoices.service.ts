@@ -987,10 +987,9 @@ export interface InvoicePlanOptions {
   /** The run's fee families (`FeeStructuresService.getFeeFamilies`), covering the requested fees. */
   families?: FeeFamilies;
   /**
-   * The caller already ran `findBulkDuplicate` on this student's fees,
-   * period and year (the same rules), so the planner skips its own
-   * duplicate reads. Each read costs a credential call, and a 100-student
-   * preview making three more each failed with STS DNS errors.
+   * The bulk duplicate check already applied the same period, annual and
+   * one-time rules on this student's fees, so the planner skips repeating
+   * those invoice scans (#553).
    */
   duplicatesChecked?: boolean;
 }
@@ -2149,18 +2148,23 @@ export class InvoicesService {
         ? Promise.resolve(opts.families)
         : (familiesRead ??= this.feeStructuresService.getFeeFamilies(schoolId, feeStructures, context));
 
+    // #1553 (W1C-2.4): one-time and annual fee guards run for enrollment-triggered
+    // invoices too (an admission/annual fee already billed via bulk or manual
+    // invoice must not be billed a second time by the enrollment webhook).
+    const checkOneTimeAndAnnual = !opts.duplicatesChecked;
     const checkDuplicates = !dto.enrollmentId && !opts.duplicatesChecked;
     let scanned: Promise<InvoiceEntity[]> | undefined;
     const studentInvoices = (): Promise<InvoiceEntity[]> => (scanned ??= this.scanStudentInvoices(dto.studentId, context));
 
-    // 1c. Prevent duplicate one-time fee invoices (skip for enrollment-triggered invoices which use enrollmentId idempotency)
-    if (checkDuplicates) {
+    // 1c. Prevent duplicate one-time fee invoices (#553 structured blocker; #1553 runs on enrollment invoices too)
+    if (checkOneTimeAndAnnual) {
       const oneTimeFees = feeStructures.filter(fs => fs.frequency === 'one_time');
-      if (oneTimeFees.length > 0 && dto.academicYear) {
+      const existingInvoices = oneTimeFees.length > 0 && dto.academicYear ? await studentInvoices() : [];
+      if (oneTimeFees.length > 0 && dto.academicYear && existingInvoices.length > 0) {
         // Every invoice of the student, not a page filtered by label: one
         // stamped with the year id (before FIN-2.11) is in the year too.
         const billed = findBilledOneTimeFees(
-          await studentInvoices(),
+          existingInvoices,
           oneTimeFees.map(fs => fs.feeStructureId),
           dto.academicYear,
           await families(),
@@ -2171,16 +2175,14 @@ export class InvoicesService {
           const message =
             `Duplicate one-time fee(s) for this student and academic year: ${duplicateFees.map(f => `"${f.name}" (${f.feeStructureId})`).join(', ')}`;
           const existing = billed.get(duplicateFees[0].feeStructureId)!;
-          block(
-            {
-              code: 'DUPLICATE_ONE_TIME',
-              message,
-              invoiceId: existing.invoiceId,
-              invoiceNumber: existing.invoiceNumber,
-              feeStructureIds: duplicateFees.map(f => f.feeStructureId),
-            },
-            new BadRequestException(message),
-          );
+          const blocker: InvoiceBlocker = {
+            code: 'DUPLICATE_ONE_TIME',
+            message,
+            invoiceId: existing.invoiceId,
+            invoiceNumber: existing.invoiceNumber,
+            feeStructureIds: duplicateFees.map(f => f.feeStructureId),
+          };
+          block(blocker, new BadRequestException(blocker));
         }
       }
     }
@@ -2293,11 +2295,12 @@ export class InvoicesService {
     }
 
     const annualBilledIds = new Set<string>();
-    if (checkDuplicates && dto.academicYear) {
+    if (checkOneTimeAndAnnual && dto.academicYear) {
       const annualFees = feeStructures.filter(fs => fs.frequency === 'annual');
-      if (annualFees.length > 0) {
+      const existingInvoices = annualFees.length > 0 ? await studentInvoices() : [];
+      if (annualFees.length > 0 && existingInvoices.length > 0) {
         const annualBilled = findBilledAnnualFees(
-          await studentInvoices(),
+          existingInvoices,
           annualFees.map(fs => fs.feeStructureId),
           dto.academicYear,
           await families(),
@@ -5334,6 +5337,11 @@ export class InvoicesService {
     context: RequestContext,
   ): Promise<{
     studentCount: number;
+    /**
+     * #554 — Plain preview: students not resolved as duplicate, agreement_blocked,
+     * or no_applicable_fees. Under `detail=lines`: also excludes `unavailable`
+     * students (could not be resolved or priced); `zero_total` stays eligible.
+     */
     eligibleCount: number;
     duplicateCount: number;
     estimatedDurationSec: number;
@@ -5344,11 +5352,13 @@ export class InvoicesService {
     agreementBlockedCount?: number;
     /** #477 — students no requested fee structure applies to; generation skips them. */
     noApplicableFeesCount?: number;
+    /** #554 — `detail: 'lines'` only: students with status `unavailable`. */
+    unpriceableCount?: number;
     /** Each student counted in `duplicateCount`, with the invoice that already bills them. */
     duplicates?: BulkPreviewDuplicate[];
     students?: Array<PreviewBillingSource | BulkPreviewStudentDetail>;
     /** `detail: 'lines'` only. */
-    totals?: BulkPreviewTotals;
+    totals?: BulkPreviewTotals & { unpriceableCount?: number };
   }> {
     const detail = dto.detail === 'lines';
     if (detail && (!dto.academicYear || dto.feeStructureIds.length === 0)) {
@@ -5456,10 +5466,23 @@ export class InvoicesService {
       (students ?? []).filter((st) => st.agreementBlocked).map((st) => st.studentId),
     );
 
+    const detailed = detail
+      ? await this.computePreviewDetail(
+          schoolId, studentIds, feeStructures, families, resolutions, students, dto, context, gradeMemo, enrollmentMemo,
+        )
+      : undefined;
+
+    // #554 — under detail=lines, students whose preview failed (`unavailable`)
+    // are excluded from eligibleCount and surfaced separately as unpriceableCount.
+    // `zero_total` stays eligible, matching plain preview.
+    const unpriceableIds = new Set(
+      (detailed?.rows ?? []).filter((r) => r.status === 'unavailable').map((r) => r.studentId),
+    );
     const ineligible = new Set([
       ...duplicateStudentIds,
       ...agreementBlockedIds,
       ...noApplicableFeeIds,
+      ...unpriceableIds,
     ]);
     const eligibleCount = studentIds.length - ineligible.size;
 
@@ -5470,14 +5493,8 @@ export class InvoicesService {
     this.logger.log(
       `bulkPreview schoolId=${schoolId} resolved=${studentIds.length} duplicates=${duplicateCount} ` +
       `agreementBlocked=${agreementBlockedIds.size} noApplicableFees=${noApplicableFeeIds.size} ` +
-      `eligible=${eligibleCount} detail=${detail ? 'lines' : 'none'}`,
+      `unpriceable=${unpriceableIds.size} eligible=${eligibleCount} detail=${detail ? 'lines' : 'none'}`,
     );
-
-    const detailed = detail
-      ? await this.computePreviewDetail(
-          schoolId, studentIds, feeStructures, families, resolutions, students, dto, context, gradeMemo, enrollmentMemo,
-        )
-      : undefined;
 
     return {
       studentCount: studentIds.length,
@@ -5486,7 +5503,12 @@ export class InvoicesService {
       estimatedDurationSec,
       ...segCounters,
       ...(detailed
-        ? { students: detailed.rows, agreementBlockedCount: agreementBlockedIds.size, totals: detailed.totals }
+        ? {
+            students: detailed.rows,
+            agreementBlockedCount: agreementBlockedIds.size,
+            unpriceableCount: unpriceableIds.size,
+            totals: detailed.totals,
+          }
         : students
           ? { students, agreementBlockedCount: agreementBlockedIds.size }
           : {}),

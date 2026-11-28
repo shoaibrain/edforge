@@ -619,3 +619,45 @@ describe('DashboardService — FIN-8.14 invoiced keyed on the day of issue', () 
     expect(oct.totalInvoiced).toBe(40);
   });
 });
+
+describe('DashboardService — #1552 Phase 1 cashToday', () => {
+  it('computes cashToday in tenant timezone across completed and partially_refunded payments net of refunds', async () => {
+    const ddb = makeMockDdb();
+    const identity = { getTenantTimezone: jest.fn(async () => 'Asia/Kathmandu') };
+    const service = new DashboardService(ddb as never, identity as never);
+
+    const now = new Date();
+    const todayIso = now.toISOString();
+    const earlierToday = new Date(now.getTime() - 1000).toISOString();
+    const lastWeek = new Date(now.getTime() - 7 * 86_400_000).toISOString();
+
+    ddb.queryGSI.mockImplementation(async (...args: AnyArgs) =>
+      args[3] === 'PAYMENT'
+        ? {
+            items: [
+              { paymentId: 'p1', status: 'completed', gateway: 'cash', amount: 1500, paidAt: earlierToday, createdAt: earlierToday },
+              {
+                paymentId: 'p2',
+                status: 'partially_refunded',
+                gateway: 'esewa',
+                amount: 2000,
+                refunds: [{ id: 'r1', paymentId: 'p2', amount: 500, reason: 'adj', status: 'completed', refundedAt: todayIso, createdAt: todayIso }],
+                paidAt: todayIso,
+                createdAt: todayIso,
+              },
+              { paymentId: 'p3', status: 'completed', gateway: 'cash', amount: 900, paidAt: lastWeek, createdAt: lastWeek },
+              { paymentId: 'p4', status: 'refunded', gateway: 'cash', amount: 400, paidAt: todayIso, createdAt: todayIso },
+            ],
+            hasMore: false,
+          }
+        : { items: [], hasMore: false },
+    );
+
+    const res = await service.getSummary(SCHOOL, CTX, { from: '2020-01-01', to: '2020-01-31' });
+    expect(identity.getTenantTimezone).toHaveBeenCalledWith(CTX);
+    expect(res.cashToday.paymentCount).toBe(2);
+    expect(res.cashToday.total).toBe(3000);
+    expect(res.cashToday.byMethod).toEqual({ cash: 1500, esewa: 1500 });
+    expect(res.cashToday.lastPaymentAt).toBe(todayIso);
+  });
+});
