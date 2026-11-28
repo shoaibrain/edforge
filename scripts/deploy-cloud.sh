@@ -107,31 +107,62 @@ LOG_GROUP="/aws/codebuild/$PROJECT"
 LOG_STREAM="${BUILD_ID#*:}"
 echo "==> Streaming $LOG_GROUP (Ctrl-C stops streaming; the build keeps running)"
 
-# Wait for the stream to exist, then tail it until the build leaves IN_PROGRESS
-# and the last phase line has arrived (CloudWatch delivery lags the status).
-TAIL_PID=""
-TAIL_OUT="$(mktemp)"
-cleanup() { [[ -n "$TAIL_PID" ]] && kill "$TAIL_PID" 2>/dev/null || true; rm -f "$TAIL_OUT"; }
-trap cleanup EXIT
+# Poll the build's log stream and print new lines. CloudWatch delivers the
+# last lines after the build status flips, so after the build ends keep
+# polling until two passes in a row bring nothing new.
+TOKEN_FILE="$(mktemp)"
+COUNT_FILE="$(mktemp)"
+trap 'rm -f "$TOKEN_FILE" "$COUNT_FILE"' EXIT
+
+# Prints one page of new events and writes how many to COUNT_FILE.
+print_new_events() {
+  local token json
+  local args=(logs get-log-events --log-group-name "$LOG_GROUP" --log-stream-name "$LOG_STREAM" --start-from-head --output json)
+  token="$(cat "$TOKEN_FILE")"
+  [[ -n "$token" ]] && args+=(--next-token "$token")
+  echo 0 > "$COUNT_FILE"
+  json="$(aws "${AWS_ARGS[@]}" "${args[@]}" 2>/dev/null)" || return 0
+  printf '%s' "$json" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+events = d.get("events", [])
+for e in events:
+    m = e["message"]
+    sys.stdout.write(m if m.endswith("\n") else m + "\n")
+open(sys.argv[1], "w").write(d.get("nextForwardToken", ""))
+open(sys.argv[2], "w").write(str(len(events)))
+' "$TOKEN_FILE" "$COUNT_FILE"
+}
+
+# Prints every page available now; sets DRAINED to the number of events.
+drain() {
+  local n
+  DRAINED=0
+  while :; do
+    print_new_events
+    n="$(cat "$COUNT_FILE")"
+    [[ "$n" -gt 0 ]] || break
+    DRAINED=$((DRAINED + n))
+  done
+}
 
 STATUS="IN_PROGRESS"
 while [[ "$STATUS" == "IN_PROGRESS" ]]; do
-  if [[ -z "$TAIL_PID" ]] && aws "${AWS_ARGS[@]}" logs describe-log-streams \
-      --log-group-name "$LOG_GROUP" --log-stream-name-prefix "$LOG_STREAM" \
-      --query 'logStreams[0].logStreamName' --output text 2>/dev/null | grep -q "$LOG_STREAM"; then
-    aws "${AWS_ARGS[@]}" logs tail "$LOG_GROUP" --log-stream-names "$LOG_STREAM" \
-      --since 1h --follow --format short > >(tee "$TAIL_OUT") &
-    TAIL_PID=$!
-  fi
+  drain
   sleep 10
   STATUS="$(build_field "$BUILD_ID" "b.get('buildStatus','IN_PROGRESS')")"
 done
-for _ in $(seq 1 18); do
-  grep -q 'Phase complete: UPLOAD_ARTIFACTS' "$TAIL_OUT" 2>/dev/null && break
+QUIET=0
+for _ in $(seq 1 12); do
   sleep 5
+  drain
+  if [[ "$DRAINED" -gt 0 ]]; then
+    QUIET=0
+  else
+    QUIET=$((QUIET + 1))
+    [[ "$QUIET" -ge 2 ]] && break
+  fi
 done
-cleanup
-TAIL_PID=""
 
 echo ""
 echo "==> Build $BUILD_ID finished: $STATUS"
