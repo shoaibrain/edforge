@@ -438,6 +438,11 @@ export const COURSE_CODE_SUBJECT_MNEMONIC: Record<AcademicSubjectDescriptor, str
   physics: 'PHY',
   chemistry: 'CHEM',
   biology: 'BIO',
+  general_knowledge: 'GK',
+  moral_education: 'MORAL',
+  computer_science: 'COMP',
+  early_literacy: 'LIT',
+  our_surroundings: 'OURS',
 };
 
 const CURRICULUM_CODE_PREFIX: Record<CurriculumRef, string> = {

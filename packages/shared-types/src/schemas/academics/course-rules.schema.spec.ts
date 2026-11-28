@@ -217,6 +217,13 @@ describe('subjectGradeBand / gradesOutsideBand (rule 7)', () => {
     expect(subjectGradeBand('local_subject', 'PABSON')).toBeNull();
   });
 
+  it.each(['general_knowledge', 'moral_education', 'computer_science', 'early_literacy', 'our_surroundings'] as const)(
+    'has no band for %s',
+    (academicSubject) => {
+      expect(subjectGradeBand(academicSubject, 'PABSON')).toBeNull();
+    },
+  );
+
   it('flags Physics in Grade 7 for a PABSON school', () => {
     expect(gradesOutsideBand(['7'], subjectGradeBand('physics', 'PABSON')!)).toEqual(['7']);
   });

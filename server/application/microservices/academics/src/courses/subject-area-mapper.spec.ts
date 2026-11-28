@@ -3,7 +3,7 @@
  *
  * Coverage:
  *   - Every AcademicSubjectDescriptor maps to a valid SubjectArea
- *   - Mapping table covers all 15 descriptor values (no orphans)
+ *   - Mapping table covers all 20 descriptor values (no orphans)
  *   - Specific mappings match the documented rationale
  *   - Function is pure (same input → same output, no side effects)
  */
@@ -18,11 +18,11 @@ import {
 } from './subject-area-mapper';
 
 describe('Subject-Area Mapper (A.2.3)', () => {
-  it('mapping table covers all 15 AcademicSubjectDescriptor values', () => {
+  it('mapping table covers all 20 AcademicSubjectDescriptor values', () => {
     for (const descriptor of ACADEMIC_SUBJECT_DESCRIPTORS) {
       expect(ACADEMIC_SUBJECT_TO_SUBJECT_AREA[descriptor]).toBeDefined();
     }
-    expect(Object.keys(ACADEMIC_SUBJECT_TO_SUBJECT_AREA)).toHaveLength(15);
+    expect(Object.keys(ACADEMIC_SUBJECT_TO_SUBJECT_AREA)).toHaveLength(20);
   });
 
   describe('deriveSubjectAreaFromAcademicSubject — documented mappings', () => {
@@ -50,6 +50,13 @@ describe('Subject-Area Mapper (A.2.3)', () => {
       ['physics', 'science'],
       ['chemistry', 'science'],
       ['biology', 'science'],
+      // School-added subjects
+      ['general_knowledge', 'other'],
+      ['moral_education', 'other'],
+      ['computer_science', 'technology'],
+      // Pre-primary and Grades 1–3 curriculum subjects
+      ['early_literacy', 'english_language_arts'],
+      ['our_surroundings', 'social_studies'],
     ];
 
     it.each(cases)('%s → %s', (descriptor, expected) => {

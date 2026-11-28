@@ -46,7 +46,7 @@ import type { SubjectArea } from '../common/entities/course.entity';
 
 /**
  * Total mapping from granular curriculum-specific subject identity
- * (Sprint A.2.1) to Ed-Fi V6 coarse rollup. All 15 descriptor values
+ * (Sprint A.2.1) to Ed-Fi V6 coarse rollup. All 20 descriptor values
  * are covered; absence of a key is a TS compile error (Record type).
  */
 export const ACADEMIC_SUBJECT_TO_SUBJECT_AREA: Record<
@@ -68,6 +68,11 @@ export const ACADEMIC_SUBJECT_TO_SUBJECT_AREA: Record<
   physics: 'science',
   chemistry: 'science',
   biology: 'science',
+  general_knowledge: 'other',
+  moral_education: 'other',
+  computer_science: 'technology',
+  early_literacy: 'english_language_arts',
+  our_surroundings: 'social_studies',
 };
 
 /**
