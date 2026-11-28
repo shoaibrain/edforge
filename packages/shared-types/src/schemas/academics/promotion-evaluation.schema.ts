@@ -91,6 +91,11 @@ export const promotionEvaluationResponseSchema = z.object({
   schoolId: z.string().uuid(),
   evaluatedCount: z.number().int().min(0),
   results: z.array(promotionEvaluationResultSchema),
+  /**
+   * W1C-2.5 (#1554) — the grade is the school's top grade (the highest of its
+   * enabled grades), so an eligible student is suggested `graduated`.
+   */
+  isFinalGrade: z.boolean().optional(),
   /** Requested `enrollmentIds` that are not in the (fromAyId, gradeLevel) cohort. */
   missingEnrollmentIds: z.array(z.string()).optional(),
   /**
@@ -157,6 +162,8 @@ export type PromotionCommitDecisionDto = z.infer<typeof promotionCommitDecisionS
  */
 export const promotionCommitRequestSchema = z.object({
   decisions: z.array(promotionCommitDecisionSchema).min(1).max(500),
+  /** W1C-2.5 (#1554) — check and plan every decision, write nothing, and list the outcomes. */
+  dryRun: z.boolean().optional(),
 }).superRefine((value, ctx) => {
   const seen = new Map<string, number>();
   for (let i = 0; i < value.decisions.length; i++) {
@@ -184,6 +191,20 @@ export const promotionCommitFailureSchema = z.object({
   reason: z.string().min(1),
 });
 
+/** W1C-2.5 (#1554) — what a dry-run commit would do to one association. */
+export const promotionCommitOutcomeSchema = z.object({
+  enrollmentId: z.string().uuid(),
+  studentId: z.string(),
+  studentName: z.string().optional(),
+  gradeLevel: z.string().optional(),
+  decision: promotionDecisionSchema,
+  /** The association's status after the commit (an exit ends it; the other decisions leave it as it is). */
+  status: z.string(),
+  /** The grade of the next year's provisional association, for promoted and conditional. */
+  nextYearGradeLevel: z.string().optional(),
+});
+export type PromotionCommitOutcomeDto = z.infer<typeof promotionCommitOutcomeSchema>;
+
 export const promotionCommitResponseSchema = z.object({
   fromAyId: z.string().uuid(),
   targetAyId: z.string().uuid(),
@@ -193,5 +214,8 @@ export const promotionCommitResponseSchema = z.object({
   /** Chunks whose every decision committed; a chunk with any refused decision is not counted (its committed rows are in `committedCount`). */
   chunksSucceeded: z.number().int().min(0),
   failures: z.array(promotionCommitFailureSchema).optional(),
+  /** Set on a dry run: nothing was written, `committedCount` is 0 and `outcomes` lists what would commit. */
+  dryRun: z.literal(true).optional(),
+  outcomes: z.array(promotionCommitOutcomeSchema).optional(),
 });
 export type PromotionCommitResponseDto = z.infer<typeof promotionCommitResponseSchema>;

@@ -4,13 +4,15 @@
  * rows in the tenant (some for another school) are read in full: a phone typed
  * in another format finds the family whose children sit on the last pages,
  * with every child and a guardian listed once; another school's family is
- * never returned; a child in no family is a household of one.
+ * never returned; a child in no family is a household of one. The families
+ * list with `include=members` (W1C-2.7, #1556) carries the same household.
  */
 import 'reflect-metadata';
 import { randomUUID } from 'crypto';
 import { BatchWriteCommand } from '@aws-sdk/lib-dynamodb';
 import { Logger } from '@nestjs/common';
 import { FamilySearchService } from '../../microservices/academics/src/families/family-search';
+import { FamiliesService } from '../../microservices/academics/src/families/families.service';
 import { GuardianDirectoryService } from '../../microservices/academics/src/students/guardian-directory';
 import { DynamoDBClientService } from '../../microservices/academics/src/common/services/dynamodb-client.service';
 import { createStudentEntity } from '../../microservices/academics/src/common/entities/student.entity';
@@ -32,6 +34,7 @@ describe('family search (DynamoDB Local, ACAD-6.B03)', () => {
   const familyId = randomUUID();
   const otherFamily = randomUUID();
   let search: FamilySearchService;
+  let familiesService: FamiliesService;
 
   async function put(items: unknown[]) {
     for (let i = 0; i < items.length; i += 25) {
@@ -69,6 +72,7 @@ describe('family search (DynamoDB Local, ACAD-6.B03)', () => {
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
     const dataScope: any = { resolveScope: async () => ({ type: 'school', role: 'Staff' }) };
     search = new FamilySearchService(ddb, dataScope, new GuardianDirectoryService(ddb, dataScope));
+    familiesService = new FamiliesService(ddb);
   });
 
   afterAll(async () => {
@@ -101,5 +105,16 @@ describe('family search (DynamoDB Local, ACAD-6.B03)', () => {
     const page = await search.search(schoolId, { q: 'Chandra' }, ctx);
     expect(page.items).toEqual([expect.objectContaining({ family: null, matchedOn: ['child_name'], children: [expect.objectContaining({ studentId: loner })] })]);
     expect((await search.search(schoolId, { q: 'S-1049' }, ctx)).items[0].matchedOn).toEqual(['student_number']);
+  });
+
+  it('the families list with members embeds each family\'s children and guardians as the search does (W1C-2.7)', async () => {
+    const page = await familiesService.listFamilies(schoolId, {}, ctx);
+    const items = await search.withMembers(schoolId, page.items, ctx);
+    expect(items).toHaveLength(1);
+    const [f] = items;
+    expect(f).toMatchObject({ id: familyId, name: 'Gurung family' });
+    expect(f.children!.map((c) => [c.studentId, c.gradeLevel, c.status])).toEqual([[elder, '7', 'active'], [younger, '4', 'withdrawn']]);
+    expect(f.guardians).toHaveLength(1);
+    expect(f.guardians![0].students).toHaveLength(2);
   });
 });

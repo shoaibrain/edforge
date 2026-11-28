@@ -171,7 +171,8 @@ describe('enrollment writes behind guardianAccessLifecycle (CORE-11.B01)', () =>
     const dataScope = { resolveScope: jest.fn().mockResolvedValue({ type: 'school' }), isStudentInScope: jest.fn().mockReturnValue(true) };
     const events = new Proxy({}, { get: (_t, p) => (p === 'then' ? undefined : jest.fn().mockResolvedValue(undefined)) });
     const http = { post: jest.fn().mockResolvedValue({}) };
-    return { svc: new EnrollmentService(ddb as never, {} as never, dataScope as never, events as never, http as never, new AcademicAuditService(ddb as never)), ddb };
+    const identity = { getAcademicYears: jest.fn().mockResolvedValue([{ yearId: 'ay-new', status: 'active', startDate: '2026-04-14', endDate: '2027-04-13' }]) };
+    return { svc: new EnrollmentService(ddb as never, identity as never, dataScope as never, events as never, http as never, new AcademicAuditService(ddb as never)), ddb };
   }
   const transfer = { newSchoolId: 'school-new', effectiveDate: '2026-11-01', reason: 'moved' } as never;
   const ctx = { tenantId: T, userId: 'admin', jwtToken: 'j', role: 'TenantAdmin' } as never;

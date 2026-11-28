@@ -63,6 +63,7 @@ import type {
   PromotionCommitRequestDto,
   PromotionCommitResponseDto,
   PromotionCommitDecisionDto,
+  PromotionCommitOutcomeDto,
   PromotionDecision,
 } from '@aibrains/shared-types';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
@@ -172,6 +173,8 @@ export class PromotionCommitService {
       .filter((d) => prereadByEnrollmentId.has(d.enrollmentId))
       .map((d) => this.plan(d, prereadByEnrollmentId.get(d.enrollmentId)!, schoolId, fromAyId, targetAyId, exitTypes, context));
 
+    if (body.dryRun) return this.dryRun(schoolId, fromAyId, targetAyId, planned, prereadByEnrollmentId, failures);
+
     const chunks: PlannedDecision[][] = [];
     for (const p of planned) {
       const last = chunks[chunks.length - 1];
@@ -206,6 +209,52 @@ export class PromotionCommitService {
       chunksTotal: chunks.length,
       chunksSucceeded,
       failures: failures.length > 0 ? failures : undefined,
+    };
+  }
+
+  /**
+   * W1C-2.5 (#1554) — a dry run checks and plans every decision as the commit
+   * does and writes nothing. A decision the write-once guard would refuse (the
+   * association already has one) is listed as a failure; the rest are the
+   * outcomes the commit would make.
+   */
+  private dryRun(
+    schoolId: string,
+    fromAyId: string,
+    targetAyId: string,
+    planned: PlannedDecision[],
+    preread: Map<string, Enrollment>,
+    failures: CommitFailure[],
+  ): PromotionCommitResponseDto {
+    const outcomes: PromotionCommitOutcomeDto[] = [];
+    for (const { decision } of planned) {
+      const ay1 = preread.get(decision.enrollmentId)!;
+      const exit = EXITS[decision.decision];
+      if (!exit && ay1.promotionDecision) {
+        failures.push({ enrollmentId: decision.enrollmentId, reason: CHANGED });
+        continue;
+      }
+      const opensNextYear = (decision.decision === 'promoted' || decision.decision === 'conditional') && decision.targetGradeLevel;
+      outcomes.push({
+        enrollmentId: decision.enrollmentId,
+        studentId: ay1.studentId,
+        ...(ay1.studentName && { studentName: ay1.studentName }),
+        ...(ay1.gradeLevel && { gradeLevel: ay1.gradeLevel }),
+        decision: decision.decision,
+        status: exit?.status ?? ay1.status,
+        ...(opensNextYear && { nextYearGradeLevel: decision.targetGradeLevel }),
+      });
+    }
+    return {
+      fromAyId,
+      targetAyId,
+      schoolId,
+      committedCount: 0,
+      chunksTotal: 0,
+      chunksSucceeded: 0,
+      failures: failures.length > 0 ? failures : undefined,
+      dryRun: true,
+      outcomes,
     };
   }
 

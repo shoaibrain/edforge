@@ -470,3 +470,35 @@ describe('commit — a withdrawal or transfer out ends the student\'s classrooms
     expect(ddb.transactWrite).not.toHaveBeenCalled();
   });
 });
+
+describe('commit — dry run (W1C-2.5, #1554)', () => {
+  it('writes nothing and lists the outcome of each decision the commit would make', async () => {
+    const a = makeAy1Enrollment({ studentName: 'Asha Rai', gradeLevel: '10' });
+    const b = makeAy1Enrollment({ enrollmentId: '00000000-0000-0000-0000-000000000002', studentId: '00000000-0000-0000-0000-000000000bbb', entityKey: `ENROLLMENT#${SCHOOL}#${FROM_AY}#00000000-0000-0000-0000-000000000bbb` });
+    const { service, ddb, events } = makeService({ pre: [a, b] });
+    const res = await service.commit(SCHOOL, FROM_AY, TARGET_AY, {
+      dryRun: true,
+      decisions: [
+        { enrollmentId: a.enrollmentId, decision: 'graduated' },
+        { enrollmentId: b.enrollmentId, decision: 'promoted', targetGradeLevel: '8' },
+        { enrollmentId: '00000000-0000-0000-0000-000000000099', decision: 'retained' },
+      ],
+    }, CTX);
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+    expect(events.publishEnrollmentPromoted).not.toHaveBeenCalled();
+    expect(res).toMatchObject({ dryRun: true, committedCount: 0, chunksTotal: 0, chunksSucceeded: 0 });
+    expect(res.outcomes).toEqual([
+      { enrollmentId: a.enrollmentId, studentId: a.studentId, studentName: 'Asha Rai', gradeLevel: '10', decision: 'graduated', status: 'graduated' },
+      { enrollmentId: b.enrollmentId, studentId: b.studentId, gradeLevel: '7', decision: 'promoted', status: 'enrolled', nextYearGradeLevel: '8' },
+    ]);
+    expect(res.failures).toEqual([{ enrollmentId: '00000000-0000-0000-0000-000000000099', reason: 'source AY1 enrollment not found' }]);
+  });
+
+  it('a decision the write-once guard would refuse is a failure, not an outcome', async () => {
+    const decided = makeAy1Enrollment({ promotionDecision: 'promoted' } as Partial<Enrollment>);
+    const { service } = makeService({ pre: [decided] });
+    const res = await service.commit(SCHOOL, FROM_AY, TARGET_AY, { dryRun: true, decisions: [{ enrollmentId: decided.enrollmentId, decision: 'retained' }] }, CTX);
+    expect(res.outcomes).toEqual([]);
+    expect(res.failures).toEqual([{ enrollmentId: decided.enrollmentId, reason: expect.stringContaining('already has a decision') }]);
+  });
+});

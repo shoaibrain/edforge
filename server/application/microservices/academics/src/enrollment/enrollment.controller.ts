@@ -19,7 +19,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
-import { EnrollmentService } from './enrollment.service';
+import { EnrollmentService, type CloseYearResult } from './enrollment.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
@@ -311,11 +311,11 @@ export class EnrollmentController {
     @Body() body: CloseYearDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
-  ): Promise<{ closed: number; alreadyClosed: number; errors: number }> {
-    this.logger.log(`POST /academics/schools/${schoolId}/years/${yearId}/enrollments/close-year — lastDayOfSchool=${body.lastDayOfSchool}`);
+  ): Promise<CloseYearResult> {
+    this.logger.log(`POST /academics/schools/${schoolId}/years/${yearId}/enrollments/close-year — lastDayOfSchool=${body.lastDayOfSchool} dryRun=${body.dryRun === true}`);
     const context = this.buildContext(tenant, req);
     return this.enrollmentService.closeAcademicYearEnrollments(
-      schoolId, yearId, body.lastDayOfSchool, context,
+      schoolId, yearId, body.lastDayOfSchool, context, { dryRun: body.dryRun === true },
     );
   }
 

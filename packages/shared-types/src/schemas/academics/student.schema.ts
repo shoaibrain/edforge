@@ -687,7 +687,7 @@ export const studentProfileResponseSchema = studentResponseSchema.extend({
     absent: z.number().int().min(0),
     late: z.number().int().min(0),
     excused: z.number().int().min(0),
-    attendanceRate: z.number().min(0).max(100),
+    attendanceRate: z.number().min(0).max(100).nullable(),
   }).optional(),
   
   // Academic Performance (optional summary)
