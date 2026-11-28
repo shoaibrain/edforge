@@ -125,7 +125,8 @@ BINFMT_IMAGE="tonistiigi/binfmt:qemu-v9.2.2-52@sha256:1b804311fe87047a4c96d38b4b
 cmd_emulation() {
   echo "==> Registering arm64 emulation for Docker bundling"
   docker run --privileged --rm "$BINFMT_IMAGE" --install arm64 >/dev/null
-  [[ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]] || fail "arm64 emulation did not register"
+  # Registration lands in the Docker host's kernel; the build container cannot
+  # see binfmt_misc, so prove it by running an arm64 container instead.
   docker run --rm --platform linux/arm64 public.ecr.aws/docker/library/busybox:stable uname -m | grep -qx aarch64 \
     || fail "arm64 container did not run under emulation"
   echo "    arm64 emulation: OK"
