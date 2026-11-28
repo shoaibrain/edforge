@@ -10,6 +10,7 @@
  * enabling the field without them is exactly the defect #480 describes:
  *
  *   1. write-once — `null -> value` allowed, `value -> different` refused
+ *      except a TenantAdmin correction with a reason, audited in the same transaction
  *   2. tenant uniqueness — the same GSI7 check `createStudent` runs
  *   3. GSI7 sparse-index keys written alongside the attribute, or the student
  *      is invisible to `findByEmisStudentId` and to IEMIS import dedup
@@ -17,7 +18,7 @@
  * Harness mirrors students.service.s1-4.spec.ts — positional stubs, no DI.
  */
 
-import { ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { StudentsService } from './students.service';
 
 const TENANT = 'tenant-a';
@@ -32,6 +33,7 @@ const ctx = {
   role: 'TenantAdmin' as const,
   username: 'admin',
 };
+const staffCtx = { ...ctx, userId: 'user-teacher', role: 'TenantUser' as const };
 
 function build(opts: { existing?: Partial<any>; emisOwner?: { studentId: string } | null } = {}) {
   const student = {
@@ -53,7 +55,10 @@ function build(opts: { existing?: Partial<any>; emisOwner?: { studentId: string 
     query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     queryGSI: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     updateItem: jest.fn(async () => ({ ...student })),
+    transactWrite: jest.fn().mockResolvedValue(undefined),
+    getTableName: jest.fn().mockReturnValue('edforge-academics-basic'),
   };
+  const auditService = { commit: jest.fn().mockResolvedValue('committed') };
 
   const svc = new (StudentsService as any)(
     dynamoDBClient,
@@ -68,6 +73,9 @@ function build(opts: { existing?: Partial<any>; emisOwner?: { studentId: string 
     {} as any,
     {} as any,
     {} as any,
+    {} as any,
+    {} as any,
+    auditService,
   );
 
   // findByEmisStudentId is the GSI7 lookup both the create and update paths
@@ -75,7 +83,7 @@ function build(opts: { existing?: Partial<any>; emisOwner?: { studentId: string 
   svc.findByEmisStudentId = jest.fn().mockResolvedValue(opts.emisOwner ?? null);
   svc.toStudentResponse = jest.fn((s: any) => s);
 
-  return { svc, dynamoDBClient };
+  return { svc, dynamoDBClient, auditService };
 }
 
 /** The DDB UpdateExpression fragments and values the service assembled. */
@@ -138,20 +146,20 @@ describe('updateStudent — emisStudentId (#480)', () => {
     });
   });
 
-  describe('write-once', () => {
+  describe('write-once for everyone but a TenantAdmin', () => {
     it('refuses re-pointing a student at a different federal record', async () => {
       const { svc } = build({ existing: { emisStudentId: EMIS_ID } });
 
-      await expect(
-        svc.updateStudent(STUDENT_ID, { emisStudentId: OTHER_EMIS_ID }, ctx),
-      ).rejects.toThrow(ConflictException);
+      const err = await svc.updateStudent(STUDENT_ID, { emisStudentId: OTHER_EMIS_ID, emisStudentIdCorrectionReason: 'typo' }, staffCtx).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ConflictException);
+      expect((err as ConflictException).getResponse()).toMatchObject({ errorCode: 'EMIS_STUDENT_ID_IMMUTABLE' });
     });
 
-    it('refuses clearing an ID that is already set', async () => {
+    it('refuses clearing an ID that is already set, even for a TenantAdmin', async () => {
       const { svc } = build({ existing: { emisStudentId: EMIS_ID } });
 
       await expect(
-        svc.updateStudent(STUDENT_ID, { emisStudentId: '' }, ctx),
+        svc.updateStudent(STUDENT_ID, { emisStudentId: '', emisStudentIdCorrectionReason: 'wrong pupil' }, ctx),
       ).rejects.toThrow(ConflictException);
     });
 
@@ -159,7 +167,7 @@ describe('updateStudent — emisStudentId (#480)', () => {
       const { svc } = build({ existing: { emisStudentId: EMIS_ID } });
 
       await expect(
-        svc.updateStudent(STUDENT_ID, { emisStudentId: EMIS_ID }, ctx),
+        svc.updateStudent(STUDENT_ID, { emisStudentId: EMIS_ID }, staffCtx),
       ).resolves.toBeDefined();
     });
 
@@ -170,6 +178,59 @@ describe('updateStudent — emisStudentId (#480)', () => {
       await svc.updateStudent(STUDENT_ID, { emisStudentId: EMIS_ID }, ctx);
 
       expect(svc.findByEmisStudentId).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('TenantAdmin correction', () => {
+    it('needs a reason', async () => {
+      const { svc, auditService } = build({ existing: { emisStudentId: EMIS_ID } });
+
+      const err = await svc.updateStudent(STUDENT_ID, { emisStudentId: OTHER_EMIS_ID }, ctx).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(BadRequestException);
+      expect((err as BadRequestException).getResponse()).toMatchObject({ errorCode: 'EMIS_CORRECTION_REASON_REQUIRED' });
+      expect(auditService.commit).not.toHaveBeenCalled();
+    });
+
+    it('checks the new ID is free in the tenant', async () => {
+      const { svc, auditService } = build({ existing: { emisStudentId: EMIS_ID }, emisOwner: { studentId: 'someone-else' } });
+
+      await expect(
+        svc.updateStudent(STUDENT_ID, { emisStudentId: OTHER_EMIS_ID, emisStudentIdCorrectionReason: 'typo' }, ctx),
+      ).rejects.toThrow(ConflictException);
+      expect(auditService.commit).not.toHaveBeenCalled();
+    });
+
+    it('writes the new ID, its GSI7 keys and an audit row naming both IDs, actor and reason, in one transaction', async () => {
+      const { svc, dynamoDBClient, auditService } = build({ existing: { emisStudentId: EMIS_ID } });
+      await svc.updateStudent(STUDENT_ID, { emisStudentId: OTHER_EMIS_ID, emisStudentIdCorrectionReason: 'digits swapped on entry' }, ctx);
+
+      expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
+      expect(auditService.commit).toHaveBeenCalledTimes(1);
+      const [, context, items, events] = auditService.commit.mock.calls[0];
+      expect(context.userId).toBe('user-admin');
+      const update = items[0].Update;
+      expect(update.ExpressionAttributeValues[':gsi7pk']).toContain(OTHER_EMIS_ID);
+      expect(update.ExpressionAttributeValues[':previousEmisId']).toBe(EMIS_ID);
+      expect(update.ConditionExpression).toContain('emisStudentId = :previousEmisId');
+      expect(events).toEqual([{
+        schoolId: 'school-1',
+        action: 'STUDENT_EMIS_ID_CORRECTED',
+        target: { type: 'Student', id: STUDENT_ID },
+        before: { emisStudentId: EMIS_ID },
+        after: { emisStudentId: OTHER_EMIS_ID },
+        reason: 'digits swapped on entry',
+      }]);
+    });
+
+    it('an ID changed by someone else meanwhile is 409 STUDENT_CHANGED', async () => {
+      const { svc, auditService } = build({ existing: { emisStudentId: EMIS_ID } });
+      auditService.commit.mockRejectedValueOnce(Object.assign(new Error('cancelled'), {
+        name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'ConditionalCheckFailed' }, { Code: 'None' }],
+      }));
+
+      const err = await svc.updateStudent(STUDENT_ID, { emisStudentId: OTHER_EMIS_ID, emisStudentIdCorrectionReason: 'typo' }, ctx).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ConflictException);
+      expect((err as ConflictException).getResponse()).toMatchObject({ code: 'STUDENT_CHANGED' });
     });
   });
 

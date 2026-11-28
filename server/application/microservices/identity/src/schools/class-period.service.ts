@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { queryEveryPage } from '../common/services/query-pages';
 import {
   ClassPeriodEntity,
   ClassPeriodKeyBuilder,
@@ -39,8 +40,7 @@ export class ClassPeriodService {
     const periodId = uuid();
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-    // Validate no time overlap with existing periods
-    await this.validateNoTimeOverlap(schoolId, createDto.startTime, createDto.endTime, context);
+    await this.validateNoTimeOverlap(schoolId, createDto.startTime, createDto.endTime, createDto.periodSet, context);
 
     const entity = createClassPeriodEntity(
       context.tenantId,
@@ -52,6 +52,7 @@ export class ClassPeriodService {
         endTime: createDto.endTime,
         sortOrder: createDto.sortOrder ?? 0,
         periodType: createDto.periodType ?? 'instructional',
+        ...(createDto.periodSet && { periodSet: createDto.periodSet }),
         isAcademic: createDto.isAcademic ?? true,
         description: createDto.description,
         createdAt: now,
@@ -99,23 +100,21 @@ export class ClassPeriodService {
     context: RequestContext
   ): Promise<PaginatedResult<ClassPeriodResponseDto>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const result = await this.dynamoDBClient.query<ClassPeriodEntity>(
+    const items = await queryEveryPage<ClassPeriodEntity>(
+      this.dynamoDBClient,
       client,
       context.tenantId,
       ClassPeriodKeyBuilder.classPeriodsPrefix(schoolId),
       'entityType = :entityType',
       { ':entityType': 'CLASSPERIOD' },
-      undefined,
-      50
     );
 
     // Sort by sortOrder for consistent ordering
-    const sorted = result.items.sort((a, b) => a.sortOrder - b.sortOrder);
+    const sorted = items.sort((a, b) => a.sortOrder - b.sortOrder);
 
     return {
       items: sorted.map(p => this.toResponse(p)),
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
+      hasMore: false,
     };
   }
 
@@ -139,11 +138,11 @@ export class ClassPeriodService {
       throw new NotFoundException('Class period not found');
     }
 
-    // If times are changing, validate no overlap
     const newStartTime = updateDto.startTime ?? entity.startTime;
     const newEndTime = updateDto.endTime ?? entity.endTime;
-    if (updateDto.startTime || updateDto.endTime) {
-      await this.validateNoTimeOverlap(schoolId, newStartTime, newEndTime, context, periodId);
+    const newPeriodSet = updateDto.periodSet === undefined ? entity.periodSet : updateDto.periodSet ?? undefined;
+    if (updateDto.startTime || updateDto.endTime || updateDto.periodSet !== undefined) {
+      await this.validateNoTimeOverlap(schoolId, newStartTime, newEndTime, newPeriodSet, context, periodId);
     }
 
     const updates: string[] = [];
@@ -180,6 +179,13 @@ export class ClassPeriodService {
       values[':isAcademic'] = updateDto.isAcademic;
     }
     const names: Record<string, string> = {};
+    const removes: string[] = [];
+    if (updateDto.periodSet === null) {
+      removes.push('periodSet');
+    } else if (updateDto.periodSet !== undefined) {
+      updates.push('periodSet = :periodSet');
+      values[':periodSet'] = updateDto.periodSet;
+    }
 
     if (updateDto.description !== undefined) {
       updates.push('#desc = :description');
@@ -187,7 +193,7 @@ export class ClassPeriodService {
       names['#desc'] = 'description';
     }
 
-    if (updates.length === 0) {
+    if (updates.length === 0 && removes.length === 0) {
       return this.toResponse(entity);
     }
 
@@ -199,7 +205,7 @@ export class ClassPeriodService {
       client,
       context.tenantId,
       ClassPeriodKeyBuilder.classPeriod(schoolId, periodId),
-      `SET ${updates.join(', ')}`,
+      `SET ${updates.join(', ')}${removes.length ? ` REMOVE ${removes.join(', ')}` : ''}`,
       values,
       undefined,
       Object.keys(names).length > 0 ? names : undefined
@@ -243,20 +249,25 @@ export class ClassPeriodService {
   // ============================================
 
   /**
-   * Validate that the new time range doesn't overlap with existing periods.
+   * Validate that the new time range doesn't overlap with existing periods of
+   * the same period set (sets compare case-insensitively; no set is its own set),
+   * so a school can run a Lower and an Upper bell, or a short Friday, side by side.
    * @param excludePeriodId - exclude this period from overlap check (for updates)
    */
   private async validateNoTimeOverlap(
     schoolId: string,
     startTime: string,
     endTime: string,
+    periodSet: string | undefined,
     context: RequestContext,
     excludePeriodId?: string
   ): Promise<void> {
     const existing = await this.listClassPeriods(schoolId, context);
+    const setKey = (set: string | undefined) => set?.trim().toLowerCase() ?? '';
 
     for (const period of existing.items) {
       if (excludePeriodId && period.periodId === excludePeriodId) continue;
+      if (setKey(period.periodSet) !== setKey(periodSet)) continue;
 
       // Check overlap: two ranges overlap if start1 < end2 AND start2 < end1
       if (startTime < period.endTime && period.startTime < endTime) {
@@ -282,6 +293,7 @@ export class ClassPeriodService {
       durationMinutes: entity.durationMinutes,
       sortOrder: entity.sortOrder,
       periodType: entity.periodType as ClassPeriodResponseDto['periodType'],
+      ...(entity.periodSet && { periodSet: entity.periodSet }),
       isAcademic: entity.isAcademic,
       description: entity.description,
       createdAt: entity.createdAt,

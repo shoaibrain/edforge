@@ -1009,19 +1009,30 @@ export class StudentsService {
     // federal record, or clearing one, is refused for the same reason
     // `emisSchoolCode` is immutable (field-governance.ts): it detaches the
     // student from their government record. Re-sending the same value stays
-    // idempotent. A mistyped ID is therefore permanent by design — if
-    // remediating one becomes a real need it belongs behind an audited
-    // system-admin override, not a silent overwrite here.
+    // idempotent. The one exception is a TenantAdmin correcting a mistyped ID
+    // to another non-empty one, with a reason, written together with an
+    // academic audit row that records both IDs.
     const patchedEmisId = updateStudentDto.emisStudentId;
+    let emisCorrection: { previousEmisId: string; newEmisId: string; reason: string } | undefined;
     if (patchedEmisId !== undefined && patchedEmisId !== student.emisStudentId) {
       if (student.emisStudentId) {
-        throw new ConflictException({
-          message:
-            `emisStudentId is write-once and is already set on this student. ` +
-            `Existing=${student.emisStudentId}, requested=${patchedEmisId || '(cleared)'}.`,
-          errorCode: 'EMIS_STUDENT_ID_IMMUTABLE',
-          details: { field: 'emisStudentId', studentId },
-        });
+        if (context.role !== 'TenantAdmin' || !patchedEmisId) {
+          throw new ConflictException({
+            message:
+              `emisStudentId is write-once and is already set on this student; only a TenantAdmin can correct it to another ID. ` +
+              `Existing=${student.emisStudentId}, requested=${patchedEmisId || '(cleared)'}.`,
+            errorCode: 'EMIS_STUDENT_ID_IMMUTABLE',
+            details: { field: 'emisStudentId', studentId },
+          });
+        }
+        if (!updateStudentDto.emisStudentIdCorrectionReason) {
+          throw new BadRequestException({
+            message: 'Correcting an emisStudentId that is already set needs emisStudentIdCorrectionReason',
+            errorCode: 'EMIS_CORRECTION_REASON_REQUIRED',
+            details: { field: 'emisStudentIdCorrectionReason', studentId },
+          });
+        }
+        emisCorrection = { previousEmisId: student.emisStudentId, newEmisId: patchedEmisId, reason: updateStudentDto.emisStudentIdCorrectionReason };
       }
 
       // Tenant uniqueness — the same check `createStudent` runs, via the same
@@ -1122,8 +1133,8 @@ export class StudentsService {
     // explicitly. The entity factory does this at create; without the same
     // write here a student remediated through this path would carry the ID but
     // be invisible to `findByEmisStudentId`, and so to IEMIS import dedup and
-    // to the uniqueness check above. Write-once means this only ever runs on
-    // the `null -> value` transition.
+    // to the uniqueness check above. This runs on `null -> value` and on a
+    // TenantAdmin correction, which moves the keys to the new ID.
     if (entityUpdates.emisStudentId) {
       updates.push('gsi7pk = :gsi7pk', 'gsi7sk = :gsi7sk');
       values[':gsi7pk'] = GSIKeyBuilder.emisStudent(context.tenantId, entityUpdates.emisStudentId);
@@ -1145,8 +1156,13 @@ export class StudentsService {
     // CORE-13.B02 (DATA-08) — with `versionCheck` on, the write needs the version read above.
     const guard = await versionGuardIfOn('academics', student);
     Object.assign(values, guard?.values);
+    let studentCondition = withGuard('attribute_exists(entityKey)', guard);
+    if (emisCorrection) {
+      studentCondition = `(${studentCondition}) AND emisStudentId = :previousEmisId`;
+      values[':previousEmisId'] = emisCorrection.previousEmisId;
+    }
     let updatedStudent: Student;
-    if (unlinkedUserIds.size === 0 && !queued?.length) {
+    if (!emisCorrection && unlinkedUserIds.size === 0 && !queued?.length) {
       updatedStudent = await this.dynamoDBClient.updateItem<Student>(
         client,
         context.tenantId,
@@ -1161,7 +1177,7 @@ export class StudentsService {
       // CORE-5.B07 — adding one to provision queues its outbox item, in the
       // same transaction as the student update.
       const table = this.dynamoDBClient.getTableName();
-      await this.dynamoDBClient.transactWrite(client, [
+      const items = [
         {
           Update: {
             TableName: table,
@@ -1169,14 +1185,31 @@ export class StudentsService {
             UpdateExpression: `SET ${updates.join(', ')}`,
             ExpressionAttributeValues: values,
             ...(Object.keys(names).length > 0 && { ExpressionAttributeNames: names }),
-            ConditionExpression: withGuard('attribute_exists(entityKey)', guard),
+            ConditionExpression: studentCondition,
           },
         },
         ...[...unlinkedUserIds].map((userId) => ({
           Delete: { TableName: table, Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.guardianLink(userId, studentId) } },
         })),
         ...outboxItems.map((item) => this.outbox.transactPut(item)),
-      ]).catch((err: unknown) => versionConflictOr(err, guard, 0));
+      ];
+      const write = emisCorrection
+        ? this.academicAudit().commit(client, context, items, [{
+          schoolId: student.primarySchoolId,
+          action: 'STUDENT_EMIS_ID_CORRECTED',
+          target: { type: 'Student', id: studentId },
+          before: { emisStudentId: emisCorrection.previousEmisId },
+          after: { emisStudentId: emisCorrection.newEmisId },
+          reason: emisCorrection.reason,
+        }])
+        : this.dynamoDBClient.transactWrite(client, items);
+      await write.catch((err: unknown) => {
+        if (emisCorrection && !guard && (err as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons?.[0]?.Code === 'ConditionalCheckFailed') {
+          throw new ConflictException({ code: 'STUDENT_CHANGED', message: 'The student record changed meanwhile; read it again and retry', meta: { studentId } });
+        }
+        return versionConflictOr(err, guard, 0);
+      });
+      if (emisCorrection) this.logger.log({ action: 'student.emis_id.corrected', studentId, schoolId: student.primarySchoolId, actorUserId: context.userId });
       await Promise.all(outboxItems.map((item) => this.outbox.dispatch(item)));
       updatedStudent = (await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId), true))!;
       if (unlinkedUserIds.size) this.logger.log(`Guardian links removed: student=${studentId} count=${unlinkedUserIds.size}`);

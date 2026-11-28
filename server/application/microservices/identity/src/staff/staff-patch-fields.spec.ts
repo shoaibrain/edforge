@@ -5,7 +5,7 @@
  * other field still updates. The update body goes through the shared schema
  * first, so these fields reach the guard as the client sent them.
  */
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { updateStaffSchema } from '@aibrains/shared-types';
 import { LOCKED_STAFF_FIELDS, StaffService } from './staff.service';
 
@@ -17,11 +17,13 @@ const stored = {
   hireDate: '2020-04-01', employmentStatus: 'active', status: 'active', userId: '11111111-1111-4111-8111-111111111111', primarySchoolId: 'school-1', version: 3,
 };
 
-function build() {
+function build(row: Record<string, unknown> = stored, opts: { history?: boolean; staffByEmail?: unknown[]; usersByEmail?: unknown[] } = {}) {
   const ddb = {
     getClient: jest.fn().mockResolvedValue({}),
-    getItem: jest.fn().mockResolvedValue({ ...stored }),
-    updateItem: jest.fn(async (..._args: unknown[]) => ({ ...stored })),
+    getItem: jest.fn().mockResolvedValue({ ...row }),
+    updateItem: jest.fn(async (..._args: unknown[]) => ({ ...row })),
+    firstMatch: jest.fn().mockResolvedValue(opts.history === false ? undefined : { id: 'hist-1' }),
+    queryGSI: jest.fn(async (_c: unknown, index: string) => ({ items: index === 'GSI2' ? opts.staffByEmail ?? [] : opts.usersByEmail ?? [] })),
   };
   const analytics = { emitUserUpdated: jest.fn() };
   const svc = new StaffService(ddb as never, {} as never, {} as never, {} as never, {} as never, analytics as never);
@@ -69,5 +71,71 @@ describe('PATCH /staff/:staffId locked fields (CORE-6.B07)', () => {
   it('the shared update schema passes these fields through, so the guard sees them', () => {
     const parsed = updateStaffSchema.parse({ employmentStatus: 'terminated', role: 'principal', email: 'x@example.test', hireDate: '2021-01-01' });
     expect(parsed).toMatchObject({ employmentStatus: 'terminated', role: 'principal', email: 'x@example.test', hireDate: '2021-01-01' });
+  });
+});
+
+describe('PATCH /staff/:staffId — corrections a TenantAdmin can make (#1575 RR-3, hire date)', () => {
+  const unlinked: Record<string, unknown> = { ...stored, userId: undefined };
+  const written = (ddb: ReturnType<typeof build>['ddb']) =>
+    ddb.updateItem.mock.calls[0] as unknown as [unknown, unknown, unknown, string, Record<string, unknown>, string | undefined];
+
+  it('a staff member with no login takes a new email, normalised, with its lookup key and a no-login-since condition', async () => {
+    const { svc, ddb } = build(unlinked);
+    await svc.updateStaff(STAFF, { email: ' Asha.Rai@Example.TEST ' } as never, ctx);
+    const [, , , expr, values, condition] = written(ddb);
+    expect(expr).toContain('email = :email');
+    expect(expr).toContain('gsi2pk = :gsi2pk');
+    expect(values[':email']).toBe('asha.rai@example.test');
+    expect(values[':gsi2pk']).toBe('EMAIL#asha.rai@example.test');
+    expect(condition).toContain('attribute_not_exists(userId)');
+  });
+
+  it('the same email in another case is no change and is not written', async () => {
+    const { svc, ddb } = build(unlinked);
+    await svc.updateStaff(STAFF, { email: 'ASHA@example.test' } as never, ctx);
+    expect(ddb.updateItem).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['another staff record', { staffByEmail: [{ ...stored, staffId: 'staff-2', entityType: 'STAFF', tenantId: T }] }],
+    ['an account', { usersByEmail: [{ userId: 'user-9' }] }],
+  ])('an email held by %s is 409 EMAIL_IN_USE and nothing is written', async (_holder, opts) => {
+    const { svc, ddb } = build(unlinked, opts);
+    const err = await svc.updateStaff(STAFF, { email: 'taken@example.test' } as never, ctx).catch((e) => e);
+    expect(err).toBeInstanceOf(ConflictException);
+    expect(err.getResponse()).toMatchObject({ code: 'EMAIL_IN_USE' });
+    expect(ddb.updateItem).not.toHaveBeenCalled();
+  });
+
+  it('the account lookup is scoped to this tenant', async () => {
+    const { svc, ddb } = build(unlinked);
+    await svc.updateStaff(STAFF, { email: 'new@example.test' } as never, ctx);
+    expect(ddb.queryGSI).toHaveBeenCalledWith(expect.anything(), 'GSI1', 'EMAIL#new@example.test', `TENANT#${T}`, 'eq');
+  });
+
+  it('a login linked between the read and the write is 409 STAFF_CHANGED', async () => {
+    const { svc, ddb } = build(unlinked);
+    ddb.updateItem.mockRejectedValueOnce(Object.assign(new Error('failed'), { name: 'ConditionalCheckFailedException' }));
+    const err = await svc.updateStaff(STAFF, { email: 'new@example.test' } as never, ctx).catch((e) => e);
+    expect(err).toBeInstanceOf(ConflictException);
+    expect(err.getResponse()).toMatchObject({ code: 'STAFF_CHANGED' });
+  });
+
+  it('a hire date is corrected while no employment-status change is recorded, conditioned on the status read', async () => {
+    const { svc, ddb } = build(stored, { history: false });
+    await svc.updateStaff(STAFF, { hireDate: '2020-05-01' } as never, ctx);
+    const [, , , expr, values, condition] = written(ddb);
+    expect(expr).toContain('hireDate = :hireDate');
+    expect(values[':hireDate']).toBe('2020-05-01');
+    expect(values[':readEmploymentStatus']).toBe('active');
+    expect(condition).toContain('attribute_not_exists(terminationDate)');
+    expect(condition).toContain('employmentStatus = :readEmploymentStatus');
+  });
+
+  it('a hire date stays locked once a termination is on the record', async () => {
+    const { svc, ddb } = build({ ...stored, terminationDate: '2025-03-31' }, { history: false });
+    const err = await svc.updateStaff(STAFF, { hireDate: '2020-05-01' } as never, ctx).catch((e) => e);
+    expect(err.getResponse()).toMatchObject({ code: 'STAFF_FIELD_NOT_EDITABLE', fields: [{ field: 'hireDate' }] });
+    expect(ddb.updateItem).not.toHaveBeenCalled();
   });
 });

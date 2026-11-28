@@ -341,6 +341,9 @@ export type CreateStudentDto = z.infer<typeof createStudentSchema>;
 
 export const updateStudentSchema = createStudentSchema.partial().omit({
   schoolId: true,
+}).extend({
+  /** Required when a TenantAdmin replaces an emisStudentId that is already set; recorded in the academic audit row. */
+  emisStudentIdCorrectionReason: z.string().trim().min(1).max(500).optional(),
 });
 
 export type UpdateStudentDto = z.infer<typeof updateStudentSchema>;
