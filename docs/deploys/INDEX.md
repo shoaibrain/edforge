@@ -29,6 +29,19 @@ operator-specific deployment evidence. The entries below preserve durable public
 status without raw log links, account IDs, ARNs, tenant UUIDs, operator emails,
 JWT claims, or environment-specific hostnames.
 
+### 2026-11-28 — First Production Deploy via the AWS CodeBuild Runner (`867e9fbe`): `#1570` — Green
+
+- **Scope:** Ships `#1570` (People: school-wide leave and staff attendance — 3 additive routes plus identity code). First production deploy through the in-account CodeBuild runner (`#1576`; `#1577`, `#1578`, `#1579`, `#1580`, `#1583`), run from a gated diff build and approved by the owner. GitHub Actions was billing-blocked, so `deploy-prod.yml` was not used.
+- **Diff review (runner build 6, `MODE=diff`):** every gate passed on both stacks (packages, env manifest, DynamoDB/stateful/IAM, exports), with no `ALLOW_*` overrides.
+  - `shared-infra-stack`: the API-B spec adds exactly `#1570`'s 3 paths (`GET /schools/{schoolId}/leave`, `GET /schools/{schoolId}/staff-attendance`, `PUT /schools/{schoolId}/staff-attendance/{date}`); none removed or changed. New API deployment + stage update.
+  - `tenant-template-stack-basic`: code-only (`S3Key`) updates on the 10 service functions, zero DynamoDB/IAM/security-group lines. All 10 change because `#1570` adds a `shared-types` schema that every bundle includes (verified: none of the previously deployed bundles contained it). `SharpLayer` gets a new version with the same `sharp@0.33.5` / `@img/sharp-linux-x64@0.33.5` / libvips `1.0.4`; finance functions move to it. `CreateTenantMapping` re-stamps the commit id (fixed physical id, no replacement).
+- **Deploy (runner build 7, `MODE=deploy`):** diff-first gate passed (same commit, stacks and flags as build 6); re-diff gates passed; then `shared-infra-stack` and `tenant-template-stack-basic` deployed in order with `--exclusively`. Both stacks `UPDATE_COMPLETE`. The deployed identity bundle hash matches the runner build.
+- **Validation:**
+  - Read-only health check before the deploy and after each stack: Lambda SQS EventSourceMappings `3/3 Enabled`; CloudWatch metric alarms `9/9 OK` (budget 9/10).
+  - Unauthenticated probes: the 3 new routes answer `401` from the authorizer (route deployed); no `PUT` reached the service.
+  - Signed-in smoke on the internal test tenant (tenant admin), reads only: `GET /schools/{id}/leave` `200` (0 items in the window), `GET /schools/{id}/staff-attendance` `200` with `enabled: false`, `GET /auth/me` `200`, one academics read `200`, one finance read `200`.
+- **Follow-ups:** run each stack's gate diff with `--exclusively`; parse `Custom::*` resources in the gates (allowlist `CreateTenantMapping`); keep the runner's bundles as build artifacts for byte-level diffs; pin `sharp` exactly and give the layer its own lockfile.
+
 ### 2026-11-27 — First Zero-Laptop OIDC Production Deploys (`589acfa`): `#833`, `#853`, `#1559` — Green
 
 - **Scope:** First production deploys executed end-to-end via GitHub Actions OIDC (`production-deploy` environment, zero static AWS keys, zero laptop deploy commands). Ships `#833` (`FIN-7.7` authorizer `GetApiKey` IAM policy fix), `#853` (`FIN-7.1` refund self-approval guard), and `#1559` (`W1C-1` hardening and invite repair). Held `#905` out of this deploy pending `FIN-AG.4` completion.
