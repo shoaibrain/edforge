@@ -15,6 +15,7 @@ runner has been validated on non-prod and prod.
 | Operator config in SSM | [seed-cdk-ssm.sh](seed-cdk-ssm.sh) → `/edforge/<profile>/cdk/*` |
 | Comment trigger (optional) | [webhook-bridge.ts](../../server/lib/deploy-runner/webhook-bridge.ts) + [lambda/webhook](../../server/lib/deploy-runner/lambda/webhook/core.ts) |
 | Build artifacts | Runner stack bucket: each build's bundles, sharp layer and `SHA256SUMS`, kept 30 days |
+| Post-deploy smoke + receipt | [post-deploy-smoke.py](post-deploy-smoke.py), [post-receipt.py](post-receipt.py) |
 
 ## One-time setup per account
 
@@ -92,6 +93,49 @@ checks.
 Each stack is diffed with `--exclusively`, so its log and gates cover that stack only.
 
 Offline test of all gates: `bash scripts/deploy/test-runner-gates.sh`.
+
+## Post-deploy smoke and receipt
+
+After every stack in a `MODE=deploy` build has deployed and passed its health
+check, the runner runs `scripts/deploy/post-deploy-smoke.py`. That is a
+read-only smoke on the internal test tenant (DR-027):
+- It signs the smoke user in (Cognito `USER_PASSWORD_AUTH`).
+- It then makes **GET requests only**:
+  - identity: list schools, school leave, staff attendance
+  - academics: import mappings
+  - finance: agreements
+
+Any failed check fails the build. The stacks stay deployed, and CodeBuild
+marks the build FAILED.
+
+Signing in fires the tenant pool's post-authentication trigger, which records
+one login-history row and one login event for the smoke user per deploy. That
+was accepted on #1586; the checks themselves write nothing.
+
+Every deploy build, including one that stopped early, posts one **GREEN / RED
+receipt** on the control issue. It covers the commit, the stacks, each deploy
+step, each health check and the smoke result. It carries no URLs, ids or
+values. GREEN means every planned stack deployed, every health check passed
+and every smoke check passed.
+
+One-time setup (admin only, DR-P08), in CloudShell for the profile's account and region:
+1. On the internal test tenant, create a dedicated tenant-admin user for the
+   smoke. Sign it in once to set a permanent password, and leave MFA off: a
+   sign-in challenge fails the smoke.
+2. Store four SecureStrings:
+   - `/edforge/<profile>/smoke/username`
+   - `/edforge/<profile>/smoke/password`
+   - `/edforge/<profile>/smoke/client-id`: the tenant user pool's app client id
+   - `/edforge/<profile>/smoke/school-id`: a school on the internal test tenant
+
+   For the password, use the same silent-prompt pattern as the GitHub token:
+   ```bash
+   read -rs V && aws ssm put-parameter --name /edforge/<profile>/smoke/password --type SecureString --value "$V" && unset V
+   ```
+
+The runner reads `/edforge/<profile>/smoke/*` and the receipt token
+`/edforge/<profile>/runner/github-token` (read only). Loaded values and the ID
+token are masked before output reaches CloudWatch.
 
 ## Deploying from a GitHub comment (optional)
 

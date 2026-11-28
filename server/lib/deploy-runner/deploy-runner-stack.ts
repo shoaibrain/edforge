@@ -98,6 +98,16 @@ export class DeployRunnerStack extends cdk.Stack {
               ],
             }),
             new iam.PolicyStatement({
+              // Post-deploy smoke config (admin-seeded, DR-P08) and the token
+              // the deploy receipt is posted with (scripts/deploy/post-receipt.py).
+              sid: 'ReadSmokeConfigAndReceiptToken',
+              actions: ['ssm:GetParameter', 'ssm:GetParameters'],
+              resources: [
+                `arn:${partition}:ssm:*:${account}:parameter/edforge/${props.profile}/smoke/*`,
+                `arn:${partition}:ssm:*:${account}:parameter/edforge/${props.profile}/runner/github-token`,
+              ],
+            }),
+            new iam.PolicyStatement({
               sid: 'CloudFormationReadDuringDeploy',
               actions: [
                 'cloudformation:DescribeStacks',
@@ -229,6 +239,9 @@ export class DeployRunnerStack extends cdk.Stack {
         environmentVariables: {
           RUNNER_PROFILE: { value: props.profile },
           RUNNER_PROJECT_NAME: { value: DEPLOY_RUNNER_PROJECT_NAME },
+          // Where deploy receipts are posted (the webhook's control issue).
+          RUNNER_REPOSITORY: { value: `${props.githubOwner}/${props.githubRepo}` },
+          ...(props.webhook ? { RUNNER_CONTROL_ISSUE: { value: String(props.webhook.controlIssue) } } : {}),
         },
       },
       concurrentBuildLimit: 1,
