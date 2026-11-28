@@ -35,7 +35,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { Request } from 'express';
-import { FamiliesService, FamilyListResponseDto } from './families.service';
+import { FamiliesService } from './families.service';
 import { FamilyGroupsFlagGuard } from './family-groups-flag.guard';
 import { FamiliesStaffOnlyGuard, OWN_FAMILY_SIBLINGS_KEY } from './families-staff-only.guard';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
@@ -49,7 +49,9 @@ import {
   FamilySearchQueryDtoZ,
 } from '../common/dto/zod-dtos';
 import { FamilySearchService } from './family-search';
+import { FAMILY_LIST_INCLUDES } from '@aibrains/shared-types';
 import type {
+  FamilyListResponseDto,
   FamilyResponseDto,
   FamilyMemberDto,
   FamilySearchPageDto,
@@ -96,7 +98,8 @@ export class FamiliesController {
   }
 
   /**
-   * GET /academics/schools/:schoolId/families?namePrefix=…&limit=…&cursor=…
+   * GET /academics/schools/:schoolId/families?namePrefix=…&limit=…&cursor=…&include=members
+   * W1C-2.7 (#1556) — `include=members` embeds each family's children and guardians.
    */
   @Get()
   @UseGuards(PermissionGuard, FamiliesStaffOnlyGuard)
@@ -106,9 +109,17 @@ export class FamiliesController {
     @Query('namePrefix') namePrefix: string | undefined,
     @Query('limit') limitRaw: string | undefined,
     @Query('cursor') cursor: string | undefined,
+    @Query('include') include: string | undefined,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<FamilyListResponseDto> {
+    if (include !== undefined && !(FAMILY_LIST_INCLUDES as readonly string[]).includes(include)) {
+      throw new BadRequestException({
+        code: 'FAMILY_LIST_INCLUDE_INVALID',
+        message: `include must be one of: ${FAMILY_LIST_INCLUDES.join(', ')}`,
+        meta: { include },
+      });
+    }
     this.logger.log(
       `GET /academics/schools/${schoolId}/families — namePrefix=${namePrefix ?? '*'} limit=${limitRaw ?? '50'}`,
     );
@@ -118,7 +129,9 @@ export class FamiliesController {
       limit = Number.isNaN(parsed) ? 50 : Math.min(Math.max(parsed, 1), 200);
     }
     const context = buildContext(tenant, req);
-    return this.familiesService.listFamilies(schoolId, { namePrefix, limit, cursor }, context);
+    const page = await this.familiesService.listFamilies(schoolId, { namePrefix, limit, cursor }, context);
+    if (include !== 'members') return page;
+    return { ...page, items: await this.familySearch.withMembers(schoolId, page.items, context) };
   }
 
   /**

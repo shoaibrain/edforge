@@ -173,20 +173,44 @@ export type FamilySearchMatch = (typeof FAMILY_SEARCH_MATCHES)[number];
  * who is in no family (`family: null`). Guardians are gathered across the
  * children as the guardian directory gathers them, contact masked by role.
  */
+export const familyChildSchema = z.object({
+  studentId: z.string(),
+  firstName: z.string(),
+  lastName: z.string(),
+  studentNumber: z.string().optional(),
+  gradeLevel: z.string().optional(),
+  status: z.string(),
+});
+export type FamilyChildDto = z.infer<typeof familyChildSchema>;
+
 export const familySearchItemSchema = z.object({
   family: familyResponseSchema.nullable(),
-  children: z.array(z.object({
-    studentId: z.string(),
-    firstName: z.string(),
-    lastName: z.string(),
-    studentNumber: z.string().optional(),
-    gradeLevel: z.string().optional(),
-    status: z.string(),
-  })),
+  children: z.array(familyChildSchema),
   guardians: z.array(guardianDirectoryItemSchema),
   matchedOn: z.array(z.enum(FAMILY_SEARCH_MATCHES)),
 });
 export type FamilySearchItemDto = z.infer<typeof familySearchItemSchema>;
+
+/**
+ * W1C-2.7 (#1556) — `GET /academics/schools/:schoolId/families`. With
+ * `?include=members` each family carries its children and guardians, built
+ * as the family search builds them; without it they are absent.
+ */
+export const FAMILY_LIST_INCLUDES = ['members'] as const;
+export type FamilyListInclude = (typeof FAMILY_LIST_INCLUDES)[number];
+
+export const familyListItemSchema = familyResponseSchema.extend({
+  children: z.array(familyChildSchema).optional(),
+  guardians: z.array(guardianDirectoryItemSchema).optional(),
+});
+export type FamilyListItemDto = z.infer<typeof familyListItemSchema>;
+
+export const familyListResponseSchema = z.object({
+  items: z.array(familyListItemSchema),
+  lastEvaluatedKey: z.string().optional(),
+  hasMore: z.boolean(),
+});
+export type FamilyListResponseDto = z.infer<typeof familyListResponseSchema>;
 
 export const familySearchPageSchema = z.object({
   items: z.array(familySearchItemSchema),

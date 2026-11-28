@@ -52,7 +52,8 @@ describe('transfer certificate and student documents (DynamoDB Local, ACAD-8.B09
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
     const dataScope: any = { resolveScope: async () => ({ type: 'school', schoolId }), isStudentInScope: () => true, checkStudentInScope: async () => true };
     const events: any = new Proxy({}, { get: () => async () => undefined });
-    svc = new EnrollmentService(ddb, {} as never, dataScope, events, {} as never, new AcademicAuditService(ddb));
+    const identity: any = { getAcademicYears: async () => [{ yearId: year, status: 'active', startDate: '2026-04-14', endDate: '2027-04-13' }] };
+    svc = new EnrollmentService(ddb, identity, dataScope, events, {} as never, new AcademicAuditService(ddb));
     svc.financeWebhooks = { send: jest.fn() } as never;
   });
 

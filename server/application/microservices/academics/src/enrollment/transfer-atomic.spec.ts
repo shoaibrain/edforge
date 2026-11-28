@@ -30,7 +30,8 @@ function harness() {
   };
   const dataScope = { resolveScope: jest.fn().mockResolvedValue({ type: 'school' }), isStudentInScope: jest.fn().mockReturnValue(true) };
   const events = new Proxy({}, { get: (_t, p) => (p === 'then' ? undefined : jest.fn().mockResolvedValue(undefined)) });
-  const service = new EnrollmentService(ddb as any, {} as any, dataScope as any, events as any, {} as any, new AcademicAuditService(ddb as any));
+  const identity = { getAcademicYears: jest.fn().mockResolvedValue([{ yearId: YEAR, status: 'active', startDate: '2026-04-14', endDate: '2027-04-13' }]) };
+  const service = new EnrollmentService(ddb as any, identity as any, dataScope as any, events as any, {} as any, new AcademicAuditService(ddb as any));
   return { service, ddb };
 }
 
@@ -55,6 +56,17 @@ describe('transfer is one conditional write (CORE-11.B02)', () => {
     const transferWrites = ddb.updateItem.mock.calls.filter((c: unknown[]) =>
       [EntityKeyBuilder.student(STUDENT), EntityKeyBuilder.enrollment(FROM, YEAR, STUDENT)].includes(c[2] as string) && !String(c[3]).includes('auditTrail'));
     expect(transferWrites).toHaveLength(0);
+  });
+
+  it('when destination years overlap the transfer date, the active one is used', async () => {
+    const { service, ddb } = harness();
+    (service as any).identityClient.getAcademicYears = jest.fn().mockResolvedValue([
+      { yearId: 'planned-year', status: 'planned', startDate: '2026-04-01', endDate: '2027-03-31' },
+      { yearId: YEAR, status: 'active', startDate: '2026-04-14', endDate: '2027-04-13' },
+    ]);
+    await service.transferStudent(FROM, YEAR, STUDENT, transfer, ctx);
+    const [, destination] = ddb.transactWrite.mock.calls[0][1];
+    expect(destination.Put.Item).toMatchObject({ academicYearId: YEAR });
   });
 
   it('a destination enrollment that already exists is 409 TRANSFER_DESTINATION_EXISTS', async () => {
@@ -83,6 +95,7 @@ describe('transfer is one conditional write (CORE-11.B02)', () => {
     const { service, ddb } = harness();
     ddb.transactWrite.mockRejectedValueOnce(cancelled(['None', 'ConditionalCheckFailed', 'None']));
     await service.transferStudent(FROM, YEAR, STUDENT, transfer, ctx).catch(() => undefined);
-    expect(ddb.queryGSI).not.toHaveBeenCalled();
+    // The only index read is the destination's overlap check, made before the write.
+    expect(ddb.queryGSI.mock.calls.map((c: unknown[]) => c[3])).toEqual([`ENROLLMENT#${YEAR}`]);
   });
 });

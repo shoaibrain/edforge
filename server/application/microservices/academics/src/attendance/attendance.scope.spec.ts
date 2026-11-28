@@ -28,7 +28,7 @@ describe('AttendanceService per-student reads — scope (CORE-2.B02b)', () => {
   it('getStudentAttendanceSummary: out of scope → an empty summary', async () => {
     const { svc, dataScope } = build(false);
     const summary = await svc.getStudentAttendanceSummary('student-1', 'school-1', 'year-1', undefined, undefined, ctx);
-    expect(summary).toMatchObject({ studentId: 'student-1', totalDays: 0, present: 0, attendanceRate: 0 });
+    expect(summary).toMatchObject({ studentId: 'student-1', totalDays: 0, present: 0, attendanceRate: null });
     expect(dataScope.checkStudentInScope).toHaveBeenCalledWith(expect.anything(), 'student-1', ctx);
   });
 });
