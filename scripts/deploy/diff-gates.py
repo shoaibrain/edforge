@@ -3,14 +3,16 @@
 
   diff-gates.py changes <raw-diff-log>
       Fails on any DynamoDB table destroy or replacement (always), on any other
-      DynamoDB change unless ALLOW_DDB_CHANGES=true, and on any IAM change unless
-      ALLOW_IAM_CHANGES=true.
+      DynamoDB change unless ALLOW_DDB_CHANGES=true, on the destroy or
+      replacement of any other stateful or user-visible resource (always), and
+      on any IAM or security group change unless ALLOW_IAM_CHANGES=true.
 
   diff-gates.py exports <stack> <new-template.json> <raw-diff-log>
-      Fails when an output that the deployed stack exports may change value
-      (definition changed, output removed, or it references a resource the diff
-      replaces) and another stack imports it: CloudFormation would reject the
-      deploy with "Cannot update export ... as it is in use".
+      Fails when an output that the deployed stack exports may change value or
+      stop being exported (definition changed, output or its Export removed, or
+      it references a resource the diff replaces) and another stack imports it:
+      CloudFormation would reject the deploy with "Cannot update export ... as
+      it is in use".
 
   diff-gates.py --self-test
 
@@ -28,8 +30,22 @@ import tempfile
 
 RESOURCE_LINE = re.compile(r"^\[(?P<op>[-~+])\] (?P<type>AWS::[A-Za-z0-9]+::[A-Za-z0-9]+) (?P<rest>.*)$")
 REPLACING = re.compile(r"\b(replace|may be replaced)\s*$")
-IAM_SECTIONS = ("IAM Statement Changes", "IAM Policy Changes")
+GUARDED_SECTIONS = ("IAM Statement Changes", "IAM Policy Changes", "Security Group Changes")
 DDB_TYPES = ("AWS::DynamoDB::Table", "AWS::DynamoDB::GlobalTable")
+# Losing or replacing one of these loses data or changes an identifier that
+# clients or other stacks hold (user pool and client ids, bucket and queue
+# contents, keys, the event bus).
+STATEFUL_TYPES = (
+    "AWS::Cognito::UserPool",
+    "AWS::Cognito::UserPoolClient",
+    "AWS::S3::Bucket",
+    "AWS::KMS::Key",
+    "AWS::SQS::Queue",
+    "AWS::Events::EventBus",
+)
+# A replaced function gets a new name, which breaks the API stage variables
+# that name it. Removing a function is allowed.
+REPLACE_GUARDED_TYPES = ("AWS::Lambda::Function",)
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -70,11 +86,17 @@ def check_changes(lines: list[str]) -> list[str]:
         elif not flag("ALLOW_DDB_CHANGES"):
             problems.append(f"DynamoDB change needs ALLOW_DDB_CHANGES=true: {r['line']}")
 
+    for r in resources:
+        if r["type"] in STATEFUL_TYPES and (r["destroy"] or r["replace"]):
+            problems.append(f"stateful resource would be destroyed or replaced: {r['line']}")
+        elif r["type"] in REPLACE_GUARDED_TYPES and r["replace"]:
+            problems.append(f"Lambda function would be replaced (new name): {r['line']}")
+
     if not flag("ALLOW_IAM_CHANGES"):
         iam = [r["line"] for r in resources if r["type"].startswith("AWS::IAM::")]
-        iam += [f"section: {s}" for s in IAM_SECTIONS if any(s in ANSI.sub("", line) for line in lines)]
+        iam += [f"section: {s}" for s in GUARDED_SECTIONS if any(s in ANSI.sub("", line) for line in lines)]
         for item in dict.fromkeys(iam):
-            problems.append(f"IAM change needs ALLOW_IAM_CHANGES=true: {item}")
+            problems.append(f"IAM or security group change needs ALLOW_IAM_CHANGES=true: {item}")
     return problems
 
 
@@ -113,6 +135,10 @@ def exports_at_risk(deployed_outputs: dict, exported_keys: dict, new_outputs: di
         new = new_outputs.get(key)
         if new is None:
             risky.append((key, export_name, "output removed"))
+        elif "Export" not in new:
+            risky.append((key, export_name, "export removed from the output"))
+        elif old is not None and json.dumps(old.get("Export"), sort_keys=True) != json.dumps(new.get("Export"), sort_keys=True):
+            risky.append((key, export_name, "export name definition changed"))
         elif old is None or json.dumps(old.get("Value"), sort_keys=True) != json.dumps(new.get("Value"), sort_keys=True):
             risky.append((key, export_name, "output value definition changed"))
         elif referenced_ids(new.get("Value")) & replaced:
@@ -184,7 +210,15 @@ def self_test() -> int:
         ("iam resource needs flag", ["[+] AWS::IAM::Policy P P1\n"], ["ALLOW_IAM_CHANGES"]),
         ("iam section needs flag", ["IAM Statement Changes\n"], ["ALLOW_IAM_CHANGES"]),
         ("coloured table replace fails", ["\x1b[33m[~]\x1b[39m AWS::DynamoDB::Table A B replace\n"], ["destroyed or replaced"]),
+        ("security group section needs flag", ["Security Group Changes\n"], ["ALLOW_IAM_CHANGES"]),
+        ("lambda replace fails", ["[~] AWS::Lambda::Function Fn Fn1 replace\n"], ["Lambda function would be replaced"]),
+        ("lambda destroy passes", ["[-] AWS::Lambda::Function Fn Fn1 destroy\n"], []),
+        ("lambda modify passes", ["[~] AWS::Lambda::Function Fn Fn1 \n"], []),
+        ("queue modify passes", ["[~] AWS::SQS::Queue Q Q1 \n"], []),
     ]
+    for t in STATEFUL_TYPES:
+        for op, suffix in (("-", " destroy"), ("~", " replace"), ("~", " may be replaced")):
+            cases.append((f"{t} {suffix.strip()} fails", [f"[{op}] {t} X X1{suffix}\n"], ["stateful resource would be destroyed or replaced"]))
     failed = 0
     for name, lines, expect in cases:
         got = check_changes(lines)
@@ -201,12 +235,18 @@ def self_test() -> int:
     if not check_changes(["[~] AWS::DynamoDB::Table Ident IdentT0 replace\n"]):
         print("FAIL: flag must never allow a table replacement", file=sys.stderr)
         failed += 1
+    if not check_changes(["[~] AWS::Cognito::UserPoolClient C C1 replace\n"]):
+        print("FAIL: flags must never allow a stateful replacement", file=sys.stderr)
+        failed += 1
     os.environ.pop("ALLOW_DDB_CHANGES")
     os.environ.pop("ALLOW_IAM_CHANGES")
 
-    deployed = {"ApiUrl": {"Value": {"Ref": "ApiABCD"}}, "TableName": {"Value": {"Ref": "T1"}}, "Gone": {"Value": "x"}}
+    def out(value, name):
+        return {"Value": value, "Export": {"Name": name}}
+
+    deployed = {"ApiUrl": out({"Ref": "ApiABCD"}, "E-Api"), "TableName": out({"Ref": "T1"}, "E-Table"), "Gone": out("x", "E-Gone")}
     exported = {"ApiUrl": "E-Api", "TableName": "E-Table", "Gone": "E-Gone"}
-    new = {"ApiUrl": {"Value": {"Ref": "ApiABCD"}}, "TableName": {"Value": {"Fn::GetAtt": ["T2", "Arn"]}}}
+    new = {"ApiUrl": out({"Ref": "ApiABCD"}, "E-Api"), "TableName": out({"Fn::GetAtt": ["T2", "Arn"]}, "E-Table")}
     risky = {k: why for k, _, why in exports_at_risk(deployed, exported, new, {"ApiABCD"})}
     expect = {
         "ApiUrl": "references a resource the diff replaces",
@@ -219,10 +259,21 @@ def self_test() -> int:
     if exports_at_risk(deployed, exported, dict(deployed), set()):
         print("FAIL: unchanged exports flagged", file=sys.stderr)
         failed += 1
+    with_export = {"Out": {"Value": "v", "Export": {"Name": "E-Out"}}}
+    dropped = {"Out": {"Value": "v"}}
+    renamed = {"Out": {"Value": "v", "Export": {"Name": "E-Out-2"}}}
+    got_dropped = exports_at_risk(with_export, {"Out": "E-Out"}, dropped, set())
+    got_renamed = exports_at_risk(with_export, {"Out": "E-Out"}, renamed, set())
+    if [w for _, _, w in got_dropped] != ["export removed from the output"]:
+        print(f"FAIL: dropped export: {got_dropped}", file=sys.stderr)
+        failed += 1
+    if [w for _, _, w in got_renamed] != ["export name definition changed"]:
+        print(f"FAIL: renamed export: {got_renamed}", file=sys.stderr)
+        failed += 1
 
     if failed:
         return 1
-    print("diff-gates self-test OK")
+    print(f"diff-gates self-test OK ({len(cases)} change cases, export cases)")
     return 0
 
 

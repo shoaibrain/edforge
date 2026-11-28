@@ -154,6 +154,18 @@ echo "tenant-template-stack-basic" > "$FX/imports-E-Api"
 run_case "export of a replaced resource with an importer fails" nonzero "references a resource the diff replaces"
 
 reset_fixtures
+printf 'Resources\n[~] AWS::Cognito::UserPoolClient Client Client1 replace\n' > "$FX/shared-infra-stack.diff"
+run_case "user pool client replacement fails even with both flags" nonzero "stateful resource would be destroyed or replaced" \
+  ALLOW_IAM_CHANGES=true ALLOW_DDB_CHANGES=true
+reset_fixtures
+printf 'Security Group Changes\nResources\n' > "$FX/shared-infra-stack.diff"
+run_case "security group change fails without the flag" nonzero "IAM or security group change"
+reset_fixtures
+echo '{"Outputs":{"ApiUrl":{"Value":{"Ref":"Api"}}}}' > "$FX/shared-infra-stack.new.json"
+echo "tenant-template-stack-basic" > "$FX/imports-E-Api"
+run_case "dropped export with an importer fails" nonzero "export removed from the output"
+
+reset_fixtures
 python3 - "$FX/ssm.json" <<'PY'
 import json, sys
 p = sys.argv[1]; d = json.load(open(p)); d.pop("/edforge/prod/cdk/CDK_PARAM_STAGE"); json.dump(d, open(p, "w"))

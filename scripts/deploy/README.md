@@ -70,8 +70,9 @@ before anything deploys:
 | Env | A key in the seed manifest that the code reads did not load, a required key (`CDK_PARAM_SYSTEM_ADMIN_EMAIL`, `CDK_PARAM_CORS_ALLOWED_ORIGINS`) is missing, or `CDK_PARAM_SBT_SCRIPT_JOBS` is set |
 | Bundles | A service bundle is missing its four PDF fonts (`scripts/ci/check-lambda-bundle.sh`, run by `deploy.sh`) |
 | Tables | Any DynamoDB table destroy or replacement, always. Any other DynamoDB change unless `--allow-ddb-changes` |
-| IAM | Any IAM resource or IAM statement change unless `--allow-iam-changes` |
-| Exports | An exported output may change (definition changed, removed, or it references a replaced resource) and another stack imports it |
+| Stateful | Destroy or replacement of a Cognito user pool or user pool client, S3 bucket, KMS key, SQS queue or event bus, always. Replacement of a Lambda function (its name changes), always |
+| IAM | Any IAM resource, IAM statement or security group change unless `--allow-iam-changes` |
+| Exports | An exported output may change or stop being exported (definition changed, output or its `Export` removed, or it references a replaced resource) and another stack imports it |
 | Health | Deploy builds only: `aws-monitor-check.sh` shows an alarm in ALARM or a disabled event source mapping before the first stack or after any stack. Diff builds print it for information |
 
 Pass `--allow-iam-changes` or `--allow-ddb-changes` to the diff only after you
