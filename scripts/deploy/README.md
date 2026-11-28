@@ -13,6 +13,8 @@ runner has been validated on non-prod and prod.
 | Log redaction | [redact-stream.pl](redact-stream.pl) |
 | Operator CLI | [scripts/deploy-cloud.sh](../deploy-cloud.sh) |
 | Operator config in SSM | [seed-cdk-ssm.sh](seed-cdk-ssm.sh) → `/edforge/<profile>/cdk/*` |
+| Comment trigger (optional) | [webhook-bridge.ts](../../server/lib/deploy-runner/webhook-bridge.ts) + [lambda/webhook](../../server/lib/deploy-runner/lambda/webhook/core.ts) |
+| Build artifacts | Runner stack bucket: each build's bundles, sharp layer and `SHA256SUMS`, kept 30 days |
 
 ## One-time setup per account
 
@@ -71,6 +73,7 @@ before anything deploys:
 | Bundles | A service bundle is missing its four PDF fonts (`scripts/ci/check-lambda-bundle.sh`, run by `deploy.sh`) |
 | Tables | Any DynamoDB table destroy or replacement, always. Any other DynamoDB change unless `--allow-ddb-changes` |
 | Stateful | Destroy or replacement of a Cognito user pool or user pool client, S3 bucket, KMS key, SQS queue or event bus, always. Replacement of a Lambda function (its name changes), always |
+| Custom resources | Destroy of any `Custom::*` resource (it runs its delete handler), always. Replacement unless the logical id is allowlisted in `diff-gates.py` (today only `CreateTenantMapping`, which re-stamps the commit id on every deploy). Other custom resource changes are listed |
 | IAM | Any IAM resource, IAM statement or security group change unless `--allow-iam-changes` |
 | Exports | An exported output may change or stop being exported (definition changed, output or its `Export` removed, or it references a replaced resource) and another stack imports it |
 | Health | Deploy builds only: `aws-monitor-check.sh` shows an alarm in ALARM or a disabled event source mapping before the first stack or after any stack. Diff builds print it for information |
@@ -86,7 +89,50 @@ After changing `server/.env.<profile>`, re-run `seed-cdk-ssm.sh`. It also
 rewrites `/edforge/<profile>/cdk/_MANIFEST`, the key-name list the env gate
 checks.
 
+Each stack is diffed with `--exclusively`, so its log and gates cover that stack only.
+
 Offline test of all gates: `bash scripts/deploy/test-runner-gates.sh`.
+
+## Deploying from a GitHub comment (optional)
+
+With the webhook bridge on, the owner can drive the runner from the control
+issue (#1576 by default) with no GitHub Actions minutes:
+
+```text
+/deploy diff all-basic-ordered            # ref defaults to main
+/deploy diff identity my-branch --allow-iam-changes
+/deploy run all-basic-ordered <diff build id from the reply>
+```
+
+The bridge replies with the build number and id and, after a diff, the exact
+`/deploy run` line. A deploy is pinned to the diff build's commit, stacks and
+`--allow-*` flags, and the runner's diff-first gate checks it again.
+
+It starts a build only when every check passes:
+- the `X-Hub-Signature-256` HMAC is valid;
+- the event is a new issue comment on this repository;
+- the comment author and sender are the allowed login, with owner status on the repo;
+- the comment is on the control issue;
+- the comment is less than 5 minutes old;
+- the delivery has not already started a build.
+
+Anyone else gets no build and no reply. The function's role can only start and
+read builds of this project and read its two SSM parameters.
+
+Setup after the code is merged. These steps need an identity that can write SSM:
+1. Create the HMAC secret as a SecureString at `/edforge/<profile>/runner/webhook-secret`, for example from `openssl rand -hex 32`.
+2. Create a fine-grained GitHub token for this repository only, with *Issues: read and write*. Store it as a SecureString at `/edforge/<profile>/runner/github-token`.
+3. Set `CDK_PARAM_DEPLOY_RUNNER_WEBHOOK=true` in `server/.env.<profile>`. Optional: `CDK_PARAM_DEPLOY_RUNNER_CONTROL_ISSUE` (default 1576) and `CDK_PARAM_DEPLOY_RUNNER_WEBHOOK_LOGIN` (default the repository owner).
+4. Diff, review, then deploy: `./scripts/deploy.sh edforge-deploy-runner <profile> --diff-only`, then the same without `--diff-only`.
+5. Add the webhook under repository *Settings → Webhooks*:
+   - Payload URL: the stack's `DeployWebhookUrl` output
+   - Content type: `application/json`
+   - Secret: the value from step 1
+   - Events: *Let me select individual events → Issue comments* only
+6. Comment `/deploy diff all-basic-ordered` on the control issue and check the reply.
+
+Rotate the token before it expires. Turning `CDK_PARAM_DEPLOY_RUNNER_WEBHOOK`
+off and redeploying removes the function and its URL.
 
 ## Security notes
 

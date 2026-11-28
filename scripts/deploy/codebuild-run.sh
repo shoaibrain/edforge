@@ -285,10 +285,12 @@ cmd_run() {
 
   local gates_failed=0
   for i in "${!stacks[@]}"; do
+    # --exclusively: cdk diff would otherwise also diff the stacks this one
+    # depends on, so each log (and its gates) would repeat the upstream changes.
     if [[ "$i" -eq 0 ]]; then
-      run_step diff "${stacks[$i]}" --diff-only || fail "cdk diff failed for ${stacks[$i]}"
+      run_step diff "${stacks[$i]}" --diff-only --exclusively || fail "cdk diff failed for ${stacks[$i]}"
     else
-      run_step diff "${stacks[$i]}" --diff-only --prebuilt-bundles || fail "cdk diff failed for ${stacks[$i]}"
+      run_step diff "${stacks[$i]}" --diff-only --prebuilt-bundles --exclusively || fail "cdk diff failed for ${stacks[$i]}"
     fi
     gate_diff "${stacks[$i]}" || gates_failed=1
   done
@@ -345,8 +347,23 @@ cmd_summary() {
     bundle="$REPO_ROOT/server/application/dist-lambda/$svc/index.js"
     [[ -f "$bundle" ]] && echo "    bundle   $svc $(sha256sum "$bundle" | cut -c1-16)"
   done
+  write_checksums
   rm -f "$REDACT_VALUES"
   return 0
+}
+
+# SHA256SUMS lists every file uploaded as the build's artifact (the three
+# service bundles and the sharp layer), so two builds can be compared byte for
+# byte. Always written, so the artifact upload has a file even when the build
+# stopped before bundling.
+write_checksums() {
+  local out="$REPO_ROOT/SHA256SUMS" dir
+  : > "$out"
+  for dir in identity academics finance layers/sharp; do
+    [[ -d "$REPO_ROOT/server/application/dist-lambda/$dir" ]] || continue
+    (cd "$REPO_ROOT" && find "server/application/dist-lambda/$dir" -type f -print0 | sort -z | xargs -0 -r sha256sum) >> "$out"
+  done
+  echo "    artifact $(wc -l < "$out" | tr -d ' ') file(s) listed in SHA256SUMS"
 }
 
 case "${1:-}" in
