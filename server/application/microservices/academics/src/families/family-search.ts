@@ -131,14 +131,14 @@ export class FamilySearchService {
       this.members(client, context.tenantId),
     ]);
     const byStudent = new Map(inScope(roster, scope).map((s) => [s.studentId, s]));
-    const childrenOf = new Map<string, Map<string, Student>>(families.map((f) => [f.familyId, new Map()]));
+    const childrenOf = new Map<string, Map<string, Student>>(families.map((f) => [f.id, new Map()]));
     for (const m of members) {
       const s = byStudent.get(m.studentId);
       if (s) childrenOf.get(m.familyId)?.set(s.studentId, s);
     }
     const fullContact = seesFullContact(scope.role, context.role);
     return families.map((f) => {
-      const children = [...childrenOf.get(f.familyId)!.values()];
+      const children = [...childrenOf.get(f.id)!.values()];
       return {
         ...f,
         children: toChildren(children),

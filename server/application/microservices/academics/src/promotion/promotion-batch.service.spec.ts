@@ -19,12 +19,12 @@ const row = (n: number, overrides: Record<string, unknown> = {}) => ({
   enrollmentId: `e-${n}`, studentId: `s-${n}`, studentName: `Student ${n}`, schoolId: SCHOOL, academicYearId: FROM_AY, gradeLevel: '7', status: 'enrolled', ...overrides,
 });
 
-function makeService(cohort: Array<Record<string, unknown>>) {
+function makeService(cohort: Array<Record<string, unknown>>, cards: Array<Record<string, unknown>> = []) {
   const ddb = {
     getClient: jest.fn<(...args: AnyArgs) => Promise<unknown>>().mockResolvedValue({}),
     queryGSI: jest
       .fn<(...args: AnyArgs) => Promise<{ items: unknown[] }>>()
-      .mockImplementation(async (...args: AnyArgs) => ({ items: args[1] === 'GSI1' ? cohort : [] })),
+      .mockImplementation(async (...args: AnyArgs) => ({ items: args[1] === 'GSI1' ? cohort : args[1] === 'GSI2' ? cards : [] })),
   };
   const events = { publishPromotionBatchEvaluated: jest.fn<(...args: AnyArgs) => Promise<void>>().mockResolvedValue(undefined) };
   const identity = { getAcademicYears: jest.fn<(...args: AnyArgs) => Promise<unknown[]>>().mockResolvedValue([{ yearId: FROM_AY, startDate: '2026-04-14', endDate: '2027-03-31' }]) };
@@ -62,19 +62,29 @@ describe('promotion preview — ended associations are listed, not offered a dec
 });
 
 describe('promotion preview — the top grade graduates; unmeasured attendance is a review (W1C-2.5, #1554)', () => {
+  const passingCard = {
+    cardId: 'c-1', enrollmentId: 'e-1', examId: 'x-1', isTerminalExam: true, totalScore: 80, totalMaxMarks: 100,
+    courseScores: [{ courseId: 'math', academicSubject: 'Mathematics', isPassing: true }],
+  };
   const withSchool = (grades: string[] | Error) => {
-    const built = makeService([row(1)]);
+    const built = makeService([row(1)], [passingCard]);
     (built.service as any).identityClient.getSchool = grades instanceof Error
       ? jest.fn<(...args: AnyArgs) => Promise<unknown>>().mockRejectedValue(grades)
       : jest.fn<(...args: AnyArgs) => Promise<unknown>>().mockResolvedValue({ enabledGradeLevels: grades });
     return built;
   };
 
-  it('an eligible student in the school\'s last enabled grade is suggested graduated', async () => {
+  it('an eligible student in the school\'s top enabled grade is suggested graduated', async () => {
     const { service } = withSchool(['NUR', 'LKG', '1', '7']);
     const result = await service.evaluate(SCHOOL, FROM_AY, TARGET_AY, '7', {}, CTX);
     expect(result.isFinalGrade).toBe(true);
     expect(result.results[0]).toMatchObject({ eligible: true, suggestedDecision: 'graduated' });
+  });
+
+  it('the top grade is ranked by the grade catalog, not by its place in the stored list', async () => {
+    const result = await withSchool(['10', '1', '9', 'LKG']).service.evaluate(SCHOOL, FROM_AY, TARGET_AY, '10', {}, CTX);
+    expect(result.isFinalGrade).toBe(true);
+    expect((await withSchool(['7', '1']).service.evaluate(SCHOOL, FROM_AY, TARGET_AY, '1', {}, CTX)).isFinalGrade).toBe(false);
   });
 
   it('a grade below the top is promoted; unknown school grades never suggest graduation', async () => {

@@ -112,7 +112,7 @@ export function updateAttendanceDtoToEntity(
  * Convert entity AttendanceSummary to StudentAttendanceSummaryDto
  */
 export function attendanceSummaryEntityToDto(
-  summary: { studentId: string; schoolId: string; academicYearId: string; totalDays: number; present: number; absent: number; late: number; excused: number; halfDay: number; attendanceRate: number; dateRange: { start: string; end: string } },
+  summary: { studentId: string; schoolId: string; academicYearId: string; totalDays: number; present: number; absent: number; late: number; excused: number; halfDay: number; attendanceRate: number | null; dateRange: { start: string; end: string } },
   studentName: string
 ): StudentAttendanceSummaryDto {
   return {

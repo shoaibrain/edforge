@@ -58,6 +58,17 @@ describe('transfer is one conditional write (CORE-11.B02)', () => {
     expect(transferWrites).toHaveLength(0);
   });
 
+  it('when destination years overlap the transfer date, the active one is used', async () => {
+    const { service, ddb } = harness();
+    (service as any).identityClient.getAcademicYears = jest.fn().mockResolvedValue([
+      { yearId: 'planned-year', status: 'planned', startDate: '2026-04-01', endDate: '2027-03-31' },
+      { yearId: YEAR, status: 'active', startDate: '2026-04-14', endDate: '2027-04-13' },
+    ]);
+    await service.transferStudent(FROM, YEAR, STUDENT, transfer, ctx);
+    const [, destination] = ddb.transactWrite.mock.calls[0][1];
+    expect(destination.Put.Item).toMatchObject({ academicYearId: YEAR });
+  });
+
   it('a destination enrollment that already exists is 409 TRANSFER_DESTINATION_EXISTS', async () => {
     const { service, ddb } = harness();
     ddb.transactWrite.mockRejectedValueOnce(cancelled(['None', 'ConditionalCheckFailed', 'None']));
