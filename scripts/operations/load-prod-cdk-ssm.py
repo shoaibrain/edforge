@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Load masked prod CDK parameters from AWS SSM Parameter Store into GITHUB_ENV.
+"""Load masked CDK parameters from AWS SSM Parameter Store.
+
+Default (`--format github`): append to GITHUB_ENV with `::add-mask::` lines.
+`--format shell --out F --values-out V` (CodeBuild deploy runner): write
+`export KEY=<quoted>` lines to F and the raw values to V (both mode 600) for
+scripts/deploy/redact-stream.pl. Nothing but key names reaches stdout.
 
 Uses `ssm:GetParameters` (batched by 10) on `/edforge/prod/cdk/<KEY>` rather than
 `GetParametersByPath`, because IAM authorizes `GetParametersByPath` against the
@@ -16,6 +21,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import subprocess
 import sys
 
@@ -54,6 +60,40 @@ TRIVIAL_NON_SECRET_LITERALS = {
     "enforce",
     "off",
 }
+
+
+def fetch_from_ssm(prefix: str, keys: list[str]) -> list[tuple[str, str]]:
+    prefix = prefix.rstrip("/")
+    names = [f"{prefix}/{k}" for k in keys]
+    found: list[tuple[str, str]] = []
+    for i in range(0, len(names), 10):
+        res = subprocess.run(
+            ["aws", "ssm", "get-parameters", "--names", *names[i : i + 10], "--with-decryption", "--output", "json"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        for param in json.loads(res.stdout).get("Parameters", []):
+            found.append((param["Name"].removeprefix(f"{prefix}/"), param["Value"]))
+    return found
+
+
+def write_private(path: pathlib.Path, text: str) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def load_to_shell(prefix: str, keys: list[str], out: pathlib.Path, values_out: pathlib.Path) -> list[str]:
+    params = fetch_from_ssm(prefix, keys)
+    write_private(out, "".join(f"export {k}={shlex.quote(v)}\n" for k, v in params))
+    redact: set[str] = set()
+    for _, v in params:
+        for candidate in [v, *v.splitlines()]:
+            if candidate and candidate not in TRIVIAL_NON_SECRET_LITERALS and len(candidate) >= 4:
+                redact.add(candidate)
+    write_private(values_out, "".join(f"{v}\n" for v in sorted(redact, key=len, reverse=True)))
+    return sorted(k for k, _ in params)
 
 
 def load_from_ssm(prefix: str, keys: list[str], env_file: pathlib.Path) -> list[str]:
@@ -100,6 +140,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Load masked CDK params from SSM")
     parser.add_argument("--prefix", default="/edforge/prod/cdk", help="SSM prefix")
     parser.add_argument("--self-test", action="store_true", help="Run offline discovery check")
+    parser.add_argument("--format", choices=("github", "shell"), default="github")
+    parser.add_argument("--out", help="shell format: env file to write (mode 600)")
+    parser.add_argument("--values-out", help="shell format: values-to-redact file (mode 600)")
     args = parser.parse_args()
 
     repo_root = pathlib.Path(__file__).resolve().parents[2]
@@ -119,6 +162,17 @@ def main() -> int:
             print(f"FAIL: missing expected CDK keys: {sorted(missing)}", file=sys.stderr)
             return 1
         print(f"load-prod-cdk-ssm self-test OK ({len(keys)} candidate CDK keys discovered).")
+        return 0
+
+    if args.format == "shell":
+        if not args.out or not args.values_out:
+            print("FATAL: --format shell needs --out and --values-out.", file=sys.stderr)
+            return 2
+        loaded = load_to_shell(args.prefix, keys, pathlib.Path(args.out), pathlib.Path(args.values_out))
+        print(f"Loaded {len(loaded)} CDK parameter(s) from {args.prefix}/*: {', '.join(loaded)}")
+        if not loaded:
+            print(f"FATAL: zero CDK parameters loaded from {args.prefix}/*", file=sys.stderr)
+            return 2
         return 0
 
     github_env = os.environ.get("GITHUB_ENV")

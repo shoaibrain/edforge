@@ -50,8 +50,10 @@ set -euo pipefail
 # service function bundles from disk. The functions are the only path since
 # Sprint 6, so the bundles are required for every deploy. Kept as a function
 # so scripts/test-deploy-wrapper.sh keeps exercising the contract.
+# The deploy runner stack is a separate, self-contained CDK app
+# (bin/deploy-runner.ts) and needs no bundles.
 lambda_bundles_required() {
-  return 0
+  [[ "${1:-}" != "edforge-deploy-runner" ]]
 }
 
 if [[ $# -lt 2 ]]; then
@@ -180,6 +182,10 @@ if lambda_bundles_required "$STACK"; then
     echo "    bundle:  $svc $(shasum -a 256 "$REPO_ROOT/server/application/dist-lambda/$svc/index.js" | cut -c1-16)" | tee -a "$LOG_FILE"
   done
   echo "" | tee -a "$LOG_FILE"
+fi
+
+if [[ "$STACK" == "edforge-deploy-runner" ]]; then
+  CDK_EXTRA_ARGS=(--app "npx ts-node --prefer-ts-exts bin/deploy-runner.ts" ${CDK_EXTRA_ARGS[@]+"${CDK_EXTRA_ARGS[@]}"})
 fi
 
 CDK_ENV=(
