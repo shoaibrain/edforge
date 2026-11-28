@@ -57,6 +57,11 @@ describe('course requirement (ACAD-2.B05)', () => {
     [{ academicSubject: 'mathematics', courseType: 'elective' }, 'optional'],
     [{ academicSubject: 'science', courseType: 'enrichment' }, 'optional'],
     [{ academicSubject: 'english', courseType: 'required', gradeLevels: ['9'] }, 'compulsory'],
+    [{ academicSubject: 'general_knowledge', gradeLevels: ['5'] }, 'school_added'],
+    [{ academicSubject: 'moral_education', gradeLevels: ['9'] }, 'school_added'],
+    [{ academicSubject: 'computer_science', gradeLevels: ['1', '10'] }, 'school_added'],
+    [{ academicSubject: 'our_surroundings', gradeLevels: ['2'] }, 'compulsory'],
+    [{ academicSubject: 'early_literacy', gradeLevels: ['LKG'] }, 'compulsory'],
     [{ courseType: 'honors' }, 'compulsory'],
     [{}, 'compulsory'],
   ])('derives %j as %s, as the tenant UI does', (course, expected) => {

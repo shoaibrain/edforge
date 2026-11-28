@@ -59,6 +59,16 @@ import { z } from 'zod';
  *   - `optional_economics` — Grade 11-12 elective (NEB)
  *   - `accounting` — Grade 11-12 commerce-stream elective
  *   - `physics` / `chemistry` / `biology` — Grade 11-12 NEB science-stream electives
+ *
+ * **School-added subjects** (taught by the school outside the CDC compulsory set):
+ *   - `general_knowledge` — General Knowledge
+ *   - `moral_education` — Moral Education
+ *   - `computer_science` — computer taught as a required, school-added subject;
+ *     distinct from the CDC elective `optional_computer_science`
+ *
+ * **Curriculum subjects outside the Grade 4-10 set:**
+ *   - `our_surroundings` — CDC Grades 1-3 "Our Surroundings" (Hamro Serofero)
+ *   - `early_literacy` — pre-primary (ECD/PPC) rhymes and reading
  */
 export const academicSubjectSchema = z.enum([
   'mathematics',
@@ -76,6 +86,11 @@ export const academicSubjectSchema = z.enum([
   'physics',
   'chemistry',
   'biology',
+  'general_knowledge',
+  'moral_education',
+  'computer_science',
+  'early_literacy',
+  'our_surroundings',
 ]);
 
 export type AcademicSubjectDescriptor = z.infer<typeof academicSubjectSchema>;
