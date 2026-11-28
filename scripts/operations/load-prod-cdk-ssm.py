@@ -93,7 +93,36 @@ def load_to_shell(prefix: str, keys: list[str], out: pathlib.Path, values_out: p
             if candidate and candidate not in TRIVIAL_NON_SECRET_LITERALS and len(candidate) >= 4:
                 redact.add(candidate)
     write_private(values_out, "".join(f"{v}\n" for v in sorted(redact, key=len, reverse=True)))
-    return sorted(k for k, _ in params)
+    return dict(params)
+
+
+def read_manifest(prefix: str, name: str) -> list[str] | None:
+    res = subprocess.run(
+        ["aws", "ssm", "get-parameter", "--name", f"{prefix.rstrip('/')}/{name}", "--query", "Parameter.Value", "--output", "text"],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        return None
+    return sorted(k for k in res.stdout.strip().split(",") if k)
+
+
+def env_gate_problems(
+    loaded: dict[str, str],
+    candidates: list[str],
+    manifest: list[str] | None,
+    required: list[str],
+    forbidden: list[str],
+) -> list[str]:
+    """Key names only; values never leave this function."""
+    present = {k for k, v in loaded.items() if v != ""}
+    problems = [f"required key not loaded: {k}" for k in required if k not in present]
+    problems += [f"key must stay unset: {k}" for k in forbidden if k in present]
+    if manifest is None:
+        problems.append("no seed manifest in SSM; re-run scripts/deploy/seed-cdk-ssm.sh")
+    else:
+        problems += [f"seeded key not loaded: {k}" for k in manifest if k in candidates and k not in present]
+    return problems
 
 
 def load_from_ssm(prefix: str, keys: list[str], env_file: pathlib.Path) -> list[str]:
@@ -143,6 +172,9 @@ def main() -> int:
     parser.add_argument("--format", choices=("github", "shell"), default="github")
     parser.add_argument("--out", help="shell format: env file to write (mode 600)")
     parser.add_argument("--values-out", help="shell format: values-to-redact file (mode 600)")
+    parser.add_argument("--manifest-name", help="shell format: SSM leaf listing the seeded key names; every one the code reads must load")
+    parser.add_argument("--require", default="", help="shell format: comma list of keys that must load non-empty")
+    parser.add_argument("--forbid", default="", help="shell format: comma list of keys that must not be set")
     args = parser.parse_args()
 
     repo_root = pathlib.Path(__file__).resolve().parents[2]
@@ -161,7 +193,20 @@ def main() -> int:
         if missing:
             print(f"FAIL: missing expected CDK keys: {sorted(missing)}", file=sys.stderr)
             return 1
-        print(f"load-prod-cdk-ssm self-test OK ({len(keys)} candidate CDK keys discovered).")
+        gate_cases = [
+            ({"A": "1", "B": "2"}, ["A", "B"], ["A", "B"], ["A"], ["S"], []),
+            ({"A": "1"}, ["A", "B"], ["A", "B"], ["A"], [], ["seeded key not loaded: B"]),
+            ({"A": "1", "S": "true"}, ["A", "S"], ["A"], ["A"], ["S"], ["key must stay unset: S"]),
+            ({"A": ""}, ["A"], ["A"], ["A"], [], ["required key not loaded: A", "seeded key not loaded: A"]),
+            ({"A": "1"}, ["A"], None, [], [], ["no seed manifest in SSM; re-run scripts/deploy/seed-cdk-ssm.sh"]),
+            ({"A": "1"}, ["A"], ["A", "UNUSED"], [], [], []),
+        ]
+        for loaded, cands, manifest, req, forb, want in gate_cases:
+            got = env_gate_problems(loaded, cands, manifest, req, forb)
+            if got != want:
+                print(f"FAIL: env gate {loaded} -> {got} (want {want})", file=sys.stderr)
+                return 1
+        print(f"load-prod-cdk-ssm self-test OK ({len(keys)} candidate CDK keys discovered, env gate 6/6).")
         return 0
 
     if args.format == "shell":
@@ -169,10 +214,23 @@ def main() -> int:
             print("FATAL: --format shell needs --out and --values-out.", file=sys.stderr)
             return 2
         loaded = load_to_shell(args.prefix, keys, pathlib.Path(args.out), pathlib.Path(args.values_out))
-        print(f"Loaded {len(loaded)} CDK parameter(s) from {args.prefix}/*: {', '.join(loaded)}")
+        print(f"Loaded {len(loaded)} CDK parameter(s) from {args.prefix}/*: {', '.join(sorted(loaded))}")
         if not loaded:
             print(f"FATAL: zero CDK parameters loaded from {args.prefix}/*", file=sys.stderr)
             return 2
+        if args.manifest_name:
+            problems = env_gate_problems(
+                loaded,
+                keys,
+                read_manifest(args.prefix, args.manifest_name),
+                [k for k in args.require.split(",") if k],
+                [k for k in args.forbid.split(",") if k],
+            )
+            for p in problems:
+                print(f"    GATE FAIL (env): {p}", file=sys.stderr)
+            if problems:
+                return 2
+            print("    gate env: OK")
         return 0
 
     github_env = os.environ.get("GITHUB_ENV")

@@ -12,6 +12,10 @@
 #   --stacks <list>        Comma list or preset (all-basic-ordered, identity, ...). Default all-basic-ordered.
 #   --ref <branch|sha>     Source to diff. Default main. Ignored for deploy (it uses the diffed commit).
 #   --diff-build <id>      Succeeded MODE=diff build to deploy from.
+#   --allow-iam-changes    Let the diff gate pass IAM changes you reviewed (diff only;
+#                          a deploy takes the flag from its diff build).
+#   --allow-ddb-changes    Same for DynamoDB changes other than a destroy or replacement,
+#                          which always fail.
 #   --aws-profile <name>   Local AWS CLI profile for start-build/log tail. Default: --profile.
 #   --project <name>       CodeBuild project. Default edforge-deploy-runner.
 #   --no-follow            Start the build and print its id without tailing.
@@ -28,8 +32,10 @@ AWS_PROFILE_ARG=""
 PROJECT="edforge-deploy-runner"
 FOLLOW="true"
 ASSUME_YES="false"
+ALLOW_IAM="false"
+ALLOW_DDB="false"
 
-usage() { sed -n '3,19p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,23p' "$0" | sed 's/^# \{0,1\}//'; }
 fail() { echo "FATAL: $*" >&2; exit 2; }
 
 while [[ $# -gt 0 ]]; do
@@ -43,6 +49,8 @@ while [[ $# -gt 0 ]]; do
     --project) PROJECT="${2:-}"; shift 2 ;;
     --no-follow) FOLLOW="false"; shift ;;
     --yes) ASSUME_YES="true"; shift ;;
+    --allow-iam-changes) ALLOW_IAM="true"; shift ;;
+    --allow-ddb-changes) ALLOW_DDB="true"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) fail "unknown argument: $1 (see --help)" ;;
   esac
@@ -58,9 +66,9 @@ command -v python3 >/dev/null 2>&1 || fail "python3 not found"
 AWS_ARGS=(--profile "${AWS_PROFILE_ARG:-$PROFILE}")
 
 build_field() {
-  # build_field <build-id> <python expression over `b`>
-  aws "${AWS_ARGS[@]}" codebuild batch-get-builds --ids "$1" --output json \
-    | python3 -c "import json,sys; bs=json.load(sys.stdin).get('builds',[]); b=bs[0] if bs else {}; print($2)"
+  # build_field <build-id> <python expression over `b`>; b is {} when the build is unknown.
+  { aws "${AWS_ARGS[@]}" codebuild batch-get-builds --ids "$1" --output json 2>/dev/null || true; } \
+    | python3 -c "import json,sys; raw=sys.stdin.read().strip(); bs=(json.loads(raw) if raw else {}).get('builds',[]); b=bs[0] if bs else {}; print($2)"
 }
 
 SOURCE_VERSION="$REF"
@@ -70,12 +78,19 @@ case "$MODE" in
     ;;
   deploy)
     [[ -n "$DIFF_BUILD" ]] || fail "--mode deploy requires --diff-build <id of a succeeded diff build>"
+    [[ "$ALLOW_IAM" == "false" && "$ALLOW_DDB" == "false" ]] \
+      || fail "--allow-* flags apply to the diff build; a deploy takes them from --diff-build"
     STATUS="$(build_field "$DIFF_BUILD" "b.get('buildStatus','')")"
     [[ "$STATUS" == "SUCCEEDED" ]] || fail "diff build status is '${STATUS:-not found}', not SUCCEEDED"
     SOURCE_VERSION="$(build_field "$DIFF_BUILD" "b.get('resolvedSourceVersion','')")"
     [[ "$SOURCE_VERSION" =~ ^[0-9a-f]{40}$ ]] || fail "diff build has no resolved commit"
-    STACKS="$(build_field "$DIFF_BUILD" "{v['name']: v.get('value','') for v in b.get('environment',{}).get('environmentVariables',[])}.get('STACKS','')")"
-    echo "==> Deploying commit ${SOURCE_VERSION:0:12} (from diff build), stacks: $STACKS"
+    diff_env() {
+      build_field "$DIFF_BUILD" "{v['name']: v.get('value','') for v in b.get('environment',{}).get('environmentVariables',[])}.get('$1','')"
+    }
+    STACKS="$(diff_env STACKS)"
+    [[ "$(diff_env ALLOW_IAM_CHANGES)" == "true" ]] && ALLOW_IAM="true"
+    [[ "$(diff_env ALLOW_DDB_CHANGES)" == "true" ]] && ALLOW_DDB="true"
+    echo "==> Deploying commit ${SOURCE_VERSION:0:12} (from diff build), stacks: $STACKS, allow iam=$ALLOW_IAM ddb=$ALLOW_DDB"
     if [[ "$PROFILE" == "prod" && "$ASSUME_YES" != "true" ]]; then
       read -r -p "Type 'prod' to deploy to production: " CONFIRM
       [[ "$CONFIRM" == "prod" ]] || fail "not confirmed"
@@ -84,9 +99,9 @@ case "$MODE" in
   *) fail "--mode must be diff or deploy" ;;
 esac
 
-ENV_OVERRIDES="$(python3 - "$PROFILE" "$STACKS" "$MODE" "$REF" "$DIFF_BUILD" <<'PY'
+ENV_OVERRIDES="$(python3 - "$PROFILE" "$STACKS" "$MODE" "$REF" "$DIFF_BUILD" "$ALLOW_IAM" "$ALLOW_DDB" <<'PY'
 import json, sys
-names = ["PROFILE", "STACKS", "MODE", "GIT_REF", "DIFF_BUILD_ID"]
+names = ["PROFILE", "STACKS", "MODE", "GIT_REF", "DIFF_BUILD_ID", "ALLOW_IAM_CHANGES", "ALLOW_DDB_CHANGES"]
 print(json.dumps([{"name": n, "value": v, "type": "PLAINTEXT"} for n, v in zip(names, sys.argv[1:])]))
 PY
 )"
