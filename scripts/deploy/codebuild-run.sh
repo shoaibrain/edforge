@@ -308,6 +308,34 @@ cmd_run() {
     run_step deploy "$stack" --prebuilt-bundles --exclusively || fail "deploy failed for $stack; later stacks were not deployed"
     health "after-$stack" true || fail "prod is unhealthy after $stack; later stacks were not deployed"
   done
+  smoke_step || fail "post-deploy smoke failed; the stacks are deployed (see the receipt on the control issue)"
+}
+
+# Read-only smoke on the internal test tenant after every stack deployed and
+# passed its health check (scripts/deploy/post-deploy-smoke.py, #1586).
+smoke_step() {
+  local rc
+  echo ""
+  set +e
+  python3 "$REPO_ROOT/scripts/deploy/post-deploy-smoke.py" \
+    --profile "$PROFILE" --out "$STATE_DIR/smoke.json" --redact-values "$REDACT_VALUES" 2>&1 \
+    | perl "$REPO_ROOT/scripts/deploy/redact-stream.pl" "$REDACT_VALUES"
+  rc=${PIPESTATUS[0]}
+  set -e
+  echo "smoke read-only $rc" >> "$RESULTS"
+  return "$rc"
+}
+
+# GREEN / RED receipt on the control issue for every deploy build, including
+# one that stopped early (scripts/deploy/post-receipt.py). Never fails the build.
+post_receipt() {
+  [[ "${MODE:-}" == "deploy" && -f "$STATE_DIR/stacks" ]] || return 0
+  local args=(--results "$RESULTS" --stacks "$STATE_DIR/stacks" --smoke "$STATE_DIR/smoke.json")
+  [[ -n "${RECEIPT_DRY_RUN_OUT:-}" ]] && args+=(--dry-run-out "$RECEIPT_DRY_RUN_OUT")
+  echo ""
+  echo "==> receipt"
+  python3 "$REPO_ROOT/scripts/deploy/post-receipt.py" "${args[@]}" 2>&1 \
+    | perl "$REPO_ROOT/scripts/deploy/redact-stream.pl" "$REDACT_VALUES" || true
 }
 
 # Counts [+]/[-]/[~] resource lines in the newest raw diff log of a stack.
@@ -336,6 +364,7 @@ cmd_summary() {
         diff) echo "    diff     $stack exit=$rc resources=$(diff_counts "$stack")" ;;
         gate) echo "    gates    $stack $([[ "$rc" -eq 0 ]] && echo pass || echo FAIL)" ;;
         health) echo "    health   $stack $([[ "$rc" -eq 0 ]] && echo ok || echo UNHEALTHY)" ;;
+        smoke) echo "    smoke    $stack $([[ "$rc" -eq 0 ]] && echo pass || echo FAIL)" ;;
         *) echo "    deploy   $stack exit=$rc" ;;
       esac
     done < "$RESULTS"
@@ -348,6 +377,7 @@ cmd_summary() {
     [[ -f "$bundle" ]] && echo "    bundle   $svc $(sha256sum "$bundle" | cut -c1-16)"
   done
   write_checksums
+  post_receipt
   rm -f "$REDACT_VALUES"
   return 0
 }

@@ -16,7 +16,8 @@ FAIL=0
 
 T="$WORK/tree"
 mkdir -p "$T/scripts/deploy" "$T/scripts/operations" "$T/server/bin" "$T/server/cdk.out" "$WORK/bin" "$WORK/fx"
-cp "$SRC"/scripts/deploy/codebuild-run.sh "$SRC"/scripts/deploy/diff-gates.py "$SRC"/scripts/deploy/redact-stream.pl "$T/scripts/deploy/"
+cp "$SRC"/scripts/deploy/codebuild-run.sh "$SRC"/scripts/deploy/diff-gates.py "$SRC"/scripts/deploy/redact-stream.pl \
+  "$SRC"/scripts/deploy/post-receipt.py "$T/scripts/deploy/"
 cp "$SRC/scripts/operations/load-prod-cdk-ssm.py" "$T/scripts/operations/"
 cat > "$T/server/bin/app.ts" <<'EOF'
 process.env.CDK_PARAM_SYSTEM_ADMIN_EMAIL; process.env.CDK_PARAM_CORS_ALLOWED_ORIGINS;
@@ -32,6 +33,8 @@ if [[ " $* " == *" --diff-only "* ]]; then
   cp "$FX/$stack.diff" "$EDFORGE_DEPLOY_LOG_DIR/diff-$profile-$stack-$(date +%s%N).log"
   cp "$FX/$stack.new.json" "$(dirname "$0")/../server/cdk.out/$stack.template.json"
 fi
+# FAIL_STACK=<stack> makes that stack's deploy (not its diff) fail.
+[[ "$stack" == "${FAIL_STACK:-}" && " $* " != *" --diff-only "* ]] && exit 7
 exit 0
 EOF
 # Stand-in for the read-only health check.
@@ -39,6 +42,19 @@ cat > "$T/scripts/operations/aws-monitor-check.sh" <<'EOF'
 #!/usr/bin/env bash
 n=$(( $(cat "$FX/health-calls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FX/health-calls"
 if [[ "$n" == "${FAKE_ALARM_ON_CALL:-0}" ]]; then echo "    - SomeAlarm: state=ALARM"; else echo "    - SomeAlarm: state=OK"; fi
+EOF
+# Stand-in for the read-only post-deploy smoke: FAKE_SMOKE=fail makes one check fail.
+cat > "$T/scripts/deploy/post-deploy-smoke.py" <<'EOF'
+#!/usr/bin/env python3
+import json, os, sys
+out = sys.argv[sys.argv.index("--out") + 1]
+ok = os.environ.get("FAKE_SMOKE", "pass") == "pass"
+with open(os.environ["FX"] + "/smoke-calls", "a") as fh:
+    fh.write("smoke\n")
+print("    smoke: %s" % ("5/5 passed" if ok else "4/5 passed"))
+json.dump({"passed": 5 if ok else 4, "total": 5, "ok": ok, "problem": "",
+           "failures": [] if ok else ["finance: agreements (500)"]}, open(out, "w"))
+sys.exit(0 if ok else 1)
 EOF
 chmod +x "$T/scripts/deploy.sh" "$T/scripts/operations/aws-monitor-check.sh"
 
@@ -109,7 +125,7 @@ run_case() {
   out="$(env PATH="$WORK/bin:$PATH" FX="$FX" RUNNER_PROFILE=prod PROFILE=prod MODE=diff STACKS=all-basic-ordered \
     RUNNER_PROJECT_NAME=edforge-deploy-runner FAKE_MANIFEST="CDK_PARAM_STAGE,CDK_PARAM_SYSTEM_ADMIN_EMAIL,CDK_PARAM_CORS_ALLOWED_ORIGINS" \
     CODEBUILD_RESOLVED_SOURCE_VERSION="$(printf 'a%.0s' {1..40})" EDFORGE_RUNNER_STATE_DIR="$state" "$@" \
-    bash -c "bash '$T/scripts/deploy/codebuild-run.sh' preflight && bash '$T/scripts/deploy/codebuild-run.sh' run" 2>&1)" || rc=$?
+    bash -c "bash '$T/scripts/deploy/codebuild-run.sh' preflight && bash '$T/scripts/deploy/codebuild-run.sh' run; rc=\$?; bash '$T/scripts/deploy/codebuild-run.sh' summary >/dev/null 2>&1; exit \$rc" 2>&1)" || rc=$?
   if { [[ "$want" == 0 && "$rc" -eq 0 ]] || [[ "$want" != 0 && "$rc" -ne 0 ]]; } && grep -qE "$pattern" <<< "$out"; then
     echo "  PASS: $name"; PASS=$((PASS + 1))
   else
@@ -224,6 +240,48 @@ run_case "an alarm before the deploy deploys nothing" nonzero "unhealthy before 
 reset_fixtures
 run_case "deploy with a looser IAM flag than its diff build is refused" nonzero "ALLOW_IAM_CHANGES differs" \
   MODE=deploy DIFF_BUILD_ID=edforge-deploy-runner:abc ALLOW_IAM_CHANGES=true
+
+# ---- #1586: post-deploy smoke + receipt ----
+check_receipt() {
+  local name="$1" pattern="$2" file="$FX/receipt"
+  if [[ -f "$file" ]] && grep -qE "$pattern" "$file" && ! grep -qE "https?://|ops-mailbox|app\.example" "$file"; then
+    echo "  PASS: $name"; PASS=$((PASS + 1))
+  else
+    echo "  FAIL: $name"; FAIL=$((FAIL + 1)); [[ -f "$file" ]] && sed 's/^/      | /' "$file"
+  fi
+}
+
+reset_fixtures
+run_case "a green deploy runs the smoke after every stack" 0 "smoke: 5/5 passed" \
+  MODE=deploy DIFF_BUILD_ID=edforge-deploy-runner:abc RECEIPT_DRY_RUN_OUT="$FX/receipt"
+check_receipt "green receipt with commit, stacks, health and smoke" \
+  "Deploy receipt: GREEN.*commit .aaaaaaaaaaaa."
+check_receipt "green receipt counts 5/5 smoke checks" "5/5 checks passed"
+
+reset_fixtures
+run_case "a failing smoke check fails the build" nonzero "post-deploy smoke failed" \
+  MODE=deploy DIFF_BUILD_ID=edforge-deploy-runner:abc FAKE_SMOKE=fail RECEIPT_DRY_RUN_OUT="$FX/receipt"
+check_receipt "red receipt after a failing smoke" "Deploy receipt: RED"
+check_receipt "red receipt lists the failed smoke check" "finance: agreements \\(500\\)"
+
+reset_fixtures
+run_case "a failed stack deploy skips the smoke" nonzero "deploy failed for tenant-template-stack-basic" \
+  MODE=deploy DIFF_BUILD_ID=edforge-deploy-runner:abc FAIL_STACK=tenant-template-stack-basic RECEIPT_DRY_RUN_OUT="$FX/receipt"
+check_receipt "red receipt after a failed deploy" "tenant-template-stack-basic. deploy failed"
+check_receipt "red receipt says the smoke did not run" "smoke did not run"
+if [[ ! -f "$FX/smoke-calls" ]]; then
+  echo "  PASS: smoke not run after a failed deploy"; PASS=$((PASS + 1))
+else
+  echo "  FAIL: smoke ran after a failed deploy"; FAIL=$((FAIL + 1))
+fi
+
+reset_fixtures
+run_case "a diff build posts no receipt and runs no smoke" 0 "MODE=diff: no deploy" RECEIPT_DRY_RUN_OUT="$FX/receipt"
+if [[ ! -f "$FX/receipt" && ! -f "$FX/smoke-calls" ]]; then
+  echo "  PASS: no receipt or smoke for a diff"; PASS=$((PASS + 1))
+else
+  echo "  FAIL: a diff posted a receipt or ran the smoke"; FAIL=$((FAIL + 1))
+fi
 
 reset_fixtures
 run_case "secrets never reach the output" 0 "gate env: OK"

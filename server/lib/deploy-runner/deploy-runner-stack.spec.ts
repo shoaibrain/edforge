@@ -176,6 +176,27 @@ describe('DeployRunnerStack', () => {
     expect(JSON.stringify(put?.Resource)).toContain('RunnerArtifacts');
   });
 
+  it('reads only its smoke config and the receipt token, and knows where to post receipts', () => {
+    const statements = roleStatements(template);
+    const smoke = statements.find((s) => s.Sid === 'ReadSmokeConfigAndReceiptToken');
+    expect(smoke?.Action).toEqual(['ssm:GetParameter', 'ssm:GetParameters']);
+    const resources = JSON.stringify(smoke?.Resource);
+    expect(resources).toContain('parameter/edforge/prod/smoke/*');
+    expect(resources).toContain('parameter/edforge/prod/runner/github-token');
+    expect(resources).not.toContain('runner/*');
+    expect(resources).not.toContain('webhook-secret');
+    const deny = statements.find((s) => s.Sid === 'ExplicitDenyDirectCustomerDataAccess');
+    expect(deny?.Action).toEqual(expect.arrayContaining(['dynamodb:PutItem', 'cognito-idp:Admin*', 'ssm:PutParameter']));
+    template.hasResourceProperties('AWS::CodeBuild::Project', {
+      Environment: Match.objectLike({
+        EnvironmentVariables: Match.arrayWith([
+          Match.objectLike({ Name: 'RUNNER_REPOSITORY', Value: 'example/repo' }),
+          Match.objectLike({ Name: 'RUNNER_CONTROL_ISSUE', Value: '42' }),
+        ]),
+      }),
+    });
+  });
+
   it('adds no webhook resources while the flag is off', () => {
     template.resourceCountIs('AWS::Lambda::Function', 0);
     template.resourceCountIs('AWS::Lambda::Url', 0);
