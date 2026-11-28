@@ -103,6 +103,24 @@ const EXEMPT_PATHS = new Set<string>([
 // (spec-add) or exempted, never parked here.
 const KNOWN_DRIFT = new Set<string>([]);
 
+// Pre-existing OpenAPI operations in tenant-api-prod.json that have no matching
+// NestJS @Method handler (found when #1558 upgraded checks 1 & 4 from path-only
+// to METHOD + path). Removing them from tenant-api-prod.json requires a
+// shared-infra-stack deploy, so they are grandfathered here while ANY NEW
+// unbacked spec method or missing controller method fails CI immediately.
+export const KNOWN_SPEC_ONLY_METHODS = new Set<string>([
+  'DELETE /schools/{}/academic-years/{}/grading-periods/{}',
+  'GET /academics/enrollments',
+  'GET /schools/{}/academic-years/{}/grading-periods/{}',
+  'GET /schools/{}/academic-years/{}/holidays/{}',
+  'POST /schools/{}/configuration',
+  'PUT /academics/students/{}',
+  'PUT /schools/{}',
+  'PUT /schools/{}/configuration',
+  'PUT /users/{}',
+  'PUT /users/{}/preferences',
+]);
+
 // ============================================
 // Types
 // ============================================
@@ -273,28 +291,54 @@ export function ownershipIndex(routes: ControllerRoute[]): Map<string, Set<strin
   return idx;
 }
 
+/** `METHOD pathShape` → the functions whose controllers declare that HTTP method (#1558). */
+export function methodOwnershipIndex(routes: ControllerRoute[]): Map<string, Set<string>> {
+  const idx = new Map<string, Set<string>>();
+  for (const r of routes) {
+    const fn = SERVICE_FUNCTION[r.service];
+    if (!fn) continue;
+    const key = `${r.method.toUpperCase()} ${shapeKey(r.path)}`;
+    if (!idx.has(key)) idx.set(key, new Set());
+    idx.get(key)!.add(fn);
+  }
+  return idx;
+}
+
 // ============================================
 // Checks (pure; main() wires the files)
 // ============================================
 
-/** (1) Nest → spec surface. Returns the missing paths with their routes. */
+/** (1) Nest → spec surface. Returns missing `METHOD path` (or missing paths when given a path Set). */
 export function checkNestToSpec(
   routes: ControllerRoute[],
-  surfacePaths: Set<string>,
+  surfaceOrPaths: SpecDoc | Set<string>,
   exempt: Set<string> = EXEMPT_PATHS,
 ): Array<{ path: string; routes: ControllerRoute[] }> {
-  const shapes = new Set([...surfacePaths].map(shapeKey));
-  const byPath = new Map<string, ControllerRoute[]>();
+  const isSpecDoc = !(surfaceOrPaths instanceof Set);
+  const pathShapes = new Set(
+    (isSpecDoc ? Object.keys(surfaceOrPaths.paths) : [...surfaceOrPaths]).map(shapeKey),
+  );
+  const opKeys = new Set<string>();
+  if (isSpecDoc) {
+    for (const [p, item] of Object.entries(surfaceOrPaths.paths)) {
+      const sk = shapeKey(p);
+      for (const method of Object.keys(item)) {
+        if (isOp(method)) opKeys.add(`${method.toUpperCase()} ${sk}`);
+      }
+    }
+  }
+
+  const missingByPath = new Map<string, ControllerRoute[]>();
   for (const r of routes) {
-    if (!byPath.has(r.path)) byPath.set(r.path, []);
-    byPath.get(r.path)!.push(r);
+    if (exempt.has(r.path) || KNOWN_DRIFT.has(r.path)) continue;
+    const sk = shapeKey(r.path);
+    const present = isSpecDoc ? opKeys.has(`${r.method.toUpperCase()} ${sk}`) : pathShapes.has(sk);
+    if (!present) {
+      if (!missingByPath.has(r.path)) missingByPath.set(r.path, []);
+      missingByPath.get(r.path)!.push(r);
+    }
   }
-  const missing: Array<{ path: string; routes: ControllerRoute[] }> = [];
-  for (const [p, rs] of byPath) {
-    if (exempt.has(p) || KNOWN_DRIFT.has(p)) continue;
-    if (!surfacePaths.has(p) && !shapes.has(shapeKey(p))) missing.push({ path: p, routes: rs });
-  }
-  return missing;
+  return [...missingByPath.entries()].map(([p, rs]) => ({ path: p, routes: rs }));
 }
 
 /** (2) Spec → function: each operation targets its owner. */
@@ -341,12 +385,32 @@ export function checkNoResidue(lambdaSpec: SpecDoc, routeMap: RouteMap): string[
   return problems;
 }
 
-/** (4) Spec → Nest: every surface path with a real operation has an owner. */
-export function checkSpecToNest(surface: SpecDoc, ownership: Map<string, Set<string>>): string[] {
+/**
+ * (4) Spec → Nest: every surface operation (`METHOD path`) has a matching
+ * controller or analytics route (#1558). Falls back to path-only matching if
+ * callers pass a path-keyed `ownershipIndex` map instead of `methodOwnershipIndex`.
+ */
+export function checkSpecToNest(
+  surface: SpecDoc,
+  ownership: Map<string, Set<string>>,
+  knownSpecOnly: Set<string> = KNOWN_SPEC_ONLY_METHODS,
+): string[] {
+  const methodKeyed = [...ownership.keys()].some((k) => /^[A-Z]+ /.test(k));
   const problems: string[] = [];
   for (const [p, item] of Object.entries(surface.paths)) {
-    if (!Object.keys(item).some(isOp)) continue;
-    if (!ownership.has(shapeKey(p))) problems.push(`${p}: in the spec but no controller or analytics route declares it`);
+    const ops = Object.keys(item).filter(isOp);
+    if (ops.length === 0) continue;
+    const sk = shapeKey(p);
+    if (!methodKeyed) {
+      if (!ownership.has(sk)) problems.push(`${p}: in the spec but no controller or analytics route declares it`);
+      continue;
+    }
+    for (const method of ops) {
+      const m = method.toUpperCase();
+      const mk = `${m} ${sk}`;
+      if (knownSpecOnly.has(mk)) continue;
+      if (!ownership.has(mk)) problems.push(`${m} ${p}: in the spec but no controller or analytics route declares it`);
+    }
   }
   return problems;
 }
@@ -376,10 +440,13 @@ function main(): number {
   for (const dir of CONTROLLER_DIRS) for (const file of findControllerFiles(dir)) routes.push(...parseController(file));
   routes.push(...parseAnalyticsRouterSource(fs.readFileSync(ANALYTICS_ROUTER_PATH, 'utf8')));
   const ownership = ownershipIndex(routes);
+  const methodOwnership = methodOwnershipIndex(routes);
 
   // Spec surface = API-A's paths + API-B-only additions.
   const surface: SpecDoc = { paths: { ...source.paths } };
-  for (const [p, a] of Object.entries(additions.paths)) surface.paths[p] = Object.fromEntries(a.methods.map((m) => [m, {}]));
+  for (const [p, a] of Object.entries(additions.paths)) {
+    surface.paths[p] = { ...(surface.paths[p] ?? {}), ...Object.fromEntries(a.methods.map((m) => [m, {}])) };
+  }
   const surfacePaths = new Set(Object.keys(surface.paths));
 
   let failed = false;
@@ -400,12 +467,12 @@ function main(): number {
   }
   console.log(`checked ${routes.length} routes (${routes.filter((r) => r.service !== 'analytics').length} controller + ${routes.filter((r) => r.service === 'analytics').length} analytics) against ${surfacePaths.size} spec paths (${Object.keys(source.paths).length} API-A + ${Object.keys(additions.paths).length} API-B additions); API-B spec ${Object.keys(lambdaSpec.paths).length} paths\n`);
 
-  const missing = checkNestToSpec(routes, surfacePaths);
-  report('(1) every controller route is in the spec surface', missing.map((m) => `${m.path}  [${m.routes.map((r) => `${r.method} ${r.sourceFile}`).join('; ')}]`));
-  if (missing.length) console.error(`     fix: add the path to server/lib/tenant-api-prod.json (operator-facing) or tenant-api-additions.json (API-B only), then npm run openapi:generate; or exempt it in EXEMPT_PATHS with a reason.`);
+  const missing = checkNestToSpec(routes, surface);
+  report('(1) every controller METHOD + path is in the spec surface', missing.map((m) => `${m.path}  [${m.routes.map((r) => `${r.method} ${r.sourceFile}`).join('; ')}]`));
+  if (missing.length) console.error(`     fix: add the operation to server/lib/tenant-api-prod.json (operator-facing) or tenant-api-additions.json (API-B only), then npm run openapi:generate; or exempt it in EXEMPT_PATHS with a reason.`);
   report('(2) every API-B operation targets the function that owns the path', checkSpecToFunction(lambdaSpec, ownership));
   report('(3) no VPC-link residue on Lambda-targeted operations', checkNoResidue(lambdaSpec, routeMap));
-  report('(4) every spec path has a controller or analytics route', checkSpecToNest(surface, ownership));
+  report('(4) every spec METHOD + path has a controller or analytics route', checkSpecToNest(surface, methodOwnership));
 
   if (!failed) console.log('\nOK — routing contract holds (Nest ⇄ spec ⇄ function).');
   return failed ? 1 : 0;
