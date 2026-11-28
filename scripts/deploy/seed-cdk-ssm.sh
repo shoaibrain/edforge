@@ -3,7 +3,8 @@
 # Copy CDK_PARAM_* / CDK_NAG_* / CDK_ADV_* keys from a gitignored
 # server/.env.<profile> into SSM /edforge/<profile>/cdk/<KEY> (SecureString,
 # Standard tier). Idempotent; prints key names only, never values. The
-# CodeBuild deploy runner reads these at build time.
+# CodeBuild deploy runner reads these at build time, and checks every key the
+# code reads against the name list written to /edforge/<profile>/cdk/_MANIFEST.
 #
 #   scripts/deploy/seed-cdk-ssm.sh --profile <profile> --env-file server/.env.<profile> [--aws-profile <name>] [--region <r>]
 
@@ -35,6 +36,7 @@ AWS_ARGS=(--profile "${AWS_PROFILE_ARG:-$PROFILE}")
 [[ -n "$REGION" ]] && AWS_ARGS+=(--region "$REGION")
 
 SEEDED=0
+SEEDED_KEYS=()
 while IFS= read -r raw_line || [[ -n "$raw_line" ]]; do
   line="$(echo "$raw_line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
   [[ -z "$line" || "$line" == \#* ]] && continue
@@ -53,6 +55,16 @@ while IFS= read -r raw_line || [[ -n "$raw_line" ]]; do
     --overwrite >/dev/null
   echo "    seeded: /edforge/${PROFILE}/cdk/${key}"
   SEEDED=$((SEEDED + 1))
+  SEEDED_KEYS+=("$key")
 done < "$ENV_FILE"
+
+[[ "$SEEDED" -gt 0 ]] || fail "no CDK keys found in $ENV_FILE"
+MANIFEST="$(printf '%s\n' "${SEEDED_KEYS[@]}" | sort -u | paste -sd, -)"
+aws "${AWS_ARGS[@]}" ssm put-parameter \
+  --name "/edforge/${PROFILE}/cdk/_MANIFEST" \
+  --type String \
+  --value "$MANIFEST" \
+  --overwrite >/dev/null
+echo "    manifest: /edforge/${PROFILE}/cdk/_MANIFEST ($SEEDED key names)"
 
 echo "==> $SEEDED CDK parameter(s) seeded under /edforge/${PROFILE}/cdk/"

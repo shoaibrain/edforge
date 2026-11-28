@@ -47,14 +47,45 @@ scripts/deploy-cloud.sh --profile <profile> --mode deploy --diff-build <build id
 ```
 
 - `STACKS` takes a comma list of `shared-infra-stack`, `tenant-template-stack-basic`,
-  `analytics-stack`, `controlplane-stack`, `core-appplane-stack`, the preset
-  `all-basic-ordered` (shared-infra, then tenant-basic), or the aliases
-  `identity` / `academics` / `finance` (all ship in `tenant-template-stack-basic`).
+  `analytics-stack`, `core-appplane-stack`, the preset `all-basic-ordered`
+  (shared-infra, then tenant-basic), or the aliases `identity` / `academics` /
+  `finance` (all ship in `tenant-template-stack-basic`). `controlplane-stack` is
+  not allowed: its deploy rebuilds AdminWeb, and it needs the jsdom bundle
+  check first.
 - A deploy build refuses to start unless `DIFF_BUILD_ID` is a succeeded diff
-  build of this project for the same commit, profile and stacks. It runs the
-  diff again and deploys the bundles it just diffed.
+  build of this project for the same commit, profile, stacks and `--allow-*`
+  flags. It runs the diff again and deploys the bundles it just diffed, one
+  stack at a time with `--exclusively`.
 - A runner deploys only its own profile (`RUNNER_PROFILE`). Follow the ladder in
   CLAUDE.md: non-prod first, review, then prod.
+
+## Gates
+
+Every diff, in a diff build and in a deploy build's re-diff, must pass these
+before anything deploys:
+
+| Gate | Fails when |
+|---|---|
+| Packages | A workspace package the CDK app or services import has no built entry point |
+| Env | A key in the seed manifest that the code reads did not load, a required key (`CDK_PARAM_SYSTEM_ADMIN_EMAIL`, `CDK_PARAM_CORS_ALLOWED_ORIGINS`) is missing, or `CDK_PARAM_SBT_SCRIPT_JOBS` is set |
+| Bundles | A service bundle is missing its four PDF fonts (`scripts/ci/check-lambda-bundle.sh`, run by `deploy.sh`) |
+| Tables | Any DynamoDB table destroy or replacement, always. Any other DynamoDB change unless `--allow-ddb-changes` |
+| IAM | Any IAM resource or IAM statement change unless `--allow-iam-changes` |
+| Exports | An exported output may change (definition changed, removed, or it references a replaced resource) and another stack imports it |
+| Health | Deploy builds only: `aws-monitor-check.sh` shows an alarm in ALARM or a disabled event source mapping before the first stack or after any stack. Diff builds print it for information |
+
+Pass `--allow-iam-changes` or `--allow-ddb-changes` to the diff only after you
+have read those changes. The deploy takes the flags from its diff build.
+
+Still with the operator, outside the runner: the signed-in smoke test on the
+internal test tenant (no tokens go into CodeBuild) and the sanitized
+`docs/deploys/INDEX.md` entry, checked with `npm run lint:deploy-evidence`.
+
+After changing `server/.env.<profile>`, re-run `seed-cdk-ssm.sh`. It also
+rewrites `/edforge/<profile>/cdk/_MANIFEST`, the key-name list the env gate
+checks.
+
+Offline test of all gates: `bash scripts/deploy/test-runner-gates.sh`.
 
 ## Security notes
 
@@ -62,8 +93,8 @@ scripts/deploy-cloud.sh --profile <profile> --mode deploy --diff-build <build id
   identity. Only CodeBuild in its own account can assume it. It can only
   assume the CDK bootstrap roles (which do every CloudFormation, S3 and ECR
   write), read `/cdk-bootstrap/*` and `/edforge/<profile>/cdk/*`, describe
-  CloudFormation, read its own builds, write its own logs and use the GitHub
-  connection. All of it is inline on the role, so nothing is granted in a
+  CloudFormation and list export importers, read its own builds, write its
+  own logs, run the read-only health check and use the GitHub connection. All of it is inline on the role, so nothing is granted in a
   later step. It carries the same explicit deny on DynamoDB data,
   Cognito admin calls and SSM writes as the OIDC deploy role.
 - SSM values go to a mode-600 file that is sourced and deleted. Each loaded
