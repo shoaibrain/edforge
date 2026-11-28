@@ -1,0 +1,39 @@
+# AWS CodeBuild deploy runner (project `edforge-deploy-runner`, defined in
+# server/lib/deploy-runner/deploy-runner-stack.ts). Manual start only — use
+# scripts/deploy-cloud.sh. Every stack is diffed first; MODE=deploy also needs
+# DIFF_BUILD_ID of a succeeded MODE=diff build for the same commit and stacks.
+# Operator config is read from SSM /edforge/<PROFILE>/cdk/* and never echoed;
+# all deploy output is redacted before it reaches CloudWatch.
+version: 0.2
+
+env:
+  shell: bash
+  variables:
+    PROFILE: ''
+    STACKS: 'all-basic-ordered'
+    MODE: 'diff'
+    GIT_REF: 'main'
+    DIFF_BUILD_ID: ''
+    NPM_CONFIG_UPDATE_NOTIFIER: 'false'
+
+phases:
+  install:
+    runtime-versions:
+      nodejs: 22
+      python: 3.12
+    commands:
+      - bash scripts/deploy/codebuild-run.sh preflight
+
+  pre_build:
+    commands:
+      - npm ci --ignore-scripts --no-audit --no-fund
+      - npm run build:shared-types
+      - npm --workspace=packages/pdf-renderer run build
+
+  build:
+    commands:
+      - bash scripts/deploy/codebuild-run.sh run
+
+  post_build:
+    commands:
+      - bash scripts/deploy/codebuild-run.sh summary

@@ -30,9 +30,10 @@ resolve_repo_root() {
 }
 
 # Cost-redesign C1.7/C8.5 — mirror of scripts/deploy.sh lambda_bundles_required():
-# the function bundles are required for every deploy.
+# the function bundles are required for every deploy except the standalone
+# deploy runner app.
 lambda_bundles_required() {
-  return 0
+  [[ "${1:-}" != "edforge-deploy-runner" ]]
 }
 
 assert_eq() {
@@ -137,6 +138,7 @@ lb() { if lambda_bundles_required "$1"; then echo yes; else echo no; fi; }
 assert_eq "lambda bundles: tenant stack"   "yes" "$(lb tenant-template-stack-basic)"
 assert_eq "lambda bundles: shared-infra"   "yes" "$(lb shared-infra-stack)"
 assert_eq "lambda bundles: analytics"      "yes" "$(lb analytics-stack)"
+assert_eq "lambda bundles: deploy runner"  "no"  "$(lb edforge-deploy-runner)"
 
 if [[ $FAIL -gt 0 ]]; then
   exit 1
