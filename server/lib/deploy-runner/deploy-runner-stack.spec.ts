@@ -4,18 +4,20 @@ import { DeployRunnerStack } from './deploy-runner-stack';
 
 const CONNECTION = 'example-connection-arn';
 
-function synth(profile = 'prod'): Template {
+function synth(opts: { profile?: string; projectEnabled?: boolean; operators?: string[] } = {}): Template {
   const app = new cdk.App();
   const stack = new DeployRunnerStack(app, 'edforge-deploy-runner', {
-    profile,
+    profile: opts.profile ?? 'prod',
     githubOwner: 'example',
     githubRepo: 'repo',
     connectionArn: CONNECTION,
+    projectEnabled: opts.projectEnabled ?? true,
+    operatorUserNames: opts.operators,
   });
   return Template.fromStack(stack);
 }
 
-function policyStatements(template: Template): Array<Record<string, unknown>> {
+function roleStatements(template: Template): Array<Record<string, unknown>> {
   const roles = template.findResources('AWS::IAM::Role');
   return Object.values(roles).flatMap((r) =>
     ((r.Properties?.Policies ?? []) as Array<{ PolicyDocument: { Statement: Array<Record<string, unknown>> } }>).flatMap(
@@ -55,8 +57,14 @@ describe('DeployRunnerStack', () => {
     }
   });
 
+  it('keeps every runner grant in the role itself, with no separate policy resource', () => {
+    template.resourceCountIs('AWS::IAM::Policy', 0);
+    const sids = roleStatements(template).map((s) => s.Sid);
+    expect(sids).toEqual(expect.arrayContaining(['WriteOwnBuildLogs', 'UseGitHubConnection']));
+  });
+
   it('scopes SSM reads to the profile prefix and keeps the customer-data deny', () => {
-    const statements = policyStatements(template);
+    const statements = roleStatements(template);
     const ssm = statements.find((s) => s.Sid === 'ReadProfileCdkParameters');
     expect(JSON.stringify(ssm?.Resource)).toContain('parameter/edforge/prod/cdk/*');
     expect(JSON.stringify(ssm?.Resource)).not.toContain('parameter/edforge/*');
@@ -67,7 +75,7 @@ describe('DeployRunnerStack', () => {
   });
 
   it('only assumes CDK bootstrap roles and attaches no managed admin policy', () => {
-    const statements = policyStatements(template);
+    const statements = roleStatements(template);
     const assume = statements.filter((s) => JSON.stringify(s.Action).includes('sts:AssumeRole'));
     expect(assume).toHaveLength(1);
     const resources = JSON.stringify(assume[0].Resource);
@@ -79,7 +87,53 @@ describe('DeployRunnerStack', () => {
     expect(JSON.stringify(roles)).not.toContain('PowerUserAccess');
   });
 
+  it('trusts only CodeBuild from its own account', () => {
+    template.hasResourceProperties('AWS::IAM::Role', {
+      AssumeRolePolicyDocument: Match.objectLike({
+        Statement: [
+          Match.objectLike({
+            Principal: { Service: 'codebuild.amazonaws.com' },
+            Condition: { StringEquals: { 'aws:SourceAccount': { Ref: 'AWS::AccountId' } } },
+          }),
+        ],
+      }),
+    });
+  });
+
+  it('creates the role, log group and operator policy without the project when the project is off', () => {
+    const roleOnly = synth({ projectEnabled: false });
+    roleOnly.resourceCountIs('AWS::CodeBuild::Project', 0);
+    roleOnly.resourceCountIs('AWS::IAM::Role', 1);
+    roleOnly.resourceCountIs('AWS::Logs::LogGroup', 1);
+    roleOnly.resourceCountIs('AWS::IAM::ManagedPolicy', 1);
+  });
+
+  it('lets operators only start, watch and stop this project', () => {
+    const withOperator = synth({ operators: ['example-operator'] });
+    withOperator.hasResourceProperties('AWS::IAM::ManagedPolicy', {
+      ManagedPolicyName: 'edforge-deploy-runner-operator-prod',
+      Users: ['example-operator'],
+      PolicyDocument: Match.objectLike({
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Sid: 'RunDeployRunnerBuilds',
+            Action: ['codebuild:StartBuild', 'codebuild:BatchGetBuilds', 'codebuild:StopBuild'],
+          }),
+        ]),
+      }),
+    });
+    const policies = withOperator.findResources('AWS::IAM::ManagedPolicy');
+    expect(JSON.stringify(policies)).not.toMatch(/"Resource":"\*"/);
+  });
+
+  it('keeps the log group on stack delete but not on a failed create', () => {
+    template.hasResource('AWS::Logs::LogGroup', {
+      DeletionPolicy: 'RetainExceptOnCreate',
+      UpdateReplacePolicy: 'Retain',
+    });
+  });
+
   it('rejects a malformed profile', () => {
-    expect(() => synth('Prod; rm -rf')).toThrow(/invalid profile/);
+    expect(() => synth({ profile: 'Prod; rm -rf' })).toThrow(/invalid profile/);
   });
 });

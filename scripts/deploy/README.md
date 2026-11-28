@@ -21,10 +21,22 @@ runner has been validated on non-prod and prod.
    `server/.env.<profile>` as `CDK_PARAM_DEPLOY_RUNNER_CONNECTION_ARN`.
 2. Seed the operator config:
    `scripts/deploy/seed-cdk-ssm.sh --profile <profile> --env-file server/.env.<profile>`
-3. Diff, review, then deploy the runner stack through the wrapper (it selects
-   the standalone app and skips Lambda bundles for this stack):
+3. Optionally set `CDK_PARAM_DEPLOY_RUNNER_OPERATOR_USERS` (comma list of
+   existing IAM user names) in `server/.env.<profile>`. Those users get the
+   `edforge-deploy-runner-operator-<profile>` policy: start, watch and stop
+   runner builds, nothing else.
+4. **Role first.** Diff, review, then deploy with the project off (the
+   default). This creates the deploy role, the operator policy and the log
+   group. The wrapper selects the standalone app and skips Lambda bundles:
    `./scripts/deploy.sh edforge-deploy-runner <profile> --diff-only`, then
    `./scripts/deploy.sh edforge-deploy-runner <profile>`
+5. Wait a few minutes. CodeBuild checks at project creation that the role can
+   use the GitHub connection, and a role created seconds earlier fails that
+   check while IAM propagates.
+6. **Then the project.** Set `CDK_PARAM_DEPLOY_RUNNER_PROJECT=true` in
+   `server/.env.<profile>` (keep it there so later deploys keep the project),
+   then diff and deploy again the same way. The diff must show only the new
+   CodeBuild project.
 
 ## Every deploy
 
@@ -46,9 +58,13 @@ scripts/deploy-cloud.sh --profile <profile> --mode deploy --diff-build <build id
 
 ## Security notes
 
-- The role can only assume the CDK bootstrap roles, read `/cdk-bootstrap/*` and
-  `/edforge/<profile>/cdk/*`, describe CloudFormation, read its own builds and
-  use the GitHub connection. It carries the same explicit deny on DynamoDB data,
+- The role `edforge-deploy-runner-<profile>` is the production deploy
+  identity. Only CodeBuild in its own account can assume it. It can only
+  assume the CDK bootstrap roles (which do every CloudFormation, S3 and ECR
+  write), read `/cdk-bootstrap/*` and `/edforge/<profile>/cdk/*`, describe
+  CloudFormation, read its own builds, write its own logs and use the GitHub
+  connection. All of it is inline on the role, so nothing is granted in a
+  later step. It carries the same explicit deny on DynamoDB data,
   Cognito admin calls and SSM writes as the OIDC deploy role.
 - SSM values go to a mode-600 file that is sourced and deleted. Each loaded
   value, plus account ids, emails, UUIDs and JWTs, is masked before output
