@@ -26,6 +26,7 @@ phases:
 
   pre_build:
     commands:
+      - bash scripts/deploy/codebuild-run.sh emulation
       - npm ci --ignore-scripts --no-audit --no-fund
       - npm run build:shared-types
       - npm --workspace=packages/pdf-renderer run build

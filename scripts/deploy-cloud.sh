@@ -107,9 +107,11 @@ LOG_GROUP="/aws/codebuild/$PROJECT"
 LOG_STREAM="${BUILD_ID#*:}"
 echo "==> Streaming $LOG_GROUP (Ctrl-C stops streaming; the build keeps running)"
 
-# Wait for the stream to exist, then tail it until the build leaves IN_PROGRESS.
+# Wait for the stream to exist, then tail it until the build leaves IN_PROGRESS
+# and the last phase line has arrived (CloudWatch delivery lags the status).
 TAIL_PID=""
-cleanup() { [[ -n "$TAIL_PID" ]] && kill "$TAIL_PID" 2>/dev/null || true; }
+TAIL_OUT="$(mktemp)"
+cleanup() { [[ -n "$TAIL_PID" ]] && kill "$TAIL_PID" 2>/dev/null || true; rm -f "$TAIL_OUT"; }
 trap cleanup EXIT
 
 STATUS="IN_PROGRESS"
@@ -118,13 +120,16 @@ while [[ "$STATUS" == "IN_PROGRESS" ]]; do
       --log-group-name "$LOG_GROUP" --log-stream-name-prefix "$LOG_STREAM" \
       --query 'logStreams[0].logStreamName' --output text 2>/dev/null | grep -q "$LOG_STREAM"; then
     aws "${AWS_ARGS[@]}" logs tail "$LOG_GROUP" --log-stream-names "$LOG_STREAM" \
-      --since 1h --follow --format short &
+      --since 1h --follow --format short > >(tee "$TAIL_OUT") &
     TAIL_PID=$!
   fi
   sleep 10
   STATUS="$(build_field "$BUILD_ID" "b.get('buildStatus','IN_PROGRESS')")"
 done
-sleep 5
+for _ in $(seq 1 18); do
+  grep -q 'Phase complete: UPLOAD_ARTIFACTS' "$TAIL_OUT" 2>/dev/null && break
+  sleep 5
+done
 cleanup
 TAIL_PID=""
 
