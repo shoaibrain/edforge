@@ -2,7 +2,9 @@ import * as cdk from 'aws-cdk-lib';
 import * as codebuild from 'aws-cdk-lib/aws-codebuild';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as logs from 'aws-cdk-lib/aws-logs';
+import * as s3 from 'aws-cdk-lib/aws-s3';
 import { Construct } from 'constructs';
+import { DeployWebhookBridge } from './webhook-bridge';
 
 export const DEPLOY_RUNNER_PROJECT_NAME = 'edforge-deploy-runner';
 
@@ -20,12 +22,23 @@ export interface DeployRunnerStackProps extends cdk.StackProps {
   readonly projectEnabled: boolean;
   /** Existing IAM users allowed to start and watch runner builds. */
   readonly operatorUserNames?: string[];
+  /**
+   * GitHub issue-comment webhook that starts runner builds. Needs the project
+   * (projectEnabled) and the SSM parameters named in webhook-bridge.ts.
+   */
+  readonly webhook?: {
+    readonly enabled: boolean;
+    readonly allowedLogin: string;
+    readonly controlIssue: number;
+  };
 }
 
 export class DeployRunnerStack extends cdk.Stack {
   public readonly role: iam.Role;
   public readonly operatorPolicy: iam.ManagedPolicy;
   public readonly project?: codebuild.Project;
+  public readonly artifactBucket: s3.Bucket;
+  public readonly webhookBridge?: DeployWebhookBridge;
 
   constructor(scope: Construct, id: string, props: DeployRunnerStackProps) {
     super(scope, id, props);
@@ -40,6 +53,16 @@ export class DeployRunnerStack extends cdk.Stack {
       service: 'codebuild',
       resource: 'project',
       resourceName: DEPLOY_RUNNER_PROJECT_NAME,
+    });
+
+    // Each build's bundles and their SHA256SUMS, for byte-level comparisons.
+    this.artifactBucket = new s3.Bucket(this, 'RunnerArtifacts', {
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      encryption: s3.BucketEncryption.S3_MANAGED,
+      enforceSSL: true,
+      objectOwnership: s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
+      lifecycleRules: [{ expiration: cdk.Duration.days(30), abortIncompleteMultipartUploadAfter: cdk.Duration.days(1) }],
+      removalPolicy: cdk.RemovalPolicy.RETAIN,
     });
 
     // Deleted if the stack's creation rolls back, kept on a later stack delete.
@@ -107,6 +130,16 @@ export class DeployRunnerStack extends cdk.Stack {
               resources: [projectArn],
             }),
             new iam.PolicyStatement({
+              sid: 'WriteOwnBuildArtifacts',
+              actions: ['s3:PutObject'],
+              resources: [this.artifactBucket.arnForObjects('*')],
+            }),
+            new iam.PolicyStatement({
+              sid: 'LocateOwnArtifactBucket',
+              actions: ['s3:GetBucketAcl', 's3:GetBucketLocation'],
+              resources: [this.artifactBucket.bucketArn],
+            }),
+            new iam.PolicyStatement({
               sid: 'WriteOwnBuildLogs',
               actions: ['logs:CreateLogStream', 'logs:PutLogEvents'],
               resources: [logGroup.logGroupArn, `${logGroup.logGroupArn}:*`],
@@ -170,6 +203,9 @@ export class DeployRunnerStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'DeployRunnerRoleName', { value: this.role.roleName });
 
     if (!props.projectEnabled) {
+      if (props.webhook?.enabled) {
+        throw new Error('deploy-runner: the webhook needs the project (CDK_PARAM_DEPLOY_RUNNER_PROJECT=true)');
+      }
       return;
     }
 
@@ -199,6 +235,13 @@ export class DeployRunnerStack extends cdk.Stack {
       timeout: cdk.Duration.minutes(90),
       queuedTimeout: cdk.Duration.minutes(30),
       logging: { cloudWatch: { logGroup } },
+      artifacts: codebuild.Artifacts.s3({
+        bucket: this.artifactBucket,
+        path: 'builds',
+        name: 'bundles.zip',
+        includeBuildId: true,
+        packageZip: true,
+      }),
     });
 
     const cfnProject = this.project.node.defaultChild as codebuild.CfnProject;
@@ -208,5 +251,16 @@ export class DeployRunnerStack extends cdk.Stack {
     });
 
     new cdk.CfnOutput(this, 'DeployRunnerProjectName', { value: this.project.projectName });
+
+    if (props.webhook?.enabled) {
+      this.webhookBridge = new DeployWebhookBridge(this, 'WebhookBridge', {
+        profile: props.profile,
+        projectName: DEPLOY_RUNNER_PROJECT_NAME,
+        projectArn,
+        repository: `${props.githubOwner}/${props.githubRepo}`,
+        allowedLogin: props.webhook.allowedLogin,
+        controlIssue: props.webhook.controlIssue,
+      });
+    }
   }
 }

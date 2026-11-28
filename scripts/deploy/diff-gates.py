@@ -4,8 +4,10 @@
   diff-gates.py changes <raw-diff-log>
       Fails on any DynamoDB table destroy or replacement (always), on any other
       DynamoDB change unless ALLOW_DDB_CHANGES=true, on the destroy or
-      replacement of any other stateful or user-visible resource (always), and
-      on any IAM or security group change unless ALLOW_IAM_CHANGES=true.
+      replacement of any other stateful or user-visible resource (always), on
+      the destroy of any custom resource and the replacement of one that is not
+      allowlisted (always), and on any IAM or security group change unless
+      ALLOW_IAM_CHANGES=true. Other custom resource changes are listed.
 
   diff-gates.py exports <stack> <new-template.json> <raw-diff-log>
       Fails when an output that the deployed stack exports may change value or
@@ -28,7 +30,9 @@ import subprocess
 import sys
 import tempfile
 
-RESOURCE_LINE = re.compile(r"^\[(?P<op>[-~+])\] (?P<type>AWS::[A-Za-z0-9]+::[A-Za-z0-9]+) (?P<rest>.*)$")
+RESOURCE_LINE = re.compile(
+    r"^\[(?P<op>[-~+])\] (?P<type>AWS::[A-Za-z0-9]+::[A-Za-z0-9]+|Custom::[A-Za-z0-9_.@-]+) (?P<rest>.*)$"
+)
 REPLACING = re.compile(r"\b(replace|may be replaced)\s*$")
 GUARDED_SECTIONS = ("IAM Statement Changes", "IAM Policy Changes", "Security Group Changes")
 DDB_TYPES = ("AWS::DynamoDB::Table", "AWS::DynamoDB::GlobalTable")
@@ -46,6 +50,14 @@ STATEFUL_TYPES = (
 # A replaced function gets a new name, which breaks the API stage variables
 # that name it. Removing a function is allowed.
 REPLACE_GUARDED_TYPES = ("AWS::Lambda::Function",)
+# A custom resource runs its handler on create, update and delete; a destroy
+# runs onDelete (CreateTenantMapping's would delete the tenant mapping row).
+# Replacement is allowed only for these logical ids, whose fixed physical id
+# means cdk's "may be replaced" never actually replaces them.
+CUSTOM_REPLACE_ALLOWLIST = (
+    # tenant-template-stack-basic: re-stamps codeCommitId on every deploy.
+    "CreateTenantMappingA61F466B",
+)
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -91,6 +103,11 @@ def check_changes(lines: list[str]) -> list[str]:
             problems.append(f"stateful resource would be destroyed or replaced: {r['line']}")
         elif r["type"] in REPLACE_GUARDED_TYPES and r["replace"]:
             problems.append(f"Lambda function would be replaced (new name): {r['line']}")
+        elif r["type"].startswith("Custom::"):
+            if r["destroy"]:
+                problems.append(f"custom resource would be destroyed (runs its delete handler): {r['line']}")
+            elif r["replace"] and r["logical_id"] not in CUSTOM_REPLACE_ALLOWLIST:
+                problems.append(f"custom resource would be replaced and is not allowlisted: {r['line']}")
 
     if not flag("ALLOW_IAM_CHANGES"):
         iam = [r["line"] for r in resources if r["type"].startswith("AWS::IAM::")]
@@ -98,6 +115,15 @@ def check_changes(lines: list[str]) -> list[str]:
         for item in dict.fromkeys(iam):
             problems.append(f"IAM or security group change needs ALLOW_IAM_CHANGES=true: {item}")
     return problems
+
+
+def custom_notes(lines: list[str]) -> list[str]:
+    return [
+        f"custom resource change (its handler runs): {r['line']}"
+        for r in parse_resources(lines)
+        if r["type"].startswith("Custom::") and not r["destroy"]
+        and (not r["replace"] or r["logical_id"] in CUSTOM_REPLACE_ALLOWLIST)
+    ]
 
 
 def referenced_ids(node) -> set[str]:
@@ -215,6 +241,14 @@ def self_test() -> int:
         ("lambda destroy passes", ["[-] AWS::Lambda::Function Fn Fn1 destroy\n"], []),
         ("lambda modify passes", ["[~] AWS::Lambda::Function Fn Fn1 \n"], []),
         ("queue modify passes", ["[~] AWS::SQS::Queue Q Q1 \n"], []),
+        ("allowlisted custom may-be-replaced passes",
+         ["[~] Custom::AWS CreateTenantMapping/Resource CreateTenantMappingA61F466B may be replaced\n"], []),
+        ("custom replace not allowlisted fails",
+         ["[~] Custom::AWS Other/Resource OtherABC123 may be replaced\n"], ["not allowlisted"]),
+        ("custom destroy fails even when allowlisted",
+         ["[-] Custom::AWS CreateTenantMapping/Resource CreateTenantMappingA61F466B destroy\n"], ["custom resource would be destroyed"]),
+        ("custom modify passes", ["[~] Custom::SesIdentityPolicy Pol PolABC \n"], []),
+        ("custom add passes", ["[+] Custom::CDKBucketDeployment Dep DepABC\n"], []),
     ]
     for t in STATEFUL_TYPES:
         for op, suffix in (("-", " destroy"), ("~", " replace"), ("~", " may be replaced")):
@@ -237,6 +271,9 @@ def self_test() -> int:
         failed += 1
     if not check_changes(["[~] AWS::Cognito::UserPoolClient C C1 replace\n"]):
         print("FAIL: flags must never allow a stateful replacement", file=sys.stderr)
+        failed += 1
+    if not check_changes(["[~] Custom::AWS X X1 replace\n"]):
+        print("FAIL: flags must never allow a non-allowlisted custom replacement", file=sys.stderr)
         failed += 1
     os.environ.pop("ALLOW_DDB_CHANGES")
     os.environ.pop("ALLOW_IAM_CHANGES")
@@ -271,6 +308,15 @@ def self_test() -> int:
         print(f"FAIL: renamed export: {got_renamed}", file=sys.stderr)
         failed += 1
 
+    notes = custom_notes([
+        "[~] Custom::AWS CreateTenantMapping/Resource CreateTenantMappingA61F466B may be replaced\n",
+        "[~] Custom::AWS Other/Resource OtherABC123 may be replaced\n",
+        "[~] Custom::SesIdentityPolicy Pol PolABC \n",
+    ])
+    if len(notes) != 2 or any("OtherABC123" in n for n in notes):
+        print(f"FAIL: custom_notes: {notes}", file=sys.stderr)
+        failed += 1
+
     if failed:
         return 1
     print(f"diff-gates self-test OK ({len(cases)} change cases, export cases)")
@@ -282,7 +328,10 @@ def main(argv: list[str]) -> int:
         return self_test()
     if len(argv) == 2 and argv[0] == "changes":
         with open(argv[1], encoding="utf-8", errors="replace") as fh:
-            return report("changes", check_changes(fh.readlines()))
+            lines = fh.readlines()
+        for note in custom_notes(lines):
+            print(f"    note: {note}", flush=True)
+        return report("changes", check_changes(lines))
     if len(argv) == 4 and argv[0] == "exports":
         with open(argv[3], encoding="utf-8", errors="replace") as fh:
             return report("exports", check_exports(argv[1], argv[2], fh.readlines()))

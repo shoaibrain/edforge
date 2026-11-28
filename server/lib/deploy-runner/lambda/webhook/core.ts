@@ -1,0 +1,307 @@
+/**
+ * GitHub issue comment → edforge-deploy-runner build. Pure logic; the AWS and
+ * GitHub calls come in through `Deps` so every check is unit-testable.
+ *
+ * A request starts a build only when ALL of these hold:
+ *  - X-Hub-Signature-256 is a valid HMAC-SHA256 of the raw body (constant-time compare)
+ *  - X-GitHub-Event is issue_comment and the action is "created"
+ *  - the repository, comment author and sender match the configured repo and login,
+ *    and the author is the repository OWNER
+ *  - the comment is on the control issue and is younger than MAX_COMMENT_AGE_SECONDS
+ *  - this delivery id has not already started a build
+ *  - the first line is a well-formed /deploy command for allowlisted stacks
+ *
+ * `/deploy run` starts a deploy pinned to the diff build's resolved commit, with
+ * its stacks and ALLOW_* flags; the runner's own diff-first gate checks it again.
+ */
+import { createHmac, timingSafeEqual } from 'crypto';
+
+export interface Config {
+  projectName: string;
+  profile: string;
+  repository: string;
+  allowedLogin: string;
+  controlIssue: number;
+  secretParam: string;
+  tokenParam: string;
+  maxCommentAgeSeconds: number;
+}
+
+export interface HttpRequest {
+  method: string;
+  headers: Record<string, string | undefined>;
+  body: string;
+}
+
+export interface HttpResponse {
+  statusCode: number;
+  body: string;
+}
+
+export interface BuildInfo {
+  id: string;
+  number?: number;
+  projectName?: string;
+  status?: string;
+  resolvedSourceVersion?: string;
+  env: Record<string, string>;
+}
+
+export interface StartBuildInput {
+  sourceVersion: string;
+  env: Record<string, string>;
+}
+
+export interface Deps {
+  getParameter(name: string): Promise<string>;
+  startBuild(input: StartBuildInput): Promise<BuildInfo>;
+  getBuilds(ids: string[]): Promise<BuildInfo[]>;
+  recentBuildIds(limit: number): Promise<string[]>;
+  postComment(issue: number, body: string, token: string): Promise<void>;
+  now(): number;
+  log(message: string): void;
+}
+
+// Keep in step with ALLOWED_STACKS / normalize_stacks in scripts/deploy/codebuild-run.sh;
+// the runner validates again in preflight.
+const ALLOWED_STACKS = ['shared-infra-stack', 'tenant-template-stack-basic', 'analytics-stack', 'core-appplane-stack'];
+const PRESETS: Record<string, string[]> = {
+  'all-basic-ordered': ['shared-infra-stack', 'tenant-template-stack-basic'],
+  identity: ['tenant-template-stack-basic'],
+  academics: ['tenant-template-stack-basic'],
+  finance: ['tenant-template-stack-basic'],
+  'tenant-basic': ['tenant-template-stack-basic'],
+};
+
+const DIFF_RE =
+  /^\/deploy diff (?<stacks>[a-z0-9,-]+)(?: (?<ref>[A-Za-z0-9._/][A-Za-z0-9._/-]*))?(?<flags>(?: --allow-(?:iam|ddb)-changes)*)$/;
+const RUN_RE = /^\/deploy run (?<stacks>[a-z0-9,-]+) (?<id>[A-Za-z0-9._-]+:[A-Za-z0-9-]+)$/;
+const USAGE = [
+  'Usage (first line of the comment):',
+  '`/deploy diff <stacks> [ref] [--allow-iam-changes] [--allow-ddb-changes]`',
+  '`/deploy run <stacks> <diff-build-id>`',
+  `Stacks: ${ALLOWED_STACKS.join(', ')}, or ${Object.keys(PRESETS).join(', ')}.`,
+].join('\n');
+
+export class CommandError extends Error {}
+
+export function normalizeStacks(raw: string): string[] {
+  if (!/^[a-z0-9,-]+$/.test(raw)) throw new CommandError(`Stacks may only contain a-z, 0-9, '-' and ','.`);
+  const out: string[] = [];
+  for (const token of raw.split(',').filter(Boolean)) {
+    for (const stack of PRESETS[token] ?? [token]) {
+      if (!ALLOWED_STACKS.includes(stack)) {
+        throw new CommandError(`\`${stack}\` is not in the runner allowlist (${ALLOWED_STACKS.join(', ')}).`);
+      }
+      if (!out.includes(stack)) out.push(stack);
+    }
+  }
+  if (out.length === 0) throw new CommandError('No stacks given.');
+  return out;
+}
+
+export type Command =
+  | { kind: 'diff'; stacks: string; ref: string; allowIam: boolean; allowDdb: boolean }
+  | { kind: 'run'; stacks: string; diffBuildId: string };
+
+/** null when the comment is not a /deploy command at all. */
+export function parseCommand(commentBody: string): Command | null {
+  const first = (commentBody.split(/\r?\n/)[0] ?? '').trim();
+  if (first !== '/deploy' && !first.startsWith('/deploy ')) return null;
+  const diff = DIFF_RE.exec(first);
+  if (diff?.groups) {
+    normalizeStacks(diff.groups.stacks);
+    const flags = diff.groups.flags ?? '';
+    return {
+      kind: 'diff',
+      stacks: diff.groups.stacks,
+      ref: diff.groups.ref ?? 'main',
+      allowIam: flags.includes('--allow-iam-changes'),
+      allowDdb: flags.includes('--allow-ddb-changes'),
+    };
+  }
+  const run = RUN_RE.exec(first);
+  if (run?.groups) {
+    normalizeStacks(run.groups.stacks);
+    return { kind: 'run', stacks: run.groups.stacks, diffBuildId: run.groups.id };
+  }
+  throw new CommandError(`Not a valid /deploy command.\n\n${USAGE}`);
+}
+
+export function signatureValid(secret: string, body: string, header: string | undefined): boolean {
+  if (!header || !/^sha256=[0-9a-f]{64}$/.test(header)) return false;
+  const expected = Buffer.from(`sha256=${createHmac('sha256', secret).update(body, 'utf8').digest('hex')}`, 'utf8');
+  const given = Buffer.from(header, 'utf8');
+  return given.length === expected.length && timingSafeEqual(given, expected);
+}
+
+const respond = (statusCode: number, body: string): HttpResponse => ({ statusCode, body });
+
+interface CommentPayload {
+  action?: string;
+  repository?: { full_name?: string };
+  sender?: { login?: string };
+  issue?: { number?: number };
+  comment?: { id?: number; body?: string; created_at?: string; author_association?: string; user?: { login?: string } };
+}
+
+export async function handleRequest(req: HttpRequest, cfg: Config, deps: Deps): Promise<HttpResponse> {
+  if (req.method !== 'POST') return respond(405, 'method not allowed');
+
+  const secret = await deps.getParameter(cfg.secretParam);
+  if (!signatureValid(secret, req.body, req.headers['x-hub-signature-256'])) {
+    deps.log('rejected: bad signature');
+    return respond(401, 'unauthorized');
+  }
+
+  const event = req.headers['x-github-event'];
+  if (event === 'ping') return respond(200, 'pong');
+  if (event !== 'issue_comment') return respond(204, '');
+
+  const delivery = req.headers['x-github-delivery'] ?? '';
+  if (!/^[0-9A-Fa-f-]{8,64}$/.test(delivery)) return respond(400, 'bad delivery id');
+
+  let payload: CommentPayload;
+  try {
+    payload = JSON.parse(req.body) as CommentPayload;
+  } catch {
+    return respond(400, 'bad payload');
+  }
+  if (payload.action !== 'created') return respond(204, '');
+
+  const comment = payload.comment ?? {};
+  if (
+    payload.repository?.full_name !== cfg.repository ||
+    comment.user?.login !== cfg.allowedLogin ||
+    payload.sender?.login !== cfg.allowedLogin ||
+    comment.author_association !== 'OWNER'
+  ) {
+    deps.log(`rejected: sender or repository not allowed (delivery ${delivery})`);
+    return respond(403, 'forbidden');
+  }
+  const issue = payload.issue?.number;
+  if (issue !== cfg.controlIssue) return respond(204, '');
+
+  const createdAt = Date.parse(comment.created_at ?? '');
+  const ageMs = deps.now() - createdAt;
+  if (!Number.isFinite(createdAt) || ageMs > cfg.maxCommentAgeSeconds * 1000 || ageMs < -60_000) {
+    deps.log(`rejected: comment outside the ${cfg.maxCommentAgeSeconds}s window (delivery ${delivery})`);
+    return respond(409, 'stale');
+  }
+
+  const reply = async (text: string): Promise<void> => {
+    try {
+      await deps.postComment(issue, text, await deps.getParameter(cfg.tokenParam));
+    } catch (err) {
+      deps.log(`reply failed: ${(err as Error).name}`);
+    }
+  };
+
+  let command: Command | null;
+  try {
+    command = parseCommand(comment.body ?? '');
+  } catch (err) {
+    if (err instanceof CommandError) {
+      await reply(`Not started. ${err.message}`);
+      return respond(400, 'bad command');
+    }
+    throw err;
+  }
+  if (!command) return respond(204, '');
+
+  const recent = await deps.getBuilds(await deps.recentBuildIds(20));
+  if (recent.some((b) => b.env.TRIGGER_DELIVERY_ID === delivery)) {
+    deps.log(`ignored: delivery ${delivery} already started a build`);
+    return respond(200, 'duplicate');
+  }
+
+  const trigger = { TRIGGER_DELIVERY_ID: delivery, TRIGGER_COMMENT_ID: String(comment.id ?? '') };
+
+  if (command.kind === 'diff') {
+    const build = await deps.startBuild({
+      sourceVersion: command.ref,
+      env: {
+        PROFILE: cfg.profile,
+        STACKS: command.stacks,
+        MODE: 'diff',
+        GIT_REF: command.ref,
+        ALLOW_IAM_CHANGES: String(command.allowIam),
+        ALLOW_DDB_CHANGES: String(command.allowDdb),
+        ...trigger,
+      },
+    });
+    deps.log(`started diff build ${build.id} for delivery ${delivery}`);
+    await reply(
+      [
+        `Started **diff** build #${build.number ?? '?'} \`${build.id}\` · stacks \`${command.stacks}\` · ref \`${command.ref}\`` +
+          (command.allowIam || command.allowDdb
+            ? ` · allow ${[command.allowIam && 'IAM', command.allowDdb && 'DynamoDB'].filter(Boolean).join(' + ')} changes`
+            : ''),
+        '',
+        'When it succeeds and you have reviewed the diff, deploy exactly that commit with:',
+        `\`/deploy run ${command.stacks} ${build.id}\``,
+      ].join('\n'),
+    );
+    return respond(202, 'started');
+  }
+
+  const [diffBuild] = await deps.getBuilds([command.diffBuildId]);
+  const problem = !diffBuild
+    ? 'that diff build was not found'
+    : diffBuild.projectName !== cfg.projectName
+      ? 'that build belongs to another project'
+      : diffBuild.status !== 'SUCCEEDED'
+        ? `that diff build is ${diffBuild.status ?? 'unknown'}, not SUCCEEDED`
+        : diffBuild.env.MODE !== 'diff'
+          ? 'that build is not a diff build'
+          : diffBuild.env.PROFILE !== cfg.profile
+            ? 'that diff build was for another profile'
+            : !/^[0-9a-f]{40}$/.test(diffBuild.resolvedSourceVersion ?? '')
+              ? 'that diff build has no resolved commit'
+              : normalizeStacks(diffBuild.env.STACKS ?? '').join(',') !== normalizeStacks(command.stacks).join(',')
+                ? `that diff build covered \`${diffBuild.env.STACKS ?? ''}\`, not \`${command.stacks}\``
+                : null;
+  if (problem || !diffBuild) {
+    await reply(`Not started: ${problem}.`);
+    return respond(409, 'diff build mismatch');
+  }
+
+  const sha = diffBuild.resolvedSourceVersion as string;
+  const build = await deps.startBuild({
+    sourceVersion: sha,
+    env: {
+      PROFILE: cfg.profile,
+      STACKS: diffBuild.env.STACKS ?? command.stacks,
+      MODE: 'deploy',
+      GIT_REF: diffBuild.env.GIT_REF ?? sha,
+      DIFF_BUILD_ID: diffBuild.id,
+      ALLOW_IAM_CHANGES: diffBuild.env.ALLOW_IAM_CHANGES === 'true' ? 'true' : 'false',
+      ALLOW_DDB_CHANGES: diffBuild.env.ALLOW_DDB_CHANGES === 'true' ? 'true' : 'false',
+      ...trigger,
+    },
+  });
+  deps.log(`started deploy build ${build.id} from ${diffBuild.id} for delivery ${delivery}`);
+  await reply(
+    `Started **deploy** build #${build.number ?? '?'} \`${build.id}\` · from diff build \`${diffBuild.id}\` · ` +
+      `commit \`${sha.slice(0, 12)}\` · stacks \`${diffBuild.env.STACKS ?? command.stacks}\``,
+  );
+  return respond(202, 'started');
+}
+
+export function configFromEnv(env: Record<string, string | undefined>): Config {
+  const need = (k: string): string => {
+    const v = env[k];
+    if (!v) throw new Error(`missing env ${k}`);
+    return v;
+  };
+  return {
+    projectName: need('PROJECT_NAME'),
+    profile: need('RUNNER_PROFILE'),
+    repository: need('REPOSITORY'),
+    allowedLogin: need('ALLOWED_LOGIN'),
+    controlIssue: Number(need('CONTROL_ISSUE')),
+    secretParam: need('SECRET_PARAM'),
+    tokenParam: need('TOKEN_PARAM'),
+    maxCommentAgeSeconds: Number(env.MAX_COMMENT_AGE_SECONDS ?? '300'),
+  };
+}
