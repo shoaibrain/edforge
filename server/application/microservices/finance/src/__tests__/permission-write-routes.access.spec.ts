@@ -2,7 +2,7 @@
  * Review A5 — the finance writes that were decided by @RequirePermission alone
  * (invoice edit and issue, bulk issue and cancel, payment void, refund and
  * reconcile, previous balance, agreements, gateway settings, credit-note
- * create and apply) are finance-staff
+ * create and apply, opt-in fee assignments) are finance-staff
  * only, so a permission override granted to a non-finance role does not reach
  * them. Guards run against identity's real role logic
  * (test/finance-access-harness.ts); the handler body is not under test.
@@ -12,6 +12,7 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { AgreementsController } from '../agreements/agreements.controller';
 import { CreditNotesController } from '../credit-notes/credit-notes.controller';
+import { FeeAssignmentsController } from '../fee-assignments/fee-assignments.controller';
 import { InvoicesController } from '../invoices/invoices.controller';
 import { PaymentsController } from '../payments/payments.controller';
 import { PaymentGatewaysController } from '../payment-gateways/payment-gateways.controller';
@@ -22,6 +23,7 @@ type Controller = abstract new (...args: any[]) => unknown;
 const TARGETS: Array<[Controller, string[]]> = [
   [AgreementsController, ['create', 'update', 'cancel', 'activate']],
   [CreditNotesController, ['create', 'apply']],
+  [FeeAssignmentsController, ['bulk', 'end']],
   [InvoicesController, ['update', 'issue', 'adjustCharge', 'bulkIssue', 'bulkCancelDrafts']],
   [PaymentsController, ['voidPayment', 'refundPayment', 'reconcilePayment']],
   [PaymentGatewaysController, ['save']],
@@ -40,8 +42,8 @@ const VP_ACTIONS = new Set(['view', 'create', 'edit']);
 const staffHarness = () => accessHarness(new Map([[FinanceStaffGuard, (_r, identity) => new FinanceStaffGuard(identity)]]));
 
 describe('review A5 — permission-tier finance writes are finance-staff only', () => {
-  it('covers the 16 routes', () => {
-    expect(routes.map((r) => r.label)).toHaveLength(16);
+  it('covers the 18 routes', () => {
+    expect(routes.map((r) => r.label)).toHaveLength(18);
   });
 
   it.each(routes.map((r) => [r.label, r] as const))('%s runs PermissionGuard then FinanceStaffGuard', (_l, r) => {

@@ -18,12 +18,14 @@
 staff DELETE /finance/schools/:schoolId/credit-notes/:id
 staff DELETE /finance/schools/:schoolId/discount-rules/:id
 staff DELETE /finance/schools/:schoolId/fee-structures/:id
+staff DELETE /finance/schools/:schoolId/fee-structures/:feeStructureId/assignments/:studentId
 staff PATCH /finance/schools/:schoolId/discount-rules/:id
 staff PATCH /finance/schools/:schoolId/fee-structures/:id
 staff POST /finance/schools/:schoolId/credit-notes
 staff POST /finance/schools/:schoolId/credit-notes/:id/apply
 staff POST /finance/schools/:schoolId/discount-rules
 staff POST /finance/schools/:schoolId/fee-structures
+staff POST /finance/schools/:schoolId/fee-structures/:feeStructureId/assignments/bulk
 staff POST /finance/schools/:schoolId/invoices
 staff POST /finance/schools/:schoolId/invoices/bulk-generate
 staff POST /finance/schools/:schoolId/invoices/bulk-pdf-export
@@ -69,6 +71,8 @@ staff GET /finance/schools/:schoolId/refunds/:id
 staff GET /finance/schools/:schoolId/student-accounts
 staff GET /finance/schools/:schoolId/student-accounts/summary
 staff GET /finance/schools/:schoolId/students/:studentId/billable-fees
+staff GET /finance/schools/:schoolId/students/:studentId/fee-assignments
+staff GET /finance/schools/:schoolId/fee-structures/:feeStructureId/assignments
 staff GET /finance/students/:studentId/agreements/summary
 
 # School configuration (no family's money)

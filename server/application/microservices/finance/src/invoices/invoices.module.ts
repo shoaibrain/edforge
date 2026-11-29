@@ -21,6 +21,7 @@ import { RecurringBillingService } from '../common/services/recurring-billing.se
 import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.service';
 import { AgreementResolverService } from '../agreements/agreement-resolver.service';
 import { SiblingCountResolver } from '../discount-rules/sibling-count.resolver';
+import { FeeAssignmentResolver } from '../fee-assignments/fee-assignment.resolver';
 import { BulkOperationsModule } from '../bulk-ops/bulk-ops.module';
 
 @Module({
@@ -65,6 +66,8 @@ import { BulkOperationsModule } from '../bulk-ops/bulk-ops.module';
     // dep, IdentityClientService, is already provided above. Pinned by
     // module-wiring.spec.ts.
     SiblingCountResolver,
+    // #1589 — trailing ctor dep of the locally-provided InvoicesService.
+    FeeAssignmentResolver,
     PermissionGuard,
     FinanceStaffGuard,
     OverdueDetectionService,

@@ -68,6 +68,7 @@ import { FeeStructuresService } from '../fee-structures/fee-structures.service';
 import { StudentAccountsService } from '../student-accounts/student-accounts.service';
 import { AgreementResolverService } from '../agreements/agreement-resolver.service';
 import { SiblingCountResolver } from '../discount-rules/sibling-count.resolver';
+import { FeeAssignmentResolver } from '../fee-assignments/fee-assignment.resolver';
 import { SequenceService } from '../common/services/sequence.service';
 import { FinanceMetricsService } from '../common/services/finance-metrics.service';
 import { BulkInvoiceGenerateWorker } from './workers/bulk-invoice-generate.worker';
@@ -101,6 +102,8 @@ import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.s
     // (sibling discount evaluator; the bulk worker passes one sibling
     // memo per job). Pinned by module-wiring.spec.ts.
     SiblingCountResolver,
+    // #1589 — trailing ctor dep of the locally-provided InvoicesService.
+    FeeAssignmentResolver,
     FeeStructuresService,
     StudentAccountsService,
     SequenceService,

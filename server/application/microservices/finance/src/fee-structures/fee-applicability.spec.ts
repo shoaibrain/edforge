@@ -133,3 +133,35 @@ describe('fee-applicability — enrollment type', () => {
     ]);
   });
 });
+
+describe('opt-in fees (#1589)', () => {
+  const grade = { feeStructureId: 'g', gradeLevels: [], assignmentMode: 'grade' as const };
+  const legacy = { feeStructureId: 'l', gradeLevels: [] };
+  const optIn = { feeStructureId: 'o', gradeLevels: [], assignmentMode: 'opt_in' as const };
+  const optInG5 = { feeStructureId: 'o5', gradeLevels: ['5'], assignmentMode: 'opt_in' as const };
+
+  it('a grade fee, or one stored before assignmentMode existed, ignores assignments', () => {
+    expect(feeNotApplicableReason(grade, {})).toBeNull();
+    expect(feeNotApplicableReason(legacy, { assignedFeeIds: new Set() })).toBeNull();
+  });
+
+  it('an opt-in fee applies only when the student is assigned it', () => {
+    expect(feeNotApplicableReason(optIn, { assignedFeeIds: new Set(['o']) })).toBeNull();
+    expect(feeNotApplicableReason(optIn, { assignedFeeIds: new Set(['other']) })).toBe('not_assigned');
+  });
+
+  it('unknown assignments bill no opt-in fee, unlike an unknown grade', () => {
+    expect(feeNotApplicableReason(optIn, {})).toBe('not_assigned');
+  });
+
+  it('an opt-in fee limited to grades still checks the grade first', () => {
+    expect(feeNotApplicableReason(optInG5, { gradeLevel: '2', assignedFeeIds: new Set(['o5']) })).toBe('grade');
+    expect(feeNotApplicableReason(optInG5, { gradeLevel: '5', assignedFeeIds: new Set(['o5']) })).toBeNull();
+  });
+
+  it('partitionFeesForStudent splits grade and opt-in fees for one student', () => {
+    const { applicable, excluded } = partitionFeesForStudent([grade, optIn, legacy], { assignedFeeIds: new Set() });
+    expect(applicable.map((f) => f.feeStructureId)).toEqual(['g', 'l']);
+    expect(excluded).toEqual([{ fee: optIn, reason: 'not_assigned' }]);
+  });
+});

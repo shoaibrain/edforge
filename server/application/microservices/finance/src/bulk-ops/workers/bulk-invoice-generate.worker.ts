@@ -65,6 +65,7 @@ import { DynamoDBClientService } from '../../common/services/dynamodb-client.ser
 import { FinanceMetricsService } from '../../common/services/finance-metrics.service';
 import { SCHOOL_LOCK, SchoolLockBusyError, type SchoolLock, type SchoolLockHandle } from '../util/school-lock';
 import { withConcurrencyLimit } from '../util/concurrency-limit';
+import { NO_ASSIGNED_FEES } from '../../fee-assignments/fee-assignment.resolver';
 import {
   retryWithJitter,
   isTransactionCanceledOrThroughputExceeded,
@@ -333,6 +334,13 @@ export class BulkInvoiceGenerateWorker {
         context,
         enrollmentMemo,
       );
+      // #1589 — the students assigned to the job's opt-in fees, one read per
+      // opt-in fee for the whole job.
+      const assignmentMemo = await this.invoicesService.seedFeeAssignmentMemo(
+        input.schoolId,
+        feeStructures,
+        context,
+      );
       // The fees' copies and versions count as already billed too: one
       // catalog read for the whole job, before the number reservation.
       const families = await this.feeStructuresService.getFeeFamilies(input.schoolId, feeStructures, context);
@@ -453,6 +461,7 @@ export class BulkInvoiceGenerateWorker {
                 context,
                 gradeMemo,
                 enrollmentMemo,
+                assignmentMemo,
               ),
             );
             if (resolution.status === 'no_applicable_fees') {
@@ -498,6 +507,7 @@ export class BulkInvoiceGenerateWorker {
                     agreementMemo,
                     siblingMemo,
                     families,
+                    assignmentMemo.get(studentId) ?? NO_ASSIGNED_FEES,
                   ),
                 {
                   attempts: 3,

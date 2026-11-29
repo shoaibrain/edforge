@@ -92,6 +92,7 @@ interface MockCollaborators {
     resolveApplicableFeeIds: jest.Mock;
     seedStudentGradeMemo: jest.Mock;
     seedEnrollmentTypeMemo: jest.Mock;
+    seedFeeAssignmentMemo: jest.Mock;
     resolveBulkStudent: jest.Mock;
   };
   sequenceService: {
@@ -156,6 +157,7 @@ function makeWorker(overrides: Partial<{
     ),
     seedStudentGradeMemo: jest.fn().mockResolvedValue(undefined),
     seedEnrollmentTypeMemo: jest.fn().mockResolvedValue(undefined),
+    seedFeeAssignmentMemo: jest.fn().mockResolvedValue(new Map()),
     // Same composition as InvoicesService.resolveBulkStudent.
     resolveBulkStudent: jest.fn(
       async (

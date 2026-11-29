@@ -6,6 +6,17 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.108.0] — prepared 2026-11-29 (publish is an owner action)
+
+Opt-in fee structures and student fee assignments (#1589). Consumers on `^0.107.x` must bump: a caret on 0.x does not cross minors.
+
+### Added
+- `feeAssignmentModeEnum` (`grade` | `opt_in`) and `assignmentMode` on `feeStructureResponseSchema` (defaults to `grade`), `createFeeStructureSchema` (defaults to `grade`) and `updateFeeStructureSchema` (optional).
+- `student-fee-assignment.schema`: `studentFeeAssignmentSchema`, `studentFeeAssignmentStatusEnum`, `studentFeeAssignmentListQuerySchema`, `bulkStudentFeeAssignmentSchema` (`STUDENT_FEE_ASSIGNMENT_BULK_MAX` = 200), `bulkStudentFeeAssignmentResultSchema` and `studentFeeAssignmentFailureCodeEnum`.
+- `feeNotApplicableReasonEnum` gains `not_assigned`: an opt-in fee with no assignment covering the billing date.
+- `invoiceBlockerCodeEnum` gains `FEE_NOT_ASSIGNED`: an invoice preview names an opt-in fee the student is not assigned on the billing date.
+- `ledgerAuditSubjectTypeEnum` gains `FEE_ASSIGNMENT`; `ledgerAuditActionEnum` gains `fee_assignment.assigned` and `fee_assignment.ended`.
+
 ## [0.106.0] — prepared 2026-11-21 (publish is an owner action)
 
 Academics Core Wave 1 (ACADEMICS_CORE_WAVE_1, #1279). One release for every Academics Core sprint; 0.106.0–0.118.0 were prepared per sprint and never published, so they ship together here. Consumers on `^0.105.x` must bump: a caret on 0.x does not cross minors.

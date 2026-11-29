@@ -12,6 +12,8 @@
 
 import { ConflictException } from '@nestjs/common';
 import { FeeStructuresService } from './fee-structures.service';
+import { feeStructureEntityToDto } from '../common/mappers/fee-structure.mapper';
+import { createFeeStructureEntity } from '../common/entities/fee-structure.entity';
 import type { CreateFeeStructureDto } from '@aibrains/shared-types';
 
 const ctx = {
@@ -298,3 +300,34 @@ describe('FeeStructuresService.getEnrollmentFees (review L7)', () => {
   });
 });
 
+
+describe('FeeStructuresService — opt-in fees (#1589)', () => {
+  it('never auto-applies an opt-in fee at enrollment: a new student has no assignment', async () => {
+    const ddb = makeMockDdb();
+    ddb.queryGSI.mockResolvedValueOnce({
+      items: [
+        { feeStructureId: 'grade', gradeLevels: [], enrollmentTypes: [], assignmentMode: 'grade' },
+        { feeStructureId: 'legacy', gradeLevels: [], enrollmentTypes: [] },
+        { feeStructureId: 'bus', gradeLevels: [], enrollmentTypes: [], assignmentMode: 'opt_in' },
+      ],
+      hasMore: false,
+    });
+    const svc = new FeeStructuresService(ddb, makeMockEvents(), makeMockIdentity(null));
+
+    const fees = await svc.getEnrollmentFees(SCHOOL_ID, '5', ctx);
+
+    expect(fees.map((f) => f.feeStructureId)).toEqual(['grade', 'legacy']);
+  });
+
+  it('a fee stored before assignmentMode existed reads as a grade fee', () => {
+    const entity = { feeStructureId: 'x', gradeLevels: [], academicYearId: 'ay' } as any;
+    expect(feeStructureEntityToDto(entity).assignmentMode).toBe('grade');
+    expect(feeStructureEntityToDto({ ...entity, assignmentMode: 'opt_in' }).assignmentMode).toBe('opt_in');
+  });
+
+  it('a create defaults to grade and stores opt_in when asked', () => {
+    const base = { name: 'Bus', academicYear: '2083', academicYearId: 'ay', feeType: 'transport', amount: 400, frequency: 'monthly', effectiveFrom: '2026-04-14' } as any;
+    expect(createFeeStructureEntity('t', 's', base, 'u').assignmentMode).toBe('grade');
+    expect(createFeeStructureEntity('t', 's', { ...base, assignmentMode: 'opt_in' }, 'u').assignmentMode).toBe('opt_in');
+  });
+});

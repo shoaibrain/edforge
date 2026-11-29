@@ -10,7 +10,7 @@
 
 import { v4 as uuid } from 'uuid';
 import { BaseEntity, EntityKeyBuilder, GSIKeyBuilder } from './base.entity';
-import type { FeeType, FeeFrequency, TaxType } from '@aibrains/shared-types';
+import type { FeeType, FeeFrequency, TaxType, FeeAssignmentMode } from '@aibrains/shared-types';
 
 export interface DueDateRule {
   type: 'days_after_enrollment' | 'fixed_day_of_month' | 'on_enrollment';
@@ -33,6 +33,8 @@ export interface FeeStructureEntity extends BaseEntity {
   taxType: TaxType;
   frequency: FeeFrequency;
   gradeLevels: string[];
+  /** Absent on rows written before #1589: read as `'grade'`. */
+  assignmentMode?: FeeAssignmentMode;
   isActive: boolean;
   /** Set by delete(); a deleted fee stays stored so invoices and the fee-family guard still see it. */
   deletedAt?: string;
@@ -68,6 +70,7 @@ export function createFeeStructureEntity(
     taxType?: TaxType;
     frequency: FeeFrequency;
     gradeLevels?: string[];
+    assignmentMode?: FeeAssignmentMode;
     autoApplyOnEnrollment?: boolean;
     proRateOnMidTermEntry?: boolean;
     effectiveFrom: string;
@@ -97,6 +100,7 @@ export function createFeeStructureEntity(
     taxType: data.taxType || 'none',
     frequency: data.frequency,
     gradeLevels: data.gradeLevels || [],
+    assignmentMode: data.assignmentMode ?? 'grade',
     isActive: true,
     autoApplyOnEnrollment: data.autoApplyOnEnrollment ?? false,
     proRateOnMidTermEntry: data.proRateOnMidTermEntry ?? false,

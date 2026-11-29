@@ -25,6 +25,7 @@ import { SequenceService } from '../common/services/sequence.service';
 import { FeeStructuresService } from '../fee-structures/fee-structures.service';
 import {
   feeRestrictsEnrollmentType,
+  isOptInFee,
   partitionFeesForStudent,
   toFeeEnrollmentType,
   type FeeNotApplicableReason,
@@ -95,6 +96,7 @@ import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { renderInvoiceToPdfBuffer } from './invoice-pdf.renderer';
 import { agreementBlockedSkip, periodClaimSkip, proRateRefusalSkip, studentNotInSchoolSkip, type BulkPreviewDuplicate } from './bulk-generate-result';
 import { withConcurrencyLimit } from '../bulk-ops/util/concurrency-limit';
+import { FeeAssignmentResolver, NO_ASSIGNED_FEES, type FeeAssignmentMemo } from '../fee-assignments/fee-assignment.resolver';
 import type {
   InvoiceTemplateConfig,
   Archetype as PdfArchetype,
@@ -910,6 +912,11 @@ function notApplicableMessage(
   );
 }
 
+function notAssignedMessage(fees: FeeStructureEntity[]): string {
+  const names = fees.map(fs => `"${fs.name}" (${fs.feeStructureId})`).join(', ');
+  return `This student is not assigned to the opt-in fee ${names} on the billing date.`;
+}
+
 /** An invoice's lines and totals, built the one way every generation path builds them. */
 interface BuiltInvoiceLines {
   lineItems: InvoiceLineItemData[];
@@ -992,6 +999,12 @@ export interface InvoicePlanOptions {
    * those invoice scans (#553).
    */
   duplicatesChecked?: boolean;
+  /**
+   * #1589 — the requested opt-in fees the student is assigned on the billing
+   * date, when the bulk run already read them (`seedFeeAssignmentMemo`).
+   * Undefined means read them.
+   */
+  assignedFeeIds?: ReadonlySet<string>;
 }
 
 /** The lines a preview shows: requested fees in request order, then agreement and one-off lines. */
@@ -1099,6 +1112,9 @@ export class InvoicesService {
     // InvoicesService already provides FinanceAuditService — for its
     // StudentAccountsService dep; pinned by module-wiring.spec.ts).
     private readonly financeAuditService?: FinanceAuditService,
+    // #1589 — optional for the same spec-harness reason. Without it no opt-in
+    // fee is billed (an unknown assignment never bills).
+    private readonly feeAssignmentResolver?: FeeAssignmentResolver,
   ) {}
 
   /**
@@ -2110,6 +2126,26 @@ export class InvoicesService {
     await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
     assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
 
+    // 1a. Opt-in fees (#1589) bill only a student assigned on the billing
+    // date. Checked whether or not the grade is named: the grade override
+    // does not reach an opt-in fee.
+    const optInFees = feeStructures.filter(isOptInFee);
+    let assignedFeeIds: ReadonlySet<string> = NO_ASSIGNED_FEES;
+    if (optInFees.length > 0) {
+      assignedFeeIds = opts.assignedFeeIds ?? await this.assignedOptInFeeIds(
+        schoolId, dto.studentId, optInFees, dto.issuedDate || await this.schoolToday(context), context,
+      );
+      const unassigned = optInFees.filter(fs => !assignedFeeIds.has(fs.feeStructureId));
+      if (unassigned.length > 0) {
+        const message = notAssignedMessage(unassigned);
+        const feeStructureIds = unassigned.map(fs => fs.feeStructureId);
+        block(
+          { code: 'FEE_NOT_ASSIGNED', message, feeStructureIds },
+          new BadRequestException({ code: FinanceErrors.FEE_NOT_ASSIGNED, message, feeStructureIds }),
+        );
+      }
+    }
+
     // 1b. Applicability. Checked only when the caller names the student's
     // grade (`dto.gradeLevel`); omitting it is the admin override that bills
     // the fees as requested. When it is checked, a fee limited to some
@@ -2121,10 +2157,11 @@ export class InvoicesService {
       const enrollmentType = dto.enrollmentId
         ? null
         : await this.resolveEnrollmentTypeForCheck(schoolId, dto, feeStructures, context, opts);
-      const { excluded } = partitionFeesForStudent(feeStructures, {
+      const excluded = partitionFeesForStudent(feeStructures, {
         gradeLevel: dto.gradeLevel,
         enrollmentType,
-      });
+        assignedFeeIds,
+      }).excluded.filter(e => e.reason !== 'not_assigned');
       if (excluded.length > 0) {
         const first = excluded[0];
         const message = notApplicableMessage(first.fee, first.reason, dto.gradeLevel, enrollmentType);
@@ -2893,12 +2930,16 @@ export class InvoicesService {
     const oneTimeBilled = findBilledOneTimeFees(invoices, idsOf('one_time'), query.academicYear, families, yearId);
     const annualBilled = findBilledAnnualFees(invoices, idsOf('annual'), query.academicYear, families, yearId);
     const agreement = await this.readAgreementCoverage(schoolId, studentId, context);
+    const optInFees = fees.filter(isOptInFee);
+    const assignedFeeIds = optInFees.length > 0
+      ? await this.assignedOptInFeeIds(schoolId, studentId, optInFees, await this.schoolToday(context), context)
+      : NO_ASSIGNED_FEES;
 
     return {
       gradeLevel,
       enrollmentType,
       fees: fees.map(fs => {
-        const reason = partitionFeesForStudent([fs], { gradeLevel, enrollmentType }).excluded[0]?.reason;
+        const reason = partitionFeesForStudent([fs], { gradeLevel, enrollmentType, assignedFeeIds }).excluded[0]?.reason;
         const billed =
           oneTimeBilled.get(fs.feeStructureId) ??
           annualBilled.get(fs.feeStructureId) ??
@@ -5265,14 +5306,46 @@ export class InvoicesService {
     context: RequestContext,
     memo: StudentGradeMemo,
     enrollmentMemo?: EnrollmentTypeMemo,
+    assignmentMemo?: FeeAssignmentMemo,
   ): Promise<string[] | null> {
     const grade = await this.resolveStudentGrade(studentId, schoolId, context, memo);
     const { applicable } = partitionFeesForStudent(feeStructures, {
       gradeLevel: grade,
       enrollmentType: enrollmentMemo?.get(studentId) ?? null,
+      assignedFeeIds: assignmentMemo?.get(studentId) ?? NO_ASSIGNED_FEES,
     });
     if (applicable.length === 0) return null;
     return applicable.map(fs => fs.feeStructureId);
+  }
+
+  /**
+   * #1589 — every student assigned to the run's opt-in fees on `billingDate`
+   * (default: the school's today), one prefix read per opt-in fee. Empty
+   * when no requested fee is opt-in.
+   */
+  async seedFeeAssignmentMemo(
+    schoolId: string,
+    feeStructures: FeeStructureEntity[],
+    context: RequestContext,
+    billingDate?: string,
+  ): Promise<FeeAssignmentMemo> {
+    const optInFees = feeStructures.filter(isOptInFee);
+    if (optInFees.length === 0 || !this.feeAssignmentResolver) return new Map();
+    return this.feeAssignmentResolver.seedForFees(
+      schoolId, optInFees, billingDate ?? await this.schoolToday(context), context,
+    );
+  }
+
+  /** The requested opt-in fees one student is assigned on `billingDate`; none without the resolver. */
+  private async assignedOptInFeeIds(
+    schoolId: string,
+    studentId: string,
+    optInFees: FeeStructureEntity[],
+    billingDate: string,
+    context: RequestContext,
+  ): Promise<ReadonlySet<string>> {
+    if (!this.feeAssignmentResolver) return NO_ASSIGNED_FEES;
+    return this.feeAssignmentResolver.assignedFeeIdsForStudent(schoolId, studentId, optInFees, billingDate, context);
   }
 
   /**
@@ -5392,6 +5465,7 @@ export class InvoicesService {
     assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
     const gradeMemo = createStudentGradeMemo();
     const enrollmentMemo = createEnrollmentTypeMemo();
+    let assignmentMemo: FeeAssignmentMemo = new Map();
     const resolutions: Array<BulkStudentResolution | undefined> = new Array(studentIds.length);
     const families: FeeFamilies = feeStructures.length > 0
       ? await this.feeStructuresService.getFeeFamilies(schoolId, feeStructures, context)
@@ -5399,10 +5473,11 @@ export class InvoicesService {
     if (feeStructures.length > 0) {
       await this.seedStudentGradeMemo(schoolId, studentIds, context, gradeMemo);
       await this.seedEnrollmentTypeMemo(schoolId, feeStructures, dto.academicYear, studentIds, context, enrollmentMemo);
+      assignmentMemo = await this.seedFeeAssignmentMemo(schoolId, feeStructures, context);
       await withConcurrencyLimit(studentIds, PREVIEW_CONCURRENCY, async (studentId, i) => {
         try {
           resolutions[i] = await this.resolveBulkStudent(
-            schoolId, studentId, feeStructures, families, dto, context, gradeMemo, enrollmentMemo,
+            schoolId, studentId, feeStructures, families, dto, context, gradeMemo, enrollmentMemo, assignmentMemo,
           );
         } catch (err) {
           this.logger.warn(
@@ -5469,6 +5544,7 @@ export class InvoicesService {
     const detailed = detail
       ? await this.computePreviewDetail(
           schoolId, studentIds, feeStructures, families, resolutions, students, dto, context, gradeMemo, enrollmentMemo,
+          assignmentMemo,
         )
       : undefined;
 
@@ -5540,6 +5616,7 @@ export class InvoicesService {
     context: RequestContext,
     gradeMemo: StudentGradeMemo,
     enrollmentMemo: EnrollmentTypeMemo,
+    assignmentMemo: FeeAssignmentMemo,
   ): Promise<{ rows: BulkPreviewStudentDetail[]; totals: BulkPreviewTotals }> {
     // Same batch-level test as generation's skipZeroTotal pre-filter.
     const customSum = (dto.customLineItems ?? []).reduce((sum, l) => sum + (Number(l.amount) || 0), 0);
@@ -5623,7 +5700,13 @@ export class InvoicesService {
           'preview',
           agreementMemo,
           siblingMemo,
-          { enrollmentType: enrollmentMemo.get(studentId) ?? null, feeStructures, families, duplicatesChecked: true },
+          {
+            enrollmentType: enrollmentMemo.get(studentId) ?? null,
+            feeStructures,
+            families,
+            duplicatesChecked: true,
+            assignedFeeIds: assignmentMemo.get(studentId) ?? NO_ASSIGNED_FEES,
+          },
         );
         const [blocker] = plan.blockers;
         // Shaped like the one-student preview's, so a row can name the invoice
@@ -5634,7 +5717,7 @@ export class InvoicesService {
           rows[i] = { ...base, status: 'billable', lines: toPreviewLines(plan), total: round2(plan.built.grandTotal) };
         } else if (blocker.code === 'AGREEMENT_ACTIVE') {
           rows[i] = skipped({ status: 'agreement_blocked', agreementBlocked: true });
-        } else if (blocker.code === 'NOT_APPLICABLE') {
+        } else if (blocker.code === 'NOT_APPLICABLE' || blocker.code === 'FEE_NOT_ASSIGNED') {
           rows[i] = skipped({ status: 'no_applicable_fees' });
         } else {
           rows[i] = skipped({
@@ -5891,13 +5974,14 @@ export class InvoicesService {
     context: RequestContext,
     gradeMemo: StudentGradeMemo,
     enrollmentMemo?: EnrollmentTypeMemo,
+    assignmentMemo?: FeeAssignmentMemo,
   ): Promise<BulkStudentResolution> {
     // #477 — bill each student only the fees their grade and enrollment type
     // allow. The operator selects fees for a cohort, not for one named
     // student, so a fee that does not apply is dropped rather than failing
     // the student. Nothing applicable at all means nothing to bill.
     const applicableFeeIds = await this.resolveApplicableFeeIds(
-      schoolId, studentId, feeStructures, context, gradeMemo, enrollmentMemo,
+      schoolId, studentId, feeStructures, context, gradeMemo, enrollmentMemo, assignmentMemo,
     );
     if (applicableFeeIds === null) return { status: 'no_applicable_fees' };
 
@@ -6013,6 +6097,7 @@ export class InvoicesService {
     await this.seedStudentGradeMemo(schoolId, studentIds, context, gradeMemo);
     const enrollmentMemo = createEnrollmentTypeMemo();
     await this.seedEnrollmentTypeMemo(schoolId, feeStructures, dto.academicYear, studentIds, context, enrollmentMemo);
+    const assignmentMemo = await this.seedFeeAssignmentMemo(schoolId, feeStructures, context);
     const families = await this.feeStructuresService.getFeeFamilies(schoolId, feeStructures, context);
 
     // Process students in batches
@@ -6022,7 +6107,7 @@ export class InvoicesService {
       const results = await Promise.allSettled(
         batch.map(async (studentId: string): Promise<{ invoiceId: string } | { skip: BulkSkippedStudent }> => {
           const resolution = await this.resolveBulkStudent(
-            schoolId, studentId, feeStructures, families, dto, context, gradeMemo, enrollmentMemo,
+            schoolId, studentId, feeStructures, families, dto, context, gradeMemo, enrollmentMemo, assignmentMemo,
           );
           if (resolution.status === 'no_applicable_fees') {
             return { skip: { studentId, reason: 'no_applicable_fees' } };
@@ -6049,7 +6134,11 @@ export class InvoicesService {
               context,
               agreementMemo,
               siblingMemo,
-              { enrollmentType: enrollmentMemo.get(studentId) ?? null, families },
+              {
+                enrollmentType: enrollmentMemo.get(studentId) ?? null,
+                families,
+                assignedFeeIds: assignmentMemo.get(studentId) ?? NO_ASSIGNED_FEES,
+              },
             );
             return { invoiceId: invoice.id };
           } catch (err) {
@@ -6117,6 +6206,7 @@ export class InvoicesService {
     agreementMemo?: AgreementResolutionMemo,
     siblingMemo?: SiblingDiscountMemo,
     families?: FeeFamilies,
+    assignedFeeIds?: ReadonlySet<string>,
   ): Promise<Invoice> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
@@ -6148,6 +6238,23 @@ export class InvoicesService {
             `Fee structure "${fs.name}" (${fs.feeStructureId}) is not applicable to grade ${dto.gradeLevel}. Valid grades: ${fs.gradeLevels.join(', ')}`,
           );
         }
+      }
+    }
+
+    // 1a'. #1589 — the same opt-in safety net: the worker drops unassigned
+    // opt-in fees per student before calling in.
+    const optInFees = feeStructures.filter(isOptInFee);
+    if (optInFees.length > 0) {
+      const assigned = assignedFeeIds ?? await this.assignedOptInFeeIds(
+        schoolId, dto.studentId, optInFees, dto.issuedDate || await this.schoolToday(context), context,
+      );
+      const unassigned = optInFees.filter(fs => !assigned.has(fs.feeStructureId));
+      if (unassigned.length > 0) {
+        throw new BadRequestException({
+          code: FinanceErrors.FEE_NOT_ASSIGNED,
+          message: notAssignedMessage(unassigned),
+          feeStructureIds: unassigned.map(fs => fs.feeStructureId),
+        });
       }
     }
 
