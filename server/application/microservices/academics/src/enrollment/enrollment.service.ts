@@ -798,7 +798,10 @@ export class EnrollmentService {
     let nextKey: string | undefined;
     let hasMore: boolean;
     let partial = false;
-    if (!inScope && !term) {
+    // DynamoDB applies the grade and status filters after Limit too, so one
+    // read can return an empty page that still has more.
+    const filtered = !!(filters?.gradeLevel || filters?.status);
+    if (!inScope && !term && !filtered) {
       const result = await readPage(exclusiveStartKey, pageLimit);
       pagedItems = result.items;
       nextKey = result.lastEvaluatedKey;
