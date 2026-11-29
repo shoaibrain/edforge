@@ -186,6 +186,24 @@ export const PERMISSION_REGISTRY: PermissionDefinition[] = [
     category: 'organization',
   },
   {
+    resource: 'exams',
+    actions: ['view', 'create', 'update', 'transition', 'delete'],
+    description: 'Exams, their papers and lifecycle transitions',
+    category: 'academic',
+  },
+  {
+    resource: 'exam-scores',
+    actions: ['enter'],
+    description: 'Exam mark entry, correction and removal',
+    category: 'academic',
+  },
+  {
+    resource: 'result-cards',
+    actions: ['view', 'update', 'publish'],
+    description: 'Exam result cards, remarks and publication',
+    category: 'academic',
+  },
+  {
     resource: 'staff-assignments',
     actions: ['view', 'create', 'edit', 'delete'],
     description: 'Staff-to-school assignment management',

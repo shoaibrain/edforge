@@ -103,6 +103,15 @@ gradelevels:create | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 gradelevels:edit | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 gradelevels:delete | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 gradelevels:manage | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
+exams:view | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
+exams:create | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
+exams:update | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
+exams:transition | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
+exams:delete | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
+exam-scores:enter | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
+result-cards:view | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
+result-cards:update | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
+result-cards:publish | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 staff-assignments:view | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 staff-assignments:create | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 staff-assignments:edit | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
