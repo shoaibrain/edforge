@@ -27,13 +27,13 @@ import {
 import {
   Staff,
   StaffRole,
-  StaffSchoolAssignment,
   createStaffEntity,
   StaffKeyBuilder,
 } from '../common/entities/staff.entity';
 import { Department } from '../common/entities/department.entity';
 import { emailInUse } from '../common/errors/email-in-use';
-import type { StaffAssignment } from '../common/entities/staff-assignment.entity';
+import { embeddedAssignment, type StaffAssignment } from '../common/entities/staff-assignment.entity';
+import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import {
   EntityKeyBuilder,
   GSIKeyBuilder,
@@ -178,16 +178,23 @@ export class StaffService {
       );
     }
 
-    // Build initial school assignment
-    const primaryAssignment: StaffSchoolAssignment = {
-      schoolId: createDto.primarySchoolId,
-      role: createDto.role as StaffRole,
-      departmentId: createDto.departmentId,
-      departmentName,
-      isPrimary: true,
-      beginDate: createDto.hireDate,
-      positionTitle: createDto.title,
-    };
+    // #1592 P1 — the primary STAFF_ASSIGNMENT row commits with the Staff row
+    // in one transaction: a 201 always has its Assignments tab, and a failed
+    // write leaves neither row.
+    const { assignment, items: assignmentWrites } = await this.staffAssignmentService.primaryAssignmentWrites(
+      client,
+      { staffId, firstName: createDto.firstName, lastSurname: createDto.lastSurname },
+      {
+        schoolId: createDto.primarySchoolId,
+        role: createDto.role as StaffRole,
+        departmentId: createDto.departmentId,
+        departmentName,
+        beginDate: createDto.hireDate,
+        positionTitle: createDto.title,
+        fullTimeEquivalency: 1.0,
+      },
+      context,
+    );
 
     const staff = createStaffEntity(
       context.tenantId,
@@ -211,7 +218,7 @@ export class StaffService {
         addresses: createDto.addresses as any,
         telephones: createDto.telephones as any,
         primarySchoolId: createDto.primarySchoolId,
-        schoolAssignments: [primaryAssignment],
+        schoolAssignments: [embeddedAssignment(assignment)],
         role: createDto.role as StaffRole,
         employmentType: createDto.employmentType as any,
         employmentStatus: 'active',
@@ -235,35 +242,10 @@ export class StaffService {
       }
     );
 
-    if (createDto.userId) await this.putLinked(client, staff, createDto.userId, context);
-    else await this.dynamoDBClient.putItem(client, staff);
+    await this.putStaffWithPrimary(client, staff, assignmentWrites, createDto.userId, context);
 
     this.logger.log(`Staff created: ${staff.firstName} ${staff.lastSurname} (${staffId})`);
-
-    // Materialize the primary school assignment as a first-class STAFF_ASSIGNMENT
-    // entity. The embedded `staff.schoolAssignments` array is a convenience copy
-    // on the Staff item; all assignment reads (GET /staff/:id/assignments, UI
-    // Assignments tab, listAssignmentsBySchool) query STAFF_ASSIGNMENT rows.
-    // Without this write the primary is invisible to every assignment read.
-    // Failures are logged but do not abort staff creation — core-iam-reconcile
-    // reports the gap (R8) and scripts/operations/core-staff-assignment-repair.ts
-    // creates the missing row (CORE-13.B04).
-    await this.staffAssignmentService.createAssignment(
-      staffId,
-      {
-        schoolId: createDto.primarySchoolId,
-        role: createDto.role as StaffRole,
-        departmentId: createDto.departmentId,
-        isPrimary: true,
-        beginDate: createDto.hireDate,
-        positionTitle: createDto.title,
-        fullTimeEquivalency: 1.0,
-      },
-      context,
-    ).catch(err => this.logger.error(
-      `Failed to materialize primary STAFF_ASSIGNMENT for staff ${staffId} (school ${createDto.primarySchoolId}). Assignments tab will be empty until backfill runs.`,
-      err,
-    ));
+    this.staffAssignmentService.announceCreated(assignment, context);
 
     // If staff has a linked user, sync ABAC role assignment
     if (createDto.userId) {
@@ -744,26 +726,41 @@ export class StaffService {
   }
 
   /** The staff record and the user's back link in one write; a user linked meanwhile is the same 400. */
-  private async putLinked(client: Awaited<ReturnType<DynamoDBClientService['getClient']>>, staff: Staff, userId: string, context: RequestContext): Promise<void> {
+  /**
+   * The Staff row, the optional link onto its USER row and the primary
+   * STAFF_ASSIGNMENT + marker, as one TransactWriteItems (#1592 P1).
+   */
+  private async putStaffWithPrimary(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    staff: Staff,
+    assignmentWrites: NonNullable<TransactWriteCommandInput['TransactItems']>,
+    userId: string | undefined,
+    context: RequestContext,
+  ): Promise<void> {
     const table = this.dynamoDBClient.getTableName();
+    const link = userId ? [{
+      Update: {
+        TableName: table,
+        Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.user(userId) },
+        UpdateExpression: 'SET staffId = :staffId, updatedAt = :now, updatedBy = :by',
+        ConditionExpression: 'attribute_exists(entityKey) AND (attribute_not_exists(staffId) OR staffId = :staffId)',
+        ExpressionAttributeValues: { ':staffId': staff.staffId, ':now': staff.createdAt, ':by': context.userId },
+      },
+    }] : [];
     try {
       await this.dynamoDBClient.transactWrite(client, [
         { Put: { TableName: table, Item: staff, ConditionExpression: 'attribute_not_exists(entityKey)' } },
-        {
-          Update: {
-            TableName: table,
-            Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.user(userId) },
-            UpdateExpression: 'SET staffId = :staffId, updatedAt = :now, updatedBy = :by',
-            ConditionExpression: 'attribute_exists(entityKey) AND (attribute_not_exists(staffId) OR staffId = :staffId)',
-            ExpressionAttributeValues: { ':staffId': staff.staffId, ':now': staff.createdAt, ':by': context.userId },
-          },
-        },
+        ...link,
+        ...assignmentWrites,
       ]);
     } catch (err: unknown) {
-      if ((err as { name?: string }).name === 'TransactionCanceledException') {
+      if ((err as { name?: string }).name !== 'TransactionCanceledException') throw err;
+      const reasons = (err as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons;
+      const failed = (i: number) => reasons?.[i]?.Code === 'ConditionalCheckFailed';
+      if (userId && (failed(1) || !reasons)) {
         throw new BadRequestException({ code: 'USER_ALREADY_LINKED', message: 'This user already backs another staff record' });
       }
-      throw err;
+      throw new ConflictException({ code: 'STAFF_CREATE_CONFLICT', message: 'The staff record or its primary assignment already exists; nothing was written' });
     }
   }
 

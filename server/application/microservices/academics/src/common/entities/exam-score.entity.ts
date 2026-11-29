@@ -66,6 +66,11 @@ export interface ExamScore extends BaseEntity {
   // Bulk-write idempotency marker (A.3.9)
   correlationId?: string;
 
+  // B10 — soft delete; a missing flag is a live row (rows written before B10)
+  isActive?: boolean;
+  deletedAt?: string;
+  deletedBy?: string;
+
   // GSI Keys (lowercase per S3.2)
   gsi1pk: string;  // 'tenant#{tid}#school#{schoolId}'
   gsi1sk: string;  // 'exam-score#{examId}#{examCourseId}#{enrollmentId}'

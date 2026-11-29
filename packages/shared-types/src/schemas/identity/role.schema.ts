@@ -21,6 +21,10 @@ export const permissionActionSchema = z.enum([
   'approve',
   'send',
   'export',
+  'update',
+  'publish',
+  'transition',
+  'enter',
 ]);
 export type PermissionAction = z.infer<typeof permissionActionSchema>;
 

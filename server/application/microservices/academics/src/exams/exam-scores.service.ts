@@ -6,10 +6,14 @@
  * (binding field; invariant 3) so cross-year promotion (D.2.10) doesn't
  * break score history.
  *
- * **Bulk idempotency:** operator provides `correlationId`. Service scans
- * existing scores for the exam with that correlationId. Full-match → no-op
- * idempotent return. Zero-match → fresh writes. Partial-match → 409
- * BULK_PARTIAL_RETRY_NOT_SUPPORTED (operator retries with fresh correlationId).
+ * **Upsert (B10):** one live row per (examCourseId, enrollmentId). A new row
+ * takes a deterministic id derived from that pair, so a concurrent second
+ * create collides on `attribute_not_exists` instead of duplicating; an
+ * existing row (including a legacy random-id row) is updated in place.
+ *
+ * **Bulk idempotency:** a re-POST whose correlationId already covers exactly
+ * the submitted pairs is a no-op; anything else upserts, so a retry of a
+ * partly written request converges.
  *
  * @see docs/pilot-greenlight/a3-sprint-plan.md §4 A.3.7 + A.3.9
  */
@@ -20,12 +24,14 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
 } from '@nestjs/common';
-import { v4 as uuid } from 'uuid';
+import { v5 as uuidv5 } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { decodeKey, flaggedRefusal, queryEveryPage, academicFlag } from '@app/common-utils';
+import { decodeKey, encodeKey, flaggedRefusal, gsiItemKey, queryEveryPage, queryMatches, academicFlag } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
+import { DataScopeService } from '../common/services/data-scope.service';
 import {
   ExamScore,
   createExamScoreEntity,
@@ -95,6 +101,35 @@ function validateComponentScores(
   }
 }
 
+const EXAM_SCORE_ID_NAMESPACE = uuidv5('edforge:exam-score', uuidv5.URL);
+
+/** The id of the (examCourseId, enrollmentId) row written from B10 on. */
+export function examScoreIdFor(examId: string, examCourseId: string, enrollmentId: string): string {
+  return uuidv5(`${examId}#${examCourseId}#${enrollmentId}`, EXAM_SCORE_ID_NAMESPACE);
+}
+
+const isLive = (row: ExamScore): boolean => row.isActive !== false;
+const LIVE_FILTER = '(attribute_not_exists(isActive) OR isActive = :live)';
+const pairKey = (examCourseId: string, enrollmentId: string): string => `${examCourseId}#${enrollmentId}`;
+
+/** Of the rows for one pair, the one reads and writes treat as the score: the newest, then the highest version. */
+export function newestExamScore<T extends Pick<ExamScore, 'updatedAt' | 'version'>>(rows: T[]): T | undefined {
+  return [...rows].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '') || (b.version ?? 0) - (a.version ?? 0))[0];
+}
+
+const outOfScope = (): ForbiddenException => new ForbiddenException({
+  errorCode: 'EXAM_SCORE_OUT_OF_SCOPE',
+  message: 'Scores can be entered and read only for students in your own sections of this course',
+});
+
+type Visible = ((row: Pick<ExamScore, 'examCourseId' | 'studentId'>) => boolean) | null;
+
+interface ScoreFields {
+  rawScore: number;
+  componentScores?: Record<string, number>;
+  correlationId?: string;
+}
+
 @Injectable()
 export class ExamScoresService {
   private readonly logger = new Logger(ExamScoresService.name);
@@ -102,95 +137,73 @@ export class ExamScoresService {
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly eventsService: AcademicsEventsService,
+    private readonly dataScope: DataScopeService,
   ) {}
 
   // ============================================================================
-  // SINGLE SCORE WRITE
+  // SINGLE SCORE WRITE (upsert)
   // ============================================================================
 
   async recordScore(
     examId: string,
+    schoolId: string,
     dto: CreateExamScoreDto,
     context: RequestContext,
   ): Promise<ExamScoreResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-    // 1. Load ExamCourse + parent Exam
     const examCourse = await this.dynamoDBClient.getItem<ExamCourse>(
       client,
       context.tenantId,
       EntityKeyBuilder.examCourse(examId, dto.examCourseId),
     );
-    if (!examCourse) {
+    if (!examCourse || examCourse.schoolId !== schoolId) {
       throw new NotFoundException({
         errorCode: 'EXAM_COURSE_NOT_FOUND',
         message: `ExamCourse ${dto.examCourseId} not found in exam ${examId}`,
       });
     }
 
-    const exam = await this.dynamoDBClient.getItem<Exam>(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.exam(examCourse.schoolId, examId),
-    );
-    if (!exam) {
-      throw new NotFoundException(`Exam ${examId} not found`);
-    }
-    if (isExamTombstoned(exam)) {
-      throw new ConflictException({
-        errorCode: 'EXAM_TOMBSTONED',
-        message: `Cannot record scores on a deleted exam (examId=${examId})`,
-      });
-    }
+    const exam = await this.writableExam(client, context, schoolId, examId, 'record scores');
 
-    // 2. State-machine guard
-    if (exam.status === 'draft') {
-      throw new ConflictException({
-        errorCode: 'EXAM_NOT_SCHEDULED',
-        message: `Cannot record scores while exam.status=draft (transition to scheduled first)`,
-        currentStatus: exam.status,
-      });
-    }
-    if (!acceptsScoreWrites(exam.status)) {
-      throw new ConflictException({
-        errorCode: 'EXAM_LOCKED',
-        message: `Cannot record scores while exam.status=${exam.status}`,
-        currentStatus: exam.status,
-      });
-    }
-
-    // 3. Validate rawScore ≤ ExamCourse.maxMarks
     if (dto.rawScore > examCourse.maxMarks) {
       throw new BadRequestException({
         errorCode: 'SCORE_EXCEEDS_MAX',
         message: `rawScore (${dto.rawScore}) exceeds ExamCourse.maxMarks (${examCourse.maxMarks})`,
       });
     }
-
-    // 3b. Validate componentScores (P1.5b) against the course's component split.
     validateComponentScores(dto.rawScore, dto.componentScores, examCourse);
 
-    // 4. The score belongs to an enrollment of the exam's school and year.
     const enrollments = await this.resolveEnrollments(
-      client, context, examCourse.schoolId, exam.academicYearId, [dto.enrollmentId],
+      client, context, schoolId, exam.academicYearId, [dto.enrollmentId],
     );
     const enrollment = enrollments.get(dto.enrollmentId);
-    const resolvedStudentId = enrollment?.studentId ?? 'unknown';
-    const resolvedAcademicYearId = enrollment?.academicYearId ?? exam.academicYearId;
+    const studentId = enrollment?.studentId ?? 'unknown';
+
+    const visible = await this.visibility(client, context, schoolId, examId);
+    if (visible && !visible({ examCourseId: dto.examCourseId, studentId })) throw outOfScope();
+
+    const fields: ScoreFields = { rawScore: dto.rawScore, componentScores: dto.componentScores, correlationId: dto.correlationId };
+    const rows = await this.pairRows(client, context.tenantId, schoolId, examId, dto.examCourseId, dto.enrollmentId);
+    const current = newestExamScore(rows.filter(isLive));
+    if (current) {
+      const updated = await this.applyUpdate(client, context, current, fields, false);
+      this.publishUpdated(context, updated, ['rawScore', 'componentScores']);
+      return examScoreEntityToDto(updated);
+    }
 
     const now = new Date().toISOString();
-    const examScoreId = uuid();
-
+    const examScoreId = examScoreIdFor(examId, dto.examCourseId, dto.enrollmentId);
     const entity = createExamScoreEntity(
       context.tenantId,
       examScoreId,
       examId,
       dto.examCourseId,
       dto.enrollmentId,
-      examCourse.schoolId,
+      schoolId,
       {
-        studentId: resolvedStudentId,
-        academicYearId: resolvedAcademicYearId,
+        studentId,
+        academicYearId: enrollment?.academicYearId ?? exam.academicYearId,
         termId: exam.termId,
         rawScore: dto.rawScore,
         componentScores: dto.componentScores,
@@ -198,6 +211,7 @@ export class ExamScoresService {
         enteredBy: context.userId,
         enteredAt: now,
         correlationId: dto.correlationId,
+        isActive: true,
         createdAt: now,
         createdBy: context.userId,
         updatedAt: now,
@@ -206,7 +220,17 @@ export class ExamScoresService {
       },
     );
 
-    await this.dynamoDBClient.putItem(client, entity);
+    try {
+      await this.dynamoDBClient.putItem(client, entity, 'attribute_not_exists(entityKey)');
+    } catch (err) {
+      if ((err as { name?: string }).name !== 'ConditionalCheckFailedException') throw err;
+      // A concurrent create won, or a deleted row holds the id: update that row instead.
+      const holder = await this.dynamoDBClient.getItem<ExamScore>(client, context.tenantId, entity.entityKey, true);
+      if (!holder) throw err;
+      const updated = await this.applyUpdate(client, context, holder, fields, !isLive(holder));
+      this.publishUpdated(context, updated, ['rawScore', 'componentScores']);
+      return examScoreEntityToDto(updated);
+    }
 
     this.eventsService.publishExamScoreRecorded(
       context.tenantId,
@@ -214,7 +238,7 @@ export class ExamScoresService {
       examId,
       dto.examCourseId,
       dto.enrollmentId,
-      examCourse.schoolId,
+      schoolId,
       dto.rawScore,
     ).catch(err => this.logger.error('Failed to publish ExamScoreRecorded event', err));
 
@@ -228,28 +252,26 @@ export class ExamScoresService {
   async getScore(
     examId: string,
     examScoreId: string,
+    schoolId: string,
     context: RequestContext,
   ): Promise<ExamScoreResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const es = await this.dynamoDBClient.getItem<ExamScore>(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.examScore(examId, examScoreId),
-    );
-    if (!es) {
-      throw new NotFoundException(`ExamScore ${examScoreId} not found`);
-    }
+    const es = await this.liveScore(client, context, schoolId, examId, examScoreId);
+    const visible = await this.visibility(client, context, schoolId, examId);
+    if (visible && !visible(es)) throw outOfScope();
     return examScoreEntityToDto(es);
   }
 
   // ============================================================================
-  // LIST (school-scoped)
+  // LIST (school-scoped, key-condition by paper — B27)
   // ============================================================================
 
   /**
-   * List ExamScores within a school for a given exam. Caller MUST provide
-   * `schoolId` (the GSI1 partition is school-scoped). Filters on examCourseId
-   * + enrollmentId apply as DDB filter expressions on the returned page.
+   * List the live ExamScores of an exam in a school. The paper (and the
+   * enrollment, when both are given) is part of the GSI1 sort key, so a
+   * paper's page is read by key condition and never comes back short because
+   * of other papers' rows; the only filter is the soft-delete flag, and pages
+   * are filled past it.
    */
   async listScoresInSchool(
     examId: string,
@@ -263,43 +285,39 @@ export class ExamScoresService {
     cursor?: string,
   ): Promise<PaginatedResult<ExamScoreResponseDto>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const pk = `tenant#${context.tenantId}#school#${schoolId}`;
 
-    let exclusiveStartKey: Record<string, any> | undefined;
-    if (cursor) {
-      try {
-        exclusiveStartKey = JSON.parse(Buffer.from(cursor, 'base64').toString());
-      } catch { /* ignore */ }
+    let sk = `exam-score#${examId}#`;
+    let op: 'eq' | 'begins_with' = 'begins_with';
+    let filter = LIVE_FILTER;
+    const values: Record<string, unknown> = { ':live': true };
+    if (filters?.examCourseId && filters.enrollmentId) {
+      sk = `exam-score#${examId}#${filters.examCourseId}#${filters.enrollmentId}`;
+      op = 'eq';
+    } else if (filters?.examCourseId) {
+      sk = `exam-score#${examId}#${filters.examCourseId}#`;
+    } else if (filters?.enrollmentId) {
+      filter = `${LIVE_FILTER} AND enrollmentId = :enrollmentId`;
+      values[':enrollmentId'] = filters.enrollmentId;
     }
 
-    const filterParts: string[] = [];
-    const expressionValues: Record<string, any> = {};
-    if (filters?.examCourseId) {
-      filterParts.push('examCourseId = :examCourseId');
-      expressionValues[':examCourseId'] = filters.examCourseId;
-    }
-    if (filters?.enrollmentId) {
-      filterParts.push('enrollmentId = :enrollmentId');
-      expressionValues[':enrollmentId'] = filters.enrollmentId;
-    }
-
-    const result = await this.dynamoDBClient.queryGSI<ExamScore>(
-      client,
-      'GSI1',
-      `tenant#${context.tenantId}#school#${schoolId}`,
-      `exam-score#${examId}#`,
-      'begins_with',
-      filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
-      Object.keys(expressionValues).length > 0 ? expressionValues : undefined,
-      undefined,
+    const visible = await this.visibility(client, context, schoolId, examId);
+    const page = await queryMatches<ExamScore>({
+      read: async (startKey, pageSize) => {
+        const r = await this.dynamoDBClient.queryGSI<ExamScore>(
+          client, 'GSI1', pk, sk, op, filter, values, undefined, pageSize, true, startKey,
+        );
+        return { items: visible ? r.items.filter(visible) : r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+      },
+      keyOf: (item) => gsiItemKey('GSI1', item),
       limit,
-      true,
-      exclusiveStartKey,
-    );
+      startKey: decodeKey(cursor),
+    });
 
     return {
-      items: result.items.map(examScoreEntityToDto),
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
+      items: page.items.map(examScoreEntityToDto),
+      lastEvaluatedKey: encodeKey(page.lastEvaluatedKey),
+      hasMore: page.hasMore,
     };
   }
 
@@ -310,106 +328,70 @@ export class ExamScoresService {
   async updateScore(
     examId: string,
     examScoreId: string,
+    schoolId: string,
     dto: UpdateExamScoreDto,
     context: RequestContext,
   ): Promise<ExamScoreResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const entityKey = EntityKeyBuilder.examScore(examId, examScoreId);
+    const existing = await this.liveScore(client, context, schoolId, examId, examScoreId);
+    await this.writableExam(client, context, schoolId, examId, 'update scores');
 
-    const existing = await this.dynamoDBClient.getItem<ExamScore>(
+    const rawScore = dto.rawScore ?? existing.rawScore;
+    const componentScores = dto.componentScores ?? existing.componentScores;
+    const examCourse = await this.dynamoDBClient.getItem<ExamCourse>(
       client,
       context.tenantId,
-      entityKey,
+      EntityKeyBuilder.examCourse(examId, existing.examCourseId),
     );
-    if (!existing) {
-      throw new NotFoundException(`ExamScore ${examScoreId} not found`);
-    }
-
-    if (existing.status === 'locked') {
-      throw new ConflictException({
-        errorCode: 'SCORE_LOCKED',
-        message: `ExamScore ${examScoreId} is locked (parent exam closed)`,
-      });
-    }
-
-    // Check parent Exam still accepts writes
-    const exam = await this.dynamoDBClient.getItem<Exam>(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.exam(existing.schoolId, examId),
-    );
-    if (!exam) {
-      throw new NotFoundException(`Exam ${examId} not found`);
-    }
-    if (isExamTombstoned(exam)) {
-      throw new ConflictException({
-        errorCode: 'EXAM_TOMBSTONED',
-        message: `Cannot update scores on a deleted exam (examId=${examId})`,
-      });
-    }
-    if (!acceptsScoreWrites(exam.status)) {
-      throw new ConflictException({
-        errorCode: 'EXAM_LOCKED',
-        message: `Cannot update scores while exam.status=${exam.status}`,
-        currentStatus: exam.status,
-      });
-    }
-
-    // Validate rawScore against ExamCourse.maxMarks if updated
-    if (dto.rawScore !== undefined) {
-      const examCourse = await this.dynamoDBClient.getItem<ExamCourse>(
-        client,
-        context.tenantId,
-        EntityKeyBuilder.examCourse(examId, existing.examCourseId),
-      );
-      if (examCourse && dto.rawScore > examCourse.maxMarks) {
+    if (examCourse) {
+      if (rawScore > examCourse.maxMarks) {
         throw new BadRequestException({
           errorCode: 'SCORE_EXCEEDS_MAX',
-          message: `rawScore (${dto.rawScore}) exceeds ExamCourse.maxMarks (${examCourse.maxMarks})`,
+          message: `rawScore (${rawScore}) exceeds ExamCourse.maxMarks (${examCourse.maxMarks})`,
         });
       }
+      validateComponentScores(rawScore, componentScores, examCourse);
     }
 
-    const now = new Date().toISOString();
-    const updateParts: string[] = [
-      'updatedAt = :updatedAt',
-      'updatedBy = :updatedBy',
-      'version = version + :inc',
-    ];
-    const expressionValues: Record<string, any> = {
-      ':updatedAt': now,
-      ':updatedBy': context.userId,
-      ':inc': 1,
-      ':currentVersion': existing.version,
-    };
+    const visible = await this.visibility(client, context, schoolId, examId);
+    if (visible && !visible(existing)) throw outOfScope();
 
-    if (dto.rawScore !== undefined) {
-      updateParts.push('rawScore = :rawScore');
-      expressionValues[':rawScore'] = dto.rawScore;
-    }
-
-    const updated = await this.dynamoDBClient.updateItem<ExamScore>(
-      client,
-      context.tenantId,
-      entityKey,
-      `SET ${updateParts.join(', ')}`,
-      expressionValues,
-      'version = :currentVersion',
-    );
-
-    this.eventsService.publishExamScoreUpdated(
-      context.tenantId,
-      examScoreId,
-      examId,
-      existing.schoolId,
-      Object.keys(dto),
-    ).catch(err => this.logger.error('Failed to publish ExamScoreUpdated event', err));
-
+    const updated = await this.applyUpdate(client, context, existing, { rawScore, componentScores }, false);
+    this.publishUpdated(context, updated, Object.keys(dto));
     return examScoreEntityToDto(updated);
   }
 
   // ============================================================================
-  // BULK WRITE (A.3.9)
+  // DELETE SINGLE (soft — B10)
+  // ============================================================================
+
+  async deleteScore(
+    examId: string,
+    examScoreId: string,
+    schoolId: string,
+    context: RequestContext,
+  ): Promise<void> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const existing = await this.liveScore(client, context, schoolId, examId, examScoreId);
+    if (existing.status === 'locked') throw this.scoreLocked(examScoreId);
+    await this.writableExam(client, context, schoolId, examId, 'delete scores');
+    const visible = await this.visibility(client, context, schoolId, examId);
+    if (visible && !visible(existing)) throw outOfScope();
+
+    const now = new Date().toISOString();
+    await this.dynamoDBClient.updateItem<ExamScore>(
+      client,
+      context.tenantId,
+      existing.entityKey,
+      'SET isActive = :false, deletedAt = :now, deletedBy = :by, updatedAt = :now, updatedBy = :by, version = version + :inc',
+      { ':false': false, ':now': now, ':by': context.userId, ':inc': 1, ':currentVersion': existing.version },
+      'version = :currentVersion',
+    );
+    this.publishUpdated(context, existing, ['isActive']);
+  }
+
+  // ============================================================================
+  // BULK WRITE (A.3.9, upsert — B10)
   // ============================================================================
 
   async recordBulk(
@@ -419,79 +401,46 @@ export class ExamScoresService {
     context: RequestContext,
   ): Promise<BulkExamScoreResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const exam = await this.writableExam(client, context, schoolId, examId, 'bulk-record scores');
 
-    // 1. Load parent Exam + validate state
-    const exam = await this.dynamoDBClient.getItem<Exam>(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.exam(schoolId, examId),
-    );
-    if (!exam) {
-      throw new NotFoundException(`Exam ${examId} not found`);
-    }
-    if (isExamTombstoned(exam)) {
-      throw new ConflictException({
-        errorCode: 'EXAM_TOMBSTONED',
-        message: `Cannot bulk-record scores on a deleted exam (examId=${examId})`,
-      });
-    }
-    if (exam.status === 'draft') {
-      throw new ConflictException({
-        errorCode: 'EXAM_NOT_SCHEDULED',
-        message: `Cannot bulk-record while exam.status=draft`,
-      });
-    }
-    if (!acceptsScoreWrites(exam.status)) {
-      throw new ConflictException({
-        errorCode: 'EXAM_LOCKED',
-        message: `Cannot bulk-record while exam.status=${exam.status}`,
-      });
+    const seen = new Set<string>();
+    for (const s of dto.scores) {
+      const key = pairKey(s.examCourseId, s.enrollmentId);
+      if (seen.has(key)) {
+        throw new BadRequestException({
+          errorCode: 'EXAM_SCORE_DUPLICATE_IN_REQUEST',
+          message: `The request names examCourseId ${s.examCourseId} and enrollmentId ${s.enrollmentId} more than once`,
+        });
+      }
+      seen.add(key);
     }
 
-    // 2. Idempotency: every score of this exam already written under the
-    //    correlationId, across all pages, compared item by item.
-    const priorScores = await this.gsiEveryPage<ExamScore>(
+    // Every live score of the exam in the school, by key condition on the exam.
+    const allRows = await this.gsiEveryPage<ExamScore>(
       client, 'GSI1', `tenant#${context.tenantId}#school#${schoolId}`, `exam-score#${examId}#`,
-      'correlationId = :corr', { ':corr': dto.correlationId },
     );
-    const matchingCount = priorScores.length;
-    const priorItems = new Set(priorScores.map((p) => `${p.examCourseId}#${p.enrollmentId}`));
-    const sameItems = matchingCount === dto.scores.length
-      && dto.scores.every((sc) => priorItems.has(`${sc.examCourseId}#${sc.enrollmentId}`));
+    const liveRows = allRows.filter(isLive);
 
-    if (matchingCount > 0 && sameItems) {
-      // Full match → idempotent return
-      this.logger.log(`recordBulk: idempotent re-write detected (correlationId=${dto.correlationId}, count=${matchingCount})`);
+    // Idempotency: the correlationId already covers exactly these pairs.
+    const prior = liveRows.filter((p) => p.correlationId === dto.correlationId);
+    const priorPairs = new Set(prior.map((p) => pairKey(p.examCourseId, p.enrollmentId)));
+    if (prior.length > 0 && prior.length === dto.scores.length && dto.scores.every((sc) => priorPairs.has(pairKey(sc.examCourseId, sc.enrollmentId)))) {
+      this.logger.log(`recordBulk: idempotent re-write detected (correlationId=${dto.correlationId}, count=${prior.length})`);
       return {
         correlationId: dto.correlationId,
         examId,
         totalScores: dto.scores.length,
         totalCreated: 0,
-        totalSkipped: matchingCount,
+        totalUpdated: 0,
+        totalSkipped: prior.length,
         totalFailed: 0,
-        chunks: [{
-          chunkIndex: 0,
-          chunkSize: matchingCount,
-          status: 'idempotent_skip',
-        }],
+        chunks: [{ chunkIndex: 0, chunkSize: prior.length, status: 'idempotent_skip' }],
         alreadyProcessed: true,
       };
     }
 
-    if (matchingCount > 0) {
-      throw new ConflictException({
-        errorCode: 'BULK_PARTIAL_RETRY_NOT_SUPPORTED',
-        message: `correlationId ${dto.correlationId} already has ${matchingCount} scores that do not match the ${dto.scores.length} submitted. Use a fresh correlationId.`,
-        existingCount: matchingCount,
-        expectedCount: dto.scores.length,
-      });
-    }
-
-    // 3. Load every ExamCourse of the exam for maxMarks validation
     const examCourses = await this.gsiEveryPage<ExamCourse>(client, 'GSI2', `exam#${examId}`, 'course#');
     const examCourseById = new Map(examCourses.map(ec => [ec.examCourseId, ec]));
-
-    // 4. Validate each score against maxMarks
     for (const s of dto.scores) {
       const ec = examCourseById.get(s.examCourseId);
       if (!ec) {
@@ -513,27 +462,46 @@ export class ExamScoresService {
       client, context, schoolId, exam.academicYearId, dto.scores.map((sc) => sc.enrollmentId),
     );
 
-    // 5. Chunk + transactWrite
+    const visible = this.visibleFor(await this.dataScope.resolveScope(context.userId, schoolId, context), examCourses);
+    if (visible) {
+      const outside = dto.scores.filter((s) => !visible({ examCourseId: s.examCourseId, studentId: enrollments.get(s.enrollmentId)?.studentId ?? 'unknown' }));
+      if (outside.length > 0) throw outOfScope();
+    }
+
+    const liveByPair = new Map<string, ExamScore>();
+    for (const row of liveRows) {
+      const key = pairKey(row.examCourseId, row.enrollmentId);
+      const held = liveByPair.get(key);
+      liveByPair.set(key, held ? newestExamScore([held, row])! : row);
+    }
+    const byId = new Map(allRows.map((row) => [row.examScoreId, row]));
+
     const now = new Date().toISOString();
+    const tableName = this.dynamoDBClient.getTableName();
     const chunks: BulkExamScoreResponseDto['chunks'] = [];
     let totalCreated = 0;
+    let totalUpdated = 0;
     let totalFailed = 0;
 
     for (let i = 0; i < dto.scores.length; i += EXAM_SCORE_BULK_CHUNK_SIZE) {
       const chunkScores = dto.scores.slice(i, i + EXAM_SCORE_BULK_CHUNK_SIZE);
       const chunkIndex = i / EXAM_SCORE_BULK_CHUNK_SIZE;
-
-      // Resolve table name from the same source DDB client uses (TABLE_NAME env)
-      // — avoids hardcoding + matches the rest of the academics service.
-      const tableName = this.dynamoDBClient.getTableName();
+      let created = 0;
+      let updated = 0;
 
       const transactItems = chunkScores.map(s => {
-        const examScoreId = uuid();
-        // examCourse referenced for symmetry; kept lookup for future maxMarks revalidation here.
-        examCourseById.get(s.examCourseId)!;
+        const fields: ScoreFields = { rawScore: s.rawScore, componentScores: s.componentScores, correlationId: dto.correlationId };
+        const deterministicId = examScoreIdFor(examId, s.examCourseId, s.enrollmentId);
+        const target = liveByPair.get(pairKey(s.examCourseId, s.enrollmentId)) ?? byId.get(deterministicId);
+        if (target) {
+          if (target.status === 'locked') throw this.scoreLocked(target.examScoreId);
+          updated++;
+          return { Update: { TableName: tableName, ...this.updateInput(context, target, fields, !isLive(target), now) } };
+        }
+        created++;
         const entity = createExamScoreEntity(
           context.tenantId,
-          examScoreId,
+          deterministicId,
           examId,
           s.examCourseId,
           s.enrollmentId,
@@ -548,6 +516,7 @@ export class ExamScoresService {
             enteredBy: context.userId,
             enteredAt: now,
             correlationId: dto.correlationId,
+            isActive: true,
             createdAt: now,
             createdBy: context.userId,
             updatedAt: now,
@@ -566,14 +535,10 @@ export class ExamScoresService {
 
       try {
         await this.dynamoDBClient.transactWrite(client, transactItems);
-        totalCreated += chunkScores.length;
-        chunks.push({
-          chunkIndex,
-          chunkSize: chunkScores.length,
-          status: 'ok',
-        });
+        totalCreated += created;
+        totalUpdated += updated;
+        chunks.push({ chunkIndex, chunkSize: chunkScores.length, status: 'ok' });
 
-        // One event per successful chunk (master plan A.3.9 AC)
         this.eventsService.publishExamScoresBulkRecorded(
           context.tenantId,
           examId,
@@ -591,7 +556,6 @@ export class ExamScoresService {
           failureReason: err?.message ?? String(err),
         });
         this.logger.error(`recordBulk chunk ${chunkIndex} failed`, err);
-        // Continue to next chunk; failure is per-chunk
       }
     }
 
@@ -600,11 +564,182 @@ export class ExamScoresService {
       examId,
       totalScores: dto.scores.length,
       totalCreated,
+      totalUpdated,
       totalSkipped: 0,
       totalFailed,
       chunks,
       alreadyProcessed: false,
     };
+  }
+
+  // ============================================================================
+  // HELPERS
+  // ============================================================================
+
+  /** The exam in this school, live and accepting score writes. */
+  private async writableExam(
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+    schoolId: string,
+    examId: string,
+    verb: string,
+  ): Promise<Exam> {
+    const exam = await this.dynamoDBClient.getItem<Exam>(client, context.tenantId, EntityKeyBuilder.exam(schoolId, examId));
+    if (!exam) {
+      throw new NotFoundException(`Exam ${examId} not found`);
+    }
+    if (isExamTombstoned(exam)) {
+      throw new ConflictException({
+        errorCode: 'EXAM_TOMBSTONED',
+        message: `Cannot ${verb} on a deleted exam (examId=${examId})`,
+      });
+    }
+    if (exam.status === 'draft') {
+      throw new ConflictException({
+        errorCode: 'EXAM_NOT_SCHEDULED',
+        message: `Cannot ${verb} while exam.status=draft (transition to scheduled first)`,
+        currentStatus: exam.status,
+      });
+    }
+    if (!acceptsScoreWrites(exam.status)) {
+      throw new ConflictException({
+        errorCode: 'EXAM_LOCKED',
+        message: `Cannot ${verb} while exam.status=${exam.status}`,
+        currentStatus: exam.status,
+      });
+    }
+    return exam;
+  }
+
+  /** A live score of this exam in this school; anything else is 404. */
+  private async liveScore(
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+    schoolId: string,
+    examId: string,
+    examScoreId: string,
+  ): Promise<ExamScore> {
+    const es = await this.dynamoDBClient.getItem<ExamScore>(client, context.tenantId, EntityKeyBuilder.examScore(examId, examScoreId));
+    if (!es || es.schoolId !== schoolId || !isLive(es)) {
+      throw new NotFoundException(`ExamScore ${examScoreId} not found`);
+    }
+    return es;
+  }
+
+  /** Every row (live or deleted) stored for one (examCourseId, enrollmentId). */
+  private pairRows(
+    client: DynamoDBDocumentClient,
+    tenantId: string,
+    schoolId: string,
+    examId: string,
+    examCourseId: string,
+    enrollmentId: string,
+  ): Promise<ExamScore[]> {
+    return queryEveryPage<ExamScore>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<ExamScore>(
+        client, 'GSI1', `tenant#${tenantId}#school#${schoolId}`, `exam-score#${examId}#${examCourseId}#${enrollmentId}`,
+        'eq', undefined, undefined, undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+  }
+
+  /**
+   * The rows a caller may see and write, or null for school-wide access. A
+   * teacher (D1) reaches a paper only for the students of their own sections
+   * of that paper's course.
+   */
+  private async visibility(
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+    schoolId: string,
+    examId: string,
+  ): Promise<Visible> {
+    const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
+    if (scope.type === 'school') return null;
+    const examCourses = await this.gsiEveryPage<ExamCourse>(client, 'GSI2', `exam#${examId}`, 'course#');
+    return this.visibleFor(scope, examCourses);
+  }
+
+  private visibleFor(scope: Awaited<ReturnType<DataScopeService['resolveScope']>>, examCourses: ExamCourse[]): Visible {
+    if (scope.type === 'school') return null;
+    const studentsByCourse = new Map<string, Set<string>>();
+    for (const section of scope.type === 'section' ? scope.sections ?? [] : []) {
+      if (!section.courseId) continue;
+      const set = studentsByCourse.get(section.courseId) ?? new Set<string>();
+      for (const id of section.studentIds) set.add(id);
+      studentsByCourse.set(section.courseId, set);
+    }
+    const courseOf = new Map(examCourses.map((ec) => [ec.examCourseId, ec.courseId]));
+    return (row) => {
+      const courseId = courseOf.get(row.examCourseId);
+      return !!courseId && !!studentsByCourse.get(courseId)?.has(row.studentId);
+    };
+  }
+
+  private scoreLocked(examScoreId: string): ConflictException {
+    return new ConflictException({
+      errorCode: 'SCORE_LOCKED',
+      message: `ExamScore ${examScoreId} is locked (parent exam closed)`,
+    });
+  }
+
+  private updateInput(context: RequestContext, row: ExamScore, fields: ScoreFields, revive: boolean, now: string) {
+    const set = ['rawScore = :rawScore', 'updatedAt = :now', 'updatedBy = :by', 'version = version + :inc'];
+    const remove: string[] = [];
+    const values: Record<string, unknown> = {
+      ':rawScore': fields.rawScore, ':now': now, ':by': context.userId, ':inc': 1, ':currentVersion': row.version,
+    };
+    if (fields.componentScores) {
+      set.push('componentScores = :componentScores');
+      values[':componentScores'] = fields.componentScores;
+    } else {
+      remove.push('componentScores');
+    }
+    if (fields.correlationId) {
+      set.push('correlationId = :correlationId');
+      values[':correlationId'] = fields.correlationId;
+    }
+    if (revive) {
+      set.push('isActive = :live', 'enteredBy = :by', 'enteredAt = :now');
+      values[':live'] = true;
+      remove.push('deletedAt', 'deletedBy');
+    }
+    return {
+      Key: { tenantId: context.tenantId, entityKey: row.entityKey },
+      UpdateExpression: `SET ${set.join(', ')}${remove.length ? ` REMOVE ${remove.join(', ')}` : ''}`,
+      ConditionExpression: 'version = :currentVersion',
+      ExpressionAttributeValues: values,
+    };
+  }
+
+  private async applyUpdate(
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+    row: ExamScore,
+    fields: ScoreFields,
+    revive: boolean,
+  ): Promise<ExamScore> {
+    if (row.status === 'locked') throw this.scoreLocked(row.examScoreId);
+    const input = this.updateInput(context, row, fields, revive, new Date().toISOString());
+    return this.dynamoDBClient.updateItem<ExamScore>(
+      client,
+      context.tenantId,
+      row.entityKey,
+      input.UpdateExpression,
+      input.ExpressionAttributeValues,
+      input.ConditionExpression,
+    );
+  }
+
+  private publishUpdated(context: RequestContext, row: ExamScore, fields: string[]): void {
+    this.eventsService.publishExamScoreUpdated(
+      context.tenantId,
+      row.examScoreId,
+      row.examId,
+      row.schoolId,
+      fields,
+    ).catch(err => this.logger.error('Failed to publish ExamScoreUpdated event', err));
   }
 
   /**

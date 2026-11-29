@@ -6,7 +6,12 @@
  *   POST   /academics/exams/:examId/scores/bulk           — bulk write (A.3.9)
  *   GET    /academics/exams/:examId/scores                — list (school-scoped)
  *   GET    /academics/exams/:examId/scores/:scoreId       — get single
- *   PATCH  /academics/exams/:examId/scores/:scoreId       — update rawScore
+ *   PATCH  /academics/exams/:examId/scores/:scoreId       — update rawScore / componentScores
+ *   DELETE /academics/exams/:examId/scores/:scoreId       — soft delete (B10)
+ *
+ * Every route takes `?schoolId` (the permission is checked at that school).
+ * Writes need `exam-scores:enter`; a teacher's reach is their own course
+ * sections' students (D1).
  *
  * @see docs/pilot-greenlight/a3-sprint-plan.md §4 A.3.7 + A.3.9
  */
@@ -16,6 +21,8 @@ import {
   Get,
   Post,
   Patch,
+  Delete,
+  HttpCode,
   Body,
   Param,
   Query,
@@ -55,20 +62,22 @@ export class ExamScoresController {
 
   @Post()
   @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'exams', action: 'update' })
+  @RequirePermission({ resource: 'exam-scores', action: 'enter' })
   async recordScore(
     @Param('examId') examId: string,
+    @Query('schoolId') schoolId: string,
     @Body() dto: CreateExamScoreDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<ExamScoreResponseDto> {
+    requireSchool(schoolId);
     this.logger.log(`POST /academics/exams/${examId}/scores — examCourseId=${dto.examCourseId} enrollmentId=${dto.enrollmentId} rawScore=${dto.rawScore}`);
-    return this.examScoresService.recordScore(examId, dto, this.buildContext(tenant, req));
+    return this.examScoresService.recordScore(examId, schoolId, dto, this.buildContext(tenant, req));
   }
 
   @Post('bulk')
   @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'exams', action: 'update' })
+  @RequirePermission({ resource: 'exam-scores', action: 'enter' })
   async recordBulk(
     @Param('examId') examId: string,
     @Query('schoolId') schoolId: string,
@@ -120,24 +129,44 @@ export class ExamScoresController {
   async getScore(
     @Param('examId') examId: string,
     @Param('scoreId') scoreId: string,
+    @Query('schoolId') schoolId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<ExamScoreResponseDto> {
-    return this.examScoresService.getScore(examId, scoreId, this.buildContext(tenant, req));
+    requireSchool(schoolId);
+    return this.examScoresService.getScore(examId, scoreId, schoolId, this.buildContext(tenant, req));
   }
 
   @Patch(':scoreId')
   @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'exams', action: 'update' })
+  @RequirePermission({ resource: 'exam-scores', action: 'enter' })
   async updateScore(
     @Param('examId') examId: string,
     @Param('scoreId') scoreId: string,
+    @Query('schoolId') schoolId: string,
     @Body() dto: UpdateExamScoreDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<ExamScoreResponseDto> {
+    requireSchool(schoolId);
     this.logger.log(`PATCH /academics/exams/${examId}/scores/${scoreId} — rawScore=${dto.rawScore}`);
-    return this.examScoresService.updateScore(examId, scoreId, dto, this.buildContext(tenant, req));
+    return this.examScoresService.updateScore(examId, scoreId, schoolId, dto, this.buildContext(tenant, req));
+  }
+
+  @Delete(':scoreId')
+  @HttpCode(204)
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'exam-scores', action: 'enter' })
+  async deleteScore(
+    @Param('examId') examId: string,
+    @Param('scoreId') scoreId: string,
+    @Query('schoolId') schoolId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<void> {
+    requireSchool(schoolId);
+    this.logger.log(`DELETE /academics/exams/${examId}/scores/${scoreId}`);
+    await this.examScoresService.deleteScore(examId, scoreId, schoolId, this.buildContext(tenant, req));
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {
@@ -149,5 +178,11 @@ export class ExamScoresController {
       role: tenant.globalRole,
       jwtToken: (req.headers.authorization || '').replace(/^Bearer\s+/i, ''),
     };
+  }
+}
+
+function requireSchool(schoolId: string): void {
+  if (!schoolId) {
+    throw new BadRequestException('schoolId query parameter is required');
   }
 }

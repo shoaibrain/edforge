@@ -702,6 +702,11 @@ export class GradingPolicyService {
       }
     }
 
+    const terminalBands = bands.filter(({ entry }) => entry.isTerminalFail);
+    if (terminalBands.length > 1) {
+      throw invalidBand('A grading scale can have only one terminal-fail (NG) letter', ['letterGrades', terminalBands[1].index, 'isTerminalFail']);
+    }
+
     const numericBands = bands.filter(({ entry }) => !entry.isTerminalFail)
       .sort((a, b) => a.entry.minPercentage - b.entry.minPercentage);
     if (numericBands.length === 0) {

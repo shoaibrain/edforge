@@ -67,6 +67,7 @@ import {
   calendarBlockUpdatedSchema,
   calendarBlockDeletedSchema,
 } from './calendar';
+import { staffCreatedSchema, staffAssignedSchema } from './staff';
 
 /**
  * The registry. Keys are the event type discriminator strings; values
@@ -114,6 +115,9 @@ export const EVENT_REGISTRY = {
   'calendar.block_created': calendarBlockCreatedSchema,
   'calendar.block_updated': calendarBlockUpdatedSchema,
   'calendar.block_deleted': calendarBlockDeletedSchema,
+  // Staff (2) — identity's PascalCase types, registered under the emitted names
+  StaffCreated: staffCreatedSchema,
+  StaffAssigned: staffAssignedSchema,
 } as const;
 
 export type EventType = keyof typeof EVENT_REGISTRY;
@@ -154,7 +158,9 @@ export type DomainEvent =
   | z.infer<typeof reportingSnapshotFailedSchema>
   | z.infer<typeof calendarBlockCreatedSchema>
   | z.infer<typeof calendarBlockUpdatedSchema>
-  | z.infer<typeof calendarBlockDeletedSchema>;
+  | z.infer<typeof calendarBlockDeletedSchema>
+  | z.infer<typeof staffCreatedSchema>
+  | z.infer<typeof staffAssignedSchema>;
 
 export type ValidateEventResult =
   | { success: true; data: DomainEvent }

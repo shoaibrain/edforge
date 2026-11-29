@@ -58,6 +58,8 @@ const PLAN_EVENT_TYPES: EventType[] = [
   'calendar.block_created',
   'calendar.block_updated',
   'calendar.block_deleted',
+  'StaffCreated',
+  'StaffAssigned',
 ];
 
 const BASE_ENVELOPE = {
@@ -332,6 +334,24 @@ const HAPPY_PATHS: Record<EventType, Record<string, unknown>> = {
     blockId: 'block-1',
     schoolId: 'school-1',
     deletedDateCount: 10,
+  },
+  StaffCreated: {
+    ...BASE_ENVELOPE,
+    eventType: 'StaffCreated',
+    staffId: 'staff-1',
+    staffUniqueId: 'EMP-1',
+    name: 'A B',
+    email: 'a@example.com',
+    role: 'teacher',
+    schoolId: 'school-1',
+  },
+  StaffAssigned: {
+    ...BASE_ENVELOPE,
+    eventType: 'StaffAssigned',
+    staffId: 'staff-1',
+    schoolId: 'school-1',
+    assignmentId: 'assign-1',
+    role: 'teacher',
   },
 };
 

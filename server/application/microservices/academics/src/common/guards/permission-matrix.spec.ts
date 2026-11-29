@@ -12,6 +12,10 @@
  */
 
 import { Test, TestingModule } from '@nestjs/testing';
+import * as fs from 'fs';
+import * as path from 'path';
+import { permissionActionSchema } from '@aibrains/shared-types';
+import { DEFAULT_ROLE_PERMISSIONS as IDENTITY_DEFAULTS } from '../../../../identity/src/common/entities/role-assignment.entity';
 import { ExecutionContext, ForbiddenException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { PermissionGuard } from './permission.guard';
@@ -36,6 +40,7 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
   Principal: [
     'students:*', 'grades:*', 'attendance:*', 'courses:*',
     'scheduling:*', 'enrollment:*',
+    'exams:*', 'exam-scores:*', 'result-cards:*',
   ],
   VicePrincipal: [
     'students:view', 'students:edit',
@@ -44,6 +49,9 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
     'courses:view',
     'scheduling:view', 'scheduling:edit',
     'enrollment:view', 'enrollment:edit',
+    'exams:view', 'exams:create', 'exams:update', 'exams:transition',
+    'exam-scores:enter',
+    'result-cards:view', 'result-cards:update', 'result-cards:publish',
   ],
   Teacher: [
     'students:view',
@@ -51,6 +59,8 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
     'attendance:view', 'attendance:create', 'attendance:edit',
     'courses:view',
     'scheduling:view',
+    'exams:view',
+    'exam-scores:enter',
   ],
   Staff: [
     'students:view',
@@ -98,6 +108,16 @@ const ALL_ENDPOINT_PERMISSIONS = [
   { resource: 'enrollment', action: 'view' },
   { resource: 'enrollment', action: 'create' },
   { resource: 'enrollment', action: 'edit' },
+  // Exams, marks and result cards (#1581 B1)
+  { resource: 'exams', action: 'view' },
+  { resource: 'exams', action: 'create' },
+  { resource: 'exams', action: 'update' },
+  { resource: 'exams', action: 'transition' },
+  { resource: 'exams', action: 'delete' },
+  { resource: 'exam-scores', action: 'enter' },
+  { resource: 'result-cards', action: 'view' },
+  { resource: 'result-cards', action: 'update' },
+  { resource: 'result-cards', action: 'publish' },
 ];
 
 /**
@@ -296,6 +316,45 @@ describe('Permission Matrix', () => {
   // --------------------------------------------------------------------------
   // Completeness check: verify all roles have at least students:view
   // --------------------------------------------------------------------------
+  describe('Exams (#1581 B1, D1/D2)', () => {
+    it('the exam rows match identity DEFAULT_ROLE_PERMISSIONS', () => {
+      for (const role of ['Principal', 'VicePrincipal', 'Teacher'] as const) {
+        for (const resource of ['exams', 'exam-scores', 'result-cards']) {
+          const identity = IDENTITY_DEFAULTS[role].filter((p) => p.startsWith(`${resource}:`));
+          const actions = (perms: string[]) => perms.flatMap((p) => {
+            const a = p.split(':')[1];
+            return a === '*' ? ALL_ENDPOINT_PERMISSIONS.filter((e) => e.resource === resource).map((e) => e.action) : a.split(',');
+          }).sort();
+          expect(actions(ROLE_PERMISSIONS[role].filter((p) => p.startsWith(`${resource}:`)))).toEqual(actions(identity));
+        }
+      }
+    });
+
+    it('a Vice Principal cannot delete exams (D2)', () => {
+      expect(roleHasPermission('VicePrincipal', 'exams', 'delete')).toBe(false);
+      expect(roleHasPermission('Principal', 'exams', 'delete')).toBe(true);
+    });
+
+    it('every action an academics controller checks is a valid permission action (else identity answers 400)', () => {
+      const src = path.join(__dirname, '..', '..');
+      const files: string[] = [];
+      const walk = (dir: string) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) walk(full);
+          else if (entry.name.endsWith('.controller.ts')) files.push(full);
+        }
+      };
+      walk(src);
+      const actions = new Set<string>();
+      for (const f of files) {
+        for (const m of fs.readFileSync(f, 'utf8').matchAll(/@RequirePermission\(\{\s*resource:\s*'[^']+',\s*action:\s*'([^']+)'/g)) actions.add(m[1]);
+      }
+      expect(actions.size).toBeGreaterThan(0);
+      for (const a of actions) expect(permissionActionSchema.safeParse(a).success).toBe(true);
+    });
+  });
+
   describe('Completeness', () => {
     it('every role in the matrix should have students:view', () => {
       for (const role of roles) {

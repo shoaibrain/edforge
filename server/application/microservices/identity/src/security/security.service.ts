@@ -402,7 +402,7 @@ export class SecurityService {
     // current access token, so a TenantAdmin must not touch another user's
     // session (verifyAccess would permit that). Mirrors registerSession.
     if (userId !== context.userId) {
-      throw new ForbiddenException('Cannot refresh a session for other users');
+      throw new ForbiddenException({ code: 'SESSION_USER_MISMATCH', message: 'Cannot refresh a session for other users' });
     }
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -415,10 +415,10 @@ export class SecurityService {
       throw new NotFoundException('Session not found');
     }
     if (session.userId !== userId) {
-      throw new ForbiddenException('Session does not belong to this user');
+      throw new ForbiddenException({ code: 'SESSION_NOT_OWNED', message: 'Session does not belong to this user' });
     }
     if (session.status === 'revoked') {
-      throw new ForbiddenException('Session has been revoked');
+      throw new ForbiddenException({ code: 'SESSION_REVOKED', message: 'Session has been revoked' });
     }
 
     const rebound = await this.rebindSession(client, context.tenantId, session, context.jwtToken, new Date().toISOString());

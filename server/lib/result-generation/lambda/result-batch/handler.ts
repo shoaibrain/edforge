@@ -44,8 +44,12 @@ import {
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 import { v4 as uuid } from 'uuid';
 
+import { deriveCourseRequirement } from '@aibrains/shared-types';
+
 import {
   aggregateTermResults,
+  buildPaperEligibility,
+  type EligibilityCourse,
   type AggExam,
   type AggExamCourse,
   type AggExamScore,
@@ -209,6 +213,67 @@ async function queryAllPages<T>(params: {
     exclusiveStartKey = result.LastEvaluatedKey;
   } while (exclusiveStartKey);
   return items;
+}
+
+/**
+ * B23 / D3 — each paper's Course row and the active members of that course's
+ * sections this year, feeding `buildPaperEligibility`.
+ */
+async function readPaperEligibility(
+  tenantId: string,
+  schoolId: string,
+  academicYearId: string,
+  examCourses: AggExamCourse[],
+  enrollments: Array<{ enrollmentId: string; studentId: string; gradeLevel?: string }>,
+): Promise<(enrollmentId: string, examCourseId: string) => boolean> {
+  const schoolPk = `TENANT#${tenantId}#SCHOOL#${schoolId}`;
+  const courseIds = [...new Set(examCourses.map((ec) => ec.courseId).filter(Boolean))];
+  const courses = new Map<string, EligibilityCourse>();
+  const rosterByCourse = new Map<string, Set<string>>();
+  await Promise.all(courseIds.map(async (courseId) => {
+    const course = await getItem<{ gradeLevels?: string[]; requirement?: string; academicSubject?: string; courseType?: string }>(
+      tenantId, `COURSE#${schoolId}#${courseId}`,
+    );
+    if (course) {
+      courses.set(courseId, {
+        courseId,
+        gradeLevels: course.gradeLevels,
+        requirement: course.requirement ?? deriveCourseRequirement(course),
+      });
+    }
+    const sections = await queryAllPages<{ sectionId: string; academicYearId?: string; isActive?: boolean }>({
+      indexName: 'GSI1',
+      pkName: 'gsi1pk',
+      pkValue: schoolPk,
+      skName: 'gsi1sk',
+      skBeginsWith: `SECTION#${courseId}#`,
+    });
+    const roster = new Set<string>();
+    for (const section of sections.filter((x) => x.isActive !== false && x.academicYearId === academicYearId)) {
+      const members = await queryAllPages<{ studentId: string; isActive?: boolean }>({
+        indexName: 'GSI1',
+        pkName: 'gsi1pk',
+        pkValue: schoolPk,
+        skName: 'gsi1sk',
+        skBeginsWith: `SEC_ENROLL#${section.sectionId}#`,
+      });
+      for (const m of members) if (m.isActive !== false && m.studentId) roster.add(m.studentId);
+    }
+    rosterByCourse.set(courseId, roster);
+  }));
+  log('info', 'result-batch-lambda: paper eligibility resolved', {
+    tenantId,
+    schoolId,
+    papers: examCourses.length,
+    coursesFound: courses.size,
+    rosteredCourses: [...rosterByCourse.values()].filter((r) => r.size > 0).length,
+  });
+  return buildPaperEligibility(
+    examCourses,
+    courses,
+    rosterByCourse,
+    new Map(enrollments.map((e) => [e.enrollmentId, e])),
+  );
 }
 
 // ============================================================================
@@ -454,6 +519,8 @@ export const handler: Handler<EventBridgeExamStatusTransitioned, ResultBatchLamb
       rawScore: number;
       componentScores?: Record<string, number>;
       isActive: boolean;
+      updatedAt?: string;
+      version?: number;
     }>({
       indexName: 'GSI1',
       pkName: 'gsi1pk',
@@ -468,6 +535,8 @@ export const handler: Handler<EventBridgeExamStatusTransitioned, ResultBatchLamb
         enrollmentId: s.enrollmentId,
         rawScore: s.rawScore,
         componentScores: s.componentScores,
+        updatedAt: s.updatedAt,
+        version: s.version,
       }));
 
     // 4. Enrollments (GSI1 PK TENANT#{tid}#SCHOOL#{schoolId} + begins_with ENROLLMENT#{ay}#)
@@ -560,6 +629,8 @@ export const handler: Handler<EventBridgeExamStatusTransitioned, ResultBatchLamb
       throw new Error(`No default GradingPolicy for school ${schoolId}`);
     }
 
+    const isEligible = await readPaperEligibility(tenantId, schoolId, academicYearId, activeExamCourses, activeEnrollments);
+
     // 6. Aggregate (pure function)
     // Defensive: `letterGrades` can be undefined on legacy GradingPolicy
     // rows seeded before D.1.1 (the entity field was added then; pre-D.1.1
@@ -578,6 +649,7 @@ export const handler: Handler<EventBridgeExamStatusTransitioned, ResultBatchLamb
         divisions: defaultPolicy.divisions,
       },
       isTerminalExam,
+      isEligible,
     });
 
     log('info', 'result-batch-lambda: aggregation complete', {

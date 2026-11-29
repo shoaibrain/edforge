@@ -24,6 +24,7 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
+import { DataScopeService } from '../common/services/data-scope.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { StandardAlignmentService } from '../standards/standard-alignment.service';
 
@@ -38,6 +39,7 @@ import { StandardAlignmentService } from '../standards/standard-alignment.servic
     AcademicsEventsService,
     IdentityClientService,
     TenantMetadataReaderService,
+    DataScopeService,
     PermissionGuard,
     StandardAlignmentService,
   ],

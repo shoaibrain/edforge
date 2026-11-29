@@ -119,7 +119,9 @@ export class FunctionsErrorsAlarm extends Construct {
     });
     const opsTopicArn = process.env.CDK_PARAM_OPERATOR_TOPIC_ARN;
     if (opsTopicArn) {
-      this.alarm.addAlarmAction(new cwActions.SnsAction(sns.Topic.fromTopicArn(this, 'OperatorAlertTopicRef', opsTopicArn)));
+      const action = new cwActions.SnsAction(sns.Topic.fromTopicArn(this, 'OperatorAlertTopicRef', opsTopicArn));
+      this.alarm.addAlarmAction(action);
+      this.alarm.addOkAction(action);
     }
   }
 }

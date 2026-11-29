@@ -589,7 +589,7 @@ describe('SecurityService — touchSession (SR.3: heartbeat / token-rotation reb
     mockDynamoDBClient.getItem.mockResolvedValue(sessionRow({ userId: 'someone-else' }));
     await expect(
       service.touchSession(USER_ID, SESSION_ID, context),
-    ).rejects.toMatchObject({ status: 403 });
+    ).rejects.toMatchObject({ status: 403, response: { code: 'SESSION_NOT_OWNED' } });
     expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
   });
 
@@ -601,7 +601,7 @@ describe('SecurityService — touchSession (SR.3: heartbeat / token-rotation reb
     };
     await expect(
       service.touchSession(USER_ID, SESSION_ID, adminContext),
-    ).rejects.toMatchObject({ status: 403 });
+    ).rejects.toMatchObject({ status: 403, response: { code: 'SESSION_USER_MISMATCH' } });
     expect(mockDynamoDBClient.getItem).not.toHaveBeenCalled(); // rejected before any read
     expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
   });
@@ -610,7 +610,7 @@ describe('SecurityService — touchSession (SR.3: heartbeat / token-rotation reb
     mockDynamoDBClient.getItem.mockResolvedValue(sessionRow({ status: 'revoked' }));
     await expect(
       service.touchSession(USER_ID, SESSION_ID, context),
-    ).rejects.toMatchObject({ status: 403 });
+    ).rejects.toMatchObject({ status: 403, response: { code: 'SESSION_REVOKED' } });
     expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
   });
 });
