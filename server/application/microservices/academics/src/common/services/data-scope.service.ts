@@ -47,6 +47,8 @@ export interface DataScope {
   studentIds?: string[];
   /** The user's resolved role at this school */
   role?: string;
+  /** Section scope: each section's course and its active students (B1 — teacher score entry per course) */
+  sections?: Array<{ sectionId: string; courseId?: string; studentIds: string[] }>;
 }
 
 /** Roles that get full school-level data access */
@@ -313,12 +315,13 @@ export class DataScopeService {
           ),
         ),
       );
-      for (const enrollments of enrollmentResults) {
-        for (const enrollment of enrollments) {
-          if (enrollment.studentId) {
-            studentIdSet.add(enrollment.studentId);
-          }
-        }
+      const sectionScopes = sections.map((section, i) => ({
+        sectionId: section.sectionId,
+        courseId: section.courseId,
+        studentIds: enrollmentResults[i].map((e) => e.studentId).filter((id): id is string => !!id),
+      }));
+      for (const sectionScope of sectionScopes) {
+        for (const studentId of sectionScope.studentIds) studentIdSet.add(studentId);
       }
 
       const studentIds = Array.from(studentIdSet);
@@ -332,6 +335,7 @@ export class DataScopeService {
         sectionIds,
         studentIds,
         role: 'Teacher',
+        sections: sectionScopes,
       };
     } catch (error: any) {
       throw this.scopeUnavailable('Teacher', staffId, error);

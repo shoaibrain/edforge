@@ -34,7 +34,11 @@ export type RepairDuplicatesDto = z.infer<typeof repairDuplicatesSchema>;
 export const repairExamScoreStudentsSchema = z.object({ ...applyFields, examScoreIds: z.array(z.string().min(1)).min(1).max(500).optional() });
 export type RepairExamScoreStudentsDto = z.infer<typeof repairExamScoreStudentsSchema>;
 
-export const academicRepairKindSchema = z.enum(['section-counters', 'grade-mismatch', 'duplicates', 'exam-score-students']);
+// B10 — score rows sharing one (examCourseId, enrollmentId): the newest stays, the rest are tombstoned.
+export const repairExamScoreDuplicatesSchema = z.object({ ...applyFields, examId: z.string().uuid().optional() });
+export type RepairExamScoreDuplicatesDto = z.infer<typeof repairExamScoreDuplicatesSchema>;
+
+export const academicRepairKindSchema = z.enum(['section-counters', 'grade-mismatch', 'duplicates', 'exam-score-students', 'exam-score-duplicates']);
 
 export const academicRepairItemSchema = z.object({
   /** What the item names: a classroom, a membership, a pair of records or a score. */

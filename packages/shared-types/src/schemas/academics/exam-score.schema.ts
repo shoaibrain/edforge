@@ -103,6 +103,8 @@ export type CreateExamScoreDto = z.infer<typeof createExamScoreSchema>;
  */
 export const updateExamScoreSchema = z.object({
   rawScore: z.number().min(0).max(1000).optional(),
+  // B10 — applied with rawScore; Σ componentScores must equal the resulting rawScore.
+  componentScores: componentScoresSchema.optional(),
 });
 
 export type UpdateExamScoreDto = z.infer<typeof updateExamScoreSchema>;
@@ -117,8 +119,9 @@ export type UpdateExamScoreDto = z.infer<typeof updateExamScoreSchema>;
  *
  * Idempotency: re-POST with same `correlationId` + same (examCourseId,
  * enrollmentId) tuples → safe (returns `{alreadyProcessed: true, ...}`).
- * Partial-match scenarios → 409 BULK_PARTIAL_RETRY_NOT_SUPPORTED;
- * operator splits and retries cleanly with new correlationIds.
+ * Every write is an upsert on (examCourseId, enrollmentId) (B10), so a retry
+ * of a partly written request converges instead of duplicating; a pair
+ * repeated inside one request is 400 EXAM_SCORE_DUPLICATE_IN_REQUEST.
  */
 export const bulkExamScoreSchema = z.object({
   correlationId: z.string().uuid({
@@ -153,6 +156,8 @@ export const bulkExamScoreResponseSchema = z.object({
   examId: z.string().uuid(),
   totalScores: z.number().int().min(0),
   totalCreated: z.number().int().min(0),
+  // B10 — scores that replaced an existing (examCourseId, enrollmentId) row.
+  totalUpdated: z.number().int().min(0).optional(),
   totalSkipped: z.number().int().min(0), // idempotent re-write
   totalFailed: z.number().int().min(0),
   chunks: z.array(z.object({

@@ -151,3 +151,31 @@ describe('exam-score-students', () => {
     expect(events[0]).toMatchObject({ action: 'EXAM_SCORE_STUDENT_REPAIRED', after: { studentId: 'st-1' } });
   });
 });
+
+describe('exam-score-duplicates (#1581 B10)', () => {
+  const score = (id: string, enrollmentId: string, updatedAt: string, version = 1) => ({
+    examScoreId: id, examId: 'e1', examCourseId: 'p1', enrollmentId, rawScore: 10, updatedAt, version,
+  });
+
+  it('a dry run names every extra row of a pair and the row kept, and writes nothing', async () => {
+    const b = build({ scores: [score('old', 'en1', '2026-01-01'), score('new', 'en1', '2026-02-01'), score('solo', 'en2', '2026-01-01')] });
+    const out = await b.svc.examScoreDuplicates({ schoolId: SCHOOL }, admin);
+    expect(out).toMatchObject({ repair: 'exam-score-duplicates', dryRun: true, counts: { planned: 1 } });
+    expect(out.items[0]).toMatchObject({ key: { examScoreId: 'old', enrollmentId: 'en1' }, to: { keptExamScoreId: 'new' } });
+    expect(b.audit.commit).not.toHaveBeenCalled();
+  });
+
+  it('an apply soft-deletes the extra row under its version, audited; a production tenant is refused', async () => {
+    const b = build({ scores: [score('old', 'en1', '2026-01-01', 2), score('new', 'en1', '2026-02-01')] });
+    const out = await b.svc.examScoreDuplicates({ schoolId: SCHOOL, apply: true, confirm: true }, admin);
+    expect(out.counts).toMatchObject({ applied: 1 });
+    const [, , items, events] = b.audit.commit.mock.calls[0];
+    expect(items[0].Update).toMatchObject({
+      Key: { tenantId: 't', entityKey: 'EXAM_SCORE#e1#old' },
+      ConditionExpression: 'version = :v AND (attribute_not_exists(isActive) OR isActive = :true)',
+      ExpressionAttributeValues: expect.objectContaining({ ':false': false, ':v': 2 }),
+    });
+    expect(events[0]).toMatchObject({ action: 'EXAM_SCORE_DUPLICATE_REMOVED', after: { keptExamScoreId: 'new' } });
+    expect(await code(build({ tag: 'production' }).svc.examScoreDuplicates({ schoolId: SCHOOL, apply: true, confirm: true }, admin))).toBe('REPAIR_TENANT_NOT_INTERNAL');
+  });
+});
