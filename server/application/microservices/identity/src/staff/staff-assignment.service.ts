@@ -13,7 +13,7 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
-import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import { IemisAuditLogger } from '../common/services/iemis-audit-logger.service';
@@ -176,15 +176,59 @@ export class StaffAssignmentService {
       ).catch(err => this.logger.error('Failed to sync role assignment on assignment creation', err));
     }
 
-    // Publish event (non-blocking)
+    this.announceCreated(assignment, context);
+
+    return this.toResponse(assignment);
+  }
+
+  /**
+   * #1592 P1 — the primary STAFF_ASSIGNMENT row and its primary marker for a
+   * staff member being created, as transaction items the caller commits with
+   * the Staff row itself. Nothing is read back from the Staff row, so there is
+   * no read-after-write gap between the two writes.
+   */
+  async primaryAssignmentWrites(
+    client: DynamoDBDocumentClient,
+    staff: Pick<Staff, 'staffId' | 'firstName' | 'lastSurname'>,
+    data: Pick<StaffAssignment, 'schoolId' | 'role' | 'departmentId' | 'departmentName' | 'beginDate' | 'positionTitle' | 'fullTimeEquivalency'>,
+    context: RequestContext,
+  ): Promise<{ assignment: StaffAssignment; items: NonNullable<TransactWriteCommandInput['TransactItems']> }> {
+    const school = await this.dynamoDBClient.getItem<School>(client, context.tenantId, EntityKeyBuilder.school(data.schoolId));
+    const now = new Date().toISOString();
+    const assignmentId = uuid();
+    const assignment = createStaffAssignmentEntity(context.tenantId, assignmentId, {
+      ...data,
+      staffId: staff.staffId,
+      isPrimary: true,
+      assignmentStatus: 'active',
+      staffName: `${staff.firstName} ${staff.lastSurname}`,
+      schoolName: school?.name,
+      createdAt: now,
+      createdBy: context.userId,
+      updatedAt: now,
+      updatedBy: context.userId,
+      version: 1,
+    });
+    const table = this.dynamoDBClient.getTableName();
+    return {
+      assignment,
+      items: [
+        { Put: { TableName: table, Item: assignment, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        { Put: { TableName: table, Item: primaryMarker(context.tenantId, staff.staffId, assignmentId), ConditionExpression: 'attribute_not_exists(entityKey)' } },
+      ],
+    };
+  }
+
+  /** The StaffAssigned event and IEMIS audit row of a committed assignment. */
+  announceCreated(assignment: StaffAssignment, context: RequestContext): void {
     this.eventsService.publishEvent({
       eventType: 'StaffAssigned',
-      timestamp: now,
+      timestamp: assignment.createdAt,
       tenantId: context.tenantId,
-      staffId,
-      schoolId: createDto.schoolId,
-      assignmentId,
-      role: createDto.role,
+      staffId: assignment.staffId,
+      schoolId: assignment.schoolId,
+      assignmentId: assignment.id,
+      role: assignment.role,
     }).catch(err => this.logger.error('Failed to publish StaffAssigned event', err));
 
     // Sprint 4 S4.7 — IEMIS audit emit (fail-open per logger contract).
@@ -197,21 +241,19 @@ export class StaffAssignmentService {
         tenantId: context.tenantId,
         actorUserId: context.userId,
         actorName: context.email,
-        schoolId: createDto.schoolId,
+        schoolId: assignment.schoolId,
         metadata: {
-          staffId,
-          assignmentId,
-          schoolId: createDto.schoolId,
-          role: createDto.role,
-          isPrimary: createDto.isPrimary ?? false,
-          beginDate: createDto.beginDate,
-          fullTimeEquivalency: createDto.fullTimeEquivalency,
+          staffId: assignment.staffId,
+          assignmentId: assignment.id,
+          schoolId: assignment.schoolId,
+          role: assignment.role,
+          isPrimary: assignment.isPrimary ?? false,
+          beginDate: assignment.beginDate,
+          fullTimeEquivalency: assignment.fullTimeEquivalency,
         },
       },
       context.jwtToken,
     );
-
-    return this.toResponse(assignment);
   }
 
   // ============================================
