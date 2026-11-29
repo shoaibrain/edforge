@@ -29,6 +29,32 @@ operator-specific deployment evidence. The entries below preserve durable public
 status without raw log links, account IDs, ARNs, tenant UUIDs, operator emails,
 JWT claims, or environment-specific hostnames.
 
+### 2026-11-28 — Runner deploy build 13 (`0ee4cf2c`): `#1593` five new `academicSubject` values — Green
+
+- **Scope:** Ships `#1593`: `general_knowledge`, `moral_education`, `computer_science`, `early_literacy` and `our_surroundings` join the `academicSubject` enum, with their subject-area mappings and labels. `shared-types` 0.107.0 was published to npm separately by the owner. Code only: no routes, IAM or tables.
+- **Diff review (runner build 12, `MODE=diff`, `tenant-template-stack-basic`):** every gate passed, with `ALLOW_IAM_CHANGES=false` and `ALLOW_DDB_CHANGES=false`.
+- **Deploy (runner build 13, `MODE=deploy`, `DIFF_BUILD_ID` = build 12):** the diff-first gate passed (same commit, stack and flags as build 12). `tenant-template-stack-basic` deployed with `--exclusively`. `SUCCEEDED`, about 5 minutes.
+- **Validation:** the new values were exercised in production right after the deploy. The internal pilot-school catalog repair (owner-approved, private script) PATCHed 29 courses and created 6 courses using them: 35 writes, all `2xx`. A read-back confirmed 61 active courses, 14/14 grades covered and 0 courses without `academicSubject`.
+- **Follow-ups:** the frontend moves to `shared-types` `^0.107.0` in its pre-freeze pack.
+
+### 2026-11-28 — Runner deploy build 11 (`00099d21`): `#1573` Wave 2B academics, `#1574` Wave 2C finance, `#1591` pilot stabilization pack — Green (smoke not recorded)
+
+- **Scope:** Ships `#1574` (Wave 2C finance close-out), `#1591` (pilot stabilization pack) and `#1573` (Wave 2B academics close-out), all merged 2026-11-28. Also in the range, but not service code:
+  - `#1572`: CI route-drift method check and QA smoke-script fixes.
+  - `#1584`: runner hardening and the deploy-runner webhook bridge (a separate `edforge-deploy-runner` stack, not this deploy).
+  - `#1587`: docs.
+- **Stack scope:** `tenant-template-stack-basic` only. `#1591` touched `server/lib/shared-infra/api-gateway-lambda.ts`, but only to extract the API name into a constant with the same value; `tenant-api-prod.json`, `tenant-api-lambda.json` and `route-map.json` are unchanged in this range. So `shared-infra-stack` had nothing to deploy.
+- **Diff review (runner build 10, `MODE=diff`):** every gate passed, with `ALLOW_IAM_CHANGES=false` and `ALLOW_DDB_CHANGES=false`.
+- **Deploy (runner build 11, `MODE=deploy`, `DIFF_BUILD_ID` = build 10):** the diff-first gate passed. `tenant-template-stack-basic` deployed with `--exclusively`. `SUCCEEDED`, about 5 minutes.
+- **Validation:**
+  - The runner's read-only health check runs before and after each stack in deploy builds; it passed, since the build succeeded.
+  - Not recorded: a signed-in smoke test for this deploy.
+  - Later the same day, production use on the internal pilot school went through these functions with no errors: academics classroom creation (112), enrollments (2,010 + 33), a classroom close, and identity staff archive and assignment writes.
+- **Pre-merge gates:** recorded on the PRs (for example `#1573`: academics unit 197/197 suites, integration 75/75, `nest build`, `typecheck:cdk`, lint, `openapi:check`, `lint:routes`). GitHub Actions was billing-blocked, so CI did not run.
+- **Follow-ups:** none specific. The runner follow-ups from build 7 still apply.
+
+Diff-only runner builds with no deploy: 8 (`a2c9f8e2`, all-basic-ordered) and 9 (`54e451fd`).
+
 ### 2026-11-28 — First Production Deploy via the AWS CodeBuild Runner (`867e9fbe`): `#1570` — Green
 
 - **Scope:** Ships `#1570` (People: school-wide leave and staff attendance — 3 additive routes plus identity code). First production deploy through the in-account CodeBuild runner (`#1576`; `#1577`, `#1578`, `#1579`, `#1580`, `#1583`), run from a gated diff build and approved by the owner. GitHub Actions was billing-blocked, so `deploy-prod.yml` was not used.
