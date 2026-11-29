@@ -39,13 +39,17 @@ function harness(rows: ReturnType<typeof roster>, scope: Record<string, unknown>
   const students = new Map(rows.map((r) => [`STUDENT#${r.student.studentId}`, r.student]));
   const ddb = {
     getClient: jest.fn().mockResolvedValue({}),
-    queryGSI: jest.fn(async (_c, _i, _pk, _sk, _op, _f, _v, _n, limit: number, _fwd, startKey?: Record<string, unknown>) => {
+    queryGSI: jest.fn(async (_c, _i, _pk, _sk, _op, _f, values: Record<string, unknown>, _n, limit: number, _fwd, startKey?: Record<string, unknown>) => {
       const from = startKey ? enrollments.findIndex((e) => e.entityKey === startKey.entityKey) + 1 : 0;
       const items = enrollments.slice(from, from + limit);
       const last = items[items.length - 1];
       const more = from + limit < enrollments.length;
+      // Like DynamoDB, the filter runs on the rows Limit already picked.
+      const kept = items.filter((e) =>
+        (values[':gradeLevel'] === undefined || e.gradeLevel === values[':gradeLevel']) &&
+        (values[':status'] === undefined || e.status === values[':status']));
       return {
-        items: items.map((e) => ({ ...e })),
+        items: kept.map((e) => ({ ...e })),
         lastEvaluatedKey: more
           ? Buffer.from(JSON.stringify({ tenantId: TENANT, entityKey: last.entityKey, gsi1pk, gsi1sk: last.gsi1sk })).toString('base64')
           : undefined,
@@ -110,6 +114,29 @@ describe('EnrollmentService.listEnrollments search', () => {
     const ids = await drain(service, 'thapa', 5);
     expect(ids.every((id) => inScope.includes(id))).toBe(true);
     expect(ids).toEqual(rows.filter((r, i) => i % 3 === 0 && r.student.lastName === 'Thapa').map((r) => r.student.studentId));
+  });
+
+  it('a grade filter fills the first page even when that grade sits far down the index', async () => {
+    const rows = roster(300).map((r, i) => ({ ...r, enrollment: { ...r.enrollment, gradeLevel: i >= 250 ? '10' : '5' } }));
+    const { service } = harness(rows);
+    const page = await service.listEnrollments(SCHOOL, YEAR, ctx, 50, undefined, { gradeLevel: '10' });
+    expect(page.items.map((e) => e.studentId)).toEqual(rows.slice(250).map((r) => r.student.studentId));
+    expect(page.hasMore).toBe(false);
+  });
+
+  it('a grade filter pages through every match and stops', async () => {
+    const rows = roster(300).map((r, i) => ({ ...r, enrollment: { ...r.enrollment, gradeLevel: i % 4 === 0 ? '10' : '5' } }));
+    const { service } = harness(rows);
+    const ids: string[] = [];
+    let cursor: string | undefined;
+    for (let i = 0; i < 20; i++) {
+      const page = await service.listEnrollments(SCHOOL, YEAR, ctx, 20, cursor, { gradeLevel: '10' });
+      if (page.hasMore) expect(page.items).toHaveLength(20);
+      ids.push(...page.items.map((e) => e.studentId));
+      if (!page.hasMore) break;
+      cursor = page.lastEvaluatedKey;
+    }
+    expect(ids).toEqual(rows.filter((_, i) => i % 4 === 0).map((r) => r.student.studentId));
   });
 
   it('a tampered cursor is a 400', async () => {
