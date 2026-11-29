@@ -29,11 +29,13 @@ import {
   updateDiscountRuleSchema,
   setOpeningBalanceSchema,
   ledgerAuditQuerySchema,
+  bulkStudentFeeAssignmentSchema,
 } from '@aibrains/shared-types';
 
 // Fee Structure DTOs
 export class CreateFeeStructureDtoZ extends createZodDto(createFeeStructureSchema) {}
 export class UpdateFeeStructureDtoZ extends createZodDto(updateFeeStructureSchema) {}
+export class BulkStudentFeeAssignmentDtoZ extends createZodDto(bulkStudentFeeAssignmentSchema) {}
 
 // Invoice DTOs
 // EPIC-FB FB-3.4 — `overrideAgreement` is a service-local extension (mirror

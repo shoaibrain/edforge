@@ -20,6 +20,7 @@ import { FinanceEventsService } from './common/services/finance-events.service';
 import { S3Service } from './common/services/s3.service';
 import { AgreementsModule } from './agreements/agreements.module';
 import { FeeStructuresModule } from './fee-structures/fee-structures.module';
+import { FeeAssignmentsModule } from './fee-assignments/fee-assignments.module';
 import { StudentAccountsModule } from './student-accounts/student-accounts.module';
 import { InvoicesModule } from './invoices/invoices.module';
 import { PaymentsModule } from './payments/payments.module';
@@ -44,6 +45,7 @@ import { IdempotentInterceptor } from './common/interceptors/idempotent.intercep
     HttpClientModule,
     AgreementsModule,
     FeeStructuresModule,
+    FeeAssignmentsModule,
     StudentAccountsModule,
     InvoicesModule,
     PaymentsModule,

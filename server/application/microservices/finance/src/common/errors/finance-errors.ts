@@ -134,6 +134,12 @@ export const FinanceErrors = {
   // Fee structure errors
   FEE_STRUCTURE_NOT_FOUND: 'FEE_STRUCTURE_NOT_FOUND',
   FEE_STRUCTURE_NOT_BILLABLE: 'FEE_STRUCTURE_NOT_BILLABLE',
+  // #1589 — opt-in fee structures and student fee assignments.
+  // Assigning students to a fee that bills by grade.
+  FEE_NOT_OPT_IN: 'FEE_NOT_OPT_IN',
+  // An invoice names an opt-in fee the student is not assigned on the billing date.
+  FEE_NOT_ASSIGNED: 'FEE_NOT_ASSIGNED',
+  FEE_ASSIGNMENT_NOT_FOUND: 'FEE_ASSIGNMENT_NOT_FOUND',
   // The fee is retired or replaced, or changed since it was read, so it can't
   // take a price change or be made active again.
   FEE_STRUCTURE_NOT_CURRENT: 'FEE_STRUCTURE_NOT_CURRENT',

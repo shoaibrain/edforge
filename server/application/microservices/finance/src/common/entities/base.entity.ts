@@ -57,7 +57,9 @@ export type FinanceEntityType =
   | 'REFUND_IDEMPOTENCY'
   | 'TENANT_TIMEZONE'
   // FIN-4.1 — durable money audit trail (D-12):
-  | 'FINANCE_AUDIT';
+  | 'FINANCE_AUDIT'
+  // #1589 — which students an opt-in fee structure bills:
+  | 'FEE_ASSIGNMENT';
 
 /**
  * Entity key builders for consistent key generation
@@ -245,6 +247,17 @@ export const EntityKeyBuilder = {
    */
   agreementAuditPrefix: (schoolId: string, agreementChainId: string): string =>
     `AGREEMENT_AUDIT#${schoolId}#${agreementChainId}#`,
+
+  /**
+   * #1589 — a student's assignment to an opt-in fee. Deterministic per
+   * (fee chain, student), so assigning again is an upsert, and the fee's
+   * students are one prefix query (`feeAssignmentPrefix`).
+   */
+  feeAssignment: (schoolId: string, feeChainId: string, studentId: string): string =>
+    `FEE_ASSIGNMENT#${schoolId}#${feeChainId}#${studentId}`,
+
+  feeAssignmentPrefix: (schoolId: string, feeChainId: string): string =>
+    `FEE_ASSIGNMENT#${schoolId}#${feeChainId}#`,
 
   /**
    * Active-export sentinel (Sprint §5d MVP.5). One row per school —

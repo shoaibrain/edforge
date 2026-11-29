@@ -17,6 +17,7 @@ export const ledgerAuditSubjectTypeEnum = z.enum([
   'CREDIT_NOTE',
   'FEE_STRUCTURE',
   'DISCOUNT_RULE',
+  'FEE_ASSIGNMENT',
 ]);
 export type LedgerAuditSubjectType = z.infer<typeof ledgerAuditSubjectTypeEnum>;
 
@@ -47,6 +48,8 @@ export const ledgerAuditActionEnum = z.enum([
   'discount_rule.created',
   'discount_rule.updated',
   'discount_rule.deleted',
+  'fee_assignment.assigned',
+  'fee_assignment.ended',
 ]);
 export type LedgerAuditAction = z.infer<typeof ledgerAuditActionEnum>;
 

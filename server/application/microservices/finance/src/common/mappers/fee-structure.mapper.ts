@@ -16,6 +16,7 @@ export function feeStructureEntityToDto(entity: FeeStructureEntity): FeeStructur
     taxType: entity.taxType,
     frequency: entity.frequency,
     gradeLevels: entity.gradeLevels,
+    assignmentMode: entity.assignmentMode ?? 'grade',
     isActive: entity.isActive,
     autoApplyOnEnrollment: entity.autoApplyOnEnrollment ?? false,
     proRateOnMidTermEntry: entity.proRateOnMidTermEntry,

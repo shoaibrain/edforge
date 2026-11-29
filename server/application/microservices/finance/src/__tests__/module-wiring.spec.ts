@@ -43,6 +43,8 @@ import { AgreementResolverService } from '../agreements/agreement-resolver.servi
 import { SiblingCountResolver } from '../discount-rules/sibling-count.resolver';
 import { BillingAgreementsFlagGuard } from '../agreements/billing-agreements-flag.guard';
 import { FeeStructuresModule } from '../fee-structures/fee-structures.module';
+import { FeeAssignmentsModule } from '../fee-assignments/fee-assignments.module';
+import { FeeAssignmentResolver } from '../fee-assignments/fee-assignment.resolver';
 import { StudentAccountsModule } from '../student-accounts/student-accounts.module';
 import { StatementsService } from '../statements/statements.service';
 import { InvoicesModule } from '../invoices/invoices.module';
@@ -121,6 +123,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       // read/write the finance table.
       { module: AgreementsModule, name: 'AgreementsModule' },
       { module: FeeStructuresModule, name: 'FeeStructuresModule' },
+      { module: FeeAssignmentsModule, name: 'FeeAssignmentsModule' },
       { module: StudentAccountsModule, name: 'StudentAccountsModule' },
       { module: InvoicesModule, name: 'InvoicesModule' },
       { module: PaymentsModule, name: 'PaymentsModule' },
@@ -159,6 +162,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       // family membership over HTTP; PermissionGuard also injects it.
       { module: AgreementsModule, name: 'AgreementsModule' },
       { module: FeeStructuresModule, name: 'FeeStructuresModule' },
+      { module: FeeAssignmentsModule, name: 'FeeAssignmentsModule' },
       { module: StudentAccountsModule, name: 'StudentAccountsModule' },
       { module: InvoicesModule, name: 'InvoicesModule' },
       { module: PaymentsModule, name: 'PaymentsModule' },
@@ -226,6 +230,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       // EPIC-FB FB-2.6 — every agreements route is billing:manage-gated.
       { module: AgreementsModule, name: 'AgreementsModule' },
       { module: FeeStructuresModule, name: 'FeeStructuresModule' },
+      { module: FeeAssignmentsModule, name: 'FeeAssignmentsModule' },
       { module: StudentAccountsModule, name: 'StudentAccountsModule' },
       { module: InvoicesModule, name: 'InvoicesModule' },
       { module: PaymentsModule, name: 'PaymentsModule' },
@@ -425,6 +430,32 @@ describe('Finance module wiring — DI graph completeness', () => {
   });
 
   // ============================================================================
+  // #1589 — InvoicesService gained FeeAssignmentResolver as a fourth trailing
+  // constructor dep (which opt-in fees a student is assigned). Same rule as
+  // the blocks above; its own dep, DynamoDBClientService, is pinned per
+  // module by the first watchlist.
+  // ============================================================================
+  describe('Modules that locally provide InvoicesService also provide FeeAssignmentResolver (#1589 ctor dep)', () => {
+    const providersOfInvoicesService = [
+      { module: InvoicesModule, name: 'InvoicesModule' },
+      { module: PaymentsModule, name: 'PaymentsModule' },
+      { module: BulkOperationsModule, name: 'BulkOperationsModule' },
+    ];
+
+    it.each(providersOfInvoicesService)(
+      '$name.providers contains FeeAssignmentResolver',
+      ({ module }) => {
+        const providers = getModuleProviders(module);
+        expect(providers).toContain(FeeAssignmentResolver);
+      },
+    );
+
+    it('FeeAssignmentsModule provides the resolver its service injects', () => {
+      expect(getModuleProviders(FeeAssignmentsModule)).toContain(FeeAssignmentResolver);
+    });
+  });
+
+  // ============================================================================
   // EPIC-FB BH-1.2/1.3 — InvoicesService gained FinanceAuditService as a third
   // trailing constructor dep (queryable AGREEMENT_BYPASSED audit rows +
   // provenance overrides[]). Same bug class + rule as the FB-3.3 / FB-5.2
@@ -480,6 +511,7 @@ describe('Finance module wiring — DI graph completeness', () => {
     const providersOfPermissionGuard = [
       { module: AgreementsModule, name: 'AgreementsModule' },
       { module: FeeStructuresModule, name: 'FeeStructuresModule' },
+      { module: FeeAssignmentsModule, name: 'FeeAssignmentsModule' },
       { module: StudentAccountsModule, name: 'StudentAccountsModule' },
       { module: InvoicesModule, name: 'InvoicesModule' },
       { module: PaymentsModule, name: 'PaymentsModule' },
@@ -613,6 +645,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       // don't bind.
       { module: AgreementsModule, name: 'AgreementsModule' },
       { module: FeeStructuresModule, name: 'FeeStructuresModule' },
+      { module: FeeAssignmentsModule, name: 'FeeAssignmentsModule' },
       { module: StudentAccountsModule, name: 'StudentAccountsModule' },
       { module: InvoicesModule, name: 'InvoicesModule' },
       { module: PaymentsModule, name: 'PaymentsModule' },
