@@ -10,6 +10,18 @@ import { feeTypeEnum, feeFrequencyEnum, taxTypeEnum, currencyEnum, amountSchema,
 import { uuidSchema, isoDateSchema, dateSchema } from '../common';
 
 // ============================================================================
+// ASSIGNMENT MODE
+// ============================================================================
+
+/**
+ * `grade`: billed to every student in `gradeLevels`.
+ * `opt_in`: billed only to students with a StudentFeeAssignment covering the
+ * billing date (bus routes, hostel, meals, clubs).
+ */
+export const feeAssignmentModeEnum = z.enum(['grade', 'opt_in']);
+export type FeeAssignmentMode = z.infer<typeof feeAssignmentModeEnum>;
+
+// ============================================================================
 // DUE DATE RULE
 // ============================================================================
 
@@ -39,6 +51,7 @@ export const feeStructureResponseSchema = z.object({
   taxType: taxTypeEnum,
   frequency: feeFrequencyEnum,
   gradeLevels: z.array(z.string()),
+  assignmentMode: feeAssignmentModeEnum.optional().default('grade'),
   isActive: z.boolean(),
   autoApplyOnEnrollment: z.boolean().optional().default(false),
   proRateOnMidTermEntry: z.boolean().optional(),
@@ -72,6 +85,7 @@ export const createFeeStructureSchema = z.object({
   taxType: taxTypeEnum.default('none'),
   frequency: feeFrequencyEnum,
   gradeLevels: z.array(z.string().min(1).max(10)).default([]),
+  assignmentMode: feeAssignmentModeEnum.default('grade'),
   autoApplyOnEnrollment: z.boolean().optional().default(false),
   proRateOnMidTermEntry: z.boolean().optional().default(false),
   effectiveFrom: dateSchema,
@@ -94,6 +108,7 @@ export const updateFeeStructureSchema = z.object({
   taxType: taxTypeEnum.optional(),
   frequency: feeFrequencyEnum.optional(),
   gradeLevels: z.array(z.string().min(1).max(10)).optional(),
+  assignmentMode: feeAssignmentModeEnum.optional(),
   isActive: z.boolean().optional(),
   autoApplyOnEnrollment: z.boolean().optional(),
   proRateOnMidTermEntry: z.boolean().optional(),

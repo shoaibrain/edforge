@@ -368,8 +368,9 @@ export class FeeStructuresService {
 
     // Only fields whose value differs count. A client that sends the whole
     // form must not turn a rename into a new price version.
+    const current = { ...existing, assignmentMode: existing.assignmentMode ?? 'grade' };
     const updateFields = Object.entries(dto).filter(
-      ([key, v]) => key !== 'reason' && v !== undefined && !sameValue(v, (existing as any)[key]),
+      ([key, v]) => key !== 'reason' && v !== undefined && !sameValue(v, (current as any)[key]),
     );
     if (updateFields.length === 0) return feeStructureEntityToDto(existing);
 
@@ -727,8 +728,10 @@ export class FeeStructuresService {
       cursor = page.hasMore ? page.lastEvaluatedKey : undefined;
     } while (cursor);
 
-    // Client-side filters: grade level + enrollment type
+    // Client-side filters: grade level + enrollment type. An opt-in fee is
+    // never auto-applied: a student who is just enrolling has no assignment.
     return autoApply.filter((fs) => {
+      if (fs.assignmentMode === 'opt_in') return false;
       const gradeMatch = fs.gradeLevels.length === 0 || fs.gradeLevels.includes(gradeLevel);
       if (!gradeMatch) return false;
 

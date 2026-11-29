@@ -15,7 +15,7 @@
 import { z } from 'zod';
 import { enrollmentTypeEnum, invoiceStatusEnum } from './common';
 
-export const feeNotApplicableReasonEnum = z.enum(['grade', 'enrollment_type']);
+export const feeNotApplicableReasonEnum = z.enum(['grade', 'enrollment_type', 'not_assigned']);
 export type FeeNotApplicableReason = z.infer<typeof feeNotApplicableReasonEnum>;
 
 /** An invoice that already bills a fee, found by the generation guards. */
@@ -29,7 +29,10 @@ export type BilledInvoiceRef = z.infer<typeof billedInvoiceRefSchema>;
 
 export const billableFeeSchema = z.object({
   feeStructureId: z.string(),
-  /** Grade and enrollment type both allow it. An unknown grade or type allows it. */
+  /**
+   * Grade and enrollment type both allow it (an unknown grade or type allows
+   * it), and an opt-in fee has an assignment covering today.
+   */
   applies: z.boolean(),
   notApplicableReason: feeNotApplicableReasonEnum.optional(),
   /**
@@ -90,6 +93,7 @@ export const invoiceBlockerCodeEnum = z.enum([
   'NOT_APPLICABLE',
   'DISCOUNT_EXCEEDS_LINE',
   'FEE_PRICED_BY_AGREEMENT',
+  'FEE_NOT_ASSIGNED',
 ]);
 export type InvoiceBlockerCode = z.infer<typeof invoiceBlockerCodeEnum>;
 

@@ -20,6 +20,7 @@ import { StudentAccountsService } from '../student-accounts/student-accounts.ser
 import { FeeStructuresService } from '../fee-structures/fee-structures.service';
 import { AgreementResolverService } from '../agreements/agreement-resolver.service';
 import { SiblingCountResolver } from '../discount-rules/sibling-count.resolver';
+import { FeeAssignmentResolver } from '../fee-assignments/fee-assignment.resolver';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { PaymentSweepService } from '../common/services/payment-sweep.service';
@@ -53,6 +54,8 @@ import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.s
     // EPIC-FB FB-5.2 — ctor dep of the locally-provided InvoicesService
     // (sibling discount evaluator). Pinned by module-wiring.spec.ts.
     SiblingCountResolver,
+    // #1589 — trailing ctor dep of the locally-provided InvoicesService.
+    FeeAssignmentResolver,
     StudentAccountsService,
     FeeStructuresService,
     SequenceService,

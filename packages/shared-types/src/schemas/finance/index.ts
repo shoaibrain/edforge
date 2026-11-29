@@ -6,6 +6,7 @@
 
 export * from './common';
 export * from './fee-structure.schema';
+export * from './student-fee-assignment.schema';
 export * from './invoice.schema';
 export * from './billing-resolution.schema';
 export * from './payment.schema';

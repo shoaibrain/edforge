@@ -1,6 +1,7 @@
 /**
- * Fee applicability (grade and enrollment type) — the single rule shared by
- * bulk preview and both bulk generation paths (#477).
+ * Fee applicability (grade, enrollment type and opt-in assignment) — the
+ * single rule shared by bulk preview and both bulk generation paths (#477,
+ * #1589).
  *
  * A fee structure with an empty `gradeLevels` applies to every grade; one
  * with entries applies only to those grades. The rule already existed in
@@ -98,24 +99,43 @@ export function feeAppliesToEnrollmentType(
   return fee.enrollmentTypes!.includes(enrollmentType);
 }
 
-export type FeeNotApplicableReason = 'grade' | 'enrollment_type';
+export type FeeNotApplicableReason = 'grade' | 'enrollment_type' | 'not_assigned';
+
+/** Minimal shape needed to decide opt-in applicability (#1589). */
+export interface AssignmentScopedFee {
+  feeStructureId?: string;
+  assignmentMode?: 'grade' | 'opt_in';
+}
+
+export function isOptInFee(fee: AssignmentScopedFee): boolean {
+  return fee.assignmentMode === 'opt_in';
+}
 
 /** What the server knows about a student when deciding which fees apply. */
 export interface StudentBillingContext {
   gradeLevel?: string | null;
   enrollmentType?: FeeEnrollmentType | null;
+  /**
+   * The requested opt-in fee ids the student has an assignment for on the
+   * billing date. Unknown (undefined) bills no opt-in fee: unlike an unknown
+   * grade, an opt-in fee is billed only to students known to take it.
+   */
+  assignedFeeIds?: ReadonlySet<string>;
 }
 
 /**
  * Why `fee` does not apply to the student, or null when it does. Grade is
- * checked first, so a fee that fails both reports `grade`.
+ * checked first, then enrollment type, then the opt-in assignment.
  */
 export function feeNotApplicableReason(
-  fee: GradeScopedFee & EnrollmentScopedFee,
+  fee: GradeScopedFee & EnrollmentScopedFee & AssignmentScopedFee,
   student: StudentBillingContext,
 ): FeeNotApplicableReason | null {
   if (!feeAppliesToGrade(fee, student.gradeLevel ?? undefined)) return 'grade';
   if (!feeAppliesToEnrollmentType(fee, student.enrollmentType)) return 'enrollment_type';
+  if (isOptInFee(fee) && !(fee.feeStructureId && student.assignedFeeIds?.has(fee.feeStructureId))) {
+    return 'not_assigned';
+  }
   return null;
 }
 
@@ -123,7 +143,7 @@ export function feeNotApplicableReason(
  * Split `fees` into the ones billable to the student and the ones that are
  * not, with the reason. `applicable` preserves input order.
  */
-export function partitionFeesForStudent<T extends GradeScopedFee & EnrollmentScopedFee>(
+export function partitionFeesForStudent<T extends GradeScopedFee & EnrollmentScopedFee & AssignmentScopedFee>(
   fees: T[],
   student: StudentBillingContext,
 ): { applicable: T[]; excluded: Array<{ fee: T; reason: FeeNotApplicableReason }> } {
