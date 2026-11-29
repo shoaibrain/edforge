@@ -58,6 +58,10 @@ export interface AggExamScore {
   rawScore: number;
   /** P1.5b — per-component marks keyed by component code. */
   componentScores?: Record<string, number>;
+  /** B10 — a deleted score (`false`) counts as absent; of two rows for one paper the newest wins. */
+  isActive?: boolean;
+  updatedAt?: string;
+  version?: number;
 }
 
 export interface AggComponentScore {
@@ -147,6 +151,8 @@ export interface TermAggregationInput {
   enrollments: Map<string, AggEnrollment>;
   gradingPolicy: AggGradingPolicy;
   isTerminalExam: boolean;
+  /** B23 — whether the enrollment sits the paper; absent means every paper. */
+  isEligible?: (enrollmentId: string, examCourseId: string) => boolean;
 }
 
 export interface TermAggregationOutput {
@@ -174,31 +180,97 @@ export function deriveLetterForPercentage(
   return letterBandFor(percentage, { letterGrades: bands, roundingRule }) ?? bands[bands.length - 1];
 }
 
+/** The NG letter a policy without a terminal-fail band falls back to (B13). */
+export const DEFAULT_NG_LETTER: LetterGradeEntryDto = {
+  letter: 'NG',
+  minPercentage: 0,
+  maxPercentage: 0,
+  gpaPoints: 0,
+  isPassing: false,
+  isTerminalFail: true,
+};
+
+/**
+ * B13 — the letter an absent paper earns, independent of band order: the
+ * policy's single `isTerminalFail` band; with several, the lowest (then by letter); with
+ * none, NG at 0 GPA (never a passing or ordinary failing band).
+ */
 export function resolveNotGradedLetter(
   letterGrades: LetterGradeEntryDto[],
 ): LetterGradeEntryDto {
-  const terminal = letterGrades.find((l) => l.isTerminalFail);
-  if (terminal) return terminal;
-  const nonPassing = letterGrades.find((l) => !l.isPassing);
-  if (nonPassing) return nonPassing;
-  return letterGrades.reduce((lo, cur) =>
-    cur.minPercentage < lo.minPercentage ? cur : lo,
-  );
+  const terminal = letterGrades.filter((l) => l.isTerminalFail);
+  if (terminal.length === 0) return DEFAULT_NG_LETTER;
+  return [...terminal].sort((x, y) => x.minPercentage - y.minPercentage || x.letter.localeCompare(y.letter))[0];
 }
 
+/** Live scores by enrollment then paper; duplicates resolve to the newest row (B10). */
 function indexScoresByEnrollment(
   scores: AggExamScore[],
 ): Map<string, Map<string, AggExamScore>> {
   const out = new Map<string, Map<string, AggExamScore>>();
   for (const s of scores) {
+    if (s.isActive === false) continue;
     let inner = out.get(s.enrollmentId);
     if (!inner) {
       inner = new Map();
       out.set(s.enrollmentId, inner);
     }
-    inner.set(s.examCourseId, s);
+    const held = inner.get(s.examCourseId);
+    if (!held || isNewer(s, held)) inner.set(s.examCourseId, s);
   }
   return out;
+}
+
+function isNewer(a: AggExamScore, b: AggExamScore): boolean {
+  const byTime = (a.updatedAt ?? '').localeCompare(b.updatedAt ?? '');
+  return byTime > 0 || (byTime === 0 && (a.version ?? 0) > (b.version ?? 0));
+}
+
+export interface EligibilityCourse {
+  courseId: string;
+  gradeLevels?: string[];
+  /** compulsory | optional | school_added (shared-types `deriveCourseRequirement`); only optional needs a roster. */
+  requirement?: string;
+}
+
+export interface EligibilityEnrollment {
+  enrollmentId: string;
+  studentId: string;
+  gradeLevel?: string;
+}
+
+/**
+ * B23 / D3 — which enrollments sit each paper. A paper whose course is
+ * optional, or keeps per-course sections with members, goes to the students
+ * on those sections' rosters; any other course (compulsory or school-added,
+ * without a roster) goes to every enrollment in its `gradeLevels` (all of
+ * them when the course names none), so a school without per-course rosters
+ * never gets an empty paper. An unknown course keeps the paper for everyone.
+ */
+export function buildPaperEligibility(
+  examCourses: Array<Pick<AggExamCourse, 'examCourseId' | 'courseId'>>,
+  courses: Map<string, EligibilityCourse>,
+  rosterByCourse: Map<string, Set<string>>,
+  enrollments: Map<string, EligibilityEnrollment>,
+): (enrollmentId: string, examCourseId: string) => boolean {
+  const rules = new Map<string, (e: EligibilityEnrollment) => boolean>();
+  for (const ec of examCourses) {
+    const course = courses.get(ec.courseId);
+    if (!course) continue;
+    const roster = rosterByCourse.get(ec.courseId);
+    if (course.requirement === 'optional' || (roster && roster.size > 0)) {
+      rules.set(ec.examCourseId, (e) => !!roster?.has(e.studentId));
+    } else if (course.gradeLevels && course.gradeLevels.length > 0) {
+      const grades = new Set(course.gradeLevels);
+      rules.set(ec.examCourseId, (e) => !!e.gradeLevel && grades.has(e.gradeLevel));
+    }
+  }
+  return (enrollmentId, examCourseId) => {
+    const rule = rules.get(examCourseId);
+    if (!rule) return true;
+    const enrollment = enrollments.get(enrollmentId);
+    return !!enrollment && rule(enrollment);
+  };
 }
 
 function computeWeightedTermGpa(
@@ -358,13 +430,18 @@ export function aggregateTermResults(input: TermAggregationInput): TermAggregati
   const perEnrollment: AggregatedEnrollmentRow[] = [];
 
   for (const [enrollmentId, enrollment] of enrollments.entries()) {
+    const papers = input.isEligible
+      ? examCourses.filter((ec) => input.isEligible!(enrollmentId, ec.examCourseId))
+      : examCourses;
+    if (papers.length === 0 && examCourses.length > 0) continue;
+
     const courseScores: AggregatedCourseScore[] = [];
     let totalScore = 0;
     let totalMaxMarks = 0;
 
     const enrollmentScores = scoresByEnrollment.get(enrollmentId);
 
-    for (const ec of examCourses) {
+    for (const ec of papers) {
       const score = enrollmentScores?.get(ec.examCourseId);
       const cs = buildCourseScore(ec, score, gradingPolicy.letterGrades, ngEntry, gradingPolicy.roundingRule);
       courseScores.push(cs);
