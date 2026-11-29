@@ -18,12 +18,13 @@
  * the single-write fallback also stores `'unknown'` on enrollment-miss.
  * ResultCard becomes the system of truth for resolved studentId.
  *
- * **Missing-score semantics:** for any ExamCourse where no ExamScore
- * row exists for the enrollment, the row is included in
- * courseScores[] with letter='NG' (if policy defines NG; otherwise
- * with the first letterGradeEntry having `isPassing: false`). This
- * matches the D.1 Not-Graded sentinel pattern; downstream rendering
- * (C.4.3) can show absences without separate plumbing.
+ * **Missing-score semantics:** for any paper the enrollment sits where no
+ * live ExamScore row exists (none written, or soft-deleted), the row is
+ * included in courseScores[] with the policy's terminal-fail (NG) letter, or
+ * NG at 0 GPA when the policy has none (B13). Papers the enrollment does not
+ * sit (`isEligible`, B23) are left off the card. Mirrors the result Lambda's
+ * `server/lib/result-generation/lambda/shared/term-aggregation.ts`; keep both
+ * in sync.
  *
  * @see docs/pilot-greenlight/a4-sprint-plan.md §4 A.4.1
  */
@@ -58,6 +59,8 @@ export interface TermAggregationInput {
    * `archetypeDefaults[archetype].examPattern[length-1]` or similar.
    */
   isTerminalExam: boolean;
+  /** B23 — whether the enrollment sits the paper; absent means every paper. */
+  isEligible?: (enrollmentId: string, examCourseId: string) => boolean;
 }
 
 export interface AggregatedEnrollmentRow {
@@ -115,22 +118,27 @@ export function deriveDivision(
   return null;
 }
 
+/** The NG letter a policy without a terminal-fail band falls back to (B13). */
+export const DEFAULT_NG_LETTER: LetterGradeEntryDto = {
+  letter: 'NG',
+  minPercentage: 0,
+  maxPercentage: 0,
+  gpaPoints: 0,
+  isPassing: false,
+  isTerminalFail: true,
+};
+
 /**
- * Resolve the NG / Not-Graded letter from the policy (the entry with
- * `isTerminalFail: true` per D.1 Nepal CEHRD semantics). Falls back to
- * the lowest non-passing letter if no terminal-fail entry is defined.
+ * B13 — the letter an absent paper earns, independent of band order: the
+ * policy's single `isTerminalFail` band; with several, the lowest (then by letter); with
+ * none, NG at 0 GPA (never a passing or ordinary failing band).
  */
 export function resolveNotGradedLetter(
   letterGrades: LetterGradeEntryDto[],
 ): LetterGradeEntryDto {
-  const terminal = letterGrades.find((l) => l.isTerminalFail);
-  if (terminal) return terminal;
-  const nonPassing = letterGrades.find((l) => !l.isPassing);
-  if (nonPassing) return nonPassing;
-  // Policy defines only passing letters — return the lowest one
-  return letterGrades.reduce((lo, cur) =>
-    cur.minPercentage < lo.minPercentage ? cur : lo,
-  );
+  const terminal = letterGrades.filter((l) => l.isTerminalFail);
+  if (terminal.length === 0) return DEFAULT_NG_LETTER;
+  return [...terminal].sort((x, y) => x.minPercentage - y.minPercentage || x.letter.localeCompare(y.letter))[0];
 }
 
 /**
@@ -211,12 +219,15 @@ function indexScoresByCourseAndEnrollment(
 ): Map<string, Map<string, ExamScore>> {
   const out = new Map<string, Map<string, ExamScore>>();
   for (const s of scores) {
+    if (s.isActive === false) continue;
     let inner = out.get(s.enrollmentId);
     if (!inner) {
       inner = new Map();
       out.set(s.enrollmentId, inner);
     }
-    inner.set(s.examCourseId, s);
+    const held = inner.get(s.examCourseId);
+    const byTime = held ? (s.updatedAt ?? '').localeCompare(held.updatedAt ?? '') : 1;
+    if (!held || byTime > 0 || (byTime === 0 && (s.version ?? 0) > (held.version ?? 0))) inner.set(s.examCourseId, s);
   }
   return out;
 }
@@ -310,13 +321,18 @@ export class TermAggregationService {
     const perEnrollment: AggregatedEnrollmentRow[] = [];
 
     for (const [enrollmentId, enrollment] of enrollments.entries()) {
+      const papers = input.isEligible
+        ? examCourses.filter((ec) => input.isEligible!(enrollmentId, ec.examCourseId))
+        : examCourses;
+      if (papers.length === 0 && examCourses.length > 0) continue;
+
       const courseScores: ResultCardCourseScore[] = [];
       let totalScore = 0;
       let totalMaxMarks = 0;
 
       const enrollmentScores = scoresByEnrollment.get(enrollmentId);
 
-      for (const ec of examCourses) {
+      for (const ec of papers) {
         const score = enrollmentScores?.get(ec.examCourseId);
         const cs = buildCourseScore(ec, score, gradingPolicy.letterGrades, ngEntry);
         courseScores.push(cs);

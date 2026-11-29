@@ -154,7 +154,7 @@ export class ExamsController {
 
   @Patch(':examId/status')
   @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'exams', action: 'update' })
+  @RequirePermission({ resource: 'exams', action: 'transition' })
   async transitionStatus(
     @Param('examId') examId: string,
     @Query('schoolId') schoolId: string,

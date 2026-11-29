@@ -176,6 +176,19 @@ it('uses the numeric band for zero and reserves NG for an explicit terminal resu
   expect(resolveNotGradedLetter(terminalFirst).letter).toBe('NG');
 });
 
+/** B23 — the paper-eligibility reads (course sections) answer empty unless a test says otherwise. */
+function noRosters(): void {
+  for (const courseId of ['c-eng', 'c-math', 'c-old', 'c-opmath']) {
+    ddbMock.on(QueryCommand, { ExpressionAttributeValues: { ':sk': { S: `SECTION#${courseId}#` } } }).resolves({ Items: [] });
+  }
+}
+
+/** Runs the handler after the test's ordered mocks, so the key-matched roster stubs win (sinon picks the newest match). */
+function run(event: EventBridgeExamStatusTransitioned) {
+  noRosters();
+  return handler(event, {} as any, () => {});
+}
+
 describe('result-batch-lambda', () => {
   beforeEach(() => {
     ddbMock.reset();
@@ -183,7 +196,7 @@ describe('result-batch-lambda', () => {
 
   it('happy path: 2 enrollments × 2 courses → 2 ResultCards written', async () => {
     setupHappyPath('final');
-    const result = await handler(buildEvent(), {} as any, () => {});
+    const result = await run(buildEvent());
     expect(result).toBeDefined();
     if (!result) throw new Error('handler returned undefined');
     expect(result.cardsCreated).toBe(2);
@@ -204,8 +217,8 @@ describe('result-batch-lambda', () => {
       policyId: 'selected', isActive: true, isDefault: true, letterGrades: PABSON_LETTERS,
     }) });
 
-    expect(await handler(buildEvent(), {} as any, () => {})).toMatchObject({ cardsCreated: 2 });
-    expect(ddbMock.commandCalls(QueryCommand)).toHaveLength(3);
+    expect(await run(buildEvent())).toMatchObject({ cardsCreated: 2 });
+    expect(ddbMock.commandCalls(QueryCommand).filter((c) => !String(c.args[0].input.ExpressionAttributeValues?.[':sk']?.S).startsWith('SECTION#'))).toHaveLength(3);
   });
 
   // Convention-lock: Enrollment GSI1 keys are UPPERCASE (pre-S3.2 legacy),
@@ -214,7 +227,7 @@ describe('result-batch-lambda', () => {
   // → 0 ResultCards. This test fails loudly if the casing is changed.
   it('queries enrollments with UPPERCASE GSI1 keys (TENANT#/SCHOOL#/ENROLLMENT#)', async () => {
     setupHappyPath('final');
-    await handler(buildEvent(), {} as any, () => {});
+    await run(buildEvent());
     const enrollmentCall = ddbMock
       .commandCalls(QueryCommand)
       .map((c) => c.args[0]?.input)
@@ -228,7 +241,7 @@ describe('result-batch-lambda', () => {
 
   it('R42: studentId on ResultCard is from Enrollment, not ExamScore', async () => {
     setupHappyPath('final');
-    await handler(buildEvent(), {} as any, () => {});
+    await run(buildEvent());
     const txn = ddbMock.commandCalls(TransactWriteItemsCommand)[0]?.args[0]?.input;
     const items = (txn?.TransactItems ?? []).map((t) => t.Put?.Item);
     const studentIds = items
@@ -240,7 +253,7 @@ describe('result-batch-lambda', () => {
 
   it('isTerminal: examType=final → ResultCard.isTerminalExam = true', async () => {
     setupHappyPath('final');
-    await handler(buildEvent(), {} as any, () => {});
+    await run(buildEvent());
     const txn = ddbMock.commandCalls(TransactWriteItemsCommand)[0]?.args[0]?.input;
     const items = (txn?.TransactItems ?? []).map((t) => t.Put?.Item);
     items.forEach((item) => {
@@ -250,7 +263,7 @@ describe('result-batch-lambda', () => {
 
   it('isTerminal: examType=unit_test → ResultCard.isTerminalExam = false', async () => {
     setupHappyPath('unit_test');
-    await handler(buildEvent(), {} as any, () => {});
+    await run(buildEvent());
     const txn = ddbMock.commandCalls(TransactWriteItemsCommand)[0]?.args[0]?.input;
     const items = (txn?.TransactItems ?? []).map((t) => t.Put?.Item);
     items.forEach((item) => {
@@ -260,7 +273,7 @@ describe('result-batch-lambda', () => {
 
   it('TransactWrite includes attribute_not_exists guard for idempotency', async () => {
     setupHappyPath('final');
-    await handler(buildEvent(), {} as any, () => {});
+    await run(buildEvent());
     const txn = ddbMock.commandCalls(TransactWriteItemsCommand)[0]?.args[0]?.input;
     const items = txn?.TransactItems ?? [];
     items.forEach((t) => {
@@ -269,7 +282,7 @@ describe('result-batch-lambda', () => {
   });
 
   it('defensive: toStatus != closed → early return with 0 cards', async () => {
-    const result = await handler(buildEvent('in_progress'), {} as any, () => {});
+    const result = await run(buildEvent('in_progress'));
     expect(result).toBeDefined();
     if (!result) throw new Error('handler returned undefined');
     expect(result.cardsCreated).toBe(0);
@@ -280,7 +293,7 @@ describe('result-batch-lambda', () => {
 
   it('Exam not found → throws', async () => {
     ddbMock.on(GetItemCommand).resolves({ Item: undefined });
-    await expect(handler(buildEvent(), {} as any, () => {})).rejects.toThrow(/Exam.*not found/);
+    await expect(run(buildEvent())).rejects.toThrow(/Exam.*not found/);
   });
 
   it('Exam isActive=false → throws', async () => {
@@ -293,7 +306,7 @@ describe('result-batch-lambda', () => {
         isActive: false,
       }),
     });
-    await expect(handler(buildEvent(), {} as any, () => {})).rejects.toThrow(/inactive \(isActive=false\)/);
+    await expect(run(buildEvent())).rejects.toThrow(/inactive \(isActive=false\)/);
   });
 
   it('No default GradingPolicy → throws', async () => {
@@ -336,7 +349,7 @@ describe('result-batch-lambda', () => {
       // GradingPolicy → EMPTY
       .resolvesOnce({ Items: [] });
 
-    await expect(handler(buildEvent(), {} as any, () => {})).rejects.toThrow(
+    await expect(run(buildEvent())).rejects.toThrow(
       /No default GradingPolicy/,
     );
   });
@@ -403,7 +416,7 @@ describe('result-batch-lambda', () => {
       });
     ddbMock.on(TransactWriteItemsCommand).resolves({});
 
-    const result = await handler(buildEvent(), {} as any, () => {});
+    const result = await run(buildEvent());
     expect(result).toBeDefined();
     if (!result) throw new Error('handler returned undefined');
     // Before the hotfix, this would be 0 (everything filtered out).
@@ -468,7 +481,7 @@ describe('result-batch-lambda', () => {
       });
     ddbMock.on(TransactWriteItemsCommand).resolves({});
 
-    const result = await handler(buildEvent(), {} as any, () => {});
+    const result = await run(buildEvent());
     expect(result).toBeDefined();
     if (!result) throw new Error('handler returned undefined');
     // 1 card generated; only 1 ExamCourse used (the active one)
@@ -493,7 +506,7 @@ describe('result-batch-lambda', () => {
         }),
       );
 
-    const result = await handler(buildEvent(), {} as any, () => {});
+    const result = await run(buildEvent());
     expect(result).toBeDefined();
     if (!result) throw new Error('handler returned undefined');
     expect(result.cardsCreated).toBe(0);
@@ -576,7 +589,7 @@ describe('result-batch-lambda', () => {
       });
     ddbMock.on(TransactWriteItemsCommand).resolves({});
 
-    const result = await handler(buildEvent(), {} as any, () => {});
+    const result = await run(buildEvent());
     expect(result).toBeDefined();
     if (!result) throw new Error('handler returned undefined');
     // Only the Grade 2 enrollment generates a card.
@@ -651,7 +664,7 @@ describe('result-batch-lambda', () => {
       });
     ddbMock.on(TransactWriteItemsCommand).resolves({});
 
-    const result = await handler(buildEvent(), {} as any, () => {});
+    const result = await run(buildEvent());
     expect(result).toBeDefined();
     if (!result) throw new Error('handler returned undefined');
     expect(result.cardsCreated).toBe(2);
@@ -669,7 +682,7 @@ describe('result-batch-lambda', () => {
     // the Lambda must preserve legacy behavior (no filter) so existing close
     // events don't suddenly produce empty rosters.
     setupHappyPath('final');
-    const result = await handler(buildEvent(), {} as any, () => {});
+    const result = await run(buildEvent());
     expect(result).toBeDefined();
     if (!result) throw new Error('handler returned undefined');
     // Both enrollments from setupHappyPath fixture generate cards (no filter applied).

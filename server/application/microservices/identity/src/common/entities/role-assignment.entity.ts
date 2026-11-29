@@ -113,7 +113,11 @@ export type PermissionAction =
   | 'manage' 
   | 'approve' 
   | 'send' 
-  | 'export';
+  | 'export'
+  | 'update'
+  | 'publish'
+  | 'transition'
+  | 'enter';
 
 /**
  * The roles a row grants. `roles[]` is trusted only when it contains `role`:
@@ -248,6 +252,9 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'branding:view',
     'pdf-templates:view',  // Sprint C.1.3 — read current PDF template per (school, docType)
     'gradelevels:*',       // Phase 1 — Principal configures which grade levels the school uses
+    'exams:*',
+    'exam-scores:*',
+    'result-cards:*',
   ],
   VicePrincipal: [
     'calendar:view',
@@ -278,6 +285,9 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     // takes effect immediately.
     'billing:view,create,edit',
     'gradelevels:view,edit',  // Phase 1 — VP can adjust but not delete/manage
+    'exams:view,create,update,transition',  // D2 — no exams:delete
+    'exam-scores:enter',
+    'result-cards:view,update,publish',
   ],
   Teacher: [
     'calendar:view',
@@ -287,6 +297,8 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'courses:view',
     'scheduling:view',
     'gradelevels:view',  // Phase 1 — Teacher reads grade levels for course filters
+    'exams:view',
+    'exam-scores:enter',  // D1 — academics limits it to the teacher's own course sections
   ],
   Accountant: [
     'calendar:view',

@@ -285,9 +285,14 @@ describe('resolveNotGradedLetter', () => {
     expect(resolveNotGradedLetter(PABSON_LETTERS).letter).toBe('NG');
   });
 
-  it('falls back to first non-passing when no isTerminalFail entry', () => {
+  it('falls back to NG at 0 GPA, not an ordinary failing band, when no isTerminalFail entry (B13)', () => {
     const noNg = PABSON_LETTERS.filter((l) => !l.isTerminalFail);
-    expect(resolveNotGradedLetter(noNg).letter).toBe('E');
+    expect(resolveNotGradedLetter(noNg)).toMatchObject({ letter: 'NG', gpaPoints: 0, isPassing: false, isTerminalFail: true });
+  });
+
+  it('does not depend on band order when several bands are terminal (B13)', () => {
+    const two = [...PABSON_LETTERS, { letter: 'AB', minPercentage: 0, maxPercentage: 0, gpaPoints: 0, isPassing: false, isTerminalFail: true }];
+    expect(resolveNotGradedLetter(two).letter).toBe(resolveNotGradedLetter([...two].reverse()).letter);
   });
 });
 

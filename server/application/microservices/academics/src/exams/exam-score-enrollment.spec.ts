@@ -22,7 +22,8 @@ function make() {
     transactWrite: jest.fn().mockResolvedValue(undefined),
   };
   const events = new Proxy({}, { get: () => () => Promise.resolve() }) as any;
-  return { svc: new ExamScoresService(ddb as any, events), ddb };
+  const dataScope = { resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: 's' }) };
+  return { svc: new ExamScoresService(ddb as any, events, dataScope as any), ddb };
 }
 
 describe('exam score enrollment resolution', () => {
@@ -32,7 +33,7 @@ describe('exam score enrollment resolution', () => {
   it('reads the exam year\'s enrollments and stamps the student', async () => {
     setMode('enforce');
     const { svc, ddb } = make();
-    const out = await svc.recordScore('x', { examCourseId: 'c', enrollmentId: 'e1', rawScore: 10 }, ctx);
+    const out = await svc.recordScore('x', 's', { examCourseId: 'c', enrollmentId: 'e1', rawScore: 10 }, ctx);
     expect(out.studentId).toBe('stu-1');
     expect(ddb.queryGSI).toHaveBeenCalledWith(expect.anything(), 'GSI1', 'TENANT#t#SCHOOL#s', 'ENROLLMENT#ay#', 'begins_with',
       undefined, undefined, undefined, expect.any(Number), true, undefined);
@@ -43,7 +44,7 @@ describe('exam score enrollment resolution', () => {
     const lines: string[] = [];
     const spy = jest.spyOn(process.stdout, 'write').mockImplementation((l: any) => { lines.push(String(l)); return true; });
     const { svc, ddb } = make();
-    const out = await svc.recordScore('x', { examCourseId: 'c', enrollmentId: 'nope', rawScore: 10 }, ctx);
+    const out = await svc.recordScore('x', 's', { examCourseId: 'c', enrollmentId: 'nope', rawScore: 10 }, ctx);
     spy.mockRestore();
     expect(out.studentId).toBe('unknown');
     expect(ddb.putItem).toHaveBeenCalled();

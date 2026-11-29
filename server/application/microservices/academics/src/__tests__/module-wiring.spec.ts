@@ -63,6 +63,7 @@ import { AcademicFileStorageService } from '../common/services/academic-file-sto
 import { StudentDocumentsService } from '../students/student-documents.service';
 import { StudentDocumentsController } from '../students/student-documents.controller';
 import { ExamsModule } from '../exams/exams.module';
+import { ExamScoresService } from '../exams/exam-scores.service';
 import { ResultsModule } from '../results/results.module';
 import { CoursesModule } from '../courses/courses.module';
 import { CourseRulesService } from '../courses/course-rules.service';
@@ -642,6 +643,11 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(getModuleProviders(ExamsModule)).toContain(StandardAlignmentService);
       expect(Reflect.getMetadata('design:paramtypes', ClassworkService)).toContain(StandardAlignmentService);
       expect(Reflect.getMetadata('design:paramtypes', ExamCoursesService)).toContain(StandardAlignmentService);
+    });
+
+    it('ExamsModule provides DataScopeService and its deps for teacher-scoped score entry (B1)', () => {
+      expect(getModuleProviders(ExamsModule)).toEqual(expect.arrayContaining([DataScopeService, IdentityClientService, DynamoDBClientService]));
+      expect(Reflect.getMetadata('design:paramtypes', ExamScoresService)).toEqual([DynamoDBClientService, AcademicsEventsService, DataScopeService]);
     });
   });
 });

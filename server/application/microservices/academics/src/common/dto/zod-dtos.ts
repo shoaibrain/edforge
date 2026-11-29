@@ -109,6 +109,7 @@ import {
   repairSectionCountersSchema,
   repairGradeMismatchSchema,
   repairDuplicatesSchema,
+  repairExamScoreDuplicatesSchema,
   repairExamScoreStudentsSchema,
   updateMessagingSettingsSchema,
   sendAbsenceTextSchema,
@@ -343,6 +344,7 @@ export class RepairSectionCountersDtoZ extends createZodDto(repairSectionCounter
 export class RepairGradeMismatchDtoZ extends createZodDto(repairGradeMismatchSchema) {}
 export class RepairDuplicatesDtoZ extends createZodDto(repairDuplicatesSchema) {}
 export class RepairExamScoreStudentsDtoZ extends createZodDto(repairExamScoreStudentsSchema) {}
+export class RepairExamScoreDuplicatesDtoZ extends createZodDto(repairExamScoreDuplicatesSchema) {}
 export class UpdateMessagingSettingsDtoZ extends createZodDto(updateMessagingSettingsSchema) {}
 export class SendAbsenceTextDtoZ extends createZodDto(sendAbsenceTextSchema) {}
 export class UpdateAbsenceTemplateDtoZ extends createZodDto(updateAbsenceTemplateSchema) {}

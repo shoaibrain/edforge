@@ -8,7 +8,7 @@ import { randomUUID } from 'crypto';
 import { BatchWriteCommand, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { Logger } from '@nestjs/common';
 import { DynamoDBClientService } from '../../microservices/academics/src/common/services/dynamodb-client.service';
-import { ExamScoresService } from '../../microservices/academics/src/exams/exam-scores.service';
+import { ExamScoresService, examScoreIdFor } from '../../microservices/academics/src/exams/exam-scores.service';
 import { PromotionBatchService } from '../../microservices/academics/src/promotion/promotion-batch.service';
 import { PromotionRulesService } from '../../microservices/academics/src/promotion-rules/promotion-rules.service';
 import { BoardExamsService } from '../../microservices/academics/src/board-exams/board-exams.service';
@@ -30,6 +30,7 @@ describe('S0 discovery gaps (DynamoDB Local, ACAD-7.B09)', () => {
   const env = { TABLE_NAME: process.env.TABLE_NAME, CORE_FLAGS_JSON: process.env.CORE_FLAGS_JSON };
   const ctx = { tenantId, userId: 'op', jwtToken: 'jwt' } as any;
   const events = new Proxy({}, { get: () => () => Promise.resolve() }) as any;
+  const schoolScope = { resolveScope: async () => ({ type: 'school' }) } as any;
   let ddb: DynamoDBClientService;
 
   async function putAll(items: Record<string, unknown>[]) {
@@ -87,19 +88,19 @@ describe('S0 discovery gaps (DynamoDB Local, ACAD-7.B09)', () => {
     });
 
     it('a single score carries the enrollment\'s student, resolved from a later page; an unknown one is refused under enforce', async () => {
-      const svc = new ExamScoresService(ddb, events);
+      const svc = new ExamScoresService(ddb, events, schoolScope);
       process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadExamScoreEnrollment: 'enforce' } });
-      const score = await svc.recordScore(examId, { examCourseId: lastCourse, enrollmentId: id(599, 'eeeeeeee'), rawScore: 40 }, ctx);
+      const score = await svc.recordScore(examId, schoolId, { examCourseId: lastCourse, enrollmentId: id(599, 'eeeeeeee'), rawScore: 40 }, ctx);
       expect(score.studentId).toBe(id(599, 'aaaaaaaa'));
-      await expect(svc.recordScore(examId, { examCourseId: lastCourse, enrollmentId: randomUUID(), rawScore: 40 }, ctx))
+      await expect(svc.recordScore(examId, schoolId, { examCourseId: lastCourse, enrollmentId: randomUUID(), rawScore: 40 }, ctx))
         .rejects.toMatchObject({ response: { code: 'EXAM_SCORE_ENROLLMENT_NOT_FOUND' } });
       process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadExamScoreEnrollment: 'off' } });
-      const legacy = await svc.recordScore(examId, { examCourseId: lastCourse, enrollmentId: randomUUID(), rawScore: 40 }, ctx);
+      const legacy = await svc.recordScore(examId, schoolId, { examCourseId: lastCourse, enrollmentId: randomUUID(), rawScore: 40 }, ctx);
       expect(legacy.studentId).toBe('unknown');
     });
 
     it('bulk validates a course past the first 100, stamps each student, and a retry past 1,000 rows is recognised', async () => {
-      const svc = new ExamScoresService(ddb, events);
+      const svc = new ExamScoresService(ddb, events, schoolScope);
       const correlationId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
       const scores = [
         { examCourseId: lastCourse, enrollmentId: id(598, 'eeeeeeee'), rawScore: 50 },
@@ -115,10 +116,73 @@ describe('S0 discovery gaps (DynamoDB Local, ACAD-7.B09)', () => {
 
       const again = await svc.recordBulk(examId, schoolId, { correlationId, scores }, ctx);
       expect(again).toMatchObject({ alreadyProcessed: true, totalSkipped: 2, totalCreated: 0 });
-      await expect(svc.recordBulk(examId, schoolId, { correlationId, scores: [scores[0], { ...scores[1], enrollmentId: id(596, 'eeeeeeee') }] }, ctx))
-        .rejects.toMatchObject({ response: { errorCode: 'BULK_PARTIAL_RETRY_NOT_SUPPORTED' } });
+      // B10 — a partly matching retry upserts: the existing pair is updated, the new one created, nothing duplicated.
+      const partial = await svc.recordBulk(examId, schoolId, { correlationId, scores: [scores[0], { ...scores[1], enrollmentId: id(596, 'eeeeeeee') }] }, ctx);
+      expect(partial).toMatchObject({ totalCreated: 1, totalUpdated: 1, totalFailed: 0 });
       await expect(svc.recordBulk(examId, schoolId, { correlationId: randomUUID(), scores: [{ ...scores[0], examCourseId: randomUUID() }] }, ctx))
         .rejects.toMatchObject({ response: { errorCode: 'EXAM_COURSE_NOT_FOUND' } });
+    });
+  });
+
+  describe('exam score upsert, key-condition read and delete (#1581 B27 / B10)', () => {
+    const examId = randomUUID();
+    const paperA = id(0, 'dddddddd');
+    const paperB = id(1, 'dddddddd');
+    const scoreKey = (examCourseId: string, enrollmentId: string) => `exam-score#${examId}#${examCourseId}#${enrollmentId}`;
+    beforeAll(async () => {
+      await client.send(new PutCommand({ TableName: table, Item: {
+        tenantId, entityKey: EntityKeyBuilder.exam(schoolId, examId), entityType: 'EXAM', examId, schoolId,
+        status: 'in_progress', academicYearId: yearId, termId: randomUUID(), isActive: true,
+      } }));
+      for (const [n, examCourseId] of [paperA, paperB].entries()) {
+        await client.send(new PutCommand({ TableName: table, Item: {
+          tenantId, entityKey: EntityKeyBuilder.examCourse(examId, examCourseId), entityType: 'EXAM_COURSE',
+          examCourseId, examId, schoolId, maxMarks: 100, courseId: randomUUID(),
+          gsi2pk: `exam#${examId}`, gsi2sk: `course#P${n}`,
+        } }));
+      }
+      // 300 rows on paper A that sort before paper B's (the B27 case: paper B came back empty after the limit).
+      await putAll(Array.from({ length: 300 }, (_, n) => ({
+        tenantId, entityKey: `EXAM_SCORE#${examId}#${id(n, '33333333')}`, entityType: 'EXAM_SCORE', examId, schoolId,
+        examCourseId: paperA, enrollmentId: id(n, '44444444'), rawScore: 1, status: 'entered', version: 1, updatedAt: '2026-01-01T00:00:00.000Z',
+        gsi1pk: `tenant#${tenantId}#school#${schoolId}`, gsi1sk: scoreKey(paperA, id(n, '44444444')),
+      })));
+      // A legacy duplicate pair on paper B written before the upsert.
+      for (const [n, updatedAt] of ['2026-01-01T00:00:00.000Z', '2026-02-01T00:00:00.000Z'].entries()) {
+        await client.send(new PutCommand({ TableName: table, Item: {
+          tenantId, entityKey: `EXAM_SCORE#${examId}#${id(n, '55555555')}`, entityType: 'EXAM_SCORE', examScoreId: id(n, '55555555'), examId, schoolId,
+          examCourseId: paperB, enrollmentId: id(599, 'eeeeeeee'), studentId: id(599, 'aaaaaaaa'), rawScore: 10 + n, status: 'entered', version: 1, updatedAt,
+          gsi1pk: `tenant#${tenantId}#school#${schoolId}`, gsi1sk: scoreKey(paperB, id(599, 'eeeeeeee')),
+        } }));
+      }
+    });
+
+    it('a paper behind 300 other rows reads back in full on the first page', async () => {
+      const svc = new ExamScoresService(ddb, events, schoolScope);
+      const page = await svc.listScoresInSchool(examId, schoolId, ctx, { examCourseId: paperB }, 10);
+      expect(page.items).toHaveLength(2);
+    });
+
+    it('a write to a pair updates the newest row instead of adding one, and twice changes nothing more', async () => {
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadExamScoreEnrollment: 'off' } });
+      const svc = new ExamScoresService(ddb, events, schoolScope);
+      const first = await svc.recordScore(examId, schoolId, { examCourseId: paperB, enrollmentId: id(599, 'eeeeeeee'), rawScore: 77 }, ctx);
+      expect(first.examScoreId).toBe(id(1, '55555555'));
+      await svc.recordScore(examId, schoolId, { examCourseId: paperB, enrollmentId: id(599, 'eeeeeeee'), rawScore: 77 }, ctx);
+      const page = await svc.listScoresInSchool(examId, schoolId, ctx, { examCourseId: paperB }, 10);
+      expect(page.items).toHaveLength(2);
+      expect(page.items.find((i) => i.examScoreId === id(1, '55555555'))?.rawScore).toBe(77);
+    });
+
+    it('a new pair takes the deterministic id; DELETE hides it, and a later write revives the same row', async () => {
+      const svc = new ExamScoresService(ddb, events, schoolScope);
+      const enrollmentId = id(598, 'eeeeeeee');
+      const created = await svc.recordScore(examId, schoolId, { examCourseId: paperB, enrollmentId, rawScore: 30 }, ctx);
+      expect(created.examScoreId).toBe(examScoreIdFor(examId, paperB, enrollmentId));
+      await svc.deleteScore(examId, created.examScoreId, schoolId, ctx);
+      expect((await svc.listScoresInSchool(examId, schoolId, ctx, { examCourseId: paperB, enrollmentId }, 10)).items).toHaveLength(0);
+      const revived = await svc.recordScore(examId, schoolId, { examCourseId: paperB, enrollmentId, rawScore: 31 }, ctx);
+      expect(revived).toMatchObject({ examScoreId: created.examScoreId, rawScore: 31 });
     });
   });
 

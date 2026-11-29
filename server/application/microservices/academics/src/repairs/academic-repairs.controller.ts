@@ -4,6 +4,7 @@ import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import {
   repairDuplicatesSchema,
+  repairExamScoreDuplicatesSchema,
   repairExamScoreStudentsSchema,
   repairGradeMismatchSchema,
   repairSectionCountersSchema,
@@ -13,6 +14,7 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { StrictBody } from '../common/dto/strict-body';
 import {
   RepairDuplicatesDtoZ,
+  RepairExamScoreDuplicatesDtoZ,
   RepairExamScoreStudentsDtoZ,
   RepairGradeMismatchDtoZ,
   RepairSectionCountersDtoZ,
@@ -71,6 +73,17 @@ export class AcademicRepairsController {
   examScoreStudents(@Body() dto: RepairExamScoreStudentsDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<AcademicRepairResultDto> {
     this.logger.log(`POST /academics/repairs/exam-score-students — apply=${dto.apply === true}`);
     return this.repairs.examScoreStudents(dto, contextOf(tenant, req));
+  }
+
+  /** POST /academics/repairs/exam-score-duplicates */
+  @Post('exam-score-duplicates')
+  @HttpCode(200)
+  @UseGuards(PermissionGuard, TenantAdminOnlyGuard)
+  @RequirePermission({ resource: 'students', action: 'edit' })
+  @StrictBody(repairExamScoreDuplicatesSchema, 'repairs.examScoreDuplicates')
+  examScoreDuplicates(@Body() dto: RepairExamScoreDuplicatesDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<AcademicRepairResultDto> {
+    this.logger.log(`POST /academics/repairs/exam-score-duplicates — apply=${dto.apply === true}`);
+    return this.repairs.examScoreDuplicates(dto, contextOf(tenant, req));
   }
 }
 

@@ -3,8 +3,12 @@
  * one already backing a staff record (by its back link or a legacy STAFF
  * row), is 400 and nothing is written; a valid one is linked both ways in
  * one write.
+ *
+ * #1592 P1 — the primary STAFF_ASSIGNMENT and its marker commit in the same
+ * TransactWriteItems as the Staff row; a failed write is an error, never a
+ * 201 with an empty Assignments tab.
  */
-import { BadRequestException, Logger } from '@nestjs/common';
+import { BadRequestException, ConflictException, Logger } from '@nestjs/common';
 import { StaffService } from './staff.service';
 
 const T = 'tenant-1';
@@ -28,7 +32,18 @@ function build(opts: { user?: Record<string, unknown> | null; legacyStaff?: Reco
       if (opts.linkFails) throw Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException' });
     }),
   };
-  const assignments = { createAssignment: jest.fn().mockResolvedValue(undefined) };
+  const assignmentRow = { entityKey: 'STAFF#s#ASSIGN#a1', entityType: 'STAFF_ASSIGNMENT', id: 'a1', schoolId: '33333333-3333-4333-8333-333333333333', role: 'teacher', isPrimary: true, assignmentStatus: 'active', beginDate: '2026-04-01', createdAt: 'now' };
+  const assignments = {
+    createAssignment: jest.fn().mockResolvedValue(undefined),
+    primaryAssignmentWrites: jest.fn(async () => ({
+      assignment: assignmentRow,
+      items: [
+        { Put: { TableName: 'edforge-identity-basic', Item: assignmentRow, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        { Put: { TableName: 'edforge-identity-basic', Item: { entityKey: 'STAFF#s#PRIMARY_ASSIGNMENT', assignmentId: 'a1' }, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+      ],
+    })),
+    announceCreated: jest.fn(),
+  };
   const roleSync = { syncRoleAssignment: jest.fn().mockResolvedValue(undefined) };
   const events = { publishEvent: jest.fn().mockResolvedValue(undefined) };
   const analytics = { emitUserCreated: jest.fn() };
@@ -52,18 +67,25 @@ describe('createStaff validates userId (CORE-7.B03)', () => {
     expect(ddb.putItem).not.toHaveBeenCalled();
     expect(ddb.transactWrite).not.toHaveBeenCalled();
     expect(assignments.createAssignment).not.toHaveBeenCalled();
+    expect(assignments.announceCreated).not.toHaveBeenCalled();
   });
 
-  it('a valid user: the staff row and the user\'s back link are written together, then the role is synced', async () => {
-    const { svc, ddb, roleSync } = build();
+  it('a valid user: the staff row, the user\'s back link and the primary assignment are written together, then the role is synced', async () => {
+    const { svc, ddb, roleSync, assignments } = build();
     const staff = await svc.createStaff(dto(), ctx);
-    const [, [put, update]] = ddb.transactWrite.mock.calls[0] as unknown as [unknown, Array<Record<string, any>>];
+    expect(ddb.transactWrite).toHaveBeenCalledTimes(1);
+    const [, [put, update, assignment, marker]] = ddb.transactWrite.mock.calls[0] as unknown as [unknown, Array<Record<string, any>>];
     expect(put.Put.Item).toMatchObject({ entityType: 'STAFF', userId: U, staffUniqueId: 'EMP-7' });
+    expect(put.Put.Item.schoolAssignments).toEqual([expect.objectContaining({ schoolId: '33333333-3333-4333-8333-333333333333', isPrimary: true })]);
     expect(put.Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
     expect(update.Update.Key).toEqual({ tenantId: T, entityKey: `USER#${U}` });
     expect(update.Update.ExpressionAttributeValues[':staffId']).toBe(staff.staffId);
     expect(update.Update.ConditionExpression).toBe('attribute_exists(entityKey) AND (attribute_not_exists(staffId) OR staffId = :staffId)');
+    expect(assignment.Put.Item).toMatchObject({ entityType: 'STAFF_ASSIGNMENT', isPrimary: true });
+    expect(marker.Put.Item).toMatchObject({ assignmentId: 'a1' });
     expect(ddb.putItem).not.toHaveBeenCalled();
+    expect(assignments.createAssignment).not.toHaveBeenCalled();
+    expect(assignments.announceCreated).toHaveBeenCalledTimes(1);
     expect(roleSync.syncRoleAssignment).toHaveBeenCalledWith(U, expect.any(String), 'teacher', ctx, staff.staffId);
   });
 
@@ -73,11 +95,27 @@ describe('createStaff validates userId (CORE-7.B03)', () => {
     expect(err.getResponse()).toMatchObject({ code: 'USER_ALREADY_LINKED' });
   });
 
-  it('without a userId, a plain put as before', async () => {
-    const { svc, ddb } = build();
+  it('without a userId, the staff row and its primary assignment commit in one transaction', async () => {
+    const { svc, ddb, assignments } = build();
     await svc.createStaff(dto({ userId: undefined }), ctx);
-    expect(ddb.putItem).toHaveBeenCalledTimes(1);
-    expect(ddb.transactWrite).not.toHaveBeenCalled();
-    expect(ddb.getItem).not.toHaveBeenCalled();
+    expect(ddb.putItem).not.toHaveBeenCalled();
+    expect(ddb.transactWrite).toHaveBeenCalledTimes(1);
+    const [, items] = ddb.transactWrite.mock.calls[0] as unknown as [unknown, Array<Record<string, any>>];
+    expect(items.map((i) => i.Put?.Item?.entityType ?? i.Put?.Item?.entityKey)).toEqual(['STAFF', 'STAFF_ASSIGNMENT', 'STAFF#s#PRIMARY_ASSIGNMENT']);
+    expect(assignments.announceCreated).toHaveBeenCalledTimes(1);
+  });
+
+  it('#1592 — a write that fails leaves no 201: the request rejects and StaffAssigned is not announced', async () => {
+    const { svc, ddb, assignments } = build();
+    ddb.transactWrite.mockRejectedValueOnce(Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' }));
+    await expect(svc.createStaff(dto({ userId: undefined }), ctx)).rejects.toThrow('throttled');
+    expect(assignments.announceCreated).not.toHaveBeenCalled();
+  });
+
+  it('#1592 — a cancelled transaction without a user link is a 409, not a silent partial write', async () => {
+    const { svc } = build({ linkFails: true });
+    const err = await svc.createStaff(dto({ userId: undefined }), ctx).catch((e) => e);
+    expect(err).toBeInstanceOf(ConflictException);
+    expect(err.getResponse()).toMatchObject({ code: 'STAFF_CREATE_CONFLICT' });
   });
 });

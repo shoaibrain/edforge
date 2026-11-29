@@ -43,6 +43,7 @@ describe('service functions errors alarm (D6)', () => {
     t.hasResourceProperties('AWS::CloudWatch::Alarm', Match.objectLike({
       AlarmName: 'edforge-service-functions-errors-basic',
       AlarmActions: [TOPIC],
+      OKActions: [TOPIC],
       Metrics: Match.arrayWith([
         Match.objectLike({ Expression: 'FILL(identity, 0) + FILL(academics, 0) + FILL(finance, 0) + FILL(api5xx, 0)' }),
         Match.objectLike({
@@ -54,6 +55,20 @@ describe('service functions errors alarm (D6)', () => {
         }),
       ]),
     }));
+  });
+
+  it('deploys without actions when the operator topic is unset', () => {
+    delete process.env.CDK_PARAM_OPERATOR_TOPIC_ARN;
+    const s = stack();
+    new FunctionsErrorsAlarm(s, 'A', {
+      alarmName: 'edforge-service-functions-errors-basic',
+      description: 'd',
+      functions: { identity: fn(s, 'Id') },
+      metrics: { api5xx: api5xx() },
+    });
+    const alarm = Object.values(Template.fromStack(s).findResources('AWS::CloudWatch::Alarm'))[0] as { Properties: Record<string, unknown> };
+    expect(alarm.Properties.AlarmActions).toBeUndefined();
+    expect(alarm.Properties.OKActions).toBeUndefined();
   });
 
   it('refuses more metrics than one alarm can read', () => {
