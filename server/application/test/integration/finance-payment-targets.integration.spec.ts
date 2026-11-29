@@ -245,12 +245,12 @@ describe('payment targets: every payment shape, every surface', () => {
     }));
     const byReceipt = async (label: string) => (await payments.getWithOwnershipTargets(SCHOOL, pay[label], ctx)).payment.receiptNumber!;
     const want: Record<string, [string, string]> = {
-      openingOnly: ['Sunita Rai', 'Previous balance'],
-      mixed: ['Bikash Thapa', 'INV-2083-0101 + Previous balance'],
+      openingOnly: ['Sunita Rai', 'Previous dues'],
+      mixed: ['Bikash Thapa', 'INV-2083-0101 + Previous dues'],
       family: ['Asha Gurung, Anil Gurung', '2 invoices'],
-      siblingsOpening: ['Asha Gurung, Anil Gurung', '2 previous balances'],
+      siblingsOpening: ['Asha Gurung, Anil Gurung', 'previous dues of 2 students'],
       plain: ['Ramesh Shrestha', 'INV-2083-0104'],
-      voidedOpening: ['Sunita Rai', 'Previous balance'],
+      voidedOpening: ['Sunita Rai', 'Previous dues'],
       refunded: ['Ramesh Shrestha', 'INV-2083-0104'],
     };
     expect(rows).toHaveLength(Object.keys(want).length);
@@ -261,18 +261,18 @@ describe('payment targets: every payment shape, every surface', () => {
 
   it('receipt JSON and PDF name the same students and invoice as the list, for every completed shape', async () => {
     const want: Record<string, { studentName: string; invoiceNumber: string; lines: string[] }> = {
-      openingOnly: { studentName: 'Sunita Rai', invoiceNumber: 'Previous balance', lines: ['Previous balance — Sunita Rai'] },
+      openingOnly: { studentName: 'Sunita Rai', invoiceNumber: 'Previous dues', lines: ['Previous dues — Sunita Rai'] },
       mixed: {
         studentName: 'Bikash Thapa', invoiceNumber: 'INV-2083-0101',
-        lines: ['Invoice INV-2083-0101 — Bikash Thapa', 'Previous balance — Bikash Thapa'],
+        lines: ['Invoice INV-2083-0101 — Bikash Thapa', 'Previous dues — Bikash Thapa'],
       },
       family: {
         studentName: 'Asha Gurung, Anil Gurung', invoiceNumber: '2 invoices',
         lines: ['Invoice INV-2083-0102 — Asha Gurung', 'Invoice INV-2083-0103 — Anil Gurung'],
       },
       siblingsOpening: {
-        studentName: 'Asha Gurung, Anil Gurung', invoiceNumber: 'Previous balance',
-        lines: ['Previous balance — Asha Gurung', 'Previous balance — Anil Gurung'],
+        studentName: 'Asha Gurung, Anil Gurung', invoiceNumber: 'Previous dues',
+        lines: ['Previous dues — Asha Gurung', 'Previous dues — Anil Gurung'],
       },
       plain: { studentName: 'Ramesh Shrestha', invoiceNumber: 'INV-2083-0104', lines: ['Tuition'] },
     };
