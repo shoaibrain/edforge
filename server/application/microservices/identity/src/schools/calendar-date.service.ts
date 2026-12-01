@@ -13,6 +13,7 @@ import {
   BadRequestException,
   forwardRef,
 } from '@nestjs/common';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AuditedWriteService } from '../common/services/audited-write.service';
 import { queryEveryPage } from '../common/services/query-pages';
@@ -22,8 +23,17 @@ import {
   createCalendarDateEntity,
   generateCalendarDatesForRange,
   calculateCalendarSummary,
+  isWeekend as isWeekendDate,
 } from '../common/entities/calendar-date.entity';
-import { RequestContext, PaginatedResult } from '../common/entities/base.entity';
+import { EntityKeyBuilder, RequestContext, PaginatedResult } from '../common/entities/base.entity';
+import { effectiveSchoolRoles, type RoleAssignment } from '../common/entities/role-assignment.entity';
+import type { DayOfWeek } from '../common/entities/bell-schedule.entity';
+import { resolveSchoolDayNames } from '../common/utils/school-week';
+import {
+  filterCalendarEventsForFamily,
+  resolveFamilyViewerScope,
+  type FamilyViewerScope,
+} from '../common/utils/calendar-audience';
 import { AcademicYearsService } from '../academic-years/academic-years.service';
 import { AcademicSessionService } from './academic-session.service';
 import { CalendarService } from './calendar.service';
@@ -36,7 +46,11 @@ import type {
   BulkUpdateCalendarDatesDto,
   CalendarSummaryDto,
 } from '@aibrains/shared-types';
-import { normalizeGenerateCalendarDtoToAd } from '@aibrains/shared-types';
+import {
+  normalizeGenerateCalendarDtoToAd,
+  bsToGregorian,
+  getBsMonthDays,
+} from '@aibrains/shared-types';
 
 // `partitionRowsBySource` was originally defined inline here for C3.8 merge
 // mode. It moved to `../common/utils/calendar-date-partition.ts` in C4-followup
@@ -46,6 +60,9 @@ import { normalizeGenerateCalendarDtoToAd } from '@aibrains/shared-types';
 // path) keeps working without churn.
 import { partitionRowsBySource } from '../common/utils/calendar-date-partition';
 export { partitionRowsBySource };
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const BS_MONTH_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
 
 /** Response from calendar generation including warnings for data integrity issues */
 export interface GenerateCalendarResult {
@@ -60,6 +77,17 @@ export interface GenerateCalendarResult {
     sessionName: string;
     instructionalDays: number;
   }>;
+}
+
+/** Per-school report emitted by CF-02 weekend backfill. */
+export interface WeekendBackfillReport {
+  schoolId: string;
+  academicYearId: string;
+  schoolDays: DayOfWeek[];
+  dryRun: boolean;
+  scanned: number;
+  corrected: number;
+  correctedDates: string[];
 }
 
 @Injectable()
@@ -95,6 +123,13 @@ export class CalendarDateService {
     // Validate academic year exists
     await this.academicYearsService.getAcademicYear(schoolId, academicYearId, context);
 
+    const resolvedIsWeekend = createDto.isWeekend !== undefined
+      ? createDto.isWeekend
+      : isWeekendDate(
+          createDto.date,
+          await resolveSchoolDayNames(this.dynamoDBClient, client, context.tenantId, schoolId),
+        );
+
     const calendarDate = createCalendarDateEntity(context.tenantId, schoolId, {
       date: createDto.date,
       academicYearId,
@@ -102,7 +137,7 @@ export class CalendarDateService {
       calendarEvents: createDto.calendarEvents,
       isInstructionalDay: createDto.isInstructionalDay,
       isHoliday: createDto.isHoliday ?? false,
-      isWeekend: createDto.isWeekend ?? false,
+      isWeekend: resolvedIsWeekend,
       dayOfWeek: this.getDayOfWeekFromDate(createDto.date),
       bellScheduleId: createDto.bellScheduleId,
       bellScheduleName: createDto.bellScheduleName,
@@ -117,6 +152,21 @@ export class CalendarDateService {
     });
 
     await this.dynamoDBClient.putItem(client, calendarDate);
+
+    await this.auditedWrite.emit(context, {
+      schoolId,
+      targetEntity: 'CALENDAR_DATE',
+      targetEntityId: `${schoolId}::${createDto.date}`,
+      action: 'create',
+      changes: [
+        { field: 'date', oldValue: null, newValue: createDto.date },
+        { field: 'academicYearId', oldValue: null, newValue: academicYearId },
+        { field: 'isInstructionalDay', oldValue: null, newValue: calendarDate.isInstructionalDay },
+        { field: 'isHoliday', oldValue: null, newValue: calendarDate.isHoliday },
+        { field: 'isWeekend', oldValue: null, newValue: calendarDate.isWeekend },
+        { field: 'eventCount', oldValue: null, newValue: calendarDate.calendarEvents.length },
+      ],
+    });
 
     this.logger.log(`Calendar date created: ${createDto.date} for school ${schoolId}`);
 
@@ -142,72 +192,77 @@ export class CalendarDateService {
       throw new NotFoundException(`Calendar date not found: ${date}`);
     }
 
-    return this.toCalendarDateResponse(calendarDate);
+    const familyScope = await this.getFamilyViewerScope(client, schoolId, context);
+    return this.toCalendarDateResponse(calendarDate, familyScope);
   }
 
   /**
    * List calendar dates with filtering.
    *
-   * Sprint S3.1 — closes F-V2-CALENDAR-PAGINATION.
-   *
-   * When `academicYearId` filter is provided (the common case for the
-   * wizard month-grid + FullCalendar view), we query GSI1
-   * (gsi1pk=ACADYEAR#{ayId}) directly instead of scanning the school's
-   * full DATE prefix. GSI1 is precisely-scoped to one AY, so:
-   *   - No 400-row cap to worry about
-   *   - No in-memory filter pass for academicYearId
-   *   - Multi-AY schools see ALL of their target AY's rows
-   *
-   * GSI1 supports the date-range narrowing too via `gsi1sk` =
-   * CALDATE#{date}; we use `between` here so a startDate/endDate filter
-   * pushes the date narrowing down to DDB.
-   *
-   * When `academicYearId` is NOT provided, fall back to the legacy
-   * school-prefix scan — but with cursor-pagination so the operator can
-   * page through ALL rows instead of being truncated at 400. The cursor
-   * is opaque to the caller (DDB ExclusiveStartKey base64-encoded).
+   * CF-05: accepts `bsMonth=YYYY-MM` or AD `from`/`to` (or `startDate`/`endDate`),
+   * validates `limit` (1..400) and `cursor`, and returns an opaque next cursor.
+   * BE-PERM-0: filters events by audience when caller holds only Parent/Student roles.
    */
   async listCalendarDates(
     schoolId: string,
     params: Partial<CalendarDateFilterDto>,
     context: RequestContext
   ): Promise<PaginatedResult<CalendarDateResponseDto>> {
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const { effectiveStart, effectiveEnd } = this.resolveDateRange(params);
+
     const limit = params.limit ?? 100;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 400) {
+      throw new BadRequestException({
+        code: 'INVALID_LIMIT',
+        errorCode: 'INVALID_LIMIT',
+        message: '`limit` must be an integer between 1 and 400.',
+      });
+    }
+
+    let afterDate: string | undefined;
+    if (params.cursor) {
+      try {
+        const decoded = JSON.parse(Buffer.from(params.cursor, 'base64').toString('utf8'));
+        if (typeof decoded?.afterDate !== 'string' || !ISO_DATE_RE.test(decoded.afterDate)) {
+          throw new Error('bad cursor');
+        }
+        afterDate = decoded.afterDate;
+      } catch {
+        throw new BadRequestException({
+          code: 'INVALID_CURSOR',
+          errorCode: 'INVALID_CURSOR',
+          message: 'Invalid pagination cursor.',
+        });
+      }
+    }
+
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const familyScope = await this.getFamilyViewerScope(client, schoolId, context);
 
     let items: CalendarDate[];
 
     if (params.academicYearId) {
       // ───── Fast path — GSI1 lookup scoped to the AY ─────
       const ayPk = `ACADYEAR#${params.academicYearId}`;
-      // Build the sk range for date narrowing. If startDate and/or
-      // endDate are present, push the filter to DDB via gsi1sk range.
-      // The DDB GSI uses `between` via two ExpressionAttributeValues
-      // — we approximate with begins_with when no range, or use
-      // attribute filtering for the range (slightly less efficient than
-      // a native between but works with the existing queryGSI surface).
       const filterParts: string[] = [];
       const filterValues: Record<string, any> = {};
 
-      if (params.startDate) {
+      if (effectiveStart) {
         filterParts.push('#dt >= :startDate');
-        filterValues[':startDate'] = params.startDate;
+        filterValues[':startDate'] = effectiveStart;
       }
-      if (params.endDate) {
+      if (effectiveEnd) {
         filterParts.push('#dt <= :endDate');
-        filterValues[':endDate'] = params.endDate;
+        filterValues[':endDate'] = effectiveEnd;
       }
 
       const filterExpr = filterParts.length > 0 ? filterParts.join(' AND ') : undefined;
       const filterNames = filterParts.length > 0 ? { '#dt': 'date' } : undefined;
 
-      // Page through ALL results — GSI1 is AY-scoped so volume is bounded
-      // to one AY's calendar (~365 rows). One paged query is enough in
-      // practice but we loop for safety against future high-volume cases.
       const collected: CalendarDate[] = [];
-      let cursor: any | undefined = undefined;
+      let ddbCursor: any | undefined = undefined;
       const PAGE_SIZE = 400;
-      const MAX_PAGES = 5; // safety cap: 2000 rows = ~5.5 AYs worth
+      const MAX_PAGES = 5;
 
       for (let i = 0; i < MAX_PAGES; i++) {
         const result = await this.dynamoDBClient.queryGSI<CalendarDate>(
@@ -220,24 +275,36 @@ export class CalendarDateService {
           filterValues,
           filterNames,
           PAGE_SIZE,
-          cursor,
+          ddbCursor,
         );
         collected.push(...result.items);
         if (!result.hasMore || !result.lastEvaluatedKey) break;
         try {
-          cursor = JSON.parse(Buffer.from(result.lastEvaluatedKey, 'base64').toString());
+          ddbCursor = JSON.parse(Buffer.from(result.lastEvaluatedKey, 'base64').toString());
         } catch {
           break;
         }
       }
       items = collected;
     } else {
-      // ───── Fallback — full school-prefix scan ─────
-      // (Pre-S3.1 behavior, but with the 400-row hardcode replaced by
-      // bounded pagination so callers without academicYearId can still
-      // browse beyond 400 rows for very-old schools.)
+      // ───── School-prefix query with date range filter pushed down ─────
+      const filterParts: string[] = ['entityType = :entityType'];
+      const filterValues: Record<string, any> = { ':entityType': 'CALENDARDATE' };
+      let filterNames: Record<string, string> | undefined;
+
+      if (effectiveStart) {
+        filterParts.push('#dt >= :startDate');
+        filterValues[':startDate'] = effectiveStart;
+        filterNames = { '#dt': 'date' };
+      }
+      if (effectiveEnd) {
+        filterParts.push('#dt <= :endDate');
+        filterValues[':endDate'] = effectiveEnd;
+        filterNames = { '#dt': 'date' };
+      }
+
       const collected: CalendarDate[] = [];
-      let cursor: Record<string, any> | undefined = undefined;
+      let ddbCursor: Record<string, any> | undefined = undefined;
       const PAGE_SIZE = 400;
       const MAX_PAGES = 5;
 
@@ -246,16 +313,16 @@ export class CalendarDateService {
           client,
           context.tenantId,
           CalendarDateKeyBuilder.calendarDatesPrefix(schoolId),
-          'entityType = :entityType',
-          { ':entityType': 'CALENDARDATE' },
-          undefined, // expressionAttributeNames — none
+          filterParts.join(' AND '),
+          filterValues,
+          filterNames,
           PAGE_SIZE,
-          cursor,
+          ddbCursor,
         );
         collected.push(...result.items);
         if (!result.hasMore || !result.lastEvaluatedKey) break;
         try {
-          cursor = JSON.parse(Buffer.from(result.lastEvaluatedKey, 'base64').toString());
+          ddbCursor = JSON.parse(Buffer.from(result.lastEvaluatedKey, 'base64').toString());
         } catch {
           break;
         }
@@ -263,23 +330,21 @@ export class CalendarDateService {
       items = collected;
     }
 
-    // In-memory filters (eventType, isInstructionalDay, isHoliday,
-    // month). These can't be cheaply pushed to DDB given the row shape
-    // (eventType lives inside a list of events, not as a top-level
-    // attribute). Acceptable because items here is already AY-scoped
-    // (typically <400 rows), so the filter is O(small N).
     let filtered = items;
 
-    if (params.startDate) {
-      filtered = filtered.filter(d => d.date >= params.startDate!);
+    if (effectiveStart) {
+      filtered = filtered.filter(d => d.date >= effectiveStart);
     }
-    if (params.endDate) {
-      filtered = filtered.filter(d => d.date <= params.endDate!);
+    if (effectiveEnd) {
+      filtered = filtered.filter(d => d.date <= effectiveEnd);
     }
     if (params.eventType) {
-      filtered = filtered.filter(d =>
-        d.calendarEvents.some(e => e.eventType === params.eventType)
-      );
+      filtered = filtered.filter(d => {
+        const visibleEvents = familyScope
+          ? filterCalendarEventsForFamily(d.calendarEvents, familyScope)
+          : d.calendarEvents;
+        return visibleEvents.some(e => e.eventType === params.eventType);
+      });
     }
     if (params.isInstructionalDay !== undefined) {
       filtered = filtered.filter(d => d.isInstructionalDay === params.isInstructionalDay);
@@ -287,23 +352,23 @@ export class CalendarDateService {
     if (params.isHoliday !== undefined) {
       filtered = filtered.filter(d => d.isHoliday === params.isHoliday);
     }
-    if (params.month) {
-      filtered = filtered.filter(d => {
-        const month = parseInt(d.date.split('-')[1], 10);
-        return month === params.month;
-      });
-    }
 
-    // Sort by date (GSI1SK already sorts by date, but the fallback path
-    // doesn't, and in-memory filters may have reshuffled).
     filtered.sort((a, b) => a.date.localeCompare(b.date));
 
-    // Final caller-side pagination on the filtered set.
+    if (afterDate) {
+      filtered = filtered.filter(d => d.date > afterDate!);
+    }
+
     const paginated = filtered.slice(0, limit);
+    const hasMore = filtered.length > limit;
+    const lastEvaluatedKey = hasMore && paginated.length > 0
+      ? Buffer.from(JSON.stringify({ afterDate: paginated[paginated.length - 1].date })).toString('base64')
+      : undefined;
 
     return {
-      items: paginated.map(d => this.toCalendarDateResponse(d)),
-      hasMore: filtered.length > limit,
+      items: paginated.map(d => this.toCalendarDateResponse(d, familyScope)),
+      lastEvaluatedKey,
+      hasMore,
     };
   }
 
@@ -314,7 +379,8 @@ export class CalendarDateService {
     schoolId: string,
     date: string,
     updateDto: UpdateCalendarDateDto,
-    context: RequestContext
+    context: RequestContext,
+    options: { skipAudit?: boolean } = {},
   ): Promise<CalendarDateResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const existing = await this.dynamoDBClient.getItem<CalendarDate>(
@@ -329,26 +395,49 @@ export class CalendarDateService {
 
     const updates: string[] = [];
     const values: Record<string, any> = {};
+    const changes: Array<{ field: string; oldValue: unknown; newValue: unknown }> = [];
 
     if (updateDto.calendarEvents) {
       updates.push('calendarEvents = :calendarEvents');
       values[':calendarEvents'] = updateDto.calendarEvents;
+      changes.push({
+        field: 'calendarEvents',
+        oldValue: existing.calendarEvents.length,
+        newValue: updateDto.calendarEvents.length,
+      });
     }
     if (updateDto.calendarId !== undefined) {
       updates.push('calendarId = :calendarId');
       values[':calendarId'] = updateDto.calendarId;
+      changes.push({ field: 'calendarId', oldValue: existing.calendarId ?? null, newValue: updateDto.calendarId });
     }
     if (updateDto.isInstructionalDay !== undefined) {
       updates.push('isInstructionalDay = :isInstructionalDay');
       values[':isInstructionalDay'] = updateDto.isInstructionalDay;
+      changes.push({
+        field: 'isInstructionalDay',
+        oldValue: existing.isInstructionalDay,
+        newValue: updateDto.isInstructionalDay,
+      });
     }
     if (updateDto.isHoliday !== undefined) {
       updates.push('isHoliday = :isHoliday');
       values[':isHoliday'] = updateDto.isHoliday;
+      changes.push({ field: 'isHoliday', oldValue: existing.isHoliday, newValue: updateDto.isHoliday });
+    }
+    if (updateDto.isWeekend !== undefined) {
+      updates.push('isWeekend = :isWeekend');
+      values[':isWeekend'] = updateDto.isWeekend;
+      changes.push({ field: 'isWeekend', oldValue: existing.isWeekend, newValue: updateDto.isWeekend });
     }
     if (updateDto.bellScheduleId !== undefined) {
       updates.push('bellScheduleId = :bellScheduleId');
       values[':bellScheduleId'] = updateDto.bellScheduleId;
+      changes.push({
+        field: 'bellScheduleId',
+        oldValue: existing.bellScheduleId ?? null,
+        newValue: updateDto.bellScheduleId,
+      });
     }
     if (updateDto.bellScheduleName !== undefined) {
       updates.push('bellScheduleName = :bellScheduleName');
@@ -357,6 +446,11 @@ export class CalendarDateService {
     if (updateDto.gradingPeriodId !== undefined) {
       updates.push('gradingPeriodId = :gradingPeriodId');
       values[':gradingPeriodId'] = updateDto.gradingPeriodId;
+      changes.push({
+        field: 'gradingPeriodId',
+        oldValue: existing.gradingPeriodId ?? null,
+        newValue: updateDto.gradingPeriodId,
+      });
     }
     if (updateDto.gradingPeriodName !== undefined) {
       updates.push('gradingPeriodName = :gradingPeriodName');
@@ -365,6 +459,7 @@ export class CalendarDateService {
     if (updateDto.notes !== undefined) {
       updates.push('notes = :notes');
       values[':notes'] = updateDto.notes;
+      changes.push({ field: 'notes', oldValue: existing.notes ?? null, newValue: updateDto.notes });
     }
 
     if (updates.length === 0) {
@@ -382,6 +477,16 @@ export class CalendarDateService {
       `SET ${updates.join(', ')}`,
       values
     );
+
+    if (!options.skipAudit) {
+      await this.auditedWrite.emit(context, {
+        schoolId,
+        targetEntity: 'CALENDAR_DATE',
+        targetEntityId: `${schoolId}::${date}`,
+        action: 'update',
+        changes,
+      });
+    }
 
     this.logger.log(`Calendar date updated: ${date}`);
 
@@ -409,6 +514,17 @@ export class CalendarDateService {
 
     await this.dynamoDBClient.batchWriteItems(client, putRequests);
 
+    await this.auditedWrite.emit(context, {
+      schoolId,
+      targetEntity: 'CALENDAR_DATE',
+      targetEntityId: academicYearId,
+      action: 'create',
+      changes: [
+        { field: 'academicYearId', oldValue: null, newValue: academicYearId },
+        { field: 'createdCount', oldValue: null, newValue: dates.length },
+      ],
+    });
+
     this.logger.log(`Bulk created ${dates.length} calendar dates for school ${schoolId}`);
 
     return { created: dates.length };
@@ -426,19 +542,121 @@ export class CalendarDateService {
 
     for (const date of dto.dates) {
       try {
-        await this.updateCalendarDate(schoolId, date, dto.updates, context);
+        await this.updateCalendarDate(schoolId, date, dto.updates, context, { skipAudit: true });
         updatedCount++;
       } catch (err) {
         this.logger.warn(`Failed to update calendar date ${date}: ${err}`);
       }
     }
 
+    if (updatedCount > 0) {
+      await this.auditedWrite.emit(context, {
+        schoolId,
+        targetEntity: 'CALENDAR_DATE',
+        targetEntityId: `${schoolId}::bulk`,
+        action: 'update',
+        changes: [
+          { field: 'requestedDates', oldValue: null, newValue: dto.dates.length },
+          { field: 'updatedCount', oldValue: null, newValue: updatedCount },
+          { field: 'updatedFields', oldValue: null, newValue: Object.keys(dto.updates) },
+        ],
+      });
+    }
+
     return { updated: updatedCount };
   }
 
   /**
-   * Delete all calendar dates for an academic year
+   * CF-02 — backfill CalendarDate rows whose `isWeekend` disagrees with the
+   * school's configured `schoolDays` (e.g. Sundays wrongly marked as weekend
+   * in a Sun–Fri school). Preserves holidays, blocks, and exam windows; only
+   * restores plain auto-generated Weekend rows back to instructional days.
    */
+  async backfillWrongWeekends(
+    schoolId: string,
+    academicYearId: string,
+    context: RequestContext,
+    options: { dryRun?: boolean } = {},
+  ): Promise<WeekendBackfillReport> {
+    const dryRun = options.dryRun === true;
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const schoolDays = await resolveSchoolDayNames(
+      this.dynamoDBClient,
+      client,
+      context.tenantId,
+      schoolId,
+    );
+    const rows = await this.yearDates(schoolId, academicYearId, context);
+    const correctedDates: string[] = [];
+    const now = new Date().toISOString();
+
+    for (const row of rows) {
+      const expectedWeekend = isWeekendDate(row.date, schoolDays);
+      if (row.isWeekend === expectedWeekend) continue;
+
+      correctedDates.push(row.date);
+      if (dryRun) continue;
+
+      const updated: CalendarDate = {
+        ...row,
+        isWeekend: expectedWeekend,
+        updatedAt: now,
+        updatedBy: row.updatedBy === 'SYSTEM' ? 'SYSTEM' : context.userId,
+      };
+
+      const isPlainGeneratedWeekend =
+        !row.blockId &&
+        !row.isHoliday &&
+        row.calendarEvents.length === 1 &&
+        row.calendarEvents[0].eventType === 'non_instructional_day' &&
+        row.calendarEvents[0].description === 'Weekend';
+
+      const isPlainGeneratedInstructional =
+        !row.blockId &&
+        !row.isHoliday &&
+        row.calendarEvents.length === 1 &&
+        row.calendarEvents[0].eventType === 'instructional_day';
+
+      if (!expectedWeekend && isPlainGeneratedWeekend) {
+        updated.isInstructionalDay = true;
+        updated.calendarEvents = [{ eventType: 'instructional_day', isAllDay: true }];
+      } else if (expectedWeekend && isPlainGeneratedInstructional) {
+        updated.isInstructionalDay = false;
+        updated.calendarEvents = [
+          { eventType: 'non_instructional_day', description: 'Weekend', isAllDay: true },
+        ];
+      }
+
+      await this.dynamoDBClient.putItem(client, updated);
+    }
+
+    correctedDates.sort();
+
+    if (!dryRun && correctedDates.length > 0) {
+      await this.auditedWrite.emit(context, {
+        schoolId,
+        targetEntity: 'CALENDAR',
+        targetEntityId: academicYearId,
+        action: 'update',
+        changes: [
+          { field: 'backfill', oldValue: null, newValue: 'wrong_weekends' },
+          { field: 'schoolDays', oldValue: null, newValue: schoolDays },
+          { field: 'correctedCount', oldValue: 0, newValue: correctedDates.length },
+        ],
+      });
+    }
+
+    return {
+      schoolId,
+      academicYearId,
+      schoolDays,
+      dryRun,
+      scanned: rows.length,
+      corrected: correctedDates.length,
+      correctedDates,
+    };
+  }
+
   /**
    * Partition the year's CalendarDate rows for merge-mode regeneration.
    *
@@ -508,12 +726,9 @@ export class CalendarDateService {
   /**
    * Generate calendar dates for an academic year.
    *
-   * Ed-Fi alignment: Produces CalendarDate records linked to a Calendar entity,
-   * with CalendarEvents for each day. Sessions (Ed-Fi: Session/GradingPeriod)
-   * are updated with computed instructional day counts post-generation.
-   *
-   * Resilience: Session sync failures are captured as warnings — calendar dates
-   * are always persisted regardless of session sync outcome.
+   * CF-01: reads the school's configured `schoolDays` when `dto.schoolDays` is
+   * omitted (falling back to archetype defaults, then Mon–Fri).
+   * CF-03: re-syncs active grading periods' exam windows onto the generated rows.
    */
   async generateCalendar(
     schoolId: string,
@@ -533,7 +748,7 @@ export class CalendarDateService {
     );
 
     // 1. Validate academic year exists
-    const year = await this.academicYearsService.getAcademicYear(schoolId, yearId, context);
+    await this.academicYearsService.getAcademicYear(schoolId, yearId, context);
 
     // 2. Get or create default Calendar entity (Ed-Fi: Calendar → CalendarDate)
     const calendar = await this.calendarService.getOrCreateDefaultCalendar(
@@ -542,11 +757,19 @@ export class CalendarDateService {
       context
     );
 
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+
+    // CF-01 — resolve school week from school configuration when omitted.
+    const resolvedSchoolDays = await resolveSchoolDayNames(
+      this.dynamoDBClient,
+      client,
+      context.tenantId,
+      schoolId,
+      ad.schoolDays,
+    );
+
     // 3. Snapshot existing rows so we can either fully replace (Danger Zone)
-    //    or merge — preserving operator-touched rows. Source-of-truth for
-    //    "operator-touched" is the entity's createdBy/updatedBy fields:
-    //    SYSTEM-generated rows carry 'SYSTEM' in both; once an operator
-    //    creates or edits a row, at least one of the two becomes a userId.
+    //    or merge — preserving operator-touched rows.
     let preservedDates = new Set<string>();
     let preservedCount = 0;
     if (mode === 'replace') {
@@ -555,13 +778,11 @@ export class CalendarDateService {
         `generateCalendar(replace): deleted=${deleted} (operator overrides destroyed)`,
       );
     } else {
-      // mode === 'merge': partition + delete only the SYSTEM rows
       const partition = await this.partitionCalendarDatesForMerge(schoolId, yearId, context);
       if (partition.systemRowKeys.length > 0) {
         const deleteRequests = partition.systemRowKeys.map(key => ({
           DeleteRequest: { Key: { tenantId: context.tenantId, entityKey: key } },
         }));
-        const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
         await this.dynamoDBClient.batchWriteItems(client, deleteRequests);
       }
       preservedDates = partition.preservedDates;
@@ -581,7 +802,7 @@ export class CalendarDateService {
       ad.endDate,
       {
         defaultBellScheduleId: ad.defaultBellScheduleId,
-        schoolDays: ad.schoolDays,
+        schoolDays: resolvedSchoolDays,
         holidays: ad.holidays,
         breaks: ad.breaks,
       }
@@ -604,12 +825,43 @@ export class CalendarDateService {
     });
 
     // 6. Bulk insert
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const putRequests = calendarDates.map(item => ({
       PutRequest: { Item: item },
     }));
     if (putRequests.length > 0) {
       await this.dynamoDBClient.batchWriteItems(client, putRequests);
+    }
+
+    // 6b. CF-03 — re-sync exam windows from active grading periods onto the
+    //     freshly generated CalendarDate rows. Idempotent: merge-preserved
+    //     dates that already carry the term's exam_window are left intact.
+    if (
+      typeof this.academicYearsService.listGradingPeriods === 'function' &&
+      typeof this.academicYearsService.resyncTermExamWindow === 'function'
+    ) {
+      try {
+        const termsResult = await this.academicYearsService.listGradingPeriods(schoolId, yearId, context);
+        for (const term of termsResult.items ?? []) {
+          if (term.examStartDate && term.examEndDate) {
+            await this.academicYearsService.resyncTermExamWindow(
+              schoolId,
+              yearId,
+              {
+                termId: term.termId,
+                name: term.name,
+                examStartDate: term.examStartDate,
+                examEndDate: term.examEndDate,
+              },
+              context,
+            );
+          }
+        }
+      } catch (err) {
+        this.logger.warn(
+          `Exam-window re-sync during generateCalendar failed for school ${schoolId}, year ${yearId}: ${(err as Error).message}`,
+        );
+        warnings.push('Exam windows could not be re-synced automatically after calendar generation.');
+      }
     }
 
     // 7. Sync session instructional day counts (Ed-Fi: Session.totalInstructionalDays)
@@ -627,9 +879,6 @@ export class CalendarDateService {
         warnings.push('No academic sessions found for this year. Create sessions to track per-term instructional days.');
       }
 
-      // Sort sessions by beginDate and track counted dates to prevent
-      // double-counting when sessions share a boundary date (e.g., session 1
-      // ends Jun 9, session 2 begins Jun 9).
       const sortedSessions = [...sessions].sort((a, b) => a.beginDate.localeCompare(b.beginDate));
       const countedDates = new Set<string>();
 
@@ -680,10 +929,6 @@ export class CalendarDateService {
           const gapDays = Math.floor((nextStart.getTime() - currentEnd.getTime()) / (1000 * 60 * 60 * 24)) - 1;
 
           if (gapDays > 2) {
-            const gapStart = new Date(sorted[i].endDate + 'T12:00:00Z');
-            gapStart.setDate(gapStart.getDate() + 1);
-            const gapEnd = new Date(sorted[i + 1].beginDate + 'T12:00:00Z');
-            gapEnd.setDate(gapEnd.getDate() - 1);
             warnings.push(
               `${gapDays}-day gap between "${sorted[i].sessionName}" (ends ${sorted[i].endDate}) ` +
               `and "${sorted[i + 1].sessionName}" (starts ${sorted[i + 1].beginDate}).`
@@ -709,13 +954,6 @@ export class CalendarDateService {
       `${sessionSummaries.length} sessions synced, ${warnings.length} warnings`
     );
 
-    // Sprint S2.3 — audit calendar generation. Captures range, totals, and
-    // holiday count so compliance reviewers can answer "what was generated
-    // when?" without DDB inspection. This includes regenerations (since the
-    // current state of CalendarDate rows reflects the latest generation).
-    // Tagged `severity: high` because `replace` mode deletes operator
-    // overrides; `merge` mode preserves them. The `mode` + `preservedCount`
-    // fields are the post-hoc record of which path ran.
     await this.auditedWrite.emit(context, {
       schoolId,
       targetEntity: 'CALENDAR',
@@ -726,6 +964,7 @@ export class CalendarDateService {
         { field: 'academicYearId', oldValue: null, newValue: yearId },
         { field: 'startDate', oldValue: null, newValue: ad.startDate },
         { field: 'endDate', oldValue: null, newValue: ad.endDate },
+        { field: 'schoolDays', oldValue: null, newValue: resolvedSchoolDays },
         { field: 'mode', oldValue: null, newValue: mode },
         { field: 'preservedOperatorRows', oldValue: null, newValue: preservedCount },
         { field: 'totalDays', oldValue: null, newValue: summary.totalDays },
@@ -846,20 +1085,116 @@ export class CalendarDateService {
   // Private Helpers
   // ============================================
 
+  private resolveDateRange(params: Partial<CalendarDateFilterDto>): {
+    effectiveStart?: string;
+    effectiveEnd?: string;
+  } {
+    const hasExplicitRange = !!(params.from || params.to || params.startDate || params.endDate);
+    if (params.bsMonth && hasExplicitRange) {
+      throw new BadRequestException({
+        code: 'INVALID_DATE_RANGE',
+        errorCode: 'INVALID_DATE_RANGE',
+        message: 'Send `bsMonth` or `from`/`to`, not both.',
+      });
+    }
+
+    if (params.bsMonth) {
+      const match = BS_MONTH_RE.exec(params.bsMonth);
+      if (!match) {
+        throw new BadRequestException({
+          code: 'INVALID_BS_MONTH',
+          errorCode: 'INVALID_BS_MONTH',
+          message: '`bsMonth` must be formatted as YYYY-MM (e.g. 2083-08).',
+        });
+      }
+      const bsYear = parseInt(match[1], 10);
+      const bsMonth = parseInt(match[2], 10);
+      try {
+        const daysInMonth = getBsMonthDays(bsYear, bsMonth);
+        return {
+          effectiveStart: bsToGregorian(bsYear, bsMonth, 1),
+          effectiveEnd: bsToGregorian(bsYear, bsMonth, daysInMonth),
+        };
+      } catch (err) {
+        throw new BadRequestException({
+          code: 'INVALID_BS_MONTH',
+          errorCode: 'INVALID_BS_MONTH',
+          message: (err as Error).message || 'Invalid BS month.',
+        });
+      }
+    }
+
+    const effectiveStart = params.from ?? params.startDate;
+    const effectiveEnd = params.to ?? params.endDate;
+
+    if (effectiveStart && !ISO_DATE_RE.test(effectiveStart)) {
+      throw new BadRequestException({
+        code: 'INVALID_DATE_RANGE',
+        errorCode: 'INVALID_DATE_RANGE',
+        message: '`from`/`startDate` must be YYYY-MM-DD.',
+      });
+    }
+    if (effectiveEnd && !ISO_DATE_RE.test(effectiveEnd)) {
+      throw new BadRequestException({
+        code: 'INVALID_DATE_RANGE',
+        errorCode: 'INVALID_DATE_RANGE',
+        message: '`to`/`endDate` must be YYYY-MM-DD.',
+      });
+    }
+    if (effectiveStart && effectiveEnd && effectiveStart > effectiveEnd) {
+      throw new BadRequestException({
+        code: 'INVALID_DATE_RANGE',
+        errorCode: 'INVALID_DATE_RANGE',
+        message: '`from`/`startDate` must be on or before `to`/`endDate`.',
+      });
+    }
+
+    return { effectiveStart, effectiveEnd };
+  }
+
+  private async getFamilyViewerScope(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    context: RequestContext,
+  ): Promise<FamilyViewerScope | null> {
+    if (context.globalRole === 'TenantAdmin') {
+      return null;
+    }
+    try {
+      const roleRow = await this.dynamoDBClient.getItem<RoleAssignment>(
+        client,
+        context.tenantId,
+        EntityKeyBuilder.roleAssignment(context.userId, schoolId),
+      );
+      if (!roleRow || !roleRow.isActive) return null;
+      if (roleRow.expiresAt && new Date(roleRow.expiresAt) <= new Date()) return null;
+      return resolveFamilyViewerScope(effectiveSchoolRoles(roleRow));
+    } catch {
+      return null;
+    }
+  }
+
   private getDayOfWeekFromDate(dateString: string): 'sunday' | 'monday' | 'tuesday' | 'wednesday' | 'thursday' | 'friday' | 'saturday' {
     const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'] as const;
     const date = new Date(dateString + 'T12:00:00Z');
     return days[date.getUTCDay()];
   }
 
-  private toCalendarDateResponse(cd: CalendarDate): CalendarDateResponseDto {
+  private toCalendarDateResponse(
+    cd: CalendarDate,
+    familyScope: FamilyViewerScope | null = null,
+  ): CalendarDateResponseDto {
+    const calendarEvents = familyScope
+      ? filterCalendarEventsForFamily(cd.calendarEvents, familyScope)
+      : cd.calendarEvents;
+
     return {
       calendarDateId: `${cd.schoolId}::${cd.date}`, // Composite key: globally unique, stable per school+date
       schoolId: cd.schoolId,
       academicYearId: cd.academicYearId,
       tenantId: cd.tenantId,
       date: cd.date,
-      calendarEvents: cd.calendarEvents,
+      calendarEvents,
       calendarId: cd.calendarId,
       isInstructionalDay: cd.isInstructionalDay,
       isHoliday: cd.isHoliday,
@@ -871,13 +1206,7 @@ export class CalendarDateService {
       gradingPeriodName: cd.gradingPeriodName,
       dayNumber: cd.dayNumber,
       instructionalDayNumber: cd.instructionalDayNumber,
-      notes: cd.notes,
-      // Multi-day block association (Sprint C4). These four fields are
-      // populated on child rows of a CalendarBlock; absent otherwise.
-      // Denormalized for read-side rendering so the FE calendar grid can
-      // show block context without a second `GET /calendar-blocks` query.
-      // Kept in lockstep with `calendarDateResponseSchema` and enforced by
-      // the entity↔schema contract test (calendar-date.contract.spec.ts).
+      notes: familyScope ? undefined : cd.notes,
       blockId: cd.blockId,
       blockName: cd.blockName,
       blockDescriptor: cd.blockDescriptor,

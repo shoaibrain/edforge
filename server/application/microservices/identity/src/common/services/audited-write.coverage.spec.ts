@@ -30,21 +30,23 @@ describe('school audit-log writers (CORE-10.B02)', () => {
     'branding/branding.service.ts',
     'calendar-blocks/calendar-block.service.ts',
     'external-reporting/reporting-snapshot.service.ts',
+    'schools/academic-session.service.ts',
     'schools/calendar-date.service.ts',
     'schools/schools.service.ts',
   ])('%s passes the request context to AuditedWriteService.emit', (file) => {
     const source = fs.readFileSync(path.join(SRC, file), 'utf8');
-    expect(source).toMatch(/auditedWrite\.emit\(context,/);
+    expect(source).toMatch(/auditedWrite\??\.emit\(context,/);
   });
 
   it('the writer list is complete', () => {
-    const writers = files.filter((f) => /auditedWrite\.emit\(/.test(fs.readFileSync(f, 'utf8'))).map(rel)
+    const writers = files.filter((f) => /auditedWrite\??\.emit\(/.test(fs.readFileSync(f, 'utf8'))).map(rel)
       .filter((f) => f !== 'common/services/audited-write.service.ts');
     expect(writers.sort()).toEqual([
       'academic-years/academic-years.service.ts',
       'branding/branding.service.ts',
       'calendar-blocks/calendar-block.service.ts',
       'external-reporting/reporting-snapshot.service.ts',
+      'schools/academic-session.service.ts',
       'schools/calendar-date.service.ts',
       'schools/schools.service.ts',
     ]);

@@ -80,7 +80,7 @@ export class BellScheduleController {
    * GET /schools/:schoolId/bell-schedules
    */
   @Get()
-  @RequirePermission({ resource: 'scheduling', action: 'view', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId' })
   async listBellSchedules(
     @Param('schoolId') schoolId: string,
     @TenantCredentials() tenant: TenantContext,
@@ -100,7 +100,7 @@ export class BellScheduleController {
    * GET /schools/:schoolId/bell-schedules/:bellScheduleId
    */
   @Get(':bellScheduleId')
-  @RequirePermission({ resource: 'scheduling', action: 'view', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId' })
   async getBellSchedule(
     @Param('schoolId') schoolId: string,
     @Param('bellScheduleId') bellScheduleId: string,

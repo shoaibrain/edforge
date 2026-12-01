@@ -40,6 +40,7 @@ import { AcademicYearsModule } from '../academic-years/academic-years.module';
 import { SchoolsModule } from '../schools/schools.module';
 import { CalendarModule } from '../schools/calendar.module';
 import { CalendarBlockModule } from '../calendar-blocks/calendar-block.module';
+import { HolidaySeedModule } from '../holiday-seeds/holiday-seed.module';
 import { ReportingSnapshotModule } from '../external-reporting/reporting-snapshot.module';
 import { BrandingModule } from '../branding/branding.module';
 import { PdfTemplatesModule } from '../pdf-templates/pdf-templates.module';
@@ -147,6 +148,8 @@ describe('Module wiring contract — DI graph completeness', () => {
       { module: BrandingModule, name: 'BrandingModule' },
       // Sprint C.1.3 — PdfTemplatesService reads PdfTemplate + Tenant rows.
       { module: PdfTemplatesModule, name: 'PdfTemplatesModule' },
+      // Gate 1 (CF-06) — HolidaySeedController uses PermissionGuard (needs DynamoDBClientService).
+      { module: HolidaySeedModule, name: 'HolidaySeedModule' },
     ];
 
     it.each(consumerModules)(
@@ -201,11 +204,14 @@ describe('Module wiring contract — DI graph completeness', () => {
       // PermissionGuard + `scheduling:*`. Same DI graph requirement.
       { module: MasterScheduleModule, name: 'MasterScheduleModule' },
       // P0 authz remediation — Calendar + CalendarDate controllers gated by
-      // PermissionGuard + `scheduling:*`.
+      // PermissionGuard + `calendar:*`.
       { module: CalendarModule, name: 'CalendarModule' },
       // P0 authz remediation — AcademicYearsController gated by
-      // PermissionGuard + `scheduling:*`.
+      // PermissionGuard + `calendar:view`/`scheduling:*`.
       { module: AcademicYearsModule, name: 'AcademicYearsModule' },
+      // Gate 1 (BE-PERM-0 / CF-06) — CalendarBlockController + HolidaySeedController gated by PermissionGuard.
+      { module: CalendarBlockModule, name: 'CalendarBlockModule' },
+      { module: HolidaySeedModule, name: 'HolidaySeedModule' },
     ];
 
     it.each(consumerModules)(

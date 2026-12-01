@@ -1579,20 +1579,26 @@ describe('SchoolsService', () => {
         // 2nd getItem: tenant metadata row (archetype)
         .mockResolvedValueOnce(tenantArchetype ? { archetype: tenantArchetype } : null);
 
-      // Query sequence per requirement.
+      // CF-08 query sequence:
+      // 1) findCurrentAcademicYear (reused by current_academic_year + scopes terms/dates)
+      // 2) academic_year_active
+      // 3) grading_periods (only when currentYear has yearId)
+      // 4) bell_schedule
+      // 5) calendar_generated (only when currentYear has yearId)
       mockDB.query
-        .mockResolvedValueOnce({ items: Array(counts.ay).fill({ status: 'active' }) })
         .mockResolvedValueOnce({
-          items: counts.current > 0 ? [{ isCurrent: true }] : [],
-          // No lastEvaluatedKey → pagination loop exits after one page.
+          items: counts.current > 0 ? [{ yearId: 'ay-current', isCurrent: true }] : [],
         })
-        .mockResolvedValueOnce({ items: Array(counts.terms).fill({ entityType: 'TERM' }) })
-        // C.4 — the tightened bell_schedule predicate requires
-        // `isDefault: true` AND `periodCount > 1`; mock rows must carry both
-        // so the existing "satisfies all five PABSON requirements" path
-        // still passes.
-        .mockResolvedValueOnce({ items: Array(counts.bells).fill({ entityType: 'BELLSCHEDULE', isDefault: true, periodCount: 8 }) })
-        .mockResolvedValueOnce({ items: Array(counts.dates).fill({ entityType: 'CALENDARDATE' }) });
+        .mockResolvedValueOnce({ items: Array(counts.ay).fill({ status: 'active' }) });
+      if (counts.current > 0) {
+        mockDB.query.mockResolvedValueOnce({ items: Array(counts.terms).fill({ entityType: 'TERM', isActive: true }) });
+      }
+      mockDB.query.mockResolvedValueOnce({
+        items: Array(counts.bells).fill({ entityType: 'BELLSCHEDULE', isDefault: true, periodCount: 8 }),
+      });
+      if (counts.current > 0) {
+        mockDB.query.mockResolvedValueOnce({ items: Array(counts.dates).fill({ entityType: 'CALENDARDATE', academicYearId: 'ay-current' }) });
+      }
     }
 
     it('returns canActivate=true for a PABSON school that satisfies all five requirements', async () => {
@@ -1759,17 +1765,19 @@ describe('SchoolsService', () => {
         .mockResolvedValueOnce(setupSchool)
         // 3rd: tenant metadata for archetype
         .mockResolvedValueOnce({ archetype });
-      // Query sequence matches archetype-config order. Sprint 4 inserted
-      // `current_academic_year` between `academic_year_active` and
-      // `grading_periods`.
+      // CF-08 query sequence: findCurrentAcademicYear → AY → (terms) → bells → (dates).
       mockDB.query
-        .mockResolvedValueOnce({ items: Array(counts.ay).fill({ status: 'active' }) })
         .mockResolvedValueOnce({
-          items: counts.current > 0 ? [{ isCurrent: true }] : [],
+          items: counts.current > 0 ? [{ yearId: 'ay-current', isCurrent: true }] : [],
         })
-        .mockResolvedValueOnce({ items: Array(counts.terms).fill({ entityType: 'TERM' }) })
-        .mockResolvedValueOnce({ items: Array(counts.bells).fill({ isDefault: true, periodCount: 8 }) })
-        .mockResolvedValueOnce({ items: Array(counts.dates).fill({}) });
+        .mockResolvedValueOnce({ items: Array(counts.ay).fill({ status: 'active' }) });
+      if (counts.current > 0) {
+        mockDB.query.mockResolvedValueOnce({ items: Array(counts.terms).fill({ entityType: 'TERM', isActive: true }) });
+      }
+      mockDB.query.mockResolvedValueOnce({ items: Array(counts.bells).fill({ isDefault: true, periodCount: 8 }) });
+      if (counts.current > 0) {
+        mockDB.query.mockResolvedValueOnce({ items: Array(counts.dates).fill({ entityType: 'CALENDARDATE', academicYearId: 'ay-current' }) });
+      }
     }
 
     it('throws ACTIVATION_REQUIREMENTS_NOT_MET listing only the unmet requirements', async () => {
@@ -1933,11 +1941,11 @@ describe('SchoolsService', () => {
         return Promise.resolve(null);
       });
       mockDynamoDBClient.query
-        .mockResolvedValueOnce({ items: [{ status: 'active' }] })       // AY
-        .mockResolvedValueOnce({ items: [{ isCurrent: true }] })        // current AY
-        .mockResolvedValueOnce({ items: Array(4).fill({}) })             // 4 terms
-        .mockResolvedValueOnce({ items: bells })                         // bells
-        .mockResolvedValueOnce({ items: [{}] });                         // calendar
+        .mockResolvedValueOnce({ items: [{ yearId: 'ay-current', isCurrent: true }] }) // findCurrentAcademicYear
+        .mockResolvedValueOnce({ items: [{ status: 'active' }] })                      // academic_year_active
+        .mockResolvedValueOnce({ items: Array(4).fill({ isActive: true }) })           // 4 terms in ay-current
+        .mockResolvedValueOnce({ items: bells })                                       // bells
+        .mockResolvedValueOnce({ items: [{ academicYearId: 'ay-current' }] });         // calendar in ay-current
     }
 
     it('a single-period default bell-schedule is NOT counted (placeholder)', async () => {
@@ -1980,22 +1988,81 @@ describe('SchoolsService', () => {
     });
 
     it('grandfather does NOT bypass the OTHER tightened checks for active schools', async () => {
-      // No AY / no current / no terms / one valid bell / no calendar.
+      // No current AY / no active AY / one valid bell → terms & calendar short-circuit to 0.
       mockDynamoDBClient.getItem.mockImplementation((_c: any, _t: string, key: string) => {
         if (key === 'METADATA') return Promise.resolve({ archetype: 'PABSON' });
         if (key.startsWith('SCHOOL#')) return Promise.resolve({ ...mockSchool, status: 'active' });
         return Promise.resolve(null);
       });
       mockDynamoDBClient.query
-        .mockResolvedValueOnce({ items: [] })                                          // AY
-        .mockResolvedValueOnce({ items: [] })                                          // current AY
-        .mockResolvedValueOnce({ items: [] })                                          // terms
-        .mockResolvedValueOnce({ items: [{ isDefault: true, periodCount: 8 }] })       // bells
-        .mockResolvedValueOnce({ items: [] });                                         // calendar
+        .mockResolvedValueOnce({ items: [] })                                          // findCurrentAcademicYear
+        .mockResolvedValueOnce({ items: [] })                                          // academic_year_active
+        .mockResolvedValueOnce({ items: [{ isDefault: true, periodCount: 8 }] });      // bells
       const result = await service.evaluateActivationRequirements('school-123', mockContext);
       expect(result.canActivate).toBe(false);
       const ay = result.requirements.find((r) => r.key === 'academic_year_active')!;
       expect(ay.met).toBe(false);
+    });
+  });
+
+  // ============================================================================
+  // CF-08 — activation checks scope to current AY + paginate DDB pages
+  // ============================================================================
+  describe('CF-08 — year-scoped activation checks & pagination', () => {
+    it('scopes grading_periods prefix and calendar_generated filter to the current yearId and excludes soft-deleted terms', async () => {
+      mockDynamoDBClient.getItem.mockImplementation((_c: any, _t: string, key: string) => {
+        if (key === 'METADATA') return Promise.resolve({ archetype: 'PABSON' });
+        if (key.startsWith('SCHOOL#')) return Promise.resolve({ ...mockSchool, status: 'setup' });
+        return Promise.resolve(null);
+      });
+      const pageToken = Buffer.from(JSON.stringify({ tenantId: 'tenant-123', entityKey: 'cursor-1' })).toString('base64');
+      mockDynamoDBClient.query
+        // 1. findCurrentAcademicYear (page 1 empty with cursor, page 2 finds ay-2083)
+        .mockResolvedValueOnce({ items: [], lastEvaluatedKey: pageToken })
+        .mockResolvedValueOnce({ items: [{ yearId: 'ay-2083', isCurrent: true }] })
+        // 2. academic_year_active (page 1 empty with cursor, page 2 finds 1 active year)
+        .mockResolvedValueOnce({ items: [], lastEvaluatedKey: pageToken })
+        .mockResolvedValueOnce({ items: [{ yearId: 'ay-2083', status: 'active' }] })
+        // 3. grading_periods scoped to ay-2083 (3 active + 1 soft-deleted = 3, NOT 4)
+        .mockResolvedValueOnce({
+          items: [
+            { entityType: 'TERM', isActive: true },
+            { entityType: 'TERM', isActive: true },
+            { entityType: 'TERM', isActive: false },
+          ],
+          lastEvaluatedKey: pageToken,
+        })
+        .mockResolvedValueOnce({
+          items: [{ entityType: 'TERM', isActive: true }],
+        })
+        // 4. bell_schedule
+        .mockResolvedValueOnce({ items: [{ isDefault: true, periodCount: 7 }] })
+        // 5. calendar_generated scoped to ay-2083 (page 1 empty because page 1 was prior-year dates, page 2 has ay-2083 dates)
+        .mockResolvedValueOnce({ items: [], lastEvaluatedKey: pageToken })
+        .mockResolvedValueOnce({ items: [{ entityType: 'CALENDARDATE', academicYearId: 'ay-2083' }] });
+
+      const result = await service.evaluateActivationRequirements('school-123', mockContext);
+      const byKey = Object.fromEntries(result.requirements.map((r) => [r.key, r]));
+
+      expect(byKey.academic_year_active).toMatchObject({ current: 1, met: true });
+      expect(byKey.current_academic_year).toMatchObject({ current: 1, met: true });
+      expect(byKey.grading_periods).toMatchObject({ current: 3, required: 4, met: false });
+      expect(byKey.bell_schedule).toMatchObject({ current: 1, met: true });
+      expect(byKey.calendar_generated).toMatchObject({ current: 1, met: true });
+      expect(result.canActivate).toBe(false);
+
+      // Verify grading_periods queried ONLY the current year's term prefix
+      const termCall = mockDynamoDBClient.query.mock.calls.find(
+        (c: any[]) => typeof c[2] === 'string' && c[2].includes('#TERM#'),
+      );
+      expect(termCall?.[2]).toBe('SCHOOL#school-123#YEAR#ay-2083#TERM#');
+
+      // Verify calendar_generated filtered by academicYearId = ay-2083
+      const dateCall = mockDynamoDBClient.query.mock.calls.find(
+        (c: any[]) => c[2] === 'SCHOOL#school-123#DATE#',
+      );
+      expect(dateCall?.[3]).toContain('academicYearId = :ayId');
+      expect(dateCall?.[4]).toEqual({ ':et': 'CALENDARDATE', ':ayId': 'ay-2083' });
     });
   });
 

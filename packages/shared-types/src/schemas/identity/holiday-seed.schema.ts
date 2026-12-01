@@ -71,6 +71,7 @@ export type HolidaySeedResponse = z.infer<typeof holidaySeedResponseSchema>;
  * (BS) is parsed coerced because it arrives as a query string.
  */
 export const holidaySeedFilterSchema = z.object({
+  schoolId: z.string().uuid().optional(),
   archetype: z.string().min(1).max(40).optional(),
   region: z.string().min(2).max(3).optional(),
   year: z.coerce.number().int().min(2000).max(2090).optional(),

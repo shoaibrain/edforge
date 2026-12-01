@@ -12,10 +12,12 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  Optional,
   forwardRef,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { AuditedWriteService } from '../common/services/audited-write.service';
 import {
   AcademicSession,
   AcademicSessionKeyBuilder,
@@ -99,6 +101,7 @@ export class AcademicSessionService {
     private readonly dynamoDBClient: DynamoDBClientService,
     @Inject(forwardRef(() => AcademicYearsService))
     private readonly academicYearsService: AcademicYearsService,
+    @Optional() private readonly auditedWrite?: AuditedWriteService,
   ) {}
 
   /**
@@ -150,6 +153,20 @@ export class AcademicSessionService {
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     await this.dynamoDBClient.putItem(client, session);
+
+    await this.auditedWrite?.emit(context, {
+      schoolId,
+      targetEntity: 'ACADEMIC_SESSION',
+      targetEntityId: sessionId,
+      action: 'create',
+      changes: [
+        { field: 'sessionName', oldValue: null, newValue: createDto.sessionName },
+        { field: 'academicYearId', oldValue: null, newValue: createDto.academicYearId },
+        { field: 'beginDate', oldValue: null, newValue: createDto.beginDate },
+        { field: 'endDate', oldValue: null, newValue: createDto.endDate },
+        { field: 'termDescriptor', oldValue: null, newValue: createDto.termDescriptor },
+      ],
+    });
 
     this.logger.log(`Academic session created: ${session.sessionName} (${sessionId}) for school ${schoolId}`);
 
@@ -327,26 +344,44 @@ export class AcademicSessionService {
 
     const updates: string[] = [];
     const values: Record<string, any> = {};
+    const changes: Array<{ field: string; oldValue: unknown; newValue: unknown }> = [];
 
     if (updateDto.sessionName) {
       updates.push('sessionName = :sessionName');
       values[':sessionName'] = updateDto.sessionName;
+      if (updateDto.sessionName !== session.sessionName) {
+        changes.push({ field: 'sessionName', oldValue: session.sessionName, newValue: updateDto.sessionName });
+      }
     }
     if (updateDto.beginDate) {
       updates.push('beginDate = :beginDate');
       values[':beginDate'] = updateDto.beginDate;
+      if (updateDto.beginDate !== session.beginDate) {
+        changes.push({ field: 'beginDate', oldValue: session.beginDate, newValue: updateDto.beginDate });
+      }
     }
     if (updateDto.endDate) {
       updates.push('endDate = :endDate');
       values[':endDate'] = updateDto.endDate;
+      if (updateDto.endDate !== session.endDate) {
+        changes.push({ field: 'endDate', oldValue: session.endDate, newValue: updateDto.endDate });
+      }
     }
     if (updateDto.termDescriptor) {
       updates.push('termDescriptor = :termDescriptor');
       values[':termDescriptor'] = updateDto.termDescriptor;
+      if (updateDto.termDescriptor !== session.termDescriptor) {
+        changes.push({ field: 'termDescriptor', oldValue: session.termDescriptor, newValue: updateDto.termDescriptor });
+      }
     }
     if (updateDto.gradingPeriodIds !== undefined) {
       updates.push('gradingPeriodIds = :gradingPeriodIds');
       values[':gradingPeriodIds'] = updateDto.gradingPeriodIds;
+      changes.push({
+        field: 'gradingPeriodIds',
+        oldValue: session.gradingPeriodIds ?? null,
+        newValue: updateDto.gradingPeriodIds,
+      });
     }
 
     if (updates.length === 0) {
@@ -364,6 +399,14 @@ export class AcademicSessionService {
       `SET ${updates.join(', ')}`,
       values
     );
+
+    await this.auditedWrite?.emit(context, {
+      schoolId,
+      targetEntity: 'ACADEMIC_SESSION',
+      targetEntityId: sessionId,
+      action: 'update',
+      changes,
+    });
 
     this.logger.log(`Academic session updated: ${sessionId}`);
 
@@ -394,6 +437,19 @@ export class AcademicSessionService {
       context.tenantId,
       AcademicSessionKeyBuilder.academicSession(schoolId, sessionId)
     );
+
+    await this.auditedWrite?.emit(context, {
+      schoolId,
+      targetEntity: 'ACADEMIC_SESSION',
+      targetEntityId: sessionId,
+      action: 'delete',
+      changes: [
+        { field: 'sessionName', oldValue: session.sessionName, newValue: null },
+        { field: 'academicYearId', oldValue: session.academicYearId, newValue: null },
+        { field: 'beginDate', oldValue: session.beginDate, newValue: null },
+        { field: 'endDate', oldValue: session.endDate, newValue: null },
+      ],
+    });
 
     this.logger.log(`Academic session deleted: ${sessionId}`);
   }

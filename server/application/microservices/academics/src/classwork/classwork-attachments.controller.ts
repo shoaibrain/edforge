@@ -25,7 +25,7 @@ export class ClassworkAttachmentsController {
   /** GET /academics/classwork/:itemId/attachments?schoolId=&sectionId= */
   @Get()
   @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'scheduling', action: 'view' })
+  @RequirePermission({ resource: 'classwork', action: 'view' })
   async list(@Param('itemId') itemId: string, @Query() q: ClassworkItemScopeQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ClassworkAttachmentListDto> {
     return this.attachments.list(q.schoolId, q.sectionId, itemId, contextOf(tenant, req));
   }

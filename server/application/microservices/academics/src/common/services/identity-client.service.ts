@@ -616,6 +616,48 @@ export class IdentityClientService {
   }
 
   /**
+   * CF-04: list active grading periods for an academic year (uses calendar:view).
+   */
+  async getGradingPeriods(
+    schoolId: string,
+    academicYearId: string,
+    context: RequestContext,
+  ): Promise<Array<{ termId: string; name: string; startDate: string; endDate: string; isActive?: boolean }>> {
+    try {
+      const response = await this.httpClient.get<{
+        items: Array<{ termId: string; name: string; startDate: string; endDate: string; isActive?: boolean }>;
+      }>(
+        `${this.identityServiceUrl}/schools/${schoolId}/academic-years/${academicYearId}/grading-periods`,
+        {},
+        context,
+      );
+      return response.data.items ?? [];
+    } catch (error: any) {
+      if (error?.response?.status === 404) return [];
+      this.handleError(error, 'getGradingPeriods', `${schoolId}/${academicYearId}`);
+      throw error;
+    }
+  }
+
+  /**
+   * CF-07: record on the academic year in identity that year-end enrollment close
+   * has completed, unlocking the active -> completed transition without override.
+   */
+  async markAcademicYearEnrollmentsClosed(
+    schoolId: string,
+    academicYearId: string,
+    closedAt: string,
+    context: RequestContext,
+  ): Promise<void> {
+    await this.httpClient.put(
+      `${this.identityServiceUrl}/schools/${schoolId}/academic-years/${academicYearId}`,
+      { enrollmentsClosedAt: closedAt },
+      {},
+      context,
+    );
+  }
+
+  /**
    * Get staff member by ID
    */
   async getStaff(staffId: string, context: RequestContext): Promise<StaffResponse> {

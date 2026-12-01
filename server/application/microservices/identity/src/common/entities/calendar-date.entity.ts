@@ -232,20 +232,63 @@ export function createCalendarDateEntity(
 // Utility Functions
 // ============================================
 
+const DAY_INDEX_TO_NAME: readonly DayOfWeek[] = [
+  'sunday',
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+];
+
+export const DEFAULT_SCHOOL_DAY_NAMES: DayOfWeek[] = [
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+];
+
+/**
+ * Convert numeric school days (0=Sunday .. 6=Saturday, as stored on
+ * SchoolConfiguration.schoolDays) to DayOfWeek names. Returns undefined
+ * when the input is empty so callers can apply their own fallback.
+ */
+export function numericSchoolDaysToDayNames(
+  schoolDays?: readonly number[],
+): DayOfWeek[] | undefined {
+  if (!schoolDays || schoolDays.length === 0) return undefined;
+  const seen = new Set<DayOfWeek>();
+  for (const d of schoolDays) {
+    if (Number.isInteger(d) && d >= 0 && d <= 6) {
+      seen.add(DAY_INDEX_TO_NAME[d]);
+    }
+  }
+  return seen.size > 0 ? [...seen] : undefined;
+}
+
 /**
  * Get day of week from date string
  */
 export function getDayOfWeek(dateString: string): DayOfWeek {
-  const days: DayOfWeek[] = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
   const date = new Date(dateString + 'T12:00:00Z');
-  return days[date.getUTCDay()];
+  return DAY_INDEX_TO_NAME[date.getUTCDay()];
 }
 
 /**
- * Check if date is a weekend
+ * Check if date is a weekend. When `schoolDays` is supplied, any day
+ * outside the school week is a weekend (e.g. Saturday only for a Sun–Fri
+ * school); otherwise falls back to Saturday/Sunday.
  */
-export function isWeekend(dateString: string): boolean {
+export function isWeekend(
+  dateString: string,
+  schoolDays?: readonly DayOfWeek[],
+): boolean {
   const day = getDayOfWeek(dateString);
+  if (schoolDays && schoolDays.length > 0) {
+    return !schoolDays.includes(day);
+  }
   return day === 'saturday' || day === 'sunday';
 }
 

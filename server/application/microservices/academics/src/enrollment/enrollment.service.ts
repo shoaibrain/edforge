@@ -1672,6 +1672,13 @@ export class EnrollmentService {
     );
     // Promote, then close: a closed association takes no promotion decision, so the operator should know how many closed undecided.
     if (undecided > 0) this.logger.warn(`Year-end closure: ${undecided} of ${closed} closed associations had no promotion decision`);
+
+    if (errors === 0 && typeof this.identityClient?.markAcademicYearEnrollmentsClosed === 'function') {
+      await this.identityClient
+        .markAcademicYearEnrollmentsClosed(schoolId, academicYearId, now, identityCtx as any)
+        .catch((err) => this.logger.warn(`Failed to stamp enrollmentsClosedAt on AY ${academicYearId}: ${err?.message ?? err}`));
+    }
+
     return { closed, alreadyClosed, errors };
   }
 

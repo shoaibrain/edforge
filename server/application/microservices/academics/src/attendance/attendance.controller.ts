@@ -102,7 +102,7 @@ export class AttendanceController {
    */
   @Get('school-calendar')
   @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'attendance', action: 'view' })
+  @RequirePermission({ resource: 'calendar', action: 'view' })
   async getSchoolCalendar(
     @Query('schoolId') schoolId: string,
     @Query('academicYearId') academicYearId: string | undefined,

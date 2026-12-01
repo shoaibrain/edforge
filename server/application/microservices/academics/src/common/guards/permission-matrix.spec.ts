@@ -39,7 +39,7 @@ jest.mock('@app/logger', () => ({
 const ROLE_PERMISSIONS: Record<string, string[]> = {
   Principal: [
     'students:*', 'grades:*', 'attendance:*', 'courses:*',
-    'scheduling:*', 'enrollment:*',
+    'scheduling:*', 'enrollment:*', 'calendar:view', 'classwork:view',
     'exams:*', 'exam-scores:*', 'result-cards:*',
   ],
   VicePrincipal: [
@@ -49,6 +49,7 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
     'courses:view',
     'scheduling:view', 'scheduling:edit',
     'enrollment:view', 'enrollment:edit',
+    'calendar:view', 'classwork:view',
     'exams:view', 'exams:create', 'exams:update', 'exams:transition',
     'exam-scores:enter',
     'result-cards:view', 'result-cards:update', 'result-cards:publish',
@@ -59,6 +60,7 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
     'attendance:view', 'attendance:create', 'attendance:edit',
     'courses:view',
     'scheduling:view',
+    'calendar:view', 'classwork:view',
     'exams:view',
     'exam-scores:enter',
   ],
@@ -66,16 +68,20 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
     'students:view',
     'attendance:view',
     'scheduling:view',
+    'calendar:view', 'classwork:view',
   ],
   Counselor: [
     'students:view',
     'scheduling:view',
+    'calendar:view', 'classwork:view',
   ],
   Nurse: [
     'students:view',
+    'calendar:view',
   ],
   Accountant: [
     'students:view',
+    'calendar:view',
   ],
 };
 
@@ -104,6 +110,9 @@ const ALL_ENDPOINT_PERMISSIONS = [
   { resource: 'scheduling', action: 'create' },
   { resource: 'scheduling', action: 'edit' },
   { resource: 'scheduling', action: 'delete' },
+  // Calendar & Classwork (BE-PERM-0)
+  { resource: 'calendar', action: 'view' },
+  { resource: 'classwork', action: 'view' },
   // Enrollment
   { resource: 'enrollment', action: 'view' },
   { resource: 'enrollment', action: 'create' },

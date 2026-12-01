@@ -59,6 +59,7 @@ describe('year-end close-out for the top grade (DynamoDB Local, W1C-2.5)', () =>
     const identity: any = {
       getAcademicYears: async () => years,
       getSchool: async () => ({ schoolId, enabledGradeLevels: ['NUR', 'LKG', 'UKG', '1', '9', '10'] }),
+      markAcademicYearEnrollmentsClosed: jest.fn().mockResolvedValue(undefined),
     };
     const dataScope: any = { resolveScope: async () => ({ type: 'school' }), isStudentInScope: () => true, checkStudentInScope: async () => true };
     const events: any = new Proxy({}, { get: () => async () => undefined });
@@ -69,6 +70,7 @@ describe('year-end close-out for the top grade (DynamoDB Local, W1C-2.5)', () =>
     commit = new PromotionCommitService(ddb, events, audit);
     enrollments = new EnrollmentService(ddb, identity, dataScope, events, {} as never, audit);
     enrollments.financeWebhooks = { send: jest.fn() } as never;
+    (enrollments as any).__identityMock = identity;
 
     for (const [studentId, name] of [[attended, 'Asha Rai'], [unmeasured, 'Bina Thapa']] as const) {
       await put(createEnrollmentEntity(tenantId, enrollmentIds[studentId], studentId, schoolId, fromAy, {
@@ -123,15 +125,24 @@ describe('year-end close-out for the top grade (DynamoDB Local, W1C-2.5)', () =>
     expect(await everything()).toEqual(before);
   });
 
-  it('a dry-run close-year lists the year-end outcomes and writes nothing; the real close then graduates them', async () => {
+  it('a dry-run close-year lists the year-end outcomes and writes nothing; the real close then graduates them and stamps enrollmentsClosedAt (CF-07)', async () => {
+    const identityMock = (enrollments as any).__identityMock;
     const before = await everything();
     const dry = await enrollments.closeAcademicYearEnrollments(schoolId, fromAy, '2027-04-13', ctx, { dryRun: true });
     expect(dry).toMatchObject({ dryRun: true, closed: 2, alreadyClosed: 0, errors: 0, undecided: 2 });
     expect(dry.outcomes!.map((o) => [o.studentId, o.status]).sort()).toEqual([[attended, 'graduated'], [unmeasured, 'graduated']].sort());
     expect(await everything()).toEqual(before);
+    expect(identityMock.markAcademicYearEnrollmentsClosed).not.toHaveBeenCalled();
 
     await expect(enrollments.closeAcademicYearEnrollments(schoolId, fromAy, '2027-04-13', ctx)).resolves.toEqual({ closed: 2, alreadyClosed: 0, errors: 0 });
     expect(await get(key(attended))).toMatchObject({ status: 'graduated', exitWithdrawDate: '2027-04-13' });
     expect(await get(key(unmeasured))).toMatchObject({ status: 'graduated' });
+    expect(identityMock.markAcademicYearEnrollmentsClosed).toHaveBeenCalledTimes(1);
+    expect(identityMock.markAcademicYearEnrollmentsClosed).toHaveBeenCalledWith(
+      schoolId,
+      fromAy,
+      expect.any(String),
+      expect.objectContaining({ tenantId, jwtToken: 'jwt' }),
+    );
   });
 });

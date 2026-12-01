@@ -59,7 +59,7 @@ export class ClassPeriodController {
    * GET /schools/:schoolId/class-periods
    */
   @Get()
-  @RequirePermission({ resource: 'scheduling', action: 'view', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId' })
   async listClassPeriods(
     @Param('schoolId') schoolId: string,
     @TenantCredentials() tenant: TenantContext,
@@ -79,7 +79,7 @@ export class ClassPeriodController {
    * GET /schools/:schoolId/class-periods/:periodId
    */
   @Get(':periodId')
-  @RequirePermission({ resource: 'scheduling', action: 'view', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId' })
   async getClassPeriod(
     @Param('schoolId') schoolId: string,
     @Param('periodId') periodId: string,

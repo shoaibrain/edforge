@@ -308,3 +308,122 @@ describe('ExamsService.transitionStatus result-generation backbone (P1c)', () =>
     expect(exprValues[':rgs']).toBeUndefined();
   });
 });
+
+describe('ExamsService CF-04 — exam dates must fall inside their grading period', () => {
+  const SCHOOL_ID = '11111111-1111-1111-1111-111111111111';
+  const AY_ID = '22222222-2222-2222-2222-222222222222';
+  const TERM_ID = '33333333-3333-3333-3333-333333333333';
+  const TERM = {
+    termId: TERM_ID,
+    name: 'First Term',
+    startDate: '2026-04-14',
+    endDate: '2026-07-15',
+    isActive: true,
+  };
+
+  function makeBoundsService(periods = [TERM]) {
+    const dynamoDBClient = {
+      getClient: jest.fn(async () => ({}) as any),
+      getItem: jest.fn(async () => ({
+        ...ACTIVE_EXAM,
+        schoolId: SCHOOL_ID,
+        academicYearId: AY_ID,
+        termId: TERM_ID,
+        startDate: '2026-06-01',
+        endDate: '2026-06-10',
+      })),
+      putItem: jest.fn(async () => undefined),
+      updateItem: jest.fn(async () => ({
+        ...ACTIVE_EXAM,
+        schoolId: SCHOOL_ID,
+        academicYearId: AY_ID,
+        termId: TERM_ID,
+      })),
+    } as any;
+    const eventsService = {
+      publishExamCreated: jest.fn(async () => undefined),
+      publishExamUpdated: jest.fn(async () => undefined),
+    } as any;
+    const identityClient = {
+      getSchool: jest.fn(async () => ({ enabledGradeLevels: ['1', '2', '3'] })),
+      getGradingPeriods: jest.fn(async () => periods),
+    } as any;
+    const reader = { getArchetype: jest.fn(async () => 'PABSON') } as any;
+    return {
+      service: new ExamsService(dynamoDBClient, eventsService, identityClient, reader),
+      dynamoDBClient,
+    };
+  }
+
+  it('rejects createExam with EXAM_DATES_OUT_OF_TERM_RANGE when startDate precedes term startDate', async () => {
+    const { service, dynamoDBClient } = makeBoundsService();
+    await expect(
+      service.createExam(
+        {
+          examName: 'First Term Exam',
+          schoolId: SCHOOL_ID,
+          academicYearId: AY_ID,
+          termId: TERM_ID,
+          examType: 'terminal',
+          gradeLevels: ['2'],
+          startDate: '2026-04-10',
+          endDate: '2026-04-20',
+        },
+        ctx,
+      ),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({
+        code: 'EXAM_DATES_OUT_OF_TERM_RANGE',
+        errorCode: 'EXAM_DATES_OUT_OF_TERM_RANGE',
+      }),
+    });
+    expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
+  });
+
+  it('rejects createExam when endDate exceeds term endDate and accepts dates inside term range', async () => {
+    const { service, dynamoDBClient } = makeBoundsService();
+    await expect(
+      service.createExam(
+        {
+          examName: 'First Term Exam',
+          schoolId: SCHOOL_ID,
+          academicYearId: AY_ID,
+          termId: TERM_ID,
+          examType: 'terminal',
+          gradeLevels: ['2'],
+          startDate: '2026-07-10',
+          endDate: '2026-07-20',
+        },
+        ctx,
+      ),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'EXAM_DATES_OUT_OF_TERM_RANGE' }),
+    });
+
+    await service.createExam(
+      {
+        examName: 'First Term Exam',
+        schoolId: SCHOOL_ID,
+        academicYearId: AY_ID,
+        termId: TERM_ID,
+        examType: 'terminal',
+        gradeLevels: ['2'],
+        startDate: '2026-06-01',
+        endDate: '2026-06-15',
+      },
+      ctx,
+    );
+    expect(dynamoDBClient.putItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects updateExam moving endDate outside the term range', async () => {
+    const { service, dynamoDBClient } = makeBoundsService();
+    await expect(
+      service.updateExam('e1', SCHOOL_ID, { endDate: '2026-07-25' } as any, ctx),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'EXAM_DATES_OUT_OF_TERM_RANGE' }),
+    });
+    expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
+  });
+});
+
