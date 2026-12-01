@@ -66,6 +66,8 @@ export type UpdateAcademicYearDto = z.infer<typeof updateAcademicYearSchema>;
 
 export const updateAcademicYearStatusSchema = z.object({
   status: academicYearStatusSchema,
+  override: z.boolean().optional(),
+  overrideReason: z.string().trim().min(5).max(500).optional(),
 });
 
 export type UpdateAcademicYearStatusDto = z.infer<typeof updateAcademicYearStatusSchema>;
@@ -86,6 +88,7 @@ export const academicYearResponseSchema = z.object({
   status: academicYearStatusSchema,
   isCurrent: z.boolean(),
   calendarType: academicCalendarTypeSchema,
+  enrollmentsClosedAt: isoDateSchema.optional(),
   createdAt: isoDateSchema,
   updatedAt: isoDateSchema,
 });
@@ -135,8 +138,8 @@ export const updateGradingPeriodSchema = z.object({
   reportCardDate: z.string().regex(isoDateRegex).optional(),
   isActive: z.boolean().optional(),
   academicSessionId: z.string().uuid().optional(),  // Link to AcademicSession (Ed-Fi)
-  examStartDate: z.string().regex(isoDateRegex).optional(),
-  examEndDate: z.string().regex(isoDateRegex).optional(),
+  examStartDate: z.string().regex(isoDateRegex).nullable().optional(),
+  examEndDate: z.string().regex(isoDateRegex).nullable().optional(),
 });
 
 export type UpdateGradingPeriodDto = z.infer<typeof updateGradingPeriodSchema>;

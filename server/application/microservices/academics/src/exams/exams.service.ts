@@ -81,6 +81,16 @@ export class ExamsService {
     // data-driven from archetypeDefaults table.
     await this.assertExamTypeAllowedForArchetype(context.tenantId, dto.examType);
 
+    // CF-04 — exam dates must fall inside their term.
+    await this.assertExamDatesWithinTerm(
+      dto.schoolId,
+      dto.academicYearId,
+      dto.termId,
+      dto.startDate,
+      dto.endDate,
+      context,
+    );
+
     const now = new Date().toISOString();
     const examId = uuid();
 
@@ -273,6 +283,17 @@ export class ExamsService {
     const endDate = dto.endDate ?? existing.endDate;
     if (new Date(startDate).getTime() > new Date(endDate).getTime()) {
       throw new BadRequestException('startDate must be on or before endDate');
+    }
+
+    if (dto.startDate !== undefined || dto.endDate !== undefined) {
+      await this.assertExamDatesWithinTerm(
+        schoolId,
+        existing.academicYearId,
+        existing.termId,
+        startDate,
+        endDate,
+        context,
+      );
     }
 
     const now = new Date().toISOString();
@@ -595,4 +616,78 @@ export class ExamsService {
       });
     }
   }
+
+  // ============================================================================
+  // INTERNAL — CF-04 exam date bounds within grading period
+  // ============================================================================
+
+  /**
+   * CF-04 — assert that an exam's [startDate, endDate] falls within its
+   * grading period's [startDate, endDate] in the identity service.
+   *
+   * Fails open only if the identity service is unreachable so a transient
+   * cross-service outage does not block exam authoring; when the term is
+   * fetched, out-of-range dates are strictly rejected with 400
+   * `EXAM_DATES_OUT_OF_TERM_RANGE`.
+   */
+  private async assertExamDatesWithinTerm(
+    schoolId: string,
+    academicYearId: string | undefined,
+    termId: string | undefined,
+    startDate: string | undefined,
+    endDate: string | undefined,
+    context: RequestContext,
+  ): Promise<void> {
+    if (!termId || !academicYearId || !startDate || !endDate) return;
+    if (typeof this.identityClient?.getGradingPeriods !== 'function') return;
+
+    let periods: Array<{
+      termId: string;
+      name: string;
+      startDate: string;
+      endDate: string;
+      isActive?: boolean;
+    }>;
+    try {
+      periods = await this.identityClient.getGradingPeriods(schoolId, academicYearId, context);
+    } catch (err: any) {
+      this.logger.warn(
+        `assertExamDatesWithinTerm: failed to fetch grading periods for school=${schoolId} year=${academicYearId}; skipping term-range check. err=${err?.message ?? err}`,
+      );
+      return;
+    }
+
+    const term = periods.find((p) => p.termId === termId && p.isActive !== false);
+    if (!term) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_GRADING_PERIOD',
+        code: 'INVALID_GRADING_PERIOD',
+        message: `Grading period "${termId}" was not found or is inactive for academic year ${academicYearId}.`,
+        details: { termId, academicYearId, schoolId },
+      });
+    }
+    if (!term.startDate || !term.endDate) return;
+
+    const examStart = startDate.slice(0, 10);
+    const examEnd = endDate.slice(0, 10);
+    const termStart = term.startDate.slice(0, 10);
+    const termEnd = term.endDate.slice(0, 10);
+
+    if (examStart < termStart || examEnd > termEnd) {
+      throw new BadRequestException({
+        errorCode: 'EXAM_DATES_OUT_OF_TERM_RANGE',
+        code: 'EXAM_DATES_OUT_OF_TERM_RANGE',
+        message: `Exam dates (${examStart} to ${examEnd}) must fall within grading period "${term.name}" (${termStart} to ${termEnd})`,
+        details: {
+          termId,
+          termName: term.name,
+          termStartDate: termStart,
+          termEndDate: termEnd,
+          examStartDate: examStart,
+          examEndDate: examEnd,
+        },
+      });
+    }
+  }
 }
+

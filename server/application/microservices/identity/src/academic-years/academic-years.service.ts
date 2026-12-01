@@ -8,6 +8,8 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  ConflictException,
+  ForbiddenException,
   Optional,
   forwardRef,
 } from '@nestjs/common';
@@ -34,27 +36,29 @@ import {
   isWeekend as isWeekendDate,
 } from '../common/entities/calendar-date.entity';
 import type { CalendarEvent } from '../common/entities/calendar-date.entity';
+import type { DayOfWeek } from '../common/entities/bell-schedule.entity';
+import { resolveSchoolDayNames } from '../common/utils/school-week';
+
+export type ExamOverlapWarningCode =
+  | 'EXAM_OVERLAPS_HOLIDAY'
+  | 'EXAM_OVERLAPS_BREAK'
+  | 'EXAM_OVERLAPS_BLOCK'
+  | 'EXAM_OVERLAPS_CLOSURE';
 
 /**
- * Sprint S2.1 — non-blocking warning surfaced on createGradingPeriod /
- * updateGradingPeriod when the exam window overlaps existing holidays.
- * Operator may legitimately want make-up exams on traditional holidays,
- * so this is a heads-up, not a rejection. Stable `code` so consumers
- * can switch on it for localized messages.
+ * Sprint S2.1 + Gate 1 CF-04 — non-blocking warning surfaced on
+ * createGradingPeriod / updateGradingPeriod when the exam window overlaps
+ * existing holidays, breaks, multi-day blocks, or school closures.
  */
 export interface HolidayOverlapWarning {
-  code: 'EXAM_OVERLAPS_HOLIDAY';
+  code: ExamOverlapWarningCode;
   date: string;
   holidayName: string;
+  label?: string;
+  eventType?: string;
+  blockId?: string;
 }
 
-/**
- * Sprint S2.1 — the response shape returned from createGradingPeriod /
- * updateGradingPeriod. Identical to GradingPeriodResponseDto with an
- * optional `warnings` field appended when holiday overlaps are detected.
- * Local type extension to avoid bumping shared-types twice during S2;
- * promote to shared-types in the S2 cumulative bump at end of sprint.
- */
 type GradingPeriodWithWarnings = GradingPeriodResponseDto & {
   warnings?: HolidayOverlapWarning[];
 };
@@ -76,7 +80,12 @@ import type {
   TermType,
   TermDescriptor,
 } from '@aibrains/shared-types';
-import { parseBsDate, gregorianToBs } from '@aibrains/shared-types';
+import {
+  parseBsDate,
+  gregorianToBs,
+  isValidStatusTransition,
+  getNextValidStatuses,
+} from '@aibrains/shared-types';
 
 @Injectable()
 export class AcademicYearsService {
@@ -358,26 +367,42 @@ export class AcademicYearsService {
 
     const updates: string[] = [];
     const values: Record<string, any> = {};
+    const changes: Array<{ field: string; oldValue: unknown; newValue: unknown }> = [];
 
     if (updateDto.name) {
       updates.push('#name = :name');
       values[':name'] = updateDto.name;
+      if (updateDto.name !== year.name) {
+        changes.push({ field: 'name', oldValue: year.name, newValue: updateDto.name });
+      }
     }
     if (updateDto.shortName !== undefined) {
       updates.push('shortName = :shortName');
       values[':shortName'] = updateDto.shortName;
+      if (updateDto.shortName !== year.shortName) {
+        changes.push({ field: 'shortName', oldValue: year.shortName ?? null, newValue: updateDto.shortName });
+      }
     }
     if (updateDto.startDate) {
       updates.push('startDate = :startDate');
       values[':startDate'] = updateDto.startDate;
+      if (updateDto.startDate !== year.startDate) {
+        changes.push({ field: 'startDate', oldValue: year.startDate, newValue: updateDto.startDate });
+      }
     }
     if (updateDto.endDate) {
       updates.push('endDate = :endDate');
       values[':endDate'] = updateDto.endDate;
+      if (updateDto.endDate !== year.endDate) {
+        changes.push({ field: 'endDate', oldValue: year.endDate, newValue: updateDto.endDate });
+      }
     }
     if (updateDto.calendarType) {
       updates.push('calendarType = :calendarType');
       values[':calendarType'] = updateDto.calendarType;
+      if (updateDto.calendarType !== year.calendarType) {
+        changes.push({ field: 'calendarType', oldValue: year.calendarType, newValue: updateDto.calendarType });
+      }
     }
 
     if (updates.length === 0) {
@@ -399,25 +424,82 @@ export class AcademicYearsService {
       { '#version': 'version', ...(updateDto.name ? { '#name': 'name' } : {}) }
     );
 
+    if (changes.length > 0) {
+      await this.auditedWrite.emit(context, {
+        schoolId,
+        targetEntity: 'ACADEMIC_YEAR',
+        targetEntityId: yearId,
+        action: 'update',
+        changes,
+      });
+    }
+
     this.logger.log(`Academic year updated: ${yearId}`);
 
     return this.toAcademicYearResponse(updatedYear);
   }
 
   /**
+   * B2 / CF-07 — server-stamped-only marker recording that year-end enrollment
+   * closure completed cleanly. Callable exclusively via InternalAcademicYearsController
+   * (InternalApiKeyGuard), never through client PUT /academic-years/:yearId.
+   */
+  async markEnrollmentsClosed(
+    schoolId: string,
+    yearId: string,
+    closedAt: string,
+    context: RequestContext,
+  ): Promise<AcademicYearResponseDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const year = await this.dynamoDBClient.getItem<AcademicYear>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.academicYear(schoolId, yearId),
+    );
+    if (!year) {
+      throw new NotFoundException('Academic year not found');
+    }
+
+    const updatedYear = await this.dynamoDBClient.updateItem<AcademicYear>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.academicYear(schoolId, yearId),
+      'SET enrollmentsClosedAt = :closedAt, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc',
+      {
+        ':closedAt': closedAt,
+        ':updatedAt': new Date().toISOString(),
+        ':updatedBy': context.userId,
+        ':inc': 1,
+      },
+      undefined,
+      { '#version': 'version' },
+    );
+
+    await this.auditedWrite.emit(context, {
+      schoolId,
+      targetEntity: 'ACADEMIC_YEAR',
+      targetEntityId: yearId,
+      action: 'update',
+      changes: [
+        {
+          field: 'enrollmentsClosedAt',
+          oldValue: year.enrollmentsClosedAt ?? null,
+          newValue: closedAt,
+        },
+      ],
+    });
+
+    this.logger.log(`Academic year ${yearId} marked enrollmentsClosedAt=${closedAt}`);
+    return this.toAcademicYearResponse(updatedYear);
+  }
+
+  /**
    * Update academic year status.
    *
-   * Sprint 4 / Ticket 4.1 — also auto-promotes `isCurrent=true` on the
-   * first `planning→active` transition when no other AY for the school
-   * is currently designated. Symmetric to the `createAcademicYear`
-   * auto-promote at lines 140-171; closes the same Saraswati 2026-05-18
-   * incident from the activation side: a school could land in
-   * `status='active'` with every AY having `isCurrent=false`, leaving
-   * `/academic-years/current` to 404 forever.
-   *
-   * Gated by `AY_AUTO_PROMOTE_ON_ACTIVATE` env var (default 'true').
-   * Flip to 'false' via task-def env edit if a misfire is reported —
-   * faster than a code rollback and doesn't require an ECR push.
+   * CF-07: enforces `VALID_STATUS_TRANSITIONS` (`planning → active → completed → archived`)
+   * and requires enrollments to be closed (`enrollmentsClosedAt`) before transitioning to
+   * `completed`. Both guards can be bypassed only by TenantAdmin with `override: true`
+   * and a non-empty `overrideReason`, recorded in a high-severity audit row.
    */
   async updateAcademicYearStatus(
     schoolId: string,
@@ -436,36 +518,96 @@ export class AcademicYearsService {
       throw new NotFoundException('Academic year not found');
     }
 
-    const isPlanningToActive =
-      updateDto.status === 'active' && year.status !== 'active';
+    let usedOverride = false;
+    const trimmedReason = updateDto.overrideReason?.trim();
 
-    const updatedYear = await this.dynamoDBClient.updateItem<AcademicYear>(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.academicYear(schoolId, yearId),
-      'SET #status = :status, updatedAt = :updatedAt, updatedBy = :updatedBy',
-      {
-        ':status': updateDto.status,
-        ':updatedAt': new Date().toISOString(),
-        ':updatedBy': context.userId,
-      },
-      undefined,
-      { '#status': 'status' }
-    );
+    if (updateDto.status !== year.status) {
+      const isInvalidTransition = !isValidStatusTransition(year.status, updateDto.status);
+      const needsEnrollmentClose =
+        updateDto.status === 'completed' && !year.enrollmentsClosedAt;
+
+      if (isInvalidTransition || needsEnrollmentClose) {
+        if (updateDto.override === true) {
+          if (context.globalRole !== 'TenantAdmin') {
+            throw new ForbiddenException({
+              code: 'OVERRIDE_FORBIDDEN',
+              errorCode: 'OVERRIDE_FORBIDDEN',
+              message: 'Only TenantAdmin can override academic year status transition guards.',
+            });
+          }
+          if (!trimmedReason || trimmedReason.length < 5) {
+            throw new BadRequestException({
+              code: 'OVERRIDE_REASON_REQUIRED',
+              errorCode: 'OVERRIDE_REASON_REQUIRED',
+              message: 'An overrideReason of at least 5 characters is required when overriding a year status transition.',
+            });
+          }
+          usedOverride = true;
+        } else if (isInvalidTransition) {
+          const allowed = getNextValidStatuses(year.status);
+          throw new BadRequestException({
+            code: 'INVALID_YEAR_STATUS_TRANSITION',
+            errorCode: 'INVALID_YEAR_STATUS_TRANSITION',
+            message:
+              `Invalid academic year status transition from "${year.status}" to "${updateDto.status}". ` +
+              `Allowed next statuses: ${allowed.join(', ') || 'none'}.`,
+            details: {
+              from: year.status,
+              to: updateDto.status,
+              allowedNextStatuses: allowed,
+            },
+          });
+        } else {
+          throw new BadRequestException({
+            code: 'YEAR_ENROLLMENTS_NOT_CLOSED',
+            errorCode: 'YEAR_ENROLLMENTS_NOT_CLOSED',
+            message:
+              'Close enrollments for this academic year before marking it completed, ' +
+              'or supply override: true with an overrideReason.',
+            details: {
+              schoolId,
+              yearId,
+              enrollmentsClosedAt: null,
+            },
+          });
+        }
+      }
+    }
+
+    // Restrict auto-promote / workspace-lock side effects strictly to planning → active
+    // (never fire them on an override completed → active reopen).
+    const isPlanningToActive =
+      year.status === 'planning' && updateDto.status === 'active';
+
+    let updatedYear: AcademicYear;
+    try {
+      updatedYear = await this.dynamoDBClient.updateItem<AcademicYear>(
+        client,
+        context.tenantId,
+        EntityKeyBuilder.academicYear(schoolId, yearId),
+        'SET #status = :status, updatedAt = :updatedAt, updatedBy = :updatedBy',
+        {
+          ':status': updateDto.status,
+          ':expectedStatus': year.status,
+          ':updatedAt': new Date().toISOString(),
+          ':updatedBy': context.userId,
+        },
+        '#status = :expectedStatus',
+        { '#status': 'status' }
+      );
+    } catch (err: any) {
+      if (err?.name === 'ConditionalCheckFailedException') {
+        throw new ConflictException({
+          code: 'ACADEMIC_YEAR_STATUS_CONFLICT',
+          errorCode: 'ACADEMIC_YEAR_STATUS_CONFLICT',
+          message: `Academic year ${yearId} status changed concurrently; retry with the current status.`,
+        });
+      }
+      throw err;
+    }
 
     this.logger.log(`Academic year ${yearId} status updated to ${updateDto.status}`);
 
-    // Sprint 4 / Ticket 4.1 — auto-promote isCurrent. Runs only on the
-    // transition (not on a status=active no-op or any other status edit),
-    // only when nothing else is current, and only when the row hasn't
-    // already been flipped. claimCurrent decides and writes in one
-    // conditional transaction, so a concurrent activation cannot leave two
-    // current years.
-    //
-    // We do NOT roll back the status update on a failed auto-promote.
-    // The operator's expressed intent (activate this year) is preserved;
-    // the operator-facing UI shipped in PR #101 lets them designate
-    // current manually if anything goes wrong here.
     const autoPromoteEnabled =
       process.env.AY_AUTO_PROMOTE_ON_ACTIVATE !== 'false';
     let autoPromoted = false;
@@ -474,7 +616,6 @@ export class AcademicYearsService {
       try {
         claim = await this.claimCurrent(client, schoolId, year.entityKey, context, this.setCurrentItem(year.entityKey, context), true);
       } catch (err: any) {
-        // Don't fail the status transition (the operator's primary intent).
         this.logger.error(`Auto-promote on year ${yearId} failed: ${err.message ?? err}`);
         claim = 'failed';
       }
@@ -492,32 +633,25 @@ export class AcademicYearsService {
       }
     }
 
-    // S0.8: emit a proper audit row through AuditedWriteService alongside
-    // the existing CloudWatch-filter log line. Both representations matter:
-    // the DDB row is queryable per-tenant for compliance; the log line is
-    // load-bearing for existing CloudWatch alarms (filter
-    // `{ $.audit.action = "ACADEMIC_YEAR_STATUS_CHANGED" }`).
-    //
-    // Sprint 4 / Ticket 4.4 — include the isCurrent change in the audit
-    // row when auto-promote fired, so compliance can answer "why did
-    // isCurrent flip without an explicit set-current call?".
     const changes: Array<{ field: string; oldValue: unknown; newValue: unknown }> = [
       { field: 'status', oldValue: year.status, newValue: updateDto.status },
     ];
     if (autoPromoted) {
       changes.push({ field: 'isCurrent', oldValue: false, newValue: true });
     }
+    if (usedOverride) {
+      changes.push({ field: 'override', oldValue: false, newValue: true });
+    }
     await this.auditedWrite.emit(context, {
       schoolId,
       targetEntity: 'ACADEMIC_YEAR',
       targetEntityId: yearId,
       action: 'status_change',
+      severity: usedOverride ? 'high' : 'normal',
+      ...(usedOverride && trimmedReason ? { reason: trimmedReason } : {}),
       changes,
     });
 
-    // P0.15 audit (log-line variant, kept for CloudWatch filter continuity).
-    // Sprint 4 / Ticket 4.4 — adds `isCurrentAutoPromoted` so the alarm
-    // surface in Sprint 5 can filter on auto-promote events.
     this.logger.log(
       `AUDIT ${JSON.stringify({
         audit: {
@@ -529,14 +663,13 @@ export class AcademicYearsService {
           from: year.status,
           to: updateDto.status,
           isCurrentAutoPromoted: autoPromoted,
+          override: usedOverride,
+          ...(usedOverride && trimmedReason ? { overrideReason: trimmedReason } : {}),
           at: new Date().toISOString(),
         },
       })}`,
     );
 
-    // P0.16 — lock WorkspaceSettings on first planning→active transition.
-    // Only fire on the transition (year was not already active). Fail open on
-    // settings-write errors (don't block the year activation) but log loudly.
     if (isPlanningToActive) {
       try {
         await this.lockWorkspaceSettingsIfUnlocked(context);
@@ -575,7 +708,6 @@ export class AcademicYearsService {
       );
       this.logger.log(`WorkspaceSettings locked for tenant ${context.tenantId}`);
     } catch (err: any) {
-      // ConditionalCheckFailedException means it was already locked — fine.
       if (err.name === 'ConditionalCheckFailedException') {
         this.logger.debug(`WorkspaceSettings already locked for tenant ${context.tenantId}`);
         return;
@@ -605,6 +737,16 @@ export class AcademicYearsService {
 
     await this.claimCurrent(client, schoolId, year.entityKey, context, this.setCurrentItem(year.entityKey, context), false);
     const updatedYear: AcademicYear = { ...year, isCurrent: true, updatedBy: context.userId };
+
+    await this.auditedWrite.emit(context, {
+      schoolId,
+      targetEntity: 'ACADEMIC_YEAR',
+      targetEntityId: yearId,
+      action: 'update',
+      changes: [
+        { field: 'isCurrent', oldValue: year.isCurrent, newValue: true },
+      ],
+    });
 
     this.logger.log(`Academic year ${yearId} set as current for school ${schoolId}`);
 
@@ -686,6 +828,16 @@ export class AcademicYearsService {
       throw new BadRequestException('End date must be after start date');
     }
 
+    // CF-04: terms within an academic year cannot overlap.
+    await this.validateNoTermOverlap(
+      schoolId,
+      yearId,
+      createDto.startDate,
+      createDto.endDate,
+      undefined,
+      context,
+    );
+
     // Sprint S1.2 — validate exam window is inside the term range.
     // Throws BadRequestException with stable errorCode `EXAM_DATES_OUT_OF_TERM_RANGE`.
     this.validateExamDateRange(
@@ -740,9 +892,6 @@ export class AcademicYearsService {
 
     this.logger.log(`Grading period created: ${period.name} (${termId}) for year ${yearId}`);
 
-    // Sprint S1.2 — audit row on grading-period creation. Captures exam dates
-    // if set so retroactive scope reviews can see when an operator first
-    // configured them. Best-effort: AuditedWriteService swallows failures.
     await this.auditedWrite.emit(context, {
       schoolId,
       targetEntity: 'GRADING_PERIOD',
@@ -761,9 +910,6 @@ export class AcademicYearsService {
       ],
     });
 
-    // Sprint S1.3 — auto-sync exam_window CalendarDate rows when exam dates set on create.
-    // Best-effort, idempotent. Term row is source of truth; failures here log but don't
-    // fail the create (the next term update will re-sync from authoritative state).
     let createWarnings: HolidayOverlapWarning[] = [];
     if (createDto.examStartDate !== undefined && createDto.examEndDate !== undefined) {
       await this.syncExamWindowEvents(
@@ -777,8 +923,6 @@ export class AcademicYearsService {
         createDto.examEndDate,
         context,
       );
-      // Sprint S2.1 — detect holiday overlaps within the exam window. Non-blocking;
-      // operator may legitimately schedule make-up exams on traditional holidays.
       createWarnings = await this.findHolidayOverlaps(
         schoolId,
         yearId,
@@ -788,9 +932,6 @@ export class AcademicYearsService {
       );
     }
 
-    // Auto-create a corresponding AcademicSession if none was linked.
-    // This ensures calendar generation can find sessions without requiring
-    // the user to manually create them as a separate step.
     if (!createDto.academicSessionId && this.academicSessionService) {
       try {
         const termDescriptor = this.mapTermTypeToDescriptor(createDto.termType, createDto.sequence);
@@ -807,7 +948,6 @@ export class AcademicYearsService {
           context,
         );
 
-        // Link session back to the grading period
         await this.dynamoDBClient.updateItem(
           client,
           context.tenantId,
@@ -886,45 +1026,92 @@ export class AcademicYearsService {
       throw new NotFoundException('Grading period not found');
     }
 
+    const effectiveStart = updateDto.startDate ?? period.startDate;
+    const effectiveEnd = updateDto.endDate ?? period.endDate;
+
+    if (updateDto.startDate || updateDto.endDate) {
+      if (new Date(effectiveEnd) <= new Date(effectiveStart)) {
+        throw new BadRequestException('End date must be after start date');
+      }
+      await this.validateNoTermOverlap(
+        schoolId,
+        yearId,
+        effectiveStart,
+        effectiveEnd,
+        termId,
+        context,
+      );
+    } else if (updateDto.isActive === true && period.isActive === false) {
+      await this.validateNoTermOverlap(
+        schoolId,
+        yearId,
+        effectiveStart,
+        effectiveEnd,
+        termId,
+        context,
+      );
+    }
+
     const updates: string[] = [];
+    const removes: string[] = [];
     const values: Record<string, any> = {};
+    const generalChanges: Array<{ field: string; oldValue: unknown; newValue: unknown }> = [];
+    const nameChanged = !!(updateDto.name && updateDto.name !== period.name);
 
     if (updateDto.name) {
       updates.push('#name = :name');
       values[':name'] = updateDto.name;
+      if (nameChanged) {
+        generalChanges.push({ field: 'name', oldValue: period.name, newValue: updateDto.name });
+      }
     }
     if (updateDto.shortName !== undefined) {
       updates.push('shortName = :shortName');
       values[':shortName'] = updateDto.shortName;
+      if (updateDto.shortName !== period.shortName) {
+        generalChanges.push({ field: 'shortName', oldValue: period.shortName ?? null, newValue: updateDto.shortName });
+      }
     }
     if (updateDto.startDate) {
       updates.push('startDate = :startDate');
       values[':startDate'] = updateDto.startDate;
+      if (updateDto.startDate !== period.startDate) {
+        generalChanges.push({ field: 'startDate', oldValue: period.startDate, newValue: updateDto.startDate });
+      }
     }
     if (updateDto.endDate) {
       updates.push('endDate = :endDate');
       values[':endDate'] = updateDto.endDate;
+      if (updateDto.endDate !== period.endDate) {
+        generalChanges.push({ field: 'endDate', oldValue: period.endDate, newValue: updateDto.endDate });
+      }
     }
     if (updateDto.gradesDueDate !== undefined) {
       updates.push('gradesDueDate = :gradesDueDate');
       values[':gradesDueDate'] = updateDto.gradesDueDate;
+      if (updateDto.gradesDueDate !== period.gradesDueDate) {
+        generalChanges.push({ field: 'gradesDueDate', oldValue: period.gradesDueDate ?? null, newValue: updateDto.gradesDueDate });
+      }
     }
     if (updateDto.reportCardDate !== undefined) {
       updates.push('reportCardDate = :reportCardDate');
       values[':reportCardDate'] = updateDto.reportCardDate;
+      if (updateDto.reportCardDate !== period.reportCardDate) {
+        generalChanges.push({ field: 'reportCardDate', oldValue: period.reportCardDate ?? null, newValue: updateDto.reportCardDate });
+      }
     }
     if (updateDto.isActive !== undefined) {
       updates.push('isActive = :isActive');
       values[':isActive'] = updateDto.isActive;
+      if (updateDto.isActive !== period.isActive) {
+        generalChanges.push({ field: 'isActive', oldValue: period.isActive, newValue: updateDto.isActive });
+      }
     }
     if ((updateDto as any).academicSessionId !== undefined) {
-      // Validate session dates if linking to a session
       const sessionId = (updateDto as any).academicSessionId;
       if (sessionId && this.academicSessionService) {
         const session = await this.academicSessionService.getSession(schoolId, sessionId, context);
-        const startDate = updateDto.startDate || period.startDate;
-        const endDate = updateDto.endDate || period.endDate;
-        if (startDate < session.beginDate || endDate > session.endDate) {
+        if (effectiveStart < session.beginDate || effectiveEnd > session.endDate) {
           throw new BadRequestException(
             `Grading period dates must fall within linked session "${session.sessionName}" (${session.beginDate} to ${session.endDate})`
           );
@@ -932,28 +1119,37 @@ export class AcademicYearsService {
       }
       updates.push('academicSessionId = :academicSessionId');
       values[':academicSessionId'] = sessionId;
+      if (sessionId !== period.academicSessionId) {
+        generalChanges.push({ field: 'academicSessionId', oldValue: period.academicSessionId ?? null, newValue: sessionId });
+      }
     }
 
-    // Sprint S1.2 — exam window write path.
-    // Validate against the EFFECTIVE term range after applying any startDate/
-    // endDate change in this same PATCH (so an operator can move a term and its
-    // exam window together in one request). Each field uses sentinel handling:
-    //   - present in DTO with a value → SET to that value
-    //   - present in DTO with explicit null/empty → CLEAR (REMOVE attribute)
-    //   - absent from DTO → leave existing value untouched
-    // Zod allows undefined+optional in the schema; we model "clear" as the
-    // string '' (since DDB strings can't be empty, REMOVE is the right op).
-    const effectiveStart = updateDto.startDate ?? period.startDate;
-    const effectiveEnd = updateDto.endDate ?? period.endDate;
-    const examChanges: { field: string; oldValue: any; newValue: any }[] = [];
+    // CF-03 — exam window write + clear path.
+    // Sending explicit `null` (or `''`) clears the exam date via DDB REMOVE
+    // and strips synced exam_window events from CalendarDate rows.
+    // Reject half-clears: both examStartDate and examEndDate must be cleared together.
+    const isClearStart = updateDto.examStartDate === null || (updateDto.examStartDate as unknown) === '';
+    const isClearEnd = updateDto.examEndDate === null || (updateDto.examEndDate as unknown) === '';
+    if (isClearStart !== isClearEnd) {
+      throw new BadRequestException({
+        code: 'INVALID_EXAM_DATE_RANGE',
+        errorCode: 'INVALID_EXAM_DATE_RANGE',
+        message: 'To clear an exam window, set both examStartDate and examEndDate to null.',
+      });
+    }
+    const effectiveExamStart = isClearStart
+      ? undefined
+      : (updateDto.examStartDate !== undefined ? updateDto.examStartDate : period.examStartDate);
+    const effectiveExamEnd = isClearEnd
+      ? undefined
+      : (updateDto.examEndDate !== undefined ? updateDto.examEndDate : period.examEndDate);
 
-    if (updateDto.examStartDate !== undefined || updateDto.examEndDate !== undefined) {
-      // Build effective exam window honoring partial-update semantics
-      const effectiveExamStart =
-        updateDto.examStartDate !== undefined ? updateDto.examStartDate : period.examStartDate;
-      const effectiveExamEnd =
-        updateDto.examEndDate !== undefined ? updateDto.examEndDate : period.examEndDate;
-
+    if (
+      updateDto.examStartDate !== undefined ||
+      updateDto.examEndDate !== undefined ||
+      updateDto.startDate !== undefined ||
+      updateDto.endDate !== undefined
+    ) {
       this.validateExamDateRange(
         effectiveStart,
         effectiveEnd,
@@ -962,7 +1158,18 @@ export class AcademicYearsService {
       );
     }
 
-    if (updateDto.examStartDate !== undefined && updateDto.examStartDate !== period.examStartDate) {
+    const examChanges: { field: string; oldValue: any; newValue: any }[] = [];
+
+    if (isClearStart) {
+      if (period.examStartDate !== undefined) {
+        removes.push('examStartDate');
+        examChanges.push({
+          field: 'examStartDate',
+          oldValue: period.examStartDate,
+          newValue: null,
+        });
+      }
+    } else if (updateDto.examStartDate !== undefined && updateDto.examStartDate !== period.examStartDate) {
       updates.push('examStartDate = :examStartDate');
       values[':examStartDate'] = updateDto.examStartDate;
       examChanges.push({
@@ -971,7 +1178,17 @@ export class AcademicYearsService {
         newValue: updateDto.examStartDate,
       });
     }
-    if (updateDto.examEndDate !== undefined && updateDto.examEndDate !== period.examEndDate) {
+
+    if (isClearEnd) {
+      if (period.examEndDate !== undefined) {
+        removes.push('examEndDate');
+        examChanges.push({
+          field: 'examEndDate',
+          oldValue: period.examEndDate,
+          newValue: null,
+        });
+      }
+    } else if (updateDto.examEndDate !== undefined && updateDto.examEndDate !== period.examEndDate) {
       updates.push('examEndDate = :examEndDate');
       values[':examEndDate'] = updateDto.examEndDate;
       examChanges.push({
@@ -981,7 +1198,7 @@ export class AcademicYearsService {
       });
     }
 
-    if (updates.length === 0) {
+    if (updates.length === 0 && removes.length === 0) {
       return this.toGradingPeriodResponse(period);
     }
 
@@ -989,22 +1206,37 @@ export class AcademicYearsService {
     values[':updatedAt'] = new Date().toISOString();
     values[':updatedBy'] = context.userId;
 
+    const updateExpr = removes.length > 0
+      ? `SET ${updates.join(', ')} REMOVE ${removes.join(', ')}`
+      : `SET ${updates.join(', ')}`;
+
     const updatedPeriod = await this.dynamoDBClient.updateItem<GradingPeriod>(
       client,
       context.tenantId,
       EntityKeyBuilder.term(schoolId, yearId, termId),
-      `SET ${updates.join(', ')}`,
+      updateExpr,
       values,
       undefined,
       updateDto.name ? { '#name': 'name' } : undefined
     );
 
+    // Ensure cleared fields are absent on the returned object even if a unit test
+    // stubs updateItem without simulating DDB REMOVE.
+    if (isClearStart) delete updatedPeriod.examStartDate;
+    if (isClearEnd) delete updatedPeriod.examEndDate;
+
     this.logger.log(`Grading period updated: ${termId}`);
 
-    // Sprint S1.2 — emit audit on exam-date change. We isolate exam-date
-    // changes from other field changes so downstream consumers (S1.3
-    // auto-sync, future analytics) can filter cleanly on
-    // `targetEntity=GRADING_PERIOD AND action=exam_dates_updated`.
+    if (generalChanges.length > 0) {
+      await this.auditedWrite.emit(context, {
+        schoolId,
+        targetEntity: 'GRADING_PERIOD',
+        targetEntityId: termId,
+        action: 'update',
+        changes: generalChanges,
+      });
+    }
+
     if (examChanges.length > 0) {
       await this.auditedWrite.emit(context, {
         schoolId,
@@ -1013,11 +1245,14 @@ export class AcademicYearsService {
         action: 'exam_dates_updated',
         changes: examChanges,
       });
+    }
 
-      // Sprint S1.3 — auto-sync CalendarDate rows to match the new exam window.
-      // Computes set diff between old and new ranges; only touches dates that
-      // changed. Preserves operator-added events on the same dates (filters by
-      // sourceTermId). Best-effort: failure does not roll back the term update.
+    // CF-03 — sync exam window on exam-date change OR term rename while an exam window exists.
+    const shouldSyncExamWindow =
+      examChanges.length > 0 ||
+      (nameChanged && !!(updatedPeriod.examStartDate && updatedPeriod.examEndDate));
+
+    if (shouldSyncExamWindow) {
       await this.syncExamWindowEvents(
         schoolId,
         yearId,
@@ -1028,13 +1263,10 @@ export class AcademicYearsService {
         updatedPeriod.examStartDate,
         updatedPeriod.examEndDate,
         context,
+        { termRenamed: nameChanged },
       );
     }
 
-    // Sprint S2.1 — detect holiday overlaps after exam dates change.
-    // Returns even on no-op exam-date PUTs because the operator may have
-    // changed the term's date range while the exam dates remain (and that
-    // shift could move the exam window onto a holiday).
     let updateWarnings: HolidayOverlapWarning[] = [];
     if (updatedPeriod.examStartDate && updatedPeriod.examEndDate) {
       updateWarnings = await this.findHolidayOverlaps(
@@ -1090,6 +1322,20 @@ export class AcademicYearsService {
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     await this.dynamoDBClient.putItem(client, holiday);
+
+    await this.auditedWrite.emit(context, {
+      schoolId,
+      targetEntity: 'HOLIDAY',
+      targetEntityId: holidayId,
+      action: 'create',
+      changes: [
+        { field: 'yearId', oldValue: null, newValue: yearId },
+        { field: 'name', oldValue: null, newValue: createDto.name },
+        { field: 'date', oldValue: null, newValue: createDto.date },
+        ...(createDto.endDate ? [{ field: 'endDate', oldValue: null, newValue: createDto.endDate }] : []),
+        { field: 'holidayType', oldValue: null, newValue: createDto.holidayType },
+      ],
+    });
 
     this.logger.log(`Holiday created: ${holiday.name} (${createDto.date}) for year ${yearId}`);
 
@@ -1152,6 +1398,19 @@ export class AcademicYearsService {
       `SCHOOL#${schoolId}#YEAR#${yearId}#HOLIDAY#${holiday.date}`
     );
 
+    await this.auditedWrite.emit(context, {
+      schoolId,
+      targetEntity: 'HOLIDAY',
+      targetEntityId: holidayId,
+      action: 'delete',
+      changes: [
+        { field: 'yearId', oldValue: yearId, newValue: null },
+        { field: 'name', oldValue: holiday.name, newValue: null },
+        { field: 'date', oldValue: holiday.date, newValue: null },
+        { field: 'holidayType', oldValue: holiday.holidayType, newValue: null },
+      ],
+    });
+
     this.logger.log(`Holiday deleted: ${holidayId}`);
   }
 
@@ -1201,15 +1460,67 @@ export class AcademicYearsService {
     }
   }
 
+  /**
+   * CF-04: ensure a candidate [startDate, endDate] range does not overlap
+   * any other active grading period in the same academic year.
+   */
+  private async validateNoTermOverlap(
+    schoolId: string,
+    yearId: string,
+    startDate: string,
+    endDate: string,
+    excludeTermId: string | undefined,
+    context: RequestContext,
+  ): Promise<void> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    let exclusiveStartKey: Record<string, any> | undefined;
+    const MAX_PAGES = 20;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const result = await this.dynamoDBClient.query<GradingPeriod>(
+        client,
+        context.tenantId,
+        `SCHOOL#${schoolId}#YEAR#${yearId}#TERM#`,
+        'entityType = :entityType',
+        { ':entityType': 'TERM' },
+        undefined,
+        100,
+        exclusiveStartKey,
+      );
+      for (const other of result.items ?? []) {
+        if (other.entityType !== 'TERM') continue;
+        if (other.isActive === false) continue;
+        if (excludeTermId && other.termId === excludeTermId) continue;
+        const overlaps = startDate <= other.endDate && other.startDate <= endDate;
+        if (overlaps) {
+          throw new BadRequestException({
+            code: 'TERM_DATE_RANGE_OVERLAP',
+            errorCode: 'TERM_DATE_RANGE_OVERLAP',
+            message:
+              `Term date range [${startDate} .. ${endDate}] overlaps with ` +
+              `existing term "${other.name}" [${other.startDate} .. ${other.endDate}].`,
+            details: {
+              conflictingTermId: other.termId,
+              conflictingTermName: other.name,
+              conflictingStartDate: other.startDate,
+              conflictingEndDate: other.endDate,
+              requestedStartDate: startDate,
+              requestedEndDate: endDate,
+            },
+          });
+        }
+      }
+      if (!result.lastEvaluatedKey) break;
+      exclusiveStartKey = JSON.parse(
+        Buffer.from(result.lastEvaluatedKey, 'base64').toString(),
+      );
+    }
+  }
+
   // ============================================
   // Response Mappers
   // ============================================
 
   private toAcademicYearResponse(year: AcademicYear): AcademicYearResponseDto {
-    // Compute BS strings on read so consumers always get both representations
-    // for PABSON tenants. Falls back to stored display hint if present; else
-    // computes from canonical Gregorian. Best-effort — if the date is outside
-    // the supported BS window (2000–2090), return the stored string or undefined.
     const bs = this.computeBsDatesOnRead(year);
     return {
       yearId: year.yearId,
@@ -1223,6 +1534,7 @@ export class AcademicYearsService {
       status: year.status,
       isCurrent: year.isCurrent,
       calendarType: year.calendarType,
+      ...(year.enrollmentsClosedAt ? { enrollmentsClosedAt: year.enrollmentsClosedAt } : {}),
       createdAt: year.createdAt,
       updatedAt: year.updatedAt,
     };
@@ -1274,43 +1586,37 @@ export class AcademicYearsService {
   }
 
   /**
-   * Sprint S1.3 — sync exam_window CalendarDate rows to mirror a term's
-   * exam window. Idempotent: re-running with unchanged ranges = no-op.
-   *
-   * Invariants:
-   *   1. Term row is the source of truth. CalendarDate rows are derived state.
-   *   2. Only events authored by THIS termId are touched (filtered by
-   *      `event.sourceTermId === termId`). Operator-added events on the same
-   *      date are preserved. Events from sibling terms (overlapping exam
-   *      windows from a different term) are preserved.
-   *   3. Best-effort: failure to sync logs an error but does NOT throw to the
-   *      caller — the term mutation has already committed and we won't roll
-   *      it back. The next term update will re-sync from authoritative state.
-   *   4. Includes weekends in the range (operator can manually remove specific
-   *      dates afterward; backend doesn't second-guess the operator's range).
-   *
-   * @param oldExamStart undefined ⇒ no prior window (newly setting)
-   * @param oldExamEnd   undefined ⇒ no prior window (newly setting)
-   * @param newExamStart undefined ⇒ clearing the window (operator removed it)
-   * @param newExamEnd   undefined ⇒ clearing the window
+   * CF-03 — public entry point called by CalendarDateService.generateCalendar
+   * to re-sync a term's exam window onto freshly generated CalendarDate rows.
    */
+  async resyncTermExamWindow(
+    schoolId: string,
+    academicYearId: string,
+    term: { termId: string; name: string; examStartDate?: string; examEndDate?: string },
+    context: RequestContext,
+  ): Promise<{ added: number; removed: number; skipped: number; updated: number }> {
+    if (!term.examStartDate || !term.examEndDate) {
+      return { added: 0, removed: 0, skipped: 0, updated: 0 };
+    }
+    return this.syncExamWindowEvents(
+      schoolId,
+      academicYearId,
+      term.termId,
+      term.name,
+      undefined,
+      undefined,
+      term.examStartDate,
+      term.examEndDate,
+      context,
+    );
+  }
+
   /**
-   * Sprint S2.1 — scan the [examStart, examEnd] date range for existing
-   * CalendarDate rows that carry a `holiday` event, and return a list of
-   * warnings. Closes V1 finding F-V1-S2-COLLISION where an operator could
-   * schedule an exam on Phulpati (Dashain) with no system feedback.
-   *
-   * Invariants:
-   *   - NEVER throws. Read-only query; failures log and return empty array.
-   *   - Only checks rows that ALREADY exist in DDB at the time of the call.
-   *     Holidays added AFTER this call won't surface — that's an acceptable
-   *     race because the auto-sync runs before this helper, so the calendar
-   *     state read here is the same state the operator committed to.
-   *   - Operator-added events (eventType=holiday WITHOUT sourceTermId) and
-   *     seed-loaded holidays both trigger warnings — both are "real" holidays
-   *     from the operator's perspective.
-   *   - Excludes exam_window events from the holiday list (since the auto-sync
-   *     just wrote them; they're not pre-existing holidays).
+   * Sprint S2.1 + Gate 1 CF-04 — scan [examStart, examEnd] for CalendarDate
+   * rows carrying holidays, breaks, multi-day blocks, or school closures, plus
+   * any standalone Holiday entities for the year. Non-blocking advisory warnings
+   * with stable codes (`EXAM_OVERLAPS_HOLIDAY`, `EXAM_OVERLAPS_BREAK`,
+   * `EXAM_OVERLAPS_BLOCK`, `EXAM_OVERLAPS_CLOSURE`).
    */
   private async findHolidayOverlaps(
     schoolId: string,
@@ -1322,9 +1628,16 @@ export class AcademicYearsService {
     try {
       const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
       const warnings: HolidayOverlapWarning[] = [];
+      const holidayDatesFlagged = new Set<string>();
 
-      // Enumerate dates and read each CalendarDate row directly (small range,
-      // typically 5-7 days). Avoids a range scan + filter on the calendar GSI.
+      const CLOSURE_EVENT_TYPES = new Set([
+        'weather_day',
+        'student_holiday',
+        'non_instructional_day',
+        'teacher_only',
+        'in_service',
+      ]);
+
       const cursor = new Date(examStart + 'T12:00:00Z');
       const stop = new Date(examEnd + 'T12:00:00Z');
       while (cursor <= stop) {
@@ -1336,26 +1649,123 @@ export class AcademicYearsService {
           CalendarDateKeyBuilder.calendarDate(schoolId, date),
         );
         if (!row) continue;
-        const holidayEvent = (row.calendarEvents ?? []).find(
-          (e: CalendarEvent) => e.eventType === 'holiday',
-        );
+        const events = row.calendarEvents ?? [];
+
+        const holidayEvent = events.find((e: CalendarEvent) => e.eventType === 'holiday');
         if (holidayEvent) {
+          const name = holidayEvent.description ?? row.blockName ?? 'Holiday';
+          holidayDatesFlagged.add(date);
           warnings.push({
             code: 'EXAM_OVERLAPS_HOLIDAY',
             date,
-            holidayName: holidayEvent.description ?? 'Holiday',
+            holidayName: name,
+            label: name,
+            eventType: 'holiday',
+            ...(row.blockId ? { blockId: row.blockId } : {}),
+          });
+          continue;
+        }
+
+        const breakEvent = events.find((e: CalendarEvent) => e.eventType === 'break');
+        if (breakEvent) {
+          const name = breakEvent.description ?? row.blockName ?? 'Break';
+          warnings.push({
+            code: 'EXAM_OVERLAPS_BREAK',
+            date,
+            holidayName: name,
+            label: name,
+            eventType: 'break',
+            ...(row.blockId ? { blockId: row.blockId } : {}),
+          });
+          continue;
+        }
+
+        if (row.blockId && row.blockDescriptor !== 'exam_block') {
+          const name = row.blockName ?? 'Calendar block';
+          warnings.push({
+            code: 'EXAM_OVERLAPS_BLOCK',
+            date,
+            holidayName: name,
+            label: name,
+            blockId: row.blockId,
+          });
+          continue;
+        }
+
+        const closureEvent = events.find(
+          (e: CalendarEvent) =>
+            CLOSURE_EVENT_TYPES.has(e.eventType) &&
+            !(e.eventType === 'non_instructional_day' && row.isWeekend),
+        );
+        if (closureEvent) {
+          const name = closureEvent.description ?? closureEvent.eventType;
+          warnings.push({
+            code: 'EXAM_OVERLAPS_CLOSURE',
+            date,
+            holidayName: name,
+            label: name,
+            eventType: closureEvent.eventType,
+          });
+        } else if (row.isInstructionalDay === false && !row.isWeekend) {
+          const name = row.notes ?? 'School closure';
+          warnings.push({
+            code: 'EXAM_OVERLAPS_CLOSURE',
+            date,
+            holidayName: name,
+            label: name,
           });
         }
       }
+
+      // Also check standalone Holiday rows for this AY (they do not mutate CalendarDate rows).
+      try {
+        const holidaysResult = await this.dynamoDBClient.query<Holiday>(
+          client,
+          context.tenantId,
+          `SCHOOL#${schoolId}#YEAR#${academicYearId}#HOLIDAY#`,
+          'entityType = :entityType',
+          { ':entityType': 'HOLIDAY' },
+          undefined,
+          100,
+        );
+        for (const h of holidaysResult.items ?? []) {
+          if (h.entityType !== 'HOLIDAY' || !h.date) continue;
+          const hStart = h.date;
+          const hEnd = h.endDate ?? h.date;
+          if (hStart <= examEnd && hEnd >= examStart) {
+            const overlapStart = hStart > examStart ? hStart : examStart;
+            const overlapEnd = hEnd < examEnd ? hEnd : examEnd;
+            const c = new Date(overlapStart + 'T12:00:00Z');
+            const s = new Date(overlapEnd + 'T12:00:00Z');
+            while (c <= s) {
+              const d = c.toISOString().split('T')[0];
+              c.setUTCDate(c.getUTCDate() + 1);
+              if (holidayDatesFlagged.has(d)) continue;
+              holidayDatesFlagged.add(d);
+              warnings.push({
+                code: h.holidayType === 'break' ? 'EXAM_OVERLAPS_BREAK' : 'EXAM_OVERLAPS_HOLIDAY',
+                date: d,
+                holidayName: h.name,
+                label: h.name,
+                eventType: h.holidayType === 'break' ? 'break' : 'holiday',
+              });
+            }
+          }
+        }
+      } catch {
+        // Best-effort secondary check; CalendarDate warnings still stand.
+      }
+
+      warnings.sort((a, b) => a.date.localeCompare(b.date));
+
       if (warnings.length > 0) {
         this.logger.log(
-          `Holiday-exam overlap detected: ${warnings.length} date(s) in range ` +
-          `${examStart}..${examEnd}: [${warnings.map(w => w.date).join(', ')}]`,
+          `Exam overlap detected: ${warnings.length} date(s) in range ` +
+          `${examStart}..${examEnd}: [${warnings.map(w => `${w.date}:${w.code}`).join(', ')}]`,
         );
       }
       return warnings;
     } catch (err) {
-      // Non-blocking: warnings are advisory. Log and continue with empty.
       this.logger.warn(
         `findHolidayOverlaps failed for ${examStart}..${examEnd}: ${(err as Error).message}`,
       );
@@ -1373,7 +1783,8 @@ export class AcademicYearsService {
     newExamStart: string | undefined,
     newExamEnd: string | undefined,
     context: RequestContext,
-  ): Promise<{ added: number; removed: number; skipped: number }> {
+    options: { termRenamed?: boolean } = {},
+  ): Promise<{ added: number; removed: number; skipped: number; updated: number }> {
     const enumerateRange = (start?: string, end?: string): string[] => {
       if (!start || !end) return [];
       const out: string[] = [];
@@ -1390,23 +1801,24 @@ export class AcademicYearsService {
     const newDates = new Set<string>(enumerateRange(newExamStart, newExamEnd));
     const toAdd = [...newDates].filter(d => !oldDates.has(d));
     const toRemove = [...oldDates].filter(d => !newDates.has(d));
+    const toRefreshText = options.termRenamed
+      ? [...newDates].filter(d => oldDates.has(d))
+      : [];
 
-    if (toAdd.length === 0 && toRemove.length === 0) {
-      return { added: 0, removed: 0, skipped: 0 };
+    if (toAdd.length === 0 && toRemove.length === 0 && toRefreshText.length === 0) {
+      return { added: 0, removed: 0, skipped: 0, updated: 0 };
     }
 
     let added = 0;
     let removed = 0;
     let skipped = 0;
+    let updated = 0;
 
     try {
       const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      let resolvedSchoolDays: DayOfWeek[] | undefined;
 
       // === REMOVALS ===
-      // For each date no longer in the window, strip the exam_window event
-      // tagged with our termId. If the row's only remaining event was ours,
-      // delete the row (it was auto-created by us). Otherwise putItem the
-      // updated row.
       for (const date of toRemove) {
         try {
           const existing = await this.dynamoDBClient.getItem<CalendarDate>(
@@ -1422,19 +1834,16 @@ export class AcademicYearsService {
             e => !(e.eventType === 'exam_window' && e.sourceTermId === termId),
           );
           if (filteredEvents.length === existing.calendarEvents.length) {
-            // Our event was already gone — idempotent no-op
             skipped++;
             continue;
           }
           if (filteredEvents.length === 0) {
-            // Row was auto-created by us and has no other events — delete it.
             await this.dynamoDBClient.deleteItem(
               client,
               context.tenantId,
               CalendarDateKeyBuilder.calendarDate(schoolId, date),
             );
           } else {
-            // Other events remain (operator-added or sibling term) — preserve them
             existing.calendarEvents = filteredEvents;
             existing.updatedAt = new Date().toISOString();
             existing.updatedBy = context.userId;
@@ -1448,9 +1857,47 @@ export class AcademicYearsService {
         }
       }
 
+      // === RENAME TEXT REFRESH (CF-03) ===
+      const expectedDescription = `${termName} exam`;
+      for (const date of toRefreshText) {
+        try {
+          const existing = await this.dynamoDBClient.getItem<CalendarDate>(
+            client,
+            context.tenantId,
+            CalendarDateKeyBuilder.calendarDate(schoolId, date),
+          );
+          if (!existing) {
+            skipped++;
+            continue;
+          }
+          let mutated = false;
+          existing.calendarEvents = existing.calendarEvents.map(e => {
+            if (e.eventType === 'exam_window' && e.sourceTermId === termId && e.description !== expectedDescription) {
+              mutated = true;
+              return { ...e, description: expectedDescription };
+            }
+            return e;
+          });
+          if (existing.gradingPeriodId === termId && existing.gradingPeriodName !== termName) {
+            existing.gradingPeriodName = termName;
+            mutated = true;
+          }
+          if (!mutated) {
+            skipped++;
+            continue;
+          }
+          existing.updatedAt = new Date().toISOString();
+          existing.updatedBy = context.userId;
+          await this.dynamoDBClient.putItem(client, existing);
+          updated++;
+        } catch (err) {
+          this.logger.warn(
+            `Failed to update exam_window text on ${date} (term ${termId}): ${(err as Error).message}`,
+          );
+        }
+      }
+
       // === ADDITIONS ===
-      // For each new date, append our exam_window event if not already present.
-      // If the row doesn't exist, create it with this single event.
       for (const date of toAdd) {
         try {
           const existing = await this.dynamoDBClient.getItem<CalendarDate>(
@@ -1460,22 +1907,30 @@ export class AcademicYearsService {
           );
           const examEvent: CalendarEvent = {
             eventType: 'exam_window',
-            description: `${termName} exam`,
+            description: expectedDescription,
             isAllDay: true,
             sourceTermId: termId,
             category: 'assessment',
           };
 
           if (!existing) {
+            if (!resolvedSchoolDays) {
+              resolvedSchoolDays = await resolveSchoolDayNames(
+                this.dynamoDBClient,
+                client,
+                context.tenantId,
+                schoolId,
+              );
+            }
             const now = new Date().toISOString();
             const dayOfWeek = getDayOfWeek(date);
             const newRow = createCalendarDateEntity(context.tenantId, schoolId, {
               date,
               academicYearId,
               calendarEvents: [examEvent],
-              isInstructionalDay: true, // exam days are still instructional
+              isInstructionalDay: true,
               isHoliday: false,
-              isWeekend: isWeekendDate(date),
+              isWeekend: isWeekendDate(date, resolvedSchoolDays),
               dayOfWeek,
               gradingPeriodId: termId,
               gradingPeriodName: termName,
@@ -1488,7 +1943,6 @@ export class AcademicYearsService {
             await this.dynamoDBClient.putItem(client, newRow);
             added++;
           } else {
-            // Idempotency — skip if our event is already on this date
             const alreadyHasOurs = existing.calendarEvents.some(
               e => e.eventType === 'exam_window' && e.sourceTermId === termId,
             );
@@ -1499,8 +1953,6 @@ export class AcademicYearsService {
             existing.calendarEvents.push(examEvent);
             existing.updatedAt = new Date().toISOString();
             existing.updatedBy = context.userId;
-            // Preserve gradingPeriodId if missing — likely the operator manually
-            // created this row without linking the term
             if (!existing.gradingPeriodId) {
               existing.gradingPeriodId = termId;
               existing.gradingPeriodName = termName;
@@ -1516,12 +1968,9 @@ export class AcademicYearsService {
       }
 
       this.logger.log(
-        `Exam-window sync for term ${termId} (${termName}): added=${added} removed=${removed} skipped=${skipped}`,
+        `Exam-window sync for term ${termId} (${termName}): added=${added} removed=${removed} updated=${updated} skipped=${skipped}`,
       );
     } catch (err) {
-      // Catastrophic failure (e.g. DDB client unavailable). Term row already
-      // committed; log loudly so on-call can investigate. The next term update
-      // will retry the sync.
       this.logger.error(
         `Exam-window sync FAILED for term ${termId} (${termName}). ` +
         `Term row is correct but CalendarDate rows may be stale until next term update. ` +
@@ -1529,7 +1978,7 @@ export class AcademicYearsService {
       );
     }
 
-    return { added, removed, skipped };
+    return { added, removed, skipped, updated };
   }
 
   /**

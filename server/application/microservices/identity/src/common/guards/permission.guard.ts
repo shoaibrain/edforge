@@ -3,6 +3,7 @@ import {
   CanActivate,
   ExecutionContext,
   ForbiddenException,
+  BadRequestException,
   Logger,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
@@ -46,6 +47,12 @@ export class PermissionGuard implements CanActivate {
       throw new ForbiddenException('Authentication required');
     }
 
+    // B1 (IDOR guard): collect every present schoolId across params, query, and
+    // body; reject non-string/array values and reject any disagreement before
+    // authorizing a single source.
+    const schoolIdParam = permission.schoolIdParam || 'schoolId';
+    const schoolId = this.extractConsistentSchoolId(request, schoolIdParam);
+
     // TenantAdmin bypasses permission checks
     if (user.globalRole === 'TenantAdmin') {
       // For sensitive operations, verify DynamoDB globalRole matches JWT
@@ -64,14 +71,29 @@ export class PermissionGuard implements CanActivate {
       return true;
     }
 
-    // Extract schoolId from route params, query, or body
-    const schoolIdParam = permission.schoolIdParam || 'schoolId';
-    const schoolId =
-      request.params?.[schoolIdParam] ||
-      request.query?.[schoolIdParam] ||
-      request.body?.[schoolIdParam];
+    const requestContext = {
+      tenantId: user.tenantId,
+      userId: user.userId,
+      globalRole: user.globalRole,
+      email: user.email,
+      jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
+    };
 
     if (!schoolId) {
+      if (permission.allowAnySchool) {
+        const anyCheck = await this.rolesService.checkPermissionAnySchool(
+          permission.resource,
+          permission.action as any,
+          requestContext,
+        );
+        if (anyCheck.allowed) {
+          return true;
+        }
+        this.logger.warn(
+          `Permission denied: user ${user.userId} lacks ${permission.resource}:${permission.action} at any active school`,
+        );
+        throw new ForbiddenException(anyCheck.reason || 'Active school role with required permission is required');
+      }
       throw new ForbiddenException('School context required for this operation');
     }
 
@@ -81,13 +103,7 @@ export class PermissionGuard implements CanActivate {
         action: permission.action as any,
         schoolId,
       },
-      {
-        tenantId: user.tenantId,
-        userId: user.userId,
-        globalRole: user.globalRole,
-        email: user.email,
-        jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
-      },
+      requestContext,
     );
 
     if (!result.allowed) {
@@ -100,4 +116,41 @@ export class PermissionGuard implements CanActivate {
 
     return true;
   }
+
+  /**
+   * Collects every present schoolId across params, query, and body. Rejects
+   * non-string/array inputs (e.g. repeated query params) and rejects any
+   * disagreement between sources to prevent cross-school IDOR writes (B1).
+   */
+  private extractConsistentSchoolId(
+    request: { params?: Record<string, unknown>; query?: Record<string, unknown>; body?: Record<string, unknown> },
+    schoolIdParam: string,
+  ): string | undefined {
+    const rawValues = [
+      request.params?.[schoolIdParam],
+      request.query?.[schoolIdParam],
+      request.body?.[schoolIdParam],
+    ];
+    const distinct = new Set<string>();
+    for (const raw of rawValues) {
+      if (raw === undefined || raw === null || raw === '') continue;
+      if (typeof raw !== 'string') {
+        throw new BadRequestException({
+          code: 'INVALID_SCHOOL_ID',
+          errorCode: 'INVALID_SCHOOL_ID',
+          message: `Invalid ${schoolIdParam}: expected a single string value.`,
+        });
+      }
+      distinct.add(raw);
+    }
+    if (distinct.size > 1) {
+      throw new BadRequestException({
+        code: 'SCHOOL_ID_MISMATCH',
+        errorCode: 'SCHOOL_ID_MISMATCH',
+        message: `Conflicting ${schoolIdParam} values across request path, query, and body.`,
+      });
+    }
+    return distinct.size === 1 ? [...distinct][0] : undefined;
+  }
 }
+

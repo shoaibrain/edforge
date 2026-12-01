@@ -208,4 +208,26 @@ describe('normalizeGenerateCalendarDtoToAd', () => {
     expect(ad.holidays?.[0].date).toBe('2026-05-23');
     expect(ad.holidays?.[1].date).toBe(resolveAdDate(undefined, '2083/02/15'));
   });
+
+  it('CF-01: leaves schoolDays undefined when omitted and strips legacy academicYearId/includeWeekends', () => {
+    const dto = generateCalendarSchema.parse({
+      startDate: '2026-04-14',
+      endDate: '2027-04-13',
+    });
+    expect(dto.schoolDays).toBeUndefined();
+    expect((dto as any).academicYearId).toBeUndefined();
+    expect((dto as any).includeWeekends).toBeUndefined();
+
+    const ad = normalizeGenerateCalendarDtoToAd(dto);
+    expect(ad.schoolDays).toBeUndefined();
+  });
+
+  it('CF-01: accepts explicit schoolDays override when provided', () => {
+    const dto = generateCalendarSchema.parse({
+      startDate: '2026-04-14',
+      endDate: '2027-04-13',
+      schoolDays: ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday'],
+    });
+    expect(dto.schoolDays).toEqual(['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday']);
+  });
 });

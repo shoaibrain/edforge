@@ -31,10 +31,13 @@ export interface AuditLogEntry extends BaseEntity {
     | 'SCHOOL'
     | 'CONFIG'
     | 'ACADEMIC_YEAR'
+    | 'ACADEMIC_SESSION'  // CF-09a — session create/update/delete
     | 'FEE_STRUCTURE'
     | 'GRADING_PERIOD'
     | 'CALENDAR'
+    | 'CALENDAR_DATE'     // CF-09a — single/bulk calendar date writes
     | 'CALENDAR_BLOCK'    // Sprint C4 — multi-day event blocks
+    | 'HOLIDAY'           // CF-09a — holiday create/delete
     | 'REPORTING_SNAPSHOT'; // Sprint E.1 — CEHRD IEMIS Flash I/II submission lifecycle
   targetEntityId: string;
   // Sprint S1.2 added `exam_dates_updated` — isolated from generic `update` so

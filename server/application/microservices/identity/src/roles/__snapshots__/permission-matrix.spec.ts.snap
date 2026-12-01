@@ -40,12 +40,14 @@ courses:create | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 courses:edit | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 courses:delete | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 courses:manage | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
-scheduling:view | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ | ✗ | ✓ | ✓
+scheduling:view | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ | ✗ | ✗ | ✗
 scheduling:create | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 scheduling:edit | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 scheduling:delete | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 scheduling:manage | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 calendar:view | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓
+calendar:edit | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
+classwork:view | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ | ✗ | ✓ | ✓
 reports:view | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 reports:export | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 reports:finance | ✓ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗

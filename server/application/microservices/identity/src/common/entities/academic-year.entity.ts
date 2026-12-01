@@ -43,6 +43,7 @@ export interface AcademicYear extends BaseEntity {
   // Status
   status: AcademicYearStatus;
   isCurrent: boolean;
+  enrollmentsClosedAt?: string;
   
   // Configuration
   calendarType: 'semester' | 'quarter' | 'trimester' | 'annual';

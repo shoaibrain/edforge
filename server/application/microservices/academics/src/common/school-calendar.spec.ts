@@ -101,7 +101,7 @@ describe('SchoolCalendarService', () => {
 describe('GET /academics/attendance/school-calendar role table', () => {
   afterEach(() => jest.restoreAllMocks());
 
-  it('attendance:view over the 14 personas, as GET /attendance/policy', async () => {
+  it('uses calendar:view (BE-PERM-0) so every school role including Accountant and Nurse can read, while policy stays attendance:view', async () => {
     const run = (route: 'school-calendar' | 'policy') => {
       const h = createAccessHarness({ service: 'academics' });
       const calendar = { range: jest.fn().mockResolvedValue({ days: [] }) };
@@ -113,10 +113,18 @@ describe('GET /academics/attendance/school-calendar role table', () => {
         : roleTable(h, { controller: AttendanceController, handler: AttendanceController.prototype.getAttendancePolicy, query: { schoolId: SCHOOL } },
           (tenant, req) => controller.getAttendancePolicy(SCHOOL, tenant as never, req));
     };
-    const table = await run('school-calendar');
-    expect(table).toEqual(await run('policy'));
-    expect(table.Accountant).toBe(403);
-    expect(table.Principal).toBe('allow');
+    const calendarTable = await run('school-calendar');
+    const policyTable = await run('policy');
+    expect(calendarTable.TenantAdmin).toBe('allow');
+    expect(calendarTable.Principal).toBe('allow');
+    expect(calendarTable.VicePrincipal).toBe('allow');
+    expect(calendarTable.Teacher).toBe('allow');
+    expect(calendarTable.Accountant).toBe('allow');
+    expect(calendarTable.Nurse).toBe('allow');
+    expect(calendarTable.Parent).toBe('allow');
+    expect(calendarTable.Student).toBe('allow');
+    expect(calendarTable.OtherSchoolRole).toBe(403);
+    expect(policyTable.Accountant).toBe(403);
   });
 });
 

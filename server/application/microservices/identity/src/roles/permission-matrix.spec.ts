@@ -216,12 +216,24 @@ describe('RolesService — permission matrix', () => {
       }
     });
 
-    it('every school role reads the calendar; Accountant and Nurse still lack scheduling:view (#1541)', async () => {
+    it('every school role reads the calendar; Accountant, Nurse, Parent, and Student lack scheduling:view (#1541, BE-PERM-0)', async () => {
       for (const role of SCHOOL_ROLES) {
         expect([role, await permits(role, 'calendar', 'view')]).toEqual([role, true]);
       }
       expect(await permits('Accountant', 'scheduling', 'view')).toBe(false);
       expect(await permits('Nurse', 'scheduling', 'view')).toBe(false);
+      expect(await permits('Parent', 'scheduling', 'view')).toBe(false);
+      expect(await permits('Student', 'scheduling', 'view')).toBe(false);
+    });
+
+    it('calendar:edit is granted to Principal and VicePrincipal only (BE-PERM-0, C-D6)', async () => {
+      expect(await permits('Principal', 'calendar', 'edit')).toBe(true);
+      expect(await permits('VicePrincipal', 'calendar', 'edit')).toBe(true);
+      await expectAllDenied(
+        ['Teacher', 'Accountant', 'Staff', 'Counselor', 'Nurse', 'Student', 'Parent'],
+        'calendar',
+        'edit',
+      );
     });
 
     it('Nurse is confined to health-records (full) + student view', async () => {

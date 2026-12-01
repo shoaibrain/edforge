@@ -39,7 +39,7 @@ jest.mock('@app/logger', () => ({
 const ROLE_PERMISSIONS: Record<string, string[]> = {
   Principal: [
     'students:*', 'grades:*', 'attendance:*', 'courses:*',
-    'scheduling:*', 'enrollment:*',
+    'scheduling:*', 'enrollment:*', 'calendar:view', 'classwork:view',
     'exams:*', 'exam-scores:*', 'result-cards:*',
   ],
   VicePrincipal: [
@@ -49,6 +49,7 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
     'courses:view',
     'scheduling:view', 'scheduling:edit',
     'enrollment:view', 'enrollment:edit',
+    'calendar:view', 'classwork:view',
     'exams:view', 'exams:create', 'exams:update', 'exams:transition',
     'exam-scores:enter',
     'result-cards:view', 'result-cards:update', 'result-cards:publish',
@@ -59,6 +60,7 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
     'attendance:view', 'attendance:create', 'attendance:edit',
     'courses:view',
     'scheduling:view',
+    'calendar:view', 'classwork:view',
     'exams:view',
     'exam-scores:enter',
   ],
@@ -66,16 +68,20 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
     'students:view',
     'attendance:view',
     'scheduling:view',
+    'calendar:view', 'classwork:view',
   ],
   Counselor: [
     'students:view',
     'scheduling:view',
+    'calendar:view', 'classwork:view',
   ],
   Nurse: [
     'students:view',
+    'calendar:view',
   ],
   Accountant: [
     'students:view',
+    'calendar:view',
   ],
 };
 
@@ -104,6 +110,9 @@ const ALL_ENDPOINT_PERMISSIONS = [
   { resource: 'scheduling', action: 'create' },
   { resource: 'scheduling', action: 'edit' },
   { resource: 'scheduling', action: 'delete' },
+  // Calendar & Classwork (BE-PERM-0)
+  { resource: 'calendar', action: 'view' },
+  { resource: 'classwork', action: 'view' },
   // Enrollment
   { resource: 'enrollment', action: 'view' },
   { resource: 'enrollment', action: 'create' },
@@ -378,6 +387,53 @@ describe('Permission Matrix', () => {
           }
         }
       }
+    });
+  });
+
+  describe('schoolId consistency (B1)', () => {
+    const makeReqCtx = (
+      user: any,
+      params: Record<string, unknown>,
+      query: Record<string, unknown>,
+      body: Record<string, unknown>,
+    ): ExecutionContext =>
+      ({
+        switchToHttp: () => ({
+          getRequest: () => ({
+            user,
+            params,
+            query,
+            body,
+            path: '/academics/test',
+            method: 'POST',
+            headers: { authorization: 'Bearer test-token' },
+          }),
+        }),
+        getHandler: () => jest.fn(),
+        getClass: () => jest.fn(),
+      }) as unknown as ExecutionContext;
+
+    const teacherUser = {
+      userId: 'teacher-1',
+      tenantId: 'tenant-1',
+      email: 'teacher@school.org',
+      globalRole: 'StandardUser',
+    };
+
+    it('rejects query.schoolId vs body.schoolId mismatch with 400 SCHOOL_ID_MISMATCH before checkPermission', async () => {
+      jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'exams', action: 'create' });
+      await expect(
+        guard.canActivate(makeReqCtx(teacherUser, {}, { schoolId: 'school-a' }, { schoolId: 'school-b' })),
+      ).rejects.toMatchObject({ response: { code: 'SCHOOL_ID_MISMATCH' } });
+      expect(identityClient.checkPermission).not.toHaveBeenCalled();
+    });
+
+    it('rejects array schoolId with 400 INVALID_SCHOOL_ID', async () => {
+      jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'exams', action: 'create' });
+      await expect(
+        guard.canActivate(makeReqCtx(teacherUser, {}, { schoolId: ['school-a', 'school-b'] }, {})),
+      ).rejects.toMatchObject({ response: { code: 'INVALID_SCHOOL_ID' } });
+      expect(identityClient.checkPermission).not.toHaveBeenCalled();
     });
   });
 });

@@ -7,8 +7,10 @@
  */
 
 import {
+  BadRequestException,
   Controller,
   Get,
+  Logger,
   Post,
   Patch,
   Body,
@@ -40,6 +42,8 @@ import { getHolidaysForLocale, hasHolidayData, getSupportedHolidayLocales } from
 @Controller('schools/:schoolId')
 @UseGuards(JwtAuthGuard, PermissionGuard)
 export class CalendarDateController {
+  private readonly logger = new Logger(CalendarDateController.name);
+
   constructor(private readonly calendarDateService: CalendarDateService) {}
 
   // ============================================
@@ -49,35 +53,103 @@ export class CalendarDateController {
   /**
    * List calendar dates with filtering
    * GET /schools/:schoolId/calendar-dates
+   *
+   * CF-05: supports `bsMonth=YYYY-MM` or AD `from`/`to` (or `startDate`/`endDate`),
+   * validates `limit` (1..400), and supports `cursor` pagination.
+   *
+   * B3a one-release back-compat shim: prod FE `usePortalCalendarDates` sends
+   * Gregorian `month=YYYY-MM` (e.g. `2026-12`). Map that exact Gregorian shape
+   * to AD `from`/`to` with a deprecation warning while still rejecting bare
+   * numeric `month=1..12` or malformed values with `400 INVALID_QUERY_PARAM`.
    */
   @Get('calendar-dates')
-  @RequirePermission({ resource: 'scheduling', action: 'view', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId' })
   async listCalendarDates(
     @Param('schoolId') schoolId: string,
     @Query('academicYearId') academicYearId: string,
+    @Query('bsMonth') bsMonth: string,
+    @Query('from') from: string,
+    @Query('to') to: string,
     @Query('startDate') startDate: string,
     @Query('endDate') endDate: string,
     @Query('eventType') eventType: string,
     @Query('isInstructionalDay') isInstructionalDay: string,
+    @Query('isHoliday') isHoliday: string,
     @Query('month') month: string,
-    @Query('limit') limit: string,
+    @Query('limit') limitRaw: string,
+    @Query('cursor') cursor: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
-  ): Promise<CalendarDateListResponseDto> {
+  ): Promise<CalendarDateListResponseDto & { cursor?: string }> {
+    let resolvedFrom = from || undefined;
+    let resolvedTo = to || undefined;
+
+    if (month !== undefined && month !== '') {
+      const m = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(month);
+      const yr = m ? parseInt(m[1], 10) : NaN;
+      if (m && yr >= 1970 && yr <= 2050) {
+        if (bsMonth || from || to || startDate || endDate) {
+          throw new BadRequestException({
+            code: 'INVALID_DATE_RANGE',
+            errorCode: 'INVALID_DATE_RANGE',
+            message: 'Cannot combine deprecated `month` with `bsMonth`, `from`/`to`, or `startDate`/`endDate`.',
+          });
+        }
+        const mo = parseInt(m[2], 10);
+        const lastDay = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
+        resolvedFrom = `${m[1]}-${m[2]}-01`;
+        resolvedTo = `${m[1]}-${m[2]}-${String(lastDay).padStart(2, '0')}`;
+        this.logger.warn(
+          `Deprecated query parameter month=${month} on GET /schools/${schoolId}/calendar-dates; ` +
+          `mapped to AD ${resolvedFrom}..${resolvedTo}. Migrate caller to bsMonth or from/to.`,
+        );
+      } else {
+        throw new BadRequestException({
+          code: 'INVALID_QUERY_PARAM',
+          errorCode: 'INVALID_QUERY_PARAM',
+          message: 'The `month` query parameter is no longer supported. Use `bsMonth=YYYY-MM` or AD `from`/`to`.',
+        });
+      }
+    }
+
+    let limit = 100;
+    if (limitRaw !== undefined && limitRaw !== '') {
+      if (!/^\d+$/.test(limitRaw)) {
+        throw new BadRequestException({
+          code: 'INVALID_LIMIT',
+          errorCode: 'INVALID_LIMIT',
+          message: '`limit` must be an integer between 1 and 400.',
+        });
+      }
+      limit = parseInt(limitRaw, 10);
+      if (limit < 1 || limit > 400) {
+        throw new BadRequestException({
+          code: 'INVALID_LIMIT',
+          errorCode: 'INVALID_LIMIT',
+          message: '`limit` must be an integer between 1 and 400.',
+        });
+      }
+    }
+
     const context = this.buildContext(tenant, req);
     const result = await this.calendarDateService.listCalendarDates(schoolId, {
       academicYearId,
-      startDate,
-      endDate,
+      bsMonth: bsMonth || undefined,
+      from: resolvedFrom,
+      to: resolvedTo,
+      startDate: startDate || undefined,
+      endDate: endDate || undefined,
       eventType: eventType as any,
       isInstructionalDay: isInstructionalDay !== undefined ? isInstructionalDay === 'true' : undefined,
-      month: month ? parseInt(month, 10) : undefined,
-      limit: limit ? parseInt(limit, 10) : 100,
+      isHoliday: isHoliday !== undefined ? isHoliday === 'true' : undefined,
+      limit,
+      cursor: cursor || undefined,
     }, context);
 
     return {
       items: result.items,
       lastEvaluatedKey: result.lastEvaluatedKey,
+      cursor: result.lastEvaluatedKey,
       hasMore: result.hasMore,
     };
   }
@@ -91,7 +163,7 @@ export class CalendarDateController {
    * not the prior misleading "Academic year not found" message.
    */
   @Get('calendar-dates/stats')
-  @RequirePermission({ resource: 'scheduling', action: 'view', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId' })
   async getCalendarStats(
     @Param('schoolId') schoolId: string,
     @Query('academicYearId') academicYearId: string | undefined,
@@ -107,7 +179,7 @@ export class CalendarDateController {
    * GET /schools/:schoolId/calendar-dates/:date
    */
   @Get('calendar-dates/:date')
-  @RequirePermission({ resource: 'scheduling', action: 'view', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId' })
   async getCalendarDate(
     @Param('schoolId') schoolId: string,
     @Param('date') date: string,
@@ -123,7 +195,7 @@ export class CalendarDateController {
    * POST /schools/:schoolId/calendar-dates
    */
   @Post('calendar-dates')
-  @RequirePermission({ resource: 'scheduling', action: 'create', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'calendar', action: 'edit', schoolIdParam: 'schoolId' })
   async createCalendarDate(
     @Param('schoolId') schoolId: string,
     @Body() createDto: CreateCalendarDateDtoZ,
@@ -140,7 +212,7 @@ export class CalendarDateController {
    * POST /schools/:schoolId/calendar-dates/bulk
    */
   @Post('calendar-dates/bulk')
-  @RequirePermission({ resource: 'scheduling', action: 'create', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'calendar', action: 'edit', schoolIdParam: 'schoolId' })
   async bulkCreateCalendarDates(
     @Param('schoolId') schoolId: string,
     @Body() body: { academicYearId: string; dates: any[] },
@@ -161,7 +233,7 @@ export class CalendarDateController {
    * PATCH /schools/:schoolId/calendar-dates/:date
    */
   @Patch('calendar-dates/:date')
-  @RequirePermission({ resource: 'scheduling', action: 'edit', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'calendar', action: 'edit', schoolIdParam: 'schoolId' })
   async updateCalendarDate(
     @Param('schoolId') schoolId: string,
     @Param('date') date: string,
@@ -178,7 +250,7 @@ export class CalendarDateController {
    * POST /schools/:schoolId/calendar-dates/bulk-update
    */
   @Post('calendar-dates/bulk-update')
-  @RequirePermission({ resource: 'scheduling', action: 'edit', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'calendar', action: 'edit', schoolIdParam: 'schoolId' })
   async bulkUpdateCalendarDates(
     @Param('schoolId') schoolId: string,
     @Body() dto: BulkUpdateCalendarDatesDtoZ,
@@ -198,7 +270,7 @@ export class CalendarDateController {
    * POST /schools/:schoolId/academic-years/:yearId/generate-calendar
    */
   @Post('academic-years/:yearId/generate-calendar')
-  @RequirePermission({ resource: 'scheduling', action: 'create', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'calendar', action: 'edit', schoolIdParam: 'schoolId' })
   async generateCalendar(
     @Param('schoolId') schoolId: string,
     @Param('yearId') yearId: string,
@@ -222,7 +294,7 @@ export class CalendarDateController {
    * This is a read-only, stateless lookup — no DynamoDB access required.
    */
   @Get('holidays')
-  @RequirePermission({ resource: 'scheduling', action: 'view', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId' })
   async getHolidaysForLocale(
     @Query('locale') locale: string,
     @Query('startDate') startDate: string,

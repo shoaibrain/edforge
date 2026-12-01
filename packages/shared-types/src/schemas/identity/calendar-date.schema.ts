@@ -264,14 +264,16 @@ export const calendarDateFilterSchema = z.object({
   schoolId: z.string().uuid().optional(),
   academicYearId: z.string().uuid().optional(),
   gradingPeriodId: z.string().uuid().optional(),
+  from: dateSchema.optional(),
+  to: dateSchema.optional(),
   startDate: dateSchema.optional(),
   endDate: dateSchema.optional(),
-  month: z.number().int().min(1).max(12).optional(),  // Filter by month
+  bsMonth: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'bsMonth must be YYYY-MM (e.g. 2083-08)').optional(),
   year: z.number().int().min(2020).max(2100).optional(),
   eventType: calendarEventDescriptorSchema.optional(),
   isInstructionalDay: z.boolean().optional(),
   isHoliday: z.boolean().optional(),
-  limit: z.coerce.number().min(1).max(400).default(100),  // Higher limit for calendar views
+  limit: z.coerce.number().int().min(1).max(400).default(100),  // Higher limit for calendar views
   cursor: z.string().optional(),
 });
 
@@ -323,10 +325,13 @@ const dateAdOrBsSchema = <K extends string, B extends string>(adField: K, bsFiel
  * Merge mode (C3.8): `mode` defaults to `'merge'` — operator overrides
  * are preserved across regenerations. Use `'replace'` for the
  * destructive path (Danger Zone).
+ *
+ * CF-01: `schoolDays` is optional with no Mon-Fri default; when omitted,
+ * the server resolves the school's configured `schoolDays` (falling back
+ * to archetype defaults). Ignored body fields `academicYearId` and
+ * `includeWeekends` have been removed (`yearId` comes from the URL path).
  */
 export const generateCalendarSchema = z.object({
-  academicYearId: z.string().uuid(),
-
   // C3.6 — accept either AD or BS for the window endpoints
   startDate: dateSchema.optional(),
   startDateBs: bsDateSchema.optional(),
@@ -338,10 +343,9 @@ export const generateCalendarSchema = z.object({
 
   // Default settings
   defaultBellScheduleId: z.string().uuid().optional(),
-  includeWeekends: z.boolean().default(false),
 
-  // Auto-detect weekends
-  schoolDays: z.array(calendarDayOfWeekSchema).default(['monday', 'tuesday', 'wednesday', 'thursday', 'friday']),
+  // Optional explicit schoolDays override; omitted → read from school config
+  schoolDays: z.array(calendarDayOfWeekSchema).min(1).optional(),
 
   // Known holidays (dates to mark as holidays) — AD or BS per entry
   holidays: z.array(z.object({
@@ -398,23 +402,19 @@ export function resolveAdDate(adDate?: string, bsDate?: string): string {
  * the existing `generateCalendarDatesForRange` utility. Pure — no I/O.
  */
 export function normalizeGenerateCalendarDtoToAd(dto: GenerateCalendarDto): {
-  academicYearId: string;
   startDate: string;
   endDate: string;
   mode: CalendarRegenerationMode;
   defaultBellScheduleId?: string;
-  includeWeekends: boolean;
-  schoolDays: GenerateCalendarDto['schoolDays'];
+  schoolDays?: GenerateCalendarDto['schoolDays'];
   holidays?: Array<{ date: string; name: string; eventType: GenerateCalendarDto['holidays'] extends Array<infer H> ? (H extends { eventType: infer E } ? E : never) : never }>;
   breaks?: Array<{ startDate: string; endDate: string; name: string; eventType: GenerateCalendarDto['breaks'] extends Array<infer B> ? (B extends { eventType: infer E } ? E : never) : never }>;
 } {
   return {
-    academicYearId: dto.academicYearId,
     startDate: resolveAdDate(dto.startDate, dto.startDateBs),
     endDate: resolveAdDate(dto.endDate, dto.endDateBs),
     mode: dto.mode,
     defaultBellScheduleId: dto.defaultBellScheduleId,
-    includeWeekends: dto.includeWeekends,
     schoolDays: dto.schoolDays,
     holidays: dto.holidays?.map((h) => ({
       date: resolveAdDate(h.date, h.dateBs),
