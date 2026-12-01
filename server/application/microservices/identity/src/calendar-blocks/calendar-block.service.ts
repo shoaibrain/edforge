@@ -203,6 +203,7 @@ export class CalendarBlockService {
       childDateCount: childDates.length,
       subEvents: dto.subEvents,
       description: dto.description,
+      ...(dto.source ? { source: dto.source } : {}),
       createdAt: now,
       createdBy: context.userId,
       updatedAt: now,
@@ -233,6 +234,7 @@ export class CalendarBlockService {
             eventType: childEventType,
             description: dto.blockName,
             isAllDay: true,
+            ...(dto.source ? { source: dto.source } : {}),
           },
         ],
         // Block days are non-instructional by default (the operator
@@ -450,6 +452,7 @@ export class CalendarBlockService {
         endDate: b.endDate,
         childEventType: b.childEventType as any,
         childDateCount: b.childDateCount,
+        ...(b.source ? { source: b.source } : {}),
       })),
       hasMore: result.hasMore,
       cursor: result.lastEvaluatedKey ? JSON.stringify(result.lastEvaluatedKey) : undefined,
@@ -532,6 +535,16 @@ export class CalendarBlockService {
         field: 'subEventCount',
         oldValue: existing.subEvents?.length ?? 0,
         newValue: dto.subEvents.length,
+      });
+    }
+    if (dto.source !== undefined) {
+      updates.push('#source = :source');
+      names['#source'] = 'source';
+      values[':source'] = dto.source;
+      changes.push({
+        field: 'source',
+        oldValue: existing.source ?? null,
+        newValue: dto.source,
       });
     }
 
@@ -673,6 +686,7 @@ export class CalendarBlockService {
         b.childDateCount ?? computeChildDateCount(b.startDate, b.endDate),
       subEvents: b.subEvents,
       description: familyScope ? undefined : b.description,
+      ...(b.source ? { source: b.source } : {}),
       createdAt: b.createdAt,
       createdBy: b.createdBy,
       updatedAt: b.updatedAt,

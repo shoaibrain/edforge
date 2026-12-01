@@ -36,7 +36,12 @@ import {
   isWeekend as isWeekendDate,
 } from '../common/entities/calendar-date.entity';
 import type { CalendarEvent } from '../common/entities/calendar-date.entity';
-import type { DayOfWeek } from '../common/entities/bell-schedule.entity';
+import {
+  BellSchedule,
+  BellScheduleKeyBuilder,
+  createBellScheduleEntity,
+  type DayOfWeek,
+} from '../common/entities/bell-schedule.entity';
 import { resolveSchoolDayNames } from '../common/utils/school-week';
 
 export type ExamOverlapWarningCode =
@@ -72,6 +77,10 @@ import type {
   UpdateAcademicYearDto,
   UpdateAcademicYearStatusDto,
   AcademicYearResponseDto,
+  RolloverAcademicYearDto,
+  RolloverAcademicYearResponseDto,
+  RolloverTermPlan,
+  RolloverBellSchedulePlan,
   CreateGradingPeriodDto,
   UpdateGradingPeriodDto,
   GradingPeriodResponseDto,
@@ -85,6 +94,8 @@ import {
   gregorianToBs,
   isValidStatusTransition,
   getNextValidStatuses,
+  mapAdDateToNextBsYear,
+  mapAdDateToNextGregorianYear,
 } from '@aibrains/shared-types';
 
 @Injectable()
@@ -802,6 +813,513 @@ export class AcademicYearsService {
   }
 
   // ============================================
+  // Academic Year Rollover (RO-01a)
+  // ============================================
+
+  /**
+   * Roll over an academic year into the next year (`dryRun` supported, idempotent).
+   *
+   * Creates the next year in `planning` status (`isCurrent: false`), copies active
+   * grading periods (with paired Ed-Fi AcademicSessions) mapping dates to the same
+   * BS (or Gregorian) month/day clamped to target month length and preserving
+   * month-end alignment (e.g. Poush 30 2083 -> Poush 29 2084), confirms the school
+   * week (`schoolDays`), and carries forward or clones year-bounded bell schedules.
+   */
+  async rolloverAcademicYear(
+    schoolId: string,
+    sourceYearId: string,
+    dto: RolloverAcademicYearDto,
+    context: RequestContext,
+  ): Promise<RolloverAcademicYearResponseDto> {
+    const dryRun = dto.dryRun === true;
+    const copyBellSchedules = dto.copyBellSchedules !== false;
+
+    const sourceYear = await this.getAcademicYear(schoolId, sourceYearId, context);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+
+    const calendarSystem = await this.resolveRolloverCalendarSystem(
+      client,
+      context.tenantId,
+      sourceYear,
+      dto.calendarSystem,
+    );
+
+    const mapDate = (dateStr: string, preserveMonthEnd: boolean) =>
+      calendarSystem === 'bikram_sambat'
+        ? mapAdDateToNextBsYear(dateStr, { preserveMonthEnd })
+        : mapAdDateToNextGregorianYear(dateStr, { preserveMonthEnd });
+
+    const mappedYearStart = mapDate(sourceYear.startDate, false);
+    const mappedYearEnd = mapDate(sourceYear.endDate, true);
+
+    const derivedName = dto.name ?? this.deriveNextYearName(
+      sourceYear.name,
+      calendarSystem,
+      mappedYearStart.targetAd,
+      mappedYearEnd.targetAd,
+      mappedYearStart.targetBs,
+    );
+    const derivedShortName = dto.shortName ?? this.deriveNextShortName(sourceYear.shortName);
+
+    // 1. Check idempotency across existing years for this school.
+    const allYears = await this.yearRows(client, schoolId, context, true);
+    const existingTargetYear = allYears.find(
+      (y) =>
+        y.yearId !== sourceYearId &&
+        (y.rolledOverFromYearId === sourceYearId ||
+          (y.startDate === mappedYearStart.targetAd && y.endDate === mappedYearEnd.targetAd)),
+    );
+
+    if (!existingTargetYear) {
+      // Reject if an unrelated academic year overlaps the rolled-over window.
+      for (const other of allYears) {
+        if (other.yearId === sourceYearId) continue;
+        if (mappedYearStart.targetAd <= other.endDate && other.startDate <= mappedYearEnd.targetAd) {
+          throw new BadRequestException({
+            message:
+              `Rolled-over academic year [${mappedYearStart.targetAd} .. ${mappedYearEnd.targetAd}] ` +
+              `overlaps with existing AY "${other.name}" [${other.startDate} .. ${other.endDate}].`,
+            errorCode: 'AY_DATE_RANGE_OVERLAP',
+            details: {
+              conflictingYearId: other.yearId,
+              conflictingYearName: other.name,
+              conflictingStartDate: other.startDate,
+              conflictingEndDate: other.endDate,
+              requestedStartDate: mappedYearStart.targetAd,
+              requestedEndDate: mappedYearEnd.targetAd,
+            },
+          });
+        }
+      }
+    }
+
+    const alreadyExists = !!existingTargetYear;
+    const effectiveTargetStart = existingTargetYear?.startDate ?? mappedYearStart.targetAd;
+    const effectiveTargetEnd = existingTargetYear?.endDate ?? mappedYearEnd.targetAd;
+
+    // 2. Plan active grading periods (terms) to copy.
+    const sourceTermsResult = await this.listGradingPeriods(schoolId, sourceYearId, context, false);
+    const sourceTerms = [...sourceTermsResult.items].sort((a, b) => a.sequence - b.sequence);
+    const existingTargetTerms = existingTargetYear
+      ? (await this.listGradingPeriods(schoolId, existingTargetYear.yearId, context, false)).items
+      : [];
+    const existingTermBySequence = new Map(existingTargetTerms.map((t) => [t.sequence, t]));
+
+    const termPlans: RolloverTermPlan[] = sourceTerms.map((term) => {
+      const existingTerm = existingTermBySequence.get(term.sequence);
+      const mappedStart = mapDate(term.startDate, false);
+      const mappedEnd = mapDate(term.endDate, true);
+      const mappedGradesDue = term.gradesDueDate ? mapDate(term.gradesDueDate, false).targetAd : undefined;
+      const mappedReportCard = term.reportCardDate ? mapDate(term.reportCardDate, false).targetAd : undefined;
+
+      // Clamp mapped term bounds within target year window defensively.
+      const clampedStart = mappedStart.targetAd < effectiveTargetStart
+        ? effectiveTargetStart
+        : mappedStart.targetAd;
+      const clampedEnd = mappedEnd.targetAd > effectiveTargetEnd
+        ? effectiveTargetEnd
+        : mappedEnd.targetAd;
+
+      if (existingTerm) {
+        return {
+          action: 'already_exists',
+          sourceTermId: term.termId,
+          termId: existingTerm.termId,
+          name: existingTerm.name,
+          shortName: existingTerm.shortName,
+          termType: existingTerm.termType,
+          sequence: existingTerm.sequence,
+          sourceStartDate: term.startDate,
+          sourceEndDate: term.endDate,
+          startDate: existingTerm.startDate,
+          endDate: existingTerm.endDate,
+          startDateBS: mappedStart.targetBs,
+          endDateBS: mappedEnd.targetBs,
+          gradesDueDate: existingTerm.gradesDueDate,
+          reportCardDate: existingTerm.reportCardDate,
+          clamped: mappedStart.clamped || mappedEnd.clamped,
+          monthEndPreserved: mappedEnd.monthEndPreserved,
+        };
+      }
+
+      return {
+        action: 'create',
+        sourceTermId: term.termId,
+        name: term.name,
+        shortName: term.shortName,
+        termType: term.termType,
+        sequence: term.sequence,
+        sourceStartDate: term.startDate,
+        sourceEndDate: term.endDate,
+        startDate: clampedStart,
+        endDate: clampedEnd,
+        startDateBS: mappedStart.targetBs,
+        endDateBS: mappedEnd.targetBs,
+        gradesDueDate: mappedGradesDue,
+        reportCardDate: mappedReportCard,
+        clamped: mappedStart.clamped || mappedEnd.clamped || clampedStart !== mappedStart.targetAd || clampedEnd !== mappedEnd.targetAd,
+        monthEndPreserved: mappedEnd.monthEndPreserved,
+      };
+    });
+
+    // 3. Confirm school week (schoolDays lives on school config and carries over).
+    const schoolDays = await resolveSchoolDayNames(
+      this.dynamoDBClient,
+      client,
+      context.tenantId,
+      schoolId,
+    );
+
+    // 4. Inspect active bell schedules (school-scoped).
+    const bellRows = await queryEveryPage<BellSchedule>(
+      this.dynamoDBClient,
+      client,
+      context.tenantId,
+      BellScheduleKeyBuilder.bellSchedulesPrefix(schoolId),
+      'entityType = :entityType',
+      { ':entityType': 'BELLSCHEDULE' },
+      200,
+    );
+    const activeBellSchedules = bellRows.filter((b) => b.isActive !== false);
+    const bellSchedulePlans: RolloverBellSchedulePlan[] = [];
+    const bellSchedulesToClone: Array<{ source: BellSchedule; effectiveDate: string; endDate: string; planIndex: number }> = [];
+
+    for (const bs of activeBellSchedules) {
+      // Open-ended bell schedules (or schedules already valid through target year) carry forward.
+      if (!bs.endDate || bs.endDate >= effectiveTargetEnd) {
+        bellSchedulePlans.push({
+          action: 'carry_forward',
+          sourceBellScheduleId: bs.bellScheduleId,
+          bellScheduleId: bs.bellScheduleId,
+          bellScheduleName: bs.bellScheduleName,
+          dayType: bs.dayType,
+          effectiveDate: bs.effectiveDate,
+          endDate: bs.endDate,
+          isDefault: bs.isDefault,
+        });
+        continue;
+      }
+
+      // Year-bounded bell schedules whose endDate fell within the source year get cloned if enabled.
+      if (bs.endDate <= sourceYear.endDate && bs.endDate >= sourceYear.startDate) {
+        const mappedEff = mapDate(bs.effectiveDate, false).targetAd;
+        const mappedEnd = mapDate(bs.endDate, true).targetAd;
+        const existingClone = activeBellSchedules.find(
+          (other) =>
+            other.bellScheduleId !== bs.bellScheduleId &&
+            other.bellScheduleName === bs.bellScheduleName &&
+            other.effectiveDate === mappedEff,
+        );
+        if (existingClone) {
+          bellSchedulePlans.push({
+            action: 'already_exists',
+            sourceBellScheduleId: bs.bellScheduleId,
+            bellScheduleId: existingClone.bellScheduleId,
+            bellScheduleName: existingClone.bellScheduleName,
+            dayType: existingClone.dayType,
+            effectiveDate: existingClone.effectiveDate,
+            endDate: existingClone.endDate,
+            isDefault: existingClone.isDefault,
+          });
+        } else if (copyBellSchedules) {
+          const planIndex = bellSchedulePlans.length;
+          bellSchedulePlans.push({
+            action: 'create',
+            sourceBellScheduleId: bs.bellScheduleId,
+            bellScheduleName: bs.bellScheduleName,
+            dayType: bs.dayType,
+            effectiveDate: mappedEff,
+            endDate: mappedEnd,
+            isDefault: false,
+          });
+          bellSchedulesToClone.push({
+            source: bs,
+            effectiveDate: mappedEff,
+            endDate: mappedEnd,
+            planIndex,
+          });
+        }
+      }
+    }
+
+    const targetYearPlan = {
+      action: (existingTargetYear ? 'already_exists' : 'create') as 'create' | 'already_exists',
+      ...(existingTargetYear ? { yearId: existingTargetYear.yearId } : {}),
+      name: existingTargetYear?.name ?? derivedName,
+      ...(existingTargetYear?.shortName ?? derivedShortName
+        ? { shortName: existingTargetYear?.shortName ?? derivedShortName }
+        : {}),
+      startDate: effectiveTargetStart,
+      endDate: effectiveTargetEnd,
+      ...(mappedYearStart.targetBs ? { startDateBS: existingTargetYear?.startDateBS ?? mappedYearStart.targetBs } : {}),
+      ...(mappedYearEnd.targetBs ? { endDateBS: existingTargetYear?.endDateBS ?? mappedYearEnd.targetBs } : {}),
+      status: existingTargetYear?.status ?? ('planning' as const),
+      isCurrent: existingTargetYear?.isCurrent ?? false,
+      calendarType: existingTargetYear?.calendarType ?? sourceYear.calendarType,
+      rolledOverFromYearId: sourceYearId,
+      clamped: mappedYearStart.clamped || mappedYearEnd.clamped,
+      monthEndPreserved: mappedYearEnd.monthEndPreserved,
+    };
+
+    if (dryRun) {
+      return {
+        dryRun: true,
+        alreadyExists,
+        calendarSystem,
+        sourceYearId,
+        targetYear: targetYearPlan,
+        terms: termPlans,
+        schoolWeek: {
+          schoolDays,
+          action: 'preserved',
+        },
+        bellSchedules: bellSchedulePlans,
+        summary: {
+          yearCreated: !existingTargetYear,
+          termsCreated: termPlans.filter((t) => t.action === 'create').length,
+          termsExisting: termPlans.filter((t) => t.action === 'already_exists').length,
+          bellSchedulesCreated: bellSchedulePlans.filter((b) => b.action === 'create').length,
+          bellSchedulesCarriedForward: bellSchedulePlans.filter((b) => b.action === 'carry_forward').length,
+        },
+      };
+    }
+
+    // 5. Apply writes (idempotent — only create missing objects).
+    const now = new Date().toISOString();
+    let targetYearId = existingTargetYear?.yearId;
+    let yearCreated = false;
+
+    if (!existingTargetYear) {
+      targetYearId = uuid();
+      const targetYearEntity = createAcademicYearEntity(
+        context.tenantId,
+        schoolId,
+        targetYearId,
+        {
+          name: targetYearPlan.name,
+          shortName: targetYearPlan.shortName,
+          startDate: targetYearPlan.startDate,
+          endDate: targetYearPlan.endDate,
+          startDateBS: targetYearPlan.startDateBS,
+          endDateBS: targetYearPlan.endDateBS,
+          status: 'planning',
+          isCurrent: false,
+          calendarType: targetYearPlan.calendarType,
+          rolledOverFromYearId: sourceYearId,
+          createdAt: now,
+          createdBy: context.userId,
+          updatedAt: now,
+          updatedBy: context.userId,
+          version: 1,
+        },
+      );
+
+      await this.dynamoDBClient.putItem(client, targetYearEntity, 'attribute_not_exists(entityKey)');
+      yearCreated = true;
+      targetYearPlan.yearId = targetYearId;
+
+      await this.auditedWrite.emit(context, {
+        schoolId,
+        targetEntity: 'ACADEMIC_YEAR',
+        targetEntityId: targetYearId,
+        action: 'create',
+        changes: [
+          { field: 'name', oldValue: null, newValue: targetYearEntity.name },
+          { field: 'startDate', oldValue: null, newValue: targetYearEntity.startDate },
+          { field: 'endDate', oldValue: null, newValue: targetYearEntity.endDate },
+          { field: 'status', oldValue: null, newValue: 'planning' },
+          { field: 'isCurrent', oldValue: null, newValue: false },
+          { field: 'rolledOverFromYearId', oldValue: null, newValue: sourceYearId },
+        ],
+      });
+    }
+
+    let termsCreated = 0;
+    for (const plan of termPlans) {
+      if (plan.action !== 'create') continue;
+      const createdTerm = await this.createGradingPeriod(
+        schoolId,
+        targetYearId!,
+        {
+          name: plan.name,
+          shortName: plan.shortName,
+          termType: plan.termType,
+          sequence: plan.sequence,
+          startDate: plan.startDate,
+          endDate: plan.endDate,
+          gradesDueDate: plan.gradesDueDate,
+          reportCardDate: plan.reportCardDate,
+        },
+        context,
+      );
+      plan.termId = createdTerm.termId;
+      termsCreated++;
+    }
+
+    let bellSchedulesCreated = 0;
+    for (const item of bellSchedulesToClone) {
+      const newBellId = uuid();
+      const clonedBell = createBellScheduleEntity(
+        context.tenantId,
+        schoolId,
+        newBellId,
+        {
+          bellScheduleName: item.source.bellScheduleName,
+          alternateDayName: item.source.alternateDayName,
+          dayType: item.source.dayType,
+          classPeriods: item.source.classPeriods,
+          totalInstructionalTime: item.source.totalInstructionalTime,
+          startTime: item.source.startTime,
+          endTime: item.source.endTime,
+          effectiveDate: item.effectiveDate,
+          endDate: item.endDate,
+          isDefault: false,
+          isActive: true,
+          description: item.source.description,
+          createdAt: now,
+          createdBy: context.userId,
+          updatedAt: now,
+          updatedBy: context.userId,
+          version: 1,
+        },
+      );
+      await this.dynamoDBClient.putItem(client, clonedBell, 'attribute_not_exists(entityKey)');
+      bellSchedulePlans[item.planIndex].bellScheduleId = newBellId;
+      bellSchedulesCreated++;
+
+      await this.auditedWrite.emit(context, {
+        schoolId,
+        targetEntity: 'BELL_SCHEDULE',
+        targetEntityId: newBellId,
+        action: 'create',
+        changes: [
+          { field: 'bellScheduleName', oldValue: null, newValue: clonedBell.bellScheduleName },
+          { field: 'effectiveDate', oldValue: null, newValue: clonedBell.effectiveDate },
+          { field: 'endDate', oldValue: null, newValue: clonedBell.endDate ?? null },
+          { field: 'rolledOverFromBellScheduleId', oldValue: null, newValue: item.source.bellScheduleId },
+        ],
+      });
+    }
+
+    this.logger.log(
+      `Academic year rollover (${sourceYearId} -> ${targetYearId}) for school ${schoolId}: ` +
+      `yearCreated=${yearCreated}, termsCreated=${termsCreated}, bellSchedulesCreated=${bellSchedulesCreated}`,
+    );
+
+    return {
+      dryRun: false,
+      alreadyExists,
+      calendarSystem,
+      sourceYearId,
+      targetYear: targetYearPlan,
+      terms: termPlans,
+      schoolWeek: {
+        schoolDays,
+        action: 'preserved',
+      },
+      bellSchedules: bellSchedulePlans,
+      summary: {
+        yearCreated,
+        termsCreated,
+        termsExisting: termPlans.filter((t) => t.action === 'already_exists').length,
+        bellSchedulesCreated,
+        bellSchedulesCarriedForward: bellSchedulePlans.filter((b) => b.action === 'carry_forward').length,
+      },
+    };
+  }
+
+  private async resolveRolloverCalendarSystem(
+    client: DynamoDBDocumentClient,
+    tenantId: string,
+    sourceYear: AcademicYearResponseDto,
+    explicit?: 'bikram_sambat' | 'gregorian',
+  ): Promise<'bikram_sambat' | 'gregorian'> {
+    if (explicit) return explicit;
+
+    try {
+      const settings = await this.dynamoDBClient.getItem<{ calendarSystem?: string }>(
+        client,
+        tenantId,
+        EntityKeyBuilder.workspaceSettings(),
+      );
+      if (settings?.calendarSystem === 'bikram_sambat' || settings?.calendarSystem === 'gregorian') {
+        return settings.calendarSystem;
+      }
+    } catch {
+      // Fall through to archetype / BS-hint check.
+    }
+
+    try {
+      const tenant = await this.dynamoDBClient.getItem<{ archetype?: string }>(
+        client,
+        tenantId,
+        EntityKeyBuilder.tenantMetadata(),
+      );
+      if (tenant?.archetype?.toUpperCase() === 'PABSON') {
+        return 'bikram_sambat';
+      }
+    } catch {
+      // Fall through to BS-hint check.
+    }
+
+    if (sourceYear.startDateBS || sourceYear.endDateBS) {
+      return 'bikram_sambat';
+    }
+    return 'gregorian';
+  }
+
+  private deriveNextYearName(
+    sourceName: string,
+    calendarSystem: 'bikram_sambat' | 'gregorian',
+    targetStartAd: string,
+    targetEndAd: string,
+    targetStartBs?: string,
+  ): string {
+    const rangeMatch = /(\d{4})\s*([-–/])\s*(\d{4})/.exec(sourceName);
+    if (rangeMatch) {
+      const next = sourceName.replace(
+        rangeMatch[0],
+        `${Number(rangeMatch[1]) + 1}${rangeMatch[2]}${Number(rangeMatch[3]) + 1}`,
+      );
+      if (next.length >= 4 && next.length <= 20) return next;
+    }
+
+    const singleMatch = /\b(\d{4})\b/.exec(sourceName);
+    if (singleMatch) {
+      const next = sourceName.replace(singleMatch[1], String(Number(singleMatch[1]) + 1));
+      if (next.length >= 4 && next.length <= 20) return next;
+    }
+
+    if (calendarSystem === 'bikram_sambat' && targetStartBs) {
+      return `BS ${targetStartBs.slice(0, 4)}`;
+    }
+    return `${targetStartAd.slice(0, 4)}-${targetEndAd.slice(0, 4)}`;
+  }
+
+  private deriveNextShortName(sourceShortName?: string): string | undefined {
+    if (!sourceShortName) return undefined;
+    const range4 = /(\d{4})([-–/])(\d{4})/.exec(sourceShortName);
+    if (range4) {
+      const next = sourceShortName.replace(range4[0], `${Number(range4[1]) + 1}${range4[2]}${Number(range4[3]) + 1}`);
+      return next.length <= 10 ? next : undefined;
+    }
+    const range2 = /(\d{2})([-–/])(\d{2})/.exec(sourceShortName);
+    if (range2) {
+      const next = sourceShortName.replace(
+        range2[0],
+        `${String((Number(range2[1]) + 1) % 100).padStart(2, '0')}${range2[2]}${String((Number(range2[3]) + 1) % 100).padStart(2, '0')}`,
+      );
+      return next.length <= 10 ? next : undefined;
+    }
+    const single4 = /(\d{4})/.exec(sourceShortName);
+    if (single4) {
+      const next = sourceShortName.replace(single4[1], String(Number(single4[1]) + 1));
+      return next.length <= 10 ? next : undefined;
+    }
+    return undefined;
+  }
+
+  // ============================================
   // Grading Period Operations
   // ============================================
 
@@ -1289,7 +1807,9 @@ export class AcademicYearsService {
   // ============================================
 
   /**
-   * Create a holiday
+   * Create a holiday (or reconcile an existing seed-imported holiday when
+   * `createDto.source` matches an existing holiday from the same `seedId` and
+   * normalized name — SEED-01).
    */
   async createHoliday(
     schoolId: string,
@@ -1298,6 +1818,111 @@ export class AcademicYearsService {
     context: RequestContext
   ): Promise<HolidayResponseDto> {
     const now = new Date().toISOString();
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+
+    // SEED-01: When re-importing from a holiday seed (e.g. provisional -> confirmed),
+    // find any existing holiday in this year from the same seedId + name so we
+    // update provenance in place or move the date key and report `movedFrom`.
+    let matchedExisting: Holiday | undefined;
+    if (createDto.source) {
+      const normalizedName = createDto.name.trim().toLowerCase();
+      const existingRows = await queryEveryPage<Holiday>(
+        this.dynamoDBClient,
+        client,
+        context.tenantId,
+        `SCHOOL#${schoolId}#YEAR#${yearId}#HOLIDAY#`,
+        'entityType = :entityType',
+        { ':entityType': 'HOLIDAY' },
+        200,
+      );
+      matchedExisting = existingRows.find(
+        (h) =>
+          h.source?.seedId === createDto.source!.seedId &&
+          h.name.trim().toLowerCase() === normalizedName,
+      );
+    }
+
+    if (matchedExisting) {
+      const dateMoved =
+        matchedExisting.date !== createDto.date ||
+        (matchedExisting.endDate ?? undefined) !== (createDto.endDate ?? undefined);
+      const keyChanged = matchedExisting.date !== createDto.date;
+
+      if (keyChanged) {
+        await this.dynamoDBClient.deleteItem(
+          client,
+          context.tenantId,
+          `SCHOOL#${schoolId}#YEAR#${yearId}#HOLIDAY#${matchedExisting.date}`,
+        );
+      }
+
+      const reconciledHoliday = createHolidayEntity(
+        context.tenantId,
+        schoolId,
+        yearId,
+        matchedExisting.holidayId,
+        {
+          name: createDto.name,
+          date: createDto.date,
+          endDate: createDto.endDate,
+          holidayType: createDto.holidayType,
+          affectsStudents: createDto.affectsStudents !== false,
+          affectsStaff: createDto.affectsStaff !== false,
+          source: createDto.source,
+          createdAt: matchedExisting.createdAt,
+          createdBy: matchedExisting.createdBy,
+          updatedAt: now,
+          updatedBy: context.userId,
+          version: (matchedExisting.version ?? 1) + 1,
+        },
+      );
+
+      await this.dynamoDBClient.putItem(client, reconciledHoliday);
+
+      const reconciledStatus: 'confirmed' | 'updated' | 'moved' = dateMoved
+        ? 'moved'
+        : matchedExisting.source?.status === 'provisional' &&
+            createDto.source?.status === 'confirmed'
+          ? 'confirmed'
+          : 'updated';
+
+      await this.auditedWrite.emit(context, {
+        schoolId,
+        targetEntity: 'HOLIDAY',
+        targetEntityId: reconciledHoliday.holidayId,
+        action: 'update',
+        changes: [
+          { field: 'yearId', oldValue: yearId, newValue: yearId },
+          ...(matchedExisting.date !== createDto.date
+            ? [{ field: 'date', oldValue: matchedExisting.date, newValue: createDto.date }]
+            : []),
+          ...((matchedExisting.endDate ?? null) !== (createDto.endDate ?? null)
+            ? [{ field: 'endDate', oldValue: matchedExisting.endDate ?? null, newValue: createDto.endDate ?? null }]
+            : []),
+          { field: 'source', oldValue: matchedExisting.source ?? null, newValue: createDto.source ?? null },
+          { field: 'reconciled', oldValue: null, newValue: reconciledStatus },
+        ],
+      });
+
+      this.logger.log(
+        `Holiday reconciled (${reconciledStatus}): ${reconciledHoliday.name} ` +
+        `(${matchedExisting.date} -> ${createDto.date}) for year ${yearId}`,
+      );
+
+      return {
+        ...this.toHolidayResponse(reconciledHoliday),
+        reconciled: reconciledStatus,
+        ...(dateMoved
+          ? {
+              movedFrom: {
+                date: matchedExisting.date,
+                ...(matchedExisting.endDate ? { endDate: matchedExisting.endDate } : {}),
+              },
+            }
+          : {}),
+      };
+    }
+
     const holidayId = uuid();
 
     const holiday = createHolidayEntity(
@@ -1312,6 +1937,7 @@ export class AcademicYearsService {
         holidayType: createDto.holidayType,
         affectsStudents: createDto.affectsStudents !== false,
         affectsStaff: createDto.affectsStaff !== false,
+        ...(createDto.source ? { source: createDto.source } : {}),
         createdAt: now,
         createdBy: context.userId,
         updatedAt: now,
@@ -1320,7 +1946,6 @@ export class AcademicYearsService {
       }
     );
 
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     await this.dynamoDBClient.putItem(client, holiday);
 
     await this.auditedWrite.emit(context, {
@@ -1334,12 +1959,16 @@ export class AcademicYearsService {
         { field: 'date', oldValue: null, newValue: createDto.date },
         ...(createDto.endDate ? [{ field: 'endDate', oldValue: null, newValue: createDto.endDate }] : []),
         { field: 'holidayType', oldValue: null, newValue: createDto.holidayType },
+        ...(createDto.source ? [{ field: 'source', oldValue: null, newValue: createDto.source }] : []),
       ],
     });
 
     this.logger.log(`Holiday created: ${holiday.name} (${createDto.date}) for year ${yearId}`);
 
-    return this.toHolidayResponse(holiday);
+    return {
+      ...this.toHolidayResponse(holiday),
+      ...(createDto.source ? { reconciled: 'created' as const } : {}),
+    };
   }
 
   /**
@@ -1534,6 +2163,7 @@ export class AcademicYearsService {
       status: year.status,
       isCurrent: year.isCurrent,
       calendarType: year.calendarType,
+      ...(year.rolledOverFromYearId ? { rolledOverFromYearId: year.rolledOverFromYearId } : {}),
       ...(year.enrollmentsClosedAt ? { enrollmentsClosedAt: year.enrollmentsClosedAt } : {}),
       createdAt: year.createdAt,
       updatedAt: year.updatedAt,
@@ -2067,6 +2697,7 @@ export class AcademicYearsService {
       holidayType: holiday.holidayType,
       affectsStudents: holiday.affectsStudents,
       affectsStaff: holiday.affectsStaff,
+      ...(holiday.source ? { source: holiday.source } : {}),
       createdAt: holiday.createdAt,
     };
   }

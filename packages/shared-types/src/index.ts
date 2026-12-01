@@ -252,12 +252,16 @@ export type {
   HolidaySeedSingleDay,
   HolidaySeedCategory,
   HolidaySeedSource,
+  HolidaySeedStatusLiteral,
+  HolidaySeedProvenanceInfo,
+  ExpandedSeedHoliday,
   ResolvedHolidaySeed,
 } from './locale/holiday-seeds';
 export {
   HOLIDAY_SEEDS,
   resolveHolidaySeed,
   listHolidaySeedKeys,
+  expandHolidaySeedToLocaleHolidays,
 } from './locale/holiday-seeds';
 
 // ============================================

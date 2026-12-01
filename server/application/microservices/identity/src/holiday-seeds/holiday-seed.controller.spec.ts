@@ -20,18 +20,41 @@ describe('HolidaySeedController.resolve', () => {
     ctrl = new HolidaySeedController();
   });
 
-  it('returns exact match for (PABSON, NPL, 2083)', () => {
+  it('returns exact match for (PABSON, NPL, 2083) with confirmed provenance and suggestedBreaks', () => {
     const r = ctrl.resolve('PABSON', 'NPL', '2083');
     expect(r.appliedFallback).toBe('exact');
     expect(r.seed).not.toBeNull();
     expect(r.seed!.archetype).toBe('PABSON');
     expect(r.seed!.bsYear).toBe(2083);
-    expect(r.seed!.totals.blocks + r.seed!.totals.singleDay).toBe(19);
+    expect(r.seed!.source).toEqual({
+      seedId: 'PABSON:NPL:2083',
+      version: '2083.1',
+      status: 'confirmed',
+    });
+    expect(r.seed!.totals.blocks).toBe(4);
+    expect(r.seed!.totals.singleDay).toBe(13);
+    expect(r.seed!.suggestedBreaks).toHaveLength(2);
+  });
+
+  it('returns exact match for provisional (PABSON, NPL, 2084)', () => {
+    const r = ctrl.resolve('PABSON', 'NPL', '2084');
+    expect(r.appliedFallback).toBe('exact');
+    expect(r.seed).not.toBeNull();
+    expect(r.seed!.bsYear).toBe(2084);
+    expect(r.seed!.source).toEqual({
+      seedId: 'PABSON:NPL:2084',
+      version: '2084.0-provisional',
+      status: 'provisional',
+    });
+    expect(r.seed!.blocks).toHaveLength(4);
+    expect(r.seed!.suggestedBreaks).toHaveLength(2);
+    expect(r.seed!.singleDay).toHaveLength(14);
   });
 
   it("is case-insensitive on archetype + region (lower-case input still matches)", () => {
     const r = ctrl.resolve('pabson', 'npl', '2083');
     expect(r.appliedFallback).toBe('exact');
+    expect(ctrl.resolve('pabson', 'npl', '2084').appliedFallback).toBe('exact');
   });
 
   it('throws 400 YEAR_REQUIRED when year is missing', () => {

@@ -7,6 +7,8 @@
 import { z } from 'zod';
 import { isoDateSchema, createPaginatedResponseSchema } from '../common';
 import { academicCalendarTypeSchema } from './school.schema';
+import { holidaySeedProvenanceSchema } from './holiday-seed.schema';
+import { calendarDayOfWeekSchema } from './calendar-date.schema';
 
 // ============================================
 // Enums
@@ -88,6 +90,7 @@ export const academicYearResponseSchema = z.object({
   status: academicYearStatusSchema,
   isCurrent: z.boolean(),
   calendarType: academicCalendarTypeSchema,
+  rolledOverFromYearId: z.string().optional(),
   enrollmentsClosedAt: isoDateSchema.optional(),
   createdAt: isoDateSchema,
   updatedAt: isoDateSchema,
@@ -101,6 +104,98 @@ export type AcademicYearResponseDto = z.infer<typeof academicYearResponseSchema>
 
 export const academicYearListResponseSchema = createPaginatedResponseSchema(academicYearResponseSchema);
 export type AcademicYearListResponseDto = z.infer<typeof academicYearListResponseSchema>;
+
+// ============================================
+// Academic Year Rollover Schemas (RO-01a)
+// ============================================
+
+export const rolloverAcademicYearSchema = z.object({
+  dryRun: z.boolean().default(false).optional(),
+  /** Optional display name override for the new academic year (auto-derived if omitted). */
+  name: z.string().min(4).max(20).optional(),
+  /** Optional shortName override for the new academic year (auto-derived if omitted). */
+  shortName: z.string().max(10).optional(),
+  /** Explicit calendar system override; omitted resolves from tenant settings / archetype. */
+  calendarSystem: z.enum(['bikram_sambat', 'gregorian']).optional(),
+  /** Copy year-bounded bell schedules into the target year (default true). */
+  copyBellSchedules: z.boolean().default(true).optional(),
+});
+
+export type RolloverAcademicYearDto = z.infer<typeof rolloverAcademicYearSchema>;
+
+export const rolloverTargetYearPlanSchema = z.object({
+  action: z.enum(['create', 'already_exists']),
+  yearId: z.string().optional(),
+  name: z.string(),
+  shortName: z.string().optional(),
+  startDate: z.string(),
+  endDate: z.string(),
+  startDateBS: z.string().optional(),
+  endDateBS: z.string().optional(),
+  status: academicYearStatusSchema,
+  isCurrent: z.boolean(),
+  calendarType: academicCalendarTypeSchema,
+  rolledOverFromYearId: z.string(),
+  clamped: z.boolean(),
+  monthEndPreserved: z.boolean(),
+});
+export type RolloverTargetYearPlan = z.infer<typeof rolloverTargetYearPlanSchema>;
+
+export const rolloverTermPlanSchema = z.object({
+  action: z.enum(['create', 'already_exists']),
+  sourceTermId: z.string(),
+  termId: z.string().optional(),
+  name: z.string(),
+  shortName: z.string().optional(),
+  termType: termTypeSchema,
+  sequence: z.number().int(),
+  sourceStartDate: z.string(),
+  sourceEndDate: z.string(),
+  startDate: z.string(),
+  endDate: z.string(),
+  startDateBS: z.string().optional(),
+  endDateBS: z.string().optional(),
+  gradesDueDate: z.string().optional(),
+  reportCardDate: z.string().optional(),
+  clamped: z.boolean(),
+  monthEndPreserved: z.boolean(),
+});
+export type RolloverTermPlan = z.infer<typeof rolloverTermPlanSchema>;
+
+export const rolloverBellSchedulePlanSchema = z.object({
+  action: z.enum(['carry_forward', 'create', 'already_exists']),
+  sourceBellScheduleId: z.string(),
+  bellScheduleId: z.string().optional(),
+  bellScheduleName: z.string(),
+  dayType: z.string(),
+  effectiveDate: z.string(),
+  endDate: z.string().optional(),
+  isDefault: z.boolean(),
+});
+export type RolloverBellSchedulePlan = z.infer<typeof rolloverBellSchedulePlanSchema>;
+
+export const rolloverAcademicYearResponseSchema = z.object({
+  dryRun: z.boolean(),
+  alreadyExists: z.boolean(),
+  calendarSystem: z.enum(['bikram_sambat', 'gregorian']),
+  sourceYearId: z.string(),
+  targetYear: rolloverTargetYearPlanSchema,
+  terms: z.array(rolloverTermPlanSchema),
+  schoolWeek: z.object({
+    schoolDays: z.array(calendarDayOfWeekSchema),
+    action: z.literal('preserved'),
+  }),
+  bellSchedules: z.array(rolloverBellSchedulePlanSchema),
+  summary: z.object({
+    yearCreated: z.boolean(),
+    termsCreated: z.number().int().min(0),
+    termsExisting: z.number().int().min(0),
+    bellSchedulesCreated: z.number().int().min(0),
+    bellSchedulesCarriedForward: z.number().int().min(0),
+  }),
+});
+
+export type RolloverAcademicYearResponseDto = z.infer<typeof rolloverAcademicYearResponseSchema>;
 
 // ============================================
 // Grading Period Schemas
@@ -180,6 +275,7 @@ export const createHolidaySchema = z.object({
   holidayType: holidayTypeSchema,
   affectsStudents: z.boolean().default(true).optional(),
   affectsStaff: z.boolean().default(true).optional(),
+  source: holidaySeedProvenanceSchema.optional(),
 });
 
 export type CreateHolidayDto = z.infer<typeof createHolidaySchema>;
@@ -200,6 +296,12 @@ export const holidayResponseSchema = z.object({
   holidayType: holidayTypeSchema,
   affectsStudents: z.boolean(),
   affectsStaff: z.boolean(),
+  source: holidaySeedProvenanceSchema.optional(),
+  reconciled: z.enum(['created', 'confirmed', 'updated', 'moved']).optional(),
+  movedFrom: z.object({
+    date: z.string(),
+    endDate: z.string().optional(),
+  }).optional(),
   createdAt: isoDateSchema,
 });
 

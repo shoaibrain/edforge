@@ -10,6 +10,7 @@
  * - GSI2SK: YEAR#{yearId}
  */
 
+import type { HolidaySeedProvenance } from '@aibrains/shared-types';
 import { 
   BaseEntity, 
   EntityKeyBuilder,
@@ -44,6 +45,9 @@ export interface AcademicYear extends BaseEntity {
   status: AcademicYearStatus;
   isCurrent: boolean;
   enrollmentsClosedAt?: string;
+
+  // RO-01a: deterministic rollover lineage for idempotent year-to-year rollover.
+  rolledOverFromYearId?: string;
   
   // Configuration
   calendarType: 'semester' | 'quarter' | 'trimester' | 'annual';
@@ -126,6 +130,9 @@ export interface Holiday extends BaseEntity {
   // Affects
   affectsStudents: boolean;
   affectsStaff: boolean;
+
+  // SEED-01: optional holiday-seed provenance (provisional vs confirmed)
+  source?: HolidaySeedProvenance;
 }
 
 /**

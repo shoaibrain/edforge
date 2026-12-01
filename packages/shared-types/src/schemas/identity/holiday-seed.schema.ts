@@ -18,6 +18,16 @@ export const holidaySeedCategorySchema = z.enum([
 ]);
 export type HolidaySeedCategorySchema = z.infer<typeof holidaySeedCategorySchema>;
 
+export const holidaySeedStatusSchema = z.enum(['provisional', 'confirmed']);
+export type HolidaySeedStatus = z.infer<typeof holidaySeedStatusSchema>;
+
+export const holidaySeedProvenanceSchema = z.object({
+  seedId: z.string().min(1).max(80),
+  version: z.string().min(1).max(40),
+  status: holidaySeedStatusSchema,
+});
+export type HolidaySeedProvenance = z.infer<typeof holidaySeedProvenanceSchema>;
+
 export const holidaySeedSingleDaySchema = z.object({
   date: dateSchema,
   name: z.string().min(1).max(120),
@@ -40,14 +50,18 @@ export const holidaySeedSchema = z.object({
   region: z.string(),
   academicYearLabel: z.string(),
   bsYear: z.number().int().min(2000).max(2090),
+  source: holidaySeedProvenanceSchema,
   generatedFrom: z.string(),
   notes: z.string(),
   totals: z.object({
     blocks: z.number().int().min(0),
     singleDay: z.number().int().min(0),
     blockDays: z.number().int().min(0),
+    suggestedBreaks: z.number().int().min(0).optional(),
+    suggestedBreakDays: z.number().int().min(0).optional(),
   }),
   blocks: z.array(holidaySeedBlockSchema),
+  suggestedBreaks: z.array(holidaySeedBlockSchema).optional(),
   singleDay: z.array(holidaySeedSingleDaySchema),
 });
 

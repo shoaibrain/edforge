@@ -18,6 +18,7 @@
  * docs/pilot-greenlight/gsi-inventory.md.
  */
 
+import type { HolidaySeedProvenance } from '@aibrains/shared-types';
 import { BaseEntity } from './base.entity';
 
 export type CalendarBlockDescriptor =
@@ -54,6 +55,9 @@ export interface CalendarBlock extends BaseEntity {
 
   // Operator description (calendar-grid hover, etc.)
   description?: string;
+
+  // SEED-01: optional holiday-seed provenance (provisional vs confirmed)
+  source?: HolidaySeedProvenance;
 
   // GSI1 keys — school-scope LIST query.
   // PK matches the existing school-scope pattern used elsewhere.

@@ -1,0 +1,172 @@
+{
+  "archetype": "PABSON",
+  "region": "NPL",
+  "academicYearLabel": "BS 2084",
+  "bsYear": 2084,
+  "source": {
+    "seedId": "PABSON:NPL:2084",
+    "version": "2084.0-provisional",
+    "status": "provisional"
+  },
+  "generatedFrom": "PABSON/Nepal BS 2084 provisional lunar and solar calendar projection",
+  "notes": "Provisional BS 2084 holiday set (2027-04-15 to 2028-04-13 AD via @aibrains/shared-types bsToGregorian). Lunar festival dates carry status='provisional' until the official Nepal Gazette for BS 2084 is published; re-importing the confirmed seed updates provenance and reports moved dates.",
+  "totals": {
+    "blocks": 4,
+    "singleDay": 14,
+    "blockDays": 21,
+    "suggestedBreaks": 2,
+    "suggestedBreakDays": 15
+  },
+  "blocks": [
+    {
+      "startDate": "2027-10-06",
+      "endDate": "2027-10-14",
+      "name": "Dashain",
+      "category": "religious",
+      "source": "religious_calendar",
+      "eventType": "break"
+    },
+    {
+      "startDate": "2027-10-27",
+      "endDate": "2027-11-01",
+      "name": "Tihar",
+      "category": "religious",
+      "source": "religious_calendar",
+      "eventType": "break"
+    },
+    {
+      "startDate": "2027-11-03",
+      "endDate": "2027-11-04",
+      "name": "Chhath",
+      "category": "religious",
+      "source": "religious_calendar",
+      "eventType": "break"
+    },
+    {
+      "startDate": "2028-03-09",
+      "endDate": "2028-03-12",
+      "name": "Holi",
+      "category": "religious",
+      "source": "religious_calendar",
+      "eventType": "break"
+    }
+  ],
+  "suggestedBreaks": [
+    {
+      "startDate": "2027-07-18",
+      "endDate": "2027-07-27",
+      "name": "Summer Vacation",
+      "category": "school_specific",
+      "source": "school_decision",
+      "eventType": "break"
+    },
+    {
+      "startDate": "2028-01-15",
+      "endDate": "2028-01-19",
+      "name": "Winter Vacation",
+      "category": "school_specific",
+      "source": "school_decision",
+      "eventType": "break"
+    }
+  ],
+  "singleDay": [
+    {
+      "date": "2027-04-15",
+      "name": "Nepali New Year",
+      "category": "national",
+      "source": "national_gazette",
+      "eventType": "holiday"
+    },
+    {
+      "date": "2027-04-16",
+      "name": "Jud-Sital",
+      "category": "religious",
+      "source": "religious_calendar",
+      "eventType": "holiday"
+    },
+    {
+      "date": "2027-05-20",
+      "name": "Buddha Jayanti",
+      "category": "religious",
+      "source": "religious_calendar",
+      "eventType": "holiday"
+    },
+    {
+      "date": "2027-05-30",
+      "name": "Gantantra Diwas",
+      "category": "national",
+      "source": "national_gazette",
+      "eventType": "holiday"
+    },
+    {
+      "date": "2027-08-17",
+      "name": "Raksha Bandhan",
+      "category": "religious",
+      "source": "religious_calendar",
+      "eventType": "holiday"
+    },
+    {
+      "date": "2027-09-03",
+      "name": "Teej",
+      "category": "religious",
+      "source": "religious_calendar",
+      "eventType": "holiday"
+    },
+    {
+      "date": "2027-09-04",
+      "name": "Chaudachan",
+      "category": "religious",
+      "source": "religious_calendar",
+      "eventType": "holiday"
+    },
+    {
+      "date": "2027-09-20",
+      "name": "Sarbidhan Diwas",
+      "category": "national",
+      "source": "national_gazette",
+      "eventType": "holiday"
+    },
+    {
+      "date": "2027-09-23",
+      "name": "Jitiya",
+      "category": "religious",
+      "source": "religious_calendar",
+      "eventType": "holiday"
+    },
+    {
+      "date": "2027-09-30",
+      "name": "Ghatasthapana",
+      "category": "religious",
+      "source": "religious_calendar",
+      "eventType": "holiday"
+    },
+    {
+      "date": "2027-12-03",
+      "name": "Bibah Panchami",
+      "category": "religious",
+      "source": "religious_calendar",
+      "eventType": "holiday"
+    },
+    {
+      "date": "2028-01-01",
+      "name": "Gregorian New Year",
+      "category": "national",
+      "source": "national_gazette",
+      "eventType": "holiday"
+    },
+    {
+      "date": "2028-02-20",
+      "name": "Democracy Day",
+      "category": "national",
+      "source": "national_gazette",
+      "eventType": "holiday"
+    },
+    {
+      "date": "2028-02-23",
+      "name": "Maha Shivaratri",
+      "category": "religious",
+      "source": "religious_calendar",
+      "eventType": "holiday"
+    }
+  ]
+}

@@ -26,6 +26,7 @@ import {
   type CalendarEventDescriptor,
   type CalendarBlockDescriptor,
 } from './calendar-date.schema';
+import { holidaySeedProvenanceSchema } from './holiday-seed.schema';
 
 // Re-export the descriptor for backward compatibility with consumers that
 // import it from this module. Canonical home is calendar-date.schema.ts
@@ -83,6 +84,10 @@ export const createCalendarBlockSchema = z.object({
 
   // Description shown in the calendar grid hover.
   description: z.string().max(500).optional(),
+
+  // Optional holiday-seed provenance (SEED-01) so provisional vs confirmed
+  // blocks surface to operators.
+  source: holidaySeedProvenanceSchema.optional(),
 }).refine(
   (data) => new Date(data.endDate) >= new Date(data.startDate),
   { message: 'endDate must be on or after startDate', path: ['endDate'] },
@@ -101,12 +106,14 @@ export const updateCalendarBlockSchema = z.object({
   blockDescriptor: calendarBlockDescriptorSchema.optional(),
   description: z.string().max(500).optional(),
   subEvents: z.array(calendarBlockSubEventSchema).max(50).optional(),
+  source: holidaySeedProvenanceSchema.optional(),
 }).refine(
   (data) =>
     data.blockName !== undefined ||
     data.blockDescriptor !== undefined ||
     data.description !== undefined ||
-    data.subEvents !== undefined,
+    data.subEvents !== undefined ||
+    data.source !== undefined,
   { message: 'At least one field must be provided for update' },
 );
 
@@ -131,6 +138,7 @@ export const calendarBlockResponseSchema = z.object({
 
   subEvents: z.array(calendarBlockSubEventSchema).optional(),
   description: z.string().optional(),
+  source: holidaySeedProvenanceSchema.optional(),
 
   createdAt: z.string(),
   createdBy: z.string(),
@@ -153,6 +161,7 @@ export const calendarBlockListItemSchema = calendarBlockResponseSchema.pick({
   endDate: true,
   childEventType: true,
   childDateCount: true,
+  source: true,
 });
 export type CalendarBlockListItemDto = z.infer<typeof calendarBlockListItemSchema>;
 

@@ -13,6 +13,10 @@ import {
   createPaginatedResponseSchema
 } from '../common';
 import { bsToGregorian } from '../../utils/bikram-sambat';
+import {
+  holidaySeedProvenanceSchema,
+  type HolidaySeedProvenance,
+} from './holiday-seed.schema';
 
 // ============================================
 // Enums (Ed-Fi aligned)
@@ -137,6 +141,10 @@ export const calendarEventSchema = z.object({
   // server populates on auto-create. Used so the auto-sync helper can find
   // and remove its own events without touching operator-added events on the same date.
   sourceTermId: z.string().uuid().optional(),
+
+  // SEED-01 — holiday-seed provenance so provisional vs confirmed dates
+  // reach the operator UI.
+  source: holidaySeedProvenanceSchema.optional(),
 });
 
 export type CalendarEventDto = z.infer<typeof calendarEventSchema>;
@@ -353,6 +361,7 @@ export const generateCalendarSchema = z.object({
     dateBs: bsDateSchema.optional(),
     name: z.string().max(100),
     eventType: calendarEventDescriptorSchema.default('holiday'),
+    source: holidaySeedProvenanceSchema.optional(),
   }).refine(
     (h) => !!h.date || !!h.dateBs,
     { message: 'Each holiday requires either `date` (AD) or `dateBs` (BS)' },
@@ -366,6 +375,7 @@ export const generateCalendarSchema = z.object({
     endDateBs: bsDateSchema.optional(),
     name: z.string().max(100),
     eventType: calendarEventDescriptorSchema.default('break'),
+    source: holidaySeedProvenanceSchema.optional(),
   }).refine(
     (b) => (!!b.startDate || !!b.startDateBs) && (!!b.endDate || !!b.endDateBs),
     { message: 'Each break requires (startDate|startDateBs) AND (endDate|endDateBs)' },
@@ -407,8 +417,8 @@ export function normalizeGenerateCalendarDtoToAd(dto: GenerateCalendarDto): {
   mode: CalendarRegenerationMode;
   defaultBellScheduleId?: string;
   schoolDays?: GenerateCalendarDto['schoolDays'];
-  holidays?: Array<{ date: string; name: string; eventType: GenerateCalendarDto['holidays'] extends Array<infer H> ? (H extends { eventType: infer E } ? E : never) : never }>;
-  breaks?: Array<{ startDate: string; endDate: string; name: string; eventType: GenerateCalendarDto['breaks'] extends Array<infer B> ? (B extends { eventType: infer E } ? E : never) : never }>;
+  holidays?: Array<{ date: string; name: string; eventType: GenerateCalendarDto['holidays'] extends Array<infer H> ? (H extends { eventType: infer E } ? E : never) : never; source?: HolidaySeedProvenance }>;
+  breaks?: Array<{ startDate: string; endDate: string; name: string; eventType: GenerateCalendarDto['breaks'] extends Array<infer B> ? (B extends { eventType: infer E } ? E : never) : never; source?: HolidaySeedProvenance }>;
 } {
   return {
     startDate: resolveAdDate(dto.startDate, dto.startDateBs),
@@ -420,12 +430,14 @@ export function normalizeGenerateCalendarDtoToAd(dto: GenerateCalendarDto): {
       date: resolveAdDate(h.date, h.dateBs),
       name: h.name,
       eventType: h.eventType,
+      ...(h.source ? { source: h.source } : {}),
     })) as any,
     breaks: dto.breaks?.map((b) => ({
       startDate: resolveAdDate(b.startDate, b.startDateBs),
       endDate: resolveAdDate(b.endDate, b.endDateBs),
       name: b.name,
       eventType: b.eventType,
+      ...(b.source ? { source: b.source } : {}),
     })) as any,
   };
 }

@@ -331,3 +331,108 @@ export function getBsSupportedRange(): { min: number; max: number } {
   const years = Object.keys(BS_CALENDAR_DATA).map(Number);
   return { min: Math.min(...years), max: Math.max(...years) };
 }
+
+// ============================================================================
+// ACADEMIC-YEAR ROLLOVER DATE MAPPING (RO-01a)
+// ============================================================================
+
+export interface MappedRolloverDate {
+  sourceAd: string;
+  targetAd: string;
+  sourceBs?: string;
+  targetBs?: string;
+  /** True when the target month has fewer days than the source day (e.g. Poush 30 -> Poush 29). */
+  clamped: boolean;
+  /** True when preserveMonthEnd snapped a source month-end date to the target month's last day. */
+  monthEndPreserved: boolean;
+}
+
+function formatBsYmd(year: number, month: number, day: number): string {
+  return `${year}/${String(month).padStart(2, '0')}/${String(day).padStart(2, '0')}`;
+}
+
+/**
+ * Map a Gregorian ISO date (`YYYY-MM-DD`) to the same Bikram Sambat month and
+ * day in `sourceBsYear + yearOffset` (default `1`), clamping to the target BS
+ * month's length.
+ *
+ * When `preserveMonthEnd` is true and the source date falls on the last day of
+ * its BS month, the mapped date falls on the last day of the same BS month in
+ * the target year (e.g., BS 2083 Poush 30 -> BS 2084 Poush 29; BS 2082 Poush 29
+ * -> BS 2083 Poush 30).
+ */
+export function mapAdDateToNextBsYear(
+  sourceAdDate: string,
+  options: { preserveMonthEnd?: boolean; yearOffset?: number } = {},
+): MappedRolloverDate {
+  const yearOffset = options.yearOffset ?? 1;
+  const bs = gregorianToBs(sourceAdDate);
+  const sourceMonthDays = getBsMonthDays(bs.year, bs.month);
+  const targetYear = bs.year + yearOffset;
+  const targetMonthDays = getBsMonthDays(targetYear, bs.month);
+  const isSourceMonthEnd = bs.day === sourceMonthDays;
+
+  let targetDay: number;
+  let monthEndPreserved = false;
+  if (options.preserveMonthEnd && isSourceMonthEnd) {
+    targetDay = targetMonthDays;
+    monthEndPreserved = true;
+  } else {
+    targetDay = Math.min(bs.day, targetMonthDays);
+  }
+
+  const clamped = targetDay < bs.day;
+  const targetAd = bsToGregorian(targetYear, bs.month, targetDay);
+
+  return {
+    sourceAd: sourceAdDate,
+    targetAd,
+    sourceBs: formatBsYmd(bs.year, bs.month, bs.day),
+    targetBs: formatBsYmd(targetYear, bs.month, targetDay),
+    clamped,
+    monthEndPreserved,
+  };
+}
+
+/**
+ * Map a Gregorian ISO date (`YYYY-MM-DD`) forward by `yearOffset` Gregorian
+ * years (default `1`), clamping to the target month's length (e.g. Feb 29 ->
+ * Feb 28) and optionally preserving month-end alignment.
+ */
+export function mapAdDateToNextGregorianYear(
+  sourceAdDate: string,
+  options: { preserveMonthEnd?: boolean; yearOffset?: number } = {},
+): MappedRolloverDate {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(sourceAdDate);
+  if (!match) {
+    throw new Error(`Invalid ISO date string: ${sourceAdDate}`);
+  }
+  const yearOffset = options.yearOffset ?? 1;
+  const year = parseInt(match[1], 10);
+  const month = parseInt(match[2], 10);
+  const day = parseInt(match[3], 10);
+
+  const sourceMonthDays = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const targetYear = year + yearOffset;
+  const targetMonthDays = new Date(Date.UTC(targetYear, month, 0)).getUTCDate();
+  const isSourceMonthEnd = day === sourceMonthDays;
+
+  let targetDay: number;
+  let monthEndPreserved = false;
+  if (options.preserveMonthEnd && isSourceMonthEnd) {
+    targetDay = targetMonthDays;
+    monthEndPreserved = true;
+  } else {
+    targetDay = Math.min(day, targetMonthDays);
+  }
+
+  const clamped = targetDay < day;
+  const targetAd = `${String(targetYear).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(targetDay).padStart(2, '0')}`;
+
+  return {
+    sourceAd: sourceAdDate,
+    targetAd,
+    clamped,
+    monthEndPreserved,
+  };
+}

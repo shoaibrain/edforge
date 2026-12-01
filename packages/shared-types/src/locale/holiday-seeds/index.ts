@@ -23,6 +23,7 @@
  */
 
 import pabsonNpl2083 from './pabson-npl-2083.json';
+import pabsonNpl2084 from './pabson-npl-2084.json';
 
 // ----------------------------------------------------------------------------
 // Types (string-literal unions — no Zod runtime cost at the locale layer)
@@ -30,6 +31,13 @@ import pabsonNpl2083 from './pabson-npl-2083.json';
 
 export type HolidaySeedCategory = 'religious' | 'national' | 'school_specific';
 export type HolidaySeedSource = string; // free-form provenance string
+export type HolidaySeedStatusLiteral = 'provisional' | 'confirmed';
+
+export interface HolidaySeedProvenanceInfo {
+  seedId: string;
+  version: string;
+  status: HolidaySeedStatusLiteral;
+}
 
 export interface HolidaySeedSingleDay {
   /** AD date, YYYY-MM-DD */
@@ -58,19 +66,30 @@ export interface HolidaySeed {
   region: string;
   academicYearLabel: string;
   bsYear: number;
+  source: HolidaySeedProvenanceInfo;
   generatedFrom: string;
   notes: string;
   totals: {
     blocks: number;
     singleDay: number;
     blockDays: number;
+    suggestedBreaks?: number;
+    suggestedBreakDays?: number;
   };
   blocks: HolidaySeedBlock[];
+  suggestedBreaks?: HolidaySeedBlock[];
   singleDay: HolidaySeedSingleDay[];
 }
 
+export interface ExpandedSeedHoliday {
+  date: string;
+  name: string;
+  eventType: 'holiday' | 'break';
+  source: HolidaySeedProvenanceInfo;
+}
+
 // ----------------------------------------------------------------------------
-// Registry — keyed by `${archetype}:${region}:${bsYear}` lowercased
+// Registry — keyed by `${archetype}:${region}:${bsYear}` uppercased
 // ----------------------------------------------------------------------------
 
 const seedKey = (archetype: string, region: string, bsYear: number): string =>
@@ -78,7 +97,43 @@ const seedKey = (archetype: string, region: string, bsYear: number): string =>
 
 export const HOLIDAY_SEEDS: Record<string, HolidaySeed> = {
   [seedKey('PABSON', 'NPL', 2083)]: pabsonNpl2083 as HolidaySeed,
+  [seedKey('PABSON', 'NPL', 2084)]: pabsonNpl2084 as HolidaySeed,
 };
+
+/**
+ * Expand a HolidaySeed's archetype festival blocks + singleDay entries into
+ * flat per-day holiday rows sorted by date. Intentionally excludes
+ * `suggestedBreaks` (school-specific vacations are optional picks, not
+ * archetype defaults).
+ */
+export function expandHolidaySeedToLocaleHolidays(seed: HolidaySeed): ExpandedSeedHoliday[] {
+  const byDate = new Map<string, ExpandedSeedHoliday>();
+
+  for (const b of seed.blocks) {
+    const start = new Date(`${b.startDate}T12:00:00Z`);
+    const end = new Date(`${b.endDate}T12:00:00Z`);
+    for (const d = new Date(start); d <= end; d.setUTCDate(d.getUTCDate() + 1)) {
+      const dateStr = d.toISOString().split('T')[0];
+      byDate.set(dateStr, {
+        date: dateStr,
+        name: b.name,
+        eventType: 'holiday',
+        source: seed.source,
+      });
+    }
+  }
+
+  for (const h of seed.singleDay) {
+    byDate.set(h.date, {
+      date: h.date,
+      name: h.name,
+      eventType: h.eventType,
+      source: seed.source,
+    });
+  }
+
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
 
 // ----------------------------------------------------------------------------
 // Resolution
